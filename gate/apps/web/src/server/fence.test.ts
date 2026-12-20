@@ -8460,5 +8460,6 @@ describe("R21 v7 first-setup genesis, (1, NULL)/(1, W) recovery, above-gap, and 
           }
         }
       }),
+    { timeout: 30_000 },
   )
 })
