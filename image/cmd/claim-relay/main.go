@@ -14,8 +14,10 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -271,11 +273,9 @@ func parsePrivateListenAddr(raw string) (string, error) {
 	return net.JoinHostPort(addr.String(), strconv.Itoa(port)), nil
 }
 
-func buildTLSConfig(certFile, keyFile, clientCAFile string) (*tls.Config, error) {
-	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
-	if err != nil {
-		return nil, fmt.Errorf("load server key pair: %w", err)
-	}
+const maxCertFileBytes = 256 * 1024
+
+func loadClientCAPool(clientCAFile string) (*x509.CertPool, error) {
 	caPEM, err := os.ReadFile(clientCAFile)
 	if err != nil {
 		return nil, fmt.Errorf("read client CA: %w", err)
@@ -283,6 +283,18 @@ func buildTLSConfig(certFile, keyFile, clientCAFile string) (*tls.Config, error)
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(caPEM) {
 		return nil, errors.New("client CA file contains no valid PEM certificate")
+	}
+	return pool, nil
+}
+
+func buildTLSConfig(certFile, keyFile, clientCAFile string) (*tls.Config, error) {
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("load server key pair: %w", err)
+	}
+	pool, err := loadClientCAPool(clientCAFile)
+	if err != nil {
+		return nil, err
 	}
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS13,
@@ -292,12 +304,192 @@ func buildTLSConfig(certFile, keyFile, clientCAFile string) (*tls.Config, error)
 	}, nil
 }
 
+type caddyCertLoader struct {
+	certDir   string
+	vaultHost string
+
+	mu           sync.Mutex
+	cached       *tls.Certificate
+	cachedPath   string
+	cachedCrtPEM []byte
+	cachedKeyPEM []byte
+}
+
+func newCaddyCertLoader(certDir, vaultHost string) (*caddyCertLoader, error) {
+	if !filepath.IsAbs(certDir) {
+		return nil, fmt.Errorf("caddy-cert-dir must be absolute, got %q", certDir)
+	}
+	if !config.IsValidHostname(vaultHost) {
+		return nil, fmt.Errorf("invalid vault-host %q", vaultHost)
+	}
+	return &caddyCertLoader{
+		certDir:   filepath.Clean(certDir),
+		vaultHost: vaultHost,
+	}, nil
+}
+
+func readRegularFile(path string) ([]byte, os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	if info.Size() <= 0 || info.Size() > maxCertFileBytes {
+		return nil, nil, fmt.Errorf("%s size %d out of bounds", path, info.Size())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return data, info, nil
+}
+
+func (l *caddyCertLoader) findLatestPair(now time.Time) (crtPath string, crtPEM, keyPEM []byte, pair tls.Certificate, found bool, err error) {
+	entries, err := os.ReadDir(l.certDir)
+	if err != nil {
+		return "", nil, nil, tls.Certificate{}, false, err
+	}
+	var bestNotAfter time.Time
+	var bestModTime time.Time
+	for _, entry := range entries {
+		// DirEntry.IsDir is false for symlinks, preventing directory escapes.
+		if !entry.IsDir() {
+			continue
+		}
+		sub := entry.Name()
+		if sub == "" || sub == "." || sub == ".." || strings.ContainsAny(sub, `/\`) {
+			continue
+		}
+		hostDir := filepath.Join(l.certDir, sub, l.vaultHost)
+		hInfo, err := os.Lstat(hostDir)
+		if err != nil || !hInfo.Mode().IsDir() {
+			continue
+		}
+		cp := filepath.Join(hostDir, l.vaultHost+".crt")
+		kp := filepath.Join(hostDir, l.vaultHost+".key")
+		cBytes, cInfo, err := readRegularFile(cp)
+		if err != nil {
+			continue
+		}
+		kBytes, _, err := readRegularFile(kp)
+		if err != nil {
+			continue
+		}
+		cand, err := tls.X509KeyPair(cBytes, kBytes)
+		if err != nil || len(cand.Certificate) == 0 {
+			continue
+		}
+		leaf, err := x509.ParseCertificate(cand.Certificate[0])
+		if err != nil {
+			continue
+		}
+		if err := leaf.VerifyHostname(l.vaultHost); err != nil {
+			continue
+		}
+		if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
+			continue
+		}
+		cand.Leaf = leaf
+		better := !found ||
+			leaf.NotAfter.After(bestNotAfter) ||
+			(leaf.NotAfter.Equal(bestNotAfter) && cInfo.ModTime().After(bestModTime)) ||
+			(leaf.NotAfter.Equal(bestNotAfter) && cInfo.ModTime().Equal(bestModTime) && cp > crtPath)
+		if better {
+			found = true
+			crtPath = cp
+			crtPEM = cBytes
+			keyPEM = kBytes
+			pair = cand
+			bestNotAfter = leaf.NotAfter
+			bestModTime = cInfo.ModTime()
+		}
+	}
+	return crtPath, crtPEM, keyPEM, pair, found, nil
+}
+
+func (l *caddyCertLoader) getCertificate(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	crtPath, crtPEM, keyPEM, pair, found, err := l.findLatestPair(time.Now())
+	if err != nil {
+		return nil, fmt.Errorf("read caddy cert dir: %w", err)
+	}
+	if !found {
+		return nil, fmt.Errorf("no valid certificate for %s in %s", l.vaultHost, l.certDir)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.cached != nil &&
+		l.cachedPath == crtPath &&
+		bytes.Equal(l.cachedCrtPEM, crtPEM) &&
+		bytes.Equal(l.cachedKeyPEM, keyPEM) {
+		return l.cached, nil
+	}
+	p := pair
+	l.cached = &p
+	l.cachedPath = crtPath
+	l.cachedCrtPEM = crtPEM
+	l.cachedKeyPEM = keyPEM
+	return l.cached, nil
+}
+
+func buildDynamicTLSConfig(caddyCertDir, vaultHost, clientCAFile string) (*tls.Config, error) {
+	loader, err := newCaddyCertLoader(caddyCertDir, vaultHost)
+	if err != nil {
+		return nil, err
+	}
+	pool, err := loadClientCAPool(clientCAFile)
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Config{
+		MinVersion:     tls.VersionTLS13,
+		ClientAuth:     tls.RequireAndVerifyClientCert,
+		ClientCAs:      pool,
+		GetCertificate: loader.getCertificate,
+	}, nil
+}
+
+func selectTLSConfig(certFile, keyFile, caddyCertDir, vaultHost, clientCA string) (*tls.Config, string, error) {
+	hasCA := strings.TrimSpace(clientCA) != ""
+	hasCert := strings.TrimSpace(certFile) != ""
+	hasKey := strings.TrimSpace(keyFile) != ""
+	hasDir := strings.TrimSpace(caddyCertDir) != ""
+	hasHost := strings.TrimSpace(vaultHost) != ""
+
+	if !hasCA {
+		return nil, "", errors.New("--client-ca is required")
+	}
+	staticAny := hasCert || hasKey
+	dynamicAny := hasDir || hasHost
+	if staticAny && dynamicAny {
+		return nil, "", errors.New("--cert/--key and --caddy-cert-dir/--vault-host are mutually exclusive")
+	}
+	if staticAny {
+		if !hasCert || !hasKey {
+			return nil, "", errors.New("both --cert and --key are required in static mode")
+		}
+		cfg, err := buildTLSConfig(certFile, keyFile, clientCA)
+		return cfg, "static", err
+	}
+	if dynamicAny {
+		if !hasDir || !hasHost {
+			return nil, "", errors.New("both --caddy-cert-dir and --vault-host are required in dynamic mode")
+		}
+		cfg, err := buildDynamicTLSConfig(caddyCertDir, vaultHost, clientCA)
+		return cfg, "dynamic", err
+	}
+	return nil, "", errors.New("specify either --cert/--key or --caddy-cert-dir/--vault-host")
+}
+
 func main() {
 	listen := flag.String("listen", "", "private VPC IP:port to bind (never public or wildcard)")
 	socket := flag.String("socket", "/data/proxy/claim.sock", "path to scro-proxy claim.sock")
 	clientCA := flag.String("client-ca", "", "PEM CA certificate verifying control-plane client certs")
-	certFile := flag.String("cert", "", "relay server TLS certificate PEM")
-	keyFile := flag.String("key", "", "relay server TLS private key PEM")
+	certFile := flag.String("cert", "", "relay server TLS certificate PEM (static mode)")
+	keyFile := flag.String("key", "", "relay server TLS private key PEM (static mode)")
+	caddyCertDir := flag.String("caddy-cert-dir", "", "Caddy certificates root directory (dynamic mode)")
+	vaultHost := flag.String("vault-host", "", "vault hostname whose Caddy cert is served (dynamic mode)")
 	flag.Parse()
 
 	addr, err := parsePrivateListenAddr(*listen)
@@ -305,14 +497,10 @@ func main() {
 		fmt.Fprintf(os.Stderr, "claim-relay: %v\n", err)
 		os.Exit(2)
 	}
-	if strings.TrimSpace(*clientCA) == "" || strings.TrimSpace(*certFile) == "" || strings.TrimSpace(*keyFile) == "" {
-		fmt.Fprintln(os.Stderr, "claim-relay: --client-ca, --cert, and --key are required")
-		os.Exit(2)
-	}
-	tlsCfg, err := buildTLSConfig(*certFile, *keyFile, *clientCA)
+	tlsCfg, mode, err := selectTLSConfig(*certFile, *keyFile, *caddyCertDir, *vaultHost, *clientCA)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "claim-relay: %v\n", err)
-		os.Exit(1)
+		os.Exit(2)
 	}
 	ln, err := tls.Listen("tcp", addr, tlsCfg)
 	if err != nil {
@@ -337,7 +525,7 @@ func main() {
 		_ = srv.Shutdown(sctx)
 	}()
 
-	fmt.Fprintf(os.Stderr, "claim-relay: listening on %s (TLS 1.3 mTLS -> %s)\n", addr, *socket)
+	fmt.Fprintf(os.Stderr, "claim-relay: listening on %s (TLS 1.3 mTLS %s -> %s)\n", addr, mode, *socket)
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintf(os.Stderr, "claim-relay: serve: %v\n", err)
 		os.Exit(1)

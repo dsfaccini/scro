@@ -52,7 +52,7 @@ func RenderCaddyfile(s Settings) (string, error) {
 	admin off
 	auto_https disable_redirects
 %s	acme_ca %s
-	servers {
+	servers :443 {
 		protocols h1 h2
 		listener_wrappers {
 			proxy_protocol {
@@ -61,6 +61,16 @@ func RenderCaddyfile(s Settings) (string, error) {
 				fallback_policy reject
 			}
 			tls
+		}
+	}
+	servers :80 {
+		protocols h1
+		listener_wrappers {
+			proxy_protocol {
+				timeout 5s
+				allow %s %s
+				fallback_policy reject
+			}
 		}
 	}
 }
@@ -109,7 +119,7 @@ https://%s {
 		}
 	}
 }
-`, emailLine, acmeCA, hostCIDR(r0), hostCIDR(r1), s.Names.UI, s.Names.Vault, s.Names.UI, s.Names.Vault)
+`, emailLine, acmeCA, hostCIDR(r0), hostCIDR(r1), hostCIDR(r0), hostCIDR(r1), s.Names.UI, s.Names.Vault, s.Names.UI, s.Names.Vault)
 
 	return b.String(), nil
 }

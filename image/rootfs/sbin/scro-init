@@ -88,6 +88,55 @@ if [ ! -f "$USERDATA_FILE" ]; then
   fi
 fi
 
+derive_vpc_bind_addr() {
+  # Args: <nics> <public_ip> <router_vpc_addrs>
+  # Returns the single private IPv4 NIC address sharing the /24 prefix of the first router address,
+  # never matching <public_ip>; fails closed (empty output) on 0 or >1 matches or non-IPv4 input.
+  local nics_val=$1 pub_ip=$2 routers=$3 first_router
+  [ -n "$nics_val" ] && [ "$nics_val" != "none" ] && [ -n "$routers" ] || return 0
+  first_router=${routers%%,*}
+  $BB awk -v nics="$nics_val" -v pub="$pub_ip" -v router="$first_router" '
+    function is_ipv4(a,    p, i) {
+      if (split(a, p, ".") != 4) return 0
+      for (i = 1; i <= 4; i++) {
+        if (p[i] !~ /^[0-9]+$/ || p[i] + 0 > 255) return 0
+      }
+      return 1
+    }
+    function is_priv_ipv4(a,    p) {
+      if (!is_ipv4(a)) return 0
+      split(a, p, ".")
+      if (p[1] + 0 == 10) return 1
+      if (p[1] + 0 == 192 && p[2] + 0 == 168) return 1
+      if (p[1] + 0 == 172 && p[2] + 0 >= 16 && p[2] + 0 <= 31) return 1
+      return 0
+    }
+    function prefix24(a,    p) {
+      split(a, p, ".")
+      return p[1] "." p[2] "." p[3]
+    }
+    BEGIN {
+      if (!is_priv_ipv4(router)) exit 0
+      rp = prefix24(router)
+      n = split(nics, items, /[[:space:]]+/)
+      count = 0
+      match_ip = ""
+      for (i = 1; i <= n; i++) {
+        idx = index(items[i], "=")
+        if (idx == 0) continue
+        cand = substr(items[i], idx + 1)
+        if (cand == "" || cand == pub) continue
+        if (!is_priv_ipv4(cand)) continue
+        if (prefix24(cand) == rp) {
+          count++
+          match_ip = cand
+        }
+      }
+      if (count == 1) print match_ip
+    }
+  '
+}
+
 if [ -f "$USERDATA_FILE" ]; then
   if ! /usr/local/bin/scro-config parse-userdata "$USERDATA_FILE" > "$SETTINGS_ENV"; then
     rm -f "$SETTINGS_ENV"
@@ -103,6 +152,14 @@ if [ -f "$USERDATA_FILE" ]; then
     $BB chmod 0600 /data/relay/client-ca.pem
   fi
   if [ -n "$SCRO_ROUTER_VPC_ADDRS" ]; then
+    if [ -z "$SCRO_VPC_BIND_ADDR" ]; then
+      SCRO_VPC_BIND_ADDR=$(derive_vpc_bind_addr "${nics:-}" "${ip:-}" "$SCRO_ROUTER_VPC_ADDRS")
+      if [ -n "$SCRO_VPC_BIND_ADDR" ]; then
+        say "derived VPC bind address $SCRO_VPC_BIND_ADDR"
+      else
+        say "could not uniquely derive VPC bind address; claim-relay disabled"
+      fi
+    fi
     /usr/local/bin/scro-config render-caddyfile "$USERDATA_FILE" /run/Caddyfile \
       || fail "cannot render Caddyfile"
     $BB chmod 0600 /run/Caddyfile
@@ -170,13 +227,23 @@ run_caddy() {
 }
 
 run_claim_relay() {
-  env -i PATH="$PATH" \
-    /usr/local/bin/claim-relay \
-      --listen "${SCRO_VPC_BIND_ADDR}:${SCRO_CLAIM_RELAY_PORT}" \
-      --socket /data/proxy/claim.sock \
-      --client-ca /data/relay/client-ca.pem \
-      --cert /data/relay/server.crt \
-      --key /data/relay/server.key
+  if [ -s /data/relay/server.crt ] && [ -s /data/relay/server.key ]; then
+    env -i PATH="$PATH" \
+      /usr/local/bin/claim-relay \
+        --listen "${SCRO_VPC_BIND_ADDR}:${SCRO_CLAIM_RELAY_PORT}" \
+        --socket /data/proxy/claim.sock \
+        --client-ca /data/relay/client-ca.pem \
+        --cert /data/relay/server.crt \
+        --key /data/relay/server.key
+  else
+    env -i PATH="$PATH" \
+      /usr/local/bin/claim-relay \
+        --listen "${SCRO_VPC_BIND_ADDR}:${SCRO_CLAIM_RELAY_PORT}" \
+        --socket /data/proxy/claim.sock \
+        --client-ca /data/relay/client-ca.pem \
+        --caddy-cert-dir /data/caddy/data/caddy/certificates \
+        --vault-host "$VAULT_HOST"
+  fi
 }
 
 # Restarts a process that exits, at most every 5 s. Output strictly to /data/log/<name>.log (0600).
@@ -195,7 +262,7 @@ if [ -f /run/Caddyfile ]; then
   supervise run_caddy caddy &
 fi
 
-if [ -n "$SCRO_VPC_BIND_ADDR" ] && [ -s /data/relay/client-ca.pem ] && [ -s /data/relay/server.crt ] && [ -s /data/relay/server.key ]; then
+if [ -n "$SCRO_VPC_BIND_ADDR" ] && [ -s /data/relay/client-ca.pem ]; then
   supervise run_claim_relay claim-relay &
 fi
 
