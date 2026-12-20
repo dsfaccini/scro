@@ -2,6 +2,9 @@
 # Assembles the scro VM's raw disk image inside the builder (image/Dockerfile). image/build-image.sh mounts:
 #   /in/rootfs.tar      the gate image's file system, exported
 #   /in/scro-proxy      the proxy binary, from the proxy image
+#   /in/scro-config     strict user_data parser and Caddyfile generator
+#   /in/claim-relay     in-guest mTLS claim.sock relay daemon
+#   /in/caddy           pinned Caddy 2.11 binary
 #   /in/proxy-gate.env  the gates' lookup lists (gate/deploy/proxy-gate.env.example)
 #   /in/release         the version, and /in/commit the public commit it builds from
 # and writes /out/scro-vm.raw, /out/manifest.json and the verification files beside them.
@@ -25,6 +28,9 @@ ROOT="$WORK/root"
 mkdir -p "$ROOT"
 tar -x -f /in/rootfs.tar -C "$ROOT" --exclude='./dev/*' --exclude='./proc/*' --exclude='./sys/*' --exclude='./.dockerenv'
 install -D -m 0755 /in/scro-proxy "$ROOT/usr/local/bin/scro-proxy"
+install -D -m 0755 /in/scro-config "$ROOT/usr/local/bin/scro-config"
+install -D -m 0755 /in/claim-relay "$ROOT/usr/local/bin/claim-relay"
+install -D -m 0755 /in/caddy "$ROOT/usr/local/bin/caddy"
 install -D -m 0755 /bin/busybox "$ROOT/usr/local/sbin/busybox"
 install -D -m 0755 /build/rootfs-overlay/sbin/scro-init "$ROOT/sbin/scro-init"
 install -D -m 0644 /in/proxy-gate.env "$ROOT/etc/scro/proxy-gate.env"
@@ -94,8 +100,10 @@ case "$1" in
     ip addr flush dev "$interface" 2>/dev/null || true
     ip addr add "$ip/$subnet" dev "$interface"
     for r in ${router:-}; do ip route replace default via "$r" dev "$interface"; break; done
-    : > /run/resolv.conf
-    for d in ${dns:-}; do echo "nameserver $d" >> /run/resolv.conf; done
+    if [ -n "${dns:-}" ]; then
+      : > /run/resolv.conf
+      for d in $dns; do echo "nameserver $d" >> /run/resolv.conf; done
+    fi
     ;;
 esac
 EOF
