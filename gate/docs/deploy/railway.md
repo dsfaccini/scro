@@ -66,8 +66,17 @@ machine, and the template.
 
 ## 1. Deploy
 
-From the root of a scro checkout of the release, with the Railway CLI
-logged in:
+With the template, or with the CLI below.
+
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template/scro?utm_medium=integration&utm_source=button&utm_campaign=scro)
+
+The template (`deploy/railway/template.json`) creates what the CLI steps
+create, builds from this repo's `release` branch, and asks for your two names and the
+Cloudflare token from "What Railway changes". Then link the CLI to the new
+project with `railway link`, and go on at "2. DNS".
+
+With the CLI: from the root of a scro checkout of the release, with the
+Railway CLI logged in:
 
 ```sh
 SCRO_VERSION=v0.11.0
@@ -150,7 +159,8 @@ blind tunnel never reaches a private address.
 
 Point both names at Caddy's TCP proxy domain, such as
 `hayabusa.proxy.rlwy.net`, with a CNAME each; `railway tcp-proxy list
---service caddy` prints it. At Cloudflare, keep both records DNS only.
+--service caddy` prints it, and so does the caddy service's Settings tab in
+Railway's dashboard. At Cloudflare, keep both records DNS only.
 
 ## 3. Set up the proxy process and the gate process
 
@@ -179,7 +189,10 @@ Follow `vm.md` steps 4 to 7, with these differences:
   pair answered every agent API call, such as `scro whoami`, with "scro
   answered 401: Call scro through the proxy process's agent host". Then set
   the proxy service's fetch lists again from `deploy/proxy-gate.env.example`,
-  which ships with the gate process:
+  which ships with the gate process. After a template deploy, Railway offers
+  an update after each change to `release`: apply it to all three services, then
+  set the fetch lists from a checkout of `release` (`git fetch origin release &&
+  git checkout origin/release`), with the CLI linked:
 
   ```sh
   grep -E '^SCRO_' gate/deploy/proxy-gate.env.example | while IFS= read -r line; do

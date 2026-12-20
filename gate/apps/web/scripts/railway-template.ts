@@ -16,8 +16,8 @@ import { brokerAuthorizerEnv } from "../src/server/github/read-through/broker-en
 /** The generated file, relative to the gate folder. */
 export const railwayTemplateFile = "deploy/railway/template.json"
 
-/** The repo and branch every service builds from. Railway tells a template's deployers of each merge to `main`. */
-const railwayTemplateSource = { repo: "dsfaccini/scro", branch: "main" }
+/** The repo and branch every service builds from. Railway tells a template's deployers of each push to `release`. */
+const railwayTemplateSource = { repo: "dsfaccini/scro", branch: "release" }
 
 type Variable = {
   readonly isOptional: boolean

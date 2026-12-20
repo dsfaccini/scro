@@ -18,7 +18,9 @@ phone, and every change that widens access needs your passkey.
    that holds a passkey. The setup takes seven steps.
 3. **Deploy.** [Deploy scro](gate/docs/deploy/README.md) picks a VM, a
    tailnet, Fly.io or Railway. On Fly.io one command deploys it:
-   [`gate/deploy/fly/deploy.sh`](gate/docs/deploy/fly.md).
+   [`gate/deploy/fly/deploy.sh`](gate/docs/deploy/fly.md). On Railway:
+   [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template/scro?utm_medium=integration&utm_source=button&utm_campaign=scro),
+   or follow [`gate/docs/deploy/railway.md`](gate/docs/deploy/railway.md).
 4. **Connect a machine.** Install the CLI on macOS or Linux:
 
    ```sh
