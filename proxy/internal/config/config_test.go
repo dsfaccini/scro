@@ -680,3 +680,88 @@ func TestVaultTrustedProxy(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyProtocolV2Settings(t *testing.T) {
+	// Self-hosted default: disabled, no trusted routers.
+	def, err := Parse(base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.RequireProxyProtocolV2 || len(def.TrustedRouters) != 0 {
+		t.Fatalf("default: require=%t routers=%v", def.RequireProxyProtocolV2, def.TrustedRouters)
+	}
+	if !strings.Contains(def.String(), "require_proxy_protocol_v2=false") {
+		t.Fatalf("default String() = %s", def.String())
+	}
+
+	// Explicit off with no trusted routers is valid.
+	off, err := Parse(base("SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=off"))
+	if err != nil || off.RequireProxyProtocolV2 || len(off.TrustedRouters) != 0 {
+		t.Fatalf("explicit off: %+v %v", off, err)
+	}
+
+	// Valid enabled configs: exact IPs, IPv6, CIDRs.
+	c, err := Parse(base(
+		"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on",
+		"SCRO_PROXY_TRUSTED_ROUTERS=10.0.0.10,10.0.0.11,172.16.0.0/30,fd00::1,2001:db8::/64",
+	))
+	if err != nil {
+		t.Fatalf("valid trusted routers failed: %v", err)
+	}
+	if !c.RequireProxyProtocolV2 {
+		t.Fatal("RequireProxyProtocolV2 was false")
+	}
+	if got := fmt.Sprint(c.TrustedRouters); got != "[10.0.0.10/32 10.0.0.11/32 172.16.0.0/30 fd00::1/128 2001:db8::/64]" {
+		t.Fatalf("TrustedRouters = %s", got)
+	}
+	if !strings.Contains(c.String(), "require_proxy_protocol_v2=true trusted_routers=10.0.0.10/32,10.0.0.11/32,172.16.0.0/30,fd00::1/128,2001:db8::/64") {
+		t.Fatalf("String() = %s", c.String())
+	}
+
+	// Fail-closed invalid combinations.
+	invalid := []struct {
+		name   string
+		env    []string
+		errHas string
+	}{
+		{"invalid mode true", []string{"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=true", "SCRO_PROXY_TRUSTED_ROUTERS=10.0.0.10"}, "SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2"},
+		{"invalid mode empty", []string{"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2="}, "SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2"},
+		{"on without routers", []string{"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on"}, "SCRO_PROXY_TRUSTED_ROUTERS"},
+		{"on with empty routers", []string{"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on", "SCRO_PROXY_TRUSTED_ROUTERS="}, "SCRO_PROXY_TRUSTED_ROUTERS"},
+		{"routers while off", []string{"SCRO_PROXY_TRUSTED_ROUTERS=10.0.0.10"}, "SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2"},
+		{"routers with explicit off", []string{"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=off", "SCRO_PROXY_TRUSTED_ROUTERS=10.0.0.10"}, "SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2"},
+		{"wildcard ipv4 cidr", []string{"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on", "SCRO_PROXY_TRUSTED_ROUTERS=0.0.0.0/0"}, "SCRO_PROXY_TRUSTED_ROUTERS"},
+		{"wildcard ipv6 cidr", []string{"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on", "SCRO_PROXY_TRUSTED_ROUTERS=::/0"}, "SCRO_PROXY_TRUSTED_ROUTERS"},
+		{"wildcard mixed with valid", []string{"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on", "SCRO_PROXY_TRUSTED_ROUTERS=10.0.0.10,0.0.0.0/0"}, "SCRO_PROXY_TRUSTED_ROUTERS"},
+		{"unspecified ipv4", []string{"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on", "SCRO_PROXY_TRUSTED_ROUTERS=0.0.0.0"}, "SCRO_PROXY_TRUSTED_ROUTERS"},
+		{"unspecified ipv6", []string{"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on", "SCRO_PROXY_TRUSTED_ROUTERS=::"}, "SCRO_PROXY_TRUSTED_ROUTERS"},
+		{"unspecified ipv4 cidr", []string{"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on", "SCRO_PROXY_TRUSTED_ROUTERS=0.0.0.0/8"}, "SCRO_PROXY_TRUSTED_ROUTERS"},
+		{"host bits set", []string{"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on", "SCRO_PROXY_TRUSTED_ROUTERS=10.0.0.10/24"}, "SCRO_PROXY_TRUSTED_ROUTERS"},
+		{"mapped ipv4", []string{"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on", "SCRO_PROXY_TRUSTED_ROUTERS=::ffff:10.0.0.10"}, "SCRO_PROXY_TRUSTED_ROUTERS"},
+		{"zone id", []string{"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on", "SCRO_PROXY_TRUSTED_ROUTERS=fe80::1%eth0"}, "SCRO_PROXY_TRUSTED_ROUTERS"},
+		{"multicast ipv4", []string{"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on", "SCRO_PROXY_TRUSTED_ROUTERS=224.0.0.1"}, "SCRO_PROXY_TRUSTED_ROUTERS"},
+		{"multicast ipv6", []string{"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on", "SCRO_PROXY_TRUSTED_ROUTERS=ff02::1"}, "SCRO_PROXY_TRUSTED_ROUTERS"},
+		{"port included", []string{"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on", "SCRO_PROXY_TRUSTED_ROUTERS=10.0.0.10:8080"}, "SCRO_PROXY_TRUSTED_ROUTERS"},
+		{"space in list", []string{"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on", "SCRO_PROXY_TRUSTED_ROUTERS=10.0.0.10, 10.0.0.11"}, "SCRO_PROXY_TRUSTED_ROUTERS"},
+		{"trailing comma", []string{"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on", "SCRO_PROXY_TRUSTED_ROUTERS=10.0.0.10,"}, "SCRO_PROXY_TRUSTED_ROUTERS"},
+		{"secret leaked check", []string{"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on", "SCRO_PROXY_TRUSTED_ROUTERS=" + testSecret}, "SCRO_PROXY_TRUSTED_ROUTERS"},
+	}
+	for _, tt := range invalid {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse(base(tt.env...))
+			if err == nil {
+				t.Fatal("Parse succeeded")
+			}
+			if !strings.Contains(err.Error(), tt.errHas) {
+				t.Fatalf("error %q does not mention %q", err, tt.errHas)
+			}
+			if strings.Contains(err.Error(), "s3cr3t") {
+				t.Fatalf("error leaks value: %q", err)
+			}
+		})
+	}
+	// Mode value must never echo in error either.
+	if _, err := Parse(base("SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=" + testSecret)); err == nil || strings.Contains(err.Error(), "s3cr3t") {
+		t.Fatalf("mode error leaked value: %v", err)
+	}
+}

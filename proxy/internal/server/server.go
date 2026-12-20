@@ -94,6 +94,9 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	if err := cfg.CheckAdminTransport(); err != nil {
 		return err
 	}
+	if err := config.ValidateTrustedRouters(cfg.RequireProxyProtocolV2, cfg.TrustedRouters); err != nil {
+		return err
+	}
 	if err := o.ReviewDemo.checkHost(cfg.RPID); err != nil {
 		return err
 	}
@@ -346,21 +349,23 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		startedAt:   startedAt,
 	}
 	px, err := proxy.New(proxy.Config{
-		CA:           brokerCA,
-		Tokens:       adapter,
-		Credentials:  adapter,
-		Vault:        adapter,
-		Blocks:       blockList,
-		TLS:          cfg.ProxyTLS,
-		GateProcess:  cfg.GateProcess,
-		GateTimeout:  cfg.GateTimeout,
-		Requests:     records,
-		Intakes:      intakes,
-		Keys:         proxyKeys,
-		JWTExchanger: adapter,
-		Agents:       adapter.Agents,
-		VaultOrigin:  cfg.AdminOrigin,
-		CAHash:       caHash,
+		CA:                     brokerCA,
+		Tokens:                 adapter,
+		Credentials:            adapter,
+		Vault:                  adapter,
+		Blocks:                 blockList,
+		TLS:                    cfg.ProxyTLS,
+		RequireProxyProtocolV2: cfg.RequireProxyProtocolV2,
+		TrustedRouters:         cfg.TrustedRouters,
+		GateProcess:            cfg.GateProcess,
+		GateTimeout:            cfg.GateTimeout,
+		Requests:               records,
+		Intakes:                intakes,
+		Keys:                   proxyKeys,
+		JWTExchanger:           adapter,
+		Agents:                 adapter.Agents,
+		VaultOrigin:            cfg.AdminOrigin,
+		CAHash:                 caHash,
 		CAHashFunc: func() string {
 			h, _ := brokerCA.SubjectHash()
 			return h
@@ -469,7 +474,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	go func() { served <- fmt.Errorf("fetch listener: %w", fetchSrv.Serve(fetchL)) }()
 
 	logger.Info("listening",
-		"proxy_addr", proxyL.Addr().String(), "proxy_tls", cfg.ProxyTLS, "proxy_hosts", cfg.ProxyHosts,
+		"proxy_addr", proxyL.Addr().String(), "proxy_tls", cfg.ProxyTLS, "require_proxy_protocol_v2", cfg.RequireProxyProtocolV2, "proxy_hosts", cfg.ProxyHosts,
 		"vault_addr", adminL.Addr().String(), "vault_tls", adminTLS != nil,
 		"fetch_addr", fetchL.Addr().String(), "vault", v.State().String())
 	if adminTLS == nil {
