@@ -87,7 +87,7 @@ in to the organization (`fly auth login`). Replace `you`, `fra` and both
 hosts throughout:
 
 ```sh
-SCRO_VERSION=v0.10.0
+SCRO_VERSION=v0.11.0
 git clone --branch "$SCRO_VERSION" https://github.com/dsfaccini/scro ~/scro
 ~/scro/gate/deploy/fly/deploy.sh --prefix you --region fra \
   --gate-host scro.example.com --vault-host vault.example.com
@@ -192,7 +192,7 @@ Unverified on a live app.
   and `<prefix>-caddy`; the script overwrites their configuration files:
 
   ```sh
-  SCRO_VERSION=v0.10.0
+  SCRO_VERSION=v0.11.0
   git -C ~/scro fetch --tags
   git -C ~/scro checkout "$SCRO_VERSION"
   ~/scro/gate/deploy/fly/deploy.sh --prefix you --region fra \
