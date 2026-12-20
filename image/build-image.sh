@@ -16,19 +16,41 @@ SHORT=${COMMIT:0:12}
 RELEASE=$(git describe --tags --always --abbrev=12 "$COMMIT")
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/scro-image-build.XXXXXX")
 TAG=scro-vm-build-$SHORT-$$
+CADDY_IMAGE=caddy@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+GO_IMAGE=golang:1.27.4
 cleanup() {
-  docker rm -f "$TAG-proxy" "$TAG-gate" >/dev/null 2>&1 || true
-  docker image rm -f "$TAG-proxy:x" "$TAG-gate:x" "$TAG-builder:x" >/dev/null 2>&1 || true
+  docker rm -f "$TAG-proxy" "$TAG-gate" "$TAG-tools" "$TAG-caddy" >/dev/null 2>&1 || true
+  docker image rm -f "$TAG-proxy:x" "$TAG-gate:x" "$TAG-tools:x" "$TAG-builder:x" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT
 
 git archive --format=tar "$COMMIT" proxy gate | tar -x -C "$WORK"
+cp -a "$HERE" "$WORK/image"
 mkdir -p "$WORK/in"
 
 docker build -q --build-arg VERSION="$RELEASE" -t "$TAG-proxy:x" "$WORK/proxy" >/dev/null
 docker create --name "$TAG-proxy" "$TAG-proxy:x" >/dev/null
 docker cp "$TAG-proxy:/scro-proxy" "$WORK/in/scro-proxy"
+
+# Build static scro-config and claim-relay from this image/ tree.
+cat > "$WORK/image/Dockerfile.tools" <<EOF
+FROM ${GO_IMAGE} AS build
+WORKDIR /src
+COPY go.mod ./
+COPY internal ./internal
+COPY cmd ./cmd
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/scro-config ./cmd/scro-config \
+ && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/claim-relay ./cmd/claim-relay
+EOF
+docker build -q -f "$WORK/image/Dockerfile.tools" -t "$TAG-tools:x" "$WORK/image" >/dev/null
+docker create --name "$TAG-tools" "$TAG-tools:x" >/dev/null
+docker cp "$TAG-tools:/out/scro-config" "$WORK/in/scro-config"
+docker cp "$TAG-tools:/out/claim-relay" "$WORK/in/claim-relay"
+
+# Copy pinned Caddy 2.11 binary.
+docker create --name "$TAG-caddy" "$CADDY_IMAGE" >/dev/null
+docker cp "$TAG-caddy:/usr/bin/caddy" "$WORK/in/caddy"
 
 docker build -q -f "$WORK/gate/apps/web/Dockerfile" -t "$TAG-gate:x" "$WORK/gate" >/dev/null
 docker create --name "$TAG-gate" "$TAG-gate:x" >/dev/null

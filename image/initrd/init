@@ -25,27 +25,52 @@ for arg in $(cat /proc/cmdline); do
 done
 [ -n "$VERITY" ] && [ -n "$HASHOFF" ] || fail "no scro.verity or scro.hashoffset on the command line"
 
-# --- network: DHCPv4 on the first NIC -----------------------------------------------------------------------
+# --- network: DHCPv4 across ALL non-lo NICs (public + private VPC) -----------------------------------------
 ip link set lo up 2>/dev/null || true
-NIC=""
+NICS=""
 i=0
-while [ $i -lt 15 ] && [ -z "$NIC" ]; do
+while [ $i -lt 15 ] && [ -z "$NICS" ]; do
   for d in /sys/class/net/*; do
     n="${d##*/}"
     [ "$n" = lo ] && continue
-    [ -e "$d" ] && NIC="$n" && break
+    [ -e "$d" ] && NICS="$NICS $n"
   done
-  [ -n "$NIC" ] || { sleep 1; i=$((i + 1)); }
+  NICS="${NICS# }"
+  [ -n "$NICS" ] || { sleep 1; i=$((i + 1)); }
 done
 NET=none
 IP=none
-if [ -n "$NIC" ]; then
-  ip link set "$NIC" up 2>/dev/null || true
-  if udhcpc -i "$NIC" -n -q -t 5 -T 2 -s /etc/udhcpc.script >/dev/null 2>&1; then
-    IP=$(ip -4 -o addr show dev "$NIC" | awk '{print $4}' | cut -d/ -f1 | head -n1)
-    [ -n "$IP" ] && NET=dhcp
+NIC=""
+NIC_MAP=""
+if [ -n "$NICS" ]; then
+  # Bring all present NICs up before running DHCPv4 on each.
+  for n in $NICS; do
+    ip link set "$n" up 2>/dev/null || true
+  done
+  for n in $NICS; do
+    if udhcpc -i "$n" -n -q -t 5 -T 2 -s /etc/udhcpc.script >/dev/null 2>&1; then
+      nip=$(ip -4 -o addr show dev "$n" | awk '{print $4}' | cut -d/ -f1 | head -n1)
+      if [ -n "$nip" ]; then
+        NET=dhcp
+        NIC_MAP="$NIC_MAP $n=$nip"
+        if [ -z "$NIC" ]; then
+          NIC="$n"
+          IP="$nip"
+        fi
+      fi
+    fi
+  done
+  # Prefer the NIC carrying the default route as the primary reported nic/ip.
+  DEF_NIC=$(ip -4 route show default 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}')
+  if [ -n "$DEF_NIC" ]; then
+    DEF_IP=$(ip -4 -o addr show dev "$DEF_NIC" | awk '{print $4}' | cut -d/ -f1 | head -n1)
+    if [ -n "$DEF_IP" ]; then
+      NIC="$DEF_NIC"
+      IP="$DEF_IP"
+    fi
   fi
 fi
+NIC_MAP="${NIC_MAP# }"
 
 # --- the verified root ---------------------------------------------------------------------------------------
 partition_named() {
@@ -97,6 +122,7 @@ cat > /newroot/run/scro-boot <<EOF
 mode=$MODE
 net=$NET
 nic=${NIC:-none}
+nics="${NIC_MAP:-none}"
 ip=$IP
 data=$DATA
 verity=$VERITY
