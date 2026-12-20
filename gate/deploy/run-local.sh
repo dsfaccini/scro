@@ -137,7 +137,7 @@ start_proxy() {
     SCRO_PROXY_GATE_URL="http://127.0.0.1:${gate_seam_port:-$gate_port}" \
     SCRO_PROXY_SEAM_SECRET="$secret" \
     SCRO_PROXY_AGENT_HOST=scro.agent \
-    $fetch_vars "${test_vars[@]}" "${admission[@]}" \
+    $fetch_vars ${test_vars[@]+"${test_vars[@]}"} ${admission[@]+"${admission[@]}"} \
     "$broker_bin" serve >>"$work/proxy.log" 2>&1 &
   echo $! >"$work/proxy.pid"
 }
@@ -158,7 +158,7 @@ start_gate() {
     SCRO_GATE_DATABASE="$work/scro.db" \
     SCRO_GATE_SEAM_SECRET="$secret" \
     SCRO_GATE_PROXY_FETCH_URL="http://127.0.0.1:$fetch_port" \
-    "${admission[@]}" \
+    ${admission[@]+"${admission[@]}"} \
     node node_modules/srvx/bin/srvx.mjs --prod dist/server/server.js >>"$work/gate.log" 2>&1) &
   echo $! >"$work/gate.pid"
 }
