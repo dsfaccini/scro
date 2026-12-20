@@ -11,6 +11,7 @@ import { SqlClient, SqlSchema } from "effect/sql"
 import { NoticeKind } from "../../lib/approval-api"
 import type { WaitingItem } from "../../lib/waiting-api"
 import { sessionMaxMillis, WebConfig } from "../config"
+import { pushSubscriptionIdleMillis } from "./push-subscriptions"
 import { randomBase64Url } from "../crypto"
 import { withDurableAuthorityWrite } from "../durable-authority-epoch"
 import type { Session } from "../sessions"
@@ -159,7 +160,7 @@ const ReceiptSchema = Schema.Struct({
     namespace: Schema.String,
     pairing_id: Schema.String,
     recipient_fingerprint: Schema.String,
-    capabilities: Schema.Struct({ settlement: Schema.Literal(false) }),
+    capabilities: Schema.Struct({ settlement: Schema.Boolean }),
     muted: Schema.Array(NoticeKind),
   }),
 })
@@ -236,6 +237,26 @@ export interface V1OwnedDeviceBinding {
   readonly recipient_fingerprint: string
 }
 
+export interface SettlementRecipient {
+  readonly subscriptionId: string
+  readonly subscriptionRevision: string
+  readonly destinationSha256: string
+  readonly deviceId: string | null
+  readonly passkeyId: string
+  readonly sessionBindingId: string | null
+  readonly sessionHash: string
+  readonly deviceRevocationVersion: string
+  readonly globalSignoutEpoch: string
+  readonly enforcementGeneration: number
+  readonly registrationId: string
+  readonly namespace: string
+  readonly pairingId: string
+  readonly recipientPublicKey: string
+  readonly recipientFingerprint: string
+  readonly relayToken: string
+  readonly relayExpiresAtS: number
+}
+
 export interface SignedNoticeStoreShape {
   readonly withNamespaceLock: <A, E, R>(eff: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   readonly ensureSigningKey: Effect.Effect<Option.Option<NoticeKeyView>>
@@ -302,6 +323,14 @@ export interface SignedNoticeStoreShape {
   readonly setOrdinaryEligible: (registrationId: string, sessionHash: string, eligible: boolean) => Effect.Effect<boolean>
   readonly deactivateRegistration: (registrationId: string, sessionHash: string) => Effect.Effect<void>
   readonly allocateSendSequence: (registrationId: string, sessionHash: string) => Effect.Effect<Option.Option<bigint>>
+  readonly listSettlementRecipients: (
+    namespace: string,
+    nowMs: number,
+  ) => Effect.Effect<ReadonlyArray<SettlementRecipient>>
+  readonly recheckSettlementRecipientBeforeTransmit: (
+    recipient: SettlementRecipient,
+    nowMs: number,
+  ) => Effect.Effect<"ok" | "ineligible" | "retired" | "token_expired" | "binding_mismatch">
   readonly commitWaitingCapture: (input: {
     readonly count: number
     readonly items: ReadonlyArray<WaitingItem>
@@ -536,7 +565,7 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
               // v1 handlers check status = 'active' AND ordinary_eligible = 1 AND no retirement row.
               yield* sql`
                 UPDATE push_subscriptions
-                SET ordinary_eligible = 0, status = 'ended'
+                SET ordinary_eligible = 0, status = 'ended', settlement_capable = 0
                 WHERE registration_id = ${input.registrationId}
                   AND session_hash = ${input.ownerSessionHash}
                   AND status != 'staged'
@@ -850,7 +879,7 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
                   ${session.enforcementGeneration ?? 0}, ${session.deviceRevocationVersion ?? 0}, ${session.globalSignoutEpoch ?? 0},
                   ${enforced && !stagedMode ? 1 : 0}, 1, ${destSha}, 'active',
                   ${regId}, ${req.namespace}, ${req.pairing_id}, ${req.recipient_public_key}, ${recipientFp},
-                  1, 0, 0, NULL,
+                  1, 0, ${req.capabilities.settlement ? 1 : 0}, NULL,
                   1, ${req.operation_id}
                 )
               `
@@ -861,6 +890,7 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
                 namespace: req.namespace,
                 pairingId: req.pairing_id,
                 recipientFingerprint: recipientFp,
+                settlementCapable: req.capabilities.settlement,
                 muted: [],
               })
               yield* sql`
@@ -958,7 +988,7 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
                     recipient_public_key = ${req.recipient_public_key},
                     recipient_fingerprint = ${recipientFp},
                     registration_revision = 1,
-                    settlement_capable = 0,
+                    settlement_capable = ${req.capabilities.settlement ? 1 : 0},
                     legacy_device_key_digest = ${legacyDigest},
                     notice_version = 1,
                     enrollment_operation_id = ${req.operation_id}
@@ -984,6 +1014,7 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
                 namespace: req.namespace,
                 pairingId: req.pairing_id,
                 recipientFingerprint: recipientFp,
+                settlementCapable: req.capabilities.settlement,
                 muted,
               })
               yield* sql`
@@ -1023,11 +1054,12 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
                 ordinary_eligible: Schema.Number,
                 enforcement_generation: Schema.Number,
                 enrollment_operation_id: Schema.NullOr(Schema.String),
+                settlement_capable: Schema.Number,
               }),
               execute: () =>
                 sql`SELECT session_hash, passkey_id, notice_namespace, pairing_id, recipient_public_key,
                            recipient_fingerprint, registration_revision, muted, notice_version, status,
-                           ordinary_eligible, enforcement_generation, enrollment_operation_id
+                           ordinary_eligible, enforcement_generation, enrollment_operation_id, settlement_capable
                     FROM push_subscriptions
                     WHERE registration_id = ${req.registration_id} AND status != 'staged'
                     LIMIT 1`,
@@ -1052,6 +1084,8 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
               return Result.fail(conflict("Stale registration_revision."))
             }
             const nextRev = row.registration_revision + 1
+            const nextSettlementCapable =
+              req.capabilities === undefined ? row.settlement_capable === 1 : req.capabilities.settlement
             const destSha = createHash("sha256")
               .update(["scro-apns-v1-destination", row.recipient_public_key, req.relay_token, req.pairing_id, req.namespace].join("\0"), "utf8")
               .digest("hex")
@@ -1063,7 +1097,8 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
                   seen_at = ${now},
                   destination_sha256 = ${destSha},
                   subscription_revision = subscription_revision + 1,
-                  registration_revision = ${nextRev}
+                  registration_revision = ${nextRev},
+                  settlement_capable = ${nextSettlementCapable ? 1 : 0}
               WHERE registration_id = ${req.registration_id}
                 AND session_hash = ${session.tokenHash}
                 AND registration_revision = ${row.registration_revision}
@@ -1092,6 +1127,7 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
               namespace: req.namespace,
               pairingId: req.pairing_id,
               recipientFingerprint: req.recipient_fingerprint,
+              settlementCapable: nextSettlementCapable,
               muted,
             })
             yield* sql`
@@ -1519,10 +1555,12 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
                 status: Schema.String,
                 ordinary_eligible: Schema.Number,
                 enforcement_generation: Schema.Number,
+                settlement_capable: Schema.Number,
               }),
               execute: () =>
                 sql`SELECT session_hash, passkey_id, notice_namespace, pairing_id, recipient_fingerprint,
-                           registration_revision, notice_version, status, ordinary_eligible, enforcement_generation
+                           registration_revision, notice_version, status, ordinary_eligible, enforcement_generation,
+                           settlement_capable
                     FROM push_subscriptions
                     WHERE registration_id = ${req.registration_id} AND status != 'staged'
                     LIMIT 1`,
@@ -1573,6 +1611,7 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
               namespace: req.namespace,
               pairingId: req.pairing_id,
               recipientFingerprint: req.recipient_fingerprint,
+              settlementCapable: row.settlement_capable === 1,
               muted: req.muted,
             })
             yield* sql`
@@ -1764,6 +1803,185 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
           Effect.map((rows) => (rows[0] === undefined ? Option.none<bigint>() : Option.some(BigInt(rows[0].send_sequence)))),
           Effect.orDie,
         )
+
+      const SettlementRowSchema = Schema.Struct({
+        subscription_id: Schema.String,
+        subscription_revision: Schema.Number,
+        destination_sha256: Schema.NullOr(Schema.String),
+        device_id: Schema.NullOr(Schema.String),
+        passkey_id: Schema.String,
+        session_binding_id: Schema.NullOr(Schema.String),
+        session_hash: Schema.String,
+        device_revocation_version: Schema.Number,
+        global_signout_epoch: Schema.Number,
+        enforcement_generation: Schema.Number,
+        ordinary_eligible: Schema.Number,
+        status: Schema.String,
+        notice_version: Schema.Number,
+        settlement_capable: Schema.Number,
+        registration_id: Schema.NullOr(Schema.String),
+        notice_namespace: Schema.NullOr(Schema.String),
+        pairing_id: Schema.NullOr(Schema.String),
+        recipient_public_key: Schema.NullOr(Schema.String),
+        recipient_fingerprint: Schema.NullOr(Schema.String),
+        relay_token: Schema.NullOr(Schema.String),
+        relay_expires_at: Schema.NullOr(Schema.Number),
+      })
+
+      const mapSettlementRow = (row: typeof SettlementRowSchema.Type): SettlementRecipient | undefined => {
+        if (
+          row.registration_id === null ||
+          row.notice_namespace === null ||
+          row.pairing_id === null ||
+          row.recipient_public_key === null ||
+          row.recipient_fingerprint === null ||
+          row.relay_token === null ||
+          row.relay_expires_at === null ||
+          row.destination_sha256 === null
+        ) {
+          return undefined
+        }
+        return {
+          subscriptionId: row.subscription_id,
+          subscriptionRevision: String(row.subscription_revision),
+          destinationSha256: row.destination_sha256,
+          deviceId: row.device_id,
+          passkeyId: row.passkey_id,
+          sessionBindingId: row.session_binding_id,
+          sessionHash: row.session_hash,
+          deviceRevocationVersion: String(row.device_revocation_version),
+          globalSignoutEpoch: String(row.global_signout_epoch),
+          enforcementGeneration: row.enforcement_generation,
+          registrationId: row.registration_id,
+          namespace: row.notice_namespace,
+          pairingId: row.pairing_id,
+          recipientPublicKey: row.recipient_public_key,
+          recipientFingerprint: row.recipient_fingerprint,
+          relayToken: row.relay_token,
+          relayExpiresAtS: row.relay_expires_at,
+        }
+      }
+
+      const listSettlementRecipients: SignedNoticeStoreShape["listSettlementRecipients"] = (namespace, nowMs) =>
+        SqlSchema.findAll({
+          Request: Schema.Void,
+          Result: SettlementRowSchema,
+          execute: () =>
+            sql`SELECT p.subscription_id, p.subscription_revision, p.destination_sha256,
+                       p.device_id, p.passkey_id, p.session_binding_id, p.session_hash,
+                       p.device_revocation_version, p.global_signout_epoch,
+                       p.enforcement_generation, p.ordinary_eligible, p.status,
+                       p.notice_version, p.settlement_capable,
+                       p.registration_id, p.notice_namespace, p.pairing_id,
+                       p.recipient_public_key, p.recipient_fingerprint,
+                       p.relay_token, p.relay_expires_at
+                FROM push_subscriptions p
+                JOIN sessions s ON s.token_hash = p.session_hash
+                JOIN gate_meta m ON m.id = 1
+                WHERE p.notice_version = 1
+                  AND p.status = 'active'
+                  AND p.settlement_capable = 1
+                  AND p.notice_namespace = ${namespace}
+                  AND p.relay_token IS NOT NULL
+                  AND p.relay_expires_at * 1000 > ${nowMs}
+                  AND p.passkey_gone_at IS NULL
+                  AND p.seen_at > ${nowMs - pushSubscriptionIdleMillis}
+                  AND s.expires_at > ${nowMs}
+                  AND (m.enforcement_generation = 0 OR (
+                    p.ordinary_eligible = 1
+                    AND p.enforcement_generation = m.enforcement_generation
+                    AND s.enforcement_generation = m.enforcement_generation
+                    AND p.global_signout_epoch = m.global_signout_epoch
+                    AND s.global_signout_epoch = m.global_signout_epoch
+                    AND s.published = 1
+                    AND p.device_id IS NOT NULL
+                    AND p.device_id NOT IN (SELECT device_id FROM revoked_devices)
+                  ))
+                  AND NOT EXISTS (
+                    SELECT 1 FROM notice_retired_bindings rb
+                    WHERE rb.namespace = p.notice_namespace
+                      AND rb.owner_session_hash = p.session_hash
+                      AND (rb.registration_id = p.registration_id OR rb.pairing_id = p.pairing_id)
+                  )`,
+        })().pipe(
+          Effect.map((rows) => rows.flatMap((row) => {
+            const mapped = mapSettlementRow(row)
+            return mapped === undefined ? [] : [mapped]
+          })),
+          Effect.orDie,
+        )
+
+      const recheckSettlementRecipientBeforeTransmit: SignedNoticeStoreShape["recheckSettlementRecipientBeforeTransmit"] = (
+        recipient,
+        nowMs,
+      ) =>
+        Effect.gen(function* () {
+          const retired = yield* sql`
+            SELECT 1 FROM notice_retired_bindings
+            WHERE namespace = ${recipient.namespace}
+              AND owner_session_hash = ${recipient.sessionHash}
+              AND (registration_id = ${recipient.registrationId} OR pairing_id = ${recipient.pairingId})
+            LIMIT 1
+          `.pipe(Effect.orDie)
+          if (retired.length > 0) return "retired" as const
+
+          const rows = yield* SqlSchema.findAll({
+            Request: Schema.Void,
+            Result: SettlementRowSchema,
+            execute: () =>
+              sql`SELECT p.subscription_id, p.subscription_revision, p.destination_sha256,
+                         p.device_id, p.passkey_id, p.session_binding_id, p.session_hash,
+                         p.device_revocation_version, p.global_signout_epoch,
+                         p.enforcement_generation, p.ordinary_eligible, p.status,
+                         p.notice_version, p.settlement_capable,
+                         p.registration_id, p.notice_namespace, p.pairing_id,
+                         p.recipient_public_key, p.recipient_fingerprint,
+                         p.relay_token, p.relay_expires_at
+                  FROM push_subscriptions p
+                  JOIN sessions s ON s.token_hash = p.session_hash
+                  JOIN gate_meta m ON m.id = 1
+                  WHERE p.registration_id = ${recipient.registrationId}
+                    AND p.session_hash = ${recipient.sessionHash}
+                    AND p.status != 'staged'
+                    AND p.passkey_gone_at IS NULL
+                    AND p.seen_at > ${nowMs - pushSubscriptionIdleMillis}
+                    AND s.expires_at > ${nowMs}
+                    AND (m.enforcement_generation = 0 OR (
+                      p.ordinary_eligible = 1
+                      AND p.enforcement_generation = m.enforcement_generation
+                      AND s.enforcement_generation = m.enforcement_generation
+                      AND p.global_signout_epoch = m.global_signout_epoch
+                      AND s.global_signout_epoch = m.global_signout_epoch
+                      AND s.published = 1
+                      AND p.device_id IS NOT NULL
+                      AND p.device_id NOT IN (SELECT device_id FROM revoked_devices)
+                    ))
+                  LIMIT 1`,
+          })().pipe(Effect.orDie)
+          const row = rows[0]
+          if (
+            row === undefined ||
+            row.notice_version !== 1 ||
+            row.status !== "active" ||
+            row.settlement_capable !== 1
+          ) {
+            return "ineligible" as const
+          }
+          if (
+            row.notice_namespace !== recipient.namespace ||
+            row.pairing_id !== recipient.pairingId ||
+            row.recipient_fingerprint !== recipient.recipientFingerprint ||
+            row.relay_token !== recipient.relayToken ||
+            String(row.subscription_revision) !== recipient.subscriptionRevision ||
+            row.destination_sha256 !== recipient.destinationSha256
+          ) {
+            return "binding_mismatch" as const
+          }
+          if (row.relay_expires_at === null || row.relay_expires_at * 1000 <= nowMs) {
+            return "token_expired" as const
+          }
+          return "ok" as const
+        })
 
       const commitWaitingCapture: SignedNoticeStoreShape["commitWaitingCapture"] = (input) =>
         withNamespaceLock(
@@ -2474,6 +2692,8 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
         setOrdinaryEligible,
         deactivateRegistration,
         allocateSendSequence,
+        listSettlementRecipients,
+        recheckSettlementRecipientBeforeTransmit,
         commitWaitingCapture,
         latestWaitingCapture,
         readDecisions,

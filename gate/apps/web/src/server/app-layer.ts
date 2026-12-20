@@ -25,6 +25,7 @@ import {
 } from "./notify/notifier"
 import { PushSubscriptions } from "./notify/push-subscriptions"
 import { NoticeFence, SignedNoticeStore } from "./notify/signed-notice-store"
+import { SilentSettlementEmitter } from "./notify/silent-settlement"
 import { SecurityEventsFeed } from "./notify/security-events"
 import { PersonSettings } from "./person-settings"
 import { VapidKeys } from "./notify/vapid"
@@ -171,6 +172,7 @@ export const appLayer = <E, R>(config: Layer.Layer<WebConfig, E, R>, edges: AppE
     edges.ordinaryNotifyLocal ?? preferOuterOrDefault(OrdinaryNotifyLocalSeam, OrdinaryNotifyLocalSeam.layer),
   )
   return WorkflowScan.layer.pipe(
+    Layer.provideMerge(SilentSettlementEmitter.layer),
     Layer.provideMerge(Layer.merge(ApprovalNotices.layer, ProposalNotices.layer)),
     Layer.provideMerge(Notifier.layer),
     Layer.provideMerge(Layer.merge(ProxyReads.layer, fenceAndNotifySeam)),

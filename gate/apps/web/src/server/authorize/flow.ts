@@ -64,6 +64,7 @@ import { hasActiveApprovalReservation } from "../approvals/approvals"
 import { ApprovalSignals } from "../approvals/signals"
 import { AuthorizeAuthorityContext, authorizeAuthorityStillValidInTx } from "../approvals/start-over"
 import { Audit } from "../audit"
+import { SilentSettlementEmitter } from "../notify/silent-settlement"
 import { WebConfig } from "../config"
 import { bodyKey, retryKey } from "../crypto"
 import { readLocalMeta } from "../sessions"
@@ -267,7 +268,7 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
           return Option.some(deny(409, "changed", `${message}\n${askAgain}`, record.id))
         }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
       }
-      return yield* Effect.gen(function* () {
+      const consumedOutcome = yield* Effect.gen(function* () {
         const refusal = yield* allowRefusal(call, decision, credential, signal, capturedVersion, record.id)
         if (refusal !== undefined) return Option.some(refusal)
         const now = yield* Clock.currentTimeMillis
@@ -282,6 +283,23 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
         yield* commitFreeze
         return Option.some(allow("approval", credential, { approvalId: record.id }))
       }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
+      if (
+        Option.isSome(consumedOutcome) &&
+        consumedOutcome.value._tag === "Allow" &&
+        record.approvedAt !== null
+      ) {
+        const emitterOpt = yield* Effect.serviceOption(SilentSettlementEmitter)
+        if (Option.isSome(emitterOpt)) {
+          yield* emitterOpt.value.emitDecisions([
+            {
+              approval_id: record.id,
+              state: "approved",
+              decided_at_ms: String(Math.trunc(record.approvedAt)),
+            },
+          ])
+        }
+      }
+      return consumedOutcome
     })
 
   /**
