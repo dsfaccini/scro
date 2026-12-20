@@ -11,6 +11,8 @@ RUN BUILD=$(find go.mod cmd/scro-proxy internal -type f \
 RUN mkdir /data-empty
 
 FROM gcr.io/distroless/static-debian13:nonroot
+LABEL org.opencontainers.image.source="https://github.com/dsfaccini/scro" \
+      org.opencontainers.image.licenses="Apache-2.0"
 COPY --from=build /scro-proxy /scro-proxy
 COPY --from=build --chown=65532:65532 /data-empty /data
 EXPOSE 8080 8081 8082

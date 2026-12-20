@@ -1,18 +1,113 @@
 #!/usr/local/sbin/busybox sh
-# The scro VM's process 1 once the verified root is mounted (image/initrd/init): it keeps the proxy and gate
-# processes running, each as its own user, and serves the boot report on TCP 8090. It runs no other command, and
-# nothing in the image reaches a shell: there is no login, no getty, no sshd and no package manager.
+# The scro VM's process 1 once the verified root is mounted (image/initrd/init):
+#   - strictly reads and validates cloud metadata user_data (refuses to start on malformed settings;
+#     falls back to .invalid placeholders only when no metadata service responds, e.g. local QEMU test)
+#   - supervises scro-proxy, scro-gate, and (when configured) Caddy TLS and mTLS claim-relay
+#   - keeps all process logs root-only in /data/log (never on /dev/console, so setup_code never leaks)
+#   - serves the one-line boot report on TCP 8090
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 BB=/usr/local/sbin/busybox
 . /run/scro-boot
 RELEASE=$(cat /etc/scro-release)
 
 say() { echo "scro-init: $*" > /dev/console 2>/dev/null || true; }
+fail() {
+  say "FATAL: $*"
+  while true; do $BB sleep 3600; done
+}
 
-$BB mkdir -p /data/proxy /data/gate
+umask 077
+$BB mkdir -p /data/proxy /data/gate /data/caddy/data /data/caddy/config /data/relay /data/log
 $BB chown scro-proxy:scro-proxy /data/proxy
 $BB chown node:node /data/gate
-$BB chmod 0700 /data/proxy /data/gate
+$BB chmod 0700 /data/proxy /data/gate /data/caddy /data/caddy/data /data/caddy/config /data/relay /data/log
+
+# Rotate logs from the previous boot; keep root-only (0600 via umask 077, dir 0700).
+for name in proxy gate caddy claim-relay; do
+  [ -f "/data/log/$name.log" ] && $BB mv -f "/data/log/$name.log" "/data/log/$name.log.1"
+done
+
+# One HTTP/1.0 GET against link-local metadata using bash /dev/tcp (busybox wget crashes in this root).
+# Returns 0 on HTTP 200 (body written to $2), 1 on non-200 HTTP response, 2 on unreachable.
+meta_get() {
+  local path=$1 out=$2 hdr line code tmp
+  tmp="${out}.raw"
+  rm -f "$tmp" "$out"
+  if ! /usr/bin/timeout 3 /bin/bash -c '
+    set -e
+    exec 3<>"/dev/tcp/169.254.169.254/80"
+    printf "GET %s HTTP/1.0\r\nHost: 169.254.169.254\r\nConnection: close\r\n\r\n" "$1" >&3
+    cat <&3 > "$2"
+    exec 3<&-
+  ' _ "$path" "$tmp" 2>/dev/null; then
+    rm -f "$tmp"
+    return 2
+  fi
+  [ -s "$tmp" ] || { rm -f "$tmp"; return 2; }
+  IFS= read -r line < "$tmp" || { rm -f "$tmp"; return 2; }
+  code=$(printf '%s\n' "$line" | $BB awk '{print $2}')
+  if [ "$code" != "200" ]; then
+    rm -f "$tmp"
+    return 1
+  fi
+  $BB sed '1,/^\r\{0,1\}$/d' "$tmp" > "$out"
+  rm -f "$tmp"
+  return 0
+}
+
+# --- Hosted settings (non-secret) via metadata user_data ----------------------------------------------------
+USERDATA_FILE=/run/scro-userdata.json
+SETTINGS_ENV=/run/scro-settings.env
+SCRO_USERDATA_PRESENT=0
+VAULT_HOST=vault.scro.invalid
+UI_HOST=app.scro.invalid
+SCRO_PROXY_HOSTED_CLAIM=off
+SCRO_PROXY_HOSTED_CLAIM_SOCKET=off
+SCRO_PROXY_HOSTED_CLAIM_HASH=""
+SCRO_PROXY_HOSTED_CLAIM_OPERATION=""
+SCRO_PROXY_HOSTED_CLAIM_EXPIRES_AT=""
+SCRO_ROUTER_VPC_ADDRS=""
+SCRO_VPC_BIND_ADDR=""
+SCRO_CLAIM_RELAY_PORT=8443
+SCRO_HAS_CONTROL_PLANE_CA=0
+
+if [ ! -f "$USERDATA_FILE" ]; then
+  if meta_get /v1.json /run/scro-meta-probe.json; then
+    rm -f /run/scro-meta-probe.json
+    if ! meta_get /v1/user-data "$USERDATA_FILE"; then
+      fail "metadata service responded but /v1/user-data could not be read"
+    fi
+    $BB chmod 0600 "$USERDATA_FILE"
+  else
+    rc=$?
+    rm -f /run/scro-meta-probe.json
+    if [ "$rc" -eq 1 ]; then
+      fail "metadata service returned non-200 on /v1.json"
+    fi
+    say "no metadata service reachable; starting in .invalid placeholder mode"
+  fi
+fi
+
+if [ -f "$USERDATA_FILE" ]; then
+  if ! /usr/local/bin/scro-config parse-userdata "$USERDATA_FILE" > "$SETTINGS_ENV"; then
+    rm -f "$SETTINGS_ENV"
+    fail "invalid user_data settings"
+  fi
+  $BB chmod 0600 "$SETTINGS_ENV"
+  . "$SETTINGS_ENV"
+  VAULT_HOST="$SCRO_VAULT_HOST"
+  UI_HOST="$SCRO_UI_HOST"
+  if [ "$SCRO_HAS_CONTROL_PLANE_CA" = "1" ]; then
+    /usr/local/bin/scro-config write-ca "$USERDATA_FILE" /data/relay/client-ca.pem \
+      || fail "cannot write control_plane_ca_pem"
+    $BB chmod 0600 /data/relay/client-ca.pem
+  fi
+  if [ -n "$SCRO_ROUTER_VPC_ADDRS" ]; then
+    /usr/local/bin/scro-config render-caddyfile "$USERDATA_FILE" /run/Caddyfile \
+      || fail "cannot render Caddyfile"
+    $BB chmod 0600 /run/Caddyfile
+  fi
+fi
 
 # The seam secret the proxy and gate share, made once per tenant and kept on the data partition.
 if [ ! -s /data/seam-secret ]; then
@@ -24,25 +119,41 @@ fi
 $BB chmod 0400 /data/seam-secret
 SEAM=$(cat /data/seam-secret)
 
-# Hosted settings are not secret. Until the control plane passes them, the names are
-# placeholders under .invalid, so the processes start but serve no real host.
-VAULT_HOST=vault.scro.invalid
-UI_HOST=app.scro.invalid
-
 run_proxy() {
-  env -i PATH="$PATH" GOMEMLIMIT=96MiB \
-    SCRO_PROXY_DATA_DIR=/data/proxy \
-    SCRO_PROXY_GATES_FILE=/etc/scro/proxy-gate.env \
-    SCRO_PROXY_VAULT_ORIGIN="https://$VAULT_HOST" \
-    SCRO_PROXY_UI_ORIGIN="https://$UI_HOST" \
-    SCRO_PROXY_VAULT_PLAINTEXT=private-network \
-    SCRO_PROXY_VAULT_TRUSTED_PROXY=127.0.0.1 \
-    SCRO_PROXY_FETCH_ADDR=127.0.0.1:8082 \
-    SCRO_PROXY_SELF_ADDRS="$ip" \
-    SCRO_PROXY_GATE_URL=http://127.0.0.1:3000 \
-    SCRO_PROXY_SEAM_SECRET="$SEAM" \
-    SCRO_PROXY_AGENT_HOST=scro.agent \
-    $BB start-stop-daemon -S -c scro-proxy:scro-proxy -x /usr/local/bin/scro-proxy -- serve
+  if [ "$SCRO_USERDATA_PRESENT" = "1" ]; then
+    env -i PATH="$PATH" GOMEMLIMIT=96MiB \
+      SCRO_PROXY_DATA_DIR=/data/proxy \
+      SCRO_PROXY_GATES_FILE=/etc/scro/proxy-gate.env \
+      SCRO_PROXY_VAULT_ORIGIN="https://$VAULT_HOST" \
+      SCRO_PROXY_UI_ORIGIN="https://$UI_HOST" \
+      SCRO_PROXY_VAULT_PLAINTEXT=private-network \
+      SCRO_PROXY_VAULT_TRUSTED_PROXY=127.0.0.1 \
+      SCRO_PROXY_FETCH_ADDR=127.0.0.1:8082 \
+      SCRO_PROXY_SELF_ADDRS="$ip" \
+      SCRO_PROXY_GATE_URL=http://127.0.0.1:3000 \
+      SCRO_PROXY_SEAM_SECRET="$SEAM" \
+      SCRO_PROXY_AGENT_HOST=scro.agent \
+      SCRO_PROXY_HOSTED_CLAIM="$SCRO_PROXY_HOSTED_CLAIM" \
+      SCRO_PROXY_HOSTED_CLAIM_HASH="$SCRO_PROXY_HOSTED_CLAIM_HASH" \
+      SCRO_PROXY_HOSTED_CLAIM_OPERATION="$SCRO_PROXY_HOSTED_CLAIM_OPERATION" \
+      SCRO_PROXY_HOSTED_CLAIM_EXPIRES_AT="$SCRO_PROXY_HOSTED_CLAIM_EXPIRES_AT" \
+      SCRO_PROXY_HOSTED_CLAIM_SOCKET="$SCRO_PROXY_HOSTED_CLAIM_SOCKET" \
+      $BB start-stop-daemon -S -c scro-proxy:scro-proxy -x /usr/local/bin/scro-proxy -- serve
+  else
+    env -i PATH="$PATH" GOMEMLIMIT=96MiB \
+      SCRO_PROXY_DATA_DIR=/data/proxy \
+      SCRO_PROXY_GATES_FILE=/etc/scro/proxy-gate.env \
+      SCRO_PROXY_VAULT_ORIGIN="https://$VAULT_HOST" \
+      SCRO_PROXY_UI_ORIGIN="https://$UI_HOST" \
+      SCRO_PROXY_VAULT_PLAINTEXT=private-network \
+      SCRO_PROXY_VAULT_TRUSTED_PROXY=127.0.0.1 \
+      SCRO_PROXY_FETCH_ADDR=127.0.0.1:8082 \
+      SCRO_PROXY_SELF_ADDRS="$ip" \
+      SCRO_PROXY_GATE_URL=http://127.0.0.1:3000 \
+      SCRO_PROXY_SEAM_SECRET="$SEAM" \
+      SCRO_PROXY_AGENT_HOST=scro.agent \
+      $BB start-stop-daemon -S -c scro-proxy:scro-proxy -x /usr/local/bin/scro-proxy -- serve
+  fi
 }
 
 run_gate() {
@@ -57,17 +168,24 @@ run_gate() {
     $BB start-stop-daemon -S -c node:node -x /usr/local/bin/node -- node_modules/srvx/bin/srvx.mjs --prod dist/server/server.js
 }
 
-# Each process's output goes to its own log on the data partition, readable by root only, never to the serial
-# console: the console is readable from outside the guest, on a cloud server by anyone with the provider account,
-# and the proxy logs its first-boot setup code. The previous boot's log is kept as .1.
-umask 077
-$BB mkdir -p /data/log
-$BB chmod 0700 /data/log
-for name in proxy gate; do
-  [ -f "/data/log/$name.log" ] && $BB mv -f "/data/log/$name.log" "/data/log/$name.log.1"
-done
+run_caddy() {
+  env -i PATH="$PATH" \
+    XDG_DATA_HOME=/data/caddy/data \
+    XDG_CONFIG_HOME=/data/caddy/config \
+    /usr/local/bin/caddy run --config /run/Caddyfile --adapter caddyfile
+}
 
-# Restarts a process that exits, at most every 5 s.
+run_claim_relay() {
+  env -i PATH="$PATH" \
+    /usr/local/bin/claim-relay \
+      --listen "${SCRO_VPC_BIND_ADDR}:${SCRO_CLAIM_RELAY_PORT}" \
+      --socket /data/proxy/claim.sock \
+      --client-ca /data/relay/client-ca.pem \
+      --cert /data/relay/server.crt \
+      --key /data/relay/server.key
+}
+
+# Restarts a process that exits, at most every 5 s. Output strictly to /data/log/<name>.log (0600).
 supervise() {
   while true; do
     "$1" >> "/data/log/$2.log" 2>&1
@@ -78,6 +196,14 @@ supervise() {
 
 supervise run_proxy proxy &
 supervise run_gate gate &
+
+if [ -f /run/Caddyfile ]; then
+  supervise run_caddy caddy &
+fi
+
+if [ -n "$SCRO_VPC_BIND_ADDR" ] && [ -s /data/relay/client-ca.pem ] && [ -s /data/relay/server.crt ] && [ -s /data/relay/server.key ]; then
+  supervise run_claim_relay claim-relay &
+fi
 
 # The boot report: one line, read by image/test/boot.sh and by a boot check on a cloud server. It holds no secret.
 cat > /run/boot-report.sh <<EOF
