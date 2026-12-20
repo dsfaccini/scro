@@ -265,7 +265,18 @@ export const posts: Post[] = [];
 // llms*.txt bundles; the footer of every docs page links them, and llms.txt
 // lists them. Under `astro dev` they stay at /docs/<slug>/, so the footer's
 // links 404 there.
-export const legalPages: Page[] = [];
+export const legalPages: Page[] = [
+	{
+		source: 'docs/legal/terms.md',
+		slug: 'terms',
+		description: 'Terms of Use for scro, its website, its software, its iOS app, its subscription and the push relay.',
+	},
+	{
+		source: 'docs/legal/privacy.md',
+		slug: 'privacy',
+		description: 'Privacy Policy for scro, its website, its software, its iOS app and the push relay.',
+	},
+];
 
 export const publishedPages: Page[] = [...pages, ...posts, ...legalPages];
 
