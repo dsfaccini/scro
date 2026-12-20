@@ -24,6 +24,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/admin"
 	"github.com/dsfaccini/scro/proxy/internal/audit"
 	"github.com/dsfaccini/scro/proxy/internal/config"
+	"github.com/dsfaccini/scro/proxy/internal/devices"
 	"github.com/dsfaccini/scro/proxy/internal/server"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
@@ -634,4 +635,88 @@ func TestReviewDemoLeavesTheTestkitOffer(t *testing.T) {
 	if got := e.passkeyKinds(); len(got) != 1 {
 		t.Fatalf("status kinds = %v", got)
 	}
+}
+
+// TestReviewDemoAdmitAndCloseAdvanceStagedR21Fence: on an R21 staged vault
+// with an external witness Fence, review-demo auto-admission and its failure
+// close-offer commit must both advance fence.json atomically instead of
+// diverging and fencing/locking the vault.
+func TestReviewDemoAdmitAndCloseAdvanceStagedR21Fence(t *testing.T) {
+	t.Run("admit advances staged fence and stays unlocked", func(t *testing.T) {
+		e, owner, key := stagedNativeOfferEnv(t)
+		front := e.nativeOfferEnv()
+		front.unlock(owner, 3600)
+		if err := e.h.AcceptAppOffersForReviewDemo(rpID, rpID, e.v.SealAppVaultKeyForReviewDemo); err != nil {
+			t.Fatal(err)
+		}
+		before := offerFence(t, e)
+		if before.EnforcementMode != devices.ModeStaged || before.EnforcementGeneration != "0" {
+			t.Fatalf("before fence = %s gen %s, want staged gen 0", before.EnforcementMode, before.EnforcementGeneration)
+		}
+
+		statusKey := bytes.Repeat([]byte{0x71}, sha256.Size)
+		offer, _ := front.nativeOffer(statusKey, key)
+		code, reply := front.possess(offer.id, offer.p.cred, offer.challenge)
+		if code != http.StatusOK {
+			t.Fatalf("possession: %d %v", code, reply)
+		}
+
+		after := offerFence(t, e)
+		if after.EnforcementMode != devices.ModeStaged || after.EnforcementGeneration != "0" {
+			t.Fatalf("after fence = %s gen %s, want staged gen 0", after.EnforcementMode, after.EnforcementGeneration)
+		}
+		if after.WitnessHash == before.WitnessHash || after.FenceSeq == before.FenceSeq {
+			t.Fatalf("fence did not advance: seq %s -> %s", before.FenceSeq, after.FenceSeq)
+		}
+		if !slices.Contains(after.ActivePasskeyIDs, b64(offer.p.cred.ID)) {
+			t.Fatalf("active_passkey_ids = %v, want admitted app passkey %s", after.ActivePasskeyIDs, b64(offer.p.cred.ID))
+		}
+		if e.v.State() != vault.Unlocked {
+			t.Fatalf("vault state = %v, want unlocked", e.v.State())
+		}
+		health := e.doJSON(http.MethodGet, "/v1/health", nil, nil)
+		if health.Code != http.StatusOK {
+			t.Fatalf("health: %d %s", health.Code, health.Body.String())
+		}
+		var hBody map[string]any
+		if err := json.Unmarshal(health.Body.Bytes(), &hBody); err != nil {
+			t.Fatal(err)
+		}
+		if hBody["mode"] != devices.ModeStaged || hBody["fence_witness_hash"] != after.WitnessHash {
+			t.Fatalf("health = %v, want staged with witness %s", hBody, after.WitnessHash)
+		}
+		front.nativeOfferStatus(offer, statusKey, map[string]any{"state": "admitted"})
+	})
+
+	t.Run("failed admit close-offer advances staged fence without fencing", func(t *testing.T) {
+		e, owner, key := stagedNativeOfferEnv(t)
+		front := e.nativeOfferEnv()
+		front.unlock(owner, 3600)
+		boom := errors.New("injected seal failure")
+		if err := e.h.AcceptAppOffersForReviewDemo(rpID, rpID, func(_, _ []byte) ([]byte, error) { return nil, boom }); err != nil {
+			t.Fatal(err)
+		}
+		before := offerFence(t, e)
+		statusKey := bytes.Repeat([]byte{0x72}, sha256.Size)
+		offer, _ := front.nativeOffer(statusKey, key)
+		code, _ := front.possess(offer.id, offer.p.cred, offer.challenge)
+		if code == http.StatusOK {
+			t.Fatal("expected possession/admit to fail on seal error")
+		}
+		after := offerFence(t, e)
+		if after.EnforcementMode != devices.ModeStaged || after.WitnessHash == before.WitnessHash {
+			t.Fatalf("after failed admit fence = %s seq %s, want advanced staged fence", after.EnforcementMode, after.FenceSeq)
+		}
+		if e.v.State() != vault.Unlocked {
+			t.Fatalf("vault state = %v, want unlocked", e.v.State())
+		}
+		health := e.doJSON(http.MethodGet, "/v1/health", nil, nil)
+		var hBody map[string]any
+		if err := json.Unmarshal(health.Body.Bytes(), &hBody); err != nil {
+			t.Fatal(err)
+		}
+		if hBody["mode"] != devices.ModeStaged || hBody["fence_witness_hash"] != after.WitnessHash {
+			t.Fatalf("health after failed admit = %v, want staged with witness %s", hBody, after.WitnessHash)
+		}
+	})
 }
