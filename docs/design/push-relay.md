@@ -3,7 +3,9 @@
 The wire formats the push relay, the gate process and the native app share.
 [The native app design](native-app.md#5-notifications) describes how they
 send notices and what the relay learns. The relay implements sections 1, 2,
-4 and 5. The gate process implements sections 3 and 6 and sends to `/v1/send`.
+4 and 5. The gate process implements sections 3 and 6 and sends to `/v1/send`;
+the relay also exposes `/v1/send-background` for the planned silent background
+update (`native-app.md` §5.2).
 
 Three parties:
 
@@ -29,7 +31,7 @@ padding.
   registration (C538).
 
 A token that does not open, or whose expiry has passed, is `expired` to
-`/v1/send`.
+`/v1/send` and `/v1/send-background`.
 
 ## 2. `POST /v1/register` (app to relay)
 
@@ -170,9 +172,40 @@ device and classifies the reply as `other`. A registration that replaced
 the relay token during a send keeps the device when that send returns
 `410` `unregistered`.
 
+### `POST /v1/send-background` (silent background update)
+
+Request, `Content-Type: application/json`, at most 8 KiB, strictly decoded:
+
+```json
+{
+  "relay_token": "…",
+  "notice": "<sealed notice>",
+  "ttl": 3600
+}
+```
+
+- Only the exact-case fields `relay_token`, `notice` and `ttl` are accepted,
+  each once, with string values for `relay_token` and `notice` and an integer
+  value for `ttl`. Any unknown, presentation, `level` or collapse field,
+  duplicate key, case variant or trailing data answers `400` `bad_request`.
+- `notice` follows the same canonical base64url and 81-byte (65-byte `enc` +
+  16-byte GCM tag) to 2,800-byte decoded bounds as `/v1/send`. `ttl` is 0 to
+  86,400 seconds.
+- Token opening, environment routing (`production` or `development`),
+  `apns-topic`, `apns-expiration`, provider JWT signing and responses (`200`,
+  `400`, `403`, `410`, `429`, `502`) match `/v1/send`.
+- `/v1/send` and `/v1/send-background` share one aggregate per-device rate
+  limit (30 at once, one more every 2 s).
+
+The relay posts to APNs with `apns-push-type: background`, `apns-priority: 5`,
+no `apns-collapse-id`, and the body
+`{"aps":{"content-available":1},"n":"<sealed notice>"}`. It emits no `alert`,
+`sound`, `badge`, `mutable-content` or `interruption-level`. Caller headers
+cannot override any APNs header.
+
 ## 5. The relay itself
 
-- `GET /health` answers `200`. No other route. Not `/healthz`: Cloud Run
+- `GET /health` answers `200`. No other health route. Not `/healthz`: Cloud Run
   keeps some paths ending in `z` from the relay (`push-relay/README.md`,
   "Run").
 - Each instance keeps its rate limits in memory, keyed by a hash of the
@@ -191,8 +224,9 @@ the relay token during a send keeps the device when that send returns
   Counts contain no device token, relay token, proof, address or notice
   (C538). The outcomes of `/v1/register` are `ok`,
   `bad_request`, `proof`, `rate_limited` and `panic`; those of `/v1/send`
-  are `sent`, `bad_request`, `expired`, `unregistered`, `rate_limited`,
-  `apns_error` and `panic`.
+  (`send`) and `/v1/send-background` (`send_background`) are `sent`,
+  `bad_request`, `expired`, `unregistered`, `rate_limited`, `apns_error` and
+  `panic`.
 - A handler that panics counts `panic`, and net/http drops its connection.
   net/http's own error messages name the client's address, so the relay
   drops them.

@@ -72,15 +72,17 @@ func newAPNsTransport(tlsConfig *tls.Config) *http.Transport {
 // interruption level with APNs transport priority 10 until the notification
 // service extension verifies and replaces it on-device.
 const (
-	apnsAlertTitle        = "scro"
-	apnsAlertBody         = "Open scro"
-	apnsInterruptionLevel = "active"
-	apnsSound             = "default"
-	apnsPushType          = "alert"
-	apnsTransportPriority = "10"
+	apnsAlertTitle         = "scro"
+	apnsAlertBody          = "Open scro"
+	apnsInterruptionLevel  = "active"
+	apnsSound              = "default"
+	apnsPushType           = "alert"
+	apnsTransportPriority  = "10"
+	apnsBackgroundPushType = "background"
+	apnsBackgroundPriority = "5"
 )
 
-// apnsPayload is the body sent to APNs. Its field order is push-relay.md §4's.
+// apnsPayload is the alert body sent to APNs. Its field order is push-relay.md §4's.
 type apnsPayload struct {
 	APS struct {
 		Alert struct {
@@ -94,8 +96,18 @@ type apnsPayload struct {
 	Notice string `json:"n"`
 }
 
-// send posts a sealed notice to the device and maps APNs's answer. On
-// failure it returns the APNs reason, or "apns_unreachable" when no answer came.
+// apnsBackgroundPayload is the silent background body sent to APNs. It carries
+// only content-available: 1 in aps and the opaque sealed notice frame.
+type apnsBackgroundPayload struct {
+	APS struct {
+		ContentAvailable int `json:"content-available"`
+	} `json:"aps"`
+	Notice string `json:"n"`
+}
+
+// send posts a generic Active alert carrying a sealed notice to the device and
+// maps APNs's answer. On failure it returns the APNs reason, or
+// "apns_unreachable" when no answer came.
 func (c *apnsClient) send(ctx context.Context, now time.Time, claims tokenClaims, notice string, ttl int64) (apnsOutcome, string) {
 	var p apnsPayload
 	p.APS.Alert.Title = apnsAlertTitle
@@ -108,6 +120,24 @@ func (c *apnsClient) send(ctx context.Context, now time.Time, claims tokenClaims
 	if err != nil {
 		return apnsFailed, "unknown"
 	}
+	return c.post(ctx, now, claims, apnsPushType, apnsTransportPriority, ttl, body)
+}
+
+// sendBackground posts a silent background push carrying only
+// aps.content-available: 1 and the opaque sealed notice frame. It never sets
+// alert, sound, badge, interruption-level or apns-collapse-id.
+func (c *apnsClient) sendBackground(ctx context.Context, now time.Time, claims tokenClaims, notice string, ttl int64) (apnsOutcome, string) {
+	var p apnsBackgroundPayload
+	p.APS.ContentAvailable = 1
+	p.Notice = notice
+	body, err := json.Marshal(p)
+	if err != nil {
+		return apnsFailed, "unknown"
+	}
+	return c.post(ctx, now, claims, apnsBackgroundPushType, apnsBackgroundPriority, ttl, body)
+}
+
+func (c *apnsClient) post(ctx context.Context, now time.Time, claims tokenClaims, pushType, priority string, ttl int64, body []byte) (apnsOutcome, string) {
 	jwt, err := c.bearer(now)
 	if err != nil {
 		return apnsFailed, "unknown"
@@ -122,8 +152,8 @@ func (c *apnsClient) send(ctx context.Context, now time.Time, claims tokenClaims
 	}
 	req.Header.Set("authorization", "bearer "+jwt)
 	req.Header.Set("apns-topic", c.topic)
-	req.Header.Set("apns-push-type", apnsPushType)
-	req.Header.Set("apns-priority", apnsTransportPriority)
+	req.Header.Set("apns-push-type", pushType)
+	req.Header.Set("apns-priority", priority)
 	req.Header.Set("apns-expiration", expiration)
 	req.Header.Set("content-type", "application/json")
 

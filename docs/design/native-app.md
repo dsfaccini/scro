@@ -396,9 +396,12 @@ The app, gate process and relay use the [push relay protocol](push-relay.md).
   ([WWDC21][ap-wwdc21], sourced); any future change to the extension's
   interruption level belongs to the app's presentation design. Critical alerts
   need an approved entitlement ([critical][ap-crit], sourced); not asked for.
-- **Removing stale notices.** The planned background push for a decision
-  elsewhere removes the notice and sets the badge (C193 (4)). A silent push cannot
-  be modified by the extension ([extension][ap-nse], sourced), so the app
+- **Removing stale notices.** The planned silent background update for a
+  decision elsewhere removes the notice and sets the badge (C193 (4)). The relay
+  provides `POST /v1/send-background` (`push-relay.md` §4), which emits only
+  `aps.content-available: 1` and the opaque frame at `apns-priority: 5` and
+  shares the per-device send limit with `/v1/send`. A silent background update
+  cannot be modified by the extension ([extension][ap-nse], sourced), so the app
   itself handles it. iOS limits background pushes ([background
   updates][ap-bg], unverified), so a stale notice can stay until the app
   opens.
@@ -409,7 +412,7 @@ The app, gate process and relay use the [push relay protocol](push-relay.md).
 
 | The relay sees | It never sees |
 |---|---|
-| The device token, each notice's time, ciphertext size and `level`, the sender's address, and the proof at registration | The text, the vault host, an approval id, a machine name |
+| The device token, each notice's time, ciphertext size, route (`/v1/send` or `/v1/send-background`), `level` (alert sends only), the sender's address, and the proof at registration | The text, the vault host, an approval id, a machine name |
 
 A relay token authorizes delivery to one device. HPKE Base encrypts to that
 device and supplies no sender authentication. The paired vault supplies the

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/x509"
@@ -104,6 +105,7 @@ func (r *relay) routes() http.Handler {
 	})
 	mux.HandleFunc("POST /v1/register", recovered(r.register, r.stats.countRegister))
 	mux.HandleFunc("POST /v1/send", recovered(r.send, r.stats.countSend))
+	mux.HandleFunc("POST /v1/send-background", recovered(r.sendBackground, r.stats.countSendBackground))
 	return mux
 }
 
@@ -319,18 +321,144 @@ func (r *relay) send(w http.ResponseWriter, req *http.Request) {
 	// Accepted request levels stay validated above for caller compatibility,
 	// while the relay fixes the emitted APNs alert to Active interruption level.
 	outcome, reason := r.apns.send(ctx, now, claims, body.Notice, *body.TTL)
+	r.writeSendOutcome(w, r.stats.countSend, outcome, reason)
+}
+
+type backgroundSendRequest struct {
+	RelayToken string
+	Notice     string
+	TTL        *int64
+}
+
+// decodeBackgroundSendRequest strictly decodes a POST /v1/send-background body:
+// a single JSON object containing only exact-case relay_token, notice and ttl
+// keys, no duplicate keys, no trailing data, string values for relay_token and
+// notice, and an integer value for ttl.
+func decodeBackgroundSendRequest(data []byte) (backgroundSendRequest, string) {
+	var body backgroundSendRequest
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return body, "The body is not a JSON object of the background send request's shape."
+	}
+	seen := make(map[string]bool, 3)
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return body, "The body is not a JSON object of the background send request's shape."
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return body, "The body is not a JSON object of the background send request's shape."
+		}
+		if seen[key] {
+			return body, "Duplicate field " + key + "."
+		}
+		seen[key] = true
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return body, "The body is not a JSON object of the background send request's shape."
+		}
+		raw = bytes.TrimSpace(raw)
+		switch key {
+		case "relay_token":
+			if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &body.RelayToken) != nil {
+				return body, "relay_token must be a string."
+			}
+		case "notice":
+			if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &body.Notice) != nil {
+				return body, "notice must be a string."
+			}
+		case "ttl":
+			if len(raw) == 0 || (raw[0] != '-' && (raw[0] < '0' || raw[0] > '9')) || bytes.ContainsAny(raw, ".eE") {
+				return body, "ttl must be an integer number of seconds from 0 to 86400."
+			}
+			v, err := strconv.ParseInt(string(raw), 10, 64)
+			if err != nil {
+				return body, "ttl must be an integer number of seconds from 0 to 86400."
+			}
+			body.TTL = &v
+		default:
+			return body, "Only relay_token, notice and ttl are allowed."
+		}
+	}
+	tok, err = dec.Token()
+	if err != nil || tok != json.Delim('}') {
+		return body, "The body is not a JSON object of the background send request's shape."
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return body, "The body is not a JSON object of the background send request's shape."
+	}
+	return body, ""
+}
+
+// sendBackground answers POST /v1/send-background (push-relay.md §4): it emits
+// only aps.content-available: 1 and the opaque frame at apns-priority: 5,
+// sharing token verification, payload bounds and sendLimit with /v1/send.
+func (r *relay) sendBackground(w http.ResponseWriter, req *http.Request) {
+	now := r.now()
+	bad := func(message string) {
+		r.stats.countSendBackground("bad_request")
+		badRequest(w, message)
+	}
+	data, message := readJSON(w, req, sendBodyLimit)
+	if message != "" {
+		bad(message)
+		return
+	}
+	body, message := decodeBackgroundSendRequest(data)
+	if message != "" {
+		bad(message)
+		return
+	}
+	notice, err := decodeCanonical(body.Notice)
+	switch {
+	case body.RelayToken == "":
+		bad("relay_token is missing.")
+		return
+	case err != nil || len(notice) < minNoticeBytes:
+		bad("notice must be a sealed notice, base64url without padding.")
+		return
+	case len(notice) > maxNoticeBytes:
+		bad("notice is longer than 2,800 bytes before base64url.")
+		return
+	case body.TTL == nil || *body.TTL < 0 || *body.TTL > maxTTL:
+		bad("ttl must be seconds from 0 to 86400.")
+		return
+	}
+
+	claims, err := r.tokens.open(body.RelayToken, now)
+	if err != nil {
+		r.stats.countSendBackground("expired")
+		respond(w, http.StatusForbidden, answer{Error: "expired", Message: "The relay token does not open or its expiry has passed. The app registers again at its next launch."})
+		return
+	}
+	// Shared aggregate per-device limit across alert and background endpoints.
+	if ok, retryAfter := r.sendLimit.allow(claims.DeviceToken, now); !ok {
+		r.stats.countSendBackground("rate_limited")
+		rateLimited(w, retryAfter)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(req.Context(), apnsTimeout)
+	defer cancel()
+	outcome, reason := r.apns.sendBackground(ctx, now, claims, body.Notice, *body.TTL)
+	r.writeSendOutcome(w, r.stats.countSendBackground, outcome, reason)
+}
+
+func (r *relay) writeSendOutcome(w http.ResponseWriter, count func(string), outcome apnsOutcome, reason string) {
 	if reason != "" {
 		r.stats.countAPNsReason(reason)
 	}
 	switch outcome {
 	case apnsSent:
-		r.stats.countSend("sent")
+		count("sent")
 		respond(w, http.StatusOK, answer{Status: "sent"})
 	case apnsUnregistered:
-		r.stats.countSend("unregistered")
+		count("unregistered")
 		respond(w, http.StatusGone, answer{Error: "unregistered"})
 	default:
-		r.stats.countSend("apns_error")
+		count("apns_error")
 		respond(w, http.StatusBadGateway, answer{Error: "apns", Reason: reason})
 	}
 }

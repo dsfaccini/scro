@@ -414,3 +414,16 @@ func sendBody(t *testing.T, relayToken, notice, level string, ttl int64) string 
 	}
 	return string(b)
 }
+
+func backgroundSendBody(t *testing.T, relayToken, notice string, ttl int64) string {
+	t.Helper()
+	b, err := json.Marshal(struct {
+		RelayToken string `json:"relay_token"`
+		Notice     string `json:"notice"`
+		TTL        int64  `json:"ttl"`
+	}{relayToken, notice, ttl})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
