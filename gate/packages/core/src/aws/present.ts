@@ -1,0 +1,317 @@
+/**
+ * The AWS gate's presenter (`gate/docs/design/aws-gate.md` §4, "What each
+ * approval shows"; 5b step 8): labels and order for what the vault page
+ * shows of an AWS approval and grant choice, as JSON Pointers into the
+ * signed intent, under render model version 1. The page shows every leaf no
+ * item names under "Also signed", so the vault page needs no AWS code.
+ *
+ * Also the grant offer (§6, "What the vault page shows") and the approval's
+ * unsigned context: each finding as a `danger` line, the line that says the
+ * agent was not held, why no grant is offered, and the offered action's
+ * loophole warning.
+ */
+import { Result } from "effect"
+import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
+import { canonicalJson } from "../intent"
+import { unshownContext, unshownItem } from "../unshown"
+import {
+  approvalTitle,
+  boundText,
+  type ContextLine,
+  contextLine,
+  type GrantOffer,
+  grantLoopholeContext,
+  operationWords,
+  pointerToken,
+  renderBounds,
+  requestBodyItem,
+  type Tone,
+  type ViewItem,
+  type ViewSection,
+} from "../render-model"
+import { awsActionNames, awsActions } from "./actions"
+import type { AwsTargetKind } from "./classify"
+import type { AwsResolver } from "./lookup"
+import type { AwsPolicyEdit } from "./proposal"
+import { type AwsGrant, type AwsGrantScope, awsGrantScopeOf, awsGrantWidthIssue, type AwsGrantWidth, AwsGrantWidth as AwsGrantWidthSchema, offeredAwsGrantWidths } from "./grant"
+import { type AwsIntent, type AwsIntentAction, type AwsIntentCredential, awsIntentCallAction } from "./intent"
+import { awsPolicyChange } from "./policy-diff"
+import { type AwsCallAction, type AwsPolicy, type AwsRule, type AwsTargetKey, awsGrantCapFor, awsTargetKinds } from "./policy"
+import type { AwsSignedAction } from "./recheck"
+
+/** The types the AWS gate module is built on: its lookups go through `AwsResolver` (§8). */
+export interface AwsGateTypes extends GateTypes {
+  readonly targetKey: AwsTargetKey
+  readonly classified: AwsCallAction
+  readonly signed: AwsSignedAction
+  readonly rule: AwsRule
+  readonly policy: AwsPolicy
+  readonly credential: AwsIntentCredential
+  readonly intent: AwsIntent
+  readonly grantScope: AwsGrantScope
+  readonly grant: AwsGrant
+  readonly edit: AwsPolicyEdit
+  readonly lookups: AwsResolver
+}
+
+const label = (text: string) => boundText(text, renderBounds.label)
+
+/** What the page calls each target kind. */
+export const awsTargetLabels: Readonly<Record<AwsTargetKind, string>> = {
+  bucket: "Bucket",
+  command: "Command",
+  destination: "Destination",
+  document: "SSM document",
+  group: "IAM group",
+  guardrail: "Guardrail",
+  instance: "Instance",
+  job: "Job",
+  key: "Object key",
+  logGroup: "Log group",
+  model: "Model",
+  parameter: "Parameter",
+  policy: "IAM policy",
+  provider: "Identity provider",
+  role: "IAM role",
+  secret: "Secret",
+  setting: "Service setting",
+  user: "IAM user",
+  window: "Maintenance window",
+}
+
+/** Each member of an action's facts, as the hero shows it; `selectorKinds` shows each kind. */
+const actionFactLabels: Readonly<Record<keyof AwsIntentAction["facts"], string>> = {
+  createsOnly: "Creates only (If-None-Match: *)",
+  unplacedRole: "Passed role scro cannot read, at",
+  bypassesGovernance: "Bypasses governance retention",
+  decrypts: "Decrypts (WithDecryption)",
+  versionId: "Version",
+  versionStage: "Version stage",
+  recursive: "Every level under the path (Recursive)",
+  parameterFilters: "Parameter filter",
+  parameterVersion: "Parameter version or label",
+  selectorKinds: "Also picked by a selector, unnamed",
+}
+
+const scalarFacts = ["createsOnly", "unplacedRole", "bypassesGovernance", "decrypts", "versionId", "versionStage", "recursive", "parameterVersion"] as const
+
+const targetItems = (base: string, targets: AwsIntentAction["targets"], prefix: string): ReadonlyArray<ViewItem> =>
+  awsTargetKinds.flatMap((kind): ReadonlyArray<ViewItem> => {
+    const target = targets[kind]
+    if (target === undefined) return []
+    const at = `${base}/${pointerToken(kind)}`
+    const name = awsTargetLabels[kind]
+    return [
+      { ref: `${at}/name`, label: label(`${prefix}${name}`), style: "agent" },
+      ...(target.arn === undefined ? [] : [{ ref: `${at}/arn`, label: label(`${prefix}${name} ARN`), style: "agent" } satisfies ViewItem]),
+      ...(target.account === undefined ? [] : [{ ref: `${at}/account`, label: label(`${prefix}${name} account`), style: "code" } satisfies ViewItem]),
+      { ref: `${at}/region`, label: label(`${prefix}${name} region`), style: "code" },
+    ]
+  })
+
+/** An action's facts at `base`, as an intent signs them and a grant keeps them. */
+const actionFactItems = (base: string, facts: AwsIntentAction["facts"], prefix: string): ReadonlyArray<ViewItem> => [
+  ...scalarFacts.flatMap((key): ReadonlyArray<ViewItem> =>
+    facts[key] === undefined ? [] : [{ ref: `${base}/${key}`, label: label(`${prefix}${actionFactLabels[key]}`), style: "code" }],
+  ),
+  ...(facts.parameterFilters ?? []).map(
+    (_, j): ViewItem => ({ ref: `${base}/parameterFilters/${j}`, label: label(`${prefix}${actionFactLabels.parameterFilters}`), style: "code" }),
+  ),
+  ...(facts.selectorKinds ?? []).map(
+    (_, j): ViewItem => ({ ref: `${base}/selectorKinds/${j}`, label: label(`${prefix}${actionFactLabels.selectorKinds}`), style: "code" }),
+  ),
+]
+
+/** The action at `/actions/{i}`: its name, operation, mode, targets and facts. */
+const actionItems = (i: number, action: AwsIntentAction, prefix: string): ReadonlyArray<ViewItem> => [
+  { ref: `/actions/${i}/action`, label: label(`${prefix}Action`), style: "code" },
+  ...(action.operation === undefined ? [] : [{ ref: `/actions/${i}/operation`, label: label(`${prefix}Operation`), style: "code" } satisfies ViewItem]),
+  { ref: `/actions/${i}/mode`, label: label(`${prefix}Mode`), style: "code" },
+  ...targetItems(`/actions/${i}/targets`, action.targets, prefix),
+  ...actionFactItems(`/actions/${i}/facts`, action.facts, prefix),
+]
+
+const factItems = (intent: AwsIntent, keep: (key: string) => boolean): ReadonlyArray<ViewItem> =>
+  intent.facts.flatMap((f, i): ReadonlyArray<ViewItem> =>
+    keep(f.key) ? [{ ref: `/facts/${i}/value`, label: label(f.label), style: f.key.startsWith("member:") || f.key.startsWith("document:") ? "agent" : f.code ? "code" : "plain" }] : [],
+  )
+
+/** Keeps sections within the item bound, in order: what does not fit shows under "Also signed". */
+const withinBounds = (sections: ReadonlyArray<ViewSection>): ReadonlyArray<ViewSection> => {
+  let budget = renderBounds.items
+  const kept: Array<ViewSection> = []
+  for (const section of sections.slice(0, renderBounds.sections)) {
+    const items = section.items.slice(0, budget)
+    budget -= items.length
+    if (items.length > 0) kept.push({ title: section.title, items })
+  }
+  return kept
+}
+
+const isFinding = (key: string) => key.startsWith("finding:") || key.startsWith("loophole:")
+const isCarried = (key: string) => key.startsWith("member:") || key.startsWith("document:") || key.startsWith("secret:")
+
+/**
+ * The approval's view (§4), titled with the SDK operation in operation words:
+ * the action that needs approval, its targets and account, the operation,
+ * its IAM actions, the region and the credential;
+ * what scro found, with the loophole warnings a finding triggers; the policy
+ * documents; what the request carries, secret members by byte length only;
+ * the other actions; the request, with the agent's `user-agent` and the
+ * body HMAC.
+ */
+const approval = (intent: AwsIntent): ReadonlyArray<ViewSection> => {
+  const hero = Math.max(
+    0,
+    intent.actions.findIndex((a) => a.mode === "ask"),
+  )
+  const heroAction = intent.actions[hero]
+  const others = intent.actions.flatMap((action, i) => (i === hero ? [] : actionItems(i, action, `${action.action}: `)))
+  return withinBounds([
+    {
+      title: heroAction === undefined ? "AWS request" : approvalTitle(operationWords(intent.request.operation), awsActions[heroAction.action].description),
+      items: [
+        ...unshownItem(intent.facts),
+        ...(heroAction === undefined ? [] : actionItems(hero, heroAction, "")),
+        { ref: "/request/operation", label: "SDK operation", style: "code" },
+        ...factItems(intent, (key) => key === "aws:iam-actions"),
+        ...(intent.request.signing === null
+          ? []
+          : [
+              { ref: "/request/signing/region", label: "Region", style: "code" } satisfies ViewItem,
+              { ref: "/request/signing/service_model", label: "Service model", style: "code" } satisfies ViewItem,
+              { ref: "/request/signing/service", label: "Signing name", style: "code" } satisfies ViewItem,
+            ]),
+        { ref: "/credential/id", label: "AWS credential", style: "code" },
+        ...(intent.credential.account === undefined ? [] : [{ ref: "/credential/account", label: "Credential's account", style: "code" } satisfies ViewItem]),
+      ],
+    },
+    { title: "What scro found in the request", items: factItems(intent, isFinding) },
+    {
+      title: "Policy documents",
+      items: intent.documents.map((d, i): ViewItem => ({ ref: `/documents/${i}/document`, label: label(d.label), style: "document" })),
+    },
+    { title: "What the request carries", items: factItems(intent, isCarried) },
+    { title: "Other actions in this request", items: others },
+    {
+      title: "Request",
+      items: [
+        { ref: "/agentId", label: "Machine name", style: "code" },
+        ...(intent.request.userAgent === undefined
+          ? []
+          : [{ ref: "/request/userAgent", label: "User agent, which the agent sets", style: "agent" } satisfies ViewItem]),
+        { ref: "/request/method", label: "Method", style: "code" },
+        { ref: "/request/sentUrl", label: "URL as sent", style: "code" },
+        { ref: "/request/url", label: "URL scro classified", style: "code" },
+        requestBodyItem(intent.request),
+        { ref: "/request/bodyTruncated", label: "Body cut at 64 KiB", style: "plain" },
+      ],
+    },
+  ])
+}
+
+const isWidth = (width: string): width is AwsGrantWidth => AwsGrantWidthSchema.literals.some((w) => w === width)
+
+/**
+ * One grant choice. `exact` keeps this operation on these targets; the
+ * `keyPrefix` choice covers keys the person never saw, so its label and view
+ * name the bucket, the prefix and the owner account, tone `warning` (§6).
+ */
+const grant = (_intent: AwsIntent, width: string, scope: AwsGrantScope): GrantPresentation => {
+  const prefix = scope.keyPrefix
+  const shown: { readonly label: string; readonly tone: Tone } =
+    width === "exact"
+      ? { label: "This operation on these targets only", tone: "info" }
+      : width === "keyPrefix" && prefix !== undefined
+        ? {
+            label: label(`Any key under s3://${scope.targets.bucket?.name ?? ""}/${prefix} in bucket owner account ${scope.account}`),
+            tone: "warning",
+          }
+        : { label: label(isWidth(width) ? width : `Width ${width}`), tone: "danger" }
+  return {
+    label: shown.label,
+    tone: shown.tone,
+    items: [
+      { ref: "/action", label: "Action", style: "code" },
+      { ref: "/operation", label: "SDK operation", style: "code" },
+      { ref: "/agentId", label: "Machine name", style: "code" },
+      { ref: "/account", label: "Credential's account, which every bucket owner must be", style: "code" },
+      { ref: "/width", label: "Width", style: "code" },
+      ...(prefix === undefined ? [] : [{ ref: "/keyPrefix", label: "Any key under", style: "code" } satisfies ViewItem]),
+      ...targetItems("/targets", scope.targets, ""),
+      ...(awsTargetKinds.some((k) => scope.targets[k] !== undefined) ? [] : [{ ref: "/targets", label: "Targets", style: "plain" } satisfies ViewItem]),
+      ...actionFactItems("/facts", scope.facts, "Each call: "),
+      { ref: "/limit/minutes", label: "Minutes", style: "plain" },
+      { ref: "/limit/uses", label: "Uses", style: "plain" },
+    ],
+  }
+}
+
+export const awsPresenter: GatePresenter<AwsGateTypes> = {
+  approval,
+  grant,
+  policyChange: awsPolicyChange,
+  changes: {},
+}
+
+/** The intent's one `ask` action as the policy reads it, with its index; `undefined` unless exactly one asks. */
+export const awsAskedAction = (intent: AwsIntent): AwsCallAction | undefined => {
+  const asked = intent.actions.flatMap((a, i) => (a.mode === "ask" ? [i] : []))
+  const [only] = asked
+  return asked.length === 1 && only !== undefined ? awsIntentCallAction(intent, only) : undefined
+}
+
+/**
+ * The grant offer of an AWS approval's render model (`vault-relay.md` §3,
+ * §5.2): the widths the policy in force lets the person grant for the one
+ * `ask` action, `exact` first, each with its scope at no limit; `null` when
+ * it allows none.
+ */
+export const awsGrantOffer = (policy: AwsPolicy, intent: AwsIntent): GrantOffer | null => {
+  const action = awsAskedAction(intent)
+  if (action === undefined) return null
+  const cap = awsGrantCapFor(policy, action.action)
+  if (cap === "none") return null
+  const choices = offeredAwsGrantWidths(policy, action).flatMap((width) => {
+    const scope = awsGrantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 }, width })
+    if (scope === undefined) return []
+    const { limit: _limit, ...withoutLimit } = scope
+    const text = canonicalJson(withoutLimit)
+    if (Result.isFailure(text)) return []
+    const shown = grant(intent, width, scope)
+    return [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
+  })
+  // The AWS gate offers no approval options yet (approval-options §7): the person picks on the vault page.
+  return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null }
+}
+
+/** Why the policy offers no grant for the intent's one `ask` action; `undefined` when it does, or no single action asks. */
+export const awsNoGrantReason = (policy: AwsPolicy, intent: AwsIntent): string | undefined => {
+  const action = awsAskedAction(intent)
+  if (action === undefined) return undefined
+  if (awsGrantCapFor(policy, action.action) === "none") return `${action.action} gets no grant: each request needs its own approval`
+  return awsGrantWidthIssue(action, "exact")
+}
+
+/**
+ * The AWS lines of an approval's unsigned context, before the generic ones:
+ * each finding as a `danger` line beside its signed fact; that the agent was
+ * told to run the request again, since an AWS ask never holds; why no grant
+ * is offered, or the loophole warning of the action a grant would allow.
+ */
+export const awsApprovalContext = (policy: AwsPolicy, intent: AwsIntent, offer: GrantOffer | null): ReadonlyArray<ContextLine> => {
+  const findings = intent.facts.flatMap((f) => (f.key.startsWith("finding:") ? [contextLine(f.label, f.value, "danger")] : []))
+  const reason = offer === null ? awsNoGrantReason(policy, intent) : undefined
+  return [
+    ...unshownContext(intent.facts),
+    ...findings,
+    contextLine("Not waiting", "The agent was told to run the request again once you approve it. Approving lets one run through within 15 minutes.", "info"),
+    ...(reason === undefined ? [] : [contextLine("No grant", reason, "info")]),
+    ...(offer === null ? [] : grantLoopholeContext(offer.action, offeredLoophole(offer))),
+  ].slice(0, renderBounds.context)
+}
+
+const offeredLoophole = (offer: GrantOffer) => {
+  const name = awsActionNames.find((a) => a === offer.action)
+  return name === undefined ? undefined : awsActions[name].loophole
+}

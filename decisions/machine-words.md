@@ -1,0 +1,5 @@
+- C-machine-words [docs] The gate app, the CLI, the proxy's refusals, the agent skill and the docs say machine, machine token, machine name and cloud job, as the vault page does. Wire names, flags and commands keep theirs, and scro still reads an older proxy process's "capability token". — One word for each thing on every surface, and a newer CLI still works with an older proxy process.
+
+This follows C-machine-names, which renamed the vault page. The words `agent machine`, `capability token`, `agent id` and `JWT trust` give way to `machine`, `machine token`, `machine name` and `cloud job` (`GLOSSARY.md`, "Former terms"). `agent_id`, `token.*`, `jwt_trust.*`, `--agent` and `--for` keep their names. Code comments, the frozen history and the decision log keep the old words.
+
+A proxy process released before this still refuses with `scro: capability token …`. The CLI matches both words where it reads a refusal, `scro-host check` accepts both, and the agent skill says the older word means the same.

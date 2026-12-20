@@ -1,0 +1,288 @@
+{
+  "description": "SigV4 signer vectors (proxy/docs/design/aws-proxy.md section 13), written by sigv4.py: requests boto3 1.43.123 sends with AWS_REQUEST_CHECKSUM_CALCULATION=when_required, cut to the headers the proxy process sends, signed by botocore 1.43.123's SigV4Auth, or S3SigV4Auth for S3, at time with access_key_id and secret_access_key, AWS's documentation example pair. The credential's secret is {access_key_id}:{secret_access_key}. body is the raw body as UTF-8. x_amz_content_sha256, on S3 vectors only, is the header value S3SigV4Auth set.",
+  "access_key_id": "AKIAIOSFODNN7EXAMPLE",
+  "secret_access_key": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+  "time": "20261101T123456Z",
+  "vectors": [
+    {
+      "name": "IAM GetRole: query, global host",
+      "service_model": "iam",
+      "signing_name": "iam",
+      "region": "us-east-1",
+      "method": "POST",
+      "url": "https://iam.amazonaws.com/",
+      "headers": {
+        "content-type": "application/x-www-form-urlencoded; charset=utf-8",
+        "user-agent": "Boto3/1.43.123 Botocore/1.43.123"
+      },
+      "body": "Action=GetRole&Version=2010-05-08&RoleName=cram-smoke-role",
+      "body_sha256": "4ef1ba9fa4234beeb59661d989fb98b087a670a85e5c83ff3ff8ec9035b150ff",
+      "canonical_request": "POST\n/\n\ncontent-type:application/x-www-form-urlencoded; charset=utf-8\nhost:iam.amazonaws.com\nx-amz-date:20261101T123456Z\n\ncontent-type;host;x-amz-date\n4ef1ba9fa4234beeb59661d989fb98b087a670a85e5c83ff3ff8ec9035b150ff",
+      "string_to_sign": "AWS4-HMAC-SHA256\n20261101T123456Z\n20261101/us-east-1/iam/aws4_request\n99345e9084a5b07e48ad267b108259e403deb17b3cb52d0390800e123baa744f",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261101/us-east-1/iam/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=bc9bd438b7df3f1ef2abe8f817b92cd895efd874a5d954bac64d67bd95524083",
+      "signature": "bc9bd438b7df3f1ef2abe8f817b92cd895efd874a5d954bac64d67bd95524083"
+    },
+    {
+      "name": "STS GetCallerIdentity: query, regional host",
+      "service_model": "sts",
+      "signing_name": "sts",
+      "region": "eu-west-1",
+      "method": "POST",
+      "url": "https://sts.eu-west-1.amazonaws.com/",
+      "headers": {
+        "content-type": "application/x-www-form-urlencoded; charset=utf-8",
+        "user-agent": "Boto3/1.43.123 Botocore/1.43.123"
+      },
+      "body": "Action=GetCallerIdentity&Version=2011-06-15",
+      "body_sha256": "ab821ae955788b0e33ebd34c208442ccfc2d406e2edc5e7a39bd6458fbb4f843",
+      "canonical_request": "POST\n/\n\ncontent-type:application/x-www-form-urlencoded; charset=utf-8\nhost:sts.eu-west-1.amazonaws.com\nx-amz-date:20261101T123456Z\n\ncontent-type;host;x-amz-date\nab821ae955788b0e33ebd34c208442ccfc2d406e2edc5e7a39bd6458fbb4f843",
+      "string_to_sign": "AWS4-HMAC-SHA256\n20261101T123456Z\n20261101/eu-west-1/sts/aws4_request\n91ff687ae7973b4c43be2ce4b1400796e7605e54ff757d1174aee48ba2a6a276",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261101/eu-west-1/sts/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=8ff44f54f36c1d8353b4af31db0a5e58330fd2d233fcf66a525ea25d5b23e82d",
+      "signature": "8ff44f54f36c1d8353b4af31db0a5e58330fd2d233fcf66a525ea25d5b23e82d"
+    },
+    {
+      "name": "Secrets Manager DescribeSecret: json, x-amz-target",
+      "service_model": "secretsmanager",
+      "signing_name": "secretsmanager",
+      "region": "eu-west-1",
+      "method": "POST",
+      "url": "https://secretsmanager.eu-west-1.amazonaws.com/",
+      "headers": {
+        "x-amz-target": "secretsmanager.DescribeSecret",
+        "content-type": "application/x-amz-json-1.1",
+        "user-agent": "Boto3/1.43.123 Botocore/1.43.123"
+      },
+      "body": "{\"SecretId\": \"prod/db\"}",
+      "body_sha256": "d6f92361989de928bc2c275318e56f3db83943f9a2519ecbc2be21acea330cd2",
+      "canonical_request": "POST\n/\n\ncontent-type:application/x-amz-json-1.1\nhost:secretsmanager.eu-west-1.amazonaws.com\nx-amz-date:20261101T123456Z\nx-amz-target:secretsmanager.DescribeSecret\n\ncontent-type;host;x-amz-date;x-amz-target\nd6f92361989de928bc2c275318e56f3db83943f9a2519ecbc2be21acea330cd2",
+      "string_to_sign": "AWS4-HMAC-SHA256\n20261101T123456Z\n20261101/eu-west-1/secretsmanager/aws4_request\n38e8aabe519fee688401f1b8a13aced07d6e8bc716283f9bcd9532337fe404f8",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261101/eu-west-1/secretsmanager/aws4_request, SignedHeaders=content-type;host;x-amz-date;x-amz-target, Signature=a2c16baf482dc6149e8386f2fb44de662c76a3d3da60793aee38aaea30ced7e0",
+      "signature": "a2c16baf482dc6149e8386f2fb44de662c76a3d3da60793aee38aaea30ced7e0"
+    },
+    {
+      "name": "SSM DescribeParameters: json",
+      "service_model": "ssm",
+      "signing_name": "ssm",
+      "region": "us-east-1",
+      "method": "POST",
+      "url": "https://ssm.us-east-1.amazonaws.com/",
+      "headers": {
+        "x-amz-target": "AmazonSSM.DescribeParameters",
+        "content-type": "application/x-amz-json-1.1",
+        "user-agent": "Boto3/1.43.123 Botocore/1.43.123"
+      },
+      "body": "{\"MaxResults\": 10}",
+      "body_sha256": "8a9354f6dcd0e97e1f5804c376b5ed41c550757c400462c08746e820bee8250d",
+      "canonical_request": "POST\n/\n\ncontent-type:application/x-amz-json-1.1\nhost:ssm.us-east-1.amazonaws.com\nx-amz-date:20261101T123456Z\nx-amz-target:AmazonSSM.DescribeParameters\n\ncontent-type;host;x-amz-date;x-amz-target\n8a9354f6dcd0e97e1f5804c376b5ed41c550757c400462c08746e820bee8250d",
+      "string_to_sign": "AWS4-HMAC-SHA256\n20261101T123456Z\n20261101/us-east-1/ssm/aws4_request\n5be18ef85a15deeda7075283deccb5e990bfeebfbf32fa744ee02496848e3f5e",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261101/us-east-1/ssm/aws4_request, SignedHeaders=content-type;host;x-amz-date;x-amz-target, Signature=72fb5c428f4b926ae0842afd0479588bf5a9f19c556b38dbc32e565d0ae2ebe2",
+      "signature": "72fb5c428f4b926ae0842afd0479588bf5a9f19c556b38dbc32e565d0ae2ebe2"
+    },
+    {
+      "name": "Converse: %3A in the model segment, signed as %253A",
+      "service_model": "bedrock-runtime",
+      "signing_name": "bedrock",
+      "region": "us-east-1",
+      "method": "POST",
+      "url": "https://bedrock-runtime.us-east-1.amazonaws.com/model/us.amazon.nova-2-lite-v1%3A0/converse",
+      "headers": {
+        "content-type": "application/json",
+        "user-agent": "Boto3/1.43.123 Botocore/1.43.123"
+      },
+      "body": "{\"messages\": [{\"role\": \"user\", \"content\": [{\"text\": \"hello\"}]}]}",
+      "body_sha256": "828ac73c7b07476a8458472df23858434882ebc53b4ac0001b42c1bd301ccad2",
+      "canonical_request": "POST\n/model/us.amazon.nova-2-lite-v1%253A0/converse\n\ncontent-type:application/json\nhost:bedrock-runtime.us-east-1.amazonaws.com\nx-amz-date:20261101T123456Z\n\ncontent-type;host;x-amz-date\n828ac73c7b07476a8458472df23858434882ebc53b4ac0001b42c1bd301ccad2",
+      "string_to_sign": "AWS4-HMAC-SHA256\n20261101T123456Z\n20261101/us-east-1/bedrock/aws4_request\n1788ef2920268b24db1b6abb8e688ef2e08aea99c4e8ebfade22919c0237f55c",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261101/us-east-1/bedrock/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=cb47a6a4fcdac7d5e7a58c76facc8c37c9e7481520eff514b3abbda579381150",
+      "signature": "cb47a6a4fcdac7d5e7a58c76facc8c37c9e7481520eff514b3abbda579381150"
+    },
+    {
+      "name": "Converse by application inference profile ARN: %2F inside one segment, signed as %252F",
+      "service_model": "bedrock-runtime",
+      "signing_name": "bedrock",
+      "region": "us-east-1",
+      "method": "POST",
+      "url": "https://bedrock-runtime.us-east-1.amazonaws.com/model/arn%3Aaws%3Abedrock%3Aus-east-1%3A123456789012%3Aapplication-inference-profile%2Fabc123/converse",
+      "headers": {
+        "content-type": "application/json",
+        "user-agent": "Boto3/1.43.123 Botocore/1.43.123"
+      },
+      "body": "{\"messages\": [{\"role\": \"user\", \"content\": [{\"text\": \"hello\"}]}]}",
+      "body_sha256": "828ac73c7b07476a8458472df23858434882ebc53b4ac0001b42c1bd301ccad2",
+      "canonical_request": "POST\n/model/arn%253Aaws%253Abedrock%253Aus-east-1%253A123456789012%253Aapplication-inference-profile%252Fabc123/converse\n\ncontent-type:application/json\nhost:bedrock-runtime.us-east-1.amazonaws.com\nx-amz-date:20261101T123456Z\n\ncontent-type;host;x-amz-date\n828ac73c7b07476a8458472df23858434882ebc53b4ac0001b42c1bd301ccad2",
+      "string_to_sign": "AWS4-HMAC-SHA256\n20261101T123456Z\n20261101/us-east-1/bedrock/aws4_request\n7530e0dc628e2efc00464f91c55cab1ccbe05a45a25d223699c7338de4eec56c",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261101/us-east-1/bedrock/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=732825d7c3aeb2c3a515da34d82b65e91f86b0e96f02d825e928935ed0fd0af0",
+      "signature": "732825d7c3aeb2c3a515da34d82b65e91f86b0e96f02d825e928935ed0fd0af0"
+    },
+    {
+      "name": "ListAsyncInvokes: a query to sort, with %3A in a value",
+      "service_model": "bedrock-runtime",
+      "signing_name": "bedrock",
+      "region": "us-east-1",
+      "method": "GET",
+      "url": "https://bedrock-runtime.us-east-1.amazonaws.com/async-invoke?submitTimeAfter=2026-10-01T00%3A00%3A00Z&maxResults=10&sortOrder=Ascending&statusEquals=Completed",
+      "headers": {
+        "user-agent": "Boto3/1.43.123 Botocore/1.43.123"
+      },
+      "body": "",
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "canonical_request": "GET\n/async-invoke\nmaxResults=10&sortOrder=Ascending&statusEquals=Completed&submitTimeAfter=2026-10-01T00%3A00%3A00Z\nhost:bedrock-runtime.us-east-1.amazonaws.com\nx-amz-date:20261101T123456Z\n\nhost;x-amz-date\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "string_to_sign": "AWS4-HMAC-SHA256\n20261101T123456Z\n20261101/us-east-1/bedrock/aws4_request\n5b5d2b636b1177dc0fd2e24b370a8f30b677a31a0b9ccb105069f35cf4c9027a",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261101/us-east-1/bedrock/aws4_request, SignedHeaders=host;x-amz-date, Signature=d1533c79c115a111b44b244373d47f309aa274f0d764a85077ad4549e0b63af2",
+      "signature": "d1533c79c115a111b44b244373d47f309aa274f0d764a85077ad4549e0b63af2"
+    },
+    {
+      "name": "InvokeModel with guardrail headers",
+      "service_model": "bedrock-runtime",
+      "signing_name": "bedrock",
+      "region": "us-west-2",
+      "method": "POST",
+      "url": "https://bedrock-runtime.us-west-2.amazonaws.com/model/us.amazon.nova-2-lite-v1%3A0/invoke",
+      "headers": {
+        "content-type": "application/json",
+        "accept": "application/json",
+        "x-amzn-bedrock-guardrailidentifier": "gr-abc123",
+        "x-amzn-bedrock-guardrailversion": "1",
+        "x-amzn-bedrock-trace": "ENABLED",
+        "user-agent": "Boto3/1.43.123 Botocore/1.43.123"
+      },
+      "body": "{\"inputText\":\"hello\"}",
+      "body_sha256": "f0bfe64650594de57d7069c7308b526dccb71b73901f1ee0fda8bb8dff7481c6",
+      "canonical_request": "POST\n/model/us.amazon.nova-2-lite-v1%253A0/invoke\n\naccept:application/json\ncontent-type:application/json\nhost:bedrock-runtime.us-west-2.amazonaws.com\nx-amz-date:20261101T123456Z\nx-amzn-bedrock-guardrailidentifier:gr-abc123\nx-amzn-bedrock-guardrailversion:1\nx-amzn-bedrock-trace:ENABLED\n\naccept;content-type;host;x-amz-date;x-amzn-bedrock-guardrailidentifier;x-amzn-bedrock-guardrailversion;x-amzn-bedrock-trace\nf0bfe64650594de57d7069c7308b526dccb71b73901f1ee0fda8bb8dff7481c6",
+      "string_to_sign": "AWS4-HMAC-SHA256\n20261101T123456Z\n20261101/us-west-2/bedrock/aws4_request\n6ba36aa1fa4461030d65a6b24088b44296aa6c47c3f4dd63e0cb63a39b1ecfea",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261101/us-west-2/bedrock/aws4_request, SignedHeaders=accept;content-type;host;x-amz-date;x-amzn-bedrock-guardrailidentifier;x-amzn-bedrock-guardrailversion;x-amzn-bedrock-trace, Signature=9f7c8e9d937306564e6d1c90d56fb899a3b49036ed2d19158469773f8ad95e3d",
+      "signature": "9f7c8e9d937306564e6d1c90d56fb899a3b49036ed2d19158469773f8ad95e3d"
+    },
+    {
+      "name": "InvokeModel, header values with runs of spaces and a trailing space (edited by hand)",
+      "service_model": "bedrock-runtime",
+      "signing_name": "bedrock",
+      "region": "us-west-2",
+      "method": "POST",
+      "url": "https://bedrock-runtime.us-west-2.amazonaws.com/model/us.amazon.nova-2-lite-v1%3A0/invoke",
+      "headers": {
+        "content-type": "application/json",
+        "accept": "application/json,   */*",
+        "x-amzn-bedrock-guardrailidentifier": "gr-abc123",
+        "x-amzn-bedrock-guardrailversion": "1",
+        "x-amzn-bedrock-trace": "ENABLED  ",
+        "user-agent": "Boto3/1.43.123 Botocore/1.43.123"
+      },
+      "body": "{\"inputText\":\"hello\"}",
+      "body_sha256": "f0bfe64650594de57d7069c7308b526dccb71b73901f1ee0fda8bb8dff7481c6",
+      "canonical_request": "POST\n/model/us.amazon.nova-2-lite-v1%253A0/invoke\n\naccept:application/json, */*\ncontent-type:application/json\nhost:bedrock-runtime.us-west-2.amazonaws.com\nx-amz-date:20261101T123456Z\nx-amzn-bedrock-guardrailidentifier:gr-abc123\nx-amzn-bedrock-guardrailversion:1\nx-amzn-bedrock-trace:ENABLED\n\naccept;content-type;host;x-amz-date;x-amzn-bedrock-guardrailidentifier;x-amzn-bedrock-guardrailversion;x-amzn-bedrock-trace\nf0bfe64650594de57d7069c7308b526dccb71b73901f1ee0fda8bb8dff7481c6",
+      "string_to_sign": "AWS4-HMAC-SHA256\n20261101T123456Z\n20261101/us-west-2/bedrock/aws4_request\nd0d4a2720d077d572c6474bd510d229833edce397976b1e65560b41cab7010aa",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261101/us-west-2/bedrock/aws4_request, SignedHeaders=accept;content-type;host;x-amz-date;x-amzn-bedrock-guardrailidentifier;x-amzn-bedrock-guardrailversion;x-amzn-bedrock-trace, Signature=87222a0a43de852d358ae32141bc6c321d1d238eb59c2742947dd06e92c5ce24",
+      "signature": "87222a0a43de852d358ae32141bc6c321d1d238eb59c2742947dd06e92c5ce24"
+    },
+    {
+      "name": "GetModelInvocationLoggingConfiguration: control plane, empty body",
+      "service_model": "bedrock",
+      "signing_name": "bedrock",
+      "region": "us-west-2",
+      "method": "GET",
+      "url": "https://bedrock.us-west-2.amazonaws.com/logging/modelinvocations",
+      "headers": {
+        "user-agent": "Boto3/1.43.123 Botocore/1.43.123"
+      },
+      "body": "",
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "canonical_request": "GET\n/logging/modelinvocations\n\nhost:bedrock.us-west-2.amazonaws.com\nx-amz-date:20261101T123456Z\n\nhost;x-amz-date\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "string_to_sign": "AWS4-HMAC-SHA256\n20261101T123456Z\n20261101/us-west-2/bedrock/aws4_request\n4f4693890c9cd5a78badd3f8249e90ebed8264dbbf729f16c1d9b6a5fe488200",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261101/us-west-2/bedrock/aws4_request, SignedHeaders=host;x-amz-date, Signature=b5b9af5fd2c7a09f6c26e8d2af44f7ce279fbe2c49efc02fcd1461e70d74fbae",
+      "signature": "b5b9af5fd2c7a09f6c26e8d2af44f7ce279fbe2c49efc02fcd1461e70d74fbae"
+    },
+    {
+      "name": "S3 PutObject, path-style: a key holding a space, signed as sent",
+      "service_model": "s3",
+      "signing_name": "s3",
+      "region": "eu-west-1",
+      "method": "PUT",
+      "url": "https://s3.eu-west-1.amazonaws.com/my-bucket/a/b%20c.txt",
+      "headers": {
+        "user-agent": "Boto3/1.43.123 Botocore/1.43.123"
+      },
+      "body": "hello",
+      "body_sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+      "canonical_request": "PUT\n/my-bucket/a/b%20c.txt\n\nhost:s3.eu-west-1.amazonaws.com\nx-amz-content-sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\nx-amz-date:20261101T123456Z\n\nhost;x-amz-content-sha256;x-amz-date\n2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+      "string_to_sign": "AWS4-HMAC-SHA256\n20261101T123456Z\n20261101/eu-west-1/s3/aws4_request\na490b5fce50b15e8b9cc08d450b3e19a98a898c598b2554b0fff4fdf8c8edaa3",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261101/eu-west-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=416b39339f268845493456783bcd8ac0b60f442890753b789254a3a09d72f74d",
+      "signature": "416b39339f268845493456783bcd8ac0b60f442890753b789254a3a09d72f74d",
+      "x_amz_content_sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+    },
+    {
+      "name": "S3 GetBucketPolicy, virtual-hosted on the global host: ?policy, signed as policy=",
+      "service_model": "s3",
+      "signing_name": "s3",
+      "region": "us-east-1",
+      "method": "GET",
+      "url": "https://my-bucket.s3.amazonaws.com/?policy",
+      "headers": {
+        "user-agent": "Boto3/1.43.123 Botocore/1.43.123"
+      },
+      "body": "",
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "canonical_request": "GET\n/\npolicy=\nhost:my-bucket.s3.amazonaws.com\nx-amz-content-sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nx-amz-date:20261101T123456Z\n\nhost;x-amz-content-sha256;x-amz-date\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "string_to_sign": "AWS4-HMAC-SHA256\n20261101T123456Z\n20261101/us-east-1/s3/aws4_request\n700e021a8ed430c25081c32aa99061ba6cbd0b75efb58d0b51eb61f267a58c5f",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261101/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=7c2bd0a80c27da33029a9f996ece45795cd4dd6a4fdf6f3edc1026ad6c08b826",
+      "signature": "7c2bd0a80c27da33029a9f996ece45795cd4dd6a4fdf6f3edc1026ad6c08b826",
+      "x_amz_content_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "S3 ListObjectsV2, virtual-hosted",
+      "service_model": "s3",
+      "signing_name": "s3",
+      "region": "eu-west-1",
+      "method": "GET",
+      "url": "https://my-bucket.s3.eu-west-1.amazonaws.com/?list-type=2&prefix=logs%2F&encoding-type=url",
+      "headers": {
+        "user-agent": "Boto3/1.43.123 Botocore/1.43.123"
+      },
+      "body": "",
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "canonical_request": "GET\n/\nencoding-type=url&list-type=2&prefix=logs%2F\nhost:my-bucket.s3.eu-west-1.amazonaws.com\nx-amz-content-sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nx-amz-date:20261101T123456Z\n\nhost;x-amz-content-sha256;x-amz-date\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "string_to_sign": "AWS4-HMAC-SHA256\n20261101T123456Z\n20261101/eu-west-1/s3/aws4_request\n88f4e8bf1d24186f68da072ff0bde771152aa35c71b63fab208b0900781f0346",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261101/eu-west-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=ef44bd9be015ee9160eb90c987c6c91a8687bb32a9189375a713cff430ce178c",
+      "signature": "ef44bd9be015ee9160eb90c987c6c91a8687bb32a9189375a713cff430ce178c",
+      "x_amz_content_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "S3 ListObjectsV2, path-style",
+      "service_model": "s3",
+      "signing_name": "s3",
+      "region": "eu-west-1",
+      "method": "GET",
+      "url": "https://s3.eu-west-1.amazonaws.com/my-bucket?list-type=2&prefix=logs%2F&encoding-type=url",
+      "headers": {
+        "user-agent": "Boto3/1.43.123 Botocore/1.43.123"
+      },
+      "body": "",
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "canonical_request": "GET\n/my-bucket\nencoding-type=url&list-type=2&prefix=logs%2F\nhost:s3.eu-west-1.amazonaws.com\nx-amz-content-sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nx-amz-date:20261101T123456Z\n\nhost;x-amz-content-sha256;x-amz-date\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "string_to_sign": "AWS4-HMAC-SHA256\n20261101T123456Z\n20261101/eu-west-1/s3/aws4_request\nb0dbb47cac24393e2d1c5663e167dd47ab50396391427af09b5fd4617fc939d1",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261101/eu-west-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=d113111f342697ddabdc0d237b78444124cd9ad195253f620bb52e2e727c5581",
+      "signature": "d113111f342697ddabdc0d237b78444124cd9ad195253f620bb52e2e727c5581",
+      "x_amz_content_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "S3 PutBucketPolicy, path-style on the global host: its checksum headers signed",
+      "service_model": "s3",
+      "signing_name": "s3",
+      "region": "us-east-1",
+      "method": "PUT",
+      "url": "https://s3.amazonaws.com/my-bucket?policy",
+      "headers": {
+        "user-agent": "Boto3/1.43.123 Botocore/1.43.123",
+        "x-amz-checksum-crc32": "hQaPig==",
+        "x-amz-sdk-checksum-algorithm": "CRC32"
+      },
+      "body": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"s3:*\",\"Resource\":\"arn:aws:s3:::my-bucket/*\",\"Condition\":{\"Bool\":{\"aws:SecureTransport\":\"false\"}}}]}",
+      "body_sha256": "869e0d59d13571ec7ab42063f7501d6aa1f9bc9251c4b2d2140532383f356220",
+      "canonical_request": "PUT\n/my-bucket\npolicy=\nhost:s3.amazonaws.com\nx-amz-checksum-crc32:hQaPig==\nx-amz-content-sha256:869e0d59d13571ec7ab42063f7501d6aa1f9bc9251c4b2d2140532383f356220\nx-amz-date:20261101T123456Z\nx-amz-sdk-checksum-algorithm:CRC32\n\nhost;x-amz-checksum-crc32;x-amz-content-sha256;x-amz-date;x-amz-sdk-checksum-algorithm\n869e0d59d13571ec7ab42063f7501d6aa1f9bc9251c4b2d2140532383f356220",
+      "string_to_sign": "AWS4-HMAC-SHA256\n20261101T123456Z\n20261101/us-east-1/s3/aws4_request\nece39d41b87fc2509474e517ea35e4fa1ed31bb98dcee5d49d4b49a068f18456",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261101/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-checksum-crc32;x-amz-content-sha256;x-amz-date;x-amz-sdk-checksum-algorithm, Signature=504fbcd33b942bd8b610fa57fd13d933a1146f3829bc3cf9ac07c20225931d42",
+      "signature": "504fbcd33b942bd8b610fa57fd13d933a1146f3829bc3cf9ac07c20225931d42",
+      "x_amz_content_sha256": "869e0d59d13571ec7ab42063f7501d6aa1f9bc9251c4b2d2140532383f356220"
+    }
+  ]
+}

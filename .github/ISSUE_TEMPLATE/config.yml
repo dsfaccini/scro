@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/dsfaccini/scro/security/advisories/new
+    about: Privately, as SECURITY.md says. Never in an issue.
+  - name: Docs
+    url: https://scro.dev/docs/
+    about: Deploy scro, connect a machine, and every CLI command.

@@ -1,0 +1,1028 @@
+{
+  "pr-merge-squash-pinned": {
+    "command": "gh pr merge 1 --squash --match-head-commit 0123456789abcdef0123456789abcdef01234567",
+    "source": "pkg/cmd/pr/merge/http.go :: mergePullRequest",
+    "requests": [
+      {
+        "query": "mutation PullRequestMerge($input:MergePullRequestInput!){mergePullRequest(input: $input){clientMutationId}}",
+        "variables": {
+          "input": {
+            "pullRequestId": "PR_kwDOAAABc84AAAAB",
+            "expectedHeadOid": "0123456789abcdef0123456789abcdef01234567",
+            "mergeMethod": "SQUASH"
+          }
+        }
+      }
+    ]
+  },
+  "pr-merge-squash": {
+    "command": "gh pr merge 1 --squash",
+    "source": "pkg/cmd/pr/merge/http.go :: mergePullRequest",
+    "requests": [
+      {
+        "query": "mutation PullRequestMerge($input:MergePullRequestInput!){mergePullRequest(input: $input){clientMutationId}}",
+        "variables": {
+          "input": {
+            "pullRequestId": "PR_kwDOAAABc84AAAAB",
+            "mergeMethod": "SQUASH"
+          }
+        }
+      }
+    ]
+  },
+  "pr-merge-auto-squash-pinned": {
+    "command": "gh pr merge 1 --auto --squash --match-head-commit 0123456789abcdef0123456789abcdef01234567",
+    "source": "pkg/cmd/pr/merge/http.go :: mergePullRequest (payload.auto)",
+    "requests": [
+      {
+        "query": "mutation PullRequestAutoMerge($input:EnablePullRequestAutoMergeInput!){enablePullRequestAutoMerge(input: $input){clientMutationId}}",
+        "variables": {
+          "input": {
+            "pullRequestId": "PR_kwDOAAABc84AAAAB",
+            "expectedHeadOid": "0123456789abcdef0123456789abcdef01234567",
+            "mergeMethod": "SQUASH"
+          }
+        }
+      }
+    ]
+  },
+  "pr-merge-disable-auto": {
+    "command": "gh pr merge 1 --disable-auto",
+    "source": "pkg/cmd/pr/merge/http.go :: disableAutoMerge",
+    "requests": [
+      {
+        "query": "mutation PullRequestAutoMergeDisable($prID:ID!){disablePullRequestAutoMerge(input: {pullRequestId: $prID}){clientMutationId}}",
+        "variables": {
+          "prID": "PR_kwDOAAABc84AAAAB"
+        }
+      }
+    ]
+  },
+  "pr-review-approve": {
+    "command": "gh pr review 1 --approve",
+    "source": "api/queries_pr_review.go :: AddReview",
+    "requests": [
+      {
+        "query": "mutation PullRequestReviewAdd($input:AddPullRequestReviewInput!){addPullRequestReview(input:$input){clientMutationId}}",
+        "variables": {
+          "input": {
+            "pullRequestId": "PR_kwDOAAABc84AAAAB",
+            "body": "",
+            "event": "APPROVE"
+          }
+        }
+      }
+    ]
+  },
+  "pr-review-request-changes": {
+    "command": "gh pr review 1 --request-changes --body 'Please fix the failing test.'",
+    "source": "api/queries_pr_review.go :: AddReview",
+    "requests": [
+      {
+        "query": "mutation PullRequestReviewAdd($input:AddPullRequestReviewInput!){addPullRequestReview(input:$input){clientMutationId}}",
+        "variables": {
+          "input": {
+            "pullRequestId": "PR_kwDOAAABc84AAAAB",
+            "body": "Please fix the failing test.",
+            "event": "REQUEST_CHANGES"
+          }
+        }
+      }
+    ]
+  },
+  "pr-review-comment": {
+    "command": "gh pr review 1 --comment --body 'Looks reasonable.'",
+    "source": "api/queries_pr_review.go :: AddReview",
+    "requests": [
+      {
+        "query": "mutation PullRequestReviewAdd($input:AddPullRequestReviewInput!){addPullRequestReview(input:$input){clientMutationId}}",
+        "variables": {
+          "input": {
+            "pullRequestId": "PR_kwDOAAABc84AAAAB",
+            "body": "Looks reasonable.",
+            "event": "COMMENT"
+          }
+        }
+      }
+    ]
+  },
+  "pr-comment-create": {
+    "command": "gh pr comment 1 --body 'Thanks!'",
+    "source": "api/queries_comments.go :: CommentCreate",
+    "requests": [
+      {
+        "query": "mutation CommentCreate($input:AddCommentInput!){addComment(input: $input){commentEdge{node{url}}}}",
+        "variables": {
+          "input": {
+            "subjectId": "PR_kwDOAAABc84AAAAB",
+            "body": "Thanks!"
+          }
+        }
+      }
+    ]
+  },
+  "issue-comment-create": {
+    "command": "gh issue comment 2 --body 'Thanks!'",
+    "source": "api/queries_comments.go :: CommentCreate",
+    "requests": [
+      {
+        "query": "mutation CommentCreate($input:AddCommentInput!){addComment(input: $input){commentEdge{node{url}}}}",
+        "variables": {
+          "input": {
+            "subjectId": "I_kwDOAAABc84AAAAC",
+            "body": "Thanks!"
+          }
+        }
+      }
+    ]
+  },
+  "comment-update": {
+    "command": "gh pr comment 1 --edit-last --body 'Updated text.' (also gh issue comment --edit-last)",
+    "source": "api/queries_comments.go :: CommentUpdate",
+    "requests": [
+      {
+        "query": "mutation CommentUpdate($input:UpdateIssueCommentInput!){updateIssueComment(input: $input){issueComment{url}}}",
+        "variables": {
+          "input": {
+            "id": "IC_kwDOAAABc84AAAAF",
+            "body": "Updated text."
+          }
+        }
+      }
+    ]
+  },
+  "comment-delete": {
+    "command": "gh pr comment 1 --delete-last --yes (also gh issue comment --delete-last)",
+    "source": "api/queries_comments.go :: CommentDelete",
+    "requests": [
+      {
+        "query": "mutation CommentDelete($input:DeleteIssueCommentInput!){deleteIssueComment(input: $input){clientMutationId}}",
+        "variables": {
+          "input": {
+            "id": "IC_kwDOAAABc84AAAAF"
+          }
+        }
+      }
+    ]
+  },
+  "pr-edit-title-base": {
+    "command": "gh pr edit 1 --title 'New title' --base release/1.0",
+    "source": "pkg/cmd/pr/shared/editable_http.go :: UpdateIssue",
+    "requests": [
+      {
+        "query": "mutation PullRequestUpdate($input:UpdatePullRequestInput!){updatePullRequest(input: $input){__typename}}",
+        "variables": {
+          "input": {
+            "pullRequestId": "PR_kwDOAAABc84AAAAB",
+            "baseRefName": "release/1.0",
+            "title": "New title"
+          }
+        }
+      }
+    ]
+  },
+  "pr-edit-add-labels": {
+    "command": "gh pr edit 1 --add-label bug --add-label enhancement",
+    "source": "pkg/cmd/pr/shared/editable_http.go :: UpdateIssue -> addLabels",
+    "requests": [
+      {
+        "query": "mutation LabelAdd($input:AddLabelsToLabelableInput!){addLabelsToLabelable(input: $input){__typename}}",
+        "variables": {
+          "input": {
+            "labelableId": "PR_kwDOAAABc84AAAAB",
+            "labelIds": [
+              "LA_kwDOAAABc88AAAAD",
+              "LA_kwDOAAABc88AAAAE"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "pr-edit-remove-label": {
+    "command": "gh pr edit 1 --remove-label enhancement",
+    "source": "pkg/cmd/pr/shared/editable_http.go :: UpdateIssue -> removeLabels",
+    "requests": [
+      {
+        "query": "mutation LabelRemove($input:RemoveLabelsFromLabelableInput!){removeLabelsFromLabelable(input: $input){__typename}}",
+        "variables": {
+          "input": {
+            "labelableId": "PR_kwDOAAABc84AAAAB",
+            "labelIds": [
+              "LA_kwDOAAABc88AAAAE"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "issue-edit-title": {
+    "command": "gh issue edit 2 --title 'New title'",
+    "source": "pkg/cmd/pr/shared/editable_http.go :: UpdateIssue -> updateIssue",
+    "requests": [
+      {
+        "query": "mutation IssueUpdate($input:UpdateIssueInput!){updateIssue(input: $input){__typename}}",
+        "variables": {
+          "input": {
+            "id": "I_kwDOAAABc84AAAAC",
+            "title": "New title"
+          }
+        }
+      }
+    ]
+  },
+  "issue-edit-add-label": {
+    "command": "gh issue edit 2 --add-label bug",
+    "source": "pkg/cmd/pr/shared/editable_http.go :: UpdateIssue -> addLabels",
+    "requests": [
+      {
+        "query": "mutation LabelAdd($input:AddLabelsToLabelableInput!){addLabelsToLabelable(input: $input){__typename}}",
+        "variables": {
+          "input": {
+            "labelableId": "I_kwDOAAABc84AAAAC",
+            "labelIds": [
+              "LA_kwDOAAABc88AAAAD"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "pr-edit-add-assignee": {
+    "command": "gh pr edit 1 --add-assignee octocat",
+    "source": "pkg/cmd/pr/shared/editable_http.go :: UpdateIssue -> api.ReplaceActorsForAssignableByLogin, replaceIssueFields",
+    "requests": [
+      {
+        "query": "mutation ReplaceActorsForAssignable($input:ReplaceActorsForAssignableInput!){replaceActorsForAssignable(input: $input){__typename}}",
+        "variables": {
+          "input": {
+            "assignableId": "PR_kwDOAAABc84AAAAB",
+            "actorLogins": [
+              "octocat"
+            ]
+          }
+        }
+      },
+      {
+        "query": "mutation PullRequestUpdate($input:UpdatePullRequestInput!){updatePullRequest(input: $input){__typename}}",
+        "variables": {
+          "input": {
+            "pullRequestId": "PR_kwDOAAABc84AAAAB"
+          }
+        }
+      }
+    ]
+  },
+  "pr-edit-add-reviewers": {
+    "command": "gh pr edit 1 --add-reviewer octocat --add-reviewer @copilot --add-reviewer octo-org/core",
+    "source": "pkg/cmd/pr/edit/edit.go :: updatePullRequestReviews -> api/queries_pr_review.go :: RequestReviewsByLogin",
+    "requests": [
+      {
+        "query": "mutation RequestReviewsByLogin($input:RequestReviewsByLoginInput!){requestReviewsByLogin(input: $input){clientMutationId}}",
+        "variables": {
+          "input": {
+            "pullRequestId": "PR_kwDOAAABc84AAAAB",
+            "userLogins": [
+              "octocat"
+            ],
+            "botLogins": [
+              "copilot-pull-request-reviewer[bot]"
+            ],
+            "teamSlugs": [
+              "octo-org/core"
+            ],
+            "union": false
+          }
+        }
+      }
+    ]
+  },
+  "pr-create-labels": {
+    "command": "gh pr create --base main --head feature-branch --title 'Add feature' --body 'Adds the feature.' --label bug --label enhancement",
+    "source": "api/queries_pr.go :: CreatePullRequest (params built by pkg/cmd/pr/shared/params.go :: AddMetadataToIssueParams)",
+    "requests": [
+      {
+        "query": "\n\t\tmutation PullRequestCreate($input: CreatePullRequestInput!) {\n\t\t\tcreatePullRequest(input: $input) {\n\t\t\t\tpullRequest {\n\t\t\t\t\tid\n\t\t\t\t\turl\n\t\t\t\t}\n\t\t\t}\n\t}",
+        "variables": {
+          "input": {
+            "baseRefName": "main",
+            "body": "Adds the feature.",
+            "draft": false,
+            "headRefName": "feature-branch",
+            "maintainerCanModify": true,
+            "repositoryId": "R_kgDOAAABcw",
+            "title": "Add feature"
+          }
+        }
+      },
+      {
+        "query": "\n\t\tmutation PullRequestCreateMetadata($input: UpdatePullRequestInput!) {\n\t\t\tupdatePullRequest(input: $input) { clientMutationId }\n\t\t}",
+        "variables": {
+          "input": {
+            "labelIds": [
+              "LA_kwDOAAABc88AAAAD",
+              "LA_kwDOAAABc88AAAAE"
+            ],
+            "pullRequestId": "PR_kwDOAAABc84AAAAB"
+          }
+        }
+      }
+    ]
+  },
+  "pr-create-assignee-reviewers": {
+    "command": "gh pr create --base main --head feature-branch --title 'Add feature' --body 'Adds the feature.' --assignee octocat --reviewer hubot --reviewer octo-org/core",
+    "source": "api/queries_pr.go :: CreatePullRequest -> ReplaceActorsForAssignableByLogin, RequestReviewsByLogin (union=true)",
+    "requests": [
+      {
+        "query": "\n\t\tmutation PullRequestCreate($input: CreatePullRequestInput!) {\n\t\t\tcreatePullRequest(input: $input) {\n\t\t\t\tpullRequest {\n\t\t\t\t\tid\n\t\t\t\t\turl\n\t\t\t\t}\n\t\t\t}\n\t}",
+        "variables": {
+          "input": {
+            "baseRefName": "main",
+            "body": "Adds the feature.",
+            "draft": false,
+            "headRefName": "feature-branch",
+            "maintainerCanModify": true,
+            "repositoryId": "R_kgDOAAABcw",
+            "title": "Add feature"
+          }
+        }
+      },
+      {
+        "query": "mutation ReplaceActorsForAssignable($input:ReplaceActorsForAssignableInput!){replaceActorsForAssignable(input: $input){__typename}}",
+        "variables": {
+          "input": {
+            "assignableId": "PR_kwDOAAABc84AAAAB",
+            "actorLogins": [
+              "octocat"
+            ]
+          }
+        }
+      },
+      {
+        "query": "mutation RequestReviewsByLogin($input:RequestReviewsByLoginInput!){requestReviewsByLogin(input: $input){clientMutationId}}",
+        "variables": {
+          "input": {
+            "pullRequestId": "PR_kwDOAAABc84AAAAB",
+            "userLogins": [
+              "hubot"
+            ],
+            "botLogins": [],
+            "teamSlugs": [
+              "octo-org/core"
+            ],
+            "union": true
+          }
+        }
+      }
+    ]
+  },
+  "pr-close": {
+    "command": "gh pr close 1",
+    "source": "api/queries_pr.go :: PullRequestClose",
+    "requests": [
+      {
+        "query": "mutation PullRequestClose($input:ClosePullRequestInput!){closePullRequest(input: $input){pullRequest{id}}}",
+        "variables": {
+          "input": {
+            "pullRequestId": "PR_kwDOAAABc84AAAAB"
+          }
+        }
+      }
+    ]
+  },
+  "pr-reopen": {
+    "command": "gh pr reopen 1",
+    "source": "api/queries_pr.go :: PullRequestReopen",
+    "requests": [
+      {
+        "query": "mutation PullRequestReopen($input:ReopenPullRequestInput!){reopenPullRequest(input: $input){pullRequest{id}}}",
+        "variables": {
+          "input": {
+            "pullRequestId": "PR_kwDOAAABc84AAAAB"
+          }
+        }
+      }
+    ]
+  },
+  "pr-ready": {
+    "command": "gh pr ready 1",
+    "source": "api/queries_pr.go :: PullRequestReady",
+    "requests": [
+      {
+        "query": "mutation PullRequestReadyForReview($input:MarkPullRequestReadyForReviewInput!){markPullRequestReadyForReview(input: $input){pullRequest{id}}}",
+        "variables": {
+          "input": {
+            "pullRequestId": "PR_kwDOAAABc84AAAAB"
+          }
+        }
+      }
+    ]
+  },
+  "pr-ready-undo": {
+    "command": "gh pr ready 1 --undo",
+    "source": "api/queries_pr.go :: ConvertPullRequestToDraft",
+    "requests": [
+      {
+        "query": "mutation ConvertPullRequestToDraft($input:ConvertPullRequestToDraftInput!){convertPullRequestToDraft(input: $input){pullRequest{id}}}",
+        "variables": {
+          "input": {
+            "pullRequestId": "PR_kwDOAAABc84AAAAB"
+          }
+        }
+      }
+    ]
+  },
+  "pr-update-branch": {
+    "command": "gh pr update-branch 1",
+    "source": "pkg/cmd/pr/update-branch/update_branch.go :: updatePullRequestBranch -> api/queries_pr.go :: UpdatePullRequestBranch",
+    "requests": [
+      {
+        "query": "mutation PullRequestUpdateBranch($input:UpdatePullRequestBranchInput!){updatePullRequestBranch(input: $input){pullRequest{id}}}",
+        "variables": {
+          "input": {
+            "pullRequestId": "PR_kwDOAAABc84AAAAB",
+            "expectedHeadOid": "0123456789abcdef0123456789abcdef01234567",
+            "updateMethod": "MERGE"
+          }
+        }
+      }
+    ]
+  },
+  "pr-update-branch-rebase": {
+    "command": "gh pr update-branch 1 --rebase",
+    "source": "pkg/cmd/pr/update-branch/update_branch.go :: updatePullRequestBranch -> api/queries_pr.go :: UpdatePullRequestBranch",
+    "requests": [
+      {
+        "query": "mutation PullRequestUpdateBranch($input:UpdatePullRequestBranchInput!){updatePullRequestBranch(input: $input){pullRequest{id}}}",
+        "variables": {
+          "input": {
+            "pullRequestId": "PR_kwDOAAABc84AAAAB",
+            "expectedHeadOid": "0123456789abcdef0123456789abcdef01234567",
+            "updateMethod": "REBASE"
+          }
+        }
+      }
+    ]
+  },
+  "pr-revert": {
+    "command": "gh pr revert 1",
+    "source": "api/queries_pr.go :: PullRequestRevert",
+    "requests": [
+      {
+        "query": "mutation PullRequestRevert($input:RevertPullRequestInput!){revertPullRequest(input: $input){pullRequest{id},revertPullRequest{id,number,url}}}",
+        "variables": {
+          "input": {
+            "pullRequestId": "PR_kwDOAAABc84AAAAB",
+            "draft": false
+          }
+        }
+      }
+    ]
+  },
+  "issue-create-labels": {
+    "command": "gh issue create --title 'Bug report' --body 'Steps to reproduce.' --label bug --label enhancement",
+    "source": "api/queries_issue.go :: IssueCreate (params built by pkg/cmd/pr/shared/params.go :: AddMetadataToIssueParams)",
+    "requests": [
+      {
+        "query": "\n\tmutation IssueCreate($input: CreateIssueInput!) {\n\t\tcreateIssue(input: $input) {\n\t\t\tissue {\n\t\t\t\tid\n\t\t\t\turl\n\t\t\t}\n\t\t}\n\t}",
+        "variables": {
+          "input": {
+            "body": "Steps to reproduce.",
+            "labelIds": [
+              "LA_kwDOAAABc88AAAAD",
+              "LA_kwDOAAABc88AAAAE"
+            ],
+            "projectIds": null,
+            "repositoryId": "R_kgDOAAABcw",
+            "title": "Bug report"
+          }
+        }
+      }
+    ]
+  },
+  "issue-create-parent": {
+    "command": "gh issue create --title ... --parent 3 (deferred mutation after createIssue)",
+    "source": "api/queries_issue.go :: DeferredUpdateIssue -> AddSubIssue",
+    "requests": [
+      {
+        "query": "mutation AddSubIssue($input:AddSubIssueInput!){addSubIssue(input: $input){issue{id}}}",
+        "variables": {
+          "input": {
+            "issueId": "I_kwDOAAABc84AAAAH",
+            "subIssueId": "I_kwDOAAABc84AAAAC",
+            "replaceParent": false
+          }
+        }
+      }
+    ]
+  },
+  "issue-edit-parent": {
+    "command": "gh issue edit 2 --parent 3",
+    "source": "api/queries_issue.go :: DeferredUpdateIssue -> AddSubIssue",
+    "requests": [
+      {
+        "query": "mutation AddSubIssue($input:AddSubIssueInput!){addSubIssue(input: $input){issue{id}}}",
+        "variables": {
+          "input": {
+            "issueId": "I_kwDOAAABc84AAAAH",
+            "subIssueId": "I_kwDOAAABc84AAAAC",
+            "replaceParent": true
+          }
+        }
+      }
+    ]
+  },
+  "issue-create-blocked-by": {
+    "command": "gh issue create --title ... --blocked-by 4 (deferred mutation after createIssue)",
+    "source": "api/queries_issue.go :: DeferredUpdateIssue -> AddBlockedBy",
+    "requests": [
+      {
+        "query": "mutation AddBlockedBy($input:AddBlockedByInput!){addBlockedBy(input: $input){issue{id}}}",
+        "variables": {
+          "input": {
+            "issueId": "I_kwDOAAABc84AAAAC",
+            "blockingIssueId": "I_kwDOAAABc84AAAAI"
+          }
+        }
+      }
+    ]
+  },
+  "issue-create-type": {
+    "command": "gh issue create --title ... --type Bug (deferred mutation after createIssue)",
+    "source": "api/queries_issue.go :: DeferredUpdateIssue -> UpdateIssueIssueType",
+    "requests": [
+      {
+        "query": "mutation UpdateIssueIssueType($input:UpdateIssueIssueTypeInput!){updateIssueIssueType(input: $input){issue{id}}}",
+        "variables": {
+          "input": {
+            "issueId": "I_kwDOAAABc84AAAAC",
+            "issueTypeId": "IT_kwDOAAABc84AAAAJ"
+          }
+        }
+      }
+    ]
+  },
+  "issue-close-not-planned": {
+    "command": "gh issue close 2 --reason 'not planned'",
+    "source": "pkg/cmd/issue/close/close.go :: apiClose",
+    "requests": [
+      {
+        "query": "mutation IssueClose($input:CloseIssueInput!){closeIssue(input: $input){issue{id}}}",
+        "variables": {
+          "input": {
+            "issueId": "I_kwDOAAABc84AAAAC",
+            "stateReason": "NOT_PLANNED"
+          }
+        }
+      }
+    ]
+  },
+  "issue-close-completed": {
+    "command": "gh issue close 2 --reason completed",
+    "source": "pkg/cmd/issue/close/close.go :: apiClose",
+    "requests": [
+      {
+        "query": "mutation IssueClose($input:CloseIssueInput!){closeIssue(input: $input){issue{id}}}",
+        "variables": {
+          "input": {
+            "issueId": "I_kwDOAAABc84AAAAC",
+            "stateReason": "COMPLETED"
+          }
+        }
+      }
+    ]
+  },
+  "issue-close": {
+    "command": "gh issue close 2",
+    "source": "pkg/cmd/issue/close/close.go :: apiClose",
+    "requests": [
+      {
+        "query": "mutation IssueClose($input:CloseIssueInput!){closeIssue(input: $input){issue{id}}}",
+        "variables": {
+          "input": {
+            "issueId": "I_kwDOAAABc84AAAAC"
+          }
+        }
+      }
+    ]
+  },
+  "issue-close-duplicate": {
+    "command": "gh issue close 2 --duplicate-of 3",
+    "source": "pkg/cmd/issue/close/close.go :: apiClose",
+    "requests": [
+      {
+        "query": "mutation IssueClose($input:CloseIssueInput!){closeIssue(input: $input){issue{id}}}",
+        "variables": {
+          "input": {
+            "issueId": "I_kwDOAAABc84AAAAC",
+            "stateReason": "DUPLICATE",
+            "duplicateIssueId": "I_kwDOAAABc84AAAAH"
+          }
+        }
+      }
+    ]
+  },
+  "issue-reopen": {
+    "command": "gh issue reopen 2",
+    "source": "pkg/cmd/issue/reopen/reopen.go :: apiReopen",
+    "requests": [
+      {
+        "query": "mutation IssueReopen($input:ReopenIssueInput!){reopenIssue(input: $input){issue{id}}}",
+        "variables": {
+          "input": {
+            "issueId": "I_kwDOAAABc84AAAAC"
+          }
+        }
+      }
+    ]
+  },
+  "issue-delete": {
+    "command": "gh issue delete 2 --yes",
+    "source": "pkg/cmd/issue/delete/delete.go :: apiDelete",
+    "requests": [
+      {
+        "query": "mutation IssueDelete($input:DeleteIssueInput!){deleteIssue(input: $input){repository{id}}}",
+        "variables": {
+          "input": {
+            "issueId": "I_kwDOAAABc84AAAAC"
+          }
+        }
+      }
+    ]
+  },
+  "issue-lock": {
+    "command": "gh issue lock 2",
+    "source": "pkg/cmd/issue/lock/lock.go :: lockLockable",
+    "requests": [
+      {
+        "query": "mutation LockLockable($input:LockLockableInput!){lockLockable(input: $input){lockedRecord{locked}}}",
+        "variables": {
+          "input": {
+            "lockableId": "I_kwDOAAABc84AAAAC"
+          }
+        }
+      }
+    ]
+  },
+  "issue-lock-reason": {
+    "command": "gh issue lock 2 --reason off_topic",
+    "source": "pkg/cmd/issue/lock/lock.go :: lockLockable",
+    "requests": [
+      {
+        "query": "mutation LockLockable($input:LockLockableInput!){lockLockable(input: $input){lockedRecord{locked}}}",
+        "variables": {
+          "input": {
+            "lockableId": "I_kwDOAAABc84AAAAC",
+            "lockReason": "OFF_TOPIC"
+          }
+        }
+      }
+    ]
+  },
+  "issue-unlock": {
+    "command": "gh issue unlock 2",
+    "source": "pkg/cmd/issue/lock/lock.go :: unlockLockable",
+    "requests": [
+      {
+        "query": "mutation UnlockLockable($input:UnlockLockableInput!){unlockLockable(input: $input){unlockedRecord{locked}}}",
+        "variables": {
+          "input": {
+            "lockableId": "I_kwDOAAABc84AAAAC"
+          }
+        }
+      }
+    ]
+  },
+  "issue-pin": {
+    "command": "gh issue pin 2",
+    "source": "pkg/cmd/issue/pin/pin.go :: pinIssue",
+    "requests": [
+      {
+        "query": "mutation IssuePin($input:PinIssueInput!){pinIssue(input: $input){issue{id}}}",
+        "variables": {
+          "input": {
+            "issueId": "I_kwDOAAABc84AAAAC"
+          }
+        }
+      }
+    ]
+  },
+  "issue-unpin": {
+    "command": "gh issue unpin 2",
+    "source": "pkg/cmd/issue/unpin/unpin.go :: unpinIssue",
+    "requests": [
+      {
+        "query": "mutation IssueUnpin($input:UnpinIssueInput!){unpinIssue(input: $input){issue{id}}}",
+        "variables": {
+          "input": {
+            "issueId": "I_kwDOAAABc84AAAAC"
+          }
+        }
+      }
+    ]
+  },
+  "issue-transfer": {
+    "command": "gh issue transfer 2 octo-org/other-repo",
+    "source": "pkg/cmd/issue/transfer/transfer.go :: issueTransfer",
+    "requests": [
+      {
+        "query": "\n\tquery IssueRepositoryInfo($owner: String!, $name: String!) {\n\t\trepository(owner: $owner, name: $name) {\n\t\t\tid\n\t\t\tdatabaseId\n\t\t\tname\n\t\t\towner { login }\n\t\t\thasIssuesEnabled\n\t\t\tviewerPermission\n\t\t}\n\t}",
+        "variables": {
+          "name": "other-repo",
+          "owner": "octo-org"
+        }
+      },
+      {
+        "query": "mutation IssueTransfer($input:TransferIssueInput!){transferIssue(input: $input){issue{url}}}",
+        "variables": {
+          "input": {
+            "issueId": "I_kwDOAAABc84AAAAC",
+            "repositoryId": "R_kgDOAAABdA"
+          }
+        }
+      }
+    ]
+  },
+  "repo-create": {
+    "command": "gh repo create new-repo --public --description 'A new repo'",
+    "source": "pkg/cmd/repo/create/http.go :: repoCreate",
+    "requests": [
+      {
+        "query": "\n\tmutation RepositoryCreate($input: CreateRepositoryInput!) {\n\t\tcreateRepository(input: $input) {\n\t\t\trepository {\n\t\t\t\tid\n\t\t\t\tname\n\t\t\t\towner { login }\n\t\t\t\turl\n\t\t\t}\n\t\t}\n\t}\n\t",
+        "variables": {
+          "input": {
+            "name": "new-repo",
+            "description": "A new repo",
+            "visibility": "PUBLIC",
+            "hasIssuesEnabled": true,
+            "hasWikiEnabled": true
+          }
+        }
+      }
+    ]
+  },
+  "repo-create-template": {
+    "command": "gh repo create new-repo --private --template octo-org/template-repo --disable-wiki",
+    "source": "pkg/cmd/repo/create/http.go :: repoCreate (template branch)",
+    "requests": [
+      {
+        "query": "query UserCurrent{viewer{id}}"
+      },
+      {
+        "query": "\n\t\tmutation CloneTemplateRepository($input: CloneTemplateRepositoryInput!) {\n\t\t\tcloneTemplateRepository(input: $input) {\n\t\t\t\trepository {\n\t\t\t\t\tid\n\t\t\t\t\tname\n\t\t\t\t\towner { login }\n\t\t\t\t\turl\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t\t",
+        "variables": {
+          "input": {
+            "name": "new-repo",
+            "visibility": "PRIVATE",
+            "ownerId": "U_kgDOAAABdg",
+            "repositoryId": "R_kgDOAAABdQ",
+            "includeAllBranches": false
+          }
+        }
+      },
+      {
+        "query": "\n\t\t\t\tmutation UpdateRepository($input: UpdateRepositoryInput!) {\n\t\t\t\t\tupdateRepository(input: $input) {\n\t\t\t\t\t\trepository {\n\t\t\t\t\t\t\tid\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t",
+        "variables": {
+          "input": {
+            "repositoryId": "R_kgDOAAABdw",
+            "hasWikiEnabled": false,
+            "hasIssuesEnabled": true
+          }
+        }
+      }
+    ]
+  },
+  "repo-archive": {
+    "command": "gh repo archive octo-org/octo-repo --yes",
+    "source": "pkg/cmd/repo/archive/http.go :: archiveRepo",
+    "requests": [
+      {
+        "query": "mutation ArchiveRepository($input:ArchiveRepositoryInput!){archiveRepository(input: $input){repository{id}}}",
+        "variables": {
+          "input": {
+            "repositoryId": "R_kgDOAAABcw"
+          }
+        }
+      }
+    ]
+  },
+  "repo-unarchive": {
+    "command": "gh repo unarchive octo-org/octo-repo --yes",
+    "source": "pkg/cmd/repo/unarchive/http.go :: unarchiveRepo",
+    "requests": [
+      {
+        "query": "mutation UnarchiveRepository($input:UnarchiveRepositoryInput!){unarchiveRepository(input: $input){repository{id}}}",
+        "variables": {
+          "input": {
+            "repositoryId": "R_kgDOAAABcw"
+          }
+        }
+      }
+    ]
+  },
+  "issue-develop-named": {
+    "command": "gh issue develop 2 --name feature-2",
+    "source": "api/queries_branch_issue_reference.go :: CreateLinkedBranch",
+    "requests": [
+      {
+        "query": "mutation CreateLinkedBranch($input:CreateLinkedBranchInput!){createLinkedBranch(input: $input){linkedBranch{id,ref{name}}}}",
+        "variables": {
+          "input": {
+            "issueId": "I_kwDOAAABc84AAAAC",
+            "oid": "0123456789abcdef0123456789abcdef01234567",
+            "name": "feature-2",
+            "repositoryId": "R_kgDOAAABcw"
+          }
+        }
+      }
+    ]
+  },
+  "issue-develop": {
+    "command": "gh issue develop 2",
+    "source": "api/queries_branch_issue_reference.go :: CreateLinkedBranch",
+    "requests": [
+      {
+        "query": "mutation CreateLinkedBranch($input:CreateLinkedBranchInput!){createLinkedBranch(input: $input){linkedBranch{id,ref{name}}}}",
+        "variables": {
+          "input": {
+            "issueId": "I_kwDOAAABc84AAAAC",
+            "oid": "0123456789abcdef0123456789abcdef01234567",
+            "repositoryId": "R_kgDOAAABcw"
+          }
+        }
+      }
+    ]
+  },
+  "release-create-tag-check": {
+    "command": "gh release create v1.0.0",
+    "source": "pkg/cmd/release/create/http.go :: remoteTagExists",
+    "requests": [
+      {
+        "query": "query RepositoryFindRef($name:String!$owner:String!$tagName:String!){repository(owner: $owner, name: $name){ref(qualifiedName: $tagName){id}}}",
+        "variables": {
+          "name": "octo-repo",
+          "owner": "octo-org",
+          "tagName": "refs/tags/v1.0.0"
+        }
+      }
+    ]
+  },
+  "discussion-create-labels": {
+    "command": "gh discussion create --category General --title 'Proposal' --body 'Details.' --label bug --label enhancement",
+    "source": "pkg/cmd/discussion/client/client.go :: discussionClient.Create -> editDiscussionLabels",
+    "requests": [
+      {
+        "query": "query RepositoryMetaForDiscussions($name:String!$owner:String!){repository(owner: $owner, name: $name){id,databaseId,hasDiscussionsEnabled}}",
+        "variables": {
+          "name": "octo-repo",
+          "owner": "octo-org"
+        }
+      },
+      {
+        "query": "mutation CreateDiscussion($input:CreateDiscussionInput!){createDiscussion(input: $input){discussion{id,number,title,body,url,closed,stateReason,author{__typename,login,... on User{id,name},... on Bot{id}},category{id,name,slug,emoji,isAnswerable},labels(first: 20){nodes{id,name,color}},isAnswered,answerChosenAt,answerChosenBy{__typename,login,... on User{id,name},... on Bot{id}},reactionGroups{content,users{totalCount}},createdAt,updatedAt,closedAt,locked}}}",
+        "variables": {
+          "input": {
+            "repositoryId": "R_kgDOAAABcw",
+            "title": "Proposal",
+            "body": "Details.",
+            "categoryId": "DIC_kwDOAAABc84AAAAL"
+          }
+        }
+      },
+      {
+        "query": "mutation AddLabelsToDiscussion($input:AddLabelsToLabelableInput!){addLabelsToLabelable(input: $input){labelable{... on Discussion{id,number,title,body,url,closed,stateReason,author{__typename,login,... on User{id,name},... on Bot{id}},category{id,name,slug,emoji,isAnswerable},labels(first: 20){nodes{id,name,color}},isAnswered,answerChosenAt,answerChosenBy{__typename,login,... on User{id,name},... on Bot{id}},reactionGroups{content,users{totalCount}},createdAt,updatedAt,closedAt,locked}}}}",
+        "variables": {
+          "input": {
+            "labelableId": "D_kwDOAAABc84AAAAK",
+            "labelIds": [
+              "LA_kwDOAAABc88AAAAD",
+              "LA_kwDOAAABc88AAAAE"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "discussion-edit-title": {
+    "command": "gh discussion edit 5 --title 'Revised proposal'",
+    "source": "pkg/cmd/discussion/client/client.go :: discussionClient.Update",
+    "requests": [
+      {
+        "query": "mutation UpdateDiscussion($input:UpdateDiscussionInput!){updateDiscussion(input: $input){discussion{id,number,title,body,url,closed,stateReason,author{__typename,login,... on User{id,name},... on Bot{id}},category{id,name,slug,emoji,isAnswerable},labels(first: 20){nodes{id,name,color}},isAnswered,answerChosenAt,answerChosenBy{__typename,login,... on User{id,name},... on Bot{id}},reactionGroups{content,users{totalCount}},createdAt,updatedAt,closedAt,locked}}}",
+        "variables": {
+          "input": {
+            "discussionId": "D_kwDOAAABc84AAAAK",
+            "title": "Revised proposal"
+          }
+        }
+      }
+    ]
+  },
+  "discussion-edit-labels": {
+    "command": "gh discussion edit 5 --add-label bug --remove-label enhancement",
+    "source": "pkg/cmd/discussion/client/client.go :: discussionClient.Update -> editDiscussionLabels",
+    "requests": [
+      {
+        "query": "mutation RemoveLabelsFromDiscussion($input:RemoveLabelsFromLabelableInput!){removeLabelsFromLabelable(input: $input){labelable{... on Discussion{id,number,title,body,url,closed,stateReason,author{__typename,login,... on User{id,name},... on Bot{id}},category{id,name,slug,emoji,isAnswerable},labels(first: 20){nodes{id,name,color}},isAnswered,answerChosenAt,answerChosenBy{__typename,login,... on User{id,name},... on Bot{id}},reactionGroups{content,users{totalCount}},createdAt,updatedAt,closedAt,locked}}}}",
+        "variables": {
+          "input": {
+            "labelableId": "D_kwDOAAABc84AAAAK",
+            "labelIds": [
+              "LA_kwDOAAABc88AAAAE"
+            ]
+          }
+        }
+      },
+      {
+        "query": "mutation AddLabelsToDiscussion($input:AddLabelsToLabelableInput!){addLabelsToLabelable(input: $input){labelable{... on Discussion{id,number,title,body,url,closed,stateReason,author{__typename,login,... on User{id,name},... on Bot{id}},category{id,name,slug,emoji,isAnswerable},labels(first: 20){nodes{id,name,color}},isAnswered,answerChosenAt,answerChosenBy{__typename,login,... on User{id,name},... on Bot{id}},reactionGroups{content,users{totalCount}},createdAt,updatedAt,closedAt,locked}}}}",
+        "variables": {
+          "input": {
+            "labelableId": "D_kwDOAAABc84AAAAK",
+            "labelIds": [
+              "LA_kwDOAAABc88AAAAD"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "discussion-comment-add": {
+    "command": "gh discussion comment 5 --body 'Agreed.'",
+    "source": "pkg/cmd/discussion/client/client.go :: discussionClient.AddComment",
+    "requests": [
+      {
+        "query": "mutation AddDiscussionComment($input:AddDiscussionCommentInput!){addDiscussionComment(input: $input){comment{id,url,author{__typename,login,... on User{id,name},... on Bot{id}},body,createdAt,isAnswer,upvoteCount,reactionGroups{content,users{totalCount}}}}}",
+        "variables": {
+          "input": {
+            "discussionId": "D_kwDOAAABc84AAAAK",
+            "body": "Agreed."
+          }
+        }
+      }
+    ]
+  },
+  "discussion-comment-reply": {
+    "command": "gh discussion comment 5 --reply-to <comment> --body 'Agreed.'",
+    "source": "pkg/cmd/discussion/client/client.go :: discussionClient.AddComment (replyToID set)",
+    "requests": [
+      {
+        "query": "mutation AddDiscussionComment($input:AddDiscussionCommentInput!){addDiscussionComment(input: $input){comment{id,url,author{__typename,login,... on User{id,name},... on Bot{id}},body,createdAt,isAnswer,upvoteCount,reactionGroups{content,users{totalCount}}}}}",
+        "variables": {
+          "input": {
+            "discussionId": "D_kwDOAAABc84AAAAK",
+            "body": "Agreed.",
+            "replyToId": "DC_kwDOAAABc84AAAAM"
+          }
+        }
+      }
+    ]
+  },
+  "discussion-comment-update": {
+    "command": "gh discussion comment 5 --edit <comment> --body 'Edited.'",
+    "source": "pkg/cmd/discussion/client/client.go :: discussionClient.UpdateComment",
+    "requests": [
+      {
+        "query": "mutation UpdateDiscussionComment($input:UpdateDiscussionCommentInput!){updateDiscussionComment(input: $input){comment{id,url,author{__typename,login,... on User{id,name},... on Bot{id}},body,createdAt,isAnswer,upvoteCount,reactionGroups{content,users{totalCount}}}}}",
+        "variables": {
+          "input": {
+            "commentId": "DC_kwDOAAABc84AAAAM",
+            "body": "Edited."
+          }
+        }
+      }
+    ]
+  },
+  "discussion-comment-delete": {
+    "command": "gh discussion comment 5 --delete <comment>",
+    "source": "pkg/cmd/discussion/client/client.go :: discussionClient.DeleteComment",
+    "requests": [
+      {
+        "query": "mutation DeleteDiscussionComment($input:DeleteDiscussionCommentInput!){deleteDiscussionComment(input: $input){comment{id}}}",
+        "variables": {
+          "input": {
+            "id": "DC_kwDOAAABc84AAAAM"
+          }
+        }
+      }
+    ]
+  },
+  "projectv2-items-update": {
+    "command": "gh pr edit 1 --add-project 'Roadmap' --remove-project 'Roadmap' (UpdateProjectV2Items with one add and one delete)",
+    "source": "api/queries_projects_v2.go :: UpdateProjectV2Items",
+    "requests": [
+      {
+        "query": "mutation UpdateProjectV2Items($input_000: AddProjectV2ItemByIdInput! $input_001: DeleteProjectV2ItemInput!) {add_000: addProjectV2ItemById(input: $input_000) { item { id } } delete_001: deleteProjectV2Item(input: $input_001) { deletedItemId }}",
+        "variables": {
+          "input_000": {
+            "contentId": "PR_kwDOAAABc84AAAAB",
+            "projectId": "PVT_kwDOAAABc84AAAAG"
+          },
+          "input_001": {
+            "itemId": "PVTI_lADOAAABc84AAAAGzgAAAAc",
+            "projectId": "PVT_kwDOAAABc84AAAAG"
+          }
+        }
+      }
+    ]
+  }
+}

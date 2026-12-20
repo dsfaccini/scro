@@ -1,0 +1,517 @@
+package gate
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/dsfaccini/scro/proxy/internal/config"
+	"github.com/dsfaccini/scro/proxy/internal/requests"
+)
+
+const testSecret = "seam-secret-0123456789abcdef0123456789"
+
+func testGateProcess(t *testing.T, url string) config.GateProcess {
+	t.Helper()
+	c, err := config.Parse([]string{
+		"SCRO_PROXY_VAULT_ORIGIN=https://vault.example.com",
+		"SCRO_PROXY_GATE_URL=" + url,
+		"SCRO_PROXY_SEAM_SECRET=" + testSecret,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *c.GateProcess
+}
+
+func TestBodyHMACVectors(t *testing.T) {
+	raw, err := os.ReadFile("../../docs/testdata/body_hmac.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		SeamSecret string `json:"seam_secret"`
+		BodyKey    string `json:"body_key"`
+		Vectors    []struct {
+			Name       string `json:"name"`
+			Body       string `json:"body"`
+			BodySHA256 string `json:"body_sha256"`
+			BodyHMAC   string `json:"body_hmac"`
+		} `json:"vectors"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatal(err)
+	}
+	key := BodyKey(file.SeamSecret)
+	if got := hex.EncodeToString(key); got != file.BodyKey {
+		t.Fatalf("body key %s, want %s", got, file.BodyKey)
+	}
+	for _, v := range file.Vectors {
+		if got := BodySHA256([]byte(v.Body)); got != v.BodySHA256 {
+			t.Errorf("%s: body sha %s, want %s", v.Name, got, v.BodySHA256)
+		}
+		if got := BodyHMAC(key, v.BodySHA256); got != v.BodyHMAC {
+			t.Errorf("%s: body hmac %s, want %s", v.Name, got, v.BodyHMAC)
+		}
+	}
+}
+
+func TestRequestHashVectors(t *testing.T) {
+	raw, err := os.ReadFile("../../docs/testdata/request_hash.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Vectors []struct {
+			CredentialID string            `json:"credential_id"`
+			Method       string            `json:"method"`
+			URL          string            `json:"url"`
+			Headers      map[string]string `json:"headers"`
+			Body         string            `json:"body"`
+			BodySHA256   string            `json:"body_sha256"`
+			RequestHash  string            `json:"request_hash"`
+		} `json:"vectors"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatal(err)
+	}
+	if len(file.Vectors) == 0 {
+		t.Fatal("no vectors")
+	}
+	for _, v := range file.Vectors {
+		if got := BodySHA256([]byte(v.Body)); got != v.BodySHA256 {
+			t.Errorf("%s %s: body sha %s, want %s", v.Method, v.URL, got, v.BodySHA256)
+		}
+		if v.CredentialID == "" {
+			t.Errorf("%s %s: vector has no credential_id", v.Method, v.URL)
+		}
+		if got := RequestHash(v.CredentialID, v.Method, v.URL, v.Headers, v.BodySHA256); got != v.RequestHash {
+			t.Errorf("%s %s: request hash %s, want %s", v.Method, v.URL, got, v.RequestHash)
+		}
+	}
+}
+
+type captured struct {
+	auth string
+	path string
+	body wireRequest
+}
+
+// fakeGateProcess answers every call with respond(request) and records the request.
+func fakeGateProcess(t *testing.T, respond func(w http.ResponseWriter, req wireRequest)) (*httptest.Server, *[]captured) {
+	t.Helper()
+	var calls []captured
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req wireRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode authorize request: %v", err)
+		}
+		calls = append(calls, captured{auth: r.Header.Get("Authorization"), path: r.URL.Path, body: req})
+		respond(w, req)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &calls
+}
+
+// allowAs answers allow for credential id with a matching request hash.
+func allowAs(id string) func(w http.ResponseWriter, req wireRequest) {
+	return func(w http.ResponseWriter, req wireRequest) {
+		h := RequestHash(id, req.Method, req.URL, req.Headers, req.BodySHA256)
+		json.NewEncoder(w).Encode(map[string]string{"decision": "allow", "credential_id": id, "request_hash": h})
+	}
+}
+
+var allowWithHash = allowAs("github-main")
+
+const stampMain, stampAlice = "00112233445566778899aabbccddeeff", "ffeeddccbbaa99887766554433221100"
+
+func sampleRequest(body []byte) Request {
+	return Request{
+		RequestID:        "req_1",
+		Gate:             "github",
+		AgentID:          "laptop",
+		AgentAddr:        "203.0.113.7",
+		CredentialIDs:    []string{"github-main"},
+		CredentialStamps: map[string]string{"github-main": stampMain},
+		Method:           "PUT",
+		URL:              "https://api.github.com/repos/o/r/pulls/1/merge",
+		Headers:          map[string]string{"accept": "application/json", "content-type": "application/json"},
+		Body:             body,
+	}
+}
+
+func TestAllow(t *testing.T) {
+	srv, calls := fakeGateProcess(t, allowWithHash)
+	c := New(testGateProcess(t, srv.URL+"/base"), time.Minute, nil, nil)
+	body := bytes.Repeat([]byte("x"), GitHubBodyPreviewLimit+10)
+	d, err := c.Authorize(context.Background(), sampleRequest(body))
+	if err != nil || !d.Allow || d.CredentialID != "github-main" {
+		t.Fatalf("Authorize = %+v, %v; want allow github-main", d, err)
+	}
+	got := (*calls)[0]
+	if got.auth != "Bearer "+testSecret {
+		t.Errorf("authorization header not the bearer secret")
+	}
+	if got.path != "/base/v1/authorize" {
+		t.Errorf("path %q", got.path)
+	}
+	preview, err := base64.RawURLEncoding.DecodeString(got.body.BodyB64)
+	if err != nil || len(preview) != GitHubBodyPreviewLimit {
+		t.Errorf("preview len %d, err %v", len(preview), err)
+	}
+	if !got.body.BodyTruncated || got.body.BodySHA256 != BodySHA256(body) {
+		t.Errorf("truncated %v sha %s", got.body.BodyTruncated, got.body.BodySHA256)
+	}
+	if got.body.RequestID != "req_1" || got.body.Gate != "github" || got.body.AgentID != "laptop" || got.body.AgentAddr != "203.0.113.7" || !slices.Equal(got.body.CredentialIDs, []string{"github-main"}) ||
+		!maps.Equal(got.body.CredentialStamps, map[string]string{"github-main": stampMain}) {
+		t.Errorf("ids %+v", got.body)
+	}
+}
+
+// The github gate reads up to 1 MiB of a body whole, and every other gate
+// keeps the 64 KiB preview.
+func TestPreviewLimitPerGate(t *testing.T) {
+	for _, tc := range []struct {
+		gate      string
+		size      int
+		preview   int
+		truncated bool
+	}{
+		{"github", 80 << 10, 80 << 10, false},
+		{"github", GitHubBodyPreviewLimit, GitHubBodyPreviewLimit, false},
+		{"github", GitHubBodyPreviewLimit + 1, GitHubBodyPreviewLimit, true},
+		{"cloudflare", 80 << 10, BodyPreviewLimit, true},
+		{"aws", BodyPreviewLimit, BodyPreviewLimit, false},
+	} {
+		srv, calls := fakeGateProcess(t, allowWithHash)
+		r := sampleRequest(bytes.Repeat([]byte("x"), tc.size))
+		r.Gate = tc.gate
+		if _, err := New(testGateProcess(t, srv.URL), time.Minute, nil, nil).Authorize(context.Background(), r); err != nil {
+			t.Fatalf("%s %d: %v", tc.gate, tc.size, err)
+		}
+		got := (*calls)[0].body
+		preview, err := base64.RawURLEncoding.DecodeString(got.BodyB64)
+		if err != nil || len(preview) != tc.preview || got.BodyTruncated != tc.truncated || got.BodySHA256 != BodySHA256(r.Body) {
+			t.Errorf("%s %d: preview %d truncated %v, want %d %v", tc.gate, tc.size, len(preview), got.BodyTruncated, tc.preview, tc.truncated)
+		}
+	}
+}
+
+// The request record holds every member of the call but the body and the
+// credential stamps, held
+// while the call waits; an allowed call leaves the table once it returns, and
+// a failed one is answered.
+func TestAuthorizeRecordsTheCall(t *testing.T) {
+	table := requests.New(nil, 0)
+	var during requests.Entry
+	srv, calls := fakeGateProcess(t, func(w http.ResponseWriter, req wireRequest) {
+		during, _ = table.Lookup(req.RequestID)
+		allowWithHash(w, req)
+	})
+	r := sampleRequest(bytes.Repeat([]byte("x"), GitHubBodyPreviewLimit+1))
+	r.URL = "https://api.github.com/repos/O/r/pulls/1/merge?a=1&b=%2F"
+	p := testGateProcess(t, srv.URL)
+	if _, err := New(p, time.Minute, nil, table).Authorize(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	sent := (*calls)[0].body
+	want := requests.Record{
+		RequestID: sent.RequestID, Gate: sent.Gate, AgentID: sent.AgentID, AgentAddr: sent.AgentAddr,
+		CredentialIDs: sent.CredentialIDs, Method: sent.Method, URL: sent.URL, Headers: sent.Headers,
+		BodyHMAC: BodyHMAC(BodyKey(p.SeamSecret.Reveal()), sent.BodySHA256), BodyTruncated: sent.BodyTruncated, Signing: sent.Signing,
+	}
+	if during.State != requests.Held || !reflect.DeepEqual(during.Record, want) {
+		t.Fatalf("during the call: %v %+v, want held %+v", during.State, during.Record, want)
+	}
+	if during.URL != r.URL || !during.BodyTruncated {
+		t.Fatalf("record url %q truncated %v", during.URL, during.BodyTruncated)
+	}
+	if after, ok := table.Lookup(r.RequestID); ok {
+		t.Fatalf("an allowed call kept its record: %v", after.State)
+	}
+
+	failing := requests.New(nil, 0)
+	r.RequestID = "req_2"
+	if _, err := New(testGateProcess(t, "http://127.0.0.1:1"), time.Minute, nil, failing).Authorize(context.Background(), r); err == nil {
+		t.Fatal("authorize to a closed port succeeded")
+	}
+	if e, ok := failing.Lookup("req_2"); !ok || e.State != requests.Answered {
+		t.Fatalf("a failed call: %v %v, want an answered record", e.State, ok)
+	}
+}
+
+func TestDeny(t *testing.T) {
+	srv, _ := fakeGateProcess(t, func(w http.ResponseWriter, _ wireRequest) {
+		io.WriteString(w, `{"decision":"deny","status":403,"content_type":"application/json","body":"{\"message\":\"denied by scro\"}","pending_approval":false}`)
+	})
+	d, err := New(testGateProcess(t, srv.URL), time.Minute, nil, nil).Authorize(context.Background(), sampleRequest(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Allow || d.Status != 403 || d.ContentType != "application/json" || string(d.Body) != `{"message":"denied by scro"}` || d.PendingApproval {
+		t.Fatalf("deny = %+v", d)
+	}
+}
+
+// pending_approval is required on every deny, the JSON boolean true or false,
+// and absent from every allow; the request table keeps a deny that names a
+// pending approval as pending.
+func TestPendingApproval(t *testing.T) {
+	table := requests.New(nil, 0)
+	srv, _ := fakeGateProcess(t, func(w http.ResponseWriter, _ wireRequest) {
+		io.WriteString(w, `{"decision":"deny","status":403,"content_type":"text/plain","body":"scro: waiting","pending_approval":true}`)
+	})
+	d, err := New(testGateProcess(t, srv.URL), time.Minute, nil, table).Authorize(context.Background(), sampleRequest(nil))
+	if err != nil || !d.PendingApproval {
+		t.Fatalf("Authorize = %+v, %v; want a deny with a pending approval", d, err)
+	}
+	if e, ok := table.Lookup("req_1"); !ok || e.State != requests.Pending {
+		t.Fatalf("record %v %v, want pending", e.State, ok)
+	}
+	for name, answer := range map[string]string{
+		"absent":      `{"decision":"deny","status":403,"content_type":"text/plain","body":"no"}`,
+		"null":        `{"decision":"deny","status":403,"content_type":"text/plain","body":"no","pending_approval":null}`,
+		"string":      `{"decision":"deny","status":403,"content_type":"text/plain","body":"no","pending_approval":"true"}`,
+		"number":      `{"decision":"deny","status":403,"content_type":"text/plain","body":"no","pending_approval":1}`,
+		"case folded": `{"decision":"deny","status":403,"content_type":"text/plain","body":"no","Pending_Approval":false}`,
+		"on an allow": `{"decision":"allow","credential_id":"github-main","request_hash":"{hash}","pending_approval":false}`,
+		"allow, true": `{"decision":"allow","credential_id":"github-main","request_hash":"{hash}","pending_approval":true}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, _ := fakeGateProcess(t, func(w http.ResponseWriter, req wireRequest) {
+				io.WriteString(w, strings.ReplaceAll(answer, "{hash}", RequestHash("github-main", req.Method, req.URL, req.Headers, req.BodySHA256)))
+			})
+			if d, err := New(testGateProcess(t, srv.URL), time.Minute, nil, nil).Authorize(context.Background(), sampleRequest(nil)); err == nil {
+				t.Fatalf("Authorize = %+v, nil; want an invalid answer", d)
+			}
+		})
+	}
+}
+
+func TestFailures(t *testing.T) {
+	cases := map[string]func(w http.ResponseWriter, req wireRequest){
+		"status 500": func(w http.ResponseWriter, _ wireRequest) { w.WriteHeader(500) },
+		"bad json":   func(w http.ResponseWriter, _ wireRequest) { io.WriteString(w, `{"decision":`) },
+		"trailing": func(w http.ResponseWriter, _ wireRequest) {
+			io.WriteString(w, `{"decision":"deny","status":403,"pending_approval":false} {}`)
+		},
+		"unknown": func(w http.ResponseWriter, _ wireRequest) { io.WriteString(w, `{"decision":"maybe"}`) },
+		"no hash": func(w http.ResponseWriter, _ wireRequest) {
+			io.WriteString(w, `{"decision":"allow","credential_id":"github-main"}`)
+		},
+		"wrong hash": func(w http.ResponseWriter, req wireRequest) {
+			h := RequestHash("github-main", req.Method, req.URL+"x", req.Headers, req.BodySHA256)
+			json.NewEncoder(w).Encode(map[string]string{"decision": "allow", "credential_id": "github-main", "request_hash": h})
+		},
+		"uppercase hash": func(w http.ResponseWriter, req wireRequest) {
+			h := strings.ToUpper(RequestHash("github-main", req.Method, req.URL, req.Headers, req.BodySHA256))
+			json.NewEncoder(w).Encode(map[string]string{"decision": "allow", "credential_id": "github-main", "request_hash": h})
+		},
+		"no credential_id": func(w http.ResponseWriter, req wireRequest) {
+			h := RequestHash("github-main", req.Method, req.URL, req.Headers, req.BodySHA256)
+			json.NewEncoder(w).Encode(map[string]string{"decision": "allow", "request_hash": h})
+		},
+		"non-candidate credential_id": allowAs("github-other"),
+		"hash over another candidate": func(w http.ResponseWriter, req wireRequest) {
+			h := RequestHash("github-other", req.Method, req.URL, req.Headers, req.BodySHA256)
+			json.NewEncoder(w).Encode(map[string]string{"decision": "allow", "credential_id": "github-main", "request_hash": h})
+		},
+		"deny 200": func(w http.ResponseWriter, _ wireRequest) {
+			io.WriteString(w, `{"decision":"deny","status":200,"pending_approval":false}`)
+		},
+		"deny bad ct": func(w http.ResponseWriter, _ wireRequest) {
+			io.WriteString(w, `{"decision":"deny","status":403,"content_type":"a\nb","pending_approval":false}`)
+		},
+		"redirect": func(w http.ResponseWriter, _ wireRequest) {
+			w.Header().Set("Location", "/v1/authorize2")
+			w.WriteHeader(307)
+		},
+		"oversized answer": func(w http.ResponseWriter, _ wireRequest) { w.Write(bytes.Repeat([]byte(" "), maxResponseBytes+1)) },
+	}
+	for name, respond := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv, _ := fakeGateProcess(t, respond)
+			d, err := New(testGateProcess(t, srv.URL), time.Minute, nil, nil).Authorize(context.Background(), sampleRequest([]byte("{}")))
+			if err == nil {
+				t.Fatalf("Authorize = %+v, nil; want error", d)
+			}
+			if d.Allow {
+				t.Fatal("error result allows")
+			}
+			if strings.Contains(err.Error(), testSecret) {
+				t.Fatal("error contains the seam secret")
+			}
+		})
+	}
+}
+
+func TestTimeout(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	_, err := New(testGateProcess(t, srv.URL), 20*time.Millisecond, nil, nil).Authorize(context.Background(), sampleRequest(nil))
+	if err == nil {
+		t.Fatal("want timeout error")
+	}
+}
+
+func TestConnectionError(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	url := srv.URL
+	srv.Close()
+	if _, err := New(testGateProcess(t, url), time.Minute, nil, nil).Authorize(context.Background(), sampleRequest(nil)); err == nil {
+		t.Fatal("want connection error")
+	}
+}
+
+func TestAllowPicksCandidate(t *testing.T) {
+	srv, calls := fakeGateProcess(t, allowAs("github-alice"))
+	r := sampleRequest(nil)
+	r.CredentialIDs = []string{"github-acme", "github-alice"}
+	r.CredentialStamps = map[string]string{"github-acme": stampMain, "github-alice": stampAlice}
+	d, err := New(testGateProcess(t, srv.URL), time.Minute, nil, nil).Authorize(context.Background(), r)
+	if err != nil || !d.Allow || d.CredentialID != "github-alice" {
+		t.Fatalf("Authorize = %+v, %v; want allow github-alice", d, err)
+	}
+	if got := (*calls)[0].body; !slices.Equal(got.CredentialIDs, r.CredentialIDs) || !maps.Equal(got.CredentialStamps, r.CredentialStamps) {
+		t.Fatalf("credential_ids %v, credential_stamps %v", got.CredentialIDs, got.CredentialStamps)
+	}
+}
+
+// A call goes out only with one credential stamp per candidate.
+func TestStampPerCandidate(t *testing.T) {
+	srv, calls := fakeGateProcess(t, allowWithHash)
+	for name, stamps := range map[string]map[string]string{
+		"none":         nil,
+		"empty":        {"github-main": ""},
+		"another id":   {"github-other": stampMain},
+		"one too many": {"github-main": stampMain, "github-other": stampAlice},
+		"one too few":  {},
+	} {
+		r := sampleRequest(nil)
+		r.CredentialStamps = stamps
+		if _, err := New(testGateProcess(t, srv.URL), time.Minute, nil, nil).Authorize(context.Background(), r); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+	if len(*calls) != 0 {
+		t.Fatal("gate process called without one stamp per candidate")
+	}
+}
+
+func TestNoCandidate(t *testing.T) {
+	srv, calls := fakeGateProcess(t, allowWithHash)
+	r := sampleRequest(nil)
+	r.CredentialIDs = nil
+	if _, err := New(testGateProcess(t, srv.URL), time.Minute, nil, nil).Authorize(context.Background(), r); err == nil {
+		t.Fatal("want error for no candidate")
+	}
+	if len(*calls) != 0 {
+		t.Fatal("gate process called with no candidate")
+	}
+}
+
+func TestNoGate(t *testing.T) {
+	srv, calls := fakeGateProcess(t, allowWithHash)
+	r := sampleRequest(nil)
+	r.Gate = ""
+	if _, err := New(testGateProcess(t, srv.URL), time.Minute, nil, nil).Authorize(context.Background(), r); err == nil {
+		t.Fatal("want error for no gate")
+	}
+	if len(*calls) != 0 {
+		t.Fatal("gate process called with no gate")
+	}
+}
+
+// closingConn models a gate that closes a connection once it has sat idle for
+// closeAfter: a request that arrives later is reset unread, as the gate's
+// kernel resets one that races its close.
+type closingConn struct {
+	*net.TCPConn
+	closeAfter time.Duration
+	mu         sync.Mutex
+	answeredAt time.Time
+}
+
+func (c *closingConn) Read(b []byte) (int, error) {
+	n, err := c.TCPConn.Read(b)
+	c.mu.Lock()
+	idle := !c.answeredAt.IsZero() && time.Since(c.answeredAt) >= c.closeAfter
+	c.mu.Unlock()
+	if n > 0 && idle {
+		c.SetLinger(0)
+		c.Close()
+		return 0, net.ErrClosed
+	}
+	return n, err
+}
+
+func (c *closingConn) Write(b []byte) (int, error) {
+	c.mu.Lock()
+	c.answeredAt = time.Now()
+	c.mu.Unlock()
+	return c.TCPConn.Write(b)
+}
+
+type closingListener struct {
+	net.Listener
+	closeAfter time.Duration
+}
+
+func (l closingListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	tcp, ok := conn.(*net.TCPConn)
+	if !ok {
+		return nil, errors.New("not a TCP connection")
+	}
+	return &closingConn{TCPConn: tcp, closeAfter: l.closeAfter}, nil
+}
+
+// A call after an idle spell never goes out on a connection the gate closes:
+// the transport would not resend the POST, and the request would get a 503.
+func TestNoCallOnAConnectionTheGateClosed(t *testing.T) {
+	t.Parallel()
+	closeAfter := GateIdleTimeout + 250*time.Millisecond
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req wireRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode authorize request: %v", err)
+		}
+		allowWithHash(w, req)
+	}))
+	srv.Listener = closingListener{Listener: srv.Listener, closeAfter: closeAfter}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	c := New(testGateProcess(t, srv.URL), time.Minute, nil, nil)
+	if _, err := c.Authorize(context.Background(), sampleRequest(nil)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(closeAfter)
+	if d, err := c.Authorize(context.Background(), sampleRequest(nil)); err != nil || !d.Allow {
+		t.Fatalf("Authorize after %v idle = %+v, %v; want allow", closeAfter, d, err)
+	}
+}

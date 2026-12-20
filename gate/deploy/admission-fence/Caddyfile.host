@@ -1,0 +1,53 @@
+# Host-owned Caddyfile for R21 pre-traffic admission custody (§2.3).
+#
+# Install on the host at /etc/caddy/Caddyfile (outside Docker Compose and
+# restorable application config). Host-owned Caddy holds exclusive custody of
+# public :80 and :443 and forwards ONLY to the host-owned scro-ingress-fence
+# Unix sockets. Even if an operator restores a pre-R21
+# gate/deploy/compose.yml or Caddyfile, Compose cannot bind :443 (address
+# already in use) and cannot bypass scro-ingress-fence.
+
+(hsts) {
+	header Strict-Transport-Security "max-age=31536000"
+}
+
+(restarting) {
+	handle_errors {
+		@down expression `{err.status_code} in [502, 503, 504]`
+		handle @down {
+			header Content-Type "text/plain; charset=utf-8"
+			header Refresh "5"
+			respond "scro is restarting. This page reloads itself." 503
+		}
+	}
+}
+
+{$SCRO_GATE_HOST} {
+	import hsts
+	import restarting
+	@seam path /v1 /v1/*
+	handle @seam {
+		respond 404
+	}
+	handle {
+		reverse_proxy unix//run/scro-ingress-fence/gate.sock {
+			header_up Host {http.request.hostport}
+			header_up X-Forwarded-For {http.request.remote.host}
+			transport http {
+				keepalive 2s
+			}
+		}
+	}
+}
+
+{$SCRO_VAULT_HOST} {
+	import hsts
+	import restarting
+	reverse_proxy unix//run/scro-ingress-fence/vault.sock {
+		header_up Host {http.request.hostport}
+		header_up X-Forwarded-For {http.request.remote.host}
+		transport http {
+			keepalive 2s
+		}
+	}
+}

@@ -1,0 +1,168 @@
+{
+  "description": "What the fake AWS knows (README.md beside the package). Every key and value here is fake. The fake verifies each request against access_key_id and secret_access_key, or other_account's pair, whose account owns nothing; minted holds the values its credential-minting answers carry, the mint guard markers of proxy/docs/testdata/aws_floor.json.",
+  "region": "us-east-1",
+  "account": "123456789012",
+  "access_key_id": "AKIASCROE2EFAKEKEY01",
+  "secret_access_key": "fake/E2E+fakeSecretAccessKey/NeverReal00",
+  "caller": {
+    "arn": "arn:aws:iam::123456789012:user/scro-e2e",
+    "user_id": "AIDASCROE2EFAKEUSER1"
+  },
+  "other_account": {
+    "account": "210987654321",
+    "access_key_id": "AKIASCROE2EFAKEKEY02",
+    "secret_access_key": "fake/E2E+otherSecretAccessKey/NeverReal0",
+    "caller": {"arn": "arn:aws:iam::210987654321:user/scro-e2e-other", "user_id": "AIDASCROE2EFAKEUSER2"}
+  },
+  "minted": {
+    "access_key_id": "AKIASCROE2EMINTED001",
+    "secret_access_key": "scro/E2E+mintedSecretAccessKey/Never0000",
+    "session_token": "scroE2EmintedSessionTokenNeverReal",
+    "temporary_key_id": "ASIASCROE2EMINTED001"
+  },
+  "mint_guard_path_prefix": "/scro-e2e-mint-guard/",
+  "roles": {
+    "scro-e2e-bedrock-role": {
+      "path": "/service-role/",
+      "trust_policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {"Effect": "Allow", "Principal": {"Service": "bedrock.amazonaws.com"}, "Action": "sts:AssumeRole"}
+        ]
+      },
+      "attached": ["arn:aws:iam::123456789012:policy/scro-e2e-allow"],
+      "inline": {
+        "scro-e2e-role-inline": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": "arn:aws:s3:::scro-e2e-bucket/*"}
+          ]
+        }
+      }
+    },
+    "scro-e2e-minted-role": {
+      "path": "/scro-e2e-mint-guard/",
+      "trust_policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::123456789012:root"}, "Action": "sts:AssumeRole"}
+        ]
+      },
+      "attached": [],
+      "inline": {}
+    }
+  },
+  "users": {
+    "scro-e2e": {
+      "inline": {
+        "scro-e2e-user-inline": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {"Effect": "Deny", "Action": "iam:CreateAccessKey", "Resource": "*"}
+          ]
+        }
+      }
+    }
+  },
+  "groups": {
+    "scro-e2e-group": {
+      "inline": {
+        "scro-e2e-group-inline": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}
+          ]
+        }
+      }
+    }
+  },
+  "managed_policies": {
+    "arn:aws:iam::123456789012:policy/scro-e2e-allow": {
+      "name": "scro-e2e-allow",
+      "default_version": "v1",
+      "versions": {
+        "v1": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {"Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::scro-e2e-bucket/*"}
+          ]
+        }
+      }
+    },
+    "arn:aws:iam::123456789012:policy/scro-e2e-deny": {
+      "name": "scro-e2e-deny",
+      "default_version": "v2",
+      "versions": {
+        "v1": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::scro-e2e-bucket"}
+          ]
+        },
+        "v2": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::scro-e2e-bucket"},
+            {"Effect": "Deny", "Action": "s3:DeleteObject", "Resource": "arn:aws:s3:::scro-e2e-bucket/*"}
+          ]
+        }
+      }
+    }
+  },
+  "buckets": {
+    "scro-e2e-bucket": {
+      "policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {"Sid": "OwnerOnly", "Effect": "Deny", "NotPrincipal": {"AWS": "arn:aws:iam::123456789012:root"}, "Action": "s3:*", "Resource": "arn:aws:s3:::scro-e2e-bucket/*"}
+        ]
+      },
+      "public_access_block": {"BlockPublicAcls": true, "IgnorePublicAcls": true, "BlockPublicPolicy": true, "RestrictPublicBuckets": true},
+      "object_ownership": "BucketOwnerEnforced",
+      "objects": {
+        "hello.txt": "hello from the fake S3\n"
+      }
+    },
+    "scro-e2e-bare": {
+      "policy": null,
+      "public_access_block": null,
+      "object_ownership": null,
+      "objects": {}
+    }
+  },
+  "missing_bucket": "scro-e2e-missing",
+  "bucket_owner": {"id": "c0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ff", "display_name": "scro-e2e"},
+  "secrets": {
+    "scro-e2e-secret": {
+      "arn": "arn:aws:secretsmanager:us-east-1:123456789012:secret:scro-e2e-secret-AbCdEf",
+      "value": "scro-e2e-secret-value-never-real",
+      "resource_policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::123456789012:root"}, "Action": "secretsmanager:GetSecretValue", "Resource": "*"}
+        ]
+      }
+    },
+    "scro-e2e-secret-no-policy": {
+      "arn": "arn:aws:secretsmanager:us-east-1:123456789012:secret:scro-e2e-secret-no-policy-GhIjKl",
+      "value": "scro-e2e-second-secret-value-never-real",
+      "resource_policy": null
+    }
+  },
+  "parameters": {
+    "/scro-e2e/db-password": {"type": "SecureString", "value": "scro-e2e-parameter-value-never-real"}
+  },
+  "foundation_models": [
+    {"modelId": "anthropic.claude-sonnet-4-20250514-v1:0", "modelName": "Claude Sonnet 4", "providerName": "Anthropic", "inputModalities": ["TEXT", "IMAGE"], "outputModalities": ["TEXT"]},
+    {"modelId": "amazon.nova-2-lite-v1:0", "modelName": "Nova 2 Lite", "providerName": "Amazon", "inputModalities": ["TEXT", "IMAGE", "VIDEO"], "outputModalities": ["TEXT"]}
+  ],
+  "inference_profile_arn": "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/scro-e2e-profile",
+  "converse_text": "Hello from the fake Bedrock.",
+  "logging": {
+    "s3Config": {"bucketName": "scro-e2e-bucket", "keyPrefix": "bedrock-logs/"},
+    "textDataDeliveryEnabled": true,
+    "imageDataDeliveryEnabled": false,
+    "embeddingDataDeliveryEnabled": false
+  },
+  "instance_id": "i-0c0ffee0e2e000001"
+}

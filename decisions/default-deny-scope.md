@@ -1,0 +1,3 @@
+- C-default-deny-scope [gate] Ask for the exact GitHub metadata edits, GitHub follow and unfollow, AWS alias changes and Cloudflare name edits in the default policy design. Keep the listed Deny classes and keep off-default workflow dispatch denied until scro can bind execution to the reviewed workload — so people can approve legitimate changes with their effects visible before the tap.
+
+[Default Deny and Ask](../docs/design/default-deny-policy.md) specifies the approved operations, the required named Cloudflare gate, the existing signed-policy and saved-credential protections, and the tests. Default-branch dispatch still asks with no grant. Implementation and activation need separate review.

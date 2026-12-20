@@ -1,0 +1,837 @@
+import { Schema } from "effect"
+import { ApiErrorBody, DraftCreated, SessionStatus } from "./api"
+import {
+  EnforcementDowngradeError,
+  type R21SessionEnvelope,
+  R21SignInFinishOk,
+  R21SignInStarted,
+  type SessionBinding,
+  checkGateSessionEnvelopeDowngrade,
+  clearSignInTx,
+  computeHandoffBindingId,
+  computeUiBindNonceHash,
+  ensureUiDeviceKey,
+  gateProofPurpose,
+  loadSignInTx,
+  loadUiDeviceKey,
+  observeGateBinding,
+  observeGateSessionEnvelope,
+  parseGateSessionEnvelope,
+  saveSignInTx,
+  signGateHttpHeader,
+  signSignInStartBody,
+} from "./device-proof"
+
+// Browser-side calls to the web API. Responses are decoded, never trusted.
+// When the server advertises an R21 `sessionBinding`, protected Gate calls
+// carry a fresh request-bound ES384 `X-Scro-Device-Proof` (`http_v1`).
+
+const decodeError = Schema.decodeUnknownOption(ApiErrorBody)
+const AuthConflictCode = Schema.Struct({
+  code: Schema.optionalKey(Schema.String),
+  error: Schema.optionalKey(Schema.String),
+})
+const decodeAuthConflict = Schema.decodeUnknownOption(AuthConflictCode)
+const REVOCATION_CONFLICT_RE = /device_revoked|session_ended|enforcement_generation_mismatch|global_signout/i
+
+interface EnvelopeAuthority {
+  readonly present: boolean
+  readonly vaultId: string | null | undefined
+  readonly enforcementMode: R21SessionEnvelope["enforcementMode"]
+  readonly enforcementGeneration: string | null | undefined
+}
+
+interface AuthoritySnapshot {
+  readonly epoch: number
+  readonly resetEpoch: number
+  readonly observed: boolean
+  readonly signedIn: boolean | null
+  readonly binding: SessionBinding | null
+  readonly envelopeAuthority: EnvelopeAuthority
+  readonly vaultOrigin: string | null
+  readonly vaultUrl: string | null
+}
+
+interface SessionAuthorityTuple {
+  readonly signedIn: boolean | null
+  readonly binding: SessionBinding | null
+  readonly envelopeAuthority: EnvelopeAuthority
+  readonly vaultOrigin: string | null
+  readonly vaultUrl: string | null
+}
+
+interface ResolvedVaultUrl {
+  readonly url: string
+  readonly snap: AuthoritySnapshot
+}
+
+const ABSENT_ENVELOPE_AUTHORITY: EnvelopeAuthority = {
+  present: false,
+  vaultId: undefined,
+  enforcementMode: undefined,
+  enforcementGeneration: undefined,
+}
+
+const EMPTY_AUTHORITY: SessionAuthorityTuple = {
+  signedIn: null,
+  binding: null,
+  envelopeAuthority: ABSENT_ENVELOPE_AUTHORITY,
+  vaultOrigin: null,
+  vaultUrl: null,
+}
+
+let activeSignedIn: boolean | null = null
+let activeBinding: SessionBinding | null = null
+let activeEnvelopeAuthority: EnvelopeAuthority = ABSENT_ENVELOPE_AUTHORITY
+let activeVaultOrigin: string | null = null
+let activeVaultUrl: string | null = null
+let authorityObserved = false
+let sessionEpoch = 0
+let authorityResetEpoch = 0
+let sessionBootstrapInFlight: {
+  readonly initEpoch: number
+  readonly initResetEpoch: number
+  readonly initObserved: boolean
+  readonly promise: Promise<number | null>
+} | null = null
+let vaultUrlRead: { readonly initEpoch: number; readonly promise: Promise<ResolvedVaultUrl> } | undefined
+
+function sameSessionBinding(a: SessionBinding | null, b: SessionBinding | null): boolean {
+  if (a === b) return true
+  if (a === null || b === null) return false
+  return (
+    a.gate_binding_id === b.gate_binding_id &&
+    a.vault_id === b.vault_id &&
+    a.device_id === b.device_id &&
+    a.ui_device_id === b.ui_device_id &&
+    a.enforcement_generation === b.enforcement_generation &&
+    a.device_revocation_version === b.device_revocation_version &&
+    a.global_signout_epoch === b.global_signout_epoch
+  )
+}
+
+function sameEnvelopeAuthority(a: EnvelopeAuthority, b: EnvelopeAuthority): boolean {
+  return (
+    a.present === b.present &&
+    a.vaultId === b.vaultId &&
+    a.enforcementMode === b.enforcementMode &&
+    a.enforcementGeneration === b.enforcementGeneration
+  )
+}
+
+function sameAuthorityTuple(a: SessionAuthorityTuple, b: SessionAuthorityTuple): boolean {
+  return (
+    a.signedIn === b.signedIn &&
+    a.vaultOrigin === b.vaultOrigin &&
+    a.vaultUrl === b.vaultUrl &&
+    sameEnvelopeAuthority(a.envelopeAuthority, b.envelopeAuthority) &&
+    sameSessionBinding(a.binding, b.binding)
+  )
+}
+
+function currentAuthorityTuple(): SessionAuthorityTuple {
+  return {
+    signedIn: activeSignedIn,
+    binding: activeBinding,
+    envelopeAuthority: activeEnvelopeAuthority,
+    vaultOrigin: activeVaultOrigin,
+    vaultUrl: activeVaultUrl,
+  }
+}
+
+function captureSnapshot(): AuthoritySnapshot {
+  return {
+    epoch: sessionEpoch,
+    resetEpoch: authorityResetEpoch,
+    observed: authorityObserved,
+    signedIn: activeSignedIn,
+    binding: activeBinding,
+    envelopeAuthority: activeEnvelopeAuthority,
+    vaultOrigin: activeVaultOrigin,
+    vaultUrl: activeVaultUrl,
+  }
+}
+
+function isSnapshotCurrent(snap: AuthoritySnapshot): boolean {
+  return (
+    snap.epoch === sessionEpoch &&
+    snap.resetEpoch === authorityResetEpoch &&
+    snap.observed === authorityObserved &&
+    sameAuthorityTuple(snap, currentAuthorityTuple())
+  )
+}
+
+function isProtectedSnapshotCurrent(snap: AuthoritySnapshot): boolean {
+  if (isSnapshotCurrent(snap)) return true
+  // Right after finishBoundSignIn(), enforced protected calls already hold
+  // (binding, envelopeAuthority, vaultOrigin) before the first /api/session
+  // read confirms it and hydrates vaultUrl for the exact same session authority.
+  return (
+    !snap.observed &&
+    authorityObserved &&
+    snap.resetEpoch === authorityResetEpoch &&
+    snap.binding !== null &&
+    snap.vaultOrigin !== null &&
+    (snap.vaultUrl === null || snap.vaultUrl === activeVaultUrl) &&
+    activeSignedIn === true &&
+    snap.vaultOrigin === activeVaultOrigin &&
+    sameEnvelopeAuthority(snap.envelopeAuthority, activeEnvelopeAuthority) &&
+    sameSessionBinding(snap.binding, activeBinding)
+  )
+}
+
+export function clearSessionBinding(): void {
+  sessionEpoch += 1
+  authorityResetEpoch += 1
+  authorityObserved = false
+  activeSignedIn = null
+  activeBinding = null
+  activeEnvelopeAuthority = ABSENT_ENVELOPE_AUTHORITY
+  activeVaultUrl = null
+  sessionBootstrapInFlight = null
+  vaultUrlRead = undefined
+}
+
+function resolveSessionTupleFromEnvelope(
+  env: R21SessionEnvelope,
+  fallback: SessionAuthorityTuple,
+): SessionAuthorityTuple {
+  let nextOrigin: string | null = fallback.vaultOrigin
+  let nextVaultUrl: string | null = fallback.vaultUrl
+  if (env.vaultUrl === null) {
+    nextOrigin = null
+    nextVaultUrl = null
+  } else {
+    try {
+      nextOrigin = new URL(env.vaultUrl).origin
+      nextVaultUrl = env.vaultUrl
+    } catch {
+      // Ignore malformed vaultUrl; schema checks cover navigation.
+    }
+  }
+  let nextBinding: SessionBinding | null = fallback.binding
+  if (!env.signedIn) {
+    nextBinding = null
+  } else if (env.sessionBinding !== undefined) {
+    nextBinding = env.sessionBinding
+  }
+  const hasEnvelopeAuthority =
+    env.vaultId !== undefined || env.enforcementMode !== undefined || env.enforcementGeneration !== undefined
+  const nextEnvelopeAuthority: EnvelopeAuthority = hasEnvelopeAuthority
+    ? {
+        present: true,
+        vaultId: env.vaultId,
+        enforcementMode: env.enforcementMode,
+        enforcementGeneration: env.enforcementGeneration,
+      }
+    : ABSENT_ENVELOPE_AUTHORITY
+  return {
+    signedIn: env.signedIn,
+    binding: nextBinding,
+    envelopeAuthority: nextEnvelopeAuthority,
+    vaultOrigin: nextOrigin,
+    vaultUrl: nextVaultUrl,
+  }
+}
+
+function matchesColdBootstrap(body: unknown, initObserved: boolean, initResetEpoch: number): boolean {
+  if (initObserved || !authorityObserved || authorityResetEpoch !== initResetEpoch) return false
+  // Pure decode + read-only downgrade check: never persist or raise an enforcement
+  // floor from a late candidate before/without establishing authority equivalence.
+  const env = parseGateSessionEnvelope(body)
+  if (env === null) return false
+  checkGateSessionEnvelopeDowngrade(env)
+  const candidate = resolveSessionTupleFromEnvelope(env, EMPTY_AUTHORITY)
+  if (!authorityObserved || authorityResetEpoch !== initResetEpoch) return false
+  return sameAuthorityTuple(candidate, currentAuthorityTuple())
+}
+
+function recordSessionFromBody(body: unknown, readEpoch: number): boolean {
+  if (readEpoch !== sessionEpoch) return false
+  const env = observeGateSessionEnvelope(body)
+  if (env === null || readEpoch !== sessionEpoch) return false
+  const fallback = authorityObserved ? currentAuthorityTuple() : EMPTY_AUTHORITY
+  const next = resolveSessionTupleFromEnvelope(env, fallback)
+  const prev = currentAuthorityTuple()
+  if (authorityObserved && sameAuthorityTuple(prev, next)) {
+    return false
+  }
+  const disagreesWithPrebound =
+    !authorityObserved &&
+    activeBinding !== null &&
+    (next.signedIn !== true ||
+      !sameSessionBinding(activeBinding, next.binding) ||
+      !sameEnvelopeAuthority(activeEnvelopeAuthority, next.envelopeAuthority) ||
+      (activeVaultOrigin !== null && next.vaultOrigin !== activeVaultOrigin) ||
+      (activeVaultUrl !== null && next.vaultUrl !== activeVaultUrl))
+  const isAuthorityReplacement = authorityObserved || disagreesWithPrebound
+  activeSignedIn = next.signedIn
+  activeVaultOrigin = next.vaultOrigin
+  activeVaultUrl = next.vaultUrl
+  activeBinding = next.binding
+  activeEnvelopeAuthority = next.envelopeAuthority
+  authorityObserved = true
+  sessionEpoch += 1
+  if (isAuthorityReplacement) {
+    authorityResetEpoch += 1
+  }
+  sessionBootstrapInFlight = null
+  vaultUrlRead = undefined
+  return true
+}
+
+function isAuthRevocationConflict(status: number, body: unknown): boolean {
+  if (status === 401) return true
+  if (status !== 409) return false
+  const decoded = decodeAuthConflict(body)
+  if (decoded._tag === "None") return false
+  const code = decoded.value.code ?? ""
+  const error = decoded.value.error ?? ""
+  return REVOCATION_CONFLICT_RE.test(code) || REVOCATION_CONFLICT_RE.test(error)
+}
+
+async function ensureSessionBootstrap(
+  initEpoch: number,
+  initResetEpoch: number,
+  initObserved: boolean,
+): Promise<number> {
+  if (sessionEpoch !== initEpoch) {
+    throw new StaleSessionError("Session changed before bootstrap.")
+  }
+  if (activeBinding !== null && activeVaultOrigin !== null) return sessionEpoch
+  if (typeof window === "undefined") return sessionEpoch
+  if (
+    sessionBootstrapInFlight !== null &&
+    sessionBootstrapInFlight.initEpoch === initEpoch &&
+    sessionBootstrapInFlight.initResetEpoch === initResetEpoch &&
+    sessionBootstrapInFlight.initObserved === initObserved
+  ) {
+    const resolvedEpoch = await sessionBootstrapInFlight.promise
+    if (resolvedEpoch === null || sessionEpoch !== resolvedEpoch) {
+      throw new StaleSessionError("Session changed during session bootstrap.")
+    }
+    return resolvedEpoch
+  }
+  const bootEpoch = initEpoch
+  const bootResetEpoch = initResetEpoch
+  const bootObserved = initObserved
+  const run = (async (): Promise<number | null> => {
+    try {
+      const response = await fetch("/api/session")
+      if (!response.ok) {
+        return sessionEpoch === bootEpoch ? bootEpoch : null
+      }
+      if (sessionEpoch !== bootEpoch && (bootObserved || !authorityObserved || authorityResetEpoch !== bootResetEpoch)) {
+        return null
+      }
+      const body: unknown = await response.json().catch(() => null)
+      if (sessionEpoch === bootEpoch) {
+        recordSessionFromBody(body, bootEpoch)
+        return sessionEpoch
+      }
+      if (matchesColdBootstrap(body, bootObserved, bootResetEpoch)) {
+        return sessionEpoch
+      }
+      return null
+    } catch (cause) {
+      if (cause instanceof EnforcementDowngradeError) throw cause
+      if (sessionEpoch !== bootEpoch) return null
+      // Let the caller's protected request surface transport/auth errors.
+      return bootEpoch
+    }
+  })()
+  const entry = {
+    initEpoch: bootEpoch,
+    initResetEpoch: bootResetEpoch,
+    initObserved: bootObserved,
+    promise: run,
+  }
+  sessionBootstrapInFlight = entry
+  try {
+    const resolvedEpoch = await run
+    if (resolvedEpoch === null || sessionEpoch !== resolvedEpoch) {
+      throw new StaleSessionError("Session changed during session bootstrap.")
+    }
+    return resolvedEpoch
+  } finally {
+    if (sessionBootstrapInFlight === entry) sessionBootstrapInFlight = null
+  }
+}
+
+export class RequestFailed extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+export class StaleSessionError extends Error {
+  readonly code = "session_owner_changed"
+  constructor(message: string) {
+    super(message)
+  }
+}
+
+const readWithSnapshot = async <T>(
+  response: Response,
+  schema: Schema.Decoder<T>,
+  path: string,
+  snap: AuthoritySnapshot,
+): Promise<{ readonly value: T; readonly postSnap: AuthoritySnapshot }> => {
+  const body: unknown = await response.json().catch(() => null)
+  const snapCurrent =
+    path === "/api/session" || path === "/api/signin/start" || path === "/api/signin/finish"
+      ? isSnapshotCurrent(snap)
+      : isProtectedSnapshotCurrent(snap)
+  const coldSessionMatch =
+    !snapCurrent && path === "/api/session" && response.ok && matchesColdBootstrap(body, snap.observed, snap.resetEpoch)
+  if (!snapCurrent && !coldSessionMatch) {
+    throw new StaleSessionError("Session changed while request was in flight.")
+  }
+  if (!response.ok) {
+    if (path !== "/api/session" && isAuthRevocationConflict(response.status, body)) {
+      sessionEpoch += 1
+      authorityResetEpoch += 1
+      authorityObserved = false
+      activeSignedIn = null
+      activeBinding = null
+      activeEnvelopeAuthority = ABSENT_ENVELOPE_AUTHORITY
+      activeVaultUrl = null
+      sessionBootstrapInFlight = null
+      vaultUrlRead = undefined
+    }
+    const error = decodeError(body)
+    throw new RequestFailed(
+      response.status,
+      error._tag === "Some"
+        ? error.value.error
+        : `scro answered ${response.status} without saying why. Try again; if it keeps failing, check the server log.`,
+    )
+  }
+  if (path === "/api/session" && !coldSessionMatch) {
+    recordSessionFromBody(body, snap.epoch)
+  }
+  const postSnap = path === "/api/session" ? captureSnapshot() : snap
+  const decoded = Schema.decodeUnknownOption(schema)(body)
+  if (decoded._tag === "None") {
+    throw new Error("scro answered in a shape this page cannot read. Reload the page and try again.")
+  }
+  return { value: decoded.value, postSnap }
+}
+
+const read = async <T>(
+  response: Response,
+  schema: Schema.Decoder<T>,
+  path: string,
+  snap: AuthoritySnapshot,
+): Promise<T> => (await readWithSnapshot(response, schema, path, snap)).value
+
+async function prepareProtectedProof(
+  method: string,
+  path: string,
+  rawBody: string,
+): Promise<{ readonly headers: Record<string, string>; readonly snap: AuthoritySnapshot }> {
+  const initEpoch = sessionEpoch
+  const initResetEpoch = authorityResetEpoch
+  const initObserved = authorityObserved
+  const purpose = gateProofPurpose(method, path)
+  if (purpose === null || purpose === "gate.signin_finish") {
+    return { headers: {}, snap: captureSnapshot() }
+  }
+  if (typeof window === "undefined") {
+    return { headers: {}, snap: captureSnapshot() }
+  }
+  if (activeBinding === null || activeVaultOrigin === null) {
+    const postBootEpoch = await ensureSessionBootstrap(initEpoch, initResetEpoch, initObserved)
+    if (sessionEpoch !== postBootEpoch) {
+      throw new StaleSessionError("Session changed while bootstrapping session binding.")
+    }
+  }
+  const snap = captureSnapshot()
+  if (snap.binding === null || snap.vaultOrigin === null) {
+    return { headers: {}, snap }
+  }
+  const key = await loadUiDeviceKey().catch(() => null)
+  if (!isProtectedSnapshotCurrent(snap)) {
+    throw new StaleSessionError("Session changed while loading device signing key.")
+  }
+  if (key === null) {
+    return { headers: {}, snap }
+  }
+  const header = await signGateHttpHeader(key, {
+    purpose,
+    uiOrigin: window.location.origin,
+    vaultOrigin: snap.vaultOrigin,
+    vaultId: snap.binding.vault_id,
+    method,
+    pathAndQuery: path,
+    rawBody,
+    enforcementGeneration: snap.binding.enforcement_generation,
+    deviceRevocationVersion: snap.binding.device_revocation_version,
+    globalSignoutEpoch: snap.binding.global_signout_epoch,
+    sessionBindingId: snap.binding.gate_binding_id,
+    deviceId: snap.binding.device_id,
+  })
+  if (!isProtectedSnapshotCurrent(snap)) {
+    throw new StaleSessionError("Session changed while signing request proof.")
+  }
+  return { headers: { "X-Scro-Device-Proof": header }, snap }
+}
+
+export const getJson = async <T>(path: string, schema: Schema.Decoder<T>): Promise<T> => {
+  const { headers, snap } = await prepareProtectedProof("GET", path, "")
+  if (path !== "/api/session" && !isProtectedSnapshotCurrent(snap)) {
+    throw new StaleSessionError("Session changed before request dispatch.")
+  }
+  return read(await fetch(path, { headers }), schema, path, snap)
+}
+
+export const postJson = async <T>(path: string, body: unknown, schema: Schema.Decoder<T>): Promise<T> => {
+  const rawBody = JSON.stringify(body)
+  const { headers: proof, snap } = await prepareProtectedProof("POST", path, rawBody)
+  if (path !== "/api/session" && !isProtectedSnapshotCurrent(snap)) {
+    throw new StaleSessionError("Session changed before request dispatch.")
+  }
+  return read(
+    await fetch(path, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...proof },
+      body: rawBody,
+    }),
+    schema,
+    path,
+    snap,
+  )
+}
+
+/**
+ * Starts a sign-in ceremony. When `vaultUrl` is known and IndexedDB/WebCrypto
+ * are available, sends an R21 Type D (`signin_start_v1`) `ES384` `K_ui` proof
+ * and persists the tab-isolated `{ ceremony_id, signin_tx_binding_id }` in
+ * `sessionStorage` so reload/retry stays bound to the exact ceremony.
+ */
+/**
+ * The vault-page handoff fragment for an enforced sign-in start. It carries
+ * every field the proxy's `signin.finish` relay verifies under the gate
+ * ceremony MAC (ceremony id, expiry, MAC); the vault page adds `ui_device_id`
+ * and `ui_bind_nonce_hash` from the ceremony change it receives at begin.
+ * Dropping `expires` here once made every enforced browser sign-in refuse
+ * `ceremony_mac_invalid` at the proxy.
+ */
+export const signInFragment = (started: R21SignInStarted): string =>
+  started.ceremony_id === undefined || started.gate_ceremony_mac === undefined
+    ? `signin=${started.nonce}`
+    : `signin=${started.nonce}&ceremony=${started.ceremony_id}&mac=${started.gate_ceremony_mac}${started.expires_at_s === undefined ? "" : `&expires=${started.expires_at_s}`}`
+
+export const startBoundSignIn = async (
+  vaultUrlKnown: string | null,
+  uiBindNonce: string = "",
+): Promise<{ readonly vaultUrl: string; readonly fragment: string }> => {
+  clearSessionBinding()
+  const startEpoch = sessionEpoch
+  const assertStartCurrent = (stage: string): void => {
+    if (sessionEpoch !== startEpoch) {
+      throw new StaleSessionError(`Sign-in start was superseded ${stage}.`)
+    }
+  }
+  let vaultOrigin = vaultUrlKnown !== null ? new URL(vaultUrlKnown).origin : activeVaultOrigin
+  if (vaultOrigin === null) {
+    try {
+      const response = await fetch("/api/session")
+      assertStartCurrent("while resolving vault origin")
+      if (response.ok) {
+        const body: unknown = await response.json().catch(() => null)
+        assertStartCurrent("while reading vault origin")
+        const env = observeGateSessionEnvelope(body)
+        if (env !== null && env.vaultUrl !== null) {
+          vaultOrigin = new URL(env.vaultUrl).origin
+        }
+      }
+    } catch (cause) {
+      if (cause instanceof StaleSessionError || cause instanceof EnforcementDowngradeError) throw cause
+    }
+  }
+  let requestBody: Record<string, unknown> = {}
+  let pendingTx: {
+    readonly ceremony_id: string
+    readonly signin_tx_binding_id: string
+    readonly ui_bind_nonce_hash: string
+  } | null = null
+  if (vaultOrigin !== null && typeof window !== "undefined") {
+    const key = await ensureUiDeviceKey().catch(() => null)
+    assertStartCurrent("while preparing device key")
+    if (key !== null) {
+      const bindHash = await computeUiBindNonceHash(uiBindNonce)
+      assertStartCurrent("while hashing bind nonce")
+      const signed = await signSignInStartBody(key, {
+        uiOrigin: window.location.origin,
+        vaultOrigin,
+        uiBindNonceHash: bindHash,
+      })
+      assertStartCurrent("while signing start proof")
+      requestBody = { ...signed }
+      pendingTx = {
+        ceremony_id: signed.ceremony_id,
+        signin_tx_binding_id: signed.signin_tx_binding_id,
+        ui_bind_nonce_hash: bindHash,
+      }
+    }
+  }
+  assertStartCurrent("before dispatching sign-in start")
+  const rawBody = JSON.stringify(requestBody)
+  const startSnap: AuthoritySnapshot = {
+    epoch: startEpoch,
+    resetEpoch: authorityResetEpoch,
+    observed: authorityObserved,
+    signedIn: activeSignedIn,
+    binding: null,
+    envelopeAuthority: activeEnvelopeAuthority,
+    vaultOrigin: activeVaultOrigin,
+    vaultUrl: activeVaultUrl,
+  }
+  const started = await read(
+    await fetch("/api/signin/start", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: rawBody,
+    }),
+    R21SignInStarted,
+    "/api/signin/start",
+    startSnap,
+  )
+  assertStartCurrent("before saving sign-in ceremony")
+  if (pendingTx !== null && started.ceremony_id !== undefined && started.gate_ceremony_mac !== undefined) {
+    const resolvedVaultOrigin = new URL(started.vaultUrl).origin
+    if (activeVaultOrigin !== resolvedVaultOrigin || activeVaultUrl !== started.vaultUrl) {
+      activeVaultOrigin = resolvedVaultOrigin
+      activeVaultUrl = started.vaultUrl
+      sessionEpoch += 1
+      authorityResetEpoch += 1
+      vaultUrlRead = undefined
+    }
+    saveSignInTx({
+      ...pendingTx,
+      vault_origin: resolvedVaultOrigin,
+      ...(started.vault_id === undefined ? {} : { vault_id: started.vault_id }),
+      ...(started.enforcement_generation === undefined ? {} : { enforcement_generation: started.enforcement_generation }),
+    })
+    return {
+      vaultUrl: started.vaultUrl,
+      fragment: signInFragment(started),
+    }
+  }
+  return {
+    vaultUrl: started.vaultUrl,
+    fragment: `signin=${started.nonce}`,
+  }
+}
+
+/**
+ * Finishes a sign-in return from the vault page (`#code=<code>` or
+ * `#code=<code>&ceremony=<ceremony_id>`). Attaches `Type C`
+ * `gate.signin_finish` proof when a bound ceremony exists in `sessionStorage`,
+ * records the returned `sessionBinding`, and clears the one-use ceremony entry.
+ */
+export const finishBoundSignIn = async (ceremonyId: string | null, code: string): Promise<void> => {
+  const finishSnap = captureSnapshot()
+  const tx = ceremonyId !== null ? loadSignInTx(ceremonyId) : null
+  const body = ceremonyId !== null && tx !== null ? { ceremony_id: ceremonyId, code } : { code }
+  const rawBody = JSON.stringify(body)
+  const headers: Record<string, string> = { "content-type": "application/json" }
+  const resolvedVaultOrigin = tx?.vault_origin ?? finishSnap.vaultOrigin
+
+  if (ceremonyId !== null && tx !== null && typeof window !== "undefined") {
+    const key = await loadUiDeviceKey()
+    if (!isSnapshotCurrent(finishSnap)) {
+      throw new StaleSessionError("Sign-in was superseded while loading device key.")
+    }
+    if (key === null) {
+      throw new Error("This browser's sign-in key is missing. Sign in again to bind this browser.")
+    }
+    const vaultId = tx.vault_id
+    if (resolvedVaultOrigin !== null && vaultId !== undefined) {
+      const handoffId = await computeHandoffBindingId(ceremonyId, code, tx.signin_tx_binding_id)
+      if (!isSnapshotCurrent(finishSnap)) {
+        throw new StaleSessionError("Sign-in was superseded before signing finish proof.")
+      }
+      headers["X-Scro-Device-Proof"] = await signGateHttpHeader(key, {
+        purpose: "gate.signin_finish",
+        uiOrigin: window.location.origin,
+        vaultOrigin: resolvedVaultOrigin,
+        vaultId,
+        method: "POST",
+        pathAndQuery: "/api/signin/finish",
+        rawBody,
+        enforcementGeneration: tx.enforcement_generation ?? "1",
+        deviceRevocationVersion: "0",
+        globalSignoutEpoch: "0",
+        sessionBindingId: handoffId,
+        deviceId: null,
+      })
+      if (!isSnapshotCurrent(finishSnap)) {
+        throw new StaleSessionError("Sign-in was superseded before dispatching finish request.")
+      }
+    }
+  }
+
+  const finished = await read(
+    await fetch("/api/signin/finish", { method: "POST", headers, body: rawBody }),
+    R21SignInFinishOk,
+    "/api/signin/finish",
+    finishSnap,
+  )
+  if (!isSnapshotCurrent(finishSnap)) {
+    throw new StaleSessionError("Sign-in was superseded before publishing session binding.")
+  }
+  if (finished.sessionBinding !== undefined && finished.sessionBinding !== null) {
+    observeGateBinding(finished.sessionBinding)
+  }
+  sessionEpoch += 1
+  authorityResetEpoch += 1
+  authorityObserved = false
+  activeSignedIn = true
+  sessionBootstrapInFlight = null
+  vaultUrlRead = undefined
+  if (resolvedVaultOrigin !== null) {
+    if (activeVaultUrl !== null) {
+      try {
+        if (new URL(activeVaultUrl).origin !== resolvedVaultOrigin) activeVaultUrl = null
+      } catch {
+        activeVaultUrl = null
+      }
+    }
+    activeVaultOrigin = resolvedVaultOrigin
+  }
+  if (finished.sessionBinding !== undefined && finished.sessionBinding !== null) {
+    activeBinding = finished.sessionBinding
+    activeEnvelopeAuthority = {
+      present: true,
+      vaultId: finished.sessionBinding.vault_id,
+      enforcementMode: "enforced",
+      enforcementGeneration: finished.sessionBinding.enforcement_generation,
+    }
+  } else {
+    activeBinding = null
+    activeEnvelopeAuthority = ABSENT_ENVELOPE_AUTHORITY
+  }
+  if (ceremonyId !== null) clearSignInTx(ceremonyId)
+}
+
+/**
+ * A message to show for any failure: what happened and what to do. A failed
+ * fetch is a TypeError.
+ */
+export const errorMessage = (error: unknown): string => {
+  if (!(error instanceof Error)) return "Something went wrong. Reload the page and try again."
+  if (error instanceof TypeError && /fetch|load failed|network/i.test(error.message)) {
+    return "scro did not answer. Check your connection, then try again."
+  }
+  return error.message
+}
+
+/**
+ * The vault page with `fragment`, e.g. `approval=apr_…`: the hand-off of one
+ * tap (C3). The fragment never reaches an access log; the id in it is a read
+ * capability only. `vaultUrl` is the one `GET /api/session` names.
+ */
+export const vaultHref = (vaultUrl: string, fragment: string): string => {
+  const url = new URL(vaultUrl)
+  url.hash = fragment
+  return url.href
+}
+
+/**
+ * This page's path as a return path, `&return=<path>`, for a hand-off whose
+ * vault page goes back to the page that sent the person (R8,
+ * docs/design/ui-states.md §3): the vault page takes only `/` or segments of
+ * letters, digits, `_` and `-`, so a path it would refuse is left out and the
+ * vault page goes back to scro's root. A query, such as `?gate=aws`, is not a
+ * return path.
+ */
+export const returnMember = (pathname: string = window.location.pathname): string => {
+  const path = pathname.replace(/(.)\/+$/, "$1")
+  return /^\/(?:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)?$/.test(path) ? `&return=${path}` : ""
+}
+
+/** The vault page's address together with the exact authority snapshot that resolved it. */
+const vaultUrl = (): Promise<ResolvedVaultUrl> => {
+  if (activeVaultUrl !== null) {
+    return Promise.resolve({ url: activeVaultUrl, snap: captureSnapshot() })
+  }
+  const initEpoch = sessionEpoch
+  if (vaultUrlRead !== undefined && vaultUrlRead.initEpoch === initEpoch) {
+    return vaultUrlRead.promise
+  }
+  const reqSnap = captureSnapshot()
+  const entry: { readonly initEpoch: number; readonly promise: Promise<ResolvedVaultUrl> } = {
+    initEpoch,
+    promise: fetch("/api/session")
+      .then((response) => readWithSnapshot(response, SessionStatus, "/api/session", reqSnap))
+      .then(({ value: status, postSnap }) => {
+        if (status.vaultUrl === null) {
+          throw new Error("scro has no vault page address: set SCRO_GATE_VAULT_URL, then try again.")
+        }
+        if (!isSnapshotCurrent(postSnap) || activeVaultUrl !== status.vaultUrl) {
+          throw new StaleSessionError("Session changed while resolving Vault URL.")
+        }
+        return { url: status.vaultUrl, snap: postSnap }
+      }),
+  }
+  vaultUrlRead = entry
+  entry.promise.catch(() => {
+    if (vaultUrlRead === entry) vaultUrlRead = undefined
+  })
+  return entry.promise
+}
+
+/** Reads the vault page's address ahead of a tap, so the hand-off leaves at once (C218). */
+export const prefetchVaultUrl = (): void => {
+  vaultUrl().catch(() => undefined)
+}
+
+/** Opens the vault page for one tap: every passkey ceremony runs there, never on this origin. */
+export const handOff = async (fragment: string): Promise<void> => {
+  const resolved = await vaultUrl()
+  if (!isSnapshotCurrent(resolved.snap) || activeVaultUrl !== resolved.url) {
+    throw new StaleSessionError("Session changed before Vault hand-off.")
+  }
+  window.location.assign(vaultHref(resolved.url, fragment))
+}
+
+/**
+ * Unlocks the vault on the vault page, which then goes back to `returnPath`
+ * on this origin (`#unlock=<return path>`): the vault page takes only a path
+ * of letters, digits, `_`, `-` and `/`, and only on its own
+ * `SCRO_PROXY_UI_ORIGIN`.
+ */
+export const unlockOnVault = (returnPath: string): Promise<void> => handOff(`unlock=${returnPath}`)
+
+/** Approve, once or with a grant, on the vault page. */
+export const approveOnVault = (approvalId: string): Promise<void> => handOff(`approval=${approvalId}`)
+
+/** Approve each of an approval group once, with one tap on the vault page (C487). */
+export const approveGroupOnVault = (approvalIds: ReadonlyArray<string>): Promise<void> => handOff(`approvals=${approvalIds.join(",")}`)
+
+/** Passkey-only scoped approval deny on the vault page from an unconfirmed browser. */
+export const scopedDenyOnVault = (approvalId: string): Promise<void> => handOff(`deny=${approvalId}`)
+
+/** Open the known devices list on the vault page. */
+export const openVaultDevices = (): Promise<void> => handOff("devices")
+
+/** Stores the draft at `draftPath` and opens the vault page to sign it; its way back is this page. */
+export const signOnVault = async (draftPath: string, body: unknown): Promise<void> => {
+  const draft = await postJson(draftPath, body, DraftCreated)
+  window.location.assign(vaultHref(draft.vaultUrl, `policy=${draft.draftId}${returnMember()}`))
+}
+
+/** The vault page's fragment that shows a machine or a cloud job, by its machine name, with `returnPath` as its way back. */
+export const machineFragment = (agentId: string, returnPath?: string) => `machine=${agentId}${returnMember(returnPath)}`
+
+/** Shows the machine or the cloud job on the vault page, where its lock icon lifts its block; its way back is this page. */
+export const openMachine = (agentId: string): Promise<void> => handOff(machineFragment(agentId))
+
+/** Lifts the freeze of a PR's head branch made at `frozenAt` on the vault page; its way back is this page. */
+export const liftFreeze = (prRepo: string, pr: number, frozenAt: number): Promise<void> =>
+  handOff(`unfreeze=${prRepo}/${pr}/${frozenAt}${returnMember()}`)

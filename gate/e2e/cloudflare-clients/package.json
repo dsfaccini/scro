@@ -1,0 +1,8 @@
+{
+  "name": "scro-e2e-cloudflare-clients",
+  "private": true,
+  "dependencies": {
+    "cf": "1.0.0-rc.6",
+    "wrangler": "4.169.0"
+  }
+}

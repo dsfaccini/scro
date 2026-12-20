@@ -1,0 +1,30 @@
+{
+  "comment": "Cloudflare's prefilled API token pages. The cloudflare preset's secret page and a credential request's page (proxy/internal/presets/cloudflare.go) and scro cloudflare token-url (gate/apps/cli/src/setup/cloudflare-token.ts) build them alike; a test on each side pins them here. The pages with the name DNS Read Token are Cloudflare's own examples. Source: https://developers.cloudflare.com/fundamentals/api/how-to/account-owned-token-template/",
+  "name": "scro",
+  "types": ["read", "edit", "revoke", "run", "purge"],
+  "max_permissions": 32,
+  "pages": [
+    {
+      "permissions": [],
+      "name": "scro",
+      "account": "https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=%5B%5D&name=scro"
+    },
+    {
+      "permissions": [{"key": "dns", "type": "edit"}, {"key": "workers_scripts", "type": "edit"}],
+      "name": "scro",
+      "account": "https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=%5B%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%5D&name=scro",
+      "user": "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%5D&accountId=%2A&zoneId=all&name=scro"
+    },
+    {
+      "permissions": [{"key": "82e64a83756745bbbb1c9c2701bf816b", "type": "read"}],
+      "name": "scro",
+      "account": "https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=%5B%7B%22key%22%3A%2282e64a83756745bbbb1c9c2701bf816b%22%2C%22type%22%3A%22read%22%7D%5D&name=scro"
+    },
+    {
+      "permissions": [{"key": "dns", "type": "read"}],
+      "name": "DNS Read Token",
+      "account": "https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=%5B%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22read%22%7D%5D&name=DNS%20Read%20Token",
+      "user": "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22read%22%7D%5D&accountId=%2A&zoneId=all&name=DNS%20Read%20Token"
+    }
+  ]
+}

@@ -1,0 +1,110 @@
+# scro's two processes on one VM. docs/deploy/vm.md walks through it.
+#
+#   cp deploy/.env.example deploy/.env    # then fill it in
+#   docker compose -f deploy/compose.yml up -d --build
+#
+# Compose reads deploy/.env for the ${...} values below. Each service gets only
+# the variables listed under its `environment`.
+#
+# Published: the proxy listener (8080) for agent machines, and Caddy (80, 443)
+# for the two person-facing hosts (on R21 hosts, use admission-fence/compose.r21.yml
+# with host-owned Caddyfile.host and scro-ingress-fence holding :443 custody).
+# The R21 host ingress and legacy Compose Caddy reach unpublished backends.
+# Proxy calls gate:3000 (/v1/authorize, /v1/agent/) and Gate calls proxy:8082
+# (/v1/fetch) on the Compose network.
+
+name: scro
+
+services:
+  proxy:
+    build:
+      # The proxy process source in proxy/; it is not on a registry yet.
+      context: ${SCRO_PROXY_DIR:-../../proxy}
+    image: scro-proxy:${SCRO_IMAGE_TAG:-local}
+    restart: unless-stopped
+    stop_grace_period: 30s
+    # The fetch lists: what the GitHub, AWS, Cloudflare, Railway and Fly gates
+    # may read through the read-through fetch. Mounted read-only and reloaded on
+    # SIGHUP (Q7), so a fetch-list change never restarts the proxy process.
+    environment:
+      SCRO_PROXY_GATES_FILE: /etc/scro/proxy-gate.env
+      SCRO_PROXY_VAULT_ORIGIN: https://${SCRO_VAULT_HOST:?set SCRO_VAULT_HOST in deploy/.env}
+      # Caddy terminates TLS and forwards over the compose network.
+      SCRO_PROXY_VAULT_PLAINTEXT: private-network
+      SCRO_PROXY_FETCH_ADDR: ":8082"
+      SCRO_PROXY_SELF_ADDRS: ${SCRO_PROXY_SELF_ADDRS:?set SCRO_PROXY_SELF_ADDRS to this VM's public IP in deploy/.env}
+      # The one gate process every gate runs in, and the agent host it serves.
+      SCRO_PROXY_GATE_URL: http://gate:3000
+      SCRO_PROXY_SEAM_SECRET: ${SCRO_GATE_SEAM_SECRET:?set SCRO_GATE_SEAM_SECRET in deploy/.env}
+      SCRO_PROXY_AGENT_HOST: scro.agent
+      # Caddy's fixed address below: from it only, the vault listener reads the
+      # approver's address from X-Forwarded-For.
+      SCRO_PROXY_VAULT_TRUSTED_PROXY: ${SCRO_PROXY_VAULT_TRUSTED_PROXY:-172.30.0.10}
+      # The UI origin, the only link the vault page shows after a tap.
+      SCRO_PROXY_UI_ORIGIN: https://${SCRO_GATE_HOST:?set SCRO_GATE_HOST in deploy/.env}
+    ports:
+      - "8080:8080"
+    volumes:
+      - proxy-data:/data
+      - ${SCRO_PROXY_GATES_HOST_PATH:-./proxy-gate.env.example}:${SCRO_PROXY_GATES_MOUNT:-/etc/scro/proxy-gate.env}:ro
+    healthcheck:
+      test: ["CMD", "/scro-proxy", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  gate:
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
+    image: scro-gate:${SCRO_IMAGE_TAG:-local}
+    restart: unless-stopped
+    environment:
+      # The UI origin. It never calls WebAuthn: every tap runs on the vault page.
+      SCRO_GATE_ORIGIN: https://${SCRO_GATE_HOST}
+      SCRO_GATE_SEAM_SECRET: ${SCRO_GATE_SEAM_SECRET}
+      SCRO_GATE_PROXY_FETCH_URL: http://proxy:8082
+      # Empty unless deploy/.env sets it: the gate process then reads GitHub with
+      # the proxy process's one GitHub credential (DECISIONS.md C149).
+      SCRO_GATE_PROXY_CREDENTIAL_ID: ${SCRO_GATE_PROXY_CREDENTIAL_ID:-}
+      # The vault page: every passkey tap hands off to it, and its host is the
+      # RP ID the gate process checks every assertion against (C3).
+      SCRO_GATE_VAULT_URL: https://${SCRO_VAULT_HOST}
+      # Unset unless deploy/.env sets them.
+      SCRO_GATE_NTFY_URL:
+      SCRO_GATE_NTFY_TOKEN:
+      SCRO_GATE_PUSH_RELAY_URL:
+    volumes:
+      - gate-data:/data
+
+  caddy:
+    image: caddy:2.11
+    restart: unless-stopped
+    environment:
+      SCRO_GATE_HOST: ${SCRO_GATE_HOST}
+      SCRO_VAULT_HOST: ${SCRO_VAULT_HOST}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      default:
+        ipv4_address: ${SCRO_PROXY_VAULT_TRUSTED_PROXY:-172.30.0.10}
+
+# The legacy Caddy and R21 backends use fixed addresses on this bridge.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+volumes:
+  proxy-data:
+  gate-data:
+  caddy-data:
+  caddy-config:

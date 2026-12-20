@@ -1,0 +1,28 @@
+# Layered on compose.yml for the tailnet network model (docs/deploy/tailnet.md).
+# host/scro-host adds it when deploy/.env says SCRO_HOST_NETWORK=tailnet.
+#
+# - Every published port binds the VM's tailnet address only. Docker's published
+#   ports bypass ufw, so this binding is what keeps them off the public address.
+# - Caddy gets its certificates by DNS-01 (caddy-dns/), so no port opens to the
+#   internet. Port 80 carries only Caddy's redirect to HTTPS, for a bare hostname
+#   typed into a browser that tries HTTP first (C128).
+services:
+  proxy:
+    ports: !override
+      - "${SCRO_TAILNET_IP:?set SCRO_TAILNET_IP to this VM's tailnet IPv4}:8080:8080"
+
+  caddy:
+    build:
+      context: caddy-dns
+    image: scro-caddy-dns:${SCRO_IMAGE_TAG:-local}
+    environment:
+      CF_API_TOKEN: ${CF_API_TOKEN:-}
+    ports: !override
+      - "${SCRO_TAILNET_IP:?set SCRO_TAILNET_IP to this VM's tailnet IPv4}:80:80"
+      - "${SCRO_TAILNET_IP:?set SCRO_TAILNET_IP to this VM's tailnet IPv4}:443:443"
+      - "${SCRO_TAILNET_IP:?set SCRO_TAILNET_IP to this VM's tailnet IPv4}:443:443/udp"
+    volumes: !override
+      - ./caddy-dns/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./Caddyfile:/etc/caddy/sites.caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config

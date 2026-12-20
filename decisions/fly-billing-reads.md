@@ -1,0 +1,5 @@
+- C-fly-billing-reads [fly] The preset and gate fly also cover fly.io for GET /api/v1/organizations/{org}/billing, /billing/usage and /billing/spend_alert as read, with FlyV1 injection and REST refusal envelopes — flyctl's billing reads hit fly.io rather than api.fly.io, while billing writes and other fly.io routes stay refused.
+
+`flyctl`'s `fly billing`, `fly billing usage` and `fly billing alert` send read requests to `https://fly.io/api/v1/organizations/{org}/billing`, `/billing/usage` (`group_by`, `start_date`, `end_date`, `service`, `app`, `sprite`), and `/billing/spend_alert` (`internal/uiex/billing.go`). The proxy allowlist allows only those three `GET` paths on `fly.io`, leaving billing writes (`PUT`/`DELETE` spend alerts, `POST` credit checkouts) and all other `fly.io` routes refused at the proxy floor and classifier. On `fly.io`, `fly.SurfaceOf` and `flySurface` return the REST error envelope, matching `flyctl`'s `billingError`.
+
+Verified with `proxy/internal/fly`, `proxy/internal/presets`, `proxy/internal/proxy`, `gate/packages/core/src/fly/classify.test.ts`, and `gate/packages/core/src/fly/decisions.test.ts`.

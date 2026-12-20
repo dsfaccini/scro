@@ -1,0 +1,1444 @@
+// Package audit appends hash-chained records to audit.jsonl and verifies the
+// chain (docs/ARCHITECTURE.md "Audit").
+//
+// Each line is one JSON record. Its "prev" field is the lowercase hex SHA-256 of
+// the previous line's bytes without the newline; the first record's "prev" is "".
+package audit
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dsfaccini/scro/proxy/internal/store"
+	"github.com/dsfaccini/scro/proxy/internal/webauthn"
+)
+
+// KindExpire is the record kind for a window that ended by expiry. Every other
+// record's kind is its action's kind.
+const KindExpire = "vault.expire"
+
+// KindFetchGet is the record kind for a fetch GET charged to its gate's fetch
+// budget (D118). The record has no passkey id, nonce or assertion.
+const KindFetchGet = "fetch.get"
+
+// KindFetchCall is the record kind for an operation fetch, an AWS fetch POST
+// charged to its gate's fetch budget (docs/design/aws-proxy.md §9), and for a
+// fetch POST of the gate railway (docs/design/railway.md §8.3). The record
+// has no passkey id, nonce or assertion.
+const KindFetchCall = "fetch.call"
+
+// KindTokenBind is the record kind of a token's first use, which binds it to
+// the address it came from (C159). The proxy process writes it; the record has
+// no passkey id, nonce, assertion or duration.
+const KindTokenBind = "token.bind"
+
+// KindTokenReleaseCredentials is the record kind of a credential release: a
+// token taking credentials off its own list with scro release-key
+// (docs/design/credential-prompts.md §4.3). The proxy process writes it while
+// unlocked; the record has no passkey id, nonce, assertion or duration.
+const KindTokenReleaseCredentials = "token.release_credentials"
+
+// KindJWTTrustExchange is the record kind of an ephemeral token minted at
+// POST /v1/oidc/exchange under a passkey-signed jwt_trust (docs/design/jwt-trust.md §2).
+// The proxy process writes it while unlocked; the record has no passkey id,
+// nonce, assertion or duration, and never holds the JWT or minted token secret.
+const KindJWTTrustExchange = "jwt_trust.exchange"
+
+// KindBlockStart is the record kind of a block's start (docs/ARCHITECTURE.md,
+// "Blocks"). Starting one takes no passkey, so the record has no passkey id,
+// nonce, assertion or duration. KindBlockLift, a lift before the block's
+// end, is passkey-signed.
+const (
+	KindBlockStart = "block.start"
+	KindBlockLift  = "block.lift"
+)
+
+// KindJWTTrustPut and KindJWTTrustRemove are passkey-signed JWT trust changes.
+const (
+	KindJWTTrustPut    = "jwt_trust.put"
+	KindJWTTrustRemove = "jwt_trust.remove"
+)
+
+// R21 device confirmation, setup recovery, and fenced defensive audit kinds.
+const (
+	KindVaultSetupAborted               = "vault.setup.aborted"
+	KindDeviceEnrollStart               = "device.enroll.start"
+	KindDeviceEnrollFinish              = "device.enroll.finish"
+	KindDeviceEnrollConfirm             = "device.enroll.confirm"
+	KindDeviceEnrollStop                = "device.enroll.stop"
+	KindDeviceEnrollRecover             = "device.enroll.recover"
+	KindDeviceForget                    = "device.forget"
+	KindSessionEndAll                   = "session.end_all"
+	KindDeviceUIKeyRebind               = "device.ui_key.rebind"
+	KindVaultResetEnroll                = "vault.reset_enroll"
+	KindFencedJournalUnackedSuffixTrunc = "fenced_journal_unacked_suffix_truncated"
+)
+
+// SystemEvent builds an unauthenticated system audit entry (such as
+// vault.setup.aborted or fenced_journal_unacked_suffix_truncated) with compact JSON action.
+func SystemEvent(t time.Time, kind string, payload map[string]any) (Entry, error) {
+	if kind == "" {
+		return Entry{}, fmt.Errorf("%w: empty kind", ErrBadEntry)
+	}
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	payload["kind"] = kind
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(payload); err != nil {
+		return Entry{}, err
+	}
+	return Entry{Time: t.UTC(), Kind: kind, Action: bytes.TrimSuffix(buf.Bytes(), []byte{'\n'})}, nil
+}
+
+// TokenBindAction is the action of a token.bind record: the token and the one
+// source CIDR its first use bound.
+type TokenBindAction struct {
+	ID          string   `json:"id"`
+	Kind        string   `json:"kind"`
+	SourceCIDRs []string `json:"source_cidrs"`
+}
+
+// TokenReleaseCredentialsAction is the action of a token.release_credentials
+// record: the token, the agent address that sent the release, and the
+// credential ids removed, sorted and unique.
+type TokenReleaseCredentialsAction struct {
+	AgentAddr   string   `json:"agent_addr"`
+	Credentials []string `json:"credentials"`
+	ID          string   `json:"id"`
+	Kind        string   `json:"kind"`
+}
+
+// JWTTrustExchangeAction is the action of a jwt_trust.exchange record.
+type JWTTrustExchangeAction struct {
+	AgentAddr  string `json:"agent_addr"`
+	AgentID    string `json:"agent_id"`
+	InstanceID string `json:"instance_id"`
+	Issuer     string `json:"issuer"`
+	Kind       string `json:"kind"`
+	Sub        string `json:"sub"`
+	TokenID    string `json:"token_id"`
+	TrustID    string `json:"trust_id"`
+	TTLS       int64  `json:"ttl_s"`
+}
+
+// BlockStartAction is the action of a block.start record: the blocked
+// machine or cloud job, or with InstanceID one run of the cloud job.
+type BlockStartAction struct {
+	AgentID    string `json:"agent_id"`
+	InstanceID string `json:"instance_id,omitempty"`
+	Kind       string `json:"kind"`
+}
+
+// BlockStart returns the block.start entry for agentID, or for the run
+// instanceID under it, at t.
+func BlockStart(t time.Time, agentID, instanceID string) (Entry, error) {
+	a := BlockStartAction{AgentID: agentID, InstanceID: instanceID, Kind: KindBlockStart}
+	if err := a.check(); err != nil {
+		return Entry{}, fmt.Errorf("%w: %w", ErrBadEntry, err)
+	}
+	return fetchEntry(t, KindBlockStart, a)
+}
+
+// TokenBind returns the token.bind entry for token id bound to prefix at t.
+func TokenBind(t time.Time, id string, prefix netip.Prefix) (Entry, error) {
+	a := TokenBindAction{ID: id, Kind: KindTokenBind, SourceCIDRs: []string{prefix.String()}}
+	if err := a.check(); err != nil {
+		return Entry{}, fmt.Errorf("%w: %w", ErrBadEntry, err)
+	}
+	return fetchEntry(t, KindTokenBind, a)
+}
+
+// TokenReleaseCredentials returns the token.release_credentials entry for
+// token id releasing credentials from agentAddr at t.
+func TokenReleaseCredentials(t time.Time, id, agentAddr string, credentials []string) (Entry, error) {
+	a := TokenReleaseCredentialsAction{AgentAddr: agentAddr, Credentials: credentials, ID: id, Kind: KindTokenReleaseCredentials}
+	if err := a.check(); err != nil {
+		return Entry{}, fmt.Errorf("%w: %w", ErrBadEntry, err)
+	}
+	return fetchEntry(t, KindTokenReleaseCredentials, a)
+}
+
+// JWTTrustExchange returns the jwt_trust.exchange entry for an ephemeral token
+// minted at POST /v1/oidc/exchange at t.
+func JWTTrustExchange(t time.Time, trustID, issuer, sub, instanceID, agentID, tokenID, agentAddr string, ttlS int64) (Entry, error) {
+	a := JWTTrustExchangeAction{
+		AgentAddr:  agentAddr,
+		AgentID:    agentID,
+		InstanceID: instanceID,
+		Issuer:     issuer,
+		Kind:       KindJWTTrustExchange,
+		Sub:        sub,
+		TokenID:    tokenID,
+		TrustID:    trustID,
+		TTLS:       ttlS,
+	}
+	if err := a.check(); err != nil {
+		return Entry{}, fmt.Errorf("%w: %w", ErrBadEntry, err)
+	}
+	return fetchEntry(t, KindJWTTrustExchange, a)
+}
+
+func (a BlockStartAction) check() error {
+	if a.Kind != KindBlockStart || a.AgentID == "" {
+		return errors.New("a block.start action needs kind and agent_id")
+	}
+	return nil
+}
+
+func (a TokenBindAction) check() error {
+	if a.Kind != KindTokenBind || a.ID == "" || len(a.SourceCIDRs) != 1 {
+		return errors.New("a token.bind action needs kind, id and one source CIDR")
+	}
+	if p, err := netip.ParsePrefix(a.SourceCIDRs[0]); err != nil || p.Masked().String() != a.SourceCIDRs[0] {
+		return errors.New("a token.bind source CIDR is a canonical prefix")
+	}
+	return nil
+}
+
+func (a TokenReleaseCredentialsAction) check() error {
+	if a.Kind != KindTokenReleaseCredentials || a.ID == "" || a.AgentAddr == "" || len(a.Credentials) == 0 {
+		return errors.New("a token.release_credentials action needs kind, id, agent_addr and at least one credential id")
+	}
+	seen := map[string]bool{}
+	for _, id := range a.Credentials {
+		if id == "" || seen[id] {
+			return errors.New("token.release_credentials credentials hold an empty or repeated id")
+		}
+		seen[id] = true
+	}
+	return nil
+}
+
+func (a JWTTrustExchangeAction) check() error {
+	if a.Kind != KindJWTTrustExchange || a.TrustID == "" || a.Issuer == "" || a.Sub == "" || a.InstanceID == "" || a.AgentID == "" || a.TokenID == "" || a.AgentAddr == "" || a.TTLS < 1 {
+		return errors.New("a jwt_trust.exchange action needs kind, trust_id, issuer, sub, instance_id, agent_id, token_id, agent_addr and positive ttl_s")
+	}
+	return nil
+}
+
+// FetchGetAction is the action of a fetch.get record. Path is the escaped path.
+// Subresource is the one query key of an S3 subresource GET and is absent from
+// every other fetch.get, which has no query string (D116). Gate is the
+// credential's gate, whose fetch budget the GET is charged to.
+type FetchGetAction struct {
+	CredentialID string  `json:"credential_id"`
+	Gate         string  `json:"gate"`
+	Host         string  `json:"host"`
+	Kind         string  `json:"kind"`
+	Path         string  `json:"path"`
+	Subresource  *string `json:"subresource,omitempty"`
+}
+
+// FetchCallAction is the action of a fetch.call record. Operation is the
+// operation fetch's {service model}:{Operation}, such as iam:GetRole, or for
+// a fetch POST of the gate railway graphql:{SHA-256 of its query}.
+type FetchCallAction struct {
+	CredentialID string `json:"credential_id"`
+	Gate         string `json:"gate"`
+	Host         string `json:"host"`
+	Kind         string `json:"kind"`
+	Operation    string `json:"operation"`
+}
+
+// FetchGet returns the fetch.get entry for a fetch GET at t; subresource is
+// the S3 subresource it names, or "" for none.
+func FetchGet(t time.Time, gate, credentialID, host, path, subresource string) (Entry, error) {
+	a := FetchGetAction{CredentialID: credentialID, Gate: gate, Host: host, Kind: KindFetchGet, Path: path}
+	if subresource != "" {
+		a.Subresource = &subresource
+	}
+	if err := a.check(); err != nil {
+		return Entry{}, fmt.Errorf("%w: %w", ErrBadEntry, err)
+	}
+	return fetchEntry(t, KindFetchGet, a)
+}
+
+// FetchCall returns the fetch.call entry for an operation fetch at t.
+func FetchCall(t time.Time, gate, credentialID, host, operation string) (Entry, error) {
+	a := FetchCallAction{CredentialID: credentialID, Gate: gate, Host: host, Kind: KindFetchCall, Operation: operation}
+	if err := a.check(); err != nil {
+		return Entry{}, fmt.Errorf("%w: %w", ErrBadEntry, err)
+	}
+	return fetchEntry(t, KindFetchCall, a)
+}
+
+// fetchAction is the action of a record the proxy process appends with no
+// passkey: a read-through fetch, a token's first use, a credential release, a
+// JWT exchange or a block's start.
+type fetchAction interface {
+	FetchGetAction | FetchCallAction | TokenBindAction | TokenReleaseCredentialsAction | JWTTrustExchangeAction | BlockStartAction
+	check() error
+}
+
+func fetchEntry[A fetchAction](t time.Time, kind string, a A) (Entry, error) {
+	var action bytes.Buffer
+	enc := json.NewEncoder(&action)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(a); err != nil {
+		return Entry{}, err
+	}
+	return Entry{Time: t, Kind: kind, Action: bytes.TrimSuffix(action.Bytes(), []byte{'\n'})}, nil
+}
+
+// subresourceName is an S3 subresource key, such as publicAccessBlock.
+var subresourceName = regexp.MustCompile(`^[A-Za-z]+$`)
+
+func (a FetchGetAction) check() error {
+	if a.Kind != KindFetchGet || a.Gate == "" || a.CredentialID == "" || a.Host == "" || !strings.HasPrefix(a.Path, "/") {
+		return errors.New("a fetch.get action needs kind, gate, credential_id, host and an absolute path")
+	}
+	if a.Subresource != nil && !subresourceName.MatchString(*a.Subresource) {
+		return errors.New("a fetch.get subresource is a name of letters")
+	}
+	return nil
+}
+
+func (a FetchCallAction) check() error {
+	model, op, _ := strings.Cut(a.Operation, ":")
+	if a.Kind != KindFetchCall || a.Gate == "" || a.CredentialID == "" || a.Host == "" || model == "" || op == "" {
+		return errors.New("a fetch.call action needs kind, gate, credential_id, host and an operation {service model}:{Operation}")
+	}
+	return nil
+}
+
+var (
+	ErrBrokenChain = errors.New("audit chain broken")
+	ErrBadEntry    = errors.New("invalid audit entry")
+	// ErrFailed means an earlier write failed; the log refuses further appends.
+	ErrFailed = errors.New("audit log failed")
+)
+
+// Entry is what a caller records. It has no field for a secret, a vault key or a
+// PRF output; Action is the canonical action, which never carries one.
+type Entry struct {
+	Time      time.Time
+	PasskeyID []byte          // the asserting passkey's credential id; empty for expiry and local lock
+	Kind      string          // action kind, or KindExpire
+	Action    json.RawMessage // canonical action; empty for expiry
+	Duration  time.Duration   // window duration for vault.unlock and vault.extend; zero otherwise
+	Nonce     []byte          // the redeemed nonce; empty when PasskeyID is
+	// Assertion is the passkey's assertion over the action and nonce (D52). Its
+	// CredentialID is not stored; PasskeyID names the passkey.
+	Assertion *webauthn.Assertion
+	// CiphertextSHA256 is the hex SHA-256 of the ciphertext credential.add
+	// stored, which the action names by its sealed secret (C219); "" for
+	// every other kind.
+	CiphertextSHA256 string
+}
+
+type record struct {
+	Prev      string             `json:"prev"`
+	Time      time.Time          `json:"time"`
+	PasskeyID string             `json:"passkey_id,omitempty"`
+	Kind      string             `json:"kind"`
+	Action    json.RawMessage    `json:"action,omitempty"`
+	DurationS int64              `json:"duration_s,omitempty"`
+	Nonce     webauthn.Base64URL `json:"nonce,omitempty"`
+	Assertion *recordAssertion   `json:"assertion,omitempty"`
+	// CiphertextSHA256 is credential.add's stored ciphertext hash (C219).
+	CiphertextSHA256 string `json:"ciphertext_sha256,omitempty"`
+}
+
+type recordAssertion struct {
+	ClientDataJSON    webauthn.Base64URL `json:"client_data_json"`
+	AuthenticatorData webauthn.Base64URL `json:"authenticator_data"`
+	Signature         webauthn.Base64URL `json:"signature"`
+}
+
+// Log is an open audit.jsonl. It is safe for concurrent use.
+type Log struct {
+	mu   sync.Mutex
+	path string
+	f    *os.File
+	prev string
+	err  error
+	// n counts the records in the file.
+	n int
+}
+
+// Open verifies the chain in path, creating the file if missing, and opens it for appending.
+func Open(path string) (*Log, error) {
+	n, _, prev, err := verify(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		prev = ""
+	case err != nil:
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syncDir(filepath.Dir(path)); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return &Log{path: path, f: f, prev: prev, n: n}, nil
+}
+
+// Records counts the records in the log, the ones it held at Open and every
+// one appended since.
+func (l *Log) Records() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.n
+}
+
+// Append writes e as one line and fsyncs before returning.
+func (l *Log) Append(e Entry) error {
+	if e.Kind == "" || e.Time.IsZero() || e.Duration < 0 {
+		return ErrBadEntry
+	}
+	if (len(e.PasskeyID) > 0) != (e.Assertion != nil) || (len(e.PasskeyID) > 0) != (len(e.Nonce) > 0) {
+		return fmt.Errorf("%w: a passkey id needs a nonce and an assertion", ErrBadEntry)
+	}
+	if len(e.Action) > 0 {
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, e.Action); err != nil || !bytes.Equal(compact.Bytes(), e.Action) {
+			return fmt.Errorf("%w: action is not compact JSON", ErrBadEntry)
+		}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.err != nil {
+		return l.err
+	}
+	r := record{
+		Prev:      l.prev,
+		Time:      e.Time.UTC(),
+		Kind:      e.Kind,
+		Action:    e.Action,
+		DurationS: int64(e.Duration / time.Second),
+		// CiphertextSHA256 is credential.add's only; Verify checks it there.
+		CiphertextSHA256: e.CiphertextSHA256,
+	}
+	if len(e.PasskeyID) > 0 {
+		r.PasskeyID = base64.RawURLEncoding.EncodeToString(e.PasskeyID)
+		r.Nonce = e.Nonce
+		r.Assertion = &recordAssertion{
+			ClientDataJSON:    e.Assertion.ClientDataJSON,
+			AuthenticatorData: e.Assertion.AuthenticatorData,
+			Signature:         e.Assertion.Signature,
+		}
+	}
+	line, err := encode(r)
+	if err != nil {
+		return err
+	}
+	if _, err := l.f.Write(append(line, '\n')); err != nil {
+		l.err = errors.Join(ErrFailed, err)
+		return l.err
+	}
+	if err := l.f.Sync(); err != nil {
+		l.err = errors.Join(ErrFailed, err)
+		return l.err
+	}
+	l.prev = hashLine(line)
+	l.n++
+	return nil
+}
+
+// Tail returns the last n records, oldest first, as the exact bytes on disk so
+// a reader can re-check the chain.
+func (l *Log) Tail(n int) ([]json.RawMessage, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	data, err := os.ReadFile(l.path)
+	if err != nil {
+		return nil, err
+	}
+	lines := bytes.Split(bytes.TrimSuffix(data, []byte{'\n'}), []byte{'\n'})
+	if len(data) == 0 {
+		lines = nil
+	}
+	if n >= 0 && len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	out := make([]json.RawMessage, len(lines))
+	for i, line := range lines {
+		out[i] = line
+	}
+	return out, nil
+}
+
+// Close closes the file.
+func (l *Log) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.f.Close()
+}
+
+// VerifyChain re-checks only the hash chain in path and returns the number of records.
+func VerifyChain(path string) (int, error) {
+	n, _, _, err := verify(path)
+	return n, err
+}
+
+// Passkey is a public key Verify trusts for records signed by its credential id.
+type Passkey struct {
+	CredentialID []byte
+	PublicKey    []byte // SPKI DER
+	Alg          int
+	// Unlocks is whether the record that added it carried a wrapped vault
+	// key: a passkey that unlocks (C2).
+	Unlocks    bool
+	reviewDemo bool
+}
+
+// Verify re-checks the chain in path and every record's assertion, and returns
+// the number of records and the passkeys the log leaves trusted. A record with
+// a passkey id must carry a nonce and an assertion over its action that
+// verifies under that passkey's public key and passes the live path's checks
+// (D83): type, challenge, origin, RP ID hash, UP and UV. The origin and RP ID
+// hash are the ones the vault.setup record's possession assertion carries,
+// which the setup passkey signed. Keys come only from the log (D101): the
+// vault.setup record's own action, then each verified passkey.add record's
+// action; a passkey.remove record drops the key, so a record it signs
+// afterwards fails. Only vault.expire and vault.lock records may have no
+// passkey id (expiry and the local lock, D45), and fetch.get, fetch.call and
+// token.bind records must have none: no passkey id, nonce, assertion or
+// duration, and exactly the FetchGetAction, FetchCallAction or
+// TokenBindAction fields, all set but a fetch.get's optional subresource
+// (D118, C159). A credential.put_many record must
+// also have no duration and a well-formed action (checkPutMany), and so must a
+// token.set_credentials record (checkSetCredentials) and a
+// credential.set_folder, token.set_label, credential.set_label,
+// token.set_cidrs, token.set_alerts, credential.set_rules,
+// credential.set_env or credential.set_tokens record (checkSetFolder,
+// checkSetLabel, checkSetCIDRs, checkSetAlerts, checkSetRules, checkSetEnv,
+// checkSetTokens). A vault.extend record
+// must be signed by a passkey that unlocks and carry its action's duration
+// (checkExtend).
+func Verify(path string) (int, []Passkey, error) {
+	n, v, err := verifyRecords(path)
+	if err != nil {
+		return 0, nil, err
+	}
+	keys := make([]Passkey, 0, len(v.keys))
+	for _, p := range v.keys {
+		keys = append(keys, p)
+	}
+	return n, keys, nil
+}
+
+func verifyRecords(path string) (int, *verifier, error) {
+	n, records, _, err := verify(path)
+	if err != nil {
+		return 0, nil, err
+	}
+	v := verifier{keys: map[string]Passkey{}}
+	for i, r := range records {
+		if err := v.record(r); err != nil {
+			return 0, nil, fmt.Errorf("%w: record %d: %w", ErrBadSignature, i+1, err)
+		}
+	}
+	return n, &v, nil
+}
+
+// verifier carries what earlier records established: the trusted keys,
+// once the vault.setup record is read the relying party, and the security
+// changes started and not yet cancelled or finished, by id.
+type verifier struct {
+	keys    map[string]Passkey
+	rp      *webauthn.RecordedRP
+	pending map[string]securityStart
+	// demo is empty in every build but the scrodemo one (reviewdemo_off.go).
+	demo reviewDemoVerifier
+}
+
+// securityStart is a security.start record as a later finish checks it.
+type securityStart struct {
+	action passkeyAction
+	signer string
+	at     time.Time
+}
+
+// The security delay and finish window a security.finish record must fall
+// within, after its security.start (C289, store.SecurityDelay and
+// store.SecurityFinishWindow).
+const (
+	securityDelay        = 24 * time.Hour
+	securityFinishWindow = 7 * 24 * time.Hour
+)
+
+// ErrBadSignature means a record's assertion is missing or does not verify.
+var ErrBadSignature = errors.New("audit record assertion does not verify")
+
+type passkeyAction struct {
+	Kind string `json:"kind"`
+	// ID is a security.cancel's or security.finish's security change; other
+	// kinds' ids, such as a credential id, are not base64url.
+	ID              json.RawMessage    `json:"id"`
+	CredentialID    webauthn.Base64URL `json:"credential_id"`
+	PublicKey       webauthn.Base64URL `json:"public_key"`
+	Alg             int                `json:"alg"`
+	WrappedVaultKey webauthn.Base64URL `json:"wrapped_vault_key"`
+}
+
+// securityChange checks a security change's records (C289): a start
+// signed by a passkey that unlocks, a cancel of a change that waits, and a
+// finish by the start's signer within the finish window, which applies the
+// passkey.add or passkey.remove the start holds.
+func (v *verifier) securityChange(r record, a passkeyAction, signer string, key Passkey) error {
+	if v.pending == nil {
+		v.pending = map[string]securityStart{}
+	}
+	if r.Kind == KindSecurityStart {
+		if !key.Unlocks {
+			return errors.New("a security.start record signed by a passkey that approves only")
+		}
+		id := securityChangeID(r.Nonce)
+		if _, ok := v.pending[id]; ok {
+			return errors.New("a second security.start record for one change")
+		}
+		v.pending[id] = securityStart{action: a, signer: signer, at: r.Time}
+		return nil
+	}
+	var changeID webauthn.Base64URL
+	if err := json.Unmarshal(a.ID, &changeID); err != nil {
+		return err
+	}
+	start, ok := v.pending[string(changeID)]
+	if !ok {
+		return fmt.Errorf("a %s record of no security change that waits", r.Kind)
+	}
+	delete(v.pending, string(changeID))
+	if r.Kind == KindSecurityCancel {
+		return nil
+	}
+	if signer != start.signer {
+		return errors.New("a security.finish record signed by another passkey than its start")
+	}
+	if wait := r.Time.Sub(start.at); wait < securityDelay || wait > securityDelay+securityFinishWindow {
+		return fmt.Errorf("a security.finish record %s after its start, outside the finish window", wait)
+	}
+	switch start.action.Kind {
+	case "passkey.add":
+		p := start.action
+		v.keys[string(p.CredentialID)] = Passkey{CredentialID: p.CredentialID, PublicKey: p.PublicKey, Alg: p.Alg, Unlocks: len(p.WrappedVaultKey) > 0}
+	case "passkey.remove":
+		delete(v.keys, string(start.action.CredentialID))
+	}
+	return nil
+}
+
+// securityChangeID is store.SecurityChangeID, as the key of verifier.pending.
+func securityChangeID(nonce []byte) string {
+	sum := sha256.Sum256(nonce)
+	return string(sum[:16])
+}
+
+func (v *verifier) record(r record) error {
+	if (r.CiphertextSHA256 != "") != (r.Kind == KindCredentialAdd || r.Kind == KindCredentialReplace) {
+		return errors.New("ciphertext_sha256 belongs to a credential.add or credential.replace record, and only there")
+	}
+	// Handles no record in every build but the scrodemo one (reviewdemo_off.go).
+	if handled, err := v.reviewDemoRecord(r); handled {
+		return err
+	}
+	switch r.Kind {
+	case KindFetchGet:
+		return checkFetch[FetchGetAction](r)
+	case KindFetchCall:
+		return checkFetch[FetchCallAction](r)
+	case KindTokenBind:
+		return checkFetch[TokenBindAction](r)
+	case KindTokenReleaseCredentials:
+		return checkFetch[TokenReleaseCredentialsAction](r)
+	case KindJWTTrustExchange:
+		return checkFetch[JWTTrustExchangeAction](r)
+	case KindBlockStart:
+		return checkFetch[BlockStartAction](r)
+	}
+	if r.PasskeyID == "" {
+		switch r.Kind {
+		case KindExpire, "vault.lock", KindVaultSetupAborted, KindDeviceEnrollFinish, KindFencedJournalUnackedSuffixTrunc:
+			return nil
+		}
+		return errors.New("no passkey id")
+	}
+	id, err := base64.RawURLEncoding.Strict().DecodeString(r.PasskeyID)
+	if err != nil {
+		return err
+	}
+	if len(r.Nonce) == 0 || r.Assertion == nil || len(r.Action) == 0 {
+		return errors.New("no nonce, assertion or action")
+	}
+	var a passkeyAction
+	if err := json.Unmarshal(r.Action, &a); err != nil {
+		return err
+	}
+	if r.Kind == KindSecurityStart {
+		switch a.Kind {
+		case "passkey.add", "passkey.remove", store.KindRecoveryEnable, store.KindRecoveryDisable:
+		default:
+			return errors.New("a security.start record holds an unsupported action")
+		}
+	} else if a.Kind != r.Kind {
+		return errors.New("kind differs from the action's kind")
+	}
+	assertion := webauthn.Assertion{
+		ClientDataJSON:    r.Assertion.ClientDataJSON,
+		AuthenticatorData: r.Assertion.AuthenticatorData,
+		Signature:         r.Assertion.Signature,
+	}
+	key, ok := v.keys[string(id)]
+	if r.Kind == "vault.setup" {
+		// Proof of possession: the new passkey signs its own setup (D49).
+		if !bytes.Equal(a.CredentialID, id) {
+			return errors.New("setup record is not signed by the passkey it sets up")
+		}
+		if v.rp != nil {
+			return errors.New("a second vault.setup record")
+		}
+		rp, err := webauthn.RecordedRPOf(assertion)
+		if err != nil {
+			return err
+		}
+		v.rp = &rp
+		key, ok = Passkey{CredentialID: id, PublicKey: a.PublicKey, Alg: a.Alg, Unlocks: len(a.WrappedVaultKey) > 0}, true
+	}
+	if !ok {
+		return errors.New("unknown passkey")
+	}
+	if v.rp == nil {
+		return errors.New("signed record before the vault.setup record")
+	}
+	challenge, err := webauthn.ChallengeFor(r.Action, r.Nonce)
+	if err != nil {
+		return err
+	}
+	if err := v.rp.VerifyRecorded(challenge, key.PublicKey, key.Alg, assertion); err != nil {
+		return err
+	}
+	switch r.Kind {
+	case "vault.setup", "passkey.add":
+		v.keys[string(a.CredentialID)] = Passkey{CredentialID: a.CredentialID, PublicKey: a.PublicKey, Alg: a.Alg, Unlocks: len(a.WrappedVaultKey) > 0}
+	case "passkey.remove":
+		delete(v.keys, string(a.CredentialID))
+	case store.KindRecoveryEnable, store.KindRecoveryDisable:
+		return errors.New("a recovery role change must wait the security delay")
+	case KindSecurityStart, KindSecurityCancel, KindSecurityFinish:
+		return v.securityChange(r, a, string(id), key)
+	case KindPutMany:
+		return checkPutMany(r)
+	case KindTokenSetCredentials:
+		return checkSetCredentials(r)
+	case KindCredentialSetFolder:
+		return checkSetFolder(r)
+	case KindTokenSetLabel, KindCredentialSetLabel:
+		return checkSetLabel(r)
+	case KindTokenSetCIDRs:
+		return checkSetCIDRs(r)
+	case KindTokenSetAlerts:
+		return checkSetAlerts(r)
+	case KindCredentialSetRules:
+		return checkSetRules(r)
+	case KindCredentialSetEnv:
+		return checkSetEnv(r)
+	case KindCredentialSetTokens:
+		return checkSetTokens(r)
+	case KindCredentialAdd:
+		return checkAdd(r)
+	case KindCredentialReplace:
+		return checkReplace(r)
+	case KindExtend:
+		if !key.Unlocks {
+			return errors.New("a vault.extend record signed by a passkey that approves only")
+		}
+		return checkExtend(r)
+	case KindCAReplace:
+		if !key.Unlocks {
+			return errors.New("a ca.replace record signed by a passkey that approves only")
+		}
+		return checkCAReplace(r)
+	case KindJWTTrustPut:
+		if !key.Unlocks {
+			return errors.New("a jwt_trust.put record signed by a passkey that approves only")
+		}
+		return checkJWTTrustPut(r)
+	case KindJWTTrustRemove:
+		if !key.Unlocks {
+			return errors.New("a jwt_trust.remove record signed by a passkey that approves only")
+		}
+		return checkJWTTrustRemove(r)
+	case KindBlockLift:
+		if !key.Unlocks {
+			return errors.New("a block.lift record signed by a passkey that approves only")
+		}
+		return checkBlockLift(r)
+	}
+	return nil
+}
+
+func checkBlockLift(r record) error {
+	if r.DurationS != 0 {
+		return errors.New("a block.lift record carries a duration")
+	}
+	dec := json.NewDecoder(bytes.NewReader(r.Action))
+	dec.DisallowUnknownFields()
+	var a struct {
+		Kind       string `json:"kind"`
+		AgentID    string `json:"agent_id"`
+		InstanceID string `json:"instance_id"`
+	}
+	if err := dec.Decode(&a); err != nil {
+		return fmt.Errorf("block.lift action: %w", err)
+	}
+	if a.AgentID == "" {
+		return errors.New("a block.lift record needs agent_id")
+	}
+	return nil
+}
+
+// KindExtend is the record kind of vault.extend: a new end for the open window.
+const KindExtend = "vault.extend"
+
+// checkExtend accepts a vault.extend record whose action is exactly kind and
+// a positive duration_s, and whose duration is that one.
+func checkExtend(r record) error {
+	dec := json.NewDecoder(bytes.NewReader(r.Action))
+	dec.DisallowUnknownFields()
+	var a struct {
+		Kind      string `json:"kind"`
+		DurationS int64  `json:"duration_s"`
+	}
+	if err := dec.Decode(&a); err != nil {
+		return fmt.Errorf("vault.extend action: %w", err)
+	}
+	if a.DurationS < 1 || r.DurationS != a.DurationS {
+		return errors.New("a vault.extend record's duration is not its action's positive duration_s")
+	}
+	return nil
+}
+
+// KindCAReplace is the record kind of ca.replace: replacing the proxy CA.
+const KindCAReplace = "ca.replace"
+
+// checkCAReplace accepts a ca.replace record whose action is strictly kind and
+// whose duration is zero.
+func checkCAReplace(r record) error {
+	dec := json.NewDecoder(bytes.NewReader(r.Action))
+	dec.DisallowUnknownFields()
+	var a struct {
+		Kind string `json:"kind"`
+	}
+	if err := dec.Decode(&a); err != nil {
+		return fmt.Errorf("ca.replace action: %w", err)
+	}
+	if r.DurationS != 0 {
+		return errors.New("a ca.replace record carries a duration")
+	}
+	return nil
+}
+
+func checkJWTTrustPut(r record) error {
+	if r.DurationS != 0 {
+		return errors.New("a jwt_trust.put record carries a duration")
+	}
+	dec := json.NewDecoder(bytes.NewReader(r.Action))
+	dec.DisallowUnknownFields()
+	var a struct {
+		Kind        string            `json:"kind"`
+		ID          string            `json:"id"`
+		Label       string            `json:"label"`
+		Issuer      string            `json:"issuer"`
+		JWKSURI     string            `json:"jwks_uri"`
+		Profile     string            `json:"profile"`
+		Algorithms  []string          `json:"algorithms"`
+		RequireTyp  string            `json:"require_typ"`
+		RequireJTI  bool              `json:"require_jti"`
+		Claims      map[string]string `json:"claims"`
+		SubPrefix   string            `json:"sub_prefix"`
+		AgentID     string            `json:"agent_id"`
+		Credentials []string          `json:"credentials"`
+		TTLS        int64             `json:"ttl_s"`
+		ControlSub  string            `json:"control_sub"`
+	}
+	if err := dec.Decode(&a); err != nil {
+		return fmt.Errorf("jwt_trust.put action: %w", err)
+	}
+	if a.Credentials == nil {
+		return errors.New("a jwt_trust.put record needs a credentials array")
+	}
+	jt := store.JWTTrust{
+		ID:          a.ID,
+		Label:       a.Label,
+		Issuer:      a.Issuer,
+		JWKSURI:     a.JWKSURI,
+		Profile:     a.Profile,
+		Algorithms:  a.Algorithms,
+		RequireTyp:  a.RequireTyp,
+		RequireJTI:  a.RequireJTI,
+		Claims:      a.Claims,
+		SubPrefix:   a.SubPrefix,
+		AgentID:     a.AgentID,
+		Credentials: a.Credentials,
+		TTLS:        a.TTLS,
+		ControlSub:  a.ControlSub,
+	}
+	if err := store.ValidateJWTTrust(jt); err != nil {
+		return fmt.Errorf("jwt_trust.put action: %w", err)
+	}
+	return nil
+}
+
+func checkJWTTrustRemove(r record) error {
+	if r.DurationS != 0 {
+		return errors.New("a jwt_trust.remove record carries a duration")
+	}
+	dec := json.NewDecoder(bytes.NewReader(r.Action))
+	dec.DisallowUnknownFields()
+	var a struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	}
+	if err := dec.Decode(&a); err != nil {
+		return fmt.Errorf("jwt_trust.remove action: %w", err)
+	}
+	if a.ID == "" {
+		return errors.New("a jwt_trust.remove record needs id")
+	}
+	return nil
+}
+
+// KindPutMany is the record kind of credential.put_many: one record for all
+// its credentials.
+const KindPutMany = "credential.put_many"
+
+// maxPutManyItems is credential.put_many's item cap.
+const maxPutManyItems = 32
+
+var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// putManyItem holds exactly the members of a credential.put_many item. The
+// rules stay raw: audit verify checks the record's shape, not the allowlist.
+type putManyItem struct {
+	Allow            json.RawMessage `json:"allow"`
+	Ask              json.RawMessage `json:"ask,omitempty"`
+	CiphertextSHA256 string          `json:"ciphertext_sha256"`
+	Deny             json.RawMessage `json:"deny"`
+	// Env is absent from records written before credentials carried env (D160).
+	Env json.RawMessage `json:"env"`
+	// Folder, Label and Placeholder are absent for none.
+	Folder      string          `json:"folder"`
+	Gate        *string         `json:"gate"`
+	Group       *string         `json:"group"`
+	ID          string          `json:"id"`
+	Inject      json.RawMessage `json:"inject"`
+	Label       string          `json:"label"`
+	Placeholder string          `json:"placeholder"`
+	Replaces    *bool           `json:"replaces"`
+}
+
+// putManyIntake holds exactly the members of credential.put_many's intake.
+type putManyIntake struct {
+	ID      webauthn.Base64URL `json:"id"`
+	Entries []struct {
+		CredentialID string `json:"credential_id"`
+		Index        *int   `json:"index"`
+		EnvName      string `json:"env_name"`
+	} `json:"entries"`
+}
+
+// maxIntakeEntries is an intake plaintext's entry cap.
+const maxIntakeEntries = 64
+
+// check accepts an intake member with a 16-byte id and 1 to 64 entries
+// sorted by unique index, each naming one of the record's credentials and a
+// placeholder name.
+func (in *putManyIntake) check(creds []putManyItem) error {
+	if len(in.ID) != 16 || len(in.Entries) == 0 || len(in.Entries) > maxIntakeEntries {
+		return errors.New("needs a 16-byte id and 1 to 64 entries")
+	}
+	for i, e := range in.Entries {
+		if e.Index == nil || *e.Index < 0 || *e.Index >= maxIntakeEntries || i > 0 && *in.Entries[i-1].Index >= *e.Index {
+			return errors.New("entries are not sorted by unique index from 0 to 63")
+		}
+		if e.EnvName == "" || !slices.ContainsFunc(creds, func(c putManyItem) bool { return c.ID == e.CredentialID }) {
+			return fmt.Errorf("entry %d names no credential of the record or no placeholder name", i)
+		}
+	}
+	return nil
+}
+
+// checkPutMany accepts a credential.put_many record with no duration whose
+// action holds 1 to 32 credentials, sorted by unique id, each with exactly the
+// item members and a hex ciphertext_sha256: a record that carries a
+// ciphertext, or any member besides those, fails.
+func checkPutMany(r record) error {
+	if r.DurationS != 0 {
+		return errors.New("a credential.put_many record carries a duration")
+	}
+	dec := json.NewDecoder(bytes.NewReader(r.Action))
+	dec.DisallowUnknownFields()
+	var a struct {
+		Kind        string        `json:"kind"`
+		Credentials []putManyItem `json:"credentials"`
+		// Intake is absent unless the import sealed an intake (docs/intake.md §4).
+		Intake *putManyIntake `json:"intake"`
+	}
+	if err := dec.Decode(&a); err != nil {
+		return fmt.Errorf("credential.put_many action: %w", err)
+	}
+	if len(a.Credentials) == 0 || len(a.Credentials) > maxPutManyItems {
+		return fmt.Errorf("credential.put_many action holds %d credentials, want 1 to %d", len(a.Credentials), maxPutManyItems)
+	}
+	if a.Intake != nil {
+		if err := a.Intake.check(a.Credentials); err != nil {
+			return fmt.Errorf("credential.put_many intake: %w", err)
+		}
+	}
+	for i, c := range a.Credentials {
+		if c.ID == "" || !sha256Hex.MatchString(c.CiphertextSHA256) || c.Allow == nil || c.Deny == nil || c.Inject == nil ||
+			c.Gate == nil || c.Group == nil || c.Replaces == nil {
+			return fmt.Errorf("credential.put_many credential %d lacks a member", i)
+		}
+		if c.Env != nil {
+			var env []string
+			if err := json.Unmarshal(c.Env, &env); err != nil || env == nil {
+				return fmt.Errorf("credential.put_many credential %d: env is not a list of names", i)
+			}
+			if err := store.ValidateEnv(env); err != nil {
+				return fmt.Errorf("credential.put_many credential %d: %w", i, err)
+			}
+		}
+		if err := errors.Join(store.ValidatePlaceholder(c.Placeholder), store.ValidateFolder(c.Folder), store.ValidateLabel(c.Label)); err != nil {
+			return fmt.Errorf("credential.put_many credential %d: %w", i, err)
+		}
+		if i > 0 && a.Credentials[i-1].ID >= c.ID {
+			return errors.New("credential.put_many credentials are not sorted by unique id")
+		}
+	}
+	return nil
+}
+
+// KindTokenSetCredentials is the record kind of token.set_credentials (D135).
+const KindTokenSetCredentials = "token.set_credentials"
+
+// checkSetCredentials accepts a token.set_credentials record with no duration
+// whose action is exactly kind, a token id and a list of credential ids, []
+// for none, with none twice.
+func checkSetCredentials(r record) error {
+	if r.DurationS != 0 {
+		return errors.New("a token.set_credentials record carries a duration")
+	}
+	dec := json.NewDecoder(bytes.NewReader(r.Action))
+	dec.DisallowUnknownFields()
+	var a struct {
+		Kind        string             `json:"kind"`
+		ID          string             `json:"id"`
+		Credentials []string           `json:"credentials"`
+		Request     webauthn.Base64URL `json:"request,omitempty"`
+	}
+	if err := dec.Decode(&a); err != nil {
+		return fmt.Errorf("token.set_credentials action: %w", err)
+	}
+	if a.ID == "" || a.Credentials == nil {
+		return errors.New("token.set_credentials action lacks a token id or a credentials list")
+	}
+	if len(a.Request) > 0 && len(a.Request) != 16 {
+		return errors.New("token.set_credentials request id must be 16 bytes")
+	}
+	seen := map[string]bool{}
+	for _, id := range a.Credentials {
+		if id == "" || seen[id] {
+			return errors.New("token.set_credentials credentials hold an empty or repeated id")
+		}
+		seen[id] = true
+	}
+	return nil
+}
+
+// Record kinds of credential.set_folder, token.set_label and token.set_cidrs
+// (docs/design/import-and-mint.md §3, §4), and credential.set_label (C149).
+const (
+	KindCredentialSetFolder = "credential.set_folder"
+	KindTokenSetLabel       = "token.set_label"
+	KindTokenSetCIDRs       = "token.set_cidrs"
+	KindCredentialSetLabel  = "credential.set_label"
+	// KindTokenSetAlerts is the record kind of token.set_alerts (C179).
+	KindTokenSetAlerts = "token.set_alerts"
+	// KindCredentialSetRules is the record kind of credential.set_rules (C205).
+	KindCredentialSetRules = "credential.set_rules"
+	// KindCredentialSetEnv is the record kind of credential.set_env (C209).
+	KindCredentialSetEnv = "credential.set_env"
+	// KindCredentialSetTokens is the record kind of credential.set_tokens.
+	KindCredentialSetTokens = "credential.set_tokens"
+	// KindCredentialAdd is the record kind of credential.add (C219).
+	KindCredentialAdd = "credential.add"
+	// KindCredentialReplace is the record kind of credential.replace.
+	KindCredentialReplace = "credential.replace"
+	// KindSecurityStart records a passkey.add or passkey.remove that became a
+	// pending security change; KindSecurityCancel and KindSecurityFinish end
+	// one (C289).
+	KindSecurityStart  = "security.start"
+	KindSecurityCancel = "security.cancel"
+	KindSecurityFinish = "security.finish"
+)
+
+// decodeEdit decodes the action of an r with no duration into exactly the
+// members of A.
+func decodeEdit[A any](r record) (A, error) {
+	var a A
+	if r.DurationS != 0 {
+		return a, fmt.Errorf("a %s record carries a duration", r.Kind)
+	}
+	dec := json.NewDecoder(bytes.NewReader(r.Action))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&a); err != nil {
+		return a, fmt.Errorf("%s action: %w", r.Kind, err)
+	}
+	return a, nil
+}
+
+// checkSetFolder accepts a credential.set_folder record with no duration
+// whose action is exactly kind, at least one credential id, sorted and
+// unique, and a folder by store.ValidateFolder.
+func checkSetFolder(r record) error {
+	a, err := decodeEdit[struct {
+		Kind   string   `json:"kind"`
+		IDs    []string `json:"ids"`
+		Folder *string  `json:"folder"`
+	}](r)
+	if err != nil {
+		return err
+	}
+	if len(a.IDs) == 0 || a.Folder == nil {
+		return errors.New("credential.set_folder action lacks ids or a folder")
+	}
+	for i, id := range a.IDs {
+		if id == "" || i > 0 && a.IDs[i-1] >= id {
+			return errors.New("credential.set_folder ids are empty or not sorted by unique id")
+		}
+	}
+	return store.ValidateFolder(*a.Folder)
+}
+
+// checkSetLabel accepts a token.set_label or credential.set_label record with
+// no duration whose action is exactly kind, an id and a label by
+// store.ValidateLabel.
+func checkSetLabel(r record) error {
+	a, err := decodeEdit[struct {
+		Kind  string  `json:"kind"`
+		ID    string  `json:"id"`
+		Label *string `json:"label"`
+	}](r)
+	if err != nil {
+		return err
+	}
+	if a.ID == "" || a.Label == nil {
+		return fmt.Errorf("%s action lacks an id or a label", r.Kind)
+	}
+	return store.ValidateLabel(*a.Label)
+}
+
+// checkSetCIDRs accepts a token.set_cidrs record with no duration whose
+// action is exactly kind, a token id and at least one canonical prefix, or
+// bind_first_use and no prefix, which sets the token to wait for its next
+// first use (C159).
+func checkSetCIDRs(r record) error {
+	a, err := decodeEdit[struct {
+		Kind         string   `json:"kind"`
+		ID           string   `json:"id"`
+		SourceCIDRs  []string `json:"source_cidrs"`
+		BindFirstUse *bool    `json:"bind_first_use"`
+	}](r)
+	if err != nil {
+		return err
+	}
+	if a.BindFirstUse != nil {
+		if !*a.BindFirstUse || a.ID == "" || a.SourceCIDRs == nil || len(a.SourceCIDRs) != 0 {
+			return errors.New("token.set_cidrs with bind_first_use carries true, a token id and no source CIDR")
+		}
+		return nil
+	}
+	if a.ID == "" || len(a.SourceCIDRs) == 0 {
+		return errors.New("token.set_cidrs action lacks a token id or source CIDRs")
+	}
+	for _, c := range a.SourceCIDRs {
+		if p, err := netip.ParsePrefix(c); err != nil || p.Masked().String() != c {
+			return errors.New("token.set_cidrs source_cidrs hold a prefix that is not canonical")
+		}
+	}
+	return nil
+}
+
+// checkSetAlerts accepts a token.set_alerts record with no duration whose
+// action is exactly kind, an id and a list of alerts by store.ValidateAlerts,
+// [] for none (C179).
+func checkSetAlerts(r record) error {
+	a, err := decodeEdit[struct {
+		Kind   string  `json:"kind"`
+		ID     string  `json:"id"`
+		Alerts []int64 `json:"alerts_s"`
+	}](r)
+	if err != nil {
+		return err
+	}
+	if a.ID == "" || a.Alerts == nil {
+		return errors.New("token.set_alerts action lacks an id or alerts_s")
+	}
+	return store.ValidateAlerts(a.Alerts)
+}
+
+// checkSetRules accepts a credential.set_rules record with no duration whose
+// action is exactly kind, an id, at least one allow rule, a list of deny
+// rules and at least one injection (C205), and, when it adds a gate, a
+// non-empty gate and a group only beside it (C366). The rules stay raw, as in
+// checkPutMany: audit verify checks the record's shape, not the allowlist.
+func checkSetRules(r record) error {
+	a, err := decodeEdit[struct {
+		Kind   string            `json:"kind"`
+		ID     string            `json:"id"`
+		Allow  []json.RawMessage `json:"allow"`
+		Ask    []json.RawMessage `json:"ask,omitempty"`
+		Deny   []json.RawMessage `json:"deny"`
+		Inject []json.RawMessage `json:"inject"`
+		Gate   *string           `json:"gate"`
+		Group  *string           `json:"group"`
+	}](r)
+	if err != nil {
+		return err
+	}
+	if a.ID == "" || len(a.Allow) == 0 || a.Deny == nil || len(a.Inject) == 0 {
+		return errors.New("credential.set_rules action lacks an id, an allow rule, a deny list or an injection")
+	}
+	if a.Gate != nil && *a.Gate == "" || a.Group != nil && (*a.Group == "" || a.Gate == nil) {
+		return errors.New("credential.set_rules action carries an empty gate or group, or a group without a gate")
+	}
+	return nil
+}
+
+// checkSetEnv accepts a credential.set_env record with no duration whose
+// action is exactly kind, a non-empty id and env by store.ValidateEnv (C209).
+// C204's refused names are the action's check, not the log's: a record
+// stays valid whatever names later refuse.
+func checkSetEnv(r record) error {
+	a, err := decodeEdit[struct {
+		Kind string   `json:"kind"`
+		ID   string   `json:"id"`
+		Env  []string `json:"env"`
+	}](r)
+	if err != nil {
+		return err
+	}
+	if a.ID == "" || a.Env == nil {
+		return errors.New("credential.set_env action lacks an id or an env list")
+	}
+	return store.ValidateEnv(a.Env)
+}
+
+// readToken holds exactly the members of a token a credential.set_tokens
+// action names.
+type readToken struct {
+	ID    string `json:"id"`
+	Stamp string `json:"stamp"`
+}
+
+var tokenStamp = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// checkSetTokens accepts a credential.set_tokens record with no duration
+// whose action is exactly kind, a non-empty id, and add or remove or both:
+// each one token or more, sorted by unique non-empty id, each with a stamp
+// of 32 hex digits, and no token in both.
+func checkSetTokens(r record) error {
+	a, err := decodeEdit[struct {
+		Kind   string      `json:"kind"`
+		ID     string      `json:"id"`
+		Add    []readToken `json:"add"`
+		Remove []readToken `json:"remove"`
+	}](r)
+	if err != nil {
+		return err
+	}
+	if a.ID == "" || a.Add == nil && a.Remove == nil {
+		return errors.New("credential.set_tokens action lacks an id or a token")
+	}
+	for _, toks := range [][]readToken{a.Add, a.Remove} {
+		if toks != nil && len(toks) == 0 {
+			return errors.New("credential.set_tokens action carries an empty list")
+		}
+		for i, t := range toks {
+			if t.ID == "" || !tokenStamp.MatchString(t.Stamp) || i > 0 && toks[i-1].ID >= t.ID {
+				return errors.New("credential.set_tokens tokens are not sorted by unique id, each with its stamp")
+			}
+		}
+	}
+	for _, t := range a.Add {
+		if slices.ContainsFunc(a.Remove, func(o readToken) bool { return o.ID == t.ID }) {
+			return errors.New("credential.set_tokens action names a token twice")
+		}
+	}
+	return nil
+}
+
+// checkAdd accepts a credential.add record with no duration whose action is
+// exactly its members, each present but those absent for none, and which
+// names the ciphertext the proxy process stored, 64 hex digits (C219). The
+// rules stay raw, as in checkPutMany: audit verify checks the record's shape,
+// not the allowlist.
+func checkAdd(r record) error {
+	if r.DurationS != 0 {
+		return errors.New("a credential.add record carries a duration")
+	}
+	if !sha256Hex.MatchString(r.CiphertextSHA256) {
+		return errors.New("a credential.add record names no stored ciphertext_sha256")
+	}
+	dec := json.NewDecoder(bytes.NewReader(r.Action))
+	dec.DisallowUnknownFields()
+	var a struct {
+		Kind         string             `json:"kind"`
+		ID           string             `json:"id"`
+		SealedSHA256 string             `json:"sealed_sha256"`
+		Allow        []json.RawMessage  `json:"allow"`
+		Ask          []json.RawMessage  `json:"ask,omitempty"`
+		Deny         []json.RawMessage  `json:"deny"`
+		Inject       []json.RawMessage  `json:"inject"`
+		Gate         *string            `json:"gate"`
+		Group        *string            `json:"group"`
+		Env          []string           `json:"env"`
+		Placeholder  *string            `json:"placeholder"`
+		Folder       *string            `json:"folder"`
+		Label        *string            `json:"label"`
+		Tokens       []string           `json:"tokens"`
+		Offer        webauthn.Base64URL `json:"offer"`
+	}
+	if err := dec.Decode(&a); err != nil {
+		return fmt.Errorf("credential.add action: %w", err)
+	}
+	if a.ID == "" || !sha256Hex.MatchString(a.SealedSHA256) || len(a.Allow) == 0 || a.Deny == nil || len(a.Inject) == 0 || a.Gate == nil || a.Group == nil || a.Env == nil {
+		return errors.New("credential.add action lacks a member")
+	}
+	if err := store.ValidateEnv(a.Env); err != nil {
+		return fmt.Errorf("credential.add action: %w", err)
+	}
+	if a.Tokens != nil && (len(a.Tokens) == 0 || !slices.IsSorted(a.Tokens) || len(slices.Compact(slices.Clone(a.Tokens))) != len(a.Tokens)) {
+		return errors.New("credential.add action: tokens must be absent or sorted, unique ids")
+	}
+	if a.Offer != nil && len(a.Offer) != 16 {
+		return errors.New("credential.add action: offer must be a 16-byte offer id")
+	}
+	return nil
+}
+
+// checkReplace accepts a credential.replace record with no duration whose
+// action is exactly its members and which names the ciphertext the proxy
+// process stored, 64 hex digits.
+func checkReplace(r record) error {
+	if r.DurationS != 0 {
+		return errors.New("a credential.replace record carries a duration")
+	}
+	if !sha256Hex.MatchString(r.CiphertextSHA256) {
+		return errors.New("a credential.replace record names no stored ciphertext_sha256")
+	}
+	dec := json.NewDecoder(bytes.NewReader(r.Action))
+	dec.DisallowUnknownFields()
+	var a struct {
+		Kind         string             `json:"kind"`
+		ID           string             `json:"id"`
+		SealedSHA256 string             `json:"sealed_sha256"`
+		Offer        webauthn.Base64URL `json:"offer"`
+	}
+	if err := dec.Decode(&a); err != nil {
+		return fmt.Errorf("credential.replace action: %w", err)
+	}
+	if a.ID == "" || !sha256Hex.MatchString(a.SealedSHA256) {
+		return errors.New("credential.replace action lacks a member")
+	}
+	if a.Offer != nil && len(a.Offer) != 16 {
+		return errors.New("credential.replace action: offer must be a 16-byte offer id")
+	}
+	return nil
+}
+
+// checkFetch accepts a fetch.get or fetch.call record that carries nothing a
+// passkey signs and exactly a complete action of its kind.
+func checkFetch[A fetchAction](r record) error {
+	if r.PasskeyID != "" || len(r.Nonce) > 0 || r.Assertion != nil || r.DurationS != 0 {
+		return fmt.Errorf("a %s record carries a passkey id, nonce, assertion or duration", r.Kind)
+	}
+	dec := json.NewDecoder(bytes.NewReader(r.Action))
+	dec.DisallowUnknownFields()
+	var a A
+	if err := dec.Decode(&a); err != nil {
+		return fmt.Errorf("%s action: %w", r.Kind, err)
+	}
+	return a.check()
+}
+
+func verify(path string) (n int, records []record, prev string, err error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, nil, "", err
+	}
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		return 0, nil, "", fmt.Errorf("%w: last line is incomplete", ErrBrokenChain)
+	}
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(nil, len(data)+1)
+	for sc.Scan() {
+		line := sc.Bytes()
+		n++
+		dec := json.NewDecoder(bytes.NewReader(line))
+		dec.DisallowUnknownFields()
+		var r record
+		if err := dec.Decode(&r); err != nil {
+			return 0, nil, "", fmt.Errorf("%w: record %d: %w", ErrBrokenChain, n, err)
+		}
+		if _, err := dec.Token(); err != io.EOF {
+			return 0, nil, "", fmt.Errorf("%w: record %d has trailing data", ErrBrokenChain, n)
+		}
+		if r.Prev != prev {
+			return 0, nil, "", fmt.Errorf("%w: record %d does not follow record %d", ErrBrokenChain, n, n-1)
+		}
+		prev = hashLine(line)
+		records = append(records, r)
+	}
+	if err := sc.Err(); err != nil {
+		return 0, nil, "", err
+	}
+	return n, records, prev, nil
+}
+
+func encode(r record) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(r); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}), nil
+}
+
+func hashLine(line []byte) string {
+	h := sha256.Sum256(line)
+	return hex.EncodeToString(h[:])
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}

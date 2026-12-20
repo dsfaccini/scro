@@ -1,0 +1,10 @@
+bin/
+/data/
+e2e/browser/node_modules/
+e2e/browser/out/
+e2e/fake-aws/.venv/
+e2e/fake-google/.venv/
+__pycache__/
+
+# Written by gate/deploy/fly/deploy.sh.
+/fly.proxy.toml

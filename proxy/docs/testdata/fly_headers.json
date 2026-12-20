@@ -1,0 +1,8 @@
+{
+  "description": "The headers the proxy process forwards on the hosts of the gate fly (api.fly.io, api.machines.dev, registry.fly.io, fly.io) besides the forwarded set, for a credential with the gate fly (docs/design/fly.md §5.4; docs/seam.md §1). names are the declared headers: forwarded, sent on the authorize call and covered by the request hash. Every other header is dropped. internal/fly TestHeadersFile pins internal/fly to this file; the gate fly's declared headers must be names.",
+  "names": [
+    "content-range",
+    "fly-force-instance-id",
+    "fly-machine-lease-nonce"
+  ]
+}

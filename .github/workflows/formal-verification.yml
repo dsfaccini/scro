@@ -1,0 +1,136 @@
+name: Formal verification
+
+on:
+  pull_request:
+    branches: [main]
+    paths: &verification
+      - .github/workflows/formal-verification.yml
+      - verification/**
+      - '!verification/README.md'
+      - gate/bun.lock
+      - gate/**/package.json
+      - gate/bunfig.toml
+      - gate/packages/**
+      - gate/apps/web/src/server/approvals/**
+      - gate/apps/web/src/server/authorize/**
+      - gate/apps/web/src/server/ceremonies.ts
+      - gate/apps/web/src/server/proxy-request-records.ts
+      - gate/e2e/**
+      - proxy/internal/gate/**
+      - proxy/internal/proxy/**
+      - proxy/internal/store/**
+      - proxy/e2e/**
+      - proxy/docs/testdata/request_hash.json
+      - .github/workflows/seam-e2e.yml
+  push:
+    branches: [main]
+    paths: *verification
+
+permissions:
+  contents: read
+
+concurrency:
+  group: formal-verification-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BASELINE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Check out candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: candidate
+          persist-credentials: false
+      - name: Check out accepted revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASELINE_SHA }}
+          path: baseline
+          persist-credentials: false
+      - name: Identify the verification inputs
+        id: revisions
+        shell: bash
+        run: |
+          test "$(git -C baseline rev-parse HEAD)" = "$BASELINE_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          {
+            printf 'Candidate: `%s`\n\nAccepted revision: `%s`\n\n' "$CANDIDATE_SHA" "$BASELINE_SHA"
+            if [[ -f baseline/verification/ci.sh ]]; then
+              echo 'baseline=true' >> "$GITHUB_OUTPUT"
+            elif [[ ! -e baseline/verification && ! -e baseline/.github/workflows/formal-verification.yml ]]; then
+              echo 'First verification run. Review the proposed suite before accepting it.'
+              echo 'baseline=false' >> "$GITHUB_OUTPUT"
+            else
+              echo 'The accepted revision is missing its verification runner.'
+              exit 1
+            fi
+            if ! diff -qr --exclude=README.md baseline/verification candidate/verification >/dev/null 2>&1 ||
+              ! cmp -s baseline/.github/workflows/formal-verification.yml candidate/.github/workflows/formal-verification.yml; then
+              echo 'The verification suite or workflow changed. Review the proposed verification contract.'
+              echo 'proposed=true' >> "$GITHUB_OUTPUT"
+            fi
+            for replay in \
+              gate/apps/web/src/server/approvals/restart-check.test.ts \
+              gate/apps/web/src/server/authorize/ask-refusal.test.ts \
+              gate/apps/web/src/server/authorize/authorize.test.ts \
+              proxy/internal/proxy/proxy_test.go \
+              proxy/internal/proxy/recheck_test.go
+            do
+              if ! cmp -s "baseline/$replay" "candidate/$replay"; then
+                printf 'Review the changed implementation replay in `%s`.\n\n' "$replay"
+              fi
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - name: Install pinned verification tools
+        shell: bash
+        run: |
+          tool_dir=$(mktemp -d "$RUNNER_TEMP/formal-verification.XXXXXXXX")
+          printf 'VERIFICATION_TOOL_DIR=%s\nBUN_INSTALL_CACHE_DIR=%s\n' "$tool_dir" "$tool_dir/bun-cache" >> "$GITHUB_ENV"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz \
+            -o "$tool_dir/jdk.tar.gz"
+          printf '%s  %s\n' \
+            bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e \
+            "$tool_dir/jdk.tar.gz" | sha256sum --check
+          mkdir "$tool_dir/jdk"
+          tar -xzf "$tool_dir/jdk.tar.gz" --strip-components=1 -C "$tool_dir/jdk"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar \
+            -o "$tool_dir/tla2tools.jar"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://releases.lean-lang.org/lean4/v4.19.0/lean-4.19.0-linux.tar.zst \
+            -o "$tool_dir/lean.tar.zst"
+          printf '%s  %s\n' \
+            6fe3ce97a58f44e2b3567d455b994eacec5bfe9ae7774f2a573444480ba813fe \
+            "$tool_dir/lean.tar.zst" | sha256sum --check
+          tar --zstd -xf "$tool_dir/lean.tar.zst" -C "$tool_dir"
+          echo "$tool_dir/lean-4.19.0-linux/bin" >> "$GITHUB_PATH"
+          printf 'TLA_JAR=%s\nJAVA=%s\n' "$tool_dir/tla2tools.jar" "$tool_dir/jdk/bin/java" >> "$GITHUB_ENV"
+      - name: Install candidate dependencies from the lockfile
+        id: dependencies
+        working-directory: candidate/gate
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Run accepted suite
+        id: accepted
+        if: steps.revisions.outputs.baseline == 'true'
+        run: bash baseline/verification/ci.sh "$PWD/candidate"
+      - name: Run proposed suite
+        if: >-
+          !cancelled() &&
+          steps.revisions.outputs.proposed == 'true' &&
+          steps.dependencies.outcome == 'success' &&
+          (steps.accepted.outcome == 'success' || steps.accepted.outcome == 'failure' || steps.revisions.outputs.baseline == 'false')
+        run: bash candidate/verification/ci.sh "$PWD/candidate"
+      - name: Remove temporary tools and package cache
+        if: always() && env.VERIFICATION_TOOL_DIR != ''
+        shell: bash
+        run: rm -rf -- "$VERIFICATION_TOOL_DIR"

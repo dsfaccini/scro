@@ -1,0 +1,375 @@
+# Changelog
+
+Each release of scro: the host (`scro-host upgrade`) and the `scro` CLI (`@scro/cli` on npm, `scro` on PyPI) share one version.
+Upgrade both. After each CLI upgrade, run `scro setup skill` on every agent machine.
+
+scro is at 0.x: a release may change commands, settings or behavior, and its
+notes say what changed and how to upgrade. A renamed command keeps its old name
+as a hidden alias.
+
+## v0.11.0 — 2026-12-20
+
+### Highlights
+
+- **Known-device confirmation (R21, #151):** Ties Vault sessions, approvals, and sensitive actions to verified passkey devices and enforces genesis/epoch admission ordering across the gate, proxy, and browser client. `GET /v1/wrapped-vault-keys` remains outside known-device enforcement; unwrapping a browser passkey's vault key still requires the authenticator's WebAuthn PRF output.
+- **GitHub gate 1 MiB request bodies (#168, #145):** The GitHub gate reads request bodies up to 1 MiB whole (other gates keep the 64 KiB preview), so `gh release create` and `gh release edit` with up to GitHub's 125,000-character release notes receive a decision instead of a refusal. Notes longer than 65,536 characters display in consecutive signed parts on the approval page. Bodies over 1 MiB are still refused (except git and release asset uploads), and the refusal names the limit.
+- **Ingress fence browser navigation page (#182):** When an ingress fence blocks a browser navigation, it serves a reloading page instead of a dead error response.
+- **Deployment and Fly rerun fixes (#195):** Resolves shellcheck notices, guards missing `/etc/ufw` during host setup/upgrade, and matches Fly `raw_slug` accurately on reruns.
+- **Logout documentation (#160):** Documents unsetting all four `gh` token environment variables, notes `--user`, and clarifies refresh-token handling when logging out.
+- **Cloudflare email-sending zones (#171):** Classifies `GET /accounts/{account_id}/email/sending/zones` in the vendored Cloudflare catalog (called by Wrangler 4.169.0) so it is no longer denied as unknown.
+- **VM image recipe v0 (`image/`, #170):** Adds the release raw disk image build recipe (GPT + ESP for UEFI/BIOS, read-only squashfs under `dm-verity`) and QEMU boot test; keeps first-boot `setup_code` proxy output off the serial console.
+- **Fly read-only billing reads (#189):** Allows read-only billing endpoints on Fly.io (`C-fly-billing-reads`).
+
+### Security fixes since v0.10.0
+
+- **Vault access:** Protected Vault data and private approval details require a current passkey sign-in (#99). The Vault clears protected review details when that sign-in expires.
+- **Passkeys:** You can cancel a pending passkey removal while the Vault is locked. An unlocking passkey can also remove an approve-only passkey while the Vault is locked; that removal takes effect immediately for signing and approvals, and the next unlock applies both changes before any other change.
+- **Approval review:** The Vault shows the request's destination and scope before you tap (#93), distinguishes caller-supplied text from facts retrieved for review and flags important omitted fields (#112), and explains when a GitHub Actions secret value is hidden from review (#125). API JSON responses carry `no-store` so a signed policy version is never masked by a stale read (#188).
+- **GitHub authorization:** Live requests and dry runs use only the GitHub credentials available to the calling machine for that request (#109, #115). Branch freezes stay in force when scro cannot verify the GitHub state needed to lift them.
+- **Hetzner grants:** A server-creation grant applies to the exact request body you approved.
+- **CLI setup and token forwarder:** Setup keeps proxy credentials out of Git credential helpers (#84) and updates the proxy CA bundle atomically (#95). Token forwarders support CA refresh mode without minting a new machine token (#136). Setup docs treat the `setup_code` log line as a secret until setup finishes (#166).
+
+### Also in this release
+
+- **Managed CLI shims:** Added optional managed shims for GitHub (#130), AWS (#131), Google Cloud (#135), Wrangler (#137), Hetzner Cloud (#140), and E2B (#127), plus the `e2b` API preset (#121).
+- **Policy ceremonies & CLI ergonomics:** Policy ceremonies allow 30 minutes to be read and tapped (#186); `scro key replace` lists credential IDs when omitted (#165); `scro doctor` detects `gh` 2.108 refreshable logins without rotating them (#163); policy commands and MCP tools accept a gate selector; `scro-host` serves an agent update notice during upgrades (#132).
+- **iOS push & Android web app:** Added the iOS push relay (#76), APNs gate notices (#101), Active presentation for original iOS push alerts (#148), and the Android web app install page (#126).
+- **Public repo boundary & site:** Added the standalone `scro setup` page (#91), redesigned homepage/deploy page (#123), and removed unreleased commercial documentation from the public tree (#124).
+- **Fly & Cloudflare fixes:** Checks each Fly app by exact name before creating it; reads a service environment's bindings and subdomain status as the Worker read (#187); CLI release registry check waits for npm platform tarballs to serve (#67/#68).
+
+### Upgrade
+
+`scro-host upgrade --apply` stops the old gate process, restarts the proxy
+process and only then starts the new gate, so unlock the vault once. Never run
+an older gate or proxy process beside the new gate. The new gate's first start
+ends every pending approval, and every Fly and AWS grant and unused Fly and AWS
+approval, before it serves: the agent's next try asks again, with this
+version's review. Never start a gate older than v0.10.0 on the upgraded
+database: an older gate does not refuse a database a newer gate wrote.
+
+For by-hand Compose upgrades, use `gate/deploy/compose.yml` from the new tag.
+A stale Compose file that passes empty Fence or admission-key paths still fails
+startup. Fenced installs also use `gate/deploy/admission-fence/compose.r21.yml`.
+
+scro's setup clears inherited Git credential helpers for the env file's proxy
+URL. After upgrading the CLI, run `scro run -- scro setup env` to refresh the
+env file, `scro setup skill` on every agent machine, and `scro doctor` to look
+for saved copies and possible proxy CA certificates in a keychain or trust
+store.
+
+### Rollback
+
+Never start a gate older than v0.10.0 on the upgraded database. On a fenced
+install, follow the pre-R21 cold-restore policy cleanup guard before rolling
+back below v0.11.0.
+
+## v0.10.0 — 2026-12-12
+
+**Words:** a machine is where agents work. Its capability token is now its machine token, its agent id its machine name, and a JWT trust a cloud job. The vault page, the gate app, the CLI, the proxy's refusals and the agent skill use these words. Commands, flags and wire names keep theirs, such as `--agent`, `--for` and `agent_id`.
+
+**Cloud jobs:**
+
+- **Sign in with no stored token:** a GitHub Actions job, a GitLab CI pipeline, or another workload whose platform signs it a JWT trades that JWT for an ephemeral token. Add a cloud job on the vault page under **Machines**, then **Cloud jobs**: it pins the claims a JWT must carry and the credentials the job may use. Adding one takes a passkey that unlocks.
+- **Lifetime:** an ephemeral token lasts the lifetime its cloud job was signed with, past the JWT's own expiry too. A lock, a restart or removing the cloud job ends it, and its refusals say to exchange a new JWT.
+- **Runs:** each GitHub Actions run, its re-runs included, and each GitLab pipeline sees and waits on only its own approvals. A block can stop one run or every run.
+- **Names:** a cloud job and a machine never share a name.
+
+**Approvals:**
+
+- **Unshown fields:** an approval lists under "Not shown here" each field the request sends that the page does not show, and warns that approving sends them unseen. This covers Hetzner Cloud server creates and renames, GitHub deployments and the body of a request an ask rule matched. An ask with more than 16 such fields is denied, and the agent is told to send fewer.
+- **The request you saw:** a tap approves only the request its page showed. When the agent changed the request meanwhile, the page says so and asks for a new tap.
+- **Stop asking** drafts a rule that also covers the next requests like this one, such as tags that match `v*`, a named AWS target, a Cloudflare zone or DNS type, or a Fly.io app, instead of one value or the whole account.
+- **Blocking moves to the vault page:** an approval no longer blocks its agent. It links to its machine or cloud job, whose card blocks it.
+- **Session labels:** approvals and History show the label `scro run --label` set, as text scro did not check.
+
+**Vault page:**
+
+- **Machines tab:** the Tokens tab is now Machines, with the sub-tabs Machines and Cloud jobs. Add machine replaces Mint token. Renew, edit and delete are icons, and Renew opens a dial of lifetimes. A tap that deletes for good has a red approve button. The Vault tab has the sub-tabs Status and Proxy CA.
+- **Block a machine:** its block icon blocks a machine, a cloud job or one run for an hour, and the proxy process refuses each of its requests that would use a credential. Starting a block takes no passkey; lifting it early takes a passkey that unlocks.
+- **Machines that use it:** under a credential's pencil, one tap changes which machines use it. Giving it to a machine takes a passkey that unlocks.
+- **Replace proxy CA:** on Proxy CA, one tap of a passkey that unlocks puts in a new P-384 CA, with no restart. Machine tokens stay valid; each machine needs the new CA command.
+- **Search** the stored credentials by service, host, placeholder, folder, label or id.
+- **Folders:** a move names its destination, and Move stays off until you pick one. A credential's folder icon moves that credential alone.
+- **Store a key** and **Change credentials** open as pages, and an eye shows a pasted secret.
+- **Settings:** Text size and Black passkey buttons move to a Settings sheet. Extend and Lock stay at the top on every tab.
+- **Passkey offers** lead with their code. An offered passkey's name shows as text scro did not check.
+- **Mint notes:** storing rules that let agents mint a secret that works without scro shows an amber line for each such route, with how long the secret works.
+
+**Gate app:**
+
+- **Policy page:** each category folds into a card with its count of asks. The menu links Policy and Proposals.
+- **Review changes:** in a JSON policy editor, a review that fails shows in the draft bar, by its button. When the policy changed under the draft, Reload reads it again and keeps the draft.
+- **Logo:** the brackets mark replaces the shield on the gate app's, the vault page's and the docs' icons.
+
+**CLI:**
+
+- **Apps that ignore `HTTPS_PROXY`:** `scro setup gateway` installs a loopback gateway, `scro gateway`, as a launch agent on macOS or systemd user units on Linux. A GUI or launchd app calls its local base URL with a placeholder, and holds no real key, machine token or proxy CA.
+- **Token forwarder:** `sudo scro setup forwarder --user NAME` keeps the machine token under an OS user of its own, so agents hold only a forwarder secret that works on this machine. Pick **Token forwarder** among the vault page's setup lines. It is opt-in.
+- **`scro doctor`** lists bypasses, not only real tokens: credentials in git's config and in MCP configs, GitHub SSH remotes, submodules and rewrites, remote MCP servers that reach a gated service without a placeholder, and Terraform tokens. It reads the MCP configs of more agent harnesses. It exits 2 only on a bypass. It prints what it cannot tell is a bypass as a note, with exit 0, and `--json` lists notes apart. Run it in each project folder the agents work in.
+- **`scro key add --for NAME`** with a name the vault does not know offers to add that machine: one tap adds it, one stores the key. `--new-agent` skips the question.
+- **`--wizard`** asks for a command's values one at a time, never for a count. `scro key add --wizard` asks for the preset first, then only what it needs, with the vault's machines as a list.
+- **`scro key presets`** lists the presets `scro key add` takes. `scro key add` at a terminal asks for a missing `--label`.
+- **`scro run --label NAME`**, or `SCRO_SESSION_LABEL`, labels the requests of one session on approvals and History. A label never matches a policy rule.
+- **`scro whoami`** says a 401 may mean a missing permission, and that later requests succeeded when they did.
+- **Colors:** the CLI prints only colors that read on a light and on a dark background.
+- **Hidden prompt:** a key typed right after another prompt no longer shows on screen.
+- **Downloads:** each GitHub release carries the CLI's binary for each platform, with SHA256SUMS.
+
+**WebSockets:**
+
+- **Sockets:** OpenAI, Gemini, xAI, DeepInfra and ElevenLabs keys stored without a gate carry those providers' realtime, Live API and Responses WebSockets. The key rides the handshake only, and the provider's frames are scrubbed. A socket closes when its token, credential or rules stop allowing it, when the vault locks, or after 10 minutes with no traffic. A machine token holds up to 32 sockets.
+- **Client secrets:** an agent may mint an OpenAI, xAI or ElevenLabs realtime client secret that lives 10 minutes at most.
+- **OpenAI calls:** WebRTC calls go through. SIP calls are refused.
+- **Rules:** an allow rule carries a socket only with the method `WEBSOCKET`. A deny or ask rule of any method covers an upgrade on its path.
+- **Deny notes:** a refusal by a preset's deny rule says why and what to do instead.
+
+**Claude Code:**
+
+- **Every login:** an API key (`anthropic`) or a `claude setup-token` token can sit in the vault. A browser login passes through untouched, while the vault is locked too.
+- **Other machines' traffic:** a key stored for some machines no longer intercepts other machines' traffic to its host: they get a blind tunnel. A host whose credential has a gate or ask rules stays intercepted for every machine.
+
+**Presets:** `claude-code` (`CLAUDE_CODE_OAUTH_TOKEN`), for a `claude setup-token` token, which reaches only the Messages API and its token count, and Vultr (`VULTR_API_KEY`), with destructive deletes, halts and restores asking and IAM, key and console routes denied. The vault page checks a Vultr key before it stores it.
+
+**GitHub:** a 403 for a permission the vaulted token lacks names the credential, the permission and the token's edit page.
+
+**Cloudflare:** a Worker's settings and route writes preselect a 15-minute grant on the Worker, so a `wrangler deploy` takes one tap per action.
+
+**Railway:** scro advises a workspace token first, and an account token only for the CLI's commands Railway refuses to a workspace token.
+
+**Self-host and docs:** a guide for Google Cloud, on a Compute Engine VM. The docs are at https://scro.dev, with new guides: sign in from GitHub Actions without a stored token, keep API keys out of Claude Code, and approve a git push or a deploy from your phone.
+
+**Security:**
+
+- **Approve-only passkeys:** a passkey that only approves no longer signs a policy version or lifts a block or a frozen branch early.
+- **Requests under way:** a request that waited on the gate, your approval or its body no longer gets the credential after its machine token was revoked or expired, the credential was taken off it, or the vault locked.
+- **Joined approvals:** a different request that joined an approval no longer goes through on the tap for the request the page showed.
+- **Hidden body:** an approval for a service without a gate of its own says when the request has a body it doesn't show.
+- **Paths:** the Hetzner Cloud and generic gates read a path as the proxy process does, so a Hetzner Cloud path spelled another way no longer skips an ask.
+- **Blocks:** a blocked machine's requests no longer use a key for a service without a gate.
+- **Cloud-internal addresses:** the proxy process refuses the addresses Azure and IBM Cloud keep inside their clouds, and more reserved IPv6 ranges.
+
+**Also hardened**, with no advisory:
+
+- **Other names of a gated host:** a request to a gated host under another of its names no longer skips its gate.
+- **Passkey offers:** a name someone else wrote on a passkey offer no longer reads as scro's words.
+
+**Limits:** a client that sends no byte of a body for 2 minutes gets 408. When the vault locks while the gate holds a request, the request fails with 503 and goes nowhere, and its approval stays unspent.
+
+**Fixes:** Review changes on the Hetzner Cloud policy works again. A streamed upload the provider answers early no longer hangs. Closing a dialog on the vault page keeps the page where it was and gives the focus back.
+
+**Upgrade:**
+
+- **Unlock once:** the gate and the proxy process restart.
+- **No way back:** this release adds a gate migration and raises the proxy's state version. `scro-host upgrade --rollback` refuses to go back to v0.9.0; fix forward. On Railway and Fly.io, a v0.9.0 proxy process refuses the state this release writes. From this release on, the gate process refuses to start on a database a newer release migrated.
+- **Host kit:** the upgrade says the host kit changed. Its one new host setting is for a Google Compute Engine VM: there, run `sudo scro-host install` after `--apply`. It removes Google's guest environment, so `gcloud compute ssh` and metadata SSH keys stop working and the admin key is the only way in. `scro-host check` lists those packages. On any other VM it has nothing new to apply.
+- **Machines in Azure or IBM Cloud:** run `scro setup env`, which `scro run` does on its own, so `NO_PROXY` sends those clouds' internal addresses around the proxy process, which now refuses them.
+- **Keys stored before:** an OpenAI, Gemini, xAI, DeepInfra or ElevenLabs key without a gate carries WebSockets after **Apply it to** on its row.
+- **Scripts:** the proxy's refusals say `scro: machine token` where they said `scro: capability token`. A CLI from this release reads both.
+
+## v0.9.0 — 2026-12-08
+
+**Presets:** Refuseless (`REFUSELESS_API_KEY`), with its top-ups blocked, and OrcaRouter (`ORCAROUTER_API_KEY`). The vault page checks a key of either before it stores it.
+
+**Gate app:**
+
+- **Now** has three tabs, Waiting, Allowed and Blocked, each with its count.
+- **Policy page:** a rule's mode and a trash can sit at its row's end. Deleting a rule offers Undo for 5 seconds. Edit is a button at the bottom right.
+- **One look** across every view: hairline cards on a light canvas, no colored card edges.
+
+**Vault page:**
+
+- **Text size**, on this device.
+- **Delete** moves into a credential's pencil menu.
+- **Approvals:** a key icon marks only the buttons that ask for your passkey, and "Deny on scro" sits under them.
+- **Same network:** its warning is amber.
+
+**Search engines:** the gate app and the vault page ask search engines not to index them.
+
+**Upgrade:**
+
+- **Unlock once:** the gate and the proxy process restart.
+- **Rollback:** `scro-host upgrade --rollback` goes back to v0.8.0.
+
+## v0.8.0 — 2026-12-08
+
+**CLI:**
+
+- **Commands as a noun, then a verb:** `scro key list|add|replace|request|names|release|import`, `scro approval list|wait|withdraw`, `scro vault wait`, `scro policy show|actions|check|propose|proposals`, `scro branch unfreeze` and `scro token request`. `whoami`, `run`, `doctor`, `skill`, `mcp` and `setup` stay as they were. The old names still work this release.
+- **`scro key list`** lists the credentials this machine's token holds: id, service, label and placeholder names.
+- **`--table`** prints `key list`, `approval list`, `policy actions` and `policy proposals` as a table.
+- **An older proxy process:** `scro key add --for`, `scro key replace` and `scro key release` work against one, or say to upgrade scro on the scro VM.
+
+**Keys and certificates:**
+
+- **Post-quantum key sealing:** `scro key add` and `scro key replace` seal a key to the proxy process with HPKE MLKEM768-X25519, and with P-256 against an older proxy process. The vault page and `scro key import` stay on P-256 until browsers support ML-KEM.
+- **P-384 certificates:** a new proxy CA and every certificate the proxy process issues use ECDSA P-384. An install from before v0.8.0 keeps its P-256 CA until `sudo scro-host rotate`, then Copy the CA command on each agent machine.
+
+**Hetzner Cloud:** creating a server asks. Its grant, or Stop asking, covers the one server name, as for a delete.
+
+**Gate app:**
+
+- **Now and approvals** take the vault page's look, and no card has a colored edge.
+- **Tabs** show each view's name. The page after a decision starts with the last one, linked to it.
+- **Settings** in the menu: the text size, on this device, and Now's After a decision.
+- **Policy page:** the search, the gate, the version and Edit share one row.
+- **Vault page on a phone:** the time left, Extend and Lock stay beside the brand.
+
+**Upgrade:**
+
+- **Unlock once:** the proxy process restarts.
+- **Rollback:** `scro-host upgrade --rollback` goes back to v0.7.0, until you rotate the CA: a proxy process before v0.8.0 does not start with a P-384 CA.
+- **Scripts:** move to the new command names before a later release drops the old ones.
+
+## v0.7.0 — 2026-12-07
+
+**Railway:**
+
+- **A gate for Railway:** every call the `railway` CLI makes to Railway's API is decided per action. Reads go through; writes, deploys, logs and reads of variable values ask; minting a token, granting access, moving or publishing a project and destroying a project, volume or workspace are locked.
+- **Keys:** `railway` stores a workspace or account token, `railway-project` a project token. A capability token holds one of them, never both.
+- **Asks:** a call waits 50 seconds for your tap. Approving `railway up` preselects a 15-minute grant on that service.
+- **Doctor:** `scro doctor` names Railway tokens, the CLI's login, an SSH host for Railway and a Railway MCP server, each of which skips the gate.
+
+**Fly.io:**
+
+- **A gate for Fly.io:** flyctl's calls to `api.fly.io`, the Machines API and `registry.fly.io` are decided per action. Reads, logs and image uploads go through; writes, `fly machine exec` and reads of secret values ask; minting a token, WireGuard peers and SSH certificates, granting access and destroying an app, an org or a Postgres cluster are locked. Remote builders are denied: build with BuildKit through scro, or deploy a built image.
+- **Asks:** a call waits 90 seconds. A `fly deploy` asks once, with a 15-minute grant on the whole app picked.
+- **Pushes:** image layers stream through the proxy with no size cap.
+- **Rules:** name an org by its slug. `personal` reads as unknown.
+- **Doctor:** `scro doctor` names Fly.io tokens, flyctl's login and its WireGuard keys.
+
+**More services:**
+
+- **Hetzner Cloud:** deleting or renaming a server asks; every other call the key's rules allow goes through. A delete's grant, or Stop asking, covers one server name, so a test loop that deletes and recreates a server need not ask each time.
+- **Ask rules:** a key with no gate of its own, such as Tailscale's, can carry ask rules, and each request that matches one asks you. Deleting or expiring a Tailscale device asks instead of failing.
+- **Presets:** DeepInfra. Mistral keys also reach the routes Mistral Vibe uses.
+
+**Approvals:**
+
+- **Approval groups:** when one agent asks 2 to 10 times for the same action on the same repo, "Approve all" approves each once with one tap. The vault page lists every request above the button.
+- **Words:** an approval's heading names the operation, such as "Delete an Actions repository secret". GitHub approvals show what matters, such as a new repo's visibility or a gist's files. A changed value shows as a word diff.
+- **AWS, Google Cloud and Cloudflare:** approvals offer "This request only", "Requests like this, until …" and "Requests like this, from now on".
+- **Stop asking** names every condition its rule keeps, such as the one tag of a tag push.
+- **Withdraw:** an agent takes back its own approval request with `scro withdraw`.
+
+**Vault page:**
+
+- **Redesign:** a lighter page built for the phone. Approve is green and every other passkey tap blue, or black with "Black passkey buttons" on the Vault tab. A tall view fills the screen, and back or the edge swipe leaves it. Replace is now Edit secret, and Edit names Edit placeholders.
+- **Key hints:** each credential shows the last 4 characters of its key and the provider's id for it where there is one: the AWS access key id, the Google service account, the GitHub login, the Cloudflare token id.
+- **Key check:** before the store tap, the page checks a GitHub, Cloudflare, AWS, Hetzner Cloud or model provider key with read-only calls, and warns when it fails.
+- **Deleting a credential** takes it off every token that lists it.
+- **Narrowing:** a passkey that only approves can take credentials off a token. Adding one still needs a passkey that unlocks.
+
+**Keys and setup:**
+
+- **`scro key`:** `scro key add`, `scro key request` and `scro key names` replace `add-key`, `request-key` and `request-names`, which still work this release. `scro key replace <credential id>` rotates a stored key in place: its id, rules, placeholders, tokens and policies stay.
+- **Labels:** `scro key add` requires `--label`, which tells keys of one service apart. A mistyped `--for` gets a pick list of the vault's agent ids.
+- **Several keys of one service:** `--env NAME` gives a key its own placeholder names, so one machine holds two keys of a service, picked by the placeholder a request carries. `scro key names` asks you to rename a credential's placeholders.
+- **A token's keys:** `scro release-key` takes a credential off this machine's token, with no tap. `scro key request <credential id>` asks you to add a stored one.
+- **Setup at a hidden prompt:** `scro setup env --connect` reads the setup line the vault page copies and empties the clipboard, so the capability token stays out of the process list and shell history. `--proxy` and `--ca-sha256` are refused.
+- **One env file per token:** a second token on a machine gets `~/.config/scro/env.<agent id>`, and `scro run --agent ID` loads it.
+- **Lowercase agent ids:** minting refuses capitals. Tokens minted with them keep working, shown in lowercase. The mint form suggests the ids already in use.
+- **`scro whoami`** lists this token's credentials, when a provider last refused one, and whether the vault holds the GitHub credentials the policy reads with.
+- **Refusals:** when the proxy refuses the CLI with 407, the CLI prints why, such as an expired token. GitHub's GraphQL rate limit reads as a spent limit, not a missing target.
+
+**Policy:**
+
+- **High-impact changes:** an agent's proposal can allow a high-impact action, drop a gate or merge label, or drop a chatops command or change how it matches. Such a proposal holds that one change, in red, and you sign it only after you tick that you reviewed it. Policy links that drafted a change are gone: every suggestion is a proposal.
+- **Read credential:** an agent can propose a new GitHub credential for the policy's reads when the old one was deleted. The policy page marks, and a notice names, a GitHub credential the policy uses that the vault no longer holds.
+- **Loopholes:** `scro policy` prints each rule's loophole warning, as the policy page shows it.
+- **Chatops:** a command found only inside a longer word, such as a path, still asks, and the agent's message names the word.
+
+**Upgrades and restarts:**
+
+- **Planned restarts:** `scro-host upgrade` builds the new images first and prints which processes restart. `--apply` restarts only what changed, and stops the gate before the proxy. The lock alert says "Locked by the upgrade to v0.7.0"; a restart no upgrade announced tells you to find out why before you unlock.
+- **Rollback:** `scro-host upgrade --rollback` puts the previous tree and images back with no build. It refuses when the newer release changed the gate's database or the proxy's state. `scro-host status` shows each process's health and version.
+- **Approvals across a restart:** a request that waited for you ends once you unlock, and the agent's next try asks again. One you approved that the agent had not sent yet gets its 15 minutes again from the unlock.
+- **Agents wait:** after a restart's lock, an agent tells you once, waits with `scro wait`, then sends the request again. Only a lock you made stops their work.
+- **Fetch lists:** a change to them alone reloads the proxy process without a restart, so the vault stays unlocked.
+
+**Recovery:** a start-over ends every grant, pending approval and unused approval of the old vault.
+
+**Self-host:** a guide for Railway. The Fly.io guide is checked on a live deployment. `SCRO_PROXY_PROXY_PORT` sets the proxy port agent machines use when a platform maps another one. An opt-in layer trims memory on a small VM. The images no longer declare a volume: mount one at `/data` when you run one without compose.
+
+**Cloudflare and AWS:** a Worker with containers or Queues deploys through the gate, and each container step gets a grant. Workers AI takes any model's input, so a new model no longer waits for a scro release. The AWS gate knows botocore 1.44.15's operations; STS `GetScopedCredentials`, which returns credentials, is locked.
+
+**Security:**
+
+- **Working directory:** the CLI up to v0.6.0 loaded the `.env` files of the directory it ran in, which `scro run` passed to its command, and ran a `bunfig.toml` preload from there.
+- **gh logout:** since gh 2.106.0, `gh auth logout` revokes the token at GitHub, a copy in the vault included. `scro doctor`, the vault page and the setup docs now give `env -u GH_TOKEN gh auth logout --no-revoke`. If GitHub calls through scro fail with 401 after a logout, store a new token. `scro import` no longer hands gh's own token to the vault page: store a new fine-grained token instead.
+
+**Upgrade:**
+
+- **Unlock once:** the proxy process restarts.
+- **The proxy and the gate together:** the proxy signs agent calls differently, so a pair from different releases answers every agent call with 401. `scro-host upgrade` upgrades both. On Railway and Fly.io, deploy every service from the same commit, then import the fetch lists again.
+- **No way back:** this release adds gate migrations, and the proxy writes its state at a version v0.6.0's proxy refuses to load. `scro-host upgrade --rollback` refuses to go back; fix forward.
+- **This upgrade** runs v0.6.0's `scro-host upgrade` and `--apply`, so the staged build and the restart plan start with the next one.
+- **Host kit:** run `sudo scro-host install` after `--apply`. It refuses while the admin's or the agent user's `authorized_keys` holds an RSA key: add an Ed25519 or ECDSA key first. On a tailnet VM, run `sudo tailscale set --snat-subnet-routes=false`; `scro-host check` fails until you do.
+- **CLI before a second token:** CLI 0.6.0 and older know only `~/.config/scro/env`. Setting up a second token with one replaces the first token's file, and its `scro run` starts every agent with the first token. Upgrade the CLI on a machine before you set up another token there. A new setup line needs `scro setup env --connect`, which 0.6.0 lacks.
+- **Keys stored before:** a Hetzner Cloud key skips the new gate until Edit rules or Edit secret. A Tailscale key gets the new ask rules from Apply on its row. A Mistral key reaches Vibe's routes after Edit rules or Edit secret. A key shows its hint after Edit secret.
+- **Scripts:** move to `scro key add`, `scro key request` and `scro key names`, and add `--label` to `scro key add`.
+
+## v0.6.0 — 2026-11-30
+
+**Cloudflare:**
+
+- **A gate for Cloudflare:** every call `cf`, Wrangler or a script makes to `api.cloudflare.com` is decided per action. Configuration reads go through; writes, data reads and reads that answer a secret ask; minting a credential, granting access and destroying a whole store are locked.
+- **Asks:** a call waits 50 seconds for your tap, then fails in Cloudflare's error format with the approval to wait on. Approving a Worker deploy, a D1 export or a tail preselects a short grant for the calls that follow on that Worker or database.
+- **Uploads:** Workers asset uploads and Pages uploads go through with the upload token Cloudflare issued for them.
+- **Tokens:** `scro cloudflare token-url --permission dns:edit` prints Cloudflare's token page with the permissions picked. `scro request-key cloudflare --permission …` asks you for such a token.
+- **Storing a key:** pick "Ask me before changes" or "Let agents do what this token allows", which allows every action on the token's account that is not locked.
+- **Keys stored before this release** keep working without the gate, with a notice on the vault page. Replace or Edit rules gives them the gate.
+- **Doctor:** `scro doctor` names `cf` and Wrangler logins, Cloudflare's global key and cloudflared's origin certificate.
+
+**Google Cloud:**
+
+- **Keys:** the vault holds a Google root, an `authorized_user` or `service_account` file. The proxy trades it for access tokens, so no Google token reaches the agent machine.
+- **A gate for Google Cloud:** Vertex AI calls go through; data reads and writes, IAM and project changes ask; minting credentials and granting IAM on projects and service accounts are locked.
+- **CLI:** `scro add-key gcp` stores a Google root, and `scro setup gcloud` points gcloud and the Google SDKs at it. `scro doctor` names real Google tokens.
+- **Policy page:** Google Cloud and Cloudflare tabs.
+
+**Keys:** `scro add-key custom` stores a key for a service with no preset, with the hosts, rules and placeholder you name.
+
+**Security and limits:**
+
+- **Vault page:** credentials, tokens, the audit log and credential offers list only in a browser that tapped a passkey there in the last 30 days.
+- **Bodies:** the gate refuses a request body past its cap as it reads, chunked ones too. The proxy bounds the bodies it holds at once and answers 503 past that, to send again in a minute.
+- **Go 1.27.4** for GO-2026-6859. The proxy never reached the race.
+
+**Fixes:** git pushes that use `http.postBuffer` land. The seam takes plain http to a name under `.internal`, such as Railway's and Fly's private names.
+
+**Upgrade:** the proxy process restarts, so unlock the vault once.
+
+## v0.5.0 — 2026-11-27
+
+**Security:**
+
+- **Approve-only passkeys:** a passkey that only approves no longer mints, renews or replaces a token, changes a token's credentials or addresses, stores a credential, or changes a credential's rules.
+- **Passkey changes wait:** with two or more passkeys that unlock, adding or removing a passkey waits 24 hours. Every device is told, and any passkey can cancel the change.
+- **Rollback alert:** every device is alerted when the vault's files go back to an older state.
+- **Notifications:** "Sign out everywhere" and Stop no longer silence your other devices.
+- **ntfy:** an ntfy topic can require a token (`SCRO_GATE_NTFY_TOKEN`).
+
+**Gate app:**
+
+- **Now:** a page for what waits for you and what holds beyond your policy. History replaces Activity, and navigation moves to icons and a side panel.
+- **One count:** everything waiting for you is counted once, on the app badge, the Now icon and the Now page, so a lost notification never loses a request.
+- **Policy page:** redesigned with sub-tabs and a pencil to edit.
+- **Denies:** a deny takes a second tap. A policy change can't be signed while a standing deny conflicts with it.
+- **Speed:** smaller and compressed pages. Switching views no longer blanks or jumps the page.
+
+**Policy:**
+
+- **Security advisories:** named actions for advisories, and a rule condition for reruns of a tag's run.
+- **Review author:** a rule condition for whose review is dismissed.
+- **Allows for a while:** narrower ones end when a wider one covers them. Reruns of tag runs, fork runs and CodeQL runs stay out of them.
+
+**CLI:**
+
+- **Setup:** `scro setup env --proxy … --ca-sha256 …` sets up a machine from one short line. `scro setup skill` installs the agent skill, and `scro skill` prints it.
+- **Settings:** scro's own commands read `~/.config/scro/env` themselves.
+
+**Upgrade:** the proxy process restarts, so unlock the vault once. A downgrade below v0.5.0 fails to start once a passkey was added after the upgrade, or while a passkey change waits.
+
+## v0.1.0 — 2026-11-25
+
+**From cram**, scro's name before this release: a deployment in `/opt/cram` moves once. Copy scro to `/opt/scro`, run `sudo /opt/scro/gate/deploy/host/scro-host migrate-from /opt/cram`, mint every capability token again and revoke the old ones, then run `sudo scro-host migrate-from /opt/cram --finish` ([the steps](docs/rename-scro.md#migrating-a-running-deployment)).

@@ -1,0 +1,487 @@
+// Package gate is the proxy process's client for the gate process: the
+// authorize call (docs/seam.md §1, docs/formats.md "Request hash") and the
+// relay (§5).
+//
+// Every failure is an error. The caller denies the request on any error and never
+// attaches a credential.
+package gate
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/url"
+	"slices"
+	"sort"
+	"time"
+
+	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
+	"github.com/dsfaccini/scro/proxy/internal/config"
+	"github.com/dsfaccini/scro/proxy/internal/fly"
+	"github.com/dsfaccini/scro/proxy/internal/gcp"
+	"github.com/dsfaccini/scro/proxy/internal/hetzner"
+	"github.com/dsfaccini/scro/proxy/internal/railway"
+	"github.com/dsfaccini/scro/proxy/internal/requests"
+	"github.com/dsfaccini/scro/proxy/internal/sigv4"
+)
+
+// BodyPreviewLimit is how many leading body bytes the authorize call carries,
+// on every gate but github.
+const BodyPreviewLimit = 64 << 10
+
+// GitHubBodyPreviewLimit is the github gate's preview. It holds GitHub's
+// longest text bodies whole, such as a release's 125,000 characters of notes
+// even with every character JSON-escaped to 6 bytes, since the gate refuses a
+// cut body but on git and release asset uploads.
+const GitHubBodyPreviewLimit = 1 << 20
+
+// PreviewLimit is how many leading body bytes the authorize call of gate
+// carries: bodyPreviewLimitOf in gate/packages/core.
+func PreviewLimit(gate string) int {
+	if gate == "github" {
+		return GitHubBodyPreviewLimit
+	}
+	return BodyPreviewLimit
+}
+
+// maxResponseBytes bounds the authorize response; a deny body is relayed to the agent.
+const maxResponseBytes = 1 << 20
+
+// Request is one request the proxy is about to send upstream.
+type Request struct {
+	RequestID string
+	// Gate is the gate id the candidates share; the gate process routes on it.
+	Gate    string
+	AgentID string
+	// InstanceID is the proxy-verified immutable instance identity under
+	// AgentID (jwt:<trust_id>:<key>, docs/design/jwt-trust.md §3); empty for
+	// capability tokens from token.mint.
+	InstanceID string
+	// DisplayHint is sanitized untrusted display text (WAG nickname,
+	// sandbox_name, or local session label); never matched by policy rules.
+	DisplayHint string
+	// AgentAddr is the capability-token connection's peer IP, unmapped, no
+	// port (D114).
+	AgentAddr string
+	// CredentialIDs are the candidate credentials, sorted, at least one;
+	// several only when they form one credential group (D106).
+	CredentialIDs []string
+	// CredentialStamps maps each candidate to its credential stamp
+	// (store.Credential.Stamp), taken from the record the proxy opens if the
+	// gate picks it.
+	CredentialStamps map[string]string
+	Method           string
+	// URL is the exact upstream URL, https://{host}{request-target}.
+	URL string
+	// Headers holds the forwarded headers and the gate's declared headers,
+	// lowercase name to value.
+	Headers map[string]string
+	// Body is the full buffered request body; nil on a stream route.
+	Body []byte
+	// BodyStreamed marks a call on a stream route (internal/streamroute): the
+	// proxy process asks before it reads the body and streams it upstream on
+	// allow, so the call carries no body and no body SHA-256, and the
+	// request hash takes StreamedBodySHA256 in its place.
+	BodyStreamed bool
+	// SigV4 is the row of the sigv4 host table for the URL's host, nil for a
+	// host off the table. The call carries its Signing, and a deny must take
+	// its protocol's shape (checkAWSDeny).
+	SigV4 *sigv4.Row
+	// AskRule is the formatted ask rule that matched when Gate is "route";
+	// empty for every other call.
+	AskRule string
+}
+
+// Decision is the gate's answer. An allow names the candidate to attach;
+// a deny carries the response the agent gets.
+type Decision struct {
+	Allow        bool
+	CredentialID string
+	Status       int
+	ContentType  string
+	Body         []byte
+	// PendingApproval is a deny's pending_approval: a pending approval names
+	// this call. The proxy process reads it only to order its request table.
+	PendingApproval bool
+}
+
+// Recorder keeps the request record of each authorize call, for the vault
+// page (docs/seam.md §5); *requests.Table implements it. Held comes as the
+// call goes out, Answered once it returns, with what it returned.
+type Recorder interface {
+	Held(requests.Record)
+	Answered(requestID string, o requests.Outcome) error
+}
+
+// Client calls the gate process. It is safe for concurrent use.
+type Client struct {
+	endpoint string
+	secret   config.Secret
+	timeout  time.Duration
+	http     *http.Client
+	records  Recorder
+	// bodyKey keys each record's body HMAC.
+	bodyKey []byte
+}
+
+// GateIdleTimeout is how long a connection to the gate process may sit idle
+// before the proxy process closes it. It stays below the gate's keep-alive
+// timeout (gate/apps/web/src/server.ts): a call sent on a connection the gate
+// is closing is reset, the transport does not resend a POST, and the request
+// gets a 503.
+const GateIdleTimeout = 2 * time.Second
+
+// GateTransport returns a transport for calls to the gate process.
+func GateTransport() *http.Transport {
+	return &http.Transport{IdleConnTimeout: GateIdleTimeout}
+}
+
+// New returns a client for the gate process p. timeout bounds each call. hc
+// carries the transport; nil uses GateTransport, which ignores proxy
+// environment variables. records keeps each call's request record; nil keeps
+// none. The client never follows a redirect.
+func New(p config.GateProcess, timeout time.Duration, hc *http.Client, records Recorder) *Client {
+	var c http.Client
+	if hc != nil {
+		c = *hc
+	} else {
+		c.Transport = GateTransport()
+	}
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	u := *p.URL
+	u.Path += "/v1/authorize"
+	u.RawPath = ""
+	return &Client{endpoint: u.String(), secret: p.SeamSecret, timeout: timeout, http: &c, records: records, bodyKey: BodyKey(p.SeamSecret.Reveal())}
+}
+
+type wireRequest struct {
+	RequestID     string   `json:"request_id"`
+	Gate          string   `json:"gate"`
+	AgentID       string   `json:"agent_id"`
+	InstanceID    string   `json:"instance_id,omitempty"`
+	DisplayHint   string   `json:"display_hint,omitempty"`
+	AgentAddr     string   `json:"agent_addr"`
+	CredentialIDs []string `json:"credential_ids"`
+	// CredentialStamps is not part of request_hash: it never goes upstream.
+	CredentialStamps map[string]string `json:"credential_stamps"`
+	Method           string            `json:"method"`
+	URL              string            `json:"url"`
+	Headers          map[string]string `json:"headers"`
+	BodyB64          string            `json:"body_b64"`
+	BodyTruncated    bool              `json:"body_truncated"`
+	BodySHA256       string            `json:"body_sha256"`
+	BodyStreamed     bool              `json:"body_streamed"`
+	// Signing is null off the sigv4 host table.
+	Signing *sigv4.Signing `json:"signing"`
+	// AskRule is omitted unless set by a credential's ask rule.
+	AskRule string `json:"ask_rule,omitempty"`
+}
+
+type wireResponse struct {
+	Decision     string  `json:"decision"`
+	CredentialID string  `json:"credential_id"`
+	RequestHash  string  `json:"request_hash"`
+	Status       int     `json:"status"`
+	ContentType  string  `json:"content_type"`
+	Body         *string `json:"body"`
+}
+
+// Authorize makes one authorize call. It returns an error for a call without a
+// gate, a candidate or exactly one credential stamp per candidate, and for a
+// timeout, a transport error, a non-200 status, a body that does not parse, an
+// unknown decision, an allow whose credential_id is not one of
+// r.CredentialIDs, an allow whose request hash differs from RequestHash over r
+// and that credential_id, an allow that carries pending_approval, a deny
+// without a boolean pending_approval, a deny whose status is neither 400 to
+// 599 nor 200 in one of the deny shapes (checkDeny200), and, for a call on the
+// sigv4 host table, a deny outside its protocol's shape (checkAWSDeny), for a
+// call of the gate gcp, a deny outside Google's shape (checkGoogleDeny), for
+// a call of the gate cloudflare, a deny outside Cloudflare's envelope
+// (checkCloudflareDeny), for a call of the gate railway, a deny outside the
+// shape the Railway CLI prints on its route (checkRailwayDeny), for a call of
+// the gate fly, a deny outside the shape flyctl prints on its route
+// (checkFlyDeny), and for a call of the gate hetzner, a deny outside Hetzner
+// Cloud's v1 error envelope (checkHetznerDeny).
+func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err error) {
+	if r.Gate == "" {
+		return Decision{}, errors.New("authorize call: no gate")
+	}
+	if len(r.CredentialIDs) == 0 {
+		return Decision{}, errors.New("authorize call: no candidate credential")
+	}
+	if len(r.CredentialStamps) != len(r.CredentialIDs) || slices.ContainsFunc(r.CredentialIDs, func(id string) bool { return r.CredentialStamps[id] == "" }) {
+		return Decision{}, errors.New("authorize call: not one credential stamp per candidate")
+	}
+	if r.BodyStreamed && len(r.Body) > 0 {
+		return Decision{}, errors.New("authorize call: a streamed call carries no body")
+	}
+	if r.Headers == nil {
+		r.Headers = map[string]string{}
+	}
+	bodySHA := BodySHA256(r.Body)
+	limit := PreviewLimit(r.Gate)
+	preview := r.Body
+	if len(preview) > limit {
+		preview = preview[:limit]
+	}
+	truncated := len(r.Body) > limit
+	// hashedSHA is what request_hash and the body HMAC take for the body.
+	wireSHA, hashedSHA := bodySHA, bodySHA
+	if r.BodyStreamed {
+		wireSHA, hashedSHA, truncated = "", StreamedBodySHA256, true
+	}
+	var signing *sigv4.Signing
+	if r.SigV4 != nil {
+		s := r.SigV4.Signing()
+		signing = &s
+	}
+	payload, err := json.Marshal(wireRequest{
+		RequestID:        r.RequestID,
+		Gate:             r.Gate,
+		AgentID:          r.AgentID,
+		InstanceID:       r.InstanceID,
+		DisplayHint:      r.DisplayHint,
+		AgentAddr:        r.AgentAddr,
+		CredentialIDs:    r.CredentialIDs,
+		CredentialStamps: r.CredentialStamps,
+		Method:           r.Method,
+		URL:              r.URL,
+		Headers:          r.Headers,
+		BodyB64:          base64.RawURLEncoding.EncodeToString(preview),
+		BodyTruncated:    truncated,
+		BodySHA256:       wireSHA,
+		BodyStreamed:     r.BodyStreamed,
+		Signing:          signing,
+		AskRule:          r.AskRule,
+	})
+	if err != nil {
+		return Decision{}, err
+	}
+	if c.records != nil {
+		c.records.Held(requests.Record{
+			RequestID: r.RequestID, Gate: r.Gate, AgentID: r.AgentID, InstanceID: r.InstanceID, DisplayHint: r.DisplayHint, AgentAddr: r.AgentAddr,
+			CredentialIDs: r.CredentialIDs, Method: r.Method, URL: r.URL, Headers: recordHeaders(r.Headers),
+			BodyHMAC: BodyHMAC(c.bodyKey, hashedSHA), BodyTruncated: truncated, Signing: signing,
+		})
+		// The record of a call the table already evicted has nothing to mark.
+		defer func() { _ = c.records.Answered(r.RequestID, outcome(d, err)) }()
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return Decision{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.secret.Reveal())
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return Decision{}, fmt.Errorf("authorize call: %w", stripURL(err))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return Decision{}, fmt.Errorf("authorize call: status %d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return Decision{}, fmt.Errorf("authorize call: read response: %w", err)
+	}
+	if len(raw) > maxResponseBytes {
+		return Decision{}, errors.New("authorize call: response too large")
+	}
+	var w wireResponse
+	if err := json.Unmarshal(raw, &w); err != nil {
+		return Decision{}, fmt.Errorf("authorize call: parse response: %w", err)
+	}
+	// pending_approval is looked up by its exact name: Unmarshal into a
+	// struct folds case.
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &members); err != nil {
+		return Decision{}, fmt.Errorf("authorize call: parse response: %w", err)
+	}
+	pending, hasPending := members["pending_approval"]
+	switch w.Decision {
+	case "allow":
+		if hasPending {
+			return Decision{}, errors.New("authorize call: an allow carries pending_approval")
+		}
+		if !slices.Contains(r.CredentialIDs, w.CredentialID) {
+			return Decision{}, errors.New("authorize call: allow credential_id is not a candidate")
+		}
+		want := RequestHash(w.CredentialID, r.Method, r.URL, r.Headers, hashedSHA)
+		if w.RequestHash == "" {
+			return Decision{}, errors.New("authorize call: allow without request_hash")
+		}
+		if subtle.ConstantTimeCompare([]byte(w.RequestHash), []byte(want)) != 1 {
+			return Decision{}, errors.New("authorize call: request_hash does not match the request")
+		}
+		return Decision{Allow: true, CredentialID: w.CredentialID}, nil
+	case "deny":
+		deny := Decision{Status: w.Status, ContentType: w.ContentType}
+		switch string(pending) {
+		case "true":
+			deny.PendingApproval = true
+		case "false":
+		default:
+			return Decision{}, errors.New("authorize call: a deny needs pending_approval, true or false")
+		}
+		if !validHeaderValue(w.ContentType) {
+			return Decision{}, errors.New("authorize call: deny content_type is not a valid header value")
+		}
+		if w.Body != nil {
+			deny.Body = []byte(*w.Body)
+		}
+		if r.SigV4 != nil {
+			if err := checkAWSDeny(*r.SigV4, r.RequestID, deny); err != nil {
+				return Decision{}, fmt.Errorf("authorize call: %w", err)
+			}
+			return deny, nil
+		}
+		if r.Gate == gcp.Gate {
+			if err := checkGoogleDeny(deny); err != nil {
+				return Decision{}, fmt.Errorf("authorize call: %w", err)
+			}
+			return deny, nil
+		}
+		if r.Gate == cloudflare.Gate {
+			if err := checkCloudflareDeny(deny); err != nil {
+				return Decision{}, fmt.Errorf("authorize call: %w", err)
+			}
+			return deny, nil
+		}
+		if r.Gate == railway.Gate {
+			if err := checkRailwayDeny(r, deny); err != nil {
+				return Decision{}, fmt.Errorf("authorize call: %w", err)
+			}
+			return deny, nil
+		}
+		if r.Gate == fly.Gate {
+			if err := checkFlyDeny(r, deny); err != nil {
+				return Decision{}, fmt.Errorf("authorize call: %w", err)
+			}
+			return deny, nil
+		}
+		if r.Gate == hetzner.Gate {
+			if err := checkHetznerDeny(deny); err != nil {
+				return Decision{}, fmt.Errorf("authorize call: %w", err)
+			}
+			return deny, nil
+		}
+		if w.Status == http.StatusOK {
+			if err := checkDeny200(r, deny.ContentType, deny.Body); err != nil {
+				return Decision{}, fmt.Errorf("authorize call: %w", err)
+			}
+		} else if w.Status < 400 || w.Status > 599 {
+			return Decision{}, fmt.Errorf("authorize call: deny status %d is not 400 to 599, nor 200 in a deny shape", w.Status)
+		}
+		return deny, nil
+	}
+	return Decision{}, errors.New("authorize call: decision is neither allow nor deny")
+}
+
+// redacted replaces a credential's value in a request record, as the scrub's
+// marker does in a response.
+const redacted = "[scro:redacted]"
+
+// recordHeaders is h as the request record keeps it: a declared header that
+// carries a credential (cloudflare.CredentialNames) keeps its name, and its
+// value is redacted, so the vault page never shows it (docs/seam.md §5).
+func recordHeaders(h map[string]string) map[string]string {
+	out := maps.Clone(h)
+	for _, name := range cloudflare.CredentialNames {
+		if _, ok := out[name]; ok {
+			out[name] = redacted
+		}
+	}
+	return out
+}
+
+// outcome is what an authorize call returned, for the request table.
+func outcome(d Decision, err error) requests.Outcome {
+	switch {
+	case err != nil:
+		return requests.OutcomeOther
+	case d.Allow:
+		return requests.OutcomeAllow
+	case d.PendingApproval:
+		return requests.OutcomePending
+	}
+	return requests.OutcomeOther
+}
+
+// stripURL drops the URL from a transport error; the error text should name
+// what failed, not repeat the endpoint.
+func stripURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
+}
+
+func validHeaderValue(v string) bool {
+	for i := 0; i < len(v); i++ {
+		if c := v[i]; c < ' ' && c != '\t' || c == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// StreamedBodySHA256 takes the body SHA-256's place in the request hash and
+// the body HMAC of a call on a stream route, whose body the proxy process has
+// not read when it asks (docs/formats.md "Request hash").
+const StreamedBodySHA256 = "-"
+
+// BodySHA256 returns the lowercase hex SHA-256 of body.
+func BodySHA256(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}
+
+// BodyKey returns the body key of docs/formats.md: HMAC-SHA-256 under the
+// seam secret over "cram/v1/body-key", as the gate derives its retry key.
+func BodyKey(seamSecret string) []byte {
+	m := hmac.New(sha256.New, []byte(seamSecret))
+	io.WriteString(m, "cram/v1/body-key")
+	return m.Sum(nil)
+}
+
+// BodyHMAC returns the body HMAC of docs/formats.md: the lowercase hex
+// HMAC-SHA-256 under key over bodySHA256, the body's SHA-256 in lowercase hex.
+// The gate stores it in place of the SHA-256: a plain SHA-256 lets anyone who
+// reads it test guesses at a secret in the body.
+func BodyHMAC(key []byte, bodySHA256 string) string {
+	m := hmac.New(sha256.New, key)
+	io.WriteString(m, bodySHA256)
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// RequestHash returns the request hash of docs/formats.md over the chosen
+// credential id, the method, the URL, the forwarded headers (lowercase name to
+// value) and the body SHA-256 in lowercase hex.
+func RequestHash(credentialID, method, url string, headers map[string]string, bodySHA256 string) string {
+	names := make([]string, 0, len(headers))
+	for n := range headers {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	h := sha256.New()
+	// egress-broker/v2/request is a signed domain label kept across the scro rename.
+	io.WriteString(h, "egress-broker/v2/request\n"+credentialID+"\n"+method+"\n"+url+"\n")
+	for _, n := range names {
+		io.WriteString(h, n+":"+headers[n]+"\n")
+	}
+	io.WriteString(h, "\n"+bodySHA256)
+	return hex.EncodeToString(h.Sum(nil))
+}

@@ -1,0 +1,21 @@
+{
+  "name": "scro",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.4",
+  "workspaces": ["packages/*", "apps/*", "e2e", "scripts/canary"],
+  "scripts": {
+    "check": "bun run typecheck && bun run lint && node ../scripts/check-ui-static.mjs --surface gate && bun run test",
+    "typecheck": "bun run --workspaces typecheck",
+    "lint": "oxlint --deny-warnings",
+    "test": "vitest run",
+    "e2e": "vitest run --config e2e/vitest.config.ts",
+    "browser": "bun run --filter @scro/web build && scripts/headless-chromium.sh vitest run --config apps/web/browser/vitest.config.ts"
+  },
+  "devDependencies": {
+    "@effect/vitest": "^4.1.4",
+    "oxlint": "^1.94.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1"
+  }
+}

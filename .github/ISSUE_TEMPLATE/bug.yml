@@ -1,0 +1,66 @@
+name: Bug
+description: scro did something wrong.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Issues are public.** Never paste a setup line (`https://AGENT:TOKEN@…`), an env file, a `.env`, a machine token, an API key or any other secret. Replace each with `<redacted>`.
+        Report a vulnerability [privately](https://github.com/dsfaccini/scro/security/advisories/new), never here.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you ran or opened, and what scro answered, such as its `scro:` message.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+  - type: input
+    id: cli-version
+    attributes:
+      label: CLI version
+      description: "`scro --version` on the machine your agents work on."
+      placeholder: scro v0.9.0
+  - type: input
+    id: vm-version
+    attributes:
+      label: scro version on the server
+      description: "The version in the gate app's header. When it says `dev`, the commit you deployed: `git rev-parse --short HEAD`."
+  - type: dropdown
+    id: deploy
+    attributes:
+      label: How you run scro
+      options:
+        - scro VM, public ports
+        - scro VM, tailnet
+        - Fly.io
+        - Railway
+        - Other
+  - type: input
+    id: agent-machine
+    attributes:
+      label: The machine your agents work on
+      description: Its OS, the agent harness, and the tool that failed with its version.
+      placeholder: macOS 15, Claude Code, gh 2.80.0
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Remove every setup line, token and key first.
+      render: text
+  - type: checkboxes
+    id: redacted
+    attributes:
+      label: Secrets
+      options:
+        - label: This issue holds no setup line, env file, token or key.
+          required: true

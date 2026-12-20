@@ -1,0 +1,16 @@
+{
+  "name": "@scro/canary",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@scro/core": "workspace:*",
+    "effect": "^4.1.4"
+  },
+  "devDependencies": {
+    "@types/node": "24"
+  }
+}

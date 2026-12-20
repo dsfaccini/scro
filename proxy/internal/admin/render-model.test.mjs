@@ -1,0 +1,351 @@
+// Runs every case of docs/testdata/render-model.json through the vault
+// page's render-model validator, rows, grant and digest
+// (docs/vault-relay.md §6), and checks the page's other ceremony logic. Run
+// with `make test-js`.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import * as rm from "./assets/render-model.js";
+import { b64u, canonicalize } from "./assets/vault.js";
+
+const file = JSON.parse(readFileSync(new URL("../../docs/testdata/render-model.json", import.meta.url), "utf8"));
+const REASONS = ["size", "version", "shape", "bound", "canonical", "binding", "pointer", "grant", "reserved"];
+
+// expand appends each pad's copies to the array its pointer names (§6, "Padding").
+function expand(model, pads) {
+  const out = structuredClone(model);
+  for (const pad of pads || []) {
+    const list = rm.resolve(out, pad.at);
+    assert.ok(Array.isArray(list), `pad ${pad.at} names an array`);
+    for (let i = 0; i < pad.copies; i++) list.push(structuredClone(pad.element));
+  }
+  return out;
+}
+
+test("the vectors cover every reason and every ceremony", () => {
+  const valid = file.cases.filter((c) => c.verdict === "valid");
+  assert.deepEqual([...new Set(valid.map((c) => c.model.ceremony))].sort(), [...rm.CEREMONIES].sort());
+  assert.deepEqual([...new Set(file.cases.filter((c) => c.verdict === "invalid").map((c) => c.reason))].sort(), [...REASONS].sort());
+  for (const name of ["signin", "signin-nonce-mismatch", "signin-no-origin", "signin-gate"]) {
+    assert.ok(file.cases.some((c) => c.name === name), `case ${name}`);
+  }
+});
+
+for (const c of file.cases) {
+  test(`${c.verdict} ${c.name}`, async () => {
+    const model = expand(c.model, c.pad);
+    if (c.expanded_bytes !== undefined) assert.equal(new TextEncoder().encode(JSON.stringify(model)).length, c.expanded_bytes);
+    if (c.verdict === "invalid") {
+      assert.throws(() => rm.validateModel(model), (err) => err instanceof rm.Invalid && err.reason === c.reason);
+      if (c.pad) assert.doesNotThrow(() => rm.validateModel(model, { skipSize: true }), "only the whole-model bound refuses a padded case");
+      return;
+    }
+    const v = rm.validateModel(model);
+    const rows = rm.rowsOf(v.change, "change", v.sections);
+    let grant = null;
+    if (c.grant_choice) {
+      const choice = v.choices.find((x) => x.width === c.grant_choice.width);
+      assert.ok(choice, "the picked width is offered");
+      grant = rm.grantText(model, choice, c.grant_choice.limit);
+      rows.push(...rm.rowsOf(JSON.parse(grant), "grant", [{ title: choice.label, items: choice.view }]));
+    }
+    assert.equal(grant, c.grant);
+    assert.deepEqual(rows, c.rows);
+    assert.equal(b64u(await rm.digest(model, grant)), c.challenge);
+  });
+}
+
+const valid = (name) => structuredClone(file.cases.find((c) => c.name === name).model);
+
+test("a model that is not JSON-shaped or carries markup", () => {
+  for (const raw of [null, [], "x", 1]) assert.throws(() => rm.validateModel(raw), rm.Invalid);
+  const markup = rm.validateModel(valid("markup-is-text"));
+  assert.equal(markup.sections[0].title, "Lift <b>now</b>");
+  // A lone surrogate in a member name of the signed text is not RFC 8785.
+  const m = valid("branch-unfreeze");
+  m.signed.change = m.signed.change.replace('"prRepo"', '"\\ud800"');
+  assert.throws(() => rm.validateModel(m), (err) => err.reason === "canonical");
+});
+
+test("reveal shows invisible characters", () => {
+  assert.equal(rm.reveal("main‮​\tx\ny\u0007"), "main⟨U+202E⟩⟨U+200B⟩\tx\ny⟨U+0007⟩");
+});
+
+test("the grant limit stays within the cap", () => {
+  const model = valid("approval-grant");
+  const v = rm.validateModel(model);
+  for (const limit of [{ minutes: 0, uses: 1 }, { minutes: 61, uses: 1 }, { minutes: 1, uses: 21 }, { minutes: 1.5, uses: 1 }, { minutes: "5", uses: 1 }]) {
+    assert.throws(() => rm.grantText(model, v.choices[0], limit), RangeError);
+  }
+});
+
+test("hand-offs", () => {
+  assert.deepEqual(rm.parseHandoff("#approval=apr_AbCdEfGhIjKlMnOp"), { kind: "approval", ceremony: "approval", begin: "approval.begin", finish: "approval.finish", body: { approval_id: "apr_AbCdEfGhIjKlMnOp" } });
+  assert.deepEqual(rm.parseHandoff("#policy=m6KpsLe-xczT2uHo7_b9BA").body, { draft_id: "m6KpsLe-xczT2uHo7_b9BA" });
+  assert.deepEqual(rm.parseHandoff("#unfreeze=octo/hello/12/1793533320000").body, { pr_repo: "octo/hello", pr: 12, frozen_at: 1793533320000 });
+  assert.deepEqual(rm.parseHandoff("#signin=XWRrcnmAh46VnKOqsbi_xg").body, { nonce: "XWRrcnmAh46VnKOqsbi_xg" });
+  for (const h of ["#approval=apr_short", "#approval=apr_AbCdEfGhIjKlMnOp&x", "#policy=xyz", "#unfreeze=octo/hello/0/1", "#unfreeze=Octo/hello/1/1", "#unfreeze=octo/hello/1/99999999999999999", "#signin="]) {
+    assert.equal(rm.parseHandoff(h).invalid, true, h);
+  }
+  for (const h of ["", "#vault", "#passkeys", "#approvalz=x", "#unlock", "#unblock=laptop"]) assert.equal(rm.parseHandoff(h), null, h);
+});
+
+test("an approval group: its hand-off, its begin answer, its key and its digest (C487)", () => {
+  const a = "apr_AAAAAAAAAAAAAAAA";
+  const b = "apr_BBBBBBBBBBBBBBBB";
+  assert.deepEqual(rm.parseHandoff(`#approvals=${a},${b}`), { kind: "approvals", ceremony: "approval.group", begin: "approvals.begin", finish: "approvals.finish", body: { approval_ids: [a, b] } });
+  const eleven = Array.from({ length: 11 }, (_, i) => `apr_${String(i).padStart(16, "x")}`);
+  for (const h of [`#approvals=${a}`, `#approvals=${a},${a}`, `#approvals=${a},apr_short`, `#approvals=${eleven.join(",")}`, `#approvals=${a},${b}&return=/policy`, "#approvals=x"]) {
+    assert.deepEqual(rm.parseHandoff(h), { kind: "approvals", invalid: true }, h);
+  }
+  const model = { v: 1 };
+  const id = "AAAAAAAAAAAAAAAAAAAAAA";
+  assert.equal(rm.groupBeginAnswer({ ceremony_id: id, members: [{ approval_id: a, model }, { approval_id: b, model }] }, [a, b]).ceremony_id, id);
+  for (const bad of [
+    { ceremony_id: id, members: [{ approval_id: b, model }, { approval_id: a, model }] },
+    { ceremony_id: id, members: [{ approval_id: a, model }] },
+    { ceremony_id: id, members: [{ approval_id: a, model }, { approval_id: b, model, extra: 1 }] },
+    { ceremony_id: id, model, members: [] },
+  ]) assert.throws(() => rm.groupBeginAnswer(bad, [a, b]), rm.Invalid);
+
+  const disable = { action: "workflow.manage", mode: "ask", targets: { repo: "octo/hello", workflow: "ci.yml" } };
+  const intent = (actions) => ({ agentId: "laptop-claude", actions });
+  const key = rm.groupKey(intent([disable]));
+  assert.equal(key, JSON.stringify(["laptop-claude", "workflow.manage", "octo/hello"]));
+  assert.equal(rm.groupKey(intent([{ ...disable, targets: { repo: "octo/hello", workflow: "release.yml" } }])), key);
+  assert.equal(rm.groupKey(intent([disable, { action: "pr.merge", mode: "ask", targets: { repo: "octo/hello" } }])), null);
+  assert.equal(rm.groupKey(intent([disable, { action: "read", mode: "allow", targets: { repo: "octo/other" } }])), null);
+  assert.equal(rm.groupKey(intent([{ action: "repo.create", mode: "ask", targets: { owner: "octo" } }])), null);
+});
+
+test("the approval group challenge reproduces docs/testdata/approval_group.json", async () => {
+  const vector = JSON.parse(readFileSync(new URL("../../docs/testdata/approval_group.json", import.meta.url), "utf8"));
+  const members = vector.members.map((m) => ({ id: m.id, digest: Uint8Array.from(Buffer.from(m.digest, "base64url")) }));
+  assert.equal(canonicalize({ approvals: vector.members.map((m) => ({ digest: m.digest, id: m.id })), kind: "approval.group" }), vector.change);
+  assert.equal(b64u(await rm.approvalGroupChallenge(members)), vector.challenge);
+});
+
+test("a policy version or an unfreeze names the page to go back to, and nothing but a return path", () => {
+  assert.deepEqual(rm.parseHandoff("#policy=m6KpsLe-xczT2uHo7_b9BA&return=/policy"),
+    { kind: "policy", ceremony: "policy.version", begin: "policy.begin", finish: "policy.finish", body: { draft_id: "m6KpsLe-xczT2uHo7_b9BA" }, returnPath: "/policy" });
+  assert.equal(rm.parseHandoff("#unfreeze=octo/hello/12/1&return=/approvals/apr_AbCdEfGhIjKlMnOp").returnPath, "/approvals/apr_AbCdEfGhIjKlMnOp");
+  assert.deepEqual(rm.parseHandoff("#unfreeze=octo/hello/12/1793533320000&return=/approvals").body, { pr_repo: "octo/hello", pr: 12, frozen_at: 1793533320000 });
+  assert.equal(rm.parseHandoff("#policy=m6KpsLe-xczT2uHo7_b9BA").returnPath, undefined);
+  for (const h of ["#policy=m6KpsLe-xczT2uHo7_b9BA&return=//evil.example", "#unfreeze=octo/hello/12/1&return=https://evil.example/", "#unfreeze=octo/hello/12/1&return=/a?x=1",
+    "#unfreeze=octo/hello/12/1&return=", "#policy=m6KpsLe-xczT2uHo7_b9BA&return=/policy&return=/x"]) {
+    assert.deepEqual(rm.parseHandoff(h), { kind: h.slice(1, h.indexOf("=")), invalid: true }, h);
+  }
+  // An approval goes back to /approvals/<id>/next, and a sign-in to /signin: neither takes a return path.
+  for (const h of ["#approval=apr_AbCdEfGhIjKlMnOp&return=/policy", "#signin=XWRrcnmAh46VnKOqsbi_xg&return=/policy"]) assert.equal(rm.parseHandoff(h).invalid, true, h);
+});
+
+test("an unlock hand-off goes back only to a page on the UI origin", () => {
+  assert.deepEqual(rm.parseHandoff("#unlock=/approvals/apr_AbCdEfGhIjKlMnOp"), { kind: "unlock", ceremony: "vault.unlock", returnPath: "/approvals/apr_AbCdEfGhIjKlMnOp" });
+  assert.equal(rm.parseHandoff("#unlock=/").returnPath, "/");
+  const hostile = ["#unlock=", "#unlock=passkeys", "#unlock=//evil.example", "#unlock=/\\evil.example", "#unlock=/a//b", "#unlock=/../x", "#unlock=/a/", "#unlock=/a?x=1",
+    "#unlock=/a#b", "#unlock=/%2F%2Fevil.example", "#unlock=https://evil.example", "#unlock=/a@evil.example", "#unlock=/a:b", "#unlock=/a b"];
+  for (const h of hostile) assert.deepEqual(rm.parseHandoff(h), { kind: "unlock", ceremony: "vault.unlock", invalid: true }, h);
+  assert.equal(rm.returnHref("https://scro.example", "/passkeys"), "https://scro.example/passkeys");
+  assert.equal(rm.returnHref("https://scro.example", "/"), "https://scro.example/");
+  assert.equal(rm.returnHref("http://localhost:3000", "/approvals/apr_AbCdEfGhIjKlMnOp"), "http://localhost:3000/approvals/apr_AbCdEfGhIjKlMnOp");
+  for (const path of ["//evil.example", "/\\evil.example", "https://evil.example/", "passkeys", "/a?x", "", null]) assert.equal(rm.returnHref("https://scro.example", path), null, path);
+  // No SCRO_PROXY_UI_ORIGIN, or one with more than an origin, goes nowhere.
+  for (const ui of ["", "https://scro.example/", "https://scro.example/app", "https://user@scro.example", "https://scro.example?x", "https://scro.example#x", "javascript:alert(1)", "not a url", null]) {
+    assert.equal(rm.returnHref(ui, "/passkeys"), null, ui);
+  }
+});
+
+test("a model must belong to its hand-off", () => {
+  const unfreeze = rm.validateModel(valid("branch-unfreeze"));
+  const at = unfreeze.change.frozenAt;
+  assert.equal(rm.handoffMismatch(rm.parseHandoff(`#unfreeze=octo/hello/12/${at}`), unfreeze.change, unfreeze.ceremony), null);
+  assert.match(rm.handoffMismatch(rm.parseHandoff("#approval=apr_AbCdEfGhIjKlMnOp"), unfreeze.change, unfreeze.ceremony), /branch.unfreeze ceremony/);
+  assert.match(rm.handoffMismatch(rm.parseHandoff(`#unfreeze=octo/hello/13/${at}`), unfreeze.change, unfreeze.ceremony), /another freeze/);
+  const signin = rm.validateModel(valid("signin"));
+  assert.equal(rm.signinMismatch(signin.change, "https://scro.example"), null);
+  assert.ok(rm.signinMismatch(signin.change, "https://scro.example/"));
+  assert.ok(rm.signinMismatch(signin.change, "https://SCRO.example"));
+  assert.ok(rm.signinMismatch(signin.change, ""));
+});
+
+test("relay answers", () => {
+  assert.doesNotThrow(() => rm.beginAnswer({ ceremony_id: "XWRrcnmAh46VnKOqsbi_xg", model: {} }));
+  for (const d of [null, {}, { ceremony_id: "x", model: {} }, { ceremony_id: "XWRrcnmAh46VnKOqsbi_xg", model: {}, extra: 1 }]) assert.throws(() => rm.beginAnswer(d));
+  assert.doesNotThrow(() => rm.finishAnswer("approval", { ok: true }));
+  assert.doesNotThrow(() => rm.finishAnswer("policy", { ok: true, version: 5 }));
+  assert.doesNotThrow(() => rm.finishAnswer("signin", { code: "XWRrcnmAh46VnKOqsbi_xg" }));
+  for (const [k, d] of [["approval", { ok: false }], ["approval", { ok: true, x: 1 }], ["policy", { ok: true }], ["policy", { ok: true, version: 0 }], ["signin", { code: "../x" }], ["signin", { ok: true }]]) {
+    assert.throws(() => rm.finishAnswer(k, d), undefined, JSON.stringify(d));
+  }
+  assert.equal(rm.refusalMessage({ error: "not_pending", message: "decided" }), "decided");
+  assert.equal(rm.refusalMessage({ error: "x", message: "m", extra: 1 }), null);
+  assert.equal(rm.refusalMessage({ error: "x", message: "m".repeat(600) }).length, 500);
+});
+
+// The record the proxy process would hold for the approval-grant intent.
+function recordFor(model) {
+  const intent = JSON.parse(model.signed.change);
+  return {
+    request_id: model.request_id, gate: model.gate, agent_id: intent.agentId, agent_addr: "203.0.113.7",
+    credential_ids: ["github-acme", intent.credential.id], method: intent.request.method, url: intent.request.sentUrl,
+    headers: {}, body_hmac: intent.request.bodyHmac, body_truncated: intent.request.bodyTruncated,
+    arrived_at: "2026-11-01T12:00:00Z", held: true, viewer_addr: null,
+  };
+}
+
+test("the request record checks every fact of vault-relay.md §3", () => {
+  for (const name of ["approval-once", "approval-grant"]) {
+    const model = valid(name);
+    const intent = JSON.parse(model.signed.change);
+    const record = recordFor(model);
+    assert.ok(rm.recordChecks(model, intent, record).every((c) => c.ok), name);
+    for (const [field, value] of [["agent_id", "other"], ["gate", "aws"], ["method", "POST "], ["url", intent.request.sentUrl.toLowerCase()],
+      ["url", intent.request.sentUrl + "?"], ["body_hmac", "0".repeat(64)], ["body_truncated", true], ["credential_ids", ["github-acme"]], ["method", undefined]]) {
+      if (field === "url" && value === intent.request.sentUrl) continue;
+      const bad = { ...record, [field]: value };
+      assert.ok(rm.recordChecks(model, intent, bad).some((c) => !c.ok), `${name}: ${field} ${JSON.stringify(value)}`);
+    }
+    assert.ok(rm.recordChecks(model, intent, null).every((c) => !c.ok));
+  }
+});
+
+// An AWS approval checks the intent's request.signing against the record's
+// signing; a record with signing null refuses an intent that carries one, and
+// a record with signing refuses an intent without (aws-proxy.md §12).
+// The body is checked by the body HMAC alone: an intent that names it by
+// bodySha256, from before C86, refuses whatever the record holds.
+test("the request record checks the body by its body HMAC", () => {
+  const model = valid("approval-once");
+  const intent = JSON.parse(model.signed.change);
+  const record = recordFor(model);
+  for (const held of ["0b".repeat(32), undefined, null]) {
+    assert.ok(rm.recordChecks(model, intent, { ...record, body_hmac: held }).some((c) => !c.ok), JSON.stringify(held));
+  }
+  const { bodyHmac, ...unkeyed } = intent.request;
+  const plain = { ...intent, request: { ...unkeyed, bodySha256: "f".repeat(64) } };
+  assert.ok(rm.recordChecks(model, plain, { ...record, body_sha256: "f".repeat(64) }).some((c) => !c.ok), "an intent without bodyHmac refuses");
+  assert.equal(typeof bodyHmac, "string");
+});
+
+test("the request record checks the AWS signing", () => {
+  const model = valid("approval-once");
+  const intent = JSON.parse(model.signed.change);
+  const record = recordFor(model);
+  assert.equal(rm.recordChecks(model, intent, { ...record, signing: null }).length, 7, "no signing row off AWS");
+  const signing = { service: "bedrock", region: "us-east-1", service_model: "bedrock-runtime" };
+  const aws = { ...intent, request: { ...intent.request, signing } };
+  assert.ok(rm.recordChecks(model, aws, { ...record, signing: { ...signing } }).every((c) => c.ok));
+  for (const held of [null, undefined, { ...signing, region: "eu-west-1" }, { ...signing, service_model: "bedrock" }, { ...signing, extra: "x" }, { service: "bedrock", region: "us-east-1" }]) {
+    assert.ok(rm.recordChecks(model, aws, { ...record, signing: held }).some((c) => !c.ok), JSON.stringify(held));
+  }
+  assert.ok(rm.recordChecks(model, intent, { ...record, signing }).some((c) => !c.ok), "a record with signing and an intent without");
+});
+
+test("address match, as the gate's client-address.ts", () => {
+  assert.equal(rm.addressMatch("203.0.113.7", null), "no");
+  assert.equal(rm.addressMatch("203.0.113.7", "198.51.100.1"), "no");
+  assert.equal(rm.addressMatch("203.0.113.7", "203.0.113.7"), "network");
+  assert.equal(rm.addressMatch("127.0.0.1", "127.0.0.1"), "host");
+  assert.equal(rm.addressMatch("192.168.1.5", "::ffff:192.168.1.5"), "host");
+  assert.equal(rm.addressMatch("2001:db8::1", "2001:DB8::1"), "host");
+  assert.equal(rm.desktopClass("Mozilla/5.0 (X11; Linux x86_64) Chrome/140", 0), true);
+  assert.equal(rm.desktopClass("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile", 5), false);
+  assert.equal(rm.desktopClass("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", 5), false);
+});
+
+test("the loosening confirm, C17 included", () => {
+  const first = valid("policy-first");
+  assert.equal(first.summary.loosens || first.summary.too_large, false);
+  assert.equal(rm.looseningConfirm(first, false), true, "a first version always needs the confirm");
+  const proposal = valid("policy-proposal");
+  assert.equal(rm.looseningConfirm(proposal, true), false);
+  assert.equal(rm.looseningConfirm(proposal, false), true, "an unverified base needs the confirm");
+  assert.equal(rm.looseningConfirm(valid("policy-normal"), true), true, "a loosening summary needs the confirm");
+  assert.equal(rm.looseningConfirm({ ...proposal, summary: { ...proposal.summary, too_large: true } }, true), true);
+});
+
+test("policy review requires policy objects in the change and base", () => {
+  for (const field of ["signed", "base"]) {
+    const model = structuredClone(valid("policy-normal"));
+    const change = JSON.parse(model[field].change);
+    change.policy = null;
+    model[field].change = canonicalize(change);
+    assert.throws(() => rm.validateModel(model), /has no policy object/);
+  }
+});
+
+test("policy edits against the base", () => {
+  const m = rm.validateModel(valid("policy-proposal"));
+  const edits = rm.policyEdits(m.base.change.policy, m.change.policy);
+  assert.deepEqual(edits.lines, [{ key: "gateLabels", kind: "added", text: '"ship-it"' }]);
+  assert.equal(edits.unchanged, Object.keys(m.change.policy).length - 1);
+  const normal = rm.validateModel(valid("policy-normal"));
+  assert.deepEqual(rm.policyEdits(normal.base.change.policy, normal.change.policy).lines, [
+    { key: "rules", kind: "added", text: '{"action":"review.approve","mode":"allow","repo":"octo/hello"}' },
+  ]);
+  const swapped = rm.policyEdits({ a: [1, 1, 2], b: { x: 1 }, gone: true }, { a: [2, 1], b: { x: 2 }, fresh: null });
+  assert.deepEqual(swapped.lines, [
+    { key: "a", kind: "removed", text: "1" },
+    { key: "b", kind: "changed", before: '{"x":1}', after: '{"x":2}' },
+    { key: "fresh", kind: "changed", before: null, after: "null" },
+    { key: "gone", kind: "changed", before: "true", after: null },
+  ]);
+});
+
+// withGates re-signs policy-normal's change and base change with the given
+// /gate members (undefined leaves the member out) under the model's gate.
+function withGates(gate, changeGate, baseGate) {
+  const m = valid("policy-normal");
+  const named = (text, g) => {
+    const { gate: _, ...doc } = JSON.parse(text);
+    return canonicalize(g === undefined ? doc : { ...doc, gate: g });
+  };
+  m.gate = gate;
+  m.signed.change = named(m.signed.change, changeGate);
+  m.base.change = named(m.base.change, baseGate);
+  return m;
+}
+
+test("a policy version and its base belong to the model's gate", () => {
+  assert.doesNotThrow(() => rm.validateModel(withGates("github", undefined, undefined)));
+  assert.doesNotThrow(() => rm.validateModel(withGates("aws", "aws", "aws")));
+  const binding = (err) => err instanceof rm.Invalid && err.reason === "binding";
+  for (const [what, m] of [
+    ["GitHub's change under the AWS gate", withGates("aws", undefined, "aws")],
+    ["another gate's change", withGates("aws", "other", "aws")],
+    ["GitHub's version as the base of AWS's", withGates("aws", "aws", undefined)],
+    ["another gate's version as the base", withGates("aws", "aws", "other")],
+    ["a gate member on GitHub's change", withGates("github", "github", undefined)],
+    ["a gate member on GitHub's base", withGates("github", undefined, "github")],
+    ["an AWS change under the GitHub gate", withGates("github", "aws", undefined)],
+  ]) {
+    assert.throws(() => rm.validateModel(m), binding, what);
+  }
+});
+
+test("verifiedForwarderCaSha binds the fetched DER hash to the active authenticated CA fingerprint", () => {
+  const shaA = "a".repeat(64);
+  const shaB = "b".repeat(64);
+  assert.equal(rm.verifiedForwarderCaSha(shaA, shaA), shaA);
+  assert.equal(rm.verifiedForwarderCaSha(shaA, shaB), null);
+  for (const bad of [null, undefined, "", "a".repeat(63), "A".repeat(64), "g".repeat(64)]) {
+    assert.equal(rm.verifiedForwarderCaSha(bad, shaA), null);
+    assert.equal(rm.verifiedForwarderCaSha(shaA, bad), null);
+  }
+});
+
+test("forwarderRefreshCommand validates the CA hash and optional agent id", () => {
+  const sha = "a".repeat(64);
+  assert.equal(rm.forwarderRefreshCommand(sha), `sudo scro setup forwarder --user NAME --refresh-ca ${sha}`);
+  assert.equal(rm.forwarderRefreshCommand(sha, null), `sudo scro setup forwarder --user NAME --refresh-ca ${sha}`);
+  assert.equal(rm.forwarderRefreshCommand(sha, ""), `sudo scro setup forwarder --user NAME --refresh-ca ${sha}`);
+  assert.equal(rm.forwarderRefreshCommand(sha, "laptop-claude"), `sudo scro setup forwarder --user NAME --refresh-ca ${sha} --agent laptop-claude`);
+  assert.equal(rm.forwarderRefreshCommand(sha, "box.1_a"), `sudo scro setup forwarder --user NAME --refresh-ca ${sha} --agent box.1_a`);
+  for (const badSha of [null, undefined, "", "a".repeat(63), "A".repeat(64), "g".repeat(64), `${sha}; id`, `ca-sha256=${sha}`]) {
+    assert.equal(rm.forwarderRefreshCommand(badSha), null, `bad sha: ${String(badSha)}`);
+    assert.equal(rm.forwarderRefreshCommand(badSha, "laptop-claude"), null, `bad sha with agent: ${String(badSha)}`);
+  }
+  for (const badAgent of ["foo; rm -rf /", "$(id)", "a'b", "a b", "-dash", "a\nb", "a".repeat(65)]) {
+    assert.equal(rm.forwarderRefreshCommand(sha, badAgent), null, `bad agent: ${badAgent}`);
+  }
+});

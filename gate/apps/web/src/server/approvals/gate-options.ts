@@ -1,0 +1,85 @@
+/**
+ * The approval page's options for a gate other than GitHub
+ * (`docs/design/approval-options.md` §6.1, §7; `docs/design/gate-parity.md`
+ * G1, G2): "This request only"; "Requests like this, until 18:40", a grant
+ * over the vault page's offer; and "Requests like this, from now on", a
+ * policy change at each reach the gate drafts. Each is built from the
+ * classified action, never from the agent's text. GitHub's are
+ * `../github/approval-options.ts`.
+ */
+import { type GrantOffer, revealInvisible } from "@scro/core"
+import type { ApprovalOptions, StopAskingReach } from "../../lib/approval-api"
+
+/**
+ * 15 min, 1 h, 4 h, 8 h and 24 h, those under the cap, and the cap itself
+ * (approval-options §6.3, C-grant-duration-choices). The first is the one the
+ * page picks: 4 h when it is one of them, else 1 h, else the cap; 15 min only
+ * when it is the cap.
+ */
+export const durationsUnder = (cap: number): ReadonlyArray<number> => {
+  const offered = [...[15, 60, 240, 480, 1440].filter((m) => m < cap), cap]
+  const first = offered.includes(240) ? 240 : offered.includes(60) ? 60 : cap
+  return [first, ...offered.filter((m) => m !== first)]
+}
+
+/** One "from now on" draft, in words. */
+export interface GateReachWords {
+  readonly reach: StopAskingReach["reach"]
+  /** The chip: `worker/api`, `whole account`. */
+  readonly chip: string
+  /** What the rule lets every agent do, after "may": `do d1.query on d1/x in account 1a2b`. */
+  readonly may: string
+  /** The targets scro could not read, which the rule leaves out. */
+  readonly anyOf: ReadonlyArray<string>
+  /** Only the person may make it: the approval page shows the change before the vault page. */
+  readonly highImpact: boolean
+}
+
+/**
+ * The options of one approval; `null` when it offers neither a grant nor a
+ * policy change, so the page approves once only. `width` gives each offered
+ * width its chip and what the grant lets the agent do; `preselected` is the
+ * width the page opens with picked, at the cap.
+ */
+export const gateApprovalOptions = (input: {
+  readonly agentId: string
+  readonly offer: GrantOffer | null
+  readonly grantLabel?: string
+  readonly width: (width: string) => { readonly chip: string; readonly reach: string } | undefined
+  readonly preselected: string | undefined
+  readonly drafts: ReadonlyArray<GateReachWords>
+}): ApprovalOptions | null => {
+  const { offer } = input
+  const widths =
+    offer === null
+      ? []
+      : offer.choices.flatMap((choice) => {
+          const words = input.width(choice.width)
+          return words === undefined ? [] : [{ key: choice.width, chip: words.chip, reach: words.reach, stillAsks: [], letThrough: null }]
+        })
+  const forAWhile =
+    offer === null || widths.length === 0
+      ? null
+      : {
+          label: input.grantLabel ?? "Requests like this",
+          widths,
+          durations: durationsUnder(offer.cap.minutes),
+          uses: offer.cap.uses,
+          usesNoun: "uses",
+          preselected: widths.some((w) => w.key === input.preselected) && input.preselected !== undefined ? { key: input.preselected, minutes: offer.cap.minutes } : null,
+        }
+  const reaches = input.drafts.map((draft) => ({
+    reach: draft.reach,
+    chip: draft.chip,
+    sentence: `Changes your policy: every agent, not only ${revealInvisible(input.agentId)}, may ${draft.may} until you change it back.${
+      draft.anyOf.length === 0 ? "" : ` It reaches any ${draft.anyOf.join(", any ")}: scro could not read ${draft.anyOf.length === 1 ? "it" : "them"}.`
+    }`,
+    highImpact: draft.highImpact,
+  }))
+  if (forAWhile === null && reaches.length === 0) return null
+  return {
+    once: "This request only",
+    forAWhile,
+    stopAsking: reaches.length === 0 ? null : { label: "Requests like this, from now on", reaches },
+  }
+}

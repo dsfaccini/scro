@@ -1,0 +1,1 @@
+- C-docs-publication [docs] Publish documentation for each commercial offering when it becomes available — public guidance should describe what people can use.

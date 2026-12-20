@@ -1,0 +1,7 @@
+{
+  "comment": "The GitHub preset's fine-grained token page (proxy/internal/presets, githubSecretPage) and scro github token-url (gate/apps/cli/src/setup/github-token.ts) both build the URL from these values; a test on each side pins it here.",
+  "page": "https://github.com/settings/personal-access-tokens/new",
+  "name": "scro",
+  "description": "Held in the scro vault. Agents use it only through the scro proxy process and its GitHub gate.",
+  "write": ["contents", "pull_requests", "issues"]
+}

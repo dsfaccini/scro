@@ -1,0 +1,237 @@
+/**
+ * The group tap (C487, `proxy/docs/vault-relay.md` §3): `approvals.begin`
+ * and `approvals.finish` approve an approval group, the same agent's asked
+ * action on the same repo, each once, with one assertion over the approval
+ * group challenge.
+ */
+import { readFileSync } from "node:fs"
+import { approvalGroupChallenge, approvalGroupChange, challengeDigest, parseCanonicalJson } from "@scro/core"
+import { defaultPolicy } from "@scro/core/github"
+import { assert, describe, it } from "@effect/vitest"
+import { Effect, Fiber, Layer, Option, Result, Schema } from "effect"
+import { Base64Url } from "effect/encoding"
+import {
+  approvalDetail,
+  brokerCall,
+  decode,
+  enroll,
+  holding,
+  newAuthenticator,
+  pendingApprovals,
+  runOutHold,
+  setUpPhone,
+  signIn,
+  tap,
+  TestBrowser,
+  TestWorld,
+  vaultCall,
+  worldLayer,
+} from "../../../test/harness"
+import { ApprovalStore } from "../approvals/store"
+import { anyGate, Gates } from "../gate-registry"
+import { servedGates } from "../gates"
+import { githubGate } from "../github/gate"
+
+/**
+ * The served gates with a GitHub approval store that, at the second look at
+ * `moving.id`, first lets another request join that approval: for a finish,
+ * after its checks and before that member's own approval.
+ */
+const moving = { id: "", looks: 0 }
+const joinsMidFinish = Layer.succeed(Gates, [
+  anyGate({
+    ...githubGate,
+    approvals: Effect.map(githubGate.approvals, (store) => ({
+      ...store,
+      find: (id: string) =>
+        Effect.gen(function* () {
+          if (id === moving.id && ++moving.looks === 2) {
+            const record = Option.getOrThrow(yield* store.find(id))
+            yield* store.joined(id, "req_another", record.intentText, "another-fingerprint")
+          }
+          return yield* store.find(id)
+        }),
+    })),
+  }),
+  ...servedGates.filter((g) => g.id !== githubGate.module.id),
+])
+
+const Refusal = Schema.Struct({ error: Schema.String, message: Schema.String })
+const refusal = (reply: { readonly status: number; readonly body: unknown }) => [reply.status, Schema.decodeUnknownSync(Refusal)(reply.body).error]
+
+const GroupBegun = Schema.Struct({
+  ceremony_id: Schema.String,
+  members: Schema.Array(
+    Schema.Struct({
+      approval_id: Schema.String,
+      model: Schema.Struct({
+        ceremony: Schema.Literal("approval"),
+        grant: Schema.Null,
+        signed: Schema.Struct({ change: Schema.String, nonce: Schema.String }),
+        context: Schema.Array(Schema.Struct({ label: Schema.String, text: Schema.String })),
+      }),
+    }),
+  ),
+})
+
+const SingleBegun = Schema.Struct({
+  model: Schema.Struct({
+    grant: Schema.NullOr(Schema.Unknown),
+    context: Schema.Array(Schema.Struct({ label: Schema.String, text: Schema.String })),
+  }),
+})
+
+const merge = (pr: number) => ({
+  method: "PUT",
+  url: `https://api.github.com/repos/octo/hello/pulls/${pr}/merge`,
+  body: JSON.stringify({ sha: String(pr).repeat(40).slice(0, 40) }),
+})
+
+/** The approval group challenge of a begin answer, as the vault page computes it. */
+const challengeOf = (begun: typeof GroupBegun.Type) =>
+  Effect.gen(function* () {
+    const members = yield* Effect.forEach(begun.members, (m) =>
+      Effect.map(
+        Effect.orDie(
+          challengeDigest({
+            intent: Result.getOrThrow(parseCanonicalJson(m.model.signed.change)),
+            grantScope: null,
+            nonce: Result.getOrThrow(Base64Url.decode(m.model.signed.nonce)),
+          }),
+        ),
+        (digest) => ({ id: m.approval_id, digest }),
+      ),
+    )
+    return Base64Url.encode(yield* approvalGroupChallenge(members))
+  })
+
+describe("the group tap (C487)", () => {
+  it.effect("one assertion over the approval group challenge approves each member once; any other refuses and approves none", () =>
+    Effect.gen(function* () {
+      const world = new TestWorld(defaultPolicy(["octo"]))
+      world.setPullRequest({ repo: "octo/hello", number: 12, base: "main", headSha: "1".repeat(40), title: "a", labels: [] })
+      world.setPullRequest({ repo: "octo/hello", number: 13, base: "main", headSha: "3".repeat(40), title: "b", labels: [] })
+      return yield* Effect.gen(function* () {
+        const browser = new TestBrowser()
+        const phone = newAuthenticator()
+        yield* enroll(phone, "approves only")
+        assert.strictEqual((yield* signIn(browser, phone)).status, 200)
+        const first = yield* Effect.forkChild(brokerCall({ ...merge(12), body: JSON.stringify({ sha: "1".repeat(40) }) }))
+        const second = yield* Effect.forkChild(brokerCall({ ...merge(13), body: JSON.stringify({ sha: "3".repeat(40) }) }))
+        yield* holding(2)
+        const ids = yield* pendingApprovals(browser)
+        assert.strictEqual(ids.length, 2)
+        const [a = "", b = ""] = ids
+        assert.deepStrictEqual((yield* approvalDetail(browser, a)).group, [a, b])
+
+        assert.deepStrictEqual(refusal(yield* vaultCall("approvals.begin", { approval_ids: [a] })), [400, "bad_request"])
+        assert.deepStrictEqual(refusal(yield* vaultCall("approvals.begin", { approval_ids: [a, a] })), [400, "bad_request"])
+        assert.deepStrictEqual(refusal(yield* vaultCall("approvals.begin", { approval_ids: [a, "apr_AAAAAAAAAAAAAAAA"] })), [404, "not_found"])
+
+        // An assertion over one member's own digest is not the group's.
+        const wrong = yield* vaultCall("approvals.begin", { approval_ids: [a, b] }).pipe(Effect.flatMap(decode(GroupBegun)))
+        const [m0] = wrong.members
+        const own = yield* Effect.orDie(
+          challengeDigest({
+            intent: Result.getOrThrow(parseCanonicalJson(m0?.model.signed.change ?? "")),
+            grantScope: null,
+            nonce: Result.getOrThrow(Base64Url.decode(m0?.model.signed.nonce ?? "")),
+          }),
+        )
+        const refused = yield* vaultCall("approvals.finish", { ceremony_id: wrong.ceremony_id, assertion: yield* tap(phone, Base64Url.encode(own)) })
+        assert.deepStrictEqual(refusal(refused), [403, "assertion_refused"])
+        const store = yield* ApprovalStore
+        for (const id of [a, b]) assert.strictEqual(Option.getOrThrow(yield* store.find(id)).state._tag, "Pending")
+
+        const begun = yield* vaultCall("approvals.begin", { approval_ids: [a, b] }).pipe(Effect.flatMap(decode(GroupBegun)))
+        assert.deepStrictEqual(
+          begun.members.map((m) => m.approval_id),
+          [a, b],
+        )
+        // A member's model carries approval.begin's lines but the grant offer's: pr.merge offers a grant on its own.
+        const single = yield* vaultCall("approval.begin", { approval_id: a }).pipe(Effect.flatMap(decode(SingleBegun)))
+        assert.isNotNull(single.model.grant)
+        const lines = begun.members[0]?.model.context ?? []
+        assert.isNotEmpty(lines)
+        for (const line of lines) assert.deepInclude(single.model.context, line)
+        const assertion = yield* tap(phone, yield* challengeOf(begun))
+        const done = yield* vaultCall("approvals.finish", { ceremony_id: begun.ceremony_id, assertion })
+        assert.deepStrictEqual([done.status, done.body], [200, { ok: true }])
+        for (const id of [a, b]) assert.notStrictEqual(Option.getOrThrow(yield* store.find(id)).state._tag, "Pending")
+        assert.deepStrictEqual(refusal(yield* vaultCall("approvals.finish", { ceremony_id: begun.ceremony_id, assertion })), [410, "ceremony_gone"])
+        yield* runOutHold(0)
+        assert.strictEqual((yield* Fiber.join(first)).decision, "allow")
+        assert.strictEqual((yield* Fiber.join(second)).decision, "allow")
+      }).pipe(Effect.provide(worldLayer(world)))
+    }),
+  )
+
+  it.effect("approves none when another request joined a member since begin", () =>
+    Effect.gen(function* () {
+      const world = new TestWorld(defaultPolicy(["octo"]))
+      world.setPullRequest({ repo: "octo/hello", number: 12, base: "main", headSha: "1".repeat(40), title: "a", labels: [] })
+      world.setPullRequest({ repo: "octo/hello", number: 13, base: "main", headSha: "3".repeat(40), title: "b", labels: [] })
+      return yield* Effect.gen(function* () {
+        const { browser, phone } = yield* setUpPhone
+        yield* Effect.forkChild(brokerCall({ ...merge(12), body: JSON.stringify({ sha: "1".repeat(40) }) }))
+        yield* Effect.forkChild(brokerCall({ ...merge(13), body: JSON.stringify({ sha: "3".repeat(40) }) }))
+        yield* holding(2)
+        const ids = yield* pendingApprovals(browser)
+        const begun = yield* vaultCall("approvals.begin", { approval_ids: ids }).pipe(Effect.flatMap(decode(GroupBegun)))
+        // A request with a fingerprint of its own joins the second member.
+        yield* Effect.forkChild(brokerCall({ ...merge(13), body: JSON.stringify({ sha: "3".repeat(40) }, null, 1) }))
+        yield* holding(3)
+        assert.deepStrictEqual(yield* pendingApprovals(browser), ids)
+        const assertion = yield* tap(phone, yield* challengeOf(begun))
+        const refused = yield* vaultCall("approvals.finish", { ceremony_id: begun.ceremony_id, assertion })
+        assert.deepStrictEqual(refusal(refused), [409, "intent_changed"])
+        const store = yield* ApprovalStore
+        for (const id of ids) assert.strictEqual(Option.getOrThrow(yield* store.find(id)).state._tag, "Pending")
+      }).pipe(Effect.provide(worldLayer(world)))
+    }),
+  )
+
+  it.effect("a member that changes after the checks stops the rest, and the refusal is not_pending with how many were approved", () =>
+    Effect.gen(function* () {
+      const world = new TestWorld(defaultPolicy(["octo"]))
+      world.setPullRequest({ repo: "octo/hello", number: 12, base: "main", headSha: "1".repeat(40), title: "a", labels: [] })
+      world.setPullRequest({ repo: "octo/hello", number: 13, base: "main", headSha: "3".repeat(40), title: "b", labels: [] })
+      return yield* Effect.gen(function* () {
+        const { browser, phone } = yield* setUpPhone
+        yield* Effect.forkChild(brokerCall({ ...merge(12), body: JSON.stringify({ sha: "1".repeat(40) }) }))
+        yield* Effect.forkChild(brokerCall({ ...merge(13), body: JSON.stringify({ sha: "3".repeat(40) }) }))
+        yield* holding(2)
+        const ids = yield* pendingApprovals(browser)
+        const [a = "", b = ""] = ids
+        const begun = yield* vaultCall("approvals.begin", { approval_ids: ids }).pipe(Effect.flatMap(decode(GroupBegun)))
+        const assertion = yield* tap(phone, yield* challengeOf(begun))
+        Object.assign(moving, { id: b, looks: 0 })
+        const stopped = yield* vaultCall("approvals.finish", { ceremony_id: begun.ceremony_id, assertion })
+        assert.deepStrictEqual(refusal(stopped), [409, "not_pending"])
+        assert.match(Schema.decodeUnknownSync(Refusal)(stopped.body).message, /^1 of 2 approved\./)
+        const store = yield* ApprovalStore
+        assert.strictEqual(Option.getOrThrow(yield* store.find(a)).state._tag, "Approved")
+        assert.strictEqual(Option.getOrThrow(yield* store.find(b)).state._tag, "Pending")
+      }).pipe(Effect.provide(worldLayer(world, undefined, joinsMidFinish)))
+    }),
+  )
+})
+
+const Vector = Schema.Struct({
+  members: Schema.Array(Schema.Struct({ id: Schema.String, digest: Schema.String })),
+  change: Schema.String,
+  challenge: Schema.String,
+})
+
+describe("the approval group change, shared with the vault page", () => {
+  it.effect("reproduces proxy/docs/testdata/approval_group.json", () =>
+    Effect.gen(function* () {
+      const vector = Schema.decodeUnknownSync(Vector)(
+        JSON.parse(readFileSync(new URL("../../../../../../proxy/docs/testdata/approval_group.json", import.meta.url), "utf8")),
+      )
+      const members = vector.members.map((m) => ({ id: m.id, digest: Result.getOrThrow(Base64Url.decode(m.digest)) }))
+      assert.strictEqual(approvalGroupChange(members), vector.change)
+      assert.strictEqual(Base64Url.encode(yield* approvalGroupChallenge(members)), vector.challenge)
+    }),
+  )
+})

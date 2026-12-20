@@ -1,0 +1,54 @@
+{
+  "description": "The proxy process's floor behind the AWS gate (proxy/docs/design/aws-proxy.md sections 8 and 9, gate/docs/design/aws-gate.md section 3 \"Secret members\"). mint_guard.markers: the output secret members of the locked rows on the IAM, STS and SSM hosts, each matched as an XML element and a JSON key. never_fetch: every operation of secret.read, parameter.read, ssm.data_read, sts.credential_mint, ssm.credential_mint and ssm.snapshot_url, plus the reads whose output holds a secret member, as service_model:Operation. Written by gate/packages/core/scripts/generate-aws-models.ts; do not edit.",
+  "botocore": "1.44.15",
+  "mint_guard": {
+    "service_models": [
+      "iam",
+      "ssm",
+      "sts"
+    ],
+    "markers": [
+      "ActivationCode",
+      "Base32StringSeed",
+      "QRCodePNG",
+      "SecretAccessKey",
+      "ServiceCredentialSecret",
+      "ServicePassword",
+      "SessionToken",
+      "WebIdentityToken"
+    ]
+  },
+  "never_fetch": [
+    "secretsmanager:BatchGetSecretValue",
+    "secretsmanager:GetRandomPassword",
+    "secretsmanager:GetSecretValue",
+    "ssm:CreateActivation",
+    "ssm:DescribeAssociation",
+    "ssm:DescribeMaintenanceWindowExecutionTaskInvocations",
+    "ssm:DescribeMaintenanceWindowTasks",
+    "ssm:GetAccessToken",
+    "ssm:GetCommandInvocation",
+    "ssm:GetDeployablePatchSnapshotForInstance",
+    "ssm:GetDocument",
+    "ssm:GetMaintenanceWindowExecutionTask",
+    "ssm:GetMaintenanceWindowExecutionTaskInvocation",
+    "ssm:GetMaintenanceWindowTask",
+    "ssm:GetParameter",
+    "ssm:GetParameterHistory",
+    "ssm:GetParameters",
+    "ssm:GetParametersByPath",
+    "ssm:GetPatchBaseline",
+    "ssm:ListAssociationVersions",
+    "ssm:ListCommandInvocations",
+    "ssm:ListCommands",
+    "sts:AssumeRole",
+    "sts:AssumeRoleWithSAML",
+    "sts:AssumeRoleWithWebIdentity",
+    "sts:AssumeRoot",
+    "sts:GetDelegatedAccessToken",
+    "sts:GetFederationToken",
+    "sts:GetScopedCredentials",
+    "sts:GetSessionToken",
+    "sts:GetWebIdentityToken"
+  ]
+}

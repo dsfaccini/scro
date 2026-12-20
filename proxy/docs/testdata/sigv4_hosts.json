@@ -1,0 +1,370 @@
+{
+  "description": "The sigv4 host table (proxy/docs/design/aws-proxy.md section 3): each accepted host with its row, and refused hosts. A host is a lowercase name with no port or with port 443. Written by hand; internal/sigv4 TestHostTable runs it.",
+  "accepted": [
+    {
+      "host": "bedrock-runtime.us-east-1.amazonaws.com",
+      "row": {
+        "service_model": "bedrock-runtime",
+        "signing_name": "bedrock",
+        "region": "us-east-1",
+        "protocol": "rest-json"
+      }
+    },
+    {
+      "host": "bedrock-runtime.eu-west-1.amazonaws.com",
+      "row": {
+        "service_model": "bedrock-runtime",
+        "signing_name": "bedrock",
+        "region": "eu-west-1",
+        "protocol": "rest-json"
+      }
+    },
+    {
+      "host": "bedrock.us-west-2.amazonaws.com",
+      "row": {
+        "service_model": "bedrock",
+        "signing_name": "bedrock",
+        "region": "us-west-2",
+        "protocol": "rest-json"
+      }
+    },
+    {
+      "host": "bedrock.ap-southeast-7.amazonaws.com",
+      "row": {
+        "service_model": "bedrock",
+        "signing_name": "bedrock",
+        "region": "ap-southeast-7",
+        "protocol": "rest-json"
+      }
+    },
+    {
+      "host": "iam.amazonaws.com",
+      "row": {
+        "service_model": "iam",
+        "signing_name": "iam",
+        "region": "us-east-1",
+        "protocol": "query",
+        "api_version": "2010-05-08",
+        "xml_namespace": "https://iam.amazonaws.com/doc/2010-05-08/"
+      }
+    },
+    {
+      "host": "iam.amazonaws.com:443",
+      "row": {
+        "service_model": "iam",
+        "signing_name": "iam",
+        "region": "us-east-1",
+        "protocol": "query",
+        "api_version": "2010-05-08",
+        "xml_namespace": "https://iam.amazonaws.com/doc/2010-05-08/"
+      }
+    },
+    {
+      "host": "sts.amazonaws.com",
+      "row": {
+        "service_model": "sts",
+        "signing_name": "sts",
+        "region": "us-east-1",
+        "protocol": "query",
+        "api_version": "2011-06-15",
+        "xml_namespace": "https://sts.amazonaws.com/doc/2011-06-15/"
+      }
+    },
+    {
+      "host": "sts.eu-west-1.amazonaws.com",
+      "row": {
+        "service_model": "sts",
+        "signing_name": "sts",
+        "region": "eu-west-1",
+        "protocol": "query",
+        "api_version": "2011-06-15",
+        "xml_namespace": "https://sts.amazonaws.com/doc/2011-06-15/"
+      }
+    },
+    {
+      "host": "sts.mx-central-1.amazonaws.com",
+      "row": {
+        "service_model": "sts",
+        "signing_name": "sts",
+        "region": "mx-central-1",
+        "protocol": "query",
+        "api_version": "2011-06-15",
+        "xml_namespace": "https://sts.amazonaws.com/doc/2011-06-15/"
+      }
+    },
+    {
+      "host": "secretsmanager.eu-west-1.amazonaws.com",
+      "row": {
+        "service_model": "secretsmanager",
+        "signing_name": "secretsmanager",
+        "region": "eu-west-1",
+        "protocol": "json",
+        "target_prefix": "secretsmanager",
+        "json_version": "1.1"
+      }
+    },
+    {
+      "host": "ssm.us-east-1.amazonaws.com",
+      "row": {
+        "service_model": "ssm",
+        "signing_name": "ssm",
+        "region": "us-east-1",
+        "protocol": "json",
+        "target_prefix": "AmazonSSM",
+        "json_version": "1.1"
+      }
+    },
+    {
+      "host": "ssm.il-central-1.amazonaws.com",
+      "row": {
+        "service_model": "ssm",
+        "signing_name": "ssm",
+        "region": "il-central-1",
+        "protocol": "json",
+        "target_prefix": "AmazonSSM",
+        "json_version": "1.1"
+      }
+    },
+    {
+      "host": "s3.amazonaws.com",
+      "row": {
+        "service_model": "s3",
+        "signing_name": "s3",
+        "region": "us-east-1",
+        "protocol": "rest-xml"
+      }
+    },
+    {
+      "host": "s3.eu-west-1.amazonaws.com",
+      "row": {
+        "service_model": "s3",
+        "signing_name": "s3",
+        "region": "eu-west-1",
+        "protocol": "rest-xml"
+      }
+    },
+    {
+      "host": "my-bucket.s3.amazonaws.com",
+      "row": {
+        "service_model": "s3",
+        "signing_name": "s3",
+        "region": "us-east-1",
+        "protocol": "rest-xml"
+      }
+    },
+    {
+      "host": "my-bucket.s3.eu-west-1.amazonaws.com",
+      "row": {
+        "service_model": "s3",
+        "signing_name": "s3",
+        "region": "eu-west-1",
+        "protocol": "rest-xml"
+      }
+    },
+    {
+      "host": "abc.s3.amazonaws.com",
+      "row": {
+        "service_model": "s3",
+        "signing_name": "s3",
+        "region": "us-east-1",
+        "protocol": "rest-xml"
+      }
+    },
+    {
+      "host": "b0000000000000000000000000000000000000000000000000000000000000b.s3.us-east-2.amazonaws.com",
+      "row": {
+        "service_model": "s3",
+        "signing_name": "s3",
+        "region": "us-east-2",
+        "protocol": "rest-xml"
+      }
+    },
+    {
+      "host": "iam.s3.amazonaws.com",
+      "row": {
+        "service_model": "s3",
+        "signing_name": "s3",
+        "region": "us-east-1",
+        "protocol": "rest-xml"
+      }
+    }
+  ],
+  "refused": [
+    {
+      "host": "bedrock-runtime-fips.us-east-1.amazonaws.com",
+      "why": "FIPS"
+    },
+    {
+      "host": "bedrock-fips.us-east-1.amazonaws.com",
+      "why": "FIPS"
+    },
+    {
+      "host": "iam-fips.amazonaws.com",
+      "why": "FIPS"
+    },
+    {
+      "host": "sts-fips.us-east-1.amazonaws.com",
+      "why": "FIPS"
+    },
+    {
+      "host": "s3-fips.us-east-1.amazonaws.com",
+      "why": "FIPS"
+    },
+    {
+      "host": "bedrock-runtime.us-east-1.api.aws",
+      "why": "dual-stack"
+    },
+    {
+      "host": "s3.dualstack.us-east-1.amazonaws.com",
+      "why": "dual-stack"
+    },
+    {
+      "host": "my-bucket.s3.dualstack.us-east-1.amazonaws.com",
+      "why": "dual-stack"
+    },
+    {
+      "host": "iam.cn-north-1.amazonaws.com.cn",
+      "why": "China partition"
+    },
+    {
+      "host": "sts.cn-north-1.amazonaws.com.cn",
+      "why": "China partition"
+    },
+    {
+      "host": "sts.us-gov-west-1.amazonaws.com",
+      "why": "GovCloud"
+    },
+    {
+      "host": "bedrock-runtime.us-gov-west-1.amazonaws.com",
+      "why": "GovCloud"
+    },
+    {
+      "host": "iam.us-gov.amazonaws.com",
+      "why": "GovCloud"
+    },
+    {
+      "host": "sts.aws-global.amazonaws.com",
+      "why": "pseudo-region"
+    },
+    {
+      "host": "my.dotted.bucket.s3.amazonaws.com",
+      "why": "dotted bucket"
+    },
+    {
+      "host": "my.bucket.s3.eu-west-1.amazonaws.com",
+      "why": "dotted bucket"
+    },
+    {
+      "host": "ab.s3.amazonaws.com",
+      "why": "bucket name too short"
+    },
+    {
+      "host": "b00000000000000000000000000000000000000000000000000000000000000b.s3.amazonaws.com",
+      "why": "bucket label too long"
+    },
+    {
+      "host": "my-ap-123456789012.s3-accesspoint.us-east-1.amazonaws.com",
+      "why": "access point"
+    },
+    {
+      "host": "mybucket--use1-az4--x-s3.s3express-use1-az4.us-east-1.amazonaws.com",
+      "why": "S3 Express"
+    },
+    {
+      "host": "s3express-control.us-east-1.amazonaws.com",
+      "why": "S3 Express"
+    },
+    {
+      "host": "123456789012.s3-control.us-east-1.amazonaws.com",
+      "why": "S3 Control"
+    },
+    {
+      "host": "s3-us-west-2.amazonaws.com",
+      "why": "legacy dash-region S3 host"
+    },
+    {
+      "host": "s3-external-1.amazonaws.com",
+      "why": "legacy S3 host"
+    },
+    {
+      "host": "my-bucket.s3-website-us-east-1.amazonaws.com",
+      "why": "S3 website"
+    },
+    {
+      "host": "my-bucket.s3-accelerate.amazonaws.com",
+      "why": "S3 Transfer Acceleration"
+    },
+    {
+      "host": "bedrock-agent.us-east-1.amazonaws.com",
+      "why": "service not in the table"
+    },
+    {
+      "host": "bedrock-agent-runtime.us-east-1.amazonaws.com",
+      "why": "service not in the table"
+    },
+    {
+      "host": "bedrock-mantle.us-east-1.api.aws",
+      "why": "service not in the table"
+    },
+    {
+      "host": "iam.us-east-1.amazonaws.com",
+      "why": "IAM has one global host"
+    },
+    {
+      "host": "secretsmanager.amazonaws.com",
+      "why": "no region"
+    },
+    {
+      "host": "bedrock-runtime.amazonaws.com",
+      "why": "no region"
+    },
+    {
+      "host": "bedrock-runtime.us-east.amazonaws.com",
+      "why": "bad region"
+    },
+    {
+      "host": "bedrock-runtime.xx-east-1.amazonaws.com",
+      "why": "bad region"
+    },
+    {
+      "host": "bedrock-runtime.us-east-1a.amazonaws.com",
+      "why": "bad region"
+    },
+    {
+      "host": "bedrock-runtime.us_east-1.amazonaws.com",
+      "why": "bad region"
+    },
+    {
+      "host": "bedrock-runtime.US-EAST-1.amazonaws.com",
+      "why": "uppercase"
+    },
+    {
+      "host": "IAM.amazonaws.com",
+      "why": "uppercase"
+    },
+    {
+      "host": "iam.amazonaws.com.",
+      "why": "trailing dot"
+    },
+    {
+      "host": "iam.amazonaws.com:8443",
+      "why": "port other than 443"
+    },
+    {
+      "host": "iam.amazonaws.com.evil.example",
+      "why": "another domain"
+    },
+    {
+      "host": "x.iam.amazonaws.com",
+      "why": "extra label"
+    },
+    {
+      "host": "amazonaws.com",
+      "why": "no service"
+    },
+    {
+      "host": "",
+      "why": "empty"
+    }
+  ]
+}

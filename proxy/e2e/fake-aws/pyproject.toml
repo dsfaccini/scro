@@ -1,0 +1,17 @@
+[project]
+name = "fake-aws"
+version = "0.1.0"
+description = "The fake AWS test upstream of the 5c joint e2e, and the client environment its scenarios run in."
+requires-python = ">=3.12"
+dependencies = [
+    "awscli==1.46.2",
+    "boto3==1.43.123",
+    "botocore==1.43.123",
+]
+
+[project.scripts]
+fake-aws = "fake_aws.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.5,<0.14.0"]
+build-backend = "uv_build"

@@ -1,0 +1,311 @@
+/**
+ * The readers' hostile corpus (`gate/docs/design/aws-gate.md` §3, "Parser
+ * spec" and "Tests"; spar-11 §1 items 2 to 4 and 12): requests the gate and
+ * AWS could read differently. Each is `Unclassified` with the code of the
+ * rule that catches it. Most start from a botocore capture and change one
+ * thing.
+ */
+import { assert, describe, it } from "@effect/vitest"
+import { Result } from "effect"
+import { utf8 } from "../../digest"
+import { type ReadableCall, readAwsCall } from "./index"
+import { bodyText, call, captured, outcome, readOk, withBody } from "./test-call"
+
+const form = { "content-type": "application/x-www-form-urlencoded; charset=utf-8" }
+const sm = { "content-type": "application/x-amz-json-1.1", "x-amz-target": "secretsmanager.GetSecretValue" }
+const iam = (body: string, headers: Readonly<Record<string, string>> = form) =>
+  call("iam", "POST", "https://iam.amazonaws.com/", { headers, body })
+const secrets = (body: string, headers: Readonly<Record<string, string>> = sm) =>
+  call("secretsmanager", "POST", "https://secretsmanager.us-east-1.amazonaws.com/", { headers, body })
+const headers = (c: ReadableCall, extra: Readonly<Record<string, string>>): ReadableCall => ({
+  ...c,
+  headers: { ...c.headers, ...extra },
+})
+const url = (c: ReadableCall, u: string): ReadableCall => ({ ...c, url: u })
+const truncated = (c: ReadableCall): ReadableCall => ({ ...c, body_truncated: true })
+const s3 = (method: string, path: string, options: Parameters<typeof call>[3] = {}) =>
+  call("s3", method, `https://my-bucket.s3.amazonaws.com${path}`, options)
+const runtime = "https://bedrock-runtime.us-east-1.amazonaws.com"
+const arn = "arn%3Aaws%3Abedrock%3Aus-east-1%3A123456789012%3Aapplication-inference-profile%2Fabc123"
+const converse = (path: string) =>
+  url(captured("bedrock-runtime Converse"), `${runtime}${path}`)
+
+// A body that is both a JSON object and a form that names IAM's CreateAccessKey.
+const both = '{"x":"=1&Action=CreateAccessKey&Version=2010-05-08&UserName=bob&y="}'
+
+const corpus: ReadonlyArray<readonly [name: string, call: ReadableCall, code: string]> = [
+  // No model, a bad URL.
+  ["signing null", { ...captured("iam GetRole"), signing: null }, "no-service-model"],
+  ["a service model the gate does not vendor", { ...captured("iam GetRole"), signing: { service: "ec2", region: "us-east-1", service_model: "ec2" } }, "no-service-model"],
+  ["plain http", url(captured("iam GetRole"), "http://iam.amazonaws.com/"), "bad-url"],
+  ["a fragment", url(captured("s3 GetObject"), "https://my-bucket.s3.amazonaws.com/k#x"), "bad-url"],
+  ["userinfo", url(captured("s3 GetObject"), "https://a@my-bucket.s3.amazonaws.com/k"), "bad-url"],
+
+  // spar-11 §1 item 2, query: repeated and case-variant names, members off the shape, content type, x-amz-target.
+  ["a repeated Action", iam("Action=ListRoles&Action=CreateAccessKey&Version=2010-05-08"), "repeated-name"],
+  ["a repeated member", iam("Action=GetRole&Version=2010-05-08&RoleName=a&RoleName=b"), "repeated-name"],
+  ["action= in lower case", iam("action=CreateAccessKey&Action=ListRoles&Version=2010-05-08"), "case-variant"],
+  ["roleName= in another case", iam("Action=GetRole&Version=2010-05-08&roleName=ci"), "case-variant"],
+  ["a member the shape lacks", iam("Action=GetRole&Version=2010-05-08&RoleName=ci&UserName=bob"), "unknown-member"],
+  ["a nested member the shape lacks", iam("Action=CreateUser&Version=2010-05-08&UserName=b&Tags.member.1.Key=k&Tags.member.1.Owner=o"), "unknown-member"],
+  ["a list index gap", iam("Action=CreateUser&Version=2010-05-08&UserName=b&Tags.member.2.Key=k&Tags.member.2.Value=v"), "bad-value"],
+  ["a list index with a leading zero", iam("Action=CreateUser&Version=2010-05-08&UserName=b&Tags.member.01.Key=k&Tags.member.01.Value=v"), "bad-value"],
+  ["a list given as Member", iam("Action=CreateUser&Version=2010-05-08&UserName=b&Tags.Member.1.Key=k&Tags.Member.1.Value=v"), "unknown-member"],
+  ["a list both empty and filled", iam("Action=CreateUser&Version=2010-05-08&UserName=b&Tags=&Tags.member.1.Key=k&Tags.member.1.Value=v"), "bad-value"],
+  ["an integer member that is not one", iam("Action=ListRoles&Version=2010-05-08&MaxItems=1e3"), "bad-value"],
+  ["a JSON content type on a query host", iam(bodyText(captured("iam GetRole")), { "content-type": "application/json" }), "content-type"],
+  ["no content type on a query host", iam(bodyText(captured("iam GetRole")), {}), "content-type"],
+  ["x-amz-target on a query host", headers(captured("iam GetRole"), { "x-amz-target": "secretsmanager.GetSecretValue" }), "x-amz-target"],
+  ["a JSON body that is also a form, as JSON to IAM", iam(both, { "content-type": "application/x-amz-json-1.1" }), "content-type"],
+  ["a JSON body that is also a form, as a form to Secrets Manager", secrets(both, { ...sm, "content-type": "application/x-www-form-urlencoded" }), "content-type"],
+  ["the same body as a form to IAM", iam(both), "unknown-member"],
+  ["Version= other than the model's", iam("Action=GetRole&Version=2010-05-09&RoleName=ci"), "version-mismatch"],
+  ["no Version=", iam("Action=GetRole&RoleName=ci"), "missing-member"],
+  ["an Action the model does not name", iam("Action=MintEverything&Version=2010-05-08"), "unknown-operation"],
+  ["a required member missing", iam("Action=GetRole&Version=2010-05-08"), "missing-member"],
+  ["a % not followed by two hex digits", iam("Action=GetRole&Version=2010-05-08&RoleName=%zz"), "bad-encoding"],
+  ["invalid UTF-8 after decoding", iam("Action=GetRole&Version=2010-05-08&RoleName=%FF"), "bad-encoding"],
+  ["a raw non-ASCII byte", iam("Action=GetRole&Version=2010-05-08&RoleName=é"), "bad-encoding"],
+  ["a pair with no =", iam("Action=GetRole&Version=2010-05-08&RoleName"), "bad-encoding"],
+  ["a query string on a query host", url(captured("iam GetRole"), "https://iam.amazonaws.com/?Action=CreateAccessKey"), "query-string"],
+  ["a GET on a query host", { ...captured("iam GetRole"), method: "GET" }, "bad-url"],
+  ["a truncated form body", truncated(captured("iam GetRole")), "body-truncated"],
+
+  // spar-11 §1 item 2, json.
+  ["a repeated JSON key", secrets('{"SecretId": "dev/x", "SecretId": "prod/db"}'), "repeated-name"],
+  ["a JSON key repeated in another case", secrets('{"SecretId": "dev/x", "secretId": "prod/db"}'), "repeated-name"],
+  ["secretId in another case", secrets('{"secretId": "prod/db"}'), "case-variant"],
+  ["a JSON member the shape lacks", secrets('{"SecretId": "prod/db", "Owner": "x"}'), "unknown-member"],
+  ["a nested JSON member in another case", withBody(captured("secretsmanager BatchGetSecretValue by filter"), '{"Filters": [{"key": "name", "Values": ["prod/"]}]}'), "case-variant"],
+  ["a form content type on a json host", secrets('{"SecretId": "prod/db"}', { ...sm, "content-type": "application/x-www-form-urlencoded" }), "content-type"],
+  ["JSON 1.0 on a JSON 1.1 host", secrets('{"SecretId": "prod/db"}', { ...sm, "content-type": "application/x-amz-json-1.0" }), "content-type"],
+  ["application/json on a json host", secrets('{"SecretId": "prod/db"}', { ...sm, "content-type": "application/json" }), "content-type"],
+  ["no x-amz-target on a json host", secrets('{"SecretId": "prod/db"}', { "content-type": "application/x-amz-json-1.1" }), "x-amz-target"],
+  ["another service's x-amz-target", secrets('{"SecretId": "prod/db"}', { ...sm, "x-amz-target": "AmazonSSM.GetParameter" }), "x-amz-target"],
+  ["x-amz-target in another case", secrets('{"SecretId": "prod/db"}', { ...sm, "x-amz-target": "SecretsManager.GetSecretValue" }), "x-amz-target"],
+  ["an x-amz-target operation the model does not name", secrets("{}", { ...sm, "x-amz-target": "secretsmanager.ExportAll" }), "unknown-operation"],
+  ["null for a member", secrets('{"SecretId": null}'), "bad-value"],
+  ["a number for a string member", secrets('{"SecretId": 7}'), "bad-value"],
+  ["trailing bytes after the JSON", secrets('{"SecretId": "prod/db"} x'), "bad-encoding"],
+  ["an empty json body", secrets(""), "bad-encoding"],
+  ["a JSON array body", secrets("[]"), "bad-value"],
+  ["a truncated json body", truncated(captured("secretsmanager PutSecretValue")), "body-truncated"],
+  ["a query string on a json host", url(captured("ssm GetParameter"), "https://ssm.us-east-1.amazonaws.com/?Name=x"), "query-string"],
+
+  // spar-11 §1 item 3: content-encoding, never decoded.
+  ["gzip on a query host", headers(captured("iam GetRole"), { "content-encoding": "gzip" }), "content-encoding"],
+  ["gzip on a json host", headers(captured("secretsmanager GetSecretValue"), { "content-encoding": "gzip" }), "content-encoding"],
+  ["gzip on a rest-json host", headers(captured("bedrock-runtime Converse"), { "content-encoding": "gzip" }), "content-encoding"],
+  ["identity on a json host", headers(captured("secretsmanager GetSecretValue"), { "content-encoding": "identity" }), "content-encoding"],
+  ["gzip on an S3 configuration body", headers(captured("s3 DeleteObjects"), { "content-encoding": "gzip" }), "content-encoding"],
+  ["gzip on an S3 bucket policy", headers(captured("s3 PutBucketPolicy"), { "content-encoding": "gzip" }), "content-encoding"],
+  ["content-encoding on an S3 read without object metadata", headers(captured("s3 GetObject"), { "content-encoding": "gzip" }), "content-encoding"],
+
+  // rest-json.
+  ["x-amz-target on a rest-json host", headers(captured("bedrock-runtime Converse"), { "x-amz-target": "secretsmanager.GetSecretValue" }), "x-amz-target"],
+  ["a form content type on a rest-json body", headers(captured("bedrock-runtime Converse"), { "content-type": "application/x-www-form-urlencoded" }), "content-type"],
+  ["a label member in the body", withBody(captured("bedrock-runtime Converse"), '{"modelId": "other", "messages": []}'), "unknown-member"],
+  ["a body member in another case", withBody(captured("bedrock-runtime Converse"), '{"Messages": []}'), "case-variant"],
+  ["a union with two members", withBody(captured("bedrock-runtime Converse"), '{"messages": [{"role": "user", "content": [{"text": "a", "image": {"format": "png", "source": {"bytes": "AA=="}}}]}]}'), "bad-value"],
+  ["a query key the operation lacks", url(captured("bedrock ListFoundationModels"), "https://bedrock.us-east-1.amazonaws.com/foundation-models?byProvider=Anthropic&owner=x"), "unknown-member"],
+  ["a query key in another case", url(captured("bedrock ListFoundationModels"), "https://bedrock.us-east-1.amazonaws.com/foundation-models?ByProvider=Anthropic"), "case-variant"],
+  ["a repeated query key", url(captured("bedrock ListFoundationModels"), "https://bedrock.us-east-1.amazonaws.com/foundation-models?byProvider=a&byProvider=b"), "repeated-name"],
+  ["a raw + in a query value", url(captured("bedrock ListFoundationModels"), "https://bedrock.us-east-1.amazonaws.com/foundation-models?byProvider=a+b"), "bad-encoding"],
+  ["a query member with no =", url(captured("bedrock ListFoundationModels"), "https://bedrock.us-east-1.amazonaws.com/foundation-models?byProvider"), "bad-value"],
+  ["query authentication", url(captured("bedrock GetFoundationModel"), "https://bedrock.us-east-1.amazonaws.com/foundation-models/m?X-Amz-Signature=abc"), "query-authentication"],
+  ["query authentication encoded and in another case", url(captured("s3 GetObject"), "https://my-bucket.s3.amazonaws.com/k?x-amz-%43redential=abc"), "query-authentication"],
+  ["a SigV2 presigned URL", url(captured("s3 GetObject"), "https://my-bucket.s3.amazonaws.com/k?AWSAccessKeyId=AKIAEXAMPLE&Signature=abc&Expires=1"), "query-authentication"],
+  ["a path no route matches", converse("/model/m/conversation"), "no-route"],
+  ["a body on a GET", withBody(captured("bedrock GetFoundationModel"), '{"modelIdentifier": "x"}'), "unexpected-body"],
+  ["a truncated job body, whose roleArn may sit past the cut", truncated(captured("bedrock CreateModelCustomizationJob")), "body-truncated"],
+  [
+    "a bidirectional stream",
+    call("bedrock-runtime", "POST", `${runtime}/model/m/invoke-with-bidirectional-stream`, { body: "x" }),
+    "event-stream",
+  ],
+
+  // spar-11 §1 item 4 and the matcher: reserved buckets, case variants, empty members, stray keys.
+  ...["-s3alias", "--ol-s3", ".mrap", "--x-s3", "--table-s3"].flatMap((suffix): ReadonlyArray<readonly [string, ReadableCall, string]> => [
+    [`a bucket ending ${suffix}, virtual-hosted`, call("s3", "GET", `https://ap${suffix}.s3.amazonaws.com/k`), suffix === ".mrap" ? "bad-url" : "reserved-bucket"],
+    [`a bucket ending ${suffix}, path style`, call("s3", "GET", `https://s3.amazonaws.com/ap${suffix}/k`), "reserved-bucket"],
+    [`a bucket ending ${suffix.toUpperCase()}, path style`, call("s3", "GET", `https://s3.us-west-2.amazonaws.com/AP${suffix.toUpperCase()}/k`), "reserved-bucket"],
+  ]),
+  ["GET /b/k?uploadId= reads as neither GetObject nor ListParts", s3("GET", "/k?uploadId="), "no-s3-operation"],
+  ["GET /b/k?uploadId bare", s3("GET", "/k?uploadId"), "no-s3-operation"],
+  ["GET /b/k?ACL, a case-variant subresource", s3("GET", "/k?ACL"), "no-s3-operation"],
+  ["GET /b/k?acl=x, a subresource with a value", s3("GET", "/k?acl=x"), "no-s3-operation"],
+  ["GET /b?list-type=3", s3("GET", "/?list-type=3"), "no-s3-operation"],
+  ["a stray query key", s3("GET", "/k?owner=me"), "no-s3-operation"],
+  ["a querystring member in another case", s3("GET", "/k?VersionId=v1"), "no-s3-operation"],
+  ["an empty x-amz-copy-source", s3("PUT", "/k", { headers: { "x-amz-copy-source": "" } }), "no-s3-operation"],
+  ["a repeated S3 query key", s3("GET", "/k?versionId=a&versionId=b"), "repeated-name"],
+  ["x-amz-target on S3", headers(captured("s3 GetObject"), { "x-amz-target": "secretsmanager.GetSecretValue" }), "x-amz-target"],
+  ["%2F in an S3 key", s3("GET", "/a%2Fb"), "bad-encoding"],
+  ["a host that is not S3's", call("s3", "GET", "https://my-bucket.s3-website.amazonaws.com/k"), "bad-url"],
+  ["a bucket name S3 does not issue", call("s3", "GET", "https://s3.amazonaws.com/My_Bucket/k"), "bad-value"],
+  ["a body on an S3 read", s3("GET", "/k", { body: "x" }), "unexpected-body"],
+  ["a JSON content type on an S3 configuration body", headers(captured("s3 PutBucketTagging"), { "content-type": "application/json" }), "content-type"],
+  ["a truncated DeleteObjects body", truncated(captured("s3 DeleteObjects")), "body-truncated"],
+  ["a truncated configuration body", truncated(captured("s3 PutBucketLifecycleConfiguration")), "body-truncated"],
+  ["DeleteObjects without its body", withBody(captured("s3 DeleteObjects"), ""), "missing-member"],
+  ["a repeated XML element that is not a list member", withBody(captured("s3 DeleteObjects"), '<Delete><Object><Key>a</Key></Object><Quiet>true</Quiet><Quiet>false</Quiet></Delete>'), "repeated-name"],
+  ["a repeated key in one object", withBody(captured("s3 DeleteObjects"), "<Delete><Object><Key>a</Key><Key>b</Key></Object></Delete>"), "repeated-name"],
+  ["an XML element in another case", withBody(captured("s3 DeleteObjects"), "<Delete><Object><key>a</key></Object></Delete>"), "case-variant"],
+  ["an XML element the shape lacks", withBody(captured("s3 DeleteObjects"), "<Delete><Object><Key>a</Key><Owner>x</Owner></Object></Delete>"), "unknown-member"],
+  ["the wrong root element", withBody(captured("s3 DeleteObjects"), "<Remove><Object><Key>a</Key></Object></Remove>"), "unknown-member"],
+  ["a label member as an XML element", withBody(captured("s3 SelectObjectContent"), "<SelectObjectContentRequest><Bucket>other</Bucket><Expression>x</Expression><ExpressionType>SQL</ExpressionType><InputSerialization/><OutputSerialization/></SelectObjectContentRequest>"), "unknown-member"],
+  [
+    "a notification body in the deprecated schema, with its InvocationRole",
+    withBody(captured("s3 PutBucketNotificationConfiguration"), "<NotificationConfiguration><CloudFunctionConfiguration><CloudFunction>arn:aws:lambda:us-east-1:123456789012:function:f</CloudFunction><InvocationRole>arn:aws:iam::123456789012:role/r</InvocationRole><Event>s3:ObjectCreated:*</Event></CloudFunctionConfiguration></NotificationConfiguration>"),
+    "unknown-member",
+  ],
+  ["another xmlns", withBody(captured("s3 DeleteObjects"), '<Delete xmlns="http://example.com/"><Object><Key>a</Key></Object></Delete>'), "bad-xml"],
+  ["an attribute the shape lacks", withBody(captured("s3 DeleteObjects"), '<Delete><Object id="1"><Key>a</Key></Object></Delete>'), "unknown-member"],
+  ["a namespace prefix on an element", withBody(captured("s3 DeleteObjects"), '<s3:Delete xmlns:s3="http://s3.amazonaws.com/doc/2006-03-01/"><s3:Object><s3:Key>a</s3:Key></s3:Object></s3:Delete>'), "bad-xml"],
+  ["an xsi prefix where no attribute member uses it", withBody(captured("s3 DeleteObjects"), '<Delete xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><Object><Key>a</Key></Object></Delete>'), "bad-xml"],
+  ["a DTD with an external entity", withBody(captured("s3 DeleteObjects"), '<!DOCTYPE d [<!ENTITY x SYSTEM "file:///etc/passwd">]><Delete><Object><Key>&x;</Key></Object></Delete>'), "bad-xml"],
+  ["an undefined entity", withBody(captured("s3 DeleteObjects"), "<Delete><Object><Key>&x;</Key></Object></Delete>"), "bad-xml"],
+  ["a character reference", withBody(captured("s3 DeleteObjects"), "<Delete><Object><Key>&#x61;</Key></Object></Delete>"), "bad-xml"],
+  ["a comment", withBody(captured("s3 DeleteObjects"), "<Delete><!-- x --><Object><Key>a</Key></Object></Delete>"), "bad-xml"],
+  ["a CDATA section", withBody(captured("s3 DeleteObjects"), "<Delete><Object><Key><![CDATA[a]]></Key></Object></Delete>"), "bad-xml"],
+  ["a processing instruction", withBody(captured("s3 DeleteObjects"), "<Delete><?x y?><Object><Key>a</Key></Object></Delete>"), "bad-xml"],
+  ["a carriage return in a key", withBody(captured("s3 DeleteObjects"), "<Delete><Object><Key>a\rb</Key></Object></Delete>"), "bad-xml"],
+  ["text beside elements", withBody(captured("s3 DeleteObjects"), "<Delete>x<Object><Key>a</Key></Object></Delete>"), "bad-xml"],
+  ["content after the root", withBody(captured("s3 DeleteObjects"), "<Delete><Object><Key>a</Key></Object></Delete><Delete/>"), "bad-xml"],
+  ["a mismatched closing tag", withBody(captured("s3 DeleteObjects"), "<Delete><Object><Key>a</Object></Key></Delete>"), "bad-xml"],
+  ["a declaration in UTF-16", withBody(captured("s3 DeleteObjects"), '<?xml version="1.0" encoding="UTF-16"?><Delete><Object><Key>a</Key></Object></Delete>'), "bad-xml"],
+  ["a boolean that is not one", withBody(captured("s3 DeleteObjects"), "<Delete><Object><Key>a</Key></Object><Quiet>1</Quiet></Delete>"), "bad-value"],
+  ["a bucket policy that is not UTF-8", { ...captured("s3 PutBucketPolicy"), body_b64: "_w" }, "bad-encoding"],
+
+  // spar-12 §1.7: botocore percent-encodes ;, which a server might split on.
+  ["a raw ; in a form body", iam("Action=GetRole&Version=2010-05-08&RoleName=ci;x"), "bad-encoding"],
+  ["a raw ; in a query", s3("GET", "/?list-type=2&prefix=a;b"), "bad-encoding"],
+
+  // spar-12 §4: a declared header that is no member of the matched operation reaches AWS signed and unread.
+  ["x-amz-acl on UploadPart", headers(captured("s3 UploadPart"), { "x-amz-acl": "public-read" }), "unknown-member"],
+  ["x-amz-rename-source on PutObject", headers(captured("s3 PutObject"), { "x-amz-rename-source": "my-bucket/a" }), "unknown-member"],
+  ["x-amz-tagging on CompleteMultipartUpload", headers(captured("s3 CompleteMultipartUpload"), { "x-amz-tagging": "a=b" }), "unknown-member"],
+  ["object metadata on DeleteObject", headers(captured("s3 DeleteObject"), { "x-amz-meta-a": "b" }), "unknown-member"],
+  ["a checksum header on an operation with no ChecksumAlgorithm", headers(captured("s3 GetObject"), { "x-amz-checksum-crc32": "AAAAAA==" }), "unknown-member"],
+  ["a guardrail header on Converse, which takes it in the body", headers(captured("bedrock-runtime Converse"), { "x-amzn-bedrock-guardrailidentifier": "g1" }), "unknown-member"],
+]
+
+describe("hostile requests are Unclassified with their rule's code", () => {
+  it.each(corpus)("%s", (_, c, code) => {
+    assert.strictEqual(outcome(c), code)
+  })
+
+  it("a refusal on a secret member names the member, never its value (spar-12 §5.5)", () => {
+    const put = captured("secretsmanager PutSecretValue")
+    const cases: ReadonlyArray<ReadableCall> = [
+      withBody(put, JSON.stringify({ SecretId: "prod/db", SecretBinary: "PLANTED-not-base64!" })),
+      withBody(put, JSON.stringify({ SecretId: "prod/db", SecretString: "PLANTED", secretString: "PLANTED" })),
+      withBody(put, JSON.stringify({ SecretId: "prod/db", SecretString: "PLANTED", Planted: "PLANTED" })),
+      iam("Action=ChangePassword&Version=2010-05-08&OldPassword=PLANTED&NewPassword=PLANTED%zz"),
+      iam("Action=ChangePassword&Version=2010-05-08&OldPassword=PLANTED&NewPassword=PLANTED&OldPassword.x=PLANTED"),
+    ]
+    for (const c of cases) {
+      const out = readAwsCall(c)
+      assert.isTrue(Result.isFailure(out), bodyText(c))
+      if (Result.isFailure(out)) assert.notInclude(out.failure.message, "PLANTED", out.failure.code)
+    }
+  })
+
+  it("a declared XML body with every predefined entity reads", () => {
+    const m = readOk(
+      withBody(
+        captured("s3 DeleteObjects"),
+        '<?xml version="1.0" encoding="UTF-8"?>\n<Delete xmlns="http://s3.amazonaws.com/doc/2006-03-01/">\n  <Object><Key>&lt;&gt;&amp;&quot;&apos; x</Key></Object>\n</Delete>\n',
+      ),
+    ).members
+    assert.deepStrictEqual(m.Delete, { Objects: [{ Key: `<>&"' x` }] })
+  })
+
+  it("the deprecated lifecycle and notification operations read as their current ones", () => {
+    assert.strictEqual(outcome(s3("GET", "/?lifecycle")), "ok:GetBucketLifecycleConfiguration")
+    assert.strictEqual(outcome(s3("GET", "/?notification")), "ok:GetBucketNotificationConfiguration")
+    assert.strictEqual(outcome(call("s3", "GET", "https://s3.amazonaws.com/")), "ok:ListBuckets")
+  })
+
+  it("a deprecated-schema body whose elements the current shape names reads against the current shape", () => {
+    const m = readOk(
+      withBody(
+        captured("s3 PutBucketLifecycleConfiguration"),
+        "<LifecycleConfiguration><Rule><ID>r</ID><Prefix>tmp/</Prefix><Status>Enabled</Status><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>",
+      ),
+    )
+    assert.strictEqual(m.operation.name, "PutBucketLifecycleConfiguration")
+    assert.deepStrictEqual(m.members.LifecycleConfiguration, { Rules: [{ ID: "r", Prefix: "tmp/", Status: "Enabled", Expiration: { Days: 1 } }] })
+  })
+
+  it("x-id never picks an operation", () => {
+    assert.strictEqual(outcome(s3("GET", "/k?x-id=ListParts")), "ok:GetObject")
+    assert.strictEqual(outcome(s3("GET", "/k?uploadId=u&x-id=GetObject")), "ok:ListParts")
+  })
+
+  it("S3 object writes read without their body, truncated or not", () => {
+    const put = readOk(truncated(captured("s3 PutObject")))
+    assert.strictEqual(put.operation.name, "PutObject")
+    assert.strictEqual(put.members.Body, undefined)
+    assert.strictEqual(readOk(truncated(captured("s3 UploadPart"))).operation.name, "UploadPart")
+  })
+
+  it("a truncated runtime call of bedrock.invoke reads its labels and flags the cut", () => {
+    const c = readOk(truncated(captured("bedrock-runtime Converse with s3Location")))
+    assert.strictEqual(c.bodyTruncated, true)
+    assert.deepStrictEqual(c.members, { modelId: "anthropic.claude-v2" })
+    const invoke = readOk(truncated(captured("bedrock-runtime InvokeModel")))
+    assert.strictEqual(invoke.bodyTruncated, true)
+    assert.deepStrictEqual(invoke.members.body, utf8('{"prompt": "hi"}'))
+    assert.strictEqual(readOk(captured("bedrock-runtime Converse")).bodyTruncated, false)
+  })
+})
+
+/**
+ * The `%2F` cases of the proxy process's allowlist
+ * (`proxy/internal/allowlist` `TestEncodedSlash`, C40): each path the proxy
+ * lets through on a rest-json row reads with the `/` inside its label, and
+ * each it refuses the gate refuses too. S3 keeps the refusal.
+ */
+describe("an encoded / agrees with the proxy process", () => {
+  const vectors: ReadonlyArray<readonly [path: string, model: string | undefined]> = [
+    [`/model/${arn}/converse`, "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123"],
+    ["/model/a%2fb/converse", "a/b"],
+    ["/model/a%2Fb%2Fc/converse", "a/b/c"],
+    ["/model/%2Fabc/converse", undefined],
+    ["/model/abc%2F/converse", undefined],
+    ["/model/a%2F%2Fb/converse", undefined],
+    ["/model/a%2F..%2Fb/converse", undefined],
+    ["/model/a%2F.%2Fb/converse", undefined],
+    ["/model/a%2F%2E%2Fb/converse", undefined],
+    ["/model/a%5Cb/converse", undefined],
+    ["/model/a%252Fb/converse", undefined],
+    ["/model/%2F/converse", undefined],
+    ["/model/../converse", undefined],
+    ["/model//converse", undefined],
+    ["/model/a;b/converse", undefined],
+  ]
+
+  it.each(vectors)("%s", (path, model) => {
+    const c = converse(path)
+    if (model === undefined) assert.strictEqual(outcome(c), "bad-encoding")
+    else assert.strictEqual(readOk(c).members.modelId, model)
+  })
+
+  it("a label with an encoded / still matches one segment", () => {
+    assert.strictEqual(
+      outcome(converse("/model/arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123/converse")),
+      "no-route",
+    )
+    assert.strictEqual(
+      outcome(call("bedrock-runtime", "POST", `${runtime}/model/${arn}/invoke-with-bidirectional-stream`, { body: "x" })),
+      "event-stream",
+    )
+    assert.strictEqual(outcome(call("bedrock-runtime", "POST", `${runtime}/model/${arn}/x/invoke-with-bidirectional-stream`)), "no-route")
+  })
+
+  it("the control plane takes one too, and S3 and the RPC hosts never", () => {
+    assert.strictEqual(outcome(url(captured("bedrock GetFoundationModel"), "https://bedrock.us-east-1.amazonaws.com/foundation-models/a%2Fb")), "ok:GetFoundationModel")
+    assert.strictEqual(outcome(s3("GET", "/a%2fb")), "bad-encoding")
+  })
+})

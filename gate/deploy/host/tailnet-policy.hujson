@@ -1,0 +1,29 @@
+// The parts of the tailnet policy the scro VM needs (docs/deploy/tailnet.md). Merge them into the
+// tailnet's policy file and fill in the two device addresses (the admin console lists them).
+// Remove any allow-all rule ({"src": ["*"], "dst": ["*:*"]}): with it, agent machines reach every
+// port of the VM.
+{
+	"hosts": {
+		"approver-phone": "100.x.y.z",
+		"admin-machine":  "100.x.y.z",
+	},
+	"tagOwners": {
+		"tag:scro":  ["autogroup:admin"],
+		"tag:agent": ["autogroup:admin"],
+	},
+	"acls": [
+		// The approver device: the UI and vault pages, 80 for Caddy's redirect to them, and SSH if you
+		// administer from it.
+		{"action": "accept", "src": ["approver-phone"], "dst": ["tag:scro:22,80,443"]},
+		// Your own admin machine: SSH and the same page access as the phone. Approve here while
+		// you oversee your agents, and approve only passkey prompts you started (C153).
+		// Add 8080 if agents run here or you send keys with scro key add.
+		{"action": "accept", "src": ["admin-machine"], "dst": ["tag:scro:22,80,443"]},
+		// Agent factories: the proxy listener only. Keep them out of admin-machine.
+		{"action": "accept", "src": ["tag:agent"], "dst": ["tag:scro:8080"]},
+	],
+	"tests": [
+		{"src": "tag:agent", "accept": ["tag:scro:8080"], "deny": ["tag:scro:22", "tag:scro:80", "tag:scro:443"]},
+		{"src": "admin-machine", "accept": ["tag:scro:80", "tag:scro:443"]},
+	],
+}

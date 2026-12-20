@@ -1,0 +1,123 @@
+// Edits to a draft on the policy page. Each returns the new draft, or why the
+// edit makes an invalid policy, so the page can refuse it before review.
+import {
+  applyEdits,
+  type CredentialOwner,
+  type Mode,
+  Policy,
+  type PolicyEdit,
+  Rule,
+  type Targets,
+} from "@scro/core/github"
+import { Result, Schema } from "effect"
+
+export type DraftResult = Result.Result<Policy, string>
+
+const validate = (draft: unknown): DraftResult =>
+  Result.mapError(Schema.decodeUnknownResult(Policy)(draft), (error) => error.message)
+
+export const editDraft = (draft: Policy, edit: PolicyEdit): DraftResult =>
+  Result.mapError(applyEdits(draft, [edit]), (conflict) => conflict.message)
+
+export const setRuleMode = (draft: Policy, index: number, mode: Mode): DraftResult =>
+  validate({ ...draft, rules: draft.rules.map((rule, i) => (i === index ? { ...rule, mode } : rule)) })
+
+export const removeRule = (draft: Policy, index: number): DraftResult =>
+  validate({ ...draft, rules: draft.rules.filter((_, i) => i !== index) })
+
+/** The draft with the rule at `index` replaced by `rules`, in its place. */
+export const replaceRule = (draft: Policy, index: number, rules: ReadonlyArray<Rule>): DraftResult =>
+  validate({ ...draft, rules: draft.rules.flatMap((rule, i) => (i === index ? rules : [rule])) })
+
+/** The draft with `credentials` as its credential map; an empty map leaves the field out. */
+const withCredentials = (draft: Policy, credentials: ReadonlyArray<CredentialOwner>): DraftResult => {
+  const { credentials: _, ...rest } = draft
+  return validate(credentials.length === 0 ? rest : { ...rest, credentials })
+}
+
+/** Maps `credential` to `owner`, replacing what either was mapped to. Both are lower-cased. */
+export const mapCredential = (draft: Policy, credential: string, owner: string): DraftResult => {
+  const id = credential.trim().toLowerCase()
+  const login = owner.trim().replace(/^@/, "").toLowerCase()
+  return withCredentials(draft, [
+    ...(draft.credentials ?? []).filter((c) => c.credential !== id && c.owner !== login),
+    { credential: id, owner: login },
+  ])
+}
+
+export const unmapCredential = (draft: Policy, credential: string): DraftResult =>
+  withCredentials(
+    draft,
+    (draft.credentials ?? []).filter((c) => c.credential !== credential),
+  )
+
+/** Names the read credential, or clears it with `""`. */
+export const setReadCredential = (draft: Policy, credential: string): DraftResult => {
+  const { readCredential: _, ...rest } = draft
+  const id = credential.trim().toLowerCase()
+  return validate(id === "" ? rest : { ...rest, readCredential: id })
+}
+
+/** A rule from the add-rule form. Empty condition fields are left out. */
+export const parseRule = (form: {
+  readonly action: string
+  readonly repo: string
+  readonly mode: string
+  readonly conditions: Readonly<Record<string, string>>
+  readonly ownerListed: "any" | "listed" | "unlisted"
+}): Result.Result<Rule, string> => {
+  const when: Record<string, string | boolean> = {}
+  for (const [key, value] of Object.entries(form.conditions)) {
+    if (value.trim() !== "") when[key] = value.trim()
+  }
+  if (form.ownerListed !== "any") when["ownerListed"] = form.ownerListed === "listed"
+  const rule = {
+    action: form.action.trim(),
+    repo: form.repo.trim().toLowerCase(),
+    mode: form.mode,
+    ...(Object.keys(when).length === 0 ? {} : { when }),
+  }
+  return Result.mapError(Schema.decodeUnknownResult(Rule)(rule), (error) => error.message)
+}
+
+/** A bot and the exact command to always allow on one repo (persona-03 §4). */
+export interface BotCommand {
+  readonly repo: string
+  readonly bot: string
+  readonly command: string
+}
+
+/** The bot command an asked `bot.invoke` carries, when it names a repo, a bot and a command. */
+export const botCommandOf = (action: { readonly action: string; readonly targets: Targets }): BotCommand | undefined => {
+  const { repo, bot, command } = action.targets
+  return action.action === "bot.invoke" && repo !== undefined && bot !== undefined && command !== undefined
+    ? { repo, bot, command }
+    : undefined
+}
+
+/** The policy page's address with a draft rule that always allows `wanted`. */
+export const alwaysAllowHref = (wanted: BotCommand): string =>
+  `/policy?${new URLSearchParams({ repo: wanted.repo, bot: wanted.bot, command: wanted.command }).toString()}`
+
+/** The bot command a policy page address asks to always allow, if it names one. */
+export const botCommandFromSearch = (search: string): BotCommand | undefined => {
+  const params = new URLSearchParams(search)
+  const [repo, bot, command] = [params.get("repo"), params.get("bot"), params.get("command")]
+  return repo === null || bot === null || command === null ? undefined : { repo, bot, command }
+}
+
+/**
+ * The rule that always allows a bot command on a repo: `allow bot.invoke`
+ * naming the bot and the exact command, so the same bot with any other text
+ * still asks.
+ */
+export const botCommandRule = (wanted: BotCommand): Result.Result<Rule, string> =>
+  Result.mapError(
+    Schema.decodeUnknownResult(Rule)({
+      action: "bot.invoke",
+      repo: wanted.repo,
+      when: { bot: wanted.bot, command: wanted.command },
+      mode: "allow",
+    }),
+    (error) => error.message,
+  )

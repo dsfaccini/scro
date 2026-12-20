@@ -1,0 +1,98 @@
+# Builds the scro-proxy image and smoke-tests it.
+
+name: proxy Docker
+
+# Runs on a change to a file the image's binary is built from, or to this file:
+# the Go files of ./cmd/scro-proxy and its packages less their tests, the
+# vault page assets that internal/admin embeds, go.mod, the Dockerfile and
+# .dockerignore, and on one to scripts/check-release-build.sh, which a step
+# runs. When the image starts to read another file, or a step reads one, add
+# its path here in the same commit.
+on:
+  pull_request:
+    paths: &image
+      - .github/workflows/proxy-docker.yml
+      - proxy/Dockerfile
+      - proxy/.dockerignore
+      - proxy/go.mod
+      - proxy/cmd/**
+      - proxy/internal/**
+      - proxy/scripts/check-release-build.sh
+      - '!proxy/**/*_test.go'
+      - '!proxy/internal/admin/*.test.mjs'
+      - '!proxy/cmd/scro-proxy-testkit/**'
+  push:
+    branches: [main]
+    paths: *image
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proxy-docker-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: proxy
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the image
+        run: docker build --build-arg VERSION="$(git describe --always --dirty)" -t scro-proxy:ci .
+      # The image's own binary holds no review demo code, and its serve
+      # refuses each demo switch by name.
+      - name: The image's binary is a release build
+        run: |
+          docker create --name scro-proxy-binary scro-proxy:ci
+          docker cp scro-proxy-binary:/scro-proxy ./scro-proxy-image
+          docker rm scro-proxy-binary
+          scripts/check-release-build.sh ./scro-proxy-image
+      - name: Start the container
+        run: |
+          docker volume create proxy-data
+          docker run -d --name scro-proxy \
+            -v proxy-data:/data \
+            -e SCRO_PROXY_VAULT_ORIGIN=https://vault.example.com \
+            -e SCRO_PROXY_VAULT_PLAINTEXT=private-network \
+            -e SCRO_PROXY_FETCH_ADDR=:8082 \
+            -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:8081 -p 127.0.0.1:8082:8082 \
+            scro-proxy:ci
+      - name: Admin status answers on 8081
+        run: |
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8081/v1/status > status.json && break
+            sleep 1
+          done
+          cat status.json
+          grep -q '"vault":"uninitialized"' status.json
+          test "$(docker logs scro-proxy 2>&1 | grep -c '"setup_code":')" = 1
+      - name: Fetch answers 401 to an unauthenticated request from the host
+        run: |
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8082/v1/fetch)
+          echo "fetch answered $code"
+          test "$code" = 401
+      - name: Proxy answers 407 to an unauthenticated CONNECT
+        run: |
+          curl -fsS http://127.0.0.1:8081/v1/ca.pem -o ca.pem
+          # The proxy URL names a DNS host, as the setup lines do (D121).
+          echo "127.0.0.1 vault.example.com" | sudo tee -a /etc/hosts
+          code=$(curl -sS -o /dev/null -w '%{http_connect}' \
+            --proxy https://vault.example.com:8080 --proxy-cacert ca.pem \
+            https://api.github.com/ || true)
+          echo "CONNECT answered $code"
+          test "$code" = 407
+      - name: Local lock and clean shutdown
+        run: |
+          docker exec scro-proxy /scro-proxy lock
+          docker stop scro-proxy
+          test "$(docker inspect -f '{{.State.ExitCode}}' scro-proxy)" = 0
+          docker run --rm -v proxy-data:/data scro-proxy:ci audit verify
+      - name: Container log
+        if: always()
+        run: docker logs scro-proxy 2>&1 || true

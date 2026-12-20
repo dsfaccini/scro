@@ -1,0 +1,385 @@
+// Synthetic fixture catalog for the detached R21 browser preview.
+// All origins (.invalid), identifiers, timestamps, labels and comparison
+// numbers are inert synthetic values only. No live routes, cookies, keys,
+// challenges, proofs or credentials are referenced or stored.
+
+export const SYNTHETIC_ENV = Object.freeze({
+  vaultHost: "vault.fixture.invalid",
+  gateHost: "gate.fixture.invalid",
+  clockIso: "2026-12-14T00:00:00Z",
+  attemptStartedLabel: "Dec 14, 00:00 UTC",
+  numberExpiresLabel: "00:05 UTC",
+  recoveryEligibleLabel: "Dec 15, 00:00 UTC",
+  attemptExpiresLabel: "Dec 22, 00:00 UTC",
+  cooldownEndsLabel: "Dec 15, 00:00 UTC",
+  // Comparison number appears ONLY on the initiating new device's Vault view.
+  comparisonNumber: "482917",
+  comparisonNumberDisplay: "482 917",
+  refreshedNumber: "739104",
+  refreshedNumberDisplay: "739 104",
+  newDeviceLabel: "Firefox on Linux",
+  knownDeviceLabel: "Safari on Mac",
+  pairedAppLabel: "scro app on iPhone",
+  primaryPasskeyName: "Daily Passkey",
+  recoveryPasskeyName: "Recovery Key",
+  savedApprovalId: "apr_FixtureApproval1",
+  savedApprovalAction: "label.manage",
+  savedApprovalTarget: "acme/web#412",
+  savedApprovalAgent: "ci-runner",
+  sensitiveBodyMarker: "FIXTURE_SENSITIVE_PR_BODY_NEVER_SIGNED_OUT",
+});
+
+export const SYNTHETIC_DEVICES = Object.freeze([
+  {
+    id: "dev-browser-known",
+    label: "Safari on Mac",
+    kind: "browser",
+    canSignIn: true,
+    getsNotices: true,
+    current: true,
+    enrolledAt: "Dec 12, 00:00 UTC",
+    enrolledBy: "Daily Passkey",
+  },
+  {
+    id: "dev-ios-known",
+    label: "scro app on iPhone",
+    kind: "ios",
+    canSignIn: true,
+    getsNotices: true,
+    current: false,
+    enrolledAt: "Dec 12, 00:15 UTC",
+    enrolledBy: "Fixture iPhone App",
+  },
+  {
+    id: "dev-browser-notices-only",
+    label: "Chrome on Linux",
+    kind: "browser",
+    canSignIn: false,
+    getsNotices: true,
+    current: false,
+    enrolledAt: null,
+    enrolledBy: null,
+  },
+]);
+
+/**
+ * Detached preview scenarios covering the Design-review capture list and R21
+ * edge cases across both Vault and Gate visual surfaces.
+ *
+ * Each entry pins:
+ * - id: stable fixture ID for URL (?scenario=<id>) and screenshot naming
+ * - surface: "vault" (signing-sheet canvas) | "gate" (workspace canvas)
+ * - flowKey: key in previewFlows (flows.mjs)
+ * - state: initial legal state in that flow
+ * - title: human-readable scenario label for the detached gallery switcher
+ * - designCapture: true when required in the 390 px Design-review packet
+ * - forbiddenText: strings that MUST NOT appear anywhere in rendered markup
+ * - data: pure synthetic display payload for views.mjs
+ */
+export const PREVIEW_SCENARIOS = Object.freeze([
+  {
+    id: "vault-first-setup-enroll",
+    surface: "vault",
+    flowKey: "firstSetup",
+    state: "ready",
+    title: "Vault: First setup & first known device",
+    designCapture: true,
+    forbiddenText: [SYNTHETIC_ENV.comparisonNumber, SYNTHETIC_ENV.sensitiveBodyMarker],
+    data: {
+      setupMode: "self-hosted",
+      passkeyName: SYNTHETIC_ENV.primaryPasskeyName,
+      codeHint: "26-character setup code from scro-host setup-code",
+      deviceLabel: SYNTHETIC_ENV.knownDeviceLabel,
+    },
+  },
+  {
+    id: "vault-first-setup-interrupted",
+    surface: "vault",
+    flowKey: "firstSetup",
+    state: "interrupted",
+    title: "Vault: First setup interrupted",
+    designCapture: false,
+    forbiddenText: [SYNTHETIC_ENV.comparisonNumber, SYNTHETIC_ENV.sensitiveBodyMarker],
+    data: {
+      setupMode: "hosted-claim",
+      passkeyName: SYNTHETIC_ENV.primaryPasskeyName,
+      deviceLabel: SYNTHETIC_ENV.knownDeviceLabel,
+      reason: "Setup did not finish before the page reloaded. Protected access stays closed until authorized setup completes.",
+    },
+  },
+  {
+    id: "vault-new-device-waiting",
+    surface: "vault",
+    flowKey: "newDevicePending",
+    state: "waiting",
+    title: "Vault: New device waiting (6-digit number)",
+    designCapture: true,
+    forbiddenText: [SYNTHETIC_ENV.sensitiveBodyMarker, SYNTHETIC_ENV.savedApprovalId, SYNTHETIC_ENV.savedApprovalTarget],
+    data: {
+      comparisonNumber: SYNTHETIC_ENV.comparisonNumber,
+      comparisonNumberDisplay: SYNTHETIC_ENV.comparisonNumberDisplay,
+      numberExpiresLabel: SYNTHETIC_ENV.numberExpiresLabel,
+      recoveryEligibleLabel: SYNTHETIC_ENV.recoveryEligibleLabel,
+      recoveryPasskeyAvailable: true,
+      noSecurityDestinations: false,
+      deviceLabel: SYNTHETIC_ENV.newDeviceLabel,
+      savedApprovalId: SYNTHETIC_ENV.savedApprovalId,
+    },
+  },
+  {
+    id: "vault-new-device-no-destinations",
+    surface: "vault",
+    flowKey: "newDevicePending",
+    state: "waiting",
+    title: "Vault: Waiting with no security destination warning",
+    designCapture: false,
+    forbiddenText: [SYNTHETIC_ENV.sensitiveBodyMarker],
+    data: {
+      comparisonNumber: SYNTHETIC_ENV.comparisonNumber,
+      comparisonNumberDisplay: SYNTHETIC_ENV.comparisonNumberDisplay,
+      numberExpiresLabel: SYNTHETIC_ENV.numberExpiresLabel,
+      recoveryEligibleLabel: SYNTHETIC_ENV.recoveryEligibleLabel,
+      recoveryPasskeyAvailable: true,
+      noSecurityDestinations: true,
+      deviceLabel: SYNTHETIC_ENV.newDeviceLabel,
+      savedApprovalId: null,
+    },
+  },
+  {
+    id: "vault-new-device-number-expired",
+    surface: "vault",
+    flowKey: "newDevicePending",
+    state: "numberExpired",
+    title: "Vault: Comparison number expired (clock preserved)",
+    designCapture: false,
+    forbiddenText: [SYNTHETIC_ENV.comparisonNumber, SYNTHETIC_ENV.comparisonNumberDisplay, SYNTHETIC_ENV.sensitiveBodyMarker],
+    data: {
+      recoveryEligibleLabel: SYNTHETIC_ENV.recoveryEligibleLabel,
+      recoveryPasskeyAvailable: true,
+      deviceLabel: SYNTHETIC_ENV.newDeviceLabel,
+    },
+  },
+  {
+    id: "vault-new-device-match-exhausted",
+    surface: "vault",
+    flowKey: "newDevicePending",
+    state: "matchExhausted",
+    title: "Vault: Fifth mismatch ended matching (recovery intact)",
+    designCapture: true,
+    forbiddenText: [SYNTHETIC_ENV.comparisonNumber, SYNTHETIC_ENV.comparisonNumberDisplay, SYNTHETIC_ENV.sensitiveBodyMarker],
+    data: {
+      recoveryEligibleLabel: SYNTHETIC_ENV.recoveryEligibleLabel,
+      attemptExpiresLabel: SYNTHETIC_ENV.attemptExpiresLabel,
+      recoveryPasskeyAvailable: true,
+      deviceLabel: SYNTHETIC_ENV.newDeviceLabel,
+    },
+  },
+  {
+    id: "vault-new-device-recovery-locked",
+    surface: "vault",
+    flowKey: "newDevicePending",
+    state: "recoveryLocked",
+    title: "Vault: Delayed locked recovery (after 24 h)",
+    designCapture: true,
+    forbiddenText: [SYNTHETIC_ENV.comparisonNumber, SYNTHETIC_ENV.comparisonNumberDisplay, SYNTHETIC_ENV.sensitiveBodyMarker],
+    data: {
+      recoveryPasskeyName: SYNTHETIC_ENV.recoveryPasskeyName,
+      attemptExpiresLabel: SYNTHETIC_ENV.attemptExpiresLabel,
+      vaultLocked: true,
+      deviceLabel: SYNTHETIC_ENV.newDeviceLabel,
+    },
+  },
+  {
+    id: "vault-new-device-confirmed-claim",
+    surface: "vault",
+    flowKey: "newDevicePending",
+    state: "confirmedClaim",
+    title: "Vault: Confirmed, ready to claim once",
+    designCapture: false,
+    forbiddenText: [SYNTHETIC_ENV.comparisonNumber, SYNTHETIC_ENV.comparisonNumberDisplay, SYNTHETIC_ENV.sensitiveBodyMarker],
+    data: {
+      confirmedByLabel: SYNTHETIC_ENV.knownDeviceLabel,
+      savedReturnLabel: `Approval ${SYNTHETIC_ENV.savedApprovalId}`,
+    },
+  },
+  {
+    id: "vault-new-device-expired",
+    surface: "vault",
+    flowKey: "newDevicePending",
+    state: "expired",
+    title: "Vault: Pending sign-in expired",
+    designCapture: true,
+    forbiddenText: [SYNTHETIC_ENV.comparisonNumber, SYNTHETIC_ENV.comparisonNumberDisplay, SYNTHETIC_ENV.sensitiveBodyMarker],
+    data: {
+      endedLabel: SYNTHETIC_ENV.attemptExpiresLabel,
+    },
+  },
+  {
+    id: "vault-new-device-blocked",
+    surface: "vault",
+    flowKey: "newDevicePending",
+    state: "blocked",
+    title: "Vault: Sign-in blocked (stopped elsewhere)",
+    designCapture: false,
+    forbiddenText: [SYNTHETIC_ENV.comparisonNumber, SYNTHETIC_ENV.comparisonNumberDisplay, SYNTHETIC_ENV.sensitiveBodyMarker],
+    data: {
+      cooldownEndsLabel: SYNTHETIC_ENV.cooldownEndsLabel,
+    },
+  },
+  {
+    id: "vault-new-device-storage-lost",
+    surface: "vault",
+    flowKey: "newDevicePending",
+    state: "storageLost",
+    title: "Vault: Installation key lost / restored profile",
+    designCapture: false,
+    forbiddenText: [SYNTHETIC_ENV.comparisonNumber, SYNTHETIC_ENV.comparisonNumberDisplay, SYNTHETIC_ENV.sensitiveBodyMarker],
+    data: {
+      deviceLabel: SYNTHETIC_ENV.newDeviceLabel,
+    },
+  },
+  {
+    id: "vault-known-device-matching",
+    surface: "vault",
+    flowKey: "knownDeviceMatch",
+    state: "reviewing",
+    title: "Vault: Known device number matching",
+    designCapture: true,
+    forbiddenText: [SYNTHETIC_ENV.comparisonNumber, SYNTHETIC_ENV.comparisonNumberDisplay, SYNTHETIC_ENV.sensitiveBodyMarker],
+    data: {
+      expectedNumber: SYNTHETIC_ENV.comparisonNumber,
+      attemptTimeLabel: SYNTHETIC_ENV.attemptStartedLabel,
+      requestingDeviceLabel: SYNTHETIC_ENV.newDeviceLabel,
+      attemptsUsed: 0,
+      maxAttempts: 5,
+      recoveryEligibleLabel: SYNTHETIC_ENV.recoveryEligibleLabel,
+      recoveryPasskeyAvailable: true,
+      enteredNumber: "",
+    },
+  },
+  {
+    id: "vault-known-device-mismatch",
+    surface: "vault",
+    flowKey: "knownDeviceMatch",
+    state: "mismatch",
+    title: "Vault: Known device wrong number (retries left)",
+    designCapture: false,
+    forbiddenText: [SYNTHETIC_ENV.comparisonNumber, SYNTHETIC_ENV.comparisonNumberDisplay, SYNTHETIC_ENV.sensitiveBodyMarker],
+    data: {
+      expectedNumber: SYNTHETIC_ENV.comparisonNumber,
+      attemptTimeLabel: SYNTHETIC_ENV.attemptStartedLabel,
+      requestingDeviceLabel: SYNTHETIC_ENV.newDeviceLabel,
+      attemptsUsed: 2,
+      maxAttempts: 5,
+      recoveryEligibleLabel: SYNTHETIC_ENV.recoveryEligibleLabel,
+      recoveryPasskeyAvailable: true,
+      enteredNumber: "111222",
+      errorMessage: "That number does not match. 3 tries left.",
+    },
+  },
+  {
+    id: "vault-known-device-exhausted",
+    surface: "vault",
+    flowKey: "knownDeviceMatch",
+    state: "matchExhausted",
+    title: "Vault: Known device 5th mismatch exhausted",
+    designCapture: true,
+    forbiddenText: [SYNTHETIC_ENV.comparisonNumber, SYNTHETIC_ENV.comparisonNumberDisplay, SYNTHETIC_ENV.sensitiveBodyMarker],
+    data: {
+      attemptTimeLabel: SYNTHETIC_ENV.attemptStartedLabel,
+      requestingDeviceLabel: SYNTHETIC_ENV.newDeviceLabel,
+      attemptsUsed: 5,
+      maxAttempts: 5,
+      recoveryEligibleLabel: SYNTHETIC_ENV.recoveryEligibleLabel,
+      recoveryPasskeyAvailable: true,
+    },
+  },
+  {
+    id: "vault-known-device-stopped",
+    surface: "vault",
+    flowKey: "knownDeviceMatch",
+    state: "stopped",
+    title: "Vault: Defensive stop outcome (This wasn't me)",
+    designCapture: true,
+    forbiddenText: [SYNTHETIC_ENV.comparisonNumber, SYNTHETIC_ENV.comparisonNumberDisplay, SYNTHETIC_ENV.sensitiveBodyMarker],
+    data: {
+      attemptTimeLabel: SYNTHETIC_ENV.attemptStartedLabel,
+      requestingDeviceLabel: SYNTHETIC_ENV.newDeviceLabel,
+      cooldownEndsLabel: SYNTHETIC_ENV.cooldownEndsLabel,
+    },
+  },
+  {
+    id: "gate-pending-signin",
+    surface: "gate",
+    flowKey: "gateDeviceSession",
+    state: "pendingSignIn",
+    title: "Gate: Pending sign-in hand-off",
+    designCapture: true,
+    forbiddenText: [
+      SYNTHETIC_ENV.comparisonNumber,
+      SYNTHETIC_ENV.comparisonNumberDisplay,
+      SYNTHETIC_ENV.sensitiveBodyMarker,
+      SYNTHETIC_ENV.savedApprovalTarget,
+      SYNTHETIC_ENV.savedApprovalId,
+    ],
+    data: {
+      fromApproval: true,
+      savedApprovalId: SYNTHETIC_ENV.savedApprovalId,
+      vaultHost: SYNTHETIC_ENV.vaultHost,
+    },
+  },
+  {
+    id: "gate-approval-resumed",
+    surface: "gate",
+    flowKey: "gateDeviceSession",
+    state: "resumedApproval",
+    title: "Gate: Exact saved approval resumed",
+    designCapture: true,
+    forbiddenText: [SYNTHETIC_ENV.comparisonNumber, SYNTHETIC_ENV.comparisonNumberDisplay],
+    data: {
+      approvalId: SYNTHETIC_ENV.savedApprovalId,
+      action: SYNTHETIC_ENV.savedApprovalAction,
+      target: SYNTHETIC_ENV.savedApprovalTarget,
+      agent: SYNTHETIC_ENV.savedApprovalAgent,
+      waiting: true,
+      resumedNote: "Device confirmed. Continue reviewing this request.",
+    },
+  },
+  {
+    id: "gate-scoped-deny",
+    surface: "gate",
+    flowKey: "gateDeviceSession",
+    state: "scopedDeny",
+    title: "Gate: Pending device scoped Deny",
+    designCapture: false,
+    forbiddenText: [
+      SYNTHETIC_ENV.comparisonNumber,
+      SYNTHETIC_ENV.comparisonNumberDisplay,
+      SYNTHETIC_ENV.sensitiveBodyMarker,
+      SYNTHETIC_ENV.savedApprovalTarget,
+    ],
+    data: {
+      approvalId: SYNTHETIC_ENV.savedApprovalId,
+    },
+  },
+  {
+    id: "gate-devices-list",
+    surface: "gate",
+    flowKey: "gateDeviceSession",
+    state: "deviceList",
+    title: "Gate: Known devices & Forget device",
+    designCapture: false,
+    forbiddenText: [SYNTHETIC_ENV.comparisonNumber, SYNTHETIC_ENV.comparisonNumberDisplay, SYNTHETIC_ENV.sensitiveBodyMarker],
+    data: {
+      devices: SYNTHETIC_DEVICES,
+    },
+  },
+]);
+
+export const SCENARIO_BY_ID = Object.freeze(
+  Object.fromEntries(PREVIEW_SCENARIOS.map((s) => [s.id, s])),
+);
+
+export const DESIGN_CAPTURE_IDS = Object.freeze(
+  PREVIEW_SCENARIOS.filter((s) => s.designCapture).map((s) => s.id),
+);

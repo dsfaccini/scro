@@ -1,0 +1,12 @@
+{
+  "comment": "The sealed notice of docs/design/push-relay.md §3: plaintext sealed to device_key with HPKE mode base, DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-256-GCM, info as its UTF-8 bytes and no aad, from the fixed ephemeral key. Binary values are base64url without padding: each *_sk a 32-byte private scalar, each *_key a 65-byte uncompressed public key, sealed_notice enc ‖ ciphertext. gate/apps/web/src/server/notify/push-relay.test.ts seals it; the scro app's tests open it with device_sk.",
+  "notice_hpke": {
+    "device_sk": "fXt-0RPfpKwpW_zYzrsFm2maLH4GMLWYjCm1AI1FMQI",
+    "device_key": "BDo6c-2UqGvDO1fB3BNElkE4fxpNU9d-_pgCFHnVrvaAItsHmFBoIi9ZlS58kuZQNKJxzrTvnaPSOMkQzvfa3xY",
+    "ephemeral_sk": "cSxF5raeXML20I0hFwYHyIgFdg01-nN87vseWdKMlyQ",
+    "ephemeral_key": "BBLCF6R8Ux_HdT1VzB71Jr8rW5SY6StjM6RKbMDOyUK-fE3VnNLzUgYlnoxoHbCHoZf6xjoP41hIPucUojEYyqI",
+    "info": "scro notice v1",
+    "plaintext": "{\"title\":\"scro: approval needed\",\"body\":\"Merge a pull request: pr.merge octo/hello#12 base main\",\"url\":\"https://scro.example.com/approvals/apr_Q2xV9kLm3pRt5wYh\",\"waits\":[\"approval:apr_Q2xV9kLm3pRt5wYh\"],\"waiting\":{\"count\":2,\"ids\":[\"approval:apr_Q2xV9kLm3pRt5wYh\",\"proposal:Rk3dT0qWm9xYc2Lb8nVf1A\"],\"unread\":[],\"partial\":false}}",
+    "sealed_notice": "BBLCF6R8Ux_HdT1VzB71Jr8rW5SY6StjM6RKbMDOyUK-fE3VnNLzUgYlnoxoHbCHoZf6xjoP41hIPucUojEYyqImGge34FzuMF_wlb68TUAYb1pxo9_1rVvVdehJiUukXhm0cLe9eCSDUuKVA4EiH1wIkZWd7GMTY04aHXJUXNdmtQibnpiHXS956lmmyUIZkawwYmSdcBjmoFgoEifmj0YFCtX2tEPaRlpKXXf_R08y4MzLKhxw__kScri3W2X8LFIDDydXXp1XbgBP4ZqrxV_9YvE79eCGKzBhtYtgItfzCFgKY25BXneKHnJWZ3G1cQvjISrw8WCRzZCgkfXNBPhS3sZM0t-eg4xBYnMgda9VvbiGaKA4H2SNQkoEFZdWsTWZAwK8g7TOH6Ho0845arGezi4KBy52AXCIB9VbNcdqqdf96sC00W72Xu7lOp-qd0grxSUWLIhZ_slyCUaQ6UceggAeoXXZwLyRJckWWw-JfzrzMqU6tl4GCUOxtUMGcQ3icFeHil3ayv89Wsrhgd0wDBQ40wXZ"
+  }
+}

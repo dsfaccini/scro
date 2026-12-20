@@ -1,0 +1,1977 @@
+import { Console, Effect, FileSystem, Option, Ref, Result, Runtime, Schema } from "effect"
+import { Argument, CliConfig, Command, Flag, GlobalFlag, Param, Prompt, TerminalCapabilities } from "effect/cli"
+import { type AgentApproval, conditionTokens, editGuide } from "@scro/core/github"
+import packageJson from "../package.json" with { type: "json" }
+import { type ClientError, isUpdateNotice, outage } from "./client"
+import { doctorLines, doctorPlaces, runDoctor, serviceLines } from "./doctor"
+import { checkForwarderService, findForwardedCapabilityTokens, ForwarderSystem, runForwarderInProcess, setupForwarder } from "./forwarder/setup"
+import { checkGatewayServices, runGatewayInProcess, setupGateway } from "./gateway/setup"
+import {
+  formatActions,
+  formatActionsTable,
+  formatApproval,
+  formatApprovals,
+  formatApprovalsTable,
+  formatCan,
+  formatGateActions,
+  formatGateActionsTable,
+  formatGatePolicy,
+  formatKeyList,
+  formatKeyListTable,
+  formatPolicy,
+  formatProposalCreated,
+  formatProposals,
+  formatProposalsTable,
+  formatUnfreezeRequested,
+  formatWhoami,
+} from "./format"
+import { type AskError } from "./intake/ask"
+import { runImport } from "./intake/flow"
+import { sourceIds } from "./intake/sources"
+import { addKeyWithEnvFile, askAgents, type CustomOffer, noTokenText, replaceKey } from "./keys/add-key"
+import { addKeyPresets } from "./keys/preset-names"
+import { locationPattern } from "./keys/google-root"
+import { releaseKey } from "./keys/release-key"
+import { KeyInput } from "./keys/key-input"
+import { maxRequestWaitMillis, requestCredentials, requestKey } from "./keys/request-key"
+import { requestNames } from "./keys/request-names"
+import { setupEnvInProcess } from "./keys/setup-env"
+import { connectFromPrompt, setupDoneLines } from "./keys/setup-proxy"
+import { type Injection, parseInjection, parseRule } from "./keys/wire"
+import { mcpServer } from "./mcp"
+import { proxyFromEnvFile, runWithEnvFile, withEnvFileLoaded } from "./run"
+import type { AgentMachine } from "./intake/source"
+import { setupAwsConfig } from "./setup/aws-config"
+import { preflightAwsShimDir, scopeAwsShimLines, scopeAwsShimRefusal, setupAwsShim } from "./shims/aws"
+import { setupCloudflareShim } from "./shims/cloudflare"
+import { setupE2bShim } from "./shims/e2b"
+import { preflightGcloudShimDir, scopeGcloudShimLines, scopeGcloudShimRefusal, setupGcloudShim } from "./shims/gcloud"
+import { setupGhShim } from "./shims/gh"
+import { setupHcloudShim } from "./shims/hcloud"
+import type { ManageShimOutcome, ShimChoice } from "./shims/managed-shim"
+import { setupGcloudConfig } from "./setup/gcloud-config"
+import { cloudflarePageSteps, cloudflareTokenPage, cloudflareTokenUrl, parsePermissions } from "./setup/cloudflare-token"
+import { githubTokenUrl } from "./setup/github-token"
+import { mintRequest, mintRequestLines } from "./setup/mint-request"
+import { checkSkills, setupSkill, skillBody, skillLines } from "./setup/skill"
+import {
+  canAction,
+  canRequest,
+  getGatePolicy,
+  getPolicy,
+  isGitHubGate,
+  listActions,
+  listApprovals,
+  listGateActions,
+  listKeys,
+  listProposals,
+  parseDuration,
+  propose,
+  proposeToGate,
+  requestUnfreeze,
+  type TargetOption,
+  targetOptions,
+  UsageError,
+  waitForApproval,
+  waitForScro,
+  whoamiWithToken,
+  withdrawApproval,
+} from "./operations"
+import { escapeLines, escapeTerminal, shellArg, terminalJson } from "./terminal"
+import { askCommand, pickCommand, Question } from "./wizard"
+
+export const version = packageJson.version
+
+export const Json = GlobalFlag.Setting("json")({
+  flag: Flag.Boolean("json").pipe(Flag.withDescription("Print the reply as JSON"), Flag.withDefault(false)),
+})
+
+export const Table = GlobalFlag.Setting("table")({
+  flag: Flag.Boolean("table").pipe(
+    Flag.withDescription("Print list replies as a table (key list, approval list, policy actions, policy proposals)"),
+    Flag.withDefault(false),
+  ),
+})
+
+/** Ends the process with `code` after the command printed what it had to say. */
+export class ExitCode extends Schema.TaggedError<ExitCode>()("ExitCode", { code: Schema.Int }) {
+  override readonly [Runtime.errorExitCode] = this.code
+  override readonly [Runtime.errorReported] = false
+}
+
+/** Exit codes of `scro can`; any error is 1. */
+export const canExitCodes = { allow: 0, ask: 2, deny: 3 } as const
+
+/** Exit code of `scro doctor` when it finds a bypass; 0 when it finds none, notes or not. */
+export const doctorFoundExitCode = 2
+
+/**
+ * Exit codes of `scro wait`, in the same sense: go ahead, still waiting,
+ * stop; and `restart`, an approval scro ended because it restarted before
+ * the person decided, which the agent sends again.
+ */
+export const waitExitCodes = { approved: 0, consumed: 0, pending: 2, denied: 3, expired: 3, withdrawn: 3, restart: 4 } as const
+
+/** The exit code of `scro wait` for `approval`. */
+export const waitExitCode = (approval: AgentApproval): number =>
+  approval.status === "expired" && approval.expiredBy === "restart" ? waitExitCodes.restart : waitExitCodes[approval.status]
+
+const printLines = (lines: ReadonlyArray<string>) => Effect.forEach(lines, (line) => Console.log(line), { discard: true })
+
+const validateOutputFlags = (supportsTable = false) =>
+  Effect.gen(function* () {
+    const asJson = yield* Json
+    const asTable = yield* Table
+    if (asJson && asTable) {
+      return yield* new UsageError({ message: "--json and --table cannot be used together" })
+    }
+    if (asTable && !supportsTable) {
+      return yield* new UsageError({
+        message: "--table is for list replies: scro key list, scro approval list, scro policy actions, and scro policy proposals",
+      })
+    }
+    return { asJson, asTable }
+  })
+
+const output = <A>(
+  value: A,
+  plain: (value: A) => ReadonlyArray<string>,
+  table?: (value: A) => ReadonlyArray<string>,
+) =>
+  Effect.gen(function* () {
+    const { asJson, asTable } = yield* validateOutputFlags(table !== undefined)
+    if (asTable && table !== undefined) {
+      yield* printLines(table(value))
+      return
+    }
+    if (asJson) yield* Console.log(terminalJson(value))
+    else yield* printLines(plain(value))
+  })
+
+const fail = (message: string) =>
+  Effect.forEach(escapeLines(/^scro\b/.test(message) ? message : `scro: ${message}`), (line) => Console.error(line), {
+    discard: true,
+  }).pipe(
+    Effect.andThen(Effect.fail(new ExitCode({ code: 1 }))),
+  )
+
+/** Prints a failed call to stderr, escaped, and exits 1. */
+const reported = <A, R>(effect: Effect.Effect<A, ClientError | UsageError | AskError | ExitCode, R>) =>
+  effect.pipe(
+    Effect.catchTags({
+      ClientError: (error) => fail(error.message),
+      UsageError: (error) => fail(error.message),
+      AskError: (error) => fail(error.message),
+    }),
+  )
+
+/** Exits with the code of a command that printed its own outcome. */
+const exited = <E, R>(effect: Effect.Effect<number, E, R>) =>
+  Effect.flatMap(effect, (code) => (code === 0 ? Effect.void : Effect.fail(new ExitCode({ code }))))
+
+const readFile = (path: string) =>
+  FileSystem.FileSystem.use((fs) => fs.readFile(path)).pipe(
+    Effect.mapError(() => new UsageError({ message: `Cannot read ${path}` })),
+  )
+
+const whoamiCommand = Command.make("whoami", {}, () =>
+  reported(Effect.flatMap(whoamiWithToken, (me) => output(me, formatWhoami))),
+).pipe(Command.withDescription("Show the machine name, token credentials, GitHub lookup credentials and policy version in force"))
+
+/** The gate whose policy a policy command reads or changes; without it, GitHub's. */
+const gateFlag = Flag.String("gate").pipe(
+  Flag.withDescription("The gate: github, the default, aws, gcp, cloudflare, railway, fly or hetzner"),
+  Flag.optional,
+)
+
+const makeActionsCommand = <const Name extends string>(name: Name) =>
+  Command.make(name, { gate: gateFlag }, ({ gate }) =>
+    reported(
+      Option.match(Option.filter(gate, (g) => !isGitHubGate(g)), {
+        onNone: () => Effect.flatMap(listActions, (reply) => output(reply, formatActions, formatActionsTable)),
+        onSome: (g) => Effect.flatMap(listGateActions(g), (reply) => output(reply, formatGateActions, formatGateActionsTable)),
+      }),
+    ),
+  ).pipe(
+    Command.withDescription(
+      "List a gate's actions, GitHub's without --gate, and one example of each edit kind with --json. GitHub's give each action's mode under the policy in force; another gate's rules set it, which scro policy show --gate prints.",
+    ),
+  )
+
+const policyActionsCommand = makeActionsCommand("actions")
+const actionsCommand = makeActionsCommand("actions").pipe(Command.unlisted)
+
+const policyShowCommand = Command.make("show", { gate: gateFlag }, ({ gate }) =>
+  reported(
+    Option.match(Option.filter(gate, (g) => !isGitHubGate(g)), {
+      onNone: () => Effect.flatMap(getPolicy, (reply) => output(reply, formatPolicy)),
+      onSome: (g) => Effect.flatMap(getGatePolicy(g), (reply) => output(reply, formatGatePolicy)),
+    }),
+  ),
+).pipe(
+  Command.withDescription(
+    "Show a gate's policy in force, GitHub's without --gate, read-only, with the loophole warnings the person sees beside its rules: what a rule lets leak outside scro, and a narrower alternative you can propose",
+  ),
+)
+
+const targetFlag = (key: TargetOption) =>
+  Flag.String(key).pipe(Flag.withDescription(`The ${key} the action acts on`), Flag.optional)
+
+const makeCheckCommand = <const Name extends string>(name: Name) =>
+  Command.make(
+    name,
+    {
+      first: Argument.String("action").pipe(
+        Argument.withDescription(
+          "An action such as pr.merge (write.other:<operationId> for the rest); with --request, the HTTP method",
+        ),
+      ),
+      second: Argument.String("target").pipe(
+        Argument.withDescription("owner/repo, owner/repo#number or owner; with --request, the GitHub URL"),
+        Argument.optional,
+      ),
+      request: Flag.Boolean("request").pipe(
+        Flag.withDescription("Ask about a raw HTTP request: scro policy check --request PUT https://api.github.com/…"),
+        Flag.withDefault(false),
+      ),
+      body: Flag.String("body").pipe(Flag.withDescription("With --request: a file holding the request body"), Flag.optional),
+      contentType: Flag.String("content-type").pipe(
+        Flag.withDescription("With --request: the body's content type (default application/json)"),
+        Flag.optional,
+      ),
+      base: targetFlag("base"),
+      branch: targetFlag("branch"),
+      tag: targetFlag("tag"),
+      ref: targetFlag("ref"),
+      label: targetFlag("label"),
+      environment: targetFlag("environment"),
+      workflow: targetFlag("workflow"),
+      context: targetFlag("context"),
+      secret: targetFlag("secret"),
+      variable: targetFlag("variable"),
+      bot: targetFlag("bot"),
+      command: targetFlag("command"),
+    },
+    (input) =>
+      reported(
+        Effect.gen(function* () {
+          const target = Option.getOrUndefined(input.second)
+          const answer = input.request
+            ? yield* Effect.gen(function* () {
+                if (target === undefined) return yield* new UsageError({ message: "--request needs a method and a URL" })
+                const body = Option.isSome(input.body) ? yield* readFile(input.body.value) : undefined
+                return yield* canRequest({
+                  method: input.first,
+                  url: target,
+                  body,
+                  contentType: Option.getOrUndefined(input.contentType),
+                })
+              })
+            : yield* canAction({
+                action: input.first,
+                target,
+                options: Object.fromEntries(
+                  targetOptions.flatMap((key) => {
+                    const value = input[key]
+                    return Option.isSome(value) ? [[key, value.value]] : []
+                  }),
+                ),
+              })
+          yield* output(answer, formatCan)
+          if (answer.mode !== "allow") return yield* new ExitCode({ code: canExitCodes[answer.mode] })
+        }),
+      ),
+  ).pipe(
+    Command.withDescription(
+      "Dry run: would scro allow this now, ask the person, or deny it? Creates no approval. Exit 0 allow, 2 ask, 3 deny, 1 error.",
+    ),
+    Command.withExamples([
+      { command: "scro policy check pr.merge acme/web#12", description: "Would a merge of PR 12 need approval?" },
+      { command: "scro policy check git.push acme/web --branch main", description: "May the agent push to main?" },
+      {
+        command: "scro policy check --request PUT https://api.github.com/repos/acme/web/pulls/12/merge --body merge.json",
+        description: "Classify a raw request the way the authorizer would",
+      },
+    ]),
+  )
+
+const policyCheckCommand = makeCheckCommand("check")
+const canCommand = makeCheckCommand("can").pipe(Command.unlisted)
+
+const makeProposeCommand = <const Name extends string>(name: Name) =>
+  Command.make(
+    name,
+    {
+      edits: Argument.String("edits.json").pipe(
+        Argument.withDescription(
+          "A JSON file holding an array of 1 to 50 edits, applied in order to the policy in force. Each example below is one edit.",
+        ),
+      ),
+      reason: Flag.String("reason").pipe(Flag.withDescription("Why the person should accept the change")),
+      gate: gateFlag,
+    },
+    ({ edits, reason, gate }) =>
+      reported(
+        Effect.gen(function* () {
+          const text = new TextDecoder().decode(yield* readFile(edits))
+          const parsed = yield* Effect.try({
+            try: (): unknown => JSON.parse(text),
+            catch: () => new UsageError({ message: `${edits} is not JSON` }),
+          })
+          const created = yield* Option.match(Option.filter(gate, (g) => !isGitHubGate(g)), {
+            onNone: () => propose(parsed, reason),
+            onSome: (g) => proposeToGate(g, parsed, reason),
+          })
+          yield* output(created, formatProposalCreated)
+        }),
+      ),
+  ).pipe(
+    Command.withDescription(
+      [
+        "Propose a change to a gate's policy, GitHub's without --gate. Nothing changes until the person reviews and signs it on their approver device.",
+        "Read the policy first (scro policy show --json, with the same --gate): RemoveRule and RemoveChatopsCommand name an entry exactly as it prints.",
+        "scro policy actions --json lists each action's conditions and built-in grant cap; with --gate, one example of each edit kind of that gate. The examples below are GitHub's.",
+        `Condition values that are not patterns: ${conditionTokens.map((t) => `${t.token} (${t.conditions.join(", ")}: ${t.meaning})`).join("; ")}.`,
+        "Propose the narrowest edit that unblocks the work.",
+        "To narrow a rule scro policy show lists a loophole warning for, remove it and add the narrower rule the warning names, with the values the person picks.",
+      ].join(" "),
+    ),
+    Command.withExamples([
+      ...editGuide.map((guide) => ({ command: JSON.stringify(guide.example), description: `${guide.kind}: ${guide.summary}` })),
+      {
+        command: 'scro policy propose edits.json --reason "Let laptop-claude manage the labels on acme/web"',
+        description: "Propose the edits in edits.json; it prints the page where the person reviews and signs them",
+      },
+    ]),
+  )
+
+const policyProposeCommand = makeProposeCommand("propose")
+const proposeCommand = makeProposeCommand("propose").pipe(Command.unlisted)
+
+const makeProposalsCommand = <const Name extends string>(name: Name) =>
+  Command.make(name, {}, () =>
+    reported(Effect.flatMap(listProposals, (reply) => output(reply, formatProposals, formatProposalsTable))),
+  ).pipe(Command.withDescription("List this agent's proposals and their state"))
+
+const policyProposalsCommand = makeProposalsCommand("proposals")
+const proposalsCommand = makeProposalsCommand("proposals").pipe(Command.unlisted)
+
+const policyCommand = Command.make("policy", {}, () =>
+  reported(Effect.flatMap(getPolicy, (reply) => output(reply, formatPolicy))),
+).pipe(
+  Command.withDescription(
+    "Inspect and propose policy changes: show prints the policy in force, actions lists the actions, check runs a dry run, propose proposes edits, proposals lists your proposals to every policy. show, actions and propose take --gate, GitHub's without it; check asks about GitHub only.",
+  ),
+  Command.withSubcommands([
+    policyShowCommand,
+    policyActionsCommand,
+    policyCheckCommand,
+    policyProposeCommand,
+    policyProposalsCommand,
+  ]),
+)
+
+const makeApprovalsCommand = <const Name extends string>(name: Name) =>
+  Command.make(
+    name,
+    {
+      pending: Flag.Boolean("pending").pipe(Flag.withDescription("Only approvals still waiting for the person"), Flag.withDefault(false)),
+    },
+    ({ pending }) => reported(Effect.flatMap(listApprovals(pending), (reply) => output(reply, formatApprovals, formatApprovalsTable))),
+  ).pipe(Command.withDescription("List this agent's approvals: what the person approved, denied or has yet to decide"))
+
+const approvalListCommand = makeApprovalsCommand("list")
+const approvalsCommand = makeApprovalsCommand("approvals").pipe(Command.unlisted)
+
+/** Says on stderr, once, that `scro wait` waits for scro to answer again. */
+const sayWaiting = (line: string) => Effect.forEach(escapeLines(line), (l) => Console.error(l), { discard: true })
+
+/** A wait whose timeout passed while scro did not answer: still waiting, exit 2. */
+const stillUnanswered = (command: string) => (error: ClientError): Effect.Effect<never, ClientError | ExitCode> =>
+  outage(error)
+    ? Effect.forEach(
+        escapeLines(
+          `${error.message}\n${isUpdateNotice(error) ? "The update is still in progress." : "scro still does not answer."} Run ${command} again.`,
+        ),
+        (l) => Console.error(l),
+        { discard: true },
+      ).pipe(Effect.andThen(Effect.fail(new ExitCode({ code: waitExitCodes.pending }))))
+    : Effect.fail(error)
+
+const waitTimeoutFlag = Flag.String("timeout").pipe(
+  Flag.withDescription("How long to wait: 90s, 5m, 1h (at most 1h). The default stays under common 2 min command limits."),
+  Flag.withDefault("90s"),
+)
+
+const approvalWaitCommand = Command.make(
+  "wait",
+  {
+    id: Argument.String("approval-id").pipe(Argument.withDescription("The approval id from scro's answer, e.g. apr_…")),
+    timeout: waitTimeoutFlag,
+  },
+  ({ id, timeout }) =>
+    reported(
+      Effect.gen(function* () {
+        const millis = yield* parseDuration(timeout)
+        const approval = yield* waitForApproval(id, millis, sayWaiting).pipe(
+          Effect.catchTag("ClientError", stillUnanswered(`scro approval wait ${id}`)),
+        )
+        yield* output(approval, formatApproval)
+        const code = waitExitCode(approval)
+        if (code !== 0) return yield* new ExitCode({ code })
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Wait until the person decides a pending approval, through a restart of scro. Exit 0 approved (send the request again now), 2 still pending, 3 denied, expired or withdrawn, 4 ended because scro restarted (send the same request again; it asks again), 1 error.",
+  ),
+)
+
+const vaultWaitCommand = Command.make(
+  "wait",
+  { timeout: waitTimeoutFlag },
+  ({ timeout }) =>
+    reported(
+      Effect.gen(function* () {
+        const millis = yield* parseDuration(timeout)
+        const me = yield* waitForScro(millis, sayWaiting).pipe(
+          Effect.catchTag("ClientError", stillUnanswered("scro vault wait")),
+        )
+        return yield* output(me, formatWhoami)
+      }),
+    ),
+).pipe(Command.withDescription("Wait until scro answers again and the vault is unlocked: exit 0 once it does, 2 not yet, 1 error."))
+
+const vaultCommand = Command.make("vault").pipe(
+  Command.withDescription("Wait on the vault: wait waits until scro answers again and the vault is unlocked."),
+  Command.withSubcommands([vaultWaitCommand]),
+)
+
+const waitCommand = Command.make(
+  "wait",
+  {
+    id: Argument.String("approval-id").pipe(
+      Argument.withDescription("The approval id from scro's answer, e.g. apr_…; without one, wait until scro answers again"),
+      Argument.optional,
+    ),
+    timeout: waitTimeoutFlag,
+  },
+  ({ id, timeout }) =>
+    reported(
+      Effect.gen(function* () {
+        const millis = yield* parseDuration(timeout)
+        if (Option.isNone(id)) {
+          const me = yield* waitForScro(millis, sayWaiting).pipe(Effect.catchTag("ClientError", stillUnanswered("scro vault wait")))
+          return yield* output(me, formatWhoami)
+        }
+        const approval = yield* waitForApproval(id.value, millis, sayWaiting).pipe(
+          Effect.catchTag("ClientError", stillUnanswered("scro approval wait")),
+        )
+        yield* output(approval, formatApproval)
+        const code = waitExitCode(approval)
+        if (code !== 0) return yield* new ExitCode({ code })
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Wait until the person decides a pending approval, through a restart of scro. Without an approval id, wait until scro answers again.",
+  ),
+  Command.unlisted,
+)
+
+const makeWithdrawCommand = <const Name extends string>(name: Name) =>
+  Command.make(
+    name,
+    {
+      id: Argument.String("approval-id").pipe(
+        Argument.withDescription("The approval id to withdraw, e.g. apr_…"),
+      ),
+    },
+    ({ id }) => reported(Effect.flatMap(withdrawApproval(id), (approval) => output(approval, formatApproval))),
+  ).pipe(
+    Command.withDescription(
+      "Withdraw an approval request this agent opened while it is pending, or approved and not yet sent, so it leaves the person's phone and frees a pending slot.",
+    ),
+  )
+
+const approvalWithdrawCommand = makeWithdrawCommand("withdraw")
+const withdrawCommand = makeWithdrawCommand("withdraw").pipe(Command.unlisted)
+
+const approvalCommand = Command.make("approval").pipe(
+  Command.withDescription(
+    "Work with approval requests: list lists your approvals, wait waits for the person's decision, withdraw takes back a pending or unused approval.",
+  ),
+  Command.withSubcommands([approvalListCommand, approvalWaitCommand, approvalWithdrawCommand]),
+)
+
+/** The longest `scro key import` waits for the seal: an intake closes 10 min after it opens. */
+const maxImportWaitMillis = 15 * 60_000
+
+const makeImportCommand = <const Name extends string>(name: Name) =>
+  Command.make(
+    name,
+    {
+      paths: Argument.String("file").pipe(
+        Argument.withDescription(".env files to read besides .env and .env.* in the current directory"),
+        Argument.variadic(),
+      ),
+      code: Flag.String("code").pipe(
+        Flag.withDescription("The intake code the vault page shows; without it, scro key import asks for it"),
+        Flag.optional,
+      ),
+      yes: Flag.Boolean("yes").pipe(
+        Flag.withDescription("Upload what it finds without asking first"),
+        Flag.withDefault(false),
+      ),
+      source: Flag.Literals("source", sourceIds).pipe(
+        Flag.withDescription("Read only this source: env (.env files), aws (~/.aws profiles) or gh (gh's login, which it lists and never uploads). Repeat for several; the default reads all three."),
+        Flag.atLeast(0),
+      ),
+      timeout: Flag.String("timeout").pipe(
+        Flag.withDescription("How long to wait for the seal on the vault page: 90s, 5m (default 10m, at most 15m)"),
+        Flag.withDefault("10m"),
+      ),
+    },
+    (input) =>
+      reported(
+        Effect.gen(function* () {
+          const timeoutMillis = yield* parseDuration(input.timeout)
+          if (timeoutMillis > maxImportWaitMillis) return yield* new UsageError({ message: "--timeout is at most 15m" })
+          const code = yield* runImport({
+            paths: input.paths,
+            sources: input.source,
+            code: Option.getOrUndefined(input.code),
+            yes: input.yes,
+            timeoutMillis,
+            pollMillis: 2000,
+          })
+          if (code !== 0) return yield* new ExitCode({ code })
+        }),
+      ),
+  ).pipe(
+    Command.withDescription(
+      [
+        "Move the credentials on this machine into the vault: .env files and ~/.aws profiles. It lists gh's login as left behind and never uploads it.",
+        "It lists what it found (never a value), asks before it uploads, and encrypts every entry to a one-time key the vault page made.",
+        "The person opens an intake on the vault page and seals what they keep; then scro key import replaces exactly the sealed values with placeholders and leaves the rest as it was.",
+        "The person runs it with the code the vault page shows. An agent never runs it unless the person is there and gave it the code.",
+      ].join(" "),
+    ),
+    Command.withExamples([
+      { command: "scro key import", description: "Read .env files here, ~/.aws profiles and gh's login, then ask for the code" },
+      { command: "scro key import ../api/.env --source env", description: "Read only .env files: those here and ../api/.env" },
+      { command: "scro key import --code ABCDE12345 --yes", description: "No questions, for a script the person runs" },
+    ]),
+  )
+
+const keyImportCommand = makeImportCommand("import")
+const importCommand = makeImportCommand("import").pipe(Command.unlisted)
+
+const setupAwsCommand = Command.make(
+  "aws",
+  {
+    dir: Flag.String("dir").pipe(
+      Flag.withDescription("Absolute directory path on PATH to write or remove the managed aws shim (default: ~/.local/bin)"),
+      Flag.optional,
+    ),
+    shim: Flag.Boolean("shim").pipe(
+      Flag.withDescription("Install or update the managed aws shim without prompting (required for noninteractive shim installs)"),
+      Flag.withDefault(false),
+    ),
+    noShim: Flag.Boolean("no-shim").pipe(
+      Flag.withDescription("Decline installing the managed aws shim and print the manual command to run through scro"),
+      Flag.withDefault(false),
+    ),
+    remove: Flag.Boolean("remove").pipe(
+      Flag.withDescription("Remove an unmodified managed aws shim without changing the AWS config file; preserves unrelated executables, symlinks and user-modified shims"),
+      Flag.withDefault(false),
+    ),
+  },
+  ({ dir, shim, noShim, remove }) =>
+    reported(
+      Effect.gen(function* () {
+        if (shim && noShim) return yield* new UsageError({ message: "Pass at most one of --shim or --no-shim." })
+        if (remove && (shim || noShim)) return yield* new UsageError({ message: "--remove cannot be combined with --shim or --no-shim." })
+        const dirValue = Option.getOrUndefined(dir)
+        if (remove) {
+          const removed = yield* setupAwsShim({ dir: dirValue, remove: true, choice: "install" })
+          if (removed.refused !== undefined) return yield* new UsageError({ message: removed.refused })
+          yield* printLines(removed.lines.map(escapeTerminal))
+          return
+        }
+        const keys = yield* KeyInput
+        if (!shim && !noShim && !keys.isTTY && dirValue !== undefined) {
+          return yield* new UsageError({
+            message: "Noninteractive shim setup with --dir requires an explicit shim choice. Pass --shim to install the managed aws shim, or --no-shim to decline and show the manual command. Nothing written.",
+          })
+        }
+        const willManageShim = shim || noShim || keys.isTTY
+        if (willManageShim) {
+          const dirError = yield* preflightAwsShimDir(dirValue)
+          if (dirError !== undefined) return yield* new UsageError({ message: dirError })
+        }
+        const outcome = yield* setupAwsConfig
+        if (outcome.refused !== undefined) return yield* new UsageError({ message: outcome.refused })
+        yield* printLines(outcome.lines.map(escapeTerminal))
+        if (!shim && !noShim && !keys.isTTY) {
+          yield* printLines([
+            "Skipped installing the managed aws shim (noninteractive). Pass --shim to install it at ~/.local/bin/aws, or --no-shim to show the manual scro run command.",
+          ])
+          return
+        }
+        const choice = shim ? "install" : noShim ? "decline" : "prompt"
+        const shimOutcome = yield* setupAwsShim({ dir: dirValue, remove: false, choice })
+        if (shimOutcome.refused !== undefined) {
+          return yield* new UsageError({ message: scopeAwsShimRefusal(shimOutcome.refused, outcome.changed === true) })
+        }
+        yield* printLines(scopeAwsShimLines(shimOutcome.lines).map(escapeTerminal))
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    [
+      "For a credential with the preset aws: write S3 path-style addressing (addressing_style = path under s3) to the AWS config file, AWS_CONFIG_FILE or ~/.aws/config,",
+      "in [default] and in the profile AWS_DEFAULT_PROFILE or AWS_PROFILE names (every other line stays as it is; a second run changes nothing), and offer an optional",
+      "managed aws shim on PATH (default ~/.local/bin/aws) that runs the real AWS CLI through scro run. Bare noninteractive runs update only the AWS config file; pass --shim or --no-shim noninteractively to manage the shim (required with --dir), or --remove to",
+      "uninstall an unmodified managed shim without changing the AWS config file.",
+    ].join(" "),
+  ),
+  Command.withExamples([
+    { command: "scro setup aws", description: "Configure S3 path-style addressing and prompt for the managed aws shim" },
+    { command: "scro setup aws --shim", description: "Configure S3 path-style addressing and install the managed aws shim noninteractively" },
+    { command: "scro setup aws --no-shim", description: "Configure S3 path-style addressing, decline the shim and print the manual scro run command" },
+    { command: "scro setup aws --remove", description: "Remove the managed aws shim without changing the AWS config file" },
+  ]),
+)
+
+const setupGcloudCommand = Command.make(
+  "gcloud",
+  {
+    project: Flag.String("project").pipe(Flag.withDescription("The Google Cloud project gcloud and the SDKs use and bill quota to"), Flag.optional),
+    dir: Flag.String("dir").pipe(
+      Flag.withDescription("Absolute directory path on PATH to write or remove the managed gcloud shim (default: ~/.local/bin)"),
+      Flag.optional,
+    ),
+    shim: Flag.Boolean("shim").pipe(
+      Flag.withDescription("Install or update the managed gcloud shim without prompting (required for noninteractive shim installs)"),
+      Flag.withDefault(false),
+    ),
+    noShim: Flag.Boolean("no-shim").pipe(
+      Flag.withDescription("Decline installing the managed gcloud shim and print the manual command to run through scro"),
+      Flag.withDefault(false),
+    ),
+    remove: Flag.Boolean("remove").pipe(
+      Flag.withDescription("Remove an unmodified managed gcloud shim without changing gcloud's config, ADC file or token file; preserves unrelated executables, symlinks and user-modified shims"),
+      Flag.withDefault(false),
+    ),
+  },
+  ({ project, dir, shim, noShim, remove }) =>
+    reported(
+      exited(
+        Effect.gen(function* () {
+          if (shim && noShim) return yield* new UsageError({ message: "Pass at most one of --shim or --no-shim." })
+          if (remove && (shim || noShim || Option.isSome(project))) {
+            return yield* new UsageError({ message: "--remove cannot be combined with --project, --shim or --no-shim." })
+          }
+          const dirValue = Option.getOrUndefined(dir)
+          if (remove) {
+            const removed = yield* setupGcloudShim({ dir: dirValue, remove: true, choice: "install" })
+            if (removed.refused !== undefined) return yield* new UsageError({ message: removed.refused })
+            yield* printLines(removed.lines.map(escapeTerminal))
+            return 0
+          }
+          const keys = yield* KeyInput
+          if (!shim && !noShim && !keys.isTTY && dirValue !== undefined) {
+            return yield* new UsageError({
+              message: "Noninteractive shim setup with --dir requires an explicit shim choice. Pass --shim to install the managed gcloud shim, or --no-shim to decline and show the manual command. Nothing written.",
+            })
+          }
+          const willManageShim = shim || noShim || keys.isTTY
+          if (willManageShim) {
+            const dirError = yield* preflightGcloudShimDir(dirValue)
+            if (dirError !== undefined) return yield* new UsageError({ message: dirError })
+          }
+          const forwardedArgs = [
+            "setup",
+            "gcloud",
+            ...Option.match(project, { onNone: () => [], onSome: (p) => ["--project", p] }),
+            ...(dirValue === undefined ? [] : ["--dir", dirValue]),
+            ...(shim ? ["--shim"] : []),
+            ...(noShim ? ["--no-shim"] : []),
+          ]
+          return yield* withEnvFileLoaded(
+            forwardedArgs,
+            Effect.gen(function* () {
+              const outcome = yield* setupGcloudConfig(Option.getOrUndefined(project))
+              if (outcome.refused !== undefined) return yield* new UsageError({ message: outcome.refused })
+              yield* printLines(outcome.lines.map(escapeTerminal))
+              if (!shim && !noShim && !keys.isTTY) {
+                yield* printLines([
+                  "Skipped installing the managed gcloud shim (noninteractive). Pass --shim to install it at ~/.local/bin/gcloud, or --no-shim to show the manual scro run command.",
+                ])
+                return 0
+              }
+              const choice = shim ? "install" : noShim ? "decline" : "prompt"
+              const shimOutcome = yield* setupGcloudShim({ dir: dirValue, remove: false, choice })
+              if (shimOutcome.refused !== undefined) {
+                return yield* new UsageError({ message: scopeGcloudShimRefusal(shimOutcome.refused, outcome.changed === true) })
+              }
+              yield* printLines(scopeGcloudShimLines(shimOutcome.lines).map(escapeTerminal))
+              return 0
+            }),
+          )
+        }),
+      ),
+    ),
+).pipe(
+  Command.withDescription(
+    [
+      "For a credential with the preset gcp: write the placeholder ADC file to gcloud's config directory, CLOUDSDK_CONFIG or ~/.config/gcloud, so Google's SDKs refresh",
+      "through the proxy process, and gcloud's access token file, ~/.config/scro/gcloud-access-token, holding the placeholder. In gcloud's active configuration it sets",
+      "auth/access_token_file to that file, core/custom_ca_certs_file to the proxy CA bundle, storage/upload_chunk_size to 32Mi, under the proxy process's body limit, storage/resumable_threshold to 0, so every upload is resumable and the gate reads its metadata,",
+      "and with --project core/project and the ADC file's quota project. Every other line stays. It refuses to replace an ADC file that holds a real Google credential.",
+      "Also offers an optional managed gcloud shim on PATH (default ~/.local/bin/gcloud) that runs the real gcloud CLI through scro run. Bare noninteractive runs update only gcloud's config, ADC file and token file; pass --shim or --no-shim noninteractively to manage the shim (required with --dir), or --remove to uninstall an unmodified managed shim without needing a gcp credential and without changing gcloud's config, ADC file or token file. Both install and --remove preserve pre-existing wrappers, unrelated executables, symlinks and user edits.",
+    ].join(" "),
+  ),
+  Command.withExamples([
+    { command: "scro setup gcloud --project my-project", description: "Configure gcloud and the placeholder ADC file, and prompt for the managed gcloud shim" },
+    { command: "scro setup gcloud --project my-project --shim", description: "Configure gcloud and install the managed gcloud shim noninteractively" },
+    { command: "scro setup gcloud --no-shim", description: "Configure gcloud, decline the shim and print the manual scro run command" },
+    { command: "scro setup gcloud --remove", description: "Remove the managed gcloud shim without changing gcloud's config, ADC file or token file" },
+  ]),
+)
+
+const setupEnvCommand = Command.make(
+  "env",
+  {
+    // How scro run runs it: a short read, one line on stderr when the file changed, and nothing else.
+    fromRun: Flag.Boolean("from-run").pipe(Flag.withDefault(false), Flag.withHidden),
+    connect: Flag.Boolean("connect").pipe(
+      Flag.withDescription("Connect this machine with the setup line from the vault page, read at a hidden prompt (or from stdin)"),
+      Flag.withDefault(false),
+    ),
+    everyShell: Flag.Boolean("every-shell").pipe(
+      Flag.withDescription("With --connect (or alone): also add the line that loads ~/.config/scro/env to your shell's rc file, when the env file is that one"),
+      Flag.withDefault(false),
+    ),
+    stdin: Flag.Boolean("stdin").pipe(
+      Flag.withDescription("With --connect: read the setup line from one line of stdin instead of a hidden prompt"),
+      Flag.withDefault(false),
+    ),
+    // Hidden refusals so an old `--proxy ... --ca-sha256 ...` command fails clearly without printing the token.
+    proxy: Flag.String("proxy").pipe(Flag.optional, Flag.withHidden),
+    caSha256: Flag.String("ca-sha256").pipe(Flag.optional, Flag.withHidden),
+  },
+  ({ fromRun, connect, everyShell, stdin, proxy, caSha256 }) =>
+    reported(
+      Effect.gen(function* () {
+        if (Option.isSome(proxy) || Option.isSome(caSha256)) {
+          return yield* new UsageError({
+            message: "--proxy puts the machine token in the process list and shell history; run scro setup env --connect and paste the setup line at the hidden prompt instead",
+          })
+        }
+        const connecting = connect || everyShell || stdin
+        if (!connecting) {
+          return yield* exited(withEnvFileLoaded(["setup", "env", ...(fromRun ? ["--from-run"] : [])], setupEnvInProcess(fromRun)))
+        }
+        if (fromRun) {
+          return yield* new UsageError({ message: "--from-run cannot be combined with --connect" })
+        }
+        const forwarderSys = yield* ForwarderSystem
+        const setup = yield* connectFromPrompt({ everyShell, stdin, forwarderStatusPath: forwarderSys.paths.statusPath })
+        yield* exited(withEnvFileLoaded(["setup", "env"], setupEnvInProcess(false, setup.path), undefined, setup.path))
+        yield* printLines(setupDoneLines(setup))
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    [
+      "Rewrite the env file of the machine token scro runs under when it has one, else ~/.config/scro/env, from the setup lines of the credentials",
+      "its machine token may use, and print the names it added and removed. It keeps the file's HTTPS_PROXY line, and changes",
+      "nothing when the proxy process sends a line outside the setup line shapes. When the file sets SSL_CERT_DIR, it also makes the directory that line names,",
+      "~/.config/scro/certs, from the proxy CA in ~/.config/scro/ca.pem, and says so. scro run does this first.",
+      "With --connect, it first connects this machine from the setup line the vault page prints after a mint, read at a hidden prompt (or from stdin), never as an argument:",
+      "it reads the proxy CA from the proxy listener and keeps it only when its SHA-256 is the line's; on a mismatch it says so",
+      "and writes nothing. Then it writes the CA and an env file with that proxy line: ~/.config/scro/env, or",
+      "~/.config/scro/env.AGENT when that holds another machine name's token, so a second token never replaces the first.",
+    ].join(" "),
+  ),
+)
+
+const setupSkillCommand = Command.make("skill", {}, () =>
+  reported(
+    Effect.gen(function* () {
+      const outcome = yield* setupSkill
+      yield* output({ skills: outcome.writes }, () => outcome.lines.map(escapeTerminal))
+      if (outcome.refused !== undefined) return yield* new UsageError({ message: outcome.refused })
+    }),
+  ),
+).pipe(
+  Command.withDescription(
+    [
+      "Write the agent skill of this CLI's version to the skill directories of the harnesses on this machine, and print each file it wrote:",
+      "Claude Code's (~/.claude/skills/scro, or under CLAUDE_CONFIG_DIR) where its directory exists, and ~/.agents/skills/scro, which Codex, opencode, Gemini CLI and pi read.",
+      "Run it after each install or upgrade of the CLI; no other command writes a skill. A second run changes nothing.",
+    ].join(" "),
+  ),
+)
+
+const setupGatewayCommand = Command.make(
+  "gateway",
+  {
+    agent: Flag.String("agent").pipe(
+      Flag.withDescription("The machine name whose env file the gateway serves; without it, the machine's default env file"),
+      Flag.optional,
+    ),
+    newSecret: Flag.Boolean("new-secret").pipe(
+      Flag.withDescription("Write a new gateway secret, keeping the port; apps with the old base URL get 403 until updated"),
+      Flag.withDefault(false),
+    ),
+    remove: Flag.Boolean("remove").pipe(
+      Flag.withDescription("Stop and delete the gateway service and remove the gateway file"),
+      Flag.withDefault(false),
+    ),
+  },
+  ({ agent, newSecret, remove }) =>
+    reported(
+      Effect.gen(function* () {
+        const result = yield* setupGateway({ agent: Option.getOrUndefined(agent), newSecret, remove })
+        yield* output(result, (r) => r.lines.map(escapeTerminal))
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Set up the loopback gateway for GUI and launchd apps that ignore HTTPS_PROXY: writes ~/.config/scro/gateway.json (or gateway.AGENT.json) at mode 0600, installs a launch agent on macOS or systemd user units on Linux, and starts it.",
+  ),
+  Command.withExamples([
+    { command: "scro setup gateway --agent box1-usage", description: "Set up a loopback gateway for a narrow app-only token" },
+    { command: "scro setup gateway --new-secret", description: "Rotate the gateway secret while keeping the port" },
+    { command: "scro setup gateway --remove", description: "Stop and remove the gateway service, its log and the gateway file" },
+  ]),
+)
+
+const setupForwarderCommand = Command.make(
+  "forwarder",
+  {
+    user: Flag.String("user").pipe(
+      Flag.withDescription(
+        "The OS user whose agents use the forwarder; cannot be root, have passwordless sudo, or be in a root-equivalent group",
+      ),
+    ),
+    agent: Flag.String("agent").pipe(
+      Flag.withDescription("With --new-secret, --refresh-ca or --remove: the machine name to target when the user has several"),
+      Flag.optional,
+    ),
+    newSecret: Flag.Boolean("new-secret").pipe(
+      Flag.withDescription("Rotate the forwarder secret in the store and the user's env file without changing the machine token"),
+      Flag.withDefault(false),
+    ),
+    refreshCa: Flag.String("refresh-ca").pipe(
+      Flag.withDescription("Re-pin the proxy CA to this 64-character SHA-256 from the vault page and refresh the user's home CA, keeping token and forwarder secret"),
+      Flag.optional,
+    ),
+    upgrade: Flag.Boolean("upgrade").pipe(
+      Flag.withDescription("Copy the current CLI binary to the root-owned forwarder path and restart the service"),
+      Flag.withDefault(false),
+    ),
+    remove: Flag.Boolean("remove").pipe(
+      Flag.withDescription("Remove the user's machine names from the forwarder, and remove the service, store, binary and OS user when none is left"),
+      Flag.withDefault(false),
+    ),
+    stdin: Flag.Boolean("stdin").pipe(
+      Flag.withDescription("Read the setup line from one line of stdin instead of a hidden prompt"),
+      Flag.withDefault(false),
+    ),
+    // Hidden refusals so a setup line is never passed in argv.
+    proxy: Flag.String("proxy").pipe(Flag.optional, Flag.withHidden),
+    caSha256: Flag.String("ca-sha256").pipe(Flag.optional, Flag.withHidden),
+  },
+  ({ user, agent, newSecret, refreshCa, upgrade, remove, stdin, proxy, caSha256 }) =>
+    reported(
+      Effect.gen(function* () {
+        if (Option.isSome(proxy) || Option.isSome(caSha256)) {
+          return yield* new UsageError({
+            message: "--proxy puts the machine token in the process list and shell history; run sudo scro setup forwarder --user NAME and paste the setup line at the hidden prompt instead",
+          })
+        }
+        const result = yield* setupForwarder({
+          user,
+          agent: Option.getOrUndefined(agent),
+          newSecret,
+          refreshCa: Option.getOrUndefined(refreshCa),
+          upgrade,
+          remove,
+          stdin,
+        })
+        if (!(yield* Json)) yield* warn(result.warnings)
+        yield* output(result, (r) => r.lines.map(escapeTerminal))
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Run as root from a terminal that is not the agents': installs the token forwarder under its own OS user (_scro on macOS, scro on Linux) so agents cannot read the machine token. Reads the setup line at a hidden prompt (or stdin), never from arguments.",
+  ),
+  Command.withExamples([
+    { command: "sudo scro setup forwarder --user agent", description: "Connect agent's token through the local token forwarder" },
+    { command: "sudo scro setup forwarder --user agent --new-secret", description: "Rotate a leaked forwarder secret with no mint or passkey tap" },
+    { command: "sudo scro setup forwarder --user agent --refresh-ca <sha256>", description: "Re-pin the proxy CA after a proxy CA replacement without changing token or forwarder secret" },
+    { command: "sudo scro setup forwarder --user agent --upgrade", description: "Update the root-owned forwarder binary after a CLI upgrade" },
+    { command: "sudo scro setup forwarder --user agent --remove", description: "Remove agent from the forwarder" },
+  ]),
+)
+
+const makeShimSetupCommand = (input: {
+  readonly subcommand: string
+  readonly command: string
+  readonly description: string
+  readonly run: (args: {
+    readonly dir?: string | undefined
+    readonly remove: boolean
+    readonly choice: ShimChoice
+  }) => Effect.Effect<ManageShimOutcome, never, AgentMachine | KeyInput>
+}) =>
+  Command.make(
+    input.subcommand,
+    {
+      dir: Flag.String("dir").pipe(
+        Flag.withDescription(`Absolute directory path on PATH to write or remove the managed ${input.command} shim (default: ~/.local/bin)`),
+        Flag.optional,
+      ),
+      shim: Flag.Boolean("shim").pipe(
+        Flag.withDescription(`Install or update the managed ${input.command} shim without prompting (required for noninteractive installs)`),
+        Flag.withDefault(false),
+      ),
+      noShim: Flag.Boolean("no-shim").pipe(
+        Flag.withDescription(`Decline installing the managed ${input.command} shim and print the manual command to run through scro`),
+        Flag.withDefault(false),
+      ),
+      remove: Flag.Boolean("remove").pipe(
+        Flag.withDescription(`Remove an unmodified managed ${input.command} shim; preserves unrelated executables, symlinks and user-modified shims`),
+        Flag.withDefault(false),
+      ),
+    },
+    ({ dir, shim, noShim, remove }) =>
+      reported(
+        Effect.gen(function* () {
+          yield* validateOutputFlags()
+          if (shim && noShim) return yield* new UsageError({ message: "Pass at most one of --shim or --no-shim." })
+          if (remove && (shim || noShim)) return yield* new UsageError({ message: "--remove cannot be combined with --shim or --no-shim." })
+          const choice: ShimChoice = shim ? "install" : noShim ? "decline" : "prompt"
+          const outcome = yield* input.run({ dir: Option.getOrUndefined(dir), remove, choice })
+          if (outcome.refused !== undefined) return yield* new UsageError({ message: outcome.refused })
+          const reply = {
+            action: outcome.action,
+            path: outcome.path,
+            ...(outcome.onPath === undefined ? {} : { onPath: outcome.onPath }),
+            ...(outcome.shadowedBy === undefined ? {} : { shadowedBy: outcome.shadowedBy }),
+            ...(outcome.backupPath === undefined ? {} : { backupPath: outcome.backupPath }),
+          }
+          yield* output(reply, () => outcome.lines.map(escapeTerminal))
+        }),
+      ),
+  ).pipe(
+    Command.withDescription(input.description),
+    Command.withExamples([
+      { command: `scro setup ${input.subcommand}`, description: `Prompt to install the managed ${input.command} shim in ~/.local/bin/${input.command}` },
+      { command: `scro setup ${input.subcommand} --shim`, description: `Install the managed ${input.command} shim noninteractively` },
+      { command: `scro setup ${input.subcommand} --no-shim`, description: "Decline the shim and print the manual scro run command" },
+      { command: `scro setup ${input.subcommand} --remove`, description: `Remove the managed ${input.command} shim` },
+    ]),
+  )
+
+const setupE2bCommand = makeShimSetupCommand({
+  subcommand: "e2b",
+  command: "e2b",
+  run: setupE2bShim,
+  description: [
+    "For a credential with the preset e2b: offer or manage an e2b shim on PATH (default ~/.local/bin/e2b) that runs the real installed @e2b/cli under",
+    "isolated Bun through scro run, forwarding arguments and exit status without re-selecting the shim or substituting a project script. Requires Bun and",
+    "a node/bun-shebang entry point, with no direct e2b or wrapper fallback. Pass --shim or --no-shim noninteractively, or --remove to uninstall an",
+    "unmodified managed shim while preserving unrelated executables, symlinks and user edits.",
+  ].join(" "),
+})
+
+const setupGhCommand = makeShimSetupCommand({
+  subcommand: "gh",
+  command: "gh",
+  run: setupGhShim,
+  description: [
+    "For a credential with the preset github: offer or manage a gh shim on PATH (default ~/.local/bin/gh) that runs the real installed GitHub CLI",
+    "through scro run, forwarding arguments and exit status without re-selecting the shim. Pass --shim or --no-shim noninteractively, or --remove to",
+    "uninstall an unmodified managed shim while preserving pre-existing wrappers, unrelated executables, symlinks and user edits.",
+  ].join(" "),
+})
+
+const setupCloudflareCommand = Command.make(
+  "cloudflare",
+  {
+    dir: Flag.String("dir").pipe(
+      Flag.withDescription("Absolute directory path on PATH to write or remove the managed wrangler shim (default: ~/.local/bin)"),
+      Flag.optional,
+    ),
+    shim: Flag.Boolean("shim").pipe(
+      Flag.withDescription("Install or update the managed wrangler shim without prompting (required for noninteractive installs)"),
+      Flag.withDefault(false),
+    ),
+    noShim: Flag.Boolean("no-shim").pipe(
+      Flag.withDescription("Decline installing the managed wrangler shim and print the manual command to run through scro"),
+      Flag.withDefault(false),
+    ),
+    remove: Flag.Boolean("remove").pipe(
+      Flag.withDescription("Remove an unmodified managed wrangler shim; preserves unrelated executables, symlinks and user-modified shims"),
+      Flag.withDefault(false),
+    ),
+  },
+  ({ dir, shim, noShim, remove }) =>
+    reported(
+      Effect.gen(function* () {
+        yield* validateOutputFlags()
+        if (shim && noShim) return yield* new UsageError({ message: "Pass at most one of --shim or --no-shim." })
+        if (remove && (shim || noShim)) return yield* new UsageError({ message: "--remove cannot be combined with --shim or --no-shim." })
+        const choice: ShimChoice = shim ? "install" : noShim ? "decline" : "prompt"
+        const outcome = yield* setupCloudflareShim({ dir: Option.getOrUndefined(dir), remove, choice })
+        if (outcome.refused !== undefined) return yield* new UsageError({ message: outcome.refused })
+        const reply = {
+          action: outcome.action,
+          path: outcome.path,
+          ...(outcome.onPath === undefined ? {} : { onPath: outcome.onPath }),
+          ...(outcome.shadowedBy === undefined ? {} : { shadowedBy: outcome.shadowedBy }),
+          ...(outcome.backupPath === undefined ? {} : { backupPath: outcome.backupPath }),
+          cfShim: "withheld",
+        }
+        yield* output(reply, () => outcome.lines.map(escapeTerminal))
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    [
+      "For a credential with the preset cloudflare: offer or manage a wrangler shim on PATH (default ~/.local/bin/wrangler) that runs the real",
+      "installed Wrangler CLI through scro run, forwarding arguments and exit status without re-selecting the shim. Intentionally withholds a",
+      "managed cf shim (preserving non-Cloudflare cf binaries such as Cloud Foundry cf and avoiding cf's local node_modules/cf delegation).",
+      "Pass --shim or --no-shim noninteractively, or --remove to uninstall an unmodified managed wrangler shim while preserving pre-existing",
+      "wrappers, unrelated executables, symlinks and user edits.",
+    ].join(" "),
+  ),
+  Command.withExamples([
+    { command: "scro setup cloudflare", description: "Prompt to install the managed wrangler shim in ~/.local/bin/wrangler" },
+    { command: "scro setup cloudflare --shim", description: "Install the managed wrangler shim noninteractively" },
+    { command: "scro setup cloudflare --no-shim", description: "Decline the wrangler shim and print the manual scro run command" },
+    { command: "scro setup cloudflare --remove", description: "Remove the managed wrangler shim" },
+  ]),
+)
+
+const setupHcloudCommand = makeShimSetupCommand({
+  subcommand: "hcloud",
+  command: "hcloud",
+  run: setupHcloudShim,
+  description: [
+    "For a credential with the preset hetzner-cloud: offer or manage an hcloud shim on PATH (default ~/.local/bin/hcloud) that runs the real installed",
+    "Hetzner Cloud CLI through scro run, forwarding arguments and exit status without re-selecting the shim. Pass --shim or --no-shim noninteractively,",
+    "or --remove to uninstall an unmodified managed shim while preserving pre-existing wrappers, unrelated executables, symlinks and user edits.",
+  ].join(" "),
+})
+
+const setupCommand = Command.make("setup").pipe(
+  Command.withDescription(
+    "Set up this machine: env rewrites its env file, aws the AWS config and optional managed aws shim, cloudflare, e2b, gh and hcloud their managed CLI shims and gcloud gcloud's config, ADC file and optional managed gcloud shim for a credential in the vault, skill the agent skill for its harnesses, gateway the loopback gateway for apps, forwarder the local token forwarder. Alone it changes nothing.",
+  ),
+  Command.withSubcommands([
+    setupEnvCommand,
+    setupAwsCommand,
+    setupCloudflareCommand,
+    setupE2bCommand,
+    setupGhCommand,
+    setupGcloudCommand,
+    setupHcloudCommand,
+    setupSkillCommand,
+    setupGatewayCommand,
+    setupForwarderCommand,
+  ]),
+)
+
+const rules = (flag: string, texts: ReadonlyArray<string>) =>
+  Effect.forEach(texts, (text) => {
+    const rule = parseRule(text)
+    return rule === undefined
+      ? Effect.fail(
+          new UsageError({
+            message: `${flag} takes a rule as the vault page writes one, METHODS host/path, such as "POST api.cloudflare.com/client/v4/accounts/*/cfd_tunnel/*/token"; got ${JSON.stringify(text)}`,
+          }),
+        )
+      : Effect.succeed(rule)
+  })
+
+/**
+ * The members `scro add-key custom` names beside its allow rules; refuses them on a preset's key,
+ * which takes `--env` alone: names that replace its preset's.
+ */
+const customOffer = (input: {
+  readonly preset: string
+  readonly host: ReadonlyArray<string>
+  readonly inject: ReadonlyArray<string>
+  readonly env: ReadonlyArray<string>
+  readonly deny: ReadonlyArray<string>
+  readonly allow: ReadonlyArray<string>
+  readonly region: ReadonlyArray<string>
+  readonly dropDeny: ReadonlyArray<string>
+}) =>
+  Effect.gen(function* () {
+    const usage = (message: string) => new UsageError({ message })
+    if (input.preset !== "custom") {
+      if (input.host.length + input.inject.length + input.deny.length > 0) {
+        return yield* usage("--host, --inject and --deny go with scro key add custom: a preset's key takes its preset's hosts and injections")
+      }
+      return undefined
+    }
+    if (input.region.length + input.dropDeny.length > 0) return yield* usage("scro key add custom takes no --region or --drop-deny: write its rules with --allow and --deny")
+    if (input.host.length === 0 || input.allow.length === 0 || input.inject.length === 0) {
+      return yield* usage("scro key add custom needs --host, --allow and --inject: the hosts the key reaches, what it may do there, and how it is sent")
+    }
+    const hosts = input.host.map((host) => host.toLowerCase())
+    const inject: Array<Injection> = []
+    for (const line of input.inject) {
+      const parsed = parseInjection(line, hosts)
+      if (typeof parsed === "string") return yield* usage(parsed)
+      inject.push(...parsed)
+    }
+    return {
+      hosts: [...new Set(hosts)],
+      deny: yield* rules("--deny", input.deny),
+      inject,
+      env: [...new Set(input.env)].sort(),
+    } satisfies CustomOffer
+  })
+
+/** What `scro add-key gcp` takes beside the shared flags, FILE and --location, and refuses on another preset. */
+const googleOffer = (input: {
+  readonly preset: string
+  readonly file: Option.Option<string>
+  readonly location: ReadonlyArray<string>
+  readonly region: ReadonlyArray<string>
+  readonly stdin: boolean
+}) =>
+  Effect.gen(function* () {
+    const usage = (message: string) => new UsageError({ message })
+    if (input.preset !== "gcp") {
+      if (Option.isSome(input.file) || input.location.length > 0) return yield* usage("FILE and --location go with scro key add gcp")
+      return undefined
+    }
+    if (Option.isNone(input.file)) {
+      return yield* usage("scro key add gcp needs FILE: the file gcloud auth application-default login wrote, or a service account key file; - reads it from stdin")
+    }
+    if (input.region.length > 0 || input.stdin) return yield* usage("scro key add gcp takes --location, not --region, and FILE -, not --stdin")
+    const bad = input.location.find((l) => !locationPattern.test(l))
+    if (bad !== undefined) return yield* usage(`--location takes a Vertex AI location, such as us-central1, or us or eu; got ${JSON.stringify(bad)}`)
+    return input.file.value
+  })
+
+/** The wizard asks for it only with this preset, with `about` in place of its description. */
+const askedWith = (preset: (typeof addKeyPresets)[number], need: "required" | "optional", about?: string) =>
+  Param.annotate(Question, {
+    need: (answers) => (answers["preset"]?.includes(preset) === true ? need : "skip"),
+    ...(about === undefined ? {} : { about }),
+  })
+
+/**
+ * Asks for a parameter that is missing. Ctrl-C just ends scro: when the prompt of
+ * `Param.withFallbackPrompt` is quit, Effect prints the command's whole help.
+ */
+const orAsk = <A>(prompt: Prompt.Prompt<A>) =>
+  Param.withFallbackPrompt(
+    Prompt.run(prompt).pipe(
+      Effect.catchTag("QuitError", () => Effect.andThen(Console.log(), Effect.interrupt)),
+      Effect.map(Prompt.succeed),
+    ),
+  )
+
+/** No key needs it, so the wizard leaves it to the command line. */
+const notAsked = Param.annotate(Question, { need: () => "skip" })
+
+const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: ReadonlyArray<string>) =>
+  Command.make(
+    name,
+    {
+      // Left out at a terminal, and with --wizard, a list that narrows as you type.
+      preset: Argument.Literals("preset", addKeyPresets).pipe(
+        Argument.withDescription(
+          "The key's preset, such as openai, anthropic, aws, gcp or typesafe, or custom for a service with no preset: --host, --allow and --inject then say where it goes. Left out at a terminal, pick it from a list that narrows as you type.",
+        ),
+        orAsk(Prompt.AutoComplete({ message: "Preset (type to narrow)", choices: addKeyPresets.map((p) => ({ title: p, value: p })) })),
+      ),
+      file: Argument.String("file").pipe(
+        Argument.withDescription(
+          "For gcp: the Google root, the JSON file gcloud auth application-default login writes or a service account key file; - reads it from stdin",
+        ),
+        Argument.optional,
+        askedWith("gcp", "required"),
+      ),
+      for: Flag.String("for").pipe(
+        Flag.withDescription("A machine name that may use the key once stored, such as buildbox. Repeat for several; the phone can change them."),
+        Flag.atLeast(0),
+        Param.annotate(Question, { ask: askAgents }),
+      ),
+      label: Flag.String("label").pipe(
+        Flag.withDescription("The key's label on the vault page, such as work or early-access: it tells several keys of one service apart"),
+        orAsk(
+          Prompt.String({
+            message: "Label, such as work",
+            validate: (typed) => (typed.trim() === "" ? Effect.fail("Type a label") : Effect.succeed(typed.trim())),
+          }),
+        ),
+      ),
+      folder: Flag.String("folder").pipe(Flag.withDescription("The vault page's folder for the credential"), Flag.withDefault(""), notAsked),
+      region: Flag.String("region").pipe(
+        Flag.withDescription("For the preset aws, which needs one: a region the key signs for, such as us-east-1. Repeat for several."),
+        Flag.atLeast(0),
+        askedWith("aws", "required"),
+      ),
+      location: Flag.String("location").pipe(
+        Flag.withDescription("For gcp: a Vertex AI location the agents call besides the global host, such as us-central1. Repeat for several."),
+        Flag.atLeast(0),
+        askedWith("gcp", "optional"),
+      ),
+      host: Flag.String("host").pipe(Flag.withDescription("For custom: a host the key reaches, such as team.example.com. Repeat for several."), Flag.atLeast(0), askedWith("custom", "required")),
+      allow: Flag.String("allow").pipe(
+        Flag.withDescription(
+          "An allow rule beside the preset's, on one of its hosts, as the vault page writes rules: METHODS host/path. The phone shows it in red. Repeat for several.",
+        ),
+        Flag.atLeast(0),
+        askedWith("custom", "required", "What agents may call with the key, as METHODS host/path, such as GET api.example.com/v1/**. The phone shows it in red."),
+      ),
+      dropDeny: Flag.String("drop-deny").pipe(
+        Flag.withDescription("One of the preset's deny rules to leave out, as the vault page writes it: METHODS host/path. The phone shows it in red. Repeat for several."),
+        Flag.atLeast(0),
+        notAsked,
+      ),
+      inject: Flag.String("inject").pipe(
+        Flag.withDescription(
+          "For custom: how the key is sent, as the vault page writes injections: host scheme [name], such as \"api.example.com header x-api-key\", or scheme [name] for every --host. Schemes: bearer, token, basic, header.",
+        ),
+        Flag.atLeast(0),
+        askedWith("custom", "required"),
+      ),
+      env: Flag.String("env").pipe(
+        Flag.withDescription(
+          "A placeholder name agents read the key from, such as EXAMPLE_API_KEY. Repeat for several. On a preset's key they replace the preset's names, so a second key of one service gets names of its own; the phone shows them in red.",
+        ),
+        Flag.atLeast(0),
+        askedWith("custom", "optional", "The name agents read the key from, such as EXAMPLE_API_KEY. The phone shows it in red."),
+      ),
+      deny: Flag.String("deny").pipe(Flag.withDescription("For custom: a deny rule, as the vault page writes rules: METHODS host/path. Repeat for several."), Flag.atLeast(0), askedWith("custom", "optional")),
+      stdin: Flag.Boolean("stdin").pipe(
+        Flag.withDescription("Read the key from one line of stdin, not at a hidden prompt; for the preset aws, ACCESS_KEY_ID:SECRET_ACCESS_KEY"),
+        Flag.withDefault(false),
+        notAsked,
+      ),
+      newAgent: Flag.Boolean("new-agent").pipe(
+        Flag.withDescription(
+          "Create a new machine token via a mint request for an unknown --for machine name instead of prompting; in non-terminal use, prints the mint request and stops",
+        ),
+        Flag.withDefault(false),
+        notAsked,
+      ),
+      vaultHost: Flag.String("vault-host").pipe(
+        Flag.withDescription("The vault page's host, such as vault.example.com, when adding a new --for machine on an older proxy or a computer with no scro env file yet"),
+        Flag.optional,
+        notAsked,
+      ),
+      proxyHost: Flag.String("proxy-host").pipe(
+        Flag.withDescription("The proxy listener's host when adding a new --for machine; by default the current env file's proxy host, else the vault host"),
+        Flag.optional,
+        notAsked,
+      ),
+    },
+    (input) =>
+      reported(
+        exited(
+          Effect.gen(function* () {
+            const label = input.label.trim()
+            if (label === "") return yield* new UsageError({ message: "--label is empty: name the key, such as --label work, so the vault page tells it apart from other keys of its service" })
+            const allow = yield* rules("--allow", input.allow)
+            const dropDeny = yield* rules("--drop-deny", input.dropDeny)
+            const custom = yield* customOffer(input)
+            const file = yield* googleOffer(input)
+            const vaultHost = Option.getOrUndefined(input.vaultHost)
+            const proxyHost = Option.getOrUndefined(input.proxyHost)
+            const rerunArgsFor = (agents: ReadonlyArray<string>): ReadonlyArray<string> => [
+              "key",
+              "add",
+              input.preset,
+              ...(file === undefined ? [] : [file]),
+              ...agents.flatMap((agent) => ["--for", agent]),
+              "--label",
+              label,
+              ...(input.folder === "" ? [] : ["--folder", input.folder]),
+              ...input.region.flatMap((region) => ["--region", region]),
+              ...input.location.flatMap((location) => ["--location", location]),
+              ...input.allow.flatMap((rule) => ["--allow", rule]),
+              ...input.dropDeny.flatMap((rule) => ["--drop-deny", rule]),
+              ...input.host.flatMap((host) => ["--host", host]),
+              ...input.inject.flatMap((line) => ["--inject", line]),
+              ...input.env.flatMap((envName) => ["--env", envName]),
+              ...input.deny.flatMap((rule) => ["--deny", rule]),
+              ...(input.stdin ? ["--stdin"] : []),
+            ]
+            const args = [
+              ...argvPrefix,
+              ...rerunArgsFor(input.for).slice(2),
+              ...(input.newAgent ? ["--new-agent"] : []),
+              ...(vaultHost === undefined ? [] : ["--vault-host", vaultHost]),
+              ...(proxyHost === undefined ? [] : ["--proxy-host", proxyHost]),
+            ]
+            const offer = {
+              preset: input.preset,
+              for: input.for,
+              label,
+              env: custom === undefined ? [...new Set(input.env)].sort() : [],
+              folder: input.folder,
+              stdin: input.stdin,
+              regions: file === undefined ? input.region : input.location,
+              allow,
+              dropDeny,
+              newAgent: input.newAgent,
+              rerunCommand: ["scro", ...rerunArgsFor(input.for)].map(shellArg).join(" "),
+              ...(vaultHost === undefined ? {} : { vaultHost }),
+              ...(proxyHost === undefined ? {} : { proxyHost }),
+              ...(custom === undefined ? {} : { custom }),
+              ...(file === undefined ? {} : { file }),
+            }
+            return yield* addKeyWithEnvFile(args, rerunArgsFor, offer)
+          }),
+        ),
+      ),
+  ).pipe(
+    Command.withDescription(
+      "Send a key you made to the vault; store it with one tap on your phone. Run it on a computer where you watch the agents, never in a machine's terminal: anything running as you there, such as a terminal multiplexer, can read what you type. On a machine, the agent runs scro key request and you paste the key on your phone.",
+    ),
+    Command.withExamples([
+      { command: "scro key add typesafe --label work --for buildbox", description: "Paste a TypeSafe key for the machine buildbox, then store it on your phone" },
+      {
+        command: "scro key add gemini --label early-access --env EAP_GOOGLE_API_KEY --for buildbox",
+        description: "A second Gemini key under a name of its own, beside the first key's GEMINI_API_KEY",
+      },
+      { command: "scro key add aws --label prod --for buildbox --region us-east-1", description: "An AWS access key: the ID, then the secret" },
+      {
+        command: "scro key add gcp ~/.config/gcloud/application_default_credentials.json --label personal --for buildbox --location us-central1",
+        description: "A Google root: the file gcloud auth application-default login wrote on this computer",
+      },
+      {
+        command: "scro key add custom --label team --host api.example.com --allow 'GET api.example.com/v1/**' --inject bearer --env EXAMPLE_API_KEY --for buildbox",
+        description: "A key for a service with no preset: the phone shows every host, rule, injection and name in red",
+      },
+    ]),
+  )
+
+const keyAddCommand = makeAddKeyCommand("add", ["key", "add"])
+const addKeyCommand = makeAddKeyCommand("add-key", ["add-key"]).pipe(Command.unlisted)
+
+const credentialIdPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+
+const keyReplaceCommand = Command.make(
+  "replace",
+  {
+    credential: Argument.String("credential-id").pipe(
+      Argument.withDescription(
+        "The stored credential id to rotate in place, such as github-xtcccupz. Left out at a terminal, pick one from this token's credentials; left out otherwise, the command fails listing them",
+      ),
+      Argument.optional,
+    ),
+    stdin: Flag.Boolean("stdin").pipe(
+      Flag.withDescription("Read the replacement secret from stdin instead of a hidden prompt (for aws: ACCESS_KEY_ID:SECRET_ACCESS_KEY; for gcp: the JSON file)"),
+      Flag.withDefault(false),
+    ),
+  },
+  ({ credential, stdin }) =>
+    reported(
+      exited(
+        Effect.gen(function* () {
+          let id = Option.getOrUndefined(credential)
+          if (id === undefined) {
+            const keys = yield* KeyInput
+            const reply = yield* listKeys
+            const live = reply.credentials.filter((c) => c.status !== "deleted")
+            if (!keys.isTTY) {
+              return yield* new UsageError({
+                message:
+                  live.length === 0
+                    ? "scro key replace needs a credential id, and this token has no credentials to replace. Add one with scro key add."
+                    : `scro key replace needs a credential id. This token's credentials:\n${live.map((c) => c.id).join("\n")}\nRun scro key replace <credential-id> to rotate one.`,
+              })
+            }
+            if (live.length === 0) {
+              yield* printLines(formatKeyList(reply))
+              return 0
+            }
+            const picked = yield* Effect.result(
+              keys.chooseAgent(
+                "Credential to replace (type to narrow)",
+                live.map((c) => ({ title: c.id, value: c.id })),
+              ),
+            )
+            if (Result.isFailure(picked)) {
+              yield* Console.error("scro key replace stopped: nothing was read or sent.")
+              return 1
+            }
+            id = picked.success
+          }
+          if (!credentialIdPattern.test(id)) {
+            return yield* new UsageError({ message: "credential-id must be 1 to 64 of a-z, 0-9, '.', '_', '-', starting with a letter or digit" })
+          }
+          return yield* withEnvFileLoaded(
+            ["key", "replace", id, ...(stdin ? ["--stdin"] : [])],
+            replaceKey({ credentialId: id, stdin }),
+            noTokenText,
+          )
+        }),
+      ),
+    ),
+).pipe(
+  Command.withDescription(
+    "Rotate a stored credential's secret in place with one tap on your phone, keeping its id, rules, placeholder names, tokens and policies. Run it on a computer where you watch the agents, never on a machine.",
+  ),
+  Command.withExamples([
+    { command: "scro key replace github-xtcccupz", description: "Rotate a stored GitHub token in place" },
+    { command: "scro key replace gcp-a1b2c3d4 --stdin < ~/.config/gcloud/application_default_credentials.json", description: "Rotate a stored Google root in place" },
+  ]),
+)
+
+const permissionFlag = (description: string) => Flag.String("permission").pipe(Flag.withDescription(description), Flag.atLeast(0))
+
+/** Prints each warning to stderr, as scro prints its refusals. */
+const warn = (warnings: ReadonlyArray<string>) =>
+  Effect.forEach(warnings, (w) => Effect.forEach(escapeLines(`warning: ${w}`), (line) => Console.error(line), { discard: true }), { discard: true })
+
+const makeReleaseKeyCommand = <const Name extends string>(name: Name, argvPrefix: ReadonlyArray<string>) =>
+  Command.make(
+    name,
+    {
+      credentials: Argument.String("credential-id-or-preset").pipe(
+        Argument.withDescription("Stored credential id(s) or preset name(s) to take off this machine's token"),
+        Argument.variadic({ min: 1 }),
+      ),
+    },
+    ({ credentials }) =>
+      reported(exited(withEnvFileLoaded([...argvPrefix, ...credentials], releaseKey(credentials)))),
+  ).pipe(
+    Command.withDescription("Take credentials off this machine's token; no tap"),
+    Command.withExamples([
+      { command: "scro key release hetzner-cloud-k3n9x2ab tailscale-p4m7c2xd", description: "Take two credentials off this machine's token" },
+      { command: "scro key release tailscale", description: "Take every Tailscale credential off this machine's token" },
+    ]),
+  )
+
+const keyReleaseCommand = makeReleaseKeyCommand("release", ["key", "release"])
+const releaseKeyCommand = makeReleaseKeyCommand("release-key", ["release-key"]).pipe(Command.unlisted)
+
+const presetSet: ReadonlySet<string> = new Set(addKeyPresets)
+
+const makeRequestKeyCommand = <const Name extends string>(name: Name, argvPrefix: ReadonlyArray<string>) =>
+  Command.make(
+    name,
+    {
+      targets: Argument.String("preset-or-id").pipe(
+        Argument.withDescription("A preset of a key to ask for (such as openai or typesafe), or one or more stored credential ids to add"),
+        Argument.variadic({ min: 1 }),
+      ),
+      release: Flag.String("release").pipe(
+        Flag.withDescription("Stored credential id or preset to remove from this token at the same tap. Repeat for several."),
+        Flag.atLeast(0),
+      ),
+      permission: permissionFlag(
+        "For cloudflare: a permission group the key needs, KEY:TYPE such as dns:edit, or a group's 32-hex id. The person's token page opens with each preselected. Repeat for several.",
+      ),
+      env: Flag.String("env").pipe(
+        Flag.withDescription(
+          "A placeholder name the key is to take in place of the preset's, such as CLOUDFLARE_WORKERS_AI_API_TOKEN. Repeat for several. With it, a machine that has a key of the preset asks for a second one.",
+        ),
+        Flag.atLeast(0),
+      ),
+      timeout: Flag.String("timeout").pipe(
+        Flag.withDescription("How long to wait: 90s, 5m (default 100s, at most 1h). The default stays under common 2 min command limits."),
+        Flag.withDefault("100s"),
+      ),
+    },
+    ({ targets, release, permission, env, timeout }) =>
+      reported(
+        exited(
+          Effect.gen(function* () {
+            const timeoutMillis = yield* parseDuration(timeout)
+            if (timeoutMillis > maxRequestWaitMillis) return yield* new UsageError({ message: "--timeout is at most 1h: a request stays open 1 h" })
+            const first = targets[0] ?? ""
+            const byIds = release.length > 0 || targets.length > 1 || (permission.length === 0 && env.length === 0 && !presetSet.has(first))
+            if (byIds) {
+              if (permission.length > 0 || env.length > 0) {
+                return yield* new UsageError({ message: "--permission and --env are for asking for a new key of a preset, not for stored credential ids" })
+              }
+              const flags = [...release.flatMap((r) => ["--release", r]), "--timeout", timeout]
+              return yield* withEnvFileLoaded([...argvPrefix, ...targets, ...flags], requestCredentials(targets, release, timeoutMillis))
+            }
+            const preset = first
+            if (permission.length > 0 && preset !== "cloudflare") return yield* new UsageError({ message: "--permission is for the preset cloudflare only" })
+            const parsed = parsePermissions(permission, false)
+            if (parsed._tag === "Refused") return yield* new UsageError({ message: parsed.reason })
+            const names = [...new Set(env)].sort()
+            const flags = [...permission.flatMap((p) => ["--permission", p]), ...names.flatMap((n) => ["--env", n])]
+            return yield* withEnvFileLoaded(
+              [...argvPrefix, preset, ...flags, "--timeout", timeout],
+              Effect.andThen(warn(parsed.warnings), requestKey(preset, timeoutMillis, { permissions: parsed.permissions, env: names, flags })),
+            )
+          }),
+        ),
+      ),
+  ).pipe(
+    Command.withDescription(
+      "Ask the person for a key of a preset, or for stored credential ids (with optional --release at one tap). Exit 0 as asked, 2 not yet, 3 decided otherwise, 1 error.",
+    ),
+    Command.withExamples([
+      { command: "scro key request deepseek", description: "Ask for a DeepSeek key" },
+      {
+        command: "scro key request hetzner-cloud-k3n9x2ab tailscale-p4m7c2xd --release hetzner-cloud tailscale",
+        description: "Swap credentials on this machine's token at one tap",
+      },
+      {
+        command: "scro key request cloudflare --env CLOUDFLARE_WORKERS_AI_API_TOKEN",
+        description: "Ask for a second Cloudflare token under a name of its own; requests that carry that name's placeholder use it",
+      },
+      {
+        command: "scro key request cloudflare --permission dns:edit --permission workers_scripts:edit",
+        description: "Ask for a Cloudflare token that edits DNS and Workers; the person's token page opens with both preselected",
+      },
+      {
+        command: "scro key request railway-project",
+        description: "Ask for a Railway project token, or with railway a workspace or account token; add --env and a name of its own for a second one",
+      },
+    ]),
+  )
+
+const keyRequestCommand = makeRequestKeyCommand("request", ["key", "request"])
+const requestKeyCommand = makeRequestKeyCommand("request-key", ["request-key"]).pipe(Command.unlisted)
+
+const makeRequestNamesCommand = <const Name extends string>(name: Name, argvPrefix: ReadonlyArray<string>) =>
+  Command.make(
+    name,
+    {
+      credential: Argument.String("credential-id").pipe(
+        Argument.withDescription(
+          "The credential to rename, one this machine's token uses, such as cloudflare-ypaaqvqu: its placeholder holds the id, as in scro-cloudflare-ypaaqvqu",
+        ),
+      ),
+      env: Flag.String("env").pipe(
+        Flag.withDescription("A placeholder name the credential is to take, such as CLOUDFLARE_WORKERS_AI_API_TOKEN. Repeat for several; they replace its names."),
+        Flag.atLeast(1),
+      ),
+      timeout: Flag.String("timeout").pipe(
+        Flag.withDescription("How long to wait: 90s, 5m (default 100s, at most 1h). The default stays under common 2 min command limits."),
+        Flag.withDefault("100s"),
+      ),
+    },
+    ({ credential, env, timeout }) =>
+      reported(
+        exited(
+          Effect.gen(function* () {
+            const timeoutMillis = yield* parseDuration(timeout)
+            if (timeoutMillis > maxRequestWaitMillis) return yield* new UsageError({ message: "--timeout is at most 1h: a request stays open 1 h" })
+            const names = [...new Set(env)].sort()
+            return yield* withEnvFileLoaded(
+              [...argvPrefix, credential, ...names.flatMap((n) => ["--env", n]), "--timeout", timeout],
+              requestNames(credential, names, timeoutMillis),
+            )
+          }),
+        ),
+      ),
+  ).pipe(
+    Command.withDescription(
+      "Ask the person to give a credential this machine uses new placeholder names; prints the vault page's link that opens Edit placeholders with them, and waits until the credential has them. Exit 0 once it does (the env file has them), 2 not yet (run it again to keep waiting), 1 error.",
+    ),
+    Command.withExamples([
+      {
+        command: "scro key names cloudflare-ypaaqvqu --env CLOUDFLARE_WORKERS_AI_API_TOKEN",
+        description: "Move a Cloudflare token off the names another key needs",
+      },
+    ]),
+  )
+
+const keyNamesCommand = makeRequestNamesCommand("names", ["key", "names"])
+const requestNamesCommand = makeRequestNamesCommand("request-names", ["request-names"]).pipe(Command.unlisted)
+
+const keyListCommand = Command.make("list", {}, () =>
+  reported(Effect.flatMap(listKeys, (reply) => output(reply, formatKeyList, formatKeyListTable))),
+).pipe(
+  Command.withDescription(
+    "List the credentials this machine's token can use: credential id, service, label and placeholder names.",
+  ),
+)
+
+const keyPresetsCommand = Command.make("presets", {}, () =>
+  reported(output({ presets: addKeyPresets }, ({ presets }) => presets)),
+).pipe(Command.withDescription("List what scro key add takes as its preset, one name per line; custom is for a service with no preset."))
+
+const keyCommand = Command.make("key").pipe(
+  Command.withDescription(
+    "Manage vaulted credentials: list lists this token's keys, presets lists the presets add takes, add sends a new key, replace rotates a stored key in place, request asks the person for a key or stored credential ids, names asks to change placeholder names, release takes keys off this token, import moves local keys into the vault.",
+  ),
+  Command.withSubcommands([
+    keyListCommand,
+    keyPresetsCommand,
+    keyAddCommand,
+    keyReplaceCommand,
+    keyRequestCommand,
+    keyNamesCommand,
+    keyReleaseCommand,
+    keyImportCommand,
+  ]),
+)
+
+const makeUnfreezeCommand = <const Name extends string>(name: Name) =>
+  Command.make(
+    name,
+    {
+      pullRequest: Argument.String("owner/repo#number").pipe(
+        Argument.withDescription("The pull request whose head branch scro froze, as the deny names it, such as acme/web#12"),
+      ),
+    },
+    ({ pullRequest }) => reported(Effect.flatMap(requestUnfreeze(pullRequest), (reply) => output(reply, formatUnfreezeRequested))),
+  ).pipe(
+    Command.withDescription(
+      "Ask the person to unfreeze a branch scro froze for a pull request's merge. They get a notification and unfreeze it with a passkey; push again once they have.",
+    ),
+    Command.withExamples([{ command: "scro branch unfreeze acme/web#12", description: "Ask to unfreeze the head branch of acme/web#12" }]),
+  )
+
+const branchUnfreezeCommand = makeUnfreezeCommand("unfreeze")
+const requestUnfreezeCommand = makeUnfreezeCommand("request-unfreeze").pipe(Command.unlisted)
+
+const branchCommand = Command.make("branch").pipe(
+  Command.withDescription("Manage frozen branches: unfreeze asks the person to unfreeze a pull request's head branch."),
+  Command.withSubcommands([branchUnfreezeCommand]),
+)
+
+const githubTokenUrlCommand = Command.make(
+  "token-url",
+  {
+    owner: Flag.String("owner").pipe(
+      Flag.withDescription("The GitHub user or org the token covers, its resource owner; without it GitHub picks you"),
+      Flag.optional,
+    ),
+    expires: Flag.Int("expires").pipe(
+      Flag.withDescription("Days until the token expires, 1 to 366; without it GitHub's default, 30"),
+      Flag.optional,
+    ),
+  },
+  (input) =>
+    reported(
+      Effect.gen(function* () {
+        const result = githubTokenUrl({ owner: Option.getOrUndefined(input.owner), expiresDays: Option.getOrUndefined(input.expires) })
+        if (result._tag === "Refused") return yield* new UsageError({ message: result.reason })
+        yield* output({ url: result.url }, ({ url }) => [
+          url,
+          "Open it where you are signed in to GitHub, pick the repositories, generate the token, and store it on the vault page from the GitHub preset.",
+        ])
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Print GitHub's new fine-grained token page with the name, description and permissions the vault page's GitHub preset fills in: write on contents, pull requests and issues, never workflows. The URL holds no secret.",
+  ),
+  Command.withExamples([{ command: "scro github token-url --owner acme --expires 90", description: "A token for the org acme that expires in 90 days" }]),
+)
+
+const githubCommand = Command.make("github").pipe(
+  Command.withDescription("GitHub helpers for the person setting scro up."),
+  Command.withSubcommands([githubTokenUrlCommand]),
+)
+
+const cloudflareTokenUrlCommand = Command.make(
+  "token-url",
+  {
+    permission: permissionFlag(
+      "A permission group to preselect: KEY:TYPE, such as dns:edit or workers_scripts:read, or a group's 32-hex id. Types: read, edit, revoke, run, purge. Repeat for several.",
+    ),
+    user: Flag.Boolean("user").pipe(
+      Flag.withDescription("A user token, owned by your user, in place of an account token, which no person's account stands behind; short keys only"),
+      Flag.withDefault(false),
+    ),
+    name: Flag.String("name").pipe(Flag.withDescription("The token's name"), Flag.withDefault(cloudflareTokenPage.name)),
+  },
+  (input) =>
+    reported(
+      Effect.gen(function* () {
+        if (input.name.trim() === "") return yield* new UsageError({ message: "--name is empty" })
+        const parsed = parsePermissions(input.permission, input.user)
+        if (parsed._tag === "Refused") return yield* new UsageError({ message: parsed.reason })
+        const url = cloudflareTokenUrl(parsed.permissions, { user: input.user, name: input.name })
+        if (!(yield* Json)) yield* warn(parsed.warnings)
+        yield* output({ url, warnings: parsed.warnings }, ({ url }) => [url, cloudflarePageSteps])
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    [
+      "Print Cloudflare's API token page with the name and the permission groups filled in: an account token unless --user.",
+      "The page cannot be filled with the zones, the client IP filter or the expiry; the person sets them there. The URL holds no secret.",
+    ].join(" "),
+  ),
+  Command.withExamples([
+    { command: "scro cloudflare token-url --permission dns:edit --permission zone:read", description: "An account token that edits DNS records and reads zones" },
+    { command: "scro cloudflare token-url --permission 82e64a83756745bbbb1c9c2701bf816b", description: "An account token with one permission group by its id" },
+  ]),
+)
+
+const cloudflareCommand = Command.make("cloudflare").pipe(
+  Command.withDescription("Cloudflare helpers for the person setting scro up."),
+  Command.withSubcommands([cloudflareTokenUrlCommand]),
+)
+
+const makeTokenRequestCommand = <const Name extends string>(name: Name) =>
+  Command.make(
+    name,
+    {
+      agent: Flag.String("agent").pipe(
+        Flag.withDescription("The machine name the token gets, such as laptop-claude: the proxy username and the name the gate knows the machine by"),
+      ),
+      vaultHost: Flag.String("vault-host").pipe(Flag.withDescription("The vault page's host, such as vault.example.com")),
+      proxyHost: Flag.String("proxy-host").pipe(
+        Flag.withDescription("The host this machine reaches the proxy listener at; without it, the vault host"),
+        Flag.optional,
+      ),
+    },
+    (input) =>
+      reported(
+        Effect.gen(function* () {
+          const result = yield* mintRequest({
+            agent: input.agent,
+            vaultHost: input.vaultHost,
+            proxyHost: Option.getOrUndefined(input.proxyHost),
+          })
+          if (result._tag === "Refused") return yield* new UsageError({ message: result.reason })
+          yield* output(result.request, mintRequestLines)
+        }),
+      ),
+  ).pipe(
+    Command.withDescription(
+      [
+        "Print a QR code and the URL of the vault page's mint form for this machine, filled with the machine name, the proxy host and,",
+        "when the proxy host resolves into the tailnet, this machine's tailnet address as its source CIDR.",
+        "The person ticks the credentials and mints with their passkey. The link holds no secret.",
+      ].join(" "),
+    ),
+    Command.withExamples([
+      {
+        command: "scro token request --agent laptop-claude --vault-host vault.example.com",
+        description: "The request for a token named laptop-claude, from the vault page at vault.example.com",
+      },
+    ]),
+  )
+
+const tokenRequestCommand = makeTokenRequestCommand("request")
+const mintRequestCommand = makeTokenRequestCommand("mint-request").pipe(Command.unlisted)
+
+const tokenCommand = Command.make("token").pipe(
+  Command.withDescription("Manage this machine's token: request prints a QR code and link to add this machine on the vault page."),
+  Command.withSubcommands([tokenRequestCommand]),
+)
+
+const runCommand = Command.make(
+  "run",
+  {
+    agent: Flag.String("agent").pipe(
+      Flag.withDescription("The machine name of the token to run it with: ~/.config/scro/env when its proxy line names it, else ~/.config/scro/env.AGENT"),
+      Flag.optional,
+    ),
+    label: Flag.String("label").pipe(
+      Flag.withDescription("Session display hint shown on approvals and History (e.g. ios-app-24); also read from SCRO_SESSION_LABEL. Display-only, never matched by policy."),
+      Flag.optional,
+    ),
+    command: Argument.String("command").pipe(
+      Argument.withDescription("The command to run and its arguments, after --"),
+      Argument.variadic(),
+      Param.annotate(Question, { about: "The command to run, one word at a time, such as gh, then pr, then list" }),
+    ),
+  },
+  ({ agent, label, command }) =>
+    reported(
+      Effect.gen(function* () {
+        const outcome = yield* runWithEnvFile(command, Option.getOrUndefined(agent), Option.getOrUndefined(label))
+        if (outcome._tag === "Refused") return yield* new UsageError({ message: outcome.reason })
+        // The command's exit code, 0 too: a signal scro got while it waited would make a 0 into 130.
+        return yield* new ExitCode({ code: outcome.code })
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    [
+      "Run one command with an env file loaded as a shell loads it, so the command, and each process it passes",
+      "its environment on to, go through the proxy process. No other shell changes.",
+      "With --agent ID it loads ID's env file; without, the one of the machine token scro runs under when it has one, else ~/.config/scro/env.",
+      "With --label NAME (or SCRO_SESSION_LABEL), attaches a display-only session label to requests for approval and History screens.",
+      "First it rewrites the env file as scro setup env does, and says so on stderr only when the file changed.",
+      "scro run exits with the command's exit code, or 128 plus the number of the signal that ended it.",
+    ].join(" "),
+  ),
+  Command.withExamples([
+    { command: "scro run -- claude", description: "Claude Code" },
+    { command: "scro run --label ios-app-24 -- claude", description: "Claude Code with a session label on approvals" },
+    { command: "scro run -- codex", description: "Codex" },
+    { command: "scro run -- opencode", description: "opencode" },
+    { command: "scro run -- gh pr list", description: "One command" },
+    { command: "scro run --agent provision -- ./provision.sh", description: "One command with the machine token of provision" },
+  ]),
+)
+
+const gatewayCommand = Command.make(
+  "gateway",
+  {
+    agent: Flag.String("agent").pipe(
+      Flag.withDescription("The machine name whose env file and gateway file to serve; without it, the machine's default env file"),
+      Flag.optional,
+    ),
+  },
+  ({ agent }) =>
+    reported(
+      exited(
+        // Run directly in-process (no shell re-exec) so PID stays intact for systemd
+        // LISTEN_PID and macOS launch_activate_socket; runGatewayInProcess reads the
+        // env file and proxy CA directly.
+        runGatewayInProcess(Option.getOrUndefined(agent)),
+      ),
+    ),
+).pipe(
+  Command.withDescription(
+    "Run the loopback gateway for GUI and launchd apps that ignore HTTPS_PROXY. Listens on 127.0.0.1 and ::1 on the port in its gateway file, and forwards only to the token's hosts through the proxy listener.",
+  ),
+)
+
+const forwarderCommand = Command.make("forwarder", {}, () => reported(exited(runForwarderInProcess))).pipe(
+  Command.withDescription(
+    "Run the local token forwarder service under its own OS user (_scro on macOS, scro on Linux). Verifies that its binary and every parent directory are root-owned and not writable by group or others.",
+  ),
+)
+
+const doctorCommand = Command.make("doctor", {}, () =>
+  reported(
+    Effect.gen(function* () {
+      const reported = yield* runDoctor
+      const forwardedFindings = yield* findForwardedCapabilityTokens
+      const findings = [...reported.filter((f) => f.note !== true), ...forwardedFindings]
+      const notes = reported.filter((f) => f.note === true)
+      const skills = yield* checkSkills
+      const services = [...(yield* checkGatewayServices), ...(yield* checkForwarderService)]
+      yield* output({ findings, notes, skills, ...(services.length > 0 ? { services } : {}) }, ({ findings, notes, skills }) => [
+        ...doctorLines(findings, notes),
+        ...skillLines(skills).map(escapeTerminal),
+        ...serviceLines(services),
+      ])
+      if (findings.length > 0) return yield* new ExitCode({ code: doctorFoundExitCode })
+    }),
+  ),
+).pipe(
+  Command.withDescription(
+    [
+      "List the bypasses left on this machine: real tokens and configs that reach a service without scro's gates.",
+      `It reads ${doctorPlaces.join(", ")}, and prints where each bypass is and what to do, never a value.`,
+      "It also says whether each agent skill file a harness here reads matches this CLI's, and names the command that fixes one that does not.",
+      "It also prints notes: what it cannot tell is a bypass, such as a remote MCP server for a service scro does not gate, and a copy of the machine token or a proxy CA outside scro. It changes nothing and makes no network calls. Exit 0 when it finds no bypass, notes or not, 2 when it finds one, 1 on an error.",
+    ].join(" "),
+  ),
+  Command.withExamples([{ command: "scro doctor", description: "Check this machine after setup, after a scro key import, and after a CLI upgrade" }]),
+)
+
+const skillCommand = Command.make("skill", {}, () => Console.log(skillBody.trimEnd())).pipe(
+  Command.withDescription(
+    [
+      "Print the agent skill of this CLI's version, without its front matter: what each scro message means and what to do about it, on each service scro gates.",
+      "Read it before you work on a service scro gates here when your harness has no scro skill; scro setup skill installs it.",
+    ].join(" "),
+  ),
+)
+
+const mcpCommand = Command.make("mcp", {}, () => mcpServer).pipe(
+  Command.withDescription("Serve the same operations as MCP tools over stdio, and the agent skill as the resource skill://scro/SKILL.md"),
+)
+
+export const scro = Command.make("scro").pipe(
+  Command.withDescription(
+    [
+      "Ask scro, the gate between this agent and the services whose credentials it holds, what it allows. Calls go through the proxy process: HTTPS_PROXY, or when it is unset, the one in ~/.config/scro/env.",
+      "scro skill prints what each scro message means and what to do about it: read it before you work on a service scro gates here, unless your harness loaded the scro skill.",
+    ].join(" "),
+  ),
+  Command.withSubcommands([
+    whoamiCommand,
+    keyCommand,
+    approvalCommand,
+    vaultCommand,
+    policyCommand,
+    branchCommand,
+    tokenCommand,
+    setupCommand,
+    githubCommand,
+    cloudflareCommand,
+    runCommand,
+    gatewayCommand,
+    forwarderCommand,
+    doctorCommand,
+    skillCommand,
+    mcpCommand,
+    // Hidden top-level aliases kept for one release
+    actionsCommand,
+    canCommand,
+    proposeCommand,
+    proposalsCommand,
+    approvalsCommand,
+    waitCommand,
+    withdrawCommand,
+    importCommand,
+    addKeyCommand,
+    releaseKeyCommand,
+    requestKeyCommand,
+    requestNamesCommand,
+    requestUnfreezeCommand,
+    mintRequestCommand,
+  ]),
+  Command.withGlobalFlags([Json, Table]),
+)
+
+const runCommandLine = Command.runWith(scro, { version })
+
+/** A run of `scro`; named, since the wizard runs `scro` again. */
+type ScroRun = Effect.Effect<void, Effect.Error<ReturnType<typeof runCommandLine>>, Effect.Services<ReturnType<typeof runCommandLine>>>
+
+/** Runs `scro ...args` in this process. */
+export const runScro = (args: ReadonlyArray<string>): ScroRun =>
+  Effect.gen(function* () {
+    const asked = yield* Ref.make(Option.none<ReadonlyArray<string>>())
+    const wizard = GlobalFlag.Action({
+      flag: GlobalFlag.Wizard.flag,
+      run: (_, { commandPath }) => Ref.set(asked, Option.some(commandPath)),
+    })
+    yield* runCommandLine(args).pipe(
+      Effect.provideService(
+        CliConfig.CliConfig,
+        CliConfig.make({ builtIns: GlobalFlag.BuiltIns.map((flag) => (flag === GlobalFlag.Wizard ? wizard : flag)) }),
+      ),
+    )
+    const path = yield* Ref.get(asked)
+    if (Option.isNone(path)) return
+    if (!(yield* TerminalCapabilities.TerminalCapabilities).canPrompt) return yield* fail("--wizard needs a terminal")
+    const globals = args.filter((arg) => arg === "--json" || arg === "--table")
+    const words = yield* Effect.gen(function* () {
+      const picked = yield* pickCommand(scro, path.value)
+      // The picked command may need the env file, which only a new process can load.
+      return picked.length > path.value.length ? [...picked.slice(1), ...globals, "--wizard"] : yield* askCommand(scro, picked, globals)
+    }).pipe(Effect.catchTag("QuitError", () => Effect.as(Console.log("\nWizard cancelled."), undefined)), reported)
+    if (words !== undefined) yield* startScro(words)
+  })
+
+/**
+ * Runs `scro ...args`: a command that calls the proxy process, from a shell without one, again with
+ * the env file loaded (C274), any other in this process.
+ */
+export const startScro = (args: ReadonlyArray<string>): ScroRun =>
+  Effect.flatMap(
+    proxyFromEnvFile(args),
+    Option.match({
+      onNone: () => runScro(args),
+      onSome: (code) => (code === 0 ? Effect.void : Effect.fail(new ExitCode({ code }))),
+    }),
+  )

@@ -1,0 +1,32 @@
+name: decisions
+
+# Checks the decision log's shape (.github/scripts/check-decisions.py): each
+# file in decisions/ has its name, its one-line decision and its limit, and the
+# numbered logs keep their order and take no new entry.
+on:
+  pull_request:
+    paths: &paths
+      - decisions/**
+      - DECISIONS.md
+      - DECISIONS-HISTORY.md
+      - .github/scripts/check-decisions.py
+      - .github/workflows/decisions.yml
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: decisions-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 .github/scripts/check-decisions.py

@@ -1,0 +1,964 @@
+// Package config turns environment variables into the proxy process's typed settings.
+//
+// Server settings are environment variables only (DECISIONS.md D2). Parse takes
+// the environment as a slice, so it does no I/O. No error message contains a
+// variable's value and no String output contains a secret, so a secret never
+// reaches a log.
+package config
+
+import (
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/netip"
+	"net/url"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/claim"
+	"github.com/dsfaccini/scro/proxy/internal/hetzner"
+	"github.com/dsfaccini/scro/proxy/internal/presets"
+	"github.com/dsfaccini/scro/proxy/internal/railway"
+	"github.com/dsfaccini/scro/proxy/internal/route"
+	"github.com/dsfaccini/scro/proxy/internal/sigv4"
+)
+
+const (
+	prefix     = "SCRO_PROXY_"
+	gatePrefix = "SCRO_PROXY_GATE_"
+	// oldPrefix is every name before cram became scro (C147). Parse refuses
+	// each, so an old setting such as CRAM_PROXY_SELF_ADDRS never goes unread.
+	oldPrefix = "CRAM_"
+
+	// MinSeamSecretLen is the shortest accepted seam secret, in bytes.
+	MinSeamSecretLen = 32
+	// DefaultFetchGetPerMinute is a gate's fetch budget when
+	// SCRO_PROXY_GATE_{ID}_FETCH_GET_PER_MINUTE is unset (D117), but the gate
+	// railway's, railway.FetchPerMinute. The gate cloudflare's too: one
+	// call's zone lookup and 50 DNS record lookups fit, and Cloudflare's 1,200
+	// requests per 5 minutes, which the person's agents and dashboard share,
+	// stay theirs (docs/design/cloudflare.md §8.4).
+	DefaultFetchGetPerMinute = 60
+)
+
+// Config is the proxy process's server settings.
+type Config struct {
+	DataDir   string
+	ProxyAddr string
+	AdminAddr string
+	// HostedClaim enables hosted setup and binds the initial link.
+	HostedClaim *claim.Link `json:"-"`
+	// HostedClaimSocket exposes the local provisioner interface.
+	HostedClaimSocket bool
+	// FetchAddr is the fetch listener, meant for the compose-internal network
+	// (D43). It defaults to loopback; a compose file sets ":8082" (D99).
+	FetchAddr string
+	// AdminTLSCert and AdminTLSKey are file paths; both set makes the admin
+	// listener terminate TLS itself (D42). Both empty means plain HTTP.
+	AdminTLSCert string
+	AdminTLSKey  string
+	// AdminPlaintextPrivateNetwork is SCRO_PROXY_VAULT_PLAINTEXT=private-network:
+	// a plain-HTTP vault listener on a non-loopback address is allowed, for a
+	// reverse proxy on a private network (D81). It still answers only loopback
+	// and private peers (D98).
+	AdminPlaintextPrivateNetwork bool
+	// ProxyTLS makes the proxy listener speak TLS with a proxy CA certificate.
+	ProxyTLS bool
+	// ProxyHosts are the proxy hosts, the names agent machines give the proxy
+	// listener in HTTPS_PROXY, which its leaf for a client without SNI names:
+	// SCRO_PROXY_PROXY_HOSTS, else the vault origin's host. Nil with
+	// SCRO_PROXY_PROXY_TLS=false.
+	ProxyHosts []string
+	// ProxyPublicPort is the port agent machines give the proxy listener in
+	// HTTPS_PROXY, SCRO_PROXY_PROXY_PORT, where a platform's TCP proxy maps
+	// another public port to it, such as Railway's; 0 when unset.
+	ProxyPublicPort int
+	// SelfAddrs are this VM's own public addresses, from SCRO_PROXY_SELF_ADDRS. A
+	// blind tunnel never reaches them, on any port (D100). Behind NAT they are
+	// not interface addresses.
+	SelfAddrs []netip.Prefix
+	// AdminOrigin is the vault page origin WebAuthn checks, e.g. https://vault.example.com.
+	AdminOrigin string
+	// RPID is the WebAuthn relying party id: exactly the admin origin's host (D41).
+	RPID string
+	// UIOrigin is the gate process's UI origin, from SCRO_PROXY_UI_ORIGIN; ""
+	// when unset. Its host is never the vault host or below it
+	// (docs/design/ui-merge.md §5).
+	UIOrigin string
+	// VaultTrustedProxy is SCRO_PROXY_VAULT_TRUSTED_PROXY, the reverse proxy in
+	// front of the vault listener: from this peer only, the vault listener takes
+	// the client address from the rightmost X-Forwarded-For entry
+	// (docs/seam.md §5). A loopback or private address, unmapped; the zero
+	// Addr when unset.
+	VaultTrustedProxy netip.Addr
+	// VaultPrivateApprovalPeers is the configured direct TLS peer range
+	// allowed to open approval links without a read cookie.
+	VaultPrivateApprovalPeers netip.Prefix
+	// GateTimeout bounds an authorize call and an agent host call.
+	GateTimeout time.Duration
+	// MaxWindow caps the unlock duration (D51).
+	MaxWindow time.Duration
+	// MaxTokenTTL caps a capability token's ttl_s (D50).
+	MaxTokenTTL time.Duration
+	// TokenSetCredentials allows token.set_credentials, credential.set_tokens
+	// and a credential.add that names tokens: true unless
+	// SCRO_PROXY_TOKEN_SET_CREDENTIALS=off (D135).
+	TokenSetCredentials bool
+	// PasskeyOffers turns on the passkey offer routes of the vault listener:
+	// true only with SCRO_PROXY_PASSKEY_OFFERS=on, for a canary box, never in
+	// production (docs/design/ui-merge.md §8).
+	PasskeyOffers bool
+	// GateProcess is the gate process every gate runs in. Nil without
+	// SCRO_PROXY_GATE_URL: a request that would use a credential with a gate
+	// then fails closed.
+	GateProcess *GateProcess
+	// GatesFile is SCRO_PROXY_GATES_FILE: an env-format file holding the
+	// SCRO_PROXY_GATE_* fetch lists, reloaded on SIGHUP (Q7). Empty when unset.
+	GatesFile string
+	// FencePath is SCRO_PROXY_FENCE_PATH: external-custody Fence JSON path
+	// strictly outside DataDir enabling R21 known-device confirmation.
+	FencePath string
+	// AdmissionKeyFile is SCRO_PROXY_ADMISSION_KEY_FILE: host-only 32-byte
+	// secret shared with scro-ingress-fence for X-Scro-Admission-Ack.
+	AdmissionKeyFile string
+	// Gates holds one entry per gate some preset names (presets.Gates()),
+	// keyed by gate id, whether or not a gate process is configured.
+	Gates map[string]Gate
+}
+
+// GateProcess is the gate process from SCRO_PROXY_GATE_URL,
+// SCRO_PROXY_SEAM_SECRET and SCRO_PROXY_AGENT_HOST.
+type GateProcess struct {
+	// URL is the gate process's base URL; the proxy process calls
+	// {URL}/v1/authorize and forwards agent host calls to {URL}/v1/agent/.
+	URL *url.URL
+	// SeamSecret authenticates the proxy process to the gate process and the
+	// gate process to /v1/fetch, and keys the agent signature.
+	SeamSecret Secret
+	// AgentHost is the agent host, as "name:port". Empty means none.
+	AgentHost string
+}
+
+// Gate is one gate's read-through fetch settings, from
+// SCRO_PROXY_GATE_{ID}_FETCH_QUERIES, _FETCH_PATHS, _FETCH_OPERATIONS,
+// _FETCH_SUBRESOURCES and _FETCH_GET_PER_MINUTE.
+type Gate struct {
+	// ID is the gate id a credential carries.
+	ID string
+	// FetchQueries holds the lowercase hex SHA-256 of each GraphQL query a fetch
+	// POST may send. Empty rejects every fetch POST. Never set for the gate aws.
+	FetchQueries map[string]struct{}
+	// FetchPaths are the segment globs a fetch GET path must match (D47).
+	// Empty rejects every fetch GET. For the gate aws each is
+	// {service model}:{glob}, the service model a rest-json one
+	// (docs/design/aws-proxy.md §9).
+	FetchPaths []string
+	// FetchOperations holds the operations an operation fetch may name, as
+	// {service model}:{Operation}, each past the floor of
+	// sigv4.CheckFetchOperation. The gate aws only.
+	FetchOperations map[string]struct{}
+	// FetchSubresources are the S3 subresources a fetch GET may name, each on
+	// sigv4.FetchSubresources. The gate aws only.
+	FetchSubresources []string
+	// FetchGetPerMinute is the fetch budget: the fetch GETs, and for the gate
+	// aws the operation fetches and for the gate railway the GraphQL POSTs
+	// too, the gate may make in a burst, refilled at this many a minute
+	// (D117). At least 1.
+	FetchGetPerMinute int
+}
+
+// Secret holds a value that must never be printed. Every fmt verb, JSON and
+// slog print a redaction marker.
+type Secret struct{ value string }
+
+const redacted = "[redacted]"
+
+// Reveal returns the secret value. Call it only where the value is used.
+func (s Secret) Reveal() string { return s.value }
+
+func (Secret) String() string               { return redacted }
+func (Secret) GoString() string             { return redacted }
+func (Secret) Format(f fmt.State, _ rune)   { _, _ = f.Write([]byte(redacted)) }
+func (Secret) MarshalJSON() ([]byte, error) { return []byte(`"` + redacted + `"`), nil }
+func (Secret) MarshalText() ([]byte, error) { return []byte(redacted), nil }
+func (Secret) LogValue() slog.Value         { return slog.StringValue(redacted) }
+
+// AllowsFetchQuery reports whether a fetch POST whose GraphQL query hashes to
+// sha256Hex (lowercase hex) is allowed.
+func (g Gate) AllowsFetchQuery(sha256Hex string) bool {
+	_, ok := g.FetchQueries[sha256Hex]
+	return ok
+}
+
+// AllowsFetchOperation reports whether an operation fetch may name the
+// operation, {service model}:{Operation}.
+func (g Gate) AllowsFetchOperation(operation string) bool {
+	_, ok := g.FetchOperations[operation]
+	return ok
+}
+
+// String prints the config with every secret redacted.
+func (c Config) String() string {
+	var b strings.Builder
+	self := make([]string, len(c.SelfAddrs))
+	for i, p := range c.SelfAddrs {
+		self[i] = p.String()
+	}
+	trusted := ""
+	if c.VaultTrustedProxy.IsValid() {
+		trusted = c.VaultTrustedProxy.String()
+	}
+	fmt.Fprintf(&b, "data_dir=%s proxy_addr=%s vault_addr=%s fetch_addr=%s vault_tls=%t vault_plaintext_private_network=%t proxy_tls=%t proxy_hosts=%s self_addrs=%s vault_origin=%s rp_id=%s ui_origin=%s vault_trusted_proxy=%s gate_timeout=%s max_window=%s max_token_ttl=%s token_set_credentials=%t passkey_offers=%t",
+		c.DataDir, c.ProxyAddr, c.AdminAddr, c.FetchAddr, c.AdminTLSCert != "", c.AdminPlaintextPrivateNetwork, c.ProxyTLS, strings.Join(c.ProxyHosts, ","), strings.Join(self, ","), c.AdminOrigin, c.RPID, c.UIOrigin, trusted, c.GateTimeout, c.MaxWindow, c.MaxTokenTTL, c.TokenSetCredentials, c.PasskeyOffers)
+	if p := c.GateProcess; p != nil {
+		fmt.Fprintf(&b, " gate_process={url=%s seam_secret=%s agent_host=%s}", p.URL, p.SeamSecret, p.AgentHost)
+	} else {
+		b.WriteString(" gate_process=none")
+	}
+	if c.GatesFile != "" {
+		fmt.Fprintf(&b, " gates_file=%s", c.GatesFile)
+	}
+	ids := make([]string, 0, len(c.Gates))
+	for id := range c.Gates {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		g := c.Gates[id]
+		fmt.Fprintf(&b, " gate[%s]={fetch_queries=%d fetch_paths=%d fetch_operations=%d fetch_subresources=%d fetch_get_per_minute=%d}",
+			id, len(g.FetchQueries), len(g.FetchPaths), len(g.FetchOperations), len(g.FetchSubresources), g.FetchGetPerMinute)
+	}
+	return b.String()
+}
+
+// GoString prints the same as String, so %#v redacts too.
+func (c Config) GoString() string { return c.String() }
+
+// ProxyPort is the port agent machines dial, which the setup lines name:
+// SCRO_PROXY_PROXY_PORT, else the port of ProxyAddr, which Parse checked; 0
+// when neither holds one.
+func (c Config) ProxyPort() int {
+	if c.ProxyPublicPort != 0 {
+		return c.ProxyPublicPort
+	}
+	_, port, err := net.SplitHostPort(c.ProxyAddr)
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// Parse reads the proxy process settings from environ, a list of "KEY=value" entries
+// such as os.Environ(). It rejects unknown SCRO_PROXY_ variables, every CRAM_
+// variable, duplicates and invalid values, and reports every problem it finds.
+func Parse(environ []string) (Config, error) {
+	env := map[string]string{}
+	var errs []error
+	for _, kv := range environ {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok && strings.HasPrefix(k, oldPrefix) {
+			errs = append(errs, fmt.Errorf("%s: an old name, refused since cram became scro; set SCRO_%s instead", k, strings.TrimPrefix(k, oldPrefix)))
+			continue
+		}
+		if !ok || !strings.HasPrefix(k, prefix) {
+			continue
+		}
+		if _, dup := env[k]; dup {
+			errs = append(errs, fmt.Errorf("%s: set more than once", k))
+			continue
+		}
+		env[k] = v
+	}
+	lookup := func(k string) (string, bool) {
+		v, ok := env[k]
+		delete(env, k)
+		return v, ok
+	}
+	get := func(k, def string) string {
+		if v, ok := lookup(k); ok {
+			return v
+		}
+		return def
+	}
+	fail := func(k string, err error) { errs = append(errs, fmt.Errorf("%s: %w", k, err)) }
+
+	var c Config
+	var err error
+	if c.DataDir, err = parseDataDir(get("SCRO_PROXY_DATA_DIR", "/data")); err != nil {
+		fail("SCRO_PROXY_DATA_DIR", err)
+	}
+	hosted := get("SCRO_PROXY_HOSTED_CLAIM", "off")
+	claimHash, hasClaimHash := lookup("SCRO_PROXY_HOSTED_CLAIM_HASH")
+	claimOperation, hasClaimOperation := lookup("SCRO_PROXY_HOSTED_CLAIM_OPERATION")
+	claimExpiry, hasClaimExpiry := lookup("SCRO_PROXY_HOSTED_CLAIM_EXPIRES_AT")
+	switch hosted {
+	case "on":
+		expiry, _ := time.Parse(time.RFC3339, claimExpiry)
+		link := claim.Link{OperationID: claimOperation, Hash: claimHash, ExpiresAt: expiry}
+		if !link.Valid() {
+			fail("SCRO_PROXY_HOSTED_CLAIM", errors.New("requires a valid claim hash, operation ID and RFC3339 expiry"))
+		}
+		c.HostedClaim = &link
+	case "off":
+		if hasClaimHash || hasClaimOperation || hasClaimExpiry {
+			fail("SCRO_PROXY_HOSTED_CLAIM", errors.New("must be on when claim settings are present"))
+		}
+	default:
+		fail("SCRO_PROXY_HOSTED_CLAIM", errors.New("must be on or off"))
+	}
+	switch get("SCRO_PROXY_HOSTED_CLAIM_SOCKET", "off") {
+	case "on":
+		if c.HostedClaim == nil {
+			fail("SCRO_PROXY_HOSTED_CLAIM_SOCKET", errors.New("requires hosted claim setup"))
+		}
+		c.HostedClaimSocket = true
+	case "off":
+	default:
+		fail("SCRO_PROXY_HOSTED_CLAIM_SOCKET", errors.New("must be on or off"))
+	}
+	if c.ProxyAddr, err = parseAddr(get("SCRO_PROXY_PROXY_ADDR", ":8080")); err != nil {
+		fail("SCRO_PROXY_PROXY_ADDR", err)
+	}
+	if c.AdminAddr, err = parseAddr(get("SCRO_PROXY_VAULT_ADDR", ":8081")); err != nil {
+		fail("SCRO_PROXY_VAULT_ADDR", err)
+	}
+	if c.FetchAddr, err = parseAddr(get("SCRO_PROXY_FETCH_ADDR", "127.0.0.1:8082")); err != nil {
+		fail("SCRO_PROXY_FETCH_ADDR", err)
+	}
+	c.AdminTLSCert, c.AdminTLSKey = get("SCRO_PROXY_VAULT_TLS_CERT", ""), get("SCRO_PROXY_VAULT_TLS_KEY", "")
+	if (c.AdminTLSCert == "") != (c.AdminTLSKey == "") {
+		fail("SCRO_PROXY_VAULT_TLS_CERT", errors.New("SCRO_PROXY_VAULT_TLS_CERT and SCRO_PROXY_VAULT_TLS_KEY must be set together"))
+	}
+	switch v := get("SCRO_PROXY_VAULT_PLAINTEXT", ""); v {
+	case "":
+	case "private-network":
+		c.AdminPlaintextPrivateNetwork = true
+	default:
+		fail("SCRO_PROXY_VAULT_PLAINTEXT", errors.New("must be private-network or unset"))
+	}
+	if c.ProxyTLS, err = strconv.ParseBool(get("SCRO_PROXY_PROXY_TLS", "true")); err != nil {
+		fail("SCRO_PROXY_PROXY_TLS", errors.New("must be true or false"))
+	}
+	if c.SelfAddrs, err = parseSelfAddrs(get("SCRO_PROXY_SELF_ADDRS", "")); err != nil {
+		fail("SCRO_PROXY_SELF_ADDRS", err)
+	}
+	if c.AdminOrigin, c.RPID, err = parseOrigin(get("SCRO_PROXY_VAULT_ORIGIN", "")); err != nil {
+		fail("SCRO_PROXY_VAULT_ORIGIN", err)
+	}
+	if v, ok := lookup("SCRO_PROXY_PROXY_HOSTS"); ok {
+		if c.ProxyHosts, err = parseProxyHosts(v, c.ProxyTLS); err != nil {
+			fail("SCRO_PROXY_PROXY_HOSTS", err)
+		}
+	} else if c.ProxyTLS && c.RPID != "" {
+		c.ProxyHosts = []string{c.RPID}
+	}
+	if v, ok := lookup("SCRO_PROXY_PROXY_PORT"); ok {
+		if n, err := strconv.Atoi(v); err != nil || n < 1 || n > 65535 {
+			fail("SCRO_PROXY_PROXY_PORT", errors.New("must be a port number from 1 to 65535"))
+		} else {
+			c.ProxyPublicPort = n
+		}
+	}
+	if v, ok := lookup("SCRO_PROXY_UI_ORIGIN"); ok {
+		if c.UIOrigin, err = parseUIOrigin(v, c.RPID); err != nil {
+			fail("SCRO_PROXY_UI_ORIGIN", err)
+		}
+	}
+	if v, ok := lookup("SCRO_PROXY_VAULT_TRUSTED_PROXY"); ok {
+		if c.VaultTrustedProxy, err = parseTrustedProxy(v); err != nil {
+			fail("SCRO_PROXY_VAULT_TRUSTED_PROXY", err)
+		}
+	}
+	if v := get("SCRO_PROXY_VAULT_PRIVATE_APPROVAL_CIDR", ""); v != "" {
+		if c.VaultPrivateApprovalPeers, err = parsePrivateApprovalCIDR(v); err != nil {
+			fail("SCRO_PROXY_VAULT_PRIVATE_APPROVAL_CIDR", err)
+		}
+	}
+	if c.GateTimeout, err = parsePositiveDuration(get("SCRO_PROXY_GATE_TIMEOUT", "120s")); err != nil {
+		fail("SCRO_PROXY_GATE_TIMEOUT", err)
+	}
+	if c.MaxWindow, err = parsePositiveDuration(get("SCRO_PROXY_MAX_WINDOW", "168h")); err != nil {
+		fail("SCRO_PROXY_MAX_WINDOW", err)
+	}
+	if c.MaxTokenTTL, err = parsePositiveDuration(get("SCRO_PROXY_MAX_TOKEN_TTL", "720h")); err != nil {
+		fail("SCRO_PROXY_MAX_TOKEN_TTL", err)
+	}
+	switch get("SCRO_PROXY_TOKEN_SET_CREDENTIALS", "on") {
+	case "on":
+		c.TokenSetCredentials = true
+	case "off":
+	default:
+		fail("SCRO_PROXY_TOKEN_SET_CREDENTIALS", errors.New("must be on or off"))
+	}
+	switch get("SCRO_PROXY_PASSKEY_OFFERS", "off") {
+	case "on":
+		c.PasskeyOffers = true
+	case "off":
+	default:
+		fail("SCRO_PROXY_PASSKEY_OFFERS", errors.New("must be on or off"))
+	}
+	if v, ok := lookup("SCRO_PROXY_GATES_FILE"); ok {
+		if c.GatesFile, err = parseDataDir(v); err != nil {
+			fail("SCRO_PROXY_GATES_FILE", err)
+		}
+	}
+	if v, ok := lookup("SCRO_PROXY_FENCE_PATH"); ok {
+		if c.FencePath, err = parseDataDir(v); err != nil {
+			fail("SCRO_PROXY_FENCE_PATH", err)
+		}
+	}
+	if v, ok := lookup("SCRO_PROXY_ADMISSION_KEY_FILE"); ok {
+		if c.AdmissionKeyFile, err = parseDataDir(v); err != nil {
+			fail("SCRO_PROXY_ADMISSION_KEY_FILE", err)
+		}
+	}
+	var gateErrs []error
+	c.GateProcess, gateErrs = parseGateProcess(lookup)
+	errs = append(errs, gateErrs...)
+	if c.GatesFile != "" {
+		var bad []string
+		for k := range env {
+			if strings.HasPrefix(k, gatePrefix) {
+				bad = append(bad, k)
+			}
+		}
+		sort.Strings(bad)
+		for _, k := range bad {
+			errs = append(errs, fmt.Errorf("%s: set either SCRO_PROXY_GATES_FILE or SCRO_PROXY_GATE_* variables, not both", k))
+			delete(env, k)
+		}
+	}
+	c.Gates, err = parseGates(env)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	if err := errors.Join(errs...); err != nil {
+		return Config{}, err
+	}
+	return c, nil
+}
+
+func parseDataDir(v string) (string, error) {
+	if !filepath.IsAbs(v) {
+		return "", errors.New("must be an absolute path")
+	}
+	return filepath.Clean(v), nil
+}
+
+func parseAddr(v string) (string, error) {
+	_, port, err := net.SplitHostPort(v)
+	if err != nil {
+		return "", errors.New("must be host:port or :port")
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return "", errors.New("port must be a number from 1 to 65535")
+	}
+	return v, nil
+}
+
+// parseSelfAddrs reads a comma-separated list of IP addresses and CIDR
+// prefixes. A prefix must have no host bits set, and an IPv4 address or prefix
+// must be written as IPv4: tunnel addresses are compared unmapped.
+func parseSelfAddrs(v string) ([]netip.Prefix, error) {
+	if v == "" {
+		return nil, nil
+	}
+	var out []netip.Prefix
+	for i, item := range strings.Split(v, ",") {
+		p, err := netip.ParsePrefix(item)
+		if err != nil {
+			a, aerr := netip.ParseAddr(item)
+			if aerr != nil || a.Zone() != "" {
+				return nil, fmt.Errorf("item %d must be an IP address or a CIDR prefix such as 203.0.113.7 or 2001:db8::/64", i)
+			}
+			p = netip.PrefixFrom(a, a.BitLen())
+		}
+		if p.Addr().Is4In6() {
+			return nil, fmt.Errorf("item %d must write an IPv4 address as IPv4", i)
+		}
+		if p != p.Masked() {
+			return nil, fmt.Errorf("item %d has bits set past its prefix length", i)
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// parseProxyHosts reads SCRO_PROXY_PROXY_HOSTS: 1 to 8 DNS host names, comma
+// separated, each lower case with labels of 1 to 63 of a-z, 0-9 and '-' that
+// neither start nor end with '-', at most 253 characters, a single label
+// allowed. No IP address, which the leaf names already, no port, wildcard,
+// trailing dot or scheme, and none twice. Only while the proxy listener
+// serves TLS.
+func parseProxyHosts(v string, proxyTLS bool) ([]string, error) {
+	if !proxyTLS {
+		return nil, errors.New("set only while the proxy listener serves TLS")
+	}
+	if v == "" {
+		return nil, errors.New("must be 1 to 8 host names, comma-separated, such as you-proxy.fly.dev")
+	}
+	items := strings.Split(v, ",")
+	if len(items) > 8 {
+		return nil, errors.New("must be at most 8 host names")
+	}
+	for i, h := range items {
+		if _, err := netip.ParseAddr(h); err == nil {
+			return nil, fmt.Errorf("item %d is an IP address: the leaf names the proxy listener's address already", i)
+		}
+		if !HostName(h) {
+			return nil, fmt.Errorf("item %d must be a host name in lower case, such as you-proxy.fly.dev, with no port, wildcard, trailing dot or scheme", i)
+		}
+		if slices.Contains(items[:i], h) {
+			return nil, fmt.Errorf("item %d repeats an earlier one", i)
+		}
+	}
+	return items, nil
+}
+
+// HostName reports whether h is a DNS host name in lower case: labels of 1 to
+// 63 of a-z, 0-9 and '-' that neither start nor end with '-', joined by '.',
+// at most 253 characters in all.
+func HostName(h string) bool {
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(h, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			if ch := label[i]; !(ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// CheckAdminTransport returns an error when the vault listener would serve
+// plain HTTP on an address that is not loopback without
+// SCRO_PROXY_VAULT_PLAINTEXT=private-network: the unlock request carries the
+// vault key (D81).
+func (c Config) CheckAdminTransport() error {
+	if c.VaultPrivateApprovalPeers.IsValid() && (c.AdminTLSCert == "" || c.VaultTrustedProxy.IsValid() || c.AdminPlaintextPrivateNetwork) {
+		return errors.New("SCRO_PROXY_VAULT_PRIVATE_APPROVAL_CIDR requires direct TLS on the vault listener")
+	}
+	if c.AdminTLSCert != "" || c.AdminPlaintextPrivateNetwork {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(c.AdminAddr)
+	if err == nil {
+		if a, err := netip.ParseAddr(host); err == nil && a.Unmap().IsLoopback() {
+			return nil
+		}
+	}
+	return errors.New("SCRO_PROXY_VAULT_ADDR: a plain-HTTP vault listener must bind a loopback address; set SCRO_PROXY_VAULT_TLS_CERT and SCRO_PROXY_VAULT_TLS_KEY, or SCRO_PROXY_VAULT_PLAINTEXT=private-network behind a reverse proxy on a private network")
+}
+
+func parsePrivateApprovalCIDR(v string) (netip.Prefix, error) {
+	prefix, err := netip.ParsePrefix(v)
+	if err == nil {
+		for _, block := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7"} {
+			private := netip.MustParsePrefix(block)
+			if prefix.Bits() >= private.Bits() && private.Contains(prefix.Addr()) {
+				return prefix.Masked(), nil
+			}
+		}
+	}
+	return netip.Prefix{}, errors.New("must be a CIDR inside RFC 1918, RFC 6598 or RFC 4193 address space")
+}
+
+// parseOrigin accepts an https origin whose host is a DNS name. It returns the
+// origin and the RP id, which is exactly that host: a parent-domain RP id or
+// localhost would let any other page on that RP id request assertions (D41).
+func parseOrigin(v string) (string, string, error) {
+	if v == "" {
+		return "", "", errors.New("must be set, e.g. https://vault.example.com")
+	}
+	u, err := url.Parse(v)
+	if err != nil || u.Host == "" || u.Opaque != "" {
+		return "", "", errors.New("must be an origin such as https://vault.example.com")
+	}
+	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", "", errors.New("must be scheme://host[:port] with no user, path, query or fragment")
+	}
+	if u.Scheme != "https" {
+		return "", "", errors.New("scheme must be https")
+	}
+	host := strings.ToLower(u.Hostname())
+	if _, err := netip.ParseAddr(host); err == nil || host == "localhost" || strings.HasSuffix(host, ".localhost") || !strings.Contains(host, ".") {
+		return "", "", errors.New("host must be a dedicated DNS name, not localhost, an IP address or a single label")
+	}
+	return "https://" + strings.ToLower(u.Host), host, nil
+}
+
+// parseUIOrigin accepts the gate process's UI origin: https, or http on a
+// loopback host. Its host must not be rpID, the vault host, nor end in "."
+// plus rpID: a page there could claim the vault's RP ID and ask the person's
+// passkeys for assertions and PRF output (docs/design/ui-merge.md §5). An
+// empty rpID, a vault origin that did not parse, skips that check.
+func parseUIOrigin(v, rpID string) (string, error) {
+	u, err := url.Parse(v)
+	if err != nil || u.Host == "" || u.Opaque != "" {
+		return "", errors.New("must be an origin such as https://scro.example.com")
+	}
+	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", errors.New("must be scheme://host[:port] with no user, path, query or fragment")
+	}
+	host := strings.ToLower(u.Hostname())
+	switch u.Scheme {
+	case "https":
+	case "http":
+		if !loopbackHost(host) {
+			return "", errors.New("scheme must be https, or http on a loopback host")
+		}
+	default:
+		return "", errors.New("scheme must be https, or http on a loopback host")
+	}
+	// A trailing dot names the same DNS name.
+	if bare := strings.TrimSuffix(host, "."); rpID != "" && (bare == rpID || strings.HasSuffix(bare, "."+rpID)) {
+		return "", errors.New("host must not be the vault host or a name below it: a page there could claim the vault's RP ID")
+	}
+	return u.Scheme + "://" + strings.ToLower(u.Host), nil
+}
+
+// parseTrustedProxy accepts one IP address, without a zone, that is loopback
+// or private (RFC 1918, RFC 4193, or their IPv4-mapped forms): the reverse
+// proxy on this host or its private network. A public address could be anyone
+// on the internet, whose X-Forwarded-For would then name any address.
+func parseTrustedProxy(v string) (netip.Addr, error) {
+	a, err := netip.ParseAddr(v)
+	if err != nil || a.Zone() != "" {
+		return netip.Addr{}, errors.New("must be one IP address such as 172.30.0.10, with no port, prefix or zone")
+	}
+	a = a.Unmap()
+	if !a.IsLoopback() && !a.IsPrivate() {
+		return netip.Addr{}, errors.New("must be a loopback or private address: the reverse proxy on this host or its private network")
+	}
+	return a, nil
+}
+
+// loopbackHost reports whether host is localhost or a loopback address.
+func loopbackHost(host string) bool {
+	if a, err := netip.ParseAddr(host); err == nil {
+		return a.Unmap().IsLoopback()
+	}
+	return host == "localhost"
+}
+
+func parsePositiveDuration(v string) (time.Duration, error) {
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		return 0, errors.New("must be a positive duration such as 120s")
+	}
+	return d, nil
+}
+
+// parseGateProcess reads SCRO_PROXY_GATE_URL, SCRO_PROXY_SEAM_SECRET and
+// SCRO_PROXY_AGENT_HOST. Without SCRO_PROXY_GATE_URL there is no gate process,
+// and the other two must be unset.
+func parseGateProcess(lookup func(string) (string, bool)) (*GateProcess, []error) {
+	rawURL, hasURL := lookup("SCRO_PROXY_GATE_URL")
+	secret, hasSecret := lookup("SCRO_PROXY_SEAM_SECRET")
+	agentHost, hasAgentHost := lookup("SCRO_PROXY_AGENT_HOST")
+	var errs []error
+	if !hasURL {
+		if hasSecret {
+			errs = append(errs, errors.New("SCRO_PROXY_SEAM_SECRET: set only with SCRO_PROXY_GATE_URL"))
+		}
+		if hasAgentHost {
+			errs = append(errs, errors.New("SCRO_PROXY_AGENT_HOST: set only with SCRO_PROXY_GATE_URL"))
+		}
+		return nil, errs
+	}
+	p := &GateProcess{}
+	var err error
+	if p.URL, err = parseGateURL(rawURL); err != nil {
+		errs = append(errs, fmt.Errorf("SCRO_PROXY_GATE_URL: %w", err))
+	}
+	if p.SeamSecret, err = parseSeamSecret(secret); err != nil {
+		errs = append(errs, fmt.Errorf("SCRO_PROXY_SEAM_SECRET: %w", err))
+	}
+	if hasAgentHost {
+		if p.AgentHost, err = parseAgentHost(agentHost); err != nil {
+			errs = append(errs, fmt.Errorf("SCRO_PROXY_AGENT_HOST: %w", err))
+		}
+	}
+	return p, errs
+}
+
+// gateSuffixes are matched longest first so "_DASHBOARD_URL" wins over
+// "_URL".
+var gateSuffixes = []string{"_FETCH_GET_PER_MINUTE", "_FETCH_SUBRESOURCES", "_FETCH_OPERATIONS", "_DASHBOARD_URL", "_FETCH_QUERIES", "_FETCH_PATHS", "_AGENT_HOST", "_SECRET", "_URL"}
+
+// retiredGateSuffixes are the per-gate settings that one gate process
+// replaced, each with what to set instead.
+var retiredGateSuffixes = map[string]string{
+	"_URL":           "no longer read; set SCRO_PROXY_GATE_URL, the one gate process every gate runs in",
+	"_SECRET":        "no longer read; set SCRO_PROXY_SEAM_SECRET, the one seam secret",
+	"_AGENT_HOST":    "no longer read; set SCRO_PROXY_AGENT_HOST, the one agent host",
+	"_DASHBOARD_URL": "no longer read and has no replacement; the vault page links no gate dashboard, so remove it",
+}
+
+// parseGates reads SCRO_PROXY_GATE_{ID}_{FETCH_QUERIES,FETCH_PATHS,FETCH_GET_PER_MINUTE}
+// and, for the gate aws, _FETCH_OPERATIONS and _FETCH_SUBRESOURCES from the
+// variables Parse has not consumed, for each gate some preset names; {ID} is
+// the gate id in uppercase. A gate no preset names, a retired per-gate
+// setting and any other SCRO_PROXY_ variable are errors (D32), and so is an
+// AWS fetch list entry past the floor of docs/design/aws-proxy.md §9, a
+// _FETCH_QUERIES for the gate aws and an AWS list for another gate.
+func parseGates(env map[string]string) (map[string]Gate, error) {
+	known := slices.Compact(slices.Sorted(slices.Values(append(presets.Gates(), route.Gate))))
+	byID := map[string]map[string]string{}
+	var errs []error
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		rest, ok := strings.CutPrefix(k, gatePrefix)
+		if !ok {
+			errs = append(errs, fmt.Errorf("%s: unknown variable", k))
+			continue
+		}
+		var name, suffix string
+		for _, s := range gateSuffixes {
+			if n, ok := strings.CutSuffix(rest, s); ok {
+				name, suffix = n, s
+				break
+			}
+		}
+		if suffix == "" {
+			errs = append(errs, fmt.Errorf("%s: unknown variable", k))
+			continue
+		}
+		if why, retired := retiredGateSuffixes[suffix]; retired {
+			errs = append(errs, fmt.Errorf("%s: %s", k, why))
+			continue
+		}
+		if !validGateName(name) {
+			errs = append(errs, fmt.Errorf("%s: the gate id in the name must be uppercase letters and digits", k))
+			continue
+		}
+		id := strings.ToLower(name)
+		if !slices.Contains(known, id) {
+			errs = append(errs, fmt.Errorf("%s: no preset names the gate %s; the gates are %s", k, id, strings.Join(known, ", ")))
+			continue
+		}
+		if byID[id] == nil {
+			byID[id] = map[string]string{}
+		}
+		byID[id][suffix] = env[k]
+	}
+
+	out := map[string]Gate{}
+	for _, id := range known {
+		vars := byID[id]
+		key := func(suffix string) string { return gatePrefix + strings.ToUpper(id) + suffix }
+		g := Gate{ID: id, FetchGetPerMinute: DefaultFetchGetPerMinute}
+		if id == railway.Gate {
+			g.FetchGetPerMinute = railway.FetchPerMinute
+		}
+		var err error
+		if g.FetchQueries, err = parseFetchQueries(vars["_FETCH_QUERIES"]); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", key("_FETCH_QUERIES"), err))
+		}
+		aws := id == sigv4.Gate
+		if g.FetchPaths, err = parseFetchPaths(vars["_FETCH_PATHS"], aws); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", key("_FETCH_PATHS"), err))
+		} else if len(g.FetchPaths) == 0 {
+			if _, set := vars["_FETCH_PATHS"]; !set {
+				switch id {
+				case route.Gate:
+					g.FetchPaths = slices.Clone(route.DefaultFetchPaths)
+				case hetzner.Gate:
+					g.FetchPaths = slices.Clone(hetzner.DefaultFetchPaths)
+				}
+			}
+		}
+		for _, suffix := range []string{"_FETCH_OPERATIONS", "_FETCH_SUBRESOURCES"} {
+			if _, set := vars[suffix]; set && !aws {
+				errs = append(errs, fmt.Errorf("%s: only the gate aws takes it", key(suffix)))
+			}
+		}
+		if _, set := vars["_FETCH_QUERIES"]; set && aws {
+			errs = append(errs, fmt.Errorf("%s: the gate aws takes no fetch queries; an AWS fetch POST names an operation on %s", key("_FETCH_QUERIES"), key("_FETCH_OPERATIONS")))
+		}
+		if g.FetchOperations, err = parseFetchOperations(vars["_FETCH_OPERATIONS"]); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", key("_FETCH_OPERATIONS"), err))
+		}
+		if g.FetchSubresources, err = parseFetchSubresources(vars["_FETCH_SUBRESOURCES"]); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", key("_FETCH_SUBRESOURCES"), err))
+		}
+		if v, ok := vars["_FETCH_GET_PER_MINUTE"]; ok {
+			if g.FetchGetPerMinute, err = parseFetchGetPerMinute(v); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", key("_FETCH_GET_PER_MINUTE"), err))
+			}
+		}
+		out[id] = g
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func validGateName(n string) bool {
+	if n == "" {
+		return false
+	}
+	for i := 0; i < len(n); i++ {
+		if !(n[i] >= 'A' && n[i] <= 'Z' || n[i] >= '0' && n[i] <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+func parseGateURL(v string) (*url.URL, error) {
+	u, err := url.Parse(v)
+	if err != nil || u.Host == "" || u.Opaque != "" {
+		return nil, errors.New("must be an absolute http or https URL")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, errors.New("scheme must be http or https")
+	}
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, errors.New("must not contain user info, a query or a fragment")
+	}
+	if u.Scheme == "http" && !privateHost(u.Hostname()) {
+		return nil, errors.New("http is allowed only for a loopback, private, single-label or .internal host; the seam secret would cross the network in clear text")
+	}
+	u.Path = strings.TrimSuffix(u.Path, "/")
+	u.RawPath = ""
+	return u, nil
+}
+
+func parseSeamSecret(v string) (Secret, error) {
+	if len(v) < MinSeamSecretLen {
+		return Secret{}, fmt.Errorf("must be set and at least %d bytes", MinSeamSecretLen)
+	}
+	if strings.TrimSpace(v) != v {
+		return Secret{}, errors.New("must not start or end with whitespace")
+	}
+	return Secret{value: v}, nil
+}
+
+func parseAgentHost(v string) (string, error) {
+	if v != strings.ToLower(v) {
+		return "", errors.New("must be lowercase")
+	}
+	h, err := allowlist.CanonicalHost(v)
+	if err != nil {
+		return "", fmt.Errorf("must be a host name with an optional port: %w", err)
+	}
+	return h, nil
+}
+
+func parseFetchQueries(v string) (map[string]struct{}, error) {
+	set := map[string]struct{}{}
+	if v == "" {
+		return set, nil
+	}
+	for i, h := range strings.Split(v, ",") {
+		if len(h) != 64 || h != strings.ToLower(h) {
+			return nil, fmt.Errorf("item %d must be 64 lowercase hex characters", i)
+		}
+		if _, err := hex.DecodeString(h); err != nil {
+			return nil, fmt.Errorf("item %d must be 64 lowercase hex characters", i)
+		}
+		set[h] = struct{}{}
+	}
+	return set, nil
+}
+
+// privateHost reports whether host is a single-label name (a compose service),
+// a name under internal, the top-level domain reserved for private networks
+// (a Railway or Fly.io service), localhost, or a loopback or private address.
+func privateHost(host string) bool {
+	if a, err := netip.ParseAddr(host); err == nil {
+		a = a.Unmap()
+		return a.IsLoopback() || a.IsPrivate()
+	}
+	return host == "localhost" || !strings.Contains(host, ".") || strings.HasSuffix(strings.ToLower(host), ".internal")
+}
+
+func parseFetchGetPerMinute(v string) (int, error) {
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 {
+		return 0, errors.New("must be an integer of at least 1")
+	}
+	return n, nil
+}
+
+// parseFetchPaths reads a comma-separated list of path globs; with aws each
+// is {service model}:{glob}, the service model a rest-json one of the sigv4
+// host table.
+func parseFetchPaths(v string, aws bool) ([]string, error) {
+	if v == "" {
+		return nil, nil
+	}
+	var paths []string
+	for i, p := range strings.Split(v, ",") {
+		glob := p
+		if aws {
+			model, rest, ok := strings.Cut(p, ":")
+			if !ok {
+				return nil, fmt.Errorf("item %d must be {service model}:{glob} such as bedrock:/logging/modelinvocations", i)
+			}
+			if err := sigv4.CheckFetchPathModel(model); err != nil {
+				return nil, fmt.Errorf("item %d: %w", i, err)
+			}
+			glob = rest
+		}
+		if err := allowlist.Validate(allowlist.Rule{Host: "fetch.invalid", Methods: []string{"GET"}, Path: glob}); err != nil {
+			return nil, fmt.Errorf("item %d must be a path glob such as /repos/*/*/pulls/*", i)
+		}
+		paths = append(paths, p)
+	}
+	return paths, nil
+}
+
+// parseFetchOperations reads a comma-separated list of operations,
+// {service model}:{Operation}, each past the floor (sigv4.CheckFetchOperation).
+func parseFetchOperations(v string) (map[string]struct{}, error) {
+	set := map[string]struct{}{}
+	if v == "" {
+		return set, nil
+	}
+	for i, op := range strings.Split(v, ",") {
+		if err := sigv4.CheckFetchOperation(op); err != nil {
+			return nil, fmt.Errorf("item %d: %w", i, err)
+		}
+		set[op] = struct{}{}
+	}
+	return set, nil
+}
+
+// parseFetchSubresources reads a comma-separated list of S3 subresources,
+// each on sigv4.FetchSubresources.
+func parseFetchSubresources(v string) ([]string, error) {
+	if v == "" {
+		return nil, nil
+	}
+	var out []string
+	for i, name := range strings.Split(v, ",") {
+		if err := sigv4.CheckFetchSubresource(name); err != nil {
+			return nil, fmt.Errorf("item %d: %w", i, err)
+		}
+		out = append(out, name)
+	}
+	return out, nil
+}

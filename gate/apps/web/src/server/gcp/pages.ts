@@ -1,0 +1,147 @@
+/**
+ * The Google Cloud gate's stores and page hooks (C74): what its
+ * `ServedGate` carries besides the module, so the queue, the approval page,
+ * the vault page, the policy page, the proposals pages and the agent API
+ * serve its records beside GitHub's and AWS's.
+ */
+import { approvalSchemas, type GrantError } from "@scro/core"
+import {
+  applyGcpEdits,
+  checkedGcpGrant,
+  gcpAgentProposalIssue,
+  gcpApprovalContext,
+  gcpAskedAction,
+  gcpChangeLines,
+  gcpDefaultPolicy,
+  gcpDiffLoosens,
+  gcpEditGuide,
+  gcpEditsWithoutEffect,
+  gcpEditText,
+  type GcpGateTypes,
+  gcpGrantOffer,
+  GcpGrantScope,
+  gcpGrantScopeOf,
+  gcpHighImpactActions,
+  type GcpIntent,
+  gcpIntentSummary,
+  gcpLetsThrough,
+  gcpNoGrantReason,
+  GcpPolicy,
+  gcpPolicyDiff,
+  gcpPolicyEnds,
+  GcpProposalChange,
+  gcpResourceText,
+  gcpRuleChip,
+  gcpRuleReach,
+  gcpStopAskingDrafts,
+  parseGcpIntent,
+} from "@scro/core/gcp"
+import { Effect, Result, Schema } from "effect"
+import { gateApprovalOptions } from "../approvals/gate-options"
+import { makeGrantStore } from "../approvals/grant-store"
+import { makeApprovalStore } from "../approvals/store"
+import { gcpRuleLoopholes } from "../../lib/policy-view"
+import type { ApprovalPages, PolicyPages } from "../authorize/served-gate"
+import type { GateServices } from "../gate-registry"
+import { makeProposalStore } from "../policy/proposal-store"
+import { makePolicyStore } from "../policy/store"
+import { checkedGrantWith } from "../vault/grant-offer"
+
+/** The Google Cloud gate's id (C4), as presets name it. */
+export const gcpGateId = "gcp"
+
+const stateJson = Schema.fromJsonString(approvalSchemas(GcpGrantScope).ApprovalState)
+const policyJson = Schema.fromJsonString(GcpPolicy)
+const editsJson = Schema.fromJsonString(GcpProposalChange)
+
+/** The Google Cloud gate's records, each store keyed by the gate. */
+export const gcpStores = {
+  approvals: makeApprovalStore(gcpGateId, { intent: parseGcpIntent, state: stateJson }),
+  grants: makeGrantStore(gcpGateId, Schema.fromJsonString(GcpGrantScope)),
+  policies: makePolicyStore(gcpGateId, policyJson, gcpDefaultPolicy),
+  proposals: makeProposalStore(gcpGateId, { policy: policyJson, edits: editsJson }),
+}
+
+/** What a Google Cloud grant covers in one line: `object.read (storage.objects.get) on gs://bkt/a.txt`. */
+export const gcpGrantText = (scope: GcpGrantScope): string => `${scope.action} (${scope.method}) on ${gcpResourceText(scope.resource, false)}`
+
+/** The approval page's options: this request, until a time on the vault page's offer, or from now on (`gate-parity.md` G1, G2). */
+const gcpOptions = (policy: GcpPolicy, intent: GcpIntent) => {
+  const action = gcpAskedAction(intent)
+  if (action === undefined) return null
+  const scope = gcpGrantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 } })
+  return gateApprovalOptions({
+    agentId: intent.agentId,
+    offer: gcpGrantOffer(policy, intent),
+    width: (width) => (width !== "exact" || scope === undefined ? undefined : { chip: "This target", reach: `do ${gcpGrantText(scope)}` }),
+    preselected: undefined,
+    drafts: gcpStopAskingDrafts(policy, intent).map((draft) => ({
+      reach: draft.reach,
+      chip: draft.reach === "project" ? "whole project" : gcpRuleChip(draft.rule),
+      may: gcpRuleReach(draft.rule),
+      anyOf: draft.anyOf,
+      highImpact: gcpAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
+    })),
+  })
+}
+
+export const gcpApprovalPages: ApprovalPages<GcpGateTypes, GateServices> = {
+  parseIntent: parseGcpIntent,
+  stateJson,
+  grantScopeJson: Schema.fromJsonString(GcpGrantScope),
+  intentTitle: () => null,
+  // No line of a Google Cloud intent is compared with the last approval's yet; the vault page shows the whole intent.
+  intentChanges: () => [],
+  grantOffer: gcpGrantOffer,
+  checkedGrant: (policy, intent, text) => {
+    const action = gcpAskedAction(intent)
+    if (action === undefined) return Result.fail("This approval cannot create a grant.")
+    return checkedGrantWith({
+      text,
+      scope: GcpGrantScope,
+      widthsOf: (scope) => [scope],
+      expected: (scope) =>
+        Result.mapError(checkedGcpGrant(policy, { agentId: intent.agentId, action }, scope, text), (error: GrantError) => error.message),
+    })
+  },
+  approvalContext: gcpApprovalContext,
+  noGrantReason: (policy, intent) => gcpNoGrantReason(policy, intent) ?? null,
+  // The proxy process chooses the credential by its placeholder, and the intent records no account: it cannot move.
+  credentialMoved: () => Effect.succeed(false),
+  // The "First time" lines name GitHub repos; Google Cloud targets get none yet.
+  firstTargets: () => Effect.succeed([]),
+  grantText: gcpGrantText,
+  // Google Cloud grants have one width: none contains another.
+  grantContains: () => false,
+  grantReach: (scope) => `do ${gcpGrantText(scope)}`,
+  requestReach: (intent) => `do ${gcpIntentSummary(intent)}`,
+  letsThrough: gcpLetsThrough,
+  policyEnds: gcpPolicyEnds,
+  // A Google Cloud grant keeps nothing out but what its width leaves: no exclusion names why it does not cover.
+  notCoveredBy: () => null,
+  options: gcpOptions,
+  stopAsking: (policy, intent, reach) => gcpStopAskingDrafts(policy, intent).find((d) => d.reach === reach)?.policy,
+}
+
+export const gcpPolicyPages: PolicyPages<GcpGateTypes> = {
+  policySchema: GcpPolicy,
+  agentGuide: { highImpact: (action) => gcpHighImpactActions.includes(action), edits: gcpEditGuide },
+  policyJson,
+  editsSchema: GcpProposalChange,
+  editsJson,
+  applyEdits: applyGcpEdits,
+  editText: gcpEditText,
+  ruleLoopholes: gcpRuleLoopholes,
+  changeNamesGate: true,
+  // A Google Cloud policy names no owners whose defaults a first version adopts: it is reviewed against the defaults.
+  firstBaseline: () => gcpDefaultPolicy,
+  comparer: () => ({
+    review: (baseline, next) => {
+      const diff = gcpPolicyDiff(baseline, next)
+      const loosens = gcpDiffLoosens(diff)
+      return { loosens, json: { loosens, tooLarge: diff.tooLargeToCompare, lines: gcpChangeLines(diff), ruleWarnings: [] } }
+    },
+    agentIssue: (inForce, next) => gcpAgentProposalIssue(inForce, next),
+    noEffect: (inForce, next, edits) => gcpEditsWithoutEffect(inForce, next, edits),
+  }),
+}

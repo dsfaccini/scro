@@ -1,0 +1,810 @@
+/**
+ * The token forwarder TCP `CONNECT` server (`scro forwarder`,
+ * `docs/design/token-forwarder.md` §4.2).
+ *
+ * Listens on `127.0.0.1` and `::1` only. Accepts only `CONNECT`, authenticates
+ * each request by its `Proxy-Authorization: Basic` agent id and forwarder
+ * secret (SHA-256 compared in constant time), connects over TLS pinned to that
+ * agent's proxy CA, swaps in the capability token, and returns the proxy
+ * listener's answer as it came before piping tunnel bytes on `200`.
+ */
+import { createHash, timingSafeEqual } from "node:crypto"
+import { type FSWatcher, watch } from "node:fs"
+import { stat } from "node:fs/promises"
+import { createServer as createTcpServer, isIP, type Server, type Socket } from "node:net"
+import { connect as connectTls } from "node:tls"
+import { Effect, Result } from "effect"
+import { storedAgentIdShape } from "../keys/env-file"
+import { adoptedListenersProblem, canBindIPv6Loopback, socketAddress } from "../socket-activation"
+import { type AgentTokenRecord, loadAgentRecordsTolerant } from "./store"
+
+const maxHeadBytes = 16_384
+const maxUpstreamErrorBytes = 32_768
+const readHeadTimeoutMillis = 5_000
+const upstreamConnectTimeoutMillis = 15_000
+const defaultMaxUnauthenticated = 256
+const defaultMaxTunnelsPerAgent = 128
+const defaultMaxTotalTunnels = 1024
+const defaultTunnelIdleTimeoutMillis = 10 * 60 * 1000
+/** Long enough for a client to read a refusal, short enough that held-open sockets cannot pile up to the backstop. */
+const defaultCloseLingerMillis = 150
+const reloadCooldownMillis = 250
+
+const dnsHostPattern = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/
+const portPattern = /^[1-9]\d{0,4}$/
+
+/** Validates a `CONNECT` authority-form target `host:port` (DNS, IPv4, or `[IPv6]`, port 1..65535 without leading zeros). */
+export const isValidConnectTarget = (target: string): boolean => {
+  const colon = target.lastIndexOf(":")
+  if (colon <= 0) return false
+  const hostPart = target.slice(0, colon)
+  const portPart = target.slice(colon + 1)
+  if (!portPattern.test(portPart)) return false
+  const port = Number(portPart)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return false
+  if (hostPart.startsWith("[")) {
+    if (!hostPart.endsWith("]")) return false
+    const inner = hostPart.slice(1, -1)
+    return inner.length > 0 && isIP(inner) === 6
+  }
+  if (hostPart.includes("[") || hostPart.includes("]") || hostPart.includes(":")) return false
+  if (isIP(hostPart) === 4) return true
+  return hostPart.length <= 253 && dnsHostPattern.test(hostPart)
+}
+
+export interface ForwarderLogEntry {
+  readonly agent: string
+  readonly target: string
+  readonly status: number
+  readonly bytesIn: number
+  readonly bytesOut: number
+}
+
+/** Verifies a forwarder secret against its stored hex SHA-256 in constant time. */
+export const verifyForwarderSecret = (secret: string, expectedSha256Hex: string): boolean => {
+  if (!/^[0-9a-f]{64}$/.test(expectedSha256Hex)) return false
+  const got = createHash("sha256").update(secret, "utf8").digest()
+  const expected = Buffer.from(expectedSha256Hex, "hex")
+  return got.length === expected.length && timingSafeEqual(got, expected)
+}
+
+interface ForwarderAuth {
+  readonly agent: string
+  /** The `+LABEL` that `scro run --label` adds to the username, else empty. */
+  readonly label: string
+  readonly secret: string
+}
+
+/** Parses a single `Proxy-Authorization: Basic <b64>` header, rejecting duplicates. */
+export const parseProxyBasicAuth = (headers: ReadonlyArray<string>): ForwarderAuth | undefined => {
+  const matches = headers.filter((h) => /^proxy-authorization:/i.test(h))
+  if (matches.length !== 1) return undefined
+  const line = matches[0]
+  if (line === undefined) return undefined
+  const value = line.slice(line.indexOf(":") + 1).trim()
+  const match = /^Basic\s+([A-Za-z0-9+/=]+)$/i.exec(value)
+  if (match === null) return undefined
+  const decoded = Buffer.from(match[1] ?? "", "base64").toString("utf8")
+  const colon = decoded.indexOf(":")
+  if (colon <= 0) return undefined
+  const user = decoded.slice(0, colon)
+  const plus = user.indexOf("+")
+  const agent = plus === -1 ? user : user.slice(0, plus)
+  const secret = decoded.slice(colon + 1)
+  if (!storedAgentIdShape.test(agent) || secret === "") return undefined
+  return { agent: agent.toLowerCase(), label: plus === -1 ? "" : user.slice(plus), secret }
+}
+
+/** Checks whether request headers carry a body framing header (`Transfer-Encoding` or non-zero/malformed `Content-Length`). */
+const hasRequestBodyHeaders = (headers: ReadonlyArray<string>): boolean => {
+  let contentLengthCount = 0
+  for (const h of headers) {
+    if (/^transfer-encoding:/i.test(h)) return true
+    if (/^content-length:/i.test(h)) {
+      contentLengthCount++
+      const val = h.slice(h.indexOf(":") + 1).trim()
+      if (val !== "0" || contentLengthCount > 1) return true
+    }
+  }
+  return false
+}
+
+/** Checks whether the client requested `Connection: close` or `Proxy-Connection: close`. */
+const hasCloseHeader = (headers: ReadonlyArray<string>): boolean => {
+  for (const h of headers) {
+    if (!/^(?:proxy-)?connection:/i.test(h)) continue
+    const tokens = h
+      .slice(h.indexOf(":") + 1)
+      .split(",")
+      .map((t) => t.trim().toLowerCase())
+    if (tokens.includes("close")) return true
+  }
+  return false
+}
+
+/** Reads an HTTP/1.x header block ending in `\r\n\r\n` from `socket` in linear time, pausing the socket on completion. */
+const readHttpHead = (
+  socket: Socket,
+  initialBuffer: Buffer,
+  timeoutMillis: number,
+): Promise<{ readonly head: Buffer; readonly rest: Buffer } | undefined> =>
+  new Promise((resolve) => {
+    const chunks: Array<Buffer> = initialBuffer.length > 0 ? [initialBuffer] : []
+    let totalBytes = initialBuffer.length
+    let tailBytes: Buffer = initialBuffer.length > 3 ? initialBuffer.subarray(initialBuffer.length - 3) : initialBuffer
+    let settled = false
+
+    const finish = (result: { readonly head: Buffer; readonly rest: Buffer } | undefined) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      socket.pause()
+      socket.removeListener("data", onData)
+      socket.removeListener("end", onClose)
+      socket.removeListener("close", onClose)
+      socket.removeListener("error", onClose)
+      resolve(result)
+    }
+
+    const trySplit = (): boolean => {
+      if (totalBytes > maxHeadBytes) {
+        const joined = chunks.length === 1 ? (chunks[0] ?? Buffer.alloc(0)) : Buffer.concat(chunks)
+        const end = joined.indexOf("\r\n\r\n")
+        if (end >= 0 && end <= maxHeadBytes) {
+          finish({ head: joined.subarray(0, end), rest: joined.subarray(end + 4) })
+          return true
+        }
+        finish(undefined)
+        return true
+      }
+      const joined = chunks.length === 1 ? (chunks[0] ?? Buffer.alloc(0)) : Buffer.concat(chunks)
+      const end = joined.indexOf("\r\n\r\n")
+      if (end >= 0) {
+        finish({ head: joined.subarray(0, end), rest: joined.subarray(end + 4) })
+        return true
+      }
+      return false
+    }
+
+    const onData = (chunk: Buffer) => {
+      chunks.push(chunk)
+      totalBytes += chunk.length
+      const probe = tailBytes.length > 0 ? Buffer.concat([tailBytes, chunk]) : chunk
+      const found = probe.includes("\r\n\r\n")
+      if (!found) {
+        tailBytes = probe.length > 3 ? probe.subarray(probe.length - 3) : probe
+      }
+      if (found || totalBytes > maxHeadBytes) {
+        trySplit()
+      }
+    }
+
+    const onClose = () => finish(undefined)
+    const timer = setTimeout(() => finish(undefined), timeoutMillis)
+
+    if (initialBuffer.length > 0 && (initialBuffer.includes("\r\n\r\n") || initialBuffer.length > maxHeadBytes)) {
+      if (trySplit()) return
+    }
+    socket.on("data", onData)
+    socket.once("end", onClose)
+    socket.once("close", onClose)
+    socket.once("error", onClose)
+    socket.resume()
+  })
+
+/** Checks whether a chunked-encoded HTTP body buffer ends with the `0\r\n\r\n` terminator. */
+const hasChunkedTerminator = (body: Buffer): boolean => {
+  if (body.length < 5) return false
+  if (body.subarray(0, 5).equals(Buffer.from("0\r\n\r\n"))) return true
+  return body.includes("\r\n0\r\n\r\n")
+}
+
+/** Reads the complete upstream CONNECT response (head, plus bounded body if status !== 200), pausing upstream on completion. */
+const readUpstreamConnectResponse = (
+  upstream: Socket,
+): Promise<{ readonly status: number; readonly raw: Buffer; readonly rest: Buffer } | undefined> =>
+  new Promise((resolve) => {
+    const chunks: Array<Buffer> = []
+    let totalBytes = 0
+    let headFound = false
+    let tailBytes: Buffer = Buffer.alloc(0)
+    let settled = false
+
+    const done = (result: { readonly status: number; readonly raw: Buffer; readonly rest: Buffer } | undefined) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      upstream.pause()
+      upstream.removeListener("data", onData)
+      upstream.removeListener("end", onEnd)
+      upstream.removeListener("error", onError)
+      resolve(result)
+    }
+
+    const tryParse = (eof: boolean) => {
+      if (!headFound) {
+        if (totalBytes > maxHeadBytes || eof) done(undefined)
+        return
+      }
+      const buf = chunks.length === 1 ? (chunks[0] ?? Buffer.alloc(0)) : Buffer.concat(chunks)
+      const headEnd = buf.indexOf("\r\n\r\n")
+      if (headEnd < 0 || headEnd > maxHeadBytes) {
+        if (headEnd > maxHeadBytes || buf.length > maxHeadBytes || eof) done(undefined)
+        return
+      }
+      const headLines = buf.subarray(0, headEnd).toString("latin1").split("\r\n")
+      const match = /^HTTP\/1\.[01] (\d{3})(?: |$)/.exec(headLines[0] ?? "")
+      if (match === null) {
+        done(undefined)
+        return
+      }
+      const status = Number(match[1])
+      const afterHead = buf.subarray(headEnd + 4)
+      if (status === 200) {
+        done({ status, raw: buf.subarray(0, headEnd + 4), rest: afterHead })
+        return
+      }
+      const teChunked = headLines.some((l) => /^transfer-encoding:.*\bchunked\b/i.test(l))
+      if (teChunked) {
+        if (hasChunkedTerminator(afterHead) || eof || buf.length >= maxUpstreamErrorBytes) {
+          done({ status, raw: buf.subarray(0, Math.min(buf.length, maxUpstreamErrorBytes)), rest: Buffer.alloc(0) })
+        }
+        return
+      }
+      const clLine = headLines.find((l) => /^content-length:/i.test(l))
+      const clStr = clLine === undefined ? undefined : clLine.slice(clLine.indexOf(":") + 1).trim()
+      const cl = clStr !== undefined && /^\d{1,6}$/.test(clStr) ? Number(clStr) : undefined
+      if (cl !== undefined) {
+        const cappedLen = Math.max(0, Math.min(cl, maxUpstreamErrorBytes - (headEnd + 4)))
+        if (afterHead.length >= cappedLen) {
+          done({ status, raw: buf.subarray(0, headEnd + 4 + cappedLen), rest: afterHead.subarray(cappedLen) })
+        } else if (eof) {
+          done({ status, raw: buf, rest: Buffer.alloc(0) })
+        }
+        return
+      }
+      if (eof || buf.length >= maxUpstreamErrorBytes) {
+        done({ status, raw: buf.subarray(0, Math.min(buf.length, maxUpstreamErrorBytes)), rest: Buffer.alloc(0) })
+      }
+    }
+
+    const onData = (chunk: Buffer) => {
+      chunks.push(chunk)
+      totalBytes += chunk.length
+      if (!headFound) {
+        const probe = tailBytes.length > 0 ? Buffer.concat([tailBytes, chunk]) : chunk
+        if (probe.includes("\r\n\r\n")) {
+          headFound = true
+        } else {
+          tailBytes = probe.length > 3 ? probe.subarray(probe.length - 3) : probe
+        }
+      }
+      tryParse(false)
+    }
+    const onEnd = () => tryParse(true)
+    const onError = () => done(undefined)
+    const timer = setTimeout(() => done(undefined), upstreamConnectTimeoutMillis)
+    upstream.on("data", onData)
+    upstream.once("end", onEnd)
+    upstream.once("error", onError)
+    upstream.resume()
+  })
+
+/** Writes `payload`, half-closes `socket`, and force-destroys it after `lingerMillis` if the peer holds its side open. */
+const endAndDestroySoon = (socket: Socket, payload: Buffer, lingerMillis: number): void => {
+  if (socket.destroyed || !socket.writable) {
+    socket.destroy()
+    return
+  }
+  const timer = setTimeout(() => {
+    if (!socket.destroyed) socket.destroy()
+  }, lingerMillis)
+  timer.unref()
+  socket.once("close", () => clearTimeout(timer))
+  socket.end(payload)
+}
+
+const writeResponse = (
+  socket: Socket,
+  statusLine: string,
+  headers: ReadonlyArray<string>,
+  body: string,
+  close: boolean,
+  closeLingerMillis: number = defaultCloseLingerMillis,
+): void => {
+  if (socket.destroyed || !socket.writable) return
+  const bytes = Buffer.from(body, "utf8")
+  const payload = [
+    statusLine,
+    "Content-Type: text/plain; charset=utf-8",
+    `Content-Length: ${bytes.length}`,
+    `Connection: ${close ? "close" : "keep-alive"}`,
+    ...headers,
+    "",
+    "",
+  ].join("\r\n")
+  const wire = Buffer.concat([Buffer.from(payload, "latin1"), bytes])
+  if (close) endAndDestroySoon(socket, wire, closeLingerMillis)
+  else socket.write(wire)
+}
+
+export interface ForwarderServerOptions {
+  readonly port: number
+  readonly storeDir: string
+  readonly onLog?: (entry: ForwarderLogEntry) => void
+  readonly onStoreWarning?: (message: string) => void
+  readonly maxUnauthenticated?: number
+  readonly maxTunnelsPerAgent?: number
+  readonly maxTotalTunnels?: number
+  readonly tunnelIdleTimeoutMillis?: number
+  readonly closeLingerMillis?: number
+  /** Bind `127.0.0.1` only when true (useful in tests with ephemeral port 0). */
+  readonly ipv4Only?: boolean
+  /** Inherited listening socket fds from systemd or launchd socket activation; when non-empty, the server adopts them and never binds ports itself. */
+  readonly listenFds?: ReadonlyArray<number>
+}
+
+export interface RunningForwarder {
+  readonly port: number
+  readonly close: () => Promise<void>
+}
+
+/**
+ * Starts the token forwarder on `127.0.0.1` and (when available) `::1`.
+ * Serves auth lookups from an in-memory map kept current by `fs.watch` and
+ * a rate-limited directory mtime fallback so unauthenticated floods never
+ * amplify disk reads or exhaust file descriptors. One corrupt record is skipped
+ * (never locking out valid agents), and a failed directory read preserves the
+ * previous in-memory map.
+ */
+export const startForwarderServer = async (options: ForwarderServerOptions): Promise<RunningForwarder> => {
+  const maxUnauthenticated = options.maxUnauthenticated ?? defaultMaxUnauthenticated
+  const maxTunnelsPerAgent = options.maxTunnelsPerAgent ?? defaultMaxTunnelsPerAgent
+  const maxTotalTunnels = options.maxTotalTunnels ?? defaultMaxTotalTunnels
+  const tunnelIdleTimeoutMillis = options.tunnelIdleTimeoutMillis ?? defaultTunnelIdleTimeoutMillis
+  const closeLingerMillis = options.closeLingerMillis ?? defaultCloseLingerMillis
+  const sendResponse = (socket: Socket, statusLine: string, headers: ReadonlyArray<string>, body: string, close: boolean) =>
+    writeResponse(socket, statusLine, headers, body, close, closeLingerMillis)
+  const warnStore = (msg: string) => {
+    if (options.onStoreWarning !== undefined) options.onStoreWarning(msg)
+    else console.error(`scro forwarder: ${msg}`)
+  }
+
+  const records = new Map<string, AgentTokenRecord>()
+  let hasLoadedStore = false
+  let storeUnavailable = false
+  let lastDirMtimeMs = -1
+  let lastReloadAt = 0
+  let watcherActive = false
+  let inFlightReload: Promise<void> | undefined
+  const activeClients = new Set<Socket>()
+  const activeUpstreams = new Set<Socket>()
+  // Insertion-ordered set of connections waiting for auth; oldest is evicted when full so floods never block new CONNECTs.
+  const pendingUnauth = new Set<Socket>()
+  let totalTunnels = 0
+  const agentTunnels = new Map<string, number>()
+
+  const reloadAll = async (): Promise<void> => {
+    if (inFlightReload !== undefined) return inFlightReload
+    inFlightReload = (async () => {
+      const dirStat = await stat(options.storeDir).catch(() => undefined)
+      const outcome = await Effect.runPromise(Effect.result(loadAgentRecordsTolerant(options.storeDir)))
+      if (Result.isFailure(outcome)) {
+        // Preserve the last good map on transient read errors; mark unavailable only if we never loaded.
+        if (!hasLoadedStore) storeUnavailable = true
+        warnStore(`could not read token store at ${options.storeDir}: ${outcome.failure}`)
+        lastReloadAt = Date.now()
+        return
+      }
+      const { records: loaded, skipped } = outcome.success
+      for (const badName of skipped) {
+        warnStore(`skipped unreadable or corrupt agent record ${badName}`)
+      }
+      records.clear()
+      for (const r of loaded) records.set(r.agent_id.toLowerCase(), r)
+      hasLoadedStore = true
+      storeUnavailable = false
+      if (dirStat !== undefined) lastDirMtimeMs = dirStat.mtimeMs
+      lastReloadAt = Date.now()
+    })().finally(() => {
+      inFlightReload = undefined
+    })
+    return inFlightReload
+  }
+
+  await reloadAll()
+
+  const maybeRefreshFromDisk = async (): Promise<void> => {
+    const now = Date.now()
+    if (now - lastReloadAt < reloadCooldownMillis) return
+    const dirStat = await stat(options.storeDir).catch(() => undefined)
+    // Reload when mtime changed, when fs.watch is inactive, when store was unavailable, or within 1.5 s (coarse 1 s fs granularity).
+    const coarseSameSecond = dirStat !== undefined && Math.abs(dirStat.mtimeMs - lastReloadAt) < 1_500
+    if (storeUnavailable || !watcherActive || dirStat === undefined || dirStat.mtimeMs !== lastDirMtimeMs || coarseSameSecond) {
+      await reloadAll()
+    } else {
+      lastReloadAt = now
+    }
+  }
+
+  const authenticate = async (
+    auth: ForwarderAuth | undefined,
+  ): Promise<{ readonly _tag: "Ok"; readonly record: AgentTokenRecord } | { readonly _tag: "Unavailable" } | { readonly _tag: "Denied" }> => {
+    await maybeRefreshFromDisk()
+    if (storeUnavailable) return { _tag: "Unavailable" }
+    if (auth === undefined) return { _tag: "Denied" }
+    const record = records.get(auth.agent)
+    if (record !== undefined && verifyForwarderSecret(auth.secret, record.secret_sha256)) {
+      return { _tag: "Ok", record }
+    }
+    return { _tag: "Denied" }
+  }
+
+  /** Counts `client` among the connections still to send a request head, refusing the oldest such one when full. */
+  const awaitHead = (client: Socket) => {
+    while (pendingUnauth.size >= maxUnauthenticated) {
+      const oldest = pendingUnauth.values().next().value
+      if (oldest === undefined) break
+      pendingUnauth.delete(oldest)
+      sendResponse(
+        oldest,
+        "HTTP/1.1 503 Service Unavailable",
+        ["Retry-After: 1"],
+        "scro: the token forwarder has too many connections waiting to send a request; retry in a few seconds\n",
+        true,
+      )
+    }
+    pendingUnauth.add(client)
+  }
+
+  const handleClient = async (client: Socket): Promise<void> => {
+    const releaseUnauth = () => {
+      pendingUnauth.delete(client)
+    }
+
+    let authFailures = 0
+    let carry: Buffer = Buffer.alloc(0)
+
+    try {
+      while (!client.destroyed) {
+        awaitHead(client)
+        const read = await readHttpHead(client, carry, readHeadTimeoutMillis)
+        if (read === undefined) {
+          client.destroy()
+          return
+        }
+        // A whole head is read: the connection no longer counts as waiting, and so cannot be refused for it.
+        releaseUnauth()
+        // Refused while its head arrived: the 503 is on its way.
+        if (!client.writable) return
+        carry = read.rest
+        const lines = read.head.toString("latin1").split("\r\n")
+        const requestLine = lines[0] ?? ""
+        const reqMatch = /^([A-Z]+) (\S+) HTTP\/(1\.[01])$/.exec(requestLine)
+        if (reqMatch === null) {
+          sendResponse(client, "HTTP/1.1 400 Bad Request", [], "scro: malformed HTTP request\n", true)
+          return
+        }
+        const method = reqMatch[1] ?? ""
+        const target = reqMatch[2] ?? ""
+        const httpVersion = reqMatch[3] ?? "1.1"
+        const headerLines = lines.slice(1)
+
+        // Step 1: take only CONNECT; anything else -> 405 and close.
+        if (method !== "CONNECT") {
+          sendResponse(client, "HTTP/1.1 405 Method Not Allowed", ["Allow: CONNECT"], "scro: token forwarder accepts CONNECT only\n", true)
+          return
+        }
+        if (!isValidConnectTarget(target)) {
+          sendResponse(client, "HTTP/1.1 400 Bad Request", [], "scro: invalid CONNECT target\n", true)
+          return
+        }
+        if (hasRequestBodyHeaders(headerLines)) {
+          sendResponse(client, "HTTP/1.1 400 Bad Request", [], "scro: CONNECT request cannot carry a body\n", true)
+          return
+        }
+
+        // Step 2: check Proxy-Authorization: Basic against the agent's forwarder secret SHA-256.
+        const auth = parseProxyBasicAuth(headerLines)
+        const authResult = await authenticate(auth)
+        if (authResult._tag === "Unavailable") {
+          sendResponse(
+            client,
+            "HTTP/1.1 503 Service Unavailable",
+            [],
+            "scro: token forwarder could not read its token store; check the forwarder service\n",
+            true,
+          )
+          return
+        }
+        if (authResult._tag === "Denied") {
+          authFailures++
+          const closeAfter = authFailures >= 2 || httpVersion === "1.0" || hasCloseHeader(headerLines)
+          sendResponse(
+            client,
+            "HTTP/1.1 407 Proxy Authentication Required",
+            ['Proxy-Authenticate: Basic realm="scro"'],
+            "scro: forwarder secret missing or unknown\n",
+            closeAfter,
+          )
+          if (closeAfter) return
+          continue
+        }
+
+        const record = authResult.record
+        releaseUnauth()
+        if (client.destroyed) return
+
+        // Enforce per-agent and overall tunnel caps with an explicit 503 scro: refusal instead of silent drops.
+        const agentKey = record.agent_id.toLowerCase()
+        const currentForAgent = agentTunnels.get(agentKey) ?? 0
+        if (currentForAgent >= maxTunnelsPerAgent || totalTunnels >= maxTotalTunnels) {
+          sendResponse(
+            client,
+            "HTTP/1.1 503 Service Unavailable",
+            [],
+            `scro: token forwarder tunnel limit reached for ${record.agent_id}; close idle connections and retry\n`,
+            true,
+          )
+          options.onLog?.({ agent: record.agent_id, target, status: 503, bytesIn: 0, bytesOut: 0 })
+          return
+        }
+
+        totalTunnels++
+        agentTunnels.set(agentKey, currentForAgent + 1)
+        let tunnelReleased = false
+        const releaseTunnel = () => {
+          if (tunnelReleased) return
+          tunnelReleased = true
+          totalTunnels = Math.max(0, totalTunnels - 1)
+          const left = (agentTunnels.get(agentKey) ?? 1) - 1
+          if (left <= 0) agentTunnels.delete(agentKey)
+          else agentTunnels.set(agentKey, left)
+        }
+
+        try {
+          // Step 3: connect to the proxy listener over TLS pinned to that agent's proxy CA alone.
+          const upstream = await new Promise<Socket | Error>((resolve) => {
+            const sock = connectTls({
+              host: record.proxy_host,
+              port: record.proxy_port,
+              ...(isIP(record.proxy_host) === 0 ? { servername: record.proxy_host } : {}),
+              ca: [record.ca_pem],
+              rejectUnauthorized: true,
+              ALPNProtocols: ["http/1.1"],
+            })
+            activeUpstreams.add(sock)
+            sock.once("close", () => activeUpstreams.delete(sock))
+            let done = false
+            const settle = (res: Socket | Error) => {
+              if (done) return
+              done = true
+              sock.setTimeout(0)
+              sock.removeListener("error", onHandshakeError)
+              if (!(res instanceof Error)) {
+                sock.on("error", () => sock.destroy())
+              }
+              resolve(res)
+            }
+            const onHandshakeError = (err: Error) => settle(err)
+            sock.setTimeout(upstreamConnectTimeoutMillis, () => {
+              sock.destroy()
+              settle(new Error(`proxy listener at ${record.proxy_host}:${record.proxy_port} timed out`))
+            })
+            sock.once("error", onHandshakeError)
+            sock.once("secureConnect", () => settle(sock))
+          })
+
+          if (upstream instanceof Error) {
+            sendResponse(client, "HTTP/1.1 502 Bad Gateway", [], `scro: could not reach proxy listener: ${upstream.message}\n`, true)
+            options.onLog?.({ agent: record.agent_id, target, status: 502, bytesIn: 0, bytesOut: 0 })
+            return
+          }
+          if (client.destroyed || !client.writable) {
+            upstream.destroy()
+            return
+          }
+
+          // The session label goes on as the agent sent it: the proxy process sanitizes it and shows it as unverified.
+          const upstreamAuth = Buffer.from(`${record.agent_id}${auth?.label ?? ""}:${record.token}`, "utf8").toString("base64")
+          const connectPayload = [
+            `CONNECT ${target} HTTP/1.1`,
+            `Host: ${target}`,
+            `Proxy-Authorization: Basic ${upstreamAuth}`,
+            "",
+            "",
+          ].join("\r\n")
+          upstream.write(connectPayload)
+
+          // Step 4: pass the proxy listener's answer back as it came.
+          const answer = await readUpstreamConnectResponse(upstream)
+          if (client.destroyed || !client.writable) {
+            upstream.destroy()
+            return
+          }
+          if (answer === undefined) {
+            upstream.destroy()
+            sendResponse(client, "HTTP/1.1 502 Bad Gateway", [], "scro: proxy listener closed the connection\n", true)
+            options.onLog?.({ agent: record.agent_id, target, status: 502, bytesIn: 0, bytesOut: 0 })
+            return
+          }
+
+          if (answer.status !== 200) {
+            upstream.destroy()
+            endAndDestroySoon(client, answer.raw, closeLingerMillis)
+            options.onLog?.({ agent: record.agent_id, target, status: answer.status, bytesIn: 0, bytesOut: answer.raw.length })
+            return
+          }
+
+          client.write(answer.raw)
+          let bytesIn = 0
+          let bytesOut = 0
+          if (answer.rest.length > 0) {
+            bytesOut += answer.rest.length
+            client.write(answer.rest)
+          }
+          if (carry.length > 0) {
+            bytesIn += carry.length
+            upstream.write(carry)
+            carry = Buffer.alloc(0)
+          }
+
+          await new Promise<void>((resolve) => {
+            let finished = false
+            let idleTimer: ReturnType<typeof setTimeout> | undefined
+            const finish = () => {
+              if (finished) return
+              finished = true
+              if (idleTimer !== undefined) clearTimeout(idleTimer)
+              client.destroy()
+              upstream.destroy()
+              resolve()
+            }
+            const bumpIdle = () => {
+              if (tunnelIdleTimeoutMillis <= 0) return
+              if (idleTimer !== undefined) clearTimeout(idleTimer)
+              idleTimer = setTimeout(finish, tunnelIdleTimeoutMillis)
+              idleTimer.unref()
+            }
+            bumpIdle()
+            client.on("data", (chunk: Buffer) => {
+              bytesIn += chunk.length
+              bumpIdle()
+            })
+            upstream.on("data", (chunk: Buffer) => {
+              bytesOut += chunk.length
+              bumpIdle()
+            })
+            client.once("error", finish)
+            upstream.once("error", finish)
+            client.once("close", finish)
+            upstream.once("close", finish)
+            client.pipe(upstream)
+            upstream.pipe(client)
+          })
+
+          options.onLog?.({ agent: record.agent_id, target, status: 200, bytesIn, bytesOut })
+          return
+        } finally {
+          releaseTunnel()
+        }
+      }
+    } finally {
+      releaseUnauth()
+    }
+  }
+
+  const kernelBackstop = maxTotalTunnels + maxUnauthenticated * 2
+  const makeServer = (): Server => {
+    const server = createTcpServer((socket) => {
+      activeClients.add(socket)
+      socket.once("close", () => {
+        activeClients.delete(socket)
+        pendingUnauth.delete(socket)
+      })
+      // Keep a persistent error handler on every client socket so writes/resets on paused sockets never crash the daemon.
+      socket.on("error", () => socket.destroy())
+      void handleClient(socket).catch(() => {
+        socket.destroy()
+      })
+    })
+    server.maxConnections = kernelBackstop
+    return server
+  }
+
+  const listen = (server: Server, host: string, port: number): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const onError = (err: Error) => reject(err)
+      server.once("error", onError)
+      server.listen(port, host, () => {
+        server.removeListener("error", onError)
+        const addr = server.address()
+        resolve(typeof addr === "object" && addr !== null ? addr.port : port)
+      })
+    })
+
+  const listenFd = (server: Server, fd: number): Promise<void> =>
+    new Promise((resolve, reject) => {
+      const onError = (err: Error) => reject(err)
+      server.once("error", onError)
+      server.listen({ fd }, () => {
+        server.removeListener("error", onError)
+        resolve()
+      })
+    })
+
+  const servers: Array<Server> = []
+  let actualPort = options.port
+  if (options.listenFds !== undefined && options.listenFds.length > 0) {
+    const handed = await Promise.all(options.listenFds.map(socketAddress))
+    const problem = adoptedListenersProblem(handed, options.port, await canBindIPv6Loopback())
+    if (problem !== undefined) {
+      throw new Error(
+        problem._tag === "NotLoopback"
+          ? `scro: refused to start: the service manager handed over ${problem.handed}, not ${problem.expected}, so another process held the port when the forwarder loaded and may have received forwarder secrets. Stop that process, then rotate each forwarded machine's secret: sudo scro setup forwarder --user NAME --new-secret for each user it serves, with --agent ID for a user with several`
+          : `scro: refused to start: the service manager handed over no [::1]:${options.port} socket, so another process could take that address. Run sudo scro setup forwarder --user NAME again`,
+      )
+    }
+    try {
+      for (const fd of options.listenFds) {
+        const srv = makeServer()
+        await listenFd(srv, fd)
+        servers.push(srv)
+      }
+    } catch (error) {
+      await Promise.all(servers.map((s) => new Promise<void>((r) => s.close(() => r()))))
+      throw error
+    }
+  } else {
+    const ipv4 = makeServer()
+    actualPort = await listen(ipv4, "127.0.0.1", options.port)
+    servers.push(ipv4)
+
+    if (options.ipv4Only !== true) {
+      const ipv6 = makeServer()
+      try {
+        await listen(ipv6, "::1", actualPort)
+        servers.push(ipv6)
+      } catch (error) {
+        const code = error instanceof Error && "code" in error ? error.code : undefined
+        if (code !== "EAFNOSUPPORT" && code !== "EADDRNOTAVAIL") {
+          await new Promise<void>((r) => ipv4.close(() => r()))
+          throw error
+        }
+      }
+    }
+  }
+
+  let watcher: FSWatcher | undefined
+  try {
+    watcher = watch(options.storeDir, () => {
+      void reloadAll()
+    })
+    watcherActive = true
+    watcher.on("error", () => {
+      watcherActive = false
+    })
+  } catch {
+    watcherActive = false
+    // Store reloads on every request (rate-limited) via mtime/fallback if fs.watch is unavailable.
+  }
+
+  const close = async (): Promise<void> => {
+    watcher?.close()
+    for (const sock of activeClients) sock.destroy()
+    activeClients.clear()
+    pendingUnauth.clear()
+    for (const sock of activeUpstreams) sock.destroy()
+    activeUpstreams.clear()
+    await Promise.all(
+      servers.map(
+        (s) =>
+          new Promise<void>((resolve) => {
+            s.close(() => resolve())
+          }),
+      ),
+    )
+  }
+
+  return { port: actualPort, close }
+}

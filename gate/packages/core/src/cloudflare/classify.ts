@@ -1,0 +1,1059 @@
+/**
+ * The Cloudflare gate's classifier (`docs/design/cloudflare.md` §8.2 to
+ * §8.6): one authorize call to its operation (`read.ts`, `match.ts`), its
+ * row (`operation-actions.ts`), the split its row names, and the targets,
+ * findings and lookups the request shows. Pure: what a lookup would tell is
+ * a lookup the call still needs, never a guess.
+ *
+ * - **Targets** come from the path, the declared headers and the body:
+ *   `account_id`; `zone_id`, whose name and account a zone lookup reads; the
+ *   resource `{kind}/{name}` of §8.4 from the first collection in the path
+ *   that names one (`resourceCollections`), an R2 bucket as
+ *   `bucket/{jurisdiction}/{name}` with `cf-r2-jurisdiction`, `default` when
+ *   absent; a DNS record's name and type from the body.
+ * - **Unresolved** names what a lookup fills before a rule can match:
+ *   `zone` on every zone route; `record` on every DNS record write, whose
+ *   name takes the zone's suffix and, by id, the record's state before;
+ *   `resource` on a Workers v2 route by id; `secretBindings` on a deploy
+ *   that keeps the live Worker's bindings; `durableObjects` on a Worker
+ *   delete. **Unknown** names what neither the request nor a lookup can
+ *   tell, such as a body past the 64 KiB the call carries: the policy reads
+ *   it as doubt (§8.4).
+ * - **Splits** (`CloudflareSplit`): a purge of everything, hosts or prefixes
+ *   is `cache.purge_broad`; a body with `tunnel_secret` and a SaaS Access
+ *   app are `credential.mint`; `force` on a Worker or Secrets Store delete,
+ *   and migrations that delete Durable Object classes, are `store.destroy`;
+ *   each zone setting picks `security.write` or `zone.settings_write`, a
+ *   setting the gate does not know the first; each DNS batch and scan
+ *   review item is its own write or delete; a GraphQL mutation or
+ *   subscription is `Unclassified`.
+ * - **Truncation** (§8.3): a body cut at 64 KiB that decides an `allow` row,
+ *   a GraphQL operation or a lock (`tunnel_secret`, a SaaS app) is
+ *   `Unclassified`; on any other row that reads it, the action asks with
+ *   the finding `body-not-read` and what the body would name unknown.
+ * - **Worker uploads:** the one `metadata` part of a multipart form (the
+ *   `settings` part of a settings `PATCH`), or a Workers v2 JSON body: its
+ *   bindings, `keep_bindings` and `migrations`. A metadata part the cut hides
+ *   leaves them unknown, and one seen before the cut is `partial`, since a
+ *   second part could follow: never "none".
+ * - **KV bulk** is one action with the key count and the first ten keys.
+ * - A DNS batch or scan review that names more than 50 records by id is
+ *   `Unclassified`: send several smaller requests.
+ */
+import { type DocumentNode, Kind, parse } from "graphql"
+import { Result } from "effect"
+import type { ClassifiedCall, Unclassified } from "../gate-module"
+import { isJsonObject, type JsonValue, parseStrictJson } from "../github/classify/json"
+import { type CloudflareActionName, cloudflareActions } from "./actions"
+import type { HandRow } from "./hand-rows"
+import type { CloudflareMatch } from "./match"
+import type { CloudflareOperation } from "./model"
+import { type CloudflareSplit, operationAction } from "./operation-actions"
+import {
+  arrayMember,
+  booleanMember,
+  type CloudflareCall,
+  type CloudflareRequest,
+  caught,
+  jsonOf,
+  member,
+  queryValue,
+  readForm,
+  readRequest,
+  refuse,
+  stringMember,
+} from "./read"
+
+export type { CloudflareCall } from "./read"
+
+export const cloudflareTargetKinds = ["account", "zone", "resource", "record", "secretBindings", "durableObjects"] as const
+export type CloudflareTargetKind = (typeof cloudflareTargetKinds)[number]
+
+/** A DNS record as the body sets it, or the id a write names it by. */
+export interface CloudflareRecord {
+  /** By id: a lookup reads the record before the write. */
+  readonly id?: string
+  /** Lower case, no trailing dot, as sent: `@`, a relative name or a full one; the zone lookup qualifies it. */
+  readonly name?: string
+  /** Upper case. */
+  readonly type?: string
+  readonly content?: string
+  readonly proxied?: boolean
+}
+
+/** One binding a Worker upload names. */
+export interface CloudflareBinding {
+  readonly type: string
+  readonly name: string
+}
+
+/** What a Worker upload gives its code (§8.3). */
+export interface CloudflareWorkerCode {
+  /**
+   * `read`: the metadata whole; `partial`: whole before the cut, which a
+   * second metadata part past it could override; `unread`: the cut hides it.
+   */
+  readonly metadata: "read" | "partial" | "unread"
+  readonly bindings: ReadonlyArray<CloudflareBinding>
+  /** The binding types kept from the live Worker (`keep_bindings`); `all` on an upload that sets none, such as a content-only one. */
+  readonly keeps: "all" | ReadonlyArray<string>
+  /** The Durable Object classes the migrations delete. */
+  readonly deletedClasses: ReadonlyArray<string>
+  /** Whether the new code can read a secret: `undefined` while a lookup, or nothing, can tell. */
+  readonly secretBindings: boolean | undefined
+}
+
+/** A KV bulk request's keys: how many, and the first ten. */
+export interface CloudflareKeys {
+  readonly count: number
+  readonly first: ReadonlyArray<string>
+}
+
+/** A read-through fetch the gate needs before a rule can match (§8.4). Lookups are built in step 3. */
+export type CloudflareLookup =
+  /** `GET /zones/{zone_id}`: the zone's name and account. */
+  | { readonly kind: "zone"; readonly zoneId: string }
+  /** `GET /zones/{zone_id}/dns_records/{dns_record_id}`: the record before the write. */
+  | { readonly kind: "dns-record"; readonly zoneId: string; readonly recordId: string }
+  /** `GET /accounts/{account_id}/workers/workers/{worker_id}`: a Workers v2 Worker's name. */
+  | { readonly kind: "worker"; readonly account: string; readonly workerId: string }
+  /**
+   * `GET …/scripts/{script_name}/settings`: the bindings a deploy keeps, or
+   * whether a deleted Worker implements Durable Objects. `worker` is the
+   * name its resource carries (`api`, `{namespace}/{script}`); a legacy
+   * service environment's upload names its `environment`, whose settings
+   * are its own; a Workers v2 route names `workerId` instead.
+   */
+  | { readonly kind: "worker-settings"; readonly account: string; readonly worker: string; readonly environment?: string }
+  | { readonly kind: "worker-settings"; readonly account: string; readonly workerId: string }
+
+/** One action of one call, as the policy and grants read it. */
+export interface CloudflareAction {
+  readonly action: CloudflareActionName
+  /** Set exactly on `write.other`: the operation id it is keyed by. */
+  readonly operation?: string
+  /** The OpenAPI `operationId`, or the hand row's `scro:` id. */
+  readonly operationId: string
+  readonly account: string | undefined
+  readonly zoneId: string | undefined
+  /** The zone's name, where the request names it (a zone create); else the zone lookup gives it. */
+  readonly zone: string | undefined
+  /** `{kind}/{name}` (§8.4); `""` when the operation names none; `undefined` while unresolved or unknown. */
+  readonly resource: string | undefined
+  /** An R2 object's key. */
+  readonly object?: string
+  /** A KV value's key. */
+  readonly key?: string
+  readonly keys?: CloudflareKeys
+  readonly record?: CloudflareRecord
+  readonly worker?: CloudflareWorkerCode
+  /** What the request may name but no one can read: doubt (§8.4). */
+  readonly unknown: ReadonlyArray<CloudflareTargetKind>
+  /** What `lookups` fill. The evaluator denies an action with any left. */
+  readonly unresolved: ReadonlyArray<CloudflareTargetKind>
+  readonly lookups: ReadonlyArray<CloudflareLookup>
+}
+
+/** A fact the request shows, which the approval signs (§8.6). */
+export type CloudflareFinding =
+  /** A body the row reads runs past the 64 KiB the call carries. */
+  | { readonly kind: "body-not-read" }
+  /** A Worker upload's metadata the gate could not read whole. */
+  | { readonly kind: "bindings-not-read" }
+  /** A binding through which the new code reads a secret. */
+  | { readonly kind: "secret-binding"; readonly name: string; readonly type: string }
+  /** A binding to one of the person's stores. */
+  | { readonly kind: "store-binding"; readonly name: string; readonly type: string }
+  /** An `NS`, `MX` or `CAA` record: a subdomain's nameservers, the domain's mail, who may issue certificates. */
+  | { readonly kind: "dns-record-type"; readonly type: string; readonly name?: string }
+  /** A record at the zone apex, sent as `@`. */
+  | { readonly kind: "dns-apex" }
+  /** A wildcard record. */
+  | { readonly kind: "dns-wildcard"; readonly name: string }
+  /** `proxied` turned off: the record shows the origin's address. */
+  | { readonly kind: "dns-unproxied"; readonly name?: string }
+  /** A proxied `A`, `AAAA` or `CNAME` with content: traffic for the name goes there. */
+  | { readonly kind: "dns-traffic"; readonly content: string; readonly name?: string }
+  /** An R2 lifecycle rule that deletes objects. */
+  | { readonly kind: "r2-lifecycle-delete"; readonly rule?: string }
+  /** R2 public access turned on. */
+  | { readonly kind: "r2-public" }
+  /** A D1 time travel restore, which overwrites the database. */
+  | { readonly kind: "d1-restore" }
+  /** A broad Access include: `everyone`, `email_domain`, `ip` or `any_valid_service_token`. */
+  | { readonly kind: "access-include"; readonly include: string }
+  /** `settings.enforce_twofactor` turned off for the account. */
+  | { readonly kind: "twofactor-off" }
+  /** A Logpush destination: its scheme and host, never its path or query, which carry keys. */
+  | { readonly kind: "logpush-destination"; readonly scheme: string; readonly host: string }
+  /** An address an email forward sends to. */
+  | { readonly kind: "email-forward"; readonly address: string }
+  /** A tunnel ingress: the hostname and the internal service it reaches. */
+  | { readonly kind: "tunnel-ingress"; readonly service: string; readonly hostname?: string }
+  /** A Worker route pattern whose host starts with `*` and whose path is all of it. */
+  | { readonly kind: "route-whole-zone"; readonly pattern: string }
+
+export interface CloudflareClassification extends ClassifiedCall<CloudflareAction> {
+  readonly operationId: string
+  readonly findings: ReadonlyArray<CloudflareFinding>
+  /** Every action's lookups, each once. */
+  readonly lookups: ReadonlyArray<CloudflareLookup>
+}
+
+// ---------------------------------------------------------------- tables
+
+/** The by-id records one call may look up (§8.4). */
+export const cloudflareRecordLookupCap = 50
+
+/** The zone settings that turn a protection on or off (§8.3): `security.write`. */
+export const cloudflareSecuritySettings: ReadonlySet<string> = new Set([
+  "advanced_ddos",
+  "always_use_https",
+  "automatic_https_rewrites",
+  "browser_check",
+  "challenge_ttl",
+  "ciphers",
+  "email_obfuscation",
+  "hotlink_protection",
+  "min_tls_version",
+  "opportunistic_encryption",
+  "origin_tls_compliance_modes",
+  "privacy_pass",
+  "replace_insecure_js",
+  "security_header",
+  "security_level",
+  "server_side_exclude",
+  "sha1_support",
+  "ssl",
+  "ssl_automatic_mode",
+  "tls_1_2_only",
+  "tls_client_auth",
+  "waf",
+])
+
+/**
+ * The other zone settings at the pin: the bulk edit's ids and the settings
+ * with a route of their own. `zone.settings_write`; a setting on neither
+ * list is `security.write`, the stricter row.
+ */
+export const cloudflareOtherSettings: ReadonlySet<string> = new Set([
+  "0rtt",
+  "aegis",
+  "always_online",
+  "auto_origin_tls_kex",
+  "automatic_platform_optimization",
+  "avif",
+  "binary_ast",
+  "brotli",
+  "browser_cache_ttl",
+  "cache_level",
+  "china_network_enabled",
+  "cname_flattening",
+  "content_converter",
+  "csam_scanner_third_party",
+  "development_mode",
+  "early_hints",
+  "edge_cache_ttl",
+  "fonts",
+  "google-tag-gateway",
+  "h2_prioritization",
+  "http2",
+  "http3",
+  "image_resizing",
+  "ip_geolocation",
+  "ipv6",
+  "max_upload",
+  "mirage",
+  "nel",
+  "ohttp-gateway",
+  "opportunistic_onion",
+  "orange_to_orange",
+  "origin_error_page_pass_thru",
+  "origin_h2_max_streams",
+  "origin_max_http_version",
+  "polish",
+  "pre_render",
+  "prefetch_preload",
+  "proxy_read_timeout",
+  "pseudo_ipv4",
+  "redirects_for_ai_training",
+  "response_buffering",
+  "rocket_loader",
+  "rum",
+  "search_for_agents",
+  "sort_query_string_for_cache",
+  "speed_brain",
+  "ssl_recommender",
+  "tls_1_3",
+  "transformations_allowed_origins",
+  "transformations_c2pa",
+  "transformations_config",
+  "true_client_ip_header",
+  "webmcp_enabled",
+  "webmcp_mcp_url",
+  "webmcp_packs",
+  "webp",
+  "websockets",
+])
+
+const settingAction = (id: string): CloudflareActionName => (cloudflareOtherSettings.has(id) ? "zone.settings_write" : "security.write")
+
+/** Binding types through which code reads a secret or a credential. */
+export const cloudflareSecretBindingTypes: ReadonlySet<string> = new Set(["secret_text", "secret_key", "secrets_store_secret", "mtls_certificate", "oidc_token"])
+
+/** Binding types that reach one of the person's stores. */
+export const cloudflareStoreBindingTypes: ReadonlySet<string> = new Set([
+  "agent_memory",
+  "ai_search",
+  "ai_search_namespace",
+  "analytics",
+  "analytics_engine",
+  "artifacts",
+  "d1",
+  "durable_object_namespace",
+  "hyperdrive",
+  "images",
+  "k2",
+  "kv_namespace",
+  "media",
+  "pipelines",
+  "queue",
+  "r2_bucket",
+  "stream",
+  "vectorize",
+  "workflow",
+])
+
+/** Binding types that reach neither a secret nor a store. Any type on no list, and `inherit`, is doubt. */
+export const cloudflarePlainBindingTypes: ReadonlySet<string> = new Set([
+  "ai",
+  "assets",
+  "browser",
+  "data_blob",
+  "dispatch_namespace",
+  "flagship",
+  "json",
+  "logfwdr",
+  "plain_text",
+  "ratelimit",
+  "realtimekit",
+  "send_email",
+  "service",
+  "text_blob",
+  "version_metadata",
+  "vpc_network",
+  "vpc_service",
+  "wasm_module",
+  "worker_loader",
+])
+
+/** A DNS record's members (`dns-records-for-a-zone-create-dns-record`), which batch and scan review items share. */
+const recordMembers: ReadonlyArray<string> = ["comment", "content", "data", "name", "priority", "private_routing", "proxied", "settings", "tags", "ttl", "type"]
+
+/** A bulk settings item's members (`zone-settings-edit-zone-settings-info`). */
+const settingItemMembers: ReadonlyArray<string> = ["editable", "enabled", "id", "modified_on", "time_remaining", "value"]
+
+/** A KV bulk write item's members (`workers-kv-namespace-write-multiple-key-value-pairs`). */
+const kvItemMembers: ReadonlyArray<string> = ["base64", "expiration", "expiration_ttl", "key", "metadata", "value"]
+
+/** A GraphQL request's members (proxy D40). */
+const graphqlMembers: ReadonlyArray<string> = ["operationName", "query", "variables"]
+
+const broadAccessIncludes: ReadonlyArray<string> = ["everyone", "email_domain", "ip", "any_valid_service_token"]
+
+// ---------------------------------------------------------------- targets from the path
+
+type Params = Readonly<Record<string, string>>
+const param = (p: Params, name: string): string => p[name] ?? ""
+
+/** The collections whose parameter names a rule's resource (§8.4). Where several match, the first in the path wins. */
+const resourceCollections: ReadonlyArray<readonly [RegExp, (p: Params, jurisdiction: string) => string]> = [
+  [/\/workers\/dispatch\/namespaces\/\{dispatch_namespace\}\/scripts\/\{script_name\}/, (p) => `worker/${param(p, "dispatch_namespace")}/${param(p, "script_name")}`],
+  [/\/(workers\/scripts|triggers|builds\/workers)\/\{script_name\}/, (p) => `worker/${param(p, "script_name")}`],
+  [/\/workers\/services\/\{service_name\}/, (p) => `worker/${param(p, "service_name")}`],
+  [/\/(r2\/buckets|event_notifications\/r2|r2-catalog|basin-catalog)\/\{bucket_name\}/, (p, j) => `bucket/${j}/${param(p, "bucket_name")}`],
+  [/\/storage\/kv\/namespaces\/\{namespace_id\}/, (p) => `kv/${param(p, "namespace_id")}`],
+  [/\/d1\/database\/\{database_id\}/, (p) => `d1/${param(p, "database_id")}`],
+  [/\/pages\/projects\/\{project_name\}/, (p) => `project/${param(p, "project_name")}`],
+  [/\/queues\/\{queue_id\}/, (p) => `queue/${param(p, "queue_id")}`],
+  [/\/(cfd_tunnel|warp_connector|tunnels)\/\{tunnel_id\}/, (p) => `tunnel/${param(p, "tunnel_id")}`],
+  [/\/access\/apps\/\{app_id\}/, (p) => `app/${param(p, "app_id")}`],
+  [/\/secrets_store\/stores\/\{store_id\}/, (p) => `store/${param(p, "store_id")}`],
+  [/\/ai\/run\/\{model_name\+\}/, (p) => `model/${param(p, "model_name")}`],
+  [/\/containers\/applications\/\{application_id\}/, (p) => `container/${param(p, "application_id")}`],
+  [/\/containers\/registries\/\{domain\}/, (p) => `registry/${param(p, "domain")}`],
+]
+
+const workersV2 = /^\/accounts\/\{account_id\}\/workers\/workers\/\{worker_id\}(\/|$)/
+
+/** What the path names of every action of the call. */
+interface PathTargets {
+  readonly account: string | undefined
+  readonly zoneId: string | undefined
+  readonly resource: string | undefined
+  readonly unresolved: ReadonlyArray<CloudflareTargetKind>
+  readonly lookups: ReadonlyArray<CloudflareLookup>
+}
+
+const pathTargets = (match: CloudflareMatch, jurisdiction: string): PathTargets => {
+  const { template } = match.operation
+  const p = match.params
+  const account = template.startsWith("/accounts/{account_id}") ? p["account_id"] : undefined
+  const zoneId = template.startsWith("/zones/{zone_id}") ? p["zone_id"] : undefined
+  const unresolved: Array<CloudflareTargetKind> = []
+  const lookups: Array<CloudflareLookup> = []
+  if (zoneId !== undefined) {
+    unresolved.push("zone")
+    lookups.push({ kind: "zone", zoneId })
+  }
+  let first: { readonly at: number; readonly resource: string } | undefined
+  for (const [pattern, name] of resourceCollections) {
+    const m = pattern.exec(template)
+    if (m !== null && (first === undefined || m.index < first.at)) first = { at: m.index, resource: name(p, jurisdiction) }
+  }
+  const workerId = p["worker_id"]
+  if (first === undefined && account !== undefined && workerId !== undefined && workersV2.test(template)) {
+    return { account, zoneId, resource: undefined, unresolved: [...unresolved, "resource"], lookups: [...lookups, { kind: "worker", account, workerId }] }
+  }
+  return { account, zoneId, resource: first?.resource ?? "", unresolved, lookups }
+}
+
+/** `cf-r2-jurisdiction`, read into the bucket target (§7.6); `default` when absent. */
+const jurisdictionOf = (headers: ReadonlyMap<string, string>): string => {
+  const value = headers.get("cf-r2-jurisdiction")
+  if (value === undefined) return "default"
+  return /^[a-z][a-z0-9-]{0,31}$/.test(value) ? value : refuse("bad-value", "cf-r2-jurisdiction is not a jurisdiction name")
+}
+
+// ---------------------------------------------------------------- building actions
+
+interface Builder {
+  readonly op: HandRow | CloudflareOperation
+  /** The row's action before any split. */
+  readonly base: CloudflareActionName
+  readonly match: CloudflareMatch
+  readonly request: CloudflareRequest
+  readonly path: PathTargets
+  readonly actions: Array<CloudflareAction>
+  readonly findings: Array<CloudflareFinding>
+}
+
+/** What one action names beyond the path, or in its place. */
+interface Extra {
+  /** Present to replace the path's resource; `undefined` with `unknown` or `unresolved` naming why. */
+  readonly resource?: string | undefined
+  readonly account?: string
+  readonly zone?: string
+  readonly object?: string
+  readonly key?: string
+  readonly keys?: CloudflareKeys
+  readonly record?: CloudflareRecord
+  readonly worker?: CloudflareWorkerCode
+  readonly unknown?: ReadonlyArray<CloudflareTargetKind>
+  readonly unresolved?: ReadonlyArray<CloudflareTargetKind>
+  readonly lookups?: ReadonlyArray<CloudflareLookup>
+}
+
+const distinct = <T>(items: ReadonlyArray<T>): ReadonlyArray<T> => {
+  const seen = new Set<string>()
+  return items.filter((item) => {
+    const key = JSON.stringify(item)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+const add = (b: Builder, action: CloudflareActionName, extra: Extra = {}): void => {
+  const a: CloudflareAction = {
+    action,
+    ...(action === "write.other" ? { operation: b.op.id } : {}),
+    operationId: b.op.id,
+    account: extra.account ?? b.path.account,
+    zoneId: b.path.zoneId,
+    zone: extra.zone,
+    resource: "resource" in extra ? extra.resource : b.path.resource,
+    ...(extra.object === undefined ? {} : { object: extra.object }),
+    ...(extra.key === undefined ? {} : { key: extra.key }),
+    ...(extra.keys === undefined ? {} : { keys: extra.keys }),
+    ...(extra.record === undefined ? {} : { record: extra.record }),
+    ...(extra.worker === undefined ? {} : { worker: extra.worker }),
+    unknown: distinct(extra.unknown ?? []),
+    unresolved: distinct([...b.path.unresolved, ...(extra.unresolved ?? [])]),
+    lookups: distinct([...b.path.lookups, ...(extra.lookups ?? [])]),
+  }
+  const key = JSON.stringify(a)
+  if (!b.actions.some((x) => JSON.stringify(x) === key)) b.actions.push(a)
+}
+
+const note = (b: Builder, finding: CloudflareFinding): void => {
+  b.findings.push(finding)
+}
+
+/**
+ * Whether the body the row reads is cut at 64 KiB. On an `allow` row, or
+ * where the cut could hide what makes the call `Unclassified` or locked
+ * (`decides`), it refuses; elsewhere the call asks with the finding.
+ */
+const cutBody = (b: Builder, decides: boolean): boolean => {
+  if (b.request.body._tag !== "Cut") return false
+  if (decides || cloudflareActions[b.base].defaultMode === "allow") refuse("body-truncated", "the body runs past the 64 KiB scro reads, and what decides the call may lie there")
+  note(b, { kind: "body-not-read" })
+  return true
+}
+
+const json = (b: Builder): JsonValue | undefined => jsonOf(b.request.body)
+
+/** The items of a JSON array, refused when the value is not one. */
+const items = (value: JsonValue | undefined, what: string): ReadonlyArray<JsonValue> =>
+  value === undefined ? [] : Array.isArray(value) ? value : refuse("bad-value", `${what} is not an array`)
+
+/** Refuses a member of `value` outside `members`. */
+const onlyMembers = (value: JsonValue, members: ReadonlyArray<string>, what: string): void => {
+  if (!isJsonObject(value)) refuse("bad-value", `${what} is not a JSON object`)
+  else for (const k of Object.keys(value)) if (!members.includes(k)) refuse("unknown-member", `${what} takes no member ${k}`)
+}
+
+const strings = (values: ReadonlyArray<JsonValue>, what: string): ReadonlyArray<string> =>
+  values.map((v) => (typeof v === "string" ? v : refuse("bad-value", `${what} holds a value that is not a string`)))
+
+// ---------------------------------------------------------------- DNS
+
+/**
+ * A DNS name as Cloudflare stores it (§8.3): ASCII lower case, no trailing
+ * dot. The API takes names in Punycode, so any other name is refused rather
+ * than converted by a second IDNA implementation.
+ */
+const dnsName = (raw: string, what: string): string => {
+  if (!/^[\x21-\x7e]+$/.test(raw)) refuse("bad-value", `${what} is not printable ASCII: send it in Punycode`)
+  const name = raw.toLowerCase().replace(/\.$/, "")
+  return name === "" ? refuse("bad-value", `${what} is empty`) : name
+}
+
+const recordOf = (item: JsonValue, id: string | undefined): CloudflareRecord => {
+  const name = stringMember(item, "name")
+  const type = stringMember(item, "type")
+  const content = stringMember(item, "content")
+  const proxied = booleanMember(item, "proxied")
+  if (type !== undefined && !/^[A-Za-z0-9]{1,16}$/.test(type)) refuse("bad-value", "a DNS record type that is not a type name")
+  return {
+    ...(id === undefined ? {} : { id }),
+    ...(name === undefined ? {} : { name: dnsName(name, "a DNS record name") }),
+    ...(type === undefined ? {} : { type: type.toUpperCase() }),
+    ...(content === undefined ? {} : { content }),
+    ...(proxied === undefined ? {} : { proxied }),
+  }
+}
+
+/** The findings of §8.6 a record write shows. */
+const recordFindings = (b: Builder, r: CloudflareRecord): void => {
+  const named = r.name === undefined ? {} : { name: r.name }
+  if (r.type === "NS" || r.type === "MX" || r.type === "CAA") note(b, { kind: "dns-record-type", type: r.type, ...named })
+  if (r.name === "@") note(b, { kind: "dns-apex" })
+  if (r.name !== undefined && (r.name === "*" || r.name.startsWith("*."))) note(b, { kind: "dns-wildcard", name: r.name })
+  if (r.proxied === false) note(b, { kind: "dns-unproxied", ...named })
+  if (r.proxied === true && r.content !== undefined && (r.type === "A" || r.type === "AAAA" || r.type === "CNAME")) {
+    note(b, { kind: "dns-traffic", content: r.content, ...named })
+  }
+}
+
+const recordLookup = (b: Builder, recordId: string): CloudflareLookup => ({ kind: "dns-record", zoneId: b.path.zoneId ?? "", recordId })
+
+const recordId = (item: JsonValue, what: string): string => stringMember(item, "id") ?? refuse("missing-member", `${what} without an id`)
+
+/** One record write or delete; by id it also looks the record up. */
+const addRecord = (b: Builder, action: "dns.record_write" | "dns.record_delete", record: CloudflareRecord | undefined): void => {
+  const byId = record?.id === undefined ? [] : [recordLookup(b, record.id)]
+  if (record === undefined) add(b, action, { resource: undefined, unknown: ["record"], unresolved: ["record"] })
+  else {
+    add(b, action, { resource: undefined, record, unresolved: ["record"], lookups: byId })
+    if (action === "dns.record_write") recordFindings(b, record)
+  }
+}
+
+const dnsRecordRoute = /^\/zones\/\{zone_id\}\/dns_records(\/\{dns_record_id\})?$/
+
+const dnsWrite = (b: Builder): boolean => {
+  if (!dnsRecordRoute.test(b.op.template) || b.op.method === "GET") return false
+  const id = b.match.params["dns_record_id"]
+  if (b.op.method === "DELETE") {
+    addRecord(b, "dns.record_delete", id === undefined ? undefined : { id })
+    return true
+  }
+  if (cutBody(b, false)) {
+    add(b, "dns.record_write", { resource: undefined, unknown: ["record"], unresolved: ["record"], lookups: id === undefined ? [] : [recordLookup(b, id)] })
+    return true
+  }
+  addRecord(b, "dns.record_write", recordOf(json(b) ?? {}, id))
+  return true
+}
+
+/** Each item of a DNS batch or a scan review (§8.3), at most `cloudflareRecordLookupCap` of them by id. */
+const recordItems = (b: Builder, writes: ReadonlyArray<CloudflareRecord>, deletes: ReadonlyArray<CloudflareRecord>): void => {
+  const ids = new Set([...writes, ...deletes].flatMap((r) => (r.id === undefined ? [] : [r.id])))
+  if (ids.size > cloudflareRecordLookupCap) {
+    refuse("too-many-lookups", `the call names ${ids.size} DNS records by id, more than the ${cloudflareRecordLookupCap} scro looks up: send several smaller requests`)
+  }
+  if (writes.length + deletes.length === 0) refuse("missing-member", "the call names no DNS record")
+  for (const r of writes) addRecord(b, "dns.record_write", r)
+  for (const r of deletes) addRecord(b, "dns.record_delete", r)
+}
+
+const unreadRecords = (b: Builder): void => {
+  addRecord(b, "dns.record_write", undefined)
+  addRecord(b, "dns.record_delete", undefined)
+}
+
+const dnsBatch = (b: Builder): void => {
+  if (cutBody(b, false)) return unreadRecords(b)
+  const body = json(b)
+  const written = (name: string, byId: boolean) =>
+    items(member(body, name), name).map((item) => {
+      onlyMembers(item, byId ? [...recordMembers, "id"] : recordMembers, `a batch ${name} item`)
+      return recordOf(item, byId ? recordId(item, `a batch ${name} item`) : undefined)
+    })
+  const deletes = items(member(body, "deletes"), "deletes").map((item) => {
+    onlyMembers(item, ["id"], "a batch deletes item")
+    return { id: recordId(item, "a batch deletes item") }
+  })
+  recordItems(b, [...written("posts", false), ...written("patches", true), ...written("puts", true)], deletes)
+}
+
+const scanReview = (b: Builder): void => {
+  if (cutBody(b, false)) return unreadRecords(b)
+  const body = json(b)
+  const accepts = items(member(body, "accepts"), "accepts").map((item) => {
+    onlyMembers(item, recordMembers, "an accepts item")
+    return recordOf(item, undefined)
+  })
+  const rejects = items(member(body, "rejects"), "rejects").map((item) => {
+    onlyMembers(item, ["id"], "a rejects item")
+    return { id: recordId(item, "a rejects item") }
+  })
+  recordItems(b, accepts, rejects)
+}
+
+// ---------------------------------------------------------------- zone settings
+
+const bulkSettings = "/zones/{zone_id}/settings"
+
+const zoneSettings = (b: Builder): void => {
+  if (b.op.template !== bulkSettings) {
+    // The single-setting PATCH names it as {setting_id}; the others as the path's segment after settings.
+    const id = b.match.params["setting_id"] ?? b.op.template.split("/")[4] ?? ""
+    return add(b, settingAction(id), { resource: `setting/${id}` })
+  }
+  if (cutBody(b, false)) return add(b, "security.write", { resource: undefined, unknown: ["resource"] })
+  const body = json(b)
+  if (body === undefined) refuse("missing-member", "a bulk settings edit without a body")
+  const list = items(body, "a bulk settings edit")
+  if (list.length === 0) refuse("missing-member", "a bulk settings edit names no setting")
+  for (const item of list) {
+    onlyMembers(item, settingItemMembers, "a setting item")
+    const id = stringMember(item, "id") ?? refuse("missing-member", "a setting item without an id")
+    add(b, settingAction(id), { resource: `setting/${id}` })
+  }
+}
+
+// ---------------------------------------------------------------- KV bulk
+
+const kvBulk = /\/storage\/kv\/namespaces\/\{namespace_id\}\/bulk(\/get|\/delete)?$/
+
+const kvKeys = (b: Builder, action: CloudflareActionName): void => {
+  if (cutBody(b, false)) return add(b, action)
+  const body = json(b)
+  const keys = b.op.template.endsWith("/bulk/get")
+    ? strings(arrayMember(body, "keys"), "keys")
+    : b.op.method === "PUT"
+      ? items(body, "a KV bulk write").map((item) => {
+          onlyMembers(item, kvItemMembers, "a KV bulk write item")
+          return stringMember(item, "key") ?? refuse("missing-member", "a KV bulk write item without a key")
+        })
+      : strings(items(body, "a KV bulk delete"), "a KV bulk delete")
+  add(b, action, { keys: { count: keys.length, first: keys.slice(0, 10) } })
+}
+
+// ---------------------------------------------------------------- Worker uploads
+
+const S = "\\{[^}]+\\}"
+/** The uploads whose multipart `metadata` part names bindings and migrations; `content` keeps every live binding. */
+const metadataUploads = new RegExp(
+  `^/accounts/\\{account_id\\}/workers/((dispatch/namespaces/${S}/)?scripts/${S}(/content|/versions|/edge-preview)?|services/${S}/environments/${S}/content|workers/${S}/previews/${S}/deployments)$`,
+)
+const settingsUploads = new RegExp(`^/accounts/\\{account_id\\}/workers/(dispatch/namespaces/${S}/)?scripts/${S}/settings$`)
+/** The Workers v2 JSON bodies that carry bindings and migrations. */
+const jsonVersions = new RegExp(`^/accounts/\\{account_id\\}/workers/workers/${S}/(versions(/latest)?|previews/${S}/deployments(/latest)?)$`)
+
+/** Which part of a Worker upload names its bindings, or `undefined` when the call uploads no code. */
+const workerUploadPart = (op: HandRow | CloudflareOperation): "metadata" | "settings" | undefined => {
+  if (op.method === "GET" || op.method === "DELETE") return undefined
+  if (settingsUploads.test(op.template) && op.method === "PATCH") return "settings"
+  return metadataUploads.test(op.template) || jsonVersions.test(op.template) ? "metadata" : undefined
+}
+
+/** The metadata of a Worker upload, and how far the gate read it. */
+const workerMetadata = (b: Builder, part: "metadata" | "settings"): { readonly state: CloudflareWorkerCode["metadata"]; readonly value: JsonValue | undefined } => {
+  const body = b.request.body
+  switch (body._tag) {
+    case "Json":
+      return { state: "read", value: body.value }
+    case "Cut":
+      return { state: "unread", value: undefined }
+    case "Form": {
+      const form = readForm(body)
+      const named = form.parts.filter((p) => p.name === part)
+      if (named.length > 1) refuse("multipart", `a second ${part} part`)
+      const [found] = named
+      if (found === undefined) return form.cut ? { state: "unread", value: undefined } : refuse("missing-member", `a Worker upload without a ${part} part`)
+      if (found.cut) return { state: "unread", value: undefined }
+      const parsed = parseStrictJson(found.bytes)
+      if (Result.isFailure(parsed)) return refuse("bad-json", `the ${part} part is not strict JSON: ${parsed.failure.reason}`)
+      return { state: form.cut ? "partial" : "read", value: parsed.success }
+    }
+    case "None":
+    case "Opaque":
+      // A raw script, or no body: the live bindings stay.
+      return { state: "read", value: undefined }
+  }
+}
+
+const workerSettingsLookup = (b: Builder): CloudflareLookup | undefined => {
+  const account = b.path.account
+  if (account === undefined) return undefined
+  const workerId = b.match.params["worker_id"]
+  if (workerId !== undefined) return { kind: "worker-settings", account, workerId }
+  const r = b.path.resource
+  const environment = b.match.params["environment_name"]
+  if (r?.startsWith("worker/") !== true) return undefined
+  const worker = r.slice("worker/".length)
+  return environment === undefined ? { kind: "worker-settings", account, worker } : { kind: "worker-settings", account, worker, environment }
+}
+
+const workerUpload = (b: Builder, base: CloudflareActionName, split: CloudflareSplit | undefined, part: "metadata" | "settings"): void => {
+  const { state, value } = workerMetadata(b, part)
+  if (value !== undefined && !isJsonObject(value)) refuse("bad-value", `the ${part} is not a JSON object`)
+  const bindings = arrayMember(value, "bindings").map((item): CloudflareBinding => {
+    const type = stringMember(item, "type") ?? refuse("missing-member", "a binding without a type")
+    return { type, name: stringMember(item, "name") ?? "" }
+  })
+  const setsBindings = member(value, "bindings") !== undefined
+  const keepList = strings(arrayMember(value, "keep_bindings"), "keep_bindings")
+  // A content-only upload, a PATCH that sets no bindings, and a raw script keep every live binding.
+  const keeps: CloudflareWorkerCode["keeps"] =
+    b.op.template.endsWith("/content") || value === undefined || (b.op.method === "PATCH" && !setsBindings) ? "all" : keepList
+  const migrations = member(value, "migrations")
+  const deletedClasses = [
+    ...strings(arrayMember(migrations, "deleted_classes"), "deleted_classes"),
+    ...arrayMember(migrations, "steps").flatMap((step) => strings(arrayMember(step, "deleted_classes"), "deleted_classes")),
+  ]
+  for (const x of bindings) {
+    if (cloudflareSecretBindingTypes.has(x.type)) note(b, { kind: "secret-binding", name: x.name, type: x.type })
+    else if (cloudflareStoreBindingTypes.has(x.type)) note(b, { kind: "store-binding", name: x.name, type: x.type })
+  }
+  if (state !== "read") note(b, { kind: "bindings-not-read" })
+  const known = (t: string) => cloudflareSecretBindingTypes.has(t) || cloudflareStoreBindingTypes.has(t) || cloudflarePlainBindingTypes.has(t)
+  const settings = workerSettingsLookup(b)
+  // Whether the new code can read a secret, and what would tell: the live
+  // Worker's settings tell what a kept or inherited binding is; nothing tells
+  // what an unread metadata part or a binding type scro does not know holds.
+  const doubt: Extra =
+    state !== "read" || bindings.some((x) => x.type !== "inherit" && !known(x.type))
+      ? { unknown: ["secretBindings"] }
+      : (keeps === "all" || keeps.some((t) => !cloudflareStoreBindingTypes.has(t) && !cloudflarePlainBindingTypes.has(t)) || bindings.some((x) => x.type === "inherit"))
+        ? settings === undefined
+          ? { unknown: ["secretBindings"] }
+          : { unresolved: ["secretBindings"], lookups: [settings] }
+        : {}
+  const reads = state !== "unread" && bindings.some((x) => cloudflareSecretBindingTypes.has(x.type))
+  const secretBindings = reads ? true : doubt.unknown === undefined && doubt.unresolved === undefined ? false : undefined
+  const worker: CloudflareWorkerCode = { metadata: state, bindings, keeps, deletedClasses, secretBindings }
+  const action = split === "deleted-classes" && deletedClasses.length > 0 ? "store.destroy" : base
+  add(b, action, { worker, ...(reads ? {} : doubt) })
+}
+
+// ---------------------------------------------------------------- deletes, tunnels, Access, purges, GraphQL
+
+const forceDelete = (b: Builder, base: CloudflareActionName): void => {
+  const force = queryValue(b.request.query, "force")
+  if (force !== undefined && force !== "false") return add(b, "store.destroy")
+  const settings = base === "worker.delete" ? workerSettingsLookup(b) : undefined
+  add(b, base, settings === undefined ? {} : { unresolved: ["durableObjects"], lookups: [settings] })
+}
+
+const tunnelSecret = (b: Builder, base: CloudflareActionName): void => {
+  if (!(b.op.requestMembers ?? []).includes("tunnel_secret")) return add(b, base)
+  cutBody(b, true)
+  add(b, member(json(b), "tunnel_secret") === undefined ? base : "credential.mint")
+}
+
+const accessSaas = (b: Builder, base: CloudflareActionName): void => {
+  if (!(b.op.requestMembers ?? []).includes("saas_app")) return add(b, base)
+  cutBody(b, true)
+  const body = json(b)
+  const saas = stringMember(body, "type") === "saas" || (member(body, "saas_app") ?? null) !== null
+  add(b, saas ? "credential.mint" : base)
+}
+
+const purge = (b: Builder, base: CloudflareActionName): void => {
+  cutBody(b, true)
+  const body = json(b)
+  const everything = member(body, "purge_everything")
+  const named = (name: string) => (member(body, name) ?? null) !== null
+  const broad = (everything !== undefined && everything !== null && everything !== false) || named("hosts") || named("prefixes")
+  add(b, broad ? "cache.purge_broad" : base)
+}
+
+const parseDocument = (query: string): DocumentNode => {
+  try {
+    return parse(query)
+  } catch {
+    return refuse("graphql", "the GraphQL document does not parse")
+  }
+}
+
+const graphql = (b: Builder, base: CloudflareActionName): void => {
+  cutBody(b, true)
+  const body = json(b)
+  if (body === undefined) refuse("missing-member", "a GraphQL request without a body")
+  else onlyMembers(body, graphqlMembers, "a GraphQL request")
+  const query = stringMember(body, "query") ?? refuse("missing-member", "a GraphQL request without a query")
+  const operations = parseDocument(query).definitions.flatMap((d) => (d.kind === Kind.OPERATION_DEFINITION ? [d] : []))
+  if (operations.length === 0) refuse("graphql", "the GraphQL document has no operation")
+  for (const o of operations) if (o.operation !== "query") refuse("graphql", `a GraphQL ${o.operation}: the Analytics API through scro only answers queries`)
+  // The document names its zones and accounts in filters the gate does not read.
+  add(b, base, { unknown: ["account", "zone"] })
+}
+
+// ---------------------------------------------------------------- targets from the body
+
+const zoneCreate = (b: Builder): void => {
+  if (cutBody(b, false)) return add(b, "zone.write", { unknown: ["zone", "account"] })
+  const body = json(b)
+  const name = stringMember(body, "name")
+  const account = stringMember(member(body, "account"), "id")
+  add(b, "zone.write", {
+    ...(name === undefined ? { unknown: ["zone"] } : { zone: dnsName(name, "the zone name") }),
+    ...(account === undefined ? {} : { account }),
+  })
+}
+
+/** A target the body names: an R2 bucket create's name, a Workflow's script. */
+const bodyResource = (b: Builder, base: CloudflareActionName, name: string, resource: (value: string) => string): void => {
+  if (cutBody(b, false)) return add(b, base, { resource: undefined, unknown: ["resource"] })
+  const value = stringMember(json(b), name)
+  add(b, base, value === undefined ? { resource: undefined, unknown: ["resource"] } : { resource: resource(value) })
+}
+
+const zoneRoutes = /^\/zones\/\{zone_id\}\/workers\/routes(\/\{route_id\})?$/
+
+/** Worker routes and custom domains on an account route name their zone in the body, which the gate does not read. */
+const accountRoute = (b: Builder, base: CloudflareActionName): void => add(b, base, b.path.zoneId === undefined ? { unknown: ["zone"] } : {})
+
+// ---------------------------------------------------------------- findings from the body
+
+/** `scheme://host` of a URL-like destination; never its userinfo, path or query. */
+const schemeAndHost = (value: string): { readonly scheme: string; readonly host: string } => {
+  const m = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#]*)/.exec(value)
+  if (m === null) return { scheme: "", host: "" }
+  const authority = m[2] ?? ""
+  return { scheme: (m[1] ?? "").toLowerCase(), host: authority.slice(authority.lastIndexOf("@") + 1) }
+}
+
+const routeFindings = (b: Builder, patterns: ReadonlyArray<string>): void => {
+  for (const pattern of patterns) {
+    const bare = pattern.replace(/^https?:\/\//i, "")
+    const slash = bare.indexOf("/")
+    const host = slash < 0 ? bare : bare.slice(0, slash)
+    const path = slash < 0 ? "" : bare.slice(slash)
+    if (host.startsWith("*") && (path === "" || path === "/*")) note(b, { kind: "route-whole-zone", pattern })
+  }
+}
+
+const includes = (b: Builder, policy: JsonValue): void => {
+  for (const rule of arrayMember(policy, "include")) {
+    for (const name of broadAccessIncludes) if (member(rule, name) !== undefined) note(b, { kind: "access-include", include: name })
+  }
+}
+
+type Methods = ReadonlyArray<CloudflareOperation["method"]>
+const A = "^/accounts/\\{account_id\\}"
+const Z = "^/zones/\\{zone_id\\}"
+
+/** The §8.6 findings each body shows, by method and template. */
+const findingReaders: ReadonlyArray<{ readonly methods: Methods; readonly path: RegExp; readonly read: (b: Builder, body: JsonValue | undefined) => void }> = [
+  {
+    methods: ["POST", "PUT"],
+    path: new RegExp(`(${A}|${Z})/logpush/(jobs(/${S})?|validate/destination(/exists)?|ownership(/validate)?)$`),
+    read: (b, body) => {
+      const destination = stringMember(body, "destination_conf")
+      if (destination !== undefined) note(b, { kind: "logpush-destination", ...schemeAndHost(destination) })
+    },
+  },
+  {
+    methods: ["POST", "PUT"],
+    path: new RegExp(`${Z}/email/routing/rules(/${S}|/catch_all)?$`),
+    read: (b, body) => {
+      for (const action of arrayMember(body, "actions")) {
+        if (stringMember(action, "type") !== "forward") continue
+        for (const address of strings(arrayMember(action, "value"), "a forward's value")) note(b, { kind: "email-forward", address })
+      }
+    },
+  },
+  {
+    methods: ["POST"],
+    path: new RegExp(`${A}/email/routing/addresses$`),
+    read: (b, body) => {
+      const address = stringMember(body, "email")
+      if (address !== undefined) note(b, { kind: "email-forward", address })
+    },
+  },
+  {
+    methods: ["PUT"],
+    path: new RegExp(`${A}/(cfd_tunnel|warp_connector)/${S}/configurations$`),
+    read: (b, body) => {
+      for (const rule of arrayMember(member(body, "config"), "ingress")) {
+        const service = stringMember(rule, "service")
+        const hostname = stringMember(rule, "hostname")
+        if (service === undefined || service.startsWith("http_status:")) continue
+        // A service with userinfo shows only its scheme and host.
+        const shown = service.includes("@") ? Object.values(schemeAndHost(service)).join("://") : service
+        note(b, { kind: "tunnel-ingress", service: shown, ...(hostname === undefined ? {} : { hostname }) })
+      }
+    },
+  },
+  {
+    methods: ["PUT"],
+    path: new RegExp(`${A}$`),
+    read: (b, body) => {
+      if (booleanMember(member(body, "settings"), "enforce_twofactor") === false) note(b, { kind: "twofactor-off" })
+    },
+  },
+  {
+    methods: ["PUT"],
+    path: new RegExp(`${A}/r2/buckets/${S}/lifecycle$`),
+    read: (b, body) => {
+      for (const rule of arrayMember(body, "rules")) {
+        if (booleanMember(rule, "enabled") === false || (member(rule, "deleteObjectsTransition") ?? null) === null) continue
+        const id = stringMember(rule, "id")
+        note(b, { kind: "r2-lifecycle-delete", ...(id === undefined ? {} : { rule: id }) })
+      }
+    },
+  },
+  {
+    methods: ["POST", "PUT"],
+    path: new RegExp(`${A}/r2/buckets/${S}/(domains/managed|domains/custom(/${S})?|custom_domains)$`),
+    read: (b, body) => {
+      if (booleanMember(body, "enabled") !== false) note(b, { kind: "r2-public" })
+    },
+  },
+  {
+    methods: ["POST", "PUT"],
+    path: new RegExp(`(${A}|${Z})/access/(apps(/${S})?|apps/${S}/policies(/${S})?|policies(/${S})?)$`),
+    read: (b, body) => {
+      if (body === undefined) return
+      includes(b, body)
+      for (const policy of arrayMember(body, "policies")) if (isJsonObject(policy)) includes(b, policy)
+    },
+  },
+  {
+    methods: ["POST", "PUT"],
+    path: new RegExp(`${Z}/workers/routes(/${S})?$`),
+    read: (b, body) => {
+      const pattern = stringMember(body, "pattern")
+      if (pattern !== undefined) routeFindings(b, [pattern])
+    },
+  },
+  {
+    methods: ["PUT"],
+    path: new RegExp(`${A}/workers/scripts/${S}/routes$`),
+    read: (b, body) =>
+      routeFindings(
+        b,
+        items(body, "the routes").map((route) => (typeof route === "string" ? route : (stringMember(route, "pattern") ?? refuse("missing-member", "a route without a pattern")))),
+      ),
+  },
+]
+
+const bodyFindings = (b: Builder): void => {
+  if (b.op.method === "POST" && b.op.template.endsWith("/d1/database/{database_id}/time_travel/restore")) note(b, { kind: "d1-restore" })
+  for (const reader of findingReaders) {
+    if (!reader.methods.includes(b.op.method) || !reader.path.test(b.op.template)) continue
+    if (!cutBody(b, false)) reader.read(b, json(b))
+  }
+}
+
+// ---------------------------------------------------------------- the classifier
+
+const isPassRoute = (op: HandRow | CloudflareOperation): boolean =>
+  ("pass" in op && op.pass === true) || (op.security ?? []).some((s) => s === "assets_jwt" || s === "pages_upload_token")
+
+const dnsRoute = /^\/zones\/\{zone_id\}\/dns_records(\/|$)/
+
+/** The primary actions: the row, its split, and the targets the body names. */
+const primary = (b: Builder, base: CloudflareActionName, split: CloudflareSplit | undefined): void => {
+  const { op } = b
+  if (dnsWrite(b)) return
+  const part = workerUploadPart(op)
+  if (part !== undefined && (base === "worker.deploy" || base === "worker.preview" || base === "worker.settings_write")) return workerUpload(b, base, split, part)
+  switch (split) {
+    case "graphql":
+      return graphql(b, base)
+    case "purge":
+      return purge(b, base)
+    case "zone-settings":
+      return zoneSettings(b)
+    case "dns-batch":
+      return dnsBatch(b)
+    case "dns-scan-review":
+      return scanReview(b)
+    case "force-delete":
+      return forceDelete(b, base)
+    case "tunnel-secret":
+      return tunnelSecret(b, base)
+    case "access-saas":
+      return accessSaas(b, base)
+    case "deleted-classes":
+    case undefined:
+      break
+  }
+  if (kvBulk.test(op.template) && op.method !== "GET") return kvKeys(b, base)
+  if (op.method === "POST" && op.template === "/zones") return zoneCreate(b)
+  if (op.method === "POST" && op.template === "/accounts/{account_id}/r2/buckets") {
+    return bodyResource(b, base, "name", (name) => `bucket/${jurisdictionOf(b.request.headers)}/${name}`)
+  }
+  if (op.method === "PUT" && op.template === "/accounts/{account_id}/workflows/{workflow_name}") return bodyResource(b, base, "script_name", (s) => `worker/${s}`)
+  if ((op.method === "POST" || op.method === "PUT") && zoneRoutes.test(op.template)) {
+    if (cutBody(b, false)) return add(b, base, { resource: undefined, unknown: ["resource"] })
+    const script = stringMember(json(b), "script")
+    return add(b, base, { resource: script === undefined ? "" : `worker/${script}` })
+  }
+  if (base === "worker.route_write") return accountRoute(b, base)
+  if (base === "dns.record_write" || base === "dns.record_delete") {
+    // A zone file import, a scan trigger: which records they write the request does not show.
+    return add(b, base, dnsRoute.test(op.template) ? { resource: undefined, unknown: ["record"] } : {})
+  }
+  const object = b.match.params["object_key"]
+  const key = b.match.params["key_name"]
+  add(b, base, { ...(object === undefined ? {} : { object }), ...(key === undefined ? {} : { key }) })
+}
+
+const classify = (call: CloudflareCall): CloudflareClassification => {
+  const request = readRequest(call)
+  const { match } = request
+  const op = match.operation
+  if (isPassRoute(op)) refuse("pass-route", "an upload-token route, which the proxy forwards with the client's own Authorization")
+  const { action: base, split } = operationAction(op)
+  const b: Builder = { op, base, match, request, path: pathTargets(match, jurisdictionOf(request.headers)), actions: [], findings: [] }
+  primary(b, base, split)
+  bodyFindings(b)
+  return {
+    url: call.url,
+    actions: b.actions,
+    operationId: op.id,
+    findings: distinct(b.findings),
+    lookups: distinct(b.actions.flatMap((a) => a.lookups)),
+  }
+}
+
+/** Classifies one call: its operation, its actions with their targets, the findings and the lookups it needs, or why the gate cannot. */
+export const classifyCloudflareCall = (call: CloudflareCall): Result.Result<CloudflareClassification, Unclassified> => caught(() => classify(call))

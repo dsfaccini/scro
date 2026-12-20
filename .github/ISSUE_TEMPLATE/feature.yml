@@ -1,0 +1,18 @@
+name: Feature request
+description: Ask for something scro does not do yet.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: "**Issues are public.** Never paste a setup line, an env file, a token or a key."
+  - type: textarea
+    id: goal
+    attributes:
+      label: What you want to do
+      description: The task, and where scro stops you today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What scro could do

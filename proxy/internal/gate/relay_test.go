@@ -1,0 +1,160 @@
+package gate
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"sync/atomic"
+	"testing"
+
+	"github.com/dsfaccini/scro/proxy/internal/config"
+	"github.com/dsfaccini/scro/proxy/internal/devices"
+)
+
+// The relay posts under the gate URL's own path, and refuses a name that is
+// not one path segment of the relay name rule before any call.
+func TestRelayURLAndNames(t *testing.T) {
+	var calls atomic.Int32
+	var path atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		path.Store(r.URL.EscapedPath())
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL + "/gate")
+	cfg, err := config.Parse([]string{"SCRO_PROXY_VAULT_ORIGIN=https://vault.example.com", "SCRO_PROXY_GATE_URL=" + u.String(), "SCRO_PROXY_SEAM_SECRET=" + testSecret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRelay(*cfg.GateProcess, "https://vault.example.com", 0, nil)
+	status, body, err := r.Relay(context.Background(), "approval.facts", "application/json", []byte(`{}`))
+	if err != nil || status != 200 || string(body) != `{}` || path.Load() != "/gate/v1/vault/approval.facts" {
+		t.Fatalf("relay = %d %q %v, path %v", status, body, err, path.Load())
+	}
+	for _, name := range []string{"", "..", "../authorize", "a/b", "A", "a%2fb", "-a", ".a", "a b"} {
+		if _, _, err := r.Relay(context.Background(), name, "application/json", nil); err == nil {
+			t.Errorf("name %q relayed", name)
+		}
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("gate calls = %d, want 1", n)
+	}
+}
+
+func TestRelayWithHeadersAndResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Scro-Device-Auth") != "auth-hdr" {
+			http.Error(w, "missing header", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Scro-Signin-Handoff", "witness-hdr-value")
+		_, _ = w.Write([]byte(`{"code":"abc"}`))
+	}))
+	defer srv.Close()
+	cfg, err := config.Parse([]string{"SCRO_PROXY_VAULT_ORIGIN=https://vault.example.com", "SCRO_PROXY_GATE_URL=" + srv.URL, "SCRO_PROXY_SEAM_SECRET=" + testSecret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRelay(*cfg.GateProcess, "https://vault.example.com", 0, nil)
+	status, body, hdrs, err := r.RelayWithHeadersAndResponse(context.Background(), "signin.finish", "application/json", []byte(`{}`), map[string]string{"X-Scro-Device-Auth": "auth-hdr"})
+	if err != nil || status != http.StatusOK || string(body) != `{"code":"abc"}` || hdrs.Get("X-Scro-Signin-Handoff") != "witness-hdr-value" {
+		t.Fatalf("got status=%d body=%q hdr=%q err=%v", status, body, hdrs.Get("X-Scro-Signin-Handoff"), err)
+	}
+}
+
+func TestInspectGateHealthValidation(t *testing.T) {
+	admKey := make([]byte, 32)
+	_, _ = rand.Read(admKey)
+	bootID := devices.RandomB16()
+	vaultID := devices.SHA256Hex([]byte("v-health"))
+	witness := devices.SHA256Hex([]byte("w-health"))
+
+	var respMode, respGen, respWitness string
+	var signAck bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/health" {
+			http.NotFound(w, r)
+			return
+		}
+		if signAck {
+			nonce := r.Header.Get("X-Scro-Admission-Nonce")
+			w.Header().Set("X-Scro-Admission-Ack", devices.ComputeAdmissionAck(admKey, "gate", bootID, nonce, respGen, respMode, respWitness))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		payload := map[string]any{
+			"ok":                     true,
+			"r21_device_auth_v1":     true,
+			"boot_id":                bootID,
+			"vault_id":               vaultID,
+			"mode":                   respMode,
+			"enforcement_generation": respGen,
+		}
+		if respWitness != "" {
+			payload["fence_witness_hash"] = respWitness
+		}
+		_ = json.NewEncoder(w).Encode(payload)
+	}))
+	defer srv.Close()
+
+	cfg, err := config.Parse([]string{"SCRO_PROXY_VAULT_ORIGIN=https://vault.example.com", "SCRO_PROXY_GATE_URL=" + srv.URL, "SCRO_PROXY_SEAM_SECRET=" + testSecret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRelay(*cfg.GateProcess, "https://vault.example.com", 0, nil)
+
+	// Valid enforced Gate with canonical Hex64 fence_witness_hash.
+	respMode, respGen, respWitness, signAck = devices.ModeEnforced, "1", witness, true
+	gotVault, gotW, err := r.InspectGateHealth(context.Background(), "1", admKey)
+	if err != nil || gotVault != vaultID || gotW != witness {
+		t.Fatalf("expected valid enforced inspect, got vault=%q w=%q err=%v", gotVault, gotW, err)
+	}
+	if err := r.CheckGateHealth(context.Background(), "1", admKey); err != nil {
+		t.Fatalf("CheckGateHealth unexpected err: %v", err)
+	}
+
+	// Valid enforced Gate with omitted fence_witness_hash (post-commit-1 graduated Gate).
+	respWitness = ""
+	gotVault, gotW, err = r.InspectGateHealth(context.Background(), "1", admKey)
+	if err != nil || gotVault != vaultID || gotW != "" {
+		t.Fatalf("expected valid omitted-witness inspect, got vault=%q w=%q err=%v", gotVault, gotW, err)
+	}
+
+	// Non-enforced mode when expectedGen >= 1 MUST fail closed.
+	respMode = devices.ModeResetPending
+	if _, _, err := r.InspectGateHealth(context.Background(), "1", admKey); err == nil {
+		t.Fatalf("expected error for reset_pending when expectedGen=1")
+	}
+
+	// Non-canonical fence_witness_hash MUST fail closed.
+	respMode, respWitness = devices.ModeEnforced, "NOT-HEX64"
+	if _, _, err := r.InspectGateHealth(context.Background(), "1", admKey); err == nil {
+		t.Fatalf("expected error for malformed fence_witness_hash")
+	}
+
+	// Missing X-Scro-Admission-Ack MUST fail closed.
+	respWitness, signAck = witness, false
+	if _, _, err := r.InspectGateHealth(context.Background(), "1", admKey); err == nil {
+		t.Fatalf("expected error for missing X-Scro-Admission-Ack")
+	}
+
+	// Valid ModeStaged Gate when expectedGen == "0" with canonical Hex64 fence_witness_hash.
+	respMode, respGen, respWitness, signAck = devices.ModeStaged, "0", witness, true
+	gotVault, gotW, err = r.InspectGateHealth(context.Background(), "0", admKey)
+	if err != nil || gotVault != vaultID || gotW != witness {
+		t.Fatalf("expected valid staged inspect, got vault=%q w=%q err=%v", gotVault, gotW, err)
+	}
+
+	// Non-staged modes when expectedGen == "0" MUST fail closed.
+	for _, badMode := range []string{devices.ModeUninitialized, devices.ModeFenced, devices.ModeResetPending, devices.ModeEnforced} {
+		respMode = badMode
+		if _, _, err := r.InspectGateHealth(context.Background(), "0", admKey); err == nil {
+			t.Fatalf("expected error for mode %q when expectedGen=0", badMode)
+		}
+	}
+}

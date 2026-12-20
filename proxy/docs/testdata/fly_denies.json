@@ -1,0 +1,289 @@
+{
+  "comment": "The shapes flyctl prints on Fly.io's hosts (docs/formats.md \"Deny shapes\", docs/design/fly.md §5.3): on api.fly.io/graphql GraphQL's error envelope with status 200, the one status whose body flyctl's GraphQL client reads; on the Machines API, api.fly.io's REST routes and fly.io flaps' errorResponse with 403; on registry.fly.io the registry's error envelope with 403. Each vector names the request's method and URL, which pick the shape. accepted: denies of the gate fly the proxy process passes to the agent, byte for byte as fly.GraphQLErrorBody, fly.RESTErrorBody and fly.RegistryErrorBody write them, which the gate's deny answers must produce. refused: one deny per rule the proxy process fails closed on, with 503. refusals: the proxy process's own refusals there, GraphQL's with status 200 and the others with the refusal's status. internal/proxy TestFlyVectors writes this file (go test ./internal/proxy -run TestFlyVectors -update); internal/gate TestFlyDenyVectors runs accepted and refused.",
+  "accepted": [
+    {
+      "name": "GraphQL policy deny",
+      "method": "POST",
+      "url": "https://api.fly.io/graphql",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: denied app.write on shop in personal: the policy denies it\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "GraphQL locked",
+      "method": "POST",
+      "url": "https://api.fly.io/graphql",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: denied credential.mint on personal: the action is locked and no policy can allow it\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "GraphQL ask refusal",
+      "method": "POST",
+      "url": "https://api.fly.io/graphql",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: app.write on shop is waiting for approval (approval apr_0123456789abcdef); run scro approval wait apr_0123456789abcdef, then send the request again. Approve at https://gate.example.com/approvals/apr_0123456789abcdef\",\"extensions\":{\"code\":\"SCRO_APPROVAL_PENDING\",\"approval\":\"apr_0123456789abcdef\"}}]}"
+    },
+    {
+      "name": "GraphQL unclassified",
+      "method": "POST",
+      "url": "https://api.fly.io/graphql",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: denied: the gate fly does not know this field <x> & \\\"y\\\"\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "Machines API ask refusal",
+      "method": "POST",
+      "url": "https://api.machines.dev/v1/apps/shop/machines/148e/exec",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":\"scro: machine.exec on shop is waiting for approval (approval apr_0123456789abcdef); run scro approval wait apr_0123456789abcdef, then send the request again\",\"status\":\"scro_approval_pending\",\"approval\":\"apr_0123456789abcdef\"}"
+    },
+    {
+      "name": "REST deny with a second line",
+      "method": "POST",
+      "url": "https://api.fly.io/api/v1/builds/depot_builder",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":\"scro: denied build.remote: remote builders push with the token the agent holds\\nbuild with --local-only, or deploy a built image with --image\",\"status\":\"scro_denied\"}"
+    },
+    {
+      "name": "registry ask refusal",
+      "method": "PUT",
+      "url": "https://registry.fly.io/v2/shop/manifests/deployment-01",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"errors\":[{\"code\":\"DENIED\",\"message\":\"scro: machine.write on shop is waiting for approval (approval apr_0123456789abcdef)\",\"detail\":{\"approval\":\"apr_0123456789abcdef\"}}]}"
+    },
+    {
+      "name": "registry deny",
+      "method": "PUT",
+      "url": "https://registry.fly.io/v2/shop/manifests/deployment-01",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"errors\":[{\"code\":\"DENIED\",\"message\":\"scro: denied machine.write on shop: the policy denies it\"}]}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "GraphQL 403",
+      "method": "POST",
+      "url": "https://api.fly.io/graphql",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: x\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "GraphQL 503",
+      "method": "POST",
+      "url": "https://api.fly.io/graphql",
+      "status": 503,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: x\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "text/plain",
+      "method": "POST",
+      "url": "https://api.fly.io/graphql",
+      "status": 200,
+      "content_type": "text/plain",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: x\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "GraphQL ask without its approval",
+      "method": "POST",
+      "url": "https://api.fly.io/graphql",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: x\",\"extensions\":{\"code\":\"SCRO_APPROVAL_PENDING\"}}]}"
+    },
+    {
+      "name": "GraphQL approval on a deny",
+      "method": "POST",
+      "url": "https://api.fly.io/graphql",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: x\",\"extensions\":{\"code\":\"SCRO_DENIED\",\"approval\":\"apr_0123456789abcdef\"}}]}"
+    },
+    {
+      "name": "GraphQL another code",
+      "method": "POST",
+      "url": "https://api.fly.io/graphql",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: x\",\"extensions\":{\"code\":\"FORBIDDEN\"}}]}"
+    },
+    {
+      "name": "GraphQL two errors",
+      "method": "POST",
+      "url": "https://api.fly.io/graphql",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: x\",\"extensions\":{\"code\":\"SCRO_DENIED\"}},{\"message\":\"scro: y\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "GraphQL data set",
+      "method": "POST",
+      "url": "https://api.fly.io/graphql",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"data\":{},\"errors\":[{\"message\":\"scro: x\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "flaps' shape on GraphQL",
+      "method": "POST",
+      "url": "https://api.fly.io/graphql",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"error\":\"scro: x\",\"status\":\"scro_denied\"}"
+    },
+    {
+      "name": "Machines API 200",
+      "method": "POST",
+      "url": "https://api.machines.dev/v1/apps/shop/machines/148e/exec",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"error\":\"scro: x\",\"status\":\"scro_denied\"}"
+    },
+    {
+      "name": "Machines API 404",
+      "method": "POST",
+      "url": "https://api.machines.dev/v1/apps/shop/machines/148e/exec",
+      "status": 404,
+      "content_type": "application/json",
+      "body": "{\"error\":\"scro: x\",\"status\":\"scro_denied\"}"
+    },
+    {
+      "name": "Machines API ask without its approval",
+      "method": "POST",
+      "url": "https://api.machines.dev/v1/apps/shop/machines/148e/exec",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":\"scro: x\",\"status\":\"scro_approval_pending\"}"
+    },
+    {
+      "name": "Machines API approval on a deny",
+      "method": "POST",
+      "url": "https://api.machines.dev/v1/apps/shop/machines/148e/exec",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":\"scro: x\",\"status\":\"scro_denied\",\"approval\":\"apr_0123456789abcdef\"}"
+    },
+    {
+      "name": "Machines API another status",
+      "method": "POST",
+      "url": "https://api.machines.dev/v1/apps/shop/machines/148e/exec",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":\"scro: x\",\"status\":\"forbidden\"}"
+    },
+    {
+      "name": "Machines API an extra member",
+      "method": "POST",
+      "url": "https://api.machines.dev/v1/apps/shop/machines/148e/exec",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":\"scro: x\",\"status\":\"scro_denied\",\"x\":1}"
+    },
+    {
+      "name": "GraphQL's envelope on the Machines API",
+      "method": "POST",
+      "url": "https://api.machines.dev/v1/apps/shop/machines/148e/exec",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: x\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "no scro prefix",
+      "method": "POST",
+      "url": "https://api.machines.dev/v1/apps/shop/machines/148e/exec",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":\"denied\",\"status\":\"scro_denied\"}"
+    },
+    {
+      "name": "registry 401",
+      "method": "PUT",
+      "url": "https://registry.fly.io/v2/shop/manifests/deployment-01",
+      "status": 401,
+      "content_type": "application/json",
+      "body": "{\"errors\":[{\"code\":\"DENIED\",\"message\":\"scro: x\"}]}"
+    },
+    {
+      "name": "registry another code",
+      "method": "PUT",
+      "url": "https://registry.fly.io/v2/shop/manifests/deployment-01",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"errors\":[{\"code\":\"UNAUTHORIZED\",\"message\":\"scro: x\"}]}"
+    },
+    {
+      "name": "flaps' shape on the registry",
+      "method": "PUT",
+      "url": "https://registry.fly.io/v2/shop/manifests/deployment-01",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":\"scro: x\",\"status\":\"scro_denied\"}"
+    }
+  ],
+  "refusals": [
+    {
+      "name": "GraphQL, vault locked",
+      "method": "POST",
+      "url": "https://api.fly.io/graphql",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: vault locked; ask the person to open an unlock window on the vault page\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "GraphQL, no allow rule",
+      "method": "GET",
+      "url": "https://api.fly.io/graphql",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: no credential allows GET /graphql: no allow rule matches; ask the person whether the token should reach this route\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "Machines API, deny rule",
+      "method": "POST",
+      "url": "https://api.machines.dev/v1/apps/shop/deploy_token",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":\"scro: no credential allows POST /v1/apps/shop/deploy_token: a deny rule matches; this route is not available through the proxy process\",\"status\":\"scro_denied\"}"
+    },
+    {
+      "name": "Machines API, vault locked",
+      "method": "POST",
+      "url": "https://api.machines.dev/v1/apps/shop/machines/148e/exec",
+      "status": 503,
+      "content_type": "application/json",
+      "body": "{\"error\":\"scro: vault locked; ask the person to open an unlock window on the vault page\",\"status\":\"scro_denied\"}"
+    },
+    {
+      "name": "REST, deny rule",
+      "method": "POST",
+      "url": "https://api.fly.io/api/v1/sessions",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":\"scro: no credential allows POST /api/v1/sessions: a deny rule matches; this route is not available through the proxy process\",\"status\":\"scro_denied\"}"
+    },
+    {
+      "name": "registry, vault locked",
+      "method": "PUT",
+      "url": "https://registry.fly.io/v2/shop/manifests/deployment-01",
+      "status": 503,
+      "content_type": "application/json",
+      "body": "{\"errors\":[{\"code\":\"DENIED\",\"message\":\"scro: vault locked; ask the person to open an unlock window on the vault page\"}]}"
+    },
+    {
+      "name": "registry, token expired or revoked",
+      "method": "PUT",
+      "url": "https://registry.fly.io/v2/shop/manifests/deployment-01",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"errors\":[{\"code\":\"DENIED\",\"message\":\"scro: machine token expired or revoked; ask the person to renew it or mint a new one\"}]}"
+    }
+  ]
+}

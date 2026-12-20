@@ -1,0 +1,695 @@
+// The gate ceremonies the vault page runs through the relay
+// (docs/vault-relay.md): the render model's validator (§5.4) and rows (§5.5),
+// the grant the page builds, the digest it signs, the hand-offs it reads, and
+// its checks against what the proxy process holds (docs/seam.md §5). Shared by
+// the vault page and internal/admin/render-model.test.mjs, so it uses only Web
+// Crypto and no DOM.
+import { b64u, canonicalize, fromB64u, RETURN_PATH, sha256 } from "./vault.js";
+
+const utf8 = new TextEncoder();
+const utf8Size = (s) => utf8.encode(s).length;
+
+export const BOUNDS = {
+  model: 262144,
+  change: { approval: 196608, "policy.version": 65536, "branch.unfreeze": 4096, "ui.session": 4096 },
+  grantScope: 4096,
+  baseChange: 65536,
+  assertion: 16384,
+  title: 80,
+  label: 200,
+  text: 500,
+  ref: 1024,
+  leafString: 65536,
+  depth: 32,
+  sections: 16,
+  items: 1024,
+  context: 32,
+  loosening: 200,
+  choices: 8,
+  choiceItems: 64,
+};
+
+export const CEREMONIES = ["approval", "policy.version", "branch.unfreeze", "ui.session"];
+const STYLES = ["plain", "code", "agent", "time", "document"];
+const TONES = ["info", "warning", "danger"];
+// The page's own boxes; a gate title may not pass for one.
+export const ALSO_SIGNED = "Also signed";
+export const FROM_THE_GATE = "From the gate, not signed";
+const RESERVED = [ALSO_SIGNED.toLowerCase(), FROM_THE_GATE.toLowerCase()];
+const MAX_TIME = 8640000000000000;
+const NONCE_32 = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+export const ID_16 = /^[A-Za-z0-9_-]{21}[AQgw]$/;
+const GATE_ID = /^[a-z][a-z0-9]{0,31}$/;
+
+// Invalid is a model the page refuses; reason is one of §5.4's names.
+export class Invalid extends Error {
+  constructor(reason, message) {
+    super(message);
+    this.reason = reason;
+  }
+}
+
+function fail(reason, message) {
+  throw new Invalid(reason, message);
+}
+
+const isArray = Array.isArray;
+const isObject = (v) => typeof v === "object" && v !== null && !isArray(v);
+const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+// isLeaf: null, a boolean, a number, a string, [] or {}.
+const isLeaf = (v) => !(isArray(v) || isObject(v)) || (isArray(v) ? v.length === 0 : Object.keys(v).length === 0);
+
+const escapeToken = (t) => t.replaceAll("~", "~0").replaceAll("/", "~1");
+
+// leaves lists every leaf of v with its pointer, in document order: object
+// members in RFC 8785 key order, array elements by index.
+export function leaves(v, at = "") {
+  if (isLeaf(v)) return [{ ref: at, value: v }];
+  if (isArray(v)) return v.flatMap((x, i) => leaves(x, `${at}/${i}`));
+  return Object.keys(v).sort().flatMap((k) => leaves(v[k], `${at}/${escapeToken(k)}`));
+}
+
+// resolve follows an RFC 6901 pointer; undefined when it is malformed or names nothing.
+export function resolve(doc, ref) {
+  if (typeof ref !== "string" || !ref.startsWith("/")) return undefined;
+  let node = doc;
+  for (const raw of ref.slice(1).split("/")) {
+    if (/~(?![01])/.test(raw)) return undefined;
+    const token = raw.replaceAll("~1", "/").replaceAll("~0", "~");
+    if (isArray(node)) {
+      if (!/^(0|[1-9][0-9]*)$/.test(token) || Number(token) >= node.length) return undefined;
+      node = node[Number(token)];
+    } else if (isObject(node)) {
+      if (!has(node, token)) return undefined;
+      node = node[token];
+    } else {
+      return undefined;
+    }
+  }
+  return node;
+}
+
+// reveal shows each format character, and each control character but tab and
+// newline, as ⟨U+XXXX⟩ (intent-schema.ts revealInvisible).
+export function reveal(s) {
+  return String(s).replace(/\p{Cf}|(?![\t\n])\p{Cc}/gu, (c) => `⟨U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}⟩`);
+}
+
+// pretty is a document item's value: indented canonical JSON.
+export function pretty(v, indent = "") {
+  if (isLeaf(v)) return canonicalize(v);
+  const inner = `${indent}  `;
+  if (isArray(v)) return `[\n${v.map((x) => inner + pretty(x, inner)).join(",\n")}\n${indent}]`;
+  const keys = Object.keys(v).sort();
+  return `{\n${keys.map((k) => `${inner}${canonicalize(k)}: ${pretty(v[k], inner)}`).join(",\n")}\n${indent}}`;
+}
+
+// shown is the text of a row's value in its style (§5.5).
+export function shown(v, style) {
+  if (style === "time" && typeof v === "number") return new Date(v).toISOString();
+  if (style === "document") return reveal(pretty(v));
+  return reveal(typeof v === "string" ? v : canonicalize(v));
+}
+
+// rowsOf lists the rows of doc: each view item in order, then each leaf no
+// item covers under "Also signed", labelled with its pointer.
+export function rowsOf(doc, which, sections) {
+  const rows = [];
+  const covered = new Set();
+  for (const section of sections) {
+    for (const item of section.items) {
+      const node = resolve(doc, item.ref);
+      rows.push({ doc: which, section: section.title, label: item.label, ref: item.ref, style: item.style, value: shown(node, item.style) });
+      for (const leaf of leaves(node, item.ref)) covered.add(leaf.ref);
+    }
+  }
+  for (const leaf of leaves(doc)) {
+    if (!covered.has(leaf.ref)) rows.push({ doc: which, section: ALSO_SIGNED, label: leaf.ref, ref: leaf.ref, style: "code", value: shown(leaf.value, "code") });
+  }
+  return rows;
+}
+
+// ---- the validator (§5.4) ----
+
+function obj(v, where, keys) {
+  if (!isObject(v)) fail("shape", `${where} is not an object`);
+  for (const k of Object.keys(v)) if (!keys.includes(k)) fail("shape", `${where} has the unknown member ${k}`);
+  for (const k of keys) if (!has(v, k)) fail("shape", `${where} lacks ${k}`);
+  return v;
+}
+
+function str(v, where) {
+  if (typeof v !== "string") fail("shape", `${where} is not a string`);
+  return v;
+}
+
+function text(v, where, max) {
+  const s = str(v, where);
+  if (s.length < 1 || s.length > max) fail("bound", `${where} has ${s.length} characters, not 1 to ${max}`);
+  return s;
+}
+
+function int(v, where, min) {
+  if (typeof v !== "number" || !Number.isSafeInteger(v)) fail("shape", `${where} is not a safe integer`);
+  if (v < min) fail("bound", `${where} is below ${min}`);
+  return v;
+}
+
+function bool(v, where) {
+  if (typeof v !== "boolean") fail("shape", `${where} is not a boolean`);
+  return v;
+}
+
+function oneOf(v, where, values) {
+  if (!values.includes(v)) fail("shape", `${where} is not one of ${values.join(", ")}`);
+  return v;
+}
+
+function arr(v, where, min, max) {
+  if (!isArray(v)) fail("shape", `${where} is not an array`);
+  if (v.length < min || v.length > max) fail("bound", `${where} has ${v.length} elements, not ${min} to ${max}`);
+  return v;
+}
+
+function wellFormed(v, where) {
+  if (typeof v === "string" && !v.isWellFormed()) fail("shape", `${where} holds a lone surrogate`);
+  if (isArray(v)) v.forEach((x, i) => wellFormed(x, `${where}/${i}`));
+  if (isObject(v)) {
+    for (const k of Object.keys(v)) {
+      if (!k.isWellFormed()) fail("shape", `${where} has a member name with a lone surrogate`);
+      wellFormed(v[k], `${where}/${k}`);
+    }
+  }
+}
+
+function notReserved(title, where) {
+  if (RESERVED.includes(title.trim().toLowerCase())) fail("reserved", `${where} uses the page's own title`);
+}
+
+// signedDoc parses a signed text: RFC 8785, integers only, at most 32 deep,
+// strings at most 65 536 long, within its size bound, an object.
+export function signedDoc(t, where, maxBytes) {
+  if (utf8Size(t) > maxBytes) fail("bound", `${where} is over ${maxBytes} bytes`);
+  let doc;
+  try {
+    doc = JSON.parse(t);
+  } catch {
+    fail("canonical", `${where} is not JSON`);
+  }
+  let canonical;
+  try {
+    // canonicalize refuses numbers that are not safe integers and nesting
+    // past 32, both of which the text may not hold.
+    canonical = canonicalize(doc);
+  } catch (err) {
+    fail("canonical", `${where}: ${err.message}`);
+  }
+  if (canonical !== t) fail("canonical", `${where} is not canonical`);
+  // RFC 8785 has no form for a lone surrogate, in a member name either.
+  if (!keysOf(doc).every((k) => k.isWellFormed())) fail("canonical", `${where} has a member name with a lone surrogate`);
+  for (const leaf of leaves(doc)) {
+    if (typeof leaf.value === "string" && leaf.value.length > BOUNDS.leafString) fail("bound", `${where} holds a string over ${BOUNDS.leafString} characters`);
+  }
+  if (!isObject(doc)) fail("binding", `${where} is not an object`);
+  return doc;
+}
+
+function keysOf(v) {
+  if (isArray(v)) return v.flatMap(keysOf);
+  if (isObject(v)) return Object.keys(v).flatMap((k) => [k, ...keysOf(v[k])]);
+  return [];
+}
+
+function items(v, where, min, max) {
+  return arr(v, where, min, max).map((raw, i) => {
+    const o = obj(raw, `${where}/${i}`, ["ref", "label", "style"]);
+    return {
+      ref: text(o.ref, `${where}/${i}/ref`, BOUNDS.ref),
+      label: text(o.label, `${where}/${i}/label`, BOUNDS.label),
+      style: oneOf(o.style, `${where}/${i}/style`, STYLES),
+    };
+  });
+}
+
+function checkRefs(doc, list, where) {
+  list.forEach((item, i) => {
+    const node = resolve(doc, item.ref);
+    if (node === undefined) fail("pointer", `${where}/${i}: ${item.ref} names nothing in the signed text`);
+    if (item.style === "document") return;
+    if (!isLeaf(node)) fail("pointer", `${where}/${i}: ${item.ref} is not a leaf`);
+    if (item.style === "agent" && typeof node !== "string") fail("pointer", `${where}/${i}: an agent item names no string`);
+    if (item.style === "time" && (typeof node !== "number" || node < 0 || node > MAX_TIME)) fail("pointer", `${where}/${i}: a time item names no time`);
+  });
+}
+
+// namesGate checks that a policy.version change belongs to the model's gate:
+// GitHub's change has no /gate (gate D75), every other gate's names its own.
+// Each gate numbers its versions from 1, so without this one gate's version
+// could pass as the base of another's.
+function namesGate(change, gate, where) {
+  if (gate === "github" ? has(change, "gate") : resolve(change, "/gate") !== gate) fail("binding", `${where} is not a change of the ${gate} gate`);
+}
+
+// withLimit is a grant scope with a limit, the document a choice's items
+// point into.
+const withLimit = (scope, limit) => ({ ...scope, limit });
+
+// validateModel checks a render model as §5.4 says and returns its parsed
+// change, view sections and grant choices. It throws Invalid for anything
+// else. skipSize leaves out the whole-model bound, for a test.
+export function validateModel(raw, { skipSize = false } = {}) {
+  if (!skipSize && utf8Size(JSON.stringify(raw)) > BOUNDS.model) fail("size", "the model is over 256 KiB");
+  if (!isObject(raw)) fail("shape", "the model is not an object");
+  if (raw.v !== 1) fail("version", "this vault page knows render model version 1 only");
+  wellFormed(raw, "");
+  const ceremony = oneOf(raw.ceremony, "/ceremony", CEREMONIES);
+  const extra = { approval: ["request_id", "grant"], "policy.version": ["summary", "base"], "branch.unfreeze": [], "ui.session": [] };
+  const m = obj(raw, "", ["v", "gate", "ceremony", "signed", "view", "context", ...extra[ceremony]]);
+  if (ceremony === "ui.session") {
+    if (m.gate !== null) fail("shape", `/gate is not null for ${ceremony}`);
+  } else if (!GATE_ID.test(str(m.gate, "/gate"))) fail("shape", "/gate is not a gate id");
+  const signed = obj(m.signed, "/signed", ["change", "nonce"]);
+  const nonce = str(signed.nonce, "/signed/nonce");
+  if (!(ceremony === "approval" ? NONCE_32 : ID_16).test(nonce)) fail("shape", "/signed/nonce has the wrong form");
+  const sections = arr(m.view, "/view", 1, BOUNDS.sections).map((s, i) => {
+    const o = obj(s, `/view/${i}`, ["title", "items"]);
+    const title = text(o.title, `/view/${i}/title`, BOUNDS.title);
+    notReserved(title, `/view/${i}/title`);
+    return { title, items: items(o.items, `/view/${i}/items`, 1, BOUNDS.items) };
+  });
+  if (sections.reduce((n, s) => n + s.items.length, 0) > BOUNDS.items) fail("bound", `the view has over ${BOUNDS.items} items`);
+  arr(m.context, "/context", 0, BOUNDS.context).forEach((c, i) => {
+    const o = obj(c, `/context/${i}`, ["label", "text", "tone"]);
+    text(o.label, `/context/${i}/label`, BOUNDS.label);
+    text(o.text, `/context/${i}/text`, BOUNDS.text);
+    oneOf(o.tone, `/context/${i}/tone`, TONES);
+  });
+  const change = signedDoc(str(signed.change, "/signed/change"), "/signed/change", BOUNDS.change[ceremony]);
+  const choices = [];
+
+  if (ceremony === "approval") {
+    if (!/^req_[A-Za-z0-9_-]{22}$/.test(str(m.request_id, "/request_id"))) fail("shape", "/request_id has the wrong form");
+    if (resolve(change, "/version") !== 3) fail("binding", "the intent is not version 3");
+    const agentId = resolve(change, "/agentId");
+    if (typeof agentId !== "string") fail("binding", "the intent has no agentId");
+    if (typeof resolve(change, "/request/sentUrl") !== "string") fail("binding", "the intent has no request.sentUrl");
+    const actions = resolve(change, "/actions");
+    if (!isArray(actions)) fail("binding", "the intent has no actions");
+    if (m.grant !== null) {
+      const g = obj(m.grant, "/grant", ["action", "cap", "choices", "chosen"]);
+      const action = text(g.action, "/grant/action", BOUNDS.label);
+      const cap = obj(g.cap, "/grant/cap", ["minutes", "uses"]);
+      int(cap.minutes, "/grant/cap/minutes", 1);
+      int(cap.uses, "/grant/cap/uses", 1);
+      const asked = actions.filter((a) => isObject(a) && a.mode === "ask");
+      if (asked.length !== 1 || asked[0].action !== action) fail("grant", "/grant/action is not the intent's one ask action");
+      const widths = new Set();
+      arr(g.choices, "/grant/choices", 1, BOUNDS.choices).forEach((c, i) => {
+        const where = `/grant/choices/${i}`;
+        const o = obj(c, where, ["width", "label", "tone", "scope", "view"]);
+        const width = str(o.width, `${where}/width`);
+        if (!/^[A-Za-z][A-Za-z0-9]{0,31}$/.test(width)) fail("shape", `${where}/width is not a width key`);
+        if (widths.has(width)) fail("grant", `${where}/width repeats ${width}`);
+        widths.add(width);
+        const label = text(o.label, `${where}/label`, BOUNDS.label);
+        notReserved(label, `${where}/label`);
+        const tone = oneOf(o.tone, `${where}/tone`, TONES);
+        const scope = signedDoc(str(o.scope, `${where}/scope`), `${where}/scope`, BOUNDS.grantScope);
+        if (has(scope, "limit")) fail("grant", `${where}/scope already has a limit`);
+        if (scope.agentId !== agentId) fail("grant", `${where}/scope names another machine`);
+        if (scope.action !== action) fail("grant", `${where}/scope names another action`);
+        const view = items(o.view, `${where}/view`, 1, BOUNDS.choiceItems);
+        checkRefs(withLimit(scope, { minutes: 1, uses: 1 }), view, `${where}/view`);
+        choices.push({ width, label, tone, scope, view });
+      });
+      // The person's pick on the approval page, which the page preselects (approval-options §6.9).
+      if (g.chosen !== null) {
+        const o = obj(g.chosen, "/grant/chosen", ["width", "minutes"]);
+        if (!widths.has(str(o.width, "/grant/chosen/width"))) fail("grant", "/grant/chosen/width is not one of the choices");
+        if (int(o.minutes, "/grant/chosen/minutes", 1) > cap.minutes) fail("grant", "/grant/chosen/minutes is over the cap");
+      }
+    }
+  } else {
+    if (resolve(change, "/kind") !== ceremony) fail("binding", `/kind is not ${ceremony}`);
+    if (resolve(change, "/nonce") !== nonce) fail("binding", "/nonce differs from /signed/nonce");
+    if (ceremony === "ui.session" && typeof resolve(change, "/origin") !== "string") fail("binding", "the ui.session change has no origin");
+  }
+
+  let base = null;
+  if (ceremony === "policy.version") {
+    if (!isObject(resolve(change, "/policy"))) fail("binding", "the change has no policy object");
+    const s = obj(m.summary, "/summary", ["loosens", "too_large", "baseline", "loosening", "loosening_omitted", "tightening_count"]);
+    bool(s.loosens, "/summary/loosens");
+    bool(s.too_large, "/summary/too_large");
+    oneOf(s.baseline, "/summary/baseline", ["in_force", "adopted_defaults"]);
+    arr(s.loosening, "/summary/loosening", 0, BOUNDS.loosening).forEach((l, i) => text(l, `/summary/loosening/${i}`, BOUNDS.text));
+    int(s.loosening_omitted, "/summary/loosening_omitted", 0);
+    int(s.tightening_count, "/summary/tightening_count", 0);
+    namesGate(change, m.gate, "/signed/change");
+    const signedBase = resolve(change, "/base");
+    if (m.base === null) {
+      if (signedBase !== null) fail("binding", "/base is null but the change names a base");
+    } else {
+      const b = obj(m.base, "/base", ["version", "change", "assertion"]);
+      const version = int(b.version, "/base/version", 1);
+      if (signedBase !== version) fail("binding", "the change's base is not /base/version");
+      const baseChange = signedDoc(str(b.change, "/base/change"), "/base/change", BOUNDS.baseChange);
+      if (resolve(baseChange, "/kind") !== "policy.version") fail("binding", "/base/change is not a policy.version change");
+      if (!isObject(resolve(baseChange, "/policy"))) fail("binding", "/base/change has no policy object");
+      namesGate(baseChange, m.gate, "/base/change");
+      const before = resolve(baseChange, "/base");
+      if (!(before === null ? version === 1 : typeof before === "number" && before + 1 === version)) fail("binding", "/base/change does not make /base/version");
+      if (b.assertion !== null) {
+        if (!isObject(b.assertion)) fail("shape", "/base/assertion is not an object or null");
+        if (utf8Size(JSON.stringify(b.assertion)) > BOUNDS.assertion) fail("bound", "/base/assertion is over 16 KiB");
+      }
+      base = { version, change: baseChange };
+    }
+  }
+
+  checkRefs(change, sections.flatMap((s) => s.items), "/view");
+  return { ceremony, change, sections, choices, base };
+}
+
+// ---- the grant and the digest ----
+
+// grantText builds the grant the person picked: the choice's scope with
+// limit {minutes, uses} added, as RFC 8785 text. Both are integers from 1 to
+// the offer's cap.
+export function grantText(model, choice, limit) {
+  const cap = model.grant.cap;
+  for (const k of ["minutes", "uses"]) {
+    const n = limit[k];
+    if (!Number.isSafeInteger(n) || n < 1 || n > cap[k]) throw new RangeError(`${k} must be a whole number from 1 to ${cap[k]}`);
+  }
+  return canonicalize(withLimit(choice.scope, { minutes: limit.minutes, uses: limit.uses }));
+}
+
+const u32be = (n) => new Uint8Array([(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff]);
+
+function concat(...parts) {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
+// digest is what the passkey signs: for an approval the gate D50 digest over
+// the intent, the grant text (null to approve once) and the nonce
+// (intent.ts challengeMessage); for every other ceremony SHA-256 of the change.
+export async function digest(model, grant = null) {
+  const change = utf8.encode(model.signed.change);
+  if (model.ceremony !== "approval") return sha256(change);
+  const nonce = fromB64u(model.signed.nonce);
+  if (nonce.length !== 32) throw new TypeError("an approval nonce is 32 bytes");
+  const g = utf8.encode(grant === null ? "null" : grant);
+  return sha256(concat(u32be(change.length), change, u32be(g.length), g, nonce));
+}
+
+// ---- approval groups (vault-relay.md §3, C487) ----
+
+// MAX_GROUP is the most approvals one group tap approves (core maxGroupSize).
+export const MAX_GROUP = 10;
+const APPROVAL_ID = /^apr_[A-Za-z0-9_-]{16}$/;
+
+// groupKey is the key two approvals share when one tap may approve both, as
+// gate/packages/core/src/approval-group.ts approvalGroupKey builds it from a
+// signed intent: its agent id, the one action it asks for and the one repo
+// every action names; null otherwise.
+export function groupKey(intent) {
+  if (!isObject(intent) || typeof intent.agentId !== "string" || !isArray(intent.actions) || !intent.actions.length) return null;
+  const asked = new Set();
+  const repos = new Set();
+  for (const a of intent.actions) {
+    if (!isObject(a) || !has(a, "action") || !has(a, "mode") || !has(a, "targets")) return null;
+    repos.add(isObject(a.targets) && has(a.targets, "repo") ? a.targets.repo : undefined);
+    if (a.mode === "ask" && typeof a.action === "string") asked.add(a.action);
+  }
+  const [action] = asked;
+  const [repo] = repos;
+  if (asked.size !== 1 || repos.size !== 1 || typeof repo !== "string") return null;
+  return JSON.stringify([intent.agentId, action, repo]);
+}
+
+// approvalGroupChallenge is what a group tap signs: SHA-256 of the approval group change, each
+// member's approval id and D50 digest in order (testdata/approval_group.json).
+export async function approvalGroupChallenge(members) {
+  const change = canonicalize({ approvals: members.map((m) => ({ digest: b64u(m.digest), id: m.id })), kind: "approval.group" });
+  return sha256(utf8.encode(change));
+}
+
+// ---- hand-offs (ui-merge.md §3) ----
+
+const SAFE = (s) => /^[1-9][0-9]{0,15}$/.test(s) && Number.isSafeInteger(Number(s));
+
+// The hand-offs whose fragment may end in &return=<return path>, the page
+// that sent the person (ui-states R8); an approval goes back to the page
+// after it, /approvals/<id>/next (C217), which no fragment can change.
+const RETURNS = new Set(["policy", "unfreeze"]);
+
+// parseHandoff reads the URL fragment of a hand-off into the ceremony it
+// starts and its begin body, or null when the fragment is not one. An
+// unlock hand-off, #unlock=<return path>, starts no gate ceremony: the page
+// unlocks the vault and goes back to the return path. A policy version or an
+// unfreeze may name its return path in &return=; one that is not a return path
+// makes the whole hand-off invalid.
+export function parseHandoff(hash) {
+  const m = /^#(approvals|approval|policy|unfreeze|signin|unlock)=(.*)$/s.exec(hash || "");
+  if (!m) return null;
+  const [, kind] = m;
+  let value = m[2];
+  let returnPath;
+  const at = RETURNS.has(kind) ? value.indexOf("&return=") : -1;
+  if (at !== -1) {
+    returnPath = value.slice(at + "&return=".length);
+    value = value.slice(0, at);
+    if (!RETURN_PATH.test(returnPath)) return { kind, invalid: true };
+  }
+  const handoff = (ceremony, body) => ({ kind, ceremony, begin: `${kind}.begin`, finish: `${kind}.finish`, body, ...(returnPath === undefined ? {} : { returnPath }) });
+  switch (kind) {
+    case "unlock":
+      return RETURN_PATH.test(value) ? { kind, ceremony: "vault.unlock", returnPath: value } : { kind, ceremony: "vault.unlock", invalid: true };
+    case "approval":
+      return APPROVAL_ID.test(value) ? handoff("approval", { approval_id: value }) : { kind, invalid: true };
+    case "approvals": {
+      const ids = value.split(",");
+      const ok = ids.length >= 2 && ids.length <= MAX_GROUP && new Set(ids).size === ids.length && ids.every((id) => APPROVAL_ID.test(id));
+      return ok ? handoff("approval.group", { approval_ids: ids }) : { kind, invalid: true };
+    }
+    case "policy":
+      return ID_16.test(value) ? handoff("policy.version", { draft_id: value }) : { kind, invalid: true };
+    case "unfreeze": {
+      const u = /^([a-z0-9_.-]+\/[a-z0-9_.-]+)\/([0-9]+)\/([0-9]+)$/.exec(value);
+      if (!u || !SAFE(u[2]) || !SAFE(u[3])) return { kind, invalid: true };
+      return handoff("branch.unfreeze", { pr_repo: u[1], pr: Number(u[2]), frozen_at: Number(u[3]) });
+    }
+    default:
+      return ID_16.test(value) ? handoff("ui.session", { nonce: value }) : { kind, invalid: true };
+  }
+}
+
+// handoffMismatch says why a valid model does not belong to its hand-off, or
+// returns null: its ceremony must be the hand-off's, and the signed change
+// must name the object the hand-off named where it carries it.
+export function handoffMismatch(handoff, change, ceremony) {
+  if (ceremony !== handoff.ceremony) return `the gate process answered a ${ceremony} ceremony for a ${handoff.kind} hand-off`;
+  const b = handoff.body;
+  if (ceremony === "branch.unfreeze" && (change.prRepo !== b.pr_repo || change.pr !== b.pr || change.frozenAt !== b.frozen_at)) {
+    return "the signed change names another freeze than the hand-off";
+  }
+  return null;
+}
+
+// signinMismatch says why a ui.session change may not be signed, or returns
+// null: its origin must be this proxy process's SCRO_PROXY_UI_ORIGIN, byte
+// for byte (vault-relay.md §3, "UI sign-in").
+export function signinMismatch(change, uiOrigin) {
+  if (typeof uiOrigin !== "string" || uiOrigin === "") return "this proxy process has no SCRO_PROXY_UI_ORIGIN, so it cannot tell where the session would go";
+  if (change.origin !== uiOrigin) return "the signed change names another origin than this proxy process's SCRO_PROXY_UI_ORIGIN";
+  return null;
+}
+
+// returnHref is the address a hand-off goes back to: returnPath on
+// uiOrigin, SCRO_PROXY_UI_ORIGIN, which the proxy process checked is an
+// origin; null when it is unset, holds more than an origin, or returnPath is
+// not a return path. The fragment never names the origin (ui-merge.md §3).
+export function returnHref(uiOrigin, returnPath) {
+  if (typeof uiOrigin !== "string" || !/^https?:\/\/[^/?#\\@\s]+$/.test(uiOrigin)) return null;
+  return typeof returnPath === "string" && RETURN_PATH.test(returnPath) ? uiOrigin + returnPath : null;
+}
+
+// ---- relay answers (§1) ----
+
+const exactly = (v, keys) => isObject(v) && Object.keys(v).length === keys.length && keys.every((k) => has(v, k));
+
+// beginAnswer checks a begin answer: exactly {ceremony_id, model}.
+export function beginAnswer(data) {
+  if (!exactly(data, ["ceremony_id", "model"]) || typeof data.ceremony_id !== "string" || !ID_16.test(data.ceremony_id)) {
+    throw new Invalid("shape", "the begin answer is not {ceremony_id, model}");
+  }
+  return data;
+}
+
+// groupBeginAnswer checks an approvals.begin answer: exactly {ceremony_id,
+// members}, one member {approval_id, model} for each id of the hand-off, in
+// its order. The page validates each model itself.
+export function groupBeginAnswer(data, ids) {
+  const ok = exactly(data, ["ceremony_id", "members"]) && typeof data.ceremony_id === "string" && ID_16.test(data.ceremony_id)
+    && isArray(data.members) && data.members.length === ids.length
+    && data.members.every((m, i) => exactly(m, ["approval_id", "model"]) && m.approval_id === ids[i]);
+  if (!ok) throw new Invalid("shape", "the begin answer is not {ceremony_id, members} with one member for each approval, in order");
+  return data;
+}
+
+// finishAnswer checks a finish answer for the hand-off kind and returns it.
+export function finishAnswer(kind, data) {
+  const ok = kind === "signin"
+    ? exactly(data, ["code"]) && typeof data.code === "string" && ID_16.test(data.code)
+    : kind === "policy"
+      ? exactly(data, ["ok", "version"]) && data.ok === true && Number.isSafeInteger(data.version) && data.version >= 1
+      : exactly(data, ["ok"]) && data.ok === true;
+  if (!ok) throw new Invalid("shape", "the finish answer has the wrong members");
+  return data;
+}
+
+// refusalMessage is the message of a gate or relay refusal {error, message},
+// or null when the body is not one.
+export function refusalMessage(data) {
+  if (!exactly(data, ["error", "message"]) || typeof data.error !== "string" || typeof data.message !== "string") return null;
+  return data.message.slice(0, 500);
+}
+
+// ---- checks against what the proxy process holds ----
+
+// recordChecks compares an approval's signed intent with the proxy process's
+// request record (vault-relay.md §3): each check {what, ok, signed, held}.
+// The body is checked by its body HMAC (docs/formats.md, "Body HMAC"): an
+// intent that names it by request.bodySha256 alone, from before C86, refuses.
+// The AWS signing is checked when either side has one: an intent's
+// request.signing must equal the record's signing, all three members
+// (docs/design/aws-proxy.md §12).
+export function recordChecks(model, intent, record) {
+  const r = isObject(record) ? record : {};
+  const ids = isArray(r.credential_ids) ? r.credential_ids : [];
+  const req = isObject(intent.request) ? intent.request : {};
+  const credential = isObject(intent.credential) ? intent.credential.id : undefined;
+  const same = (what, signed, held) => ({ what, ok: typeof signed === typeof held && signed === held, signed, held });
+  const checks = [
+    same("Machine name", intent.agentId, r.agent_id),
+    same("Gate", model.gate, r.gate),
+    same("Method", req.method, r.method),
+    same("URL, byte for byte", req.sentUrl, r.url),
+    same("Body HMAC", req.bodyHmac, r.body_hmac),
+    same("Body cut short", req.bodyTruncated, r.body_truncated),
+    { what: "Credential among the request's candidates", ok: typeof credential === "string" && ids.includes(credential), signed: credential, held: ids.join(", ") },
+  ];
+  const signedSigning = req.signing ?? null;
+  const heldSigning = r.signing ?? null;
+  if (signedSigning !== null || heldSigning !== null) {
+    checks.push({ what: "AWS service, region and service model", ok: sameSigning(signedSigning, heldSigning), signed: signedSigning, held: heldSigning });
+  }
+  return checks;
+}
+
+// sameSigning: both are {service, region, service_model}, three strings, equal.
+function sameSigning(a, b) {
+  const keys = ["region", "service", "service_model"];
+  const shaped = (s) => isObject(s) && Object.keys(s).sort().join() === keys.join() && keys.every((k) => typeof s[k] === "string");
+  return shaped(a) && shaped(b) && keys.every((k) => a[k] === b[k]);
+}
+
+// normalizeAddress is one textual form per address, as the gate's
+// client-address.ts: lower case, IPv4-mapped unmapped, no zone.
+export const normalizeAddress = (a) => a.trim().toLowerCase().replace(/%.*$/, "").replace(/^::ffff:(?=[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$)/, "");
+
+// singleHostAddress: an address one machine has, not a whole home network.
+export function singleHostAddress(a) {
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(a);
+  if (!v4) return a.includes(":");
+  const [x, y] = [Number(v4[1]), Number(v4[2])];
+  return x === 127 || x === 10 || (x === 172 && y >= 16 && y <= 31) || (x === 192 && y === 168) || (x === 169 && y === 254);
+}
+
+// addressMatch compares the approver's address with the agent's: "no" when
+// they differ or either is unknown, "host" for the same address one machine
+// has, "network" for the same public IPv4 address a home network shares.
+export function addressMatch(agentAddr, viewerAddr) {
+  if (typeof agentAddr !== "string" || typeof viewerAddr !== "string") return "no";
+  const agent = normalizeAddress(agentAddr);
+  if (agent !== normalizeAddress(viewerAddr)) return "no";
+  return singleHostAddress(agent) ? "host" : "network";
+}
+
+// desktopClass: a desktop or laptop browser, not a phone or tablet (gate
+// lib/device.ts). A hint for the same-address warning only.
+export const desktopClass = (userAgent, maxTouchPoints) =>
+  !/Mobi|Android|iPhone|iPad|iPod/i.test(userAgent) && !(/Macintosh/.test(userAgent) && maxTouchPoints > 1);
+
+// ---- policy versions (vault-page-rendering.md §5) ----
+
+// looseningConfirm reports whether a policy version needs the loosening
+// confirm: the gate says it loosens or is too large to compare, or the base
+// is null (C17) or does not verify.
+export const looseningConfirm = (model, baseVerified) =>
+  model.summary.loosens || model.summary.too_large || model.base === null || !baseVerified;
+
+// policyEdits compares the base's policy with the new one, member by member:
+// arrays as multisets of canonical elements, so each rule added or removed
+// is one line; other members before and after. Unchanged members count.
+export function policyEdits(before, after) {
+  const lines = [];
+  let unchanged = 0;
+  const b = isObject(before) ? before : {};
+  const a = isObject(after) ? after : {};
+  for (const key of [...new Set([...Object.keys(b), ...Object.keys(a)])].sort()) {
+    const x = b[key];
+    const y = a[key];
+    if (isArray(x) && isArray(y)) {
+      const left = x.map((e) => canonicalize(e));
+      const added = [];
+      for (const e of y.map((v) => canonicalize(v))) {
+        const i = left.indexOf(e);
+        if (i >= 0) left.splice(i, 1);
+        else added.push(e);
+      }
+      for (const e of added) lines.push({ key, kind: "added", text: e });
+      for (const e of left) lines.push({ key, kind: "removed", text: e });
+      if (!added.length && !left.length) unchanged += 1;
+      continue;
+    }
+    const cx = has(b, key) ? canonicalize(x) : null;
+    const cy = has(a, key) ? canonicalize(y) : null;
+    if (cx === cy) unchanged += 1;
+    else lines.push({ key, kind: "changed", before: cx, after: cy });
+  }
+  return { lines, unchanged };
+}
+
+const FORWARDER_CA_SHA_RE = /^[0-9a-f]{64}$/;
+const FORWARDER_AGENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+// verifiedForwarderCaSha returns fetchedSha only when it is a valid
+// 64-character lowercase hex SHA-256 and matches the fresh, authenticated
+// active CA fingerprint reported by /v1/status.
+export function verifiedForwarderCaSha(fetchedSha, activeStatusSha) {
+  if (typeof fetchedSha !== "string" || !FORWARDER_CA_SHA_RE.test(fetchedSha)) return null;
+  if (typeof activeStatusSha !== "string" || !FORWARDER_CA_SHA_RE.test(activeStatusSha)) return null;
+  return fetchedSha === activeStatusSha ? fetchedSha : null;
+}
+
+// forwarderRefreshCommand builds the admin command that re-pins a token
+// forwarder to a validated 64-character lowercase hex proxy CA SHA-256.
+// Returns null if caSha is unavailable/invalid or if a supplied agentId fails
+// validation, so the UI withholds any unsafe or unverified copyable command.
+export function forwarderRefreshCommand(caSha, agentId = null) {
+  if (typeof caSha !== "string" || !FORWARDER_CA_SHA_RE.test(caSha)) return null;
+  if (agentId === null || agentId === undefined || agentId === "") {
+    return `sudo scro setup forwarder --user NAME --refresh-ca ${caSha}`;
+  }
+  if (typeof agentId !== "string" || !FORWARDER_AGENT_ID_RE.test(agentId)) return null;
+  return `sudo scro setup forwarder --user NAME --refresh-ca ${caSha} --agent ${agentId}`;
+}

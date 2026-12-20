@@ -1,0 +1,39 @@
+# R21 Docker Compose override for host-owned :443 + scro-ingress-fence custody.
+#
+# Usage:
+#   docker compose -f gate/deploy/compose.yml -f gate/deploy/admission-fence/compose.r21.yml up -d
+#
+# Host-owned Caddy (/etc/caddy/Caddyfile from admission-fence/Caddyfile.host)
+# owns :80 and :443 and forwards to scro-ingress-fence over Unix sockets.
+# The host ingress reaches unpublished backends through the Compose bridge.
+# Load the host backend output policy before bringing up this overlay.
+
+services:
+  proxy:
+    environment:
+      SCRO_PROXY_FENCE_PATH: /var/lib/scro-fence/fence.json
+      SCRO_PROXY_ADMISSION_KEY_FILE: /etc/scro-fence/admission.key
+      # The host ingress connects from the Compose bridge gateway.
+      SCRO_PROXY_VAULT_TRUSTED_PROXY: ${SCRO_R21_VAULT_TRUSTED_PROXY:-172.30.0.1}
+    networks:
+      default:
+        ipv4_address: ${SCRO_R21_PROXY_IPV4:-172.30.0.11}
+    volumes:
+      # /var/lib/scro-fence is owned 65532:65532 (0700) to match distroless nonroot.
+      - /var/lib/scro-fence:/var/lib/scro-fence
+      # Per-role 0600 regular file copy owned 65532:65532 (distroless nonroot).
+      - /etc/scro-fence/proxy/admission.key:/etc/scro-fence/admission.key:ro
+
+  gate:
+    environment:
+      SCRO_GATE_ADMISSION_KEY_FILE: /etc/scro-fence/admission.key
+    networks:
+      default:
+        ipv4_address: ${SCRO_R21_GATE_IPV4:-172.30.0.12}
+    volumes:
+      # Per-role 0600 regular file copy owned 1000:1000 (node:24-slim USER node).
+      - /etc/scro-fence/gate/admission.key:/etc/scro-fence/admission.key:ro
+
+  caddy:
+    profiles:
+      - legacy-caddy

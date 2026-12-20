@@ -1,0 +1,12 @@
+{
+  "schema": {
+    "url": "https://backboard.railway.com/graphql/v2",
+    "date": "2026-12-01",
+    "sha256": "1d43eb3551d2e118415c84991bf7fdb9baa2b4e0b70a3037ce7cd3c46d79204c"
+  },
+  "environmentSchema": {
+    "url": "https://backboard.railway.com/schema/environment.schema.json",
+    "date": "2026-12-01",
+    "sha256": "bb8aeb01a3272b101baa873d26664a3b7faae19e2d34e81b417e59861d7e0080"
+  }
+}

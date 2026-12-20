@@ -1,0 +1,232 @@
+/**
+ * The agent's view of its own approvals: `GET /v1/agent/approvals` and
+ * `GET /v1/agent/approvals/{id}?wait=N`. An agent reads only approvals it
+ * opened; any other id is 404, the same as one that does not exist. An
+ * instance of an agent opened only the approvals with its instance id, and
+ * a call without one only those without one (`openedBy`).
+ */
+import { agentTime, approvalDeadline, type GateTypes, personSaid } from "@scro/core"
+import {
+  type AgentApproval,
+  AgentApprovalAction,
+  AgentApprovalStatus,
+  type AgentApprovals,
+  maxApprovalWaitSeconds,
+} from "@scro/core/github"
+import { Clock, Deferred, Effect, Option, Schema } from "effect"
+import { expireOverdue, findApprovalOn, withdrawApproval as withdrawRecord } from "../approvals/approvals"
+import { ApprovalSignals } from "../approvals/signals"
+import { statusOf } from "../approvals/store"
+import type { ApprovalRecordOf, ServedGate } from "../authorize/served-gate"
+import { WebConfig } from "../config"
+import { everyGate, type GateServices } from "../gate-registry"
+import { ApiError } from "../http"
+import { agentJson } from "./handlers"
+import type { AgentCall } from "./signature"
+
+const notFound = new ApiError({ status: 404, message: "No such approval for this agent" })
+
+export const approvalUrl = (origin: string, id: string) => `${origin}/approvals/${encodeURIComponent(id)}`
+
+type GateApproval<T extends GateTypes> = ApprovalRecordOf<T["intent"], T["grantScope"]>
+
+const messageFor = <T extends GateTypes>(gate: ServedGate<T, GateServices>, record: GateApproval<T>, url: string, now: number): string => {
+  const summary = gate.module.intentSummary(record.intent)
+  const { state } = record
+  const said = record.denyReason === null ? "" : ` ${personSaid(record.denyReason)}.`
+  switch (state._tag) {
+    case "Pending":
+      return `pending: the person has not decided. Tell them to approve ${summary} at ${url}, then run scro approval wait ${record.id}.`
+    case "Approved": {
+      const deadline = approvalDeadline(state)
+      const until = deadline === undefined ? "" : ` before ${agentTime(deadline, now)}`
+      const grant =
+        state.grant === null
+          ? ""
+          : ` A grant also covers ${gate.pages.grantText(state.grant)} for ${state.grant.limit.minutes} min or ${state.grant.limit.uses} uses.`
+      return `approved: send the same request again${until}; scro lets it through once.${grant}`
+    }
+    case "Consumed":
+      return "consumed: a request already used this approval. If your command went through, you are done; sending it again asks again."
+    case "Denied":
+      return record.deniedUntil === null || record.deniedUntil <= now
+        ? `denied: the person denied ${summary}.${said} Do not send it again; ask the person what to do instead.`
+        : `denied: the person denied ${summary}.${said} Do not send it again: scro denies the same request, however it is worded, without asking until ${agentTime(record.deniedUntil, now, "up")}. Ask the person what to do instead.`
+    case "Expired":
+      if (state.reason === "restart") {
+        return "expired: scro restarted before the person decided, so this approval ended. Send the same request again: it asks the person again."
+      }
+      if (state.reason === "start-over") {
+        return "expired: the vault started over before the person decided, so this approval ended. Send the same request again: it asks the person again."
+      }
+      if (state.reason === "upgrade") {
+        return "expired: scro was upgraded before the person decided, so this approval ended. Send the same request again: it asks the person again."
+      }
+      return record.approvedAt === null
+        ? `expired: nobody approved ${summary} in time. Send the request again to ask again.`
+        : `expired: the person approved ${summary}, but no retry matched it before it expired. Send the request again to ask again.`
+    case "Settled":
+      return state.by._tag === "Grant"
+        ? "approved: a grant the person gave for another request covers this one. Send the same request again; it goes through by the grant."
+        : `approved: policy version ${state.by.version} allows this request now. Send the same request again.`
+    case "Withdrawn":
+      return state.approvedAt === undefined
+        ? "withdrawn: this agent withdrew this approval request. Send the request again if you still need it."
+        : "withdrawn: this agent withdrew this approval before sending the request. Send the request again if you still need it."
+  }
+}
+
+/** The intent's actions and a grant scope as the agent reads them, any gate's. */
+const ActionsOf = Schema.Struct({ actions: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)) })
+const GrantOf = Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown))
+
+/**
+ * Each action with its targets: an action's `targets`, or, where the gate's
+ * intent keeps them beside the action, as the Cloudflare intent keeps its
+ * account, zone and resource, its other members.
+ */
+const agentActions = (intent: object): ReadonlyArray<typeof AgentApprovalAction.Type> =>
+  Schema.decodeUnknownSync(ActionsOf)(intent).actions.map(({ action, operation, mode, targets, ...beside }) =>
+    Schema.decodeUnknownSync(AgentApprovalAction)({ action, ...(operation === undefined ? {} : { operation }), mode, targets: targets ?? beside }),
+  )
+
+export const agentApprovalView = <T extends GateTypes>(
+  gate: ServedGate<T, GateServices>,
+  origin: string,
+  record: GateApproval<T>,
+  now: number,
+): AgentApproval => {
+  const url = approvalUrl(origin, record.id)
+  const { state } = record
+  // A settled approval reads as approved: the agent's next step is the same, sending the request again (approval-options §6.7).
+  const settled = statusOf(state)
+  const status: AgentApprovalStatus = settled === "settled" ? "approved" : settled
+  return {
+    id: record.id,
+    gate: gate.module.id,
+    status,
+    summary: gate.module.intentSummary(record.intent),
+    actions: agentActions(record.intent),
+    createdAt: state.createdAt,
+    deadline: approvalDeadline(state) ?? null,
+    grant: Schema.decodeUnknownSync(GrantOf)(state._tag === "Approved" || state._tag === "Consumed" ? state.grant : null),
+    url,
+    message: messageFor(gate, record, url, now),
+    ...(record.denyReason === null ? {} : { denyReason: record.denyReason }),
+    ...(state._tag === "Expired" && state.reason !== undefined ? { expiredBy: state.reason } : {}),
+  }
+}
+
+/** Whether the calling agent opened `record`: the same agent id, and the same instance id or neither has one. */
+const openedBy = (call: Pick<AgentCall, "agentId" | "instanceId">, record: { readonly agentId: string; readonly instanceId: string | null }) =>
+  record.agentId === call.agentId && record.instanceId === (call.instanceId ?? null)
+
+/** GET /v1/agent/approvals[?status=pending]: the calling agent's approvals, newest first. */
+export const listApprovals = (call: AgentCall) =>
+  Effect.gen(function* () {
+    const param = call.url.searchParams.get("status")
+    const status =
+      param === null
+        ? null
+        : yield* Schema.decodeUnknownEffect(AgentApprovalStatus)(param).pipe(
+            Effect.mapError(
+              () =>
+                new ApiError({ status: 400, message: "status is one of pending, approved, denied, expired, withdrawn, consumed" }),
+            ),
+          )
+    yield* expireOverdue
+    const { origin } = yield* WebConfig
+    const now = yield* Clock.currentTimeMillis
+    const perGate = yield* everyGate((gate) =>
+      Effect.map(
+        Effect.flatMap(gate.approvals, (store) => store.listByAgent(call.agentId, status, call.instanceId ?? null)),
+        (records) => records.map((r) => agentApprovalView(gate, origin, r, now)),
+      ),
+    )
+    const approvals = perGate.flat().toSorted((a, b) => b.createdAt - a.createdAt).slice(0, 100)
+    return agentJson({ approvals } satisfies AgentApprovals)
+  })
+
+/** The approval as the agent reads it, and whether it is pending; `404` unless the calling agent opened it. */
+const own = (call: AgentCall, id: string) =>
+  Effect.gen(function* () {
+    yield* expireOverdue
+    const { origin } = yield* WebConfig
+    const now = yield* Clock.currentTimeMillis
+    const found = yield* findApprovalOn(id, (gate, record) =>
+      Effect.succeed(
+        openedBy(call, record)
+          ? Option.some({ view: agentApprovalView(gate, origin, record, now), pending: record.state._tag === "Pending" })
+          : Option.none(),
+      ),
+    )
+    const mine = Option.flatten(found)
+    if (Option.isNone(mine)) return yield* notFound
+    return mine.value
+  })
+
+const waitSeconds = (call: AgentCall) => {
+  const param = call.url.searchParams.get("wait")
+  if (param === null) return Effect.succeed(0)
+  const seconds = /^[0-9]{1,3}$/.test(param) ? Number(param) : Number.NaN
+  return seconds <= maxApprovalWaitSeconds
+    ? Effect.succeed(seconds)
+    : Effect.fail(new ApiError({ status: 400, message: `wait is 0 to ${maxApprovalWaitSeconds} seconds` }))
+}
+
+/**
+ * GET /v1/agent/approvals/{id}?wait=N: one approval. With `wait`, a pending
+ * approval is held up to N seconds until the person decides.
+ */
+export const getApproval = (call: AgentCall, id: string) =>
+  Effect.gen(function* () {
+    const wait = yield* waitSeconds(call)
+    const first = yield* own(call, id)
+    if (!first.pending || wait === 0) return agentJson(first.view)
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const woken = yield* (yield* ApprovalSignals).listen(id)
+        const current = yield* own(call, id)
+        if (current.pending) yield* Deferred.await(woken).pipe(Effect.timeoutOption(wait * 1000))
+      }),
+    )
+    return agentJson((yield* own(call, id)).view)
+  })
+
+/**
+ * POST /v1/agent/approvals/{id}/withdraw: withdraws an approval the calling
+ * agent opened while it is pending, or approved and not yet sent.
+ * Another agent's or instance's approval is 404; one already
+ * decided, consumed, expired or withdrawn is 409.
+ */
+export const withdrawApproval = (call: AgentCall, id: string) =>
+  Effect.gen(function* () {
+    yield* expireOverdue
+    const { origin } = yield* WebConfig
+    const now = yield* Clock.currentTimeMillis
+    const found = yield* findApprovalOn(id, (gate, record) =>
+      Effect.gen(function* () {
+        if (!openedBy(call, record)) return Option.none<AgentApproval>()
+        const updated = yield* withdrawRecord(gate, id).pipe(
+          Effect.catchTags({
+            ApprovalNotFound: () => Effect.fail(notFound),
+            ApprovalConflict: () =>
+              Effect.fail(new ApiError({ status: 409, message: "This approval changed before it could be withdrawn" })),
+            IllegalTransition: () =>
+              Effect.fail(
+                new ApiError({
+                  status: 409,
+                  message: `Cannot withdraw approval ${id}: it is already ${statusOf(record.state)}`,
+                }),
+              ),
+            DeadlinePassed: () =>
+              Effect.fail(new ApiError({ status: 409, message: `Cannot withdraw approval ${id}: it has already expired` })),
+          }),
+        )
+        return Option.some(agentApprovalView(gate, origin, updated, now))
+      }),
+    )
+    const withdrawn = Option.flatten(found)
+    if (Option.isNone(withdrawn)) return yield* notFound
+    return agentJson(withdrawn.value)
+  })

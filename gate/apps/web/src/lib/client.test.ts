@@ -1,0 +1,47 @@
+import { assert, describe, it } from "@effect/vitest"
+import { Effect, Schema } from "effect"
+import { readFileSync } from "node:fs"
+import { machineFragment, returnMember, signInFragment, vaultHref } from "./client"
+import { R21SignInStarted } from "./device-proof"
+
+describe("a hand-off's return path (R8, docs/design/ui-states.md §3)", () => {
+  it("names the page that hands off, as the vault page takes it, and nothing else", () => {
+    assert.strictEqual(returnMember("/policy"), "&return=/policy")
+    assert.strictEqual(returnMember("/approvals/apr_AbCdEfGhIjKlMnOp"), "&return=/approvals/apr_AbCdEfGhIjKlMnOp")
+    assert.strictEqual(returnMember("/approvals/"), "&return=/approvals")
+    assert.strictEqual(returnMember("/"), "&return=/")
+    for (const path of ["//evil.example", "/a.b", "/a%2Fb", "/a b"]) assert.strictEqual(returnMember(path), "", path)
+  })
+
+  it("carries the enforced sign-in start's expiry in the vault handoff fragment, which the proxy verifies under the ceremony MAC", async () => {
+    const started = await Effect.runPromise(
+      Schema.decodeUnknownEffect(R21SignInStarted)({
+        nonce: "AAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        vaultUrl: "https://vault.example.com",
+        ceremony_id: "AAECAwQFBgcICQoLDA0ODw",
+        gate_ceremony_mac: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        expires_at_s: "1797739200",
+      }),
+    )
+    assert.strictEqual(started.expires_at_s, "1797739200")
+    assert.strictEqual(
+      signInFragment(started),
+      "signin=AAAAAAAAAAAAAAAAAAAAAAAAAAA&ceremony=AAECAwQFBgcICQoLDA0ODw&mac=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&expires=1797739200",
+    )
+    assert.strictEqual(
+      signInFragment({ nonce: started.nonce, vaultUrl: started.vaultUrl }),
+      "signin=AAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    )
+  })
+
+  it("builds each machine link of link_fragments.json with a return path, which the vault page reads back", () => {
+    const links: {
+      machine: ReadonlyArray<{ vault_origin: string; agent_id: string; return_path: string | null; url: string }>
+    } = JSON.parse(readFileSync(new URL("../../../../../proxy/docs/testdata/link_fragments.json", import.meta.url), "utf8"))
+    const withReturn = links.machine.filter((link) => link.return_path !== null)
+    assert.isAbove(withReturn.length, 0)
+    for (const link of withReturn) {
+      assert.strictEqual(vaultHref(link.vault_origin, machineFragment(link.agent_id, link.return_path ?? undefined)), link.url)
+    }
+  })
+})

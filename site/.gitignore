@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.astro/
+.wrangler/
+# Written by scripts/sync-docs.ts from the repo's docs.
+src/content/docs/
+public/files/
+public/**/*.md
+public/scro-skill.tar.gz
+
+# Written by scripts/build-demo.ts from the gate app, the vault page and the story played through scro.
+public/demo/

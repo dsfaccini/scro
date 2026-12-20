@@ -1,0 +1,61 @@
+# TLS for the two person-facing hosts. Caddy gets each certificate by ACME.
+# Each serves one app and nothing else: the vault host is the RP ID of every
+# passkey, and the gate host, the UI origin, never calls WebAuthn (C3).
+# No `log` directive: Caddy writes no access log, so no request is logged.
+
+# Both hosts send HSTS, so a browser that has visited once skips plain HTTP, which Caddy answers on
+# 80 with a redirect to HTTPS and nothing else. A bare hostname typed into Safari tries HTTP first.
+(hsts) {
+	header Strict-Transport-Security "max-age=31536000"
+}
+
+# While an upstream is restarting, answer with a plain page that reloads itself
+# with Refresh: 5 (no script, so the vault page's CSP stays untouched).
+(restarting) {
+	handle_errors {
+		@down expression `{err.status_code} in [502, 503, 504]`
+		handle @down {
+			header Content-Type "text/plain; charset=utf-8"
+			header Refresh "5"
+			respond "scro is restarting. This page reloads itself." 503
+		}
+	}
+}
+
+{$SCRO_GATE_HOST} {
+	import hsts
+	import restarting
+	# /v1/ is the seam side of the gate process: /v1/authorize, /v1/agent/ and /v1/vault/.
+	# The proxy process reaches it over the internal network; the internet does not.
+	@seam path /v1 /v1/*
+	handle @seam {
+		respond 404
+	}
+	handle {
+		# On R21 hosts, use host-owned :443 custody (deploy/admission-fence/Caddyfile.host +
+		# compose.r21.yml) so restored Compose config cannot bind :443 or bypass scro-ingress-fence.
+		reverse_proxy {$SCRO_GATE_UPSTREAM:gate:3000} {
+			# Under the upstream's idle timeout (gate 5 s, proxy 2 min), so Caddy never
+			# sends a POST on a connection the upstream is closing (docs/deploy/vm.md, "Operate").
+			transport http {
+				keepalive 2s
+			}
+		}
+	}
+}
+
+# The unlock request carries the vault key in its body (proxy/docs/deploy.md).
+# Caddy reads it to forward it; it never logs it.
+{$SCRO_VAULT_HOST} {
+	import hsts
+	import restarting
+	# On R21 hosts, use host-owned :443 custody (deploy/admission-fence/Caddyfile.host +
+	# compose.r21.yml) so restored Compose config cannot bind :443 or bypass scro-ingress-fence.
+	reverse_proxy {$SCRO_VAULT_UPSTREAM:proxy:8081} {
+		# Under the upstream's idle timeout (gate 5 s, proxy 2 min), so Caddy never
+		# sends a POST on a connection the upstream is closing (docs/deploy/vm.md, "Operate").
+		transport http {
+			keepalive 2s
+		}
+	}
+}

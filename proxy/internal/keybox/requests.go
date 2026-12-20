@@ -1,0 +1,346 @@
+package keybox
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"slices"
+	"time"
+)
+
+const (
+	// RequestTTL is how long a request lives from its ask.
+	RequestTTL = time.Hour
+	// ReleaseTTL is how long a credential release is kept in memory for
+	// refusal messages (docs/design/credential-prompts.md §4.4).
+	ReleaseTTL = time.Hour
+	// MaxRequests bounds the requests open at once.
+	MaxRequests = 16
+)
+
+var (
+	ErrNoRequest      = errors.New("no open credential request has this id")
+	ErrRequestDecided = errors.New("this credential request was already decided")
+	ErrRequestsFull   = errors.New("16 credential requests are open already")
+)
+
+// RequestState is a credential request's state: asked until 1 hour since
+// the ask, a vault lock or a restart close it; a change-by-ids request moves
+// to decided when token.set_credentials naming it commits, and stays readable
+// until its hour ends.
+type RequestState uint8
+
+const (
+	Asked RequestState = iota
+	Decided
+	RequestClosed
+)
+
+func (s RequestState) String() string {
+	switch s {
+	case Asked:
+		return "asked"
+	case Decided:
+		return "decided"
+	default:
+		return "closed"
+	}
+}
+
+// Request is one credential request: an agent's ask for a key of a preset,
+// a names request for new placeholder names of a credential its token uses,
+// or a change request by stored credential ids
+// with optional releases at the same tap (docs/design/credential-prompts.md §5).
+type Request struct {
+	ID     []byte
+	Preset string
+	// NamesOf is the credential whose placeholder names a names request asks
+	// to change to Env; empty for a request for a key or by ids.
+	NamesOf string
+	// Env are the placeholder names the asked key is to take in place of the
+	// preset's, sorted and unique (scro request-key --env); empty for
+	// the preset's. A token may then ask for a second key of a preset.
+	Env []string
+	// Credentials and Release are the stored credential ids a change request
+	// asks to add to and remove from the asking token, each sorted and unique;
+	// empty for a preset or names request.
+	Credentials []string
+	Release     []string
+	// DecidedCredentials is the asking token's credential list at the commit
+	// of token.set_credentials naming this request, set once State == Decided.
+	DecidedCredentials []string
+	// SecretPage is the preset's secret page built from the latest ask's
+	// params (presets.Preset.SecretPageFor); empty when it carried none.
+	SecretPage string
+	Sender     Sender
+	AskedAt    time.Time
+	ExpiresAt  time.Time
+	State      RequestState
+}
+
+// IsChange reports whether r is a request to change a token's credentials by id.
+func (r Request) IsChange() bool {
+	return len(r.Credentials) > 0 || len(r.Release) > 0
+}
+
+// Release records one credential taken off a token by scro release-key, kept
+// in memory for ReleaseTTL so a refusal can name it (no secret).
+type Release struct {
+	TokenID      string
+	CredentialID string
+	At           time.Time
+}
+
+func (b *Box) sweepRequestsLocked(now time.Time, unlocked bool) {
+	b.requests = slices.DeleteFunc(b.requests, func(r *Request) bool {
+		if unlocked && now.Before(r.ExpiresAt) {
+			return false
+		}
+		r.State = RequestClosed
+		return true
+	})
+}
+
+func (b *Box) closeRequestsLocked() {
+	for _, r := range b.requests {
+		r.State = RequestClosed
+	}
+	b.requests = nil
+}
+
+// answersLocked is the open request of preset a new offer with names env
+// answers, nil for none, and the offer's proposed agents with that request's
+// asking agent: a request with names takes an offer with the same names.
+func (b *Box) answersLocked(preset string, env []string, agents []string) ([]byte, []string) {
+	for _, r := range b.requests {
+		if r.State == Asked && r.NamesOf == "" && !r.IsChange() && r.Preset == preset && (len(r.Env) == 0 || slices.Equal(r.Env, env)) {
+			if !slices.Contains(agents, r.Sender.AgentID) {
+				agents = append(agents, r.Sender.AgentID)
+				slices.Sort(agents)
+			}
+			return bytes.Clone(r.ID), agents
+		}
+	}
+	return nil, agents
+}
+
+// Ask opens a request for preset under names env from sender with
+// secretPage, or returns the open one of the same token, preset and names
+// with created false and secretPage in place of its own: the latest ask names
+// the page. It needs an unlocked vault and fewer than MaxRequests open.
+func (b *Box) Ask(preset, secretPage string, env []string, sender Sender) (Request, bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	if !b.o.Unlocked() {
+		return Request{}, false, ErrLocked
+	}
+	for _, r := range b.requests {
+		if r.State == Asked && r.Sender.TokenID == sender.TokenID && r.NamesOf == "" && !r.IsChange() && r.Preset == preset && slices.Equal(r.Env, env) {
+			r.SecretPage = secretPage
+			return r.copy(), false, nil
+		}
+	}
+	return b.openLocked(Request{Preset: preset, Env: slices.Clone(env), SecretPage: secretPage, Sender: sender})
+}
+
+// AskNames opens a names request from sender for the credential id under
+// names env, of the credential's preset, or returns the open one of the
+// same token and credential with created false and env in place of its own:
+// the latest ask names the names. It needs an unlocked vault and fewer
+// than MaxRequests open.
+func (b *Box) AskNames(id, preset string, env []string, sender Sender) (Request, bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	if !b.o.Unlocked() {
+		return Request{}, false, ErrLocked
+	}
+	for _, r := range b.requests {
+		if r.State == Asked && r.Sender.TokenID == sender.TokenID && r.NamesOf == id {
+			r.Env = slices.Clone(env)
+			return r.copy(), false, nil
+		}
+	}
+	return b.openLocked(Request{Preset: preset, NamesOf: id, Env: slices.Clone(env), Sender: sender})
+}
+
+// AskCredentials opens a change request from sender for stored credentials to
+// add and release at one tap (docs/design/credential-prompts.md §5.1). One open
+// change request per token: asking again with the same sets returns it; with
+// different sets replaces it with a new request.
+func (b *Box) AskCredentials(credentials, release []string, sender Sender) (Request, bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	if !b.o.Unlocked() {
+		return Request{}, false, ErrLocked
+	}
+	for i, r := range b.requests {
+		if r.State == Asked && r.Sender.TokenID == sender.TokenID && r.IsChange() {
+			if slices.Equal(r.Credentials, credentials) && slices.Equal(r.Release, release) {
+				return r.copy(), false, nil
+			}
+			r.State = RequestClosed
+			b.requests = slices.Delete(b.requests, i, i+1)
+			break
+		}
+	}
+	return b.openLocked(Request{Credentials: slices.Clone(credentials), Release: slices.Clone(release), Sender: sender})
+}
+
+// CheckRequest checks that id names an open, undecided change request for tokenID.
+func (b *Box) CheckRequest(id []byte, tokenID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	if !b.o.Unlocked() {
+		return ErrLocked
+	}
+	for _, r := range b.requests {
+		if sameID(r.ID, id) {
+			if !r.IsChange() || r.Sender.TokenID != tokenID {
+				return ErrNoRequest
+			}
+			if r.State == Decided {
+				return ErrRequestDecided
+			}
+			return nil
+		}
+	}
+	return ErrNoRequest
+}
+
+// DecideRequest marks the open change request id for tokenID as decided with
+// the token's committed credential list, keeping it readable until its hour ends.
+func (b *Box) DecideRequest(id []byte, tokenID string, credentials []string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	if !b.o.Unlocked() {
+		return ErrLocked
+	}
+	for _, r := range b.requests {
+		if sameID(r.ID, id) {
+			if !r.IsChange() || r.Sender.TokenID != tokenID {
+				return ErrNoRequest
+			}
+			if r.State == Decided {
+				return ErrRequestDecided
+			}
+			r.State = Decided
+			r.DecidedCredentials = slices.Clone(credentials)
+			return nil
+		}
+	}
+	return ErrNoRequest
+}
+
+// openLocked opens r with a new id, now as its ask and an hour to live.
+func (b *Box) openLocked(r Request) (Request, bool, error) {
+	open := 0
+	for _, existing := range b.requests {
+		if existing.State == Asked {
+			open++
+		}
+	}
+	if open >= MaxRequests {
+		return Request{}, false, ErrRequestsFull
+	}
+	r.ID = make([]byte, IDSize)
+	if _, err := io.ReadFull(b.o.Rand, r.ID); err != nil {
+		return Request{}, false, err
+	}
+	r.AskedAt = b.o.Now()
+	r.ExpiresAt, r.State = r.AskedAt.Add(RequestTTL), Asked
+	b.requests = append(b.requests, &r)
+	return r.copy(), true, nil
+}
+
+// copy is r with its slices its own.
+func (r *Request) copy() Request {
+	c := *r
+	c.ID = bytes.Clone(r.ID)
+	c.Env = slices.Clone(r.Env)
+	c.Credentials = slices.Clone(r.Credentials)
+	c.Release = slices.Clone(r.Release)
+	c.DecidedCredentials = slices.Clone(r.DecidedCredentials)
+	return c
+}
+
+// Requests returns the open, undecided requests, in ask order.
+func (b *Box) Requests() []Request {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	out := make([]Request, 0, len(b.requests))
+	for _, r := range b.requests {
+		if r.State == Asked {
+			out = append(out, r.copy())
+		}
+	}
+	return out
+}
+
+func (b *Box) sweepReleasesLocked(now time.Time) {
+	b.releases = slices.DeleteFunc(b.releases, func(r Release) bool {
+		return !now.Before(r.At.Add(ReleaseTTL))
+	})
+}
+
+// RecordReleases remembers that tokenID released ids at now, for ReleaseTTL,
+// replacing any earlier record of the same token and credential.
+func (b *Box) RecordReleases(tokenID string, ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.o.Now()
+	b.sweepReleasesLocked(now)
+	b.releases = slices.DeleteFunc(b.releases, func(r Release) bool {
+		return r.TokenID == tokenID && slices.Contains(ids, r.CredentialID)
+	})
+	for _, id := range ids {
+		b.releases = append(b.releases, Release{TokenID: tokenID, CredentialID: id, At: now})
+	}
+}
+
+// ReleasesFor returns the non-expired credential releases of tokenID, most
+// recent first.
+func (b *Box) ReleasesFor(tokenID string) []Release {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.o.Now()
+	b.sweepReleasesLocked(now)
+	var out []Release
+	for i := len(b.releases) - 1; i >= 0; i-- {
+		if b.releases[i].TokenID == tokenID {
+			out = append(out, b.releases[i])
+		}
+	}
+	return out
+}
+
+// Request returns the open request id names.
+func (b *Box) Request(id []byte) (Request, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	for _, r := range b.requests {
+		if sameID(r.ID, id) {
+			return r.copy(), nil
+		}
+	}
+	return Request{}, ErrNoRequest
+}
+
+// RequestFor returns the open request id names for the token that asked it:
+// another token gets ErrNoRequest, as for a request that never was.
+func (b *Box) RequestFor(id []byte, tokenID string) (Request, error) {
+	r, err := b.Request(id)
+	if err != nil || r.Sender.TokenID != tokenID {
+		return Request{}, ErrNoRequest
+	}
+	return r, nil
+}

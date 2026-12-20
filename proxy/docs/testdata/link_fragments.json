@@ -1,0 +1,252 @@
+{
+  "comment": "The fragments that fill a vault page form (C150). scro mint-request (gate/apps/cli/src/setup/mint-request.ts) builds each mint request's url from its fields, the gate's expiry alerts (gate/apps/web/src/server/notify/token-alerts.ts, C179) each renew link's, and its key notices (docs/design/key-onboarding.md §4.5) each offer and request link's, and the gate app (gate/apps/web/src/lib/client.ts, machineFragment) each machine link's; the vault page's parseLinkFragment (internal/admin/assets/vault.js) reads each fragment back into the same fields and refuses every refused fragment. A test on each side pins it here.",
+  "mint_requests": [
+    {
+      "name": "tailnet: the machine's own tailnet address",
+      "vault_host": "vault.example.com",
+      "agent_id": "laptop-claude",
+      "cidr": "100.101.102.103/32",
+      "host": "vault.example.com",
+      "url": "https://vault.example.com/#mint=laptop-claude&cidr=100.101.102.103/32&host=vault.example.com"
+    },
+    {
+      "name": "no tailnet address: no source CIDR, the person types it",
+      "vault_host": "vault.example.com",
+      "agent_id": "ci.runner_2",
+      "cidr": null,
+      "host": "proxy.example.net",
+      "url": "https://vault.example.com/#mint=ci.runner_2&host=proxy.example.net"
+    }
+  ],
+  "renew": [
+    {
+      "vault_origin": "https://vault.example.com",
+      "token_id": "AbC-12_xyz0",
+      "url": "https://vault.example.com/#renew=AbC-12_xyz0"
+    }
+  ],
+  "setup": [
+    {
+      "fragment": "#setup=7WHQISYB6TIIA2B3C4D5E6F7GH",
+      "code": "7WHQISYB6TIIA2B3C4D5E6F7GH"
+    }
+  ],
+  "refused": [
+    {
+      "fragment": "#setup=",
+      "why": "no code"
+    },
+    {
+      "fragment": "#setup=7whqisyb6tiia2b3c4d5e6f7gh",
+      "why": "lower case"
+    },
+    {
+      "fragment": "#setup=7WHQISYB6TIIA2B3C4D5E6F7G",
+      "why": "25 characters"
+    },
+    {
+      "fragment": "#setup=7WHQISYB6TIIA2B3C4D5E6F7G1",
+      "why": "1 is not base32"
+    },
+    {
+      "fragment": "#setup=7WHQISYB6TIIA2B3C4D5E6F7GH&mint=laptop",
+      "why": "a second key"
+    },
+    {
+      "fragment": "#setup=%3Cscript%3Ealert(1)%3C%2Fscript%3E",
+      "why": "markup"
+    },
+    {
+      "fragment": "#mint=",
+      "why": "no machine name"
+    },
+    {
+      "fragment": "#mint=-laptop",
+      "why": "a machine name starts with a lowercase letter or digit"
+    },
+    {
+      "fragment": "#mint=Mac",
+      "why": "upper case"
+    },
+    {
+      "fragment": "#mint=laptop%20claude",
+      "why": "a space"
+    },
+    {
+      "fragment": "#mint=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E",
+      "why": "markup"
+    },
+    {
+      "fragment": "#mint=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "why": "65 characters"
+    },
+    {
+      "fragment": "#mint=laptop&mint=other",
+      "why": "a key twice"
+    },
+    {
+      "fragment": "#mint=laptop&cidr=100.1.2.3/32&cidr=0.0.0.0/0",
+      "why": "a second source CIDR"
+    },
+    {
+      "fragment": "#mint=laptop&credentials=github-main",
+      "why": "credentials are the person's to tick"
+    },
+    {
+      "fragment": "#mint=laptop&ttl_s=2592000",
+      "why": "the lifetime is the person's to pick"
+    },
+    {
+      "fragment": "#mint=laptop&label=Laptop",
+      "why": "no label"
+    },
+    {
+      "fragment": "#mint=laptop&revoke=tok_1",
+      "why": "no other change"
+    },
+    {
+      "fragment": "#mint=laptop&cidr=0.0.0.0/0",
+      "why": "any address"
+    },
+    {
+      "fragment": "#mint=laptop&cidr=100.64.0.0/10",
+      "why": "a range"
+    },
+    {
+      "fragment": "#mint=laptop&cidr=100.1.2.3",
+      "why": "no /32"
+    },
+    {
+      "fragment": "#mint=laptop&cidr=100.01.2.3/32",
+      "why": "a leading zero"
+    },
+    {
+      "fragment": "#mint=laptop&cidr=256.1.2.3/32",
+      "why": "not an IPv4 address"
+    },
+    {
+      "fragment": "#mint=laptop&cidr=fd7a:115c:a1e0::1/128",
+      "why": "IPv6"
+    },
+    {
+      "fragment": "#mint=laptop&cidr=",
+      "why": "an empty source CIDR"
+    },
+    {
+      "fragment": "#mint=laptop&host=",
+      "why": "an empty proxy host"
+    },
+    {
+      "fragment": "#mint=laptop&host=Vault.example.com",
+      "why": "upper case"
+    },
+    {
+      "fragment": "#mint=laptop&host=vault.example.com:8080",
+      "why": "a port"
+    },
+    {
+      "fragment": "#mint=laptop&host=evil.example%2Fpath",
+      "why": "a path"
+    },
+    {
+      "fragment": "#mint=laptop&host=vault..example.com",
+      "why": "an empty label"
+    },
+    {
+      "fragment": "#mint=laptop&host=vault.example.com&x=1",
+      "why": "an unknown key"
+    },
+    {
+      "fragment": "#renew=",
+      "why": "no token id"
+    },
+    {
+      "fragment": "#renew=AbC-12_xyz",
+      "why": "10 characters"
+    },
+    {
+      "fragment": "#renew=AbC-12_xyz0a",
+      "why": "12 characters"
+    },
+    {
+      "fragment": "#renew=AbC-12.xyz0",
+      "why": "a dot"
+    },
+    {
+      "fragment": "#renew=AbC-12_xyz0&renew=AbC-12_xyz1",
+      "why": "a key twice"
+    },
+    {
+      "fragment": "#renew=AbC-12_xyz0&ttl_s=2592000",
+      "why": "the lifetime is the person's to pick"
+    },
+    {
+      "fragment": "#offer=AAECAwQFBgcICQoLDA0OD",
+      "why": "21 characters, not a 16-byte id"
+    },
+    {
+      "fragment": "#offer=AAECAwQFBgcICQoLDA0ODw&for=buildbox",
+      "why": "the agents are the offer's, not the link's"
+    },
+    {
+      "fragment": "#offer=AAECAwQFBgcICQoLDA0OD+",
+      "why": "not base64url"
+    },
+    {
+      "fragment": "#request=_-8AAQIDBAUGBwgJCgsMDQ&preset=openai",
+      "why": "the preset is the request's, not the link's"
+    },
+    {
+      "fragment": "#request=_-8AAQIDBAUGBwgJCgsMD",
+      "why": "21 characters"
+    },
+    {
+      "fragment": "#machine=",
+      "why": "no machine name"
+    },
+    {
+      "fragment": "#machine=Mac",
+      "why": "upper case"
+    },
+    {
+      "fragment": "#machine=laptop&return=//evil.example",
+      "why": "the way back is a page of the UI origin"
+    },
+    {
+      "fragment": "#machine=laptop&return=/approvals&return=/policy",
+      "why": "a key twice"
+    },
+    {
+      "fragment": "#machine=laptop&block=1",
+      "why": "the link shows the machine, and the person blocks it"
+    }
+  ],
+  "offer": [
+    {
+      "vault_origin": "https://vault.example.com",
+      "offer_id": "AAECAwQFBgcICQoLDA0ODw",
+      "url": "https://vault.example.com/#offer=AAECAwQFBgcICQoLDA0ODw"
+    }
+  ],
+  "request": [
+    {
+      "vault_origin": "https://vault.example.com",
+      "request_id": "_-8AAQIDBAUGBwgJCgsMDQ",
+      "url": "https://vault.example.com/#request=_-8AAQIDBAUGBwgJCgsMDQ"
+    }
+  ],
+  "machine": [
+    {
+      "vault_origin": "https://vault.example.com",
+      "agent_id": "laptop-claude",
+      "return_path": "/approvals/apr_AbCdEfGhIjKlMnOp",
+      "url": "https://vault.example.com/#machine=laptop-claude&return=/approvals/apr_AbCdEfGhIjKlMnOp"
+    },
+    {
+      "vault_origin": "https://vault.example.com",
+      "agent_id": "ci.runner_2",
+      "return_path": null,
+      "url": "https://vault.example.com/#machine=ci.runner_2"
+    }
+  ]
+}

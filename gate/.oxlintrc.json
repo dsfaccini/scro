@@ -1,0 +1,72 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc"],
+  "ignorePatterns": ["**/routeTree.gen.ts"],
+  "rules": {
+    "typescript/consistent-type-assertions": ["error", { "assertionStyle": "never" }],
+    "typescript/no-explicit-any": "error",
+    "typescript/no-non-null-assertion": "error"
+  },
+  "overrides": [
+    {
+      "files": ["apps/web/src/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["**/test/**"],
+                "message": "Test helpers, including the software authenticator, must not reach production code."
+              },
+              {
+                "group": ["**/demo/**"],
+                "message": "The docs site demo's shim and story must not reach production code."
+              },
+              {
+                "group": ["**/hpke"],
+                "importNames": ["encapsulate", "sealBaseFromFixedKey"],
+                "message": "A fixed ephemeral key is for HPKE test vectors only: used twice, it seals two messages under one AES-GCM key and nonce. Seal with sealBase."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "packages/core/src/*.ts",
+        "apps/web/src/server/authorize/authorize.ts",
+        "apps/web/src/server/authorize/flow.ts",
+        "apps/web/src/server/authorize/served-gate.ts",
+        "apps/web/src/server/approvals/agent-blocks.ts",
+        "apps/web/src/server/approvals/signals.ts",
+        "apps/web/src/server/assertion.ts",
+        "apps/web/src/server/proxy-passkeys.ts",
+        "apps/web/src/server/vault/http.ts",
+        "apps/web/src/server/vault/verify.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["**/test/**"],
+                "message": "Test helpers, including the software authenticator, must not reach production code."
+              },
+              {
+                "group": ["**/github", "**/github/**", "@scro/core/github"],
+                "message": "Generic gate code names no service: it reaches a gate module through the GateModule interface, and gates.ts selects the module."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["**/*.test.ts", "**/*.test.tsx"],
+      "rules": { "no-restricted-imports": "off" }
+    }
+  ]
+}

@@ -1,0 +1,82 @@
+import { assert, describe, it } from "@effect/vitest"
+import { isSensitivePath } from "./sensitive-paths"
+
+describe("sensitive paths", () => {
+  it.each([
+    ".github/workflows/ci.yml",
+    ".github/CODEOWNERS",
+    ".github/dependabot.yml",
+    "CODEOWNERS",
+    "docs/CODEOWNERS",
+    ".circleci/config.yml",
+    ".gitlab-ci.yml",
+    "Jenkinsfile",
+    "tools/release/action.yml",
+    ".gitmodules",
+    "package.json",
+    "apps/web/package.json",
+    "bun.lock",
+    "pnpm-lock.yaml",
+    "uv.lock",
+    "services/api/go.sum",
+    "requirements-dev.txt",
+    "deploy/proxy-gate.env.example",
+    "apps/web/deploy/ci/ci.yml",
+    "infra/main.tf",
+    "modules/network/vpc.tf",
+    "Dockerfile",
+    "docker/Dockerfile.prod",
+    "docker-compose.override.yml",
+    "k8s/deployment.yaml",
+    // spar-07 H8: what CI, a tool or an install runs without being named.
+    "conftest.py",
+    "tests/unit/conftest.py",
+    "noxfile.py",
+    "tox.ini",
+    "Makefile",
+    "lib/rules.mk",
+    "justfile",
+    "vite.config.ts",
+    "apps/web/vitest.config.mts",
+    "eslint.config.mjs",
+    "next.config.js",
+    "jest.config.cjs",
+    ".eslintrc.js",
+    "karma.conf.js",
+    "gulpfile.js",
+    "build.rs",
+    "crates/x/build.rs",
+    ".cargo/config.toml",
+    "sitecustomize.py",
+    "src/hook.pth",
+    ".husky/pre-commit",
+    ".devcontainer/devcontainer.json",
+    ".vscode/tasks.json",
+    "setup.py",
+    "pyproject.toml",
+    ".npmrc",
+    ".pre-commit-config.yaml",
+    ".pnpmfile.cjs",
+    ".yarn/releases/yarn-4.1.0.cjs",
+    "gradle/wrapper/gradle-wrapper.properties",
+    ".envrc",
+  ])("%s is sensitive", (path) => {
+    assert.isTrue(isSensitivePath(path))
+  })
+
+  it.each([
+    "README.md",
+    "src/index.ts",
+    "docs/deploying.md",
+    "src/github/client.ts",
+    "packages/core/src/deploy.ts",
+    "src/infrastructure.ts",
+    "tests/fixtures/workflows.json",
+    "src/config.ts",
+    "docs/build.md",
+    ".vscode/settings.json",
+    "tests/test_conftest_helpers.py",
+  ])("%s is not", (path) => {
+    assert.isFalse(isSensitivePath(path))
+  })
+})

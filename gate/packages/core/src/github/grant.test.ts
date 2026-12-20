@@ -1,0 +1,660 @@
+import { assert, describe, it } from "@effect/vitest"
+import { Result, Schema } from "effect"
+import { actions } from "./actions"
+import type { ClassifiedAction } from "./classified-action"
+import {
+  coveringGrants,
+  type Grant,
+  excludedBy,
+  grantContains,
+  GrantScope,
+  grantCovers,
+  grantLoophole,
+  grantScopeFor,
+  grantStatus,
+  GrantWidth,
+  noGrantReason,
+  offeredGrantWidths,
+  useGrant,
+} from "./grant"
+import { defaultPolicy, evaluate, type Policy } from "./policy"
+
+/** The defaults, and a rule of the person's that asks before `needs-*` labels, which are not gate labels. */
+const policy: Policy = {
+  ...defaultPolicy(["acme"]),
+  rules: [...defaultPolicy(["acme"]).rules, { action: "label.add", repo: "*", when: { label: "needs-*" }, mode: "ask" }],
+}
+const shaA = "a".repeat(40)
+const shaB = "b".repeat(40)
+const hour = { minutes: 60, uses: 20 }
+
+/** A merge of a PR whose head is in the repo and that changes no sensitive path, as the gate looked it up. */
+const merge = (pr: number, headSha: string): ClassifiedAction => ({
+  action: "pr.merge",
+  targets: { repo: "acme/web", pr, headSha, base: "main", headRepo: "acme/web", sensitive: false },
+  unresolved: [],
+})
+
+/** A push that drops no commit and changes no sensitive path. */
+const push = (branch: string, sha?: string, defaultBranch = "main"): ClassifiedAction => ({
+  action: "git.push",
+  targets: { repo: "acme/web", branch, defaultBranch, forced: false, sensitive: false, ...(sha === undefined ? {} : { sha }) },
+  unresolved: [],
+})
+
+const labelAdd = (label: string): ClassifiedAction => ({
+  action: "label.add",
+  targets: { repo: "acme/web", label },
+  unresolved: [],
+})
+
+const status = (state: string | undefined, sha: string | null = shaA): ClassifiedAction => ({
+  action: "status.set",
+  targets: {
+    repo: "acme/web",
+    context: "ci",
+    ...(sha === null ? {} : { sha }),
+    ...(state === undefined ? {} : { state }),
+  },
+  unresolved: [],
+})
+
+const scope = (
+  action: ClassifiedAction,
+  options: { width?: GrantWidth; limit?: { minutes: number; uses: number } } = {},
+): GrantScope =>
+  Result.getOrThrow(
+    grantScopeFor(policy, {
+      agentId: "laptop",
+      action,
+      limit: options.limit ?? hour,
+      width: options.width ?? "exact",
+    }),
+  )
+
+const grant = (s: GrantScope, used = 0): Grant => ({ id: "g1", scope: s, createdAt: 0, used })
+
+const reasonOf = (r: Result.Result<unknown, { readonly reason: string }>) =>
+  Result.isFailure(r) ? r.failure.reason : "ok"
+
+describe("grantScopeFor", () => {
+  it("copies the approved action's identifying targets (D26)", () => {
+    assert.deepStrictEqual(scope(merge(12, shaA)), {
+      agentId: "laptop",
+      action: "pr.merge",
+      repo: "acme/web",
+      wholeRepo: false,
+      targets: { pr: 12, headSha: shaA, base: "main", fork: false, sensitive: false },
+      limit: hour,
+    })
+  })
+
+  it("drops the targets when widened to the whole repo, and says so", () => {
+    const wide = scope(labelAdd("needs-design"), { width: "wholeRepo" })
+    assert.deepStrictEqual([wide.wholeRepo, wide.targets], [true, {}])
+  })
+
+  it("leaves the pushed commit out of a grant for a branch that is not the default (D49)", () => {
+    assert.deepStrictEqual(scope(push("feature", shaA)).targets, { branch: "feature", forced: false })
+  })
+
+  it("spar-05 §7: an exact scope with no targets is not a whole-repo scope", () => {
+    const action: ClassifiedAction = { action: "comment.delete", targets: { repo: "acme/web" }, unresolved: [] }
+    const exact = scope(action)
+    assert.deepStrictEqual([exact.wholeRepo, exact.targets], [false, {}])
+    assert.notDeepEqual(exact, scope(action, { width: "wholeRepo" }))
+    const bad = { ...scope(labelAdd("needs-design")), wholeRepo: true }
+    assert.isFalse(Schema.is(GrantScope)(bad))
+  })
+
+  it("refuses actions with cap none, including locked and write.other", () => {
+    for (const action of [
+      { action: "release.publish", targets: { repo: "acme/web", tag: "v1" }, unresolved: [] },
+      { action: "write.other", operation: "x", targets: { repo: "acme/web" }, unresolved: [] },
+      { action: "credential.write", targets: {}, unresolved: [] },
+      { action: "pr.create", targets: { repo: "acme/web", base: "main" }, unresolved: [] },
+    ] satisfies ReadonlyArray<ClassifiedAction>) {
+      const r = grantScopeFor(policy, { agentId: "laptop", action, limit: hour, width: "exact" })
+      assert.strictEqual(reasonOf(r), "not-grantable", action.action)
+    }
+  })
+
+  it("enforces the per-action cap and the policy's tighter override", () => {
+    const over = (limit: { minutes: number; uses: number }, p: Policy = policy) =>
+      reasonOf(grantScopeFor(p, { agentId: "laptop", action: merge(1, shaA), limit, width: "exact" }))
+    assert.strictEqual(over({ minutes: 1441, uses: 1 }), "cap-exceeded")
+    assert.strictEqual(over({ minutes: 1, uses: 101 }), "cap-exceeded")
+    assert.strictEqual(over({ minutes: 1440, uses: 100 }), "ok")
+    const tight: Policy = { ...policy, grantCaps: [{ action: "pr.merge", cap: { minutes: 10, uses: 20 } }] }
+    assert.strictEqual(over({ minutes: 30, uses: 1 }, tight), "cap-exceeded")
+  })
+
+  it("needs a repo", () => {
+    const action: ClassifiedAction = { action: "pr.merge", targets: { pr: 1, headSha: shaA }, unresolved: [] }
+    assert.strictEqual(
+      reasonOf(grantScopeFor(policy, { agentId: "laptop", action, limit: hour, width: "exact" })),
+      "no-repo",
+    )
+  })
+})
+
+describe("grantStatus", () => {
+  it("ends at minutes or uses, whichever comes first", () => {
+    const g = grant(scope(merge(1, shaA), { limit: { minutes: 10, uses: 2 } }))
+    assert.strictEqual(grantStatus(g, 0), "active")
+    assert.strictEqual(grantStatus(g, 10 * 60_000 - 1), "active")
+    assert.strictEqual(grantStatus(g, 10 * 60_000), "expired")
+    assert.strictEqual(grantStatus({ ...g, used: 2 }, 0), "used-up")
+  })
+})
+
+describe("grantCovers", () => {
+  const exact = grant(scope(merge(12, shaA)))
+  const covers = (g: Grant, action: ClassifiedAction, agentId = "laptop", now = 0, p = policy) =>
+    grantCovers(p, g, { agentId, action, now })
+
+  it("covers the same action, repo, target and agent", () => {
+    assert.isTrue(covers(exact, merge(12, shaA)))
+  })
+
+  it("does not cover another agent, PR, head SHA or repo", () => {
+    assert.isFalse(covers(exact, merge(12, shaA), "other-agent"))
+    assert.isFalse(covers(exact, merge(13, shaA)))
+    assert.isFalse(covers(exact, merge(12, shaB)))
+    const otherRepo = merge(12, shaA)
+    assert.isFalse(covers(exact, { ...otherRepo, targets: { ...otherRepo.targets, repo: "acme/api" } }))
+  })
+
+  it("does not cover another action or unresolved targets", () => {
+    assert.isFalse(covers(exact, { ...merge(12, shaA), action: "pr.auto_merge" }))
+    assert.isFalse(covers(exact, { ...merge(12, shaA), unresolved: ["base"] }))
+  })
+
+  it("covers any target in the repo when widened", () => {
+    const wide = grant(scope(labelAdd("needs-design"), { width: "wholeRepo" }))
+    assert.isTrue(covers(wide, labelAdd("needs-review")))
+  })
+
+  it("stops covering once expired, used up, or over a tightened cap", () => {
+    assert.isFalse(covers(exact, merge(12, shaA), "laptop", 60 * 60_000))
+    assert.isFalse(covers({ ...exact, used: 20 }, merge(12, shaA)))
+    const tight: Policy = { ...policy, grantCaps: [{ action: "pr.merge", cap: { minutes: 10, uses: 20 } }] }
+    assert.isFalse(covers(exact, merge(12, shaA), "laptop", 0, tight))
+  })
+})
+
+describe("coveringGrants", () => {
+  const wide = (uses: number): Grant => ({
+    ...grant(scope(labelAdd("needs-design"), { width: "wholeRepo", limit: { minutes: 60, uses } })),
+    id: "wide",
+  })
+  const decide = (...actions: ReadonlyArray<ClassifiedAction>) =>
+    evaluate(policy, { agentId: "laptop", actions })
+
+  it("spar-03 §6: covers every ask action, returning each grant once with the uses it spends", () => {
+    const decision = decide(labelAdd("needs-design"), labelAdd("needs-review"), labelAdd("bug"))
+    assert.strictEqual(decision.mode, "ask")
+    assert.deepStrictEqual(coveringGrants(policy, decision, [wide(2)], { agentId: "laptop", now: 0 }), [
+      { id: "wide", count: 2 },
+    ])
+    const exact: Grant = { ...grant(scope(labelAdd("needs-tests"))), id: "exact" }
+    const three = decide(labelAdd("needs-design"), labelAdd("needs-tests"), labelAdd("needs-review"))
+    assert.deepStrictEqual(coveringGrants(policy, three, [exact, wide(5)], { agentId: "laptop", now: 0 }), [
+      { id: "wide", count: 2 },
+      { id: "exact", count: 1 },
+    ])
+  })
+
+  it("covers nothing when a grant runs out of uses partway", () => {
+    const decision = decide(labelAdd("needs-design"), labelAdd("needs-review"))
+    assert.isUndefined(coveringGrants(policy, decision, [wide(1)], { agentId: "laptop", now: 0 }))
+  })
+
+  it("never turns a deny or an allow into a grant use", () => {
+    const deny = evaluate(policy, {
+      agentId: "laptop",
+      actions: [labelAdd("needs-design"), { action: "credential.write", targets: {}, unresolved: [] }],
+    })
+    assert.strictEqual(deny.mode, "deny")
+    assert.isUndefined(coveringGrants(policy, deny, [wide(5)], { agentId: "laptop", now: 0 }))
+    assert.isUndefined(coveringGrants(policy, decide(labelAdd("bug")), [wide(5)], { agentId: "laptop", now: 0 }))
+  })
+})
+
+describe("useGrant", () => {
+  const g = grant(scope(merge(1, shaA), { limit: { minutes: 10, uses: 2 } }))
+
+  it("counts uses", () => {
+    assert.strictEqual(Result.getOrThrow(useGrant(g, 1, 0)).used, 1)
+    assert.strictEqual(Result.getOrThrow(useGrant(g, 2, 0)).used, 2)
+  })
+
+  it("fails on a grant with too few uses left, or expired", () => {
+    assert.strictEqual(reasonOf(useGrant({ ...g, used: 2 }, 1, 0)), "used-up")
+    assert.strictEqual(reasonOf(useGrant({ ...g, used: 1 }, 2, 0)), "used-up")
+    assert.strictEqual(reasonOf(useGrant(g, 1, 10 * 60_000)), "expired")
+  })
+})
+
+describe("D121: pinned grants (spar-03 §4)", () => {
+  const scopeResult = (action: ClassifiedAction, width: GrantWidth) =>
+    grantScopeFor(policy, { agentId: "laptop", action, limit: hour, width })
+  const covers = (s: GrantScope, action: ClassifiedAction) =>
+    grantCovers(policy, grant(s), { agentId: "laptop", action, now: 0 })
+
+  it("refuses a whole-repo grant for merges, auto-merges and default-branch pushes", () => {
+    const autoMerge: ClassifiedAction = { ...merge(12, shaA), action: "pr.auto_merge" }
+    for (const action of [merge(12, shaA), autoMerge, push("main", shaA), push("dev", shaA, "dev")]) {
+      assert.strictEqual(reasonOf(scopeResult(action, "wholeRepo")), "not-grantable", action.action)
+    }
+    assert.strictEqual(reasonOf(scopeResult(push("release/1", shaA), "wholeRepo")), "ok")
+  })
+
+  it("pins a default-branch push grant to its commit", () => {
+    const pinned = scope(push("main", shaA))
+    assert.deepStrictEqual(pinned.targets, { branch: "main", sha: shaA, forced: false, sensitive: false })
+    assert.isTrue(covers(pinned, push("main", shaA)))
+    assert.isFalse(covers(pinned, push("main", shaB)))
+  })
+
+  it("grants no default-branch push that names no commit, and treats an unknown default branch as the default", () => {
+    assert.strictEqual(reasonOf(scopeResult(push("main"), "exact")), "not-grantable")
+    const unknownDefault: ClassifiedAction = { action: "git.push", targets: { repo: "acme/web", branch: "x" }, unresolved: [] }
+    assert.strictEqual(reasonOf(scopeResult(unknownDefault, "exact")), "not-grantable")
+  })
+
+  it("pins a status.set grant to its commit and state", () => {
+    const pinned = scope(status("pending"))
+    assert.deepStrictEqual(pinned.targets, { context: "ci", sha: shaA, state: "pending" })
+    assert.isTrue(covers(pinned, status("pending")))
+    assert.isFalse(covers(pinned, status("success")))
+    assert.isFalse(covers(pinned, status("pending", shaB)))
+    assert.strictEqual(reasonOf(scopeResult(status(undefined), "exact")), "not-grantable")
+    assert.strictEqual(reasonOf(scopeResult(status("success", null), "exact")), "not-grantable")
+    assert.strictEqual(reasonOf(scopeResult(status("success"), "wholeRepo")), "not-grantable")
+  })
+
+  it("a stored whole-repo merge grant, or one missing a pin, covers nothing", () => {
+    const wideMerge: GrantScope = { agentId: "laptop", action: "pr.merge", repo: "acme/web", wholeRepo: true, targets: {}, limit: hour }
+    assert.isFalse(covers(wideMerge, merge(12, shaA)))
+    const unpinnedMain: GrantScope = { ...wideMerge, action: "git.push", wholeRepo: false, targets: { branch: "main" } }
+    assert.isFalse(covers(unpinnedMain, push("main", shaA)))
+  })
+
+  it("a whole-repo push grant covers other branches but never the default one", () => {
+    const wide = scope(push("release/1", shaA), { width: "wholeRepo" })
+    assert.isTrue(covers(wide, push("release/2", shaB)))
+    assert.isFalse(covers(wide, push("main", shaB)))
+  })
+
+  it("a whole-repo push grant keeps its exclusions, and decodes as a grant scope (C214)", () => {
+    const wideScope = (action: ClassifiedAction, letThrough: ReadonlyArray<"sensitive"> = []) =>
+      Result.getOrThrow(grantScopeFor(policy, { agentId: "laptop", action, limit: hour, width: "wholeRepo", letThrough }))
+    const fork: ClassifiedAction = { action: "git.push", targets: { repo: "ada/web", branch: "fix-typo", defaultBranch: "main", forced: false }, unresolved: [] }
+    const cases: ReadonlyArray<{ readonly wide: GrantScope; readonly targets: GrantScope["targets"] }> = [
+      { wide: wideScope(push("release/1", shaA)), targets: { forced: false, sensitive: false } },
+      { wide: wideScope(push("release/1", shaA), ["sensitive"]), targets: { forced: false } },
+      { wide: wideScope(push("feature", shaA)), targets: { forced: false } },
+      { wide: wideScope(fork), targets: { forced: false } },
+    ]
+    for (const { wide, targets } of cases) {
+      assert.deepStrictEqual([wide.wholeRepo, wide.targets], [true, targets])
+      assert.deepStrictEqual(Schema.decodeUnknownSync(GrantScope)(wide), wide)
+    }
+    const forced = push("release/2", shaB)
+    assert.isFalse(covers(wideScope(push("release/1", shaA)), { ...forced, targets: { ...forced.targets, forced: true } }))
+    // A whole-repo grant still names no target but its exclusions.
+    assert.isFalse(Schema.is(GrantScope)({ ...wideScope(push("feature", shaA)), targets: { branch: "feature", forced: false } }))
+    assert.isFalse(Schema.is(GrantScope)({ ...wideScope(push("feature", shaA)), anyCommit: true }))
+  })
+
+  it("persona-01 §2: a grant for a tag pins the commit, so it never covers moving the tag", () => {
+    const tagPush = (sha?: string): ClassifiedAction => ({
+      action: "tag.push",
+      targets: { repo: "acme/web", tag: "v1.4.0", ...(sha === undefined ? {} : { sha }) },
+      unresolved: [],
+    })
+    const pinned = scope(tagPush(shaA))
+    assert.deepStrictEqual(pinned.targets, { tag: "v1.4.0", sha: shaA })
+    assert.isTrue(covers(pinned, tagPush(shaA)))
+    assert.isFalse(covers(pinned, tagPush(shaB)))
+    assert.isFalse(covers(pinned, tagPush()))
+    assert.strictEqual(reasonOf(scopeResult(tagPush(shaA), "wholeRepo")), "not-grantable")
+    assert.strictEqual(reasonOf(scopeResult(tagPush(), "exact")), "not-grantable")
+    const storedUnpinned: GrantScope = { ...pinned, targets: { tag: "v1.4.0" } }
+    assert.isFalse(covers(storedUnpinned, tagPush(shaA)))
+  })
+
+  it("a branch grant stops covering once that branch is the default", () => {
+    const dev = scope(push("dev", shaA))
+    assert.deepStrictEqual(dev.targets, { branch: "dev", forced: false })
+    assert.isFalse(covers(dev, push("dev", shaA, "dev")))
+  })
+})
+
+describe("never-granted actions", () => {
+  it("spar-03 §6: an action a chatops command triggers gets no grant and no grant covers it", () => {
+    const viaBot: ClassifiedAction = { ...merge(12, shaA), targets: { ...merge(12, shaA).targets, command: "bors r+" } }
+    for (const width of GrantWidth.literals) {
+      const r = grantScopeFor(policy, { agentId: "laptop", action: viaBot, limit: hour, width })
+      assert.strictEqual(reasonOf(r), "not-grantable")
+    }
+    assert.isFalse(grantCovers(policy, grant(scope(merge(12, shaA))), { agentId: "laptop", action: viaBot, now: 0 }))
+    const approve: ClassifiedAction = { action: "review.approve", targets: { repo: "acme/web", pr: 12, base: "main" }, unresolved: [] }
+    const wideApprove = grant(scope(approve, { width: "wholeRepo" }))
+    const botApprove = { ...approve, targets: { ...approve.targets, command: "/lgtm" } }
+    assert.isFalse(grantCovers(policy, wideApprove, { agentId: "laptop", action: botApprove, now: 0 }))
+  })
+
+  it("spar-05 §6: a label rename onto a gate label asks and no grant covers it", () => {
+    const rename: ClassifiedAction = { action: "label.add", targets: { repo: "acme/web", label: "lgtm", renamedFrom: "bug" }, unresolved: [] }
+    assert.strictEqual(evaluate(policy, { agentId: "laptop", actions: [rename] }).mode, "ask")
+    assert.strictEqual(reasonOf(grantScopeFor(policy, { agentId: "laptop", action: rename, limit: hour, width: "exact" })), "not-grantable")
+    const wide = grant({ agentId: "laptop", action: "label.add", repo: "acme/web", wholeRepo: true, targets: {}, limit: hour })
+    assert.isFalse(grantCovers(policy, wide, { agentId: "laptop", action: rename, now: 0 }))
+  })
+})
+
+describe("persona-02 §4: grant widths", () => {
+  const scopeResult = (action: ClassifiedAction, width: GrantWidth) =>
+    grantScopeFor(policy, { agentId: "laptop", action, limit: hour, width })
+  const onIssue = (pr: number, label: string): ClassifiedAction => ({
+    action: "label.add",
+    targets: { repo: "acme/web", pr, label },
+    unresolved: [],
+  })
+  const covers = (s: GrantScope, action: ClassifiedAction) =>
+    grantCovers(policy, grant(s), { agentId: "laptop", action, now: 0 })
+
+  it("an anyPr grant keeps the label and covers it on any issue or PR, but no other label", () => {
+    const anyPr = scope(onIssue(12, "needs-design"), { width: "anyPr" })
+    assert.deepStrictEqual([anyPr.wholeRepo, anyPr.targets], [false, { label: "needs-design" }])
+    assert.isTrue(covers(anyPr, onIssue(13, "needs-design")))
+    assert.isFalse(covers(anyPr, onIssue(13, "needs-review")))
+    const exact = scope(onIssue(12, "needs-design"))
+    assert.isFalse(covers(exact, onIssue(13, "needs-design")))
+  })
+
+  it("widens a merge or auto-merge to any PR only into its known base", () => {
+    const autoMerge: ClassifiedAction = { ...merge(12, shaA), action: "pr.auto_merge" }
+    for (const action of [merge(12, shaA), autoMerge]) {
+      const anyPr = scope(action, { width: "anyPr" })
+      assert.deepStrictEqual(anyPr.targets, { base: "main", fork: false, sensitive: false }, action.action)
+      assert.isTrue(covers(anyPr, { ...action, targets: { ...action.targets, pr: 13, headSha: shaB } }), action.action)
+      const into = (base: string): ClassifiedAction => ({ ...action, targets: { ...action.targets, pr: 13, base } })
+      assert.isFalse(covers(anyPr, into("release/1")), action.action)
+      const { base: _base, ...baseless } = action.targets
+      assert.strictEqual(reasonOf(scopeResult({ ...action, targets: baseless }, "anyPr")), "not-grantable", action.action)
+    }
+    // A stored merge grant without its exclusions covers nothing.
+    const stored: GrantScope = { ...scope(merge(12, shaA)), targets: { base: "main" } }
+    assert.isFalse(covers(stored, merge(13, shaA)))
+  })
+
+  it("approval-options §6.5: anyCommit drops the commit of a default-branch push or an auto-merge, and of nothing else", () => {
+    const main = scope(push("main", shaA), { width: "anyCommit" })
+    assert.deepStrictEqual(main.targets, { branch: "main", forced: false, sensitive: false })
+    assert.isTrue(covers(main, push("main", shaB)))
+    assert.isFalse(covers(main, push("dev", shaB)))
+    const autoMerge: ClassifiedAction = { ...merge(12, shaA), action: "pr.auto_merge" }
+    const anyHead = scope(autoMerge, { width: "anyCommit" })
+    assert.deepStrictEqual(anyHead.targets, { pr: 12, base: "main", fork: false, sensitive: false })
+    assert.isTrue(covers(anyHead, { ...autoMerge, targets: { ...autoMerge.targets, headSha: shaB } }))
+    assert.isFalse(covers(anyHead, { ...autoMerge, targets: { ...autoMerge.targets, pr: 13 } }))
+    for (const action of [merge(12, shaA), push("feature", shaA), status("success"), labelAdd("needs-design")]) {
+      assert.strictEqual(reasonOf(scopeResult(action, "anyCommit")), "not-grantable", action.action)
+    }
+  })
+
+  it("approval-options §6.5: an exclusion keeps out the unusual request, and one the gate could not read", () => {
+    const main = scope(push("main", shaA), { width: "anyCommit" })
+    const facts = (forced: boolean | undefined, sensitive: boolean | undefined): ClassifiedAction => {
+      const { forced: _f, sensitive: _s, ...targets } = push("main", shaB).targets
+      return {
+        ...push("main", shaB),
+        targets: { ...targets, ...(forced === undefined ? {} : { forced }), ...(sensitive === undefined ? {} : { sensitive }) },
+      }
+    }
+    assert.isTrue(covers(main, facts(false, false)))
+    for (const [forced, sensitive] of [[true, false], [false, true], [undefined, false], [false, undefined]] as const) {
+      assert.isFalse(covers(main, facts(forced, sensitive)), `forced ${forced} sensitive ${sensitive}`)
+    }
+    // The person may let sensitive paths through, never force pushes.
+    const through = Result.getOrThrow(
+      grantScopeFor(policy, { agentId: "laptop", action: push("main", shaA), limit: hour, width: "anyCommit", letThrough: ["sensitive"] }),
+    )
+    assert.deepStrictEqual(through.targets, { branch: "main", forced: false })
+    assert.isTrue(covers(through, facts(false, true)))
+    assert.isTrue(covers(through, facts(false, undefined)))
+    assert.isFalse(covers(through, facts(true, false)))
+    const forcedThrough = grantScopeFor(policy, { agentId: "laptop", action: push("main", shaA), limit: hour, width: "anyCommit", letThrough: ["forced"] })
+    assert.strictEqual(reasonOf(forcedThrough), "not-grantable")
+    // A merge grant never covers a PR from a fork, nor one whose head the gate could not place.
+    const anyPr = scope(merge(12, shaA), { width: "anyPr" })
+    const fromFork = merge(13, shaB)
+    assert.isFalse(covers(anyPr, { ...fromFork, targets: { ...fromFork.targets, headRepo: "ada/web" } }))
+    const { headRepo: _h, ...unplaced } = fromFork.targets
+    assert.isFalse(covers(anyPr, { ...fromFork, targets: unplaced }))
+  })
+
+  it("offers only the widths that cover more than the narrower one, none that pins a commit, and merges and default-branch pushes the widths that drop it", () => {
+    const offered = (action: ClassifiedAction) => offeredGrantWidths(policy, action)
+    assert.deepStrictEqual(offered(onIssue(12, "needs-design")), ["exact", "anyPr", "wholeRepo"])
+    assert.deepStrictEqual(offered(push("feature", shaA)), ["exact", "wholeRepo"])
+    const deleteComment: ClassifiedAction = { action: "comment.delete", targets: { repo: "acme/web" }, unresolved: [] }
+    assert.deepStrictEqual(offered(deleteComment), ["exact"])
+    const approve: ClassifiedAction = { action: "review.approve", targets: { repo: "acme/web", pr: 12, base: "main" }, unresolved: [] }
+    assert.deepStrictEqual(offered(approve), ["exact", "wholeRepo"])
+    const tagPush: ClassifiedAction = { action: "tag.push", targets: { repo: "acme/web", tag: "v1", sha: shaA }, unresolved: [] }
+    const autoMerge: ClassifiedAction = { ...merge(12, shaA), action: "pr.auto_merge" }
+    const dispatch: ClassifiedAction = {
+      action: "workflow.dispatch",
+      targets: { repo: "acme/web", workflow: "deploy.yml", ref: "main", sha: shaA, defaultBranch: "main" },
+      unresolved: [],
+    }
+    assert.deepStrictEqual(offered(merge(12, shaA)), ["anyPr"])
+    assert.deepStrictEqual(offered(autoMerge), ["anyCommit", "anyPr"])
+    assert.deepStrictEqual(offered(push("main", shaA)), ["anyCommit"])
+    for (const pinned of [status("success"), tagPush, dispatch]) {
+      assert.deepStrictEqual(offered(pinned), [], pinned.action)
+    }
+    const viaBot: ClassifiedAction = { ...onIssue(12, "lgtm"), targets: { ...onIssue(12, "lgtm").targets, command: "/lgtm" } }
+    assert.deepStrictEqual(offered(viaBot), [])
+  })
+})
+
+describe("spar-10 §1a: a dispatch grant pins the ref and the commit it points to", () => {
+  const dispatch = (sha: string): ClassifiedAction => ({
+    action: "workflow.dispatch",
+    targets: { repo: "acme/web", workflow: "deploy.yml", ref: "staging", sha, defaultBranch: "main" },
+    unresolved: [],
+  })
+  const covers = (s: GrantScope, action: ClassifiedAction) =>
+    grantCovers(policy, grant(s), { agentId: "laptop", action, now: 0 })
+
+  it("covers the dispatch at that commit only, and the page offers it as no grant at all", () => {
+    const pinned = scope(dispatch(shaA))
+    assert.deepStrictEqual(pinned.targets, { ref: "staging", workflow: "deploy.yml", sha: shaA })
+    assert.isTrue(covers(pinned, dispatch(shaA)))
+    assert.isFalse(covers(pinned, dispatch(shaB)))
+    const storedUnpinned: GrantScope = { ...pinned, targets: { ref: "staging", workflow: "deploy.yml" } }
+    assert.isFalse(covers(storedUnpinned, dispatch(shaA)))
+    assert.strictEqual(
+      noGrantReason(policy, dispatch(shaA)),
+      "a workflow.dispatch grant pins this commit, so it could only let this same change through again, which approving once does",
+    )
+  })
+})
+
+describe("spar-10 §2: a gate label gets only the exact grant, on a PR whose head is in the repo", () => {
+  const gate = (pr: number, headRepo?: string): ClassifiedAction => ({
+    action: "label.add",
+    targets: { repo: "acme/web", pr, label: "safe-to-test", ...(headRepo === undefined ? {} : { headRepo }) },
+    unresolved: [],
+  })
+  const covers = (s: GrantScope, action: ClassifiedAction) =>
+    grantCovers(policy, grant(s), { agentId: "laptop", action, now: 0 })
+  const stored = (targets: GrantScope["targets"], wholeRepo = false): GrantScope => ({
+    agentId: "laptop",
+    action: "label.add",
+    repo: "acme/web",
+    wholeRepo,
+    targets,
+    limit: hour,
+  })
+
+  it("offers the exact grant only, refuses anyPr and the whole repo, and the exact one covers that PR only", () => {
+    assert.deepStrictEqual(offeredGrantWidths(policy, gate(12, "acme/web")), ["exact"])
+    for (const width of ["anyPr", "wholeRepo"] as const) {
+      assert.strictEqual(
+        reasonOf(grantScopeFor(policy, { agentId: "laptop", action: gate(12, "acme/web"), limit: hour, width })),
+        "not-grantable",
+        width,
+      )
+    }
+    const exact = scope(gate(12, "acme/web"))
+    assert.deepStrictEqual(exact.targets, { pr: 12, label: "safe-to-test" })
+    assert.isTrue(covers(exact, gate(12, "acme/web")))
+    assert.isFalse(covers(exact, gate(99, "acme/web")))
+  })
+
+  it("offers no grant on a fork's PR, or a PR scro could not look up, and says why", () => {
+    assert.deepStrictEqual(offeredGrantWidths(policy, gate(12, "ada/web")), [])
+    assert.strictEqual(
+      noGrantReason(policy, gate(12, "ada/web")),
+      'the head branch of #12 is in the fork ada/web, and a grant for the gate label "safe-to-test" would cover it after every push to that fork; approve each label',
+    )
+    assert.deepStrictEqual(offeredGrantWidths(policy, gate(12)), [])
+    assert.strictEqual(
+      noGrantReason(policy, gate(12)),
+      'a grant for the gate label "safe-to-test" covers only a pull request whose head branch is in acme/web, and scro could not tell that #12 is one; approve each label',
+    )
+  })
+
+  it("a grant made before covers no fork's PR, and no PR at all unless it names it", () => {
+    const anyPr = stored({ label: "safe-to-test" })
+    assert.isFalse(covers(anyPr, gate(99, "acme/web")))
+    assert.isFalse(covers(anyPr, gate(99, "ada/web")))
+    const wide = stored({}, true)
+    assert.isFalse(covers(wide, gate(12, "acme/web")))
+    const onFork = stored({ pr: 12, label: "safe-to-test" })
+    assert.isFalse(covers(onFork, gate(12, "ada/web")))
+    // A label that is not a gate keeps its wider grants.
+    assert.isTrue(covers(stored({ label: "needs-design" }), { ...gate(99, "ada/web"), targets: { repo: "acme/web", pr: 99, label: "needs-design", headRepo: "ada/web" } }))
+  })
+})
+
+describe("a rerun grant keeps out a rerun of a tag's run (C230)", () => {
+  const rerun = (ref: string, tagRun: boolean | undefined): ClassifiedAction => ({
+    action: "workflow.rerun",
+    targets: { repo: "acme/web", runId: 7, workflow: "ci.yml", event: "push", ref, ...(tagRun === undefined ? {} : { tagRun }) },
+    unresolved: [],
+  })
+  const covers = (s: GrantScope, action: ClassifiedAction) => grantCovers(policy, grant(s), { agentId: "laptop", action, now: 0 })
+
+  it("signs tagRun: false at every width, and covers a branch run's rerun but not a tag's, nor one it could not tell", () => {
+    for (const width of offeredGrantWidths(policy, rerun("main", false))) {
+      const s = scope(rerun("main", false), { width })
+      assert.strictEqual(s.targets.tagRun, false, width)
+      assert.isTrue(covers(s, rerun("main", false)), width)
+      assert.isFalse(covers(s, rerun("main", true)), width)
+      assert.isFalse(covers(s, rerun("main", undefined)), width)
+    }
+    assert.isFalse(covers(scope(rerun("main", false), { width: "wholeRepo" }), rerun("v1.2.0", true)))
+  })
+
+  it("a run that names no branch, as a fork PR's does, gets no grant, and none covers its rerun", () => {
+    const { ref: _ref, ...noBranch } = rerun("main", undefined).targets
+    const fork: ClassifiedAction = { ...rerun("main", undefined), targets: { ...noBranch, event: "pull_request_target" } }
+    assert.deepStrictEqual(offeredGrantWidths(policy, fork), [])
+    assert.strictEqual(
+      noGrantReason(policy, fork),
+      "GitHub names no branch for the run this reruns, as for a fork PR's run, so scro cannot tell whether it ran on a tag; approve each rerun",
+    )
+    const wide = scope(rerun("main", false), { width: "wholeRepo" })
+    assert.isFalse(covers(wide, fork))
+  })
+
+  it("warns of a loophole only when the grant does not name what the narrower rule asks (C278)", () => {
+    const { loophole } = actions["workflow.rerun"]
+    const exact = (event: string) => scope({ ...rerun("main", false), targets: { ...rerun("main", false).targets, event } })
+    assert.isUndefined(grantLoophole(exact("pull_request")))
+    assert.deepStrictEqual(grantLoophole(exact("pull_request_review")), { risk: loophole?.risk ?? "" })
+    assert.deepStrictEqual(grantLoophole(scope(rerun("main", false), { width: "wholeRepo" })), loophole)
+    const { tagRun: _tagRun, ...noExclusion } = exact("pull_request").targets
+    assert.deepStrictEqual(grantLoophole({ ...exact("pull_request"), targets: noExclusion }), loophole)
+    assert.deepStrictEqual(grantLoophole({ action: "workflow.dispatch", targets: { workflow: "ci.yml", ref: "main" } }), actions["workflow.dispatch"].loophole)
+    assert.isUndefined(grantLoophole({ action: "pr.create", targets: {} }))
+  })
+
+  it("a rerun grant made before, without tagRun, covers nothing", () => {
+    const { tagRun: _tagRun, ...before } = scope(rerun("main", false), { width: "wholeRepo" }).targets
+    const stored: GrantScope = { ...scope(rerun("main", false), { width: "wholeRepo" }), targets: before }
+    assert.isFalse(covers(stored, rerun("main", false)))
+  })
+})
+
+describe("grantContains (in-force-now §4.2)", () => {
+  it("nests the widths of one agent, action and repo: each wider one contains the narrower ones, never the reverse", () => {
+    const widths = (action: ClassifiedAction) =>
+      offeredGrantWidths(policy, action).map((width) => scope(action, { width }))
+    const autoMerge: ClassifiedAction = { ...merge(12, shaA), action: "pr.auto_merge" }
+    for (const action of [push("feature"), push("main", shaA), merge(12, shaA), autoMerge, labelAdd("bug")]) {
+      const offered = widths(action)
+      offered.forEach((outer, i) =>
+        offered.forEach((inner, j) => {
+          assert.strictEqual(grantContains(outer, inner), i >= j, `${action.action} ${i} ⊇ ${j}`)
+        }),
+      )
+    }
+  })
+
+  it("does not reach across agents, actions, repos or other targets, nor past an exclusion it keeps", () => {
+    const feature = scope(push("feature"))
+    assert.isFalse(grantContains(feature, { ...feature, agentId: "ci" }))
+    assert.isFalse(grantContains(feature, scope(push("fix"))))
+    assert.isFalse(grantContains(scope(labelAdd("bug")), scope(labelAdd("docs"))))
+    assert.isFalse(grantContains(feature, { ...feature, repo: "acme/api" }))
+    // A grant without an exclusion contains one that keeps it, not the reverse.
+    const { forced: _forced, ...open } = feature.targets
+    assert.isTrue(grantContains({ ...feature, targets: open }, feature))
+    assert.isFalse(grantContains(feature, { ...feature, targets: open }))
+  })
+
+  it("counts the pins: a grant for any branch but the default contains no default-branch push grant, which it never covers", () => {
+    const anyBranch = scope(push("feature"), { width: "wholeRepo" })
+    const main = scope(push("main", shaA), { width: "anyCommit" })
+    assert.isFalse(grantCovers(policy, grant(anyBranch), { agentId: "laptop", action: push("main", shaB), now: 0 }))
+    assert.isFalse(grantContains(anyBranch, main))
+    // A push grant made before C190, pinned to its commit, is a default-branch one too.
+    const { anyCommit: _anyCommit, ...rest } = main
+    const exactMain: GrantScope = { ...rest, targets: { ...main.targets, sha: shaA } }
+    assert.isFalse(grantContains(anyBranch, exactMain))
+    assert.isTrue(grantContains(main, exactMain))
+    // It still contains a push grant for another branch, which it covers.
+    assert.isTrue(grantContains(anyBranch, scope(push("feature"))))
+  })
+})
+
+describe("excludedBy (in-force-now §3.2)", () => {
+  it("names the exclusions that alone keep a grant from a request", () => {
+    const anyPr = scope(merge(12, shaA), { width: "anyPr" })
+    const sensitive13: ClassifiedAction = { ...merge(13, shaB), targets: { ...merge(13, shaB).targets, sensitive: true } }
+    assert.deepStrictEqual(excludedBy(anyPr, { agentId: "laptop", action: sensitive13 }), ["sensitive"])
+    const forkUnknown: ClassifiedAction = { ...sensitive13, targets: { ...sensitive13.targets, headRepo: "ada/web" } }
+    assert.deepStrictEqual(excludedBy(anyPr, { agentId: "laptop", action: forkUnknown }), ["sensitive", "fork"])
+    const forced: ClassifiedAction = { ...push("feature"), targets: { ...push("feature").targets, forced: true } }
+    assert.deepStrictEqual(excludedBy(scope(push("feature")), { agentId: "laptop", action: forced }), ["forced"])
+  })
+
+  it("names none when the grant covers the request, or misses it for another reason", () => {
+    const anyPr = scope(merge(12, shaA), { width: "anyPr" })
+    assert.deepStrictEqual(excludedBy(anyPr, { agentId: "laptop", action: merge(13, shaB) }), [])
+    assert.deepStrictEqual(excludedBy(anyPr, { agentId: "ci", action: merge(13, shaB) }), [])
+    const exact = scope(merge(12, shaA))
+    const sensitive13: ClassifiedAction = { ...merge(13, shaB), targets: { ...merge(13, shaB).targets, sensitive: true } }
+    assert.deepStrictEqual(excludedBy(exact, { agentId: "laptop", action: sensitive13 }), [])
+    const forcedFix: ClassifiedAction = { ...push("fix"), targets: { ...push("fix").targets, forced: true } }
+    assert.deepStrictEqual(excludedBy(scope(push("feature")), { agentId: "laptop", action: forcedFix }), [])
+  })
+})

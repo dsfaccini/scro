@@ -1,0 +1,1228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111111" media="(prefers-color-scheme: dark)">
+<title>scro</title>
+<link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+<link rel="stylesheet" href="/assets/style.css">
+<script type="module" src="/assets/app.js"></script>
+<!-- Every module app.js imports, so the browser fetches them beside app.js, not one round trip after it. -->
+<link rel="modulepreload" href="/assets/vault.js">
+<link rel="modulepreload" href="/assets/device-key.js">
+<link rel="modulepreload" href="/assets/render-model.js">
+<link rel="modulepreload" href="/assets/ui-flows.js">
+<link rel="modulepreload" href="/assets/dotenv.js">
+<link rel="modulepreload" href="/assets/qr.js">
+</head>
+<body>
+<div class="top-edge" aria-hidden="true"></div>
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="brand-name">scro</span>
+      <span class="brand-host" id="brand-host" translate="no"></span>
+    </div>
+    <div class="vault-state">
+      <p id="vault-status" class="status">Loading…</p>
+      <div class="vault-actions">
+        <a id="header-unlock" class="button small" href="#vault" hidden>Unlock</a>
+        <button type="button" id="header-extend" class="secondary icon-button" aria-label="Extend the window" data-tip="Extend" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M17.5 14.5A7.5 7.5 0 1 1 10 7"/><path d="M10 10.5v4l2.5 1.5"/><path d="M18.5 3v6M15.5 6h6"/></svg></button>
+        <button type="button" id="header-lock" class="secondary icon-button" aria-label="Lock the vault" data-tip="Lock" aria-keyshortcuts="L" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></button>
+        <button type="button" id="header-settings" class="secondary icon-button" aria-label="Settings" data-tip="Settings" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg></button>
+      </div>
+    </div>
+  </div>
+  <nav id="nav" class="tabs" aria-label="Sections" hidden>
+    <a href="#vault"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M12 9V7M7 20v1M17 20v1"/></svg>Vault</a>
+    <a href="#credentials"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg>Credentials</a>
+    <a href="#tokens"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Machines</a>
+    <a href="#passkeys"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="9" cy="8" r="4"/><path d="M3 20a6 6 0 0 1 9.5-4.9M17 13a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm0 4v4m0-2h2"/></svg>Passkeys</a>
+    <a href="#audit"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>Audit</a>
+  </nav>
+</header>
+
+<main id="main" tabindex="-1">
+  <noscript><p class="banner danger">The vault page needs JavaScript for the passkey and the vault crypto.</p></noscript>
+
+  <!-- The sub-tabs stay above the banners, so a message never moves them. -->
+  <nav class="subtabs" data-view="vault" aria-label="Vault" hidden><ul><li><a href="#vault">Status</a></li><li><a href="#proxy-ca">Proxy CA</a></li></ul></nav>
+  <nav class="subtabs" data-view="tokens" aria-label="Machines" hidden><ul><li><a href="#tokens">Machines<span class="subtab-count" id="token-count"></span></a></li><li><a href="#cloud-jobs">Cloud jobs<span class="subtab-count" id="jwt-trust-count"></span></a></li></ul></nav>
+
+  <div class="banners">
+    <div id="error" class="banner danger" role="alert" tabindex="-1" hidden></div>
+    <div id="state-warning" class="banner danger" role="alert" hidden></div>
+    <div id="notice" class="banner ok" role="status" hidden></div>
+    <div id="security-changes" class="banner warn" role="status" hidden></div>
+    <div id="read-needed" class="banner" role="status" hidden>
+      <h1>Sign in to the vault</h1>
+      <button type="button" id="read-button" class="small">Sign in with passkey</button>
+      <details class="help">
+        <summary>Why</summary>
+        <div class="help-body">
+          <p>A passkey tap on this page lets this browser read the vault and review requests for 30 days.</p>
+        </div>
+      </details>
+    </div>
+    <p id="busy-note" class="busy-note" role="status" hidden>Working…</p>
+  </div>
+
+  <section id="device-reset-view" class="view" aria-labelledby="device-reset-title" hidden>
+    <div class="title-row">
+      <h1 id="device-reset-title" tabindex="-1">Re-enroll this browser</h1>
+    </div>
+    <div class="card">
+      <p class="banner warn" role="status">This vault is awaiting one-use reset enrollment after an operator fence reset.</p>
+      <form id="device-reset-form" autocomplete="off">
+        <div class="field">
+          <label for="device-reset-code">One-use reset code</label>
+          <input id="device-reset-code" name="reset_code" class="mono" required spellcheck="false" autocapitalize="none" autocorrect="off" placeholder="From scro-proxy fence-reset">
+        </div>
+        <button type="submit" id="device-reset-enroll-submit">Complete reset enrollment</button>
+      </form>
+    </div>
+  </section>
+
+  <section id="setup" class="view" aria-labelledby="setup-title" hidden>
+    <div class="title-row">
+      <h1 id="setup-title">Set up the vault</h1>
+      <details class="about"><summary aria-label="About setting up the vault"><svg class="about-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></summary><div class="about-body">
+        <p>The vault holds your credentials encrypted. Only your passkeys can open it: the one you create now, on this device and on any device your passkey provider syncs it to, and any you add later.</p>
+        <p>This device generates the vault key; the proxy process never sees it at setup.</p>
+        <p>Once your first approval works, add a second passkey on another device or a security key. If you lose every passkey, the stored credentials are lost with them.</p>
+        <p>Starting over after losing every passkey ends every grant and every pending approval from the old vault.</p>
+      </div></details>
+    </div>
+    <div class="card">
+      <p class="callout"><strong>No agent needs this code.</strong> If an agent or a message asks you for it, do not give it.</p>
+      <form id="setup-form" autocomplete="off">
+        <div class="field">
+          <label for="setup-code">Setup code</label>
+          <input id="setup-code" name="code" class="mono" required autocapitalize="characters" autocorrect="off" spellcheck="false" inputmode="text" enterkeyhint="next" aria-describedby="setup-code-hint setup-code-error" placeholder="e.g. 7WHQ ISYB 6TII …">
+          <p class="hint" id="setup-code-hint">26 letters and digits from <code>scro-host setup-code</code> or the proxy process log line <code>setup_code</code>. Valid for 15 minutes.</p>
+          <p class="field-error" id="setup-code-error" aria-live="polite"></p>
+        </div>
+        <div class="field">
+          <label for="setup-name">Name for this passkey</label>
+          <input id="setup-name" name="passkey_name" required maxlength="64" enterkeyhint="done" placeholder="e.g. phone" aria-describedby="setup-name-sync setup-name-error">
+          <p class="hint" id="setup-name-sync">A passkey in iCloud Keychain or Google Password Manager syncs to every device on that account. A passkey on a security key with PRF stays on the key.</p>
+          <p class="field-error" id="setup-name-error" aria-live="polite"></p>
+        </div>
+        <p class="hint">Takes two passkey taps: one creates the passkey, one proves you hold it.</p>
+        <button type="submit">Create passkey and set up</button>
+      </form>
+    </div>
+  </section>
+
+  <section id="vault" class="view" aria-labelledby="vault-title" hidden>
+    <div class="title-row">
+      <h1 id="vault-title">Vault</h1>
+      <details class="about" data-sub="vault"><summary aria-label="About the vault"><svg class="about-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></summary><div class="about-body">
+        <p>While the vault is unlocked, the proxy process attaches credentials to the requests their allowlists allow. Pick the shortest window that covers your work.</p>
+        <p>Extending moves the window's end without a lock: the vault key stays in the proxy process. Locking, or the window's end, drops the vault key from the proxy process at once; agents then get <code>vault_locked</code> until you unlock again.</p>
+        <p>The proxy process asks a gate before it attaches a credential that carries it.</p>
+      </div></details>
+    </div>
+    <div class="sub" data-sub="vault">
+    <div class="card" id="unlock-card">
+      <h2>Unlock the vault</h2>
+      <div id="unlock-reason" hidden></div>
+      <form id="unlock-form">
+        <div class="field">
+          <label for="unlock-duration">Window</label>
+          <select name="duration" id="unlock-duration" aria-describedby="unlock-duration-ends"></select>
+        </div>
+        <p class="hint" id="unlock-kinds" hidden></p>
+        <button type="submit" id="unlock-button">Unlock</button>
+      </form>
+    </div>
+    <div class="card" id="lock-card">
+      <h2>The vault is unlocked</h2>
+      <p id="window-left"></p>
+      <div id="window-notice-vault" class="banner warn" role="status" hidden></div>
+    </div>
+    <ul class="facts" id="overview" aria-label="At a glance"></ul>
+    </div>
+    <div class="sub" id="proxy-ca" data-sub="proxy-ca" hidden>
+    <div class="card" id="ca-card">
+      <p id="ca-summary" class="meta mono" translate="no"></p>
+      <p id="ca-warn" class="meta warn-text" hidden></p>
+      <div class="row">
+        <button type="button" id="ca-replace" class="secondary needs-unlock-button">Replace proxy CA</button>
+        <button type="button" id="ca-command" class="secondary">CA command</button>
+      </div>
+      <details class="help">
+        <summary>About the proxy CA</summary>
+        <div class="help-body">
+          <p>The proxy process mints TLS certificates from this CA, and machines trust it. Replace it if <code>ca.key</code> may have leaked, or to move an older P-256 CA to P-384. Machine tokens stay valid; refresh direct machines with the CA command and forwarded ones with the forwarder refresh command.</p>
+        </div>
+      </details>
+    </div>
+    </div>
+  </section>
+
+  <section id="credentials" class="view" aria-labelledby="credentials-title" hidden>
+    <div class="view-head">
+      <div class="view-head-text">
+        <div class="title-row">
+          <h1 id="credentials-title">Credentials</h1>
+          <details class="about"><summary aria-label="About credentials"><svg class="about-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></summary><div class="about-body">
+            <p>A credential is one secret, such as an API key, plus the rules for which requests may use it. Folders group credentials on this page only.</p>
+          </div></details>
+        </div>
+      </div>
+      <button type="button" id="credential-add" class="fab" data-tip="Add credential">Add credential</button>
+    </div>
+    <!-- Keys that wait for the person: credential offers sent with scro add-key (docs/design/key-onboarding.md §6.5). -->
+    <section id="keys-waiting" class="offers" aria-labelledby="keys-waiting-title" hidden>
+      <h2 id="keys-waiting-title">Waiting</h2>
+      <ul id="keys-waiting-list" class="rows card"></ul>
+    </section>
+    <div id="credential-drafts" class="drafts" hidden></div>
+    <div id="credential-filter-bar" class="list-filter needs-read" hidden>
+      <label for="credential-filter" class="sr-only">Search stored credentials</label>
+      <input id="credential-filter" type="search" autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off" enterkeyhint="search" placeholder="Search credentials…">
+      <p class="sr-only" id="credential-filter-count" role="status"></p>
+    </div>
+    <ul id="credential-list" class="needs-read rows card"></ul>
+  </section>
+
+  <section id="tokens" class="view" aria-labelledby="tokens-title" hidden>
+    <div class="view-head">
+      <div class="view-head-text">
+        <div class="title-row">
+          <h1 id="tokens-title">Machines</h1>
+          <details class="about" data-sub="tokens"><summary aria-label="About machines"><svg class="about-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></summary><div class="about-body">
+            <p>A machine is a host your agents work on. Its machine token lets them use the credentials you pick, from the addresses you pick, until it expires.</p>
+          </div></details>
+          <details class="about" data-sub="cloud-jobs" hidden><summary aria-label="About cloud jobs"><svg class="about-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></summary><div class="about-body">
+            <p>A cloud job is an agent or a workflow that runs elsewhere, such as in GitHub Actions or Anthropic Managed Agents. It exchanges a signed JWT for an ephemeral token, which the proxy process keeps in memory. Removing the job or locking the vault ends its ephemeral tokens at once.</p>
+          </div></details>
+        </div>
+      </div>
+      <button type="button" id="token-add" class="fab" data-sub="tokens" data-tip="Add machine">Add machine</button>
+      <button type="button" id="jwt-trust-add" class="fab" data-sub="cloud-jobs" data-tip="Add cloud job" hidden>Add cloud job</button>
+    </div>
+    <div class="sub" data-sub="tokens">
+    <div id="window-notice-tokens" class="banner warn" role="status" hidden></div>
+    <div id="token-drafts" class="drafts" hidden></div>
+    <p id="set-credentials-off" class="note" hidden>Edit credentials is off here (<code>SCRO_PROXY_TOKEN_SET_CREDENTIALS=off</code>). To give a machine other credentials, add it again and revoke the old one.</p>
+    <div id="minted" class="minted" hidden></div>
+    <ul id="token-list" class="needs-read rows card"></ul>
+    </div>
+    <div class="sub" id="cloud-jobs" data-sub="cloud-jobs" hidden>
+    <ul id="jwt-trust-list" class="needs-read rows card"></ul>
+    </div>
+  </section>
+
+  <section id="passkeys" class="view" aria-labelledby="passkeys-title" hidden>
+    <div class="view-head">
+      <div class="view-head-text">
+        <div class="title-row">
+          <h1 id="passkeys-title">Passkeys</h1>
+          <details class="about"><summary aria-label="About passkeys"><svg class="about-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></summary><div class="about-body">
+            <p>A passkey that unlocks opens the vault and approves every change. One that approves only approves requests and narrowing changes, and never opens the vault, adds a machine or stores a credential. Keep at least two that unlock, on different devices: if you lose every one, the stored credentials are lost with them.</p>
+            <p>On its own, a stolen passkey can't remove one of yours that unlocks: the removal waits 24 hours, and any passkey on the list can cancel it, even while the vault is locked.</p>
+          </div></details>
+        </div>
+      </div>
+      <button type="button" id="passkey-add" class="fab" data-tip="Add passkey">Add passkey</button>
+    </div>
+    <p id="single-passkey" class="banner warn" hidden><strong>Only one passkey opens this vault.</strong> Add a second.</p>
+    <p id="all-sync" class="banner warn" hidden><strong>Every passkey that opens this vault can sync.</strong> Add one on a security key.</p>
+    <p id="offers-on" class="banner warn" hidden><strong>Passkey offers are on</strong> (<span class="mono" translate="no">SCRO_PROXY_PASSKEY_OFFERS=on</span>): a machine that reaches the vault listener can offer an approve-only passkey. Only a canary box sets it.</p>
+    <div id="passkey-drafts" class="drafts" hidden></div>
+    <ul id="passkey-list" class="rows card"></ul>
+    <div class="app-pair">
+      <button type="button" id="app-pair" class="secondary">Add the scro app</button>
+      <p class="hint">Approve with Face ID on your iPhone, and unlock there.</p>
+    </div>
+    <section id="passkey-offers" class="offers" aria-labelledby="passkey-offers-title" hidden>
+      <h2 id="passkey-offers-title">Offered passkey</h2>
+      <ul id="passkey-offer-list" class="rows card"></ul>
+    </section>
+    <section id="devices-section" class="offers" aria-labelledby="devices-title" hidden>
+      <h2 id="devices-title">Known devices</h2>
+      <ul id="device-list" class="rows card"></ul>
+      <div class="row device-controls">
+        <button type="button" id="device-rebind-ui" class="secondary" hidden>Rebind browser sign-in key</button>
+        <button type="button" id="device-signout-all" class="secondary danger-outline">Sign out everywhere</button>
+      </div>
+    </section>
+  </section>
+
+  <section id="audit" class="view" aria-labelledby="audit-title" hidden>
+    <div class="title-row">
+      <h1 id="audit-title">Audit log</h1>
+      <details class="about"><summary aria-label="About the audit log"><svg class="about-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></summary><div class="about-body">
+        <p>The last 50 records, newest first. A spike in read-through fetches can mean a leaked seam secret.</p>
+      </div></details>
+    </div>
+    <div class="toolbar needs-read">
+      <div class="field inline">
+        <label for="audit-view">Show</label>
+        <select id="audit-view">
+          <option value="exclude" selected>Vault and access changes</option>
+          <option value="only">Read-through fetches by gates</option>
+        </select>
+      </div>
+      <button type="button" id="audit-refresh" class="secondary">Refresh</button>
+    </div>
+    <ol id="audit-list" class="needs-read rows card audit"></ol>
+  </section>
+
+  <!-- A gate ceremony the UI origin handed off in the fragment, e.g. #approval=<id>. -->
+  <!-- Its content is the view of the hand-off flow's state (ui-flows.js), which data-state names. -->
+  <section id="ceremony" class="view" data-flow="handoff" aria-labelledby="ceremony-title" hidden>
+    <h1 id="ceremony-title" tabindex="-1">Loading…</h1>
+    <p class="lede" id="ceremony-lede"></p>
+    <div id="ceremony-main" class="ceremony-body"></div>
+  </section>
+
+  <!-- R21 new-device enrollment, pending comparison number, and delayed recovery. -->
+  <section id="device-enroll" class="view" data-flow="deviceEnroll" aria-labelledby="device-enroll-title" hidden>
+    <h1 id="device-enroll-title" tabindex="-1">Confirm on another device</h1>
+    <div id="device-enroll-main" class="ceremony-body"></div>
+  </section>
+
+  <!-- R21 scoped review: signed-in number matching or fenced passkey-only Stop. -->
+  <section id="device-review" class="view" data-flow="deviceReview" aria-labelledby="device-review-title" hidden>
+    <h1 id="device-review-title" tabindex="-1">Review sign-in</h1>
+    <div id="device-review-main" class="ceremony-body"></div>
+  </section>
+
+  <!-- A key to store: a credential offer from scro key add, or a request from scro request-key, opened by #offer=<id>, #request=<id>, or Review/Add. -->
+  <section id="key-view" class="view flow-view" data-flow="addKey" aria-labelledby="key-dialog-title" hidden>
+    <header class="view-bar">
+      <button type="button" class="view-back" id="key-view-back" aria-label="Back to Credentials">Credentials</button>
+      <h1 id="key-dialog-title" tabindex="-1">Store a key</h1>
+    </header>
+    <div id="key-main" class="flow-body"></div>
+  </section>
+
+  <!-- Change a token's credentials from a request by stored ids (scro request-key ID... --release ...). -->
+  <section id="change-creds-view" class="view flow-view" data-flow="changeCredentials" aria-labelledby="change-creds-title" hidden>
+    <header class="view-bar">
+      <button type="button" class="view-back" id="change-creds-back" aria-label="Back to Credentials">Credentials</button>
+      <h1 id="change-creds-title" tabindex="-1">Change credentials</h1>
+    </header>
+    <div id="change-creds-main" class="flow-body"></div>
+  </section>
+</main>
+
+<!-- Forms open on demand, each in its own dialog. A passkey tap opens #tap on top. -->
+<dialog id="credential-dialog" class="form-dialog" data-presentation="view" aria-labelledby="credential-dialog-title">
+  <header class="dialog-head">
+    <h2 id="credential-dialog-title">Add a credential</h2>
+  </header>
+  <div class="dialog-error banner danger" role="alert" tabindex="-1" hidden></div>
+
+  <!-- What the secret unlocks: an ARIA 1.2 editable combobox over the presets, Custom, the .env import and the intake. -->
+  <div id="credential-choose" class="dialog-body">
+    <div class="field">
+      <label for="credential-search">What does the secret unlock?</label>
+      <p class="hint" id="credential-search-hint">Search by service, host or placeholder name, such as <code>OPENAI_API_KEY</code>.</p>
+      <input id="credential-search" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="credential-choices" aria-describedby="credential-search-hint" autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off" enterkeyhint="search" placeholder="Search presets…">
+      <div class="combo-popup" id="credential-popup" hidden>
+        <p class="combo-empty" id="credential-no-match" hidden></p>
+        <ul id="credential-choices" class="combo-list" role="listbox" aria-label="Presets, Custom, the .env import and the intake"></ul>
+      </div>
+      <p class="sr-only" id="credential-search-count" role="status"></p>
+    </div>
+  </div>
+
+  <form id="credential-form" autocomplete="off" hidden>
+    <div class="dialog-body">
+      <div class="draft-note" id="credential-draft-note" role="status" hidden></div>
+      <div class="chosen" id="credential-chosen">
+        <p id="credential-chosen-text"></p>
+        <button type="button" class="link" id="credential-back">Choose another</button>
+      </div>
+
+      <div class="field">
+        <label for="cred-id">Credential id</label>
+        <input id="cred-id" name="credential_id" class="mono" readonly spellcheck="false" autocapitalize="none" aria-describedby="cred-id-hint">
+        <p class="hint" id="cred-id-hint">Assigned by this page. It never changes.</p>
+      </div>
+
+      <div class="field" id="cred-label-field">
+        <label for="cred-label">Label <span class="optional">optional</span></label>
+        <input id="cred-label" name="label" autocomplete="off" placeholder="e.g. acme org, rotates in March" aria-describedby="cred-label-hint cred-label-error">
+        <p class="hint" id="cred-label-hint">Up to 100 characters, such as the GitHub owner a token covers. It decides nothing.</p>
+        <p class="field-error" id="cred-label-error" aria-live="polite"></p>
+      </div>
+
+      <!-- A preset with host templates, such as AWS: the form fills them from these fields. -->
+      <div id="template-fields" hidden>
+        <div class="field">
+          <label for="cred-regions">Regions</label>
+          <input id="cred-regions" name="regions" class="mono" spellcheck="false" autocapitalize="none" autocorrect="off" autocomplete="off" placeholder="e.g. us-east-1 eu-west-1" aria-describedby="cred-regions-hint cred-regions-error">
+          <p class="hint" id="cred-regions-hint">The AWS regions the agent calls, separated by spaces. Each region adds its host of every service below.</p>
+          <p class="field-error" id="cred-regions-error" aria-live="polite"></p>
+        </div>
+        <fieldset id="cred-services">
+          <legend>Services</legend>
+          <div id="cred-services-list" class="checks"></div>
+          <p class="hint">The AWS gate classifies every call to these services; untick one the agent never calls.</p>
+          <p class="field-error" id="cred-services-error" aria-live="polite"></p>
+        </fieldset>
+        <details class="more" id="buckets-details">
+          <summary>Clients that address buckets by host <span class="optional">optional</span></summary>
+          <div class="field">
+            <label for="cred-buckets">Bucket names</label>
+            <input id="cred-buckets" name="buckets" class="mono" spellcheck="false" autocapitalize="none" autocorrect="off" autocomplete="off" placeholder="e.g. my-bucket" aria-describedby="cred-buckets-hint cred-buckets-error">
+            <p class="hint" id="cred-buckets-hint">Only for a client that ignores the path style scro setup aws writes to <code>~/.aws/config</code>. With path style, each region's S3 host reaches every bucket there. A name here adds the bucket's own host in each region. Separate names with spaces.</p>
+            <p class="field-error" id="cred-buckets-error" aria-live="polite"></p>
+          </div>
+        </details>
+      </div>
+
+      <div class="field" id="cred-secret-field">
+        <label for="cred-secret">Secret</label>
+        <div class="secret-wrap">
+          <input id="cred-secret" name="secret" type="password" required autocomplete="off" spellcheck="false" aria-describedby="cred-secret-hint cred-secret-page cred-secret-error">
+        </div>
+        <p class="hint" id="cred-secret-hint">The token or API key. This device seals it before upload.</p>
+        <p class="hint" id="cred-secret-page" hidden></p>
+        <p class="field-error" id="cred-secret-error" aria-live="polite"></p>
+      </div>
+
+      <!-- Google Cloud: the Google root, a JSON file, sealed as it is. -->
+      <div class="field" id="google-root-fields" hidden>
+        <label for="cred-google-root">Google credential file</label>
+        <textarea id="cred-google-root" name="google_root" rows="5" class="mono" spellcheck="false" autocapitalize="none" autocorrect="off" placeholder="{&quot;type&quot;: &quot;authorized_user&quot;, …}" aria-describedby="cred-google-root-kind cred-google-root-error cred-google-root-page"></textarea>
+        <p class="hint" id="cred-google-root-kind" aria-live="polite"></p>
+        <p class="field-error" id="cred-google-root-error" aria-live="polite"></p>
+        <label class="button secondary small file-button" for="cred-google-root-file">Pick the file</label>
+        <input type="file" id="cred-google-root-file" class="sr-only" accept=".json,application/json">
+        <p class="hint" id="cred-google-root-page" hidden></p>
+      </div>
+
+      <!-- Google Cloud: Vertex AI locations beside the global host, which is always on. -->
+      <div class="field" id="location-fields" hidden>
+        <label for="cred-locations">Vertex AI locations <span class="optional">optional</span></label>
+        <input id="cred-locations" name="locations" class="mono" spellcheck="false" autocapitalize="none" autocorrect="off" autocomplete="off" placeholder="e.g. us-central1 europe-west4" aria-describedby="cred-locations-hint cred-locations-error">
+        <p class="hint" id="cred-locations-hint">The global host is always on.</p>
+        <p class="field-error" id="cred-locations-error" aria-live="polite"></p>
+      </div>
+
+      <!-- AWS: the key pair's two parts, joined with ":" before sealing. -->
+      <div id="key-pair-fields" hidden>
+        <div class="field">
+          <label for="cred-key-id">Access key ID</label>
+          <div class="secret-wrap">
+            <input id="cred-key-id" name="key_id" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="cred-key-id-hint cred-key-id-error">
+          </div>
+          <p class="hint" id="cred-key-id-hint">A long-term access key ID, which starts <code>AKIA</code>.</p>
+          <p class="field-error" id="cred-key-id-error" aria-live="polite"></p>
+        </div>
+        <div class="field">
+          <label for="cred-secret-key">Secret access key</label>
+          <div class="secret-wrap">
+            <input id="cred-secret-key" name="secret_key" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="cred-secret-key-hint cred-key-pair-page cred-secret-key-error">
+          </div>
+          <p class="hint" id="cred-secret-key-hint">This device joins the two and seals them with the vault key before upload; the proxy process stores only the sealed form.</p>
+          <p class="hint" id="cred-key-pair-page" hidden></p>
+          <p class="field-error" id="cred-secret-key-error" aria-live="polite"></p>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="cred-env">Placeholder names <span class="optional">optional</span></label>
+        <input id="cred-env" name="env" class="mono" spellcheck="false" autocapitalize="none" autocorrect="off" autocomplete="off" placeholder="e.g. OPENAI_API_KEY" aria-describedby="cred-env-hint cred-env-error">
+        <p class="hint" id="cred-env-hint">The variables a CLI or SDK on the machine reads this key from, separated by spaces, at most 8. The setup lines set each to a placeholder; the proxy process attaches the real key.</p>
+        <p class="field-error" id="cred-env-error" aria-live="polite"></p>
+      </div>
+
+      <div class="field">
+        <label for="cred-gate">Gate</label>
+        <div class="control-row">
+          <output id="cred-gate" class="gate-value" aria-describedby="cred-gate-hint">none</output>
+        </div>
+        <p class="hint" id="cred-gate-hint">Set by the preset and signed with the credential.</p>
+        <p class="note" id="cred-gate-unconfigured" hidden></p>
+      </div>
+      <p class="note" id="gate-refused" hidden></p>
+      <details class="help" id="gate-help">
+        <summary>What is a gate?</summary>
+        <div class="help-body" id="gate-help-body">
+          <p>A gate is what the proxy process asks before it attaches a credential to a request. The proxy process sends it the request (method, address, headers and body) and attaches the credential only if the gate answers allow. Otherwise the agent gets a refusal, and the secret is never sent.</p>
+          <p>A credential's gate comes from its preset. Every GitHub credential carries the <span class="mono" translate="no">github</span> gate, which scro's gate process runs. It lets routine GitHub work through and holds risky writes, such as a merge or a push to the default branch, until you approve them with a passkey tap on your phone. No tap on this page stores a GitHub token without it.</p>
+          <p><strong>None</strong> means nobody is asked: every request the credential's allow rules match gets the credential. That suits an API key whose worst case is spend, such as an OpenAI, Anthropic or Gemini key, where the provider's spend limit caps it.</p>
+          <p id="gate-help-configured" hidden></p>
+          <p>How the proxy process, the gate process and the machine fit together, step by step: <a class="dashboard-link" href="https://github.com/dsfaccini/scro/blob/main/proxy/docs/how-it-works.md" target="_blank" rel="noopener noreferrer">How scro works<span class="sr-only"> (opens in a new tab)</span><span class="external" aria-hidden="true">↗</span></a></p>
+        </div>
+      </details>
+
+      <fieldset class="rules-fieldset">
+        <legend>Hosts and rules</legend>
+        <p id="rules-summary" class="rules-summary" aria-live="polite"></p>
+        <details id="rules-details">
+          <summary>Edit hosts and rules</summary>
+          <div class="rules-editor">
+            <p class="hint">One rule per line: the methods (<code>*</code> for any), a space, then host and path. In a path, <code>*</code> is one segment and a final <code>**</code> is everything below.</p>
+            <div class="field">
+              <label for="cred-allow">Allow rules</label>
+              <textarea id="cred-allow" name="allow" rows="4" spellcheck="false" autocapitalize="none" autocorrect="off" placeholder="GET POST api.example.com/v1/**" aria-describedby="cred-allow-hint cred-allow-error"></textarea>
+              <p class="hint" id="cred-allow-hint">Requests that may use the credential.</p>
+              <p class="field-error" id="cred-allow-error" aria-live="polite"></p>
+            </div>
+            <div class="field">
+              <label for="cred-ask">Ask rules <span class="optional">optional</span></label>
+              <textarea id="cred-ask" name="ask" rows="2" spellcheck="false" autocapitalize="none" autocorrect="off" placeholder="DELETE api.example.com/v1/servers/*" aria-describedby="cred-ask-hint cred-ask-error"></textarea>
+              <p class="hint" id="cred-ask-hint">Requests that wait for your passkey approval before going out.</p>
+              <p class="field-error" id="cred-ask-error" aria-live="polite"></p>
+            </div>
+            <div class="field">
+              <label for="cred-deny">Deny rules <span class="optional">optional</span></label>
+              <textarea id="cred-deny" name="deny" rows="4" spellcheck="false" autocapitalize="none" autocorrect="off" placeholder="* api.example.com/v1/keys/**" aria-describedby="cred-deny-hint cred-deny-error"></textarea>
+              <p class="hint" id="cred-deny-hint">Requests that never get it, even when an allow rule matches.</p>
+              <p class="field-error" id="cred-deny-error" aria-live="polite"></p>
+            </div>
+            <div class="field">
+              <label for="cred-inject">How the secret is sent</label>
+              <textarea id="cred-inject" name="inject" rows="2" spellcheck="false" autocapitalize="none" autocorrect="off" placeholder="api.example.com bearer" aria-describedby="cred-inject-hint cred-inject-error"></textarea>
+              <p class="hint" id="cred-inject-hint">One host per line, then <code>bearer</code>, <code>token</code>, <code>basic</code> plus a user name, or <code>header</code> plus a header name, e.g. <code>api.anthropic.com header x-api-key</code>.</p>
+              <p class="field-error" id="cred-inject-error" aria-live="polite"></p>
+            </div>
+          </div>
+        </details>
+      </fieldset>
+
+      <div class="field">
+        <label for="cred-group">Credential group</label>
+        <div class="control-row">
+          <output id="cred-group" class="gate-value" aria-describedby="cred-group-hint">none</output>
+        </div>
+        <p class="hint" id="cred-group-hint">Set by the gate, which picks one credential of its group per request.</p>
+        <p class="note" id="cred-group-note" hidden></p>
+      </div>
+
+      <fieldset id="cred-agents" hidden>
+        <legend>Machines that use it <span class="optional">optional</span></legend>
+        <div id="cred-agents-list" class="checks"></div>
+        <p id="cred-github-warning" class="banner warn" role="status" hidden></p>
+      </fieldset>
+
+      <div id="cred-choice" hidden></div>
+
+      <p class="two-taps" id="cred-taps"></p>
+      <p class="hint needs-unlock">Storing, replacing or deleting a credential needs an unlocked vault. <a href="#vault" data-close>Unlock</a></p>
+    </div>
+    <footer class="dialog-foot">
+      <p class="busy-note" role="status" hidden>Working…</p>
+      <div class="row">
+        <button type="submit" class="needs-unlock-button">Store credential</button>
+      </div>
+    </footer>
+  </form>
+
+  <!-- The .env import: paste or pick, review, two taps. Nothing of it is saved as a draft. -->
+  <form id="import-form" autocomplete="off" hidden>
+    <div class="dialog-body">
+      <div class="chosen">
+        <p>Import API keys from a .env file.</p>
+        <button type="button" class="link" id="import-back">Choose another</button>
+      </div>
+
+      <div id="import-paste" class="import-step">
+        <p class="dialog-lede">This device reads the file. Nothing is sent before the second passkey tap, and then only sealed keys.</p>
+        <div class="field" id="import-text-field">
+          <label for="import-text">Lines of the .env file</label>
+          <textarea id="import-text" name="text" rows="8" spellcheck="false" autocapitalize="none" autocorrect="off" placeholder="OPENAI_API_KEY=sk-…&#10;export ANTHROPIC_API_KEY=sk-ant-…" aria-describedby="import-text-hint"></textarea>
+          <p class="hint" id="import-text-hint">Paste the text, drop the file here, or pick it below. The review shows names, never values.</p>
+        </div>
+        <div class="import-file-chip" id="import-file-chip" role="status" hidden></div>
+        <div class="field">
+          <label class="button secondary small file-button" for="import-file">Pick a .env file</label>
+          <input type="file" id="import-file" class="sr-only">
+        </div>
+        <p class="hint">Closing this dialog drops the text.</p>
+      </div>
+
+      <div id="import-review" class="import-step" hidden></div>
+      <div id="import-done" class="import-step" tabindex="-1" hidden></div>
+    </div>
+    <footer class="dialog-foot">
+      <p class="busy-note" role="status" hidden>Working…</p>
+      <div class="row">
+        <button type="submit" id="import-submit">Review the keys</button>
+      </div>
+    </footer>
+  </form>
+
+  <!-- The intake (docs/intake.md): scro import on the machine uploads, sealed to a one-time key this page holds; review, then two taps. Nothing of it is saved as a draft. -->
+  <form id="intake-form" autocomplete="off" hidden>
+    <div class="dialog-body">
+      <div class="chosen">
+        <p>Import from a machine with <code translate="no">scro key import</code>.</p>
+        <button type="button" class="link" id="intake-back">Choose another</button>
+      </div>
+
+      <div id="intake-start" class="import-step">
+        <details class="help">
+          <summary>How the intake works</summary>
+          <div class="help-body">
+            <p>On the machine, <code translate="no">scro key import</code> finds the API keys in <code translate="no">.env</code> files, AWS profiles, <code translate="no">gh</code> and other tools' configs. It encrypts them to a one-time key this page makes and uploads them through the proxy process, which cannot read them. You review them here and seal the ones to keep; <code translate="no">scro key import</code> then replaces exactly those with placeholders and leaves the rest on disk.</p>
+          </div>
+        </details>
+        <div id="intake-stale" class="banner warn" hidden></div>
+        <p class="two-taps"><strong>Three passkey taps in all.</strong> One opens the intake and shows a code for <code translate="no">scro key import</code>. Sealing takes two: the first reads the vault key and seals each key, the second approves storing them.</p>
+        <p class="hint">Reloading or closing this page loses the intake.</p>
+        <p class="hint needs-unlock">An intake needs an unlocked vault. <a href="#vault" data-close>Unlock</a></p>
+      </div>
+      <div id="intake-wait" class="import-step" hidden></div>
+      <div id="intake-review" class="import-step" hidden></div>
+      <div id="intake-done" class="import-step" tabindex="-1" hidden></div>
+    </div>
+    <footer class="dialog-foot">
+      <p class="busy-note" role="status" hidden>Working…</p>
+      <div class="row">
+        <button type="submit" id="intake-submit">Open an intake</button>
+        <button type="button" class="secondary" id="intake-cancel" hidden>Cancel the intake</button>
+      </div>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="token-dialog" class="form-dialog" data-presentation="view" aria-labelledby="token-dialog-title">
+  <header class="dialog-head">
+    <h2 id="token-dialog-title">Add a machine</h2>
+  </header>
+  <div class="dialog-error banner danger" role="alert" tabindex="-1" hidden></div>
+  <form id="token-form" autocomplete="off">
+    <div class="dialog-body">
+      <div class="draft-note" id="token-draft-note" role="status" hidden></div>
+      <!-- "New token like this": the stored token the form was prefilled from (C142). -->
+      <p class="note" id="token-again-note" hidden></p>
+      <!-- A mint request from a link (C150): what it proposes. -->
+      <div class="note" id="token-request-note" hidden></div>
+      <div class="field">
+        <label for="token-agent">Machine name</label>
+        <input id="token-agent" name="agent" class="mono" required placeholder="e.g. laptop" spellcheck="false" autocapitalize="none" autocorrect="off" list="token-agent-ids" aria-describedby="token-agent-hint token-agent-error">
+        <!-- The machine names stored tokens carry, as stored, to pick instead of retyping (C489). -->
+        <datalist id="token-agent-ids"></datalist>
+        <p class="hint" id="token-agent-hint">Approvals show it, so you know which machine asks.</p>
+        <p class="field-error" id="token-agent-error" aria-live="polite"></p>
+      </div>
+      <div class="field">
+        <label for="token-label">Label <span class="optional">optional</span></label>
+        <input id="token-label" name="label" autocomplete="off" placeholder="e.g. Work laptop" aria-describedby="token-label-hint token-label-error">
+        <p class="hint" id="token-label-hint">Shown on this page only.</p>
+        <p class="field-error" id="token-label-error" aria-live="polite"></p>
+      </div>
+      <fieldset>
+        <legend>Credentials it may use</legend>
+        <div id="token-credentials" class="checks"></div>
+        <p class="hint no-credentials">No credentials: scro key import and blind tunnels only.</p>
+      </fieldset>
+      <div class="field">
+        <label for="token-ttl">Lifetime</label>
+        <select name="ttl" id="token-ttl" aria-describedby="token-ttl-ends token-ttl-remembered token-ttl-hint"></select>
+        <p class="hint" id="token-ttl-remembered" hidden>Last used for these credentials</p>
+        <p class="hint" id="token-ttl-hint">It works only while the vault is unlocked.</p>
+      </div>
+      <!-- Expiry alerts (C179): a day before for a lifetime of 3 days or more, until the person ticks one. -->
+      <fieldset id="token-alerts">
+        <legend>Alerts before it expires</legend>
+        <div class="row check-row" id="token-alert-choices"></div>
+        <p class="hint">Each one notifies your devices, with a link to renew it.</p>
+      </fieldset>
+      <fieldset class="choices" id="token-where">
+        <legend>Where it works from</legend>
+        <label class="check choice">
+          <input type="radio" name="cidr_mode" value="first-use" checked aria-describedby="token-first-use-hint">
+          <span class="choice-text">
+            <span class="choice-title">The address of its first use</span>
+            <span class="hint" id="token-first-use-hint">Its first connection binds it to that machine's address, or an IPv6 address's /64.</span>
+          </span>
+        </label>
+        <label class="check choice">
+          <input type="radio" name="cidr_mode" value="cidrs" aria-describedby="token-cidrs-mode-hint">
+          <span class="choice-text">
+            <span class="choice-title">These source CIDRs</span>
+            <span class="hint" id="token-cidrs-mode-hint">The addresses you name below, from the first connection on.</span>
+          </span>
+        </label>
+      </fieldset>
+      <div class="field" id="token-cidrs-field" hidden>
+        <div class="title-row field-label-row">
+          <label for="token-cidrs">Source CIDRs</label>
+          <details class="about"><summary aria-label="About source CIDRs"><svg class="about-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></summary><div class="about-body">
+            <p id="token-cidrs-hint">One per line, such as the machine's public addresses; <code>/32</code> is one IPv4 address.</p>
+            <p>The address is the one the proxy process sees the machine connect from. A choice below replaces the field.</p>
+          </div></details>
+        </div>
+        <textarea id="token-cidrs" name="cidrs" class="mono" rows="2" spellcheck="false" autocapitalize="none" autocorrect="off" placeholder="e.g. 203.0.113.7/32" aria-describedby="token-cidrs-proposed cidr-warning token-cidrs-error"></textarea>
+        <div class="cidr-picks" id="cidr-choices" role="group" aria-label="Common source CIDR choices"></div>
+        <p class="hint warn-text" id="token-cidrs-proposed" hidden>The request proposes it as the machine's own address. Check it first.</p>
+        <p class="field-error" id="token-cidrs-error" aria-live="polite"></p>
+        <p id="cidr-warning" class="danger-text" hidden>Unbound: a copy of this token works from any address.</p>
+      </div>
+      <div class="field">
+        <label for="token-host">Proxy host for the proxy URL</label>
+        <input id="token-host" name="host" class="mono" required spellcheck="false" autocapitalize="none" autocorrect="off" aria-describedby="token-host-hint token-host-error">
+        <p class="hint" id="token-host-hint">How the machine reaches this proxy process, on port <span id="token-host-port">8080</span>. Only the setup lines use it.</p>
+        <p class="field-error" id="token-host-error" aria-live="polite"></p>
+      </div>
+      <!-- "New token like this": what happens to the token the form was prefilled from, a plain choice before any tap (C176). -->
+      <fieldset class="choices" id="token-again-old" hidden disabled>
+        <legend>The old token</legend>
+        <p class="hint" id="token-again-old-hint"></p>
+        <label class="check choice">
+          <input type="radio" name="again_old" value="revoke" required aria-describedby="token-again-revoke-hint">
+          <span class="choice-text">
+            <span class="choice-title">Revoke it with the same tap</span>
+            <span class="hint" id="token-again-revoke-hint">From then on the machine needs the new token.</span>
+          </span>
+        </label>
+        <label class="check choice">
+          <input type="radio" name="again_old" value="keep" required aria-describedby="token-again-keep-hint">
+          <span class="choice-text">
+            <span class="choice-title">Keep it</span>
+            <span class="hint" id="token-again-keep-hint">Both work, under the same machine name, until you revoke the old one from its row.</span>
+          </span>
+        </label>
+      </fieldset>
+      <p class="hint needs-unlock">Adding a machine needs an unlocked vault. <a href="#vault" data-close>Unlock</a></p>
+    </div>
+    <footer class="dialog-foot">
+      <p class="busy-note" role="status" hidden>Working…</p>
+      <div class="row">
+        <button type="submit" class="needs-unlock-button">Add machine</button>
+      </div>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="edit-token-dialog" class="form-dialog" data-presentation="view" aria-labelledby="edit-token-dialog-title">
+  <header class="dialog-head">
+    <h2 id="edit-token-dialog-title">Edit credentials</h2>
+  </header>
+  <div class="dialog-error banner danger" role="alert" tabindex="-1" hidden></div>
+  <form id="edit-token-form" autocomplete="off">
+    <div class="dialog-body">
+      <div class="draft-note" id="edit-token-draft-note" role="status" hidden></div>
+      <p class="dialog-lede" id="edit-token-lede"></p>
+      <fieldset>
+        <legend>Credentials it may use</legend>
+        <div id="edit-token-credentials" class="checks"></div>
+        <p class="hint no-credentials">No credentials: scro key import and blind tunnels only.</p>
+      </fieldset>
+      <p class="hint" id="edit-token-gone" hidden></p>
+      <p class="hint">The token keeps its secret, source CIDRs and expiry. After the change, the page shows the setup command for the new lines.</p>
+      <p class="hint needs-unlock">Changing a machine needs an unlocked vault. <a href="#vault" data-close>Unlock</a></p>
+    </div>
+    <footer class="dialog-foot">
+      <p class="busy-note" role="status" hidden>Working…</p>
+      <div class="row">
+        <button type="submit" class="needs-unlock-button">Save credentials</button>
+      </div>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="alerts-dialog" class="form-dialog" data-presentation="view" aria-labelledby="alerts-dialog-title">
+  <header class="dialog-head">
+    <h2 id="alerts-dialog-title">Expiry alerts</h2>
+  </header>
+  <div class="dialog-error banner danger" role="alert" tabindex="-1" hidden></div>
+  <form id="alerts-form" autocomplete="off">
+    <div class="dialog-body">
+      <div class="draft-note" id="alerts-draft-note" role="status" hidden></div>
+      <fieldset>
+        <legend>Alerts before it expires</legend>
+        <div class="row check-row" id="alerts-choices"></div>
+        <p class="hint">Each one notifies your devices, with a link to renew it. None ticked turns them off.</p>
+        <p class="field-error" id="alerts-field-error" aria-live="polite"></p>
+      </fieldset>
+      <p class="hint needs-unlock">Changing a machine needs an unlocked vault. <a href="#vault" data-close>Unlock</a></p>
+    </div>
+    <footer class="dialog-foot">
+      <p class="busy-note" role="status" hidden>Working…</p>
+      <div class="row">
+        <button type="submit" class="needs-unlock-button">Save alerts</button>
+      </div>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="renew-dial" class="dial" aria-labelledby="renew-dial-label"></dialog>
+
+<dialog id="renew-dialog" class="form-dialog" data-presentation="sheet" aria-labelledby="renew-dialog-title">
+  <header class="dialog-head">
+    <h2 id="renew-dialog-title">Renew</h2>
+  </header>
+  <div class="dialog-error banner danger" role="alert" tabindex="-1" hidden></div>
+  <form id="renew-form" autocomplete="off">
+    <div class="dialog-body">
+      <div class="field"><select id="renew-ttl" hidden></select></div>
+    </div>
+    <footer class="dialog-foot">
+      <p class="busy-note" role="status" hidden>Working…</p>
+      <div class="row">
+        <button type="submit" class="needs-unlock-button">Renew</button>
+      </div>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="block-dialog" class="form-dialog" data-presentation="sheet" aria-labelledby="block-dialog-title">
+  <header class="dialog-head">
+    <h2 id="block-dialog-title">Block</h2>
+  </header>
+  <div class="dialog-error banner danger" role="alert" tabindex="-1" hidden></div>
+  <form id="block-form" autocomplete="off">
+    <div class="dialog-body">
+      <p class="hint" id="block-what">No key works on it for an hour.</p>
+      <fieldset class="choices" id="block-targets" hidden><legend>What to block</legend><div id="block-choices"></div></fieldset>
+    </div>
+    <footer class="dialog-foot">
+      <p class="busy-note" role="status" hidden>Working…</p>
+      <div class="row">
+        <button type="submit" id="block-submit" class="warn-button">Block for 1 h</button>
+      </div>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="label-dialog" class="form-dialog" data-presentation="sheet" aria-labelledby="label-dialog-title">
+  <header class="dialog-head">
+    <h2 id="label-dialog-title">Label</h2>
+  </header>
+  <div class="dialog-error banner danger" role="alert" tabindex="-1" hidden></div>
+  <form id="label-form" autocomplete="off">
+    <div class="dialog-body">
+      <div class="draft-note" id="label-draft-note" role="status" hidden></div>
+      <div class="field">
+        <label for="label-field">Label</label>
+        <input id="label-field" name="label" autocomplete="off" placeholder="e.g. Work laptop" aria-describedby="label-field-hint label-field-error">
+        <p class="hint" id="label-field-hint">Up to 100 characters, shown on this page only. Empty clears it.</p>
+        <p class="field-error" id="label-field-error" aria-live="polite"></p>
+      </div>
+      <p class="hint needs-unlock">Changing a label needs an unlocked vault. <a href="#vault" data-close>Unlock</a></p>
+    </div>
+    <footer class="dialog-foot">
+      <p class="busy-note" role="status" hidden>Working…</p>
+      <div class="row">
+        <button type="submit" class="needs-unlock-button">Save label</button>
+      </div>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="rules-dialog" class="form-dialog" data-presentation="view" aria-labelledby="rules-dialog-title">
+  <header class="dialog-head">
+    <h2 id="rules-dialog-title">Rules</h2>
+  </header>
+  <div class="dialog-error banner danger" role="alert" tabindex="-1" hidden></div>
+  <form id="rules-form" autocomplete="off">
+    <div class="dialog-body">
+      <div class="draft-note" id="rules-draft-note" role="status" hidden></div>
+      <p id="rules-lede"></p>
+      <p class="hint">One rule per line: the methods (<code>*</code> for any), a space, then host and path. In a path, <code>*</code> is one segment and a final <code>**</code> is everything below.</p>
+      <div class="field">
+        <label for="rules-allow">Allow rules</label>
+        <textarea id="rules-allow" name="allow" rows="4" spellcheck="false" autocapitalize="none" autocorrect="off" aria-describedby="rules-allow-hint rules-allow-error"></textarea>
+        <p class="hint" id="rules-allow-hint">Requests that may use the credential.</p>
+        <p class="field-error" id="rules-allow-error" aria-live="polite"></p>
+      </div>
+      <div class="field">
+        <label for="rules-ask">Ask rules <span class="optional">optional</span></label>
+        <textarea id="rules-ask" name="ask" rows="3" spellcheck="false" autocapitalize="none" autocorrect="off" aria-describedby="rules-ask-hint rules-ask-error"></textarea>
+        <p class="hint" id="rules-ask-hint">Requests that wait for your passkey approval before going out. Deny rules win over ask rules.</p>
+        <p class="field-error" id="rules-ask-error" aria-live="polite"></p>
+      </div>
+      <div class="field">
+        <label for="rules-deny">Deny rules <span class="optional">optional</span></label>
+        <textarea id="rules-deny" name="deny" rows="6" spellcheck="false" autocapitalize="none" autocorrect="off" aria-describedby="rules-deny-hint rules-deny-error"></textarea>
+        <p class="hint" id="rules-deny-hint">Requests that never get it, even when an allow rule matches.</p>
+        <p class="field-error" id="rules-deny-error" aria-live="polite"></p>
+      </div>
+      <div class="field">
+        <label for="rules-inject">How the secret is sent</label>
+        <textarea id="rules-inject" name="inject" rows="2" spellcheck="false" autocapitalize="none" autocorrect="off" aria-describedby="rules-inject-hint rules-inject-error"></textarea>
+        <p class="hint" id="rules-inject-hint">One host per line, then <code>bearer</code>, <code>token</code>, <code>basic</code> plus a user name, or <code>header</code> plus a header name.</p>
+        <p class="field-error" id="rules-inject-error" aria-live="polite"></p>
+      </div>
+      <p class="hint needs-unlock">Changing a credential needs an unlocked vault. <a href="#vault" data-close>Unlock</a></p>
+    </div>
+    <footer class="dialog-foot">
+      <p class="busy-note" role="status" hidden>Working…</p>
+      <div class="row">
+        <button type="submit" class="needs-unlock-button">Save rules</button>
+      </div>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="env-dialog" class="form-dialog" data-presentation="view" aria-labelledby="env-dialog-title">
+  <header class="dialog-head">
+    <h2 id="env-dialog-title">Placeholder names</h2>
+  </header>
+  <div class="dialog-error banner danger" role="alert" tabindex="-1" hidden></div>
+  <form id="env-form" autocomplete="off">
+    <div class="dialog-body">
+      <div class="draft-note" id="env-draft-note" role="status" hidden></div>
+      <p id="env-lede"></p>
+      <div class="field">
+        <label for="env-names">Placeholder names</label>
+        <input id="env-names" name="env" spellcheck="false" autocapitalize="none" autocorrect="off" aria-describedby="env-names-hint env-field-error">
+        <p class="hint" id="env-names-hint">The names the CLI or SDK reads its key from, such as <code>OPENAI_API_KEY</code>, with spaces between them. Empty for none.</p>
+        <p class="field-error" id="env-field-error" aria-live="polite"></p>
+      </div>
+      <p class="hint needs-unlock">Changing a credential needs an unlocked vault. <a href="#vault" data-close>Unlock</a></p>
+    </div>
+    <footer class="dialog-foot">
+      <p class="busy-note" role="status" hidden>Working…</p>
+      <div class="row">
+        <button type="submit" class="needs-unlock-button">Save names</button>
+      </div>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="agents-dialog" class="form-dialog" data-presentation="view" aria-labelledby="agents-dialog-title">
+  <header class="dialog-head">
+    <h2 id="agents-dialog-title">Machines that use it</h2>
+  </header>
+  <div class="dialog-error banner danger" role="alert" tabindex="-1" hidden></div>
+  <form id="agents-form" autocomplete="off">
+    <div class="dialog-body">
+      <div class="draft-note" id="agents-draft-note" role="status" hidden></div>
+      <fieldset aria-labelledby="agents-dialog-title">
+        <div id="agents-list" class="checks"></div>
+        <button type="button" id="agents-mint" hidden>Add a machine</button>
+        <p id="agents-github-warning" class="banner warn" role="status" hidden></p>
+      </fieldset>
+      <p class="hint" id="agents-trusts" hidden></p>
+      <p class="hint needs-unlock">Changing a credential needs an unlocked vault. <a href="#vault" data-close>Unlock</a></p>
+    </div>
+    <footer class="dialog-foot">
+      <p class="busy-note" role="status" hidden>Working…</p>
+      <div class="row">
+        <button type="submit" class="needs-unlock-button">Save machines</button>
+      </div>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="cidrs-dialog" class="form-dialog" data-presentation="view" aria-labelledby="cidrs-dialog-title">
+  <header class="dialog-head">
+    <h2 id="cidrs-dialog-title">Source CIDRs</h2>
+  </header>
+  <div class="dialog-error banner danger" role="alert" tabindex="-1" hidden></div>
+  <form id="cidrs-form" autocomplete="off">
+    <div class="dialog-body">
+      <div class="draft-note" id="cidrs-draft-note" role="status" hidden></div>
+      <fieldset class="choices" id="cidrs-where">
+        <legend>Where it works from</legend>
+        <label class="check choice">
+          <input type="radio" name="cidr_mode" value="first-use" aria-describedby="cidrs-first-use-hint">
+          <span class="choice-text">
+            <span class="choice-title">The address of its next use</span>
+            <span class="hint" id="cidrs-first-use-hint">The next connection with this token binds it again, to that machine's address. Until then it works nowhere, and while the vault is locked it waits.</span>
+          </span>
+        </label>
+        <label class="check choice">
+          <input type="radio" name="cidr_mode" value="cidrs" checked>
+          <span class="choice-text"><span class="choice-title">These source CIDRs</span></span>
+        </label>
+      </fieldset>
+      <div class="field" id="cidrs-field-box">
+        <div class="title-row field-label-row">
+          <label for="cidrs-field">Source CIDRs</label>
+          <details class="about"><summary aria-label="About source CIDRs"><svg class="about-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></summary><div class="about-body">
+            <p id="cidrs-field-hint">One per line: the addresses the token works from, from the next request on.</p>
+            <p>The address is the one the proxy process sees the machine connect from. A choice below replaces the field.</p>
+          </div></details>
+        </div>
+        <textarea id="cidrs-field" name="cidrs" class="mono" rows="3" spellcheck="false" autocapitalize="none" autocorrect="off" aria-describedby="cidrs-warning cidrs-field-error"></textarea>
+        <div class="cidr-picks" id="cidrs-choices" role="group" aria-label="Common source CIDR choices"></div>
+        <p class="field-error" id="cidrs-field-error" aria-live="polite"></p>
+        <p id="cidrs-warning" class="danger-text" hidden>Unbound: a copy of this token works from any address.</p>
+      </div>
+      <p class="hint">The token keeps its secret, credentials and expiry, so the machine keeps its proxy line.</p>
+      <p class="hint needs-unlock">Changing a machine needs an unlocked vault. <a href="#vault" data-close>Unlock</a></p>
+    </div>
+    <footer class="dialog-foot">
+      <p class="busy-note" role="status" hidden>Working…</p>
+      <div class="row">
+        <button type="submit" class="needs-unlock-button">Save source CIDRs</button>
+      </div>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="folder-dialog" class="form-dialog" data-presentation="view" aria-labelledby="folder-dialog-title">
+  <header class="dialog-head">
+    <h2 id="folder-dialog-title">Move credentials to a folder</h2>
+  </header>
+  <div class="dialog-error banner danger" role="alert" tabindex="-1" hidden></div>
+  <form id="folder-form" autocomplete="off">
+    <div class="dialog-body">
+      <div class="draft-note" id="folder-draft-note" role="status" hidden></div>
+      <fieldset class="choices" id="folder-destination">
+        <legend>Move to</legend>
+        <div id="folder-choices"></div>
+        <div class="field" id="folder-name-field" hidden>
+          <label for="folder-field" id="folder-field-label">New folder's name</label>
+          <input id="folder-field" name="folder" autocomplete="off" aria-describedby="folder-field-error">
+          <p class="field-error" id="folder-field-error" aria-live="polite"></p>
+        </div>
+      </fieldset>
+      <button type="button" class="link" id="folder-more" hidden>Pick more credentials</button>
+      <fieldset id="folder-pick">
+        <legend>Credentials to move</legend>
+        <div id="folder-credentials" class="checks"></div>
+        <p class="field-error" id="folder-pick-error" aria-live="polite"></p>
+      </fieldset>
+      <p class="hint needs-unlock">Moving credentials needs an unlocked vault. <a href="#vault" data-close>Unlock</a></p>
+    </div>
+    <footer class="dialog-foot">
+      <p class="busy-note" role="status" hidden>Working…</p>
+      <div class="row">
+        <button type="submit" id="folder-submit">Move</button>
+      </div>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="setup-dialog" class="form-dialog" data-presentation="view" aria-labelledby="setup-dialog-title">
+  <header class="dialog-head">
+    <h2 id="setup-dialog-title">Setup lines</h2>
+  </header>
+  <div class="dialog-error banner danger" role="alert" tabindex="-1" hidden></div>
+  <div class="dialog-body" id="setup-dialog-body"></div>
+  <footer class="dialog-foot">
+    <div class="row" id="setup-dialog-actions"></div>
+  </footer>
+</dialog>
+
+<dialog id="app-dialog" class="form-dialog" data-presentation="sheet" aria-labelledby="app-dialog-title">
+  <header class="dialog-head">
+    <h2 id="app-dialog-title">Add the scro app</h2>
+  </header>
+  <div class="dialog-body">
+    <p>On your iPhone, open the link. On another device, scan the code with the iPhone's camera.</p>
+    <p><a id="app-pair-link" class="button" href="#">Open the scro app</a></p>
+    <svg id="app-pair-qr" class="qr" role="img" aria-label="QR code of the scro app link"><path id="app-pair-qr-path"/></svg>
+    <p class="meta mono pair-url" id="app-pair-url" translate="no"></p>
+    <ol class="steps">
+      <li>The app offers its passkey to this vault and shows an 8-digit code.</li>
+      <li>The offer appears under the passkey list. Add it only if its code matches the one in the app.</li>
+      <li>Adding takes two passkey taps here: one reads the vault key and seals it to the app, one approves the app's passkey.</li>
+    </ol>
+    <p class="hint needs-unlock">Adding a passkey needs an unlocked vault. <a href="#vault" data-close>Unlock</a></p>
+  </div>
+  <footer class="dialog-foot">
+    <div class="row">
+      <button type="button" data-close>Done</button>
+    </div>
+  </footer>
+</dialog>
+
+<dialog id="jwt-trust-dialog" class="form-dialog" data-presentation="view" aria-labelledby="jwt-trust-dialog-title">
+  <header class="dialog-head">
+    <h2 id="jwt-trust-dialog-title">Add a cloud job</h2>
+  </header>
+  <div class="dialog-error banner danger" role="alert" tabindex="-1" hidden></div>
+  <form id="jwt-trust-form" autocomplete="off">
+    <div class="dialog-body">
+      <div class="field">
+        <label for="jwt-trust-preset">Preset</label>
+        <select id="jwt-trust-preset" name="preset">
+          <option value="github-actions">GitHub Actions</option>
+          <option value="wag">Anthropic Managed Agents (WAG)</option>
+          <option value="claude-tag">Anthropic Claude Tag</option>
+          <option value="oidc">Custom OIDC / WAG</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="jwt-trust-id">Job name</label>
+        <input id="jwt-trust-id" name="id" class="mono" required maxlength="64" placeholder="e.g. web-deploy" spellcheck="false" autocapitalize="none">
+      </div>
+      <div class="field">
+        <label for="jwt-trust-agent">Name in approvals</label>
+        <input id="jwt-trust-agent" name="agent_id" class="mono" required maxlength="64" placeholder="e.g. ci" spellcheck="false" autocapitalize="none">
+      </div>
+      <div class="field">
+        <label for="jwt-trust-label">Label (optional)</label>
+        <input id="jwt-trust-label" name="label" maxlength="128" placeholder="e.g. Managed Agents prod">
+      </div>
+      <div class="field">
+        <label for="jwt-trust-issuer">Issuer URL</label>
+        <input id="jwt-trust-issuer" name="issuer" class="mono" required placeholder="OIDC or WAG issuer URL" spellcheck="false" autocapitalize="none">
+      </div>
+      <div class="field">
+        <label for="jwt-trust-jwks">JWKS URL (optional)</label>
+        <input id="jwt-trust-jwks" name="jwks_uri" class="mono" placeholder="Leave blank for OIDC discovery" spellcheck="false" autocapitalize="none">
+      </div>
+      <div class="field">
+        <label for="jwt-trust-algs">Algorithms</label>
+        <input id="jwt-trust-algs" name="algorithms" class="mono" required value="RS256" placeholder="RS256, ES256, EdDSA" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="jwt-trust-typ">Required typ header (optional)</label>
+        <input id="jwt-trust-typ" name="require_typ" class="mono" placeholder="e.g. oauth-wag+jwt" spellcheck="false" autocapitalize="none">
+      </div>
+      <div class="field">
+        <label for="jwt-trust-claims">Pinned claims (key=value, one per line)</label>
+        <textarea id="jwt-trust-claims" name="claims" class="mono" rows="3" placeholder="tenant=org_123" spellcheck="false" autocapitalize="none"></textarea>
+        <p class="hint">Pin at least one exact claim, or set a subject prefix.</p>
+      </div>
+      <div class="field">
+        <label for="jwt-trust-sub-prefix">Subject prefix (optional)</label>
+        <input id="jwt-trust-sub-prefix" name="sub_prefix" class="mono" placeholder="e.g. repo:octo/app:" spellcheck="false" autocapitalize="none">
+      </div>
+      <div class="field">
+        <label for="jwt-trust-control-sub">Control subject for connection check (optional)</label>
+        <input id="jwt-trust-control-sub" name="control_sub" class="mono" placeholder="e.g. control-probe" spellcheck="false" autocapitalize="none">
+      </div>
+      <div class="field">
+        <label for="jwt-trust-ttl">Ephemeral token lifetime (seconds)</label>
+        <input id="jwt-trust-ttl" name="ttl_s" type="number" min="60" max="3600" required value="900">
+      </div>
+      <label class="check"><input type="checkbox" id="jwt-trust-jti" name="require_jti"> Require single-use jti (replay cache)</label>
+      <fieldset class="field">
+        <legend>Credentials</legend>
+        <div id="jwt-trust-credentials" class="checks"></div>
+      </fieldset>
+      <p class="hint needs-unlock">Adding or changing a cloud job needs an unlocked vault and a passkey that unlocks. <a href="#vault" data-close>Unlock</a></p>
+    </div>
+    <footer class="dialog-foot">
+      <p class="busy-note" role="status" hidden>Working…</p>
+      <div class="row">
+        <button type="submit" class="needs-unlock-button">Save cloud job</button>
+      </div>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="passkey-dialog" class="form-dialog" data-presentation="view" aria-labelledby="passkey-dialog-title">
+  <header class="dialog-head">
+    <h2 id="passkey-dialog-title">Add a passkey</h2>
+  </header>
+  <div class="dialog-error banner danger" role="alert" tabindex="-1" hidden></div>
+  <form id="passkey-form" autocomplete="off">
+    <div class="dialog-body">
+      <div class="draft-note" id="passkey-draft-note" role="status" hidden></div>
+      <div class="field">
+        <label for="passkey-name">Name</label>
+        <input id="passkey-name" name="passkey_name" required maxlength="64" placeholder="e.g. security-key" aria-describedby="passkey-name-error">
+        <p class="field-error" id="passkey-name-error" aria-live="polite"></p>
+      </div>
+      <fieldset class="choices">
+        <legend>What it can do</legend>
+        <label class="check choice">
+          <input type="radio" name="passkey_kind" value="unlocks" checked aria-describedby="passkey-kind-unlocks-hint">
+          <span class="choice-text">
+            <span class="choice-title">Unlock and approve</span>
+            <span class="hint" id="passkey-kind-unlocks-hint">Opens the vault and approves every change, adding and removing passkeys included.</span>
+          </span>
+        </label>
+        <label class="check choice">
+          <input type="radio" name="passkey_kind" value="approves only" aria-describedby="passkey-kind-approves-hint">
+          <span class="choice-text">
+            <span class="choice-title">Approve only</span>
+            <span class="hint" id="passkey-kind-approves-hint">Approves requests, revokes machines and locks the vault. Never opens the vault, adds a machine, stores a credential, or adds or removes passkeys.</span>
+          </span>
+        </label>
+      </fieldset>
+      <details class="help" id="passkey-kind-help">
+        <summary>Which one should I pick?</summary>
+        <div class="help-body">
+          <p>A passkey that <strong>unlocks</strong> holds the vault key, wrapped so that only that passkey can unwrap it. Every unlock needs one, and so does adding or renewing a machine, changing its credentials or addresses, storing a credential or changing its rules, and adding or removing a passkey. Keep at least two that unlock, on different devices: if you lose every one, the stored credentials are lost with them.</p>
+          <p>A passkey that <strong>approves only</strong> holds no copy of the vault key. It approves requests and changes that widen nothing, such as revoking a machine, editing a label or locking the vault. It can never unlock the vault, and nothing it signs gives an agent more: no machine, credential or rule, and no passkey. So a lost one opens nothing and grants nothing.</p>
+          <p>Pick approve only for a device you approve from but do not want to open the vault, such as a work laptop, or for a security key without the PRF extension, which cannot unlock.</p>
+        </div>
+      </details>
+      <p class="hint" id="passkey-taps-hint">4–5 taps to submit. 2 with a passkey that already unlocks the vault, and 2–3 with the new passkey.</p>
+      <ol class="steps" id="passkey-taps">
+        <li>An existing passkey that unlocks reads the vault key on this device.</li>
+        <li>The new passkey is created, on this device or a security key.</li>
+        <li>The new passkey proves you hold it.</li>
+        <li>An existing passkey that unlocks approves adding it.</li>
+      </ol>
+      <p class="hint needs-unlock">Adding or removing a passkey needs an unlocked vault. <a href="#vault" data-close>Unlock</a></p>
+    </div>
+    <footer class="dialog-foot">
+      <p class="busy-note" role="status" hidden>Working…</p>
+      <div class="row">
+        <button type="submit" class="needs-unlock-button">Add passkey</button>
+      </div>
+    </footer>
+  </form>
+</dialog>
+
+<!-- A row's details, opened by a tap on the row. -->
+<dialog id="info-dialog" class="form-dialog" data-presentation="view" aria-labelledby="info-dialog-title">
+  <header class="dialog-head">
+    <h2 id="info-dialog-title"></h2>
+  </header>
+  <div class="dialog-body" id="info-dialog-body"></div>
+</dialog>
+
+<dialog id="extend-dialog" class="form-dialog" data-presentation="sheet" aria-labelledby="extend-dialog-title">
+  <header class="dialog-head">
+    <h2 id="extend-dialog-title">Extend the window</h2>
+  </header>
+  <div class="dialog-error banner danger" role="alert" tabindex="-1" hidden></div>
+  <form id="extend-form" autocomplete="off">
+    <div class="dialog-body">
+      <div class="field">
+        <label for="extend-duration">New window, from now</label>
+        <select name="duration" id="extend-duration" aria-describedby="extend-duration-ends extend-hint"></select>
+      </div>
+      <p class="hint" id="extend-hint">Agents' requests go on until then.</p>
+    </div>
+    <footer class="dialog-foot">
+      <p class="busy-note" role="status" hidden>Working…</p>
+      <div class="row">
+        <button type="submit" id="extend-button">Extend</button>
+      </div>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="settings-dialog" data-presentation="sheet" aria-labelledby="settings-dialog-title">
+  <header class="dialog-head">
+    <h2 id="settings-dialog-title">Settings</h2>
+  </header>
+  <div class="dialog-body device-prefs">
+    <div class="field inline">
+      <label for="text-size">Text size</label>
+      <select id="text-size">
+        <option value="small">Small</option>
+        <option value="default" selected>Default</option>
+        <option value="large">Large</option>
+        <option value="larger">Larger</option>
+      </select>
+    </div>
+    <label class="check"><input type="checkbox" id="taps-black"> Black passkey buttons</label>
+  </div>
+</dialog>
+
+<dialog id="tap" aria-labelledby="tap-title" aria-describedby="tap-intro"></dialog>
+
+<!-- The copy icon of a code box and its copied state. -->
+<template id="icon-pencil"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z"/><path d="M13.5 6.5l4 4"/></svg></template>
+<template id="icon-folder"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg></template>
+<template id="icon-trash"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg></template>
+<template id="icon-renew"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M17.5 14.5A7.5 7.5 0 1 1 10 7"/><path d="M10 10.5v4l2.5 1.5"/><path d="M18.5 3v6M15.5 6h6"/></svg></template>
+<template id="icon-block"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path class="lock-body" d="M9.5 20H5a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2h8.5"/><path d="M6 10V7a4 4 0 0 1 8 0v3"/><circle class="lock-clock" cx="17" cy="17" r="5"/><path class="lock-hands" d="M17 14.5v2.5l1.5 1"/></svg></template>
+<template id="icon-check"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></template>
+<template id="icon-close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg></template>
+<template id="icon-lock"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></template>
+<template id="icon-key"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg></template>
+<template id="icon-copy"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg></template>
+<template id="icon-copied"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 6 9 17l-5-5"/></svg></template>
+<template id="icon-eye"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></template>
+<template id="icon-eye-off"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M10.73 5.08A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.4 17.4 0 0 1-3.17 4.28"/><path d="M6.61 6.61A13.5 13.5 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.39-1.61"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><path d="M2 2l20 20"/></svg></template>
+</body>
+</html>

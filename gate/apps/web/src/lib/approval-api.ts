@@ -1,0 +1,333 @@
+import { ExpireReason, GrantLimit, ViewSection } from "@scro/core"
+import { Schema } from "effect"
+import { StandingDeny } from "./api"
+
+// Request and response bodies of the approval and push API. The server decodes
+// requests and the browser decodes responses with these schemas.
+
+export const ApprovalSummary = Schema.Struct({
+  id: Schema.String,
+  /** The gate whose request it is (C4). */
+  gate: Schema.String,
+  /** Proxy-verified immutable instance identity under the agent fleet, if any. */
+  instanceId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Sanitized untrusted display hint (WAG nickname, sandbox_name, or local session label); display-only. */
+  displayHint: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Action and target, from `intentSummary`. Never agent-written text. */
+  summary: Schema.String,
+  /** The PR title from GitHub when the agent asked (`intentTitle`); a contributor or the agent may have written it. */
+  title: Schema.NullOr(Schema.String),
+  createdAt: Schema.Number,
+  /**
+   * The agent's request is held on this approval now. A pending approval no
+   * request waits on lets the agent's next identical request through once
+   * when approved.
+   */
+  waiting: Schema.Boolean,
+})
+export type ApprovalSummary = typeof ApprovalSummary.Type
+
+export const AgentQueue = Schema.Struct({
+  agentId: Schema.String,
+  /** When "deny all from this agent" ends, if it is in force. */
+  blockedUntil: Schema.NullOr(Schema.Number),
+  approvals: Schema.Array(ApprovalSummary),
+})
+export type AgentQueue = typeof AgentQueue.Type
+
+/** A frozen branch (D176, spar-08 §2): pushes to it are denied while the PR may still merge. */
+export const FrozenBranchSummary = Schema.Struct({
+  /** The repo the head branch lives in. */
+  repo: Schema.String,
+  branch: Schema.String,
+  prRepo: Schema.String,
+  pr: Schema.Number,
+  headSha: Schema.String,
+  /** The chatops command whose bot merges, queues or approves the PR; `null` for none. */
+  command: Schema.NullOr(Schema.String),
+  /** The merge label whose add froze the branch; `null` for none (spar-10 §1b). */
+  label: Schema.NullOr(Schema.String),
+  /** GitHub's merge queue holds the PR, where auto-merge froze it. */
+  mergeQueue: Schema.Boolean,
+  agentId: Schema.String,
+  frozenAt: Schema.Number,
+  /** The agent that asked the person to unfreeze it (C229); `null` while none did. */
+  unfreezeAskedBy: Schema.NullOr(Schema.String),
+})
+export type FrozenBranchSummary = typeof FrozenBranchSummary.Type
+
+/**
+ * Where the gate app goes once the person decides a request (C217): `next`,
+ * the next request, else the approvals list; or `list`, the approvals list.
+ * The gate keeps it for the person, so every device follows it.
+ */
+export const AfterDecision = Schema.Literals(["next", "list"])
+export type AfterDecision = typeof AfterDecision.Type
+
+/** `POST /api/settings`: the person's settings. */
+export const SettingsRequest = Schema.Struct({ afterDecision: AfterDecision })
+
+/** The person's queue: every pending approval, grouped by agent, every agent blocked now, and every frozen branch. */
+export const ApprovalQueue = Schema.Struct({
+  agents: Schema.Array(AgentQueue),
+  frozen: Schema.Array(FrozenBranchSummary),
+  /** The vault page, where the vault lock stops every agent; `null` when scro is not told it. */
+  vaultUrl: Schema.NullOr(Schema.String),
+  /** Whether the person ever approved a request, of any gate: the overview asks for a backup passkey only then (F2). */
+  approvedOnce: Schema.Boolean,
+  afterDecision: AfterDecision,
+})
+
+export const ApprovalStatus = Schema.Literals(["pending", "approved", "denied", "expired", "settled", "withdrawn", "consumed"])
+export type ApprovalStatus = typeof ApprovalStatus.Type
+
+export const IntentChangeJson = Schema.Struct({
+  label: Schema.String,
+  before: Schema.NullOr(Schema.String),
+  after: Schema.NullOr(Schema.String),
+})
+
+/** One grant width option 2 offers (approval-options §6.1): the grant key of the vault page's offer, and what it reaches. */
+export const ForAWhileWidth = Schema.Struct({
+  /** The offer's choice key, which `POST /api/approvals/choose` stores. */
+  key: Schema.String,
+  /** The width in two or three words, for its chip: `This branch`, `Any branch`. */
+  chip: Schema.String,
+  /** What the grant lets the agent do, after "may": `push to main of acme/web`. */
+  reach: Schema.String,
+  /** What still asks, one phrase each: `force pushes`. */
+  stillAsks: Schema.Array(Schema.String),
+  /** The same width with the optional exclusion let through, a checkbox with its warning; `null` when it has none. */
+  letThrough: Schema.NullOr(
+    Schema.Struct({ key: Schema.String, label: Schema.String, warning: Schema.String, stillAsks: Schema.Array(Schema.String) }),
+  ),
+})
+export type ForAWhileWidth = typeof ForAWhileWidth.Type
+
+/** One reach option 3 offers: a policy change the gate builds from the classified action (approval-options §6.4, §7). */
+export const StopAskingReach = Schema.Struct({
+  /**
+   * Which `POST /api/approvals/stop-asking` takes: on GitHub `repo`, `owner`,
+   * `outsideOwners` or `listOwner`; on another gate `resource`, then
+   * `account` (AWS, Cloudflare) or `project` (Google Cloud); on Railway
+   * `service`, `environment`, then `project`; on Fly.io `resource`, `app`,
+   * then `org`.
+   */
+  reach: Schema.Literals(["repo", "owner", "outsideOwners", "listOwner", "resource", "account", "project", "service", "environment", "app", "org"]),
+  /** The chip: `acme/web`, `all of acme`, `worker/api`, `whole account`. */
+  chip: Schema.String,
+  /** What the change lets every agent do, one sentence. */
+  sentence: Schema.String,
+  /** Only the person may make it (D177): the page shows the change before the vault page (§6.6). */
+  highImpact: Schema.Boolean,
+})
+export type StopAskingReach = typeof StopAskingReach.Type
+
+/**
+ * The approval page's three options under "Allow" (approval-options §6.1,
+ * in-force-now §3.2): one sentence at three lengths; `null` when the action
+ * has neither 2 nor 3.
+ */
+export const ApprovalOptions = Schema.Struct({
+  /** Option 1: `This push only`. */
+  once: Schema.String,
+  /** Option 2, until a time: its kind, `Pushes to main`, to which the page adds `, until 18:40`, and its widths, narrowest first; `null` when the action gets no grant. */
+  forAWhile: Schema.NullOr(
+    Schema.Struct({
+      label: Schema.String,
+      widths: Schema.Array(ForAWhileWidth),
+      /** The durations to pick from, in minutes, 4 h first when it fits. */
+      durations: Schema.Array(Schema.Int),
+      /** The grant's uses: the cap's, a runaway bound the details state. */
+      uses: Schema.Int,
+      /** What the uses count: `pushes`. */
+      usesNoun: Schema.String,
+      /**
+       * The width the page opens with picked, at the cap: a Cloudflare
+       * deploy's, tail's or D1 export's, whose later steps need the grant
+       * (C351, C379); `null` for "This request only", as everywhere else.
+       */
+      preselected: Schema.NullOr(Schema.Struct({ key: Schema.String, minutes: Schema.Int })),
+    }),
+  ),
+  /** Option 3, from now on: `Pushes to main, from now on`, and its reaches, narrowest first; `null` when no change would stop the asking. */
+  stopAsking: Schema.NullOr(Schema.Struct({ label: Schema.String, reaches: Schema.Array(StopAskingReach) })),
+})
+export type ApprovalOptions = typeof ApprovalOptions.Type
+
+/** `POST /api/approvals/choose`: the grant option the person picked, which the vault page preselects; `null` for approve once. */
+export const ChooseRequest = Schema.Struct({
+  approvalId: Schema.String,
+  chosen: Schema.NullOr(Schema.Struct({ width: Schema.String, minutes: Schema.Int })),
+})
+
+/** `POST /api/approvals/stop-asking`: the draft of option 3 at one reach. */
+export const StopAskingRequest = Schema.Struct({ approvalId: Schema.String, reach: StopAskingReach.fields.reach })
+
+/** The draft option 3 saved, and, for a high-impact change, what the page shows before the vault page. */
+export const StopAskingReply = Schema.Struct({
+  draftId: Schema.String,
+  vaultUrl: Schema.String,
+  highImpact: Schema.Boolean,
+  version: Schema.Int,
+  loosening: Schema.Array(Schema.String),
+  warnings: Schema.Array(Schema.String),
+  /** The standing denies the change would override: the vault page refuses it until each is lifted (C273). */
+  standingDenies: Schema.Array(StandingDeny),
+})
+export type StopAskingReply = typeof StopAskingReply.Type
+
+/**
+ * Why a pending request asks although a yes or a no of the agent came near
+ * it (in-force-now §3.2), the first that holds: a grant in force that only
+ * its exclusions keep out, `why` in words (`notCovered`); a grant that would
+ * have covered it and ran out within the hour before it (`ranOut`); the
+ * person's deny of the same request within the hour before it
+ * (`deniedBefore`).
+ */
+export const AskContext = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("notCovered"), reach: Schema.String, until: Schema.Number, why: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("ranOut"),
+    reach: Schema.String,
+    ended: Schema.Literals(["ran-out", "used-up"]),
+    endedAt: Schema.Number,
+    uses: Schema.Number,
+  }),
+  Schema.Struct({ kind: Schema.Literal("deniedBefore"), deniedAt: Schema.Number }),
+])
+export type AskContext = typeof AskContext.Type
+
+export const ApprovalDetail = Schema.Struct({
+  id: Schema.String,
+  /** The gate whose request it is (C4): `github` intents render with GitHub's views, any other with `view`. */
+  gate: Schema.String,
+  agentId: Schema.String,
+  /** Proxy-verified immutable instance identity under `agentId`, if any. */
+  instanceId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Sanitized untrusted display hint; display-only, never matched by policy rules. */
+  displayHint: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** When this instance's per-instance block ends, if one is in force. */
+  instanceBlockedUntil: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  status: ApprovalStatus,
+  createdAt: Schema.Number,
+  /** A pending approval the agent's request is held on now. */
+  waiting: Schema.Boolean,
+  /** Until when the person's deny of this approval stands for the same request. */
+  deniedUntil: Schema.NullOr(Schema.Number),
+  /** What the person told the agent when they denied it. */
+  denyReason: Schema.NullOr(Schema.String),
+  /** Why it expired before its deadline: `restart`, scro restarted before the person decided (the restart check). */
+  expiredBy: Schema.NullOr(ExpireReason),
+  /** When the agent's block ends, if one is in force. */
+  blockedUntil: Schema.NullOr(Schema.Number),
+  /** The canonical intent JSON. The page renders from it and signs it. */
+  intent: Schema.String,
+  /** The intent in one line, the gate module's `intentSummary`. Never agent-written text. */
+  summary: Schema.String,
+  /** The gate's presenter sections over the intent: JSON Pointers the page resolves in `intent`, as the vault page does. */
+  view: Schema.Array(ViewSection),
+  /** The action a grant would cover, the vault page's grant offer's; `null` when the policy allows no grant. */
+  grantAction: Schema.NullOr(Schema.String),
+  /** The grant cap for the one action that needs approval; `null` when it cannot be granted. */
+  grantCap: Schema.NullOr(GrantLimit),
+  /** The grant widths the vault page offers, narrowest first; none when `grantCap` is `null`. */
+  grantWidths: Schema.Array(Schema.String),
+  /** Why the action itself gets no grant (core's `noGrantReason`); `null` when it may get one, or only the cap rules it out. */
+  noGrant: Schema.NullOr(Schema.String),
+  /** The three options of the approval question, while it is pending; `null` for approve once only. */
+  options: Schema.NullOr(ApprovalOptions),
+  /** The grant this approval created, while it is in force: what it covers, what it lets the agent do (after "may") and when it ends. */
+  grant: Schema.NullOr(Schema.Struct({ id: Schema.String, text: Schema.String, reach: Schema.String, expiresAt: Schema.Number })),
+  /** What let it through, after "Went through:": `your policy now allows it`, or `you allowed it for now: laptop may …`. */
+  settledBy: Schema.NullOr(Schema.String),
+  /** Every pending approval of this agent, this one included. */
+  agentPending: Schema.Array(ApprovalSummary),
+  /**
+   * The approval group one passkey tap may approve (C487): this pending
+   * approval's id, then the oldest others of its gate with the same agent,
+   * asked action and repo, at most `maxGroupSize`; empty when none other.
+   */
+  group: Schema.Array(Schema.String),
+  /**
+   * A pending approval that repeats one the person approved within the hour
+   * before it whose request never went through (C226, in-force-now §4.1.3):
+   * that approval and when it was approved; `null` otherwise.
+   */
+  repeatOf: Schema.NullOr(Schema.Struct({ id: Schema.String, approvedAt: Schema.Number })),
+  askContext: Schema.NullOr(AskContext),
+  /** The next request (C217): this agent's oldest other pending approval, else the oldest other of any agent; `null` when none waits. */
+  next: Schema.NullOr(ApprovalSummary),
+  afterDecision: AfterDecision,
+  /** Firsts, computed when the page loads (spar 2.3). */
+  firstTime: Schema.Struct({
+    /** The intent's targets the person never approved anything on before: on GitHub, its repos. */
+    repos: Schema.Array(Schema.String),
+    /** The agent opened no approval before this one. */
+    agent: Schema.Boolean,
+  }),
+  /**
+   * Whether the page was requested from the address the proxy process reported for
+   * the agent (spar-07 H6): `host`, an address only one machine has
+   * (loopback, private, IPv6); `network`, the same public IPv4 address, which
+   * a phone and the agent's laptop share behind a home router; `no`.
+   */
+  sameAddressAsAgent: Schema.Literals(["no", "network", "host"]),
+  /** What changed since the last approved intent for the same action and target. */
+  previous: Schema.NullOr(
+    Schema.Struct({ approvedAt: Schema.Number, changes: Schema.Array(IntentChangeJson) }),
+  ),
+  /** As in `ApprovalQueue`. */
+  vaultUrl: Schema.NullOr(Schema.String),
+})
+export type ApprovalDetail = typeof ApprovalDetail.Type
+
+export const ApprovalIdRequest = Schema.Struct({ approvalId: Schema.String })
+
+/** The longest reason a deny may carry to the agent. */
+export const maxDenyReasonLength = 500
+
+/**
+ * `POST /api/approvals/deny`: the approval, optionally what to tell the agent
+ * (persona-03 §7), and whether the deny stands: `standing: true` denies the
+ * same request at once for `standingDenyMillis`, without asking (D208). A
+ * deny without it covers this request only.
+ */
+export const DenyRequest = Schema.Struct({
+  approvalId: Schema.String,
+  reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(maxDenyReasonLength))),
+  standing: Schema.optionalKey(Schema.Boolean),
+})
+export const PushKey = Schema.Struct({ publicKey: Schema.String })
+
+export const UnsubscribeRequest = Schema.Struct({ endpoint: Schema.String })
+
+/** What a notification is about. A device may mute any kind; the ntfy topic gets every one. */
+export const NoticeKind = Schema.Literals(["approval", "proposal", "lock", "token", "key", "passkey_offer", "unfreeze", "scan"])
+export type NoticeKind = typeof NoticeKind.Type
+export const noticeKinds: ReadonlyArray<NoticeKind> = ["approval", "proposal", "lock", "token", "key", "passkey_offer", "unfreeze", "scan"]
+/** This device's subscription as scro holds it: the kinds it mutes. */
+export const PushSettings = Schema.Struct({ muted: Schema.Array(NoticeKind) })
+/** Sets the kinds this device, under this session, mutes. */
+export const MuteRequest = Schema.Struct({ endpoint: Schema.String, muted: Schema.Array(NoticeKind) })
+
+/** A device that gets approval notifications, as the passkeys page lists it (spar-10 §3). */
+export const PushDevice = Schema.Struct({
+  id: Schema.String,
+  /** The browser and system its User-Agent names (`deviceName`), e.g. `Safari on iPhone`. */
+  name: Schema.String,
+  registeredAt: Schema.Number,
+  /** The last signed-in visit of the session that registered it; it ends 30 days after. */
+  seenAt: Schema.Number,
+  /** The name of the passkey whose session registered it. */
+  passkey: Schema.String,
+  /** That session is still signed in. */
+  signedIn: Schema.Boolean,
+  /** This browser's session registered it: only then can this browser stop it (C272). */
+  thisBrowser: Schema.Boolean,
+  /** Its passkey left the list: it gets lock alerts only, until then, and then ends. */
+  lockAlertsUntil: Schema.NullOr(Schema.Number),
+})
+export type PushDevice = typeof PushDevice.Type
+export const PushDeviceList = Schema.Struct({ devices: Schema.Array(PushDevice) })
+export const StopDeviceRequest = Schema.Struct({ id: Schema.String })

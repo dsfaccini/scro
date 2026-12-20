@@ -1,0 +1,3 @@
+- C-gate-reads-proxy-path [gates] A gate reads a request's path as the proxy process's allowlist does (`pathSegments`) and refuses one that does not decode; a gate that allows unknown calls also refuses a path that almost spells a route it asks about — one request has one reading, so what a rule holds is what the person is asked about. Each refusal says how to send the path.
+
+`readPath` in `gate/packages/core/src/aws/read/url.ts` is the reader for a gate that lets unknown calls through: the gates `hetzner` and `route`. It reads one trailing `/` away, as the allowlist does. `plainPath` writes the segments back in one spelling, which the generic gate shows, keys a standing deny on and looks a target up by.

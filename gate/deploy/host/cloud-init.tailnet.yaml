@@ -1,0 +1,30 @@
+#cloud-config
+# User data for the scro VM, tailnet network model (docs/deploy/tailnet.md). Replace the
+# placeholders, then paste this into your provider's create form yourself:
+# - ADMIN_PUBLIC_KEY: the public half of your admin key, one that needs a touch for each use. One
+#   list item per key.
+# - TS_AUTHKEY: a one-off, pre-approved auth key tagged tag:scro, with the shortest expiry the admin
+#   console allows. The VM's metadata service keeps this file readable, so the key must be spent
+#   before anything else runs there; Tailscale revokes a one-off key once a device joins with it
+#   (https://tailscale.com/kb/1085/auth-keys).
+# - VM_NAME: the VM's name on the tailnet, such as scro.
+users:
+  - name: scroadmin
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+      - ADMIN_PUBLIC_KEY
+disable_root: true
+ssh_pwauth: false
+package_update: true
+runcmd:
+  - passwd -l root
+  - curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg -o /usr/share/keyrings/tailscale-archive-keyring.gpg
+  - curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list -o /etc/apt/sources.list.d/tailscale.list
+  - apt-get update
+  - apt-get install -y tailscale
+  # Subnet SNAT off: a tailscaled restart after Docker puts ts-forward ahead of Docker's FORWARD
+  # chains and masquerades tailnet agents' connections to the proxy container as the Docker gateway,
+  # so every /32 capability token gets 407.
+  - tailscale up --auth-key=TS_AUTHKEY --hostname=VM_NAME --advertise-tags=tag:scro --snat-subnet-routes=false

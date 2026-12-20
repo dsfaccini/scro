@@ -1,0 +1,397 @@
+/**
+ * `scro run [--agent ID] -- COMMAND [ARG...]` (C151): runs one command with an env file loaded,
+ * as `(. ~/.config/scro/env && exec COMMAND ARG...)` does, so opting an agent in needs no shell
+ * sourcing. A machine holds one env file per capability token: `~/.config/scro/env` for the
+ * token it set up first, `env.<agent id>` beside it for each other (C426). The env file is
+ * shell, not KEY=VALUE lines: it writes `ca-bundle.pem` and sets `no_proxy` from `NO_PROXY`.
+ * So `/bin/sh` loads it and then replaces itself with the command, which inherits the terminal.
+ * scro prints nothing of the env file, the capability token in its `HTTPS_PROXY` line included,
+ * and puts it in no argv: the shell gets its path and an opened source descriptor.
+ *
+ * Commands that call the proxy process, such as `scro setup env`, run this CLI again the same
+ * way: Bun reads `HTTPS_PROXY` and the CA variables when it starts, so only a new process
+ * calls through the proxy process. The rest load it only when the caller set no proxy
+ * (`proxyFromEnvFile`).
+ */
+import { spawn } from "node:child_process"
+import { readdir, stat } from "node:fs/promises"
+import { constants } from "node:os"
+import { basename, join } from "node:path"
+import { Console, Context, Effect, Layer, Option, Result } from "effect"
+import { AgentMachine, displayPath } from "./intake/source"
+import { agentIdOf, holdsOtherAgent, openEnvSource, proxyAgentId, readEnvFile, storedAgentIdShape } from "./keys/env-file"
+import { setupTrustMessage, trustEnvFile, trustSetup } from "./keys/setup-trust"
+import { escapeTerminal } from "./terminal"
+
+/** The env file of the capability token this machine set up first. */
+export const envFilePath = (home: string): string => join(home, ".config", "scro", "env")
+
+/** The env file of any other token: `env.<agent id>` beside it, always lowercase. */
+const besideFilePath = (home: string, agent: string): string => `${envFilePath(home)}.${agent.toLowerCase()}`
+
+/** `env.<lower>` when present, else an existing pre-lowercasing `env.<Agent>` matching in case, else `env.<lower>`. */
+const existingBeside = (home: string, lower: string): Effect.Effect<string> =>
+  Effect.gen(function* () {
+    const preferred = besideFilePath(home, lower)
+    if (yield* isFile(preferred)) return preferred
+    const entries = yield* Effect.tryPromise(() => readdir(join(home, ".config", "scro"))).pipe(
+      Effect.orElseSucceed((): ReadonlyArray<string> => []),
+    )
+    const legacy = entries.find((name) => name.startsWith("env.") && name.slice(4).toLowerCase() === lower)
+    return legacy === undefined ? preferred : join(home, ".config", "scro", legacy)
+  })
+
+/** Agent `agent`'s env file: `~/.config/scro/env` when its proxy line names the agent, else `env.<agent id>`. */
+export const agentEnvFile = (home: string, agent: string): Effect.Effect<string> => {
+  const lower = agent.toLowerCase()
+  return Effect.flatMap(readEnvFile(envFilePath(home)), (text) =>
+    text !== undefined && agentIdOf(text) === lower ? Effect.succeed(envFilePath(home)) : existingBeside(home, lower),
+  )
+}
+
+/**
+ * Where the setup of agent `agent`'s token writes its env file: `~/.config/scro/env` unless
+ * that holds another agent's proxy line, so a second token never replaces the first.
+ */
+export const setupEnvFile = (home: string, agent: string): Effect.Effect<string> => {
+  const lower = agent.toLowerCase()
+  return Effect.flatMap(readEnvFile(envFilePath(home)), (text) =>
+    text !== undefined && holdsOtherAgent(text, lower) ? existingBeside(home, lower) : Effect.succeed(envFilePath(home)),
+  )
+}
+
+/** The agent id the proxy of `env` names, `HTTPS_PROXY`'s else `https_proxy`'s, when it is a proxy line's. */
+export const proxyAgent = (env: Readonly<Record<string, string>>): string | undefined => {
+  const value = [env["HTTPS_PROXY"], env["https_proxy"]].find((v) => v !== undefined && v !== "")
+  return value === undefined ? undefined : proxyAgentId(value)
+}
+
+/**
+ * The env file of the agent whose proxy this process runs under, `agent`: its own
+ * (`agentEnvFile`) when that file exists, else `~/.config/scro/env` (C427), so a machine with
+ * that file alone keeps using it under any agent's proxy.
+ */
+const envFileFor = (home: string, agent: string | undefined): Effect.Effect<string> =>
+  agent === undefined
+    ? Effect.succeed(envFilePath(home))
+    : Effect.flatMap(agentEnvFile(home, agent), (path) => Effect.map(isFile(path), (held) => (held ? path : envFilePath(home))))
+
+/**
+ * The env file this process reads and rewrites: the one of the agent whose proxy it runs under
+ * when it has one, so a scro command in an agent started with `scro run --agent ID` keeps to
+ * ID's file; else `~/.config/scro/env`.
+ */
+export const envFileOf = (machine: { readonly home: string; readonly env: Readonly<Record<string, string>> }): Effect.Effect<string> =>
+  envFileFor(machine.home, proxyAgent(machine.env))
+
+/** Allowed shape of a local session label (`--label` / `SCRO_SESSION_LABEL`). */
+export const sessionLabelShape = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+
+/** The source is on fd 3. `$1` retains the env file path, and the rest is the command. */
+const loadEnv = 'env_file=$1; shift; . /dev/fd/3 || exit $?; exec 3<&-'
+const loadAndExec = `${loadEnv}; exec "$@"`
+
+/**
+ * Same as `loadAndExec`, but after loading the env file appends `+$SCRO_SESSION_LABEL`
+ * to the username of `HTTPS_PROXY` and `https_proxy` (keeping the capability token out of argv).
+ */
+const loadAndExecWithLabel = [
+  loadEnv,
+  "_scro_label_proxy() {",
+  '  _p=$1',
+  '  case "$_p" in',
+  "    *://*)",
+  "      _s=${_p%%://*}",
+  "      _r=${_p#*://}",
+  "      _a=${_r%%/*}",
+  '      case "$_a" in',
+  "        *:*@*)",
+  "          _u=${_a%%:*}",
+  "          _u=${_u%%+*}",
+  "          _t=${_r#*:}",
+  '          printf "%s://%s+%s:%s" "$_s" "$_u" "$SCRO_SESSION_LABEL" "$_t"',
+  "          return 0",
+  "          ;;",
+  "      esac",
+  "      ;;",
+  "  esac",
+  '  printf "%s" "$_p"',
+  "}",
+  'if [ -n "${SCRO_SESSION_LABEL:-}" ]; then',
+  '  if [ -n "${HTTPS_PROXY:-}" ]; then HTTPS_PROXY=$(_scro_label_proxy "$HTTPS_PROXY"); export HTTPS_PROXY; fi',
+  '  if [ -n "${https_proxy:-}" ]; then https_proxy=$(_scro_label_proxy "$https_proxy"); export https_proxy; fi',
+  "fi",
+  'exec "$@"',
+].join("\n")
+
+/** Set in the environment of this CLI run again with the env file loaded, so it runs the command itself. */
+export const envFileLoaded = "SCRO_ENV_FILE_LOADED"
+
+/**
+ * How this process runs itself: the runtime and the script, or a compiled binary alone, whose
+ * script Bun embeds under `/$bunfs/` (`B:/~BUN/` on Windows).
+ */
+export const selfArgv = (execPath: string, argv: ReadonlyArray<string>): ReadonlyArray<string> => {
+  const script = argv[1]
+  if (script === undefined || script.startsWith("/$bunfs/") || script.startsWith("B:/~BUN/")) return [execPath]
+  return /^bun(\.exe)?$/i.test(basename(execPath)) ? [execPath, "--config=/dev/null", "--no-env-file", script] : [execPath, script]
+}
+
+/** The argv that runs this CLI. */
+export class SelfCommand extends Context.Service<SelfCommand, { readonly argv: ReadonlyArray<string> }>()(
+  "@scro/cli/run/SelfCommand",
+) {
+  static readonly layer = Layer.sync(SelfCommand, () => SelfCommand.of({ argv: selfArgv(process.execPath, process.argv) }))
+}
+
+/**
+ * Signals that reach scro alone, such as `kill` or `timeout` sends: scro passes them on. The
+ * terminal sends SIGINT and SIGQUIT to the command too, so scro passes those on to nobody.
+ */
+const forwarded = ["SIGTERM", "SIGHUP"] as const
+
+/** How long the env file refresh before `scro run` may take, its read of the setup lines being 3 s. */
+const refreshKillMillis = 5_000
+
+const isFile = (path: string) =>
+  Effect.tryPromise(() => stat(path)).pipe(
+    Effect.map((s) => s.isFile()),
+    Effect.orElseSucceed(() => false),
+  )
+
+/**
+ * Runs `command` with the env file at `path` loaded and waits for it, through any signal scro
+ * gets meanwhile: its exit code, and with `quiet` what it wrote on stderr. `quiet` gives it no
+ * stdin and no stdout; `killAfterMillis` ends it with SIGTERM.
+ */
+const runLoaded = (
+  home: string,
+  path: string,
+  command: ReadonlyArray<string>,
+  options: {
+    readonly name: string
+    readonly env: Readonly<Record<string, string>>
+    readonly quiet?: boolean
+    readonly killAfterMillis?: number
+    readonly applyLabel?: boolean
+  },
+) =>
+  Effect.uninterruptible(
+    Effect.gen(function* () {
+      const opened = yield* Effect.result(Effect.tryPromise({ try: () => openEnvSource(home, path), catch: setupTrustMessage }))
+      if (Result.isFailure(opened)) {
+        const stderr = `scro: ${escapeTerminal(opened.failure)}`
+        if (options.quiet !== true) yield* Console.error(stderr)
+        return { code: 1, stderr }
+      }
+      const source = opened.success
+      return yield* Effect.callback<{ readonly code: number; readonly stderr: string }>((resume) => {
+        const script = options.applyLabel === true ? loadAndExecWithLabel : loadAndExec
+        const child = spawn("/bin/sh", ["-c", script, options.name, path, ...command], {
+          stdio: options.quiet === true ? ["ignore", "ignore", "pipe", source.fd] : ["inherit", "inherit", "inherit", source.fd],
+          env: options.env,
+        })
+        const stderr: Array<Buffer> = []
+        child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk))
+        const passOn = forwarded.map((signal) => [signal, () => child.kill(signal)] as const)
+        for (const [signal, listener] of passOn) process.on(signal, listener)
+        const timer = options.killAfterMillis === undefined ? undefined : setTimeout(() => child.kill("SIGTERM"), options.killAfterMillis)
+        let settled = false
+        const settle = (exitCode: number) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          for (const [signal, listener] of passOn) process.off(signal, listener)
+          resume(Effect.succeed({ code: exitCode, stderr: Buffer.concat(stderr).toString("utf8").slice(0, 4096) }))
+        }
+        // A shell that cannot start ends as one that cannot find its command.
+        child.on("error", () => settle(127))
+        child.on("exit", (exitCode, signal) => settle(exitCode ?? 128 + (signal === null ? 0 : constants.signals[signal])))
+      }).pipe(Effect.ensuring(Effect.promise(() => source.close().catch(() => undefined))))
+    }),
+  )
+
+export type RunOutcome = { readonly _tag: "Exited"; readonly code: number } | { readonly _tag: "Refused"; readonly reason: string }
+
+const noEnvFile = (path: string, home: string, agent: string | undefined) =>
+  agent === undefined || path === envFilePath(home)
+    ? `no env file at ${displayPath(path, home)}. Run scro setup env --connect and paste the setup line the vault page prints for this machine's token first: it writes the env file`
+    : `no env file for the machine ${agent}: neither ${displayPath(envFilePath(home), home)} nor ${displayPath(path, home)} holds its token. Run scro setup env --connect and paste the setup line the vault page prints for ${agent}'s machine token first: it writes the env file`
+
+/** Checks the trust files and the env file used for machine selection before reading or sourcing either env file. */
+export const prepareEnvFile = (home: string, select: Effect.Effect<string>) =>
+  Effect.gen(function* () {
+    yield* trustSetup(home)
+    const first = envFilePath(home)
+    const firstExists = yield* trustEnvFile(home, first)
+    const path = yield* select
+    return { path, exists: path === first ? firstExists : yield* trustEnvFile(home, path) }
+  })
+
+/**
+ * Runs `command` with the env file of `agent` loaded, without one the env file this process
+ * uses (`envFileOf`), and waits for it. First it rewrites the env file from the setup lines the
+ * proxy process serves (`scro setup env`), so the command gets a credential the person let this
+ * token use since; that says nothing unless the file changed.
+ */
+export const runWithEnvFile = (command: ReadonlyArray<string>, agent?: string, label?: string) =>
+  Effect.gen(function* () {
+    const machine = yield* AgentMachine
+    if (command.length === 0) {
+      return { _tag: "Refused", reason: "scro run needs a command after --, such as scro run -- claude" } satisfies RunOutcome
+    }
+    if (agent !== undefined && !storedAgentIdShape.test(agent)) {
+      return { _tag: "Refused", reason: "--agent takes a machine name: 1 to 64 of a-z, 0-9, '.', '_', '-', starting with a lowercase letter or digit" } satisfies RunOutcome
+    }
+    const envLabel = machine.env["SCRO_SESSION_LABEL"]
+    const effectiveLabel = label ?? (envLabel !== undefined && envLabel !== "" ? envLabel : undefined)
+    if (effectiveLabel !== undefined && !sessionLabelShape.test(effectiveLabel)) {
+      return {
+        _tag: "Refused",
+        reason: `${label !== undefined ? "--label" : "SCRO_SESSION_LABEL"} takes 1 to 64 of A-Z, a-z, 0-9, '.', '_', '-', starting with a letter or digit`,
+      } satisfies RunOutcome
+    }
+    const lowerAgent = agent?.toLowerCase()
+    const named = lowerAgent ?? proxyAgent(machine.env)
+    // --agent names its token's file and never falls back to another agent's.
+    const setup = yield* Effect.result(prepareEnvFile(machine.home,
+      lowerAgent === undefined ? envFileFor(machine.home, named) : agentEnvFile(machine.home, lowerAgent),
+    ))
+    if (Result.isFailure(setup)) return { _tag: "Refused", reason: setup.failure } satisfies RunOutcome
+    const { path, exists } = setup.success
+    if (!exists) return { _tag: "Refused", reason: noEnvFile(path, machine.home, named) } satisfies RunOutcome
+    const self = yield* SelfCommand
+    const refresh = yield* runLoaded(machine.home, path, [...self.argv, "setup", "env", "--from-run"], {
+      name: "scro run",
+      env: { ...machine.env, [envFileLoaded]: "1" },
+      quiet: true,
+      killAfterMillis: refreshKillMillis,
+    })
+    for (const line of refresh.stderr.split("\n").filter((l) => l !== "")) yield* Console.error(escapeTerminal(line))
+    const childEnv = effectiveLabel === undefined ? machine.env : { ...machine.env, SCRO_SESSION_LABEL: effectiveLabel }
+    const { code } = yield* runLoaded(machine.home, path, command, {
+      name: "scro run",
+      env: childEnv,
+      applyLabel: effectiveLabel !== undefined,
+    })
+    return { _tag: "Exited", code } satisfies RunOutcome
+  })
+
+/** Whether `path` exists as a regular file on disk. */
+export const hasEnvFile = (path: string) => isFile(path)
+
+/**
+ * Runs `scro setup env` in a child process with the env file at `path` loaded,
+ * so a beside env file (`~/.config/scro/env.<agent>`, C426) refreshes through
+ * its own capability token even when this process runs under another token's
+ * `HTTPS_PROXY`. Returns whether the refresh exited 0.
+ */
+export const refreshEnvFileLoaded = (path: string) =>
+  Effect.gen(function* () {
+    const machine = yield* AgentMachine
+    const setup = yield* Effect.result(prepareEnvFile(machine.home, Effect.succeed(path)))
+    if (Result.isFailure(setup)) {
+      yield* Console.error(`scro: ${escapeTerminal(setup.failure)}`)
+      return false
+    }
+    if (!setup.success.exists) return false
+    const self = yield* SelfCommand
+    const { code } = yield* runLoaded(machine.home, path, [...self.argv, "setup", "env"], {
+      name: "scro",
+      env: { ...machine.env, [envFileLoaded]: "1" },
+      quiet: true,
+      killAfterMillis: refreshKillMillis,
+    })
+    return code === 0
+  })
+
+/**
+ * `inProcess` when this process has an env file loaded, else this CLI again as `scro ...args`
+ * with the env file at `path` loaded, by default the one this process uses (`envFileOf`);
+ * either way its exit code. Without that env file it prints `noToken`, or what `scro run`
+ * says, on stderr and exits 1.
+ */
+export const withEnvFileLoaded = <E, R>(
+  args: ReadonlyArray<string>,
+  inProcess: Effect.Effect<number, E, R>,
+  noToken?: string,
+  path?: string,
+): Effect.Effect<number, E, R | AgentMachine | SelfCommand> =>
+  Effect.gen(function* () {
+    const machine = yield* AgentMachine
+    if (machine.env[envFileLoaded] === "1") return yield* inProcess
+    const named = path === undefined ? proxyAgent(machine.env) : undefined
+    const setup = yield* Effect.result(prepareEnvFile(machine.home, path === undefined ? envFileFor(machine.home, named) : Effect.succeed(path)))
+    if (Result.isFailure(setup)) {
+      yield* Console.error(`scro: ${escapeTerminal(setup.failure)}`)
+      return 1
+    }
+    const { path: file, exists } = setup.success
+    if (!exists) {
+      yield* Console.error(noToken !== undefined && file === envFilePath(machine.home) ? noToken : `scro: ${noEnvFile(file, machine.home, named)}`)
+      return 1
+    }
+    const self = yield* SelfCommand
+    const { code } = yield* runLoaded(machine.home, file, [...self.argv, ...args], { name: "scro", env: { ...machine.env, [envFileLoaded]: "1" } })
+    return code
+  })
+
+/** The subcommands whose own requests go to the proxy process from this process (C274). */
+const proxyCalls = new Set([
+  "whoami",
+  "approval",
+  "vault",
+  "policy",
+  "branch",
+  "key",
+  "mcp",
+  // Hidden top-level aliases kept for one release
+  "actions",
+  "can",
+  "propose",
+  "proposals",
+  "approvals",
+  "wait",
+  "withdraw",
+  "request-unfreeze",
+  "import",
+  "add-key",
+])
+
+/** Global flags that take a value: the word after one is not the subcommand. */
+const valuedFlags = new Set(["--log-level", "--completions"])
+
+/** The subcommand `args` name: the first word that is neither a flag nor a flag's value. */
+export const subcommandOf = (args: ReadonlyArray<string>): string | undefined => {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ""
+    if (valuedFlags.has(arg)) i++
+    else if (!arg.startsWith("-")) return arg
+  }
+  return undefined
+}
+
+/**
+ * `scro ...args` again with the env file loaded, when it calls the proxy process and the caller
+ * set neither `HTTPS_PROXY` nor `https_proxy` (C274), as the gh shim on an agent box does: its
+ * exit code. Only that process loads the file, so the caller's shell stays as it was. None, to
+ * run in this process, when the caller set a proxy or `SCRO_GATE_URL`, or there is no env file.
+ */
+export const proxyFromEnvFile = (args: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const machine = yield* AgentMachine
+    const command = subcommandOf(args)
+    if (command === undefined || !proxyCalls.has(command)) return Option.none<number>()
+    const set = (name: string) => (machine.env[name] ?? "") !== ""
+    if (["HTTPS_PROXY", "https_proxy", "SCRO_GATE_URL", envFileLoaded].some(set)) return Option.none<number>()
+    const path = envFilePath(machine.home)
+    const setup = yield* Effect.result(prepareEnvFile(machine.home, Effect.succeed(path)))
+    if (Result.isFailure(setup)) {
+      yield* Console.error(`scro: ${escapeTerminal(setup.failure)}`)
+      return Option.some(1)
+    }
+    if (!setup.success.exists) return Option.none<number>()
+    const self = yield* SelfCommand
+    const { code } = yield* runLoaded(machine.home, path, [...self.argv, ...args], { name: "scro", env: { ...machine.env, [envFileLoaded]: "1" } })
+    return Option.some(code)
+  })

@@ -1,0 +1,109 @@
+#!/usr/local/sbin/busybox sh
+# The scro VM's process 1 once the verified root is mounted (image/initrd/init): it keeps the proxy and gate
+# processes running, each as its own user, and serves the boot report on TCP 8090. It runs no other command, and
+# nothing in the image reaches a shell: there is no login, no getty, no sshd and no package manager.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+BB=/usr/local/sbin/busybox
+. /run/scro-boot
+RELEASE=$(cat /etc/scro-release)
+
+say() { echo "scro-init: $*" > /dev/console 2>/dev/null || true; }
+
+$BB mkdir -p /data/proxy /data/gate
+$BB chown scro-proxy:scro-proxy /data/proxy
+$BB chown node:node /data/gate
+$BB chmod 0700 /data/proxy /data/gate
+
+# The seam secret the proxy and gate share, made once per tenant and kept on the data partition.
+if [ ! -s /data/seam-secret ]; then
+  $BB head -c 32 /dev/urandom | $BB base64 | $BB tr -d '\n=' | $BB tr '+/' '-_' > /data/seam-secret.new
+  $BB mv /data/seam-secret.new /data/seam-secret
+  # On disk before either process reads it: a hard stop must not leave an empty secret behind.
+  $BB sync
+fi
+$BB chmod 0400 /data/seam-secret
+SEAM=$(cat /data/seam-secret)
+
+# Hosted settings are not secret. Until the control plane passes them, the names are
+# placeholders under .invalid, so the processes start but serve no real host.
+VAULT_HOST=vault.scro.invalid
+UI_HOST=app.scro.invalid
+
+run_proxy() {
+  env -i PATH="$PATH" GOMEMLIMIT=96MiB \
+    SCRO_PROXY_DATA_DIR=/data/proxy \
+    SCRO_PROXY_GATES_FILE=/etc/scro/proxy-gate.env \
+    SCRO_PROXY_VAULT_ORIGIN="https://$VAULT_HOST" \
+    SCRO_PROXY_UI_ORIGIN="https://$UI_HOST" \
+    SCRO_PROXY_VAULT_PLAINTEXT=private-network \
+    SCRO_PROXY_VAULT_TRUSTED_PROXY=127.0.0.1 \
+    SCRO_PROXY_FETCH_ADDR=127.0.0.1:8082 \
+    SCRO_PROXY_SELF_ADDRS="$ip" \
+    SCRO_PROXY_GATE_URL=http://127.0.0.1:3000 \
+    SCRO_PROXY_SEAM_SECRET="$SEAM" \
+    SCRO_PROXY_AGENT_HOST=scro.agent \
+    $BB start-stop-daemon -S -c scro-proxy:scro-proxy -x /usr/local/bin/scro-proxy -- serve
+}
+
+run_gate() {
+  cd /app/apps/web || return 1
+  env -i PATH="$PATH" NODE_ENV=production HOST=127.0.0.1 PORT=3000 \
+    NODE_OPTIONS="--max-old-space-size=128 --max-semi-space-size=8" MALLOC_ARENA_MAX=2 \
+    SCRO_GATE_DATABASE=/data/gate/scro.db \
+    SCRO_GATE_ORIGIN="https://$UI_HOST" \
+    SCRO_GATE_SEAM_SECRET="$SEAM" \
+    SCRO_GATE_PROXY_FETCH_URL=http://127.0.0.1:8082 \
+    SCRO_GATE_VAULT_URL="https://$VAULT_HOST" \
+    $BB start-stop-daemon -S -c node:node -x /usr/local/bin/node -- node_modules/srvx/bin/srvx.mjs --prod dist/server/server.js
+}
+
+# Each process's output goes to its own log on the data partition, readable by root only, never to the serial
+# console: the console is readable from outside the guest, on a cloud server by anyone with the provider account,
+# and the proxy logs its first-boot setup code. The previous boot's log is kept as .1.
+umask 077
+$BB mkdir -p /data/log
+$BB chmod 0700 /data/log
+for name in proxy gate; do
+  [ -f "/data/log/$name.log" ] && $BB mv -f "/data/log/$name.log" "/data/log/$name.log.1"
+done
+
+# Restarts a process that exits, at most every 5 s.
+supervise() {
+  while true; do
+    "$1" >> "/data/log/$2.log" 2>&1
+    say "$1 exited with $?; restarting"
+    $BB sleep 5
+  done
+}
+
+supervise run_proxy proxy &
+supervise run_gate gate &
+
+# The boot report: one line, read by image/test/boot.sh and by a boot check on a cloud server. It holds no secret.
+cat > /run/boot-report.sh <<EOF
+#!/bin/bash
+# One local HTTP/1.0 GET; succeeds on a 200. Static busybox wget crashes in this root, so the check speaks HTTP
+# itself over bash's /dev/tcp.
+answers_200() {
+  local line
+  exec 3<>"/dev/tcp/127.0.0.1/\$1" 2>/dev/null || return 1
+  printf 'GET %s HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n' "\$2" >&3
+  IFS= read -r -t 3 line <&3 || { exec 3<&-; return 1; }
+  exec 3<&-
+  case "\$line" in "HTTP/1."?" 200"*) return 0 ;; esac
+  return 1
+}
+# Flush the data partition first, so what the report says has happened is also on disk.
+/usr/local/sbin/busybox sync
+proxy=down
+gate=down
+answers_200 8081 /v1/status && proxy=ok
+answers_200 3000 /api/health && gate=ok
+echo "SCRO-VM-BOOT version=$RELEASE mode=$mode net=$net ip=$ip data=$data verity=$verity proxy=\$proxy gate=\$gate"
+EOF
+$BB chmod 0755 /run/boot-report.sh
+
+say "release $RELEASE: serving the boot report on 8090"
+while true; do
+  $BB nc -l -p 8090 -e /run/boot-report.sh 2>/dev/null || $BB sleep 1
+done

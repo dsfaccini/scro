@@ -1,0 +1,10 @@
+#!/bin/sh
+# Drops new connections to the tailnet address that arrive on any interface but tailscale0. Docker's
+# published ports match the destination address only, so without this a packet addressed to the
+# tailnet address on another interface would reach Caddy or the proxy listener. dockerd runs this
+# after it starts, since it recreates DOCKER-USER. Idempotent.
+set -eu
+ip=$(tailscale ip -4 | head -n1)
+case $ip in 100.*) ;; *) echo "no tailnet address" >&2; exit 1 ;; esac
+set -- DOCKER-USER ! -i tailscale0 -m conntrack --ctstate NEW --ctorigdst "$ip" -j DROP
+iptables -C "$@" 2>/dev/null || iptables -I "$@"

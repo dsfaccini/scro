@@ -1,0 +1,32 @@
+{
+  "name": "@scro/core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./github": "./src/github/index.ts",
+    "./aws": "./src/aws/index.ts",
+    "./gcp": "./src/gcp/index.ts",
+    "./cloudflare": "./src/cloudflare/index.ts",
+    "./railway": "./src/railway/index.ts",
+    "./fly": "./src/fly/index.ts",
+    "./hetzner": "./src/hetzner/index.ts",
+    "./route": "./src/route/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc",
+    "generate:rest-routes": "bun scripts/generate-rest-routes.ts",
+    "generate:aws-models": "bun scripts/generate-aws-models.ts",
+    "generate:gcp-models": "bun scripts/generate-gcp-models.ts",
+    "generate:cloudflare-models": "bun scripts/generate-cloudflare-models.ts",
+    "generate:railway-models": "bun scripts/generate-railway-models.ts",
+    "generate:fly-models": "bun scripts/generate-fly-models.ts"
+  },
+  "dependencies": {
+    "effect": "^4.1.4",
+    "graphql": "^17.1.0",
+    "yaml": "^2.9.1"
+  },
+  "sideEffects": false
+}

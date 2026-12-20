@@ -1,0 +1,3 @@
+- C-known-device-confirmation [vault] Hold new-device sign-in until a known device confirms with number matching or an independent recovery passkey authorizes enrollment after 24 hours — so possession of a synced passkey alone cannot authorize another installation.
+
+Enable confirmation at launch. Bind the first known installation to authorized first setup. Before switching an existing vault, verify locked recovery, establish its first known device and confirm the shared enforcement generation. See [Known devices and notifications](../docs/design/devices-and-notifications.md#enrollment-before-enforcement).

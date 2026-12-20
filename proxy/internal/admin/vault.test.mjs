@@ -1,0 +1,614 @@
+// Checks the vault page's crypto and canonical actions against
+// docs/testdata/vectors.json. Run with `make test-js`.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import * as v from "./assets/vault.js";
+
+const vectors = JSON.parse(readFileSync(new URL("../../docs/testdata/vectors.json", import.meta.url), "utf8"));
+const vt = vectors.vault;
+const d = v.fromB64u;
+
+test("withArticle picks the article of every preset's title (internal/presets)", () => {
+  const cases = [["OpenAI", "an OpenAI"], ["Anthropic", "an Anthropic"], ["AWS", "an AWS"], ["ElevenLabs", "an ElevenLabs"], ["OpenRouter", "an OpenRouter"],
+    ["xAI", "an xAI"], ["GitHub", "a GitHub"], ["Hugging Face", "a Hugging Face"], ["Z.ai", "a Z.ai"], ["Railway project token", "a Railway project token"]];
+  for (const [word, expected] of cases) assert.equal(v.withArticle(word), expected);
+});
+
+test("KEK", async () => {
+  assert.equal(v.b64u(await v.deriveKEK(d(vt.prf_output))), vt.kek);
+});
+
+test("wrap and unwrap the vault key", async () => {
+  const kek = await v.deriveKEK(d(vt.prf_output));
+  assert.equal(v.b64u(await v.wrapVaultKey(kek, d(vt.vault_key), d(vt.wrap_nonce))), vt.wrapped_vault_key);
+  assert.equal(v.b64u(await v.unwrapVaultKey(kek, d(vt.wrapped_vault_key))), vt.vault_key);
+  await assert.rejects(v.unwrapVaultKey(d(vt.vault_key), d(vt.wrapped_vault_key)));
+});
+
+test("vault check", async () => {
+  assert.equal(v.b64u(await v.sealVaultCheck(d(vt.vault_key), d(vt.check_nonce))), vt.vault_check);
+  assert.equal(await v.vaultCheckOpens(d(vt.vault_key), d(vt.vault_check)), true);
+  assert.equal(await v.vaultCheckOpens(d(vt.kek), d(vt.vault_check)), false);
+});
+
+test("credential sealing", async () => {
+  const sealed = await v.sealCredential(d(vt.vault_key), vt.credential_id, vt.secret, d(vt.credential_nonce));
+  assert.equal(v.b64u(sealed), vt.credential_ciphertext);
+  assert.equal(await v.openCredential(d(vt.vault_key), vt.credential_id, sealed), vt.secret);
+  await assert.rejects(v.openCredential(d(vt.vault_key), "other-id", sealed));
+});
+
+test("random seals round-trip with a fresh nonce", async () => {
+  const key = v.randomBytes(32);
+  const a = await v.sealCredential(key, "x", "s");
+  const b = await v.sealCredential(key, "x", "s");
+  assert.notEqual(v.b64u(a), v.b64u(b));
+  assert.equal(await v.openCredential(key, "x", a), "s");
+});
+
+for (const a of vectors.actions) {
+  test(`canonical action and challenge: ${a.name}`, async () => {
+    const canonical = v.canonicalize(JSON.parse(a.input));
+    assert.equal(canonical, a.canonical);
+    const ch = await v.challenge(v.canonicalBytes(JSON.parse(a.input)), d(a.nonce));
+    assert.equal(v.b64u(ch), a.challenge);
+  });
+}
+
+for (const name of ["passkey_mac", "passkey_mac_synced"]) {
+  test(`passkey record MAC: ${name}`, async () => {
+    const p = vectors[name];
+    const record = {
+      credential_id: d(p.credential_id),
+      name: p.name,
+      public_key: d(p.public_key),
+      alg: p.alg,
+      prf_salt: d(p.prf_salt),
+      wrapped_vault_key: d(p.wrapped_vault_key),
+      backup_eligible: p.backup_eligible,
+    };
+    const msg = v.passkeyMACMessage(record);
+    assert.equal(new TextDecoder().decode(msg), p.mac_message);
+    assert.equal(v.b64u(await v.recordMAC(d(vt.vault_key), msg)), p.record_mac);
+  });
+}
+
+test("backupEligible reads the BE flag, bit 3 of the flags byte", () => {
+  const flags = (f) => Uint8Array.from([...new Uint8Array(32), f, 0, 0, 0, 0]);
+  assert.equal(v.backupEligible(flags(0x05)), false);
+  assert.equal(v.backupEligible(flags(0x1d)), true);
+  assert.equal(v.backupEligible(new Uint8Array(32)), false);
+});
+
+test("credential.put_many: sealing, canonical action, ciphertext order and challenge", async () => {
+  const pm = vectors.put_many;
+  const items = [];
+  for (const it of pm.items) {
+    // The page seals from the parsed bytes, not a string.
+    const sealed = await v.sealCredential(d(vt.vault_key), it.id, new TextEncoder().encode(it.secret), d(it.seal_nonce));
+    assert.equal(v.b64u(sealed), it.ciphertext);
+    const { secret, seal_nonce, ...fields } = it;
+    items.push({ ...fields, ciphertext: sealed });
+  }
+  const { action, ciphertexts } = await v.putManyAction(items);
+  assert.equal(v.canonicalize(action), pm.canonical);
+  assert.deepEqual(ciphertexts, pm.ciphertexts);
+  assert.equal(v.b64u(await v.challenge(v.canonicalBytes(action), d(pm.nonce))), pm.challenge);
+});
+
+test("credential.put_many refuses what the proxy process refuses", async () => {
+  const item = (id) => ({ id, ciphertext: new Uint8Array([1]), allow: [], deny: [], inject: [], gate: "", group: "", env: [], replaces: false });
+  await assert.rejects(v.putManyAction([]));
+  await assert.rejects(v.putManyAction(Array.from({ length: 33 }, (_, i) => item(`k${i}`))));
+  await assert.rejects(v.putManyAction([item("a"), item("a")]));
+  await assert.rejects(v.putManyAction([{ ...item("a"), replaces: undefined }]));
+  await assert.rejects(v.putManyAction([{ ...item("a"), env: undefined }]));
+  await assert.rejects(v.putManyAction([{ ...item("a"), env: ["A", "A"] }]));
+  await assert.rejects(v.putManyAction([{ ...item("a"), gate: undefined }]));
+  await assert.rejects(v.putManyAction([{ ...item("a"), gate: "Git-Hub" }]));
+  await assert.rejects(v.putManyAction([{ ...item("a"), gate: "a".repeat(33) }]));
+  const { action } = await v.putManyAction([item("b"), { ...item("a"), env: ["Z_KEY", "A_KEY"] }]);
+  assert.deepEqual(action.credentials.map((c) => c.id), ["a", "b"]);
+  assert.deepEqual(action.credentials.map((c) => c.env), [["A_KEY", "Z_KEY"], []]);
+  const gated = await v.putManyAction([{ ...item("a"), gate: "github" }]);
+  assert.equal(gated.action.credentials[0].gate, "github");
+  assert.equal("authorizer" in gated.action.credentials[0], false);
+  // A placeholder and a folder are members only when set (docs/formats.md).
+  const placed = await v.putManyAction([{ ...item("a"), placeholder: "scro-a", folder: "folder-1" }, { ...item("b"), placeholder: "", folder: "" }]);
+  assert.deepEqual(placed.action.credentials.map((c) => [c.placeholder, c.folder]), [["scro-a", "folder-1"], [undefined, undefined]]);
+  assert.equal(v.canonicalize(placed.action).includes('"placeholder":"scro-a"'), true);
+  await assert.rejects(v.putManyAction([{ ...item("a"), placeholder: "sk-live-1" }]));
+  await assert.rejects(v.putManyAction([{ ...item("a"), placeholder: "scro" }, { ...item("b"), placeholder: "scro" }]));
+  await assert.rejects(v.putManyAction([{ ...item("a"), folder: 7 }]));
+});
+
+test("placeholders: the proxy process's rule, which the setup lines print as is", () => {
+  // cram: a placeholder stored before the scro rename (C147).
+  for (const ok of ["scro", "scro-openai", "hf_scro-huggingface", "pylf_v1_eu_scro-paig.eu", `scro${"a".repeat(124)}`, "cram", "cram-github-main"]) assert.equal(v.placeholderValid(ok), true, ok);
+  for (const bad of ["", "sk-live-1", "SCRO", "CRAM", "cram openai", `scro${"a".repeat(125)}`, "scro openai", "scro$HOME", "scro'x", 'scro"x', "scro;x", "scro/x", "scro=x", "!~scro", "crém", null]) {
+    assert.equal(v.placeholderValid(bad), false, String(bad));
+  }
+});
+
+test("refused placeholder names: the names and prefixes of refused_env_names.json, which intake.go pins too, in any case (C204)", () => {
+  const refused = JSON.parse(readFileSync(new URL("../../docs/testdata/refused_env_names.json", import.meta.url), "utf8"));
+  assert.deepEqual([...v.REFUSED_ENV_NAMES].sort(), refused.names);
+  assert.deepEqual(v.REFUSED_ENV_PREFIXES, refused.prefixes);
+  for (const n of refused.names) assert.equal(v.refusedEnvName(n) && v.refusedEnvName(n.toLowerCase()), true, n);
+  for (const p of refused.prefixes) assert.equal(v.refusedEnvName(`${p}X`) && v.refusedEnvName(`${p.toLowerCase()}x`), true, p);
+  for (const n of refused.allowed) assert.equal(v.refusedEnvName(n), false, n);
+});
+
+test("NO_PROXY: the served entries the setup lines print, less a prefix that holds a credential's IPv4 host", () => {
+  const served = ["localhost", "::1", "10.0.0.0/8", "100.64.0.0/10", "192.168.0.0/16"];
+  assert.deepEqual(v.noProxyEntries(served, ["api.github.com", "github.com:443", "10.example.com"]), served);
+  assert.deepEqual(v.noProxyEntries(served, ["10.1.2.3", "192.168.1.10:8443", "100.63.255.255"]), ["localhost", "::1", "100.64.0.0/10"]);
+  // Only localhost, ::1 and IPv4 prefixes, so the line stays one assignment.
+  assert.deepEqual(v.noProxyEntries(["localhost", "fc00::/7", "::", ".ts.net", "10.0.0.0/8,x", "$(id)", 7, "10.0.0.256/8", "10.0.0.0/33"], []), ["localhost"]);
+  assert.deepEqual(v.noProxyEntries(undefined, ["10.1.2.3"]), []);
+  // Node matches no prefix, so 127.0.0.1 follows ::1 while 127.0.0.0/8 stays (C203).
+  const loop = ["localhost", "::1", "10.0.0.0/8", "127.0.0.0/8"];
+  assert.deepEqual(v.noProxyEntries(loop, []), ["localhost", "::1", "127.0.0.1", "10.0.0.0/8", "127.0.0.0/8"]);
+  assert.deepEqual(v.noProxyEntries(loop, ["127.0.0.1:8443"]), ["localhost", "::1", "10.0.0.0/8"]);
+  assert.deepEqual(v.noProxyEntries(["10.0.0.0/8", "127.0.0.0/8"], []), ["127.0.0.1", "10.0.0.0/8", "127.0.0.0/8"]);
+});
+
+test("source CIDRs: a list widens when it holds an address the old one does not", () => {
+  const w = v.widenedCidrs;
+  const any = ["0.0.0.0/0", "::/0"];
+  assert.deepEqual(w(any, ["127.0.0.1/32", "::1/128"]), []);
+  assert.deepEqual(w(["127.0.0.1/32", "::1/128"], any), any);
+  assert.deepEqual(w(["10.0.0.0/8"], ["10.1.0.0/16", "10.255.255.255/32"]), []);
+  assert.deepEqual(w(["10.0.0.0/8"], ["10.0.0.0/7"]), ["10.0.0.0/7"]);
+  assert.deepEqual(w(["10.0.0.0/8"], ["11.0.0.0/8", "10.0.0.0/8"]), ["11.0.0.0/8"]);
+  // Covered by two halves together, though by neither alone.
+  assert.deepEqual(w(["10.0.0.0/9", "10.128.0.0/9"], ["10.0.0.0/8"]), []);
+  assert.deepEqual(w(["10.0.0.0/9", "10.128.0.0/10"], ["10.0.0.0/8"]), ["10.0.0.0/8"]);
+  // IPv6, with :: and a final dotted part; the families never cover each other.
+  assert.deepEqual(w(["fd7a:115c:a1e0::/48"], ["fd7a:115c:a1e0:1::/64", "fd7a:115c:a1e0::1/128"]), []);
+  assert.deepEqual(w(["fd7a:115c:a1e0::/48"], ["fd7a:115c:a1e1::/48"]), ["fd7a:115c:a1e1::/48"]);
+  assert.deepEqual(w(["::/0"], ["0.0.0.0/0"]), ["0.0.0.0/0"]);
+  assert.deepEqual(w(["0.0.0.0/0"], ["::ffff:10.0.0.1/128"]), ["::ffff:10.0.0.1/128"]);
+  assert.deepEqual(w(["::ffff:0:0/96"], ["::ffff:10.0.0.1/128"]), []);
+  assert.deepEqual(w(["2001:db8::/32"], ["2001:db8:0:0:0:0:0:1/128"]), []);
+  // A prefix the page cannot read counts as new; the proxy process refuses it.
+  assert.deepEqual(w(any, ["10.0.0.256/32", "10.0.0.0/33", "1::2::3/128", "nonsense", "1:2:3:4:5:6:7:8:9/128"]),
+    ["10.0.0.256/32", "10.0.0.0/33", "1::2::3/128", "nonsense", "1:2:3:4:5:6:7:8:9/128"]);
+  assert.deepEqual(w([], ["127.0.0.1/32"]), ["127.0.0.1/32"]);
+});
+
+test("placeholder names: the D150 rule, sorted, unique, at most 8", () => {
+  assert.deepEqual(v.envMember(["GOOGLE_API_KEY", "GEMINI_API_KEY"]), ["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
+  assert.deepEqual(v.envMember([]), []);
+  assert.deepEqual(v.envMember(["_x", "a1"]), ["_x", "a1"]);
+  for (const bad of [null, "GH_TOKEN", ["1KEY"], ["A-B"], ["A B"], [""], ["A".repeat(65)], ["$(id)"], ["A", "A"], Array.from({ length: 9 }, (_, i) => `K${i}`)]) {
+    assert.throws(() => v.envMember(bad), undefined, JSON.stringify(bad));
+  }
+});
+
+test("machine names: the lowercase rule and the suggestion the mint form offers", () => {
+  for (const ok of ["laptop-claude", "a", "9.x_y-z", "a".repeat(64)]) assert.ok(v.AGENT_ID.test(ok), ok);
+  for (const bad of ["", "A", "Mac", "laptop-Claude", "-x", ".x", "_x", "a b", "ant+gemini", "é", "a".repeat(65)]) assert.ok(!v.AGENT_ID.test(bad), bad);
+  for (const [text, want] of [
+    ["Mac", "mac"],
+    ["Laptop-Claude", "laptop-claude"],
+    ["ant+gemini+openai+paig+xai", "ant-gemini-openai-paig-xai"],
+    ["laptop claude!", "laptop-claude-"],
+    ["  my  box ", "my-box-"],
+    ["--._x", "x"],
+    ["café laptop", "caf-laptop"],
+    ["+++", ""],
+    ["laptop-claude", "laptop-claude"],
+    [`b${"+a".repeat(40)}`, `b${"-a".repeat(40)}`.slice(0, 64)],
+  ]) {
+    const got = v.suggestAgentId(text);
+    assert.equal(got, want, text);
+    assert.ok(got === "" || v.AGENT_ID.test(got), text);
+  }
+});
+
+test("link fragments: each link of link_fragments.json reads back, and each refused one is refused", () => {
+  const links = JSON.parse(readFileSync(new URL("../../docs/testdata/link_fragments.json", import.meta.url), "utf8"));
+  for (const r of links.mint_requests) {
+    assert.deepEqual(v.parseLinkFragment(new URL(r.url).hash), { kind: "mint", agentId: r.agent_id, cidr: r.cidr, host: r.host }, r.name);
+  }
+  for (const r of links.renew) assert.deepEqual(v.parseLinkFragment(new URL(r.url).hash), { kind: "renew", tokenId: r.token_id }, r.url);
+  for (const s of links.setup) assert.deepEqual(v.parseLinkFragment(s.fragment), { kind: "setup", code: s.code });
+  for (const o of links.offer) assert.deepEqual(v.parseLinkFragment(new URL(o.url).hash), { kind: "offer", offerId: o.offer_id }, o.url);
+  for (const r of links.request) assert.deepEqual(v.parseLinkFragment(new URL(r.url).hash), { kind: "request", requestId: r.request_id }, r.url);
+  for (const m of links.machine) assert.deepEqual(v.parseLinkFragment(new URL(m.url).hash), { kind: "machine", agentId: m.agent_id, returnPath: m.return_path }, m.url);
+  for (const r of links.refused) {
+    const got = v.parseLinkFragment(r.fragment);
+    assert.equal(typeof got?.refused, "string", `${r.fragment}: ${r.why}`);
+    assert.equal(got.kind, r.fragment.slice(1, r.fragment.indexOf("=")), r.fragment);
+    assert.deepEqual(Object.keys(got), ["kind", "refused"], r.fragment);
+  }
+  assert.deepEqual(v.parseLinkFragment("#mint=laptop"), { kind: "mint", agentId: "laptop", cidr: null, host: null });
+  assert.deepEqual(v.parseLinkFragment("#mint=laptop&cidr=100.64.0.7%2F32"), { kind: "mint", agentId: "laptop", cidr: "100.64.0.7/32", host: null });
+  assert.equal(v.parseLinkFragment(`#mint=laptop&host=${"a".repeat(500)}`).refused, "the link is longer than any scro prints");
+  for (const other of ["", "#", "#tokens", "#approval=apr_once000000000000", "#setupx=1", "#minted", "#renewx=AbC-12_xyz0", undefined]) assert.equal(v.parseLinkFragment(other), null, String(other));
+});
+
+test("a hosted claim link preserves its exact secret", () => {
+  const code = "0123456789ABCDEF0123456789";
+  assert.deepEqual(v.parseLinkFragment(`#setup=${code}`), { kind: "setup", code });
+  assert.equal(typeof v.parseLinkFragment(`#setup=${code}&setup=${code}`).refused, "string");
+});
+
+test("setup validates the vault's input format before prompting for a passkey", async () => {
+  const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  const handler = app.match(/^async function setup\(ev\) \{[\s\S]*?^\}/m);
+  assert.ok(handler);
+  const hostedSecret = "0123456789ABCDEF0123456789";
+  const setupCode = "7WHQ ISYB 6TII A2B3 C4D5 E6F7 GH".toLowerCase();
+  for (const [hosted, code, valid] of [
+    [true, hostedSecret, true],
+    [false, setupCode, true],
+    [false, hostedSecret, false],
+    [true, setupCode, false],
+  ]) {
+    const prompt = new Error("first passkey prompt");
+    let prompts = 0;
+    const setup = runInNewContext(`${handler[0]}\nsetup`, {
+      v, status: hosted ? { hosted_setup: true } : {}, markField() {}, PageError: Error,
+      tapSteps() {},
+      newPasskeyKEK() { prompts++; throw prompt; },
+    });
+    const form = { code: { value: code }, passkey_name: { value: "Phone" } };
+    await assert.rejects(setup({ target: form }), valid ? (err) => err === prompt : /setup_code/);
+    assert.equal(prompts, valid ? 1 : 0);
+  }
+});
+
+test("newPasskeyKEK and prfOutput scope missing-PRF guidance to newly created credentials", async () => {
+  const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  const prfConst = app.match(/^const NEW_PASSKEY_PRF_UNSUPPORTED = [^\n]+$/m);
+  const prfFn = app.match(/^function prfOutput\([^)]*\) \{[\s\S]*?^\}/m);
+  const newKeyConst = app.match(/^const NEW_KEY_TAP = [^\n]+$/m);
+  const kekFn = app.match(/^async function newPasskeyKEK\([^)]*\) \{[\s\S]*?^\}/m);
+  const setupFn = app.match(/^async function setup\(ev\) \{[\s\S]*?^\}/m);
+  assert.ok(prfConst && prfFn && newKeyConst && kekFn && setupFn);
+
+  const wantNewMsg = "This passkey can’t unlock the vault because it didn’t provide WebAuthn PRF. Try a hardware security key with PRF in a compatible browser, or a platform passkey that supports PRF. If your password manager saved a passkey during this attempt, delete only that new passkey before trying again.";
+  const wantExistingMsg = "the passkey returned no PRF output; use an authenticator with the WebAuthn PRF extension";
+
+  class PageError extends Error {
+    constructor(code, message) {
+      super(message);
+      this.code = code;
+    }
+  }
+
+  const fakeReg = { credential_id: "new-cred-id", client_data_json: "e30", authenticator_data: "AA", public_key: "AA", alg: -7 };
+  const prfSalt = new Uint8Array(32).fill(7);
+  const prfBytes = new Uint8Array(32).fill(9);
+  const wantKek = await v.deriveKEK(prfBytes);
+
+  function loadHarness({ createExt, followupExt }) {
+    let creates = 0;
+    let followups = 0;
+    let extras = 0;
+    let apiCalls = 0;
+    const platformPasskeys = new Set();
+    const ctx = runInNewContext(
+      `${prfConst[0]}\n${prfFn[0]}\n${newKeyConst[0]}\n${kekFn[0]}\n${setupFn[0]}\n({ prfOutput, newPasskeyKEK, setup })`,
+      {
+        v,
+        PageError,
+        Uint8Array,
+        platformPasskeys,
+        status: {},
+        markField() {},
+        tapSteps() {
+          return {
+            next: () => ({ n: 1 }),
+            extra: () => { extras++; },
+          };
+        },
+        registrationJSON: () => fakeReg,
+        async createTap() {
+          creates++;
+          return { authenticatorAttachment: "cross-platform", getClientExtensionResults: () => createExt };
+        },
+        async tap(_opts, fn) { return fn(); },
+        async getAssertion() {
+          followups++;
+          return { getClientExtensionResults: () => followupExt };
+        },
+        async api() { apiCalls++; return {}; },
+      },
+    );
+    return { ...ctx, counts: () => ({ creates, followups, extras, apiCalls }) };
+  }
+
+  // Already-enrolled passkey PRF failure keeps its existing message and code.
+  const enrolled = loadHarness({ createExt: {}, followupExt: {} });
+  assert.throws(
+    () => enrolled.prfOutput({ getClientExtensionResults: () => ({}) }),
+    (err) => err instanceof PageError && err.code === "prf_unsupported" && err.message === wantExistingMsg,
+  );
+
+  // Missing PRF at creation stops after create with the new-credential copy.
+  for (const createExt of [{}, { prf: { enabled: false } }]) {
+    const h = loadHarness({ createExt, followupExt: {} });
+    await assert.rejects(
+      h.newPasskeyKEK("Bitwarden", prfSalt, [], { next: () => 1, extra() { throw new Error("unexpected extra tap"); } }),
+      (err) => err instanceof PageError && err.code === "prf_unsupported" && err.message === wantNewMsg,
+    );
+    assert.deepEqual(h.counts(), { creates: 1, followups: 0, extras: 0, apiCalls: 0 });
+  }
+
+  // Missing PRF on the new passkey's follow-up tap uses the same new-credential copy.
+  for (const followupExt of [{}, { prf: { results: {} } }]) {
+    const h = loadHarness({ createExt: { prf: { enabled: true } }, followupExt });
+    let extraSteps = 0;
+    await assert.rejects(
+      h.newPasskeyKEK("Second tap", prfSalt, [], { next: () => 1, extra() { extraSteps++; } }),
+      (err) => err instanceof PageError && err.code === "prf_unsupported" && err.message === wantNewMsg,
+    );
+    assert.equal(extraSteps, 1);
+    assert.deepEqual(h.counts(), { creates: 1, followups: 1, extras: 0, apiCalls: 0 });
+  }
+
+  // Extra-tap success derives the KEK from the follow-up assertion's PRF output.
+  {
+    const h = loadHarness({ createExt: { prf: { enabled: true } }, followupExt: { prf: { results: { first: prfBytes.slice().buffer } } } });
+    let extraSteps = 0;
+    const res = await h.newPasskeyKEK("Extra tap ok", prfSalt, [], { next: () => 1, extra() { extraSteps++; } });
+    assert.equal(extraSteps, 1);
+    assert.deepEqual(h.counts(), { creates: 1, followups: 1, extras: 0, apiCalls: 0 });
+    assert.equal(res.reg, fakeReg);
+    assert.deepEqual(res.kek, wantKek);
+  }
+
+  // Ordinary create-PRF success needs no follow-up tap.
+  {
+    const h = loadHarness({ createExt: { prf: { enabled: true, results: { first: prfBytes.slice().buffer } } }, followupExt: {} });
+    const res = await h.newPasskeyKEK("Direct ok", prfSalt, [], { next: () => 1, extra() { throw new Error("unexpected extra tap"); } });
+    assert.deepEqual(h.counts(), { creates: 1, followups: 0, extras: 0, apiCalls: 0 });
+    assert.equal(res.reg, fakeReg);
+    assert.deepEqual(res.kek, wantKek);
+  }
+
+  // Shared first-setup flow surfaces the same new-credential copy on both PRF failure branches without posting to /v1/actions.
+  const setupCode = "7WHQ ISYB 6TII A2B3 C4D5 E6F7 GH";
+  for (const [createExt, followupExt, wantFollowups] of [
+    [{}, {}, 0],
+    [{ prf: { enabled: true } }, {}, 1],
+  ]) {
+    const h = loadHarness({ createExt, followupExt });
+    const form = { code: { value: setupCode }, passkey_name: { value: "Phone" } };
+    await assert.rejects(
+      h.setup({ target: form }),
+      (err) => err instanceof PageError && err.code === "prf_unsupported" && err.message === wantNewMsg,
+    );
+    assert.deepEqual(h.counts(), { creates: 1, followups: wantFollowups, extras: wantFollowups, apiCalls: 0 });
+  }
+});
+
+test("tapSteps keeps 4-5 range until create returns, then locks exact 4 or 5 with one-time insertion", async () => {
+  const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  const tapStepsFn = app.match(/^function tapSteps\([^)]*\) \{[\s\S]*?^\}/m);
+  const prfConst = app.match(/^const NEW_PASSKEY_PRF_UNSUPPORTED = [^\n]+$/m);
+  const prfFn = app.match(/^function prfOutput\([^)]*\) \{[\s\S]*?^\}/m);
+  const newKeyConst = app.match(/^const NEW_KEY_TAP = [^\n]+$/m);
+  const kekFn = app.match(/^async function newPasskeyKEK\([^)]*\) \{[\s\S]*?^\}/m);
+  assert.ok(tapStepsFn && prfConst && prfFn && newKeyConst && kekFn);
+
+  const prfSalt = new Uint8Array(32).fill(3);
+  const prfBytes = new Uint8Array(32).fill(5);
+  const fakeReg = { credential_id: "cred-1", client_data_json: "e30", authenticator_data: "AA", public_key: "AA", alg: -7 };
+
+  function loadStepsHarness({ createExt, followupExt }) {
+    const seenTaps = [];
+    const ctx = runInNewContext(
+      `${tapStepsFn[0]}\n${prfConst[0]}\n${prfFn[0]}\n${newKeyConst[0]}\n${kekFn[0]}\n({ tapSteps, newPasskeyKEK, NEW_KEY_TAP })`,
+      {
+        v,
+        PageError: Error,
+        Uint8Array,
+        platformPasskeys: new Set(),
+        registrationJSON: () => fakeReg,
+        async createTap(_name, _salt, _excl, step, prompt) {
+          seenTaps.push({ kind: "create", step, prompt });
+          return { authenticatorAttachment: "cross-platform", getClientExtensionResults: () => createExt };
+        },
+        async tap(opts, fn) {
+          seenTaps.push({ kind: "extra", title: opts.title, step: opts.step, rows: opts.rows, rowsTitle: opts.rowsTitle, describeApprove: opts.describeApprove, prompt: opts.prompt });
+          return fn();
+        },
+        async getAssertion() {
+          return { getClientExtensionResults: () => followupExt };
+        },
+      },
+    );
+    return { ...ctx, seenTaps };
+  }
+
+  // Direct PRF at create: taps 1-2 show max=5 (4-5), taps 3-4 lock exact 4.
+  {
+    const h = loadStepsHarness({ createExt: { prf: { enabled: true, results: { first: prfBytes.slice().buffer } } }, followupExt: {} });
+    const steps = h.tapSteps(["Read the vault key", "Create the new passkey", "Prove you hold the new passkey", "Approve adding the passkey"], { max: 5 });
+    const s1 = steps.next();
+    assert.equal(s1.n, 1);
+    assert.equal(s1.names.length, 4);
+    assert.equal(s1.max, 5);
+    await h.newPasskeyKEK("Direct Key", prfSalt, [], steps, { createPrompt: "create-p", readPrompt: "read-p" });
+    assert.equal(h.seenTaps.length, 1);
+    assert.equal(h.seenTaps[0].step.n, 2);
+    assert.equal(h.seenTaps[0].step.max, 5);
+    assert.equal(h.seenTaps[0].prompt, "create-p");
+    const s3 = steps.next();
+    const s4 = steps.next();
+    assert.equal(s3.n, 3);
+    assert.equal(s3.names.length, 4);
+    assert.equal(s3.max, undefined);
+    assert.equal(s4.n, 4);
+    assert.equal(s4.names.length, 4);
+    assert.equal(s4.max, undefined);
+  }
+
+  // Extra PRF tap: inserts NEW_KEY_TAP once at index 2, clears max, taps 3-5 lock exact 5, includes passkey name row.
+  {
+    const h = loadStepsHarness({ createExt: { prf: { enabled: true } }, followupExt: { prf: { results: { first: prfBytes.slice().buffer } } } });
+    const steps = h.tapSteps(["Read the vault key", "Create the new passkey", "Prove you hold the new passkey", "Approve adding the passkey"], { max: 5 });
+    steps.next();
+    await h.newPasskeyKEK("Long Backup Key", prfSalt, [], steps, { createPrompt: "create-p", readPrompt: "read-p" });
+    assert.equal(h.seenTaps.length, 2);
+    assert.equal(h.seenTaps[1].step.n, 3);
+    assert.equal(h.seenTaps[1].step.names.length, 5);
+    assert.equal(h.seenTaps[1].step.max, undefined);
+    assert.equal(h.seenTaps[1].step.names.filter((n) => n === h.NEW_KEY_TAP).length, 1);
+    assert.deepEqual(Array.from(h.seenTaps[1].rows, (r) => [...r]), [["Passkey name", "Long Backup Key"]]);
+    assert.equal(h.seenTaps[1].rowsTitle, "The new passkey");
+    assert.equal(h.seenTaps[1].describeApprove, true);
+    assert.equal(h.seenTaps[1].prompt, "read-p");
+    const s4 = steps.next();
+    const s5 = steps.next();
+    assert.equal(s4.n, 4);
+    assert.equal(s4.names.length, 5);
+    assert.equal(s4.max, undefined);
+    assert.equal(s5.n, 5);
+    assert.equal(s5.names.length, 5);
+    assert.equal(s5.max, undefined);
+  }
+
+  // Plain tapSteps without max (first setup, Approve only, other flows) never sets max
+  // and keeps shared first setup's late-PRF tap free of Add-passkey rows/aria opt-in.
+  {
+    const h = loadStepsHarness({ createExt: { prf: { enabled: true } }, followupExt: { prf: { results: { first: prfBytes.slice().buffer } } } });
+    const steps = h.tapSteps(["Create the passkey", "Set up the vault"]);
+    await h.newPasskeyKEK("First", prfSalt, [], steps);
+    assert.equal(h.seenTaps.length, 2);
+    assert.equal(h.seenTaps[0].step.max, undefined);
+    assert.equal(h.seenTaps[0].prompt, undefined);
+    assert.equal(h.seenTaps[1].rows, undefined);
+    assert.equal(h.seenTaps[1].rowsTitle, undefined);
+    assert.equal(h.seenTaps[1].describeApprove, undefined);
+    assert.equal(h.seenTaps[1].prompt, "Tap the new passkey.");
+    const s3 = steps.next();
+    assert.equal(s3.n, 3);
+    assert.equal(s3.names.length, 3);
+    assert.equal(s3.max, undefined);
+  }
+
+  // Final Add-passkey approval prompt retains eligible unlocking passkey names alongside role and Last tap to submit copy.
+  const promptsDef = app.match(/^const ADD_PASSKEY_PROMPTS = \{[\s\S]*?^\};/m);
+  assert.ok(promptsDef);
+  const prompts = runInNewContext(`${promptsDef[0]}\nADD_PASSKEY_PROMPTS`, {});
+  assert.equal(
+    prompts.approveAdd(["Phone", "YubiKey 5"]),
+    "Use a passkey that already unlocks the vault: Phone, YubiKey 5. Last tap to submit.",
+  );
+  assert.equal(
+    prompts.approveAdd([]),
+    "Use a passkey that already unlocks the vault. Last tap to submit.",
+  );
+});
+
+test("canonicalize rejects what the proxy process rejects", () => {
+  for (const bad of [1.5, -0, 2 ** 53, NaN, Infinity, "\ud800", undefined, () => 1]) {
+    assert.throws(() => v.canonicalize({ kind: "x", n: bad }));
+  }
+  let deep = 0;
+  for (let i = 0; i < 40; i++) deep = [deep];
+  assert.throws(() => v.canonicalize({ kind: "x", deep }));
+});
+
+test("base64url", () => {
+  const all = Uint8Array.from({ length: 256 }, (_, i) => i);
+  assert.deepEqual(d(v.b64u(all)), all);
+  assert.throws(() => d("ab+c"));
+  assert.throws(() => d("abc="));
+  assert.throws(() => d("a"));
+});
+
+// internal/webauthn TestOfferVector pins the same output (docs/formats.md, "Passkey offers").
+test("passkey offer challenge and code", async () => {
+  const offerId = Uint8Array.from({ length: 16 }, (_, i) => i);
+  const publicKey = d(vectors.passkey_mac.public_key);
+  const challenge = await v.offerChallenge(offerId, publicKey);
+  assert.equal(v.hex(challenge), "feb0439a54588791d54302c62f6185cc9c6f12b2471c3a17c143b7ef0867dd05");
+  assert.equal(v.offerCode(challenge), "7296 4506");
+  assert.equal(v.offerCode(new Uint8Array([0, 0, 0, 7])), "0000 0007");
+  assert.equal(v.offerCode(new Uint8Array([255, 255, 255, 255])), "9496 7295");
+});
+
+// internal/vault TestVectors pins the app pairing (docs/formats.md, "Passkey
+// offers" and "Vault crypto"): the offer challenge over the unwrap key, and
+// the vault key sealed to it with the vector's ephemeral key.
+test("app pairing: offer challenge, code and sealed vault key", async () => {
+  const a = vectors.app_pairing;
+  const challenge = await v.offerChallenge(d(a.offer_id), d(a.public_key), d(a.unwrap_key));
+  assert.equal(v.b64u(challenge), a.challenge);
+  assert.equal(v.offerCode(challenge), a.code);
+  assert.equal(new TextDecoder().decode(v.appVaultKeyInfo(a.credential_id)), a.info);
+  const ephemeral = await pairOf(d(a.ephemeral_sk), d(a.wrapped_vault_key).subarray(0, 65));
+  assert.equal(v.b64u(await v.sealAppVaultKey(d(a.unwrap_key), a.credential_id, d(a.vault_key), ephemeral)), a.wrapped_vault_key);
+});
+
+// A vault-assigned credential id (C149): the preset's name, "-" and 8
+// characters of the suffix alphabet, never one taken refuses.
+test("assignCredentialId", () => {
+  const id = v.assignCredentialId("github", () => false);
+  assert.match(id, /^github-[abcdefghijkmnpqrstuvwxyz23456789]{8}$/);
+  assert.match(id, v.CREDENTIAL_ID);
+  const seen = new Set(Array.from({ length: 2000 }, () => v.assignCredentialId("openai", () => false)));
+  assert.equal(seen.size, 2000);
+
+  // Each byte picks one of 32 characters by its low five bits.
+  const fixed = (...draws) => {
+    let i = 0;
+    return (n) => Uint8Array.from({ length: n }, () => draws[i++ % draws.length]);
+  };
+  assert.equal(v.assignCredentialId("aws", () => false, fixed(0)), "aws-aaaaaaaa");
+  assert.equal(v.assignCredentialId("aws", () => false, fixed(31, 255)), "aws-99999999");
+  // A taken id is drawn again; an id still taken after every draw throws.
+  let tries = 0;
+  const again = v.assignCredentialId("github", () => ++tries < 3);
+  assert.equal(tries, 3);
+  assert.match(again, /^github-/);
+  assert.throws(() => v.assignCredentialId("github", () => true), /no free credential id/);
+  // The prefix keeps the id within the rule's 64 characters.
+  assert.equal(v.assignCredentialId("x".repeat(80), () => false).length, 64);
+  assert.match(v.assignCredentialId("pydantic-ai-gateway", () => false), /^pydantic-ai-gateway-[a-z2-9]{8}$/);
+  assert.match(v.assignCredentialId("", () => false), /^custom-/);
+});
+
+test("seal key: the page's seal and the offer code reproduce docs/testdata/seal_key.json", async () => {
+  const file = JSON.parse(readFileSync(new URL("../../docs/testdata/seal_key.json", import.meta.url), "utf8"));
+  const u = (s) => v.fromB64u(s);
+  for (const c of file.cases) {
+    const ephemeral = await derivedPair(u(c.ikm_e));
+    const info = c.offer_id ? v.credentialOfferInfo(u(c.offer_id), c.preset) : v.addInfo(c.credential_id);
+    assert.equal(new TextDecoder().decode(info), c.info, c.name);
+    const sealed = c.offer_id
+      ? await v.hpkeSeal({ recipient: u(file.pk), info, plaintext: new TextEncoder().encode(c.plaintext), ephemeral })
+      : await v.sealForAdd(u(file.pk), c.credential_id, new TextEncoder().encode(c.plaintext), ephemeral);
+    assert.equal(v.b64u(sealed.enc), c.enc, c.name);
+    assert.equal(v.b64u(sealed.ciphertext), c.ciphertext, c.name);
+    assert.equal(await v.sealedSha256(sealed.enc, sealed.ciphertext), c.sealed_sha256, c.name);
+    if (c.code) assert.equal(await v.credentialOfferCode(u(c.offer_id), c.sealed_sha256), c.code, c.name);
+  }
+});
+
+// derivedPair imports a vector's ephemeral key pair, sk_e and pk_e, as
+// WebCrypto ECDH keys.
+async function derivedPair(ikmE) {
+  const file = JSON.parse(readFileSync(new URL("../../docs/testdata/seal_key.json", import.meta.url), "utf8"));
+  const c = file.cases.find((x) => x.ikm_e === v.b64u(ikmE));
+  return pairOf(v.fromB64u(c.sk_e), v.fromB64u(c.pk_e));
+}
+
+// pairOf imports a P-256 key pair, the scalar sk and the uncompressed point
+// pk, as WebCrypto ECDH keys.
+async function pairOf(sk, pk) {
+  const jwk = { kty: "EC", crv: "P-256", x: v.b64u(pk.subarray(1, 33)), y: v.b64u(pk.subarray(33)) };
+  const alg = { name: "ECDH", namedCurve: "P-256" };
+  return {
+    privateKey: await crypto.subtle.importKey("jwk", { ...jwk, d: v.b64u(sk) }, alg, false, ["deriveBits"]),
+    publicKey: await crypto.subtle.importKey("jwk", jwk, alg, true, []),
+  };
+}

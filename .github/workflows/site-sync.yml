@@ -1,0 +1,44 @@
+name: site sync
+
+# Builds the docs site without the Go/gate interactive demo (bun run build:docs),
+# checking sync, Astro build, postbuild discovery files, link/anchor integrity,
+# SEO/AEO metadata and llms*.txt budgets, private-repo leak guards, and gate
+# list parity.
+on:
+  pull_request:
+    paths: &paths
+      - '**.md'
+      - 'site/**'
+      - 'gate/apps/cli/packaging/names.json'
+      - 'gate/packages/core/src/**'
+      - 'scripts/check-ui-static.mjs'
+      - 'docs/design/tokens.json'
+      - .github/workflows/site-sync.yml
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: site
+
+concurrency:
+  group: site-sync-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: gate/package.json
+      - run: bun install --frozen-lockfile
+      - run: bun run build:docs

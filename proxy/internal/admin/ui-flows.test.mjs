@@ -1,0 +1,144 @@
+// The vault page's UI flows against their tables (docs/design/ui-states.md
+// §5.3): every state against every event, the shape of each flow, and the
+// rules app.js follows to show them. Run with `make test-js`.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { addKeyFlow, changeCredentialsFlow, handoffFlow, IllegalTransition, moves, pathTo, uiFlow } from "./assets/ui-flows.js";
+
+const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+const flows = [handoffFlow, addKeyFlow, changeCredentialsFlow];
+
+for (const flow of flows) {
+  const states = Object.keys(flow.table);
+  const events = [...new Set(moves(flow).map(([, e]) => e))];
+
+  test(`${flow.name}: every state against every event goes where the table says, or is refused`, () => {
+    for (const from of states) {
+      for (const event of events) {
+        const to = flow.table[from][event];
+        if (to === undefined) assert.throws(() => flow.step(from, event), IllegalTransition, `${from} --${event}-->`);
+        else assert.equal(flow.step(from, event), to, `${from} --${event}--> ${to}`);
+      }
+    }
+    assert.throws(() => flow.step("nowhere", events[0]), IllegalTransition);
+    assert.throws(() => flow.step(flow.initial, "toString"), IllegalTransition);
+  });
+
+  test(`${flow.name}: every state is reachable, and every one but the final ones has a way on`, () => {
+    for (const state of states) assert.ok(pathTo(flow, state) !== null, `${state} is reachable from ${flow.initial}`);
+    for (const state of states) {
+      const edges = Object.values(flow.table[state]);
+      if (edges.length) assert.ok(edges.some((to) => to !== state), `${state} leads somewhere else`);
+    }
+  });
+}
+
+test("handoff: only the way back ends the flow", () => {
+  assert.deepEqual(Object.keys(handoffFlow.table).filter((s) => !Object.keys(handoffFlow.table[s]).length), ["goingBack"]);
+  assert.deepEqual(pathTo(handoffFlow, "done"), ["begun", "tap", "signed", "finished"]);
+});
+
+test("handoff: a review or refusal rechecks read access after session loss", () => {
+  for (const state of ["ready", "failed", "refused"]) assert.equal(handoffFlow.step(state, "reauthorize"), "reading");
+  assert.equal(handoffFlow.step("reading", "unread"), "readFirst");
+});
+
+test("handoff: a finish refused because the request changed reads the new one", () => {
+  assert.equal(handoffFlow.step("finishing", "changed"), "reading");
+  assert.throws(() => handoffFlow.step("ready", "changed"), IllegalTransition);
+});
+
+test("addKey: one tap from the offer to stored, a request waits for a key or hands a stored one to Edit credentials, and a cancelled prompt goes back to the store screen", () => {
+  assert.deepEqual(Object.keys(addKeyFlow.table).filter((s) => !Object.keys(addKeyFlow.table[s]).length), ["done", "gone", "dismissed", "handedToEdit"]);
+  assert.deepEqual(pathTo(addKeyFlow, "handedToEdit"), ["request", "useStored"]);
+  assert.equal(addKeyFlow.step("waitingForKey", "pasted"), "ready");
+  assert.deepEqual(pathTo(addKeyFlow, "done"), ["offer", "tap", "signed", "stored"]);
+  assert.equal(addKeyFlow.step("prompting", "cancelled"), "ready");
+  assert.throws(() => addKeyFlow.step("reading", "tap"), IllegalTransition);
+});
+
+test("a flow whose edge leads to no state of its table is refused", () => {
+  assert.throws(() => uiFlow("broken", "a", { a: { go: "b" } }), /a leads to no state b/);
+  assert.throws(() => uiFlow("broken", "z", { a: {} }), /no initial state z/);
+});
+
+test("app.js has one view per state of the hand-off flow", () => {
+  const block = /const HANDOFF_VIEWS = \{\n([^]*?)\n\};/.exec(app);
+  assert.ok(block, "HANDOFF_VIEWS");
+  const keys = [...block[1].matchAll(/^ {2}([A-Za-z]+):/gm)].map((m) => m[1]);
+  assert.deepEqual(keys.sort(), Object.keys(handoffFlow.table).sort());
+});
+
+test("changeCredentials: one tap from the request screen to saved, cancelled returns to ready, and closed or matched goes to gone", () => {
+  assert.deepEqual(Object.keys(changeCredentialsFlow.table).filter((s) => !Object.keys(changeCredentialsFlow.table[s]).length), ["done", "gone", "dismissed"]);
+  assert.deepEqual(pathTo(changeCredentialsFlow, "done"), ["ready", "tap", "signed", "saved"]);
+  assert.equal(changeCredentialsFlow.step("prompting", "cancelled"), "ready");
+  assert.equal(changeCredentialsFlow.step("ready", "gone"), "gone");
+  assert.throws(() => changeCredentialsFlow.step("reading", "tap"), IllegalTransition);
+});
+
+test("app.js has one view per state of the store-a-key flow", () => {
+  const block = /const ADD_KEY_VIEWS = \{\n([^]*?)\n\};/.exec(app);
+  assert.ok(block, "ADD_KEY_VIEWS");
+  const keys = [...block[1].matchAll(/^ {2}([A-Za-z]+):/gm)].map((m) => m[1]);
+  assert.deepEqual(keys.sort(), Object.keys(addKeyFlow.table).sort());
+});
+
+test("app.js has one view per state of the change-credentials flow", () => {
+  const block = /const CHANGE_CREDS_VIEWS = \{\n([^]*?)\n\};/.exec(app);
+  assert.ok(block, "CHANGE_CREDS_VIEWS");
+  const keys = [...block[1].matchAll(/^ {2}([A-Za-z]+):/gm)].map((m) => m[1]);
+  assert.deepEqual(keys.sort(), Object.keys(changeCredentialsFlow.table).sort());
+});
+
+test("R7: app.js fills elements only through fill, which drops null", () => {
+  const calls = app.split("\n").filter((l) => l.includes("replaceChildren("));
+  assert.deepEqual(calls, ["  el.replaceChildren(...nodes.flat(Infinity).filter((n) => n !== null && n !== undefined && n !== false));"]);
+});
+
+test("V22: ask rules are preserved across drafts, live summary, Edit-secret replace, diff, and credential details", () => {
+  const saveRules = /const saveRulesDraft = \(\) => \{[\s\S]*?\};/.exec(app);
+  assert.ok(saveRules && /\bask\s*:/.test(saveRules[0]), "saveRulesDraft must save ask");
+
+  const saveCred = /function saveCredentialDraft\(\) \{[\s\S]*?\n\}/.exec(app);
+  assert.ok(saveCred && /\bask\s*:/.test(saveCred[0]), "saveCredentialDraft must save ask");
+
+  const fillCred = /function fillCredentialDialog\(c\) \{[\s\S]*?\n\}/.exec(app);
+  assert.ok(fillCred && /draft\.fields\.ask/.test(fillCred[0]), "fillCredentialDialog must restore ask");
+
+  const updateSum = /function updateRulesSummary\(\) \{[\s\S]*?\n\}/.exec(app);
+  assert.ok(updateSum && /form\.ask/.test(updateSum[0]) && /r\.ask/.test(updateSum[0]), "updateRulesSummary must include ask");
+
+  assert.ok(/\["allow", "ask", "deny", "inject"\]/.test(app), "input listener must include ask");
+
+  const putCred = /async function putCredential\(ev\) \{[\s\S]*?\n\}/.exec(app);
+  assert.ok(putCred && /rules\.ask/.test(putCred[0]), "putCredential replace action must carry rules.ask");
+
+  const diffCred = /function credentialDiff\(stored, action\) \{[\s\S]*?\n\}/.exec(app);
+  assert.ok(diffCred && /askRemoved/.test(diffCred[0]) && /Ask rules removed/.test(diffCred[0]), "credentialDiff must detect removed ask rules");
+
+  const credInfo = /const credentialInfo = \(c\) => openInfo\([\s\S]*?\);/.exec(app);
+  assert.ok(credInfo && /c\.ask/.test(credInfo[0]) && /"Ask"/.test(credInfo[0]), "credentialInfo must render ask count and Ask section");
+});
+
+test("V20/V21/O4-a: no nested button in presetAskUpdatePrompt, no Dismiss in change-creds, direct-WebAuthn key glyph only", () => {
+  const style = readFileSync(new URL("./assets/style.css", import.meta.url), "utf8");
+  const rowCred = /const row = \(c\) => h\("li", null,[\s\S]*?\n  \);/.exec(app);
+  assert.ok(rowCred, "renderCredentials row");
+  const openBtn = /h\("button", \{ type: "button", class: "item-main row-open"[\s\S]*?\),\n    h\("div", \{ class: "item-actions/.exec(rowCred[0]);
+  assert.ok(openBtn && !openBtn[0].includes("presetAskUpdatePrompt"), "presetAskUpdatePrompt must not nest inside button.row-open");
+  assert.ok(rowCred[0].includes("presetAskUpdatePrompt(c)"), "presetAskUpdatePrompt must still render inside credential li");
+
+  const ccReady = /function renderChangeCredsReady\(c\) \{[\s\S]*?\n\}/.exec(app);
+  assert.ok(ccReady && !ccReady[0].includes('"Dismiss"') && ccReady[0].includes('foldDialog("cc-signed"'), "change-creds drops Dismiss and uses foldDialog");
+
+  const keyGlyphRule = /([^{]+)::before\s*\{\s*content:\s*"";\s*flex:\s*none;\s*width:\s*22px;/.exec(style);
+  assert.ok(keyGlyphRule, "direct-WebAuthn passkey key glyph rule");
+  for (const id of ["#ceremony-approve", "#tap-approve", "#key-store", "#cc-save"]) {
+    assert.ok(keyGlyphRule[1].includes(id), `key glyph must cover direct-WebAuthn ${id}`);
+  }
+  for (const indirect of ["#ceremony-unlock", "#unlock-button", "#setup-form"]) {
+    assert.ok(!keyGlyphRule[1].includes(indirect), `key glyph must not mark indirect ${indirect}`);
+  }
+});

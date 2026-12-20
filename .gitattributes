@@ -1,0 +1,2 @@
+.github/workflows/*.lock.yml linguist-generated=true
+gate/apps/web/src/lib/version.ts export-subst

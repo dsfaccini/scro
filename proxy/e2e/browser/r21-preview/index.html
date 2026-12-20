@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en" data-surface="vault">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111111" media="(prefers-color-scheme: dark)">
+<title>scro · R21 detached browser preview</title>
+<link rel="icon" type="image/svg+xml" href="./favicon.svg">
+<link rel="stylesheet" href="./preview.css">
+<script type="module" src="./preview-app.mjs"></script>
+</head>
+<body data-preview="r21">
+<div class="top-edge" aria-hidden="true"></div>
+<a class="skip" href="#main">Skip to content</a>
+
+<aside class="preview-bar" aria-label="Detached preview controls">
+  <div class="preview-bar-inner">
+    <label for="scenario-select">Preview scenario</label>
+    <select id="scenario-select"></select>
+    <label for="text-size-select">Text size</label>
+    <select id="text-size-select">
+      <option value="default" selected>Default</option>
+      <option value="small">Small</option>
+      <option value="large">Large</option>
+      <option value="larger">Larger</option>
+    </select>
+  </div>
+</aside>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="brand-name">scro</span>
+      <span class="brand-host" id="brand-host" translate="no">vault.fixture.invalid</span>
+    </div>
+    <span class="surface-cue" id="surface-cue">Vault preview</span>
+  </div>
+</header>
+
+<main id="main" tabindex="-1"></main>
+</body>
+</html>

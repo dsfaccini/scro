@@ -1,0 +1,16 @@
+# The small-VM layer: opt-in memory settings, layered over compose.yml. Not the
+# defaults: docs/deploy/vm.md, "Memory settings for a small VM", says what each
+# one costs. With the host kit, copy this file to deploy/compose.local.yml, or
+# merge it into the one you have; by hand, add -f deploy/small-vm.yml after
+# -f deploy/compose.yml.
+
+services:
+  proxy:
+    environment:
+      # Above the body budget, 80 MiB, so a full budget does not keep Go's
+      # collector running without pause.
+      GOMEMLIMIT: 96MiB
+  gate:
+    environment:
+      NODE_OPTIONS: --max-old-space-size=128 --max-semi-space-size=8
+      MALLOC_ARENA_MAX: "2"

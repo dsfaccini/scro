@@ -1,0 +1,117 @@
+{
+  "comment": "Cloudflare's v4 error envelope on api.cloudflare.com (docs/formats.md \"Deny shapes\", docs/design/cloudflare.md §7.4). accepted: denies of the gate cloudflare the proxy process passes to the agent, byte for byte as cloudflare.ErrorBody writes them, which the gate's deny answers must produce. refused: one deny per rule the proxy process fails closed on, with 503. refusals: the proxy process's own refusals there. internal/proxy TestCloudflareVectors writes this file (go test ./internal/proxy -run TestCloudflareVectors -update); internal/gate TestCloudflareDenyVectors runs accepted and refused.",
+  "accepted": [
+    {
+      "name": "policy deny",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"success\":false,\"errors\":[{\"code\":9403,\"message\":\"scro: denied dns.record_delete on api.example.com (example.com): the policy denies it\"}],\"messages\":[],\"result\":null}"
+    },
+    {
+      "name": "locked",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"success\":false,\"errors\":[{\"code\":9403,\"message\":\"scro: denied token.create on account 023e105f4ecef8ad9ca31a8372d0c353: the action is locked and no policy can allow it\"}],\"messages\":[],\"result\":null}"
+    },
+    {
+      "name": "ask refusal",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"success\":false,\"errors\":[{\"code\":9428,\"message\":\"scro: dns.record_delete on api.example.com (example.com) is waiting for approval (approval apr_0123456789abcdef); run scro approval wait apr_0123456789abcdef, then send the request again\",\"meta\":{\"approval\":\"apr_0123456789abcdef\"}}],\"messages\":[{\"code\":9428,\"message\":\"scro: approve at https://gate.example.com/approvals/apr_0123456789abcdef\"}],\"result\":null}"
+    },
+    {
+      "name": "unclassified",
+      "status": 400,
+      "content_type": "application/json",
+      "body": "{\"success\":false,\"errors\":[{\"code\":9403,\"message\":\"scro: denied: the gate cloudflare does not know this route <x> & \\\"y\\\"\"}],\"messages\":[],\"result\":null}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "429",
+      "status": 429,
+      "content_type": "application/json",
+      "body": "{\"success\":false,\"errors\":[{\"code\":9403,\"message\":\"scro: x\"}],\"messages\":[],\"result\":null}"
+    },
+    {
+      "name": "5xx",
+      "status": 503,
+      "content_type": "application/json",
+      "body": "{\"success\":false,\"errors\":[{\"code\":9403,\"message\":\"scro: x\"}],\"messages\":[],\"result\":null}"
+    },
+    {
+      "name": "text/plain",
+      "status": 403,
+      "content_type": "text/plain",
+      "body": "{\"success\":false,\"errors\":[{\"code\":9403,\"message\":\"scro: x\"}],\"messages\":[],\"result\":null}"
+    },
+    {
+      "name": "ask without its approval",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"success\":false,\"errors\":[{\"code\":9428,\"message\":\"scro: x\"}],\"messages\":[],\"result\":null}"
+    },
+    {
+      "name": "meta on a deny",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"success\":false,\"errors\":[{\"code\":9403,\"message\":\"scro: x\",\"meta\":{\"approval\":\"apr_0123456789abcdef\"}}],\"messages\":[],\"result\":null}"
+    },
+    {
+      "name": "another code",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"scro: x\"}],\"messages\":[],\"result\":null}"
+    },
+    {
+      "name": "no scro prefix",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"success\":false,\"errors\":[{\"code\":9403,\"message\":\"denied\"}],\"messages\":[],\"result\":null}"
+    },
+    {
+      "name": "a note with no scro prefix",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"success\":false,\"errors\":[{\"code\":9403,\"message\":\"scro: x\"}],\"messages\":[{\"code\":9403,\"message\":\"Approve at https://gate.example.com/\"}],\"result\":null}"
+    },
+    {
+      "name": "two errors",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"success\":false,\"errors\":[{\"code\":9403,\"message\":\"scro: x\"},{\"code\":9403,\"message\":\"scro: y\"}],\"messages\":[],\"result\":null}"
+    },
+    {
+      "name": "success true",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"success\":true,\"errors\":[{\"code\":9403,\"message\":\"scro: x\"}],\"messages\":[],\"result\":null}"
+    },
+    {
+      "name": "an extra member",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"success\":false,\"errors\":[{\"code\":9403,\"message\":\"scro: x\"}],\"messages\":[],\"result\":null,\"x\":1}"
+    }
+  ],
+  "refusals": [
+    {
+      "name": "vault locked",
+      "status": 503,
+      "content_type": "application/json",
+      "body": "{\"success\":false,\"errors\":[{\"code\":9403,\"message\":\"scro: vault locked; ask the person to open an unlock window on the vault page\"}],\"messages\":[],\"result\":null}"
+    },
+    {
+      "name": "a deny rule",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"success\":false,\"errors\":[{\"code\":9403,\"message\":\"scro: no credential allows DELETE /client/v4/zones/z/dns_records/r: a deny rule matches; this route is not available through the proxy process\"}],\"messages\":[],\"result\":null}"
+    },
+    {
+      "name": "an undeclared header",
+      "status": 400,
+      "content_type": "application/json",
+      "body": "{\"success\":false,\"errors\":[{\"code\":9403,\"message\":\"scro: the request carries a cf-*, tus-* or upload-* header the proxy process does not forward to Cloudflare; send the request without it\"}],\"messages\":[],\"result\":null}"
+    }
+  ]
+}

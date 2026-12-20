@@ -1,0 +1,118 @@
+# Formal verification
+
+Use TLC when event order matters, such as a retry arriving during restart
+reconciliation. Use Lean for properties of an abstract computation, such as
+combining the modes of two nonempty action lists. Use implementation tests
+for effects a person or client sees, such as refusal of a stale approval tap.
+
+## Run the checks
+
+From the repository root, use Bash, Java with TLC 1.7.4, Lean 4.19.0 and
+Bun. Use a trusted checkout for the local comparison commands.
+
+```bash
+(cd gate && bun install --frozen-lockfile --ignore-scripts)
+TLA_JAR=/absolute/path/to/tla2tools.jar sh verification/tla/run.sh
+(
+  set -euo pipefail
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  lean --run verification/policy/Policy.lean > "$work/expected.jsonl"
+  bun verification/policy/compare.ts inputs "$work/expected.jsonl" |
+    bun verification/policy/evaluate.ts "$PWD" > "$work/actual.jsonl"
+  bun verification/policy/compare.ts check "$work/expected.jsonl" "$work/actual.jsonl"
+)
+```
+
+On Linux with Docker, reproduce the CI invocation from a trusted verifier
+checkout with `TLA_JAR=/absolute/path/to/tla2tools.jar bash verification/ci.sh /absolute/path/to/candidate`.
+Install the candidate's gate dependencies first.
+
+## Protocol models and implementation tests
+
+TLC checks finite configurations with abstract atomic steps. Witnesses check
+that named schedules are reachable. Weakened configurations check that
+removing selected safeguards produces an invariant violation.
+
+- `RestartCheck.tla` checks that an obsolete missing-record answer cannot end
+  a rebound approval. It covers one scan, one observation, one possible rebind
+  and a sampled deadline. In [restart-check.test.ts](../gate/apps/web/src/server/approvals/restart-check.test.ts),
+  a retry rebinds a pending approval while the old record's answer is delayed.
+  The test checks that the approval stays pending without an expiry audit.
+- `Approval.tla` checks that approval requires the ceremony's fingerprint
+  and displayed intent. In `vault/approval.ts`, `begin` stores the fingerprint
+  server-side. `finish` verifies the assertion over intent, grant scope and
+  nonce. `approveApproval` uses `sameRequest` separately to compare the
+  fingerprint and allow only `request.bodyHmac` to differ in the intent.
+  The model also checks that at most one attempt consumes the
+  approval. It covers one ceremony, one possible join and two competing
+  attempts. Delivery or loss is part of the consume step. A witness reaches
+  a successful consume whose reply is lost and a second attempt that fails.
+  [ask-refusal.test.ts](../gate/apps/web/src/server/authorize/ask-refusal.test.ts)
+  checks that a changed fingerprint requires a fresh tap and that a changed
+  intent refuses the approval.
+  [authorize.test.ts](../gate/apps/web/src/server/authorize/authorize.test.ts)
+  checks that exactly one concurrent retry passes and a later request asks again.
+- `Permit.tla` checks that credential open requires a matching permit and
+  a compatible record at the pre-open check. Open uses the captured candidate.
+  The first write requires open and a second authority check. The model
+  covers one attempt, one candidate and one possible edit, replacement or
+  revocation. It combines the first-write check and write into one step.
+  In [proxy_test.go](../proxy/internal/proxy/proxy_test.go),
+  `TestCredentialGroupGatePicks` checks the selected credential at a fake
+  upstream. `TestCredentialGroupAllowFailuresFailClosed` and
+  `TestGateFailuresFailClosed` check that unusable replies fail closed.
+  `TestAuthorityEndsWhileRequestWaits` in [recheck_test.go](../proxy/internal/proxy/recheck_test.go)
+  checks refusal after the credential is replaced while the gate decides.
+
+For a lost reply after consumption, the gate tests cover concurrent
+consumption and the proxy's `TestGateFailuresFailClosed` covers a truncated
+allow reply from a fake gate. Only the model checks consumption, loss of the
+reply and the failed retry in a single schedule.
+
+## Policy proof and differential check
+
+`policy/Policy.lean` proves that concatenating nonempty action lists takes
+the stricter decision and that the winning mode can only tighten under fixed
+winners. It also proves properties of locked and unresolved handling. The
+differential check takes a finite set emitted by Lean, sends only the inputs
+to the TypeScript evaluator and compares its outputs separately. It compares
+request mode and action reasons, including indexes.
+Cases cover three-rule lists with two scope ranks, two condition ranks and
+three modes, with action pattern and agent fixed. Smaller cases cover bounds,
+match outcomes, mixed decisions, locked and unresolved actions, and an empty
+request.
+Classification, provider matching vocabularies and general equivalence with
+TypeScript remain outside the proof.
+
+## Review verifier changes
+
+The **Formal verification** workflow checks out the exact pull request head
+or the commit pushed to `main` as the candidate. It takes the verifier from
+the pull request base or the revision before the push to `main`. On a pull
+request, the regular application workflows can still test GitHub's synthetic
+merge commit. Use the candidate and baseline SHAs in the verification job's
+summary to identify the revisions it tested. The accepted suite checks its own
+protocol models. Its independent comparison with candidate code covers only
+the TypeScript policy evaluator. The host retains the expected outcomes and
+compares them with results from the candidate evaluator in a read-only
+container without networking. Current implementation replays run in their
+gate and proxy workflows. Proposed verifier changes run separately. On the
+first run, only the proposed verifier can run because the baseline has no
+suite. The baseline comparison assumes a trusted baseline and a trusted
+workflow. A candidate can propose workflow edits. Review those edits along
+with the properties, bounds and correspondence to implementation tests
+before accepting a new baseline.
+
+In GitHub Actions, open **Verification critic** and choose **Run workflow**
+on the default branch. Use full lowercase commit SHAs for `base` and
+`candidate`. The base must be in the history of both the workflow revision
+and the candidate. Explicit dispatch sends selected patches and exact-candidate
+check metadata to the configured model. The workflow fetches the candidate
+commit without checking out or executing its code. Each patch is capped at
+100,000 bytes. Truncated or binary patches and missing check evidence can
+leave a review incomplete. Read `verification-evidence-<attempt>` and
+`verification-advice-<attempt>` in the run's artifacts. Use a new dispatch
+to repeat the review. The report is advisory. A check observed on the exact
+candidate does not establish which baseline its run used. Check findings
+and gaps against the linked evidence before acting on them.

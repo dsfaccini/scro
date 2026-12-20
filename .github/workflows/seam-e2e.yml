@@ -1,0 +1,223 @@
+name: seam e2e
+
+# The cross-process e2e (gate/agent_docs/e2e.md): the real gh and git, the
+# AWS CLI and boto3, google-genai, cf and Wrangler, the Railway CLI and
+# flyctl, through the proxy's test build to a fake GitHub, a fake AWS, a fake
+# Google, a fake Cloudflare, a fake Railway and a fake Fly.io, gated by the
+# gate process. About 9 billed minutes a run before the Railway file, which
+# takes about one and a half more locally, the Fly file about two and a
+# half more, and the restart scenario, 22, about three more, so it runs only
+# on a pull request or a push to main that changes the seam between the two
+# processes: the code on each side that speaks the contract, the AWS gate and
+# the proxy's sigv4 signing, the gcp gate and the proxy's Google custody, the
+# cloudflare gate and the proxy's Cloudflare headers, pass routes and preset,
+# the railway gate, its vendored schema and the proxy's Railway envelopes,
+# the fly gate, its vendored models and the proxy's Fly injection, deny
+# shapes and stream routes, the shared request hash vectors, the e2e and the
+# fakes, and what both sides build from. The contract docs are not listed,
+# since the e2e reads none of them. A change that moves seam code updates
+# this list in the same commit.
+on:
+  pull_request:
+    paths: &paths
+      - .github/workflows/seam-e2e.yml
+      - gate/packages/core/src/authorize-request.ts
+      - gate/apps/web/src/server.ts
+      - gate/apps/web/src/routes/v1/authorize.ts
+      - gate/apps/web/src/server/authorize/authorize.ts
+      - gate/apps/web/src/server/authorize/flow.ts
+      - gate/apps/web/src/server/gates.ts
+      - gate/apps/web/src/server/github/gate.ts
+      - gate/apps/web/src/server/github/answers.ts
+      - gate/apps/web/src/server/github/read-through/broker-fetch.ts
+      - gate/apps/web/src/server/aws/**
+      - gate/packages/core/src/aws/**
+      - gate/apps/web/src/server/gcp/**
+      - gate/packages/core/src/gcp/**
+      - gate/apps/web/src/server/cloudflare/**
+      - gate/packages/core/src/cloudflare/**
+      - gate/apps/web/src/server/railway/**
+      - gate/packages/core/src/railway/**
+      - gate/packages/core/vendor/railway/**
+      - gate/apps/web/src/server/fly/**
+      - gate/packages/core/src/fly/**
+      - gate/packages/core/vendor/fly/**
+      - gate/deploy/proxy-gate.env.example
+      - gate/apps/web/src/routes/v1/agent/$.ts
+      - gate/apps/web/src/server/agent/api.ts
+      - gate/apps/web/src/server/agent/approvals.ts
+      - gate/apps/web/src/server/agent/signature.ts
+      - gate/apps/web/src/routes/v1/vault/$name.ts
+      - gate/apps/web/src/server/vault/**
+      - gate/apps/web/src/server/assertion.ts
+      - gate/apps/web/src/server/proxy-passkeys.ts
+      - gate/apps/web/src/server/proxy-vault-state.ts
+      - gate/apps/web/src/server/proxy-devices.ts
+      - gate/apps/web/src/server/health.ts
+      - gate/apps/web/src/routes/api/health.ts
+      - gate/apps/web/src/server/proxy-credentials.ts
+      - gate/apps/web/src/server/proxy-token-expiries.ts
+      - gate/apps/web/src/server/proxy-request-records.ts
+      - gate/apps/web/src/server/approvals/restart-check.ts
+      - gate/apps/web/src/server/runtime.ts
+      - gate/apps/web/src/server/github/read-through/fallback.ts
+      - gate/apps/web/src/server/signin.ts
+      - gate/deploy/run-local.sh
+      - gate/e2e/**
+      - gate/package.json
+      - gate/bun.lock
+      - gate/.node-version
+      - proxy/docs/testdata/request_hash.json
+      - proxy/docs/testdata/r21-known-device-v1.json
+      - proxy/internal/devices/**
+      - proxy/cmd/scro-ingress-fence/**
+      - proxy/internal/gate/gate.go
+      - proxy/internal/gate/deny.go
+      - proxy/internal/gate/awsdeny.go
+      - proxy/internal/gate/gcpdeny.go
+      - proxy/internal/gate/cloudflaredeny.go
+      - proxy/internal/gate/railwaydeny.go
+      - proxy/internal/gate/flydeny.go
+      - proxy/internal/gate/relay.go
+      - proxy/internal/admin/relay.go
+      - proxy/internal/admin/devices.go
+      - proxy/internal/admin/health.go
+      - proxy/internal/admin/readcookie.go
+      - proxy/internal/admin/requests.go
+      - proxy/internal/admin/offers.go
+      - proxy/internal/admin/offer_status.go
+      - proxy/internal/admin/verifyassertion.go
+      - proxy/internal/webauthn/offer.go
+      - proxy/internal/testing/brokeradmin/brokeradmin.go
+      - proxy/internal/requests/requests.go
+      - proxy/internal/fetch/fetch.go
+      - proxy/internal/fetch/devices.go
+      - proxy/internal/fetch/security_events.go
+      - proxy/internal/fetch/passkeys.go
+      - proxy/internal/fetch/reviewdemo_off.go
+      - proxy/internal/fetch/reviewdemo_on.go
+      - proxy/internal/fetch/vaultstate.go
+      - proxy/internal/fetch/credentials.go
+      - proxy/internal/fetch/tokens.go
+      - proxy/internal/fetch/records.go
+      - proxy/internal/fetch/strictjson.go
+      - proxy/internal/fetch/budget.go
+      - proxy/internal/config/config.go
+      - proxy/internal/server/testclock_on.go
+      - proxy/internal/server/testupstream_on.go
+      - proxy/internal/store/offer_status.go
+      - proxy/internal/sigv4/**
+      - proxy/internal/gcp/**
+      - proxy/internal/cloudflare/**
+      - proxy/internal/railway/**
+      - proxy/internal/fly/**
+      - proxy/internal/streamroute/**
+      - proxy/internal/passroute/**
+      - proxy/internal/proxy/agent.go
+      - proxy/internal/proxy/exchange.go
+      - proxy/internal/proxy/inject.go
+      - proxy/internal/proxy/proxy.go
+      - proxy/internal/proxy/terminated.go
+      - proxy/internal/proxy/bodybudget.go
+      - proxy/internal/proxy/guard.go
+      - proxy/internal/proxy/recheck.go
+      - proxy/internal/proxy/socket.go
+      - proxy/internal/proxy/clientgone.go
+      - proxy/internal/proxy/scrub.go
+      - proxy/cmd/scro-proxy-testkit/**
+      - proxy/go.mod
+      - proxy/internal/intake/**
+      - proxy/internal/jwttrust/**
+      - proxy/internal/admin/intake.go
+      - proxy/internal/admin/jwt_trust.go
+      - proxy/internal/admin/assets/vault.js
+      - proxy/internal/admin/assets/dotenv.js
+      - proxy/internal/admin/assets/render-model.js
+      - proxy/internal/presets/aws.go
+      - proxy/internal/presets/gcp.go
+      - proxy/internal/presets/services.go
+      - proxy/internal/presets/templates.go
+      - proxy/internal/proxy/intake.go
+      - proxy/internal/proxy/refusal.go
+      - gate/apps/cli/src/client.ts
+      - gate/apps/cli/src/operations.ts
+      - gate/apps/cli/src/cli.ts
+      - proxy/internal/server/server.go
+      - proxy/internal/vault/vault.go
+      - gate/apps/cli/src/intake/**
+      - gate/apps/cli/src/setup/**
+      - gate/apps/cli/src/keys/**
+      - gate/apps/cli/src/run.ts
+      - proxy/internal/keybox/**
+      - proxy/internal/proxy/keys.go
+      - proxy/internal/proxy/keyrequests.go
+      - proxy/internal/admin/keys.go
+      - proxy/internal/admin/keyrequests.go
+      - proxy/internal/vault/sealkey.go
+      - proxy/internal/presets/setuplines.go
+      - proxy/e2e/fake-aws/**
+      - proxy/e2e/fake-google/**
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: seam-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: gate
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: gate/.node-version
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: gate/package.json
+      # This job's Go build cache and the Go toolchain, as in proxy-ci.yml.
+      - id: go
+        run: echo "version=$(sed -n 's/^go //p' ../proxy/go.mod)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ${{ runner.tool_cache }}/go/${{ steps.go.outputs.version }}
+          key: go-seam-e2e-${{ hashFiles('proxy/go.mod', 'proxy/**/*.go', 'proxy/internal/admin/assets/**') }}
+          restore-keys: go-seam-e2e-
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: proxy/go.mod
+          cache: false
+      # The agent runs with PATH=/usr/bin:/bin.
+      - name: Install gh
+        run: test -x /usr/bin/gh || { sudo apt-get update && sudo apt-get install -y gh; }
+      - run: /usr/bin/gh --version
+      # railway.test.ts and fly.test.ts trace the CLIs' connect calls with strace.
+      - name: Install strace
+        run: command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
+      # The fake AWS and the fake Google, and their clients' environments
+      # (proxy/e2e/fake-aws, C78; proxy/e2e/fake-google). Stack.start syncs each.
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "0.13.5"
+      - run: bun install --frozen-lockfile
+      # cf and Wrangler at the versions e2e/cloudflare-clients pins, for
+      # cloudflare.test.ts, which installs them itself when run alone.
+      - name: Install cf and Wrangler
+        run: bun install --frozen-lockfile --cwd e2e/cloudflare-clients
+      - run: bun run e2e
+        env:
+          SCRO_PROXY_DIR: ${{ github.workspace }}/proxy

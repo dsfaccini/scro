@@ -1,0 +1,251 @@
+package presets
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/lifetimecap"
+)
+
+// upgrade matches a WebSocket upgrade against p's rules, as the proxy process
+// does at the handshake (docs/design/websocket.md §4).
+func upgrade(p Preset, host, path string) allowlist.Decision {
+	return allowlist.MatchWithAsk(allowlist.Request{Method: "GET", Host: host, Path: path, WebSocket: true}, p.Allow, p.Ask, p.Deny)
+}
+
+// TestSocketRoutes pins every preset's socket routes (docs/design/websocket.md
+// §9): each takes an upgrade, only a preset without a gate names the method
+// WEBSOCKET, and no other route takes an upgrade.
+func TestSocketRoutes(t *testing.T) {
+	const live = "/ws/google.ai.generativelanguage.%s.GenerativeService.BidiGenerateContent"
+	want := map[string][]string{
+		"openai":    {"api.openai.com/v1/realtime", "api.openai.com/v1/realtime/translations", "api.openai.com/v1/responses"},
+		"gemini":    {geminiAPI + fmt.Sprintf(live, "v1beta"), geminiAPI + fmt.Sprintf(live, "v1alpha")},
+		"deepinfra": {"api.deepinfra.com/v1/realtime", "api.deepinfra.com/v1/openai/realtime"},
+		"xai":       {"api.x.ai/v1/realtime", "us.api.x.ai/v1/realtime", "api.x.ai/v1/responses", "us.api.x.ai/v1/responses"},
+		"elevenlabs": {"api.elevenlabs.io/v1/convai/realtime", "api.elevenlabs.io/v1/convai/conversation",
+			"api.elevenlabs.io/v1/text-to-speech/*/stream-input", "api.elevenlabs.io/v1/text-to-speech/*/multi-stream-input",
+			"api.elevenlabs.io/v1/speech-to-text/realtime"},
+	}
+	for _, tmpl := range All() {
+		p := filled(tmpl)
+		var got []string
+		for _, r := range p.Allow {
+			if !slices.Contains(r.Methods, allowlist.MethodWebSocket) {
+				continue
+			}
+			got = append(got, r.Host+r.Path)
+			if len(r.Methods) != 1 {
+				t.Errorf("%s socket route %s%s names other methods: %v", p.Name, r.Host, r.Path, r.Methods)
+			}
+			if d := upgrade(p, r.Host, strings.ReplaceAll(r.Path, "*", "x")); !d.Allowed || d.AskRule {
+				t.Errorf("%s socket route %s%s refuses an upgrade: %+v", p.Name, r.Host, r.Path, d)
+			}
+		}
+		for _, r := range slices.Concat(p.Allow, p.Ask, p.Deny) {
+			if p.Gate != "" && slices.Contains(r.Methods, allowlist.MethodWebSocket) {
+				t.Errorf("%s has the gate %s and a rule %s", p.Name, p.Gate, allowlist.FormatRule(r))
+			}
+		}
+		if !slices.Equal(got, want[p.Name]) {
+			t.Errorf("%s socket routes = %q, want %q", p.Name, got, want[p.Name])
+		}
+	}
+	for _, c := range []struct {
+		p          Preset
+		host, path string
+	}{
+		{OpenAI(), openaiAPI, "/v1/chat/completions"},
+		{OpenAI(), openaiAPI, "/v1/realtime/client_secrets"},
+		{OpenAI(), openaiAPI, "/v1/realtime/sessions"},
+		{OpenAI(), openaiAPI, "/v1/realtime/calls"},
+		{OpenAI(), openaiAPI, "/v1/live/sessions"},
+		{XAI(), xaiAPI, "/v1/tts"},
+		{DeepInfra(), deepinfraAPI, "/v1/realtime/token"},
+		{Gemini(), geminiAPI, fmt.Sprintf(live, "v1")},
+		{Gemini(), geminiAPI, "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"},
+		{ElevenLabs(), elevenAPI, "/v1/convai/conversation/token"},
+		{ElevenLabs(), elevenAPI, "/v1/text-to-speech/voice_1/stream"},
+		{Anthropic(), anthropicAPI, "/v1/messages"},
+		{GitHub(), githubAPI, "/graphql"},
+		{Railway(), "backboard.railway.com", "/graphql/v2"},
+	} {
+		if d := upgrade(c.p, c.host, c.path); d.Allowed {
+			t.Errorf("%s takes an upgrade on %s%s: %s", c.p.Name, c.host, c.path, d.Reason)
+		}
+	}
+}
+
+// TestMintNotes pins every mint note and checks each against its preset's
+// rules (docs/design/websocket.md §8): a capped note carries the lifetime cap
+// and a fixed one its lifetime, and the preset allows both routes and a
+// call's; it denies an unbounded note's route with a deny rule.
+func TestMintNotes(t *testing.T) {
+	want := map[string][]string{
+		"openai": {
+			"capped 600 POST api.openai.com/v1/realtime/client_secrets",
+			"capped 600 POST api.openai.com/v1/realtime/translations/client_secrets",
+			"unbounded 0 POST api.openai.com/v1/realtime/sessions",
+			"unbounded 0 POST api.openai.com/v1/realtime/transcription_sessions",
+			"call 0 POST api.openai.com/v1/realtime/calls",
+			"call 0 POST api.openai.com/v1/live/sessions",
+		},
+		"gemini": {"unbounded 0 POST generativelanguage.googleapis.com/*/auth_tokens"},
+		"deepinfra": {
+			"unbounded 31536000 POST api.deepinfra.com/v1/scoped-jwt",
+			"unbounded 0 POST api.deepinfra.com/v1/realtime/token",
+		},
+		"xai": {
+			"capped 600 POST api.x.ai/v1/realtime/client_secrets",
+			"capped 600 POST us.api.x.ai/v1/realtime/client_secrets",
+		},
+		"elevenlabs": {
+			"capped 600 POST api.elevenlabs.io/v1/convai/realtime/client_secrets",
+			"fixed 900 GET api.elevenlabs.io/v1/convai/conversation/get-signed-url",
+			"fixed 900 GET api.elevenlabs.io/v1/convai/conversation/get_signed_url",
+			"fixed 900 POST api.elevenlabs.io/v1/single-use-token/*",
+			"unbounded 0 GET api.elevenlabs.io/v1/convai/conversation/token",
+		},
+	}
+	for _, tmpl := range All() {
+		p := filled(tmpl)
+		var got []string
+		for _, n := range p.MintNotes {
+			name := fmt.Sprintf("%s %d %s %s%s", n.Kind, n.Seconds, n.Method, n.Host, n.Path)
+			got = append(got, name)
+			host, err := allowlist.CanonicalHost(n.Host)
+			if err != nil || !slices.Contains(p.Hosts(), host) || n.Method == "*" || n.Method == allowlist.MethodWebSocket ||
+				allowlist.Validate(allowlist.Rule{Host: n.Host, Methods: []string{n.Method}, Path: n.Path}) != nil {
+				t.Errorf("%s mint note %s is no route of the preset", p.Name, name)
+				continue
+			}
+			path := strings.ReplaceAll(strings.ReplaceAll(n.Path, "**", "x/y"), "*", "x")
+			d := match(p, n.Method, n.Host, path)
+			switch n.Kind {
+			case MintCapped:
+				if n.Seconds != lifetimecap.Cap || !d.Allowed {
+					t.Errorf("%s mint note %s: %s", p.Name, name, d.Reason)
+				}
+			case MintFixed:
+				if n.Seconds <= 0 || !d.Allowed {
+					t.Errorf("%s mint note %s: %s", p.Name, name, d.Reason)
+				}
+			case MintCall:
+				if n.Seconds < 0 || !d.Allowed || d.AskRule {
+					t.Errorf("%s mint note %s: %s", p.Name, name, d.Reason)
+				}
+			case MintUnbounded:
+				if n.Seconds < 0 || !d.DenyRule {
+					t.Errorf("%s mint note %s: %s", p.Name, name, d.Reason)
+				}
+			default:
+				t.Errorf("%s mint note %s has no kind", p.Name, name)
+			}
+		}
+		if !slices.Equal(got, want[p.Name]) {
+			t.Errorf("%s mint notes = %q, want %q", p.Name, got, want[p.Name])
+		}
+	}
+}
+
+// TestDenyRulesSpareSocketRoutes: no deny or ask rule of a preset covers one
+// of its own socket routes, now that such a rule covers an upgrade on its
+// host and path whatever its methods (docs/design/websocket.md §3).
+func TestDenyRulesSpareSocketRoutes(t *testing.T) {
+	for _, tmpl := range All() {
+		p := filled(tmpl)
+		for _, s := range p.Allow {
+			if !slices.Contains(s.Methods, allowlist.MethodWebSocket) {
+				continue
+			}
+			req := allowlist.Request{Method: "GET", Host: s.Host, Path: strings.ReplaceAll(s.Path, "*", "x"), WebSocket: true}
+			for _, r := range slices.Concat(p.Deny, p.Ask) {
+				if d := allowlist.MatchWithAsk(req, nil, []allowlist.Rule{r}, nil); d.AskRule {
+					t.Errorf("%s: %s covers the socket route %s%s", p.Name, allowlist.FormatRule(r), s.Host, s.Path)
+				}
+			}
+		}
+	}
+}
+
+// TestDenyNotes: each deny note names one of its preset's deny rules, once,
+// and makes a refusal of at most 300 bytes; the routes the presets deny for
+// a secret or a phone call each have one.
+func TestDenyNotes(t *testing.T) {
+	want := map[string][]string{
+		"openai": {
+			"* api.openai.com/v1/realtime/sessions/**", "* api.openai.com/v1/realtime/transcription_sessions/**",
+			"* api.openai.com/v1/realtime/calls/*/accept/**", "* api.openai.com/v1/realtime/calls/*/reject/**", "* api.openai.com/v1/realtime/calls/*/refer/**",
+			"* api.openai.com/v1/realtime/calls/*", "* api.openai.com/v1/realtime/calls/*/*/*/**", "GET,PUT,PATCH,DELETE,OPTIONS api.openai.com/v1/realtime/calls/*/*",
+			"* api.openai.com/v1/live/sessions/*/accept/**", "* api.openai.com/v1/live/sessions/*/reject/**", "* api.openai.com/v1/live/sessions/*/refer/**",
+		},
+		"gemini":     {"* generativelanguage.googleapis.com/*/auth_tokens/**"},
+		"deepinfra":  {"* api.deepinfra.com/v1/scoped-jwt/**", "* api.deepinfra.com/v1/realtime/token/**"},
+		"xai":        {"* api.x.ai/v1/realtime/calls/**", "* us.api.x.ai/v1/realtime/calls/**"},
+		"elevenlabs": {"* api.elevenlabs.io/v1/convai/conversation/token"},
+		"vultr": {
+			"* api.vultr.com/v2/users/**",
+			"* api.vultr.com/v2/apikeys/**",
+			"* api.vultr.com/v2/organizations/**",
+			"* api.vultr.com/v2/invitation/**",
+			"* api.vultr.com/v2/groups/**",
+			"* api.vultr.com/v2/roles/**",
+			"* api.vultr.com/v2/policies/**",
+			"* api.vultr.com/v2/role-trusts/**",
+			"* api.vultr.com/v2/assumed-roles/**",
+			"* api.vultr.com/v2/oidc/**",
+			"* api.vultr.com/v2/subaccounts/**",
+			"* api.vultr.com/v2/object-storage/*/regenerate-keys",
+			"* api.vultr.com/v2/registry/*/docker-credentials",
+			"* api.vultr.com/v2/registry/*/robots",
+			"* api.vultr.com/v2/registry/*/robot/**",
+			"* api.vultr.com/v2/kubernetes/clusters/*/config",
+			"* api.vultr.com/v2/databases/*/users/**",
+			"* api.vultr.com/v2/inference/**",
+			"* api.vultr.com/v2/vpns/*/endpoints/**",
+			"* api.vultr.com/v2/bare-metals/*/vnc",
+			"* api.vultr.com/v2/instances/*/reinstall",
+			"* api.vultr.com/v2/bare-metals/*/reinstall",
+		},
+		"e2b": {
+			"* api.e2b.app/api-keys/**",
+			"* api.e2b.app/secrets/**",
+			"* api.e2b.app/events/webhooks/**",
+			"PATCH api.e2b.app/templates/*",
+			"PATCH api.e2b.app/v2/templates/*",
+			"PUT api.e2b.app/sandboxes/*/network",
+			"* api.e2b.app/admin/**",
+			"* api.e2b.app/nodes/**",
+			"* api.e2b.app/clusters/**",
+			"* api.e2b.app/unstable/admin/**",
+			"* api.e2b.app/unstable/management/**",
+		},
+	}
+	for _, p := range All() {
+		var got []string
+		for _, n := range p.DenyNotes {
+			rule := allowlist.FormatRule(n.Rule)
+			got = append(got, rule)
+			if !slices.ContainsFunc(p.Deny, func(r allowlist.Rule) bool { return allowlist.FormatRule(r) == rule }) {
+				t.Errorf("%s deny note %s names no deny rule of the preset", p.Name, rule)
+			}
+			if n.Why == "" || strings.Contains(n.Why+n.Instead, ";") || strings.HasSuffix(n.Why, ".") || strings.HasSuffix(n.Instead, ".") {
+				t.Errorf("%s deny note %s: %q, %q", p.Name, rule, n.Why, n.Instead)
+			}
+			route := "POST " + strings.ReplaceAll(strings.ReplaceAll(n.Rule.Path, "**", "x/y"), "*", "a_long_identifier_0123456789")
+			msg := "scro: no credential allows " + route + ": a deny rule matches: " + n.Why + "; " + n.Instead + ". The person can allow this route in Edit rules on the vault page."
+			if len(msg) > 300 {
+				t.Errorf("%s deny note %s makes a refusal of %d bytes", p.Name, rule, len(msg))
+			}
+		}
+		if len(slices.Compact(slices.Sorted(slices.Values(got)))) != len(got) {
+			t.Errorf("%s names a deny rule in two deny notes", p.Name)
+		}
+		if !slices.Equal(got, want[p.Name]) {
+			t.Errorf("%s deny notes = %q, want %q", p.Name, got, want[p.Name])
+		}
+	}
+}

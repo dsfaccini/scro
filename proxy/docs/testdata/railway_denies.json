@@ -1,0 +1,217 @@
+{
+  "comment": "The shapes the Railway CLI prints on backboard.railway.com (docs/formats.md \"Deny shapes\", docs/design/railway.md §7.2): GraphQL's error envelope, and on railway up's upload 400 with {\"message\"}. Each vector names the request's method and URL, which pick the shape. accepted: denies of the gate railway the proxy process passes to the agent, byte for byte as railway.ErrorBody and railway.UpErrorBody write them, which the gate's deny answers must produce. refused: one deny per rule the proxy process fails closed on, with 503. refusals: the proxy process's own refusals there. internal/proxy TestRailwayVectors writes this file (go test ./internal/proxy -run TestRailwayVectors -update); internal/gate TestRailwayDenyVectors runs accepted and refused.",
+  "accepted": [
+    {
+      "name": "policy deny",
+      "method": "POST",
+      "url": "https://backboard.railway.com/graphql/v2",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: denied service.delete on api (production) in \\\"shop\\\": the policy denies it\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "locked",
+      "method": "POST",
+      "url": "https://backboard.railway.com/graphql/v2",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: denied token.create on workspace 9d3c…: the action is locked and no policy can allow it\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "ask refusal",
+      "method": "POST",
+      "url": "https://backboard.railway.com/graphql/v2",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: variable.write on api (production) in \\\"shop\\\" is waiting for approval (approval apr_0123456789abcdef); run scro approval wait apr_0123456789abcdef, then send the request again. Approve at https://gate.example.com/approvals/apr_0123456789abcdef\",\"extensions\":{\"code\":\"SCRO_APPROVAL_PENDING\",\"approval\":\"apr_0123456789abcdef\"}}]}"
+    },
+    {
+      "name": "unclassified",
+      "method": "POST",
+      "url": "https://backboard.railway.com/graphql/v2",
+      "status": 400,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: denied: the gate railway does not know this route <x> & \\\"y\\\"\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "up route",
+      "method": "POST",
+      "url": "https://backboard.railway.com/project/0b1e6f0c-1d4a-4c2b-9a7e-3f5d2c1b0a99/environment/7c2d1e0f-8a9b-4c3d-b2e1-0f9e8d7c6b5a/up?serviceId=&message=deploy",
+      "status": 400,
+      "content_type": "application/json",
+      "body": "{\"message\":\"scro: service.deploy on api (production) is waiting for approval (approval apr_0123456789abcdef); run scro approval wait apr_0123456789abcdef, then run railway up again\"}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "429",
+      "method": "POST",
+      "url": "https://backboard.railway.com/graphql/v2",
+      "status": 429,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: x\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "5xx",
+      "method": "POST",
+      "url": "https://backboard.railway.com/graphql/v2",
+      "status": 503,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: x\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "text/plain",
+      "method": "POST",
+      "url": "https://backboard.railway.com/graphql/v2",
+      "status": 403,
+      "content_type": "text/plain",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: x\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "ask without its approval",
+      "method": "POST",
+      "url": "https://backboard.railway.com/graphql/v2",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: x\",\"extensions\":{\"code\":\"SCRO_APPROVAL_PENDING\"}}]}"
+    },
+    {
+      "name": "an approval on a deny",
+      "method": "POST",
+      "url": "https://backboard.railway.com/graphql/v2",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: x\",\"extensions\":{\"code\":\"SCRO_DENIED\",\"approval\":\"apr_0123456789abcdef\"}}]}"
+    },
+    {
+      "name": "another code",
+      "method": "POST",
+      "url": "https://backboard.railway.com/graphql/v2",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: x\",\"extensions\":{\"code\":\"FORBIDDEN\"}}]}"
+    },
+    {
+      "name": "no scro prefix",
+      "method": "POST",
+      "url": "https://backboard.railway.com/graphql/v2",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"denied\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "not authorized",
+      "method": "POST",
+      "url": "https://backboard.railway.com/graphql/v2",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: denied on project \\\"Not Authorized Users\\\"\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "project token not found",
+      "method": "POST",
+      "url": "https://backboard.railway.com/graphql/v2",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: Project Token Not Found\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "two errors",
+      "method": "POST",
+      "url": "https://backboard.railway.com/graphql/v2",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: x\",\"extensions\":{\"code\":\"SCRO_DENIED\"}},{\"message\":\"scro: y\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "data set",
+      "method": "POST",
+      "url": "https://backboard.railway.com/graphql/v2",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"data\":{},\"errors\":[{\"message\":\"scro: x\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "an extra member",
+      "method": "POST",
+      "url": "https://backboard.railway.com/graphql/v2",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: x\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}],\"x\":1}"
+    },
+    {
+      "name": "the up route's shape on GraphQL",
+      "method": "POST",
+      "url": "https://backboard.railway.com/graphql/v2",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"message\":\"scro: x\"}"
+    },
+    {
+      "name": "up route, 403",
+      "method": "POST",
+      "url": "https://backboard.railway.com/project/0b1e6f0c-1d4a-4c2b-9a7e-3f5d2c1b0a99/environment/7c2d1e0f-8a9b-4c3d-b2e1-0f9e8d7c6b5a/up?serviceId=&message=deploy",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"message\":\"scro: x\"}"
+    },
+    {
+      "name": "up route, GraphQL's envelope",
+      "method": "POST",
+      "url": "https://backboard.railway.com/project/0b1e6f0c-1d4a-4c2b-9a7e-3f5d2c1b0a99/environment/7c2d1e0f-8a9b-4c3d-b2e1-0f9e8d7c6b5a/up?serviceId=&message=deploy",
+      "status": 400,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: x\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "up route, an extra member",
+      "method": "POST",
+      "url": "https://backboard.railway.com/project/0b1e6f0c-1d4a-4c2b-9a7e-3f5d2c1b0a99/environment/7c2d1e0f-8a9b-4c3d-b2e1-0f9e8d7c6b5a/up?serviceId=&message=deploy",
+      "status": 400,
+      "content_type": "application/json",
+      "body": "{\"message\":\"scro: x\",\"approval\":\"apr_0123456789abcdef\"}"
+    }
+  ],
+  "refusals": [
+    {
+      "name": "vault locked",
+      "method": "POST",
+      "url": "https://backboard.railway.com/graphql/v2",
+      "status": 503,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: vault locked; ask the person to open an unlock window on the vault page\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "no allow rule",
+      "method": "POST",
+      "url": "https://backboard.railway.com/graphql/internal",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: no credential allows POST /graphql/internal: no allow rule matches; ask the person whether the token should reach this route\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "several Railway credentials, no placeholder",
+      "method": "POST",
+      "url": "https://backboard.railway.com/graphql/v2",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"data\":null,\"errors\":[{\"message\":\"scro: several Railway credentials match POST /graphql/v2, and the request picks none of them: the proxy process takes the one whose placeholder the request carries, a project token's in the project-access-token header and a workspace or account token's as the bearer, and for a request with neither header the one named RAILWAY_TOKEN, else the one named RAILWAY_API_TOKEN; the railway CLI sends RAILWAY_TOKEN in project-access-token when it is set, else RAILWAY_API_TOKEN as the bearer, so set RAILWAY_TOKEN to a project token's placeholder, or unset it and set RAILWAY_API_TOKEN to a workspace or account token's, and give a token the name of its kind with scro key names\",\"extensions\":{\"code\":\"SCRO_DENIED\"}}]}"
+    },
+    {
+      "name": "up route, vault locked",
+      "method": "POST",
+      "url": "https://backboard.railway.com/project/0b1e6f0c-1d4a-4c2b-9a7e-3f5d2c1b0a99/environment/7c2d1e0f-8a9b-4c3d-b2e1-0f9e8d7c6b5a/up?serviceId=&message=deploy",
+      "status": 400,
+      "content_type": "application/json",
+      "body": "{\"message\":\"scro: vault locked; ask the person to open an unlock window on the vault page\"}"
+    },
+    {
+      "name": "up route, token expired or revoked",
+      "method": "POST",
+      "url": "https://backboard.railway.com/project/0b1e6f0c-1d4a-4c2b-9a7e-3f5d2c1b0a99/environment/7c2d1e0f-8a9b-4c3d-b2e1-0f9e8d7c6b5a/up?serviceId=&message=deploy",
+      "status": 400,
+      "content_type": "application/json",
+      "body": "{\"message\":\"scro: machine token expired or revoked; ask the person to renew it or mint a new one\"}"
+    }
+  ]
+}

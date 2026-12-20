@@ -1,0 +1,36 @@
+<!-- The source of public/og-image.png. Render it with:
+     rsvg-convert -w 1200 -h 630 og-image.svg -o public/og-image.png -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+	<defs>
+		<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+			<stop offset="0" stop-color="#0a0f1c"/>
+			<stop offset="1" stop-color="#0e1a38"/>
+		</linearGradient>
+		<radialGradient id="glow" cx="0.85" cy="0.15" r="0.6">
+			<stop offset="0" stop-color="#1d3a8a" stop-opacity="0.55"/>
+			<stop offset="1" stop-color="#1d3a8a" stop-opacity="0"/>
+		</radialGradient>
+	</defs>
+	<rect width="1200" height="630" fill="url(#bg)"/>
+	<rect width="1200" height="630" fill="url(#glow)"/>
+	<rect x="44" y="44" width="1112" height="542" rx="28" fill="#ffffff" fill-opacity="0.02" stroke="#2a4a9a" stroke-opacity="0.6" stroke-width="2"/>
+	<g transform="translate(96 118) scale(0.203125)">
+		<rect width="512" height="512" rx="128" fill="#2251cc"/>
+		<g transform="translate(256 256)">
+			<g transform="rotate(45)" fill="#fff" stroke="#fff" stroke-width="20" stroke-linejoin="round">
+				<polygon points="-112,-60 -82,-60 -82,60 38,60 38,90 -112,90"/>
+				<polygon points="112,60 82,60 82,-60 -38,-60 -38,-90 112,-90"/>
+			</g>
+			<circle r="24" fill="#fff"/>
+		</g>
+	</g>
+	<g font-family="Helvetica Neue, Helvetica, Arial, sans-serif">
+		<text x="234" y="194" font-size="66" font-weight="700" fill="#ffffff" letter-spacing="-1">scro</text>
+		<text x="96" y="304" font-size="40" font-weight="500" fill="#e8edf7">Credential broker</text>
+		<text x="96" y="356" font-size="40" font-weight="500" fill="#8db0ff">for AI coding agents</text>
+		<text x="96" y="440" font-size="25" fill="#94a3b8">Agents use GitHub, AWS, GCP, Cloudflare, Railway, Fly.io &amp; Hetzner</text>
+		<text x="96" y="476" font-size="25" fill="#94a3b8">without holding your keys. Risky actions wait for your passkey tap.</text>
+		<text x="96" y="545" font-size="22" fill="#64748b">scro.dev</text>
+		<text x="1104" y="545" font-size="22" fill="#64748b" text-anchor="end">Apache-2.0 · Open Source</text>
+	</g>
+</svg>

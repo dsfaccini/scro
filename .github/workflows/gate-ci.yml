@@ -1,0 +1,110 @@
+name: gate CI
+
+# Runs on a change under gate/ or to this file. The negated paths skip a push
+# that changes only files no check reads. Keep out of the negated list every
+# file a check reads: gate/docs/actions.md and gate/docs/reviews/
+# (gate/scripts/canary/src/plan.test.ts), gate/skills/
+# (gate/apps/cli/src/skill.test.ts) and gate/deploy/. gate/docs/deploy/railway.md
+# comes back after the negations (gate/apps/web/scripts/railway-template.test.ts).
+on:
+  pull_request:
+    paths: &gate
+      - gate/**
+      - .github/workflows/gate-ci.yml
+      - scripts/check-ui-static.mjs
+      - scripts/browser-a11y-checks.mjs
+      - docs/design/tokens.json
+      # apps/web/src/lib/version.test.ts reads its export-subst line.
+      - .gitattributes
+      - proxy/docs/testdata/render-model.json
+      - proxy/docs/testdata/request_hash.json
+      - proxy/docs/testdata/body_hmac.json
+      - proxy/docs/testdata/intake.json
+      - proxy/docs/testdata/seal_key.json
+      - proxy/docs/testdata/setup_lines.json
+      - proxy/docs/testdata/git_credential_lines.json
+      - proxy/docs/testdata/github_token.json
+      - proxy/docs/testdata/cloudflare_token.json
+      - proxy/docs/testdata/link_fragments.json
+      - proxy/docs/testdata/aws_headers.json
+      - proxy/docs/testdata/aws_floor.json
+      - proxy/docs/testdata/aws_denies.json
+      - proxy/docs/testdata/gcp_denies.json
+      - proxy/docs/testdata/cloudflare_headers.json
+      - proxy/docs/testdata/cloudflare_denies.json
+      - proxy/docs/testdata/preset_names.json
+      - proxy/docs/testdata/railway_denies.json
+      - proxy/docs/testdata/fly_denies.json
+      - proxy/docs/testdata/fly_headers.json
+      - proxy/docs/testdata/approval_group.json
+      - proxy/docs/testdata/r21-known-device-v1.json
+      - docs/testdata/notice_hpke.json
+      # apps/web/test/r21-gate-integration.test.ts builds ./cmd/scro-proxy
+      # (also covers internal/admin/assets/{vault,render-model}.js and internal/config/config.go).
+      - proxy/go.mod
+      - proxy/go.sum
+      - proxy/cmd/scro-proxy/**/*.go
+      - proxy/internal/**/*.go
+      - proxy/internal/admin/assets/**
+      - '!gate/AGENTS.md'
+      - '!gate/CLAUDE.md'
+      - '!gate/DECISIONS.md'
+      - '!gate/README.md'
+      - '!gate/agent_docs/**'
+      - '!gate/docs/agent-machine.md'
+      - '!gate/docs/ARCHITECTURE.md'
+      - '!gate/docs/decisions-summary.md'
+      - '!gate/docs/getting-started.md'
+      - '!gate/docs/github-actions.md'
+      - '!gate/docs/github-actions-planned.md'
+      - '!gate/docs/canary/**'
+      - '!gate/docs/deploy/**'
+      - '!gate/docs/design/**'
+      - '!gate/docs/research/**'
+      - '!gate/docs/screenshots/**'
+      - gate/docs/deploy/railway.md
+  push:
+    branches: [main]
+    paths: *gate
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: gate
+
+concurrency:
+  group: gate-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: gate/.node-version
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: gate/package.json
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: proxy/go.mod
+          cache: false
+      - run: bun install --frozen-lockfile
+      # The host kit's setup-code --qr test (apps/cli/src/setup-code-qr.test.ts) runs the real qrencode.
+      - name: Install qrencode
+        run: sudo apt-get install -y -q --no-install-recommends qrencode || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends qrencode; }
+      - run: bun run check
+      - run: bun run --filter @scro/web build
+      - run: bun run --filter @scro/cli build
+      - name: Generated files are committed
+        run: git diff --exit-code
+      - name: CLI binary prints its version
+        run: apps/cli/dist/scro --version
+      - name: Browser tests in headless Chromium (phone layout, axe, shutdown on a signal)
+        run: scripts/headless-chromium.sh bunx vitest run --config apps/web/browser/vitest.config.ts --fileParallelism --maxWorkers=2 --isolate

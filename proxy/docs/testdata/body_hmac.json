@@ -1,0 +1,19 @@
+{
+  "description": "Body key and body HMAC vectors (docs/formats.md, \"Body HMAC\"). body_key is HMAC-SHA-256 under seam_secret over \"cram/v1/body-key\"; body_hmac is lowercase hex HMAC-SHA-256 under body_key over body_sha256's 64 lowercase hex characters. The seam secret is a test value.",
+  "seam_secret": "cram-test-seam-secret-0123456789abcdef",
+  "body_key": "9c69a0c88c295948c67c4a509e34ec6f871cc9f921ec4aad802bae214055155e",
+  "vectors": [
+    {
+      "name": "empty body",
+      "body": "",
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "body_hmac": "9a9c364d189abb832592d421887e781486b6962eff3ca48a29ff9eef93c9b9b1"
+    },
+    {
+      "name": "a JSON body with a secret value",
+      "body": "{\"Name\":\"/cram-e2e/db-password\",\"Type\":\"SecureString\",\"Value\":\"hunter2\"}",
+      "body_sha256": "2c66c271102b55ef753e1fce40a4d0768894977ef432c7f4c9dc116c45827777",
+      "body_hmac": "b93e12ce079ee6899010660c8dbbdf32682c57e69c3fa31e8ae426f7f93158e7"
+    }
+  ]
+}

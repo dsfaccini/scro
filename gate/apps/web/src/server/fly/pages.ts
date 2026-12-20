@@ -1,0 +1,171 @@
+/**
+ * The Fly gate's stores and page hooks (C74): what its `ServedGate`
+ * carries besides the module, so the queue, the approval page, the vault
+ * page, the policy page, the proposals pages and the agent API serve its
+ * records beside the other gates'.
+ */
+import { approvalSchemas, type GrantError } from "@scro/core"
+import {
+  applyFlyEdits,
+  checkedFlyGrant,
+  flyAgentProposalIssue,
+  flyApprovalContext,
+  flyAskedAction,
+  type FlyCallAction,
+  flyChangeLines,
+  flyDefaultPolicy,
+  flyDiffLoosens,
+  flyEditGuide,
+  flyEditsWithoutEffect,
+  flyEditText,
+  type FlyGateTypes,
+  flyGrantContains,
+  flyGrantOffer,
+  FlyGrantScope,
+  flyGrantScopeOf,
+  FlyGrantWidth,
+  type FlyIntent,
+  flyIntentSummary,
+  flyLetsThrough,
+  flyNoGrantReason,
+  FlyPolicy,
+  flyPolicyDiff,
+  flyPolicyEnds,
+  flyPreselectedWidth,
+  FlyProposalChange,
+  flyRuleReach,
+  flyStopAskingDrafts,
+  isFlyHighImpact,
+  parseFlyIntent,
+} from "@scro/core/fly"
+import { Effect, Result, Schema } from "effect"
+import { gateApprovalOptions } from "../approvals/gate-options"
+import { makeGrantStore } from "../approvals/grant-store"
+import { makeApprovalStore } from "../approvals/store"
+import { flyRuleLoopholes } from "../../lib/policy-view"
+import type { ApprovalPages, PolicyPages } from "../authorize/served-gate"
+import type { GateServices } from "../gate-registry"
+import { makeProposalStore } from "../policy/proposal-store"
+import { makePolicyStore } from "../policy/store"
+import { checkedGrantWith } from "../vault/grant-offer"
+
+/** The Fly gate's id (C4), as presets name it. */
+export const flyGateId = "fly"
+
+const stateJson = Schema.fromJsonString(approvalSchemas(FlyGrantScope).ApprovalState)
+const policyJson = Schema.fromJsonString(FlyPolicy)
+const editsJson = Schema.fromJsonString(FlyProposalChange)
+
+/** The Fly gate's records, each store keyed by the gate. */
+export const flyStores = {
+  approvals: makeApprovalStore(flyGateId, { intent: parseFlyIntent, state: stateJson }),
+  grants: makeGrantStore(flyGateId, Schema.fromJsonString(FlyGrantScope)),
+  policies: makePolicyStore(flyGateId, policyJson, flyDefaultPolicy),
+  proposals: makeProposalStore(flyGateId, { policy: policyJson, edits: editsJson }),
+}
+
+/** What a Fly grant covers in one line: `machine.write (any operation) on app you-proxy`. */
+export const flyGrantText = (scope: FlyGrantScope): string => {
+  const { resource, app, org } = scope.targets
+  const where =
+    scope.width !== "wholeApp" && resource !== undefined && resource !== "(none)"
+      ? app === undefined
+        ? resource
+        : `${resource} (${app})`
+      : app !== undefined && app !== "(none)"
+        ? `app ${app}`
+        : org !== undefined
+          ? `org ${org}`
+          : ""
+  const how = scope.width === "exact" ? (scope.operationId ?? "this operation") : "any operation"
+  return `${scope.action} (${how})${where === "" ? "" : ` on ${where}`}`
+}
+
+const isWidth = Schema.is(FlyGrantWidth)
+
+/** A width's chip and what its grant lets the agent do, after "may". */
+const widthWords = (agentId: string, action: FlyCallAction, width: string) => {
+  if (!isWidth(width)) return undefined
+  const scope = flyGrantScopeOf({ agentId, action, width, limit: { minutes: 1, uses: 1 } })
+  const chip = width === "wholeApp" ? "Whole app" : width === "anyOperation" ? "Any operation" : "This operation"
+  return scope === undefined ? undefined : { chip, reach: `do ${flyGrantText(scope)}` }
+}
+
+/** The approval page's options: this request, until a time on the vault page's offer, or from now on (`gate-parity.md` G1, G2). */
+const flyOptions = (policy: FlyPolicy, intent: FlyIntent) => {
+  const action = flyAskedAction(intent)
+  if (action === undefined) return null
+  return gateApprovalOptions({
+    agentId: intent.agentId,
+    offer: flyGrantOffer(policy, intent),
+    width: (width) => widthWords(intent.agentId, action, width),
+    preselected: flyPreselectedWidth(action),
+    drafts: flyStopAskingDrafts(policy, intent).map((draft) => ({
+      reach: draft.reach,
+      chip: draft.reach === "org" ? "whole org" : (draft.rule.resource ?? ""),
+      may: flyRuleReach(draft.rule),
+      anyOf: draft.anyOf,
+      highImpact: flyAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
+    })),
+  })
+}
+
+export const flyApprovalPages: ApprovalPages<FlyGateTypes, GateServices> = {
+  parseIntent: parseFlyIntent,
+  stateJson,
+  grantScopeJson: Schema.fromJsonString(FlyGrantScope),
+  intentTitle: () => null,
+  // No line of a Fly intent is compared with the last approval's yet; the vault page shows the whole intent.
+  intentChanges: () => [],
+  grantOffer: flyGrantOffer,
+  checkedGrant: (policy, intent, text) => {
+    const action = flyAskedAction(intent)
+    if (action === undefined) return Result.fail("This approval cannot create a grant.")
+    return checkedGrantWith({
+      text,
+      scope: FlyGrantScope,
+      widthsOf: (scope) => [scope],
+      expected: (scope) =>
+        Result.mapError(checkedFlyGrant(policy, { agentId: intent.agentId, action }, scope, text), (error: GrantError) => error.message),
+    })
+  },
+  approvalContext: flyApprovalContext,
+  noGrantReason: (policy, intent) => flyNoGrantReason(policy, intent) ?? null,
+  // The proxy process chooses the credential by its placeholder, and the intent records no org it read: it cannot move.
+  credentialMoved: () => Effect.succeed(false),
+  // The "First time" lines name GitHub repos; Fly targets get none yet.
+  firstTargets: () => Effect.succeed([]),
+  grantText: flyGrantText,
+  grantContains: flyGrantContains,
+  grantReach: (scope) => `do ${flyGrantText(scope)}`,
+  requestReach: (intent) => `do ${flyIntentSummary(intent)}`,
+  letsThrough: flyLetsThrough,
+  policyEnds: flyPolicyEnds,
+  // A Fly grant keeps nothing out but what its width leaves: no exclusion names why it does not cover.
+  notCoveredBy: () => null,
+  options: flyOptions,
+  stopAsking: (policy, intent, reach) => flyStopAskingDrafts(policy, intent).find((d) => d.reach === reach)?.policy,
+}
+
+export const flyPolicyPages: PolicyPages<FlyGateTypes> = {
+  policySchema: FlyPolicy,
+  agentGuide: { highImpact: isFlyHighImpact, edits: flyEditGuide },
+  policyJson,
+  editsSchema: FlyProposalChange,
+  editsJson,
+  applyEdits: applyFlyEdits,
+  editText: flyEditText,
+  ruleLoopholes: flyRuleLoopholes,
+  changeNamesGate: true,
+  // A Fly policy names no owners whose defaults a first version adopts: it is reviewed against the defaults.
+  firstBaseline: () => flyDefaultPolicy,
+  comparer: () => ({
+    review: (baseline, next) => {
+      const diff = flyPolicyDiff(baseline, next)
+      const loosens = flyDiffLoosens(diff)
+      return { loosens, json: { loosens, tooLarge: diff.tooLargeToCompare, lines: flyChangeLines(diff), ruleWarnings: [] } }
+    },
+    agentIssue: (inForce, next) => flyAgentProposalIssue(inForce, next),
+    noEffect: (inForce, next, edits) => flyEditsWithoutEffect(inForce, next, edits),
+  }),
+}

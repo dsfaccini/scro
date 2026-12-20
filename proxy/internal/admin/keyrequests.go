@@ -1,0 +1,135 @@
+package admin
+
+import (
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/dsfaccini/scro/proxy/internal/keybox"
+	"github.com/dsfaccini/scro/proxy/internal/presets"
+	"github.com/dsfaccini/scro/proxy/internal/store"
+	"github.com/dsfaccini/scro/proxy/internal/webauthn"
+)
+
+// KeyRequests are the credential requests scro request-key asks
+// (docs/design/key-onboarding.md §4.4, docs/design/credential-prompts.md §5).
+type KeyRequests interface {
+	Requests() []keybox.Request
+	Request(id []byte) (keybox.Request, error)
+	CheckRequest(id []byte, tokenID string) error
+	DecideRequest(id []byte, tokenID string, credentials []string) error
+}
+
+func noCredentialRequest() error {
+	return &apiError{http.StatusNotFound, "not_found", "this request is closed: it was not answered within an hour, the vault locked, or the proxy process restarted"}
+}
+
+// credentialRequestView is a credential request as the vault page reads it. Answered
+// is read, not stored: the asking token uses a credential of the preset, with
+// the names Env when the request names them, or
+// for a change-by-ids request, the person signed it or the token's list
+// already matches what it asked (docs/design/credential-prompts.md §5.2).
+// SecretPage is the preset's secret page built from the ask's params, empty
+// when it carried none.
+type credentialRequestView struct {
+	RequestID    webauthn.Base64URL `json:"request_id"`
+	Preset       string             `json:"preset"`
+	Title        string             `json:"title"`
+	SecretPage   string             `json:"secret_page"`
+	Env          []string           `json:"env"`
+	Credentials  []string           `json:"credentials"`
+	Release      []string           `json:"release"`
+	Decided      bool               `json:"decided"`
+	AgentID      string             `json:"agent_id"`
+	TokenID      string             `json:"token_id"`
+	TokenLabel   string             `json:"token_label"`
+	AgentAddr    string             `json:"agent_addr"`
+	AskedAt      time.Time          `json:"asked_at"`
+	ExpiresAt    time.Time          `json:"expires_at"`
+	Answered     bool               `json:"answered"`
+	CredentialID string             `json:"credential_id"`
+	// NamesOf is the credential whose placeholder names a names request
+	// asks to change to Env; "" for a request for a key.
+	NamesOf string `json:"names_of"`
+}
+
+// changeRequestMatched reports whether tok holds every credential r asks to
+// add and none of those r asks to release.
+func changeRequestMatched(tok store.Token, r keybox.Request) bool {
+	for _, id := range r.Credentials {
+		if !tok.MayUse(id) {
+			return false
+		}
+	}
+	for _, id := range r.Release {
+		if tok.MayUse(id) {
+			return false
+		}
+	}
+	return true
+}
+
+func viewCredentialRequest(r keybox.Request, st store.State) credentialRequestView {
+	title := r.Preset
+	if p, ok := presets.Named(r.Preset); ok {
+		title = p.Title
+	}
+	v := credentialRequestView{
+		RequestID: r.ID, Preset: r.Preset, Title: title, SecretPage: r.SecretPage,
+		Env: nonNilStrings(r.Env), Credentials: nonNilStrings(r.Credentials), Release: nonNilStrings(r.Release),
+		Decided: r.State == keybox.Decided, NamesOf: r.NamesOf,
+		AgentID: r.Sender.AgentID, TokenID: r.Sender.TokenID, TokenLabel: r.Sender.TokenLabel, AgentAddr: r.Sender.AgentAddr,
+		AskedAt: r.AskedAt, ExpiresAt: r.ExpiresAt,
+	}
+	if r.IsChange() {
+		if r.State == keybox.Decided {
+			v.Answered = true
+		} else if i := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == r.Sender.TokenID }); i >= 0 {
+			v.Answered = changeRequestMatched(st.Tokens[i], r)
+		}
+		return v
+	}
+	if i := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == r.Sender.TokenID }); i >= 0 {
+		if c, ok := presets.Answer(st.Tokens[i], st.Credentials, r.Preset, r.Env, r.NamesOf); ok {
+			v.Answered, v.CredentialID = true, c.ID
+		}
+	}
+	return v
+}
+
+// requestList serves GET /v1/credential-requests: the open requests no
+// token's credentials answer yet.
+func (h *Handler) credentialRequestList(w http.ResponseWriter, _ *http.Request) {
+	if h.o.Keys == nil {
+		h.writeError(w, keysOff())
+		return
+	}
+	st := h.o.Store.Snapshot()
+	out := []credentialRequestView{}
+	for _, r := range h.o.Keys.Requests() {
+		if v := viewCredentialRequest(r, st); !v.Answered {
+			out = append(out, v)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"requests": out})
+}
+
+// credentialRequestRead serves answered and pending requests to a browser
+// with a read cookie. A closed or unknown request gets 404.
+func (h *Handler) credentialRequestRead(w http.ResponseWriter, r *http.Request) {
+	if h.o.Keys == nil {
+		h.writeError(w, keysOff())
+		return
+	}
+	id, ok := pathID(r, "request_id")
+	if !ok {
+		h.writeError(w, noCredentialRequest())
+		return
+	}
+	req, err := h.o.Keys.Request(id)
+	if err != nil {
+		h.writeError(w, noCredentialRequest())
+		return
+	}
+	writeJSON(w, http.StatusOK, viewCredentialRequest(req, h.o.Store.Snapshot()))
+}

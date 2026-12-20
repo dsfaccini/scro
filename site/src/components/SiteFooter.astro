@@ -1,0 +1,65 @@
+---
+import { base as docsBase, repoBlob, repoUrl, setupRoute } from '../../pages.ts';
+import { legalLinks } from '../lib/legal-links.ts';
+
+export interface Props {
+	externalDocs?: boolean;
+}
+
+const { externalDocs = true } = Astro.props;
+const docAttrs = externalDocs ? { target: '_blank', rel: 'noopener' } : {};
+const legal = await legalLinks();
+---
+
+<footer class="site-footer">
+	<div class="wrap footer-grid">
+		<div class="footer-brand-col">
+			<a class="footer-brand" href="/">
+				<img src={`${docsBase}/favicon.svg`} alt="" width="24" height="24" class="nav-mark" />
+				<span class="nav-wordmark">scro</span>
+			</a>
+			<p class="footer-desc">Self-hosted credential broker for AI coding agents.</p>
+		</div>
+
+		<div class="footer-col">
+			<h3>Product</h3>
+			<ul>
+				<li><a href={setupRoute}>Deploy scro</a></li>
+				<li><a href={`${docsBase}/demo/`} {...docAttrs}>Interactive demo</a></li>
+				<li><a href={`${docsBase}/`} {...docAttrs}>Documentation</a></li>
+			</ul>
+		</div>
+
+		<div class="footer-col">
+			<h3>Resources</h3>
+			<ul>
+				<li><a href={`${docsBase}/connect/getting-started/`} {...docAttrs}>Getting started</a></li>
+				<li><a href={`${docsBase}/evaluate/how-it-works/`} {...docAttrs}>How it works</a></li>
+				<li><a href={`${docsBase}/evaluate/why-scro/`} {...docAttrs}>Why scro</a></li>
+				<li><a href={`${docsBase}/llms.txt`} {...docAttrs}>llms.txt</a></li>
+			</ul>
+		</div>
+
+		<div class="footer-col">
+			<h3>Project</h3>
+			<ul>
+				<li><a href={repoUrl} target="_blank" rel="noopener">GitHub</a></li>
+				<li><a href={`${repoBlob}SECURITY.md`} target="_blank" rel="noopener">Security policy</a></li>
+				<li><a href={`${repoBlob}LICENSE`} target="_blank" rel="noopener">Apache 2.0 License</a></li>
+			</ul>
+		</div>
+	</div>
+
+	<div class="wrap footer-bottom">
+		<p class="footer-trademarks">Product names and logos are trademarks of their owners.</p>
+		{
+			legal.length > 0 && (
+				<nav class="footer-legal" aria-label="Legal">
+					{legal.map((item) => (
+						<a href={item.href} {...docAttrs}>{item.title}</a>
+					))}
+				</nav>
+			)
+		}
+	</div>
+</footer>

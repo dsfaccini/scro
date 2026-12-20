@@ -1,0 +1,235 @@
+import { Config, ConfigProvider, Context, Effect, Layer, Option, Redacted, Schema } from "effect"
+
+export class InvalidWebConfig extends Schema.TaggedError<InvalidWebConfig>()("InvalidWebConfig", {
+  message: Schema.String,
+}) {}
+
+/**
+ * The publisher's push relay, by a name the publisher owns, so a move of
+ * the relay to another host needs no gate release (`native-app.md` §5.4).
+ */
+export const defaultPushRelayUrl = "https://push.scro.dev"
+
+export interface WebConfigValues {
+  /** The UI origin: the exact origin the approver device loads the gate process's pages from. It never calls WebAuthn. */
+  readonly origin: string
+  readonly databasePath: string
+  /**
+   * The seam secret: the bearer token the proxy process sends on
+   * `/v1/authorize`, the proxy process's `SCRO_PROXY_SEAM_SECRET`. Unset,
+   * `/v1/authorize` answers 503 and the proxy process denies every request.
+   */
+  readonly seamSecret?: Redacted.Redacted<string>
+  /** An ntfy topic URL that also receives approval notifications. */
+  readonly ntfyUrl?: string
+  /**
+   * An ntfy access token (`SCRO_GATE_NTFY_TOKEN`), sent as `Authorization:
+   * Bearer` with each post, for a topic whose server lets only that token
+   * write. Needs an https `ntfyUrl`.
+   */
+  readonly ntfyToken?: Redacted.Redacted<string>
+  /**
+   * The proxy process's fetch listener, for the read-through fetch. Unset, every
+   * GitHub lookup fails (`read-through/resolver.ts`).
+   */
+  readonly brokerFetchUrl?: string
+  /**
+   * The credential read-through fetches read with while the policy maps no
+   * credential (D185). Unset, they read with the one credential with the
+   * GitHub gate the proxy process holds (C149,
+   * `github/read-through/fallback.ts`).
+   */
+  readonly brokerCredentialId?: string
+  /**
+   * The vault page (`SCRO_GATE_VAULT_URL`): where every passkey ceremony
+   * runs (C3), so the UI hands off to it, and where the person locks the
+   * vault. Its origin is the one `/v1/vault/*` accepts in
+   * `X-Scro-Vault-Origin` and every assertion's `clientDataJSON.origin`, and
+   * its host is the RP ID. Unset, no ceremony can finish.
+   */
+  readonly vaultUrl?: string
+  /**
+   * The push relay (`SCRO_GATE_PUSH_RELAY_URL`), an https URL with no
+   * trailing slash: the scro app's APNs devices get each notice through its
+   * `/v1/send` (`docs/design/push-relay.md` §4). Unset, the publisher's,
+   * `defaultPushRelayUrl`; set to `off`, none: the gate process refuses an APNs
+   * device and sends nothing to a relay (`native-app.md` §5.4).
+   */
+  readonly pushRelayUrl?: string
+  /**
+   * How long a session lasts without a request (`SCRO_GATE_SESSION_IDLE`):
+   * from 1 min to `sessionMaxMillis`, `defaultSessionIdleMillis` unless set (F3).
+   */
+  readonly sessionIdleMillis?: number
+}
+
+/** A session ends this long after the passkey assertion that started it, however busy. */
+export const sessionMaxMillis = 7 * 24 * 60 * 60 * 1000
+/** A session ends this long after its last request unless `SCRO_GATE_SESSION_IDLE` says otherwise. */
+export const defaultSessionIdleMillis = 24 * 60 * 60 * 1000
+
+/** Milliseconds of a duration written as `SCRO_PROXY_MAX_WINDOW` is, such as `24h`, `90m` or `1h30m`; `undefined` when it does not parse. */
+export const parseConfigDuration = (text: string): number | undefined => {
+  const match = /^(?:(\d{1,6})h)?(?:(\d{1,6})m)?(?:(\d{1,6})s)?$/.exec(text.trim())
+  if (match === null || match[0] === "") return undefined
+  const [, h = "0", m = "0", s = "0"] = match
+  return ((Number(h) * 60 + Number(m)) * 60 + Number(s)) * 1000
+}
+
+/** The vault page's origin and host, from `SCRO_GATE_VAULT_URL`. */
+export interface VaultSite {
+  readonly origin: string
+  /** The RP ID of every passkey (proxy D41). */
+  readonly host: string
+}
+
+/** Hosts where the vault page may use plain http, as the proxy process allows for its own origins. */
+const loopbackHosts: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"])
+
+/** The proxy process refuses a shorter seam secret. */
+export const minSeamSecretLength = 32
+
+/**
+ * Every variable named `CRAM_…`, the names from before cram became scro
+ * (C147). The gate process refuses to start while one is set, as the proxy
+ * process does, so an old setting never goes unread.
+ */
+const cramNames = (
+  provider: ConfigProvider.ConfigProvider,
+  path: ReadonlyArray<string> = ["CRAM"],
+): Effect.Effect<ReadonlyArray<string>, ConfigProvider.SourceError> =>
+  Effect.gen(function* () {
+    const node = yield* provider.load(path)
+    if (node === undefined) return []
+    const here = path.length > 1 && (node._tag === "Value" || node.value !== undefined) ? [path.join("_")] : []
+    const children =
+      node._tag === "Record" ? [...node.keys] : node._tag === "Array" ? Array.from({ length: node.length }, (_, i) => String(i)) : []
+    const below = yield* Effect.forEach(children, (key) => cramNames(provider, [...path, key]))
+    return [...here, ...below.flat()]
+  })
+
+
+export class WebConfig extends Context.Service<
+  WebConfig,
+  WebConfigValues & { readonly secureCookies: boolean; readonly vault?: VaultSite; readonly sessionIdleMillis: number }
+>()("@scro/web/server/config/WebConfig") {
+  static readonly make = (values: WebConfigValues) =>
+    Effect.gen(function* () {
+      const url = yield* Effect.try({
+        try: () => new URL(values.origin),
+        catch: () => new InvalidWebConfig({ message: `SCRO_GATE_ORIGIN is not a URL: ${values.origin}` }),
+      })
+      const { hostname } = url
+      const localhost = hostname === "localhost"
+      if (!localhost && url.protocol !== "https:") {
+        return yield* new InvalidWebConfig({ message: "SCRO_GATE_ORIGIN must use https outside localhost" })
+      }
+      if (
+        values.seamSecret !== undefined &&
+        Redacted.value(values.seamSecret).length < minSeamSecretLength
+      ) {
+        return yield* new InvalidWebConfig({
+          message: `SCRO_GATE_SEAM_SECRET must be at least ${minSeamSecretLength} characters`,
+        })
+      }
+      if (values.ntfyUrl !== undefined && !URL.parse(values.ntfyUrl)?.protocol.startsWith("http")) {
+        return yield* new InvalidWebConfig({ message: "SCRO_GATE_NTFY_URL must be an http or https URL" })
+      }
+      if (values.ntfyToken !== undefined) {
+        if (values.ntfyUrl === undefined || URL.parse(values.ntfyUrl)?.protocol !== "https:") {
+          return yield* new InvalidWebConfig({ message: "SCRO_GATE_NTFY_TOKEN needs an https SCRO_GATE_NTFY_URL" })
+        }
+        // It goes in a header: printable ASCII, no space.
+        if (!/^[!-~]+$/.test(Redacted.value(values.ntfyToken))) {
+          return yield* new InvalidWebConfig({ message: "SCRO_GATE_NTFY_TOKEN must be an ntfy access token, such as tk_ and 29 letters and digits" })
+        }
+      }
+      const relay = values.pushRelayUrl === undefined ? undefined : URL.parse(values.pushRelayUrl)
+      if (relay === null || (relay !== undefined && (relay.protocol !== "https:" || relay.search !== "" || relay.hash !== ""))) {
+        return yield* new InvalidWebConfig({ message: "SCRO_GATE_PUSH_RELAY_URL must be an https URL with no query or fragment, such as https://relay.example.com" })
+      }
+      const sessionIdleMillis = values.sessionIdleMillis ?? defaultSessionIdleMillis
+      if (sessionIdleMillis < 60_000 || sessionIdleMillis > sessionMaxMillis) {
+        return yield* new InvalidWebConfig({ message: "SCRO_GATE_SESSION_IDLE must be from 1m to 168h, such as 24h" })
+      }
+      const vault = values.vaultUrl === undefined ? undefined : yield* vaultSite(values.vaultUrl, hostname)
+      return WebConfig.of({
+        ...values,
+        origin: url.origin,
+        secureCookies: !localhost,
+        sessionIdleMillis,
+        ...(relay === undefined ? {} : { pushRelayUrl: `${relay.origin}${relay.pathname.replace(/\/+$/, "")}` }),
+        ...(vault === undefined ? {} : { vault }),
+      })
+    })
+
+  static readonly layer = Layer.effect(
+    WebConfig,
+    Effect.gen(function* () {
+      const old = yield* cramNames(yield* ConfigProvider.ConfigProvider).pipe(
+        Effect.mapError((error) => new InvalidWebConfig({ message: `the environment cannot be read: ${error.message}` })),
+      )
+      if (old.length > 0) {
+        return yield* new InvalidWebConfig({
+          message: old.map((name) => `${name}: an old name, refused since cram became scro; set SCRO_${name.slice(5)} instead`).join("; "),
+        })
+      }
+      // The default config provider treats empty strings as missing.
+      if (process.env.SCRO_GATE_ADMISSION_KEY_FILE === "") {
+        return yield* new InvalidWebConfig({ message: "SCRO_GATE_ADMISSION_KEY_FILE must not be empty" })
+      }
+      const origin = yield* Config.String("SCRO_GATE_ORIGIN").pipe(Config.withDefault("http://localhost:3000"))
+      const databasePath = yield* Config.String("SCRO_GATE_DATABASE").pipe(Config.withDefault("scro.db"))
+      const seamSecret = yield* Config.option(Config.Redacted("SCRO_GATE_SEAM_SECRET"))
+      const ntfyUrl = yield* Config.option(Config.String("SCRO_GATE_NTFY_URL"))
+      // Empty is unset, as for SCRO_GATE_PROXY_CREDENTIAL_ID.
+      const ntfyToken = Option.filter(yield* Config.option(Config.Redacted("SCRO_GATE_NTFY_TOKEN")), (token) => Redacted.value(token) !== "")
+      const brokerFetchUrl = yield* Config.option(Config.String("SCRO_GATE_PROXY_FETCH_URL"))
+      // Empty is unset: compose passes `${SCRO_GATE_PROXY_CREDENTIAL_ID:-}` from a .env that names none (C149).
+      const brokerCredentialId = Option.filter(yield* Config.option(Config.String("SCRO_GATE_PROXY_CREDENTIAL_ID")), (id) => id !== "")
+      const vaultUrl = yield* Config.option(Config.String("SCRO_GATE_VAULT_URL"))
+      // Unset or empty is the publisher's relay, since the provider reads an empty value as unset; `off` turns notices to the scro app off.
+      const pushRelayUrl = Option.match(yield* Config.option(Config.String("SCRO_GATE_PUSH_RELAY_URL")), {
+        onNone: () => Option.some(defaultPushRelayUrl),
+        onSome: (url) => (url === "off" ? Option.none() : Option.some(url)),
+      })
+      const sessionIdle = Option.filter(yield* Config.option(Config.String("SCRO_GATE_SESSION_IDLE")), (text) => text !== "")
+      const sessionIdleMillis = Option.isSome(sessionIdle) ? parseConfigDuration(sessionIdle.value) : undefined
+      if (Option.isSome(sessionIdle) && sessionIdleMillis === undefined) {
+        return yield* new InvalidWebConfig({ message: "SCRO_GATE_SESSION_IDLE is not a duration such as 24h, 90m or 1h30m" })
+      }
+      return yield* WebConfig.make({
+        origin,
+        databasePath,
+        ...Option.match(seamSecret, { onNone: () => ({}), onSome: (secret) => ({ seamSecret: secret }) }),
+        ...Option.match(ntfyUrl, { onNone: () => ({}), onSome: (url) => ({ ntfyUrl: url }) }),
+        ...Option.match(ntfyToken, { onNone: () => ({}), onSome: (token) => ({ ntfyToken: token }) }),
+        ...Option.match(brokerFetchUrl, { onNone: () => ({}), onSome: (url) => ({ brokerFetchUrl: url }) }),
+        ...Option.match(brokerCredentialId, { onNone: () => ({}), onSome: (id) => ({ brokerCredentialId: id }) }),
+        ...Option.match(vaultUrl, { onNone: () => ({}), onSome: (url) => ({ vaultUrl: url }) }),
+        ...Option.match(pushRelayUrl, { onNone: () => ({}), onSome: (url) => ({ pushRelayUrl: url }) }),
+        ...(sessionIdleMillis === undefined ? {} : { sessionIdleMillis }),
+      })
+    }),
+  )
+}
+
+/**
+ * The vault page's origin and host. `https`, or `http` on a loopback host. The
+ * UI origin's host must not be the vault host or below it, where it could
+ * claim the vault's RP ID (C3, `proxy/docs/design/ui-merge.md` §5).
+ */
+const vaultSite = (vaultUrl: string, uiHost: string) =>
+  Effect.gen(function* () {
+    const url = URL.parse(vaultUrl)
+    if (url === null || !(url.protocol === "https:" || (url.protocol === "http:" && loopbackHosts.has(url.hostname)))) {
+      return yield* new InvalidWebConfig({ message: "SCRO_GATE_VAULT_URL must be an https URL, or http on a loopback host" })
+    }
+    if (uiHost === url.hostname || uiHost.endsWith(`.${url.hostname}`)) {
+      return yield* new InvalidWebConfig({
+        message: `SCRO_GATE_ORIGIN host ${uiHost} must not be the vault host ${url.hostname} or below it`,
+      })
+    }
+    const site: VaultSite = { origin: url.origin, host: url.hostname }
+    return site
+  })

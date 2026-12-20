@@ -1,0 +1,1065 @@
+// Package proxy is the proxy process's proxy listener: capability token check, routing
+// of each CONNECT to a credentialed host, an agent host or a blind tunnel, TLS
+// termination with proxy CA leaves, injection, scrub and the network guard
+// (docs/ARCHITECTURE.md "Request path").
+//
+// Every error path denies the request and never attaches a credential.
+package proxy
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
+	"github.com/dsfaccini/scro/proxy/internal/config"
+	"github.com/dsfaccini/scro/proxy/internal/fly"
+	"github.com/dsfaccini/scro/proxy/internal/gate"
+	"github.com/dsfaccini/scro/proxy/internal/gcp"
+	"github.com/dsfaccini/scro/proxy/internal/hetzner"
+	"github.com/dsfaccini/scro/proxy/internal/railway"
+	"github.com/dsfaccini/scro/proxy/internal/sigv4"
+	"github.com/dsfaccini/scro/proxy/internal/store"
+)
+
+// Tokens looks up capability token records.
+type Tokens interface {
+	// Token returns the record with this token id. While the vault is unlocked
+	// the implementation checks the record MAC and returns an error when it
+	// fails, with verified true on success. While the vault is locked it returns
+	// the record unchecked with verified false; such a token reaches only blind
+	// tunnels and own logins (DECISIONS.md D48, C557). An unknown id is an
+	// error.
+	Token(id string) (tok store.Token, verified bool, err error)
+	// Bind binds the token with id, which waits for its first use, to the
+	// address addr of that use while the vault is unlocked (C159), and returns
+	// the token as stored afterwards: bound to addr, or as a bind that came
+	// first left it.
+	Bind(id string, addr netip.Addr) (store.Token, error)
+}
+
+// Credentials lists the stored credential records. Records are not MAC-checked
+// here; Vault.OpenSecret checks them before any secret leaves the vault.
+type Credentials interface {
+	Credentials() []store.Credential
+}
+
+// Vault reports the window and opens secrets.
+type Vault interface {
+	// Unlocked reports whether a window is open.
+	Unlocked() bool
+	// LockedBy names what locked a locked vault, as the vault state read
+	// does (docs/seam.md §7): "start" after a process start; "" unless locked.
+	LockedBy() string
+	// OpenSecret checks the credential's record MAC and returns its secret. It
+	// returns ErrVaultLocked when no window is open and another error when the
+	// record MAC fails or the ciphertext does not open. The proxy zeroes the
+	// returned slice when the request is done.
+	OpenSecret(c store.Credential) ([]byte, error)
+}
+
+// ErrVaultLocked is what Vault.OpenSecret returns when no window is open.
+var ErrVaultLocked = errors.New("vault locked")
+
+// Blocks tells which machines and runs of cloud jobs the person blocked.
+// *blocks.List implements it.
+type Blocks interface {
+	// Until is when the block on agentID, or on the run instanceID under it,
+	// ends; ok is false while neither is blocked.
+	Until(agentID, instanceID string) (until time.Time, ok bool)
+}
+
+// CA mints leaf certificates. *ca.CA implements it.
+type CA interface {
+	// Leaf returns a leaf for a host name or IP address without a port.
+	Leaf(host string) (*tls.Certificate, error)
+	// GetCertificate fits tls.Config.GetCertificate; it serves the proxy listener itself.
+	GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error)
+}
+
+// Resolver resolves host names. *net.Resolver implements it.
+type Resolver interface {
+	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
+}
+
+// DialFunc dials a checked "ip:port" address.
+type DialFunc func(ctx context.Context, network, address string) (net.Conn, error)
+
+// DefaultMaxBodyBytes is the default bound on a buffered request body.
+const DefaultMaxBodyBytes = 64 << 20
+
+// Config wires the proxy. CA, Tokens, Credentials and Vault are required.
+type Config struct {
+	CA          CA
+	Tokens      Tokens
+	Credentials Credentials
+	Vault       Vault
+	// Blocks refuses a blocked machine's requests; nil blocks none.
+	Blocks Blocks
+	// TLS makes the proxy listener speak TLS with a proxy CA leaf (D12).
+	TLS bool
+	// GateProcess is the gate process every gate runs in; nil means none, and
+	// a request that would use a credential with a gate is refused.
+	GateProcess *config.GateProcess
+	// GateTimeout bounds an authorize call and an agent host call.
+	GateTimeout time.Duration
+	// SelfAddrs are this VM's own public addresses. A blind tunnel never
+	// reaches them, on any port (D100).
+	SelfAddrs []netip.Prefix
+	// MaxBodyBytes bounds a buffered request body; 0 means DefaultMaxBodyBytes.
+	MaxBodyBytes int64
+	// BodyBudgetBytes bounds the request body bytes held at once, at least
+	// MaxBodyBytes; 0 means MaxBodyBytes plus 16 MiB.
+	BodyBudgetBytes int64
+	// Now is the clock; nil means time.Now.
+	Now func() time.Time
+	// Logger receives request logs; nil means slog.Default().
+	Logger *slog.Logger
+
+	// UpstreamRoots verifies upstream TLS; nil means the system roots.
+	UpstreamRoots *x509.CertPool
+	// Resolver resolves CONNECT hosts; nil means net.DefaultResolver.
+	Resolver Resolver
+	// Dial dials resolved addresses; nil means a net.Dialer with a 10 s timeout.
+	Dial DialFunc
+	// IsPublic decides which addresses a blind tunnel may reach; nil means PublicAddr.
+	IsPublic func(netip.Addr) bool
+	// InterfaceAddrs lists this machine's addresses, which a blind tunnel never
+	// reaches on any port; nil means net.InterfaceAddrs.
+	InterfaceAddrs func() ([]netip.Addr, error)
+	// GateClient carries authorize and agent host calls; nil means a
+	// transport that ignores proxy environment variables.
+	GateClient *http.Client
+	// Requests keeps the request record of each authorize call for the vault
+	// page (docs/seam.md §5); nil keeps none.
+	Requests gate.Recorder
+	// Intakes serves the agent host's /v1/intake/ routes (docs/intake.md §3);
+	// nil answers them 404.
+	Intakes Intakes
+	// Keys serves the agent host's key routes (keys.go); nil answers them 404.
+	Keys Keys
+	// JWTExchanger serves POST /v1/oidc/exchange and ephemeral token lookups.
+	JWTExchanger JWTExchanger
+	// Agents lists the stored tokens' agent ids, sorted and unique, for
+	// GET /v1/agents; nil returns none.
+	Agents func() []string
+	// VaultOrigin is the vault page's origin, such as https://vault.example.com,
+	// from which a credential request's answer builds the link that opens it;
+	// empty for none.
+	VaultOrigin string
+	// CAHash is the proxy CA's subject hash, which GET /v1/setup-lines's
+	// SSL_CERT_DIR line needs; "" leaves that line out. When CAHashFunc is
+	// set, it is read dynamically so an in-place CA replacement updates it.
+	CAHash     string
+	CAHashFunc func() string
+}
+
+// Proxy is the proxy listener. Create it with New.
+type Proxy struct {
+	cfg Config
+	log *slog.Logger
+	// gate calls the gate process; nil without one.
+	gate *gate.Client
+	// agentHost is the canonical agent host; empty means none.
+	agentHost string
+	upstream  *http.Client
+	// s3Upstream carries the requests of the S3 rows of the sigv4 host table:
+	// upstream's transport with its transparent decompression off, so the
+	// proxy process relays the bytes S3 sends (C63).
+	s3Upstream *http.Client
+	agentHTTP  *http.Client
+	// google gets and holds Google access tokens; DropGoogleTokens clears
+	// it when the vault's window closes (docs/design/google-cloud.md §2.2).
+	google *gcp.Exchanger
+	srv    *http.Server
+	// bodies is the body budget (C303).
+	bodies *bodyBudget
+	// exchangeLimits bounds unauthenticated POST /v1/oidc/exchange calls per IP.
+	exchangeLimits *exchangeRateLimiter
+
+	// retries serves connections kept open after a 407 (D128).
+	retries *retryListener
+
+	mu          sync.Mutex
+	conns       map[net.Conn]struct{}
+	idle        map[net.Conn]struct{}
+	done        bool
+	stopping    chan struct{}
+	stopOnce    sync.Once
+	closeCtx    context.Context
+	closeCancel context.CancelFunc
+	// window is the current unlock window, or while the vault is locked the
+	// next one (WindowClosed).
+	window atomic.Pointer[window]
+	termWG sync.WaitGroup
+
+	// upstreamByCred tracks the last upstream HTTP status and time seen per
+	// credential id since this process started, for GET /v1/token.
+	// Cleared on restart; matched against the
+	// credential's current stamp so secret rotation clears stale 401s.
+	upstreamMu     sync.Mutex
+	upstreamByCred map[string]upstreamRecord
+
+	// sockets holds the carried sockets (docs/design/websocket.md §6).
+	sockets socketRegistry
+	// socketTick is how often a carried socket runs its checks again:
+	// socketRecheck, shorter in tests.
+	socketTick time.Duration
+	// socketTimer fires when the clock reaches a carried socket's token
+	// expiry: clockTimer, driven by the test's clock in tests.
+	socketTimer func(at time.Time) (<-chan time.Time, func())
+	// socketCloseWrite bounds the proxy process's close frame to a client and
+	// the wait for the provider to end its connection after its own:
+	// socketCloseWrite, shorter in tests.
+	socketCloseWrite time.Duration
+	// socketClosed, when set, gets a closed socket's wire forms after they
+	// are cleared, for tests.
+	socketClosed func(forms [][]byte)
+
+	// bodyIdle and streamRecheck are the constants of those names, shorter
+	// in tests.
+	bodyIdle, streamRecheck time.Duration
+}
+
+type upstreamRecord struct {
+	stamp      string
+	lastStatus int
+	lastAt     time.Time
+	last401At  *time.Time
+}
+
+// RecordUpstream records the HTTP status upstream returned for a request using
+// credential id with stamp. Called from the proxy
+// listener and from the fetch listener.
+func (p *Proxy) RecordUpstream(credID, stamp string, status int) {
+	now := p.cfg.Now().UTC()
+	p.upstreamMu.Lock()
+	defer p.upstreamMu.Unlock()
+	cur := p.upstreamByCred[credID]
+	if cur.stamp != stamp {
+		cur = upstreamRecord{stamp: stamp}
+	}
+	cur.lastStatus = status
+	cur.lastAt = now
+	if status == http.StatusUnauthorized {
+		t := now
+		cur.last401At = &t
+	}
+	p.upstreamByCred[credID] = cur
+}
+
+func (p *Proxy) upstreamFor(credID, stamp string) *tokenUpstream {
+	p.upstreamMu.Lock()
+	defer p.upstreamMu.Unlock()
+	rec, ok := p.upstreamByCred[credID]
+	if !ok || rec.stamp != stamp {
+		return nil
+	}
+	var last401 *time.Time
+	if rec.last401At != nil {
+		t := *rec.last401At
+		last401 = &t
+	}
+	return &tokenUpstream{
+		LastStatus: rec.lastStatus,
+		LastAt:     rec.lastAt,
+		Last401At:  last401,
+	}
+}
+
+// New checks cfg and returns a proxy.
+func New(cfg Config) (*Proxy, error) {
+	if cfg.CA == nil || cfg.Tokens == nil || cfg.Credentials == nil || cfg.Vault == nil {
+		return nil, errors.New("proxy: CA, Tokens, Credentials and Vault are required")
+	}
+	if cfg.MaxBodyBytes <= 0 {
+		cfg.MaxBodyBytes = DefaultMaxBodyBytes
+	}
+	if cfg.BodyBudgetBytes <= 0 {
+		cfg.BodyBudgetBytes = cfg.MaxBodyBytes + bodyHeadroom
+	}
+	if cfg.BodyBudgetBytes < cfg.MaxBodyBytes {
+		return nil, errors.New("proxy: BodyBudgetBytes must be at least MaxBodyBytes")
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	if cfg.Resolver == nil {
+		cfg.Resolver = net.DefaultResolver
+	}
+	if cfg.Dial == nil {
+		d := &net.Dialer{Timeout: 10 * time.Second}
+		cfg.Dial = d.DialContext
+	}
+	if cfg.IsPublic == nil {
+		cfg.IsPublic = PublicAddr
+	}
+	if cfg.InterfaceAddrs == nil {
+		cfg.InterfaceAddrs = interfaceAddrs
+	}
+	if cfg.GateTimeout <= 0 {
+		return nil, errors.New("proxy: GateTimeout must be positive")
+	}
+	closeCtx, closeCancel := context.WithCancel(context.Background())
+	p := &Proxy{
+		cfg:            cfg,
+		log:            cfg.Logger,
+		conns:          map[net.Conn]struct{}{},
+		idle:           map[net.Conn]struct{}{},
+		stopping:       make(chan struct{}),
+		closeCtx:       closeCtx,
+		closeCancel:    closeCancel,
+		upstreamByCred: map[string]upstreamRecord{},
+		retries:        &retryListener{conns: make(chan net.Conn), done: make(chan struct{})},
+		bodies:         newBodyBudget(cfg.BodyBudgetBytes),
+		exchangeLimits: newExchangeRateLimiter(cfg.Now),
+		socketTick:     socketRecheck,
+		bodyIdle:       bodyIdle,
+		streamRecheck:  streamRecheck,
+	}
+	p.window.Store(newWindow())
+	p.socketTimer, p.socketCloseWrite = p.clockTimer, socketCloseWrite
+	if gp := cfg.GateProcess; gp != nil {
+		if gp.URL == nil {
+			return nil, errors.New("proxy: the gate process has no URL")
+		}
+		p.gate = gate.New(*gp, cfg.GateTimeout, cfg.GateClient, cfg.Requests)
+		if gp.AgentHost != "" {
+			h, err := allowlist.CanonicalHost(gp.AgentHost)
+			if err != nil {
+				return nil, fmt.Errorf("proxy: agent host: %w", err)
+			}
+			p.agentHost = h
+		}
+	}
+	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	transport := &http.Transport{
+		DialContext:           p.dialUpstream,
+		TLSClientConfig:       &tls.Config{RootCAs: cfg.UpstreamRoots, MinVersion: tls.VersionTLS12},
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 10 * time.Minute, // the openai and anthropic SDK default (D142)
+		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConnsPerHost:   16,
+	}
+	p.upstream = &http.Client{Transport: transport, CheckRedirect: noRedirect}
+	p.google = gcp.NewExchanger(p.upstream, cfg.Now)
+	s3 := transport.Clone()
+	s3.DisableCompression = true
+	p.s3Upstream = &http.Client{Transport: s3, CheckRedirect: noRedirect}
+	if cfg.GateClient != nil {
+		c := *cfg.GateClient
+		p.agentHTTP = &c
+	} else {
+		p.agentHTTP = &http.Client{Transport: gate.GateTransport()}
+	}
+	p.agentHTTP.CheckRedirect = noRedirect
+	p.agentHTTP.Timeout = cfg.GateTimeout
+	p.srv = &http.Server{
+		Handler:           http.HandlerFunc(p.handleConnect),
+		ReadHeaderTimeout: 30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		ErrorLog:          slog.NewLogLogger(cfg.Logger.Handler(), slog.LevelDebug),
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			if _, ok := c.(*retryConn); ok {
+				return context.WithValue(ctx, retryKey{}, true)
+			}
+			return ctx
+		},
+	}
+	return p, nil
+}
+
+// Serve accepts CONNECT requests on l until Close. With Config.TLS the
+// listener speaks TLS with a proxy CA leaf.
+func (p *Proxy) Serve(l net.Listener) error {
+	if p.cfg.TLS {
+		l = tls.NewListener(l, &tls.Config{
+			GetCertificate: p.cfg.CA.GetCertificate,
+			MinVersion:     tls.VersionTLS12,
+			NextProtos:     []string{"http/1.1"},
+		})
+	}
+	go p.srv.Serve(p.retries)
+	return p.srv.Serve(l)
+}
+
+// Close stops the listener and closes every connection, including tunnels.
+func (p *Proxy) Close() error {
+	p.stopOnce.Do(func() { close(p.stopping) })
+	p.closeCancel()
+	err := p.srv.Close()
+	p.retries.Close()
+	p.mu.Lock()
+	p.done = true
+	for c := range p.conns {
+		c.Close()
+	}
+	p.conns = map[net.Conn]struct{}{}
+	p.idle = map[net.Conn]struct{}{}
+	p.mu.Unlock()
+	return err
+}
+
+// Shutdown stops accepting new connections, answers requests waiting on the
+// gate or not yet sent upstream with 503 refRestarting, lets requests already
+// sent upstream finish within ctx, and closes blind tunnels and any remaining
+// connections at the end (docs/design/upgrade-robustness.md §3.3).
+func (p *Proxy) Shutdown(ctx context.Context) error {
+	p.stopOnce.Do(func() { close(p.stopping) })
+	p.mu.Lock()
+	for c := range p.idle {
+		_ = c.SetReadDeadline(time.Unix(1, 0))
+	}
+	p.mu.Unlock()
+	p.retries.Close()
+	srvErr := p.srv.Shutdown(ctx)
+	done := make(chan struct{})
+	go func() {
+		p.termWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+	closeErr := p.Close()
+	<-done
+	if srvErr != nil && !errors.Is(srvErr, http.ErrServerClosed) {
+		return srvErr
+	}
+	return closeErr
+}
+
+// isStopping reports whether Shutdown or Close has begun.
+func (p *Proxy) isStopping() bool {
+	select {
+	case <-p.stopping:
+		return true
+	default:
+		return false
+	}
+}
+
+// stopContext derives a context from parent that also cancels when p.stopping
+// or, unless it is nil, ended closes.
+func (p *Proxy) stopContext(parent context.Context, ended <-chan struct{}) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	go func() {
+		select {
+		case <-p.stopping:
+		case <-ended:
+		case <-ctx.Done():
+		}
+		cancel()
+	}()
+	return ctx, cancel
+}
+
+// window is an unlock window. closed closes when it does.
+type window struct{ closed chan struct{} }
+
+func newWindow() *window { return &window{make(chan struct{})} }
+
+func (w *window) isClosed() bool {
+	select {
+	case <-w.closed:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *Proxy) setIdle(c net.Conn, isIdle bool) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if isIdle {
+		if p.done || p.isStopping() {
+			return false
+		}
+		p.idle[c] = struct{}{}
+		return true
+	}
+	delete(p.idle, c)
+	return true
+}
+
+func (p *Proxy) track(c net.Conn, terminated bool) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.done || (terminated && p.isStopping()) {
+		return false
+	}
+	p.conns[c] = struct{}{}
+	if terminated {
+		p.termWG.Add(1)
+	}
+	return true
+}
+
+func (p *Proxy) untrack(c net.Conn, terminated bool) {
+	p.mu.Lock()
+	delete(p.conns, c)
+	delete(p.idle, c)
+	p.mu.Unlock()
+	c.Close()
+	if terminated {
+		p.termWG.Done()
+	}
+}
+
+// route is how a CONNECT is served.
+type route int
+
+const (
+	routeTunnel route = iota
+	routeCredentialed
+	routeAgent
+	routeExchange
+)
+
+func (r route) String() string {
+	switch r {
+	case routeCredentialed:
+		return "credentialed"
+	case routeAgent:
+		return "agent"
+	case routeExchange:
+		return "exchange"
+	}
+	return "tunnel"
+}
+
+// caller is who opened a CONNECT.
+type caller struct {
+	tokenID     string
+	secret      []byte
+	addr        netip.Addr
+	agentID     string
+	instanceID  string
+	displayHint string
+	ephemeral   bool
+}
+
+// session is one accepted CONNECT.
+type session struct {
+	caller
+	exchangeJWT string
+	// host is the canonical CONNECT host, "name:port".
+	host string
+	// misnamed marks a blind tunnel whose client opened TLS to host instead of
+	// the CONNECT host: every request on it is refused (C567).
+	misnamed bool
+	// name is the CONNECT host name in lowercase, without port.
+	name string
+	// urlHost is the authority of upstream URLs: name, plus ":port" unless 443.
+	urlHost string
+	route   route
+	// aws is the row of the sigv4 host table for a credentialed urlHost, nil
+	// for any other host. Every refusal on such a connection takes the row's
+	// error shape.
+	aws *sigv4.Row
+	// gcp is the row of the Google host table for a credentialed urlHost, nil
+	// for any other host; googleToken marks Google's token host. Every refusal
+	// on either takes Google's error shape.
+	gcp         *gcp.Row
+	googleToken bool
+	// cloudflare marks a credentialed api.cloudflare.com, where every
+	// refusal takes Cloudflare's error envelope.
+	cloudflare bool
+	// railway marks a credentialed backboard.railway.com, where every
+	// refusal takes the shape the Railway CLI prints on its route.
+	railway bool
+	// fly marks a credentialed host of the gate fly, where every refusal
+	// takes the shape flyctl prints on its route (fly.SurfaceOf).
+	fly bool
+	// hetzner marks a credentialed api.hetzner.cloud, where every refusal
+	// takes Hetzner Cloud's error envelope (hetzner.RefusalBody).
+	hetzner bool
+	// watch is set on a terminated connection.
+	watch *clientWatch
+	// window is the one the request being served started in.
+	window *window
+}
+
+func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodConnect {
+		w.Header().Set("Allow", http.MethodConnect)
+		http.Error(w, "scro: the proxy listener speaks only CONNECT", http.StatusMethodNotAllowed)
+		return
+	}
+	addr := remoteAddr(r.RemoteAddr)
+	if rawJWT, isExch, unusable := parseExchangeAuth(r.Header); isExch {
+		if !addr.IsValid() || unusable || p.agentHost == "" || p.cfg.JWTExchanger == nil {
+			p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusProxyAuthRequired, "reason", "exchange_auth")
+			w.Header().Set("Proxy-Authenticate", proxyAuthenticate)
+			refusal := exchangeOffRefusal
+			if unusable {
+				refusal = exchangeJWTRefusal
+			}
+			http.Error(w, refusal, http.StatusProxyAuthRequired)
+			return
+		}
+		target := undotted(r.URL.Host)
+		canonHost, err := allowlist.CanonicalHost(target)
+		if err != nil || canonHost != p.agentHost {
+			p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusProxyAuthRequired, "reason", "exchange_host")
+			w.Header().Set("Proxy-Authenticate", proxyAuthenticate)
+			http.Error(w, "scro: oidc/jwt proxy credentials work only for the agent host exchange route", http.StatusProxyAuthRequired)
+			return
+		}
+		if !p.exchangeLimits.allow(addr) {
+			p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusTooManyRequests, "reason", "exchange_rate_limit")
+			http.Error(w, "scro: too many JWT exchange attempts; try again shortly", http.StatusTooManyRequests)
+			return
+		}
+		name, port, err := net.SplitHostPort(target)
+		if err != nil || name == "" {
+			http.Error(w, "scro: CONNECT target must be host:port", http.StatusBadRequest)
+			return
+		}
+		name = strings.ToLower(name)
+		urlHost := name
+		if port != "443" {
+			urlHost = net.JoinHostPort(name, port)
+		}
+		s := &session{
+			caller:      caller{addr: addr},
+			host:        canonHost,
+			name:        name,
+			urlHost:     urlHost,
+			route:       routeExchange,
+			exchangeJWT: rawJWT,
+		}
+		rc := http.NewResponseController(w)
+		conn, brw, err := rc.Hijack()
+		if err != nil {
+			return
+		}
+		client := &bufferedConn{Conn: conn, r: brw.Reader}
+		if !p.track(conn, true) {
+			conn.Close()
+			return
+		}
+		defer p.untrack(conn, true)
+		conn.SetDeadline(time.Time{})
+		if _, err := conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
+			return
+		}
+		p.log.Info("connect", "host", s.host, "route", s.route.String(), "decision", "allow", "status", http.StatusOK)
+		p.serveTerminated(client, s)
+		return
+	}
+	// The peer address goes to the gate as agent_addr (D114); without
+	// one the connection is refused.
+	tok, tokenID, secret, sessionHint, refusal := store.Token{}, "", []byte(nil), "", tokenRefusal
+	if addr.IsValid() {
+		tok, tokenID, secret, sessionHint, refusal = p.authenticate(r.Header, addr)
+	}
+	if refusal != "" {
+		p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusProxyAuthRequired, "reason", refusalReason(refusal))
+		if p.refuseKeepingOpen(w, r, refusal) {
+			return
+		}
+		w.Header().Set("Proxy-Authenticate", proxyAuthenticate)
+		http.Error(w, refusal, http.StatusProxyAuthRequired)
+		return
+	}
+	s, err := p.newSession(r.URL.Host, tok)
+	if err != nil {
+		p.log.Info("connect", "host", r.URL.Host, "agent", tok.CanonicalAgentID(), "decision", "deny", "status", http.StatusBadRequest)
+		http.Error(w, "scro: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.tokenID, s.secret, s.addr, s.agentID, s.displayHint = tokenID, secret, addr, tok.CanonicalAgentID(), sessionHint
+	if p.cfg.JWTExchanger != nil {
+		if et, ok := p.cfg.JWTExchanger.LookupEphemeral(tokenID); ok {
+			s.ephemeral = true
+			s.instanceID = et.InstanceID
+			if et.DisplayHint != "" {
+				s.displayHint = et.DisplayHint
+			}
+		}
+	}
+
+	var upstream net.Conn
+	if s.route == routeTunnel {
+		upstream, err = p.dialTunnel(r.Context(), s.name, s.host)
+		if err != nil {
+			status := http.StatusBadGateway
+			if errors.Is(err, errRefused) {
+				status = http.StatusForbidden
+			}
+			p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "status", status, "reason", err.Error())
+			http.Error(w, "scro: "+err.Error(), status)
+			return
+		}
+	}
+	rc := http.NewResponseController(w)
+	conn, brw, err := rc.Hijack()
+	if err != nil {
+		if upstream != nil {
+			upstream.Close()
+		}
+		return
+	}
+	client := &bufferedConn{Conn: conn, r: brw.Reader}
+	terminated := s.route != routeTunnel
+	if !p.track(conn, terminated) {
+		conn.Close()
+		if upstream != nil {
+			upstream.Close()
+		}
+		return
+	}
+	defer p.untrack(conn, terminated)
+	conn.SetDeadline(time.Time{})
+	if _, err := conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
+		if upstream != nil {
+			upstream.Close()
+		}
+		return
+	}
+	p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "allow", "status", http.StatusOK)
+	if s.route == routeTunnel {
+		if client, s = p.pipe(client, upstream, s, tok); s == nil {
+			return
+		}
+		p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "reason", "the TLS server name differs from the CONNECT host")
+	}
+	p.serveTerminated(client, s)
+}
+
+const (
+	proxyAuthenticate = `Basic realm="scro"`
+	tokenRefusal      = "scro: machine token missing, unknown or expired; if it is an ephemeral token, exchange a new JWT at POST /v1/oidc/exchange (proxy password oidc:JWT)"
+	// The refusals of a JWT sign-in that reaches no exchange. Neither says to
+	// exchange a new JWT, which is what the caller just tried.
+	exchangeJWTRefusal = "scro: the proxy password oidc:JWT holds no JWT, or one that is too long; check the step that gets the JWT"
+	exchangeOffRefusal = "scro: JWT exchange is not configured; tell the person"
+	// The refusals of a token whose secret matched (C159), which only whoever
+	// holds the secret reads, as does expiredMessage's (C179).
+	addressRefusal  = "scro: machine token not valid from this address; the person changes its source CIDRs, or binds it again at its next use, on the vault page"
+	firstUseRefusal = "scro: machine token waits for its first use, which binds it to this address while the vault is unlocked; ask the person to unlock the vault"
+)
+
+// refuseKeepingOpen answers the first CONNECT of a connection that lacks a
+// valid capability token with a 407 that keeps the connection open, and hands
+// the connection back to the server for the client's retry (D128). net/http
+// closes after every CONNECT it does not hijack, and libcurl before 8.21.0
+// reconnects to a TLS proxy without a TLS handshake. A connection gets one
+// such 407, whose body is refusal; it reports false when the 407 must close
+// the connection.
+func (p *Proxy) refuseKeepingOpen(w http.ResponseWriter, r *http.Request, refusal string) bool {
+	if r.Context().Value(retryKey{}) != nil || r.Close || !r.ProtoAtLeast(1, 1) ||
+		r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		return false
+	}
+	conn, brw, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return false
+	}
+	body := refusal + "\n"
+	resp := "HTTP/1.1 407 Proxy Authentication Required\r\n" +
+		"Proxy-Authenticate: " + proxyAuthenticate + "\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n" +
+		"X-Content-Type-Options: nosniff\r\n" +
+		"Content-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body
+	if _, err := conn.Write([]byte(resp)); err != nil {
+		conn.Close()
+		return true
+	}
+	p.retries.hand(&retryConn{bufferedConn{Conn: conn, r: brw.Reader}})
+	return true
+}
+
+// retryKey marks the context of a connection served by retries.
+type retryKey struct{}
+
+// retryConn is a connection kept open after a 407.
+type retryConn struct{ bufferedConn }
+
+// retryListener yields connections kept open after a 407 to the server.
+type retryListener struct {
+	conns chan net.Conn
+	done  chan struct{}
+	once  sync.Once
+}
+
+func (l *retryListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *retryListener) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return nil
+}
+
+func (l *retryListener) Addr() net.Addr { return retryAddr{} }
+
+// hand passes c to Accept, or closes it once the listener is closed.
+func (l *retryListener) hand(c net.Conn) {
+	select {
+	case l.conns <- c:
+	case <-l.done:
+		c.Close()
+	}
+}
+
+type retryAddr struct{}
+
+func (retryAddr) Network() string { return "retry" }
+func (retryAddr) String() string  { return "retry" }
+
+// refusalReason names a 407's refusal in the log.
+func refusalReason(refusal string) string {
+	switch refusal {
+	case addressRefusal:
+		return "source_cidrs"
+	case firstUseRefusal:
+		return "first_use_locked"
+	}
+	if strings.HasPrefix(refusal, expiredPrefix) {
+		return "expired"
+	}
+	return "token"
+}
+
+// authenticate checks Proxy-Authorization: Basic {agent id}:{capability token}.
+// The username must equal the token's agent id (D50). A token whose agent id
+// and secret match but which expired gets its expiry and the next step
+// (C179); any other mismatch gets tokenRefusal, which tells a guesser
+// nothing. A token that waits for its first use is bound to addr here, once
+// its secret and agent id match and only while its record verifies, so while
+// the vault is unlocked (C159). It returns the 407's refusal, or "" when the
+// token is accepted.
+func (p *Proxy) authenticate(h http.Header, addr netip.Addr) (store.Token, string, []byte, string, string) {
+	refuse := func(refusal string) (store.Token, string, []byte, string, string) {
+		return store.Token{}, "", nil, "", refusal
+	}
+	vals := h.Values("Proxy-Authorization")
+	if len(vals) != 1 {
+		return refuse(tokenRefusal)
+	}
+	scheme, enc, ok := strings.Cut(vals[0], " ")
+	if !ok || !strings.EqualFold(scheme, "Basic") {
+		return refuse(tokenRefusal)
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(enc))
+	if err != nil {
+		return refuse(tokenRefusal)
+	}
+	user, pass, ok := strings.Cut(string(raw), ":")
+	if !ok {
+		return refuse(tokenRefusal)
+	}
+	// Local session attribution encodes an untrusted display_hint after '+'
+	// in the proxy username: <agent_id>+<label> (docs/design/jwt-trust.md §4).
+	agentUser, rawLabel, hasLabel := strings.Cut(user, "+")
+	sessionHint := ""
+	if hasLabel {
+		sessionHint = store.SanitizeDisplayHint(rawLabel)
+	}
+	id, secret, err := store.ParseToken(pass)
+	if err != nil {
+		return refuse(tokenRefusal)
+	}
+	tok, verified, err := p.cfg.Tokens.Token(id)
+	if err != nil || tok.ID != id || !strings.EqualFold(agentUser, tok.AgentID) || !tok.SecretMatches(secret) {
+		return refuse(tokenRefusal)
+	}
+	if !tok.Authenticates(secret, p.cfg.Now()) {
+		return refuse(expiredMessage(tok.ExpiresAt))
+	}
+	if tok.BindFirstUse {
+		if !verified {
+			return refuse(firstUseRefusal)
+		}
+		if tok, err = p.cfg.Tokens.Bind(id, addr); err != nil {
+			p.log.Warn("first-use bind failed", "token", id, "err", err)
+			return refuse(tokenRefusal)
+		}
+	}
+	if !tok.Accepts(secret, p.cfg.Now(), addr) {
+		return refuse(addressRefusal)
+	}
+	return tok, id, secret, sessionHint, ""
+}
+
+// verifiedToken re-checks the session's token for one request on a terminated
+// connection. It requires an open window and a record MAC that verified (D48).
+func (p *Proxy) verifiedToken(s *session) (store.Token, error) {
+	if !p.cfg.Vault.Unlocked() || s.window.isClosed() {
+		return store.Token{}, ErrVaultLocked
+	}
+	return p.sessionToken(s, true)
+}
+
+// sessionToken re-checks the session's token: known, not expired, not
+// revoked and from its address, and its record MAC while the vault is
+// unlocked. With verify, the MAC must have verified, so a locked vault
+// fails; without, a locked vault checks what a CONNECT checks then, for a
+// request that opens no credential (D48).
+func (p *Proxy) sessionToken(s *session, verify bool) (store.Token, error) {
+	tok, verified, err := p.cfg.Tokens.Token(s.tokenID)
+	if err != nil {
+		return store.Token{}, errors.New("machine token unknown or its record does not verify")
+	}
+	if verify && !verified {
+		return store.Token{}, ErrVaultLocked
+	}
+	if tok.ID == s.tokenID && tok.SecretMatches(s.secret) && !p.cfg.Now().Before(tok.ExpiresAt) {
+		return store.Token{}, tokenExpiredError{tok.ExpiresAt}
+	}
+	if tok.ID != s.tokenID || !tok.Accepts(s.secret, p.cfg.Now(), s.addr) {
+		return store.Token{}, errors.New("machine token expired or revoked")
+	}
+	return tok, nil
+}
+
+// tokenExpiredError is verifiedToken's error for a token that expired after
+// its connection opened (C179).
+type tokenExpiredError struct{ at time.Time }
+
+func (e tokenExpiredError) Error() string { return "machine token expired" }
+
+func remoteAddr(s string) netip.Addr {
+	ap, err := netip.ParseAddrPort(s)
+	if err != nil {
+		return netip.Addr{}
+	}
+	return ap.Addr().Unmap()
+}
+
+// agentAddr is the capability-token connection's peer IP, unmapped, without
+// port or zone: agent_addr and X-Scro-Agent-Addr (D114).
+func (s *session) agentAddr() string {
+	return s.addr.WithZone("").String()
+}
+
+// newSession parses the CONNECT authority and routes it for tok. A host a
+// credential with a gate or ask rules names is terminated for every token.
+// Any other credentialed host, and a host of the Google host table or
+// Google's token host, is terminated only for a token that may use a
+// credential naming it; for any other token it is a blind tunnel, as before
+// such a credential was stored
+// (docs/design/google-cloud.md §3).
+func (p *Proxy) newSession(authority string, tok store.Token) (*session, error) {
+	name, port, err := net.SplitHostPort(undotted(authority))
+	if err != nil || name == "" {
+		return nil, errors.New("CONNECT target must be host:port")
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+		return nil, errors.New("CONNECT port must be a number from 1 to 65535")
+	}
+	name = strings.ToLower(name)
+	s := &session{name: name, host: net.JoinHostPort(name, port), urlHost: name}
+	if port != "443" {
+		s.urlHost = net.JoinHostPort(name, port)
+	}
+	canonical, err := allowlist.CanonicalHost(net.JoinHostPort(name, port))
+	if err != nil {
+		return s, nil
+	}
+	s.host = canonical
+	if p.agentHost != "" && canonical == p.agentHost {
+		s.route = routeAgent
+		return s, nil
+	}
+	google := gcp.IsToken(s.urlHost)
+	if _, ok := gcp.Lookup(s.urlHost); ok {
+		google = true
+	}
+	if p.tokenReaches(tok, canonical) || !google && p.hostGatesRequests(canonical) {
+		s.route = routeCredentialed
+		if row, ok := sigv4.Lookup(s.urlHost); ok {
+			s.aws = &row
+		}
+		if row, ok := gcp.Lookup(s.urlHost); ok {
+			s.gcp = &row
+		}
+		s.googleToken = gcp.IsToken(s.urlHost)
+		s.cloudflare = s.urlHost == cloudflare.Host
+		s.railway = s.urlHost == railway.Host
+		s.fly = fly.IsHost(s.urlHost)
+		s.hetzner = hetzner.IsHost(s.urlHost)
+	}
+	return s, nil
+}
+
+// DropGoogleTokens zeroes and drops every Google access token the proxy
+// process holds. The server calls it when the vault's window closes.
+func (p *Proxy) DropGoogleTokens() { p.google.Clear() }
+
+// tokenReaches reports whether tok may use a credential whose allow rules
+// name host.
+func (p *Proxy) tokenReaches(tok store.Token, host string) bool {
+	return slices.ContainsFunc(p.namingHost(host), func(c store.Credential) bool { return tok.MayUse(c.ID) })
+}
+
+// undotted drops the dot that ends a fully qualified name from host, a name
+// with an optional port: "api.github.com." and "api.github.com" are one host.
+func undotted(host string) string {
+	name, port, ok := strings.Cut(host, ":")
+	name = strings.TrimSuffix(name, ".")
+	if !ok {
+		return name
+	}
+	return name + ":" + port
+}
+
+// hostGatesRequests reports whether a credential whose allow rules name host
+// carries a gate or ask rules: scro gates requests there, so the host is
+// terminated for every token.
+func (p *Proxy) hostGatesRequests(host string) bool {
+	return slices.ContainsFunc(p.namingHost(host), gatesRequests)
+}
+
+// gatesRequests reports whether c carries a gate, or ask rules, which the
+// generic gate decides.
+func gatesRequests(c store.Credential) bool { return c.Gate != "" || len(c.Ask) > 0 }
+
+// namingHost returns the stored credentials whose allow rules name host.
+func (p *Proxy) namingHost(host string) []store.Credential {
+	var out []store.Credential
+	for _, c := range p.cfg.Credentials.Credentials() {
+		if slices.ContainsFunc(c.Allow, func(r allowlist.Rule) bool {
+			h, err := allowlist.CanonicalHost(r.Host)
+			return err == nil && h == host
+		}) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// bufferedConn reads first from the bytes the CONNECT parser buffered.
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c *bufferedConn) Read(b []byte) (int, error) { return c.r.Read(b) }

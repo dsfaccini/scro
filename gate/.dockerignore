@@ -1,0 +1,13 @@
+**/node_modules
+**/dist
+**/.output
+**/.tanstack
+**/*.db
+**/*.db-*
+**/.env
+**/*.test.ts
+apps/web/test
+apps/web/demo
+**/dist-demo
+.git
+.claude

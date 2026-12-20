@@ -1,0 +1,29 @@
+/**
+ * The relay names the gate process serves (`proxy/docs/vault-relay.md` §1),
+ * each a begin and a finish.
+ */
+import type { GateFence } from "../fence"
+import type { AppServices } from "../runtime"
+import { signInBegin, signInFinish } from "../signin"
+import { approvalBegin, approvalFinish } from "./approval"
+import { approvalsBegin, approvalsFinish } from "./approval-group"
+import { approvalDenyScopedBegin, approvalDenyScopedFinish } from "./deny-scoped"
+import { vaultRoute } from "./http"
+import { unfreezeBegin, unfreezeFinish } from "./lifts"
+import { policyBegin, policyFinish } from "./policy"
+
+/** `POST /v1/vault/{name}`. */
+export const vault = vaultRoute<Exclude<AppServices, GateFence>>({
+  "approval.begin": approvalBegin,
+  "approval.finish": approvalFinish,
+  "approval.deny_scoped.begin": approvalDenyScopedBegin,
+  "approval.deny_scoped.finish": approvalDenyScopedFinish,
+  "approvals.begin": approvalsBegin,
+  "approvals.finish": approvalsFinish,
+  "policy.begin": policyBegin,
+  "policy.finish": policyFinish,
+  "unfreeze.begin": unfreezeBegin,
+  "unfreeze.finish": unfreezeFinish,
+  "signin.begin": signInBegin,
+  "signin.finish": signInFinish,
+})

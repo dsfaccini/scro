@@ -1,0 +1,234 @@
+package admin_test
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/dsfaccini/scro/proxy/internal/admin"
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/presets"
+	"github.com/dsfaccini/scro/proxy/internal/server"
+	"github.com/dsfaccini/scro/proxy/internal/store"
+	"github.com/dsfaccini/scro/proxy/internal/vault"
+	"github.com/dsfaccini/scro/proxy/internal/webauthn"
+)
+
+func setRules(id string, allow, deny []allowlist.Rule, inject []store.Injection) map[string]any {
+	return map[string]any{"kind": admin.KindCredentialSetRules, "id": id, "allow": allow, "deny": deny, "inject": inject}
+}
+
+// TestCredentialSetRules (C205): credential.set_rules replaces a stored
+// credential's allow rules, deny rules and injections with one tap, checked
+// as credential.put checks them against the gate the credential carries, and
+// refused at the challenge already. It keeps the sealed secret and so the
+// credential stamp, the gate, group, placeholder names, placeholder, folder
+// and label; it computes the record MAC again and moves updated_at.
+func TestCredentialSetRules(t *testing.T) {
+	e := newEnv(t)
+	first, vaultKey := e.setUp()
+	e.unlock(first, 3600)
+	const id = "cloudflare-k3n9x2ab"
+	cf := presets.Cloudflare()
+	ct, _ := vault.SealCredential(vaultKey, id, []byte("cf-token"))
+	put := presetPut(id, cf, ct, cf.Env)
+	put["placeholder"], put["folder"], put["label"] = "scro-cloudflare-k3n9x2ab", "Infra", "owner account"
+	e.mustAct(put, first.cred, nil, map[string]any{"ciphertext": webauthn.Base64URL(ct)})
+	gh, _ := vault.SealCredential(vaultKey, "github-main", []byte("ghp_x"))
+	e.mustAct(credentialPut("github-main", gh), first.cred, nil, map[string]any{"ciphertext": webauthn.Base64URL(gh)})
+	before, _ := e.store.Credential(id)
+
+	tunnel := allowlist.Rule{Host: "api.cloudflare.com", Methods: []string{"*"}, Path: "/client/v4/accounts/*/cfd_tunnel/*/token"}
+	deny := slices.DeleteFunc(slices.Clone(cf.Deny), func(r allowlist.Rule) bool { return reflect.DeepEqual(r, tunnel) })
+	if len(deny) != len(cf.Deny)-1 {
+		t.Fatal("the Cloudflare preset denies no tunnel token route")
+	}
+	example := allowlist.Rule{Host: "api.example.com", Methods: []string{"GET"}, Path: "/**"}
+	ghAPI := allowlist.Rule{Host: "api.github.com", Methods: []string{"GET"}, Path: "/repos/**"}
+	sts := allowlist.Rule{Host: "sts.us-east-1.amazonaws.com", Methods: []string{"POST"}, Path: "/"}
+	ghToken := []store.Injection{{Host: "api.github.com", Scheme: store.SchemeToken}}
+	for name, a := range map[string]map[string]any{
+		"invalid id":                  setRules("Cloudflare", cf.Allow, deny, cf.Inject),
+		"no allow rule":               setRules(id, []allowlist.Rule{}, deny, cf.Inject),
+		"deny null":                   setRules(id, cf.Allow, nil, cf.Inject),
+		"no inject member":            {"kind": admin.KindCredentialSetRules, "id": id, "allow": cf.Allow, "deny": deny},
+		"a gate member":               {"kind": admin.KindCredentialSetRules, "id": id, "allow": cf.Allow, "deny": deny, "inject": cf.Inject, "gate": ""},
+		"host without an injection":   setRules(id, append(slices.Clone(cf.Allow), example), deny, cf.Inject),
+		"bad path":                    setRules(id, []allowlist.Rule{{Host: "api.cloudflare.com", Methods: []string{"GET"}, Path: "client"}}, deny, cf.Inject),
+		"a GitHub host, no gate":      setRules(id, []allowlist.Rule{ghAPI}, []allowlist.Rule{}, ghToken),
+		"gate github on an AWS host":  setRules("github-main", []allowlist.Rule{ghAPI, sts}, []allowlist.Rule{}, ghToken),
+		"gate github, sigv4 injected": setRules("github-main", []allowlist.Rule{ghAPI}, []allowlist.Rule{}, []store.Injection{{Host: "api.github.com", Scheme: store.SchemeSigV4}}),
+	} {
+		status, resp := e.do("POST", "/v1/challenges", map[string]any{"action": a})
+		wantError(t, name, status, resp, 400, "bad_request")
+	}
+	status, resp := e.do("POST", "/v1/challenges", map[string]any{"action": setRules("openai-x8k2m4pq", cf.Allow, deny, cf.Inject)})
+	wantError(t, "an unknown credential", status, resp, 404, "not_found")
+
+	records := countAudit(t, e)
+	seq := e.store.Snapshot().StateSeq
+	e.clock.Advance(time.Minute)
+	e.mustAct(setRules(id, cf.Allow, deny, cf.Inject), first.cred, nil, nil)
+	after, _ := e.store.Credential(id)
+	want := before
+	want.Deny, want.UpdatedAt, want.MAC = deny, e.clock.Now(), after.MAC
+	if !reflect.DeepEqual(after, want) {
+		t.Fatalf("set_rules changed more than the rules and updated_at:\n%+v\n%+v", after, want)
+	}
+	if after.Stamp() != before.Stamp() || bytes.Equal(after.MAC, before.MAC) {
+		t.Fatalf("stamp kept %v, record MAC kept %v", after.Stamp() == before.Stamp(), bytes.Equal(after.MAC, before.MAC))
+	}
+	if secret, err := store.OpenCredential(e.vault, after); err != nil || string(secret) != "cf-token" {
+		t.Fatalf("open after set_rules: %q, %v", secret, err)
+	}
+	if got := countAudit(t, e); got != records+1 || e.store.Snapshot().StateSeq != seq+1 {
+		t.Fatalf("audit records %d, want %d; state_seq %d, want %d", got, records+1, e.store.Snapshot().StateSeq, seq+1)
+	}
+
+	// A credential with a gate keeps it: other rules on its hosts are taken.
+	e.mustAct(setRules("github-main", []allowlist.Rule{ghAPI}, []allowlist.Rule{}, ghToken), first.cred, nil, nil)
+	if c, _ := e.store.Credential("github-main"); c.Gate != "github" || !reflect.DeepEqual(c.Allow, []allowlist.Rule{ghAPI}) || len(c.Deny) != 0 {
+		t.Fatalf("github-main after set_rules: %+v", c)
+	}
+	if err := e.store.Snapshot().CheckRecords(e.vault); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.VerifyAudit(e.dir); err != nil {
+		t.Fatal(err)
+	}
+
+	e.mustAct(map[string]any{"kind": admin.KindVaultLock}, first.cred, nil, nil)
+	status, resp = e.act(setRules(id, cf.Allow, cf.Deny, cf.Inject), first.cred, nil, nil)
+	wantError(t, "set_rules while locked", status, resp, 409, "vault_locked")
+}
+
+// TestReplaceBeforeGate (C315, C366): a Cloudflare credential stored before
+// the preset named the gate cloudflare carries no gate, and its deny rules
+// are the old floor, which denied every method on /memberships/** and the
+// Pages upload token. A Replace that keeps the empty gate is refused, as the
+// gate's host needs it, and so is an Edit rules that adds no gate. A Replace
+// that carries the gate, and an Edit rules that adds it, each end with the
+// gate, its group and the preset's rules; Edit rules keeps the sealed secret.
+func TestReplaceBeforeGate(t *testing.T) {
+	e := newEnv(t)
+	first, vaultKey := e.setUp()
+	e.unlock(first, 3600)
+	const replaced, edited = "cloudflare-b4g8t2kq", "cloudflare-r7m3w9xz"
+	cf := presets.Cloudflare()
+	old := append(slices.Clone(cf.Deny),
+		allowlist.Rule{Host: "api.cloudflare.com", Methods: []string{"*"}, Path: "/client/v4/memberships/**"},
+		allowlist.Rule{Host: "api.cloudflare.com", Methods: []string{"*"}, Path: "/client/v4/accounts/*/pages/projects/*/upload-token"})
+	seal := func(id, secret string) []byte {
+		ct, _ := vault.SealCredential(vaultKey, id, []byte(secret))
+		return ct
+	}
+	put := func(id string, ct []byte, deny []allowlist.Rule, gate, group string) map[string]any {
+		a := presetPut(id, cf, ct, cf.Env)
+		a["deny"], a["gate"], a["group"] = deny, gate, group
+		return a
+	}
+	restore := admin.WithoutPresetGate("cloudflare")
+	for _, id := range []string{replaced, edited} {
+		ct := seal(id, "cf-old")
+		e.mustAct(put(id, ct, old, "", ""), first.cred, nil, map[string]any{"ciphertext": webauthn.Base64URL(ct)})
+	}
+	restore()
+	ending := func(what, id string) store.Credential {
+		t.Helper()
+		c, _ := e.store.Credential(id)
+		if c.Gate != "cloudflare" || c.Group != "cloudflare" || !reflect.DeepEqual(c.Allow, cf.Allow) || !reflect.DeepEqual(c.Deny, cf.Deny) || !reflect.DeepEqual(c.Inject, cf.Inject) {
+			t.Fatalf("after %s: gate %q, group %q, allow %v, deny %v, inject %v", what, c.Gate, c.Group, c.Allow, c.Deny, c.Inject)
+		}
+		return c
+	}
+
+	ct := seal(replaced, "cf-new")
+	keep := put(replaced, ct, cf.Deny, "", "")
+	keep["replaces"] = true
+	status, resp := e.do("POST", "/v1/challenges", map[string]any{"action": keep})
+	wantError(t, "a Replace that keeps no gate", status, resp, 400, "bad_request")
+	gated := put(replaced, ct, cf.Deny, "cloudflare", "cloudflare")
+	gated["replaces"] = true
+	e.mustAct(gated, first.cred, nil, map[string]any{"ciphertext": webauthn.Base64URL(ct)})
+	ending("the Replace", replaced)
+
+	status, resp = e.do("POST", "/v1/challenges", map[string]any{"action": setRules(edited, cf.Allow, cf.Deny, cf.Inject)})
+	wantError(t, "Edit rules that adds no gate", status, resp, 400, "bad_request")
+	before, _ := e.store.Credential(edited)
+	add := setRules(edited, cf.Allow, cf.Deny, cf.Inject)
+	add["gate"], add["group"] = "cloudflare", "cloudflare"
+	e.mustAct(add, first.cred, nil, nil)
+	after := ending("Edit rules", edited)
+	if after.Stamp() != before.Stamp() || !reflect.DeepEqual(after.Env, before.Env) || after.Placeholder != before.Placeholder {
+		t.Fatalf("Edit rules changed the sealed secret, env or placeholder:\n%+v\n%+v", after, before)
+	}
+	if secret, err := store.OpenCredential(e.vault, after); err != nil || string(secret) != "cf-old" {
+		t.Fatalf("open after Edit rules: %q, %v", secret, err)
+	}
+	if err := e.store.Snapshot().CheckRecords(e.vault); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.VerifyAudit(e.dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestSetRulesGate (C366): credential.set_rules adds a gate only to a
+// credential stored with none, only the gate its new allow rules' hosts
+// carry, and only into a group whose members share it. It never changes a
+// gate, and an empty gate member, which would remove one, is not its form.
+func TestSetRulesGate(t *testing.T) {
+	e := newEnv(t)
+	first, vaultKey := e.setUp()
+	e.unlock(first, 3600)
+	gh, _ := vault.SealCredential(vaultKey, "github-main", []byte("ghp_x"))
+	ghPut := credentialPut("github-main", gh)
+	ghPut["group"] = "github"
+	e.mustAct(ghPut, first.cred, nil, map[string]any{"ciphertext": webauthn.Base64URL(gh)})
+	const custom = "custom-h4k8n2qt"
+	example := []allowlist.Rule{{Host: "api.example.com", Methods: []string{"GET"}, Path: "/**"}}
+	exampleBearer := []store.Injection{{Host: "api.example.com", Scheme: store.SchemeBearer}}
+	ct, _ := vault.SealCredential(vaultKey, custom, []byte("sk-example"))
+	sum := sha256.Sum256(ct)
+	e.mustAct(map[string]any{"kind": admin.KindCredentialPut, "id": custom, "ciphertext_sha256": hex.EncodeToString(sum[:]),
+		"allow": example, "deny": []allowlist.Rule{}, "inject": exampleBearer, "gate": "", "group": "", "env": []string{}},
+		first.cred, nil, map[string]any{"ciphertext": webauthn.Base64URL(ct)})
+	cf := presets.Cloudflare()
+	gh0 := presets.GitHub()
+	with := func(a map[string]any, gate, group string) map[string]any {
+		if gate != "" {
+			a["gate"] = gate
+		}
+		if group != "" {
+			a["group"] = group
+		}
+		return a
+	}
+	removes := setRules("github-main", gh0.Allow, gh0.Deny, gh0.Inject)
+	removes["gate"] = ""
+	for name, a := range map[string]map[string]any{
+		"changes a gate":                with(setRules("github-main", cf.Allow, cf.Deny, cf.Inject), "cloudflare", ""),
+		"names the gate it carries":     with(setRules("github-main", gh0.Allow, gh0.Deny, gh0.Inject), "github", ""),
+		"removes a gate":                removes,
+		"a gate its hosts do not carry": with(setRules(custom, example, []allowlist.Rule{}, exampleBearer), "cloudflare", ""),
+		"another gate than its hosts'":  with(setRules(custom, cf.Allow, cf.Deny, cf.Inject), "github", ""),
+		"a group without a gate":        with(setRules(custom, example, []allowlist.Rule{}, exampleBearer), "", "cloudflare"),
+		"a group of another gate":       with(setRules(custom, cf.Allow, cf.Deny, cf.Inject), "cloudflare", "github"),
+		"a group that is no group name": with(setRules(custom, cf.Allow, cf.Deny, cf.Inject), "cloudflare", "Cloudflare"),
+	} {
+		status, resp := e.do("POST", "/v1/challenges", map[string]any{"action": a})
+		wantError(t, name, status, resp, 400, "bad_request")
+	}
+	if c, _ := e.store.Credential("github-main"); c.Gate != "github" || c.Group != "github" {
+		t.Fatalf("github-main after the refusals: %+v", c)
+	}
+	// The same credential, moved to a host of the gate cloudflare, gains it.
+	e.mustAct(with(setRules(custom, cf.Allow, cf.Deny, cf.Inject), "cloudflare", ""), first.cred, nil, nil)
+	if c, _ := e.store.Credential(custom); c.Gate != "cloudflare" || c.Group != "" {
+		t.Fatalf("%s after set_rules: gate %q, group %q", custom, c.Gate, c.Group)
+	}
+}

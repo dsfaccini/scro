@@ -1,0 +1,224 @@
+{
+  "services": {
+    "6ea994a9-f436-4fbe-9e39-3f4e3312cfe6": {
+      "name": "proxy",
+      "source": {
+        "repo": "dsfaccini/scro",
+        "branch": "main",
+        "rootDirectory": "proxy"
+      },
+      "build": {},
+      "deploy": {
+        "requiredMountPath": "/data"
+      },
+      "networking": {
+        "tcpProxies": {
+          "8080": {}
+        }
+      },
+      "volumeMounts": {
+        "6ea994a9-f436-4fbe-9e39-3f4e3312cfe6": {
+          "mountPath": "/data"
+        }
+      },
+      "variables": {
+        "RAILWAY_RUN_UID": {
+          "isOptional": false,
+          "description": "Runs the process as root: Railway mounts each volume as root.",
+          "defaultValue": "0"
+        },
+        "SCRO_PROXY_VAULT_ORIGIN": {
+          "isOptional": false,
+          "description": "The vault page's origin.",
+          "defaultValue": "https://${{caddy.SCRO_VAULT_HOST}}:${{caddy.RAILWAY_TCP_PROXY_PORT}}"
+        },
+        "SCRO_PROXY_UI_ORIGIN": {
+          "isOptional": false,
+          "description": "The gate app's origin.",
+          "defaultValue": "https://${{caddy.SCRO_GATE_HOST}}:${{caddy.RAILWAY_TCP_PROXY_PORT}}"
+        },
+        "SCRO_PROXY_PROXY_HOSTS": {
+          "isOptional": false,
+          "description": "The name machines reach the proxy at: this service's TCP proxy domain.",
+          "defaultValue": "${{RAILWAY_TCP_PROXY_DOMAIN}}"
+        },
+        "SCRO_PROXY_PROXY_PORT": {
+          "isOptional": false,
+          "description": "The port the setup lines name: this service's TCP proxy port.",
+          "defaultValue": "${{RAILWAY_TCP_PROXY_PORT}}"
+        },
+        "SCRO_PROXY_GATE_URL": {
+          "isOptional": false,
+          "description": "The gate process, over Railway's private network.",
+          "defaultValue": "http://${{gate.RAILWAY_PRIVATE_DOMAIN}}:3000"
+        },
+        "SCRO_PROXY_VAULT_PLAINTEXT": {
+          "isOptional": false,
+          "description": "A plain-HTTP vault listener that answers only private peers, such as Caddy.",
+          "defaultValue": "private-network"
+        },
+        "SCRO_PROXY_FETCH_ADDR": {
+          "isOptional": false,
+          "description": "The listener of the read-through fetch.",
+          "defaultValue": ":8082"
+        },
+        "SCRO_PROXY_AGENT_HOST": {
+          "isOptional": false,
+          "description": "The agent host.",
+          "defaultValue": "scro.agent"
+        },
+        "SCRO_PROXY_SEAM_SECRET": {
+          "isOptional": false,
+          "description": "The seam secret, generated at deploy.",
+          "defaultValue": "${{secret(64, \"abcdef0123456789\")}}"
+        },
+        "SCRO_PROXY_GATE_GITHUB_FETCH_QUERIES": {
+          "isOptional": false,
+          "description": "What the gate may read through the proxy process, from `gate/deploy/proxy-gate.env.example`. Set it again on each upgrade.",
+          "defaultValue": "95ced8c26d18f509f89a2ca2ed26bb2d7046102c40e934f24da74be444757dcf,894a689b57f501dcbb40b99dae12be2debd78dbef0d0f60da2c4b958e6e57569,c254e05a6847622afe293e804539ee0ef1887fc2e112cb02ee7c1efd72d7ab97,116e647f75d89c3b9e7c6d049bdad66c5b574027140fa9660390bdb243e5d123,7a789377f4c407e7695912b40dc35d119bd711231c5a6d0571638e6a8317961d,70c8f36ca9aaba8ea5310cd74d3494f2a315a5b80cd54566b736530059aa35d2,70ed43f0c4305311c39d3372af98671df4071638337549a9d570e45ce49da996,6da98525ba2bf96dab4995775eab1c78afa3dafa8af75b66a286e7b744913719,2932840b4a2d0e115501aa1e1fa8e84159b6ff37acc5d2f917e133a7013c40c1,4d72752dfaa0b8b1d2fcd6880de2197ae5d4cb9950d2d75fee604f35cfd87fda,e1637f85a0bd8f4fd97933c0afd4a7f048750241db409019a97c60ba940bdd58,824af1f0d2e5674179dab51c264cee7a2de535920ad03cf0539dfb602654295c,9afeae7f62bc5258e347415459e41dff440ff2189b2a0d0606a457f03e168675,d5091891cca74873195dd681a7091c6815dd64ffc2d2a837d2821cc30a2e8399,21f09e07b905b904c8e2b19e86002509a3feb2cff62e3296e79e6c9aad35a275,aba2c2da7b68130715767a2876ea575d9df224cb19ee5090aebd733b49cdf94c"
+        },
+        "SCRO_PROXY_GATE_GITHUB_FETCH_PATHS": {
+          "isOptional": false,
+          "description": "What the gate may read through the proxy process, from `gate/deploy/proxy-gate.env.example`. Set it again on each upgrade.",
+          "defaultValue": "/repos/*/*,/repos/*/*/pulls/*,/repos/*/*/releases/*,/repos/*/*/compare/*,/repos/*/*/actions/workflows/*,/repos/*/*/pulls/*/reviews/*,/repos/*/*/contents/.github/workflows,/repos/*/*/contents/.github/workflows/*,/repos/*/*/actions/variables/*,/repos/*/*/agents/variables/*,/repos/*/*/environments/*/variables/*,/orgs/*/actions/variables/*,/orgs/*/agents/variables/*"
+        },
+        "SCRO_PROXY_GATE_AWS_FETCH_OPERATIONS": {
+          "isOptional": false,
+          "description": "What the gate may read through the proxy process, from `gate/deploy/proxy-gate.env.example`. Set it again on each upgrade.",
+          "defaultValue": "iam:GetGroupPolicy,iam:GetPolicy,iam:GetPolicyVersion,iam:GetRole,iam:GetRolePolicy,iam:GetUserPolicy,iam:ListAttachedRolePolicies,iam:ListRolePolicies,secretsmanager:GetResourcePolicy,sts:GetCallerIdentity"
+        },
+        "SCRO_PROXY_GATE_AWS_FETCH_PATHS": {
+          "isOptional": false,
+          "description": "What the gate may read through the proxy process, from `gate/deploy/proxy-gate.env.example`. Set it again on each upgrade.",
+          "defaultValue": "bedrock:/logging/modelinvocations"
+        },
+        "SCRO_PROXY_GATE_AWS_FETCH_SUBRESOURCES": {
+          "isOptional": false,
+          "description": "What the gate may read through the proxy process, from `gate/deploy/proxy-gate.env.example`. Set it again on each upgrade.",
+          "defaultValue": "acl,ownershipControls,policy,publicAccessBlock"
+        },
+        "SCRO_PROXY_GATE_CLOUDFLARE_FETCH_PATHS": {
+          "isOptional": false,
+          "description": "What the gate may read through the proxy process, from `gate/deploy/proxy-gate.env.example`. Set it again on each upgrade.",
+          "defaultValue": "/client/v4/zones/*,/client/v4/zones/*/dns_records/*,/client/v4/accounts/*/workers/workers/*,/client/v4/accounts/*/workers/scripts/*/settings,/client/v4/accounts/*/workers/dispatch/namespaces/*/scripts/*/settings,/client/v4/accounts/*/workers/services/*/environments/*/settings,/client/v4/accounts"
+        },
+        "SCRO_PROXY_GATE_RAILWAY_FETCH_QUERIES": {
+          "isOptional": false,
+          "description": "What the gate may read through the proxy process, from `gate/deploy/proxy-gate.env.example`. Set it again on each upgrade.",
+          "defaultValue": "54b52afd721a03aed62f4a6aafab495fd31e74ac1353908ad9865d251b0b9b56,222df4ad737f84141e8b020aec87b4fb51398bcfde380e81745756534f069fc5,571bea17d96b280a4131835742e7c3c249b0c0d07d7c95171b4afd198d58ae23,16f91ad5e40718cf169d4ba47bbdfe62b0fa2668ba43bc2a2982697c5546afce,8bd1878d6b836b162f0c1a80700a2edd1984930519233b2d97df24c8b6704ccd,d5a2d8a0c7527daae3b42f71eb72e86a0e3267413415e5feeab209d22ff4f1a0,ba7f02c944ed50f057bcf72e812c17538c1063914500b8363ab0dcbe9cd9a4b1,388444970a18580e5d0834d22942ae5c2bc73fc07281d6be5c61e8ccf0770ed5"
+        },
+        "SCRO_PROXY_GATE_FLY_FETCH_PATHS": {
+          "isOptional": false,
+          "description": "What the gate may read through the proxy process, from `gate/deploy/proxy-gate.env.example`. Set it again on each upgrade.",
+          "defaultValue": "/v1/apps/*,/v1/apps/*/volumes/*"
+        }
+      }
+    },
+    "422f2124-8f03-4a96-8cc2-4a3fd3c4a431": {
+      "name": "gate",
+      "source": {
+        "repo": "dsfaccini/scro",
+        "branch": "main",
+        "rootDirectory": "gate"
+      },
+      "build": {},
+      "deploy": {
+        "requiredMountPath": "/data"
+      },
+      "networking": {},
+      "volumeMounts": {
+        "422f2124-8f03-4a96-8cc2-4a3fd3c4a431": {
+          "mountPath": "/data"
+        }
+      },
+      "variables": {
+        "RAILWAY_RUN_UID": {
+          "isOptional": false,
+          "description": "Runs the process as root: Railway mounts each volume as root.",
+          "defaultValue": "0"
+        },
+        "RAILWAY_DOCKERFILE_PATH": {
+          "isOptional": false,
+          "description": "The gate image, under the root directory `gate`.",
+          "defaultValue": "apps/web/Dockerfile"
+        },
+        "PORT": {
+          "isOptional": false,
+          "description": "The port where the proxy process and Caddy reach the gate process.",
+          "defaultValue": "3000"
+        },
+        "SCRO_GATE_ORIGIN": {
+          "isOptional": false,
+          "description": "The gate app's origin.",
+          "defaultValue": "https://${{caddy.SCRO_GATE_HOST}}:${{caddy.RAILWAY_TCP_PROXY_PORT}}"
+        },
+        "SCRO_GATE_VAULT_URL": {
+          "isOptional": false,
+          "description": "The vault page's origin.",
+          "defaultValue": "https://${{caddy.SCRO_VAULT_HOST}}:${{caddy.RAILWAY_TCP_PROXY_PORT}}"
+        },
+        "SCRO_GATE_SEAM_SECRET": {
+          "isOptional": false,
+          "description": "The seam secret, from the proxy service.",
+          "defaultValue": "${{proxy.SCRO_PROXY_SEAM_SECRET}}"
+        },
+        "SCRO_GATE_PROXY_FETCH_URL": {
+          "isOptional": false,
+          "description": "The read-through fetch, over Railway's private network.",
+          "defaultValue": "http://${{proxy.RAILWAY_PRIVATE_DOMAIN}}:8082"
+        }
+      }
+    },
+    "21a65a26-772a-4f10-b682-fdef4db2f9b9": {
+      "name": "caddy",
+      "source": {
+        "repo": "dsfaccini/scro",
+        "branch": "main",
+        "rootDirectory": "gate/deploy"
+      },
+      "build": {},
+      "deploy": {
+        "requiredMountPath": "/data"
+      },
+      "networking": {
+        "tcpProxies": {
+          "443": {}
+        }
+      },
+      "volumeMounts": {
+        "21a65a26-772a-4f10-b682-fdef4db2f9b9": {
+          "mountPath": "/data"
+        }
+      },
+      "variables": {
+        "SCRO_GATE_HOST": {
+          "isOptional": false,
+          "description": "The gate app's name, such as scro.example.com, in a zone on Cloudflare."
+        },
+        "SCRO_VAULT_HOST": {
+          "isOptional": false,
+          "description": "The vault page's name, such as vault.example.com, in the same zone."
+        },
+        "CF_API_TOKEN": {
+          "isOptional": false,
+          "description": "A Cloudflare API token with Zone · DNS · Edit and Zone · Zone · Read on that zone only, for Caddy's certificates."
+        },
+        "RAILWAY_DOCKERFILE_PATH": {
+          "isOptional": false,
+          "description": "Caddy with the Cloudflare DNS module, under the root directory `gate/deploy`.",
+          "defaultValue": "railway/caddy.Dockerfile"
+        },
+        "SCRO_GATE_UPSTREAM": {
+          "isOptional": false,
+          "description": "The gate process, over Railway's private network.",
+          "defaultValue": "${{gate.RAILWAY_PRIVATE_DOMAIN}}:3000"
+        },
+        "SCRO_VAULT_UPSTREAM": {
+          "isOptional": false,
+          "description": "The vault listener, over Railway's private network.",
+          "defaultValue": "${{proxy.RAILWAY_PRIVATE_DOMAIN}}:8081"
+        }
+      }
+    }
+  }
+}

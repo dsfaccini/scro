@@ -1,0 +1,11 @@
+#!/bin/sh
+# Waits up to two minutes for tailscale0's IPv4 address. dockerd runs this before it starts,
+# because deploy/tailnet.yml binds the published ports to that address.
+i=0
+while [ "$i" -lt 120 ]; do
+  ip -4 addr show dev tailscale0 2>/dev/null | grep -q 'inet 100\.' && exit 0
+  sleep 1
+  i=$((i + 1))
+done
+echo "tailscale0 has no tailnet address" >&2
+exit 1

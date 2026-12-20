@@ -1,0 +1,118 @@
+// Now's Waiting for you (C253): one row per waiting item, of every kind. An
+// approval's and a proposal's row link with the router, which a static
+// render has none of, so the browser tests cover those two.
+import { assert, describe, it } from "@effect/vitest"
+import { renderToStaticMarkup } from "react-dom/server"
+import type { FrozenBranchSummary } from "../lib/approval-api"
+import type { WaitingItem } from "../lib/waiting-api"
+import { BlockedSection, WaitingSection } from "./Now"
+
+const t0 = Date.parse("2026-11-27T17:00:00Z")
+const minute = 60_000
+const hour = 60 * minute
+const freeze: FrozenBranchSummary = {
+  repo: "acme/web",
+  branch: "fix-ci",
+  prRepo: "acme/web",
+  pr: 12,
+  headSha: "a".repeat(40),
+  command: null,
+  label: null,
+  mergeQueue: false,
+  agentId: "laptop",
+  frozenAt: t0 - 9 * minute,
+  unfreezeAskedBy: "buildbox",
+}
+const items: ReadonlyArray<WaitingItem> = [
+  { kind: "window", id: "vault:window@w", agentId: null, at: t0, endsAt: t0 + 42 * minute },
+  {
+    kind: "approval",
+    id: "approval:apr_1",
+    agentId: "buildbox",
+    at: t0 - 3 * minute,
+    approval: { id: "apr_1", gate: "github", summary: "git.push acme/web main", title: null, createdAt: t0 - 3 * minute, waiting: true },
+  },
+  { kind: "unfreeze", id: "unfreeze:acme/web#12@1", agentId: "buildbox", at: t0 - 9 * minute, freeze },
+  { kind: "request", id: "request:R1", agentId: "buildbox", at: t0 - 9 * minute, requestId: "R1", title: "DeepSeek", names: false, expiresAt: t0 + 51 * minute },
+  { kind: "token", id: "token:T@x:86400", agentId: "buildbox", at: t0 - hour, tokenId: "T", label: "Mac", expiresAt: t0 + 4 * hour },
+  { kind: "proposal", id: "proposal:prp_1", agentId: "laptop", at: t0 - 20 * minute, proposalId: "prp_1", gate: "github" },
+  {
+    kind: "offer",
+    id: "offer:O1",
+    agentId: "zeppelin-claude",
+    at: t0 - 2 * minute,
+    offerId: "O1",
+    title: "DeepSeek",
+    sender: "Mac",
+    code: "4821 9930",
+    expiresAt: t0 + 8 * minute,
+  },
+]
+const noop = () => undefined
+/** The rows a render without the router shows. */
+const unlinked = items.filter((i) => i.kind !== "approval" && i.kind !== "proposal")
+
+const render = (shown: ReadonlyArray<WaitingItem>, seen: ReadonlySet<string> = new Set()) =>
+  renderToStaticMarkup(
+    <WaitingSection items={shown} count={shown.length - seen.size} seen={seen} busy={false} now={t0} viewed={noop} onResolve={noop} onUnfreeze={noop} />,
+  )
+const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ")
+
+describe("Now's Waiting for you", () => {
+  it("one sentence, line and button per kind, the agents as headings when more than one has items", () => {
+    const page = text(render(unlinked))
+    for (const words of [
+      "Waiting for you 5",
+      "The vault locks in 42 min",
+      "Extend",
+      "buildbox",
+      "Asks you to unfreeze fix-ci of acme/web",
+      "frozen for #12",
+      "Asks for a DeepSeek key",
+      "Add",
+      "Token “Mac” expires in 4 h",
+      "Renew",
+      "Review",
+      "A DeepSeek key from Mac",
+      "code 4821 9930",
+    ]) {
+      assert.include(page, words)
+    }
+    assert.strictEqual(render(unlinked).match(/class="now-agent-name/g)?.length, 2)
+  })
+
+  it("names the agent in each row when one agent has items, and says when nothing waits", () => {
+    const one = text(render(unlinked.filter((i) => i.agentId === "buildbox")))
+    assert.notInclude(render(unlinked.filter((i) => i.agentId === "buildbox")), "now-agent-name")
+    assert.include(one, "buildbox · Asks for a DeepSeek key")
+    assert.include(text(render([])), "Nothing is waiting for you.")
+  })
+
+  it("a lock the person did not cause, an expired token, and the proxy process out of reach", () => {
+    const page = text(
+      render([
+        { kind: "unreachable", id: "vault:unreachable@1", agentId: null, at: t0, since: t0 - 5 * minute },
+        { kind: "locked", id: "vault:locked@x", agentId: null, at: t0, lockedBy: "start", since: t0 - minute },
+        { kind: "token", id: "token:T@x:expired", agentId: "buildbox", at: t0, tokenId: "T", label: "", expiresAt: t0 - minute },
+      ]),
+    )
+    for (const words of ["scro cannot reach the proxy process", "The vault is locked: the proxy process restarted", "Unlock", "Token expired"]) {
+      assert.include(page, words)
+    }
+  })
+
+  it("a row viewed on this visit says so and no longer counts", () => {
+    const html = render(unlinked, new Set(["token:T@x:86400"]))
+    assert.include(text(html), "Waiting for you 4")
+    assert.include(html, "now-row now-seen")
+    assert.include(text(html), "· seen")
+  })
+
+  it("Blocked for now lists a lock the person made, with Unlock", () => {
+    const page = text(
+      renderToStaticMarkup(<BlockedSection blocked={[{ kind: "lock", lockedBy: "passkey", since: t0 }]} count={1} busy={false} onLift={noop} onEnded={noop} />),
+    )
+    assert.include(page, "Every agent: the vault is locked")
+    assert.include(page, "Unlock")
+  })
+})

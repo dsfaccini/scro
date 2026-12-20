@@ -1,0 +1,17 @@
+.claude/scheduled_tasks.lock
+.claude/settings.local.json
+node_modules/
+dist/
+.output/
+.tanstack/
+*.db
+*.db-wal
+*.db-shm
+.env
+
+.claude/worktrees/
+dist-demo/
+
+# Written by deploy/fly/deploy.sh.
+/fly.gate.toml
+/fly.caddy.toml

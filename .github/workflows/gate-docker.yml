@@ -1,0 +1,248 @@
+# Builds the scro-gate image and smoke-tests it, and checks gate/deploy/compose.yml,
+# its tailnet overlay, its small-VM layer, the Caddyfile, the host kit and the
+# Fly deploy script. The base Compose job builds and boots both backends.
+# The host-kit job runs the kit's restart test with real Docker.
+
+name: gate Docker
+
+# Runs on a change to a file that apps/web/Dockerfile copies, to gate/deploy/,
+# which the job checks, or to this file. The negations are the tests and the
+# docs site demo's build (apps/web/demo/) that gate/.dockerignore leaves out
+# of the build. When the Dockerfile copies another file, or a step reads one,
+# add its path here in the same commit.
+on:
+  pull_request:
+    paths: &image
+      - .github/workflows/gate-docker.yml
+      - gate/.dockerignore
+      - gate/package.json
+      - gate/bun.lock
+      - gate/tsconfig.base.json
+      - gate/apps/cli/package.json
+      - gate/packages/core/**
+      - gate/apps/web/**
+      - gate/deploy/**
+      - proxy/Dockerfile
+      - proxy/.dockerignore
+      - proxy/go.mod
+      - proxy/cmd/**
+      - proxy/internal/**
+      - '!gate/**/*.test.ts'
+      - '!gate/apps/web/test/**'
+      - '!gate/apps/web/demo/**'
+      - '!proxy/**/*_test.go'
+      - '!proxy/internal/admin/*.test.mjs'
+      - '!proxy/cmd/scro-proxy-testkit/**'
+  push:
+    branches: [main]
+    paths: *image
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: gate
+
+concurrency:
+  group: gate-docker-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build the web image
+        run: docker build -f apps/web/Dockerfile -t scro-gate:ci .
+
+      - name: Start it on a volume
+        run: docker run -d --name scro-gate -v gate-data:/data -p 127.0.0.1:3000:3000 scro-gate:ci
+
+      - name: Healthcheck turns healthy
+        run: |
+          for _ in $(seq 1 60); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' scro-gate)" = healthy ] && exit 0
+            sleep 2
+          done
+          docker logs scro-gate
+          exit 1
+
+      - name: Runs as a non-root user with SQLite on the volume
+        run: |
+          test "$(docker exec scro-gate id -u)" != 0
+          docker exec scro-gate test -s /data/scro.db
+
+      - name: Serves pages and static assets and stays up
+        run: |
+          curl -fsS -o /dev/null http://127.0.0.1:3000/login
+          for asset in $(docker exec scro-gate ls dist/client/assets); do
+            curl -fsS -o /dev/null "http://127.0.0.1:3000/assets/$asset"
+            curl -fsS -o /dev/null --compressed "http://127.0.0.1:3000/assets/$asset"
+          done
+          curl -fsS http://127.0.0.1:3000/api/health | jq -e '.ok == true and (.version | type == "string" and length > 0)'
+
+      - name: No build tooling, test helpers or bun in the image
+        run: |
+          tooling=$(docker exec scro-gate ls /app/node_modules/.bun | grep -E '^(vite|rolldown|@vitejs|@babel|typescript|vitest|@effect\+vitest|oxlint|@types|@tanstack\+react-start@)' || true)
+          test -z "$tooling" || { echo "build tooling in the image: $tooling"; exit 1; }
+          docker exec scro-gate test ! -e /app/apps/web/test
+          if docker exec scro-gate grep -rlq SoftwareAuthenticator /app/apps/web/dist; then exit 1; fi
+          if docker exec scro-gate sh -c 'command -v bun'; then exit 1; fi
+
+      # The server is PID 1 and handles the signals itself. docker stop sends
+      # SIGTERM and kills after 10 s (exit 137); Fly sends SIGINT by default.
+      - name: docker stop ends it on SIGTERM, and SIGINT ends it too
+        run: |
+          start=$(date +%s)
+          docker stop -t 10 scro-gate
+          test "$(docker inspect -f '{{.State.ExitCode}}' scro-gate)" = 0
+          test $(( $(date +%s) - start )) -lt 8
+          docker logs scro-gate | grep -F 'scro: SIGTERM, stopping'
+          docker start scro-gate
+          for _ in $(seq 1 30); do curl -fsS -o /dev/null http://127.0.0.1:3000/api/health && break; sleep 1; done
+          docker kill -s SIGINT scro-gate
+          test "$(timeout 10 docker wait scro-gate)" = 0
+          docker logs scro-gate | grep -F 'scro: SIGINT, stopping'
+
+      - name: Compose file renders and publishes only 80, 443 and 8080
+        run: |
+          cp deploy/.env.example deploy/.env
+          sed -i 's/^SCRO_GATE_SEAM_SECRET=$/SCRO_GATE_SEAM_SECRET=ci-only-0123456789abcdef0123456789abcdef/' deploy/.env
+          docker compose -f deploy/compose.yml config --quiet
+          test "$(docker compose -f deploy/compose.yml config --format json | jq -c '[.services[].ports // [] | .[].published] | unique')" = '["443","80","8080"]'
+
+      - name: The small-VM layer sets its three memory settings and publishes nothing more
+        run: |
+          rendered=$(docker compose -f deploy/compose.yml -f deploy/small-vm.yml config --format json)
+          test "$(jq -c '[.services.proxy.environment.GOMEMLIMIT, .services.gate.environment.NODE_OPTIONS, .services.gate.environment.MALLOC_ARENA_MAX]' <<<"$rendered")" = '["96MiB","--max-old-space-size=128 --max-semi-space-size=8","2"]'
+          test "$(jq -c '[.services[].ports // [] | .[].published] | unique' <<<"$rendered")" = '["443","80","8080"]'
+
+      - name: The tailnet overlay publishes only 80, 443 and 8080, on the tailnet address
+        run: |
+          echo SCRO_TAILNET_IP=100.64.0.7 >> deploy/.env
+          test "$(docker compose -f deploy/compose.yml -f deploy/tailnet.yml config --format json | jq -c '[.services[].ports // [] | .[] | .host_ip + ":" + .published] | unique')" = '["100.64.0.7:443","100.64.0.7:80","100.64.0.7:8080"]'
+
+      - name: The host kit and the Fly deploy script pass shellcheck
+        run: shellcheck deploy/host/scro-host deploy/host/scro-host.test.sh deploy/host/wait-tailnet deploy/host/tailnet-guard deploy/fly/deploy.sh deploy/fly/deploy.test.sh
+
+      - name: The Fly deploy script creates once, keeps the seam secret and deploys every app, against a stand-in flyctl
+        run: deploy/fly/deploy.test.sh
+
+      # deploy/Caddyfile as compose's Caddy reads it (C128): both hosts send HSTS,
+      # each reverse proxy keeps idle connections 2 s, and /v1/ on the gate host,
+      # the seam side, answers 404.
+      - name: Caddyfile sends HSTS, keeps upstream connections 2 s and hides /v1/
+        run: |
+          image=$(docker compose -f deploy/compose.yml config --format json | jq -r .services.caddy.image)
+          docker run --rm -e SCRO_GATE_HOST=gate.example.com -e SCRO_VAULT_HOST=vault.example.com \
+            -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" "$image" \
+            caddy adapt --config /etc/caddy/Caddyfile > caddy.json
+          jq -e '
+            [.apps.http.servers[].routes[] | {
+              host: .match[0].host[0],
+              hsts: [.. | objects | select(.handler == "headers") | .response.set["Strict-Transport-Security"][]?],
+              keepalive: [.. | objects | select(.handler == "reverse_proxy") | .transport.keep_alive.idle_timeout],
+              status: [.. | objects | select(.handler == "static_response") | .status_code]
+            }]
+            | (map(.host) | sort) == ["gate.example.com", "vault.example.com"]
+              and all(.hsts == ["max-age=31536000"] and .keepalive == [2000000000])
+              and (map(select(.host == "gate.example.com"))[0].status == [404])
+          ' caddy.json
+          jq -e '
+            [.apps.http.servers[].errors.routes[] | {
+              host: .match[0].host[0],
+              refresh: [.. | objects | select(.handler == "headers") | .response.set["Refresh"][]?],
+              status: [.. | objects | select(.handler == "static_response") | .status_code],
+              body: [.. | objects | select(.handler == "static_response") | .body]
+            }]
+            | (map(.host) | sort) == ["gate.example.com", "vault.example.com"]
+              and all(.refresh == ["5"] and .status == [503] and .body == ["scro is restarting. This page reloads itself."])
+          ' caddy.json
+
+  base-compose:
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE_PROJECT_NAME: scro-base-compose-ci
+      SCRO_IMAGE_TAG: base-compose-ci
+      SCRO_GATE_HOST: gate.example.com
+      SCRO_VAULT_HOST: vault.example.com
+      SCRO_PROXY_SELF_ADDRS: 203.0.113.7
+      SCRO_GATE_SEAM_SECRET: ci-only-0123456789abcdef0123456789abcdef
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Base Compose omits fence and admission paths
+        run: |
+          unset SCRO_PROXY_FENCE_PATH SCRO_PROXY_ADMISSION_KEY_FILE SCRO_GATE_ADMISSION_KEY_FILE
+          docker compose --env-file /dev/null -f deploy/compose.yml config --format json |
+            jq -e '
+              .services
+              | ([.proxy, .gate] | all(.environment |
+                  (has("SCRO_PROXY_FENCE_PATH") or has("SCRO_PROXY_ADMISSION_KEY_FILE") or has("SCRO_GATE_ADMISSION_KEY_FILE")) | not))
+            '
+
+      # The two healthchecks probe the actual listeners. Caddy needs public DNS
+      # and ACME for these names and is covered by the config check above.
+      - name: Start both backends and wait for their healthchecks
+        run: |
+          unset SCRO_PROXY_FENCE_PATH SCRO_PROXY_ADMISSION_KEY_FILE SCRO_GATE_ADMISSION_KEY_FILE
+          docker compose --env-file /dev/null -f deploy/compose.yml up -d --build --wait --wait-timeout 90 proxy gate
+          docker compose --env-file /dev/null -f deploy/compose.yml ps
+
+      - name: Remove the disposable Compose project
+        if: always()
+        run: |
+          docker compose --env-file /dev/null -f deploy/compose.yml down -v
+          for image in scro-gate scro-proxy; do
+            tag="$image:$SCRO_IMAGE_TAG"
+            if docker image inspect "$tag" >/dev/null 2>&1; then docker image rm "$tag"; fi
+          done
+
+  host-kit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check for host-kit input changes
+        id: host-kit-inputs
+        working-directory: .
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
+        run: |
+          # Run the full test when the event or history cannot establish the diff.
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 0
+          [[ $(git rev-parse --is-shallow-repository) == false ]] || exit 0
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]] || exit 0
+          inputs_unchanged() {
+            git diff --quiet --no-ext-diff --no-renames "$1" "$2" -- \
+              .gitattributes gate/.gitattributes gate/deploy/ .github/workflows/gate-docker.yml
+          }
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              [[ $(git rev-list --parents -n 1 HEAD) == "$GITHUB_SHA $BASE_SHA $HEAD_SHA" ]] || exit 0
+              merge_base=$(git merge-base --all "$BASE_SHA" "$HEAD_SHA") || exit 0
+              [[ "$merge_base" =~ ^[0-9a-f]{40}$ ]] || exit 0
+              inputs_unchanged "$merge_base" "$HEAD_SHA" || exit 0
+              ;;
+            push)
+              [[ "$HEAD_SHA" == "$GITHUB_SHA" ]] || exit 0
+              ;;
+            *) exit 0 ;;
+          esac
+          if inputs_unchanged "$BASE_SHA" "$GITHUB_SHA"; then
+            echo 'skip=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: A second install and an upgrade to the same tree keep every container
+        if: steps.host-kit-inputs.outputs.skip != 'true'
+        run: sudo deploy/host/scro-host.test.sh

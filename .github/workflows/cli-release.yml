@@ -1,0 +1,422 @@
+# Releases the CLI in gate/apps/cli under the names in
+# gate/apps/cli/packaging/names.json. A v<X.Y.Z> tag builds the binaries, the
+# npm packages and the wheels at that version (gate/apps/cli/packaging/build.py),
+# installs them on each platform, then publishes them to npm and PyPI with
+# trusted publishing, and `registry` installs what was published from npm and
+# PyPI on each platform. A dispatch builds and installs at the version in
+# gate/apps/cli/package.json and publishes nothing; with registry_version it
+# also runs `registry` against that published version. A push to main that
+# changes the packaging or the agent skill builds and installs on linux-x64
+# only. Each install runs `scro setup skill` and checks that it writes
+# gate/skills/scro/SKILL.md of the commit built, which bun build embeds.
+# The tag's Linux x64 registry install also runs the first approval and late retry smoke.
+#
+# The registries' trusted publishers name this file and the environments `npm`
+# and `pypi`: renaming either breaks publishing until the publisher changes.
+#
+# Each action from outside `actions/` is pinned to a commit, its tag in a
+# comment, and the npm job's npm to a version (C525): a moved tag, branch or
+# dist-tag must not change what gets published.
+name: CLI release
+
+on:
+  push:
+    # GitHub evaluates no paths for a tag push, so every v<X.Y.Z> tag runs.
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    branches: [main]
+    paths:
+      - .github/workflows/cli-release.yml
+      - gate/apps/cli/packaging/**
+      - gate/apps/cli/package.json
+      - gate/bun.lock
+      - gate/skills/scro/SKILL.md
+  workflow_dispatch:
+    inputs:
+      registry_version:
+        description: A published X.Y.Z to install from npm and PyPI on each platform
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-release-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gate
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      command: ${{ steps.names.outputs.command }}
+      npm: ${{ steps.names.outputs.npm }}
+      pypi: ${{ steps.names.outputs.pypi }}
+      all: ${{ steps.platforms.outputs.all }}
+      install: ${{ steps.platforms.outputs.install }}
+      skill_sha256: ${{ steps.skill.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Keep release dependencies independent of Actions caches.
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: gate/.node-version
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: gate/package.json
+          no-cache: true
+      - run: bun install --frozen-lockfile
+      - name: Version from the tag
+        if: github.ref_type == 'tag'
+        working-directory: gate/apps/cli
+        run: npm pkg set version="${GITHUB_REF_NAME#v}"
+      - id: version
+        working-directory: gate/apps/cli
+        run: echo "version=$(jq -r .version package.json)" >> "$GITHUB_OUTPUT"
+      - id: names
+        run: jq -r '"command=\(.command)", "npm=\(.npm)", "pypi=\(.pypi)"' apps/cli/packaging/names.json >> "$GITHUB_OUTPUT"
+      # The skill each package must write with `scro setup skill`.
+      - id: skill
+        run: echo "sha256=$(shasum -a 256 skills/scro/SKILL.md | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      # A push to main installs on linux-x64 only; a tag and a dispatch on all four.
+      - id: platforms
+        env:
+          ALL: '[{"platform":"linux-x64","runner":"ubuntu-latest"},{"platform":"linux-arm64","runner":"ubuntu-24.04-arm"},{"platform":"darwin-arm64","runner":"macos-15"},{"platform":"darwin-x64","runner":"macos-15-intel"}]'
+        run: |
+          echo "all=$(jq -c '{include: .}' <<<"$ALL")" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = branch ]; then
+            echo "install=$(jq -c '{include: [.[] | select(.platform == "linux-x64")]}' <<<"$ALL")" >> "$GITHUB_OUTPUT"
+          else
+            echo "install=$(jq -c '{include: .}' <<<"$ALL")" >> "$GITHUB_OUTPUT"
+          fi
+      - run: python3 -B -m unittest discover -s apps/cli/packaging -p test_scan_release.py
+      - run: python3 apps/cli/packaging/build.py apps/cli/dist/release "$GITHUB_REF_TYPE"
+      - name: Scan release artifacts before upload
+        env:
+          SCRO_RELEASE_GUARD_PATTERNS: ${{ secrets.SCRO_RELEASE_GUARD_PATTERNS }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python3 -B apps/cli/packaging/scan_release.py apps/cli/dist/release "$VERSION" "$GITHUB_REF_TYPE"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: |
+            gate/apps/cli/dist/release/npm/*.tgz
+            gate/apps/cli/dist/release/pypi/*.whl
+          retention-days: 1
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag'
+        with:
+          name: github-release-assets
+          path: gate/apps/cli/dist/release/github/
+          if-no-files-found: error
+          retention-days: 1
+
+  install:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.build.outputs.install) }}
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      COMMAND: ${{ needs.build.outputs.command }}
+      PYPI: ${{ needs.build.outputs.pypi }}
+      SKILL_SHA256: ${{ needs.build.outputs.skill_sha256 }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          enable-cache: false
+      - name: npm install -g of the packed tarballs
+        env:
+          NPM_CONFIG_PREFIX: ${{ runner.temp }}/npm
+        run: |
+          # The ./ keeps npm from reading npm/<file> as a GitHub owner/repo.
+          npm install -g "./npm/${{ matrix.platform }}.tgz" ./npm/main.tgz
+          out="$("$NPM_CONFIG_PREFIX/bin/$COMMAND" --version)"
+          echo "$out"
+          [[ "$out" == "$COMMAND v$VERSION" ]]
+      - name: uv tool install of the wheel
+        run: |
+          # A push builds version 0.0.0 every time, so setup-uv's restored cache holds an
+          # earlier commit's wheel under the same name, and uv would install that one.
+          uv tool install --no-cache --no-index --find-links pypi "$PYPI"
+          for command in "$COMMAND" "$PYPI"; do
+            out="$("$(uv tool dir --bin)/$command" --version)"
+            echo "$command: $out"
+            [[ "$out" == "$COMMAND v$VERSION" ]]
+          done
+      - name: scro setup skill of each install writes the skill it was built with
+        run: |
+          check() {
+            home="$(mktemp -d)"
+            mkdir "$home/.claude"
+            HOME="$home" "$@" setup skill
+            for file in "$home/.claude/skills/scro/SKILL.md" "$home/.agents/skills/scro/SKILL.md"; do
+              sum="$(shasum -a 256 "$file" | cut -d ' ' -f 1)"
+              echo "$file: $sum"
+              [[ "$sum" == "$SKILL_SHA256" ]]
+            done
+          }
+          check "$RUNNER_TEMP/npm/bin/$COMMAND"
+          check "$(uv tool dir --bin)/$COMMAND"
+
+  npm:
+    needs: [build, install]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      # Trusted publishing needs npm 11.5.1 or later; an exact version keeps
+      # a new npm release out of the publish step.
+      - name: npm 11.21.3
+        run: npm install -g npm@11.21.3
+      - name: Publish the platform packages, then the package that depends on them
+        env:
+          # npm makes provenance only from a public repo, and this one stays private.
+          NPM_CONFIG_PROVENANCE: 'false'
+        run: |
+          for platform in darwin-arm64 darwin-x64 linux-x64 linux-arm64; do
+            npm publish "./npm/$platform.tgz"
+          done
+          npm publish ./npm/main.tgz
+
+  pypi:
+    needs: [build, install]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: pypi/
+          # An attestation points to this repo's source, which stays private.
+          attestations: false
+
+  # The tag's release on GitHub, for installers that download a binary, such as
+  # a Homebrew tap, mise and the AUR (C526): each platform's npm package
+  # repacked and scanned in build as <command>-<version>-<platform>.tar.gz,
+  # SHA256SUMS, and the tag's CHANGELOG.md section as notes. A rerun replaces the assets.
+  github-release:
+    needs: [build, npm, pypi]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: github-release-assets
+          path: release/github
+      - name: Verify the downloaded binary archives
+        working-directory: release/github
+        run: sha256sum --check --strict SHA256SUMS
+      - name: Notes from the tag's CHANGELOG.md section
+        run: |
+          awk -v head="## v$VERSION " 'index($0, head) == 1 { on = 1; next } on && /^## / { exit } on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "See CHANGELOG.md." > notes.md
+      - name: Create the release, or replace its assets on a rerun
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release/github/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release/github/* --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
+          fi
+
+  # The published version, from the registries, on each platform: after a tag's
+  # publish, or on a dispatch with registry_version.
+  registry:
+    needs: [build, npm, pypi]
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      ((github.ref_type == 'tag' && needs.npm.result == 'success' && needs.pypi.result == 'success') ||
+      (github.event_name == 'workflow_dispatch' && inputs.registry_version != ''))
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.build.outputs.all) }}
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.registry_version || needs.build.outputs.version }}
+      COMMAND: ${{ needs.build.outputs.command }}
+      NPM: ${{ needs.build.outputs.npm }}
+      PYPI: ${{ needs.build.outputs.pypi }}
+      SKILL_SHA256: ${{ needs.build.outputs.skill_sha256 }}
+      PLATFORM: ${{ matrix.platform }}
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org
+    steps:
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          enable-cache: false
+          # Keep the resolver and download diagnostics used as wheel evidence stable.
+          version: "0.13.7"
+      - name: Check native runner platform
+        run: |
+          native="$(node -p '`${process.platform}-${process.arch}`')"
+          echo "Registry $VERSION on $native ($(uname -sm))"
+          [[ "$native" == "$PLATFORM" ]]
+      # A registry can take minutes to serve a version just published, each
+      # package on its own. npm exits 0 when an optional dependency's version
+      # is missing and installs no binary: v0.3.1, v0.3.2 and v0.4.0 got the
+      # main package while their platform package lacked the version, and
+      # v0.10.0's platform tarball answered 404 after its metadata listed it.
+      # So this waits, at most 15 minutes, until npm serves both packages'
+      # metadata, read with the Accept header `npm install` sends (pacote's
+      # corgiDoc), and their tarballs.
+      - name: Wait until npm serves the version
+        run: |
+          deadline=$((SECONDS + 900))
+          for package in "$NPM" "$NPM-$PLATFORM"; do
+            until dist=$(curl -fsS --compressed -H 'Accept: application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*' \
+              "https://registry.npmjs.org/${package/\//%2f}" | jq -ec --arg v "$VERSION" '.versions[$v].dist | select(.tarball and .integrity)') \
+              && tarball=$(jq -er .tarball <<<"$dist") \
+              && curl -fsSI -o /dev/null "$tarball"; do
+              if (( SECONDS > deadline )); then
+                echo "npm does not serve $package@$VERSION after 15 minutes"
+                exit 1
+              fi
+              sleep 20
+            done
+            echo "npm serves $package@$VERSION $tarball $(jq -er .integrity <<<"$dist")"
+          done
+      - name: npm install -g from npm
+        id: npm-install
+        env:
+          NPM_CONFIG_PREFIX: ${{ runner.temp }}/registry-npm
+          NPM_CONFIG_CACHE: ${{ runner.temp }}/registry-npm-cache
+        run: |
+          npm install -g "$NPM@$VERSION"
+          root="$(npm root -g)/$NPM"
+          platform_package="$root/node_modules/$NPM-$PLATFORM"
+          for manifest in "$root/package.json" "$platform_package/package.json"; do
+            jq -er --arg v "$VERSION" 'select(.version == $v) | "Installed \(.name)@\(.version)"' "$manifest"
+          done
+          out="$("$NPM_CONFIG_PREFIX/bin/$COMMAND" --version)"
+          echo "$out"
+          [[ "$out" == "$COMMAND v$VERSION" ]]
+          echo "binary=$platform_package/$COMMAND" >> "$GITHUB_OUTPUT"
+      - name: npx from npm
+        env:
+          NPM_CONFIG_PREFIX: ${{ runner.temp }}/registry-npm
+          NPM_CONFIG_CACHE: ${{ runner.temp }}/registry-npm-cache
+        run: |
+          export NPM_CONFIG_PREFIX="$NPM_CONFIG_PREFIX-npx" NPM_CONFIG_CACHE="$NPM_CONFIG_CACHE-npx"
+          out="$(npx --yes --package "$NPM@$VERSION" -- sh -eu -c '
+            cli=$(command -v "$1")
+            case "$cli" in
+              "$NPM_CONFIG_CACHE"/*) exec "$cli" --version ;;
+              *) echo "npx resolved $1 outside its install directory: $cli" >&2; exit 1 ;;
+            esac
+          ' sh "$COMMAND")"
+          echo "$out"
+          [[ "$out" == "$COMMAND v$VERSION" ]]
+      - name: Wait for a fresh uvx install from PyPI
+        run: |
+          # The platform tags are the wheel tags in packaging/build.py.
+          case "$PLATFORM" in
+            linux-x64) tag=manylinux_2_17_x86_64.manylinux2014_x86_64 ;;
+            linux-arm64) tag=manylinux_2_17_aarch64.manylinux2014_aarch64 ;;
+            darwin-x64) tag=macosx_13_0_x86_64 ;;
+            darwin-arm64) tag=macosx_13_0_arm64 ;;
+            *) echo "No PyPI wheel tag for $PLATFORM" >&2; exit 1 ;;
+          esac
+          distribution="$(printf '%s' "$PYPI" | tr '[:upper:]' '[:lower:]' | sed -E 's/[-_.]+/_/g')"
+          wheel="$distribution-$VERSION-py3-none-$tag.whl"
+          log="$RUNNER_TEMP/pypi-install.log"
+          for attempt in $(seq 16); do
+            if out="$(uvx --isolated --no-cache --no-build --no-config --default-index https://pypi.org/simple \
+              --color never --verbose --from "$PYPI==$VERSION" "$COMMAND" --version 2>"$log")"; then
+              break
+            fi
+            cat "$log"
+            [ "$attempt" = 16 ] && exit 1
+            sleep 30
+          done
+          downloaded="$(sed -n 's/^DEBUG Sending fresh GET request for: \(.*\.whl\)$/\1/p' "$log" | sort -u)"
+          if ! grep -Fxq "DEBUG Selecting: $PYPI==$VERSION [compatible] ($wheel)" "$log" \
+            || [[ "$downloaded" == *$'\n'* || "$downloaded" != https://files.pythonhosted.org/packages/*/"$wheel" ]]; then
+            cat "$log" >&2
+            echo "Expected uvx to select and download $wheel from PyPI on $PLATFORM" >&2
+            exit 1
+          fi
+          echo "PyPI $PYPI==$VERSION on $PLATFORM: $out ($downloaded)"
+          [[ "$out" == "$COMMAND v$VERSION" ]]
+      # A dispatch's registry_version was built from another commit, whose skill may differ.
+      - name: scro setup skill from npm and PyPI writes the skill of the tag
+        if: github.ref_type == 'tag'
+        env:
+          NPM_CONFIG_PREFIX: ${{ runner.temp }}/registry-npm
+        run: |
+          check() (
+            home="$(mktemp -d)"
+            trap 'rm -rf "$home"' EXIT
+            mkdir "$home/.claude"
+            HOME="$home" "$@" setup skill
+            for file in "$home/.claude/skills/scro/SKILL.md" "$home/.agents/skills/scro/SKILL.md"; do
+              sum="$(shasum -a 256 "$file" | cut -d ' ' -f 1)"
+              echo "$file: $sum"
+              [[ "$sum" == "$SKILL_SHA256" ]]
+            done
+          )
+          check "$NPM_CONFIG_PREFIX/bin/$COMMAND"
+          check uvx --isolated --no-cache --no-build --no-config --default-index https://pypi.org/simple \
+            --from "$PYPI==$VERSION" "$COMMAND"
+      - uses: actions/checkout@v7
+        if: github.ref_type == 'tag' && matrix.platform == 'linux-x64'
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: github.ref_type == 'tag' && matrix.platform == 'linux-x64'
+        with:
+          bun-version-file: gate/package.json
+          no-cache: true
+      - uses: actions/setup-go@v7
+        if: github.ref_type == 'tag' && matrix.platform == 'linux-x64'
+        with:
+          go-version-file: proxy/go.mod
+          cache: false
+      - name: First approval and late retry with the npm binary
+        if: github.ref_type == 'tag' && matrix.platform == 'linux-x64'
+        working-directory: gate
+        env:
+          SCRO_E2E_CLI: ${{ steps.npm-install.outputs.binary }}
+          SCRO_E2E_CLI_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          echo "$GITHUB_REF_NAME · $NPM-$PLATFORM@$VERSION · gh label create"
+          gh --version
+          bun install --frozen-lockfile
+          bun run e2e

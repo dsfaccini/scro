@@ -1,0 +1,50 @@
+name: Preset request
+description: Ask for a preset for a service scro has none for.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Issues are public.** Never paste a setup line, an env file, a token or a key, not even an expired one.
+        A key the service takes in a header already works without a preset: `scro key add custom`.
+  - type: input
+    id: service
+    attributes:
+      label: Service
+    validations:
+      required: true
+  - type: input
+    id: hosts
+    attributes:
+      label: API hosts
+      placeholder: api.example.com
+    validations:
+      required: true
+  - type: dropdown
+    id: auth
+    attributes:
+      label: How a request carries the key
+      options:
+        - Authorization Bearer token
+        - A header of its own
+        - Basic auth
+        - In the URL
+        - A request signature
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: requests
+    attributes:
+      label: Requests to stop or ask about
+      description: What an agent must not do with the key, or only with your approval.
+  - type: input
+    id: docs
+    attributes:
+      label: API reference
+      description: A link to the service's API docs or its OpenAPI file.
+  - type: textarea
+    id: clients
+    attributes:
+      label: Clients your agents use
+      description: The CLI or SDK, and the environment variables it reads the key from.

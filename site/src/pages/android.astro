@@ -1,0 +1,93 @@
+---
+import { androidRoute, route, setupRoute } from '../../pages.ts';
+import SiteFooter from '../components/SiteFooter.astro';
+import SiteHead from '../components/SiteHead.astro';
+import SiteNav from '../components/SiteNav.astro';
+import UiIcon from '../components/UiIcon.astro';
+import '../styles/marketing.css';
+
+const title = 'Use scro on Android: install the web app';
+const description =
+	"Approve your agents' requests from your Android phone: install scro's web app from Chrome, with passkey approvals and notifications when an agent waits.";
+
+const passkeyGuideHref = `${route('deploy')}#where-the-passkeys-live`;
+---
+
+<!doctype html>
+<html lang="en">
+	<head>
+		<SiteHead title={title} description={description} canonicalPath={androidRoute} />
+	</head>
+	<body class="page-android">
+		<a class="skip-link" href="#main">Skip to content</a>
+		<SiteNav current="android" />
+
+		<main id="main">
+			<section class="android-hero">
+				<div class="wrap android-wrap">
+					<div class="eyebrow-row">
+						<span class="eyebrow-pill">
+							<UiIcon name="smartphone" size={14} />
+							<span>Android web app (PWA)</span>
+						</span>
+					</div>
+					<h1>Use scro on Android</h1>
+					<p class="android-lead">
+						Approve your agents' requests from your Android phone. scro runs as a web app from your own server, so there is nothing to download from the Play Store. Install it from Chrome in three steps.
+					</p>
+
+					<ol class="android-steps" role="list">
+						<li class="android-step">
+							<div class="android-step-head">
+								<span class="android-step-num" aria-hidden="true">1</span>
+								<div class="android-step-copy">
+									<h2><span class="sr-only">Step 1: </span>Open your scro server in Chrome</h2>
+									<p>
+										In Chrome on Android, open your scro address, the one with your approvals (for example <code class="android-example">https://scro.example.com</code>, not the vault address), and sign in with your passkey.
+									</p>
+									<p class="android-step-sub">
+										Haven't set up scro yet? <a class="android-inline-link" href={setupRoute}>Set up scro</a>
+									</p>
+								</div>
+							</div>
+						</li>
+
+						<li class="android-step">
+							<div class="android-step-head">
+								<span class="android-step-num" aria-hidden="true">2</span>
+								<div class="android-step-copy">
+									<h2><span class="sr-only">Step 2: </span>Install scro to your Home screen</h2>
+									<p>
+										Open Chrome's menu (&#x22ee;) and tap <strong>Add to Home screen</strong> (on some versions, <strong>Install app</strong> or <strong>Install and create shortcut</strong>). If Chrome offers a choice, tap <strong>Install</strong>. Tap <strong>Install</strong> to confirm. scro opens in its own window, on your approvals.
+									</p>
+								</div>
+							</div>
+						</li>
+
+						<li class="android-step">
+							<div class="android-step-head">
+								<span class="android-step-num" aria-hidden="true">3</span>
+								<div class="android-step-copy">
+									<h2><span class="sr-only">Step 3: </span>Turn on approval notifications</h2>
+									<p>
+										Tap the bell, tap <strong>Turn on</strong>, and tap <strong>Allow</strong> if Chrome prompts for notifications. scro notifies this phone when an agent waits for you.
+									</p>
+								</div>
+							</div>
+						</li>
+					</ol>
+
+					<p class="android-note">
+						For passkeys, use Google Password Manager in Chrome. On supported Android devices, turn on Identity Check so passkey taps outside trusted places require your fingerprint or face.{' '}
+						<a class="android-inline-link" href={passkeyGuideHref} target="_blank" rel="noopener">
+							<span>Where the passkeys live</span>
+							<UiIcon name="arrow-up-right" size={14} />
+						</a>
+					</p>
+				</div>
+			</section>
+		</main>
+
+		<SiteFooter />
+	</body>
+</html>

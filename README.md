@@ -1,0 +1,84 @@
+# scro
+
+scro is a self-hosted credential broker for AI coding agents: they use your
+keys without holding them. The proxy keeps each credential as ciphertext on a
+server where no agent holds root, and attaches one only to a request the gate
+allows. Safe actions just work, risky ones wait for a passkey tap on your
+phone, and every change that widens access needs your passkey.
+
+![An agent's push to main waits for a passkey tap: the agent's terminal beside the approval page](gate/docs/screenshots/approval-desktop.png)
+
+## Start here
+
+1. **See it work.** [The demo](https://scro.dev/) plays
+   an agent storing an OpenAI key, pushing to `main` and waiting for your tap,
+   in your browser.
+2. **Read [Getting started](gate/docs/getting-started.md).** You need a
+   server for the vault and the gate, two DNS names, and a phone or computer
+   that holds a passkey. The setup takes seven steps.
+3. **Deploy.** [Deploy scro](gate/docs/deploy/README.md) picks a VM, a
+   tailnet, Fly.io or Railway. On Fly.io one command deploys it:
+   [`gate/deploy/fly/deploy.sh`](gate/docs/deploy/fly.md).
+4. **Connect a machine.** Install the CLI on macOS or Linux:
+
+   ```sh
+   npm install -g @scro/cli
+   ```
+
+   or:
+
+   ```sh
+   uv tool install scro
+   ```
+
+   Then follow [Connect a machine](gate/docs/agent-machine.md).
+
+Before you rely on scro, read
+[What scro cannot protect](gate/README.md#what-scro-cannot-protect). scro sends
+no telemetry today. The docs site: https://scro.dev/docs/.
+
+## What happens when your agent pushes
+
+1. Your agent runs `git push`. Its machine holds a machine token and a
+   placeholder, never the GitHub token, and `HTTPS_PROXY` sends the push to
+   the proxy process.
+2. The proxy process checks the token, refuses while your vault is locked,
+   and matches the push against the allow and deny rules of the GitHub
+   credential.
+3. It asks the gate. The GitHub gate allows a push to a feature branch, and
+   holds a push to the default branch while it asks you.
+4. Your phone shows the approval. You approve with a passkey tap, or deny.
+5. On allow, the proxy process attaches the token and sends the push to
+   GitHub. On deny, `git` prints the reason, starting with `scro:`.
+
+scro covers today:
+
+- **GitHub**, through the GitHub gate, which decides each request by its
+  action: a push, a merge, a repo delete.
+- **AWS**, through the AWS gate, which decides each AWS call the same way.
+- **Google Cloud**, through the gate `gcp`, for Vertex AI, Cloud Storage, IAM
+  and Resource Manager. The Google root stays in the vault and every access
+  token in the proxy process; the machine holds only a placeholder.
+- **Cloudflare, Railway, Fly.io and Hetzner Cloud**, through the gates
+  `cloudflare`, `railway`, `fly` and `hetzner`, which decide each API call by
+  its action, such as a DNS record edit, a deploy or a volume delete.
+- **API-key presets** for model providers and other services, such as
+  OpenAI, Anthropic and Tailscale. They take no gate of their own: each
+  preset's allow, ask and deny rules are the control. An ask rule, such as
+  Tailscale's device delete, sends a matching request to the generic gate
+  (`route`), which asks you about that one request. A key for any other API is a
+  custom credential.
+
+[How scro works](proxy/docs/how-it-works.md) follows one request end to end.
+
+## The two processes
+
+- [The gate process](gate/README.md), in `gate/`: policy, approvals and the
+  `scro` CLI.
+- [The proxy process](proxy/docs/how-it-works.md), in `proxy/`: the vault and
+  the `CONNECT` proxy.
+
+## License
+
+Apache 2.0: [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). Issues are welcome;
+pull requests are not accepted: [`CONTRIBUTING.md`](CONTRIBUTING.md).

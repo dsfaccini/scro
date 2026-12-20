@@ -1,0 +1,34 @@
+[Unit]
+Description=scro R21 two-sided pre-traffic admission fence
+Requires=scro-ingress-net.service
+After=network-online.target docker.service scro-ingress-net.service
+Wants=network-online.target
+Before=caddy.service
+
+[Service]
+Type=simple
+Group=caddy
+RuntimeDirectory=scro-ingress-fence
+RuntimeDirectoryMode=0750
+UMask=0077
+Environment=SCRO_FENCE_VAULT_UPSTREAM=http://172.30.0.11:8081
+Environment=SCRO_FENCE_GATE_UPSTREAM=http://172.30.0.12:3000
+EnvironmentFile=-/etc/scro-fence/env
+ExecStart=/usr/local/bin/scro-ingress-fence \
+  --vault-listen=unix:///run/scro-ingress-fence/vault.sock \
+  --gate-listen=unix:///run/scro-ingress-fence/gate.sock \
+  --vault-upstream=${SCRO_FENCE_VAULT_UPSTREAM} \
+  --gate-upstream=${SCRO_FENCE_GATE_UPSTREAM} \
+  --fence=/var/lib/scro-fence/fence.json \
+  --admission-key-file=/etc/scro-fence/admission.key
+ExecReload=/bin/kill -USR2 $MAINPID
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/var/lib/scro-fence /etc/scro-fence
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

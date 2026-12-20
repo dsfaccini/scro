@@ -1,0 +1,105 @@
+/**
+ * The credential read (`proxy/docs/seam.md` §8): the id, gate, credential
+ * group and display label of each credential the proxy process holds that
+ * carries a gate, read from `GET /v1/credentials` on its fetch listener with
+ * the seam secret. The proxy process assigns credential ids (C149), so the
+ * gate process reads them here instead of a person typing one. The proxy
+ * process serves the list only while the vault is unlocked.
+ *
+ * A label is the person's note and decides nothing: the gate process may show
+ * it beside the id, and never reads it for a decision, a policy or a lookup.
+ */
+import { CredentialId, GateId } from "@scro/core"
+import { Context, Duration, Effect, Layer, Option, Redacted, Schema, type SchemaAST } from "effect"
+import { WebConfig } from "./config"
+import { fetchListenerUrl } from "./fetch-listener"
+
+/**
+ * One credential with a gate, as the proxy process serves it. `group` and
+ * `label` are `""` for none; a label is at most 100 characters, so at most 200
+ * UTF-16 code units.
+ */
+export const ProxyCredential = Schema.Struct({
+  id: CredentialId,
+  gate: GateId,
+  group: Schema.Union([Schema.Literal(""), CredentialId]),
+  label: Schema.String.check(Schema.isMaxLength(200)),
+})
+export type ProxyCredential = typeof ProxyCredential.Type
+
+const CredentialList = Schema.fromJsonString(Schema.Struct({ credentials: Schema.Array(ProxyCredential) }))
+const strict: SchemaAST.ParseOptions = { onExcessProperty: "error" }
+
+/** The gate could not read the list. `detail` goes to the log only; it never holds the secret. */
+export class CredentialsUnavailable extends Schema.TaggedError<CredentialsUnavailable>()("CredentialsUnavailable", {
+  detail: Schema.String,
+}) {}
+
+/** Bound on one credential read, from sending the request to the last byte of the answer. */
+export const credentialReadTimeout = Duration.seconds(5)
+
+export class ProxyCredentials extends Context.Service<
+  ProxyCredentials,
+  {
+    /** The credentials with a gate, in the proxy process's order, or why they could not be read. Never cached. */
+    readonly list: Effect.Effect<ReadonlyArray<ProxyCredential>, CredentialsUnavailable>
+  }
+>()("@scro/web/server/proxy-credentials/ProxyCredentials") {
+  /** Reads `SCRO_GATE_PROXY_FETCH_URL` with `SCRO_GATE_SEAM_SECRET`; without both, every read fails. */
+  static readonly layer = Layer.effect(
+    ProxyCredentials,
+    Effect.gen(function* () {
+      const config = yield* WebConfig
+      if (config.brokerFetchUrl === undefined || config.seamSecret === undefined) {
+        return ProxyCredentials.of({
+          list: Effect.fail(
+            new CredentialsUnavailable({ detail: "SCRO_GATE_PROXY_FETCH_URL and SCRO_GATE_SEAM_SECRET are needed to read the credentials" }),
+          ),
+        })
+      }
+      const url = yield* fetchListenerUrl(config.brokerFetchUrl, "/v1/credentials").pipe(Effect.orDie)
+      const secret = config.seamSecret
+      const read = Effect.tryPromise({
+        try: async (signal) => {
+          const response = await fetch(url, {
+            headers: { authorization: `Bearer ${Redacted.value(secret)}` },
+            redirect: "manual",
+            signal,
+          })
+          return { status: response.status, text: await response.text() }
+        },
+        catch: (cause) =>
+          new CredentialsUnavailable({ detail: `proxy process unreachable: ${cause instanceof Error ? cause.message : "unknown error"}` }),
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: credentialReadTimeout,
+          orElse: () => Effect.fail(new CredentialsUnavailable({ detail: "no credential list within 5 s" })),
+        }),
+        Effect.flatMap((reply) =>
+          reply.status === 200
+            ? Schema.decodeUnknownEffect(CredentialList, strict)(reply.text).pipe(
+                Effect.map((body) => body.credentials),
+                Effect.mapError(() => new CredentialsUnavailable({ detail: "the credential list does not decode" })),
+              )
+            : Effect.fail(new CredentialsUnavailable({ detail: `the credential read answered ${reply.status}` })),
+        ),
+        Effect.tapError((error) => Effect.logWarning(`credential read failed: ${error.detail}`)),
+      )
+      return ProxyCredentials.of({ list: read })
+    }),
+  )
+
+  /** A list a test controls: `current()` returns it, or `None` for a read that fails. */
+  static readonly layerFixed = (current: () => Option.Option<ReadonlyArray<ProxyCredential>>) =>
+    Layer.succeed(
+      ProxyCredentials,
+      ProxyCredentials.of({
+        list: Effect.suspend(() =>
+          Option.match(current(), {
+            onNone: () => Effect.fail(new CredentialsUnavailable({ detail: "the test fails the credential read" })),
+            onSome: Effect.succeed,
+          }),
+        ),
+      }),
+    )
+}

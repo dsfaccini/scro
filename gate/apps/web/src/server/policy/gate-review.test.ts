@@ -1,0 +1,140 @@
+// The review of another gate's draft than GitHub's, as the policy page reads
+// it: the server's answer must decode with the page's own `GateReview`, for
+// every gate the page edits.
+import { agentPaths, ProposalCreated } from "@scro/core/github"
+import { HetznerPolicy, hetznerDefaultPolicy, hetznerPolicyChangePresentation } from "@scro/core/hetzner"
+import { assert, describe, it } from "@effect/vitest"
+import { Effect, Schema } from "effect"
+import { TestAgent } from "../../../test/agent"
+import { decode, newAuthenticator, setUp, signDraft, TestBrowser, TestWorld, worldLayer } from "../../../test/harness"
+import { GateProposalDetail, GateReview, policyInForceOf } from "../../lib/api"
+import { createPolicyDraft, getPolicy, reviewPolicy } from "./handlers"
+import { getProposal } from "./proposals"
+
+const InForce = policyInForceOf(Schema.Unknown)
+
+const review = (browser: TestBrowser, gate: string, edit: (policy: unknown) => unknown = (p) => p) =>
+  Effect.gen(function* () {
+    const inForce = yield* browser.get(getPolicy, `/api/policy?gate=${gate}`).pipe(Effect.flatMap(decode(InForce)))
+    const reply = yield* browser.post(reviewPolicy, "/api/policy/review", { gate, base: inForce.version, policy: edit(inForce.policy) })
+    assert.strictEqual(reply.status, 200, `${gate}: ${JSON.stringify(reply.body)}`)
+    return Schema.decodeUnknownResult(GateReview)(reply.body)
+  })
+
+const PolicyWithRules = Schema.Struct({ rules: Schema.Array(Schema.Unknown) })
+
+describe("a gate's review as the policy page decodes it", () => {
+  it.effect("decodes for every gate but GitHub's, with one of its default asks loosened to allow, so its lines are checked too", () =>
+    Effect.gen(function* () {
+      const browser = new TestBrowser()
+      assert.strictEqual((yield* setUp(browser, newAuthenticator())).status, 200)
+      const { gates } = yield* browser.get(getPolicy, "/api/policy").pipe(Effect.flatMap(decode(InForce)))
+      for (const gate of gates.filter((g) => g !== "github")) {
+        const result = yield* review(browser, gate, (policy) => {
+          const whole = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(policy)
+          const rules = Schema.decodeUnknownSync(Schema.Array(Schema.Record(Schema.String, Schema.Unknown)))(whole["rules"])
+          const i = rules.findIndex((r) => r["mode"] === "ask")
+          return { ...whole, rules: rules.map((r, j) => (j === i ? { ...r, mode: "allow" } : r)) }
+        })
+        assert.isTrue(result._tag === "Success", `${gate}: ${String(result._tag === "Failure" ? result.failure : "")}`)
+        if (result._tag === "Success") assert.isAbove(result.success.lines.length, 0, `${gate}: no line`)
+      }
+    }).pipe(Effect.provide(worldLayer(new TestWorld()))),
+  )
+
+  it.effect("decodes a Hetzner Cloud draft that allows deleting one server before any version is signed", () =>
+    Effect.gen(function* () {
+      const browser = new TestBrowser()
+      assert.strictEqual((yield* setUp(browser, newAuthenticator())).status, 200)
+      const result = yield* review(browser, "hetzner", (policy) => {
+        const { rules } = Schema.decodeUnknownSync(PolicyWithRules)(policy)
+        return { ...Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(policy), rules: [...rules, { action: "server.delete", server: "scro-ci", mode: "allow" }] }
+      })
+      assert.isTrue(result._tag === "Success", String(result._tag === "Failure" ? result.failure : ""))
+      if (result._tag !== "Success") return
+      assert.isTrue(result.success.loosens)
+      assert.deepStrictEqual(
+        result.success.lines.map((l) => l.text),
+        ["server.delete on server scro-ci: ask → allow"],
+      )
+      assert.deepStrictEqual(
+        result.success.lines.flatMap((l) => l.loopholes.map((x) => x.action)),
+        ["server.delete"],
+      )
+      // The loosening carries the warning on its line, so no rule warning repeats it.
+      assert.deepStrictEqual(result.success.ruleWarnings, [])
+    }).pipe(Effect.provide(worldLayer(new TestWorld()))),
+  )
+
+  it.effect("shows a Hetzner Cloud rule warning on the page as the signing view shows it: an added allow that widens nothing", () =>
+    Effect.gen(function* () {
+      const browser = new TestBrowser()
+      assert.strictEqual((yield* setUp(browser, newAuthenticator())).status, 200)
+      // The deny on the same server wins the tie, so the allow widens nothing but still carries server.delete's warning.
+      const next = Schema.decodeUnknownSync(HetznerPolicy)({
+        ...hetznerDefaultPolicy,
+        rules: [...hetznerDefaultPolicy.rules, { action: "server.delete", server: "scro-ci", mode: "allow" }, { action: "server.delete", server: "scro-ci", mode: "deny" }],
+      })
+      const reply = yield* browser.post(reviewPolicy, "/api/policy/review", { gate: "hetzner", base: null, policy: next })
+      const review = yield* decode(GateReview)(reply)
+      assert.isFalse(review.loosens)
+      assert.deepStrictEqual(
+        review.ruleWarnings.map((w) => w.change),
+        ["server.delete (allow server.delete on server scro-ci)"],
+      )
+      assert.deepStrictEqual(review.ruleWarnings, hetznerPolicyChangePresentation(hetznerDefaultPolicy, next).ruleWarnings)
+    }).pipe(Effect.provide(worldLayer(new TestWorld()))),
+  )
+
+  it.effect("a draft made before another version was signed is stale, and after a reload it is reviewed against that version", () =>
+    Effect.gen(function* () {
+      const browser = new TestBrowser()
+      const phone = newAuthenticator()
+      assert.strictEqual((yield* setUp(browser, phone)).status, 200)
+      const inForce = yield* browser.get(getPolicy, "/api/policy?gate=hetzner").pipe(Effect.flatMap(decode(InForce)))
+      const withRule = (rule: unknown) => {
+        const policy = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(inForce.policy)
+        return { ...policy, rules: [...Schema.decodeUnknownSync(PolicyWithRules)(inForce.policy).rules, rule] }
+      }
+      // Someone else signs a version that denies renaming scro-ci while the person edits their draft.
+      const other = yield* browser.post(createPolicyDraft, "/api/policy/drafts", { gate: "hetzner", base: null, policy: withRule({ action: "server.rename", server: "scro-ci", mode: "deny" }) })
+      assert.strictEqual(other.status, 200, JSON.stringify(other.body))
+      const signedOther = yield* signDraft(phone, other, true)
+      assert.strictEqual(signedOther.status, 200, JSON.stringify(signedOther.body))
+      const draft = withRule({ action: "server.delete", server: "scro-ci", mode: "allow" })
+      assert.strictEqual((yield* browser.post(reviewPolicy, "/api/policy/review", { gate: "hetzner", base: null, policy: draft })).status, 409)
+
+      // After the reload the base is version 1, and the review shows that the draft undoes its deny.
+      const reloaded = yield* browser.get(getPolicy, "/api/policy?gate=hetzner").pipe(Effect.flatMap(decode(InForce)))
+      assert.strictEqual(reloaded.version, 1)
+      const reply = yield* browser.post(reviewPolicy, "/api/policy/review", { gate: "hetzner", base: reloaded.version, policy: draft })
+      const review = yield* decode(GateReview)(reply)
+      assert.deepStrictEqual(
+        review.lines.map((l) => [l.text, l.loosens]),
+        [
+          ["server.delete on server scro-ci: ask → allow", true],
+          ["server.rename on server scro-ci: deny → ask", true],
+        ],
+      )
+    }).pipe(Effect.provide(worldLayer(new TestWorld()))),
+  )
+
+  it.effect("decodes a Hetzner Cloud proposal's review", () =>
+    Effect.gen(function* () {
+      const browser = new TestBrowser()
+      assert.strictEqual((yield* setUp(browser, newAuthenticator())).status, 200)
+      const rule = { action: "server.rename", server: "scro-ci", mode: "deny" }
+      const created = yield* new TestAgent("laptop").post(agentPaths.proposals, { gate: "hetzner", reason: "Never rename scro-ci", edits: [{ _tag: "AddRule", rule }] })
+      assert.strictEqual(created.status, 201, JSON.stringify(created.body))
+      const { id } = yield* decode(ProposalCreated)(created)
+      const detail = yield* browser.get(getProposal, `/api/proposal?id=${id}`)
+      const result = Schema.decodeUnknownResult(GateProposalDetail)(detail.body)
+      assert.isTrue(result._tag === "Success", String(result._tag === "Failure" ? result.failure : ""))
+      if (result._tag !== "Success") return
+      assert.deepStrictEqual(
+        result.success.review?.lines.map((l) => l.text),
+        ["server.rename on server scro-ci: ask → deny"],
+      )
+    }).pipe(Effect.provide(worldLayer(new TestWorld()))),
+  )
+})

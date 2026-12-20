@@ -1,0 +1,432 @@
+package proxy
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/dsfaccini/scro/proxy/internal/store"
+)
+
+// errRefused marks a blind tunnel the network guard refuses.
+var errRefused = errors.New("network guard refused the tunnel")
+
+// nonPublic lists ranges a blind tunnel never reaches beyond what the netip
+// predicates cover: shared, reserved, documentation and translation ranges,
+// including those that embed an IPv4 address, and the addresses in public
+// space that Azure and IBM Cloud answer only inside their own clouds. Google
+// Cloud's 199.36.153.0/24 fronts its public APIs, so it stays reachable.
+var nonPublic = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("161.26.0.0/16"),    // IBM Cloud's service network
+	netip.MustParsePrefix("166.8.0.0/14"),     // IBM Cloud's service network
+	netip.MustParsePrefix("168.63.129.16/32"), // Azure's host endpoint
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("100:0:0:1::/64"),
+	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+	netip.MustParsePrefix("5f00::/16"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fec0::/10"),
+}
+
+// PublicAddr reports whether a is a public unicast address a blind tunnel may
+// reach. Loopback, private, link-local, CGNAT, multicast, unspecified,
+// reserved, documentation and cloud-internal addresses are not public.
+func PublicAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	if !a.IsValid() || a.Zone() != "" || !a.IsGlobalUnicast() || a.IsPrivate() || a.IsLoopback() ||
+		a.IsLinkLocalUnicast() || a.IsMulticast() || a.IsUnspecified() {
+		return false
+	}
+	for _, p := range nonPublic {
+		if p.Contains(a) {
+			return false
+		}
+	}
+	return true
+}
+
+// noProxyIPv4 are the IPv4 addresses PublicAddr refuses, as prefixes:
+// TestNoProxy holds them to it.
+var noProxyIPv4 = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("161.26.0.0/16"),
+	netip.MustParsePrefix("166.8.0.0/14"),
+	netip.MustParsePrefix("168.63.129.16/32"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+}
+
+// NoProxy are the NO_PROXY entries of the setup lines: localhost, ::1 and
+// every IPv4 address PublicAddr refuses, as prefixes. The agent machine then
+// reaches a LAN or tailnet address direct, where a blind tunnel would be
+// refused. The IPv6 ranges are left out: httpx, the HTTP client of the OpenAI
+// and Anthropic Python SDKs, refuses an IPv6 prefix in NO_PROXY when it makes
+// a client.
+func NoProxy() []string {
+	out := []string{"localhost", "::1"}
+	for _, p := range noProxyIPv4 {
+		out = append(out, p.String())
+	}
+	return out
+}
+
+func interfaceAddrs() ([]netip.Addr, error) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]netip.Addr, 0, len(addrs))
+	for _, a := range addrs {
+		if p, err := netip.ParsePrefix(a.String()); err == nil {
+			out = append(out, p.Addr().Unmap())
+		}
+	}
+	return out, nil
+}
+
+// resolve returns the addresses for a host name or IP literal.
+func (p *Proxy) resolve(ctx context.Context, name string) ([]netip.Addr, error) {
+	if a, err := netip.ParseAddr(name); err == nil {
+		return []netip.Addr{a.Unmap()}, nil
+	}
+	addrs, err := p.cfg.Resolver.LookupNetIP(ctx, "ip", name)
+	if err != nil {
+		return nil, fmt.Errorf("resolve %s: %w", name, err)
+	}
+	for i := range addrs {
+		addrs[i] = addrs[i].Unmap()
+	}
+	return addrs, nil
+}
+
+// dialTunnel resolves name once, checks every address and dials only addresses
+// that passed. It never reaches a non-public address, an address of this
+// machine (an interface address or a self address) on any port, or the gate
+// process's address and port.
+func (p *Proxy) dialTunnel(ctx context.Context, name, hostport string) (net.Conn, error) {
+	_, portStr, err := net.SplitHostPort(hostport)
+	if err != nil {
+		return nil, err
+	}
+	port64, err := strconv.ParseUint(portStr, 10, 16)
+	if err != nil {
+		return nil, err
+	}
+	port := uint16(port64)
+	addrs, err := p.resolve(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	local, err := p.cfg.InterfaceAddrs()
+	if err != nil {
+		return nil, fmt.Errorf("%w: cannot list this machine's addresses", errRefused)
+	}
+	refused, err := p.gateProcessAddrs(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: cannot resolve the gate process", errRefused)
+	}
+	var lastErr error = errRefused
+	for _, a := range addrs {
+		if !p.cfg.IsPublic(a) || contains(local, a) || p.self(a) {
+			continue
+		}
+		ap := netip.AddrPortFrom(a, port)
+		if _, ok := refused[ap]; ok {
+			continue
+		}
+		c, err := p.cfg.Dial(ctx, "tcp", ap.String())
+		if err == nil {
+			return c, nil
+		}
+		lastErr = fmt.Errorf("dial %s: %w", name, err)
+	}
+	if errors.Is(lastErr, errRefused) {
+		return nil, fmt.Errorf("%w: %s resolves to no public address", errRefused, name)
+	}
+	return nil, lastErr
+}
+
+// gateProcessAddrs resolves the gate process URL to the addresses and ports a
+// blind tunnel must not reach; none without a gate process.
+func (p *Proxy) gateProcessAddrs(ctx context.Context) (map[netip.AddrPort]struct{}, error) {
+	out := map[netip.AddrPort]struct{}{}
+	gp := p.cfg.GateProcess
+	if gp == nil {
+		return out, nil
+	}
+	portStr := gp.URL.Port()
+	if portStr == "" {
+		portStr = "80"
+		if gp.URL.Scheme == "https" {
+			portStr = "443"
+		}
+	}
+	port, err := strconv.ParseUint(portStr, 10, 16)
+	if err != nil {
+		return nil, err
+	}
+	addrs, err := p.resolve(ctx, gp.URL.Hostname())
+	if err != nil {
+		return nil, err
+	}
+	for _, addr := range addrs {
+		out[netip.AddrPortFrom(addr, uint16(port))] = struct{}{}
+	}
+	return out, nil
+}
+
+// self reports whether a is one of this VM's own public addresses (D100).
+// Behind NAT they are not interface addresses, yet a tunnel to them leaves
+// from this machine.
+func (p *Proxy) self(a netip.Addr) bool {
+	for _, s := range p.cfg.SelfAddrs {
+		if s.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+func contains(addrs []netip.Addr, a netip.Addr) bool {
+	for _, b := range addrs {
+		if b == a {
+			return true
+		}
+	}
+	return false
+}
+
+// dialUpstream dials a credentialed host wherever it resolves: a passkey-signed
+// allow rule named it. It resolves once and dials the addresses it got.
+func (p *Proxy) dialUpstream(ctx context.Context, network, address string) (net.Conn, error) {
+	name, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	addrs, err := p.resolve(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	lastErr := fmt.Errorf("resolve %s: no addresses", name)
+	for _, a := range addrs {
+		c, err := p.cfg.Dial(ctx, network, net.JoinHostPort(a.String(), port))
+		if err == nil {
+			return &checkedConn{Conn: c}, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
+// maxClientHelloBytes bounds what the proxy reads of a blind tunnel's TLS
+// ClientHello.
+const maxClientHelloBytes = 128 << 10
+
+// pipe copies bytes both ways until either side ends. When the client opens
+// TLS with a ClientHello that names a host the proxy terminates for tok, pipe
+// closes upstream instead, and returns that host's session and the client with
+// its ClientHello unread.
+func (p *Proxy) pipe(client *bufferedConn, upstream net.Conn, s *session, tok store.Token) (*bufferedConn, *session) {
+	if !p.track(upstream, false) {
+		upstream.Close()
+		return nil, nil
+	}
+	defer p.untrack(upstream, false)
+	var once sync.Once
+	closeBoth := func() {
+		once.Do(func() {
+			client.Close()
+			upstream.Close()
+		})
+	}
+	var takenOver atomic.Bool
+	done := make(chan struct{})
+	defer func() { <-done }()
+	go func() {
+		defer close(done)
+		io.Copy(client, upstream)
+		if !takenOver.Load() {
+			closeBoth()
+		}
+	}()
+	name, from, err := clientHello(client)
+	if err != nil {
+		p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "reason", "unreadable TLS ClientHello")
+		closeBoth()
+		return nil, nil
+	}
+	if named := p.sessionNamed(name, s, tok); named != nil {
+		takenOver.Store(true)
+		upstream.Close()
+		return from, named
+	}
+	io.Copy(upstream, from)
+	closeBoth()
+	return nil, nil
+}
+
+// sessionNamed returns the session that refuses what s's caller sends through
+// the blind tunnel s to the TLS server name, or nil when a CONNECT to that name
+// gets a blind tunnel too.
+func (p *Proxy) sessionNamed(name string, s *session, tok store.Token) *session {
+	_, port, err := net.SplitHostPort(s.host)
+	if err != nil {
+		return nil
+	}
+	named, err := p.newSession(net.JoinHostPort(name, port), tok)
+	if err != nil || named.route == routeTunnel {
+		return nil
+	}
+	named.caller, named.misnamed = s.caller, true
+	return named
+}
+
+// clientHello reads the TLS ClientHello that opens c. It returns the server
+// name in it, "" for none and for a client that opens no TLS connection, and c
+// with the bytes it read still unread.
+func clientHello(c *bufferedConn) (string, *bufferedConn, error) {
+	// A TLS record starts with its type, 0x16 for a handshake, and after four
+	// more bytes a handshake message with its own, 1 for a ClientHello.
+	if b, err := c.r.Peek(1); err != nil || b[0] != 0x16 {
+		return "", c, nil
+	}
+	c.SetReadDeadline(time.Now().Add(handshakeTimeout))
+	defer c.SetReadDeadline(time.Time{})
+	if b, err := c.r.Peek(6); err != nil || b[5] != 1 {
+		return "", c, err
+	}
+	var seen bytes.Buffer
+	hello, err := handshakeMessage(io.TeeReader(io.LimitReader(c.r, maxClientHelloBytes), &seen))
+	if err != nil {
+		return "", c, err
+	}
+	name, ok := serverName(hello)
+	if !ok {
+		return "", c, errors.New("malformed TLS ClientHello")
+	}
+	return name, &bufferedConn{Conn: c.Conn, r: bufio.NewReader(io.MultiReader(&seen, c.r))}, nil
+}
+
+// handshakeMessage reads the first TLS handshake message from r, which may
+// span several records.
+func handshakeMessage(r io.Reader) ([]byte, error) {
+	var msg []byte
+	for {
+		var record [5]byte
+		if _, err := io.ReadFull(r, record[:]); err != nil {
+			return nil, err
+		}
+		if record[0] != 0x16 {
+			return nil, errors.New("a TLS record that is no handshake")
+		}
+		part := make([]byte, binary.BigEndian.Uint16(record[3:]))
+		if _, err := io.ReadFull(r, part); err != nil {
+			return nil, err
+		}
+		msg = append(msg, part...)
+		if len(msg) < 4 {
+			continue
+		}
+		if end := 4 + int(binary.BigEndian.Uint32(msg)&0xffffff); len(msg) >= end {
+			return msg[:end], nil
+		}
+	}
+}
+
+// serverName returns the server name in a TLS ClientHello, "" for none, and
+// false for a ClientHello it cannot parse. It is not crypto/tls that parses it:
+// Node and Bun send a name with its final dot, which crypto/tls refuses.
+func serverName(hello []byte) (string, bool) {
+	// The message's type and length, then the client's version and random.
+	const head = 4 + 2 + 32
+	if len(hello) < head {
+		return "", false
+	}
+	_, rest, ok := field(hello[head:], 1)
+	for _, size := range []int{2, 1} { // cipher suites, compression methods
+		if ok {
+			_, rest, ok = field(rest, size)
+		}
+	}
+	if ok && len(rest) == 0 {
+		return "", true
+	}
+	var extensions []byte
+	if ok {
+		extensions, _, ok = field(rest, 2)
+	}
+	for ok && len(extensions) > 0 {
+		if len(extensions) < 2 {
+			return "", false
+		}
+		kind := binary.BigEndian.Uint16(extensions)
+		var extension []byte
+		extension, extensions, ok = field(extensions[2:], 2)
+		if !ok || kind != 0 {
+			continue
+		}
+		// The extension server_name: a list whose one entry is a type, 0 for a
+		// host name, and the name.
+		list, _, listed := field(extension, 2)
+		if !listed || len(list) == 0 || list[0] != 0 {
+			return "", false
+		}
+		name, _, named := field(list[1:], 2)
+		return string(name), named
+	}
+	return "", ok
+}
+
+// field splits b after the field that opens it: the field's length in size
+// bytes, then the field.
+func field(b []byte, size int) (value, rest []byte, ok bool) {
+	if len(b) < size {
+		return nil, nil, false
+	}
+	n := 0
+	for _, x := range b[:size] {
+		n = n<<8 | int(x)
+	}
+	if b = b[size:]; len(b) < n {
+		return nil, nil, false
+	}
+	return b[:n], b[n:], true
+}

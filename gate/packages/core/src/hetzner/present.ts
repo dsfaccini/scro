@@ -1,0 +1,207 @@
+/**
+ * The Hetzner Cloud gate's presentation, grant offer and stop-asking drafts.
+ */
+import { Result, Schema } from "effect"
+import type { GatePresenter } from "../gate-module"
+import { canonicalJson } from "../intent"
+import { intentRequestBodyHmac, revealInvisible } from "../intent-schema"
+import {
+  type ContextLine,
+  contextLine,
+  type GrantOffer,
+  grantLoopholeContext,
+  renderBounds,
+  type ViewItem,
+  type ViewSection,
+} from "../render-model"
+import { letsThroughWith, policyEndsWith, type RuleDraft, type RuleDraftCandidate, ruleDraftsWith } from "../stop-asking"
+import { unshownContext } from "../unshown"
+import { hetznerActionNames, hetznerActions } from "./actions"
+import {
+  coveringHetznerGrants,
+  type HetznerGrant,
+  hetznerGrantIssue,
+  type HetznerGrantScope,
+  hetznerGrantScopeOf,
+  hetznerGrantWidthsFor,
+} from "./grant"
+import type { HetznerGateTypes } from "./index"
+import { hetznerAskedAction, type HetznerIntent, hetznerIntentActions } from "./intent"
+import {
+  evaluateHetzner,
+  hetznerGrantCapFor,
+  HetznerPolicy,
+  hetznerPolicyChangePresentation,
+  hetznerPolicyRules,
+  type HetznerRule,
+} from "./policy"
+
+const factValue = (intent: HetznerIntent, key: string): string | undefined => intent.facts.find((f) => f.key === key)?.value
+const createFields = new Set(["name", "type", "image", "location", "ssh_keys"])
+const lookupFields = new Set(["name", "status", "type", "location", "addresses"])
+
+const grantLabel = (scope: HetznerGrantScope): string => {
+  const server = revealInvisible(scope.server)
+  if (scope.action === "server.create") return `This exact create of ${server} again`
+  return scope.action === "server.delete" ? `Deletes of ${server}` : `${scope.action} on ${server}`
+}
+
+const bodyHmacItem: ViewItem = { label: "Body HMAC", ref: "/bodyHmac", style: "code" }
+
+const grantView = (scope: HetznerGrantScope): { readonly label: string; readonly tone: "info" | "warning" | "danger"; readonly items: ReadonlyArray<ViewItem> } => ({
+  label: grantLabel(scope),
+  tone: "warning",
+  items: [
+    { label: "Action", ref: "/action", style: "code" },
+    { label: "Server", ref: "/server", style: "code" },
+    ...(scope.bodyHmac === undefined ? [] : [bodyHmacItem]),
+    { label: "Machine name", ref: "/agentId", style: "code" },
+    { label: "Width", ref: "/width", style: "code" },
+    { label: "Minutes", ref: "/limit/minutes", style: "plain" },
+    { label: "Uses", ref: "/limit/uses", style: "plain" },
+  ],
+})
+
+export const hetznerPresenter: GatePresenter<HetznerGateTypes> = {
+  approval: (intent): ReadonlyArray<ViewSection> => {
+    const title = factValue(intent, "hetzner:title") ?? `${intent.request.method} ${intent.request.url}`
+    const createsServer = intent.actions.some((action) => action.action === "server.create")
+    const hasServerLookup = factValue(intent, "hetzner:server:self") !== undefined
+    const heroItems: Array<ViewItem> = []
+    intent.facts.forEach((f, i) => {
+      if (f.key === "hetzner:title" || f.key === "hetzner:summary") return
+      const member = f.key.startsWith("hetzner:server:") ? f.key.slice("hetzner:server:".length) : ""
+      const supplied = member === "new_name" || (createsServer && createFields.has(member) && (member !== "ssh_keys" || f.code))
+      const fromHetzner = hasServerLookup && lookupFields.has(member)
+      heroItems.push({
+        label: fromHetzner ? `${f.label} from Hetzner Cloud` : f.label,
+        ref: `/facts/${i}/value`,
+        style: supplied ? "agent" : f.code ? "code" : "plain",
+      })
+    })
+    // An address whose query the title leaves out sits in the first section, which the vault page shows before the tap.
+    const sent = "sentUrl" in intent.request ? intent.request.sentUrl : undefined
+    const url: ViewItem = sent === undefined ? { label: "URL", ref: "/request/url", style: "code" } : { label: "URL as sent", ref: "/request/sentUrl", style: "code" }
+    const query = sent?.includes("?") === true
+    return [
+      { title, items: query ? [...heroItems, url] : heroItems },
+      {
+        title: "Request",
+        items: [
+          { label: "Machine name", ref: "/agentId", style: "code" },
+          { label: "Credential", ref: "/credential/id", style: "code" },
+          { label: "Method", ref: "/request/method", style: "code" },
+          ...(query ? [] : [url]),
+        ],
+      },
+    ]
+  },
+  grant: (_intent, _width, scope) => grantView(scope),
+  policyChange: hetznerPolicyChangePresentation,
+  changes: {},
+}
+
+export const hetznerGrantOffer = (policy: HetznerPolicy, intent: HetznerIntent): GrantOffer | null => {
+  const action = hetznerAskedAction(intent)
+  if (action === undefined) return null
+  const cap = hetznerGrantCapFor(policy, action.action)
+  if (cap === "none") return null
+  const choices = hetznerGrantWidthsFor(action).flatMap((width) => {
+    const scope = hetznerGrantScopeOf({ agentId: intent.agentId, action, width, limit: cap, bodyHmac: intentRequestBodyHmac(intent) })
+    if (scope === undefined) return []
+    const { limit: _limit, ...withoutLimit } = scope
+    const text = canonicalJson(withoutLimit)
+    if (Result.isFailure(text)) return []
+    const shown = grantView(scope)
+    return [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
+  })
+  return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null }
+}
+
+export const hetznerNoGrantReason = (policy: HetznerPolicy, intent: HetznerIntent): string | undefined => {
+  const action = hetznerAskedAction(intent)
+  if (action === undefined) return undefined
+  if (hetznerGrantCapFor(policy, action.action) === "none") {
+    return `${action.action} gets no grant: each request needs its own approval`
+  }
+  if (action.action === "server.create" && intentRequestBodyHmac(intent) === undefined) {
+    return "Ask again to approve this exact create with a grant."
+  }
+  return hetznerGrantIssue(action)
+}
+
+export const hetznerApprovalContext = (
+  policy: HetznerPolicy,
+  intent: HetznerIntent,
+  offer: GrantOffer | null,
+): ReadonlyArray<ContextLine> => {
+  const selfDanger = intent.facts.flatMap((f) =>
+    f.key === "hetzner:server:self" && f.value === "yes"
+      ? [contextLine(f.label, "This server matches one of the scro VM's own addresses.", "danger")]
+      : [],
+  )
+  const reason = offer === null ? hetznerNoGrantReason(policy, intent) : undefined
+  const offeredAction = offer === null ? undefined : hetznerActionNames.find((a) => a === offer.action)
+  return [
+    ...selfDanger,
+    ...unshownContext(intent.facts),
+    ...(reason === undefined ? [] : [contextLine("No grant", reason, "info")]),
+    ...(offer === null || offer.chosen === null || offeredAction === undefined
+      ? []
+      : grantLoopholeContext(offeredAction, hetznerActions[offeredAction].loophole)),
+  ].slice(0, renderBounds.context)
+}
+
+// --- Stop asking -------------------------------------------------------------
+
+export type HetznerStopAskingReach = "resource"
+export type HetznerStopAskingDraft = RuleDraft<HetznerPolicy, HetznerRule, HetznerStopAskingReach>
+
+const isPolicy = Schema.is(HetznerPolicy)
+
+/**
+ * Offers "stop asking for <name>" (`{ action: "server.create"|"server.delete", server, mode: "allow" }`)
+ * when creating or deleting a resolved server name without `*`. Never offered
+ * for renames or failed lookups.
+ */
+export const hetznerStopAskingDrafts = (policy: HetznerPolicy, intent: HetznerIntent): ReadonlyArray<HetznerStopAskingDraft> => {
+  const action = hetznerAskedAction(intent)
+  if (action === undefined || (action.action !== "server.create" && action.action !== "server.delete")) return []
+  const server = action.server
+  if (server === undefined || server === "" || server.includes("*") || action.unresolved.length > 0) return []
+  const candidates: ReadonlyArray<RuleDraftCandidate<HetznerRule, HetznerStopAskingReach>> = [
+    { reach: "resource", rule: { action: action.action, server, mode: "allow" }, anyOf: [] },
+  ]
+  return ruleDraftsWith(hetznerPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy })
+}
+
+const storedDecision = (policy: HetznerPolicy, intent: HetznerIntent) =>
+  evaluateHetzner(policy, { agentId: intent.agentId, actions: hetznerIntentActions(intent) })
+
+export const hetznerLetsThrough = (
+  policy: HetznerPolicy,
+  intent: HetznerIntent,
+  grants: ReadonlyArray<HetznerGrant>,
+  now: number,
+): boolean => {
+  const decision = storedDecision(policy, intent)
+  return letsThroughWith(
+    decision.mode,
+    () => coveringHetznerGrants(policy, decision, grants, { agentId: intent.agentId, now, bodyHmac: intentRequestBodyHmac(intent) }) !== undefined,
+  )
+}
+
+export const hetznerPolicyEnds = (
+  policy: HetznerPolicy,
+  intent: HetznerIntent,
+  grant: HetznerGrant | null,
+  now: number,
+): "policy" | "forbidden" | null => {
+  const decision = storedDecision(policy, intent)
+  return policyEndsWith(
+    decision.mode,
+    grant === null
+      ? null
+      : () => coveringHetznerGrants(policy, decision, [grant], { agentId: intent.agentId, now, bodyHmac: intentRequestBodyHmac(intent) }) !== undefined,
+  )
+}

@@ -1,0 +1,557 @@
+/**
+ * The render model, version 1 (`proxy/docs/vault-relay.md` §5): the JSON a
+ * gate ceremony's begin call gives the vault page. It carries the canonical
+ * change and its nonce, a view of JSON Pointers into the change, and unsigned
+ * context. The page renders only signed values from it, and shows every leaf
+ * the view leaves out under "Also signed".
+ *
+ * `RenderModel` is the gate's validator: the gate checks every model with it
+ * before it sends one, and it gives every vector in
+ * `proxy/docs/testdata/render-model.json` its verdict. The generic core owns
+ * the view of the change it owns, `ui.session`, and of the `policy.version`
+ * envelope; a gate module supplies the rest through its
+ * presenter (`gate-module.ts` `GatePresenter`).
+ */
+import { Result, Schema } from "effect"
+import { gateIdPattern } from "./gate-module"
+import { utf8 } from "./digest"
+import { parseCanonicalJson } from "./intent"
+import type { Loophole } from "./policy"
+
+export const renderModelVersion = 1
+
+export const ceremonies = ["approval", "policy.version", "branch.unfreeze", "ui.session"] as const
+export type Ceremony = (typeof ceremonies)[number]
+
+export const viewStyles = ["plain", "code", "agent", "time", "document"] as const
+export type ViewStyle = (typeof viewStyles)[number]
+
+export const tones = ["info", "warning", "danger"] as const
+export type Tone = (typeof tones)[number]
+
+/** The bounds of section 5.2, in UTF-16 code units for text and UTF-8 bytes for sizes. */
+export const renderBounds = {
+  model: 256 * 1024,
+  change: {
+    approval: 192 * 1024,
+    "policy.version": 64 * 1024,
+    "branch.unfreeze": 4096,
+    "ui.session": 4096,
+  },
+  grantScope: 4096,
+  baseChange: 64 * 1024,
+  assertion: 16 * 1024,
+  title: 80,
+  label: 200,
+  text: 500,
+  ref: 1024,
+  leafString: 65_536,
+  depth: 32,
+  sections: 16,
+  items: 1024,
+  context: 32,
+  loosening: 200,
+  choices: 8,
+  choiceItems: 64,
+} as const
+
+/** The largest time a `time` item may name: `new Date(n)` is valid up to it. */
+export const maxTime = 8_640_000_000_000_000
+
+const reservedTitles: ReadonlyArray<string> = ["also signed", "from the gate, not signed"]
+
+// ---------------------------------------------------------------- JSON values
+
+export type Json = null | boolean | number | string | ReadonlyArray<Json> | JsonObject
+export interface JsonObject {
+  readonly [key: string]: Json
+}
+
+const isArray = (v: Json): v is ReadonlyArray<Json> => Array.isArray(v)
+const isObject = (v: Json): v is JsonObject => typeof v === "object" && v !== null && !Array.isArray(v)
+
+/** `u` as a JSON value, or `undefined` when it holds something JSON cannot. */
+export const asJson = (u: unknown): Json | undefined => {
+  if (u === null || typeof u === "boolean" || typeof u === "string") return u
+  if (typeof u === "number") return Number.isFinite(u) ? u : undefined
+  if (Array.isArray(u)) {
+    const out: Array<Json> = []
+    for (const x of u) {
+      const j = asJson(x)
+      if (j === undefined) return undefined
+      out.push(j)
+    }
+    return out
+  }
+  if (typeof u === "object") {
+    const out: Record<string, Json> = {}
+    for (const key of Object.keys(u)) {
+      const j = asJson(Reflect.get(u, key))
+      if (j === undefined) return undefined
+      out[key] = j
+    }
+    return out
+  }
+  return undefined
+}
+
+const isLeaf = (v: Json): boolean => (isArray(v) ? v.length === 0 : isObject(v) ? Object.keys(v).length === 0 : true)
+
+/** An RFC 6901 token for `key`. */
+export const pointerToken = (key: string): string => key.replaceAll("~", "~0").replaceAll("/", "~1")
+
+/** RFC 6901 resolution; `undefined` when the pointer is malformed or names nothing. */
+export const resolvePointer = (doc: Json, ref: string): Json | undefined => {
+  if (!ref.startsWith("/")) return undefined
+  let node: Json = doc
+  for (const raw of ref.slice(1).split("/")) {
+    if (/~(?![01])/.test(raw)) return undefined
+    const token = raw.replaceAll("~1", "/").replaceAll("~0", "~")
+    if (isArray(node)) {
+      if (!/^(0|[1-9][0-9]*)$/.test(token)) return undefined
+      const next: Json | undefined = node[Number(token)]
+      if (next === undefined) return undefined
+      node = next
+    } else if (isObject(node)) {
+      if (!Object.hasOwn(node, token)) return undefined
+      const next: Json | undefined = node[token]
+      if (next === undefined) return undefined
+      node = next
+    } else {
+      return undefined
+    }
+  }
+  return node
+}
+
+const utf8Size = (text: string): number => utf8(text).length
+
+/**
+ * A signed text (section 5.1): canonical RFC 8785 JSON whose root is an
+ * object, numbers only safe integers, nested at most 32 deep, strings at most
+ * 65 536 long, within `maxBytes`. The parsed object, or why not.
+ */
+export const parseSignedText = (text: string, maxBytes: number): Result.Result<JsonObject, string> => {
+  if (utf8Size(text) > maxBytes) return Result.fail(`over ${maxBytes} bytes`)
+  const parsed = parseCanonicalJson(text)
+  if (Result.isFailure(parsed)) return Result.fail(parsed.failure.message)
+  const doc = asJson(parsed.success)
+  if (doc === undefined) return Result.fail("not JSON")
+  const problem = (v: Json, depth: number): string | undefined => {
+    if (depth > renderBounds.depth) return `nested deeper than ${renderBounds.depth}`
+    if (typeof v === "number" && !Number.isSafeInteger(v)) return "holds a number that is not a safe integer"
+    if (typeof v === "string" && v.length > renderBounds.leafString) return "holds a string that is too long"
+    if (isArray(v)) {
+      for (const x of v) {
+        const p = problem(x, depth + 1)
+        if (p !== undefined) return p
+      }
+    }
+    if (isObject(v)) {
+      for (const key of Object.keys(v)) {
+        const p = problem(v[key] ?? null, depth + 1)
+        if (p !== undefined) return p
+      }
+    }
+    return undefined
+  }
+  const found = problem(doc, 0)
+  if (found !== undefined) return Result.fail(found)
+  return isObject(doc) ? Result.succeed(doc) : Result.fail("the root is not an object")
+}
+
+// ---------------------------------------------------------------- the model's shape
+
+const text = (max: number) => Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(max))
+const SafeInt = (min: number) => Schema.Int.check(Schema.isGreaterThanOrEqualTo(min))
+const Tone = Schema.Literals(tones)
+
+export const ViewItem = Schema.Struct({
+  ref: text(renderBounds.ref),
+  label: text(renderBounds.label),
+  style: Schema.Literals(viewStyles),
+})
+export type ViewItem = typeof ViewItem.Type
+
+/** The view item of an intent's body: its body HMAC, or its plain SHA-256 in an intent from before C86. */
+export const requestBodyItem = (request: object): ViewItem =>
+  "bodyHmac" in request
+    ? { ref: "/request/bodyHmac", label: "Body HMAC", style: "code" }
+    : { ref: "/request/bodySha256", label: "Body SHA-256", style: "code" }
+
+export const ViewSection = Schema.Struct({
+  title: text(renderBounds.title),
+  items: Schema.Array(ViewItem).check(Schema.isMinLength(1), Schema.isMaxLength(renderBounds.items)),
+})
+export type ViewSection = typeof ViewSection.Type
+
+export const ContextLine = Schema.Struct({ label: text(renderBounds.label), text: text(renderBounds.text), tone: Tone })
+export type ContextLine = typeof ContextLine.Type
+
+const ChoiceKey = Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9]{0,31}$/))
+
+export const GrantChoice = Schema.Struct({
+  width: ChoiceKey,
+  label: text(renderBounds.label),
+  tone: Tone,
+  scope: Schema.String,
+  view: Schema.Array(ViewItem).check(Schema.isMinLength(1), Schema.isMaxLength(renderBounds.choiceItems)),
+})
+export type GrantChoice = typeof GrantChoice.Type
+
+export const GrantOffer = Schema.Struct({
+  action: text(renderBounds.label),
+  cap: Schema.Struct({ minutes: SafeInt(1), uses: SafeInt(1) }),
+  choices: Schema.Array(GrantChoice).check(Schema.isMinLength(1), Schema.isMaxLength(renderBounds.choices)),
+  /**
+   * The choice the person picked on the approval page and its minutes, which
+   * the vault page preselects when the offer holds it and the minutes fit
+   * the cap (approval-options §6.9); `null` for approve once. Gate text, as
+   * the offer is.
+   */
+  chosen: Schema.NullOr(Schema.Struct({ width: ChoiceKey, minutes: SafeInt(1) })),
+})
+export type GrantOffer = typeof GrantOffer.Type
+
+export const PolicySummary = Schema.Struct({
+  loosens: Schema.Boolean,
+  too_large: Schema.Boolean,
+  baseline: Schema.Literals(["in_force", "adopted_defaults"]),
+  loosening: Schema.Array(text(renderBounds.text)).check(Schema.isMaxLength(renderBounds.loosening)),
+  loosening_omitted: SafeInt(0),
+  tightening_count: SafeInt(0),
+})
+export type PolicySummary = typeof PolicySummary.Type
+
+export const PolicyBase = Schema.Struct({
+  version: SafeInt(1),
+  change: Schema.String,
+  assertion: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
+})
+export type PolicyBase = typeof PolicyBase.Type
+
+const Signed = Schema.Struct({ change: Schema.String, nonce: Schema.String })
+const nonce16 = /^[A-Za-z0-9_-]{21}[AQgw]$/
+const nonce32 = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/
+
+const common = {
+  v: Schema.Literal(renderModelVersion),
+  signed: Signed,
+  view: Schema.Array(ViewSection).check(Schema.isMinLength(1), Schema.isMaxLength(renderBounds.sections)),
+  context: Schema.Array(ContextLine).check(Schema.isMaxLength(renderBounds.context)),
+}
+const GateId = Schema.String.check(Schema.isPattern(gateIdPattern))
+
+const ApprovalShape = Schema.Struct({
+  ...common,
+  gate: GateId,
+  ceremony: Schema.Literal("approval"),
+  request_id: Schema.String.check(Schema.isPattern(/^req_[A-Za-z0-9_-]{22}$/)),
+  grant: Schema.NullOr(GrantOffer),
+})
+const PolicyShape = Schema.Struct({
+  ...common,
+  gate: GateId,
+  ceremony: Schema.Literal("policy.version"),
+  summary: PolicySummary,
+  base: Schema.NullOr(PolicyBase),
+})
+const UnfreezeShape = Schema.Struct({ ...common, gate: GateId, ceremony: Schema.Literal("branch.unfreeze") })
+const SignInShape = Schema.Struct({ ...common, gate: Schema.Null, ceremony: Schema.Literal("ui.session") })
+
+export type ApprovalModel = typeof ApprovalShape.Type
+export type PolicyModel = typeof PolicyShape.Type
+export type UnfreezeModel = typeof UnfreezeShape.Type
+export type SignInModel = typeof SignInShape.Type
+export type AnyRenderModel = ApprovalModel | PolicyModel | UnfreezeModel | SignInModel
+
+// ---------------------------------------------------------------- the rules of section 5.4
+
+const wellFormed = (v: Json): boolean => {
+  if (typeof v === "string") return v.isWellFormed()
+  if (isArray(v)) return v.every(wellFormed)
+  if (isObject(v)) return Object.keys(v).every((k) => k.isWellFormed() && wellFormed(v[k] ?? null))
+  return true
+}
+
+const refProblem = (doc: Json, item: ViewItem): string | undefined => {
+  const node = resolvePointer(doc, item.ref)
+  if (node === undefined) return `${item.ref} names nothing in the signed text`
+  if (item.style === "document") return undefined
+  if (!isLeaf(node)) return `${item.ref} is not a leaf`
+  if (item.style === "agent" && typeof node !== "string") return `${item.ref}: an agent item names no string`
+  if (item.style === "time" && (typeof node !== "number" || node < 0 || node > maxTime)) return `${item.ref}: a time item names no time`
+  return undefined
+}
+
+const firstProblem = (checks: ReadonlyArray<() => string | undefined>): string | undefined => {
+  for (const check of checks) {
+    const p = check()
+    if (p !== undefined) return p
+  }
+  return undefined
+}
+
+const changeOf = (model: AnyRenderModel): Result.Result<JsonObject, string> =>
+  parseSignedText(model.signed.change, renderBounds.change[model.ceremony])
+
+const approvalProblem = (model: ApprovalModel, change: JsonObject): string | undefined => {
+  if (!nonce32.test(model.signed.nonce)) return "signed.nonce is not 32 bytes of base64url"
+  if (resolvePointer(change, "/version") !== 3) return "the intent is not version 3"
+  const agentId = resolvePointer(change, "/agentId")
+  if (typeof agentId !== "string") return "the intent has no agentId"
+  if (typeof resolvePointer(change, "/request/sentUrl") !== "string") return "the intent has no request.sentUrl"
+  const actions = resolvePointer(change, "/actions")
+  if (actions === undefined || !isArray(actions)) return "the intent has no actions"
+  const offer = model.grant
+  if (offer === null) return undefined
+  const asked = actions.filter((a) => isObject(a) && a.mode === "ask")
+  const only = asked[0]
+  if (asked.length !== 1 || only === undefined || !isObject(only) || only.action !== offer.action) {
+    return "grant.action is not the intent's one ask action"
+  }
+  const widths = new Set<string>()
+  for (const choice of offer.choices) {
+    if (widths.has(choice.width)) return `grant width ${choice.width} repeats`
+    widths.add(choice.width)
+    if (reservedTitles.includes(choice.label.trim().toLowerCase())) return "a grant choice uses a title the page owns"
+    const scope = parseSignedText(choice.scope, renderBounds.grantScope)
+    if (Result.isFailure(scope)) return `a grant scope ${scope.failure}`
+    if (Object.hasOwn(scope.success, "limit")) return "a grant scope already has a limit"
+    if (scope.success.agentId !== agentId) return "a grant scope names another machine"
+    if (scope.success.action !== offer.action) return "a grant scope names another action"
+    const withLimit: JsonObject = { ...scope.success, limit: { minutes: 1, uses: 1 } }
+    for (const item of choice.view) {
+      const p = refProblem(withLimit, item)
+      if (p !== undefined) return p
+    }
+  }
+  const { chosen } = offer
+  if (chosen !== null && (!widths.has(chosen.width) || chosen.minutes > offer.cap.minutes)) {
+    return "grant.chosen is not one of the offer's choices within its cap"
+  }
+  return undefined
+}
+
+/** The one gate whose policy change names no gate: its form is gate D75's, from before C74. */
+const gateNamedByAbsence = "github"
+
+/** Why a policy change's `gate` member does not name `gate`: equal to it, or absent for GitHub's. */
+const changeGateProblem = (gate: string, change: JsonObject, what: string): string | undefined => {
+  const named = resolvePointer(change, "/gate")
+  if (named === undefined) return gate === gateNamedByAbsence ? undefined : `${what} names no gate, and only ${gateNamedByAbsence}'s may`
+  return named === gate && gate !== gateNamedByAbsence ? undefined : `${what} names another gate than ${gate}`
+}
+
+const policyProblem = (model: PolicyModel, change: JsonObject): string | undefined => {
+  const gate = changeGateProblem(model.gate, change, "the change")
+  if (gate !== undefined) return gate
+  const signedBase = resolvePointer(change, "/base")
+  if (model.base === null) return signedBase === null ? undefined : "base is null but the change names a base"
+  const { version } = model.base
+  if (signedBase !== version) return "the change's base is not base.version"
+  const baseChange = parseSignedText(model.base.change, renderBounds.baseChange)
+  if (Result.isFailure(baseChange)) return `base.change ${baseChange.failure}`
+  if (resolvePointer(baseChange.success, "/kind") !== "policy.version") return "base.change is not a policy.version change"
+  // Each gate numbers its versions from 1: a base of another gate's would compare against its policy (spar-13 §2).
+  const baseGate = changeGateProblem(model.gate, baseChange.success, "base.change")
+  if (baseGate !== undefined) return baseGate
+  const before = resolvePointer(baseChange.success, "/base")
+  if (!(before === null ? version === 1 : typeof before === "number" && before + 1 === version)) {
+    return "base.change does not make base.version"
+  }
+  if (model.base.assertion !== null && utf8Size(JSON.stringify(model.base.assertion)) > renderBounds.assertion) {
+    return "base.assertion is over 16 KiB"
+  }
+  return undefined
+}
+
+/** Why `model` breaks a rule of section 5.4 beyond its shape, or `undefined`. */
+const ruleProblem = (model: AnyRenderModel): string | undefined => {
+  const json = asJson(model)
+  if (json === undefined) return "not JSON"
+  return firstProblem([
+    () => (wellFormed(json) ? undefined : "a string holds a lone surrogate"),
+    () => (utf8Size(JSON.stringify(json)) > renderBounds.model ? "the model is over 256 KiB" : undefined),
+    () =>
+      model.view.reduce((n, s) => n + s.items.length, 0) > renderBounds.items
+        ? `the view has over ${renderBounds.items} items`
+        : undefined,
+    () =>
+      model.view.some((s) => reservedTitles.includes(s.title.trim().toLowerCase()))
+        ? "a section uses a title the page owns"
+        : undefined,
+    () => {
+      const parsed = changeOf(model)
+      if (Result.isFailure(parsed)) return `signed.change ${parsed.failure}`
+      const change = parsed.success
+      const bound =
+        model.ceremony === "approval"
+          ? approvalProblem(model, change)
+          : firstProblem([
+              () => (nonce16.test(model.signed.nonce) ? undefined : "signed.nonce is not 16 bytes of base64url"),
+              () => (change.kind === model.ceremony ? undefined : `kind is not ${model.ceremony}`),
+              () => (change.nonce === model.signed.nonce ? undefined : "nonce differs from signed.nonce"),
+              () =>
+                model.ceremony === "ui.session" && typeof change.origin !== "string"
+                  ? "the ui.session change has no origin"
+                  : undefined,
+              () => (model.ceremony === "policy.version" ? policyProblem(model, change) : undefined),
+            ])
+      if (bound !== undefined) return bound
+      for (const section of model.view) {
+        for (const item of section.items) {
+          const p = refProblem(change, item)
+          if (p !== undefined) return p
+        }
+      }
+      return undefined
+    },
+  ])
+}
+
+/**
+ * A render model, version 1. Decode it with `onExcessProperty: "error"`
+ * (`decodeRenderModel`): a model has exactly the members of its ceremony.
+ */
+export const RenderModel = Schema.Union([ApprovalShape, PolicyShape, UnfreezeShape, SignInShape]).check(
+  Schema.makeFilter(ruleProblem),
+)
+
+/** Decodes a render model strictly: an unknown member anywhere refuses it. */
+export const decodeRenderModel = (u: unknown): Result.Result<AnyRenderModel, string> =>
+  Result.mapError(Schema.decodeUnknownResult(RenderModel, { onExcessProperty: "error" })(u), (e) => e.message)
+
+// ---------------------------------------------------------------- views the core owns
+
+/** The view of a `ui.session` change, which the core owns. */
+export const signInView: ReadonlyArray<ViewSection> = [
+  {
+    title: "Sign in",
+    items: [
+      { ref: "/kind", label: "Change", style: "code" },
+      { ref: "/origin", label: "Sign in to scro at", style: "code" },
+    ],
+  },
+]
+
+/** The view of a `policy.version` change; the module's policy shows whole, as a document. */
+export const policyVersionView = (proposal: boolean, gated = false): ReadonlyArray<ViewSection> => {
+  const applies: ReadonlyArray<ViewItem> = proposal
+    ? [
+        { ref: "/proposal", label: "Applies the agent's proposal", style: "code" },
+        { ref: "/edits", label: "Accepted edits", style: "document" },
+      ]
+    : [{ ref: "/proposal", label: "Proposal", style: "plain" }]
+  return [
+    {
+      title: "Sign a policy version",
+      items: [
+        { ref: "/kind", label: "Change", style: "code" },
+        ...(gated ? [{ ref: "/gate", label: "Gate", style: "code" } satisfies ViewItem] : []),
+        { ref: "/base", label: "Replaces version", style: "plain" },
+        ...applies,
+      ],
+    },
+    { title: "The whole signed policy", items: [{ ref: "/policy", label: "Policy", style: "document" }] },
+  ]
+}
+
+/** `text` cut to at most `max` UTF-16 code units without splitting a surrogate pair, never empty. */
+export const boundText = (value: string, max: number): string => {
+  const trimmed = value.length === 0 ? "—" : value
+  if (trimmed.length <= max) return trimmed
+  const cut = trimmed.slice(0, max - 1)
+  const last = cut.charCodeAt(cut.length - 1)
+  return `${last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut}…`
+}
+
+/** Words operation words keep in capitals. */
+const acronyms: ReadonlySet<string> = new Set(["acl", "ai", "api", "arn", "ca", "cdn", "cve", "d1", "dns", "gpg", "iam", "id", "ip", "kms", "kv", "mfa", "oidc", "r2", "s3", "saml", "sql", "ssh", "ssl", "ssm", "sts", "tls", "url"])
+
+/**
+ * An operation's name as operation words (GLOSSARY): `DeleteSecret`,
+ * `delete-repo-secret` and `deleteLabel` read "Delete secret", "Delete repo
+ * secret" and "Delete label". It splits at `-`, `_`, `.`, `/` and case
+ * changes, keeps acronyms such as IAM in capitals, and starts with a capital.
+ */
+export const operationWords = (name: string): string => {
+  const words = name
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .split(/[\s\-_./]+/)
+    .filter((w) => w !== "")
+    .map((w) => (acronyms.has(w.toLowerCase()) || (w.length > 1 && w === w.toUpperCase()) ? w.toUpperCase() : w.toLowerCase()))
+  const sentence = words.join(" ")
+  return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`
+}
+
+/**
+ * The title of an approval's first section: what the request does, in the
+ * operation words of the operation the gate signs, such as "Delete repo
+ * secret"; the asked action's description when the gate names no operation,
+ * as for a git push.
+ */
+export const approvalTitle = (words: string | undefined, description: string): string =>
+  boundText(words === undefined || words === "" ? description : words, renderBounds.title)
+
+/** A context line within its bounds. */
+export const contextLine = (label: string, value: string, tone: Tone): ContextLine => ({
+  label: boundText(label, renderBounds.label),
+  text: boundText(value, renderBounds.text),
+  tone,
+})
+
+/** A loophole warning's risk and narrower alternative, if any, as one line of text. */
+export const loopholeText = (loophole: Loophole): string =>
+  loophole.narrower === undefined ? loophole.risk : `${loophole.risk} Narrower: ${loophole.narrower}`
+
+type ChangeWarning = { readonly change: string; readonly loophole: Loophole }
+
+/** One `tone` context line per warning, at most `room`; when more remain, the last line counts them instead (`more`). */
+const warningContext = (warnings: ReadonlyArray<ChangeWarning>, room: number, tone: Tone, more: (rest: number) => string): ReadonlyArray<ContextLine> => {
+  if (room <= 0) return []
+  const fits = warnings.length <= room
+  const shown = fits ? warnings : warnings.slice(0, room - 1)
+  const lines = shown.map(({ change, loophole }) => contextLine(`Loophole warning: ${change}`, loopholeText(loophole), tone))
+  if (fits) return lines
+  const rest = warnings.length - shown.length
+  return [...lines, contextLine("Loophole warnings", `${more(rest)} The review on the policy page shows each one.`, tone)]
+}
+
+/**
+ * The policy ceremony's loophole warnings: one unsigned `danger` context line
+ * per loosening that allows an action with a loophole warning, at most
+ * `room` lines; when more remain, the last line counts them instead.
+ */
+export const loopholeContext = (loosenings: ReadonlyArray<ChangeWarning>, room: number): ReadonlyArray<ContextLine> =>
+  warningContext(loosenings, room, "danger", (rest) =>
+    `${rest} more ${rest === 1 ? "change allows an action" : "changes allow actions"} with a loophole warning.`,
+  )
+
+/**
+ * The policy ceremony's warnings on rules the version adds that widen
+ * nothing (`PolicyChangePresentation.ruleWarnings`): one unsigned `warning`
+ * context line each, at most `room` lines, counted as `loopholeContext` counts.
+ */
+export const ruleWarningContext = (warnings: ReadonlyArray<ChangeWarning>, room: number): ReadonlyArray<ContextLine> =>
+  warningContext(warnings, room, "warning", (rest) => `${rest} more ${rest === 1 ? "rule has" : "rules have"} a loophole warning.`)
+
+/**
+ * The policy ceremony's warnings in `room` lines: the `loopholeContext`
+ * lines, then the `ruleWarningContext` lines. When there are rule warnings
+ * and room for two lines, the loopholes leave them one, so a rule warning
+ * that does not fit is still counted.
+ */
+export const policyWarningContext = (loopholes: ReadonlyArray<ChangeWarning>, ruleWarnings: ReadonlyArray<ChangeWarning>, room: number): ReadonlyArray<ContextLine> => {
+  const loopholeLines = loopholeContext(loopholes, ruleWarnings.length > 0 && room > 1 ? room - 1 : room)
+  return [...loopholeLines, ...ruleWarningContext(ruleWarnings, room - loopholeLines.length)]
+}
+
+/**
+ * The approval ceremony's line for a grant offer whose action carries a
+ * loophole warning (`gate/docs/design/aws-gate.md` §6): one unsigned
+ * `danger` context line, since every choice of the offer allows that action.
+ */
+export const grantLoopholeContext = (action: string, loophole: Loophole | undefined): ReadonlyArray<ContextLine> =>
+  loophole === undefined ? [] : [contextLine(`Loophole warning: a grant of ${action}`, loopholeText(loophole), "danger")]

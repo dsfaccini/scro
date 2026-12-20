@@ -1,0 +1,140 @@
+---
+import {
+	base,
+	groups,
+	markdownRoute,
+	organizationId,
+	posts,
+	publishedPages,
+	route,
+	scroDescription,
+	site,
+	siteGraph,
+	webSiteId,
+} from '../../pages.ts';
+
+const { head, id, entry, lastUpdated } = Astro.locals.starlightRoute;
+
+const slug = id === '' ? 'index' : id;
+const match = groups
+	.flatMap((group) => group.pages.map((page) => ({ group, page })))
+	.find((item) => item.page.slug === slug);
+const post = posts.find((item) => item.slug === slug);
+const markdownSlug = publishedPages.find((page) => page.slug === slug)?.slug;
+
+const llmsUrl = `${site}${base}/llms.txt`;
+const ogImage = `${site}${base}/og-image.png`;
+// It says what site/og-image.svg, the image's source, says.
+const ogImageAlt = 'scro — Credential broker for AI coding agents';
+const orgId = organizationId;
+
+const graph: Array<Record<string, unknown>> = [...siteGraph];
+
+if (post) {
+	const posting: Record<string, unknown> = {
+		'@type': 'BlogPosting',
+		headline: entry.data.title,
+		description: post.description,
+		url: `${site}${route(post.slug)}`,
+		image: ogImage,
+		datePublished: post.date,
+		author: { '@id': orgId },
+		publisher: { '@id': orgId },
+		isPartOf: { '@id': webSiteId },
+	};
+	if (lastUpdated instanceof Date && lastUpdated.toISOString().slice(0, 10) > post.date) {
+		posting.dateModified = lastUpdated.toISOString();
+	}
+	graph.push(posting);
+}
+
+if (match && (match.page.slug === 'index' || match.page.slug === 'connect/cli')) {
+	graph.push(
+		{
+			'@type': 'SoftwareApplication',
+			'@id': `${site}/#software`,
+			name: 'scro',
+			applicationCategory: 'DeveloperApplication',
+			operatingSystem: 'Linux, macOS',
+			url: `${site}${base}/`,
+			license: 'https://www.apache.org/licenses/LICENSE-2.0',
+			description: scroDescription,
+			sameAs: ['https://www.npmjs.com/package/@scro/cli', 'https://pypi.org/project/scro/'],
+			author: { '@id': orgId },
+		},
+		{
+			'@type': 'SoftwareSourceCode',
+			'@id': `${site}/#source`,
+			name: 'scro',
+			codeRepository: 'https://github.com/dsfaccini/scro',
+			license: 'https://www.apache.org/licenses/LICENSE-2.0',
+			programmingLanguage: ['TypeScript', 'Go'],
+			author: { '@id': orgId },
+		},
+	);
+}
+
+if (match) {
+	const pageUrl = `${site}${route(match.page.slug)}`;
+	const breadcrumbItems: Array<Record<string, unknown>> = [
+		{
+			'@type': 'ListItem',
+			position: 1,
+			name: 'scro docs',
+			item: `${site}${base}/`,
+		},
+	];
+	if (match.page.slug !== 'index') {
+		const groupFirst = match.group.pages[0];
+		if (groupFirst && groupFirst.slug !== match.page.slug && groupFirst.slug !== 'index') {
+			breadcrumbItems.push({
+				'@type': 'ListItem',
+				position: breadcrumbItems.length + 1,
+				name: match.group.label,
+				item: `${site}${route(groupFirst.slug)}`,
+			});
+		}
+		breadcrumbItems.push({
+			'@type': 'ListItem',
+			position: breadcrumbItems.length + 1,
+			name: entry.data.title,
+			item: pageUrl,
+		});
+	}
+
+	graph.push({
+		'@type': 'BreadcrumbList',
+		itemListElement: breadcrumbItems,
+	});
+
+	const article: Record<string, unknown> = {
+		'@type': 'TechArticle',
+		headline: match.page.headTitle ?? entry.data.title,
+		description: match.page.description,
+		url: pageUrl,
+		image: ogImage,
+		author: { '@id': orgId },
+		publisher: { '@id': orgId },
+		isPartOf: { '@id': webSiteId },
+	};
+	if (lastUpdated instanceof Date && !Number.isNaN(lastUpdated.getTime())) {
+		article.dateModified = lastUpdated.toISOString();
+	}
+	graph.push(article);
+}
+
+const jsonLd = JSON.stringify({
+	'@context': 'https://schema.org',
+	'@graph': graph,
+});
+---
+
+{head.map(({ tag: Tag, attrs, content }) => <Tag {...attrs} set:html={content} />)}
+{markdownSlug && <link rel="alternate" type="text/markdown" href={`${site}${markdownRoute(markdownSlug)}`} />}
+<link rel="describedby" href={llmsUrl} />
+<meta property="og:image" content={ogImage} />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta property="og:image:alt" content={ogImageAlt} />
+<meta name="twitter:image" content={ogImage} />
+<script type="application/ld+json" set:html={jsonLd} />

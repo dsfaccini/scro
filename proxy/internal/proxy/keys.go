@@ -1,0 +1,730 @@
+package proxy
+
+import (
+	"bufio"
+	"errors"
+	"net/http"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/gcp"
+	"github.com/dsfaccini/scro/proxy/internal/intake"
+	"github.com/dsfaccini/scro/proxy/internal/keybox"
+	"github.com/dsfaccini/scro/proxy/internal/presets"
+	"github.com/dsfaccini/scro/proxy/internal/sigv4"
+	"github.com/dsfaccini/scro/proxy/internal/store"
+	"github.com/dsfaccini/scro/proxy/internal/vault"
+	"github.com/dsfaccini/scro/proxy/internal/webauthn"
+)
+
+// Keys serves the agent host's key routes (docs/design/key-onboarding.md §4):
+// the seal key, credential offers for scro add-key and credential requests
+// for scro request-key. The server's keys type implements it.
+type Keys interface {
+	// SealKey returns the P-256 seal key's public half while unlocked.
+	SealKey() ([]byte, error)
+	// SealKeyPQ returns the MLKEM768-X25519 seal key's public half while unlocked.
+	SealKeyPQ() ([]byte, error)
+	Send(o keybox.Offer, code func(id []byte, sealed [32]byte) string) (keybox.Offer, error)
+	Result(id []byte, tokenID string) (keybox.Offer, error)
+	// CheckCustomOffer checks a Custom offer's hosts, rules, injections and
+	// placeholder names by the credential form's rules (C297).
+	CheckCustomOffer(o keybox.Offer) error
+	// CheckOfferOverlap checks whether adding preset (with env) to forAgents
+	// would clash with a stored credential on any of those tokens.
+	CheckOfferOverlap(preset string, env, forAgents []string) (code, credentialID, message string)
+	// ReleaseCredentials takes credIDs off tokenID's credential list with no
+	// passkey assertion, while unlocked (docs/design/credential-prompts.md §4).
+	ReleaseCredentials(tokenID, agentAddr string, credIDs []string) (released, notUsed, remaining []string, err error)
+	// ReleasesFor returns recent credential releases of tokenID (1 h TTL).
+	ReleasesFor(tokenID string) []keybox.Release
+	// SetCredentialsOff reports whether SCRO_PROXY_TOKEN_SET_CREDENTIALS=off.
+	SetCredentialsOff() bool
+	KeyRequests
+}
+
+// The key routes, served by the proxy process itself on the agent host;
+// nothing under them reaches the gate process. Each has its method and body
+// bound.
+const (
+	sealKeyPath       = "/v1/seal-key"
+	setupLinesPath    = "/v1/setup-lines"
+	tokenPath         = "/v1/token"
+	agentsPath        = "/v1/agents"
+	offersPath        = "/v1/credential-offers"
+	offerCheckPath    = "/v1/credential-offers/check"
+	offerResultPath   = "/v1/credential-offers/result"
+	requestsPath      = "/v1/credential-requests"
+	requestResultPath = "/v1/credential-requests/result"
+	releasesPath      = "/v1/credential-releases"
+)
+
+type keyRoute struct {
+	method string
+	limit  int64
+}
+
+var keyRoutes = map[string]keyRoute{
+	sealKeyPath:       {http.MethodGet, 0},
+	setupLinesPath:    {http.MethodGet, 0},
+	tokenPath:         {http.MethodGet, 0},
+	agentsPath:        {http.MethodGet, 0},
+	offersPath:        {http.MethodPost, 32 << 10},
+	offerCheckPath:    {http.MethodPost, 16 << 10},
+	offerResultPath:   {http.MethodPost, 1 << 10},
+	requestsPath:      {http.MethodPost, 4 << 10},
+	requestResultPath: {http.MethodPost, 1 << 10},
+	releasesPath:      {http.MethodPost, 4 << 10},
+}
+
+// isKeyPath reports whether a request-target is a key route, query or not.
+func isKeyPath(target string) bool {
+	_, ok := keyRoutes[pathOnly(target)]
+	return ok
+}
+
+// isProxyRoute reports whether a request-target on the agent host is one the
+// proxy process serves itself: the intake's and the key routes. Their
+// refusals are {error, message}.
+func isProxyRoute(target string) bool {
+	return isIntakePath(target) || isKeyPath(target)
+}
+
+var (
+	keysQuery      = intakeRefusal{http.StatusBadRequest, "bad_request", "the key routes take no query string; send the ids in the body"}
+	keysMethod     = intakeRefusal{http.StatusMethodNotAllowed, "method_not_allowed", "GET /v1/seal-key, /v1/setup-lines, /v1/token and /v1/agents; POST /v1/credential-offers, /v1/credential-offers/check, /v1/credential-offers/result, /v1/credential-requests, /v1/credential-requests/result and /v1/credential-releases"}
+	keysNone       = intakeRefusal{http.StatusNotFound, "not_found", "this proxy process serves no credential offers or requests"}
+	keysBadBody    = intakeRefusal{http.StatusBadRequest, "bad_request", "the body must be strict JSON with exactly this route's members (docs/design/key-onboarding.md §4)"}
+	keysTooLarge   = intakeRefusal{http.StatusRequestEntityTooLarge, "too_large", "the body is over this route's bound; a sealed key is at most 8 KiB"}
+	keysBadCustom  = intakeRefusal{http.StatusBadRequest, "bad_request", "this custom key is refused"}
+	keysBadNames   = intakeRefusal{http.StatusBadRequest, "bad_request", "these placeholder names are refused"}
+	keysBadOffer   = intakeRefusal{http.StatusBadRequest, "bad_request", "offer_id must be 16 bytes, enc a 65-byte P-256 point or 1120-byte MLKEM768-X25519 encapsulation, and the ciphertext 17 bytes to 8 KiB and 16, all base64url"}
+	keysOfferTaken = intakeRefusal{http.StatusConflict, "offer_exists", "a credential offer with this offer_id exists; make a new offer id"}
+	keysFull       = intakeRefusal{http.StatusConflict, "offers_full", "8 keys already wait on the vault page. Store or dismiss them there, then run this again"}
+	keysNoOffer    = intakeRefusal{http.StatusNotFound, "not_found", "this key no longer waits: it was not stored within 10 minutes, the vault locked, or the proxy process restarted"}
+	keysLocked     = intakeRefusal{http.StatusServiceUnavailable, "vault_locked", "vault locked; ask the person to open an unlock window on the vault page"}
+	keysInternal   = intakeRefusal{http.StatusInternalServerError, "internal", "the key route failed; see the proxy process log"}
+)
+
+// offerBody is POST /v1/credential-offers for a new key.
+type offerBody struct {
+	OfferID webauthn.Base64URL `json:"offer_id"`
+	Preset  string             `json:"preset"`
+	Label   string             `json:"label"`
+	Folder  string             `json:"folder"`
+	For     []string           `json:"for"`
+	Regions []string           `json:"regions"`
+	// Allow and DropDeny are the rules the offer proposes beside the
+	// preset's and the preset's deny rules it proposes to leave out.
+	Allow    []allowlist.Rule `json:"allow"`
+	DropDeny []allowlist.Rule `json:"drop_deny"`
+	customFields
+	// GoogleRoot is what an offer of the preset gcp names of its Google
+	// root, which the vault page shows and credential.add checks the key
+	// against; absent from any other offer.
+	GoogleRoot *keybox.GoogleRoot `json:"google_root,omitempty"`
+	Enc        webauthn.Base64URL `json:"enc"`
+	Ciphertext webauthn.Base64URL `json:"ciphertext"`
+}
+
+// replaceOfferBody is POST /v1/credential-offers for an in-place rotation
+// (scro key replace): takes only the credential id
+// it replaces, its preset, an optional google_root (for gcp) and the sealed key.
+type replaceOfferBody struct {
+	OfferID    webauthn.Base64URL `json:"offer_id"`
+	Preset     string             `json:"preset"`
+	Replaces   string             `json:"replaces"`
+	GoogleRoot *keybox.GoogleRoot `json:"google_root,omitempty"`
+	Enc        webauthn.Base64URL `json:"enc"`
+	Ciphertext webauthn.Base64URL `json:"ciphertext"`
+}
+
+// customFields are what a Custom offer names beside its allow rules (C297):
+// absent from a preset's offer, so an older scro add-key's body still
+// decodes, and from a Custom offer that has none of one. A preset's offer
+// may name Env alone: the placeholder names that replace its preset's.
+type customFields struct {
+	Hosts  []string          `json:"hosts,omitempty"`
+	Deny   []allowlist.Rule  `json:"deny,omitempty"`
+	Inject []store.Injection `json:"inject,omitempty"`
+	Env    []string          `json:"env,omitempty"`
+}
+
+// offerCheckBody is POST /v1/credential-offers/check: a Custom offer's
+// hosts, rules, injections and placeholder names, or with Preset a preset
+// offer's placeholder names and --for overlap, which scro key add checks
+// before it reads the key.
+type offerCheckBody struct {
+	Preset string           `json:"preset,omitempty"`
+	Allow  []allowlist.Rule `json:"allow"`
+	For    []string         `json:"for,omitempty"`
+	customFields
+}
+
+// replaceCheckBody is POST /v1/credential-offers/check for scro key replace.
+type replaceCheckBody struct {
+	Replace string `json:"replace"`
+}
+
+// secretKindOf reports the secret prompt shape scro key replace uses for c.
+func secretKindOf(c store.Credential, preset string) string {
+	for _, in := range c.Inject {
+		if in.Scheme == "sigv4" {
+			return "aws"
+		}
+	}
+	if c.Gate == gcp.Gate || preset == "gcp" {
+		return "gcp"
+	}
+	if preset == "fly" {
+		return "fly"
+	}
+	return "secret"
+}
+
+// storedCredentialByID finds id in the proxy's credential snapshot.
+func (p *Proxy) storedCredentialByID(id string) (store.Credential, bool) {
+	if p.cfg.Credentials == nil {
+		return store.Credential{}, false
+	}
+	for _, c := range p.cfg.Credentials.Credentials() {
+		if c.ID == id {
+			return c, true
+		}
+	}
+	return store.Credential{}, false
+}
+
+// checkPresetNames checks what a preset's offer names beside the preset's
+// own members: placeholder names alone, by presets.CheckEnv.
+func checkPresetNames(c customFields) string {
+	if len(c.Hosts)+len(c.Deny)+len(c.Inject) > 0 {
+		return "only a custom offer names hosts, deny rules and injections; a preset's come with it"
+	}
+	if len(c.Env) > 0 {
+		if err := presets.CheckEnv(c.Env); err != nil {
+			return err.Error()
+		}
+	}
+	return ""
+}
+
+// offer is the keybox offer a Custom offer's fields make, for the check.
+func (c customFields) offer(allow []allowlist.Rule) keybox.Offer {
+	return keybox.Offer{Preset: presets.Custom, Hosts: c.Hosts, Allow: allow, Deny: c.Deny, Inject: c.Inject, Env: c.Env}
+}
+
+var (
+	agentIDShape = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	regionShape  = regexp.MustCompile(sigv4.RegionPattern)
+)
+
+// maxOfferAgents bounds an offer's for and regions.
+const maxOfferAgents = 16
+
+// noPreset is the refusal of an unknown preset; it names every preset, never
+// the name sent.
+func noPreset() intakeRefusal {
+	var names []string
+	for _, p := range presets.All() {
+		names = append(names, p.Name)
+	}
+	return intakeRefusal{http.StatusBadRequest, "bad_request", "no such preset. Presets: " + strings.Join(names, ", ")}
+}
+
+// checkOffer checks an offer's proposals against its preset: agent ids,
+// regions only for the preset aws, which needs at least one, and the preset
+// gcp, whose regions are Vertex AI locations, a label and a
+// folder by the store's rules, allow rules on the preset's hosts and deny
+// rules to drop that are the preset's. It returns the sorted, unique for and
+// regions.
+func checkOffer(in offerBody, p presets.Preset) ([]string, []string, string) {
+	if err := store.ValidateLabel(in.Label); err != nil {
+		return nil, nil, "label: " + err.Error()
+	}
+	if err := store.ValidateFolder(in.Folder); err != nil {
+		return nil, nil, "folder: " + err.Error()
+	}
+	if len(in.For) > maxOfferAgents || len(in.Regions) > maxOfferAgents {
+		return nil, nil, "for and regions hold at most 16 each"
+	}
+	forAgents := make([]string, 0, len(in.For))
+	for _, a := range in.For {
+		lower := strings.ToLower(a)
+		if !agentIDShape.MatchString(lower) {
+			return nil, nil, "for holds a machine name outside the machine name rule"
+		}
+		forAgents = append(forAgents, lower)
+	}
+	templated := len(p.HostParams) > 0
+	param := p.OfferParam()
+	shape := regionShape
+	if templated {
+		shape = regexp.MustCompile(p.HostParams[param])
+	}
+	for _, r := range in.Regions {
+		if !shape.MatchString(r) {
+			if param == presets.LocationParam {
+				return nil, nil, "regions holds a value that is not a Google Cloud location, such as us-central1"
+			}
+			return nil, nil, "regions holds a value that is not an AWS region, such as us-east-1"
+		}
+	}
+	switch {
+	// The preset gcp names Vertex AI's global host whatever the locations.
+	case templated && len(in.Regions) == 0 && param == presets.RegionParam:
+		return nil, nil, "the preset " + p.Name + " needs at least one region: pass --region"
+	case !templated && len(in.Regions) > 0:
+		return nil, nil, "only the presets aws and gcp take regions"
+	}
+	filled := p.ForRegions(in.Regions)
+	hosts := filled.Hosts()
+	if err := allowlist.ValidateRules(in.Allow); err != nil {
+		return nil, nil, "allow: " + err.Error()
+	}
+	for _, r := range in.Allow {
+		if h, err := allowlist.CanonicalHost(r.Host); err != nil || !slices.Contains(hosts, h) {
+			return nil, nil, "allow: an offer's allow rule names a host of its preset only"
+		}
+	}
+	for _, r := range in.DropDeny {
+		if !slices.ContainsFunc(filled.Deny, func(d allowlist.Rule) bool { return sameRule(d, r) }) {
+			return nil, nil, "drop_deny: each rule must be one of the preset's deny rules, as GET /v1/presets serves it"
+		}
+	}
+	return sortedUnique(forAgents), sortedUnique(in.Regions), ""
+}
+
+// checkCustomOffer checks what a Custom offer shares with a preset's: a
+// label, a folder and agent ids, and no regions or deny rules to drop. The
+// Keys backend checks its hosts, rules, injections and names. It returns the
+// sorted, unique for.
+func checkCustomOffer(in offerBody) ([]string, string) {
+	if len(in.Regions) > 0 || len(in.DropDeny) > 0 {
+		return nil, "a custom offer takes no regions and drops no preset deny rule: write its rules with allow and deny"
+	}
+	agents, _, problem := checkOffer(offerBody{Label: in.Label, Folder: in.Folder, For: in.For}, presets.Preset{})
+	return agents, problem
+}
+
+// sameRule reports whether a and b are one rule, its methods in any order.
+func sameRule(a, b allowlist.Rule) bool {
+	return a.Host == b.Host && a.Path == b.Path && slices.Equal(slices.Sorted(slices.Values(a.Methods)), slices.Sorted(slices.Values(b.Methods)))
+}
+
+func sortedUnique(s []string) []string {
+	return slices.Compact(slices.Sorted(slices.Values(s)))
+}
+
+// serveKeys serves one key route on the agent host. It needs the capability
+// token and the unlocked vault serveRequest already checked (proxy D58), and
+// forwards nothing.
+func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok store.Token, l requestLog) bool {
+	refuse := func(r intakeRefusal, detail string) bool {
+		reason := r.message
+		if detail != "" {
+			reason += " (" + detail + ")"
+		}
+		p.logRequest(l, "keys", r.status, reason)
+		msg := r.message
+		if detail != "" {
+			msg += ": " + detail
+		}
+		writeIntakeJSON(bw, req, r.status, map[string]string{"error": r.code, "message": "scro: " + msg}, true)
+		return false
+	}
+	if strings.Contains(req.RequestURI, "?") {
+		return refuse(keysQuery, "")
+	}
+	route := keyRoutes[req.RequestURI]
+	if req.Method != route.method {
+		return refuse(keysMethod, "")
+	}
+	if p.cfg.Keys == nil && req.RequestURI != tokenPath {
+		return refuse(keysNone, "")
+	}
+	var body []byte
+	if route.limit > 0 {
+		var err error
+		body, err = p.readIntakeBody(bw, req, route.limit)
+		defer clear(body)
+		if errors.Is(err, errIntakeTooLarge) {
+			return refuse(keysTooLarge, "")
+		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return p.reject(bw, req, s, refBodyStalled, "", &l)
+		}
+		if err != nil {
+			return refuse(keysBadBody, "unreadable body")
+		}
+		// The token may have ended while the body arrived.
+		if tok, err = p.verifiedToken(s); err != nil {
+			return p.refuseToken(bw, req, s, err, l)
+		}
+	}
+	keep := !req.Close && req.ProtoAtLeast(1, 1)
+	answer := func(status int, v any) bool {
+		p.logRequest(l, "keys", status, "")
+		return writeIntakeJSON(bw, req, status, v, !keep) == nil && keep
+	}
+	fail := func(err error) bool {
+		switch {
+		case errors.Is(err, keybox.ErrLocked), errors.Is(err, vault.ErrLocked):
+			if req.RequestURI == releasesPath {
+				return refuse(intakeRefusal{http.StatusConflict, "vault_locked", "the vault is locked, so nothing attaches now, but the token still lists its credentials. Run this again once the person unlocks it"}, "")
+			}
+			return refuse(keysLocked, "")
+		case errors.Is(err, keybox.ErrOfferExists):
+			return refuse(keysOfferTaken, "")
+		case errors.Is(err, keybox.ErrOffersFull):
+			return refuse(keysFull, "")
+		case errors.Is(err, keybox.ErrNoOffer):
+			return refuse(keysNoOffer, "")
+		}
+		if r, ok := requestFail(err); ok {
+			return refuse(r, "")
+		}
+		p.log.Error("key route failed", "path", req.RequestURI, "err", err)
+		return refuse(keysInternal, "")
+	}
+	sender := keybox.Sender{AgentID: tok.CanonicalAgentID(), TokenID: tok.ID, TokenLabel: tok.Label, AgentAddr: s.agentAddr()}
+	switch req.RequestURI {
+	case sealKeyPath:
+		k, err := p.cfg.Keys.SealKey()
+		if err != nil {
+			return fail(err)
+		}
+		pq, err := p.cfg.Keys.SealKeyPQ()
+		if err != nil {
+			return fail(err)
+		}
+		reply := map[string]webauthn.Base64URL{"seal_key": k}
+		if len(pq) > 0 {
+			reply["seal_key_mlkem768_x25519"] = pq
+		}
+		return answer(http.StatusOK, reply)
+	case setupLinesPath:
+		tokCreds := presets.TokenCredentials(tok, p.cfg.Credentials.Credentials())
+		caHash := p.cfg.CAHash
+		if p.cfg.CAHashFunc != nil {
+			caHash = p.cfg.CAHashFunc()
+		}
+		lines := presets.RefreshSetupLines(tokCreds, caHash, NoProxy())
+		credsView := make([]setupCredentialView, 0, len(tokCreds))
+		for _, c := range tokCreds {
+			credsView = append(credsView, setupCredentialView{ID: c.ID, Preset: presets.PresetOf(c), Label: c.Label, Env: nonNil(c.Env)})
+		}
+		return answer(http.StatusOK, struct {
+			Lines       []string              `json:"lines"`
+			Credentials []setupCredentialView `json:"credentials"`
+		}{lines, credsView})
+	case tokenPath:
+		return answer(http.StatusOK, p.tokenReply(tok))
+	case agentsPath:
+		var agents []string
+		if p.cfg.Agents != nil {
+			agents = p.cfg.Agents()
+		}
+		return answer(http.StatusOK, struct {
+			Agents      []string `json:"agents"`
+			VaultOrigin string   `json:"vault_origin,omitempty"`
+		}{nonNil(agents), p.cfg.VaultOrigin})
+	case releasesPath:
+		return p.serveRelease(body, tok, sender, answer, refuse, fail)
+	case offersPath:
+		var rep replaceOfferBody
+		if err := intake.DecodeStrict(body, &rep); err == nil {
+			defer clear(rep.Ciphertext)
+			if rep.Replaces == "" {
+				return refuse(keysBadBody, "replaces must name a stored credential id")
+			}
+			if len(rep.OfferID) != keybox.IDSize || vault.CheckSealed(rep.Enc, rep.Ciphertext) != nil {
+				return refuse(keysBadOffer, "")
+			}
+			stored, ok := p.storedCredentialByID(rep.Replaces)
+			if !ok {
+				return refuse(intakeRefusal{http.StatusNotFound, "not_found", "no stored credential with id " + rep.Replaces}, "")
+			}
+			wantPreset := presets.PresetOf(stored)
+			if wantPreset == "" {
+				wantPreset = presets.Custom
+			}
+			if rep.Preset != wantPreset {
+				return refuse(keysBadBody, "replaces preset must match the stored credential's preset ("+wantPreset+")")
+			}
+			switch {
+			case (rep.GoogleRoot != nil) != (stored.Gate == gcp.Gate):
+				return refuse(keysBadBody, "an offer of the preset gcp names its google_root, and only it does")
+			case rep.GoogleRoot != nil:
+				if err := rep.GoogleRoot.Check(); err != nil {
+					return refuse(keysBadBody, err.Error())
+				}
+			}
+			o, err := p.cfg.Keys.Send(keybox.Offer{
+				ID: rep.OfferID, Preset: rep.Preset, Replaces: stored.ID, GoogleRoot: rep.GoogleRoot,
+				Enc: rep.Enc, Ciphertext: rep.Ciphertext, SealedSHA256: vault.SealedSHA256(rep.Enc, rep.Ciphertext), Sender: sender,
+			}, vault.OfferCode)
+			if err != nil {
+				return fail(err)
+			}
+			return answer(http.StatusCreated, struct {
+				OfferID   webauthn.Base64URL `json:"offer_id"`
+				Code      string             `json:"code"`
+				For       []string           `json:"for"`
+				ExpiresAt time.Time          `json:"expires_at"`
+				Answers   *answersView       `json:"answers"`
+			}{o.ID, o.Code, nonNil(o.For), o.ExpiresAt, p.answersOf(o)})
+		}
+		var in offerBody
+		if err := intake.DecodeStrict(body, &in); err != nil {
+			return refuse(keysBadBody, "")
+		}
+		defer clear(in.Ciphertext)
+		if len(in.OfferID) != keybox.IDSize || vault.CheckSealed(in.Enc, in.Ciphertext) != nil {
+			return refuse(keysBadOffer, "")
+		}
+		var agents, regions []string
+		var problem string
+		switch {
+		case in.Preset == presets.Custom:
+			agents, problem = checkCustomOffer(in)
+			if in.GoogleRoot != nil {
+				problem = "only an offer of the preset gcp names a google_root"
+			}
+			if problem == "" {
+				if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offer(in.Allow)); err != nil {
+					return refuse(keysBadCustom, err.Error())
+				}
+			}
+		default:
+			preset, ok := presets.Named(in.Preset)
+			if !ok {
+				return refuse(noPreset(), "")
+			}
+			agents, regions, problem = checkOffer(in, preset)
+			if names := checkPresetNames(in.customFields); names != "" {
+				problem = names
+			}
+			switch {
+			case problem != "":
+			case (in.GoogleRoot != nil) != (preset.Gate == gcp.Gate):
+				problem = "an offer of the preset gcp names its google_root, and only it does"
+			case in.GoogleRoot != nil:
+				if err := in.GoogleRoot.Check(); err != nil {
+					problem = err.Error()
+				}
+			}
+		}
+		if problem != "" {
+			return refuse(keysBadBody, problem)
+		}
+		o, err := p.cfg.Keys.Send(keybox.Offer{
+			ID: in.OfferID, Preset: in.Preset, Label: in.Label, Folder: in.Folder, For: agents, Regions: regions,
+			Allow: in.Allow, DropDeny: in.DropDeny, Hosts: in.Hosts, Deny: in.Deny, Inject: in.Inject, Env: in.Env, GoogleRoot: in.GoogleRoot,
+			Enc: in.Enc, Ciphertext: in.Ciphertext, SealedSHA256: vault.SealedSHA256(in.Enc, in.Ciphertext), Sender: sender,
+		}, vault.OfferCode)
+		if err != nil {
+			return fail(err)
+		}
+		return answer(http.StatusCreated, struct {
+			OfferID   webauthn.Base64URL `json:"offer_id"`
+			Code      string             `json:"code"`
+			For       []string           `json:"for"`
+			ExpiresAt time.Time          `json:"expires_at"`
+			Answers   *answersView       `json:"answers"`
+		}{o.ID, o.Code, nonNil(o.For), o.ExpiresAt, p.answersOf(o)})
+	case offerCheckPath:
+		var rep replaceCheckBody
+		if err := intake.DecodeStrict(body, &rep); err == nil {
+			if rep.Replace == "" {
+				return refuse(keysBadBody, "replace must name a stored credential id")
+			}
+			stored, ok := p.storedCredentialByID(rep.Replace)
+			if !ok {
+				return refuse(intakeRefusal{http.StatusNotFound, "not_found", "no stored credential with id " + rep.Replace}, "")
+			}
+			preset := presets.PresetOf(stored)
+			if preset == "" {
+				preset = presets.Custom
+			}
+			return answer(http.StatusOK, struct {
+				ID         string `json:"id"`
+				Preset     string `json:"preset"`
+				Label      string `json:"label"`
+				SecretKind string `json:"secret_kind"`
+			}{stored.ID, preset, stored.Label, secretKindOf(stored, preset)})
+		}
+		var in offerCheckBody
+		if err := intake.DecodeStrict(body, &in); err != nil {
+			return refuse(keysBadBody, "")
+		}
+		forAgents := make([]string, 0, len(in.For))
+		for _, a := range in.For {
+			lower := strings.ToLower(a)
+			if !agentIDShape.MatchString(lower) {
+				return refuse(keysBadBody, "for holds a machine name outside the machine name rule")
+			}
+			forAgents = append(forAgents, lower)
+		}
+		forAgents = sortedUnique(forAgents)
+		if in.Preset != "" && in.Preset != presets.Custom {
+			if _, ok := presets.Named(in.Preset); !ok {
+				return refuse(noPreset(), "")
+			}
+			if problem := checkPresetNames(in.customFields); problem != "" {
+				return refuse(keysBadNames, problem)
+			}
+			if code, credID, msg := p.cfg.Keys.CheckOfferOverlap(in.Preset, in.Env, forAgents); code != "" {
+				p.logRequest(l, "keys", http.StatusConflict, msg)
+				writeIntakeJSON(bw, req, http.StatusConflict, map[string]string{"error": code, "message": "scro: " + msg, "credential_id": credID}, true)
+				return false
+			}
+			return answer(http.StatusOK, struct{}{})
+		}
+		if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offer(in.Allow)); err != nil {
+			return refuse(keysBadCustom, err.Error())
+		}
+		if code, credID, msg := p.cfg.Keys.CheckOfferOverlap(presets.Custom, in.Env, forAgents); code != "" {
+			p.logRequest(l, "keys", http.StatusConflict, msg)
+			writeIntakeJSON(bw, req, http.StatusConflict, map[string]string{"error": code, "message": "scro: " + msg, "credential_id": credID}, true)
+			return false
+		}
+		return answer(http.StatusOK, struct{}{})
+	case offerResultPath:
+		var in struct {
+			OfferID webauthn.Base64URL `json:"offer_id"`
+		}
+		if err := intake.DecodeStrict(body, &in); err != nil {
+			return refuse(keysBadBody, "")
+		}
+		o, err := p.cfg.Keys.Result(in.OfferID, tok.ID)
+		if err != nil {
+			return fail(err)
+		}
+		v := offerResultView{State: o.State.String(), Agents: []string{}, Env: []string{}}
+		if o.Result != nil {
+			v.CredentialID, v.Agents, v.Env = o.Result.CredentialID, nonNil(o.Result.Agents), nonNil(o.Result.Env)
+		}
+		return answer(http.StatusOK, v)
+	default:
+		return p.serveRequests(req.RequestURI, body, tok, sender, answer, refuse, fail)
+	}
+}
+
+type setupCredentialView struct {
+	ID     string   `json:"id"`
+	Preset string   `json:"preset"`
+	Label  string   `json:"label"`
+	Env    []string `json:"env"`
+}
+
+type offerResultView struct {
+	State        string   `json:"state"`
+	CredentialID string   `json:"credential_id"`
+	Agents       []string `json:"agents"`
+	Env          []string `json:"env"`
+}
+
+type tokenReplyBody struct {
+	Token       tokenInfo         `json:"token"`
+	Credentials []tokenCredential `json:"credentials"`
+}
+
+type tokenInfo struct {
+	ID        string     `json:"id"`
+	AgentID   string     `json:"agent_id"`
+	Label     string     `json:"label"`
+	ExpiresAt time.Time  `json:"expires_at"`
+	BoundAt   *time.Time `json:"bound_at"`
+}
+
+type tokenUpstream struct {
+	LastStatus int        `json:"last_status"`
+	LastAt     time.Time  `json:"last_at"`
+	Last401At  *time.Time `json:"last_401_at"`
+}
+
+type tokenCredential struct {
+	ID          string         `json:"id"`
+	Status      string         `json:"status"`
+	Preset      string         `json:"preset,omitempty"`
+	Gate        string         `json:"gate,omitempty"`
+	Group       string         `json:"group,omitempty"`
+	Label       string         `json:"label,omitempty"`
+	Env         []string       `json:"env,omitempty"`
+	Placeholder string         `json:"placeholder,omitempty"`
+	Hosts       []string       `json:"hosts,omitempty"`
+	UpdatedAt   *time.Time     `json:"updated_at,omitempty"`
+	Upstream    *tokenUpstream `json:"upstream,omitempty"`
+}
+
+// tokenReply builds GET /v1/token for tok alone.
+// Never includes secrets, ciphertext, MACs, stamps, injections, allow paths,
+// deny rules, or any other token.
+func (p *Proxy) tokenReply(tok store.Token) tokenReplyBody {
+	var boundAt *time.Time
+	if !tok.BoundAt.IsZero() {
+		t := tok.BoundAt.UTC()
+		boundAt = &t
+	}
+	stored := map[string]store.Credential{}
+	for _, c := range p.cfg.Credentials.Credentials() {
+		stored[c.ID] = c
+	}
+	creds := make([]tokenCredential, 0, len(tok.Credentials))
+	for _, id := range tok.Credentials {
+		c, ok := stored[id]
+		if !ok {
+			creds = append(creds, tokenCredential{ID: id, Status: "deleted"})
+			continue
+		}
+		preset := ""
+		if named := presets.Naming(c.Allow, c.Inject); len(named) > 0 {
+			preset = named[0].Name
+		}
+		var hosts []string
+		for _, r := range c.Allow {
+			hosts = append(hosts, r.Host)
+		}
+		hosts = sortedUnique(hosts)
+		var updatedAt *time.Time
+		if !c.UpdatedAt.IsZero() {
+			t := c.UpdatedAt.UTC()
+			updatedAt = &t
+		}
+		creds = append(creds, tokenCredential{
+			ID:          c.ID,
+			Status:      "stored",
+			Preset:      preset,
+			Gate:        c.Gate,
+			Group:       c.Group,
+			Label:       c.Label,
+			Env:         slices.Clone(c.Env),
+			Placeholder: presets.PlaceholderOf(c),
+			Hosts:       hosts,
+			UpdatedAt:   updatedAt,
+			Upstream:    p.upstreamFor(c.ID, c.Stamp()),
+		})
+	}
+	return tokenReplyBody{
+		Token: tokenInfo{
+			ID:        tok.ID,
+			AgentID:   tok.CanonicalAgentID(),
+			Label:     tok.Label,
+			ExpiresAt: tok.ExpiresAt.UTC(),
+			BoundAt:   boundAt,
+		},
+		Credentials: creds,
+	}
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}

@@ -1,0 +1,6 @@
+{
+  "command": "scro",
+  "npm": "@scro/cli",
+  "pypi": "scro",
+  "mcp": "io.github.dsfaccini/scro"
+}

@@ -1,0 +1,1190 @@
+/**
+ * The built web app in headless Chromium at phone size (390×844). Every tap
+ * hands off to the vault page, whose half the test plays (`app.ts`). `bun run browser` builds the
+ * app and runs this file; agent_docs/browser.md explains the browser.
+ */
+import type { ChildProcess } from "node:child_process"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { type Browser, chromium, type Locator, type Page } from "playwright-core"
+import { afterAll, assert, beforeAll, describe, inject, it } from "vitest"
+import { Result, Schema } from "effect"
+import { buildIntent, canonicalJson, defaultPolicy, evaluate, type Intent, intentSummary } from "@scro/core/github"
+import type { ApprovalDetail } from "../src/lib/approval-api"
+import { approvalOptions } from "../src/server/github/approval-options"
+import { githubPresenter } from "../src/server/github/present"
+import { observeBrowserFailure } from "./failure-artifacts.mjs"
+import {
+  checkActiveFocusNotObscured,
+  checkInputFontSizes,
+  checkNoHorizontalOverflow,
+  checkNoNestedInteractive,
+  checkTouchTargets,
+  type TouchTargetWaiver,
+} from "../../../../scripts/browser-a11y-checks.mjs"
+import {
+  agentCall,
+  authorizeCall,
+  awsAsk,
+  mapAwsCredential,
+  awsAuthorizeCall,
+  closeSheet,
+  freePort,
+  openSheet,
+  holdAuthorize,
+  signIn,
+  startServer,
+  stopServer,
+  recordFlowMoves,
+  vaultOrigin,
+  type VaultPlayer,
+} from "./app"
+
+const phone = { width: 390, height: 844 }
+
+/** How far above the phone's bottom edge Approve must end: room for a font wider than the one that runs the test (C292). */
+const firstScreenMargin = 32
+
+const githubPolicy = defaultPolicy(["acme"])
+const githubApproval = (id: string, intent: Intent): ApprovalDetail => ({
+  id, gate: "github", agentId: intent.agentId, status: "pending", createdAt: Date.now(), waiting: true,
+  deniedUntil: null, denyReason: null, expiredBy: null, blockedUntil: null,
+  intent: Result.getOrThrow(canonicalJson(intent)), summary: intentSummary(intent), view: githubPresenter.approval(intent),
+  grantAction: null, grantCap: null, grantWidths: [], noGrant: null, options: approvalOptions(githubPolicy, intent),
+  grant: null, settledBy: null, agentPending: [], group: [], repeatOf: null, askContext: null, next: null,
+  afterDecision: "next", firstTime: { repos: [], agent: false }, sameAddressAsAgent: "no", previous: null, vaultUrl: vaultOrigin,
+})
+
+/** Narrow documented phone touch-target waivers; unused waivers fail the run so waivers never go stale. */
+const phoneTouchWaivers: ReadonlyArray<TouchTargetWaiver> = [
+  { selector: ".approval-question .choice", reason: "C292 first-screen Approve budget on /approvals/$id" },
+  { selector: ".option-detail .chips .btn, .option-detail .chips input", reason: "C292 first-screen duration/width/reach chips, and Other's field in its chip, on /approvals/$id" },
+  { selector: "p a[href], li a[href]:not(.list-row):not(.card-link), .decided-line a[href]", reason: "WCAG 2.5.8 inline sentence links" },
+]
+
+describe("phone layout", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "scro-browser-"))
+  const held = new AbortController()
+  const errors: Array<string> = []
+  const usedWaivers = new Set<string>()
+  let server: ChildProcess | undefined
+  let browser: Browser | undefined
+  let page: Page
+  let origin = ""
+  let vault: VaultPlayer
+
+  beforeAll(async () => {
+    const port = await freePort()
+    origin = `http://localhost:${port}`
+    const started = await startServer(port, join(scratch, "scro.db"))
+    server = started.server
+    vault = started.vault
+    browser = await chromium.launch()
+    const context = await browser.newContext({ viewport: phone, isMobile: true, hasTouch: true })
+    await recordFlowMoves(context, inject("flowMoves"))
+    page = await context.newPage()
+    page.on("pageerror", (error) => errors.push(error.message))
+    page.on("console", (m) => /Content Security Policy|Refused to|ui flow /i.test(m.text()) && errors.push(m.text()))
+    // A saved return path wins over onboarding, which a sign-in lands on while no policy version is signed.
+    assert.strictEqual(await signIn(page, origin, vault, "/approvals"), "/approvals")
+    await page.goto(`${origin}/onboarding`)
+  })
+
+  afterAll(async () => {
+    held.abort()
+    await browser?.close()
+    if (server !== undefined) await stopServer(server)
+    rmSync(scratch, { recursive: true, force: true })
+  })
+
+  it("persona-03 §9: onboarding numbers its steps once, 1 to 4, and asks for no backup passkey before an approval (F2)", async () => {
+    await page.getByRole("heading", { name: "Step 4: The defaults you're adopting" }).waitFor()
+    assert.deepStrictEqual(await page.locator(".step-number").allInnerTexts(), ["1", "2", "3", "4"])
+    assert.strictEqual(await page.getByRole("link", { name: "Add a passkey on the vault page" }).count(), 0)
+    await fitsWidth("onboarding")
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("C130: a hint opens on a tap within the phone's width, and the next tap or a tap outside closes it", async () => {
+    const hint = page.getByRole("button", { name: "What listing an owner does" })
+    const text = page.locator(".hint-body", { hasText: "On any other owner's repo" })
+    await hint.tap()
+    await text.waitFor()
+    assert.strictEqual(await hint.getAttribute("aria-expanded"), "true")
+    const box = await text.boundingBox()
+    assert.isNotNull(box)
+    assert.isAtLeast(box?.x ?? -1, 0)
+    assert.isAtMost((box?.x ?? Infinity) + (box?.width ?? 0), phone.width)
+    await fitsWidth("an open hint")
+    await hint.tap()
+    await text.waitFor({ state: "hidden" })
+    await hint.tap()
+    await text.waitFor()
+    await page.getByRole("heading", { name: "Step 3: What scro cannot see" }).tap()
+    await text.waitFor({ state: "hidden" })
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("persona-03 §8: Approve on a first-time bot.invoke is on the phone's first screen", async () => {
+    await page.getByLabel("GitHub users or orgs").fill("acme")
+    // B6: one owner and the one id scro knows, the proxy process's one GitHub credential, prefill it.
+    await page.waitForFunction(
+      () => document.querySelector<HTMLInputElement>("input[list=known-credentials]")?.value === "github-main",
+    )
+    await page.getByText("I read what scro cannot see").click()
+    await page.getByRole("button", { name: "Review the first version" }).click()
+    await page.getByRole("button", { name: "Sign on the vault page" }).click()
+    await vault.complete(page, "/policy")
+    await page.waitForURL(/\/policy/)
+
+    const call = authorizeCall(
+      "laptop-claude",
+      "POST",
+      "https://api.github.com/repos/acme/widgets/issues/9/comments",
+      JSON.stringify({ body: "@claude please review the flaky test fix, focus on the retry loop" }),
+    )
+    holdAuthorize(origin, call, held.signal)
+
+    await page.goto(`${origin}/approvals`)
+    await page.locator("a[href^='/approvals/apr_']").first().click()
+    await page.getByText("A first time. Read this one closely.").waitFor()
+    await page.getByRole("heading", { name: /bot\.invoke/ }).waitFor()
+    await onFirstScreen(page.getByRole("button", { name: "Review and approve", exact: true }), "a GitHub approval")
+    await fitsWidth("a GitHub approval")
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("approval-options §6.2: with a grant picked, its choices open in place and Approve stays on the first screen", async () => {
+    const call = authorizeCall("laptop-claude", "POST", "https://api.github.com/repos/acme/widgets/labels", JSON.stringify({ name: "triage", color: "ff0000" }))
+    holdAuthorize(origin, call, held.signal)
+    await page.goto(`${origin}/approvals`)
+    await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
+    const question = page.getByRole("group", { name: "Allow" })
+    await question.getByRole("radio").nth(1).check()
+    await onFirstScreen(page.getByRole("button", { name: /^Review: allow until / }), "an approval with a grant picked")
+    await fitsWidth("an approval with a grant picked")
+    await checkTargets("an approval with a grant picked")
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("shows PR warnings before the phone decision and supports keyboard disclosure of the exact commit", async () => {
+    const repo = "acme/widgets"
+    const headSha = "a134ef9c803b7827c247b9f75d94de707c29eada"
+    const diff = `https://github.com/${repo}/compare/${"b".repeat(40)}...${headSha}`
+    const url = `https://api.github.com/repos/${repo}/pulls/12/merge`
+    const agentId = "build-runner"
+    const path = ".github/workflows/release.yml"
+    const intentFor = (sensitive: boolean) => buildIntent({
+      agentId,
+      request: { method: "PUT", url, sentUrl: url, bodyHmac: "0".repeat(64), bodyTruncated: false },
+      decision: evaluate(githubPolicy, { agentId, actions: [
+        { action: "pr.merge", targets: { repo, pr: 12, base: "main", headSha, headRepo: repo, sensitive }, unresolved: [] },
+      ] }),
+      facts: [
+        { key: `pr:${repo}#12:head`, label: "PR #12 head commit", value: headSha, code: true },
+        { key: `pr:${repo}#12:files`, label: "PR #12 files changed", value: "4", code: false },
+        { key: `pr:${repo}#12:lines`, label: "PR #12 lines", value: "+42 −12", code: false },
+        { key: `pr:${repo}#12:sensitive-paths`, label: "PR #12 sensitive paths", value: sensitive ? path : "none", code: sensitive },
+        { key: `pr:${repo}#12:checks`, label: "PR #12 CI at a134ef9", value: "failure", code: false },
+        { key: `pr:${repo}#12:diff`, label: "PR #12 diff at a134ef9", value: diff, code: false },
+      ],
+      agentText: [{ key: `pr:${repo}#12:title`, label: "PR #12 title", text: "Keep retry state across refreshes" }],
+      credential: { id: "github-main", owner: "acme" },
+    })
+    const read = /\/api\/approval\?id=apr_phone_merge/
+    for (const sensitive of [false, true]) {
+      const detail = githubApproval(sensitive ? "apr_phone_merge_sensitive" : "apr_phone_merge", intentFor(sensitive))
+      await page.route(read, (route) => route.fulfill({ json: detail }))
+      try {
+        await page.goto(`${origin}/approvals/${detail.id}`)
+        const approve = page.getByRole("button", { name: "Review and approve", exact: true })
+        await approve.waitFor()
+        if (sensitive) {
+          await page.evaluate(() => document.fonts.ready)
+          const warning = await page.locator(".approval-fact-paths.attention").getByText(path, { exact: true }).boundingBox()
+          const decision = await approve.boundingBox()
+          assert.isBelow((warning?.y ?? Infinity) + (warning?.height ?? 0), decision?.y ?? 0)
+          assert.isAtMost((decision?.y ?? Infinity) + (decision?.height ?? 0), phone.height)
+        } else {
+          await onFirstScreen(approve, "a PR merge with failed checks")
+        }
+        assert.isTrue(await page.getByText("failure", { exact: true }).isVisible())
+        assert.strictEqual(await page.getByRole("link", { name: "Changes at a134ef9 on GitHub" }).getAttribute("href"), diff)
+        const commit = page.locator("summary", { hasText: "PR #12 head commit" })
+        const full = page.getByText(headSha, { exact: true }).first()
+        assert.isFalse(await full.isVisible())
+        await commit.press("Enter")
+        assert.isTrue(await full.isVisible())
+        await fitsWidth("an expanded PR head commit")
+        await commit.press("Space")
+        assert.isFalse(await full.isVisible())
+        assert.deepStrictEqual(errors, [])
+      } finally {
+        await page.unroute(read)
+      }
+    }
+  })
+
+  it("shows a push's sensitive workflow path and pinned diff before the phone decision", async () => {
+    const repo = "acme/widgets"
+    const sha = "a".repeat(40)
+    const base = "b".repeat(40)
+    const key = `push:${repo}:main`
+    const path = ".github/workflows/release.yml"
+    const url = `https://github.com/${repo}.git/git-receive-pack`
+    const agentId = "build-runner"
+    const detail = githubApproval("apr_phone_push", buildIntent({
+      agentId,
+      request: { method: "POST", url, sentUrl: url, bodyHmac: "0".repeat(64), bodyTruncated: false },
+      decision: evaluate(githubPolicy, { agentId, actions: [
+        { action: "git.push", targets: { repo, branch: "main", defaultBranch: "main", sha, sensitive: true, forced: false }, unresolved: [] },
+      ] }),
+      facts: [
+        { key: `${key}:base`, label: "Push to main: main head now", value: base, code: true },
+        { key: `${key}:ahead`, label: "Push to main: commits added", value: "2", code: false },
+        { key: `${key}:behind`, label: "Push to main: commits dropped from main", value: "0", code: false },
+        { key: `${key}:files`, label: "Push to main: files changed", value: "3", code: false },
+        { key: `${key}:sensitive-paths`, label: "Push to main: sensitive paths", value: path, code: true },
+        { key: `${key}:checks`, label: "Push to main: CI at aaaaaaa", value: "success", code: false },
+      ],
+      agentText: [],
+      credential: { id: "github-main", owner: "acme" },
+    }))
+    const read = /\/api\/approval\?id=apr_phone_push$/
+    await page.route(read, (route) => route.fulfill({ json: detail }))
+    try {
+      await page.goto(`${origin}/approvals/${detail.id}`)
+      const approve = page.getByRole("button", { name: "Review and approve", exact: true })
+      await approve.waitFor()
+      await onFirstScreen(approve, "a push with a sensitive workflow path")
+      const warning = await page.locator(".approval-fact-paths.attention").getByText(path, { exact: true }).boundingBox()
+      const decision = await approve.boundingBox()
+      assert.isBelow((warning?.y ?? Infinity) + (warning?.height ?? 0), decision?.y ?? 0)
+      assert.isTrue(await page.getByText("Push to main: CI at aaaaaaa", { exact: true }).isVisible())
+      const link = page.getByRole("link", { name: "Changes up to aaaaaaa on GitHub" })
+      assert.strictEqual(await link.getAttribute("href"), `https://github.com/${repo}/compare/${base}...${sha}`)
+      await fitsWidth("a push with a sensitive workflow path")
+      assert.deepStrictEqual(errors, [])
+    } finally {
+      await page.unroute(read)
+    }
+  })
+
+  it("C-approval-page-return: Other refuses a time over the cap; back from the vault page and after a reload, the page as the person left it", async () => {
+    await page.goto(`${origin}/approvals`)
+    await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
+    const question = page.getByRole("group", { name: "Allow" })
+    await question.getByRole("radio").nth(1).check()
+    const durations = page.getByRole("group", { name: "For" })
+    assert.deepStrictEqual(await durations.getByRole("button").allInnerTexts(), ["15 min", "1 h", "4 h", "8 h", "24 h", "Other"])
+    await durations.getByRole("button", { name: "Other" }).click()
+    const field = page.getByLabel(/^For how many hours/)
+    assert.isTrue(await field.evaluate((element) => element === document.activeElement))
+    /** Other's field sits in the chips' row, in place of its chip, at 390 px. */
+    const onChipsRow = async (what: string) => {
+      const chip = await durations.getByRole("button", { name: "15 min" }).boundingBox()
+      const pill = await page.locator(".other-duration").boundingBox()
+      assert.approximately(pill?.y ?? -1, chip?.y ?? -100, 2, `${what}: Other's field on the chips' row`)
+    }
+    await field.fill("6")
+    await onChipsRow("6 h")
+    const approve = page.locator(".decision-buttons .btn-approve")
+    const sixHours = await approve.innerText()
+    await field.fill("30")
+    await page.getByText("At most 24 h.").waitFor()
+    await onChipsRow("30 h, over the cap")
+    assert.strictEqual(await approve.innerText(), sixHours)
+    assert.isFalse(await approve.isDisabled())
+    await field.fill("23.75")
+    await onChipsRow("23.75 h, five characters")
+    await field.fill("30.25")
+    await page.getByText("At most 24 h.").waitFor()
+    await onChipsRow("30.25 h, five characters over the cap")
+    await field.fill("6")
+    await onFirstScreen(approve, "an approval with Other open")
+    await fitsWidth("an approval with Other open")
+
+    // Back from the vault page without a tap: the page as it was, every control usable, the pick changeable.
+    await openSheet(page, () => approve.click())
+    await closeSheet(page)
+    await page.waitForFunction(() => document.querySelector<HTMLButtonElement>(".decision-buttons .btn-approve")?.disabled === false)
+    assert.strictEqual(await field.inputValue(), "6")
+    assert.strictEqual(await page.locator(".handed-off").count(), 0)
+    await durations.getByRole("button", { name: "1 h" }).click()
+    assert.strictEqual(await field.count(), 0)
+    assert.notStrictEqual(await approve.innerText(), sixHours)
+
+    // A reload of the approval's page keeps the pick; an open from the list starts at This request only (approval-options §6.3).
+    await page.reload()
+    await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", pressed: true }).waitFor()
+    assert.isTrue(await question.getByRole("radio").nth(1).isChecked())
+    // An open from a notification, which a home-screen app can load in this same tab, starts at This request only too, and drops its mark, so a reload after it keeps the pick.
+    const approvalPath = new URL(page.url()).pathname
+    await page.goto(`${origin}${approvalPath}?from=notification`)
+    await page.getByRole("button", { name: "Review and approve", exact: true }).waitFor()
+    assert.notInclude(page.url(), "from=notification")
+    await question.getByRole("radio").nth(1).check()
+    await page.getByRole("group", { name: "For" }).getByRole("button", { name: "8 h" }).click()
+    await page.reload()
+    await page.getByRole("group", { name: "For" }).getByRole("button", { name: "8 h", pressed: true }).waitFor()
+    // Through a sign-in too: the mark rides the return path, and the page after it opens with the normal opening choice, not the 8 h this tab kept.
+    await page.context().clearCookies()
+    await page.goto(`${origin}${approvalPath}?from=notification`)
+    await page.waitForURL((url) => url.pathname === "/login")
+    assert.strictEqual(new URL(page.url()).searchParams.get("next"), `${approvalPath}?from=notification`)
+    assert.strictEqual(await signIn(page, origin, vault, `${approvalPath}?from=notification`), approvalPath)
+    await page.getByRole("button", { name: "Review and approve", exact: true }).waitFor()
+    assert.isTrue(await question.getByRole("radio").first().isChecked())
+    assert.notInclude(page.url(), "from=notification")
+    await page.goto(`${origin}/approvals`)
+    await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
+    await page.getByRole("button", { name: "Review and approve", exact: true }).waitFor()
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("C-approval-page-return: a read that lowers the grant cap shows Other's time again in the new cap's unit", async () => {
+    // The read's durations, rewritten: a 2 h cap counts Other in hours, a 1 h cap in minutes.
+    let durations = [60, 15, 120]
+    const read = /\/api\/approval\?id=/
+    const diagnostics = observeBrowserFailure(page.context(), (request) =>
+      request.method() === "GET" && read.test(request.url()) ? "approval detail" : undefined,
+    )
+    try {
+      await page.route(read, async (route) => {
+        const response = await route.fetch()
+        const source = await response.text()
+        const body = JSON.stringify(JSON.parse(source, (key, value: unknown) => (key === "durations" ? durations : value)))
+        diagnostics.record({ event: "fixture reply", durations, status: response.status() })
+        await route.fulfill({ response, body })
+      })
+      await page.goto(`${origin}/approvals`)
+      await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
+      await page.getByRole("group", { name: "Allow" }).getByRole("radio").nth(1).check()
+      await page.getByRole("group", { name: "For" }).getByRole("button", { name: "Other" }).click()
+      await page.getByLabel(/^For how many hours, at most 2 h/).fill("0.5")
+      durations = [60, 15]
+      diagnostics.record({ event: "dispatch pageshow", durations })
+      await page.evaluate(() => window.dispatchEvent(new Event("pageshow")))
+      const minutes = page.getByLabel(/^For how many minutes, at most 1 h/)
+      await minutes.waitFor()
+      assert.strictEqual(await minutes.inputValue(), "30")
+      assert.strictEqual(await page.locator(".other-unit").innerText(), "min")
+      assert.deepStrictEqual(errors, [])
+    } catch (error) {
+      const root = process.env["SCRO_BROWSER_FAILURE_DIR"]
+      await diagnostics.capture(root === undefined ? undefined : join(root, "grant-cap")).catch((cause: unknown) => {
+        console.error("Couldn’t capture grant-cap browser failure", cause)
+      })
+      throw error
+    } finally {
+      diagnostics.stop()
+      await page.unroute(read)
+    }
+  })
+
+  it("C-approval-page-return: refreshes the cap after a return during the initial approval read", async () => {
+    await page.goto(`${origin}/approvals`)
+    const href = await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().getAttribute("href")
+    if (href === null) return assert.fail("missing pending approval link")
+    const approvalUrl = new URL(href, origin)
+    const approvalId = approvalUrl.pathname.split("/").at(-1)
+    const approvalRead = (url: URL) => url.pathname === "/api/approval" && url.searchParams.get("id") === approvalId
+    await page.goto("about:blank")
+    const initial = Promise.withResolvers<void>()
+    const prepared = Promise.withResolvers<void>()
+    let reads = 0
+    await page.route(approvalRead, async (route) => {
+      const first = ++reads === 1
+      const durations = first ? [60, 15, 120] : [60, 15]
+      const response = await route.fetch()
+      const body = JSON.stringify(JSON.parse(await response.text(), (key, value: unknown) => (key === "durations" ? durations : value)))
+      if (first) {
+        prepared.resolve()
+        await initial.promise
+      }
+      await route.fulfill({ response, body })
+    })
+    try {
+      await page.goto(approvalUrl.href)
+      const bound = AbortSignal.timeout(30_000)
+      bound.addEventListener("abort", () => prepared.reject(bound.reason), { once: true })
+      await prepared.promise
+      await page.locator('[data-flow="approval"][data-state="Loading"]').waitFor()
+      await page.evaluate(() => window.dispatchEvent(new Event("pageshow")))
+      assert.strictEqual(reads, 1)
+      initial.resolve()
+      await page.getByRole("group", { name: "Allow" }).getByRole("radio").nth(1).check()
+      const durations = page.getByRole("group", { name: "For" })
+      await durations.getByRole("button", { name: "1 h", exact: true }).waitFor()
+      await durations.getByRole("button", { name: "2 h", exact: true }).waitFor({ state: "hidden" })
+      assert.isTrue(await durations.getByRole("button", { name: "15 min", exact: true }).isVisible())
+      assert.strictEqual(reads, 2)
+    } finally {
+      initial.resolve()
+      await page.unroute(approvalRead)
+    }
+  })
+
+  for (const returnEvent of ["pageshow", "visibilitychange"]) {
+    it(`C-approval-page-return: queues a ${returnEvent} return during a read and shows the new cap`, async () => {
+      const approvalRead = /\/api\/approval\?id=/
+      const older = Promise.withResolvers<void>()
+      const olderPrepared = Promise.withResolvers<void>()
+      let hold = false
+      let durations = [60, 15, 120]
+      let reads = 0
+      await page.route(approvalRead, async (route) => {
+        reads += 1
+        const held = hold
+        const offered = durations
+        hold = false
+        const response = await route.fetch()
+        const body = JSON.stringify(JSON.parse(await response.text(), (key, value: unknown) => (key === "durations" ? offered : value)))
+        if (held) {
+          olderPrepared.resolve()
+          await older.promise
+        }
+        await route.fulfill({ response, body })
+      })
+      try {
+        await page.goto(`${origin}/approvals`)
+        await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
+        await page.locator('[data-flow="approval"][data-event="Read"]').waitFor()
+        await page.getByRole("group", { name: "Allow" }).getByRole("radio").nth(1).check()
+        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "Other" }).click()
+        await page.getByLabel(/^For how many hours, at most 2 h/).fill("0.5")
+
+        hold = true
+        await page.evaluate(() => window.dispatchEvent(new Event("pageshow")))
+        const bound = AbortSignal.timeout(30_000)
+        bound.addEventListener("abort", () => olderPrepared.reject(bound.reason), { once: true })
+        await olderPrepared.promise
+        const countBeforeReturn = reads
+        durations = [60, 15]
+        if (returnEvent === "visibilitychange") {
+          await page.evaluate(() => {
+            Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" })
+            document.dispatchEvent(new Event("visibilitychange"))
+            window.dispatchEvent(new Event("pageshow"))
+          })
+          assert.strictEqual(reads, countBeforeReturn)
+        }
+        await page.evaluate((event) => {
+          if (event === "visibilitychange") {
+            Reflect.deleteProperty(document, "visibilityState")
+            document.dispatchEvent(new Event(event))
+          } else {
+            window.dispatchEvent(new Event(event))
+            window.dispatchEvent(new Event(event))
+          }
+        }, returnEvent)
+        assert.strictEqual(reads, countBeforeReturn)
+        older.resolve()
+        const minutes = page.getByLabel(/^For how many minutes, at most 1 h/)
+        await minutes.waitFor()
+        assert.strictEqual(await minutes.inputValue(), "30")
+        assert.strictEqual(await page.locator(".other-unit").innerText(), "min")
+        assert.strictEqual(reads, countBeforeReturn + 1)
+      } finally {
+        older.resolve()
+        await page.evaluate(() => { Reflect.deleteProperty(document, "visibilityState") })
+        await page.unroute(approvalRead)
+      }
+    })
+  }
+
+  it("C-approval-page-return: shows a failed refresh until the approval is read again", async () => {
+    const approvalRead = /\/api\/approval\?id=/
+    let failRefresh = false
+    await page.route(approvalRead, async (route) => {
+      if (failRefresh) await route.fulfill({ status: 503, json: { error: "fixture_unavailable" } })
+      else await route.continue()
+    })
+    try {
+      await page.goto(`${origin}/approvals`)
+      await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
+      await page.locator('[data-flow="approval"][data-event="Read"]').waitFor()
+      const approve = page.getByRole("button", { name: "Review and approve", exact: true })
+      await approve.waitFor()
+      failRefresh = true
+      await page.evaluate(() => window.dispatchEvent(new Event("pageshow")))
+      const error = page.getByRole("alert").filter({ hasText: "Couldn’t refresh this approval." })
+      await error.waitFor()
+      assert.isTrue(await approve.isVisible())
+      failRefresh = false
+      await page.evaluate(() => window.dispatchEvent(new Event("pageshow")))
+      await error.waitFor({ state: "hidden" })
+    } finally {
+      await page.unroute(approvalRead)
+    }
+  })
+
+  it("C217, C218: the tapped Review and approve stays put until the page leaves; after the approval, the next request starts with it in one line and Approve on the first screen", async () => {
+    await page.goto(`${origin}/approvals`)
+    await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
+    await page.getByRole("group", { name: "Allow" }).waitFor()
+    const approved = new URL(page.url()).pathname.split("/").at(-1) ?? ""
+    // C218: from the tap until the page leaves, the pressed button keeps its words and its place, disabled, and nothing
+    // else invites a tap; the hand-off shows only once the page is back. `beforeunload`, as the navigation to the vault
+    // page starts, records the page: Playwright waits out a pending navigation before it reads one.
+    const before = await page.evaluate(decision)
+    await page.evaluate(`addEventListener("beforeunload", () => { window.atLeave = (${decision.toString()})() }, { once: true })`)
+    await openSheet(page, () => page.getByRole("button", { name: "Review and approve", exact: true }).click())
+    const atLeave = await page.evaluate(() => Reflect.get(window, "atLeave"))
+    assert.deepStrictEqual(atLeave, { ...before, disabled: true, busy: "true", denyDisabled: true })
+    assert.deepStrictEqual(await page.evaluate(decision), atLeave)
+    await vault.play(`#approval=${approved}`)
+    await closeSheet(page)
+    await page.locator(".decided-line", { hasText: /^Last approved: label\.manage / }).waitFor({ timeout: 10_000 })
+    await page.getByRole("heading", { name: /bot\.invoke/ }).waitFor()
+    assert.strictEqual(new URL(page.url()).searchParams.get("after"), approved)
+    // C292: the next request shows once its own read answers, so nothing above Approve moves after it shows.
+    await onFirstScreen(page.getByRole("button", { name: "Review and approve", exact: true }), "the next request")
+    await fitsWidth("the next request")
+
+    // C282: a deny takes a second tap below the buttons; a double tap where Deny was lands on Cancel. Before the tap
+    // nothing of it is on the page, and its question never moves Approve.
+    assert.strictEqual(await page.locator(".decision .confirm").count(), 0)
+    const approveBefore = await page.getByRole("button", { name: "Review and approve", exact: true }).boundingBox()
+    const denyBox = await page.getByRole("button", { name: "Deny", exact: true }).boundingBox()
+    if (denyBox === null) return assert.fail("no Deny")
+    const spot = { x: denyBox.x + denyBox.width / 2, y: denyBox.y + denyBox.height - 2 }
+    await page.touchscreen.tap(spot.x, spot.y)
+    await page.touchscreen.tap(spot.x, spot.y)
+    await page.getByRole("button", { name: "Deny", exact: true }).waitFor()
+    assert.strictEqual(await page.getByRole("group", { name: "Deny this request?" }).count(), 0)
+    await page.touchscreen.tap(spot.x, spot.y)
+    const confirmDeny = page.getByRole("group", { name: "Deny this request?" }).getByRole("button", { name: "Deny" })
+    assert.isAbove((await confirmDeny.boundingBox())?.y ?? 0, denyBox.y + denyBox.height)
+    assert.isFalse(await page.getByRole("button", { name: "Review and approve", exact: true }).isDisabled())
+    assert.deepStrictEqual(await page.getByRole("button", { name: "Review and approve", exact: true }).boundingBox(), approveBefore)
+    await fitsWidth("Deny's second tap")
+
+    // The last one decided: Now says nothing waits.
+    await confirmDeny.click()
+    await page.getByText("Nothing is waiting for you.").waitFor()
+    await page.locator(".decided-line", { hasText: /^Last denied: bot\.invoke / }).waitFor()
+    await fitsWidth("the list after the last decision")
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("reads the decided outcome after a deny commits with a pending reply held", async () => {
+    const call = authorizeCall("laptop-claude", "POST", "https://api.github.com/repos/acme/widgets/labels", JSON.stringify({ name: "concurrent-deny", color: "ff0000" }))
+    holdAuthorize(origin, call, held.signal)
+    await page.goto(`${origin}/approvals`)
+    await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
+    await page.locator('[data-flow="approval"][data-event="Read"]').waitFor()
+
+    const approvalPath = new URL(page.url()).pathname
+    const approvalId = approvalPath.split("/").at(-1)
+    const approvalRead = (url: URL) => url.pathname === "/api/approval" && url.searchParams.get("id") === approvalId
+    const older = Promise.withResolvers<void>()
+    const prepared = Promise.withResolvers<string>()
+    let reads = 0
+    await page.route(approvalRead, async (route) => {
+      if (new URL(route.request().frame().url()).pathname !== approvalPath) {
+        await route.continue()
+        return
+      }
+      const first = ++reads === 1
+      const response = await route.fetch()
+      const body = await response.text()
+      if (first) {
+        prepared.resolve(body)
+        await older.promise
+      }
+      await route.fulfill({ response, body })
+    })
+    try {
+      await page.evaluate(() => window.dispatchEvent(new Event("pageshow")))
+      const bound = AbortSignal.timeout(30_000)
+      bound.addEventListener("abort", () => prepared.reject(bound.reason), { once: true })
+      const old: unknown = JSON.parse(await prepared.promise)
+      assert.isTrue(old !== null && typeof old === "object" && "status" in old && old.status === "pending")
+      await page.getByRole("button", { name: "Deny", exact: true }).click()
+      const confirm = page.getByRole("group", { name: "Deny this request?" }).getByRole("button", { name: "Deny" })
+      await page.evaluate(() => {
+        const fetchFromPage = window.fetch
+        Reflect.set(window, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+          const response = await fetchFromPage(input, init)
+          if (input !== "/api/approvals/deny") return response
+          window.fetch = fetchFromPage
+          const json = response.json.bind(response)
+          response.json = async () => {
+            const body: unknown = await json()
+            // The next task runs after the approval's POST fulfillment handlers.
+            window.setTimeout(() => { document.documentElement.dataset["denyReplyRead"] = "true" }, 0)
+            return body
+          }
+          return response
+        })
+      })
+      const denied = page.waitForResponse((response) =>
+        response.request().method() === "POST" && new URL(response.url()).pathname === "/api/approvals/deny",
+      )
+      await confirm.click()
+      assert.isTrue((await denied).ok())
+      await page.waitForFunction(() => document.documentElement.dataset["denyReplyRead"] === "true")
+      await page.locator('[data-flow="approval"][data-state="Denying"]').waitFor()
+      assert.strictEqual(reads, 1)
+      older.resolve()
+      await page.locator(".decided-line", { hasText: /^Last denied: label\.manage / }).waitFor()
+      assert.strictEqual(reads, 2)
+    } finally {
+      older.resolve()
+      await page.unroute(approvalRead)
+    }
+  })
+
+  it("C36: a rule's loophole warning wraps within the phone's width", async () => {
+    await page.goto(`${origin}/policy`)
+    // F15: the categories fold; a filter opens the ones it matches.
+    await page.locator(".policy-filter input").fill("push")
+    const warning = page.locator(".loophole").first()
+    await warning.waitFor()
+    assert.include(await warning.innerText(), "Loophole warning, git.push:")
+    const box = await warning.boundingBox()
+    assert.isNotNull(box)
+    assert.isAtLeast(box?.x ?? -1, 0)
+    assert.isAtMost((box?.x ?? Infinity) + (box?.width ?? 0), phone.width)
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("Settings reads once when a return crosses a pending read", async () => {
+    await page.goto(`${origin}/settings`)
+    const setting = page.getByLabel("After a decision")
+    const original = await setting.inputValue()
+    assert.include(["next", "list"], original)
+    const changed = original === "next" ? "list" : "next"
+    const settingsRead = (url: URL) => url.pathname === "/api/settings"
+    const shows = (value: string) => page.locator(`select:has(option[value="${value}"]:checked)`)
+    const returned = () => page.evaluate(() => window.dispatchEvent(new Event("pageshow")))
+    const heldRead = Promise.withResolvers<void>()
+    const requested = Promise.withResolvers<void>()
+    let reads = 0
+    await page.route(settingsRead, async (route) => {
+      const first = ++reads === 1
+      if (first) {
+        requested.resolve()
+        await heldRead.promise
+      }
+      await route.fulfill({ json: { afterDecision: first ? changed : original } })
+    })
+    try {
+      await returned()
+      const bound = AbortSignal.timeout(30_000)
+      bound.addEventListener("abort", () => requested.reject(bound.reason), { once: true })
+      await requested.promise
+      await returned()
+      assert.strictEqual(reads, 1)
+      heldRead.resolve()
+      await shows(changed).waitFor()
+      assert.strictEqual(reads, 1, "the overlapping return must not start a trailing read")
+      const trailing = await page.waitForRequest(
+        (request) => request.method() === "GET" && settingsRead(new URL(request.url())),
+        { timeout: 1000 },
+      ).then(
+        () => true,
+        (error: unknown) => {
+          if (error instanceof Error && error.name === "TimeoutError") return false
+          throw error
+        },
+      )
+      assert.isFalse(trailing, "the overlapping return must not start a trailing read")
+      await returned()
+      await shows(original).waitFor()
+      assert.strictEqual(reads, 2, "a return while idle still refreshes")
+    } finally {
+      heldRead.resolve()
+      await page.unroute(settingsRead)
+    }
+  })
+
+  /** The decision as the page shows it: the approve button's words and place, what is disabled, and whether it says it was handed off. */
+  const decision = () => {
+    const approve = document.querySelector<HTMLButtonElement>(".decision-buttons .btn-approve")
+    const box = approve?.getBoundingClientRect()
+    return {
+      text: approve?.textContent ?? null,
+      place: box === undefined ? null : [box.x, box.y, box.width, box.height],
+      disabled: approve?.disabled ?? null,
+      busy: approve?.getAttribute("aria-busy") ?? null,
+      denyDisabled: document.querySelector<HTMLButtonElement>(".decision-buttons .btn-deny")?.disabled ?? null,
+      handedOff: document.querySelector(".handed-off") !== null,
+    }
+  }
+
+  /** `button` ends on the phone's first screen with `firstScreenMargin` to spare, once the page's fonts are in. */
+  const onFirstScreen = async (button: Locator, what: string) => {
+    await page.evaluate(() => document.fonts.ready)
+    const box = await button.boundingBox()
+    if (box === null) return assert.fail(`${what}: the button has no box`)
+    assert.isAtMost(box.y + box.height, phone.height - firstScreenMargin, `${what}: the button's bottom edge`)
+  }
+
+  /** The page scrolls only vertically at the phone's width, with no nested interactive controls or <16px inputs. */
+  const fitsWidth = async (what: string) => {
+    const overflow = await checkNoHorizontalOverflow(page)
+    assert.isTrue(overflow.ok, `${what} scrolls sideways (${overflow.scrollWidth} > ${overflow.innerWidth})`)
+    assert.deepStrictEqual(await checkNoNestedInteractive(page), [], `${what} has nested interactive controls`)
+    assert.deepStrictEqual(await checkInputFontSizes(page, 16), [], `${what} has input font-size < 16px`)
+  }
+
+  /** Asserts every visible interactive target meets 44x44px (allowing only narrow documented waivers). */
+  const checkTargets = async (what: string) => {
+    const res = await checkTouchTargets(page, { minSize: 43.5, waivers: phoneTouchWaivers })
+    for (const sel of res.usedWaivers) usedWaivers.add(sel)
+    assert.deepStrictEqual(res.failures, [], `${what} has sub-44px touch targets`)
+  }
+
+  it("the AWS policy editor, an AWS approval's Approve and an AWS proposal fit the phone", async () => {
+    // C508: the Policy tab names the page, so its title is for a screen reader only; the search and the gate share a row.
+    await page.goto(`${origin}/policy`)
+    const pick = page.getByRole("combobox", { name: "Gate" })
+    await pick.waitFor()
+    const title = await page.getByRole("heading", { name: "Policy", level: 1 }).boundingBox()
+    assert.isAtMost(title?.height ?? 0, 1)
+    const search = page.getByRole("searchbox", { name: "Find in the policy" })
+    const middle = (box: { y: number; height: number } | null) => (box?.y ?? 0) + (box?.height ?? 0) / 2
+    assert.approximately(middle(await search.boundingBox()), middle(await page.locator(".gate-pick").boundingBox()), 2)
+    // The gate shows in small type; the select itself keeps 16 px, so opening it does not zoom a phone in.
+    assert.strictEqual(await pick.evaluate((select) => getComputedStyle(select).fontSize), "16px")
+    // While the search has focus it grows over the gate and the hint, so a long find shows; the Edit FAB stays visible,
+    // and pressing Tab from Search reaches Gate select and Hint cleanly (G3).
+    const narrow = (await search.boundingBox())?.width ?? 0
+    await search.focus()
+    assert.isFalse(await page.locator(".gate-pick").isVisible())
+    assert.isAtLeast((await search.boundingBox())?.width ?? 0, narrow + 100)
+    assert.isTrue(await page.getByRole("button", { name: "Edit the policy" }).isVisible())
+    await page.keyboard.press("Tab")
+    assert.strictEqual(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Gate")
+    assert.isTrue(await page.locator(".gate-pick").isVisible())
+    await page.keyboard.press("Tab")
+    assert.strictEqual(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "About Policy")
+    await page.keyboard.press("Escape")
+    await pick.waitFor()
+    // C506: a pick opens that gate's policy.
+    assert.includeMembers(await pick.locator("option").allTextContents(), ["GitHub", "AWS", "Google Cloud", "Cloudflare", "Railway"])
+    await fitsWidth("the gate select")
+    await pick.selectOption("aws")
+    await page.waitForURL(/\/policy\?gate=aws$/)
+    assert.strictEqual(await page.getByRole("combobox", { name: "Gate" }).inputValue(), "aws")
+    await page.getByRole("button", { name: "Edit the AWS policy" }).click()
+    const json = await page.locator("textarea.policy-json").boundingBox()
+    assert.isNotNull(json)
+    assert.isAtMost((json?.x ?? Infinity) + (json?.width ?? 0), phone.width)
+    await fitsWidth("the AWS policy editor")
+
+    await mapAwsCredential(page, origin, vault)
+    const id = await awsAsk(origin, awsAuthorizeCall("laptop-claude", "secretsmanager GetSecretValue"))
+    await page.goto(`${origin}/approvals/${id}`)
+    await page.getByRole("heading", { name: /secret\.read/ }).first().waitFor()
+    await onFirstScreen(page.getByRole("button", { name: "Review and approve", exact: true }), "the AWS approval")
+    await fitsWidth("the AWS approval")
+
+    const created = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(
+      await agentCall(origin, "laptop-claude", "POST", "/v1/agent/proposals", {
+        gate: "aws",
+        edits: [{ _tag: "AddRule", rule: { action: "ssm.run", account: "123456789012", when: { document: "MyDoc" }, mode: "ask" } }],
+        reason: "Ask before running MyDoc on the build fleet.",
+      }),
+    )
+    await page.goto(`${origin}/proposals/${created.id}`)
+    await page.getByRole("button", { name: "Reject" }).first().waitFor()
+    await fitsWidth("the AWS proposal")
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("the Google Cloud policy editor fits the phone", async () => {
+    await page.goto(`${origin}/policy?gate=gcp`)
+    await page.getByRole("button", { name: "Edit the Google Cloud policy" }).click()
+    const json = await page.locator("textarea.policy-json").boundingBox()
+    assert.isNotNull(json)
+    assert.isAtMost((json?.x ?? Infinity) + (json?.width ?? 0), phone.width)
+    await fitsWidth("the Google Cloud policy editor")
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("the Cloudflare policy editor and the five gate tabs fit the phone", async () => {
+    await page.goto(`${origin}/policy?gate=cloudflare`)
+    await page.getByRole("button", { name: "Edit the Cloudflare policy" }).click()
+    const json = await page.locator("textarea.policy-json").boundingBox()
+    assert.isNotNull(json)
+    assert.isAtMost((json?.x ?? Infinity) + (json?.width ?? 0), phone.width)
+    await fitsWidth("the Cloudflare policy editor")
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("the Railway policy editor fits the phone", async () => {
+    await page.goto(`${origin}/policy?gate=railway`)
+    await page.getByRole("button", { name: "Edit the Railway policy" }).click()
+    const json = await page.locator("textarea.policy-json").boundingBox()
+    assert.isNotNull(json)
+    assert.isAtMost((json?.x ?? Infinity) + (json?.width ?? 0), phone.width)
+    await fitsWidth("the Railway policy editor")
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("the Hetzner Cloud policy editor reviews a draft, and a review that fails shows in the draft bar by its button, not in the JSON field", async () => {
+    await page.goto(`${origin}/policy?gate=hetzner`)
+    await page.getByRole("button", { name: "Edit the Hetzner Cloud policy" }).click()
+    const json = page.locator("textarea.policy-json")
+    const draft = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ rules: Schema.Array(Schema.Unknown), grantCaps: Schema.Array(Schema.Unknown) })))(
+      await json.inputValue(),
+    )
+    const text = JSON.stringify({ ...draft, rules: [...draft.rules, { action: "server.delete", server: "scro-ci", mode: "allow" }] }, null, 2)
+    await json.fill(text)
+    const review = page.getByRole("button", { name: "Review changes" })
+    await review.click()
+    await page.getByText("server.delete on server scro-ci: ask → allow").waitFor()
+    await page.getByRole("button", { name: "Back to the draft" }).click()
+
+    const barFailure = page.locator(".draft-bar .banner")
+    const invalid = () => json.getAttribute("aria-invalid")
+    /** The bar's failure is on screen beside the button, the JSON field is not marked, and nothing behind the bar moved. */
+    const failsInBar = async (message: string) => {
+      // Scrolled into the draft, as a person editing a long one is.
+      await json.evaluate((el) => el.scrollIntoView({ block: "center" }))
+      const before = await json.boundingBox()
+      await review.click()
+      await barFailure.getByText(message).waitFor()
+      const box = await barFailure.boundingBox()
+      assert.isAtMost((box?.y ?? Infinity) + (box?.height ?? 0), phone.height, `${message}: the bar's failure is on screen`)
+      assert.isTrue(await review.isVisible())
+      assert.isNull(await invalid())
+      assert.strictEqual((await json.boundingBox())?.y, before?.y, `${message}: the draft did not move`)
+      await fitsWidth(`the draft bar with "${message}"`)
+      await checkTargets(`the draft bar with "${message}"`)
+    }
+
+    // The policy changed under the draft: Reload reads it again and keeps the draft.
+    await page.route("**/api/policy/review", (route) => route.fulfill({ status: 409, json: { error: "The policy changed since this was made." } }))
+    await failsInBar("The policy changed since you opened it.")
+    await page.unroute("**/api/policy/review")
+    await barFailure.getByRole("button", { name: "Reload" }).click()
+    await barFailure.waitFor({ state: "detached" })
+    assert.strictEqual(await json.inputValue(), text)
+
+    // scro does not answer; the next edit clears the bar.
+    await page.route("**/api/policy/review", (route) => route.abort("internetdisconnected"))
+    await failsInBar("scro did not answer. Check your connection, then try again.")
+    await page.unroute("**/api/policy/review")
+    await json.press("End")
+    await json.press("Space")
+    await barFailure.waitFor({ state: "detached" })
+
+    // A draft that is not JSON is the field's error alone.
+    await json.fill("{")
+    await review.click()
+    await page.locator(".field-error").getByText("The draft is not JSON.").waitFor()
+    assert.strictEqual(await invalid(), "true")
+    assert.strictEqual(await barFailure.count(), 0)
+    await page.getByRole("button", { name: "Discard draft" }).click()
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("the store choice's page, its review with an account id among the lines, fits the phone", async () => {
+    await page.goto(`${origin}/onboarding/cloudflare/cloudflare-main`)
+    await page.getByRole("button", { name: "Sign on the vault page" }).waitFor()
+    await fitsWidth("the store choice's page")
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("a fixed strip covers the top edge of a scrolled page, so iOS fills the status bar with one color instead of the content blurred and dimmed", async () => {
+    const cdp = await page.context().newCDPSession(page)
+    const decoder = await page.context().newPage()
+    // A home-screen app on an iPhone with a Dynamic Island, then a browser tab.
+    for (const inset of [59, 0]) {
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: inset, topMax: inset } })
+      await page.goto(`${origin}/policy`)
+      await page.getByRole("button", { name: "Edit the policy" }).waitFor()
+      await page.evaluate(() => window.scrollTo(0, 1200))
+      // WebKit fills the status bar from the fixed element at the point 4px inside the top edge. Its hit test
+      // ignores pointer-events, which elementFromPoint honors, so pointer-events is lifted for the probe.
+      const edge = await page.evaluate(() => {
+        const sheet = new CSSStyleSheet()
+        sheet.replaceSync("* { pointer-events: auto !important; }")
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]
+        const element = document.elementFromPoint(innerWidth / 2, 4)
+        document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet)
+        if (element === null) return null
+        const style = getComputedStyle(element)
+        const box = element.getBoundingClientRect()
+        return { className: element.className, position: style.position, backdrop: style.backdropFilter, background: style.backgroundColor, width: box.width, height: box.height, bottom: box.bottom }
+      })
+      assert.isNotNull(edge)
+      assert.strictEqual(edge?.className, "top-edge")
+      assert.strictEqual(edge?.position, "fixed")
+      assert.strictEqual(edge?.backdrop, "none")
+      assert.match(edge?.background ?? "", /^rgb\(/)
+      assert.isAtLeast(edge?.width ?? 0, 0.9 * (phone.width - 8))
+      assert.isAbove(edge?.height ?? 0, 10)
+      assert.isAtLeast(edge?.bottom ?? 0, Math.max(inset, 5))
+      // The screenshot of what sits under the status bar is that one color.
+      const shot = await page.screenshot({ clip: { x: 0, y: 0, width: phone.width, height: Math.max(inset, 5) } })
+      const colors = await decoder.evaluate(async (png) => {
+        const image = new Image()
+        image.src = `data:image/png;base64,${png}`
+        await image.decode()
+        const canvas = document.createElement("canvas")
+        canvas.width = image.width
+        canvas.height = image.height
+        const context = canvas.getContext("2d")
+        if (context === null) return []
+        context.drawImage(image, 0, 0)
+        const data = context.getImageData(0, 0, image.width, image.height).data
+        const seen = new Set<string>()
+        for (let i = 0; i < data.length; i += 4) seen.add(`rgb(${data[i]}, ${data[i + 1]}, ${data[i + 2]})`)
+        return [...seen]
+      }, shot.toString("base64"))
+      assert.deepStrictEqual(colors, [edge?.background], `under the status bar at inset ${inset}`)
+    }
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: {} })
+    await decoder.close()
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("the header: the burger, the brand, the scro version and the copyright, and the bell in one row, the views as tabs under it (C228, C506)", async () => {
+    await page.goto(`${origin}/approvals`)
+    const version = page.locator(".app-version")
+    await version.waitFor()
+    assert.deepStrictEqual(await version.locator("span").allInnerTexts(), ["dev", "© 2026 David Sanchez"])
+    const [brand, shown, nav] = await Promise.all([page.locator(".brand").boundingBox(), version.boundingBox(), page.locator(".nav").boundingBox()])
+    if (brand === null || shown === null || nav === null) return assert.fail("the brand, the version or the nav has no box")
+    assert.isAtLeast(shown.x, brand.x + brand.width)
+    assert.isAtMost(shown.x + shown.width, phone.width)
+    assert.isAtLeast(shown.y, brand.y)
+    assert.isAtMost(shown.y + shown.height, brand.y + brand.height)
+    assert.strictEqual(nav.y, brand.y + brand.height)
+    const bell = page.getByRole("button", { name: /^Notifications/ })
+    const ring = await bell.boundingBox()
+    if (ring === null) return assert.fail("the bell has no box")
+    assert.isAtLeast(ring.x, shown.x + shown.width)
+    assert.isAtMost(ring.x + ring.width, phone.width)
+    assert.isAtLeast(ring.y, brand.y)
+    assert.isAtMost(ring.y + ring.height, brand.y + brand.height)
+    const burger = page.getByRole("button", { name: "Menu" })
+    const bars = await burger.boundingBox()
+    if (bars === null) return assert.fail("the burger has no box")
+    assert.isAtLeast(bars.x, 0)
+    assert.isAtMost(bars.x + bars.width, brand.x)
+    assert.isAtLeast(bars.y, brand.y)
+    assert.isAtMost(bars.y + bars.height, brand.y + brand.height)
+    // The views are tabs, each its icon and its name and a tap high; Now's carries how many items wait (C262).
+    const waiting = Schema.decodeUnknownSync(Schema.Struct({ count: Schema.Int }))(await page.evaluate(() => fetch("/api/waiting").then((r) => r.json())))
+    const nowName = waiting.count > 0 ? `Now ${waiting.count > 9 ? "9+" : waiting.count} waiting` : "Now"
+    await page.getByRole("link", { name: nowName, exact: true }).waitFor()
+    const views = page.getByRole("navigation", { name: "Main" }).getByRole("link")
+    // Each link's name is its own text, so a voice command that says what shows reaches it.
+    assert.deepStrictEqual(await views.evaluateAll((links) => links.map((a) => [a.getAttribute("aria-label"), a.textContent])), [
+      [null, nowName],
+      [null, "Policy"],
+      [null, "Proposals"],
+    ])
+    for (const box of await views.evaluateAll((links) => links.map((a) => a.getBoundingClientRect().height))) assert.isAtLeast(box, 44)
+    // The count sits inside the link, so the header never moves when it lands.
+    if (waiting.count > 0) {
+      const [link, count] = await Promise.all([views.first().boundingBox(), page.locator(".nav-count").boundingBox()])
+      if (link === null || count === null) return assert.fail("the Now link or its count has no box")
+      assert.isAtLeast(count.y, link.y)
+      assert.isAtMost(count.x + count.width, link.x + link.width)
+    }
+    await fitsWidth("the header")
+    // The menu opens at the left edge, the phone's full height, and fits its width.
+    await burger.click()
+    const menu = page.getByRole("dialog", { name: "Menu" })
+    await menu.getByRole("link", { name: "Passkeys" }).waitFor()
+    // The vault page opens from the menu too (C228), at the address the session read names.
+    assert.strictEqual(await menu.getByRole("link", { name: "Vault page" }).getAttribute("href"), vaultOrigin)
+    const panel = await menu.boundingBox()
+    if (panel === null) return assert.fail("the menu has no box")
+    assert.strictEqual(panel.x, 0)
+    assert.isAtMost(panel.width, phone.width)
+    assert.isAtMost(panel.y + panel.height, phone.height)
+    await fitsWidth("the menu")
+    await page.keyboard.press("Escape")
+    await menu.waitFor({ state: "hidden" })
+    // C506: Now's title is for a screen reader only, since its tab names it.
+    const title = await page.getByRole("heading", { name: "Now", level: 1 }).boundingBox()
+    assert.isAtMost(title?.height ?? 0, 1)
+    // C506: Settings opens from the menu, omits primary nav tabs, and fits the phone; text sizes take at once,
+    // Small keeps >= 16px inputs and 44px touch targets (G2), and Menu → Now returns to Now.
+    await burger.click()
+    assert.strictEqual(await menu.getByRole("link", { name: "Now" }).count(), 1)
+    await menu.getByRole("link", { name: "Settings" }).click()
+    await page.getByLabel("After a decision").waitFor()
+    assert.strictEqual(await page.locator(".nav").count(), 0)
+    await fitsWidth("the settings page")
+    await checkTargets("the settings page")
+    const rootSize = () => page.evaluate(() => getComputedStyle(document.documentElement).fontSize)
+    assert.strictEqual(await rootSize(), "16px")
+    await page.getByLabel("Text size").selectOption("small")
+    assert.strictEqual(await rootSize(), "14px")
+    await fitsWidth("the settings page at Small")
+    await checkTargets("the settings page at Small")
+    await page.getByLabel("Text size").selectOption("large")
+    assert.strictEqual(await rootSize(), "18px")
+    await page.reload()
+    await page.getByLabel("After a decision").waitFor()
+    assert.strictEqual(await rootSize(), "18px")
+    assert.strictEqual(await page.getByLabel("Text size").inputValue(), "large")
+    await page.getByLabel("Text size").selectOption("default")
+    assert.strictEqual(await rootSize(), "16px")
+    // Return to Now via Menu → Now.
+    await burger.click()
+    await menu.getByRole("link", { name: "Now" }).click()
+    await page.waitForURL(/\/approvals/)
+    await page.getByRole("heading", { name: "Now", level: 1 }).waitFor()
+    // The bell's dialog fits the phone's first screen.
+    await bell.click()
+    const dialog = await page.getByRole("dialog", { name: "Notifications" }).boundingBox()
+    if (dialog === null) return assert.fail("the notifications dialog has no box")
+    assert.isAtLeast(dialog.x, 0)
+    assert.isAtMost(dialog.x + dialog.width, phone.width)
+    assert.isAtMost(dialog.y + dialog.height, phone.height)
+    await fitsWidth("the notifications dialog")
+    await page.keyboard.press("Escape")
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("C273: a policy change that would let a denied request through lists the deny with Ask me again, and signs only once it is lifted", async () => {
+    // Stop asking is for every agent, so another agent's same request drafts a version that lets the denied one through.
+    const openLabelAsk = async (agentId: string) => {
+      holdAuthorize(origin, authorizeCall(agentId, "POST", "https://api.github.com/repos/acme/widgets/labels", JSON.stringify({ name: "wanted" })), held.signal)
+      await page.goto(`${origin}/approvals`)
+      await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
+      await page.getByRole("group", { name: "Allow" }).waitFor()
+    }
+    await openLabelAsk("laptop-claude")
+    await page.getByText("Other ways to say no").click()
+    await page.getByRole("button", { name: "Deny, and don't ask me again for 1 h" }).click()
+    await page.getByRole("group", { name: "Deny, and don't ask again for 1 h?" }).getByRole("button", { name: "Deny" }).click()
+    await page.locator(".decided-line", { hasText: /^Last denied: label\.manage / }).waitFor()
+
+    await openLabelAsk("buildbox")
+    await page.getByRole("radio", { name: /from now on/ }).check()
+    await page.getByRole("button", { name: "Review the policy change" }).click()
+    const denies = page.locator(".diff-held")
+    await denies.getByText("Held by your denies").waitFor()
+    const sign = page.getByRole("button", { name: /^Sign version \d+ on the vault page$/ })
+    assert.isTrue(await sign.isDisabled())
+    await fitsWidth("a policy review a deny holds")
+    await denies.getByRole("button", { name: /^Ask me again: laptop-claude: / }).click()
+    await denies.getByText(/^Ended\. laptop-claude's next try asks you\.$/).waitFor()
+    assert.isFalse(await sign.isDisabled())
+    await page.getByRole("button", { name: "Back", exact: true }).click()
+    await page.getByRole("group", { name: "Allow" }).waitFor()
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("a proposal that allows a high-impact action shows that rule in red, and signs only after the confirmation", async () => {
+    const propose = async (rule: object, reason: string) =>
+      Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(
+        await agentCall(origin, "laptop-claude", "POST", "/v1/agent/proposals", {
+          edits: [{ _tag: "AddRule", rule }],
+          reason,
+        }),
+      ).id
+    const highImpactId = await propose({ action: "pr.merge", repo: "acme/widgets", mode: "allow" }, "Allow merges on acme/widgets")
+    await page.goto(`${origin}/proposals/${highImpactId}`)
+    const inRed = page.locator(".diff", { hasText: "Only you can make this change" })
+    await inRed.getByText(/pr\.merge/).waitFor()
+    const sign = page.getByRole("button", { name: "Sign on the vault page to apply" })
+    assert.isTrue(await sign.isDisabled())
+    await fitsWidth("a proposal's high-impact rule in red")
+    await inRed.getByLabel("I reviewed the changes in red and want them").check()
+    assert.isFalse(await sign.isDisabled())
+
+    const routineId = await propose({ action: "label.manage", repo: "acme/widgets", mode: "allow" }, "Manage labels on acme/widgets")
+    await page.goto(`${origin}/proposals/${routineId}`)
+    await sign.waitFor()
+    assert.strictEqual(await inRed.count(), 0)
+    assert.isFalse(await sign.isDisabled())
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("every other page fits the phone, signed in and signed out", async () => {
+    const created = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(
+      await agentCall(origin, "laptop-claude", "POST", "/v1/agent/proposals", {
+        edits: [{ _tag: "AddGateLabel", label: "deploy-*" }],
+        reason: "Ask before any deploy-* label goes on a PR in acme/widgets.",
+      }),
+    )
+    const pages: ReadonlyArray<readonly [string, string, () => Locator]> = [
+      ["/", "the overview", () => page.getByRole("heading", { name: "Overview" })],
+      // F15: the signing passkey's id no longer stretches the page.
+      ["/policy", "the policy", () => page.getByRole("button", { name: "Edit the policy" })],
+      ["/approvals", "Now", () => page.locator("a[href^='/approvals/apr_']").first()],
+      ["/proposals", "the proposals", () => page.locator(`a[href='/proposals/${created.id}']`)],
+      [`/proposals/${created.id}`, "a GitHub proposal", () => page.getByRole("button", { name: "Reject" }).first()],
+      ["/history", "History", () => page.getByRole("heading", { name: "History" })],
+      ["/history?section=audit", "History's audit log", () => page.getByRole("heading", { name: "History" })],
+      ["/signin", "the sign-in landing without a code", () => page.getByText("This page needs the code the vault page sends back.")],
+      ["/settings", "the settings", () => page.getByLabel("After a decision")],
+      ["/passkeys", "the passkeys", () => page.getByRole("button", { name: "Sign out", exact: true })],
+    ]
+    // C239: the policy's sub-tabs scroll sideways in their own row, and the open one is scrolled into it.
+    await page.goto(`${origin}/policy?section=caps`)
+    const caps = page.getByRole("navigation", { name: "Policy sections" }).getByRole("link", { name: "Grant caps" })
+    await caps.waitFor()
+    const tab = await caps.boundingBox()
+    if (tab === null) return assert.fail("the Grant caps tab has no box")
+    assert.isAtLeast(tab.x, 0)
+    assert.isAtMost(tab.x + tab.width, phone.width)
+    await fitsWidth("the policy's sub-tabs")
+    for (const [path, what, shown] of pages) {
+      await page.goto(`${origin}${path}`)
+      await shown().waitFor()
+      await fitsWidth(what)
+      if (path === "/approvals" || path === "/policy" || path === "/proposals" || path === "/settings") {
+        await checkTargets(what)
+      }
+    }
+    // G14: focus is never obscured behind sticky .draft-bar or .policy-fab while editing /policy.
+    await page.goto(`${origin}/policy`)
+    await page.getByRole("button", { name: "Edit the policy" }).click()
+    await page.locator(".policy-filter input").focus()
+    assert.isTrue((await checkActiveFocusNotObscured(page, [".top-edge", ".draft-bar", ".policy-fab"])).ok)
+    await page.getByRole("button", { name: "Discard draft" }).click()
+
+    // G20: view-switch cache check — revisiting Now and Policy via SPA tabs never flashes Loading.
+    await page.goto(`${origin}/approvals`)
+    await page.getByRole("navigation", { name: "Now sections" }).waitFor()
+    await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Policy" }).click()
+    await page.getByRole("button", { name: "Edit the policy" }).waitFor()
+    await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: /^Now/ }).click()
+    assert.strictEqual(await page.getByText("Loading…").count(), 0)
+    await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Policy" }).click()
+    assert.strictEqual(await page.getByText("Loading…").count(), 0)
+
+    // G20: 320px narrow-viewport reflow smoke on core routes.
+    await page.setViewportSize({ width: 320, height: 640 })
+    for (const [path, what] of [
+      ["/approvals", "Now at 320px"],
+      ["/policy", "Policy at 320px"],
+      ["/proposals", "Proposals at 320px"],
+      ["/settings", "Settings at 320px"],
+    ] as const) {
+      await page.goto(`${origin}${path}`)
+      await page.waitForLoadState("networkidle")
+      const overflow = await checkNoHorizontalOverflow(page)
+      assert.isTrue(overflow.ok, `${what} scrolls sideways (${overflow.scrollWidth} > ${overflow.innerWidth})`)
+    }
+    await page.setViewportSize(phone)
+
+    // Ensure every documented touch-target waiver was actually exercised (no stale waivers).
+    const unused = phoneTouchWaivers.map((w) => w.selector).filter((s) => !usedWaivers.has(s))
+    assert.deepStrictEqual(unused, [], "stale touch-target waiver(s) in phoneTouchWaivers")
+
+    await page.goto(`${origin}/passkeys`)
+    await page.getByRole("button", { name: "Sign out", exact: true }).click()
+    await page.waitForURL(/\/login/)
+    await page.getByRole("button", { name: "Sign in on the vault page" }).waitFor()
+    await fitsWidth("sign in")
+    await page.goto(`${origin}/`)
+    await page.getByRole("link", { name: "Sign in with a passkey" }).waitFor()
+    await fitsWidth("the overview, signed out")
+    assert.deepStrictEqual(errors, [])
+  })
+})

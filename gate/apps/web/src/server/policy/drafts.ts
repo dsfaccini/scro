@@ -1,0 +1,81 @@
+import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
+import { SqlClient, SqlSchema } from "effect/sql"
+import { randomBase64Url } from "../crypto"
+import { canonicalPolicy } from "./store"
+
+/** A draft lives this long for the vault page to sign it. */
+export const draftTtlMillis = 24 * 60 * 60 * 1000
+
+/** The proposal a draft applies: its id and the indexes of the edits the person accepted. */
+export const DraftProposal = Schema.Struct({ id: Schema.String, edits: Schema.Array(Schema.Int), all: Schema.Boolean })
+export type DraftProposal = typeof DraftProposal.Type
+
+/** What the UI origin hands the vault page to sign, by id (`proxy/docs/vault-relay.md` §3). */
+export interface PolicyDraft {
+  /** base64url of 16 random bytes: a read capability for this draft only. */
+  readonly id: string
+  /** The gate whose policy the draft is. */
+  readonly gate: string
+  /** The version of that gate's policy the draft replaces, `null` before the first. */
+  readonly base: number | null
+  /** The policy's canonical JSON, which the vault page's begin reads with the gate's policy schema. */
+  readonly policy: string
+  readonly proposal: DraftProposal | null
+}
+
+const Row = Schema.Struct({
+  id: Schema.String,
+  gate: Schema.String,
+  base: Schema.NullOr(Schema.Int),
+  policy: Schema.String,
+  proposal: Schema.NullOr(Schema.fromJsonString(DraftProposal)),
+})
+
+/** Policy drafts the UI origin stored for the vault page. The person's session made each; none applies on its own. */
+export class PolicyDrafts extends Context.Service<
+  PolicyDrafts,
+  {
+    /** Stores `policy`, any gate's, as canonical JSON. */
+    create(draft: Omit<PolicyDraft, "id" | "policy"> & { readonly policy: unknown }): Effect.Effect<string>
+    /** The draft, or none when it is unknown or older than `draftTtlMillis`. */
+    find(id: string): Effect.Effect<Option.Option<PolicyDraft>>
+    remove(id: string): Effect.Effect<void>
+  }
+>()("@scro/web/server/policy/drafts/PolicyDrafts") {
+  static readonly layer = Layer.effect(
+    PolicyDrafts,
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const findRow = SqlSchema.findOneOption({
+        Request: Schema.Struct({ id: Schema.String, now: Schema.Number }),
+        Result: Row,
+        execute: ({ id, now }) => sql`SELECT id, gate, base, policy, proposal FROM policy_drafts WHERE id = ${id} AND expires_at > ${now}`,
+      })
+      return PolicyDrafts.of({
+        create: (draft) =>
+          Effect.gen(function* () {
+            const id = yield* randomBase64Url(16)
+            const now = yield* Clock.currentTimeMillis
+            yield* sql`DELETE FROM policy_drafts WHERE expires_at <= ${now}`
+            yield* sql`INSERT INTO policy_drafts ${sql.insert({
+              id,
+              gate: draft.gate,
+              base: draft.base,
+              policy: yield* canonicalPolicy(draft.policy),
+              proposal: draft.proposal === null ? null : JSON.stringify(draft.proposal),
+              created_at: now,
+              expires_at: now + draftTtlMillis,
+            })}`
+            return id
+          }).pipe(Effect.orDie),
+        find: (id) =>
+          Clock.currentTimeMillis.pipe(
+            Effect.flatMap((now) => findRow({ id, now })),
+            Effect.map(Option.map((row): PolicyDraft => ({ id: row.id, gate: row.gate, base: row.base, policy: row.policy, proposal: row.proposal }))),
+            Effect.orDie,
+          ),
+        remove: (id) => sql`DELETE FROM policy_drafts WHERE id = ${id}`.pipe(Effect.asVoid, Effect.orDie),
+      })
+    }),
+  )
+}

@@ -1,0 +1,20 @@
+{
+  "comment": "Every value here is fake. root is the vaulted Google root, an authorized_user file; the fake's token endpoint takes only its refresh token and mints access tokens ya29.fake-1, ya29.fake-2, and so on. The API hosts take only a token the fake minted.",
+  "root": {
+    "type": "authorized_user",
+    "client_id": "fake-client.apps.googleusercontent.com",
+    "client_secret": "fake-client-secret",
+    "refresh_token": "1//fake-refresh-token-e2e"
+  },
+  "project": "scro-e2e",
+  "location": "us-central1",
+  "model": "gemini-e2e",
+  "reply_text": "hello from the fake Vertex AI",
+  "anthropic_model": "claude-e2e",
+  "objects": {
+    "scro-e2e-data/notes.txt": "private notes",
+    "public-artifacts/tool.zip": "public bytes"
+  },
+  "public_buckets": ["public-artifacts"],
+  "private_key_data": "ZmFrZSBzZXJ2aWNlIGFjY291bnQga2V5"
+}

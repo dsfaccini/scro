@@ -1,0 +1,969 @@
+// Package server assembles the proxy process: it opens the data directory, adapts the
+// concrete packages to the interfaces their consumers declare, and runs the
+// proxy, admin and fetch listeners until its context ends.
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"maps"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/dsfaccini/scro/proxy/internal/admin"
+	"github.com/dsfaccini/scro/proxy/internal/audit"
+	"github.com/dsfaccini/scro/proxy/internal/blocks"
+	"github.com/dsfaccini/scro/proxy/internal/ca"
+	"github.com/dsfaccini/scro/proxy/internal/config"
+	"github.com/dsfaccini/scro/proxy/internal/devices"
+	"github.com/dsfaccini/scro/proxy/internal/fetch"
+	"github.com/dsfaccini/scro/proxy/internal/gate"
+	"github.com/dsfaccini/scro/proxy/internal/intake"
+	"github.com/dsfaccini/scro/proxy/internal/jwttrust"
+	"github.com/dsfaccini/scro/proxy/internal/keybox"
+	"github.com/dsfaccini/scro/proxy/internal/keycheck"
+	"github.com/dsfaccini/scro/proxy/internal/proxy"
+	"github.com/dsfaccini/scro/proxy/internal/requests"
+	"github.com/dsfaccini/scro/proxy/internal/store"
+	"github.com/dsfaccini/scro/proxy/internal/vault"
+	"github.com/dsfaccini/scro/proxy/internal/webauthn"
+)
+
+const (
+	// AuditFile is the audit log in the data directory.
+	AuditFile = "audit.jsonl"
+	// PIDFile holds the process id of the running serve, for scro-proxy lock.
+	PIDFile = "scro-proxy.pid"
+
+	// shutdownTimeout bounds graceful stop on SIGTERM: requests already sent
+	// upstream finish within this window, after which remaining connections
+	// and blind tunnels close (docs/design/upgrade-robustness.md §3.3).
+	shutdownTimeout = 20 * time.Second
+)
+
+// Options carries process metadata and test hooks. Production sets only Build.
+// There is deliberately no hook in the binary that redirects an upstream host (D85).
+type Options struct {
+	// Build is the build id baked into the binary (-X main.build=…).
+	Build string
+	// UpstreamRoots verifies upstream TLS; nil means the system roots.
+	UpstreamRoots *x509.CertPool
+	// Resolver resolves CONNECT hosts; nil means net.DefaultResolver.
+	Resolver proxy.Resolver
+	// Dial dials upstream addresses for the proxy and the fetch listener; nil
+	// means a net.Dialer.
+	Dial func(ctx context.Context, network, address string) (net.Conn, error)
+	// Clock drives window expiry and every timestamp; nil means the system clock.
+	Clock vault.Clock
+	// Log receives the JSON log; nil means os.Stderr.
+	Log io.Writer
+	// Ready, if set, is called once every listener is bound.
+	Ready func(Addrs)
+	// ReviewDemo is the review demo's switches, from ReviewDemoSwitches: an
+	// empty struct in every build but the scrodemo one.
+	ReviewDemo ReviewDemo
+}
+
+// Addrs are the bound listener addresses.
+type Addrs struct {
+	Proxy, Admin, Fetch net.Addr
+}
+
+// Run serves until ctx ends, then shuts down and returns nil. It returns an
+// error, and serves nothing, when the data directory cannot be opened or any
+// listener cannot start; it returns an error when a listener stops on its own.
+func Run(ctx context.Context, cfg config.Config, o Options) error {
+	return run(ctx, cfg, o, shutdownTimeout)
+}
+
+func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.Duration) error {
+	if err := cfg.CheckAdminTransport(); err != nil {
+		return err
+	}
+	if err := o.ReviewDemo.checkHost(cfg.RPID); err != nil {
+		return err
+	}
+	if cfg.HostedClaim != nil && o.ReviewDemo.enabled() {
+		return errors.New("review demo cannot initialize a hosted vault")
+	}
+	if cfg.HostedClaimSocket && cfg.HostedClaim == nil {
+		return errors.New("the hosted claim socket requires hosted claim setup")
+	}
+	if cfg.GatesFile != "" {
+		loaded, err := config.LoadGatesFile(cfg.GatesFile)
+		if err != nil {
+			return fmt.Errorf("SCRO_PROXY_GATES_FILE: %w", err)
+		}
+		cfg.Gates = loaded
+	}
+	if o.Clock == nil {
+		o.Clock = vault.SystemClock()
+	}
+	var logOut io.Writer = os.Stderr
+	if o.Log != nil {
+		logOut = o.Log
+	}
+	logger := slog.New(slog.NewJSONHandler(logOut, nil))
+
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return fmt.Errorf("data directory: %w", err)
+	}
+	dataDir, err := lockDataDir(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	defer dataDir.Close()
+	if cfg.HostedClaim != nil {
+		if err := dataDir.Sync(); err != nil {
+			return fmt.Errorf("sync hosted vault data directory: %w", err)
+		}
+	}
+	st, err := store.Open(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	if st.Snapshot().ReviewDemo && !o.ReviewDemo.enabled() {
+		return errors.New("review demo vault data require a review demo build with the demo switches on")
+	}
+	brokerCA, err := ca.LoadOrCreate(cfg.DataDir, o.Clock.Now)
+	if err != nil {
+		return fmt.Errorf("proxy CA: %w", err)
+	}
+	brokerCA.SetProxyHosts(cfg.ProxyHosts)
+	readCookieKey, err := admin.LoadOrCreateReadCookieKey(cfg.DataDir)
+	if err != nil {
+		return fmt.Errorf("read cookie key: %w", err)
+	}
+	auditLog, err := audit.Open(filepath.Join(cfg.DataDir, AuditFile))
+	if err != nil {
+		return fmt.Errorf("audit log: %w", err)
+	}
+	defer auditLog.Close()
+	if cfg.HostedClaim != nil && st.Snapshot().VaultCheck == nil && auditLog.Records() != 0 {
+		return errors.New("hosted setup audit and vault state disagree")
+	}
+	// Without the hash the setup lines leave SSL_CERT_DIR out, and curl
+	// cannot check the proxy listener.
+	caHash, err := brokerCA.SubjectHash()
+	if err != nil {
+		logger.Warn("proxy CA: no subject hash, so the setup lines set no SSL_CERT_DIR", "error", err.Error())
+	}
+	startedAt := o.Clock.Now().UTC().Truncate(time.Second)
+	var v *vault.Vault
+	if snap := st.Snapshot(); snap.VaultCheck != nil {
+		if ver, ok := consumePlannedRestart(cfg.DataDir, startedAt, logger); ok {
+			v = vault.NewForUpgrade(snap.VaultCheck, o.Clock, admin.RecordExpiry(auditLog, logger), ver)
+		} else {
+			v = vault.New(snap.VaultCheck, o.Clock, admin.RecordExpiry(auditLog, logger))
+		}
+	} else {
+		// Remove any stray marker before setup.
+		consumePlannedRestart(cfg.DataDir, startedAt, logger)
+		v = vault.New(nil, o.Clock, admin.RecordExpiry(auditLog, logger))
+	}
+
+	var adminTLS *tls.Config
+	if cfg.AdminTLSCert != "" {
+		cert, err := tls.LoadX509KeyPair(cfg.AdminTLSCert, cfg.AdminTLSKey)
+		if err != nil {
+			return fmt.Errorf("admin TLS certificate: %w", err)
+		}
+		adminTLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	}
+
+	// Status lists the gates only while a gate process can answer for them.
+	var gates []string
+	var seamSecret config.Secret
+	var relay admin.Relay
+	if cfg.GateProcess != nil {
+		gates = slices.Sorted(maps.Keys(cfg.Gates))
+		seamSecret = cfg.GateProcess.SeamSecret
+		relay = gate.NewRelay(*cfg.GateProcess, cfg.AdminOrigin, 0, nil)
+	}
+	// The request record of each authorize call, for the vault page (docs/seam.md §5).
+	records := requests.New(o.Clock.Now, cfg.GateTimeout)
+	// The intake lives in memory only and only while the vault is unlocked
+	// (docs/intake.md). scro import reaches it only through the agent host.
+	intakes, err := intake.NewBox(intake.Options{
+		Now:      o.Clock.Now,
+		Unlocked: func() bool { return v.State() == vault.Unlocked },
+		OnClose:  func(reason string) { logger.Info("intake closed", "reason", reason) },
+	})
+	if err != nil {
+		return err
+	}
+	// The credential offers and requests live in memory only and only while
+	// the vault is unlocked (docs/design/key-onboarding.md §4.3, §4.4).
+	// scro add-key and scro request-key reach them only through the agent host.
+	box, err := keybox.New(keybox.Options{
+		Now:      o.Clock.Now,
+		Unlocked: func() bool { return v.State() == vault.Unlocked },
+	})
+	if err != nil {
+		return err
+	}
+	var adminIntakes admin.Intakes
+	var adminKeys admin.KeyBox
+	var proxyKeys proxy.Keys
+	var proxyKeyAdapter *keys
+	var notices fetch.Notices
+	if cfg.GateProcess != nil && cfg.GateProcess.AgentHost != "" {
+		adminIntakes = intakes
+		proxyKeyAdapter = &keys{Box: box, vault: v, setCredentialsOff: !cfg.TokenSetCredentials}
+		adminKeys, proxyKeys, notices = box, proxyKeyAdapter, box
+	}
+	var fenceBackend devices.FenceBackend
+	var deviceMetaKey []byte
+	var admissionKey []byte
+	blocksOpts := blocks.OpenOptions{}
+	if cfg.FencePath != "" {
+		ff, err := devices.OpenFileFence(cfg.DataDir, cfg.FencePath)
+		if err != nil {
+			return fmt.Errorf("SCRO_PROXY_FENCE_PATH: %w", err)
+		}
+		fenceBackend = ff
+		deviceMetaKey, err = devices.LoadOrCreateDeviceMetaKey(cfg.DataDir)
+		if err != nil {
+			return fmt.Errorf("device meta key: %w", err)
+		}
+		// Persist blocks-rev.json at initialization on R21 volumes so any
+		// subsequent restart/restore where devices.json or external Fence
+		// already exists fails closed if blocks-rev.json is missing.
+		blocksOpts.PersistOnInit = true
+		if _, err := os.Stat(filepath.Join(cfg.DataDir, devices.DevicesStoreFile)); err == nil {
+			blocksOpts.RequireSidecar = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("devices store stat: %w", err)
+		}
+		liveFence, fErr := fenceBackend.Read()
+		switch {
+		case fErr == nil:
+			if !liveFence.IsPositivelyUninitialized() {
+				blocksOpts.RequireSidecar = true
+			}
+			// Only staged R21 volumes permit rolling back to an older binary
+			// such as v0.10.0 that mutates blocks.json without blocks-rev.json;
+			// enforced/fenced/reset_pending volumes fail closed on mismatch.
+			if liveFence.EnforcementMode == devices.ModeStaged {
+				blocksOpts.AllowLegacyBlocksMutation = true
+			}
+		case errors.Is(fErr, devices.ErrFenceMissing):
+		default:
+			blocksOpts.RequireSidecar = true
+		}
+	}
+	blockList, err := blocks.OpenWithOptions(cfg.DataDir, o.Clock.Now, blocksOpts)
+	if err != nil {
+		return err
+	}
+	ephemeral := jwttrust.NewEphemeralStore(o.Clock.Now)
+	jwtVerifier := jwttrust.NewVerifier(jwttrust.Options{Client: jwksClient(o, cfg), Now: o.Clock.Now})
+	if cfg.AdmissionKeyFile != "" {
+		ak, err := loadAdmissionKey(cfg.AdmissionKeyFile)
+		if err != nil {
+			return fmt.Errorf("SCRO_PROXY_ADMISSION_KEY_FILE: %w", err)
+		}
+		admissionKey = ak
+	}
+
+	adminHandler, err := admin.New(admin.Options{
+		HostedClaim:          cfg.HostedClaim,
+		Store:                st,
+		Vault:                v,
+		Audit:                auditLog,
+		RelyingParty:         webauthn.RelyingParty{ID: cfg.RPID, Origin: cfg.AdminOrigin},
+		Gates:                gates,
+		UIOrigin:             cfg.UIOrigin,
+		Relay:                relay,
+		RelayNames:           admin.RelayNames,
+		Requests:             records,
+		TrustedProxy:         cfg.VaultTrustedProxy,
+		PrivateApprovalPeers: cfg.VaultPrivateApprovalPeers,
+		CA:                   brokerCA,
+		MaxWindow:            cfg.MaxWindow,
+		MaxTokenTTL:          cfg.MaxTokenTTL,
+		// SCRO_PROXY_TOKEN_SET_CREDENTIALS=off (D135).
+		TokenSetCredentialsOff: !cfg.TokenSetCredentials,
+		PasskeyOffers:          cfg.PasskeyOffers,
+		ProxyPort:              cfg.ProxyPort(),
+		NoProxy:                proxy.NoProxy(),
+		Intakes:                adminIntakes,
+		Keys:                   adminKeys,
+		KeyChecker:             keycheck.New(keycheck.Options{UpstreamRoots: o.UpstreamRoots, Dial: o.Dial, Now: o.Clock.Now}),
+		JWTTrustChecker:        jwtVerifier,
+		OnJWTTrustChanged:      func(trustID string) { ephemeral.RevokeTrust(trustID) },
+		Blocks:                 blockList,
+		Runs:                   ephemeral.Runs,
+		ReadCookieKey:          readCookieKey,
+		HintClient:             hintClient(o),
+		Build:                  o.Build,
+		StartedAt:              startedAt,
+		Now:                    o.Clock.Now,
+		Logger:                 logger,
+		DataDir:                cfg.DataDir,
+		Fence:                  fenceBackend,
+		DeviceMetaKey:          deviceMetaKey,
+		SeamSecret:             seamSecret.Reveal(),
+		AdmissionKey:           admissionKey,
+		VaultOrigin:            cfg.AdminOrigin,
+		VaultRPID:              cfg.RPID,
+	})
+	if err != nil {
+		return err
+	}
+	if err := o.ReviewDemo.enable(adminHandler, v, cfg.RPID, filepath.Join(cfg.DataDir, AuditFile), st, logger); err != nil {
+		return err
+	}
+	if proxyKeyAdapter != nil {
+		proxyKeyAdapter.admin = adminHandler
+	}
+
+	adapter := &adapter{
+		store:       st,
+		vault:       v,
+		audit:       auditLog,
+		binder:      adminHandler,
+		ephemeral:   ephemeral,
+		blocks:      blockList,
+		jwtVerifier: jwtVerifier,
+		vaultOrigin: cfg.AdminOrigin,
+		now:         o.Clock.Now,
+		build:       o.Build,
+		startedAt:   startedAt,
+	}
+	px, err := proxy.New(proxy.Config{
+		CA:           brokerCA,
+		Tokens:       adapter,
+		Credentials:  adapter,
+		Vault:        adapter,
+		Blocks:       blockList,
+		TLS:          cfg.ProxyTLS,
+		GateProcess:  cfg.GateProcess,
+		GateTimeout:  cfg.GateTimeout,
+		Requests:     records,
+		Intakes:      intakes,
+		Keys:         proxyKeys,
+		JWTExchanger: adapter,
+		Agents:       adapter.Agents,
+		VaultOrigin:  cfg.AdminOrigin,
+		CAHash:       caHash,
+		CAHashFunc: func() string {
+			h, _ := brokerCA.SubjectHash()
+			return h
+		},
+		SelfAddrs:     cfg.SelfAddrs,
+		Now:           o.Clock.Now,
+		Logger:        logger,
+		UpstreamRoots: o.UpstreamRoots,
+		Resolver:      o.Resolver,
+		Dial:          o.Dial,
+	})
+	if err != nil {
+		return err
+	}
+	v.OnClose(px.DropGoogleTokens)
+	v.OnClose(px.WindowClosed)
+	v.OnClose(ephemeral.ClearAll)
+	fetchHandler, err := fetch.New(fetch.Config{
+		Credentials:   adapter,
+		Tokens:        adapter,
+		Notices:       notices,
+		PasskeyOffers: adminHandler,
+		Vault:         adapter,
+		Passkeys:      adminHandler,
+		VaultStates:   adapter,
+		Requests:      records,
+		Audit:         auditLog,
+		SeamSecret:    seamSecret,
+		Gates:         cfg.Gates,
+		Now:           o.Clock.Now,
+		Logger:        logger,
+		UpstreamRoots: o.UpstreamRoots,
+		Dial:          o.Dial,
+		OnUpstream:    px.RecordUpstream,
+		DevicesSeam:   adminHandler,
+	})
+	if err != nil {
+		return err
+	}
+
+	listeners, err := listen(cfg.ProxyAddr, cfg.AdminAddr, cfg.FetchAddr)
+	if err != nil {
+		return err
+	}
+	for _, l := range listeners {
+		defer l.Close()
+	}
+	proxyL, adminL, fetchL := listeners[0], listeners[1], listeners[2]
+	if adminTLS != nil {
+		adminL = tls.NewListener(adminL, adminTLS)
+	}
+
+	// D102: SIGUSR1 is handled before the pid file names this process; its
+	// default action would terminate serve. SIGHUP reloads SCRO_PROXY_GATES_FILE (Q7).
+	usr1 := make(chan os.Signal, 1)
+	signal.Notify(usr1, syscall.SIGUSR1)
+	defer signal.Stop(usr1)
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+
+	pidPath := filepath.Join(cfg.DataDir, PIDFile)
+	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
+		return fmt.Errorf("pid file: %w", err)
+	}
+	defer os.Remove(pidPath)
+
+	errLog := slog.NewLogLogger(logger.Handler(), slog.LevelDebug)
+	adminH, fetchH := listenerHandlers(adminHandler, fetchHandler, adminTLS != nil, logger)
+	adminSrv := &http.Server{
+		Handler:           adminH,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		ErrorLog:          errLog,
+	}
+	fetchSrv := &http.Server{
+		Handler:           fetchH,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      fetch.DefaultTimeout + 30*time.Second,
+		IdleTimeout:       2 * time.Minute,
+		ErrorLog:          errLog,
+	}
+
+	served := make(chan error, 4)
+	var claimSrv *http.Server
+	if cfg.HostedClaimSocket {
+		l, err := listenHostedClaims(dataDir)
+		if err != nil {
+			return err
+		}
+		defer l.Close()
+		claimSrv = &http.Server{
+			Handler:           adminHandler.HostedClaimHandler(),
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			WriteTimeout:      30 * time.Second,
+			ErrorLog:          errLog,
+		}
+		go func() { served <- fmt.Errorf("hosted claim listener: %w", claimSrv.Serve(l)) }()
+	}
+	go func() { served <- fmt.Errorf("proxy listener: %w", px.Serve(proxyL)) }()
+	go func() { served <- fmt.Errorf("vault listener: %w", adminSrv.Serve(adminL)) }()
+	go func() { served <- fmt.Errorf("fetch listener: %w", fetchSrv.Serve(fetchL)) }()
+
+	logger.Info("listening",
+		"proxy_addr", proxyL.Addr().String(), "proxy_tls", cfg.ProxyTLS, "proxy_hosts", cfg.ProxyHosts,
+		"vault_addr", adminL.Addr().String(), "vault_tls", adminTLS != nil,
+		"fetch_addr", fetchL.Addr().String(), "vault", v.State().String())
+	if adminTLS == nil {
+		logger.Warn("vault listener serves plain HTTP: put it behind a TLS reverse proxy on this host, or set SCRO_PROXY_VAULT_TLS_CERT and SCRO_PROXY_VAULT_TLS_KEY; the unlock request carries the vault key")
+	}
+	if len(cfg.SelfAddrs) == 0 {
+		logger.Warn("SCRO_PROXY_SELF_ADDRS is empty: blind tunnels refuse only interface addresses; behind NAT set it to this VM's public addresses so an agent cannot reach this VM through the proxy")
+	}
+	if !cfg.ProxyTLS {
+		logger.Warn("proxy listener serves plain TCP: machine tokens cross the network in clear text; use it only on a private network or tunnel")
+	}
+	if cfg.PasskeyOffers {
+		logger.Warn("passkey offers are on (SCRO_PROXY_PASSKEY_OFFERS=on): whoever reaches the vault listener can offer a passkey, which one tap on the vault page adds as approves only; turn offers on for a canary box only, never in production")
+	}
+	if o.Ready != nil {
+		o.Ready(Addrs{Proxy: proxyL.Addr(), Admin: adminL.Addr(), Fetch: fetchL.Addr()})
+	}
+
+	var sweepC <-chan time.Time
+	if fenceBackend != nil {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		sweepC = ticker.C
+	}
+	var runErr error
+loop:
+	for {
+		select {
+		case <-sweepC:
+			adminHandler.SweepExpiredAttempts()
+		case <-ctx.Done():
+			logger.Info("shutting down")
+			break loop
+		case <-usr1:
+			adminHandler.LocalLock()
+		case <-hup:
+			if cfg.GatesFile == "" {
+				logger.Info("SIGHUP ignored: SCRO_PROXY_GATES_FILE is not set")
+				continue
+			}
+			next, err := config.LoadGatesFile(cfg.GatesFile)
+			if err != nil {
+				logger.Error("fetch lists reload failed; keeping previous lists", "file", cfg.GatesFile, "err", err)
+				continue
+			}
+			if err := fetchHandler.ReloadGates(next); err != nil {
+				logger.Error("fetch lists reload failed; keeping previous lists", "file", cfg.GatesFile, "err", err)
+				continue
+			}
+			logger.Info("fetch lists reloaded", "file", cfg.GatesFile)
+		case err := <-served:
+			runErr = err
+			logger.Error("listener stopped", "err", err)
+			break loop
+		}
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+	defer cancel()
+	doneAdmin := make(chan struct{})
+	doneFetch := make(chan struct{})
+	go func() {
+		defer close(doneAdmin)
+		if err := adminSrv.Shutdown(shutdownCtx); err != nil {
+			_ = adminSrv.Close()
+		}
+	}()
+	go func() {
+		defer close(doneFetch)
+		_ = fetchSrv.Shutdown(shutdownCtx)
+	}()
+	_ = px.Shutdown(shutdownCtx)
+	if claimSrv != nil {
+		if err := claimSrv.Shutdown(shutdownCtx); err != nil {
+			_ = claimSrv.Close()
+		}
+	}
+	<-doneAdmin
+	<-doneFetch
+	if cfg.HostedClaim != nil {
+		adminHandler.StopHostedSetup()
+	}
+	return runErr
+}
+
+// listen binds every address or none.
+func listen(addrs ...string) ([]net.Listener, error) {
+	var out []net.Listener
+	for _, a := range addrs {
+		l, err := net.Listen("tcp", a)
+		if err != nil {
+			for _, o := range out {
+				o.Close()
+			}
+			return nil, fmt.Errorf("listen on %s: %w", a, err)
+		}
+		out = append(out, l)
+	}
+	return out, nil
+}
+
+// adapter serves the store and the vault to the proxy and the fetch listener.
+type adapter struct {
+	store       *store.Store
+	vault       *vault.Vault
+	audit       *audit.Log
+	binder      *admin.Handler
+	ephemeral   *jwttrust.EphemeralStore
+	blocks      *blocks.List
+	jwtVerifier *jwttrust.Verifier
+	vaultOrigin string
+	now         func() time.Time
+	build       string
+	startedAt   time.Time
+}
+
+// Bind implements proxy.Tokens: the admin handler writes the first use's
+// binding with its record and state MACs and its audit record (C159).
+func (a *adapter) Bind(id string, addr netip.Addr) (store.Token, error) {
+	return a.binder.BindFirstUse(id, addr)
+}
+
+// Token implements proxy.Tokens: a record whose MAC fails is an error while
+// unlocked; while locked the record is returned unverified (D48).
+func (a *adapter) Token(id string) (store.Token, bool, error) {
+	t, ok := a.store.Token(id)
+	if !ok {
+		if a.ephemeral != nil && a.vault.State() == vault.Unlocked {
+			if et, found := a.ephemeral.Lookup(id); found {
+				return et.Token, true, nil
+			}
+		}
+		return store.Token{}, false, errors.New("unknown machine token")
+	}
+	err := store.CheckTokenMAC(a.vault, t)
+	if errors.Is(err, vault.ErrLocked) {
+		return t, false, nil
+	}
+	if err != nil {
+		return store.Token{}, false, err
+	}
+	return t, true, nil
+}
+
+// Exchange implements proxy.JWTExchanger.
+func (a *adapter) Exchange(ctx context.Context, rawJWT, requestedTrustID string, requestedTTLS int64, agentAddr, fallbackHint string) (proxy.ExchangeAnswer, *jwttrust.VerifyError) {
+	if a.vault.State() != vault.Unlocked {
+		return proxy.ExchangeAnswer{}, &jwttrust.VerifyError{Status: http.StatusServiceUnavailable, Code: "vault_locked", Message: "vault locked"}
+	}
+	if a.jwtVerifier == nil || a.ephemeral == nil {
+		return proxy.ExchangeAnswer{}, &jwttrust.VerifyError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "JWT exchange is not configured"}
+	}
+	st := a.store.Snapshot()
+	var trusts []store.JWTTrust
+	var trustIDs []string
+	for _, jt := range st.JWTTrusts {
+		if err := store.CheckJWTTrustMAC(a.vault, jt); err != nil {
+			continue
+		}
+		trusts = append(trusts, jt)
+		trustIDs = append(trustIDs, jt.ID)
+	}
+	lockEpoch, trustRevs := a.ephemeral.SnapshotRevisions(trustIDs)
+	res, verr := a.jwtVerifier.Verify(ctx, rawJWT, trusts, a.vaultOrigin, requestedTrustID)
+	if verr != nil {
+		return proxy.ExchangeAnswer{}, verr
+	}
+	if res.Control {
+		return proxy.ExchangeAnswer{
+			Control: true,
+			TrustID: res.Trust.ID,
+			AgentID: res.Trust.CanonicalAgentID(),
+		}, nil
+	}
+	committed := false
+	defer func() {
+		if !committed && res.Trust.RequireJTI && res.JTI != "" {
+			a.jwtVerifier.ReleaseJTI(res.Trust.ID, res.JTI)
+		}
+	}()
+	// Re-check vault state and trust integrity after potentially slow JWKS I/O.
+	if a.vault.State() != vault.Unlocked {
+		return proxy.ExchangeAnswer{}, &jwttrust.VerifyError{Status: http.StatusServiceUnavailable, Code: "vault_locked", Message: "vault locked"}
+	}
+	curSnap := a.store.Snapshot()
+	curIdx := slices.IndexFunc(curSnap.JWTTrusts, func(t store.JWTTrust) bool { return t.ID == res.Trust.ID })
+	if curIdx < 0 || !bytes.Equal(curSnap.JWTTrusts[curIdx].MAC, res.Trust.MAC) {
+		return proxy.ExchangeAnswer{}, &jwttrust.VerifyError{Status: http.StatusUnauthorized, Code: "invalid_token", Message: "cloud job changed or was removed"}
+	}
+	if !a.jwtVerifier.AllowTrustExchange(res.Trust.ID) {
+		return proxy.ExchangeAnswer{}, &jwttrust.VerifyError{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "too many JWT exchanges for this trust; try again shortly"}
+	}
+	now := time.Now
+	if a.now != nil {
+		now = a.now
+	}
+	nowUTC := now().UTC()
+	if !nowUTC.Before(res.ExpiresAt) {
+		return proxy.ExchangeAnswer{}, &jwttrust.VerifyError{Status: http.StatusUnauthorized, Code: "invalid_token", Message: "JWT has expired"}
+	}
+	ttlS := res.Trust.TTLS
+	if requestedTTLS >= store.MinJWTTrustTTLS && requestedTTLS < ttlS {
+		ttlS = requestedTTLS
+	}
+	hint := res.DisplayHint
+	if hint == "" && fallbackHint != "" {
+		hint = store.SanitizeDisplayHint(fallbackHint)
+	}
+	rawTok, et, err := a.ephemeral.MintIfCurrent(res.Trust, res.Sub, res.InstanceID, hint, time.Duration(ttlS)*time.Second, lockEpoch, trustRevs[res.Trust.ID])
+	if err != nil {
+		if errors.Is(err, jwttrust.ErrStaleExchangeState) {
+			if a.vault.State() != vault.Unlocked {
+				return proxy.ExchangeAnswer{}, &jwttrust.VerifyError{Status: http.StatusServiceUnavailable, Code: "vault_locked", Message: "vault locked"}
+			}
+			return proxy.ExchangeAnswer{}, &jwttrust.VerifyError{Status: http.StatusUnauthorized, Code: "invalid_token", Message: "cloud job changed or was removed"}
+		}
+		if errors.Is(err, jwttrust.ErrEphemeralStoreFull) {
+			return proxy.ExchangeAnswer{}, &jwttrust.VerifyError{Status: http.StatusServiceUnavailable, Code: "capacity_exceeded", Message: "ephemeral token capacity reached; try again shortly"}
+		}
+		return proxy.ExchangeAnswer{}, &jwttrust.VerifyError{Status: http.StatusInternalServerError, Code: "internal", Message: "could not mint ephemeral token"}
+	}
+	entry, err := audit.JWTTrustExchange(nowUTC, res.Trust.ID, res.Issuer, res.Sub, res.InstanceID, res.Trust.CanonicalAgentID(), et.Token.ID, agentAddr, ttlS)
+	if err != nil || a.audit.Append(entry) != nil {
+		a.ephemeral.RevokeToken(et.Token.ID)
+		return proxy.ExchangeAnswer{}, &jwttrust.VerifyError{Status: http.StatusServiceUnavailable, Code: "audit_unavailable", Message: "audit log unavailable"}
+	}
+	committed = true
+	return proxy.ExchangeAnswer{
+		TrustID:   res.Trust.ID,
+		AgentID:   res.Trust.CanonicalAgentID(),
+		RawToken:  rawTok,
+		Ephemeral: et,
+	}, nil
+}
+
+// LookupEphemeral implements proxy.JWTExchanger.
+func (a *adapter) LookupEphemeral(tokenID string) (jwttrust.EphemeralToken, bool) {
+	if a.ephemeral == nil || a.vault.State() != vault.Unlocked {
+		return jwttrust.EphemeralToken{}, false
+	}
+	return a.ephemeral.Lookup(tokenID)
+}
+
+// RevokeEphemeral implements proxy.JWTExchanger.
+func (a *adapter) RevokeEphemeral(tokenID string) bool {
+	if a.ephemeral == nil {
+		return false
+	}
+	return a.ephemeral.RevokeToken(tokenID)
+}
+
+// Tokens implements fetch.Tokens.
+func (a *adapter) Tokens() []store.Token {
+	return a.store.Snapshot().Tokens
+}
+
+// Agents lists the stored tokens' agent ids, sorted and unique, for
+// GET /v1/agents.
+func (a *adapter) Agents() []string {
+	tokens := a.store.Snapshot().Tokens
+	ids := make([]string, 0, len(tokens))
+	for _, t := range tokens {
+		ids = append(ids, t.CanonicalAgentID())
+	}
+	return slices.Compact(slices.Sorted(slices.Values(ids)))
+}
+
+// Credentials implements proxy.Credentials and fetch.Credentials.
+func (a *adapter) Credentials() []store.Credential {
+	return a.store.Snapshot().Credentials
+}
+
+// IsCredentialRetired implements fetch.RetiredCredentials.
+func (a *adapter) IsCredentialRetired(id string) bool {
+	_, retired := slices.BinarySearch(a.store.Snapshot().RetiredCredentialIDs, id)
+	return retired
+}
+
+// Unlocked implements proxy.Vault.
+func (a *adapter) Unlocked() bool {
+	return a.vault.State() == vault.Unlocked
+}
+
+// LockedBy implements proxy.Vault.
+func (a *adapter) LockedBy() string {
+	return a.vault.Status().LockedBy()
+}
+
+// VaultState implements fetch.VaultStates.
+func (a *adapter) VaultState() fetch.VaultState {
+	snap := a.binder.VaultStateSnapshot(a.audit.Records)
+	return fetch.VaultState{
+		Vault: snap.Vault.State.String(), Since: snap.Vault.Since, WindowEndsAt: snap.Vault.WindowEndsAt,
+		LockedBy: snap.Vault.LockedBy(), UpgradeVersion: snap.Vault.UpgradeVersion,
+		Build: a.build, StartedAt: a.startedAt,
+		StateSeq: snap.StateSeq, AuditRecords: snap.AuditRecords,
+		VaultID: snap.VaultID, SecurityChanges: snap.SecurityChanges,
+		Blocks:            snap.Blocks,
+		BlocksRev:         snap.BlocksRev,
+		BlocksUnavailable: snap.BlocksErr != nil,
+		EnforcementMode:   snap.EnforcementMode, EnforcementGeneration: snap.EnforcementGeneration,
+		GlobalSignoutEpoch: snap.GlobalSignoutEpoch, FenceSeq: snap.FenceSeq,
+	}
+}
+
+func loadAdmissionKey(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("admission key is not a regular file")
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("admission key has mode %o; want 0600", info.Mode().Perm())
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(raw) == 32 {
+		return raw, nil
+	}
+	if dec, err := devices.ValidateB32(string(trimmed)); err == nil {
+		return dec, nil
+	}
+	return nil, errors.New("admission key must be 32 raw bytes or B32 base64url")
+}
+
+// OpenSecret implements proxy.Vault and fetch.Vault.
+func (a *adapter) OpenSecret(c store.Credential) ([]byte, error) {
+	secret, err := store.OpenCredential(a.vault, c)
+	if errors.Is(err, vault.ErrLocked) {
+		return nil, proxy.ErrVaultLocked
+	}
+	return secret, err
+}
+
+// keys serves the agent host's key routes: the box's offers and requests and
+// the vault's seal key.
+type keys struct {
+	*keybox.Box
+	vault             *vault.Vault
+	admin             *admin.Handler
+	setCredentialsOff bool
+}
+
+func (k *keys) SealKey() ([]byte, error)   { return k.vault.SealKey() }
+func (k *keys) SealKeyPQ() ([]byte, error) { return k.vault.SealKeyPQ() }
+
+// CheckCustomOffer checks a Custom offer by the credential form's rules (C297).
+func (k *keys) CheckCustomOffer(o keybox.Offer) error { return admin.CheckCustomOffer(o) }
+
+// CheckOfferOverlap checks whether adding preset (with env) to forAgents would
+// clash with a stored credential on any of those tokens.
+func (k *keys) CheckOfferOverlap(preset string, env, forAgents []string) (code, credentialID, message string) {
+	ov := k.admin.CheckOfferOverlap(preset, env, forAgents)
+	if ov == nil {
+		return "", "", ""
+	}
+	return ov.Code, ov.CredentialID, ov.Message
+}
+
+// ReleaseCredentials removes credIDs from tokenID with no passkey tap.
+func (k *keys) ReleaseCredentials(tokenID, agentAddr string, credIDs []string) ([]string, []string, []string, error) {
+	return k.admin.ReleaseCredentials(tokenID, agentAddr, credIDs)
+}
+
+func (k *keys) SetCredentialsOff() bool { return k.setCredentialsOff }
+
+// jwksClient builds an SSRF-guarded HTTP client for OIDC discovery and JWKS
+// fetches (H1): resolves once, refuses non-public/interface/self/gate-process
+// addresses, disables redirects, and uses TLS 1.2+.
+func jwksClient(o Options, cfg config.Config) *http.Client {
+	baseDial := o.Dial
+	if baseDial == nil {
+		d := &net.Dialer{Timeout: 10 * time.Second}
+		baseDial = d.DialContext
+	}
+	selfPrefixes := slices.Clone(cfg.SelfAddrs)
+	var gateHost string
+	var gatePort uint16
+	if cfg.GateProcess != nil && cfg.GateProcess.URL != nil && cfg.GateProcess.URL.Hostname() != "" {
+		u := cfg.GateProcess.URL
+		gateHost = u.Hostname()
+		p := u.Port()
+		if p == "" {
+			if u.Scheme == "https" {
+				p = "443"
+			} else {
+				p = "80"
+			}
+		}
+		if n, err := strconv.ParseUint(p, 10, 16); err == nil {
+			gatePort = uint16(n)
+		}
+	}
+	guardedDial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		if o.Dial != nil {
+			// Test hook injected explicitly.
+			return o.Dial(ctx, network, address)
+		}
+		host, portStr, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		port64, err := strconv.ParseUint(portStr, 10, 16)
+		if err != nil {
+			return nil, err
+		}
+		port := uint16(port64)
+		var addrs []netip.Addr
+		if a, err := netip.ParseAddr(host); err == nil {
+			addrs = []netip.Addr{a.Unmap()}
+		} else {
+			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+			if err != nil {
+				return nil, err
+			}
+			for _, ip := range ips {
+				addrs = append(addrs, ip.Unmap())
+			}
+		}
+		ifAddrs, err := net.InterfaceAddrs()
+		if err != nil {
+			return nil, errors.New("network guard: cannot list interface addresses")
+		}
+		localSet := map[netip.Addr]struct{}{}
+		for _, a := range ifAddrs {
+			if p, err := netip.ParsePrefix(a.String()); err == nil {
+				localSet[p.Addr().Unmap()] = struct{}{}
+			}
+		}
+		gateSet := map[netip.AddrPort]struct{}{}
+		if gateHost != "" && gatePort != 0 {
+			if a, err := netip.ParseAddr(gateHost); err == nil {
+				gateSet[netip.AddrPortFrom(a.Unmap(), gatePort)] = struct{}{}
+			} else if ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", gateHost); err == nil {
+				for _, ip := range ips {
+					gateSet[netip.AddrPortFrom(ip.Unmap(), gatePort)] = struct{}{}
+				}
+			}
+		}
+		var lastErr error
+		for _, ip := range addrs {
+			if !proxy.PublicAddr(ip) {
+				continue
+			}
+			if _, ok := localSet[ip]; ok {
+				continue
+			}
+			if slices.ContainsFunc(selfPrefixes, func(p netip.Prefix) bool { return p.Contains(ip) }) {
+				continue
+			}
+			ap := netip.AddrPortFrom(ip, port)
+			if _, ok := gateSet[ap]; ok {
+				continue
+			}
+			c, err := baseDial(ctx, "tcp", ap.String())
+			if err == nil {
+				return c, nil
+			}
+			lastErr = err
+		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, errors.New("network guard refused JWKS address")
+	}
+	return &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			DialContext:         guardedDial,
+			TLSClientConfig:     &tls.Config{RootCAs: o.UpstreamRoots, MinVersion: tls.VersionTLS12},
+			TLSHandshakeTimeout: 10 * time.Second,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// hintClient is the admin handler's client for the key hint's provider reads
+// (C472): the fetch listener's upstream dial and roots, no redirects.
+func hintClient(o Options) *http.Client {
+	dial := o.Dial
+	if dial == nil {
+		d := &net.Dialer{Timeout: 10 * time.Second}
+		dial = d.DialContext
+	}
+	return &http.Client{
+		Transport: &http.Transport{
+			DialContext:         dial,
+			TLSClientConfig:     &tls.Config{RootCAs: o.UpstreamRoots, MinVersion: tls.VersionTLS12},
+			TLSHandshakeTimeout: 10 * time.Second,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}

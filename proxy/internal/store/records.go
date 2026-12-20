@@ -1,0 +1,295 @@
+// Package store persists credentials, capability tokens, passkeys and vault metadata.
+package store
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/netip"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+)
+
+// Scheme says how a secret is attached to a request.
+type Scheme string
+
+const (
+	SchemeBearer Scheme = "bearer" // Authorization: Bearer {secret}
+	SchemeToken  Scheme = "token"  // Authorization: token {secret}
+	SchemeBasic  Scheme = "basic"  // Authorization: Basic base64({name}:{secret})
+	SchemeHeader Scheme = "header" // {name}: {secret}
+	// SchemeSigV4 signs the request with AWS Signature Version 4 under the
+	// key pair the secret holds, {access key id}:{secret access key}, on a
+	// host of the sigv4 host table (docs/design/aws-proxy.md §4, §6).
+	SchemeSigV4 Scheme = "sigv4"
+	// SchemeGoogleOAuth attaches a Google access token, Authorization: Bearer
+	// {token}, that the proxy process gets from the Google root the secret
+	// holds, on a host of the Google host table and the token host
+	// (docs/design/google-cloud.md §2, §5.1).
+	SchemeGoogleOAuth Scheme = "google_oauth"
+	// SchemeFlyV1 attaches a Fly.io token, Authorization: FlyV1 {secret},
+	// the secret its macaroons without the scheme word (docs/design/fly.md
+	// §5.1).
+	SchemeFlyV1 Scheme = "flyv1"
+)
+
+// Injection attaches a credential's secret on one credentialed host.
+type Injection struct {
+	Host   string `json:"host"`
+	Scheme Scheme `json:"scheme"`
+	Name   string `json:"name,omitempty"`
+}
+
+// Credential is one stored secret and the rules for using it.
+type Credential struct {
+	ID string `json:"id"`
+	// Ciphertext is the secret sealed with the vault key (docs/formats.md).
+	Ciphertext []byte           `json:"ciphertext"`
+	Allow      []allowlist.Rule `json:"allow"`
+	// Ask holds ask rules: a matching request
+	// holds for the person's approval. Empty is absent from state.json so
+	// credentials without ask rules keep their record MAC.
+	Ask    []allowlist.Rule `json:"ask,omitempty"`
+	Deny   []allowlist.Rule `json:"deny"`
+	Inject []Injection      `json:"inject"`
+	// Gate is the gate the credential was stored with, from its preset (C4):
+	// a gate id by ValidateGate. Empty means none and is absent from
+	// state.json.
+	Gate string `json:"gate,omitempty"`
+	// Group names the credential's credential group (D106). Empty means none;
+	// every member carries the same non-empty gate.
+	Group string `json:"group,omitempty"`
+	// Env are the placeholder names an agent machine sets for this credential,
+	// e.g. OPENAI_API_KEY (D160): sorted, unique, at most MaxEnv. Empty is
+	// absent from state.json, so a credential stored before env keeps its
+	// record MAC.
+	Env []string `json:"env,omitempty"`
+	// Placeholder is the fake value the agent machine sends for this
+	// credential; when several of a token's credentials without a gate match
+	// a request, the one whose placeholder the request carries is used
+	// (docs/ARCHITECTURE.md, "Request path"). By ValidatePlaceholder, unique
+	// among stored credentials; empty means none and is absent from
+	// state.json, so a credential stored before placeholders keeps its
+	// record MAC.
+	Placeholder string `json:"placeholder,omitempty"`
+	// Folder groups the credential on the vault page; the proxy process never
+	// reads it. By ValidateFolder; empty means none and is absent from
+	// state.json.
+	Folder string `json:"folder,omitempty"`
+	// Label is the credential's display label (C149): a note for the person,
+	// which carries no authority and is shown beside the id. It is not part
+	// of the record: the record MAC does not cover it, so setting it never
+	// seals the credential again, and the state MAC does. By ValidateLabel;
+	// empty means none and is absent from state.json.
+	Label string `json:"label,omitempty"`
+	// Hint is the key hint (C472), set when the secret is stored and covered
+	// by the record MAC. The zero value is absent from state.json, so a
+	// credential stored before hints keeps its record MAC.
+	Hint      KeyHint   `json:"hint,omitzero"`
+	UpdatedAt time.Time `json:"updated_at"`
+	// MAC is the record MAC (docs/formats.md, "Record MAC").
+	MAC []byte `json:"mac"`
+}
+
+// KeyHint lets the person find a stored key on its provider's page (C472).
+// Only the vault page reads it.
+type KeyHint struct {
+	// Last4 is the last 4 characters of a high-entropy secret: the only part
+	// of a secret the proxy process writes to disk or returns (AGENTS.md,
+	// "Security invariants").
+	Last4 string `json:"last4,omitempty"`
+	// ProviderID is the provider's own id for the key, not secret: a GitHub
+	// login, a Cloudflare token id, an AWS access key id or a Google service
+	// account's email.
+	ProviderID string `json:"provider_id,omitempty"`
+}
+
+// Stamp is c's credential stamp (docs/seam.md §1): lowercase hex of the
+// first 16 bytes of SHA-256 over Ciphertext. Each seal draws a fresh nonce,
+// so the stamp changes exactly when the secret is sealed and stored again.
+func (c Credential) Stamp() string {
+	sum := sha256.Sum256(c.Ciphertext)
+	return hex.EncodeToString(sum[:16])
+}
+
+// Token is a capability token record. The secret itself is never stored.
+type Token struct {
+	ID          string         `json:"id"`
+	AgentID     string         `json:"agent_id"`
+	SecretHash  []byte         `json:"secret_hash"`
+	Credentials []string       `json:"credentials"`
+	SourceCIDRs []netip.Prefix `json:"source_cidrs,omitempty"`
+	// BindFirstUse marks a token that waits for its first use, with no source
+	// CIDRs: the proxy listener binds it to the address of its first
+	// connection (C159). Absent when false, so an older record keeps its MAC.
+	BindFirstUse bool `json:"bind_first_use,omitempty"`
+	// BoundAt is when the first use bound the token; its source CIDRs then
+	// hold that one prefix. Absent until then.
+	BoundAt time.Time `json:"bound_at,omitzero"`
+	// Label tells tokens apart on the vault page; the agent id stays the
+	// token's identity. By ValidateLabel; empty means none and is absent from
+	// state.json, so a token minted before labels keeps its record MAC.
+	Label string `json:"label,omitempty"`
+	// Alerts are the token's expiry alerts (C179): how many seconds before
+	// ExpiresAt the gate process notifies the person, longest first. By
+	// ValidateAlerts; empty means none and is absent from state.json, so a
+	// token minted before alerts keeps its record MAC.
+	Alerts    []int64   `json:"alerts_s,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+	// MAC is the record MAC (docs/formats.md, "Record MAC").
+	MAC []byte `json:"mac"`
+}
+
+// gatePattern is the gate id rule: the id becomes part of the names
+// SCRO_PROXY_GATE_{ID}_*, so it holds no hyphen.
+var gatePattern = regexp.MustCompile(`^[a-z][a-z0-9]{0,31}$`)
+
+// ValidateGate checks a gate id: empty for none, else 1 to 32 lowercase
+// letters and digits, starting with a letter.
+func ValidateGate(gate string) error {
+	if gate != "" && !gatePattern.MatchString(gate) {
+		return errors.New("gate must be empty or 1 to 32 of a-z and 0-9, starting with a letter")
+	}
+	return nil
+}
+
+// MaxEnv bounds a credential's placeholder names.
+const MaxEnv = 8
+
+// envNamePattern is the .env import's name rule (D150).
+var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
+
+// ValidateEnv checks a credential's placeholder names: at most MaxEnv, each an
+// environment variable name by the D150 rule, sorted and unique (D160).
+func ValidateEnv(env []string) error {
+	if len(env) > MaxEnv {
+		return errors.New("env must hold at most 8 names")
+	}
+	for i, name := range env {
+		if !envNamePattern.MatchString(name) {
+			return errors.New("env names must be 1 to 64 of A-Z, a-z, 0-9 and '_', not starting with a digit")
+		}
+		if i > 0 && env[i-1] >= name {
+			return errors.New("env names must be sorted and unique")
+		}
+	}
+	return nil
+}
+
+// MaxPlaceholderLen bounds a credential's placeholder.
+const MaxPlaceholderLen = 128
+
+// ValidatePlaceholder checks a credential's placeholder: empty for none, else
+// 1 to 128 of A-Z, a-z, 0-9, '_', '.' and '-' that contain "scro" or "cram".
+// state.json holds placeholders in plaintext, so a key pasted as one would be
+// written to disk; the marker keeps every placeholder recognizably fake. The
+// set is the one the vault page prints as is in a shell line (C106). "cram" is
+// the marker from before the scro rename (C147): a credential signs its
+// placeholder, and Validate checks it when state.json loads.
+func ValidatePlaceholder(p string) error {
+	if len(p) > MaxPlaceholderLen {
+		return errors.New("placeholder must be at most 128 characters")
+	}
+	if p != "" && !HoldsPlaceholderMarker(p) {
+		return errors.New(`placeholder must contain "scro"`)
+	}
+	for i := 0; i < len(p); i++ {
+		if c := p[i]; !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '_' || c == '.' || c == '-') {
+			return errors.New("placeholder must be A-Z, a-z, 0-9, '_', '.' and '-'")
+		}
+	}
+	return nil
+}
+
+// HoldsPlaceholderMarker reports whether s holds the word every placeholder
+// holds: "scro", or "cram" in one stored before the rename.
+func HoldsPlaceholderMarker(s string) bool {
+	return strings.Contains(s, "scro") || strings.Contains(s, "cram")
+}
+
+// CheckPlaceholders checks that no two credentials hold the same placeholder.
+func CheckPlaceholders(creds []Credential) error {
+	held := map[string]string{}
+	for _, c := range creds {
+		if c.Placeholder == "" {
+			continue
+		}
+		if other, ok := held[c.Placeholder]; ok {
+			return fmt.Errorf("credentials %q and %q hold the same placeholder", other, c.ID)
+		}
+		held[c.Placeholder] = c.ID
+	}
+	return nil
+}
+
+// MaxFolderLen bounds a folder name, in characters.
+const MaxFolderLen = 64
+
+// ValidateFolder checks a credential's folder: empty for none, else 1 to 64
+// characters of UTF-8 with no control character and no leading or trailing
+// space.
+func ValidateFolder(f string) error {
+	if f == "" {
+		return nil
+	}
+	if err := checkText("folder", f, MaxFolderLen); err != nil {
+		return err
+	}
+	if strings.TrimSpace(f) != f {
+		return errors.New("folder must not start or end with a space")
+	}
+	return nil
+}
+
+// MaxLabelLen bounds a token label and a credential's display label, in characters.
+const MaxLabelLen = 100
+
+// ValidateLabel checks a token label or a credential's display label: 0 to
+// 100 characters of UTF-8 with no control character; empty for none.
+func ValidateLabel(l string) error {
+	return checkText("label", l, MaxLabelLen)
+}
+
+// MaxAlerts bounds a token's expiry alerts; MinAlertS is the latest one, in
+// seconds before the expiry: 5 minutes, since the gate process polls about
+// every minute and a shorter alert could fall between two polls.
+const (
+	MaxAlerts = 4
+	MinAlertS = 300
+)
+
+// ValidateAlerts checks a token's expiry alerts: at most MaxAlerts, each at
+// least MinAlertS seconds before the expiry, longest first, none twice.
+func ValidateAlerts(alerts []int64) error {
+	if len(alerts) > MaxAlerts {
+		return fmt.Errorf("alerts_s must hold at most %d alerts", MaxAlerts)
+	}
+	for i, s := range alerts {
+		if s < MinAlertS {
+			return fmt.Errorf("each alert must be at least %d seconds before the expiry", MinAlertS)
+		}
+		if i > 0 && alerts[i-1] <= s {
+			return errors.New("alerts_s must be sorted longest first, each once")
+		}
+	}
+	return nil
+}
+
+// checkText checks that s is UTF-8 of at most limit characters with no control
+// character.
+func checkText(what, s string, limit int) error {
+	if !utf8.ValidString(s) || utf8.RuneCountInString(s) > limit {
+		return fmt.Errorf("%s must be at most %d characters of UTF-8", what, limit)
+	}
+	if strings.IndexFunc(s, unicode.IsControl) >= 0 {
+		return fmt.Errorf("%s must not contain control characters", what)
+	}
+	return nil
+}

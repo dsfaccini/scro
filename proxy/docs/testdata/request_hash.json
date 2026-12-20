@@ -1,0 +1,28 @@
+{
+  "description": "Authorizer request hash vectors, layout egress-broker/v2/request (docs/formats.md). body is the raw request body as a UTF-8 string.",
+  "vectors": [
+    {
+      "credential_id": "github-acme",
+      "method": "PUT",
+      "url": "https://api.github.com/repos/octo/hello/pulls/12/merge?merge_method=squash",
+      "headers": {
+        "user-agent": "GitHub CLI 2.62.0",
+        "accept": "application/vnd.github+json",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "body": "{\"commit_title\":\"Merge pull request #12\",\"merge_method\":\"squash\"}",
+      "body_sha256": "ff573d200c5a7552d6fac84162e129ea9aabab975f9a5325362725a6c428d026",
+      "request_hash": "65e54d35482b6d94ea0ab9a6ff6436adb2e7a1b585bda99628798cccda7edf2e"
+    },
+    {
+      "credential_id": "github-alice",
+      "method": "GET",
+      "url": "https://api.github.com/user",
+      "headers": {},
+      "body": "",
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "request_hash": "953362afca135345e7933802ac7f7e3e8fa035368e7348bbccda410fefad57a4"
+    }
+  ]
+}

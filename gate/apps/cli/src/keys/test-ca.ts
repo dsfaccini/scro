@@ -1,0 +1,70 @@
+/**
+ * Test helper: proxy CA certificates under the subjects proxy CAs have had,
+ * each with the name `openssl x509 -hash` gives it, as
+ * `proxy/internal/ca/ca_test.go` `TestSubjectHash` pins. Self-signed; the
+ * key was discarded.
+ */
+export const testCAs: ReadonlyArray<{ readonly subject: string; readonly hash: string; readonly pem: string }> = [
+  {
+    subject: "O=scro, CN=scro CA",
+    hash: "a34fd6f2",
+    pem: `-----BEGIN CERTIFICATE-----
+MIIBYzCCAQmgAwIBAgIBATAKBggqhkjOPQQDAjAhMQ0wCwYDVQQKEwRzY3JvMRAw
+DgYDVQQDEwdzY3JvIENBMB4XDTI2MDEwMTAwMDAwMFoXDTM2MDEwMTAwMDAwMFow
+ITENMAsGA1UEChMEc2NybzEQMA4GA1UEAxMHc2NybyBDQTBZMBMGByqGSM49AgEG
+CCqGSM49AwEHA0IABECW+bZrrm3V5+H4c+L3XzOJEePgH+NzIWiqGTdgQgfSca23
+gsSvyC3J43jiKZJzbvAdl1/yxtQxsBFX0t0BjjyjMjAwMA8GA1UdEwEB/wQFMAMB
+Af8wHQYDVR0OBBYEFIki54NOY8iognmMOVowHsLqQ14dMAoGCCqGSM49BAMCA0gA
+MEUCIQDX9dZ5+CNrr3XZ8QvesiD7FmKSL67kLsdfZpuKThcdegIgFEyM4YhyeL5y
+fGdE+FfeCbq4OqyuscbmDgrPNuqS8YI=
+-----END CERTIFICATE-----
+`,
+  },
+  {
+    subject: "O=cram, CN=cram CA",
+    hash: "b9c6da09",
+    pem: `-----BEGIN CERTIFICATE-----
+MIIBYjCCAQmgAwIBAgIBATAKBggqhkjOPQQDAjAhMQ0wCwYDVQQKEwRjcmFtMRAw
+DgYDVQQDEwdjcmFtIENBMB4XDTI2MDEwMTAwMDAwMFoXDTM2MDEwMTAwMDAwMFow
+ITENMAsGA1UEChMEY3JhbTEQMA4GA1UEAxMHY3JhbSBDQTBZMBMGByqGSM49AgEG
+CCqGSM49AwEHA0IABECW+bZrrm3V5+H4c+L3XzOJEePgH+NzIWiqGTdgQgfSca23
+gsSvyC3J43jiKZJzbvAdl1/yxtQxsBFX0t0BjjyjMjAwMA8GA1UdEwEB/wQFMAMB
+Af8wHQYDVR0OBBYEFIki54NOY8iognmMOVowHsLqQ14dMAoGCCqGSM49BAMCA0cA
+MEQCIBQeHgwOA5bLDgo/6HpbaOulMB8sfkRk6WdDXiSYdqWnAiBLYRWNb60o0Roh
+vzcfmQfXXuk3pkzKAw4THg1dcLYzfQ==
+-----END CERTIFICATE-----
+`,
+  },
+  {
+    subject: "O=egress-broker, CN=egress-broker CA",
+    hash: "d1bb8ca8",
+    pem: `-----BEGIN CERTIFICATE-----
+MIIBhzCCAS2gAwIBAgIBATAKBggqhkjOPQQDAjAzMRYwFAYDVQQKEw1lZ3Jlc3Mt
+YnJva2VyMRkwFwYDVQQDExBlZ3Jlc3MtYnJva2VyIENBMB4XDTI2MDEwMTAwMDAw
+MFoXDTM2MDEwMTAwMDAwMFowMzEWMBQGA1UEChMNZWdyZXNzLWJyb2tlcjEZMBcG
+A1UEAxMQZWdyZXNzLWJyb2tlciBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IA
+BECW+bZrrm3V5+H4c+L3XzOJEePgH+NzIWiqGTdgQgfSca23gsSvyC3J43jiKZJz
+bvAdl1/yxtQxsBFX0t0BjjyjMjAwMA8GA1UdEwEB/wQFMAMBAf8wHQYDVR0OBBYE
+FIki54NOY8iognmMOVowHsLqQ14dMAoGCCqGSM49BAMCA0gAMEUCIEG1l+agst6L
+NxbU/ag2y6Ddf3UC4BHN2hA/mEyBS/yYAiEA+aqcGhjSRAmxtNrgLVtwKIAAAeIW
+DszQfUz9xQb/s9s=
+-----END CERTIFICATE-----
+`,
+  },
+  {
+    subject: "O=egress-broker, CN=Egress  Broker CA",
+    hash: "fe9c78d9",
+    pem: `-----BEGIN CERTIFICATE-----
+MIIBiTCCAS+gAwIBAgIBATAKBggqhkjOPQQDAjA0MRYwFAYDVQQKEw1lZ3Jlc3Mt
+YnJva2VyMRowGAYDVQQDExFFZ3Jlc3MgIEJyb2tlciBDQTAeFw0yNjAxMDEwMDAw
+MDBaFw0zNjAxMDEwMDAwMDBaMDQxFjAUBgNVBAoTDWVncmVzcy1icm9rZXIxGjAY
+BgNVBAMTEUVncmVzcyAgQnJva2VyIENBMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcD
+QgAEQJb5tmuubdXn4fhz4vdfM4kR4+Af43MhaKoZN2BCB9JxrbeCxK/ILcnjeOIp
+knNu8B2XX/LG1DGwEVfS3QGOPKMyMDAwDwYDVR0TAQH/BAUwAwEB/zAdBgNVHQ4E
+FgQUiSLng05jyKiCeYw5WjAewupDXh0wCgYIKoZIzj0EAwIDSAAwRQIgEKAMw4ac
+2SuuAK2JNAfUFRGxZfBgPl67HZ/z8fw/jIsCIQDhc5GtsFYLxtkPldVbL+EvGCw6
+SlCskKHF7W+vt2A+lg==
+-----END CERTIFICATE-----
+`,
+  },
+]

@@ -1,0 +1,1227 @@
+#!/usr/bin/env bash
+# The host kit's restarts, staged plan, SIGHUP fetch-lists reload, status and rollback, with real
+# Docker. The tree is the kit and the deployment files of this checkout, with small stand-in images
+# built on a local base image. The test moves that base between runs, so any rebuild gets new image
+# ids, as a build by a newer compose does.
+#
+#   sudo gate/deploy/host/scro-host.test.sh
+#
+# Root, Docker, bash, python3, curl, iproute2, nftables and UFW. The scro project uses test ports 18080 and 18443 for Caddy
+# and the agent listener on 8080.
+# The fixture state stays below TMPDIR, which the Docker daemon must also be able to see.
+set -euo pipefail
+
+deploy=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# Use Docker's inspect formatter and give each backend a controlled route.
+r21_bridge_controls() (
+  local kit=$1 named="br-r21-$$" network default_id route_dev
+  local gate_dev='' gate_source=''
+  # shellcheck source=/dev/null
+  source "$kit"
+
+  docker network inspect -f '{{json .Options}}' scro_default |
+    python3 -c 'import json, sys; assert "com.docker.network.bridge.name" not in (json.load(sys.stdin) or {})' ||
+    fail "the default Compose bridge fixture must omit the bridge-name option"
+  default_id=$(docker network inspect -f '{{.Id}}' scro_default)
+  network=$(docker network create --opt "com.docker.network.bridge.name=$named" "scro-test-r21-$$")
+  trap 'docker network rm "$network" >/dev/null' EXIT
+
+  # Called by r21_check_bridge in the sourced kit.
+  # shellcheck disable=SC2317,SC2329
+  ip() {
+    local dev=$route_dev src=172.30.0.1
+    case $* in
+      '-j -4 route get 172.30.0.11') ;;
+      '-j -4 route get 172.30.0.12') dev=${gate_dev:-$dev}; src=${gate_source:-$src} ;;
+      *) return 1 ;;
+    esac
+    printf '[{"dev":"%s","prefsrc":"%s"}]\n' "$dev" "$src"
+  }
+
+  route_dev=br-${default_id:0:12}
+  r21_check_bridge scro_default 172.30.0.11 172.30.0.12 172.30.0.1 ||
+    fail "R21 refused the generated name of the default Compose bridge"
+  route_dev=$named
+  r21_check_bridge "$network" 172.30.0.11 172.30.0.12 172.30.0.1 ||
+    fail "R21 refused an explicit br-* name"
+  route_dev=docker0
+  r21_check_bridge bridge 172.30.0.11 172.30.0.12 172.30.0.1 ||
+    fail "R21 refused docker0"
+  if gate_dev=br-wrong r21_check_bridge bridge 172.30.0.11 172.30.0.12 172.30.0.1; then
+    fail "R21 accepted a mismatched Gate route device"
+  fi
+  if gate_source=172.30.0.2 r21_check_bridge bridge 172.30.0.11 172.30.0.12 172.30.0.1; then
+    fail "R21 accepted a mismatched Gate route source"
+  fi
+  echo "ok: R21 accepts the default bridge, explicit br-* and docker0 and refuses a wrong device or source"
+)
+
+# Exercise each inspect label lookup with real Docker metadata and inert callers.
+# The sourced kit calls the stubs below.
+# shellcheck disable=SC2034,SC2317,SC2329
+inspect_label_controls() (
+  local kit=$1 fixture=$2 known_id known_hash fixture_id target missing decision plan
+  local unlabeled_id='' labeled_volume='' unlabeled_volume='' old out
+  # shellcheck source=/dev/null
+  source "$kit"
+  mkdir -p "$fixture"
+  trap '
+    if [[ -n $unlabeled_id ]]; then command docker rm "$unlabeled_id" >/dev/null; fi
+    if [[ -n $labeled_volume ]]; then command docker volume rm "$labeled_volume" >/dev/null; fi
+    if [[ -n $unlabeled_volume ]]; then command docker volume rm "$unlabeled_volume" >/dev/null; fi
+  ' EXIT
+
+  known_id=$(compose ps -q proxy)
+  known_hash=$(SCRO_IMAGE_TAG=local compose config --hash proxy | awk '{ print $2 }')
+  [[ -n $known_id && -n $known_hash ]] || fail "the installed proxy must have a target config hash"
+  unlabeled_id=$(docker create scro-proxy:local)
+  GATES_FILE=$fixture/no-gates-file
+  compose() {
+    case $* in
+      'ps -q proxy') printf '%s\n' "$fixture_id" ;;
+      'ps -q gate'|'ps -q caddy') ;;
+      'config --hash proxy') [[ -z $target ]] || printf 'proxy %s\n' "$target" ;;
+      'config --format json') echo '{"services":{"proxy":{"image":"scro-proxy:local"}}}' ;;
+      *) return 1 ;;
+    esac
+  }
+  compose_at() { shift; compose "$@"; }
+  build_inputs() { :; }
+  service_config() { :; }
+  gate_status_json() { return 1; }
+  for missing in none running target both; do
+    fixture_id=$known_id target=$known_hash
+    if [[ $missing == running || $missing == both ]]; then fixture_id=$unlabeled_id; fi
+    if [[ $missing == target || $missing == both ]]; then target=; fi
+    plan=$(print_restart_plan "$SCRO")
+    if [[ $missing == none ]]; then
+      if decision=$(service_needs_recreate proxy); then fail "matching config hashes required recreation: $decision"; fi
+      [[ $plan == *"plan: proxy unchanged"* ]] || fail "matching config hashes changed the plan: $plan"
+    else
+      decision=$(service_needs_recreate proxy) || fail "$missing missing config hash skipped recreation"
+      [[ $decision == "its compose settings changed" && $plan == *"plan: proxy restarts (its compose settings changed)"* ]] ||
+        fail "$missing missing config hash gave a misleading decision or plan: $decision; $plan"
+    fi
+    echo "ok: config-hash plan and recreate decision agree with $missing missing"
+  done
+
+  labeled_volume=$(docker volume create --label com.docker.compose.project=cram --label com.docker.compose.volume=gate-data)
+  unlabeled_volume=$(docker volume create --label com.docker.compose.project=cram)
+  old=$fixture/cram
+  DEPLOY=$fixture/scro/gate/deploy
+  mkdir -p "$old/gate/deploy/host" "$DEPLOY"
+  touch "$old/gate/deploy/.env"
+  export R21_TEST_MIGRATE_CALLS=$fixture/migrate-calls
+  cat >"$old/gate/deploy/host/cram-host" <<'SH'
+#!/bin/sh
+echo stop >>"$R21_TEST_MIGRATE_CALLS"
+exit 1
+SH
+  chmod +x "$old/gate/deploy/host/cram-host"
+  project_volumes() {
+    [[ $1 != cram ]] || printf '%s\n' "$labeled_volume" "$unlabeled_volume"
+  }
+  docker() {
+    if [[ $1 == volume && $2 == create ]]; then
+      echo create >>"$R21_TEST_MIGRATE_CALLS"
+      return 1
+    fi
+    command docker "$@"
+  }
+  cp() { echo copy >>"$R21_TEST_MIGRATE_CALLS"; return 1; }
+  if out=$(migrate "$old" 2>&1); then fail "migration accepted a volume without a Compose label"; fi
+  [[ $out == *"cram volume $unlabeled_volume has no Compose volume label"* &&
+     ! -e $R21_TEST_MIGRATE_CALLS && ! -e $DEPLOY/.env ]] ||
+    fail "missing volume label did not refuse before stopping or copying: $out"
+  echo "ok: migration checks every volume label before stopping, creating or copying"
+)
+
+# Generate malformed variants from known-good Compose and Docker output.
+r21_metadata_cases() {
+  python3 -c '
+import copy, json, sys
+
+kind, bridge = sys.argv[1:]
+baseline = json.load(sys.stdin)
+missing = object()
+
+def emit(label, expected, data):
+    print(label, expected, json.dumps(data), sep="\t")
+
+def change(label, expected, path, value=missing):
+    data = copy.deepcopy(baseline)
+    node = data
+    for part in path[:-1]:
+        node = node[part]
+    if value is missing:
+        node.pop(path[-1], None)
+    else:
+        node[path[-1]] = value
+    emit(label, expected, data)
+
+def required(path, reason, wrong_type):
+    label = ".".join(map(str, path))
+    for shape, value in (("missing", missing), ("null", None), ("malformed", wrong_type)):
+        change(f"{label} {shape}", reason, path, value)
+
+if kind == "live":
+    print("invalid inspect JSON", "invalid Docker backend inspection", "{", sep="\t")
+    emit("wrong inspect result count", "invalid Docker backend inspection", [])
+    emit("wrong inspect result type", "invalid Docker backend inspection", {})
+    for path, reason, wrong_type in (
+        ((0, "Config"), "missing Docker backend Config", []),
+        ((0, "HostConfig"), "missing Docker backend HostConfig", []),
+        ((0, "NetworkSettings"), "missing Docker backend NetworkSettings", []),
+        ((0, "NetworkSettings", "Networks"), "missing Docker backend networks", []),
+        ((0, "NetworkSettings", "Networks", bridge, "IPAddress"), "unexpected Docker backend address", 1),
+        ((0, "HostConfig", "PortBindings"), "invalid Docker backend port bindings", []),
+        ((0, "HostConfig", "PortBindings", "8080/tcp", 0, "HostIp"), "unexpected Docker agent listener binding", 1),
+        ((0, "HostConfig", "PortBindings", "8080/tcp", 0, "HostPort"), "unexpected Docker agent listener binding", 8080),
+        ((1, "Config", "Env"), "invalid Docker backend environment", {}),
+    ):
+        required(path, reason, wrong_type)
+    change("wrong network", "unexpected Docker backend networks", (0, "NetworkSettings", "Networks"), {})
+    change("null endpoint", "invalid Docker backend endpoint", (0, "NetworkSettings", "Networks", bridge), None)
+    change("null agent bind list", "invalid Docker agent listener binding", (0, "HostConfig", "PortBindings", "8080/tcp"), None)
+    change("Gate publishes a port", "unexpected Docker backend published ports", (1, "HostConfig", "PortBindings"),
+           baseline[0]["HostConfig"]["PortBindings"])
+    for idx, role in ((0, "Proxy"), (1, "Gate")):
+        flags = (idx, "HostConfig", "PublishAllPorts")
+        required(flags, "unexpected Docker backend published ports", "false")
+        change(f"{role} publishes all ports", "unexpected Docker backend published ports", flags, True)
+    change("Gate PortBindings omitted", "pass", (1, "HostConfig", "PortBindings"))
+    change("Gate PortBindings null", "pass", (1, "HostConfig", "PortBindings"), None)
+
+    for idx, role, other in ((0, "PROXY", "GATE"), (1, "GATE", "PROXY")):
+        key = f"SCRO_{role}_ADMISSION_KEY_FILE"
+        forbidden = f"SCRO_{other}_ADMISSION_KEY_FILE"
+        env = baseline[idx]["Config"]["Env"]
+        without_key = [entry for entry in env if not entry.startswith(key + "=")]
+        for optional_value in (forbidden, forbidden + "="):
+            form = "empty" if optional_value.endswith("=") else "bare"
+            change(f"{role} forbidden {form} key", "Docker backend has a forbidden admission-key variable",
+                   (idx, "Config", "Env"), env + [optional_value])
+        for form, value in (("bare", key), ("empty", key + "="), ("wrong", key + "=VALUE_MUST_NOT_PRINT")):
+            change(f"{role} required {form} key", "Docker backend Fence or admission-key input does not match the host",
+                   (idx, "Config", "Env"), without_key + [value])
+        change(f"{role} duplicate checked key", "duplicate Docker backend custody variable",
+               (idx, "Config", "Env"), env + [key + "=VALUE_MUST_NOT_PRINT"])
+    for entry, reason in (
+        (None, "invalid Docker backend environment entry"),
+        ("BAD\x00NAME=VALUE_MUST_NOT_PRINT", "invalid Docker backend environment entry"),
+        ("=VALUE_MUST_NOT_PRINT", "invalid Docker backend environment name"),
+        ("BAD NAME", "invalid Docker backend environment name"),
+    ):
+        change("malformed Docker environment entry", reason, (1, "Config", "Env"), baseline[1]["Config"]["Env"] + [entry])
+else:
+    print("invalid Compose JSON", "invalid rendered Compose model", "{", sep="\t")
+    for path, reason, wrong_type in (
+        (("services",), "missing rendered Compose services", []),
+        (("services", "gate"), "missing rendered backend service", []),
+        (("services", "proxy", "ports"), "missing rendered agent listener binding", {}),
+        (("services", "proxy", "networks"), "missing rendered backend networks", []),
+        (("services", "gate", "environment"), "missing rendered backend environment", []),
+        (("networks",), "missing rendered Compose networks", []),
+        (("networks", "default"), "missing rendered Compose bridge", []),
+        (("networks", "default", "name"), "missing rendered Compose bridge name", []),
+        (("networks", "default", "ipam"), "missing rendered Compose bridge IPAM", []),
+        (("networks", "default", "ipam", "config"), "missing rendered Compose bridge subnets", {}),
+        (("services", "gate", "volumes"), "missing rendered backend mounts", {}),
+    ):
+        required(path, reason, wrong_type)
+    change("null rendered Gate ports", "pass", ("services", "gate", "ports"), None)
+    change("null rendered bridge options", "pass", ("networks", "default", "driver_opts"), None)
+    change("malformed rendered bridge options", "invalid rendered Compose bridge options", ("networks", "default", "driver_opts"), [])
+    change("foreign rendered admission-key name present", "rendered backend has a forbidden admission-key variable",
+           ("services", "gate", "environment", "SCRO_PROXY_ADMISSION_KEY_FILE"), None)
+    gate_mounts = baseline["services"]["gate"]["volumes"]
+    change("null rendered mount entry", "invalid rendered backend mount", ("services", "gate", "volumes"), gate_mounts + [None])
+    change("malformed rendered mount target", "invalid rendered backend mount", ("services", "gate", "volumes", 0, "target"), [])
+    key_idx = next(i for i, m in enumerate(gate_mounts) if m["target"] == "/etc/scro-fence/admission.key")
+    change("null rendered key bind source", "invalid rendered backend bind source",
+           ("services", "gate", "volumes", key_idx, "source"), None)
+    change("missing rendered key mount", "restore the read-only per-role admission-key mount",
+           ("services", "gate", "volumes"), [m for m in gate_mounts if m["target"] != "/etc/scro-fence/admission.key"])
+    change("host socket mount", "the host ingress sockets must stay outside the app containers",
+           ("services", "gate", "volumes"), gate_mounts + [{"type": "bind", "source": "/run", "target": "/host-run"}])
+' "$@"
+}
+
+check_r21_metadata_cases() {
+  local label expected data result rc
+  while IFS=$'\t' read -r label expected data; do
+    rc=0
+    result=$("$@" <<<"$data" 2>&1) || rc=$?
+    if [[ $expected == pass ]]; then
+      [[ $rc == 0 ]] || fail "$label did not pass"
+    else
+      [[ $rc == 1 && $result == "R21: $expected" ]] || fail "$label did not refuse with the expected diagnostic"
+    fi
+    echo "ok: R21 metadata $label"
+  done
+}
+
+# Use the shipped Compose inputs for real Docker metadata in the disposable test daemon.
+r21_runtime_inspect_controls() (
+  local deploy_source=$1 fixture=$2 project="scro-test-inspect-$$"
+  local rendered live proxy_id gate_id
+  local -a compose_args
+  # shellcheck source=/dev/null
+  source "$deploy_source/host/scro-host"
+  mkdir -p "$fixture"
+  DEPLOY=$fixture
+  unset SCRO_GATE_NTFY_TOKEN SCRO_GATE_NTFY_URL SCRO_GATE_PUSH_RELAY_URL
+  cat >"$DEPLOY/.env" <<'EOF'
+SCRO_HOST_NETWORK=public
+SCRO_GATE_HOST=gate.example.test
+SCRO_VAULT_HOST=vault.example.test
+SCRO_PROXY_SELF_ADDRS=192.0.2.1
+SCRO_GATE_SEAM_SECRET=synthetic
+EOF
+  compose_args=(docker compose -p "$project" --env-file "$DEPLOY/.env" -f "$deploy_source/compose.yml"
+    -f "$deploy_source/admission-fence/compose.r21.yml")
+  rendered=$("${compose_args[@]}" config --format json)
+  (
+    # Called by r21_model, with the fixture JSON coming from stdin.
+    # shellcheck disable=SC2317,SC2329
+    compose_at() { cat; }
+    r21_model <<<"$rendered" >/dev/null
+    r21_metadata_cases model "$project" <<<"$rendered" | check_r21_metadata_cases r21_model
+  )
+
+  cat >"$fixture/stand-in.yml" <<'EOF'
+services:
+  proxy:
+    image: scro-test-py
+    entrypoint: ["sleep", "3600"]
+    healthcheck:
+      disable: true
+    volumes: !reset []
+  gate:
+    image: scro-test-py
+    entrypoint: ["sleep", "3600"]
+    volumes: !reset []
+    environment:
+      SCRO_TEST_EMPTY: ""
+      SCRO_TEST_EQUALS: left=right
+EOF
+  compose_args+=(-f "$fixture/stand-in.yml")
+  trap '"${compose_args[@]}" down --volumes --remove-orphans >/dev/null' EXIT
+  "${compose_args[@]}" up -d --no-build proxy gate
+  proxy_id=$("${compose_args[@]}" ps -q proxy)
+  gate_id=$("${compose_args[@]}" ps -q gate)
+  live=$(docker inspect "$proxy_id" "$gate_id")
+  docker version --format 'Docker engine {{.Server.Version}}'
+  docker compose version
+  python3 -c '
+import json, sys
+proxy, gate = json.load(sys.stdin)
+for role, container in (("proxy", proxy), ("gate", gate)):
+    assert container["HostConfig"]["PublishAllPorts"] is False
+    print(f"{role} HostConfig.PublishAllPorts: boolean")
+env = gate["Config"]["Env"]
+assert {"SCRO_GATE_NTFY_TOKEN", "SCRO_GATE_NTFY_URL", "SCRO_GATE_PUSH_RELAY_URL",
+        "SCRO_TEST_EMPTY=", "SCRO_TEST_EQUALS=left=right"} <= set(env)
+' <<<"$live" || fail "Docker did not expose the expected bare, empty and separator-containing environment entries"
+  r21_verify_backend_inspect 172.30.0.11 172.30.0.12 "${project}_default" 172.30.0.1 0.0.0.0 <<<"$live"
+  echo "ok: real Docker R21 metadata accepts all three bare notification names, NAME= and a value containing ="
+  r21_metadata_cases live "${project}_default" <<<"$live" |
+    check_r21_metadata_cases r21_verify_backend_inspect 172.30.0.11 172.30.0.12 "${project}_default" 172.30.0.1 0.0.0.0
+)
+
+# Run in a private mount and network namespace. Client processes keep the
+# two stand-in network namespaces alive for nsenter.
+# The sourced kit reads the fixture paths and calls the lifecycle stubs.
+# shellcheck disable=SC2034,SC2317,SC2329
+ufw_standin() (
+  local dir=$1 model=$2 deploy_source=$3 baseline status private public backend caddy real_ufw udp_before
+  local private_addr=100.100.10.3 public_addr=192.0.2.1 origin port address pid
+  private='' public='' backend='' caddy=''
+  trap 'for pid in "$caddy" "$backend" "$private" "$public"; do
+    [[ -z $pid ]] || kill "$pid" 2>/dev/null || true
+  done; wait || true' EXIT
+  mount --make-rprivate /
+  mount --bind "$dir/ufw" /etc/ufw
+  mount --bind "$dir/default" /etc/default
+
+  # shellcheck source=/dev/null
+  source "$deploy_source/host/scro-host"
+  # shellcheck disable=SC2030
+  DEPLOY=$dir/deploy
+  HOST_FIREWALL_STAMP=$dir/firewall-installed
+  GATES_FILE=$dir/proxy-gate.env
+  mkdir -p "$DEPLOY/admission-fence"
+  touch "$DEPLOY/.env"
+  env_set SCRO_HOST_NETWORK "$model"
+  env_set SCRO_TAILNET_IP "$private_addr"
+  env_set SCRO_GATE_HOST gate.example.test
+  env_set SCRO_VAULT_HOST vault.example.test
+
+  unshare --net sleep infinity &
+  private=$!
+  unshare --net sleep infinity &
+  public=$!
+  local parent_ns
+  parent_ns=$(readlink /proc/self/ns/net)
+  for pid in "$private" "$public"; do
+    for _ in {1..50}; do
+      [[ $(readlink "/proc/$pid/ns/net") != "$parent_ns" ]] && break
+      sleep .02
+    done
+    [[ $(readlink "/proc/$pid/ns/net") != "$parent_ns" ]] || fail "client did not enter its isolated namespace"
+  done
+  ip link set lo up
+  ip link add tailscale0 type veth peer name peer0 netns "$private"
+  ip addr add "$private_addr/24" dev tailscale0
+  ip link set tailscale0 up
+  nsenter -t "$private" -n ip addr add 100.100.10.4/24 dev peer0
+  nsenter -t "$private" -n ip link set peer0 up
+  ip link add public0 type veth peer name peer0 netns "$public"
+  ip addr add "$public_addr/24" dev public0
+  ip link set public0 up
+  nsenter -t "$public" -n ip addr add 192.0.2.2/24 dev peer0
+  nsenter -t "$public" -n ip link set peer0 up
+  nsenter -t "$public" -n ip route add "$private_addr/32" via "$public_addr"
+
+  cp "$deploy_source/admission-fence/"{compose.r21.yml,Caddyfile.host} "$DEPLOY/admission-fence/"
+  harden_firewall
+  r21_web_firewall_ok "$model" "$(ufw_status)" || fail "fresh install did not set the web policy"
+  real_ufw=$(command -v ufw)
+  ufw() {
+    local arg
+    for arg in "$@"; do
+      case $arg in reset|disable|enable|reload) fail "live UFW transition issued $arg" ;; esac
+    done
+    "$real_ufw" "$@"
+  }
+
+  r21_reconcile_web_firewall legacy
+  ufw allow in on public0 to any port 2222 proto tcp >/dev/null
+  if [[ $model == public ]]; then
+    ufw allow 443/udp comment 'operator fixture' >/dev/null
+  fi
+  (
+    iface=public0
+    [[ $model != tailnet ]] || iface=tailscale0
+    r21_prepare_ingress() { :; }
+    r21_legacy_caddy_stop() { fail "cutover reached the Caddy handoff despite an operator rule"; }
+    compose() { :; }
+    container_ip() { return 1; }
+    gate_status_json() { return 1; }
+    for action in deny reject; do
+      verdict=DROP
+      [[ $action == deny ]] || verdict=REJECT
+      for service in 80/tcp 443/tcp 443/udp; do
+        port=${service%/*}
+        proto=${service#*/}
+        rule=("$action" in on "$iface" to any port "$port" proto "$proto")
+        ufw insert 1 "${rule[@]}" >/dev/null
+        before=$(ufw_status)
+        for check in apply_restart cmd_status cmd_check; do
+          if out=$("$check" 2>&1); then
+            fail "$check accepted the $model $action on $service"
+          fi
+          [[ $out == *"R21: UFW rule shadows host Caddy:"* &&
+             $out == *"-i $iface -p $proto "* &&
+             $out == *"--dport $port -j $verdict"* ]] ||
+            fail "$check did not name the $model $action on $service: $out"
+        done
+        r21_reconcile_web_firewall legacy >/dev/null
+        [[ $(ufw_status) == "$before" ]] || fail "$model $action on $service changed during cutover"
+        ufw --force delete "${rule[@]}" >/dev/null
+        echo "ok: $model $action on $service is named by cutover, status and check"
+      done
+    done
+  )
+  ufw insert 1 deny in to any port 8443 proto tcp >/dev/null
+  if [[ $model == tailnet ]]; then
+    ufw insert 1 reject in on public0 to any port 80 proto tcp >/dev/null
+  fi
+  baseline=$(ufw_status)
+  r21_web_firewall_ok legacy "$baseline" || fail "legacy firewall was not established"
+  ! r21_web_firewall_ok "$model" "$baseline" 2>/dev/null || fail "status accepted missing web allowances"
+  ! r21_web_firewall_ok "$model" 'Status: inactive' || fail "status accepted inactive UFW"
+  (
+    r21_prepare_ingress() { :; }
+    r21_legacy_caddy_stop() {
+      r21_web_firewall_ok "$model" "$(ufw_status)" || fail "Caddy retired before the UFW policy was active"
+      exit 0
+    }
+    apply_restart
+    fail "cutover did not reach the Caddy handoff"
+  )
+  echo "ok: unrelated earlier UFW rules allow the $model Caddy handoff"
+  status=$(ufw_status)
+  printf '%s UFW after cutover:\n%s\n' "$model" "$status"
+  harden_firewall
+  [[ $(ufw_status) == "$status" ]] || fail "repeat install changed the effective UFW rules"
+  if [[ $model == tailnet ]]; then
+    ufw allow in on public0 to any port 443 proto tcp >/dev/null
+    ! r21_web_firewall_ok tailnet "$(ufw_status)" 2>/dev/null || fail "status accepted public TCP 443 in tailnet mode"
+    ufw --force delete allow in on public0 to any port 443 proto tcp >/dev/null
+  fi
+
+  # Keep the real listener addresses, ports and Unix routes. Use a local CA
+  # and fixture upstreams to avoid DNS API calls or external certificates.
+  r21_caddy_config | sed -e '/^[[:space:]]*admin off$/a\	local_certs\n\tskip_install_trust' \
+    -e '/^[[:space:]]*acme_dns /d' -e "s|/run/scro-ingress-fence/|$dir/|" >"$dir/Caddyfile"
+  python3 - "$dir" "$private_addr" <<'PY' &
+import http.server, os, socketserver, sys, threading
+
+class Reply(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"scro fixture")
+    def log_message(self, *args):
+        pass
+
+for origin in ("vault", "gate"):
+    server = socketserver.ThreadingUnixStreamServer(os.path.join(sys.argv[1], f"{origin}.sock"), Reply)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+http.server.ThreadingHTTPServer((sys.argv[2], 8080), Reply).serve_forever()
+PY
+  backend=$!
+  SCRO_GATE_HOST=gate.example.test SCRO_VAULT_HOST=vault.example.test \
+    XDG_DATA_HOME="$dir/data" XDG_CONFIG_HOME="$dir/config" \
+    "$dir/caddy" run --config "$dir/Caddyfile" --adapter caddyfile >"$dir/caddy.log" 2>&1 &
+  caddy=$!
+  peer_curl() {
+    local peer=$1 host=$2 address=$3 port=$4 scheme=http
+    [[ $port != 443 ]] || scheme=https
+    nsenter -t "$peer" -n curl --noproxy '*' -ksf --max-time 2 \
+      --resolve "$host:$port:$address" "$scheme://$host/"
+  }
+  for _ in {1..40}; do
+    if peer_curl "$private" vault.example.test "$private_addr" 443 >/dev/null; then break; fi
+    sleep .1
+  done
+  for origin in gate.example.test vault.example.test; do
+    [[ $(peer_curl "$private" "$origin" "$private_addr" 443) == "scro fixture" ]] ||
+      fail "Caddy did not serve $origin on the private path"
+    if [[ $model == tailnet ]]; then
+      nsenter -t "$private" -n curl --noproxy '*' -fsSI --max-time 2 \
+        --resolve "$origin:80:$private_addr" "http://$origin/" |
+        awk -v target="https://$origin/" 'tolower($1) == "location:" && $2 == target "\r" { found=1 } END { exit !found }' ||
+        fail "HTTP did not redirect $origin on the private path"
+    else
+      [[ $(peer_curl "$public" "$origin" "$public_addr" 443) == "scro fixture" ]] ||
+        fail "Caddy did not serve $origin on the public path"
+    fi
+  done
+
+  if [[ $model == tailnet ]]; then
+    ss -Hltn 'sport = :8080' | awk -v addr="$private_addr:8080" '{ if ($4 != addr) exit 1; count++ } END { if (count != 1) exit 1 }' ||
+      fail "stand-in agent listener was not tailnet-bound"
+    ss -Hlun 'sport = :443' | awk -v addr="$private_addr:443" '{ if ($4 != addr) exit 1; count++ } END { if (count != 1) exit 1 }' ||
+      fail "Caddy UDP 443 was not tailnet-bound"
+    ss -Hltn '( sport = :80 or sport = :443 or sport = :8080 )'
+    ss -Hlun 'sport = :443'
+    for address in "$public_addr" "$private_addr"; do
+      for port in 80 443; do
+        if peer_curl "$public" gate.example.test "$address" "$port" >/dev/null; then
+          fail "public peer reached TCP $address:$port"
+        fi
+      done
+    done
+    udp_packets() {
+      iptables-save -c -t filter | awk '
+        $2 == "-A" && $3 == "ufw-user-input" && / -i tailscale0 / && / -p udp / && / --dport 443 / && / -j ACCEPT/ {
+          sub(/^\[/, "", $1); split($1, counts, ":"); print counts[1]
+        }
+      '
+    }
+    send_udp() {
+      nsenter -t "$1" -n python3 -c 'import socket, sys; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"fixture", (sys.argv[1], 443))' "$2"
+    }
+    udp_before=$(udp_packets)
+    [[ $udp_before =~ ^[0-9]+$ ]] || fail "could not read the UDP 443 allowance counter"
+    send_udp "$private" "$private_addr"
+    for _ in {1..20}; do
+      [[ $(udp_packets) -gt $udp_before ]] && break
+      sleep .05
+    done
+    if [[ $(udp_packets) -ne $((udp_before + 1)) ]]; then
+      iptables-save -c -t filter
+      fail "private UDP 443 did not hit its UFW allow rule"
+    fi
+    udp_before=$(udp_packets)
+    send_udp "$public" "$public_addr"
+    send_udp "$public" "$private_addr"
+    sleep .1
+    [[ $(udp_packets) -eq $udp_before ]] || fail "public UDP reached the tailnet allow rule"
+    echo "ok: both Caddy origins and UDP 443 use tailscale0; public-side TCP and UDP stay closed"
+  fi
+
+  r21_stop_ingress() { :; }
+  compose() { [[ $* == 'stop proxy gate' || $* == 'ps -q proxy gate' ]]; }
+  r21_remove_policy() { :; }
+  CADDY_UNIT=$dir/nonexistent
+  r21_stop_for_rollback
+  [[ $(ufw_status) == "$baseline" ]] || fail "cold rollback did not restore the active predecessor firewall"
+  r21_stop_for_rollback
+  [[ $(ufw_status) == "$baseline" ]] || fail "repeat rollback changed the predecessor firewall"
+  ! r21_web_firewall_ok legacy "$status" 2>/dev/null ||
+    fail "rollback verification accepted persisted web rules missing from the live chains"
+  printf '%s UFW after rollback:\n%s\n' "$model" "$(ufw_status)"
+  if peer_curl "$private" vault.example.test "$private_addr" 443 >/dev/null; then
+    fail "removed web allowance still admits HTTPS"
+  fi
+  echo "ok: $model cutover, repeat install and rollback keep UFW active and preserve predecessor rules"
+  if [[ $model == tailnet ]]; then
+    kill "$caddy" "$backend"
+    wait "$caddy" "$backend" 2>/dev/null || true
+    caddy='' backend=''
+    cold_restore_standin "$dir" "$baseline"
+  fi
+)
+
+# Systemd is represented by the unit files the kit installs. The nft table,
+# UFW chains and retained Docker volumes are real.
+# shellcheck disable=SC2034,SC2317,SC2329
+cold_restore_standin() (
+  local dir=$1 legacy=$2 receipt installed container=''
+  FENCE_ETC=$dir/fence
+  INGRESS_POLICY=$dir/systemd/scro-ingress-net.service
+  INGRESS_DOCKER_ORDER=$dir/systemd/docker.service.d/20-scro-ingress-net.conf
+  COLD_RESTORE_RECEIPTS=$dir/receipts
+
+  compose() {
+    [[ $* == 'config --format json' ]] || fail "unexpected compose call: $*"
+    echo '{"name":"scro-cold-restore-fixture"}'
+  }
+  systemctl() {
+    case "$*" in
+      daemon-reload) ;;
+      'reload-or-restart scro-ingress-net.service') nft -f "$FENCE_ETC/ingress.nft" ;;
+      'show -p ActiveState --value '*) echo inactive ;;
+      'show -p FragmentPath --value scro-ingress-net.service') echo "$INGRESS_POLICY" ;;
+      'is-enabled scro-ingress-net.service') echo static ;;
+      'show -p DropInPaths --value scro-ingress-net.service') ;;
+      'cat docker.service')
+        printf '# %s\n' "$INGRESS_DOCKER_ORDER"
+        cat "$INGRESS_DOCKER_ORDER"
+        ;;
+      'show -p UnitPath --value') echo "${INGRESS_POLICY%/*}" ;;
+      'show -p Requires -p After --value docker.service')
+        if [[ -f $INGRESS_DOCKER_ORDER ]]; then printf 'scro-ingress-net.service\n%.0s' 1 2; fi
+        ;;
+      *) fail "unexpected systemctl call: $*" ;;
+    esac
+  }
+  r21_install_policy
+  nft add table inet predecessor_fixture
+  r21_reconcile_web_firewall tailnet
+  installed=$(ufw_status)
+  trap '[[ -z $container ]] || docker rm -f "$container" >/dev/null' EXIT
+  container=$(docker run -d --rm --label com.docker.compose.project=scro-cold-restore-fixture scro-test-py sleep 60)
+  if receipt=$(cmd_cold_restore_cleanup); then
+    fail "cold restore accepted a running container under the effective Compose project"
+  fi
+  grep -q 'stop the scro containers before cold restore' "$receipt" || fail "receipt missed the running container"
+  docker rm -f "$container" >/dev/null
+  container=''
+  echo "ok: cold restore refuses a running backend in the effective Compose project"
+
+  printf '\n# operator edit\n' >>"$INGRESS_DOCKER_ORDER"
+  if receipt=$(cmd_cold_restore_cleanup); then
+    fail "mismatched R21 policy authorized cold restore"
+  fi
+  [[ $(stat -c '%u:%g:%a' "$receipt") == 0:0:600 ]] || fail "refusal receipt custody differs"
+  grep -q 'result=refused' "$receipt" || fail "missing refusal receipt"
+  grep -q '20-scro-ingress-net.conf' "$receipt" || fail "receipt did not name the mismatch"
+  if ! { [[ $(ufw_status) == "$installed" && -f $UFW_CADDY_PROFILE ]] &&
+    r21_policy_live && [[ -f $INGRESS_POLICY && -f $FENCE_ETC/ingress.nft ]]; }; then
+    fail "refusal changed the installed host policy"
+  fi
+  [[ -z $(ids) ]] || fail "a predecessor service started on refusal"
+  for svc in proxy gate; do
+    [[ $(docker run --rm -v "scro_$svc-data:/data" scro-test-py cat /data/cold-control) == "r21-$svc" ]] ||
+      fail "refusal changed $svc retained state"
+  done
+  echo "ok: cold-restore mismatch left host policy, both retained stores and stopped services intact"
+
+  r21_docker_order >"$INGRESS_DOCKER_ORDER"
+  receipt=$(cmd_cold_restore_cleanup) || fail "matched cold restore failed: $(cat "$receipt")"
+  [[ $(stat -c '%u:%g:%a' "$receipt") == 0:0:600 ]] || fail "success receipt custody differs"
+  grep -q 'result=success' "$receipt" || fail "missing success receipt"
+  [[ $(ufw_status) == "$legacy" && ! -e $UFW_CADDY_PROFILE && ! -e $INGRESS_DOCKER_ORDER &&
+     ! -e $INGRESS_POLICY && ! -e $FENCE_ETC/ingress.nft ]] ||
+    fail "cold restore did not preserve the predecessor firewall or remove the R21 host files"
+  ! nft list table inet scro_r21_ingress >/dev/null 2>&1 || fail "R21 nft table survived cleanup"
+  nft list table inet predecessor_fixture >/dev/null || fail "cleanup removed another nft table"
+  [[ -z $(ids) ]] || fail "the predecessor started during host-policy cleanup"
+  cat "$receipt"
+)
+
+[[ $EUID -eq 0 ]] || fail "run it with sudo"
+[[ ! -e /var/lib/scro-host && -z $(docker ps -aq --filter label=com.docker.compose.project=scro) ]] ||
+  fail "this machine runs scro"
+
+python3 -B "$deploy/host/upgrade-notice.test.py"
+
+t=$(mktemp -d)
+kit=$t/scro/gate/deploy/host/scro-host
+audit=/etc/audit/rules.d/90-scro-host.rules
+made=
+for d in /etc/audit /etc/audit/rules.d; do [[ -d $d ]] || made=${made:-$d}; done
+cleanup() {
+  [[ ! -x $kit ]] || "$kit" compose down -v --remove-orphans >/dev/null 2>&1 || true
+  docker image rm -f \
+    scro-proxy:local scro-proxy:staged scro-proxy:previous \
+    scro-gate:local scro-gate:staged scro-gate:previous \
+    scro-test-base scro-test-py >/dev/null 2>&1 || true
+  rm -rf "$t" "$audit"
+  [[ -z $made ]] || rm -rf "$made"
+}
+trap cleanup EXIT
+
+# setup_audit, which upgrade --finish runs, loads its rules with these.
+mkdir -p "$t/bin" "${audit%/*}"
+printf '#!/bin/sh\n' >"$t/bin/augenrules"
+printf '#!/bin/sh\n' >"$t/bin/systemctl"
+chmod +x "$t/bin/augenrules" "$t/bin/systemctl"
+export PATH=$t/bin:$PATH
+
+# Shared Python + OpenSSL layer built once, so base() stays fast when moving scro-test-base.
+printf 'FROM alpine:3.22\nRUN apk add --no-cache python3 openssl >/dev/null\n' |
+  docker build -q -t scro-test-py - >/dev/null
+r21_runtime_inspect_controls "$deploy" "$t/runtime-inspect"
+
+# base N: points scro-test-base at a new image, which every later build of the stand-ins starts from.
+base() { printf 'FROM scro-test-py\nRUN echo %s > /base\n' "$1" | docker build -q -t scro-test-base - >/dev/null; }
+
+# tree DIR [VERSION]: a scro tree at DIR, as the archive lays it out, with stand-in proxy and gate.
+tree() {
+  local dir=$1 ver=${2:-v0.9.1}
+  mkdir -p "$dir/gate/deploy/host" "$dir/gate/apps/web/src/lib" \
+    "$dir/gate/apps/web/src/server/db/migrations" "$dir/proxy/internal/store"
+  cp -R "$deploy/compose.yml" "$deploy/tailnet.yml" "$deploy/Caddyfile" "$deploy/caddy-dns" \
+    "$deploy/proxy-gate.env.example" "$dir/gate/deploy/"
+  sed -i 's/"80:80"/"18080:80"/; s/"443:443/"18443:443/' "$dir/gate/deploy/compose.yml"
+  sed "s|/var/lib/scro-host|$t/state|g" "$deploy/host/scro-host" >"$dir/gate/deploy/host/scro-host"
+  chmod +x "$dir/gate/deploy/host/scro-host"
+  # This fixture tests orchestration with stand-in images. Record whether
+  # the installed proxy is still running when the notice is armed.
+  cat >"$dir/gate/deploy/host/upgrade-notice.py" <<'PY'
+import subprocess, sys
+command = sys.argv[1]
+if command in ("start", "finish"):
+    assert subprocess.check_output(
+        ["docker", "inspect", "-f", "{{.State.Running}}", sys.argv[2]], text=True
+    ).strip() == "true"
+print(f"test update notice {command}")
+PY
+  printf 'const described: string = "%s"\nconst commit: string = "0000000"\n' "$ver" \
+    >"$dir/gate/apps/web/src/lib/version.ts"
+  printf 'package store\nconst stateVersion = 4\n' >"$dir/proxy/internal/store/store.go"
+  touch "$dir/gate/apps/web/src/server/db/migrations/0001_init.sql"
+  echo initial >"$dir/proxy/source"
+
+  cat >"$dir/proxy/stub.py" <<'PY'
+#!/usr/bin/env python3
+import hashlib, http.server, json, os, signal, socket, ssl, subprocess, sys, threading, time, urllib.request
+
+if sys.argv[1:] == ["health"]:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8081/v1/status", timeout=3) as r:
+            sys.exit(0 if r.status == 200 else 1)
+    except Exception:
+        sys.exit(1)
+
+data_dir = os.environ.get("SCRO_PROXY_DATA_DIR", "/data")
+os.makedirs(data_dir, exist_ok=True)
+gates_file = os.environ.get("SCRO_PROXY_GATES_FILE", "")
+src_bytes = open("/src/source", "rb").read() if os.path.exists("/src/source") else b"none"
+build_id = hashlib.sha256(src_bytes).hexdigest()[:12]
+started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+locked_by = "start"
+upgrade_version = ""
+planned_path = os.path.join(data_dir, "planned-restart.json")
+if os.path.exists(planned_path):
+    try:
+        pr = json.load(open(planned_path))
+        locked_by = "upgrade"
+        upgrade_version = pr.get("version", "")
+    except Exception:
+        pass
+    print(f"consuming planned restart in {os.uname().nodename}", file=sys.stderr, flush=True)
+    os.remove(planned_path)
+
+def load_gates():
+    if gates_file and os.path.exists(gates_file):
+        with open(os.path.join(data_dir, "last-gates.txt"), "w") as out:
+            out.write(open(gates_file).read())
+
+load_gates()
+
+def on_sighup(_sig, _frame):
+    load_gates()
+    print("reloaded_gates", file=sys.stderr, flush=True)
+
+def on_sigterm(_sig, _frame):
+    with open(os.path.join(data_dir, "proxy-stop-ns.txt"), "w") as out:
+        out.write(str(time.time_ns()))
+    os._exit(0)
+
+signal.signal(signal.SIGHUP, on_sighup)
+signal.signal(signal.SIGTERM, on_sigterm)
+
+# Generate a tiny test CA + leaf for vault.localhost on startup.
+subprocess.check_call(
+    ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+     "-nodes", "-keyout", "/tmp/ca.key", "-out", "/tmp/ca.pem", "-days", "1",
+     "-subj", "/CN=scro-test-ca", "-addext", "basicConstraints=critical,CA:TRUE",
+     "-addext", "keyUsage=critical,keyCertSign,cRLSign"],
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+)
+with open("/tmp/ext.cnf", "w") as f:
+    f.write("subjectAltName=DNS:vault.localhost\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n")
+subprocess.check_call(
+    ["openssl", "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+     "-nodes", "-keyout", "/tmp/leaf.key", "-out", "/tmp/leaf.csr", "-subj", "/CN=vault.localhost"],
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+)
+subprocess.check_call(
+    ["openssl", "x509", "-req", "-in", "/tmp/leaf.csr", "-CA", "/tmp/ca.pem", "-CAkey", "/tmp/ca.key",
+     "-CAcreateserial", "-out", "/tmp/leaf.pem", "-days", "1", "-extfile", "/tmp/ext.cnf"],
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+)
+ca_pem = open("/tmp/ca.pem", "rb").read()
+
+class VaultHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+    def do_GET(self):
+        if self.path in ("/v1/status", "/v1/vault-state"):
+            if self.path == "/v1/vault-state" and self.headers.get("Authorization") != "Bearer " + os.environ["SCRO_PROXY_SEAM_SECRET"]:
+                self.send_response(401)
+                self.end_headers()
+                return
+            body = json.dumps({
+                "vault": "uninitialized",
+                "locked_by": locked_by,
+                "upgrade_version": upgrade_version,
+                "build": build_id,
+                "started_at": started_at,
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == "/v1/ca.pem":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-pem-file")
+            self.send_header("Content-Length", str(len(ca_pem)))
+            self.end_headers()
+            self.wfile.write(ca_pem)
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+def serve_tls():
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain("/tmp/leaf.pem", "/tmp/leaf.key")
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("0.0.0.0", 8080))
+    srv.listen(16)
+    while True:
+        conn, _ = srv.accept()
+        try:
+            with ctx.wrap_socket(conn, server_side=True) as tls:
+                tls.settimeout(5)
+                tls.recv(4096)
+                msg = b"scro: machine token missing, unknown or expired\n"
+                resp = (
+                    b"HTTP/1.1 407 Proxy Authentication Required\r\n"
+                    b"Content-Type: text/plain; charset=utf-8\r\n"
+                    b"Content-Length: " + str(len(msg)).encode() + b"\r\n"
+                    b"Connection: close\r\n\r\n" + msg
+                )
+                tls.sendall(resp)
+        except Exception:
+            conn.close()
+
+threading.Thread(target=serve_tls, daemon=True).start()
+fetch = http.server.ThreadingHTTPServer(("0.0.0.0", 8082), VaultHandler)
+threading.Thread(target=fetch.serve_forever, daemon=True).start()
+http.server.ThreadingHTTPServer(("0.0.0.0", 8081), VaultHandler).serve_forever()
+PY
+  chmod +x "$dir/proxy/stub.py"
+  cat >"$dir/proxy/Dockerfile" <<'EOF'
+FROM scro-test-base
+COPY . /src
+RUN cp /src/stub.py /scro-proxy && chmod +x /scro-proxy
+ENTRYPOINT ["/scro-proxy"]
+CMD ["serve"]
+EOF
+
+  cat >"$dir/gate/apps/web/stub.py" <<PY
+#!/usr/bin/env python3
+import http.server, json, os, signal, sys, time
+
+ver = "$ver"
+secret = os.environ.get("SCRO_GATE_SEAM_SECRET", "")
+
+def on_sigterm(_sig, _frame):
+    print(f"gate_stop_ns={time.time_ns()}", flush=True)
+    os._exit(0)
+
+signal.signal(signal.SIGTERM, on_sigterm)
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+    def do_GET(self):
+        if self.path == "/api/health":
+            body = json.dumps({"ok": True, "version": ver}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == "/v1/status":
+            if self.headers.get("Authorization") != f"Bearer {secret}":
+                self.send_response(401)
+                self.end_headers()
+                return
+            body = json.dumps({"version": ver, "pending": 1, "held": 2}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+http.server.ThreadingHTTPServer(("0.0.0.0", 3000), Handler).serve_forever()
+PY
+  cat >"$dir/gate/apps/web/Dockerfile" <<'EOF'
+FROM scro-test-base
+COPY apps/web/stub.py /stub.py
+CMD ["python3", "/stub.py"]
+EOF
+}
+
+# ids: each running container of scro, by service.
+ids() { docker ps --filter label=com.docker.compose.project=scro --format '{{.Label "com.docker.compose.service"}} {{.ID}}' | sort; }
+
+# reinstall: what install runs after the host settings.
+reinstall() { bash -c 'source "$1"; start_scro' scro-host "$kit" 2>&1; }
+
+# stage TREE: pipes TREE's archive into upgrade (stages images and prints the restart plan).
+stage() { tar -C "${1%/*}" -c "${1##*/}" | "$kit" upgrade 2>&1; }
+
+# upgrade_to TREE: stages the archive of TREE, then applies it.
+upgrade_to() { stage "$1" && "$kit" upgrade --apply 2>&1; }
+
+restarts='the proxy process restarts'
+
+base 1
+tree "$t/scro" v0.9.1
+cat >"$t/scro/gate/deploy/.env" <<'EOF'
+SCRO_HOST_NETWORK=public
+SCRO_GATE_HOST=gate.localhost
+SCRO_VAULT_HOST=vault.localhost
+SCRO_PROXY_SELF_ADDRS=192.0.2.1
+SCRO_GATE_SEAM_SECRET=test-only-0123456789abcdef0123456789abcdef
+SCRO_PROXY_VAULT_TRUSTED_PROXY=172.30.0.10
+EOF
+out=$(reinstall) || fail "install failed: $out"
+first=$(ids)
+r21_bridge_controls "$kit"
+inspect_label_controls "$kit" "$t/inspect-labels"
+(
+  staged=$t/scro.new/gate/deploy
+  mkdir -p "$staged/host" "$staged/admission-fence"
+  cp "$deploy/compose.yml" "$staged/"
+  cp "$deploy/admission-fence/compose.r21.yml" "$staged/admission-fence/"
+  nft=$t/nft
+  sed "s|/usr/sbin/nft|$nft|g" "$kit" >"$staged/host/scro-host"
+  chmod +x "$staged/host/scro-host"
+  apt_fixture=$t/apt
+  mkdir "$apt_fixture"
+  cat >"$apt_fixture/apt-get" <<'SH'
+#!/bin/bash
+echo "$*" >>"$APT_CALLS"
+[[ $* != '-y -q install nftables' ]] || exit 1
+SH
+  chmod +x "$apt_fixture/apt-get"
+  export APT_CALLS=$t/apt-calls PATH=$apt_fixture:$PATH
+  image=$(docker image inspect -f '{{.Id}}' scro-proxy:local)
+  if out=$("$staged/host/scro-host" upgrade --apply 2>&1); then
+    fail "cutover accepted a failed nftables installation"
+  fi
+  [[ $out == *"nftables installation failed before cutover"* &&
+     $(cat "$APT_CALLS") == $'update -q\n-y -q install nftables' ]] ||
+    fail "cutover did not attempt to install missing nftables: $out"
+  [[ -x $kit && ! -e $t/scro.old && ! -e $staged/.env &&
+     $(docker image inspect -f '{{.Id}}' scro-proxy:local) == "$image" &&
+     $(ids) == "$first" ]] || fail "failed prerequisite changed the running deployment"
+
+  # Qualify a successful install and the already-present path with the same check.
+  # shellcheck source=/dev/null
+  source "$staged/host/scro-host"
+  # Called by r21_nft_preflight above.
+  # shellcheck disable=SC2317,SC2329
+  apt-get() {
+    echo "$*" >>"$APT_CALLS"
+    if [[ $* == '-y -q install nftables' ]]; then install -m 700 /dev/null "$nft"; fi
+  }
+  : >"$APT_CALLS"
+  r21_nft_preflight
+  r21_nft_preflight
+  [[ -x $nft && $(cat "$APT_CALLS") == $'update -q\n-y -q install nftables' ]] ||
+    fail "nftables prerequisite was not installed once"
+  rm -rf "$t/scro.new"
+  echo "ok: R21 nftables preflight installs once and refuses a failed install before cutover"
+)
+[[ $(wc -l <<<"$first") -eq 3 ]] || fail "install started: $first"
+status_out=$("$kit" status 2>&1) || fail "status failed after install: $status_out"
+[[ $status_out == *"gate: v0.9.1 (healthy)"* ]] || fail "status missing gate version: $status_out"
+[[ $status_out == *"proxy listener: tls ok (407 without token)"* ]] || fail "status missing proxy tls check: $status_out"
+[[ $status_out == *"seam: ok (1 pending approval(s), 2 held call(s))"* ]] || fail "status missing seam check: $status_out"
+echo "ok: install starts scro and status checks containers, health, tls and seam"
+
+base 2
+out=$(reinstall) || fail "a second install failed: $out"
+[[ $(ids) == "$first" ]] || fail "a second install recreated a container: $out"
+[[ $out != *"$restarts"* ]] || fail "a second install says the proxy process restarts: $out"
+echo "ok: a second install keeps every container"
+
+mkdir "$t/same"
+tree "$t/same/scro" v0.9.1
+out=$(upgrade_to "$t/same/scro") || fail "an upgrade to the same tree failed: $out"
+[[ $(ids) == "$first" ]] || fail "an upgrade to the same tree recreated a container: $out"
+[[ $out != *"$restarts"* ]] || fail "an upgrade to the same tree says the proxy process restarts: $out"
+[[ $out == *"plan: proxy unchanged"* ]] || fail "same-tree plan did not say proxy unchanged: $out"
+echo "ok: an upgrade to the same tree keeps every container"
+
+mkdir "$t/docs"
+tree "$t/docs/scro" v0.9.1
+mkdir -p "$t/docs/scro/proxy/docs" "$t/docs/scro/proxy/internal"
+echo "docs only" >"$t/docs/scro/proxy/docs/note.md"
+echo "package x" >"$t/docs/scro/proxy/internal/x_test.go"
+out=$(upgrade_to "$t/docs/scro") || fail "a proxy docs/test upgrade failed: $out"
+[[ $(ids) == "$first" ]] || fail "a proxy docs/test upgrade recreated a container: $out"
+[[ $out != *"$restarts"* ]] || fail "a proxy docs/test upgrade says the proxy process restarts: $out"
+[[ $out == *"plan: proxy unchanged"* ]] || fail "docs/test plan did not say proxy unchanged: $out"
+echo "ok: a docs-only or test-only change under proxy keeps every container"
+
+mkdir "$t/gates"
+tree "$t/gates/scro" v0.9.1
+printf '\n# fetch list reload test\n' >>"$t/gates/scro/gate/deploy/proxy-gate.env.example"
+out=$(upgrade_to "$t/gates/scro") || fail "a fetch-lists upgrade failed: $out"
+after_gates=$(ids)
+[[ $(grep '^proxy ' <<<"$after_gates") == "$(grep '^proxy ' <<<"$first")" ]] ||
+  fail "a fetch-lists upgrade recreated proxy: $out"
+[[ $(grep '^caddy ' <<<"$after_gates") == "$(grep '^caddy ' <<<"$first")" ]] ||
+  fail "a fetch-lists upgrade recreated caddy: $out"
+[[ $out != *"$restarts"* ]] || fail "a fetch-lists upgrade says the proxy process restarts: $out"
+[[ $out == *"plan: proxy reloads its fetch lists (SIGHUP, no restart)"* ]] || fail "fetch-lists plan missing SIGHUP line: $out"
+[[ $out == *"plan: gate has 1 pending approval(s), 2 held call(s)"* ]] || fail "plan missing gate status line: $out"
+sleep 1
+reloaded=$("$kit" compose exec -T proxy cat /data/last-gates.txt)
+[[ $reloaded == *"fetch list reload test"* ]] || fail "proxy did not reload updated fetch lists on SIGHUP: $reloaded"
+first=$after_gates
+before_proxy_img=$(docker image inspect -f '{{.Id}}' scro-proxy:local)
+echo "ok: a fetch-lists change reloads proxy via SIGHUP without restarting it"
+
+mkdir "$t/next"
+tree "$t/next/scro" v0.9.1
+printf '\n# fetch list reload test\n' >>"$t/next/scro/gate/deploy/proxy-gate.env.example"
+echo changed >"$t/next/scro/proxy/source"
+stage_out=$(stage "$t/next/scro") || fail "staging proxy change failed: $stage_out"
+[[ $(ids) == "$first" ]] || fail "staging touched running containers: $stage_out"
+[[ $stage_out == *"plan: proxy restarts (its image changed) — the vault locks; you unlock it with one tap"* ]] ||
+  fail "plan missing proxy restart line: $stage_out"
+apply_out=$("$kit" upgrade --apply 2>&1) || fail "apply of proxy change failed: $apply_out"
+after=$(ids)
+[[ $(grep -v '^proxy ' <<<"$after") == "$(grep -v '^proxy ' <<<"$first")" ]] ||
+  fail "a proxy source change recreated another container: $apply_out"
+[[ $(grep '^proxy ' <<<"$after") != "$(grep '^proxy ' <<<"$first")" ]] ||
+  fail "a proxy source change kept the proxy container: $apply_out"
+said=$(grep -n -m1 "$restarts" <<<"$apply_out" | cut -d: -f1) || fail "a proxy source change restarted the proxy unannounced: $apply_out"
+did=$(grep -n -m1 'scro-proxy-1 *Recreate' <<<"$apply_out" | cut -d: -f1) || fail "no recreate of scro-proxy-1 in: $apply_out"
+[[ $said -lt $did ]] || fail "the proxy process restarted before the kit said so: $apply_out"
+armed=$(grep -n -m1 'test update notice start' <<<"$apply_out" | cut -d: -f1)
+restored=$(grep -n -m1 'test update notice finish' <<<"$apply_out" | cut -d: -f1)
+[[ $armed -lt $said && $did -lt $restored ]] || fail "the notice did not bracket service replacement: $apply_out"
+gate_stop_ns=$("$kit" compose logs gate 2>&1 | sed -n 's/.*gate_stop_ns=\([0-9]*\).*/\1/p' | tail -n1)
+proxy_stop_ns=$("$kit" compose exec -T proxy cat /data/proxy-stop-ns.txt)
+[[ -n $gate_stop_ns && -n $proxy_stop_ns && $gate_stop_ns -lt $proxy_stop_ns ]] ||
+  fail "expected gate to stop before proxy (gate=$gate_stop_ns proxy=$proxy_stop_ns)"
+pstatus=$(bash -c 'source "$1"; proxy_status_json' scro-host "$kit")
+[[ $pstatus == *'"locked_by": "upgrade"'* && $pstatus == *'"upgrade_version": "v0.9.1"'* ]] ||
+  fail "proxy did not consume planned-restart.json: $pstatus"
+echo "ok: a proxy source change stages, stops gate before proxy, writes planned-restart.json, and restarts only proxy"
+
+# Rollback refuses across a new gate migration or higher proxy stateVersion (Q10).
+touch "$t/scro/gate/apps/web/src/server/db/migrations/0042_known_devices.ts"
+rb_mig=$("$kit" upgrade --rollback 2>&1) && fail "rollback allowed across a new gate migration: $rb_mig"
+[[ $rb_mig == *"added gate migration(s) (0042_known_devices.ts)"* ]] || fail "unexpected migration refusal: $rb_mig"
+rm -f "$t/scro/gate/apps/web/src/server/db/migrations/0042_known_devices.ts"
+
+printf 'package store\nconst stateVersion = 5\n' >"$t/scro/proxy/internal/store/store.go"
+rb_sv=$("$kit" upgrade --rollback 2>&1) && fail "rollback allowed across a higher stateVersion: $rb_sv"
+[[ $rb_sv == *"raised proxy stateVersion from 4 to 5"* ]] || fail "unexpected stateVersion refusal: $rb_sv"
+printf 'package store\nconst stateVersion = 4\n' >"$t/scro/proxy/internal/store/store.go"
+
+# Rollback restores the previous tree and :previous images with no build.
+rb_out=$("$kit" upgrade --rollback 2>&1) || fail "rollback failed: $rb_out"
+rb_after=$(ids)
+[[ $(grep '^proxy ' <<<"$rb_after") != "$(grep '^proxy ' <<<"$after")" ]] ||
+  fail "rollback did not recreate proxy back to previous image: $rb_out"
+[[ $(docker image inspect -f '{{.Id}}' scro-proxy:local) == "$before_proxy_img" ]] ||
+  fail "rollback did not restore the previous proxy image id"
+rb_status=$("$kit" status 2>&1) || fail "status failed after rollback: $rb_status"
+[[ $rb_status == *"tree: v0.9.1"* ]] || fail "rollback did not restore v0.9.1 tree: $rb_status"
+echo "ok: upgrade --rollback refuses schema upgrades and restores the previous tree and images"
+
+(
+  # shellcheck source=/dev/null
+  source "$kit"
+  # Keep the real Compose model, images and actions. Withhold just the hash
+  # output seen by apply_restart, even though Compose can reuse the containers.
+  # shellcheck disable=SC2329
+  compose() {
+    if [[ $* == "config --hash $withhold_hash" ||
+          ( $withhold_hash == both && $1 == config && ${2:-} == --hash ) ]]; then
+      return 0
+    fi
+    # shellcheck disable=SC2031
+    compose_at "$DEPLOY" "$@"
+  }
+  for withhold_hash in gate proxy both; do
+    model=$(SCRO_IMAGE_TAG=local compose config --format json)
+    old_proxy=$(compose ps -q proxy)
+    old_gate=$(compose ps -q gate)
+    old_caddy=$(compose ps -q caddy)
+    [[ -n $old_proxy && -n $old_gate && -n $old_caddy ]] || fail "fixture services were not running"
+    images=$(docker inspect -f '{{.Image}}' "$old_proxy" "$old_gate")
+
+    out=$(apply_restart 2>&1) || fail "restart failed with $withhold_hash hash withheld: $out"
+    new_proxy=$(compose ps -q proxy)
+    new_gate=$(compose ps -q gate)
+    [[ $(SCRO_IMAGE_TAG=local compose config --format json) == "$model" &&
+       $(docker inspect -f '{{.Image}}' "$new_proxy" "$new_gate") == "$images" &&
+       $(compose ps -q caddy) == "$old_caddy" ]] ||
+      fail "restart with $withhold_hash hash withheld changed the model, images or Caddy"
+    if [[ $withhold_hash == gate ]]; then
+      [[ $new_proxy == "$old_proxy" ]] || fail "Gate-only recreation also replaced Proxy: $out"
+    else
+      [[ $new_proxy != "$old_proxy" ]] || fail "restart kept Proxy with its desired hash withheld: $out"
+      [[ $(compose logs proxy 2>&1) == *"consuming planned restart in ${new_proxy:0:12}"* ]] ||
+        fail "the replacement Proxy did not consume the marker: $out"
+    fi
+    if [[ $withhold_hash == proxy ]]; then
+      [[ $new_gate == "$old_gate" ]] || fail "Proxy-only recreation also replaced Gate: $out"
+    else
+      [[ $new_gate != "$old_gate" ]] || fail "restart kept Gate with its desired hash withheld: $out"
+    fi
+    compose exec -T proxy test ! -e /data/planned-restart.json ||
+      fail "restart left a planned-restart marker with $withhold_hash hash withheld"
+    echo "ok: withholding $withhold_hash desired hash replaced only the affected containers"
+  done
+  echo "ok: the new Proxy container consumed the planned-restart marker"
+)
+
+(
+  # shellcheck source=/dev/null
+  source "$kit"
+  render=$t/r21-render
+  mkdir -p "$render"
+  cp -R "$deploy/compose.yml" "$deploy/tailnet.yml" "$deploy/admission-fence" "$render/"
+  DEPLOY=$render
+  cat >"$DEPLOY/.env" <<'EOF'
+SCRO_HOST_NETWORK=public
+SCRO_PROXY_VAULT_TRUSTED_PROXY=172.30.0.10
+SCRO_GATE_HOST=gate.example.test
+SCRO_VAULT_HOST=vault.example.test
+SCRO_PROXY_SELF_ADDRS=192.0.2.1
+SCRO_GATE_SEAM_SECRET=synthetic
+SCRO_TAILNET_IP=100.100.10.3
+EOF
+  for model in public tailnet; do
+    env_set SCRO_HOST_NETWORK "$model"
+    [[ $(r21_model) == "172.30.0.11 172.30.0.12 172.30.0.1 scro_default" ]] ||
+      fail "R21 render disagrees with the expected $model topology"
+    [[ $(env_get SCRO_PROXY_VAULT_TRUSTED_PROXY) == 172.30.0.10 ]] ||
+      fail "R21 changed the predecessor's trusted peer"
+    echo "ok: $model R21 render preserves legacy settings and publishes only the agent listener"
+  done
+  cat >"$DEPLOY/compose.local.yml" <<'EOF'
+services:
+  gate:
+    ports:
+      - "127.0.0.1:13000:3000"
+EOF
+  if r21_model; then
+    fail "local settings published an R21 backend"
+  fi
+  rm "$DEPLOY/compose.local.yml"
+  env_set SCRO_R21_VAULT_TRUSTED_PROXY 172.30.0.10
+  if r21_model; then
+    fail "R21 accepted the predecessor address as bridge gateway"
+  fi
+  echo "ok: R21 rejects a local backend publish or an incorrect trusted peer"
+)
+
+export -f ufw_standin cold_restore_standin ids fail
+if [[ -d /etc/ufw && -f /etc/default/ufw ]] && command -v ufw >/dev/null; then
+  for model in public tailnet; do
+    fixture=$t/ufw-$model
+    mkdir -p "$fixture/default"
+    cp -a /etc/ufw "$fixture/"
+    cp /etc/default/ufw "$fixture/default/"
+    caddy_container=$(docker create caddy:2.11)
+    if ! docker cp "$caddy_container:/usr/bin/caddy" "$fixture/caddy"; then
+      docker rm "$caddy_container" >/dev/null
+      fail "could not extract the test Caddy binary"
+    fi
+    docker rm "$caddy_container" >/dev/null
+    if [[ $model == tailnet ]]; then
+      "$kit" compose stop gate proxy caddy
+      for svc in proxy gate; do
+        docker run --rm -v "scro_$svc-data:/data" scro-test-py \
+          sh -ec 'printf "%s\n" "$1" >/data/cold-control; tar -C /data -cf - .' _ "pre-r21-$svc" \
+          >"$fixture/$svc.tar"
+        docker run --rm -v "scro_$svc-data:/data" scro-test-py \
+          sh -ec 'printf "%s\n" "$1" >/data/cold-control; touch /data/r21-only' _ "r21-$svc"
+      done
+    fi
+    unshare --mount --net --fork --kill-child "$BASH" -euo pipefail -c 'ufw_standin "$@"' _ "$fixture" "$model" "$deploy"
+    if [[ $model == tailnet ]]; then
+      for svc in proxy gate; do
+        docker run --rm -i -v "scro_$svc-data:/data" scro-test-py sh -ec '
+          test "$(cat /data/cold-control)" = "$1"
+          find /data -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          tar -xf - -C /data
+        ' _ "r21-$svc" <"$fixture/$svc.tar"
+      done
+      "$kit" compose config --format json | python3 -c '
+import json, sys
+services = json.load(sys.stdin)["services"]
+assert services["caddy"]["networks"]["default"]["ipv4_address"] == "172.30.0.10"
+assert services["proxy"]["environment"]["SCRO_PROXY_VAULT_TRUSTED_PROXY"] == "172.30.0.10"
+'
+      "$kit" compose up -d --wait --no-build proxy
+      "$kit" compose up -d --wait --no-build gate caddy
+      for svc in proxy gate; do
+        [[ $("$kit" compose exec -T "$svc" cat /data/cold-control) == "pre-r21-$svc" ]] ||
+          fail "predecessor booted with incorrect retained $svc state"
+        "$kit" compose exec -T "$svc" test ! -e /data/r21-only
+      done
+      "$kit" status || fail "predecessor did not serve after restoring both retained stores"
+      echo "ok: guarded cold restore lets the predecessor start with both recovered stores"
+    fi
+  done
+else
+  echo "skip: UFW and cold-restore stand-in skipped (/etc/ufw, /etc/default/ufw or ufw missing)"
+fi

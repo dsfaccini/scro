@@ -1,0 +1,437 @@
+/**
+ * The Cloudflare policy, grants, intent and presenter
+ * (`docs/design/cloudflare.md` §8.4 to §8.7): each row's default from a real
+ * request, each lock under every policy, each grant cap, doubt, both sides
+ * of a DNS write by id, the conditions, grant widths and what an approval
+ * preselects, the effective diff and proposals, approval views whose every
+ * item names a part of the signed intent, and the retry request.
+ */
+import { assert, describe, it } from "@effect/vitest"
+import { Effect, Result, Schema } from "effect"
+import { Base64Url } from "effect/encoding"
+import type { AuthorizeRequest } from "../authorize-request"
+import { utf8 } from "../digest"
+import { canonicalJson } from "../intent"
+import { asJson, resolvePointer } from "../render-model"
+import { type CloudflareActionName, cloudflareActionNames, cloudflareActions } from "./actions"
+import { type CloudflareGrant, cloudflareGrantCovers, cloudflareGrantScopeFor, type CloudflareGrantWidth, coveringCloudflareGrants } from "./grant"
+import { buildCloudflareIntent, type CloudflareIntent, cloudflareIntentSummary, cloudflareRetryRequest, gatherCloudflareIntent, parseCloudflareIntent } from "./intent"
+import { type CloudflareCallAction, CloudflareResolver, classifyCloudflareWithLookups } from "./lookup"
+import { cloudflareDefaultPolicy, cloudflareGrantCapFor, CloudflarePolicy, type CloudflareRule, evaluateCloudflare } from "./policy"
+import { cloudflareAgentProposalIssue, cloudflarePolicyDiff } from "./policy-diff"
+import { cloudflareAskedAction, cloudflareGrantOffer, cloudflarePreselectedWidth, cloudflarePresenter } from "./present"
+import { applyCloudflareEdits } from "./proposal"
+import { A, account, api, authorize, envelope, fakeCloudflare, form, metadata, module, realRequests, type Sent, Z, zone, zoneAnswer } from "./requests.fixture"
+
+/** A Cloudflare that answers every lookup: the zone, any record by id, any Workers v2 Worker as `api`, settings with no binding. */
+const everything = () =>
+  fakeCloudflare((url) => {
+    const record = /\/dns_records\/([0-9a-f]{32})$/.exec(url)
+    if (record !== null) return envelope({ id: record[1], name: "api.example.com", type: "A", content: "198.51.100.4", proxied: true })
+    const worker = /\/workers\/workers\/([^/]+)$/.exec(url)
+    if (worker !== null) return envelope({ id: worker[1], name: "api" })
+    if (url.endsWith("/settings")) return envelope({ bindings: [] })
+    return url === `${api}/zones/${zone}` ? zoneAnswer : undefined
+  })
+
+const actionsOf = (call: AuthorizeRequest) =>
+  Effect.gen(function* () {
+    const out = yield* Effect.result(Effect.provideService(classifyCloudflareWithLookups(call), CloudflareResolver, everything().resolver))
+    if (Result.isFailure(out)) return assert.fail(`${call.method} ${call.url}: ${out.failure.message}`)
+    return out.success.actions
+  })
+
+const decide = (policy: CloudflarePolicy, call: AuthorizeRequest) =>
+  Effect.map(actionsOf(call), (actions) => evaluateCloudflare(policy, { agentId: "laptop", actions }))
+
+const real = (want: CloudflareActionName): AuthorizeRequest => {
+  const found = realRequests.find(([a]) => a === want)
+  if (found === undefined) throw new Error(`no real request for ${want}`)
+  return authorize(found[1])
+}
+
+/** The action `want` of its real request, as the lookups filled it. */
+const actionOf = (want: CloudflareActionName) =>
+  Effect.map(actionsOf(real(want)), (actions) => {
+    const a = actions.find((x) => x.action === want)
+    if (a === undefined) throw new Error(`no ${want}`)
+    return a
+  })
+
+const allowAll: CloudflarePolicy = { rules: [{ action: "*", mode: "allow" }], grantCaps: [] }
+const withRules = (rules: ReadonlyArray<CloudflareRule>): CloudflarePolicy => ({ rules: [...cloudflareDefaultPolicy.rules, ...rules], grantCaps: [] })
+
+describe("the default policy", () => {
+  it("gives each unlocked action its default mode, and none to a locked one", () => {
+    for (const name of cloudflareActionNames) {
+      const rule = cloudflareDefaultPolicy.rules.find((r) => r.action === name)
+      assert.strictEqual(rule?.mode, cloudflareActions[name].locked ? undefined : cloudflareActions[name].defaultMode, name)
+    }
+    assert.deepStrictEqual(
+      cloudflareActionNames.filter((n) => cloudflareActions[n].locked),
+      ["access.grant", "credential.mint", "store.destroy"],
+    )
+  })
+
+  it("reads back from its JSON, as the policy page reads it, and takes r2.* and d1.* patterns", () => {
+    const json = Schema.fromJsonString(CloudflarePolicy)
+    assert.deepStrictEqual(Schema.decodeUnknownSync(json)(Schema.encodeSync(json)(cloudflareDefaultPolicy)), cloudflareDefaultPolicy)
+    for (const action of ["r2.*", "d1.query", "*.r2"]) {
+      assert.strictEqual(Result.isSuccess(Schema.decodeUnknownResult(CloudflarePolicy)({ rules: [{ action, mode: "ask" }], grantCaps: [] })), action !== "*.r2", action)
+    }
+  })
+
+  for (const [want, sent] of realRequests) {
+    it.effect(`decides ${want} from a real request as its row's default`, () =>
+      Effect.gen(function* () {
+        const decision = yield* decide(cloudflareDefaultPolicy, authorize(sent))
+        const d = decision.actions.find((x) => x.action.action === want)
+        assert.strictEqual(d?.mode, cloudflareActions[want].locked ? "deny" : cloudflareActions[want].defaultMode, `${sent.method} ${sent.url}`)
+      }),
+    )
+  }
+})
+
+describe("locked actions", () => {
+  const locked = cloudflareActionNames.filter((n) => cloudflareActions[n].locked)
+
+  it.effect("are deny under every policy, one that allows * among them", () =>
+    Effect.gen(function* () {
+      for (const policy of [cloudflareDefaultPolicy, allowAll, withRules([{ action: "credential.*", mode: "ask" }])]) {
+        for (const name of locked) {
+          const decision = yield* decide(policy, real(name))
+          assert.strictEqual(decision.mode, "deny", name)
+          assert.isTrue(decision.actions.some((d) => d.because._tag === "Locked"), name)
+        }
+      }
+    }),
+  )
+
+  it("cannot be loosened by a rule or a proposal", () => {
+    for (const name of locked) {
+      assert.isTrue(Result.isFailure(Schema.decodeUnknownResult(CloudflarePolicy)({ rules: [{ action: name, mode: "allow" }], grantCaps: [] })), name)
+      assert.isTrue(Result.isFailure(applyCloudflareEdits(cloudflareDefaultPolicy, [{ _tag: "AddRule", rule: { action: name, mode: "ask" } }])), name)
+    }
+  })
+})
+
+describe("grant caps", () => {
+  for (const name of cloudflareActionNames) {
+    it.effect(`${name}: ${JSON.stringify(cloudflareActions[name].grantCap)}`, () =>
+      Effect.gen(function* () {
+        const cap = cloudflareGrantCapFor(cloudflareDefaultPolicy, name)
+        assert.deepStrictEqual(cap, cloudflareActions[name].locked ? "none" : cloudflareActions[name].grantCap)
+        // A GraphQL query names its zones in filters scro does not read yet, so the grant is tried on SQL analytics.
+        const action =
+          name === "analytics.query"
+            ? (yield* actionsOf(authorize({ method: "POST", url: `${A}/analytics_engine/sql`, body: "SELECT 1", headers: { "content-type": "text/plain" } })))[0]
+            : yield* actionOf(name)
+        if (action === undefined) return assert.fail(`no ${name}`)
+        const scope = (minutes: number, uses: number) =>
+          cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action, width: "exact", limit: { minutes, uses } })
+        if (cap === "none") {
+          const refused = scope(1, 1)
+          assert.isTrue(Result.isFailure(refused) && refused.failure.reason === "not-grantable", name)
+          return
+        }
+        assert.isTrue(Result.isSuccess(scope(cap.minutes, cap.uses)), name)
+        for (const [m, u] of [
+          [cap.minutes + 1, cap.uses],
+          [cap.minutes, cap.uses + 1],
+        ]) {
+          const over = scope(m ?? 0, u ?? 0)
+          assert.isTrue(Result.isFailure(over) && over.failure.reason === "cap-exceeded", name)
+        }
+        const tighter: CloudflarePolicy = { ...cloudflareDefaultPolicy, grantCaps: [{ action: name, cap: { minutes: 1, uses: 1 } }] }
+        assert.deepStrictEqual(cloudflareGrantCapFor(tighter, name), { minutes: 1, uses: 1 })
+      }),
+    )
+  }
+
+  it("refuse an override that loosens a cap", () => {
+    assert.isTrue(Result.isFailure(Schema.decodeUnknownResult(CloudflarePolicy)({ rules: [], grantCaps: [{ action: "worker.deploy", cap: { minutes: 60, uses: 5 } }] })))
+    assert.isTrue(Result.isFailure(Schema.decodeUnknownResult(CloudflarePolicy)({ rules: [], grantCaps: [{ action: "r2.public_write", cap: { minutes: 1, uses: 1 } }] })))
+  })
+})
+
+describe("rules", () => {
+  const create = (name: string, type = "A"): AuthorizeRequest => authorize({ method: "POST", url: `${Z}/dns_records`, body: { name, type, content: "198.51.100.4", proxied: true } })
+
+  it.effect("match an account, a zone glob, a resource and a record type", () =>
+    Effect.gen(function* () {
+      const dev = withRules([{ action: "dns.record_write", zone: "example.com", resource: "record/dev-*", when: { recordType: "A" }, mode: "allow" }])
+      assert.strictEqual((yield* decide(dev, create("dev-1"))).mode, "allow")
+      assert.strictEqual((yield* decide(dev, create("dev-1", "MX"))).mode, "ask")
+      assert.strictEqual((yield* decide(dev, create("api"))).mode, "ask")
+      assert.strictEqual((yield* decide(withRules([{ action: "*", account, mode: "deny" }]), create("dev-1"))).mode, "deny")
+      assert.strictEqual((yield* decide(withRules([{ action: "*", account: "0".repeat(32), mode: "deny" }]), create("dev-1"))).mode, "ask")
+      // The pattern language has a trailing * only: a leading one is refused, not read as a suffix.
+      assert.isTrue(Result.isFailure(Schema.decodeUnknownResult(CloudflarePolicy)({ rules: [{ action: "*", zone: "*.example.com", mode: "deny" }], grantCaps: [] })))
+    }),
+  )
+
+  it.effect("read doubt as fail closed: a zone the lookup cannot tell matches an allow only by *, and an ask or deny always", () =>
+    Effect.gen(function* () {
+      const out = yield* Effect.provideService(classifyCloudflareWithLookups(create("a.dev")), CloudflareResolver, fakeCloudflare(() => undefined).resolver)
+      const { actions } = out
+      const scoped = withRules([{ action: "dns.record_write", zone: "example.com", mode: "allow" }])
+      assert.strictEqual(evaluateCloudflare(scoped, { agentId: "laptop", actions }).mode, "ask")
+      assert.strictEqual(evaluateCloudflare(withRules([{ action: "dns.record_write", zone: "*", mode: "allow" }]), { agentId: "laptop", actions }).mode, "allow")
+      assert.strictEqual(evaluateCloudflare(withRules([{ action: "dns.record_write", zone: "other.com", mode: "deny" }]), { agentId: "laptop", actions }).mode, "deny")
+    }),
+  )
+
+  it.effect("match none of an account route's zone but by *, and secretBindings only on Worker code", () =>
+    Effect.gen(function* () {
+      const kv = real("kv.write")
+      assert.strictEqual((yield* decide(withRules([{ action: "kv.write", zone: "example.com", mode: "allow" }]), kv)).mode, "ask")
+      assert.strictEqual((yield* decide(withRules([{ action: "kv.write", zone: "example.com", mode: "deny" }]), kv)).mode, "ask")
+      const noSecrets = withRules([{ action: "worker.deploy", resource: "worker/api", when: { secretBindings: false }, mode: "allow" }])
+      assert.strictEqual((yield* decide(noSecrets, real("worker.deploy"))).mode, "allow")
+      const secret = authorize({
+        method: "PUT",
+        url: `${A}/workers/scripts/api`,
+        body: form([metadata({ main_module: "index.js", bindings: [{ type: "secret_text", name: "API_KEY", text: "x" }] }), module]),
+        headers: { "content-type": "multipart/form-data; boundary=----formdata-undici-0485731269" },
+      })
+      assert.strictEqual((yield* decide(noSecrets, secret)).mode, "ask")
+      assert.strictEqual((yield* decide(withRules([{ action: "kv.write", when: { secretBindings: false }, mode: "allow" }]), kv)).mode, "ask")
+    }),
+  )
+})
+
+describe("grants", () => {
+  const grantOf = (action: CloudflareCallAction, width: CloudflareGrantWidth): CloudflareGrant => {
+    const scope = cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action, width, limit: { minutes: 15, uses: 5 } })
+    if (Result.isFailure(scope)) throw new Error(scope.failure.message)
+    return { id: "g1", scope: scope.success, createdAt: 0, used: 0 }
+  }
+  const covered = (grant: CloudflareGrant, call: AuthorizeRequest) =>
+    Effect.map(decide(cloudflareDefaultPolicy, call), (decision) => coveringCloudflareGrants(cloudflareDefaultPolicy, decision, [grant], { agentId: "laptop", now: 1000 }))
+
+  it.effect("anyOperation on a Worker covers every deploy step of that Worker, and exact only the same operation", () =>
+    Effect.gen(function* () {
+      const deploy = yield* actionOf("worker.deploy")
+      const any = grantOf(deploy, "anyOperation")
+      const versions = authorize({ method: "POST", url: `${A}/workers/scripts/api/versions`, body: form([metadata({ main_module: "index.js", bindings: [] }), module]), headers: { "content-type": "multipart/form-data; boundary=----formdata-undici-0485731269" } })
+      const workflow = authorize({ method: "PUT", url: `${A}/workflows/jobs`, body: { class_name: "Jobs", script_name: "api" }, headers: { "content-type": "text/plain;charset=UTF-8" } })
+      const other = authorize({ method: "PUT", url: `${A}/workers/scripts/web`, body: form([metadata({ main_module: "index.js", bindings: [] }), module]), headers: { "content-type": "multipart/form-data; boundary=----formdata-undici-0485731269" } })
+      assert.deepStrictEqual(yield* covered(any, real("worker.deploy")), [{ id: "g1", count: 1 }])
+      assert.deepStrictEqual(yield* covered(any, versions), [{ id: "g1", count: 1 }])
+      assert.deepStrictEqual(yield* covered(any, workflow), [{ id: "g1", count: 1 }])
+      assert.strictEqual(yield* covered(any, other), undefined)
+      const exact = grantOf(deploy, "exact")
+      assert.deepStrictEqual(yield* covered(exact, real("worker.deploy")), [{ id: "g1", count: 1 }])
+      assert.strictEqual(yield* covered(exact, versions), undefined)
+    }),
+  )
+
+  it.effect("anyOperation on a container application covers its PATCH and its rollout, and no other application", () =>
+    Effect.gen(function* () {
+      const modify = authorize({ method: "PATCH", url: `${A}/containers/applications/app1`, body: { configuration: { image: "registry.cloudflare.com/a/app:2" } } })
+      const rollout = authorize({ method: "POST", url: `${A}/containers/applications/app1/rollouts`, body: { strategy: "rolling", kind: "full_auto" } })
+      const other = authorize({ method: "POST", url: `${A}/containers/applications/app2/rollouts`, body: { strategy: "rolling", kind: "full_auto" } })
+      const [action] = yield* actionsOf(modify)
+      if (action === undefined) throw new Error("no action")
+      const any = grantOf(action, "anyOperation")
+      assert.deepStrictEqual(any.scope.targets, { account, resource: "container/app1" })
+      assert.deepStrictEqual(yield* covered(any, rollout), [{ id: "g1", count: 1 }])
+      assert.strictEqual(yield* covered(any, other), undefined)
+      assert.strictEqual(yield* covered(grantOf(action, "exact"), rollout), undefined)
+    }),
+  )
+
+  it.effect("none for an action whose zone the lookup could not tell", () =>
+    Effect.gen(function* () {
+      const out = yield* Effect.provideService(classifyCloudflareWithLookups(real("dns.record_write")), CloudflareResolver, fakeCloudflare(() => undefined).resolver)
+      const [action] = out.actions
+      if (action === undefined) throw new Error("no action")
+      assert.isTrue(Result.isFailure(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action, width: "exact", limit: { minutes: 1, uses: 1 } })))
+    }),
+  )
+})
+
+describe("the effective diff and proposals", () => {
+  it("shows a loosening and its loophole warning, and stops an agent from allowing a high-impact action", () => {
+    const next = withRules([{ action: "dns.record_write", zone: "example.com", resource: "record/dev-*", mode: "allow" }])
+    const diff = cloudflarePolicyDiff(cloudflareDefaultPolicy, next)
+    assert.isFalse(diff.tooLargeToCompare)
+    assert.isTrue(diff.modes.some((c) => c.action === "dns.record_write" && c.loosens && c.after === "allow" && c.where.zone === "example.com"))
+    assert.isFalse(diff.modes.some((c) => c.loosens && (c.where.zone === "(unknown)" || c.where.resource === "(unknown)")))
+    assert.isTrue(cloudflarePresenter.policyChange(cloudflareDefaultPolicy, next).loopholes.some((l) => l.change.startsWith("dns.record_write")))
+    assert.strictEqual(cloudflareAgentProposalIssue(cloudflareDefaultPolicy, next)?._tag, "HighImpact")
+    const kv = withRules([{ action: "kv.write", resource: "kv/0f2ac74b498b48028cb68387c421e279", mode: "allow" }])
+    assert.strictEqual(cloudflareAgentProposalIssue(cloudflareDefaultPolicy, kv), undefined)
+    const deploys = withRules([{ action: "worker.deploy", when: { secretBindings: false }, mode: "allow" }])
+    const lines = cloudflarePolicyDiff(cloudflareDefaultPolicy, deploys).modes
+    assert.deepStrictEqual(
+      lines.filter((c) => c.loosens).map((c) => c.where.secretBindings),
+      ["false"],
+    )
+  })
+})
+
+describe("the intent and the approval view", () => {
+  const intentOf = (call: AuthorizeRequest) =>
+    Effect.gen(function* () {
+      const decision = yield* decide(cloudflareDefaultPolicy, call)
+      const gathered = yield* gatherCloudflareIntent(call, decision)
+      return buildCloudflareIntent({ call, url: call.url, decision, gathered, credential: { id: "cloudflare-main" }, bodyHmac: "1".repeat(64) })
+    })
+
+  it.effect("titles the approval with the operation id in words, so a delete reads as one", () =>
+    Effect.gen(function* () {
+      const title = (sent: Sent) => Effect.map(intentOf(authorize(sent)), (intent) => cloudflarePresenter.approval(intent)[0]?.title)
+      assert.strictEqual(yield* title({ method: "PUT", url: `${A}/workers/scripts/api/secrets`, body: { name: "API_KEY", text: "s3cr3t", type: "secret_text" } }), "Worker put script secret")
+      assert.strictEqual(yield* title({ method: "DELETE", url: `${A}/workers/scripts/api/secrets/API_KEY` }), "Worker delete script secret")
+    }),
+  )
+
+  it.effect("round-trips through canonical JSON, and every view item names a part of it", () =>
+    Effect.gen(function* () {
+      for (const [want, sent] of realRequests) {
+        if (cloudflareActions[want].defaultMode !== "ask") continue
+        const intent = yield* intentOf(authorize(sent))
+        const text = canonicalJson(intent)
+        if (Result.isFailure(text)) return assert.fail(`${want}: not canonical: ${text.failure.message}`)
+        assert.isTrue(Result.isSuccess(parseCloudflareIntent(text.success)), want)
+        const doc = asJson(intent)
+        if (doc === undefined) throw new Error("not JSON")
+        for (const section of cloudflarePresenter.approval(intent)) {
+          for (const item of section.items) {
+            const node = resolvePointer(doc, item.ref)
+            assert.isTrue(node !== undefined && (item.style === "document" || node === null || typeof node !== "object"), `${want}: ${item.ref}`)
+          }
+        }
+        assert.notInclude(text.success, "s3cr3t", want)
+        assert.notInclude(text.success, "SECRET", want)
+      }
+    }),
+  )
+
+  it.effect("signs the record before and after, the findings and the loophole warning", () =>
+    Effect.gen(function* () {
+      const intent = yield* intentOf(authorize({ method: "PATCH", url: `${Z}/dns_records/372e67954025e0ba6aaa6d586b9e0b59`, body: { name: "www", content: "203.0.113.9", ttl: 300 } }))
+      assert.strictEqual(cloudflareIntentSummary(intent), "dns.record_write on record/www.example.com (example.com)")
+      assert.deepInclude(intent.actions[0] ?? {}, { record: { id: "372e67954025e0ba6aaa6d586b9e0b59", name: "www", content: "203.0.113.9" } })
+      assert.deepInclude(intent.actions[0] ?? {}, { before: { id: "372e67954025e0ba6aaa6d586b9e0b59", name: "api.example.com", type: "A", content: "198.51.100.4", proxied: true } })
+      assert.deepStrictEqual(
+        intent.facts.map((f) => f.key),
+        ["cloudflare:operation", "loophole:dns.record_write", "request:unshown"],
+      )
+      assert.strictEqual(intent.facts.at(-1)?.value, "ttl")
+      assert.strictEqual(cloudflarePresenter.approval(intent)[0]?.items.find((item) => item.ref === "/actions/0/record/content")?.style, "agent")
+      const before = cloudflarePresenter.approval(intent)[0]?.items.find((item) => item.ref === "/actions/0/before/content")
+      assert.strictEqual(before?.label, "Current record from Cloudflare: content")
+      assert.strictEqual(before?.style, "code")
+    }),
+  )
+
+  it.effect("names each DNS batch item's omitted fields alongside its displayed record", () =>
+    Effect.gen(function* () {
+      const intent = yield* intentOf(authorize({
+        method: "POST",
+        url: `${Z}/dns_records/batch`,
+        body: {
+          posts: [
+            { name: "one.example.com", type: "A", content: "192.0.2.1", ttl: 300 },
+            { name: "two.example.com", type: "A", content: "192.0.2.2", comment: "fixture-only" },
+          ],
+        },
+      }))
+      assert.deepStrictEqual(intent.actions.map((action) => action.record?.name), ["one.example.com", "two.example.com"])
+      assert.strictEqual(intent.facts.find((fact) => fact.key === "request:unshown")?.value, "posts[1].ttl, posts[2].comment")
+    }),
+  )
+
+  it.effect("preselects a short grant on the one Worker of a deploy and of a tail, and on a D1 export, and none elsewhere; the offer itself names no choice (C287)", () =>
+    Effect.gen(function* () {
+      const preselected = (intent: CloudflareIntent) => {
+        const action = cloudflareAskedAction(intent)
+        return action === undefined ? undefined : cloudflarePreselectedWidth(action)
+      }
+      const deployIntent = yield* intentOf(real("worker.deploy"))
+      const deploy = cloudflareGrantOffer(cloudflareDefaultPolicy, deployIntent)
+      assert.deepStrictEqual([deploy?.choices.map((c) => c.width), deploy?.chosen, deploy?.cap], [["exact", "anyOperation"], null, { minutes: 15, uses: 5 }])
+      assert.strictEqual(preselected(deployIntent), "anyOperation")
+      // A container deploy's registry credentials and application steps each name their resource.
+      for (const step of [
+        authorize({ method: "POST", url: `${A}/containers/registries/registry.cloudflare.com/credentials`, body: { expiration_minutes: 15, permissions: ["push", "pull"] } }),
+        authorize({ method: "PATCH", url: `${A}/containers/applications/app1`, body: { configuration: { image: "registry.cloudflare.com/a/app:2" } } }),
+      ]) {
+        const stepIntent = yield* intentOf(step)
+        assert.deepStrictEqual([cloudflareGrantOffer(cloudflareDefaultPolicy, stepIntent)?.choices.map((c) => c.width), preselected(stepIntent)], [["exact", "anyOperation"], "anyOperation"], step.url)
+      }
+      // #5: wrangler deploy's settings and route steps preselect anyOperation on the Worker, covering subdomain/schedules/script-settings and custom-domain changeset/records in one grant each.
+      for (const step of [
+        authorize({ method: "POST", url: `${A}/workers/scripts/api/subdomain`, body: { enabled: true } }),
+        authorize({ method: "PUT", url: `${A}/workers/scripts/api/schedules`, body: [{ cron: "*/30 * * * *" }] }),
+        authorize({ method: "POST", url: `${A}/workers/scripts/api/domains/changeset?replace_state=true`, body: { origins: [{ hostname: "api.example.com" }] } }),
+        authorize({ method: "PUT", url: `${A}/workers/scripts/api/domains/records`, body: { origins: [{ hostname: "api.example.com" }] } }),
+        authorize({ method: "PUT", url: `${A}/workers/scripts/api/routes`, body: [{ pattern: "api.example.com/*" }] }),
+        real("worker.route_write"),
+      ]) {
+        const stepIntent = yield* intentOf(step)
+        assert.deepStrictEqual([cloudflareGrantOffer(cloudflareDefaultPolicy, stepIntent)?.choices.map((c) => c.width), preselected(stepIntent)], [["exact", "anyOperation"], "anyOperation"], step.url)
+      }
+      // One anyOperation grant on domains/changeset covers domains/records and routes on the same Worker, not another Worker.
+      const changesetAction = cloudflareAskedAction(
+        yield* intentOf(authorize({ method: "POST", url: `${A}/workers/scripts/api/domains/changeset?replace_state=true`, body: { origins: [{ hostname: "api.example.com" }] } })),
+      )
+      const recordsAction = cloudflareAskedAction(
+        yield* intentOf(authorize({ method: "PUT", url: `${A}/workers/scripts/api/domains/records`, body: { origins: [{ hostname: "api.example.com" }] } })),
+      )
+      const otherRecordsAction = cloudflareAskedAction(
+        yield* intentOf(authorize({ method: "PUT", url: `${A}/workers/scripts/other/domains/records`, body: { origins: [{ hostname: "other.example.com" }] } })),
+      )
+      if (changesetAction === undefined || recordsAction === undefined || otherRecordsAction === undefined) return assert.fail("expected route actions")
+      const routeScope = cloudflareGrantScopeFor(cloudflareDefaultPolicy, {
+        agentId: "laptop",
+        action: changesetAction,
+        width: "anyOperation",
+        limit: { minutes: 15, uses: 5 },
+      })
+      if (Result.isFailure(routeScope)) return assert.fail(routeScope.failure.message)
+      const routeGrant: CloudflareGrant = { id: "grt_route", scope: routeScope.success, createdAt: 0, used: 0 }
+      assert.isTrue(cloudflareGrantCovers(cloudflareDefaultPolicy, routeGrant, { agentId: "laptop", action: recordsAction, now: 1 }))
+      assert.isFalse(cloudflareGrantCovers(cloudflareDefaultPolicy, routeGrant, { agentId: "laptop", action: otherRecordsAction, now: 1 }))
+      // wrangler tail opens the session, then closes it on exit with a DELETE the grant covers (the dogfood).
+      const tailIntent = yield* intentOf(authorize({ method: "POST", url: `${A}/workers/scripts/scro-dogfood-worker/tails` }))
+      assert.deepStrictEqual([preselected(tailIntent), cloudflareGrantOffer(cloudflareDefaultPolicy, tailIntent)?.cap], ["anyOperation", { minutes: 60, uses: 20 }])
+      const exported = yield* intentOf(authorize({ method: "POST", url: `${A}/d1/database/xxxx-db/export`, body: { output_format: "polling" } }))
+      assert.strictEqual(preselected(exported), "exact")
+      assert.isUndefined(preselected(yield* intentOf(real("kv.write"))))
+      assert.strictEqual(cloudflareGrantOffer(cloudflareDefaultPolicy, yield* intentOf(real("r2.public_write"))), null)
+    }),
+  )
+})
+
+describe("the retry request", () => {
+  const upload = (boundary: string, jwt: string, code: string): AuthorizeRequest => {
+    const body = [
+      `--${boundary}\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n${JSON.stringify({ main_module: "index.js", assets: { jwt, config: {} }, bindings: [] })}\r\n`,
+      `--${boundary}\r\nContent-Disposition: form-data; name="index.js"; filename="index.js"\r\nContent-Type: application/javascript+module\r\n\r\n${code}\r\n`,
+      `--${boundary}--\r\n`,
+    ].join("")
+    return { ...authorize({ method: "PUT", url: `${A}/workers/scripts/api`, body, headers: { "content-type": `multipart/form-data; boundary=${boundary}` } }) }
+  }
+  const digest = (call: AuthorizeRequest) => {
+    const retry = cloudflareRetryRequest(call)
+    return retry === undefined ? undefined : JSON.stringify({ headers: retry.headers, body: retry.body === undefined ? null : Base64Url.encode(retry.body) })
+  }
+
+  it("matches a rerun whose boundary and asset token differ, and not one whose code differs", () => {
+    const first = digest(upload("----formdata-undici-0111", "jwt-1", "export default {}"))
+    assert.isDefined(first)
+    assert.strictEqual(digest(upload("----formdata-undici-0222", "jwt-2", "export default {}")), first)
+    assert.notStrictEqual(digest(upload("----formdata-undici-0222", "jwt-2", "export default { x: 1 }")), first)
+  })
+
+  it("keeps body_sha256 for a cut body and a body with nothing to take out", () => {
+    assert.strictEqual(cloudflareRetryRequest({ ...upload("b1", "j", "c"), body_truncated: true }), undefined)
+    assert.strictEqual(cloudflareRetryRequest(real("kv.write")), undefined)
+    const sent: Sent = { method: "POST", url: `${A}/d1/database`, body: { name: "app-db" } }
+    assert.strictEqual(cloudflareRetryRequest(authorize(sent)), undefined)
+    assert.strictEqual(utf8("x").length, 1)
+  })
+})

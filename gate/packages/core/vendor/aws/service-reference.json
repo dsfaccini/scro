@@ -1,0 +1,5667 @@
+{
+  "description": "The AWS service reference (https://servicereference.us-east-1.amazonaws.com), joined to the botocore service models by each operation's boto3 client and method, trimmed to the authorized actions and their access levels. Written by gate/packages/core/scripts/generate-aws-models.ts --refresh-service-reference.",
+  "versions": {
+    "bedrock": "v1.5",
+    "iam": "v1.5",
+    "s3": "v1.5",
+    "s3-object-lambda": "v1.5",
+    "s3express": "v1.5",
+    "s3tables": "v1.5",
+    "secretsmanager": "v1.5",
+    "ssm": "v1.5",
+    "sts": "v1.5"
+  },
+  "operations": {
+    "iam": {
+      "AcceptDelegationRequest": [
+        {
+          "service": "iam",
+          "action": "AcceptDelegationRequest",
+          "accessLevel": "Write"
+        }
+      ],
+      "AcquireRole": [
+        {
+          "service": "iam",
+          "action": "AttachRolePolicy",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "iam",
+          "action": "CreateRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "GetRole",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "iam",
+          "action": "GetRoleTemplateVersion",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "iam",
+          "action": "PutRolePermissionsBoundary",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "iam",
+          "action": "PutRolePolicy",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "iam",
+          "action": "TagRole",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "AddClientIDToOpenIDConnectProvider": [
+        {
+          "service": "iam",
+          "action": "AddClientIDToOpenIDConnectProvider",
+          "accessLevel": "Write"
+        }
+      ],
+      "AddRoleToInstanceProfile": [
+        {
+          "service": "iam",
+          "action": "AddRoleToInstanceProfile",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "AddUserToGroup": [
+        {
+          "service": "iam",
+          "action": "AddUserToGroup",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssociateDelegationRequest": [
+        {
+          "service": "iam",
+          "action": "AssociateDelegationRequest",
+          "accessLevel": "Write"
+        }
+      ],
+      "AttachGroupPolicy": [
+        {
+          "service": "iam",
+          "action": "AttachGroupPolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "AttachRolePolicy": [
+        {
+          "service": "iam",
+          "action": "AttachRolePolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "AttachUserPolicy": [
+        {
+          "service": "iam",
+          "action": "AttachUserPolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "ChangePassword": [
+        {
+          "service": "iam",
+          "action": "ChangePassword",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateAccessKey": [
+        {
+          "service": "iam",
+          "action": "CreateAccessKey",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateAccountAlias": [
+        {
+          "service": "iam",
+          "action": "CreateAccountAlias",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateDelegationRequest": [
+        {
+          "service": "iam",
+          "action": "CreateDelegationRequest",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateGroup": [
+        {
+          "service": "iam",
+          "action": "CreateGroup",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateInstanceProfile": [
+        {
+          "service": "iam",
+          "action": "CreateInstanceProfile",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "TagInstanceProfile",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateLoginProfile": [
+        {
+          "service": "iam",
+          "action": "CreateLoginProfile",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateOpenIDConnectProvider": [
+        {
+          "service": "iam",
+          "action": "CreateOpenIDConnectProvider",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "TagOpenIDConnectProvider",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreatePolicy": [
+        {
+          "service": "iam",
+          "action": "CreatePolicy",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "iam",
+          "action": "TagPolicy",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreatePolicyVersion": [
+        {
+          "service": "iam",
+          "action": "CreatePolicyVersion",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "CreateRole": [
+        {
+          "service": "iam",
+          "action": "CreateRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "TagRole",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateSAMLProvider": [
+        {
+          "service": "iam",
+          "action": "CreateSAMLProvider",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "TagSAMLProvider",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateServiceLinkedRole": [
+        {
+          "service": "iam",
+          "action": "CreateServiceLinkedRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "PutRolePolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "CreateServiceSpecificCredential": [
+        {
+          "service": "iam",
+          "action": "CreateServiceSpecificCredential",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateUser": [
+        {
+          "service": "iam",
+          "action": "CreateUser",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "TagUser",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateVirtualMFADevice": [
+        {
+          "service": "iam",
+          "action": "CreateVirtualMFADevice",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "TagMFADevice",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "DeactivateMFADevice": [
+        {
+          "service": "iam",
+          "action": "DeactivateMFADevice",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteAccessKey": [
+        {
+          "service": "iam",
+          "action": "DeleteAccessKey",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteAccountAlias": [
+        {
+          "service": "iam",
+          "action": "DeleteAccountAlias",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteAccountPasswordPolicy": [
+        {
+          "service": "iam",
+          "action": "DeleteAccountPasswordPolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DeleteGroup": [
+        {
+          "service": "iam",
+          "action": "DeleteGroup",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteGroupPolicy": [
+        {
+          "service": "iam",
+          "action": "DeleteGroupPolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DeleteInstanceProfile": [
+        {
+          "service": "iam",
+          "action": "DeleteInstanceProfile",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteLoginProfile": [
+        {
+          "service": "iam",
+          "action": "DeleteLoginProfile",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteOpenIDConnectProvider": [
+        {
+          "service": "iam",
+          "action": "DeleteOpenIDConnectProvider",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeletePolicy": [
+        {
+          "service": "iam",
+          "action": "DeletePolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DeletePolicyVersion": [
+        {
+          "service": "iam",
+          "action": "DeletePolicyVersion",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DeleteRole": [
+        {
+          "service": "iam",
+          "action": "DeleteRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteRolePermissionsBoundary": [
+        {
+          "service": "iam",
+          "action": "DeleteRolePermissionsBoundary",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DeleteRolePolicy": [
+        {
+          "service": "iam",
+          "action": "DeleteRolePolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DeleteSAMLProvider": [
+        {
+          "service": "iam",
+          "action": "DeleteSAMLProvider",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteSSHPublicKey": [
+        {
+          "service": "iam",
+          "action": "DeleteSSHPublicKey",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteServerCertificate": [
+        {
+          "service": "iam",
+          "action": "DeleteServerCertificate",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteServiceLinkedRole": [
+        {
+          "service": "iam",
+          "action": "DeleteServiceLinkedRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteServiceSpecificCredential": [
+        {
+          "service": "iam",
+          "action": "DeleteServiceSpecificCredential",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteSigningCertificate": [
+        {
+          "service": "iam",
+          "action": "DeleteSigningCertificate",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteUser": [
+        {
+          "service": "iam",
+          "action": "DeleteUser",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteUserPermissionsBoundary": [
+        {
+          "service": "iam",
+          "action": "DeleteUserPermissionsBoundary",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DeleteUserPolicy": [
+        {
+          "service": "iam",
+          "action": "DeleteUserPolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DeleteVirtualMFADevice": [
+        {
+          "service": "iam",
+          "action": "DeleteVirtualMFADevice",
+          "accessLevel": "Write"
+        }
+      ],
+      "DetachGroupPolicy": [
+        {
+          "service": "iam",
+          "action": "DetachGroupPolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DetachRolePolicy": [
+        {
+          "service": "iam",
+          "action": "DetachRolePolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DetachUserPolicy": [
+        {
+          "service": "iam",
+          "action": "DetachUserPolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DisableOrganizationsRootCredentialsManagement": [],
+      "DisableOrganizationsRootSessions": [],
+      "DisableOutboundWebIdentityFederation": [
+        {
+          "service": "iam",
+          "action": "DisableOutboundWebIdentityFederation",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableMFADevice": [
+        {
+          "service": "iam",
+          "action": "EnableMFADevice",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableOrganizationsRootCredentialsManagement": [],
+      "EnableOrganizationsRootSessions": [],
+      "EnableOutboundWebIdentityFederation": [
+        {
+          "service": "iam",
+          "action": "EnableOutboundWebIdentityFederation",
+          "accessLevel": "Write"
+        }
+      ],
+      "GenerateCredentialReport": [
+        {
+          "service": "iam",
+          "action": "GenerateCredentialReport",
+          "accessLevel": "Read"
+        }
+      ],
+      "GenerateOrganizationsAccessReport": [
+        {
+          "service": "iam",
+          "action": "GenerateOrganizationsAccessReport",
+          "accessLevel": "Read"
+        }
+      ],
+      "GenerateServiceLastAccessedDetails": [
+        {
+          "service": "iam",
+          "action": "GenerateServiceLastAccessedDetails",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAccessKeyLastUsed": [
+        {
+          "service": "iam",
+          "action": "GetAccessKeyLastUsed",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAccountAuthorizationDetails": [
+        {
+          "service": "iam",
+          "action": "GetAccountAuthorizationDetails",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAccountPasswordPolicy": [
+        {
+          "service": "iam",
+          "action": "GetAccountPasswordPolicy",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAccountProperties": [
+        {
+          "service": "iam",
+          "action": "GetAccountProperties",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAccountSummary": [
+        {
+          "service": "iam",
+          "action": "GetAccountSummary",
+          "accessLevel": "List"
+        }
+      ],
+      "GetContextKeysForCustomPolicy": [
+        {
+          "service": "iam",
+          "action": "GetContextKeysForCustomPolicy",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetContextKeysForPrincipalPolicy": [
+        {
+          "service": "iam",
+          "action": "GetContextKeysForPrincipalPolicy",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetCredentialReport": [
+        {
+          "service": "iam",
+          "action": "GetCredentialReport",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetDelegationRequest": [
+        {
+          "service": "iam",
+          "action": "GetDelegationRequest",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetGroup": [
+        {
+          "service": "iam",
+          "action": "GetGroup",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetGroupPolicy": [
+        {
+          "service": "iam",
+          "action": "GetGroupPolicy",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetHumanReadableSummary": [
+        {
+          "service": "iam",
+          "action": "GetHumanReadableSummary",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetInstanceProfile": [
+        {
+          "service": "iam",
+          "action": "GetInstanceProfile",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetLoginProfile": [
+        {
+          "service": "iam",
+          "action": "GetLoginProfile",
+          "accessLevel": "List"
+        }
+      ],
+      "GetMFADevice": [
+        {
+          "service": "iam",
+          "action": "GetMFADevice",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetOpenIDConnectProvider": [
+        {
+          "service": "iam",
+          "action": "GetOpenIDConnectProvider",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetOrganizationsAccessReport": [
+        {
+          "service": "iam",
+          "action": "GetOrganizationsAccessReport",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetOutboundWebIdentityFederationInfo": [
+        {
+          "service": "iam",
+          "action": "GetOutboundWebIdentityFederationInfo",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetPolicy": [
+        {
+          "service": "iam",
+          "action": "GetPolicy",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetPolicyVersion": [
+        {
+          "service": "iam",
+          "action": "GetPolicyVersion",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetRole": [
+        {
+          "service": "iam",
+          "action": "GetRole",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetRolePolicy": [
+        {
+          "service": "iam",
+          "action": "GetRolePolicy",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetRoleTemplateVersion": [
+        {
+          "service": "iam",
+          "action": "GetRoleTemplateVersion",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetSAMLProvider": [
+        {
+          "service": "iam",
+          "action": "GetSAMLProvider",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetSSHPublicKey": [
+        {
+          "service": "iam",
+          "action": "GetSSHPublicKey",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetServerCertificate": [
+        {
+          "service": "iam",
+          "action": "GetServerCertificate",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetServiceLastAccessedDetails": [
+        {
+          "service": "iam",
+          "action": "GetServiceLastAccessedDetails",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetServiceLastAccessedDetailsWithEntities": [
+        {
+          "service": "iam",
+          "action": "GetServiceLastAccessedDetailsWithEntities",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetServiceLinkedRoleDeletionStatus": [
+        {
+          "service": "iam",
+          "action": "GetServiceLinkedRoleDeletionStatus",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetUser": [
+        {
+          "service": "iam",
+          "action": "GetUser",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetUserPolicy": [
+        {
+          "service": "iam",
+          "action": "GetUserPolicy",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListAccessKeys": [
+        {
+          "service": "iam",
+          "action": "ListAccessKeys",
+          "accessLevel": "List"
+        }
+      ],
+      "ListAccountAliases": [
+        {
+          "service": "iam",
+          "action": "ListAccountAliases",
+          "accessLevel": "List"
+        }
+      ],
+      "ListAttachedGroupPolicies": [
+        {
+          "service": "iam",
+          "action": "ListAttachedGroupPolicies",
+          "accessLevel": "List"
+        }
+      ],
+      "ListAttachedRolePolicies": [
+        {
+          "service": "iam",
+          "action": "ListAttachedRolePolicies",
+          "accessLevel": "List"
+        }
+      ],
+      "ListAttachedUserPolicies": [
+        {
+          "service": "iam",
+          "action": "ListAttachedUserPolicies",
+          "accessLevel": "List"
+        }
+      ],
+      "ListDelegationRequests": [
+        {
+          "service": "iam",
+          "action": "ListDelegationRequests",
+          "accessLevel": "List"
+        }
+      ],
+      "ListEntitiesForPolicy": [
+        {
+          "service": "iam",
+          "action": "ListEntitiesForPolicy",
+          "accessLevel": "List"
+        }
+      ],
+      "ListGroupPolicies": [
+        {
+          "service": "iam",
+          "action": "ListGroupPolicies",
+          "accessLevel": "List"
+        }
+      ],
+      "ListGroups": [
+        {
+          "service": "iam",
+          "action": "ListGroups",
+          "accessLevel": "List"
+        }
+      ],
+      "ListGroupsForUser": [
+        {
+          "service": "iam",
+          "action": "ListGroupsForUser",
+          "accessLevel": "List"
+        }
+      ],
+      "ListInstanceProfileTags": [
+        {
+          "service": "iam",
+          "action": "ListInstanceProfileTags",
+          "accessLevel": "List"
+        }
+      ],
+      "ListInstanceProfiles": [
+        {
+          "service": "iam",
+          "action": "ListInstanceProfiles",
+          "accessLevel": "List"
+        }
+      ],
+      "ListInstanceProfilesForRole": [
+        {
+          "service": "iam",
+          "action": "ListInstanceProfilesForRole",
+          "accessLevel": "List"
+        }
+      ],
+      "ListMFADeviceTags": [
+        {
+          "service": "iam",
+          "action": "ListMFADeviceTags",
+          "accessLevel": "List"
+        }
+      ],
+      "ListMFADevices": [
+        {
+          "service": "iam",
+          "action": "ListMFADevices",
+          "accessLevel": "List"
+        }
+      ],
+      "ListOpenIDConnectProviderTags": [
+        {
+          "service": "iam",
+          "action": "ListOpenIDConnectProviderTags",
+          "accessLevel": "List"
+        }
+      ],
+      "ListOpenIDConnectProviders": [
+        {
+          "service": "iam",
+          "action": "ListOpenIDConnectProviders",
+          "accessLevel": "List"
+        }
+      ],
+      "ListOrganizationsFeatures": [],
+      "ListPolicies": [
+        {
+          "service": "iam",
+          "action": "ListPolicies",
+          "accessLevel": "List"
+        }
+      ],
+      "ListPoliciesGrantingServiceAccess": [
+        {
+          "service": "iam",
+          "action": "ListPoliciesGrantingServiceAccess",
+          "accessLevel": "List"
+        }
+      ],
+      "ListPolicyTags": [
+        {
+          "service": "iam",
+          "action": "ListPolicyTags",
+          "accessLevel": "List"
+        }
+      ],
+      "ListPolicyVersions": [
+        {
+          "service": "iam",
+          "action": "ListPolicyVersions",
+          "accessLevel": "List"
+        }
+      ],
+      "ListRolePolicies": [
+        {
+          "service": "iam",
+          "action": "ListRolePolicies",
+          "accessLevel": "List"
+        }
+      ],
+      "ListRoleTags": [
+        {
+          "service": "iam",
+          "action": "ListRoleTags",
+          "accessLevel": "List"
+        }
+      ],
+      "ListRoles": [
+        {
+          "service": "iam",
+          "action": "ListRoles",
+          "accessLevel": "List"
+        }
+      ],
+      "ListSAMLProviderTags": [
+        {
+          "service": "iam",
+          "action": "ListSAMLProviderTags",
+          "accessLevel": "List"
+        }
+      ],
+      "ListSAMLProviders": [
+        {
+          "service": "iam",
+          "action": "ListSAMLProviders",
+          "accessLevel": "List"
+        }
+      ],
+      "ListSSHPublicKeys": [
+        {
+          "service": "iam",
+          "action": "ListSSHPublicKeys",
+          "accessLevel": "List"
+        }
+      ],
+      "ListServerCertificateTags": [
+        {
+          "service": "iam",
+          "action": "ListServerCertificateTags",
+          "accessLevel": "List"
+        }
+      ],
+      "ListServerCertificates": [
+        {
+          "service": "iam",
+          "action": "ListServerCertificates",
+          "accessLevel": "List"
+        }
+      ],
+      "ListServiceSpecificCredentials": [
+        {
+          "service": "iam",
+          "action": "ListServiceSpecificCredentials",
+          "accessLevel": "List"
+        }
+      ],
+      "ListSigningCertificates": [
+        {
+          "service": "iam",
+          "action": "ListSigningCertificates",
+          "accessLevel": "List"
+        }
+      ],
+      "ListUserPolicies": [
+        {
+          "service": "iam",
+          "action": "ListUserPolicies",
+          "accessLevel": "List"
+        }
+      ],
+      "ListUserTags": [
+        {
+          "service": "iam",
+          "action": "ListUserTags",
+          "accessLevel": "List"
+        }
+      ],
+      "ListUsers": [
+        {
+          "service": "iam",
+          "action": "ListUsers",
+          "accessLevel": "List"
+        }
+      ],
+      "ListVirtualMFADevices": [
+        {
+          "service": "iam",
+          "action": "ListVirtualMFADevices",
+          "accessLevel": "List"
+        }
+      ],
+      "PutAccountProperties": [
+        {
+          "service": "iam",
+          "action": "CreateServiceLinkedRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "PutAccountProperties",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutGroupPolicy": [
+        {
+          "service": "iam",
+          "action": "PutGroupPolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "PutRolePermissionsBoundary": [
+        {
+          "service": "iam",
+          "action": "PutRolePermissionsBoundary",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "PutRolePolicy": [
+        {
+          "service": "iam",
+          "action": "PutRolePolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "PutUserPermissionsBoundary": [
+        {
+          "service": "iam",
+          "action": "PutUserPermissionsBoundary",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "PutUserPolicy": [
+        {
+          "service": "iam",
+          "action": "PutUserPolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "RejectDelegationRequest": [
+        {
+          "service": "iam",
+          "action": "RejectDelegationRequest",
+          "accessLevel": "Write"
+        }
+      ],
+      "RemoveClientIDFromOpenIDConnectProvider": [
+        {
+          "service": "iam",
+          "action": "RemoveClientIDFromOpenIDConnectProvider",
+          "accessLevel": "Write"
+        }
+      ],
+      "RemoveRoleFromInstanceProfile": [
+        {
+          "service": "iam",
+          "action": "RemoveRoleFromInstanceProfile",
+          "accessLevel": "Write"
+        }
+      ],
+      "RemoveUserFromGroup": [
+        {
+          "service": "iam",
+          "action": "RemoveUserFromGroup",
+          "accessLevel": "Write"
+        }
+      ],
+      "ResetServiceSpecificCredential": [
+        {
+          "service": "iam",
+          "action": "ResetServiceSpecificCredential",
+          "accessLevel": "Write"
+        }
+      ],
+      "ResyncMFADevice": [
+        {
+          "service": "iam",
+          "action": "ResyncMFADevice",
+          "accessLevel": "Write"
+        }
+      ],
+      "SendDelegationToken": [
+        {
+          "service": "iam",
+          "action": "SendDelegationToken",
+          "accessLevel": "Write"
+        }
+      ],
+      "SetDefaultPolicyVersion": [
+        {
+          "service": "iam",
+          "action": "SetDefaultPolicyVersion",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "SetSecurityTokenServicePreferences": [
+        {
+          "service": "iam",
+          "action": "SetSecurityTokenServicePreferences",
+          "accessLevel": "Write"
+        }
+      ],
+      "SimulateCustomPolicy": [
+        {
+          "service": "iam",
+          "action": "SimulateCustomPolicy",
+          "accessLevel": "Read"
+        }
+      ],
+      "SimulatePrincipalPolicy": [
+        {
+          "service": "iam",
+          "action": "SimulatePrincipalPolicy",
+          "accessLevel": "Read"
+        }
+      ],
+      "TagInstanceProfile": [
+        {
+          "service": "iam",
+          "action": "TagInstanceProfile",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "TagMFADevice": [
+        {
+          "service": "iam",
+          "action": "TagMFADevice",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "TagOpenIDConnectProvider": [
+        {
+          "service": "iam",
+          "action": "TagOpenIDConnectProvider",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "TagPolicy": [
+        {
+          "service": "iam",
+          "action": "TagPolicy",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "TagRole": [
+        {
+          "service": "iam",
+          "action": "TagRole",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "TagSAMLProvider": [
+        {
+          "service": "iam",
+          "action": "TagSAMLProvider",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "TagServerCertificate": [
+        {
+          "service": "iam",
+          "action": "TagServerCertificate",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "TagUser": [
+        {
+          "service": "iam",
+          "action": "TagUser",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "UntagInstanceProfile": [
+        {
+          "service": "iam",
+          "action": "UntagInstanceProfile",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "UntagMFADevice": [
+        {
+          "service": "iam",
+          "action": "UntagMFADevice",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "UntagOpenIDConnectProvider": [
+        {
+          "service": "iam",
+          "action": "UntagOpenIDConnectProvider",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "UntagPolicy": [
+        {
+          "service": "iam",
+          "action": "UntagPolicy",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "UntagRole": [
+        {
+          "service": "iam",
+          "action": "UntagRole",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "UntagSAMLProvider": [
+        {
+          "service": "iam",
+          "action": "UntagSAMLProvider",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "UntagServerCertificate": [
+        {
+          "service": "iam",
+          "action": "UntagServerCertificate",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "UntagUser": [
+        {
+          "service": "iam",
+          "action": "UntagUser",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "UpdateAccessKey": [
+        {
+          "service": "iam",
+          "action": "UpdateAccessKey",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateAccountPasswordPolicy": [
+        {
+          "service": "iam",
+          "action": "UpdateAccountPasswordPolicy",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateAssumeRolePolicy": [
+        {
+          "service": "iam",
+          "action": "UpdateAssumeRolePolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "UpdateDelegationRequest": [],
+      "UpdateGroup": [
+        {
+          "service": "iam",
+          "action": "UpdateGroup",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateLoginProfile": [
+        {
+          "service": "iam",
+          "action": "UpdateLoginProfile",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateOpenIDConnectProvider": [
+        {
+          "service": "iam",
+          "action": "UpdateOpenIDConnectProvider",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateOpenIDConnectProviderThumbprint": [
+        {
+          "service": "iam",
+          "action": "UpdateOpenIDConnectProviderThumbprint",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateRole": [
+        {
+          "service": "iam",
+          "action": "UpdateRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateRoleDescription": [
+        {
+          "service": "iam",
+          "action": "UpdateRoleDescription",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateSAMLProvider": [
+        {
+          "service": "iam",
+          "action": "UpdateSAMLProvider",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateSSHPublicKey": [
+        {
+          "service": "iam",
+          "action": "UpdateSSHPublicKey",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateServerCertificate": [
+        {
+          "service": "iam",
+          "action": "UpdateServerCertificate",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateServiceSpecificCredential": [
+        {
+          "service": "iam",
+          "action": "UpdateServiceSpecificCredential",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateSigningCertificate": [
+        {
+          "service": "iam",
+          "action": "UpdateSigningCertificate",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateUser": [
+        {
+          "service": "iam",
+          "action": "UpdateUser",
+          "accessLevel": "Write"
+        }
+      ],
+      "UploadSSHPublicKey": [
+        {
+          "service": "iam",
+          "action": "UploadSSHPublicKey",
+          "accessLevel": "Write"
+        }
+      ],
+      "UploadServerCertificate": [
+        {
+          "service": "iam",
+          "action": "TagServerCertificate",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "iam",
+          "action": "UploadServerCertificate",
+          "accessLevel": "Write"
+        }
+      ],
+      "UploadSigningCertificate": [
+        {
+          "service": "iam",
+          "action": "UploadSigningCertificate",
+          "accessLevel": "Write"
+        }
+      ]
+    },
+    "sts": {
+      "AssumeRole": [
+        {
+          "service": "sts",
+          "action": "AssumeRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "sts",
+          "action": "SetContext",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "sts",
+          "action": "SetSourceIdentity",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "sts",
+          "action": "TagSession",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "AssumeRoleWithSAML": [],
+      "AssumeRoleWithWebIdentity": [],
+      "AssumeRoot": [
+        {
+          "service": "sts",
+          "action": "AssumeRoot",
+          "accessLevel": "Write"
+        }
+      ],
+      "DecodeAuthorizationMessage": [
+        {
+          "service": "sts",
+          "action": "DecodeAuthorizationMessage",
+          "accessLevel": "Write"
+        }
+      ],
+      "GetAccessKeyInfo": [
+        {
+          "service": "sts",
+          "action": "GetAccessKeyInfo",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetCallerIdentity": [
+        {
+          "service": "sts",
+          "action": "GetCallerIdentity",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetDelegatedAccessToken": [
+        {
+          "service": "sts",
+          "action": "GetDelegatedAccessToken",
+          "accessLevel": "Write"
+        }
+      ],
+      "GetFederationToken": [
+        {
+          "service": "sts",
+          "action": "GetFederationToken",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "sts",
+          "action": "TagSession",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "GetScopedCredentials": [
+        {
+          "service": "sts",
+          "action": "GetScopedCredentials",
+          "accessLevel": "Write"
+        }
+      ],
+      "GetSessionToken": [
+        {
+          "service": "sts",
+          "action": "GetSessionToken",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetWebIdentityToken": [
+        {
+          "service": "sts",
+          "action": "GetWebIdentityToken",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "sts",
+          "action": "SetWebIdentityTokenScope",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "sts",
+          "action": "TagGetWebIdentityToken",
+          "accessLevel": "Tagging"
+        }
+      ]
+    },
+    "bedrock": {
+      "ArchiveProject": [
+        {
+          "service": "bedrock",
+          "action": "ArchiveProject",
+          "accessLevel": "Write"
+        }
+      ],
+      "BatchDeleteAdvancedPromptOptimizationJob": [
+        {
+          "service": "bedrock",
+          "action": "BatchDeleteAdvancedPromptOptimizationJob",
+          "accessLevel": "Write"
+        }
+      ],
+      "BatchDeleteEvaluationJob": [
+        {
+          "service": "bedrock",
+          "action": "BatchDeleteEvaluationJob",
+          "accessLevel": "Write"
+        }
+      ],
+      "CancelAutomatedReasoningPolicyBuildWorkflow": [
+        {
+          "service": "bedrock",
+          "action": "CancelAutomatedReasoningPolicyBuildWorkflow",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateAdvancedPromptOptimizationJob": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CreateAdvancedPromptOptimizationJob",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "bedrock",
+          "action": "TagResource",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateAutomatedReasoningPolicy": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CreateAutomatedReasoningPolicy",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "bedrock",
+          "action": "TagResource",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateAutomatedReasoningPolicyTestCase": [
+        {
+          "service": "bedrock",
+          "action": "CreateAutomatedReasoningPolicyTestCase",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateAutomatedReasoningPolicyVersion": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CreateAutomatedReasoningPolicyVersion",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "bedrock",
+          "action": "TagResource",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateCustomModel": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CreateCustomModel",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "bedrock",
+          "action": "TagResource",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateCustomModelDeployment": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CreateCustomModelDeployment",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "bedrock",
+          "action": "TagResource",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateEvaluationJob": [
+        {
+          "service": "bedrock",
+          "action": "CreateEvaluationJob",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "bedrock",
+          "action": "TagResource",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateFoundationModelAgreement": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CreateFoundationModelAgreement",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateGuardrail": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CreateGuardrail",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "bedrock",
+          "action": "TagResource",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateGuardrailVersion": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CreateGuardrailVersion",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateInferenceProfile": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CreateInferenceProfile",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "bedrock",
+          "action": "TagResource",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateMarketplaceModelEndpoint": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CreateMarketplaceModelEndpoint",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateModelCopyJob": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CreateModelCopyJob",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "bedrock",
+          "action": "TagResource",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateModelCustomizationJob": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CreateModelCustomizationJob",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "bedrock",
+          "action": "TagResource",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateModelImportJob": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CreateModelImportJob",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "bedrock",
+          "action": "TagResource",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateModelInvocationJob": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CreateModelInvocationJob",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "bedrock",
+          "action": "TagResource",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateProject": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CreateProject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "bedrock",
+          "action": "TagResource",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreatePromptRouter": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CreatePromptRouter",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "bedrock",
+          "action": "TagResource",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateProvisionedModelThroughput": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CreateProvisionedModelThroughput",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "bedrock",
+          "action": "TagResource",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "DeleteAccountDataRetentionStorage": [
+        {
+          "service": "bedrock",
+          "action": "DeleteAccountDataRetentionStorage",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteAutomatedReasoningPolicy": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "DeleteAutomatedReasoningPolicy",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteAutomatedReasoningPolicyBuildWorkflow": [
+        {
+          "service": "bedrock",
+          "action": "DeleteAutomatedReasoningPolicyBuildWorkflow",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteAutomatedReasoningPolicyTestCase": [
+        {
+          "service": "bedrock",
+          "action": "DeleteAutomatedReasoningPolicyTestCase",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteCustomModel": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "DeleteCustomModel",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteCustomModelDeployment": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "DeleteCustomModelDeployment",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteEnforcedGuardrailConfiguration": [
+        {
+          "service": "bedrock",
+          "action": "DeleteEnforcedGuardrailConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteFoundationModelAgreement": [
+        {
+          "service": "bedrock",
+          "action": "DeleteFoundationModelAgreement",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteGuardrail": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "DeleteGuardrail",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteImportedModel": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "DeleteImportedModel",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteInferenceProfile": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "DeleteInferenceProfile",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteMarketplaceModelEndpoint": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "DeleteMarketplaceModelEndpoint",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteModelInvocationLoggingConfiguration": [
+        {
+          "service": "bedrock",
+          "action": "DeleteModelInvocationLoggingConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteOrganizationDataRetentionStorage": [
+        {
+          "service": "bedrock",
+          "action": "DeleteOrganizationDataRetentionStorage",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteProjectDataRetentionStorage": [
+        {
+          "service": "bedrock",
+          "action": "DeleteProjectDataRetentionStorage",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeletePromptRouter": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "DeletePromptRouter",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteProvisionedModelThroughput": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "DeleteProvisionedModelThroughput",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteResourcePolicy": [
+        {
+          "service": "bedrock",
+          "action": "DeleteResourcePolicy",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "bedrock",
+          "action": "PutResourcePolicy",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeregisterMarketplaceModelEndpoint": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "DeregisterMarketplaceModelEndpoint",
+          "accessLevel": "Write"
+        }
+      ],
+      "ExportAutomatedReasoningPolicyVersion": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "ExportAutomatedReasoningPolicyVersion",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAccountDataRetention": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetAccountDataRetention",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAccountDataRetentionStorage": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetAccountDataRetentionStorage",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAdvancedPromptOptimizationJob": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetAdvancedPromptOptimizationJob",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAutomatedReasoningPolicy": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetAutomatedReasoningPolicy",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAutomatedReasoningPolicyAnnotations": [
+        {
+          "service": "bedrock",
+          "action": "GetAutomatedReasoningPolicyAnnotations",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAutomatedReasoningPolicyBuildWorkflow": [
+        {
+          "service": "bedrock",
+          "action": "GetAutomatedReasoningPolicyBuildWorkflow",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAutomatedReasoningPolicyBuildWorkflowResultAssets": [
+        {
+          "service": "bedrock",
+          "action": "GetAutomatedReasoningPolicyBuildWorkflowResultAssets",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAutomatedReasoningPolicyNextScenario": [
+        {
+          "service": "bedrock",
+          "action": "GetAutomatedReasoningPolicyNextScenario",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAutomatedReasoningPolicyTestCase": [
+        {
+          "service": "bedrock",
+          "action": "GetAutomatedReasoningPolicyTestCase",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAutomatedReasoningPolicyTestResult": [
+        {
+          "service": "bedrock",
+          "action": "GetAutomatedReasoningPolicyTestResult",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetCustomModel": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetCustomModel",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetCustomModelDeployment": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetCustomModelDeployment",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetEvaluationJob": [
+        {
+          "service": "bedrock",
+          "action": "GetEvaluationJob",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetFoundationModel": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetFoundationModel",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetFoundationModelAvailability": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetFoundationModelAvailability",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetGuardrail": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetGuardrail",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetImportedModel": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetImportedModel",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetInferenceProfile": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetInferenceProfile",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetMarketplaceModelEndpoint": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetMarketplaceModelEndpoint",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetModelCopyJob": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetModelCopyJob",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetModelCustomizationJob": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetModelCustomizationJob",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetModelImportJob": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetModelImportJob",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetModelInvocationJob": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetModelInvocationJob",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetModelInvocationLoggingConfiguration": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetModelInvocationLoggingConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetOrganizationDataRetentionStorage": [
+        {
+          "service": "bedrock",
+          "action": "GetOrganizationDataRetentionStorage",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetProject": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetProject",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetProjectDataRetentionStorage": [
+        {
+          "service": "bedrock",
+          "action": "GetProjectDataRetentionStorage",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetPromptRouter": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetPromptRouter",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetProvisionedModelThroughput": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetProvisionedModelThroughput",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetResourcePolicy": [
+        {
+          "service": "bedrock",
+          "action": "GetResourcePolicy",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetTrustedAccessProgram": [
+        {
+          "service": "bedrock",
+          "action": "GetTrustedAccessProgram",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetTrustedAccessProgramAccountEnrollment": [
+        {
+          "service": "bedrock",
+          "action": "GetTrustedAccessProgramAccountEnrollment",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetTrustedAccessProgramOrganizationEnrollment": [
+        {
+          "service": "bedrock",
+          "action": "GetTrustedAccessProgramOrganizationEnrollment",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetTrustedAccessProgramProjectEnrollment": [
+        {
+          "service": "bedrock",
+          "action": "GetTrustedAccessProgramProjectEnrollment",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetUseCaseForModelAccess": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetUseCaseForModelAccess",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListAdvancedPromptOptimizationJobs": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "ListAdvancedPromptOptimizationJobs",
+          "accessLevel": "List"
+        }
+      ],
+      "ListAutomatedReasoningPolicies": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "ListAutomatedReasoningPolicies",
+          "accessLevel": "List"
+        }
+      ],
+      "ListAutomatedReasoningPolicyBuildWorkflows": [
+        {
+          "service": "bedrock",
+          "action": "ListAutomatedReasoningPolicyBuildWorkflows",
+          "accessLevel": "List"
+        }
+      ],
+      "ListAutomatedReasoningPolicyTestCases": [
+        {
+          "service": "bedrock",
+          "action": "ListAutomatedReasoningPolicyTestCases",
+          "accessLevel": "List"
+        }
+      ],
+      "ListAutomatedReasoningPolicyTestResults": [
+        {
+          "service": "bedrock",
+          "action": "ListAutomatedReasoningPolicyTestResults",
+          "accessLevel": "List"
+        }
+      ],
+      "ListCustomModelDeployments": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "ListCustomModelDeployments",
+          "accessLevel": "List"
+        }
+      ],
+      "ListCustomModels": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "ListCustomModels",
+          "accessLevel": "List"
+        }
+      ],
+      "ListEnforcedGuardrailsConfiguration": [
+        {
+          "service": "bedrock",
+          "action": "ListEnforcedGuardrailsConfiguration",
+          "accessLevel": "List"
+        }
+      ],
+      "ListEvaluationJobs": [
+        {
+          "service": "bedrock",
+          "action": "ListEvaluationJobs",
+          "accessLevel": "List"
+        }
+      ],
+      "ListFoundationModelAgreementOffers": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "ListFoundationModelAgreementOffers",
+          "accessLevel": "List"
+        }
+      ],
+      "ListFoundationModels": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "ListFoundationModels",
+          "accessLevel": "List"
+        }
+      ],
+      "ListGuardrails": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "ListGuardrails",
+          "accessLevel": "List"
+        }
+      ],
+      "ListImportedModels": [
+        {
+          "service": "bedrock",
+          "action": "ListImportedModels",
+          "accessLevel": "List"
+        }
+      ],
+      "ListInferenceProfiles": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "ListInferenceProfiles",
+          "accessLevel": "List"
+        }
+      ],
+      "ListMarketplaceModelEndpoints": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "ListMarketplaceModelEndpoints",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListModelCopyJobs": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "ListModelCopyJobs",
+          "accessLevel": "List"
+        }
+      ],
+      "ListModelCustomizationJobs": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "ListModelCustomizationJobs",
+          "accessLevel": "List"
+        }
+      ],
+      "ListModelImportJobs": [
+        {
+          "service": "bedrock",
+          "action": "ListModelImportJobs",
+          "accessLevel": "List"
+        }
+      ],
+      "ListModelInvocationJobs": [
+        {
+          "service": "bedrock",
+          "action": "ListModelInvocationJobs",
+          "accessLevel": "List"
+        }
+      ],
+      "ListProjects": [
+        {
+          "service": "bedrock",
+          "action": "ListProjects",
+          "accessLevel": "List"
+        }
+      ],
+      "ListPromptRouters": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "ListPromptRouters",
+          "accessLevel": "List"
+        }
+      ],
+      "ListProvisionedModelThroughputs": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "ListProvisionedModelThroughputs",
+          "accessLevel": "List"
+        }
+      ],
+      "ListTagsForResource": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "ListTagsForResource",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListTrustedAccessPrograms": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "ListTrustedAccessPrograms",
+          "accessLevel": "List"
+        }
+      ],
+      "PutAccountDataRetention": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "PutAccountDataRetention",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutAccountDataRetentionStorage": [
+        {
+          "service": "bedrock",
+          "action": "PutAccountDataRetentionStorage",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutEnforcedGuardrailConfiguration": [
+        {
+          "service": "bedrock",
+          "action": "PutEnforcedGuardrailConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutModelInvocationLoggingConfiguration": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "PutModelInvocationLoggingConfiguration",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutOrganizationDataRetentionStorage": [
+        {
+          "service": "bedrock",
+          "action": "PutOrganizationDataRetentionStorage",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutProjectDataRetentionStorage": [
+        {
+          "service": "bedrock",
+          "action": "PutProjectDataRetentionStorage",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutResourcePolicy": [
+        {
+          "service": "bedrock",
+          "action": "PutResourcePolicy",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutTrustedAccessProgramAccountEnrollment": [
+        {
+          "service": "bedrock",
+          "action": "PutTrustedAccessProgramAccountEnrollment",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutTrustedAccessProgramOrganizationEnrollment": [
+        {
+          "service": "bedrock",
+          "action": "PutTrustedAccessProgramOrganizationEnrollment",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutTrustedAccessProgramProjectEnrollment": [
+        {
+          "service": "bedrock",
+          "action": "PutTrustedAccessProgramProjectEnrollment",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutUseCaseForModelAccess": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "PutUseCaseForModelAccess",
+          "accessLevel": "Write"
+        }
+      ],
+      "RegisterMarketplaceModelEndpoint": [
+        {
+          "service": "bedrock",
+          "action": "RegisterMarketplaceModelEndpoint",
+          "accessLevel": "Write"
+        }
+      ],
+      "StartAutomatedReasoningPolicyBuildWorkflow": [
+        {
+          "service": "bedrock",
+          "action": "StartAutomatedReasoningPolicyBuildWorkflow",
+          "accessLevel": "Write"
+        }
+      ],
+      "StartAutomatedReasoningPolicyTestWorkflow": [
+        {
+          "service": "bedrock",
+          "action": "InvokeAutomatedReasoningPolicy",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "StartAutomatedReasoningPolicyTestWorkflow",
+          "accessLevel": "Write"
+        }
+      ],
+      "StartTrustedAccessProgramAccountApplication": [
+        {
+          "service": "bedrock",
+          "action": "StartTrustedAccessProgramAccountApplication",
+          "accessLevel": "Write"
+        }
+      ],
+      "StartTrustedAccessProgramOrganizationApplication": [
+        {
+          "service": "bedrock",
+          "action": "StartTrustedAccessProgramOrganizationApplication",
+          "accessLevel": "Write"
+        }
+      ],
+      "StartTrustedAccessProgramProjectApplication": [
+        {
+          "service": "bedrock",
+          "action": "StartTrustedAccessProgramProjectApplication",
+          "accessLevel": "Write"
+        }
+      ],
+      "StopAdvancedPromptOptimizationJob": [
+        {
+          "service": "bedrock",
+          "action": "StopAdvancedPromptOptimizationJob",
+          "accessLevel": "Write"
+        }
+      ],
+      "StopEvaluationJob": [
+        {
+          "service": "bedrock",
+          "action": "StopEvaluationJob",
+          "accessLevel": "Write"
+        }
+      ],
+      "StopModelCustomizationJob": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "StopModelCustomizationJob",
+          "accessLevel": "Write"
+        }
+      ],
+      "StopModelInvocationJob": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "StopModelInvocationJob",
+          "accessLevel": "Write"
+        }
+      ],
+      "TagResource": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "TagResource",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "UntagResource": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "UntagResource",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "UpdateAutomatedReasoningPolicy": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "UpdateAutomatedReasoningPolicy",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateAutomatedReasoningPolicyAnnotations": [
+        {
+          "service": "bedrock",
+          "action": "UpdateAutomatedReasoningPolicyAnnotations",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateAutomatedReasoningPolicyTestCase": [
+        {
+          "service": "bedrock",
+          "action": "UpdateAutomatedReasoningPolicyTestCase",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateCustomModelDeployment": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "UpdateCustomModelDeployment",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateGuardrail": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "UpdateGuardrail",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateMarketplaceModelEndpoint": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "UpdateMarketplaceModelEndpoint",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateProject": [],
+      "UpdateProvisionedModelThroughput": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "UpdateProvisionedModelThroughput",
+          "accessLevel": "Write"
+        }
+      ]
+    },
+    "bedrock-runtime": {
+      "ApplyGuardrail": [
+        {
+          "service": "bedrock",
+          "action": "ApplyGuardrail",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "InvokeAutomatedReasoningPolicy",
+          "accessLevel": "Read"
+        }
+      ],
+      "Converse": [
+        {
+          "service": "bedrock",
+          "action": "ApplyGuardrail",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "InvokeModel",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "InvokeTool",
+          "accessLevel": "Read"
+        }
+      ],
+      "ConverseStream": [
+        {
+          "service": "bedrock",
+          "action": "ApplyGuardrail",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "InvokeModelWithResponseStream",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "InvokeTool",
+          "accessLevel": "Read"
+        }
+      ],
+      "CountTokens": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CountTokens",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAsyncInvoke": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "GetAsyncInvoke",
+          "accessLevel": "Read"
+        }
+      ],
+      "InvokeGuardrailChecks": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "InvokeGuardrailChecks",
+          "accessLevel": "Read"
+        }
+      ],
+      "InvokeModel": [
+        {
+          "service": "bedrock",
+          "action": "ApplyGuardrail",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "InvokeModel",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "InvokeTool",
+          "accessLevel": "Read"
+        }
+      ],
+      "InvokeModelWithBidirectionalStream": [
+        {
+          "service": "bedrock",
+          "action": "InvokeModel",
+          "accessLevel": "Read"
+        }
+      ],
+      "InvokeModelWithResponseStream": [
+        {
+          "service": "bedrock",
+          "action": "ApplyGuardrail",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "InvokeModel",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "InvokeModelWithResponseStream",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListAsyncInvokes": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "ListAsyncInvokes",
+          "accessLevel": "List"
+        }
+      ],
+      "StartAsyncInvoke": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "InvokeModel",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "TagResource",
+          "accessLevel": "Tagging"
+        }
+      ]
+    },
+    "secretsmanager": {
+      "AssociateCrossAccountReplica": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "secretsmanager",
+          "action": "AssociateCrossAccountReplica",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "secretsmanager",
+          "action": "GetSecretValue",
+          "accessLevel": "Read"
+        }
+      ],
+      "BatchGetSecretValue": [
+        {
+          "service": "secretsmanager",
+          "action": "BatchGetSecretValue",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "secretsmanager",
+          "action": "GetSecretValue",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "secretsmanager",
+          "action": "ListSecrets",
+          "accessLevel": "List"
+        }
+      ],
+      "CancelRotateSecret": [
+        {
+          "service": "secretsmanager",
+          "action": "CancelRotateSecret",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateSecret": [
+        {
+          "service": "secretsmanager",
+          "action": "CreateSecret",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "secretsmanager",
+          "action": "PutResourcePolicy",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "secretsmanager",
+          "action": "ReplicateSecretToRegions",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "secretsmanager",
+          "action": "TagResource",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "DeleteResourcePolicy": [
+        {
+          "service": "secretsmanager",
+          "action": "DeleteResourcePolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DeleteSecret": [
+        {
+          "service": "secretsmanager",
+          "action": "DeleteSecret",
+          "accessLevel": "Write"
+        }
+      ],
+      "DescribeSecret": [
+        {
+          "service": "secretsmanager",
+          "action": "DescribeSecret",
+          "accessLevel": "Read"
+        }
+      ],
+      "DisassociateCrossAccountReplica": [
+        {
+          "service": "secretsmanager",
+          "action": "DisassociateCrossAccountReplica",
+          "accessLevel": "Write"
+        }
+      ],
+      "GetRandomPassword": [
+        {
+          "service": "secretsmanager",
+          "action": "GetRandomPassword",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetResourcePolicy": [
+        {
+          "service": "secretsmanager",
+          "action": "GetResourcePolicy",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetSecretValue": [
+        {
+          "service": "secretsmanager",
+          "action": "GetSecretValue",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListResourcePolicies": [
+        {
+          "service": "secretsmanager",
+          "action": "ListResourcePolicies",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListSecretVersionIds": [
+        {
+          "service": "secretsmanager",
+          "action": "ListSecretVersionIds",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListSecrets": [
+        {
+          "service": "secretsmanager",
+          "action": "ListSecrets",
+          "accessLevel": "List"
+        }
+      ],
+      "PutResourcePolicy": [
+        {
+          "service": "secretsmanager",
+          "action": "PutResourcePolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "PutSecretValue": [
+        {
+          "service": "secretsmanager",
+          "action": "PutSecretValue",
+          "accessLevel": "Write"
+        }
+      ],
+      "RemoveRegionsFromReplication": [
+        {
+          "service": "secretsmanager",
+          "action": "RemoveRegionsFromReplication",
+          "accessLevel": "Write"
+        }
+      ],
+      "ReplicateSecretToRegions": [
+        {
+          "service": "secretsmanager",
+          "action": "ReplicateSecretToRegions",
+          "accessLevel": "Write"
+        }
+      ],
+      "RestoreSecret": [
+        {
+          "service": "secretsmanager",
+          "action": "RestoreSecret",
+          "accessLevel": "Write"
+        }
+      ],
+      "RotateSecret": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "secretsmanager",
+          "action": "RotateSecret",
+          "accessLevel": "Write"
+        }
+      ],
+      "StopReplicationToReplica": [
+        {
+          "service": "secretsmanager",
+          "action": "DeleteResourcePolicy",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "secretsmanager",
+          "action": "StopReplicationToReplica",
+          "accessLevel": "Write"
+        }
+      ],
+      "TagResource": [
+        {
+          "service": "secretsmanager",
+          "action": "TagResource",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "UntagResource": [
+        {
+          "service": "secretsmanager",
+          "action": "UntagResource",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "UpdateSecret": [
+        {
+          "service": "secretsmanager",
+          "action": "UpdateSecret",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateSecretVersionStage": [
+        {
+          "service": "secretsmanager",
+          "action": "UpdateSecretVersionStage",
+          "accessLevel": "Write"
+        }
+      ],
+      "ValidateResourcePolicy": [
+        {
+          "service": "secretsmanager",
+          "action": "PutResourcePolicy",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "secretsmanager",
+          "action": "ValidateResourcePolicy",
+          "accessLevel": "Permissions management"
+        }
+      ]
+    },
+    "ssm": {
+      "AddTagsToResource": [
+        {
+          "service": "ssm",
+          "action": "AddTagsToResource",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "AssociateOpsItemRelatedItem": [
+        {
+          "service": "ssm",
+          "action": "AssociateOpsItemRelatedItem",
+          "accessLevel": "Write"
+        }
+      ],
+      "CancelCommand": [
+        {
+          "service": "ssm",
+          "action": "CancelCommand",
+          "accessLevel": "Write"
+        }
+      ],
+      "CancelMaintenanceWindowExecution": [
+        {
+          "service": "ssm",
+          "action": "CancelMaintenanceWindowExecution",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateActivation": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ssm",
+          "action": "AddTagsToResource",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ssm",
+          "action": "CreateActivation",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateAssociation": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ssm",
+          "action": "AddTagsToResource",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ssm",
+          "action": "CreateAssociation",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateAssociationBatch": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ssm",
+          "action": "CreateAssociation",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ssm",
+          "action": "CreateAssociationBatch",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateCloudConnector": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ssm",
+          "action": "AddTagsToResource",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ssm",
+          "action": "CreateCloudConnector",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateDocument": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ssm",
+          "action": "AddTagsToResource",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ssm",
+          "action": "CreateDocument",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ssm",
+          "action": "GetDocument",
+          "accessLevel": "Read"
+        }
+      ],
+      "CreateMaintenanceWindow": [
+        {
+          "service": "ssm",
+          "action": "AddTagsToResource",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ssm",
+          "action": "CreateMaintenanceWindow",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateOpsItem": [
+        {
+          "service": "ssm",
+          "action": "AddTagsToResource",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ssm",
+          "action": "CreateOpsItem",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateOpsMetadata": [
+        {
+          "service": "ssm",
+          "action": "AddTagsToResource",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ssm",
+          "action": "CreateOpsMetadata",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreatePatchBaseline": [
+        {
+          "service": "ssm",
+          "action": "AddTagsToResource",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ssm",
+          "action": "CreatePatchBaseline",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateResourceDataSync": [
+        {
+          "service": "ssm",
+          "action": "CreateResourceDataSync",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteActivation": [
+        {
+          "service": "ssm",
+          "action": "DeleteActivation",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteAssociation": [
+        {
+          "service": "ssm",
+          "action": "DeleteAssociation",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteCloudConnector": [
+        {
+          "service": "ssm",
+          "action": "DeleteCloudConnector",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteDocument": [
+        {
+          "service": "ssm",
+          "action": "DeleteDocument",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteInventory": [
+        {
+          "service": "ssm",
+          "action": "DeleteInventory",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteMaintenanceWindow": [
+        {
+          "service": "ssm",
+          "action": "DeleteMaintenanceWindow",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteOpsItem": [
+        {
+          "service": "ssm",
+          "action": "DeleteOpsItem",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteOpsMetadata": [
+        {
+          "service": "ssm",
+          "action": "DeleteOpsMetadata",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteParameter": [
+        {
+          "service": "ssm",
+          "action": "DeleteParameter",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteParameters": [
+        {
+          "service": "ssm",
+          "action": "DeleteParameters",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeletePatchBaseline": [
+        {
+          "service": "ssm",
+          "action": "DeletePatchBaseline",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteResourceDataSync": [
+        {
+          "service": "ssm",
+          "action": "DeleteResourceDataSync",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteResourcePolicy": [
+        {
+          "service": "ssm",
+          "action": "DeleteResourcePolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DeregisterDefaultHostManagementConfiguration": [
+        {
+          "service": "ssm",
+          "action": "DeregisterDefaultHostManagementConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeregisterManagedInstance": [
+        {
+          "service": "ssm",
+          "action": "DeregisterManagedInstance",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeregisterPatchBaselineForPatchGroup": [
+        {
+          "service": "ssm",
+          "action": "DeregisterPatchBaselineForPatchGroup",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeregisterTargetFromMaintenanceWindow": [
+        {
+          "service": "ssm",
+          "action": "DeregisterTargetFromMaintenanceWindow",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeregisterTaskFromMaintenanceWindow": [
+        {
+          "service": "ssm",
+          "action": "DeregisterTaskFromMaintenanceWindow",
+          "accessLevel": "Write"
+        }
+      ],
+      "DescribeActivations": [
+        {
+          "service": "ssm",
+          "action": "DescribeActivations",
+          "accessLevel": "Read"
+        }
+      ],
+      "DescribeAssociation": [
+        {
+          "service": "ssm",
+          "action": "DescribeAssociation",
+          "accessLevel": "Read"
+        }
+      ],
+      "DescribeAssociationExecutionTargets": [
+        {
+          "service": "ssm",
+          "action": "DescribeAssociationExecutionTargets",
+          "accessLevel": "Read"
+        }
+      ],
+      "DescribeAssociationExecutions": [
+        {
+          "service": "ssm",
+          "action": "DescribeAssociationExecutions",
+          "accessLevel": "Read"
+        }
+      ],
+      "DescribeAutomationExecutions": [
+        {
+          "service": "ssm",
+          "action": "DescribeAutomationExecutions",
+          "accessLevel": "Read"
+        }
+      ],
+      "DescribeAutomationStepExecutions": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ssm",
+          "action": "DescribeAutomationStepExecutions",
+          "accessLevel": "Read"
+        }
+      ],
+      "DescribeAvailablePatches": [
+        {
+          "service": "ssm",
+          "action": "DescribeAvailablePatches",
+          "accessLevel": "Read"
+        }
+      ],
+      "DescribeDocument": [
+        {
+          "service": "ssm",
+          "action": "DescribeDocument",
+          "accessLevel": "Read"
+        }
+      ],
+      "DescribeDocumentPermission": [
+        {
+          "service": "ssm",
+          "action": "DescribeDocumentPermission",
+          "accessLevel": "Read"
+        }
+      ],
+      "DescribeEffectiveInstanceAssociations": [
+        {
+          "service": "ssm",
+          "action": "DescribeEffectiveInstanceAssociations",
+          "accessLevel": "Read"
+        }
+      ],
+      "DescribeEffectivePatchesForPatchBaseline": [
+        {
+          "service": "ssm",
+          "action": "DescribeEffectivePatchesForPatchBaseline",
+          "accessLevel": "Read"
+        }
+      ],
+      "DescribeInstanceAssociationsStatus": [
+        {
+          "service": "ssm",
+          "action": "DescribeInstanceAssociationsStatus",
+          "accessLevel": "Read"
+        }
+      ],
+      "DescribeInstanceInformation": [
+        {
+          "service": "ssm",
+          "action": "DescribeInstanceInformation",
+          "accessLevel": "Read"
+        }
+      ],
+      "DescribeInstancePatchStates": [
+        {
+          "service": "ssm",
+          "action": "DescribeInstancePatchStates",
+          "accessLevel": "Read"
+        }
+      ],
+      "DescribeInstancePatchStatesForPatchGroup": [
+        {
+          "service": "ssm",
+          "action": "DescribeInstancePatchStatesForPatchGroup",
+          "accessLevel": "Read"
+        }
+      ],
+      "DescribeInstancePatches": [
+        {
+          "service": "ssm",
+          "action": "DescribeInstancePatches",
+          "accessLevel": "Read"
+        }
+      ],
+      "DescribeInstanceProperties": [
+        {
+          "service": "ssm",
+          "action": "DescribeInstanceProperties",
+          "accessLevel": "Read"
+        }
+      ],
+      "DescribeInventoryDeletions": [
+        {
+          "service": "ssm",
+          "action": "DescribeInventoryDeletions",
+          "accessLevel": "Read"
+        }
+      ],
+      "DescribeMaintenanceWindowExecutionTaskInvocations": [
+        {
+          "service": "ssm",
+          "action": "DescribeMaintenanceWindowExecutionTaskInvocations",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeMaintenanceWindowExecutionTasks": [
+        {
+          "service": "ssm",
+          "action": "DescribeMaintenanceWindowExecutionTasks",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeMaintenanceWindowExecutions": [
+        {
+          "service": "ssm",
+          "action": "DescribeMaintenanceWindowExecutions",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeMaintenanceWindowSchedule": [
+        {
+          "service": "ssm",
+          "action": "DescribeMaintenanceWindowSchedule",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeMaintenanceWindowTargets": [
+        {
+          "service": "ssm",
+          "action": "DescribeMaintenanceWindowTargets",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeMaintenanceWindowTasks": [
+        {
+          "service": "ssm",
+          "action": "DescribeMaintenanceWindowTasks",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeMaintenanceWindows": [
+        {
+          "service": "ssm",
+          "action": "DescribeMaintenanceWindows",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeMaintenanceWindowsForTarget": [
+        {
+          "service": "ssm",
+          "action": "DescribeMaintenanceWindowsForTarget",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeOpsItems": [
+        {
+          "service": "ssm",
+          "action": "DescribeOpsItems",
+          "accessLevel": "Read"
+        }
+      ],
+      "DescribeParameters": [
+        {
+          "service": "ssm",
+          "action": "DescribeParameters",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribePatchBaselines": [
+        {
+          "service": "ssm",
+          "action": "DescribePatchBaselines",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribePatchGroupState": [
+        {
+          "service": "ssm",
+          "action": "DescribePatchGroupState",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribePatchGroups": [
+        {
+          "service": "ssm",
+          "action": "DescribePatchGroups",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribePatchProperties": [
+        {
+          "service": "ssm",
+          "action": "DescribePatchProperties",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeSessions": [
+        {
+          "service": "ssm",
+          "action": "DescribeSessions",
+          "accessLevel": "List"
+        }
+      ],
+      "DisassociateOpsItemRelatedItem": [
+        {
+          "service": "ssm",
+          "action": "DisassociateOpsItemRelatedItem",
+          "accessLevel": "Write"
+        }
+      ],
+      "GetAccessToken": [
+        {
+          "service": "ssm",
+          "action": "GetAccessToken",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAutomationExecution": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ssm",
+          "action": "GetAutomationExecution",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetCalendarState": [
+        {
+          "service": "ssm",
+          "action": "GetCalendarState",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetCloudConnector": [
+        {
+          "service": "ssm",
+          "action": "GetCloudConnector",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetCommandInvocation": [
+        {
+          "service": "ssm",
+          "action": "GetCommandInvocation",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetConnectionStatus": [
+        {
+          "service": "ssm",
+          "action": "GetConnectionStatus",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetDefaultPatchBaseline": [
+        {
+          "service": "ssm",
+          "action": "GetDefaultPatchBaseline",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetDeployablePatchSnapshotForInstance": [
+        {
+          "service": "ssm",
+          "action": "GetDeployablePatchSnapshotForInstance",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetDocument": [
+        {
+          "service": "ssm",
+          "action": "GetDocument",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetExecutionPreview": [
+        {
+          "service": "ssm",
+          "action": "GetExecutionPreview",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetInventory": [
+        {
+          "service": "ssm",
+          "action": "GetInventory",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetInventorySchema": [
+        {
+          "service": "ssm",
+          "action": "GetInventorySchema",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetMaintenanceWindow": [
+        {
+          "service": "ssm",
+          "action": "GetMaintenanceWindow",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetMaintenanceWindowExecution": [
+        {
+          "service": "ssm",
+          "action": "GetMaintenanceWindowExecution",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetMaintenanceWindowExecutionTask": [
+        {
+          "service": "ssm",
+          "action": "GetMaintenanceWindowExecutionTask",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetMaintenanceWindowExecutionTaskInvocation": [
+        {
+          "service": "ssm",
+          "action": "GetMaintenanceWindowExecutionTaskInvocation",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetMaintenanceWindowTask": [
+        {
+          "service": "ssm",
+          "action": "GetMaintenanceWindowTask",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetOpsItem": [
+        {
+          "service": "ssm",
+          "action": "GetOpsItem",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetOpsMetadata": [
+        {
+          "service": "ssm",
+          "action": "GetOpsMetadata",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetOpsSummary": [
+        {
+          "service": "ssm",
+          "action": "GetOpsSummary",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetParameter": [
+        {
+          "service": "ssm",
+          "action": "GetParameter",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetParameterHistory": [
+        {
+          "service": "ssm",
+          "action": "GetParameterHistory",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetParameters": [
+        {
+          "service": "ssm",
+          "action": "GetParameters",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetParametersByPath": [
+        {
+          "service": "ssm",
+          "action": "GetParametersByPath",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetPatchBaseline": [
+        {
+          "service": "ssm",
+          "action": "GetPatchBaseline",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetPatchBaselineForPatchGroup": [
+        {
+          "service": "ssm",
+          "action": "GetPatchBaselineForPatchGroup",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetResourcePolicies": [
+        {
+          "service": "ssm",
+          "action": "GetResourcePolicies",
+          "accessLevel": "List"
+        }
+      ],
+      "GetServiceSetting": [
+        {
+          "service": "ssm",
+          "action": "GetServiceSetting",
+          "accessLevel": "Read"
+        }
+      ],
+      "LabelParameterVersion": [
+        {
+          "service": "ssm",
+          "action": "LabelParameterVersion",
+          "accessLevel": "Write"
+        }
+      ],
+      "ListAssociationVersions": [
+        {
+          "service": "ssm",
+          "action": "ListAssociationVersions",
+          "accessLevel": "List"
+        }
+      ],
+      "ListAssociations": [
+        {
+          "service": "ssm",
+          "action": "ListAssociations",
+          "accessLevel": "List"
+        }
+      ],
+      "ListCloudConnectors": [
+        {
+          "service": "ssm",
+          "action": "ListCloudConnectors",
+          "accessLevel": "List"
+        }
+      ],
+      "ListCommandInvocations": [
+        {
+          "service": "ssm",
+          "action": "ListCommandInvocations",
+          "accessLevel": "List"
+        }
+      ],
+      "ListCommands": [
+        {
+          "service": "ssm",
+          "action": "ListCommands",
+          "accessLevel": "List"
+        }
+      ],
+      "ListComplianceItems": [
+        {
+          "service": "ssm",
+          "action": "ListComplianceItems",
+          "accessLevel": "List"
+        }
+      ],
+      "ListComplianceSummaries": [
+        {
+          "service": "ssm",
+          "action": "ListComplianceSummaries",
+          "accessLevel": "List"
+        }
+      ],
+      "ListDocumentMetadataHistory": [
+        {
+          "service": "ssm",
+          "action": "ListDocumentMetadataHistory",
+          "accessLevel": "List"
+        }
+      ],
+      "ListDocumentVersions": [
+        {
+          "service": "ssm",
+          "action": "ListDocumentVersions",
+          "accessLevel": "List"
+        }
+      ],
+      "ListDocuments": [
+        {
+          "service": "ssm",
+          "action": "ListDocuments",
+          "accessLevel": "List"
+        }
+      ],
+      "ListInventoryEntries": [
+        {
+          "service": "ssm",
+          "action": "ListInventoryEntries",
+          "accessLevel": "List"
+        }
+      ],
+      "ListNodes": [
+        {
+          "service": "ssm",
+          "action": "ListNodes",
+          "accessLevel": "List"
+        }
+      ],
+      "ListNodesSummary": [
+        {
+          "service": "ssm",
+          "action": "ListNodesSummary",
+          "accessLevel": "List"
+        }
+      ],
+      "ListOpsItemEvents": [
+        {
+          "service": "ssm",
+          "action": "ListOpsItemEvents",
+          "accessLevel": "List"
+        }
+      ],
+      "ListOpsItemRelatedItems": [
+        {
+          "service": "ssm",
+          "action": "ListOpsItemRelatedItems",
+          "accessLevel": "List"
+        }
+      ],
+      "ListOpsMetadata": [
+        {
+          "service": "ssm",
+          "action": "ListOpsMetadata",
+          "accessLevel": "List"
+        }
+      ],
+      "ListResourceComplianceSummaries": [
+        {
+          "service": "ssm",
+          "action": "ListResourceComplianceSummaries",
+          "accessLevel": "List"
+        }
+      ],
+      "ListResourceDataSync": [
+        {
+          "service": "ssm",
+          "action": "ListResourceDataSync",
+          "accessLevel": "List"
+        }
+      ],
+      "ListTagsForResource": [
+        {
+          "service": "ssm",
+          "action": "ListTagsForResource",
+          "accessLevel": "List"
+        }
+      ],
+      "ModifyDocumentPermission": [
+        {
+          "service": "ssm",
+          "action": "ModifyDocumentPermission",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "PutComplianceItems": [
+        {
+          "service": "ssm",
+          "action": "PutComplianceItems",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutInventory": [
+        {
+          "service": "ssm",
+          "action": "PutInventory",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutParameter": [
+        {
+          "service": "ssm",
+          "action": "AddTagsToResource",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ssm",
+          "action": "PutParameter",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutResourcePolicy": [
+        {
+          "service": "ssm",
+          "action": "PutResourcePolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "RegisterDefaultHostManagementConfiguration": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ssm",
+          "action": "RegisterDefaultHostManagementConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "RegisterDefaultPatchBaseline": [
+        {
+          "service": "ssm",
+          "action": "RegisterDefaultPatchBaseline",
+          "accessLevel": "Write"
+        }
+      ],
+      "RegisterPatchBaselineForPatchGroup": [
+        {
+          "service": "ssm",
+          "action": "RegisterPatchBaselineForPatchGroup",
+          "accessLevel": "Write"
+        }
+      ],
+      "RegisterTargetWithMaintenanceWindow": [
+        {
+          "service": "ssm",
+          "action": "RegisterTargetWithMaintenanceWindow",
+          "accessLevel": "Write"
+        }
+      ],
+      "RegisterTaskWithMaintenanceWindow": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ssm",
+          "action": "RegisterTaskWithMaintenanceWindow",
+          "accessLevel": "Write"
+        }
+      ],
+      "RemoveTagsFromResource": [
+        {
+          "service": "ssm",
+          "action": "RemoveTagsFromResource",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "ResetServiceSetting": [
+        {
+          "service": "ssm",
+          "action": "ResetServiceSetting",
+          "accessLevel": "Write"
+        }
+      ],
+      "ResumeSession": [
+        {
+          "service": "ssm",
+          "action": "ResumeSession",
+          "accessLevel": "Write"
+        }
+      ],
+      "SendAutomationSignal": [
+        {
+          "service": "ssm",
+          "action": "SendAutomationSignal",
+          "accessLevel": "Write"
+        }
+      ],
+      "SendCommand": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ssm",
+          "action": "SendCommand",
+          "accessLevel": "Write"
+        }
+      ],
+      "StartAccessRequest": [
+        {
+          "service": "ssm",
+          "action": "AddTagsToResource",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ssm",
+          "action": "StartAccessRequest",
+          "accessLevel": "Write"
+        }
+      ],
+      "StartAssociationsOnce": [
+        {
+          "service": "ssm",
+          "action": "StartAssociationsOnce",
+          "accessLevel": "Write"
+        }
+      ],
+      "StartAutomationExecution": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ssm",
+          "action": "AddTagsToResource",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ssm",
+          "action": "StartAutomationExecution",
+          "accessLevel": "Write"
+        }
+      ],
+      "StartChangeRequestExecution": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ssm",
+          "action": "StartChangeRequestExecution",
+          "accessLevel": "Write"
+        }
+      ],
+      "StartExecutionPreview": [
+        {
+          "service": "ssm",
+          "action": "AddTagsToResource",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ssm",
+          "action": "StartExecutionPreview",
+          "accessLevel": "Read"
+        }
+      ],
+      "StartSession": [
+        {
+          "service": "ssm",
+          "action": "StartSession",
+          "accessLevel": "Write"
+        }
+      ],
+      "StopAutomationExecution": [
+        {
+          "service": "ssm",
+          "action": "StopAutomationExecution",
+          "accessLevel": "Write"
+        }
+      ],
+      "TerminateSession": [
+        {
+          "service": "ssm",
+          "action": "TerminateSession",
+          "accessLevel": "Write"
+        }
+      ],
+      "UnlabelParameterVersion": [
+        {
+          "service": "ssm",
+          "action": "UnlabelParameterVersion",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateAssociation": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ssm",
+          "action": "UpdateAssociation",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateAssociationStatus": [
+        {
+          "service": "ssm",
+          "action": "UpdateAssociationStatus",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateCloudConnector": [
+        {
+          "service": "ssm",
+          "action": "UpdateCloudConnector",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateDocument": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ssm",
+          "action": "GetDocument",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "ssm",
+          "action": "UpdateDocument",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateDocumentDefaultVersion": [
+        {
+          "service": "ssm",
+          "action": "UpdateDocumentDefaultVersion",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateDocumentMetadata": [
+        {
+          "service": "ssm",
+          "action": "UpdateDocumentMetadata",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateMaintenanceWindow": [
+        {
+          "service": "ssm",
+          "action": "UpdateMaintenanceWindow",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateMaintenanceWindowTarget": [
+        {
+          "service": "ssm",
+          "action": "UpdateMaintenanceWindowTarget",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateMaintenanceWindowTask": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ssm",
+          "action": "UpdateMaintenanceWindowTask",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateManagedInstanceRole": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ssm",
+          "action": "UpdateManagedInstanceRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateOpsItem": [
+        {
+          "service": "ssm",
+          "action": "UpdateOpsItem",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateOpsMetadata": [
+        {
+          "service": "ssm",
+          "action": "UpdateOpsMetadata",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdatePatchBaseline": [
+        {
+          "service": "ssm",
+          "action": "UpdatePatchBaseline",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateResourceDataSync": [
+        {
+          "service": "ssm",
+          "action": "UpdateResourceDataSync",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateServiceSetting": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ssm",
+          "action": "UpdateServiceSetting",
+          "accessLevel": "Write"
+        }
+      ],
+      "ValidateCloudConnector": [
+        {
+          "service": "ssm",
+          "action": "ValidateCloudConnector",
+          "accessLevel": "Read"
+        }
+      ]
+    },
+    "s3": {
+      "AbortMultipartUpload": [
+        {
+          "service": "s3-object-lambda",
+          "action": "AbortMultipartUpload",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "AbortMultipartUpload",
+          "accessLevel": "Write"
+        }
+      ],
+      "CompleteMultipartUpload": [
+        {
+          "service": "s3-object-lambda",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        }
+      ],
+      "CopyObject": [
+        {
+          "service": "s3-object-lambda",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "GetObject",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectVersion",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectAcl",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectLegalHold",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectRetention",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectTagging",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateBucket": [
+        {
+          "service": "s3",
+          "action": "CreateBucket",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutBucketAcl",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "s3",
+          "action": "PutBucketObjectLockConfiguration",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutBucketOwnershipControls",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "s3",
+          "action": "PutBucketVersioning",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateBucketMetadataConfiguration": [
+        {
+          "service": "s3",
+          "action": "CreateBucketMetadataTableConfiguration",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "CreateNamespace",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "CreateTable",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "CreateTableBucket",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "GetTable",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3tables",
+          "action": "PutTableEncryption",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "PutTablePolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "CreateBucketMetadataTableConfiguration": [
+        {
+          "service": "s3",
+          "action": "CreateBucketMetadataTableConfiguration",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "CreateNamespace",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "CreateTable",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "GetTable",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3tables",
+          "action": "PutTablePolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "CreateMultipartUpload": [
+        {
+          "service": "s3-object-lambda",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectAcl",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectLegalHold",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectRetention",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectTagging",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateSession": [],
+      "DeleteBucket": [
+        {
+          "service": "s3",
+          "action": "DeleteBucket",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketAnalyticsConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutAnalyticsConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketCors": [
+        {
+          "service": "s3",
+          "action": "PutBucketCORS",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketEncryption": [
+        {
+          "service": "s3",
+          "action": "PutEncryptionConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketIntelligentTieringConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutIntelligentTieringConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketInventoryConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutInventoryConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketLifecycle": [
+        {
+          "service": "s3",
+          "action": "PutLifecycleConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketMetadataConfiguration": [
+        {
+          "service": "s3",
+          "action": "DeleteBucketMetadataTableConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketMetadataTableConfiguration": [
+        {
+          "service": "s3",
+          "action": "DeleteBucketMetadataTableConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketMetricsConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutMetricsConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketOwnershipControls": [
+        {
+          "service": "s3",
+          "action": "PutBucketOwnershipControls",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DeleteBucketPolicy": [
+        {
+          "service": "s3",
+          "action": "DeleteBucketPolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DeleteBucketReplication": [
+        {
+          "service": "s3",
+          "action": "PutReplicationConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketTagging": [
+        {
+          "service": "s3",
+          "action": "PutBucketTagging",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "DeleteBucketWebsite": [
+        {
+          "service": "s3",
+          "action": "DeleteBucketWebsite",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteObject": [
+        {
+          "service": "s3-object-lambda",
+          "action": "DeleteObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "BypassGovernanceRetention",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "s3",
+          "action": "DeleteObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "DeleteObjectVersion",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteObjectAnnotation": [],
+      "DeleteObjectTagging": [
+        {
+          "service": "s3-object-lambda",
+          "action": "DeleteObjectTagging",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "s3",
+          "action": "DeleteObjectTagging",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "s3",
+          "action": "DeleteObjectVersionTagging",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "DeleteObjects": [
+        {
+          "service": "s3",
+          "action": "BypassGovernanceRetention",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "s3",
+          "action": "DeleteObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "DeleteObjectVersion",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeletePublicAccessBlock": [
+        {
+          "service": "s3",
+          "action": "PutBucketPublicAccessBlock",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "GetBucketAbac": [],
+      "GetBucketAccelerateConfiguration": [
+        {
+          "service": "s3",
+          "action": "GetAccelerateConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketAcl": [
+        {
+          "service": "s3",
+          "action": "GetBucketAcl",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketAnalyticsConfiguration": [
+        {
+          "service": "s3",
+          "action": "GetAnalyticsConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketCors": [
+        {
+          "service": "s3",
+          "action": "GetBucketCORS",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketDefaultStorageClass": [],
+      "GetBucketEncryption": [
+        {
+          "service": "s3",
+          "action": "GetEncryptionConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketIntelligentTieringConfiguration": [
+        {
+          "service": "s3",
+          "action": "GetIntelligentTieringConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketInventoryConfiguration": [
+        {
+          "service": "s3",
+          "action": "GetInventoryConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketLifecycle": [
+        {
+          "service": "s3",
+          "action": "GetLifecycleConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketLifecycleConfiguration": [
+        {
+          "service": "s3",
+          "action": "GetLifecycleConfiguration",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3express",
+          "action": "GetLifecycleConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketLocation": [
+        {
+          "service": "s3",
+          "action": "GetBucketLocation",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketLogging": [
+        {
+          "service": "s3",
+          "action": "GetBucketLogging",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketMetadataConfiguration": [
+        {
+          "service": "s3",
+          "action": "GetBucketMetadataTableConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketMetadataTableConfiguration": [
+        {
+          "service": "s3",
+          "action": "GetBucketMetadataTableConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketMetricsConfiguration": [
+        {
+          "service": "s3",
+          "action": "GetMetricsConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketNotification": [
+        {
+          "service": "s3",
+          "action": "GetBucketNotification",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketNotificationConfiguration": [
+        {
+          "service": "s3",
+          "action": "GetBucketNotification",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketOwnershipControls": [
+        {
+          "service": "s3",
+          "action": "GetBucketOwnershipControls",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketPolicy": [
+        {
+          "service": "s3",
+          "action": "GetBucketPolicy",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketPolicyStatus": [
+        {
+          "service": "s3",
+          "action": "GetBucketPolicyStatus",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketReplication": [
+        {
+          "service": "s3",
+          "action": "GetReplicationConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketRequestPayment": [
+        {
+          "service": "s3",
+          "action": "GetBucketRequestPayment",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketTagging": [
+        {
+          "service": "s3",
+          "action": "GetBucketTagging",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketVersioning": [
+        {
+          "service": "s3",
+          "action": "GetBucketVersioning",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketWebsite": [
+        {
+          "service": "s3",
+          "action": "GetBucketWebsite",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetObject": [
+        {
+          "service": "s3-object-lambda",
+          "action": "GetObject",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObject",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectLegalHold",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectRetention",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectTagging",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectVersion",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetObjectAcl": [
+        {
+          "service": "s3-object-lambda",
+          "action": "GetObjectAcl",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectAcl",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectVersionAcl",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetObjectAnnotation": [],
+      "GetObjectAttributes": [
+        {
+          "service": "s3",
+          "action": "GetObject",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectVersion",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetObjectLegalHold": [
+        {
+          "service": "s3-object-lambda",
+          "action": "GetObjectLegalHold",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectLegalHold",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetObjectLockConfiguration": [
+        {
+          "service": "s3",
+          "action": "GetBucketObjectLockConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetObjectRetention": [
+        {
+          "service": "s3-object-lambda",
+          "action": "GetObjectRetention",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectRetention",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetObjectTagging": [
+        {
+          "service": "s3-object-lambda",
+          "action": "GetObjectTagging",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectTagging",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectVersionTagging",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetObjectTorrent": [
+        {
+          "service": "s3",
+          "action": "GetObject",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetPart": [],
+      "GetPublicAccessBlock": [
+        {
+          "service": "s3",
+          "action": "GetBucketPublicAccessBlock",
+          "accessLevel": "Read"
+        }
+      ],
+      "HeadBucket": [
+        {
+          "service": "s3",
+          "action": "ListBucket",
+          "accessLevel": "List"
+        }
+      ],
+      "HeadObject": [
+        {
+          "service": "s3-object-lambda",
+          "action": "GetObject",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObject",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectLegalHold",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectRetention",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListBucketAnalyticsConfigurations": [
+        {
+          "service": "s3",
+          "action": "GetAnalyticsConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListBucketIntelligentTieringConfigurations": [
+        {
+          "service": "s3",
+          "action": "GetIntelligentTieringConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListBucketInventoryConfigurations": [
+        {
+          "service": "s3",
+          "action": "GetInventoryConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListBucketMetricsConfigurations": [
+        {
+          "service": "s3",
+          "action": "GetMetricsConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListBuckets": [
+        {
+          "service": "s3",
+          "action": "ListAllMyBuckets",
+          "accessLevel": "List"
+        }
+      ],
+      "ListDirectoryBuckets": [],
+      "ListMultipartUploads": [
+        {
+          "service": "s3-object-lambda",
+          "action": "ListBucketMultipartUploads",
+          "accessLevel": "List"
+        },
+        {
+          "service": "s3",
+          "action": "ListBucketMultipartUploads",
+          "accessLevel": "List"
+        }
+      ],
+      "ListObjectAnnotations": [],
+      "ListObjectVersions": [
+        {
+          "service": "s3",
+          "action": "ListBucketVersions",
+          "accessLevel": "List"
+        }
+      ],
+      "ListObjects": [
+        {
+          "service": "s3-object-lambda",
+          "action": "ListBucket",
+          "accessLevel": "List"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectAcl",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "ListBucket",
+          "accessLevel": "List"
+        }
+      ],
+      "ListObjectsV2": [
+        {
+          "service": "s3-object-lambda",
+          "action": "ListBucket",
+          "accessLevel": "List"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectAcl",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "ListBucket",
+          "accessLevel": "List"
+        }
+      ],
+      "ListParts": [
+        {
+          "service": "s3-object-lambda",
+          "action": "ListMultipartUploadParts",
+          "accessLevel": "List"
+        },
+        {
+          "service": "s3",
+          "action": "ListMultipartUploadParts",
+          "accessLevel": "List"
+        }
+      ],
+      "PutBucketAbac": [],
+      "PutBucketAccelerateConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutAccelerateConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketAcl": [
+        {
+          "service": "s3",
+          "action": "PutBucketAcl",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "PutBucketAnalyticsConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutAnalyticsConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketCors": [
+        {
+          "service": "s3",
+          "action": "PutBucketCORS",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketDefaultStorageClass": [],
+      "PutBucketEncryption": [
+        {
+          "service": "s3",
+          "action": "PutEncryptionConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketIntelligentTieringConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutIntelligentTieringConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketInventoryConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutInventoryConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketLifecycle": [
+        {
+          "service": "s3",
+          "action": "PutLifecycleConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketLifecycleConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutLifecycleConfiguration",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3express",
+          "action": "PutLifecycleConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketLogging": [
+        {
+          "service": "s3",
+          "action": "PutBucketLogging",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketMetricsConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutMetricsConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketNotification": [],
+      "PutBucketNotificationConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutBucketNotification",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketOwnershipControls": [
+        {
+          "service": "s3",
+          "action": "PutBucketOwnershipControls",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "PutBucketPolicy": [
+        {
+          "service": "s3",
+          "action": "PutBucketPolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "PutBucketReplication": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutReplicationConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketRequestPayment": [
+        {
+          "service": "s3",
+          "action": "PutBucketRequestPayment",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketTagging": [
+        {
+          "service": "s3",
+          "action": "PutBucketTagging",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "PutBucketVersioning": [
+        {
+          "service": "s3",
+          "action": "PutBucketVersioning",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketWebsite": [
+        {
+          "service": "s3",
+          "action": "PutBucketWebsite",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutObject": [
+        {
+          "service": "s3-object-lambda",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectAcl",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectLegalHold",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectRetention",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectTagging",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "PutObjectAcl": [
+        {
+          "service": "s3-object-lambda",
+          "action": "PutObjectAcl",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectAcl",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectVersionAcl",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "PutObjectAnnotation": [],
+      "PutObjectLegalHold": [
+        {
+          "service": "s3-object-lambda",
+          "action": "PutObjectLegalHold",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectLegalHold",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutObjectLockConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutBucketObjectLockConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutObjectRetention": [
+        {
+          "service": "s3-object-lambda",
+          "action": "PutObjectRetention",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "BypassGovernanceRetention",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectRetention",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutObjectTagging": [
+        {
+          "service": "s3-object-lambda",
+          "action": "PutObjectTagging",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectTagging",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectVersionTagging",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "PutPublicAccessBlock": [
+        {
+          "service": "s3",
+          "action": "PutBucketPublicAccessBlock",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "RenameObject": [],
+      "RestoreObject": [
+        {
+          "service": "s3-object-lambda",
+          "action": "RestoreObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "RestoreObject",
+          "accessLevel": "Write"
+        }
+      ],
+      "SelectObjectContent": [
+        {
+          "service": "s3",
+          "action": "GetObject",
+          "accessLevel": "Read"
+        }
+      ],
+      "UpdateBucketMetadataAnnotationTableConfiguration": [],
+      "UpdateBucketMetadataInventoryTableConfiguration": [
+        {
+          "service": "s3",
+          "action": "UpdateBucketMetadataInventoryTableConfiguration",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "CreateNamespace",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "CreateTable",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "CreateTableBucket",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "GetTable",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3tables",
+          "action": "PutTableEncryption",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "PutTablePolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "UpdateBucketMetadataJournalTableConfiguration": [
+        {
+          "service": "s3",
+          "action": "UpdateBucketMetadataJournalTableConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateObjectEncryption": [],
+      "UploadPart": [
+        {
+          "service": "s3-object-lambda",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        }
+      ],
+      "UploadPartCopy": [
+        {
+          "service": "s3",
+          "action": "GetObject",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectVersion",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        }
+      ],
+      "WriteGetObjectResponse": []
+    }
+  }
+}

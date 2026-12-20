@@ -1,0 +1,12 @@
+/llms.txt /docs/llms.txt 301
+/llms-small.txt /docs/llms-small.txt 301
+/llms-full.txt /docs/llms-full.txt 301
+/sitemap-index.xml /docs/sitemap-index.xml 301
+/docs/design/native-app /docs/ 301
+/docs/design/native-app/ /docs/ 301
+/docs/deploy/hosted /docs/deploy/ 301
+/docs/deploy/hosted/ /docs/deploy/ 301
+/docs/deploy/hosted.md /docs/deploy/ 301
+/docs/design/hosted-trust-model /docs/deploy/ 301
+/docs/design/hosted-trust-model/ /docs/deploy/ 301
+/docs/design/hosted-trust-model.md /docs/deploy/ 301

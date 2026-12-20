@@ -1,0 +1,389 @@
+// Package keybox holds the credential offers and credential requests of
+// docs/design/key-onboarding.md §4.3 and §4.4 in memory, each with its
+// lifecycle. Pure: no I/O and no logging. A credential offer is a key the
+// person's computer sealed to the seal key, waiting to be stored with
+// credential.add; a credential request is an agent's ask for a key of one
+// preset, holding no secret.
+package keybox
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/gcp"
+	"github.com/dsfaccini/scro/proxy/internal/store"
+)
+
+const (
+	// IDSize is an offer id's and a request id's length: a 128-bit read
+	// capability.
+	IDSize = 16
+	// OfferTTL is how long an offer lives from its send, stored or not.
+	OfferTTL = 10 * time.Minute
+	// MaxOffers bounds the offers that wait at once.
+	MaxOffers = 8
+)
+
+var (
+	ErrLocked        = errors.New("credential offers and requests need an unlocked vault")
+	ErrNoOffer       = errors.New("no credential offer that is not closed has this id")
+	ErrNotWaiting    = errors.New("the credential offer is stored already")
+	ErrOfferExists   = errors.New("a credential offer with this id exists")
+	ErrOffersFull    = errors.New("8 credential offers wait already")
+	ErrIllegalChange = errors.New("illegal credential offer or request transition")
+)
+
+// OfferState is a credential offer's lifecycle state:
+//
+//	— ──send──▶ waiting ──store──▶ stored
+//	               │                 │
+//	               └───── close ─────┴──▶ closed
+//
+// close is 10 minutes since the send, a vault lock, or a restart, which drops
+// every offer since they live in memory only. A stored offer stays readable
+// until it closes, so a result lost in transit can be read again.
+type OfferState uint8
+
+const (
+	Waiting OfferState = iota
+	Stored
+	OfferClosed
+)
+
+func (s OfferState) String() string {
+	switch s {
+	case Waiting:
+		return "waiting"
+	case Stored:
+		return "stored"
+	case OfferClosed:
+		return "closed"
+	}
+	return fmt.Sprintf("OfferState(%d)", uint8(s))
+}
+
+// OfferEvent moves an offer between states. The send is not an event: it
+// creates an offer in Waiting.
+type OfferEvent uint8
+
+const (
+	// EventStore is a credential.add naming the offer committing.
+	EventStore OfferEvent = iota
+	// EventClose is expiry, a vault lock or a restart.
+	EventClose
+)
+
+// Transition returns the state after e in s. Every pair not listed is illegal.
+func Transition(s OfferState, e OfferEvent) (OfferState, error) {
+	switch {
+	case s == Waiting && e == EventStore:
+		return Stored, nil
+	case (s == Waiting || s == Stored) && e == EventClose:
+		return OfferClosed, nil
+	}
+	return s, fmt.Errorf("%w: %d in %s", ErrIllegalChange, e, s)
+}
+
+// Sender is the capability token that sent an offer or asked a request.
+type Sender struct {
+	AgentID    string
+	TokenID    string
+	TokenLabel string
+	AgentAddr  string
+}
+
+// Offer is one credential offer, as scro add-key sent it, with what the box
+// adds: the sender, the times, the code, the request it answers and, once
+// stored, what credential.add stored.
+type Offer struct {
+	ID     []byte
+	Preset string
+	// Label and Folder are proposed, "" for none.
+	Label  string
+	Folder string
+	// For are the agent ids whose tokens the offer proposes, sorted, unique:
+	// the --for ones, and the asking agent of the request it answers.
+	For []string
+	// Regions are the preset aws's regions or the preset gcp's Vertex AI
+	// locations, sorted, unique; none for another preset.
+	Regions []string
+	// Allow are allow rules the offer proposes beside the preset's, and
+	// DropDeny the preset's deny rules it proposes to leave out: each widens
+	// access, and the vault page names it in red before the tap.
+	Allow    []allowlist.Rule
+	DropDeny []allowlist.Rule
+	// Hosts, Deny, Inject and Env are a Custom offer's (presets.Custom): the
+	// hosts it reaches, its deny rules, how the key is sent and its
+	// placeholder names, beside Allow. A preset's offer has no Hosts, Deny or
+	// Inject; its Env, when set, replaces the preset's names.
+	Hosts  []string
+	Deny   []allowlist.Rule
+	Inject []store.Injection
+	Env    []string
+	// GoogleRoot is what an offer of the preset gcp names of its key, nil
+	// for none.
+	GoogleRoot *GoogleRoot
+	// Replaces is the stored credential id this offer rotates in place
+	// (scro key replace), "" for a new credential.
+	Replaces string
+	// Enc and Ciphertext are the key sealed to the seal key for this offer;
+	// SealedSHA256 is SHA-256(enc ‖ ciphertext) and Code the offer code.
+	Enc          []byte
+	Ciphertext   []byte
+	SealedSHA256 [32]byte
+	Code         string
+	Sender       Sender
+	SentAt       time.Time
+	ExpiresAt    time.Time
+	// Answers is the id of the open request of the same preset the offer
+	// answers, nil for none.
+	Answers []byte
+	State   OfferState
+	// Result is what credential.add stored, set once Stored.
+	Result *StoredResult
+}
+
+// GoogleRoot is what a credential offer names of the Google root it seals,
+// for the vault page to show before the tap: its kind, and its OAuth client
+// id or its service account's email, neither a secret. credential.add
+// stores the offer's key only when the key is that root.
+type GoogleRoot struct {
+	Type        gcp.Kind `json:"type"`
+	ClientID    string   `json:"client_id,omitempty"`
+	ClientEmail string   `json:"client_email,omitempty"`
+}
+
+var googleRootClient = regexp.MustCompile(`^[A-Za-z0-9._@+-]{1,255}$`)
+
+// Check refuses a GoogleRoot that is not an authorized_user with its
+// client_id or a service_account with its client_email.
+func (r GoogleRoot) Check() error {
+	switch {
+	case r.Type == gcp.KindAuthorizedUser && r.ClientEmail == "" && googleRootClient.MatchString(r.ClientID):
+	case r.Type == gcp.KindServiceAccount && r.ClientID == "" && googleRootClient.MatchString(r.ClientEmail):
+	default:
+		return errors.New("google_root names authorized_user with its client_id, or service_account with its client_email")
+	}
+	return nil
+}
+
+// Names reports whether root is the Google root r names.
+func (r GoogleRoot) Names(root gcp.Root) bool {
+	return root.Kind == r.Type && root.ClientID == r.ClientID && root.ClientEmail == r.ClientEmail
+}
+
+// StoredResult is what credential.add stored from an offer.
+type StoredResult struct {
+	CredentialID string
+	// Agents are the agent ids of the tokens that gained the credential.
+	Agents []string
+	// Env are its placeholder names.
+	Env []string
+}
+
+// Options wires a Box. Unlocked is required.
+type Options struct {
+	// Now is the clock; nil means time.Now.
+	Now func() time.Time
+	// Unlocked reports whether the vault is unlocked: offers and requests
+	// live only while it is.
+	Unlocked func() bool
+	// Rand draws request ids; nil means crypto/rand.
+	Rand io.Reader
+}
+
+// Box holds the offers, requests and recent credential releases, in memory only.
+type Box struct {
+	o        Options
+	mu       sync.Mutex
+	offers   []*Offer
+	requests []*Request
+	releases []Release
+}
+
+// New returns an empty Box.
+func New(o Options) (*Box, error) {
+	if o.Unlocked == nil {
+		return nil, errors.New("keybox: Options.Unlocked is required")
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Rand == nil {
+		o.Rand = rand.Reader
+	}
+	return &Box{o: o}, nil
+}
+
+// sweepLocked closes every offer and request whose time is up, or all of
+// them while the vault is locked, and drops the closed ones. The caller holds
+// b.mu.
+func (b *Box) sweepLocked() {
+	now, unlocked := b.o.Now(), b.o.Unlocked()
+	b.offers = slices.DeleteFunc(b.offers, func(o *Offer) bool {
+		if unlocked && now.Before(o.ExpiresAt) {
+			return false
+		}
+		closeOffer(o)
+		return true
+	})
+	b.sweepRequestsLocked(now, unlocked)
+	b.sweepReleasesLocked(now)
+}
+
+func closeOffer(o *Offer) {
+	if next, err := Transition(o.State, EventClose); err == nil {
+		o.State = next
+	}
+	clear(o.Ciphertext)
+	o.Enc, o.Ciphertext = nil, nil
+}
+
+// Close closes every offer and request: the vault locked, or a new window
+// opened, since an offer and a request live in the one window they were made
+// in. Every call while locked closes them too.
+func (b *Box) Close() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, o := range b.offers {
+		closeOffer(o)
+	}
+	b.offers = nil
+	b.closeRequestsLocked()
+}
+
+func sameID(a, b []byte) bool {
+	return len(a) == IDSize && len(b) == IDSize && subtle.ConstantTimeCompare(a, b) == 1
+}
+
+func (b *Box) offerLocked(id []byte) (*Offer, error) {
+	b.sweepLocked()
+	for _, o := range b.offers {
+		if sameID(o.ID, id) {
+			return o, nil
+		}
+	}
+	return nil, ErrNoOffer
+}
+
+func copyOffer(o *Offer) Offer {
+	c := *o
+	c.ID, c.Answers = bytes.Clone(o.ID), bytes.Clone(o.Answers)
+	c.Enc, c.Ciphertext = bytes.Clone(o.Enc), bytes.Clone(o.Ciphertext)
+	c.For, c.Regions = slices.Clone(o.For), slices.Clone(o.Regions)
+	c.Allow, c.DropDeny = slices.Clone(o.Allow), slices.Clone(o.DropDeny)
+	c.Hosts, c.Deny, c.Inject, c.Env = slices.Clone(o.Hosts), slices.Clone(o.Deny), slices.Clone(o.Inject), slices.Clone(o.Env)
+	if o.GoogleRoot != nil {
+		r := *o.GoogleRoot
+		c.GoogleRoot = &r
+	}
+	if o.Result != nil {
+		r := *o.Result
+		r.Agents, r.Env = slices.Clone(r.Agents), slices.Clone(r.Env)
+		c.Result = &r
+	}
+	return c
+}
+
+// Send takes a new offer: o's id, preset, proposals and sealed key, already
+// checked by the caller, and its sender. The box sets the times, the code
+// from the caller's code function, and the open request of the same preset
+// it answers, whose asking agent it proposes too. It needs an unlocked vault,
+// an id no offer has, and fewer than MaxOffers waiting.
+func (b *Box) Send(o Offer, code func(id []byte, sealed [32]byte) string) (Offer, error) {
+	if len(o.ID) != IDSize {
+		return Offer{}, ErrNoOffer
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	if !b.o.Unlocked() {
+		return Offer{}, ErrLocked
+	}
+	waiting := 0
+	for _, x := range b.offers {
+		if sameID(x.ID, o.ID) {
+			return Offer{}, ErrOfferExists
+		}
+		if x.State == Waiting {
+			waiting++
+		}
+	}
+	if waiting >= MaxOffers {
+		return Offer{}, ErrOffersFull
+	}
+	now := b.o.Now()
+	n := copyOffer(&o)
+	n.State, n.SentAt, n.ExpiresAt, n.Result = Waiting, now, now.Add(OfferTTL), nil
+	n.Code = code(n.ID, n.SealedSHA256)
+	if n.Replaces == "" {
+		n.Answers, n.For = b.answersLocked(n.Preset, n.Env, n.For)
+	}
+	b.offers = append(b.offers, &n)
+	return copyOffer(&n), nil
+}
+
+// Offers returns the offers that wait, in send order.
+func (b *Box) Offers() []Offer {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	var out []Offer
+	for _, o := range b.offers {
+		if o.State == Waiting {
+			out = append(out, copyOffer(o))
+		}
+	}
+	return out
+}
+
+// Offer returns the offer id names, waiting or stored.
+func (b *Box) Offer(id []byte) (Offer, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	o, err := b.offerLocked(id)
+	if err != nil {
+		return Offer{}, err
+	}
+	return copyOffer(o), nil
+}
+
+// Result returns the offer id names for the token that sent it: another
+// token gets ErrNoOffer, as for an offer that never was.
+func (b *Box) Result(id []byte, tokenID string) (Offer, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	o, err := b.offerLocked(id)
+	if err != nil || o.Sender.TokenID != tokenID {
+		return Offer{}, ErrNoOffer
+	}
+	return copyOffer(o), nil
+}
+
+// Store moves the waiting offer id names to stored with what credential.add
+// stored, after it committed, and drops the sealed key.
+func (b *Box) Store(id []byte, r StoredResult) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	o, err := b.offerLocked(id)
+	if err != nil {
+		return err
+	}
+	next, err := Transition(o.State, EventStore)
+	if err != nil {
+		return ErrNotWaiting
+	}
+	r.Agents, r.Env = slices.Clone(r.Agents), slices.Clone(r.Env)
+	clear(o.Ciphertext)
+	o.State, o.Result, o.Enc, o.Ciphertext = next, &r, nil, nil
+	return nil
+}

@@ -1,0 +1,85 @@
+name: push-relay CI
+
+# Runs on a change under push-relay/ or to this file, but not on one to the
+# README, which no check reads.
+on:
+  pull_request:
+    paths: &relay
+      - push-relay/**
+      - .github/workflows/push-relay-ci.yml
+      - '!push-relay/*.md'
+  push:
+    branches: [main]
+    paths: *relay
+
+permissions:
+  contents: read
+
+concurrency:
+  group: push-relay-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: push-relay
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      # The build cache below holds test results too; every test still runs.
+      GOFLAGS: -count=1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The build cache and the Go toolchain, saved again whenever a Go file
+      # or go.mod changes. setup-go's cache is keyed on go.mod alone.
+      - id: go
+        run: echo "version=$(sed -n 's/^go //p' go.mod)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ${{ runner.tool_cache }}/go/${{ steps.go.outputs.version }}
+          key: go-push-relay-${{ hashFiles('push-relay/go.mod', 'push-relay/**/*.go') }}
+          restore-keys: go-push-relay-
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: push-relay/go.mod
+          cache: false
+      - run: make check
+      - run: make build
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the image
+        run: docker build -t push-relay:ci .
+      - name: It refuses to start without its environment
+        run: |
+          if docker run --rm push-relay:ci 2> refusal.txt; then exit 1; fi
+          cat refusal.txt
+          grep -q 'SCRO_RELAY_TOKEN_KEY is not set' refusal.txt
+      - name: It answers /health with a generated environment
+        run: |
+          key=$(openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt | grep -v -- -----)
+          container=$(docker run -d -p 127.0.0.1::8080 \
+            -e SCRO_RELAY_TOKEN_KEY="$(openssl rand -base64 32 | tr '+/' '-_')" \
+            -e SCRO_RELAY_BUNDLE_ID=dev.scro.app \
+            -e SCRO_RELAY_PRODUCT_IDS=dev.scro.app.push \
+            -e SCRO_RELAY_APNS_KEY="$(echo "$key" | tr -d '\n')" \
+            -e SCRO_RELAY_APNS_KEY_ID=ABCDE12345 \
+            -e SCRO_RELAY_APNS_TEAM_ID=TEAM123456 \
+            push-relay:ci)
+          trap 'docker rm -f "$container"' EXIT
+          address=$(docker port "$container" 8080/tcp)
+          for i in $(seq 1 30); do
+            curl -fsS "http://$address/health" && exit 0
+            sleep 1
+          done
+          docker logs "$container"
+          exit 1

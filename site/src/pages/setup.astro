@@ -1,0 +1,504 @@
+---
+import { repoUrl, route, setupRoute } from '../../pages.ts';
+import BrandIcon from '../components/BrandIcon.astro';
+import SiteFooter from '../components/SiteFooter.astro';
+import SiteHead from '../components/SiteHead.astro';
+import SiteNav from '../components/SiteNav.astro';
+import UiIcon from '../components/UiIcon.astro';
+import '../styles/marketing.css';
+
+const title = 'Deploy scro — self-host setup and phone approvals';
+const description =
+	'Self-host scro on a Linux VM, Tailscale tailnet, Fly.io, or Railway. Browser and PWA approvals are free; native iPhone app pricing is US $29.99/year.';
+
+const targets = [
+	{
+		name: 'Linux VM · Public ports',
+		badge: 'Recommended',
+		badgeTone: 'cobalt',
+		recommended: true,
+		icons: [
+			{ name: 'ubuntu', alt: 'Ubuntu' },
+			{ name: 'docker', alt: 'Docker' },
+			{ name: 'google-cloud', alt: 'Google Cloud' },
+		],
+		summary: 'Hardened Ubuntu 24.04 VM via one-command host kit (scro-host), or Docker Compose on any Linux.',
+		specs: ['2 vCPU · 4 GB RAM', 'Auto TLS (Caddy)', 'Fastest setup'],
+		links: [
+			{ label: 'Install on a VM', slug: 'deploy/vm', fragment: '3-install', primary: true },
+			{ label: 'Use a Google Cloud VM', slug: 'deploy/gcp', fragment: '1-the-project-the-network-and-the-vm', primary: false },
+		],
+	},
+	{
+		name: 'Tailscale Tailnet',
+		badge: 'Zero open ports',
+		badgeTone: 'allow',
+		recommended: false,
+		icons: [{ name: 'tailscale', alt: 'Tailscale' }],
+		summary: 'Private-only access inside your tailnet with zero public firewall ports and stable machine IP pinning.',
+		specs: ['No inbound ports', 'DNS-01 TLS', 'Tailnet IPs'],
+		links: [{ label: 'Install on a tailnet', slug: 'deploy/tailnet', fragment: '5-install', primary: false }],
+	},
+	{
+		name: 'Fly.io',
+		badge: 'Managed containers',
+		badgeTone: 'neutral',
+		recommended: false,
+		icons: [{ name: 'fly', alt: 'Fly.io' }],
+		summary: 'One deploy script provisions three Fly apps (gate, proxy, Caddy) with dedicated IPv4 raw TCP.',
+		specs: ['deploy.sh script', 'Raw TCP', 'No VM upkeep'],
+		links: [{ label: 'Set up on Fly.io', slug: 'deploy/fly', fragment: '1-run-the-deploy-script', primary: false }],
+	},
+	{
+		name: 'Railway',
+		badge: 'PaaS project',
+		badgeTone: 'neutral',
+		recommended: false,
+		icons: [{ name: 'railway', alt: 'Railway' }],
+		summary: 'Three services in a single Railway project behind Railway TCP proxy with automatic DNS-01 certs.',
+		specs: ['3 services', 'TCP proxy', 'DNS-01 TLS'],
+		links: [{ label: 'Set up on Railway', slug: 'deploy/railway', fragment: '1-deploy', primary: false }],
+	},
+];
+
+const comparisonRows = [
+	{
+		target: 'Linux VM (public ports)',
+		ports: '22, 80, 443, and 8080',
+		tls: 'Automatic Caddy HTTP-01',
+		pinning: 'Optional by source IP',
+		bestFor: 'Fastest standalone server setup',
+	},
+	{
+		target: 'Tailscale tailnet',
+		ports: 'None (tailnet only)',
+		tls: 'Caddy DNS-01',
+		pinning: 'Stable 100.64.x.x tailnet IP',
+		bestFor: 'Private networks with zero public exposure',
+	},
+	{
+		target: 'Fly.io',
+		ports: 'Dedicated IPv4 TCP',
+		tls: 'Caddy HTTP-01',
+		pinning: 'Not available (0.0.0.0/0; Fly hides client IP)',
+		bestFor: 'Managed containers without VM admin',
+	},
+	{
+		target: 'Railway',
+		ports: 'Railway TCP proxy',
+		tls: 'Caddy DNS-01',
+		pinning: 'Not available (0.0.0.0/0; proxy hides client IP)',
+		bestFor: 'Single-project PaaS deployments',
+	},
+];
+---
+
+<!doctype html>
+<html lang="en" data-type="software">
+	<head>
+		<SiteHead title={title} description={description} canonicalPath={setupRoute} />
+	</head>
+	<body>
+		<a class="skip-link" href="#main-content">Skip to content</a>
+		<SiteNav current="deploy" externalDocs={true} />
+
+		<main id="main-content">
+			<section class="deploy-hero">
+				<div class="wrap">
+					<span class="eyebrow-pill">Apache 2.0 · Free to self-host</span>
+					<h1>Deploy scro</h1>
+					<p class="deploy-hero-lead">
+						Self-host the gate, proxy, and CLI for free on your own infrastructure. Choose a deployment target, then pair your phone for passkey approvals.
+					</p>
+
+					<div class="deploy-install-row">
+						<div class="cli-labeled-group">
+							<span class="cli-group-label">Agent machine CLI</span>
+							<div class="cli-box" data-cli-switcher>
+								<div class="cli-tabs" role="tablist" aria-label="CLI package manager">
+									<button type="button" class="cli-tab" role="tab" aria-selected="true" data-cmd="npm install -g @scro/cli">npm</button>
+									<button type="button" class="cli-tab" role="tab" aria-selected="false" data-cmd="uv tool install scro">uv</button>
+								</div>
+								<code class="cli-cmd" data-cli-code>npm install -g @scro/cli</code>
+								<button type="button" class="cli-copy" data-cli-copy aria-label="Copy install command" title="Copy">
+									<span class="cli-copy-icon" data-copy-icon><UiIcon name="copy" size={16} /></span>
+									<span class="cli-copy-check" data-copy-check hidden><UiIcon name="check" size={16} /></span>
+								</button>
+							</div>
+						</div>
+
+						<a class="demo-inline-link" href="/">
+							<span>Not sure yet? Try the interactive demo</span>
+							<UiIcon name="arrow-right" size={16} />
+						</a>
+					</div>
+				</div>
+			</section>
+
+			<section class="section section-band" id="targets">
+				<div class="wrap">
+					<div class="section-head">
+						<h2>Choose where scro runs</h2>
+						<p class="section-sub">
+							Every guide opens in a new tab at the exact install step. Run scro on a server your agents cannot log into.
+						</p>
+					</div>
+
+					<div class="grid-2">
+						{
+							targets.map((target) => (
+								<article class:list={['target-card', target.recommended && 'target-card--recommended']}>
+									<div class="target-top">
+										<div class="target-icons">
+											{target.icons.map((ic) => (
+												<BrandIcon name={ic.name} alt={ic.alt} size="md" />
+											))}
+										</div>
+										<span
+											class:list={[
+												'badge',
+												target.badgeTone === 'cobalt' && 'badge--cobalt',
+												target.badgeTone === 'allow' && 'badge--allow',
+											]}
+										>
+											{target.badge}
+										</span>
+									</div>
+
+									<div>
+										<h3>{target.name}</h3>
+										<p class="section-sub" style="margin-top: 6px; font-size: 0.9375rem;">
+											{target.summary}
+										</p>
+									</div>
+
+									<div class="target-specs">
+										{target.specs.map((spec) => (
+											<span class="spec-chip">{spec}</span>
+										))}
+									</div>
+
+									<div class="target-actions">
+										{target.links.map((link) => (
+											<a
+												class:list={['btn btn-sm', link.primary ? 'btn-primary' : 'btn-secondary']}
+												href={`${route(link.slug)}#${link.fragment}`}
+												target="_blank"
+												rel="noopener"
+											>
+												<span>{link.label}</span>
+												<UiIcon name="arrow-up-right" size={15} />
+											</a>
+										))}
+									</div>
+								</article>
+							))
+						}
+					</div>
+
+					<div class="table-scroll" role="region" aria-label="Compare deployment models" tabindex="0">
+						<table class="compare-table">
+							<thead>
+								<tr>
+									<th scope="col">Target</th>
+									<th scope="col">Inbound ports</th>
+									<th scope="col">TLS certificates</th>
+									<th scope="col">Machine IP pinning</th>
+									<th scope="col">Best for</th>
+								</tr>
+							</thead>
+							<tbody>
+								{
+									comparisonRows.map((row) => (
+										<tr>
+											<td data-label="Target">{row.target}</td>
+											<td data-label="Inbound ports">{row.ports}</td>
+											<td data-label="TLS certificates">{row.tls}</td>
+											<td data-label="Machine IP pinning">{row.pinning}</td>
+											<td data-label="Best for">{row.bestFor}</td>
+										</tr>
+									))
+								}
+							</tbody>
+						</table>
+					</div>
+				</div>
+			</section>
+
+			<section class="section" id="phone-approvals">
+				<div class="wrap">
+					<div class="section-head">
+						<h2>Approve from your phone</h2>
+						<p class="section-sub">
+							Every self-hosted deployment includes free browser and PWA approvals. The native iPhone app adds paid convenience features when it ships.
+						</p>
+					</div>
+
+					<div class="grid-2">
+						<article class="pricing-card">
+							<div class="pricing-top">
+								<div class="pricing-title-group">
+									<span class="card-icon"><UiIcon name="smartphone" size={18} /></span>
+									<h3>Phone browser &amp; PWA</h3>
+								</div>
+								<span class="badge badge--allow">Available now</span>
+							</div>
+
+							<div class="pricing-amount-row">
+								<span class="pricing-figure">$0</span>
+								<span class="pricing-unit">forever</span>
+							</div>
+
+							<p class="section-sub" style="margin-top: 0; font-size: 0.9375rem;">
+								Review requests and sign approvals with a hardware passkey in your phone or desktop browser.
+							</p>
+
+							<ul class="check-list">
+								<li>
+									<UiIcon name="check" size={18} class="check-mark check-mark--allow" />
+									<span>Full approval and vault pages on iOS, Android, and desktop</span>
+								</li>
+								<li>
+									<UiIcon name="check" size={18} class="check-mark check-mark--allow" />
+									<span>Passkey signing (Face ID, Touch ID, security keys with PRF)</span>
+								</li>
+								<li>
+									<UiIcon name="check" size={18} class="check-mark check-mark--allow" />
+									<span>Install as a home-screen PWA with Web Push alerts</span>
+								</li>
+								<li>
+									<UiIcon name="check" size={18} class="check-mark check-mark--allow" />
+									<span>Temporary grants, Stop asking rules, and policy proposals</span>
+								</li>
+								<li>
+									<UiIcon name="check" size={18} class="check-mark check-mark--allow" />
+									<span>Apache 2.0 open source with no account required</span>
+								</li>
+							</ul>
+
+							<div class="pricing-footer">
+								<a
+									class="btn btn-primary"
+									href={`${route('connect/getting-started')}#the-10-minute-setup`}
+									target="_blank"
+									rel="noopener"
+								>
+									<span>Set up phone approvals</span>
+									<UiIcon name="arrow-up-right" size={16} />
+								</a>
+							</div>
+						</article>
+
+						<article class="pricing-card">
+							<div class="pricing-top">
+								<div class="pricing-title-group">
+									<BrandIcon name="apple" alt="Apple" size="card" />
+									<h3>Native iPhone app</h3>
+								</div>
+								<span class="badge badge--cobalt">In development</span>
+							</div>
+
+							<div class="pricing-amount-row">
+								<span class="pricing-figure">US $29.99</span>
+								<span class="pricing-unit">/ year</span>
+							</div>
+
+							<p class="pricing-sub">Free download · 1-week free trial for eligible users</p>
+
+							<p class="section-sub" style="margin-top: 0; font-size: 0.9375rem;">
+								Native iOS app for self-hosters. Pairing and viewing the waiting list stay free; push alerts, approvals, and opening the vault require the yearly subscription.
+							</p>
+
+							<ul class="check-list">
+								<li>
+									<UiIcon name="check" size={18} class="check-mark check-mark--cobalt" />
+									<span>Native iOS push notifications and instant lock-screen alerts</span>
+								</li>
+								<li>
+									<UiIcon name="check" size={18} class="check-mark check-mark--cobalt" />
+									<span>One-tap Face ID approvals, denies, and vault access</span>
+								</li>
+								<li>
+									<UiIcon name="check" size={18} class="check-mark check-mark--cobalt" />
+									<span>Connects directly to your own self-hosted scro server</span>
+								</li>
+								<li>
+									<UiIcon name="check" size={18} class="check-mark check-mark--cobalt" />
+									<span>Try every paid feature free during the 1-week intro offer</span>
+								</li>
+							</ul>
+
+							<div class="pricing-footer">
+								<a class="btn btn-secondary" href={`${repoUrl}/releases`} target="_blank" rel="noopener">
+									<span>Follow releases on GitHub</span>
+									<UiIcon name="arrow-up-right" size={16} />
+								</a>
+							</div>
+						</article>
+					</div>
+				</div>
+			</section>
+
+			<section class="section section-band" id="policy">
+				<div class="wrap">
+					<div class="section-head">
+						<h2>Set your policy once, refine as you go</h2>
+						<p class="section-sub">
+							Let routine work pass automatically and reserve passkey taps for sensitive changes.
+						</p>
+					</div>
+
+					<div class="grid-3">
+						<article class="card card--elevated">
+							<span class="card-icon"><UiIcon name="clock" size={18} /></span>
+							<h3>Temporary grants</h3>
+							<p>Let similar requests through for a bounded window and use count when offered.</p>
+						</article>
+						<article class="card card--elevated">
+							<span class="card-icon"><UiIcon name="sliders-horizontal" size={18} /></span>
+							<h3>One-tap lasting rules</h3>
+							<p>Choose Stop asking on a repeated approval to sign a lasting rule with your passkey.</p>
+						</article>
+						<article class="card card--elevated">
+							<span class="card-icon"><UiIcon name="terminal" size={18} /></span>
+							<h3>Agent proposals</h3>
+							<p>Let your agent propose narrow policy edits; review the diff and sign only what you want.</p>
+						</article>
+					</div>
+				</div>
+			</section>
+
+			<section class="section" id="faq">
+				<div class="wrap">
+					<div class="section-head">
+						<h2>Deployment questions</h2>
+					</div>
+
+					<div class="faq-list">
+						<details class="faq-item">
+							<summary>
+								<span>What does a self-hosted scro server require?</span>
+								<UiIcon name="chevron-down" size={18} class="faq-chevron" />
+							</summary>
+							<div class="faq-answer">
+								<p>
+									A persistent Linux host or container with at least 2 vCPU and 4 GB RAM, two DNS names (such as scro.example.com and vault.example.com, with the UI host not below the vault host), and a hardware passkey on your phone or laptop.
+								</p>
+							</div>
+						</details>
+
+						<details class="faq-item">
+							<summary>
+								<span>What is free vs. paid in scro?</span>
+								<UiIcon name="chevron-down" size={18} class="faq-chevron" />
+							</summary>
+							<div class="faq-answer">
+								<p>
+									The gate, proxy, CLI, MCP server, and browser or PWA phone approvals are Apache 2.0 open source and free to self-host. Paid convenience features will live in the upcoming native iPhone app at US $29.99/year after a 1-week free introductory offer for eligible users; pairing and viewing the waiting list stay free.
+								</p>
+							</div>
+						</details>
+
+						<details class="faq-item">
+							<summary>
+								<span>Why can't scro run on Cloudflare Workers or scale-to-zero hosts?</span>
+								<UiIcon name="chevron-down" size={18} class="faq-chevron" />
+							</summary>
+							<div class="faq-answer">
+								<p>
+									The proxy holds credentials in memory while the vault is open and handles persistent raw TCP proxy tunnels. See <a href={route('deploy/unsupported')} target="_blank" rel="noopener">Unsupported setups ↗</a> for the full list.
+								</p>
+							</div>
+						</details>
+
+						<details class="faq-item">
+							<summary>
+								<span>Can I run scro on the same machine as my coding agent?</span>
+								<UiIcon name="chevron-down" size={18} class="faq-chevron" />
+							</summary>
+							<div class="faq-answer">
+								<p>
+									No. If an agent shares root or user space with the proxy process, it can read stored credentials directly. Always deploy scro on a separate server the agent cannot log into; see the <a href={route('deploy')} target="_blank" rel="noopener">Deployment overview ↗</a>.
+								</p>
+							</div>
+						</details>
+
+						<details class="faq-item">
+							<summary>
+								<span>How does the native iPhone app differ from the phone PWA?</span>
+								<UiIcon name="chevron-down" size={18} class="faq-chevron" />
+							</summary>
+							<div class="faq-answer">
+								<p>
+									The phone browser and installed PWA already support passkey signing, Web Push notifications, temporary grants, and Stop asking rules today. The native iPhone app adds native iOS push delivery, instant lock-screen alerts, and fast Face ID hand-offs.
+								</p>
+							</div>
+						</details>
+					</div>
+				</div>
+			</section>
+		</main>
+
+		<SiteFooter externalDocs={true} />
+
+		<script>
+			document.querySelectorAll<HTMLElement>('[data-cli-switcher]').forEach((switcher) => {
+				const tabs = switcher.querySelectorAll<HTMLButtonElement>('[data-cmd]');
+				const codeEl = switcher.querySelector<HTMLElement>('[data-cli-code]');
+				const copyBtn = switcher.querySelector<HTMLButtonElement>('[data-cli-copy]');
+				const copyIcon = copyBtn?.querySelector<HTMLElement>('[data-copy-icon]');
+				const checkIcon = copyBtn?.querySelector<HTMLElement>('[data-copy-check]');
+				let resetTimer: number | undefined;
+				const selectCommand = () => {
+					if (!codeEl) return;
+					const selection = window.getSelection();
+					if (!selection) return;
+					const range = document.createRange();
+					range.selectNodeContents(codeEl);
+					selection.removeAllRanges();
+					selection.addRange(range);
+				};
+				const setCopied = (copied: boolean, failed = false) => {
+					if (!copyBtn) return;
+					copyBtn.dataset.copied = copied ? 'true' : 'false';
+					copyBtn.setAttribute(
+						'aria-label',
+						copied ? 'Copied' : failed ? 'Copy failed — command selected' : 'Copy install command',
+					);
+					copyBtn.setAttribute(
+						'title',
+						copied ? 'Copied' : failed ? 'Copy failed — press Cmd+C or Ctrl+C' : 'Copy',
+					);
+					if (copyIcon) copyIcon.hidden = copied;
+					if (checkIcon) checkIcon.hidden = !copied;
+				};
+				tabs.forEach((tab) => {
+					tab.addEventListener('click', () => {
+						tabs.forEach((t) => t.setAttribute('aria-selected', String(t === tab)));
+						if (codeEl && tab.dataset.cmd) codeEl.textContent = tab.dataset.cmd;
+						window.clearTimeout(resetTimer);
+						setCopied(false);
+					});
+				});
+				copyBtn?.addEventListener('click', async () => {
+					const text = codeEl?.textContent?.trim();
+					if (!text) return;
+					if (!navigator.clipboard?.writeText) {
+						selectCommand();
+						setCopied(false, true);
+						return;
+					}
+					try {
+						await navigator.clipboard.writeText(text);
+						setCopied(true);
+						window.clearTimeout(resetTimer);
+						resetTimer = window.setTimeout(() => setCopied(false), 1600);
+					} catch {
+						selectCommand();
+						setCopied(false, true);
+					}
+				});
+			});
+		</script>
+	</body>
+</html>

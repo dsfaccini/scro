@@ -1,0 +1,15 @@
+{
+  "about": "The group tap (C487, docs/vault-relay.md \u00a73): each member's id and D50 digest (base64url), the approval group change, and the challenge, SHA-256 of the change (base64url). The gate's approvalGroupChange and approvalGroupChallenge and the vault page's approvalGroupChallenge reproduce it.",
+  "members": [
+    {
+      "id": "apr_AAAAAAAAAAAAAAAA",
+      "digest": "lzOFMmVrppDI5FtNNnqw3U9eo8ILCsOFH9vSiiHvhJs"
+    },
+    {
+      "id": "apr_BBBBBBBBBBBBBBBB",
+      "digest": "5jAOp8la69gGzFxh6K8E6vvwSvbBxDhA5i8gwe_JNt0"
+    }
+  ],
+  "change": "{\"approvals\":[{\"digest\":\"lzOFMmVrppDI5FtNNnqw3U9eo8ILCsOFH9vSiiHvhJs\",\"id\":\"apr_AAAAAAAAAAAAAAAA\"},{\"digest\":\"5jAOp8la69gGzFxh6K8E6vvwSvbBxDhA5i8gwe_JNt0\",\"id\":\"apr_BBBBBBBBBBBBBBBB\"}],\"kind\":\"approval.group\"}",
+  "challenge": "JxJg_99dgJf6fD5aQl59I9L8CWdsFTs4jXZiP2peRj4"
+}

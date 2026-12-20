@@ -1,0 +1,34 @@
+import { assert, describe, it } from "@effect/vitest"
+import { Result, Schema } from "effect"
+import { awsEditGuide, AwsPolicyEdit } from "./aws"
+import { cloudflareEditGuide, CloudflarePolicyEdit } from "./cloudflare"
+import { flyEditGuide, FlyPolicyEdit } from "./fly"
+import type { GateEditGuideOf } from "./gate-agent-api"
+import { gcpEditGuide, GcpPolicyEdit } from "./gcp"
+import { hetznerEditGuide, HetznerPolicyEdit } from "./hetzner"
+import { railwayEditGuide, RailwayPolicyEdit } from "./railway"
+
+const guides: ReadonlyArray<readonly [string, ReadonlyArray<GateEditGuideOf<object>>, Schema.Decoder<unknown>]> = [
+  ["aws", awsEditGuide, AwsPolicyEdit],
+  ["gcp", gcpEditGuide, GcpPolicyEdit],
+  ["cloudflare", cloudflareEditGuide, CloudflarePolicyEdit],
+  ["railway", railwayEditGuide, RailwayPolicyEdit],
+  ["fly", flyEditGuide, FlyPolicyEdit],
+  ["hetzner", hetznerEditGuide, HetznerPolicyEdit],
+]
+
+describe("each gate's edit guide", () => {
+  for (const [gate, guide, schema] of guides) {
+    it(`${gate}: shows one valid example of every edit kind`, () => {
+      assert.deepStrictEqual(
+        guide.map((g) => g.kind),
+        ["AddRule", "RemoveRule", "SetGrantCap", "RemoveGrantCap"],
+      )
+      for (const { kind, example } of guide) {
+        const decoded = Schema.decodeUnknownResult(schema, { onExcessProperty: "error" })(JSON.parse(JSON.stringify(example)))
+        assert.isTrue(Result.isSuccess(decoded), `${gate} ${kind}`)
+        assert.include(JSON.stringify(example), `"_tag":"${kind}"`)
+      }
+    })
+  }
+})

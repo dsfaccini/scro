@@ -1,0 +1,406 @@
+// The fake gate process and Caddy for the vault page's browser check.
+//
+// Gate (127.0.0.1:62787): /v1/authorize holds each call until the approval
+// that names it finishes, then denies it, so nothing goes upstream.
+// /v1/vault/{name} serves the valid cases of render-model.json behind the
+// real relay, patched only where a live request must match: an approval's
+// request_id and the intent's bodyHmac, from the live call's body_sha256 under
+// the body key (docs/formats.md, "Body HMAC"); the changed-since approvals also
+// take another request's method and URLs and other context lines. Finish verifies the assertion the
+// way the gate does: the challenge it computes itself, the vault origin, the
+// RP ID hash, UP and UV, and the signature against GET /v1/passkeys.
+//
+// Caddy (127.0.0.1:62443): TLS for https://broker.test, forwarding to the
+// plain vault listener with X-Forwarded-For, as Caddy does.
+//
+// SCRO_GATE_SEAM_SECRET=… node fakes.mjs RENDER_MODEL_JSON STATE_JSON LOG_JSONL TLS_DIR
+import http from "node:http";
+import https from "node:https";
+import crypto from "node:crypto";
+import { readFileSync, appendFileSync } from "node:fs";
+
+const [vectorsPath, statePath, logPath, tlsDir] = process.argv.slice(2);
+const SECRET = process.env.SCRO_GATE_SEAM_SECRET;
+if (!SECRET) throw new Error("SCRO_GATE_SEAM_SECRET is not set");
+const VAULT_ORIGIN = "https://broker.test";
+const RP_ID = "broker.test";
+const FETCH = "http://127.0.0.1:62082";
+const VAULT = { host: "127.0.0.1", port: 62081 };
+
+const cases = Object.fromEntries(JSON.parse(readFileSync(vectorsPath, "utf8")).cases.map((c) => [c.name, c]));
+const log = (event) => appendFileSync(logPath, JSON.stringify({ at: new Date().toISOString(), ...event }) + "\n");
+
+const b64u = (b) => Buffer.from(b).toString("base64url");
+const sha256 = (b) => crypto.createHash("sha256").update(b).digest();
+// RFC 8785 for the integers-only JSON these vectors hold.
+const jcs = (v) => {
+  if (v === null || typeof v !== "object") return JSON.stringify(v);
+  if (Array.isArray(v)) return `[${v.map(jcs).join(",")}]`;
+  return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${jcs(v[k])}`).join(",")}}`;
+};
+const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
+const d50 = (intent, grant, nonce) => {
+  const i = Buffer.from(intent), g = Buffer.from(grant === null ? "null" : grant);
+  return sha256(Buffer.concat([u32(i.length), i, u32(g.length), g, Buffer.from(nonce, "base64url")]));
+};
+
+// A real assertion by the testkit's passkey over SHA-256 of a base policy
+// version's change, as the gate would have stored it.
+const state = JSON.parse(readFileSync(statePath, "utf8"));
+const privateKey = crypto.createPrivateKey({ key: Buffer.from(state.passkey.private_key, "base64url"), format: "der", type: "pkcs8" });
+function baseAssertion(change) {
+  const authData = Buffer.concat([sha256(RP_ID), Buffer.from([0x05]), u32(0)]);
+  const clientData = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge: b64u(sha256(change)), origin: VAULT_ORIGIN, crossOrigin: false }));
+  const sig = crypto.sign("sha256", Buffer.concat([authData, sha256(clientData)]), { key: privateKey, dsaEncoding: "der" });
+  const id = Buffer.from(state.passkey.id, "base64url");
+  return { id: b64u(id), rawId: b64u(id), response: { clientDataJSON: b64u(clientData), authenticatorData: b64u(authData), signature: b64u(sig) }, clientExtensionResults: {}, type: "public-key" };
+}
+
+// ---- authorize: hold each call until its approval finishes ----
+
+const calls = []; // {req, release}
+function authorize(req, res, body) {
+  const call = JSON.parse(body);
+  const entry = { call, done: false };
+  calls.push(entry);
+  log({ event: "authorize", request_id: call.request_id, method: call.method, url: call.url, agent_addr: call.agent_addr });
+  const answer = (why) => {
+    if (entry.done) return;
+    entry.done = true;
+    clearTimeout(timer);
+    json(res, 200, { decision: "deny", status: 403, content_type: "application/json", body: JSON.stringify({ message: `scro: ${why}` }), pending_approval: false });
+  };
+  const timer = setTimeout(() => answer("no answer within 90 s"), 90000);
+  entry.release = answer;
+  // The proxy process aborts the call when the agent leaves (D120).
+  res.on("close", () => { entry.done = true; clearTimeout(timer); });
+}
+const lastCall = (method, url) => [...calls].reverse().find((e) => e.call.method === method && e.call.url === url);
+
+// ---- the vault ceremonies ----
+
+const ceremonies = new Map();
+let markupNext = false;
+// The next finish answers as a gate that cannot read the passkey list, as
+// after a proxy process restart since the page read its status.
+let passkeysUnavailableNext = false;
+// The next finish answers as a gate whose approval moved to another request since begin.
+let changedNext = false;
+const newID = () => b64u(crypto.randomBytes(16));
+
+// An approval of a security advisory's update whose gate lines say what
+// changed since the person last approved the same action on the same target,
+// with long URLs, the changes of one value merged into one line.
+const ADVISORY_URL = "https://api.github.com/repos/pydantic/pydantic-ai/security-advisories/GHSA-0dab-be1e-10ad";
+const ADVISORY_REQUEST = { method: "PATCH", sentUrl: ADVISORY_URL, url: ADVISORY_URL };
+const CHANGED = [
+  { label: "Changed since your last approval", text: "You approved the same action on the same target on 2026-11-25 18:04 UTC.", tone: "warning" },
+  { label: "Changed: URL and URL as sent", text: "GHSA-ab1e-0bad-1dea → GHSA-0dab-be1e-10ad, under https://api.github.com/repos/pydantic/pydantic-ai/security-advisories/", tone: "warning" },
+  { label: "Not shown here", text: "Approving sends the body unseen.", tone: "warning" },
+];
+
+// A yes the merge grant chosen on the approval page would end (C243), and a
+// deny of the agent's it would let through that stays (C246).
+const REPLACES = { label: "Replaces", text: "laptop-claude may merge #12 into main of octo/hello until 2026-11-27 18:40 UTC", tone: "info" };
+const STAYS_DENIED = { label: "Stays denied until 2026-11-27 18:10 UTC", text: "laptop-claude's merge #13 into main of octo/hello", tone: "info" };
+
+function commentEdit(id) {
+  const url = `https://api.github.com/repos/octo/hello/issues/comments/${id}`;
+  return {
+    vector: "approval-once", patch: true, context: [], request: { method: "PATCH", url, sentUrl: url },
+    present(model, intent) {
+      intent.actions[0] = { action: "comment.edit", mode: "ask", targets: { repo: "octo/hello" } };
+      intent.facts = [];
+      intent.agentText = [];
+      model.grant = null;
+      model.view = [{ title: "Edit a comment", items: model.view[0].items.slice(0, 4) }, model.view.at(-1)];
+    },
+  };
+}
+
+function autoMerge(model, intent) {
+  intent.actions[0].action = "pr.auto_merge";
+  model.grant.action = intent.actions[0].action;
+  model.view[0].title = "Enable auto-merge";
+  const choice = model.grant.choices[0];
+  model.grant.choices = [choice];
+  const scope = JSON.parse(choice.scope);
+  scope.action = "pr.auto_merge";
+  scope.anyCommit = true;
+  scope.targets.pr = intent.actions[0].targets.pr;
+  choice.width = "anyCommit";
+  choice.label = "Turn on auto-merge for #12 of octo/hello at any head. Still asks: PRs that change CI, build or dependency files, PRs from forks";
+  choice.scope = jcs(scope);
+  choice.view.splice(4, 0,
+    { ref: "/anyCommit", label: "Any commit", style: "plain" },
+    { ref: "/targets/pr", label: "Pull request", style: "plain" });
+}
+
+function cloudflareProposal(model) {
+  const base = JSON.parse(model.base.change);
+  const next = JSON.parse(model.signed.change);
+  const rule = { action: "dns.record_write", zone: "example.com" };
+  model.gate = "cloudflare";
+  model.base.change = jcs({ ...base, gate: model.gate, policy: { rules: [{ ...rule, mode: "ask" }], grantCaps: [] } });
+  model.signed.change = jcs({ ...next, gate: model.gate, edits: [0], policy: { rules: [{ ...rule, mode: "allow" }], grantCaps: [] } });
+  model.view[0].items.splice(1, 0, { ref: "/gate", label: "Gate", style: "code" });
+  model.summary = { ...model.summary, loosens: true, loosening: ["dns.record_write on example.com: ask → allow"], tightening_count: 0 };
+}
+
+const APPROVALS = {
+  apr_once000000000000: { vector: "approval-once", patch: true },
+  apr_source0000000000: { vector: "approval-text-sources", patch: false },
+  apr_upload0000000000: { vector: "aws-approval-media", patch: false },
+  apr_routepost0000000: { vector: "route-approval-post", patch: false },
+  apr_routedelete00000: { vector: "route-approval-delete", patch: false },
+  apr_changed000000000: { vector: "approval-once", patch: true, request: ADVISORY_REQUEST, context: CHANGED },
+  apr_unchosen00000000: { vector: "approval-grant", patch: true },
+  apr_grant00000000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 } },
+  apr_chosen0000000000: { vector: "approval-grant-merge-any-pr", patch: true, context: [...cases["approval-grant-merge-any-pr"].model.context, REPLACES, STAYS_DENIED] },
+  apr_mismatch00000000: { vector: "approval-grant", patch: "request_id" },
+  apr_gone000000000000: { vector: "approval-once", patch: false },
+  apr_invalid000000000: { vector: "pointer-outside", patch: false },
+  // An approval group (C487): merges of PR 12 and PR 13 into main of octo/hello by one agent.
+  apr_groupa0000000000: { vector: "approval-once", patch: true },
+  apr_groupb0000000000: { vector: "approval-once", patch: true, pr: 13, head: "1207abc071230000000000000000000000000000" },
+  apr_commenta00000000: commentEdit(211),
+  apr_commentb00000000: commentEdit(222),
+  apr_commentc00000000: commentEdit(233),
+  apr_automerge0000000: {
+    vector: "approval-grant-merge-any-pr", patch: true, context: [], present: autoMerge,
+    request: { method: "POST", url: "https://api.github.com/graphql", sentUrl: "https://api.github.com/graphql" },
+    chosen: { width: "anyCommit", minutes: 60 },
+  },
+};
+const DRAFTS = {
+  firstAAAAAAAAAAAAAAAAA: { vector: "policy-first" },
+  resignAAAAAAAAAAAAAAAA: { vector: "policy-resign" },
+  nextAAAAAAAAAAAAAAAAAA: { vector: "policy-proposal", sign: true },
+  loosenAAAAAAAAAAAAAAAA: { vector: "policy-normal", sign: true },
+  badbaseAAAAAAAAAAAAAAA: { vector: "policy-normal", sign: true, badBase: true },
+  cfProposalAAAAAAAAAAAA: { vector: "policy-proposal", sign: true, present: cloudflareProposal },
+  stopAskingAAAAAAAAAAAA: { vector: "policy-stop-asking", sign: true },
+};
+
+function approvalModel(id) {
+  const a = APPROVALS[id];
+  if (!a) return null;
+  const model = structuredClone(cases[a.vector].model);
+  if (a.context) model.context = a.context;
+  if (a.chosen) model.grant.chosen = a.chosen;
+  if (a.patch) {
+    const intent = JSON.parse(model.signed.change);
+    if (a.request) Object.assign(intent.request, a.request);
+    a.present?.(model, intent);
+    if (a.pr) {
+      intent.actions[0].targets.pr = a.pr;
+      intent.actions[0].targets.headSha = a.head;
+      for (const fact of intent.facts) {
+        fact.key = fact.key.replace("#12:", `#${a.pr}:`);
+        fact.label = fact.label.replace("PR #12", `PR #${a.pr}`);
+        if (fact.key.endsWith(":head")) fact.value = a.head;
+        if (fact.key.endsWith(":sensitive")) fact.value = ".github/workflows/release.yml";
+      }
+      for (const k of ["sentUrl", "url"]) intent.request[k] = intent.request[k].replace("/pulls/12/", `/pulls/${a.pr}/`);
+      model.signed.change = jcs(intent);
+    }
+    const live = lastCall(intent.request.method, intent.request.sentUrl);
+    if (!live) return { error: "no authorize call for this approval yet" };
+    model.request_id = live.call.request_id;
+    if (a.patch === true) {
+      const bodyKey = crypto.createHmac("sha256", SECRET).update("cram/v1/body-key").digest();
+      intent.request.bodyHmac = crypto.createHmac("sha256", bodyKey).update(live.call.body_sha256).digest("hex");
+      model.signed.change = jcs(intent);
+    }
+  }
+  return model;
+}
+
+function begin(name, body) {
+  if (name === "approval.begin") return approvalModel(body.approval_id);
+  if (name === "policy.begin") {
+    const d = DRAFTS[body.draft_id];
+    if (!d) return null;
+    const model = structuredClone(cases[d.vector].model);
+    d.present?.(model);
+    if (d.sign) model.base.assertion = baseAssertion(d.badBase ? "" : model.base.change);
+    return model;
+  }
+  if (name === "unfreeze.begin") {
+    const m = structuredClone(cases[markupNext ? "markup-is-text" : "branch-unfreeze"].model);
+    markupNext = false;
+    const c = JSON.parse(m.signed.change);
+    return body.pr_repo === c.prRepo && body.pr === c.pr && body.frozen_at === c.frozenAt ? m : null;
+  }
+  if (name === "signin.begin") return body.nonce === "signinAAAAAAAAAAAAAAAA" ? structuredClone(cases.signin.model) : null;
+  return undefined;
+}
+
+let passkeys = null;
+// approvalGroupChallenge is SHA-256 of an approval group's change (vault-relay.md §3, C487).
+const approvalGroupChallenge = (members) => sha256(jcs({ approvals: members.map((m) => ({ digest: b64u(d50(m.model.signed.change, null, m.model.signed.nonce)), id: m.approval_id })), kind: "approval.group" }));
+
+async function verify(model, grant, assertion, members = null) {
+  const r = assertion.response;
+  const clientData = JSON.parse(Buffer.from(r.clientDataJSON, "base64url"));
+  const authData = Buffer.from(r.authenticatorData, "base64url");
+  const want = members ? approvalGroupChallenge(members) : model.ceremony === "approval" ? d50(model.signed.change, grant, model.signed.nonce) : sha256(model.signed.change);
+  passkeys = (await (await fetch(`${FETCH}/v1/passkeys`, { headers: { Authorization: `Bearer ${SECRET}` } })).json()).passkeys;
+  const key = passkeys.find((p) => p.credential_id === assertion.rawId);
+  const checks = {
+    shape: assertion.id === assertion.rawId && assertion.type === "public-key" && JSON.stringify(assertion.clientExtensionResults) === "{}",
+    type: clientData.type === "webauthn.get",
+    challenge: clientData.challenge === b64u(want),
+    origin: clientData.origin === VAULT_ORIGIN,
+    rpIdHash: authData.subarray(0, 32).equals(sha256(RP_ID)),
+    up: (authData[32] & 0x01) === 0x01,
+    uv: (authData[32] & 0x04) === 0x04,
+    listed: Boolean(key),
+  };
+  checks.signature = Boolean(key) && crypto.verify("sha256", Buffer.concat([authData, sha256(Buffer.from(r.clientDataJSON, "base64url"))]),
+    { key: Buffer.from(key.public_key, "base64url"), format: "der", type: "spki", dsaEncoding: "der" }, Buffer.from(r.signature, "base64url"));
+  return { ok: Object.values(checks).every(Boolean), checks, challenge: b64u(want) };
+}
+
+async function finish(name, body) {
+  const c = ceremonies.get(body.ceremony_id);
+  if (!c || c.finish !== name) return [410, { error: "ceremony_gone", message: "this ceremony is unknown or used; start again" }];
+  ceremonies.delete(body.ceremony_id);
+  if (passkeysUnavailableNext) {
+    passkeysUnavailableNext = false;
+    log({ event: "finish", name, vector: c.vector, ok: false, passkeys_unavailable: true });
+    return [503, { error: "passkeys_unavailable", message: "The gate process cannot read the passkey list from the proxy process." }];
+  }
+  if (changedNext) {
+    changedNext = false;
+    log({ event: "finish", name, vector: c.vector, ok: false, intent_changed: true });
+    return [409, { error: "intent_changed", message: "The request changed since this page opened it. Nothing was approved. Open the approval again." }];
+  }
+  const grant = name === "approval.finish" ? body.grant : null;
+  const v = await verify(c.model, grant, body.assertion, c.members ?? null);
+  log({ event: "finish", name, vector: c.vector, grant, confirm_loosening: body.confirm_loosening, ...v });
+  if (!v.ok) return [403, { error: "assertion_refused", message: "the assertion fails a check" }];
+  if (name === "approval.finish") {
+    const live = calls.find((e) => e.call.request_id === c.model.request_id);
+    if (live) live.release(grant === null ? "approved once in the browser check" : "approved with a grant in the browser check");
+    return [200, { ok: true }];
+  }
+  if (name === "approvals.finish") {
+    for (const m of c.members) calls.find((e) => e.call.request_id === m.model.request_id)?.release("approved once with its group in the browser check");
+    return [200, { ok: true }];
+  }
+  if (name === "policy.finish") {
+    const s = c.model.summary;
+    if ((s.loosens || s.too_large || c.model.base === null) && body.confirm_loosening !== true) return [409, { error: "loosening_unconfirmed", message: "this version needs the loosening confirm" }];
+    return [200, { ok: true, version: c.model.base === null ? 1 : c.model.base.version + 1 }];
+  }
+  if (name === "signin.finish") {
+    const code = newID();
+    log({ event: "code", code });
+    return [200, { code }];
+  }
+  return [200, { ok: true }];
+}
+
+function json(res, status, v) {
+  res.writeHead(status, { "Content-Type": "application/json", "Set-Cookie": "gate=leak" });
+  res.end(JSON.stringify(v));
+}
+
+http.createServer((req, res) => {
+  let body = "";
+  req.on("data", (d) => (body += d));
+  req.on("end", async () => {
+    if (req.url === "/fake/markup") {
+      markupNext = true;
+      return json(res, 200, {});
+    }
+    if (req.url === "/fake/passkeys-unavailable") {
+      passkeysUnavailableNext = true;
+      return json(res, 200, {});
+    }
+    if (req.url === "/fake/changed") {
+      changedNext = true;
+      return json(res, 200, {});
+    }
+    if (req.headers.authorization !== `Bearer ${SECRET}`) return json(res, 401, { error: "unauthorized", message: "bad bearer" });
+    if (req.url === "/v1/authorize") return authorize(req, res, body);
+    const m = /^\/v1\/vault\/([a-z.]+)$/.exec(req.url);
+    if (!m) return json(res, 404, { error: "not_found", message: "no such route" });
+    const name = m[1];
+    if (req.headers["x-scro-vault-origin"] !== VAULT_ORIGIN) return json(res, 400, { error: "bad_request", message: "X-Scro-Vault-Origin" });
+    log({ event: "relay", name, headers: Object.keys(req.headers).sort() });
+    let parsed;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      return json(res, 400, { error: "bad_request", message: "not JSON" });
+    }
+    if (name.endsWith(".finish")) {
+      const [status, out] = await finish(name, parsed);
+      return json(res, status, out);
+    }
+    if (name === "approvals.begin") {
+      const members = parsed.approval_ids.map((id) => ({ approval_id: id, model: approvalModel(id) }));
+      if (members.some((m) => !m.model)) return json(res, 404, { error: "not_found", message: "One of these approvals does not exist." });
+      if (members.some((m) => m.model.error)) return json(res, 409, { error: "not_pending", message: "This approval is no longer pending" });
+      for (const m of members) m.model.grant = null;
+      const id = newID();
+      ceremonies.set(id, { finish: "approvals.finish", members, vector: name });
+      log({ event: "begin", name, ceremony_id: id, request_ids: members.map((m) => m.model.request_id) });
+      return json(res, 200, { ceremony_id: id, members });
+    }
+    const model = begin(name, parsed);
+    if (model === undefined || model === null) return json(res, 404, { error: "not_found", message: "the object id names nothing" });
+    if (model.error) return json(res, 409, { error: "not_pending", message: model.error });
+    const id = newID();
+    ceremonies.set(id, { finish: name.replace(".begin", ".finish"), model, vector: name });
+    log({ event: "begin", name, ceremony_id: id, request_id: model.request_id });
+    json(res, 200, { ceremony_id: id, model });
+  });
+}).listen(62787, "127.0.0.1");
+
+// ---- Caddy ----
+https.createServer({ cert: readFileSync(`${tlsDir}/tls.crt`), key: readFileSync(`${tlsDir}/tls.key`) }, (req, res) => {
+  const headers = { ...req.headers, "x-forwarded-for": [req.headers["x-forwarded-for"], req.socket.remoteAddress].filter(Boolean).join(", ") };
+  const up = http.request({ ...VAULT, method: req.method, path: req.url, headers }, (r) => {
+    res.writeHead(r.statusCode, r.headers);
+    r.pipe(res);
+  });
+  up.on("error", () => { res.writeHead(502); res.end(); });
+  req.pipe(up);
+}).listen(62443, "127.0.0.1");
+
+// ---- Fake upstreams for pre-store key checks ----
+https.createServer({ cert: readFileSync(`${tlsDir}/tls.crt`), key: readFileSync(`${tlsDir}/tls.key`) }, (req, res) => {
+  const host = (req.headers.host || "").split(":")[0];
+  const auth = req.headers.authorization || "";
+  if (host === "api.github.com" && req.url === "/user") {
+    return json(res, 200, { login: "octocat" });
+  }
+  if (host === "api.cloudflare.com") {
+    if (req.url.startsWith("/client/v4/accounts?per_page=")) {
+      return json(res, 200, { success: true, result: [{ id: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4", name: "Acme" }] });
+    }
+    if (req.url === "/client/v4/accounts/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4/tokens/verify") {
+      return json(res, 200, { success: true, result: { status: "active" } });
+    }
+    if (req.url.startsWith("/client/v4/accounts/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4/ai/models/search")) {
+      if (auth === "Bearer cf_browser_check_no_ai_key_00000") {
+        return json(res, 403, { success: false, errors: [{ code: 10000, message: "Authentication error" }] });
+      }
+      return json(res, 200, { success: true, result: [] });
+    }
+    return json(res, 200, { success: true, result: [] });
+  }
+  if (host === "openrouter.ai" || host === "api.deepseek.com" || host === "api.openai.com" || host === "api.anthropic.com") {
+    return json(res, 200, { data: [] });
+  }
+  if (host === "sts.amazonaws.com") {
+    res.writeHead(200, { "Content-Type": "text/xml" });
+    return res.end("<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123456789012</Account></GetCallerIdentityResult></GetCallerIdentityResponse>");
+  }
+  json(res, 404, { error: "not_found" });
+}).listen(62444, "127.0.0.1");
+
+console.log("fakes ready");

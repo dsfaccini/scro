@@ -1,0 +1,31 @@
+{
+  "description": "The headers the proxy process forwards on api.cloudflare.com besides the forwarded set, for a credential with the gate cloudflare or none, and the ones it refuses (docs/design/cloudflare.md §7.6, §7.7; docs/seam.md §1). names are the declared headers: forwarded, sent on the authorize call and covered by the request hash. credential_names are the declared headers that carry a credential: the request record keeps their names with the values redacted. Any other header under refused_prefixes, and every one of refused_names, is refused with 400 rather than dropped. content-encoding is refused but on an R2 object put, PUT /client/v4/accounts/{account_id}/r2/buckets/{bucket_name}/objects/{object_key+}. internal/cloudflare TestHeadersFile pins internal/cloudflare to this file; the gate cloudflare's declared headers must be names.",
+  "names": [
+    "cache-control",
+    "cf-preview-upload-config-token",
+    "cf-r2-data-catalog-check",
+    "cf-r2-jurisdiction",
+    "cf-r2-storage-class",
+    "cf-worker-body-part",
+    "cf-worker-main-module-part",
+    "content-disposition",
+    "content-language",
+    "expires",
+    "tus-resumable",
+    "upload-creator",
+    "upload-length",
+    "upload-metadata"
+  ],
+  "credential_names": [
+    "cf-preview-upload-config-token"
+  ],
+  "refused_prefixes": [
+    "cf-",
+    "tus-",
+    "upload-"
+  ],
+  "refused_names": [
+    "r2-access-key-id",
+    "r2-secret-access-key"
+  ]
+}

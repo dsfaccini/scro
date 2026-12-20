@@ -1,0 +1,9 @@
+# Caddy for the tailnet network model: certificates by DNS-01 through the
+# Cloudflare API, so 80 and 443 stay closed to the internet. {env.CF_API_TOKEN}
+# is read at run time, so Caddy's autosaved config never holds the token.
+# The sites are deploy/Caddyfile, which tailnet.yml mounts next to this file.
+{
+	acme_dns cloudflare {env.CF_API_TOKEN}
+}
+
+import sites.caddyfile

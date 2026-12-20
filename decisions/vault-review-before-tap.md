@@ -1,0 +1,3 @@
+- C-vault-review-before-tap [vault] Put the verified source, destination, material effects, warnings and the reach of a decision before the passkey tap — so the person can read what they will authorize on a phone.
+
+Each request in a group keeps its own identity, effects and Details. Facts that agree across the group can appear once. When required facts and warnings extend beyond the first screen, the passkey button follows the review in the normal scroll order. A verified policy base lets the vault page lead with effective widened reach and the required confirmation, with structural edits in Policy details. When the base cannot be verified or the comparison is incomplete, the whole signed policy opens before the confirmation.

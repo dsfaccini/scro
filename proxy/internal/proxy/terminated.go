@@ -1,0 +1,1575 @@
+package proxy
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
+	"github.com/dsfaccini/scro/proxy/internal/e2b"
+	"github.com/dsfaccini/scro/proxy/internal/gate"
+	"github.com/dsfaccini/scro/proxy/internal/gcp"
+	"github.com/dsfaccini/scro/proxy/internal/lifetimecap"
+	"github.com/dsfaccini/scro/proxy/internal/passroute"
+	"github.com/dsfaccini/scro/proxy/internal/presets"
+	"github.com/dsfaccini/scro/proxy/internal/railway"
+	routegate "github.com/dsfaccini/scro/proxy/internal/route"
+	"github.com/dsfaccini/scro/proxy/internal/sigv4"
+	"github.com/dsfaccini/scro/proxy/internal/sipcall"
+	"github.com/dsfaccini/scro/proxy/internal/store"
+	"github.com/dsfaccini/scro/proxy/internal/streamroute"
+)
+
+const (
+	// maxHeaderBytes bounds a request line plus header block on a terminated connection.
+	maxHeaderBytes = 64 << 10
+	idleTimeout    = 2 * time.Minute
+	// streamBodyCloseWait bounds how long a streamed request waits for the
+	// upstream transport to close the request body before giving up on
+	// keeping the client connection open.
+	streamBodyCloseWait = 200 * time.Millisecond
+)
+
+// serveTerminated terminates TLS with a leaf for the CONNECT host and serves
+// HTTP/1.1 requests until the client or an error ends the connection.
+func (p *Proxy) serveTerminated(client net.Conn, s *session) {
+	leaf, err := p.cfg.CA.Leaf(s.name)
+	if err != nil {
+		p.log.Info("connect", "host", s.host, "agent", s.agentID, "decision", "error", "reason", "no leaf certificate for the CONNECT host")
+		return
+	}
+	tconn := tls.Server(client, &tls.Config{
+		// D53: the leaf is for the CONNECT host; a different SNI aborts the handshake.
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if hello.ServerName != "" && !strings.EqualFold(strings.TrimSuffix(hello.ServerName, "."), s.name) {
+				return nil, errors.New("SNI differs from the CONNECT host")
+			}
+			return leaf, nil
+		},
+		NextProtos: []string{"http/1.1"},
+		MinVersion: tls.VersionTLS12,
+	})
+	tconn.SetDeadline(time.Now().Add(handshakeTimeout))
+	if err := tconn.Handshake(); err != nil {
+		return
+	}
+	tconn.SetDeadline(time.Time{})
+	ctx, cancel := context.WithCancel(p.closeCtx)
+	defer cancel()
+	in := &idleConn{conn: tconn}
+	br := bufio.NewReaderSize(in, maxHeaderBytes)
+	bw := bufio.NewWriter(tconn)
+	s.watch = &clientWatch{conn: tconn, br: br}
+	for {
+		if !p.setIdle(tconn, true) {
+			return
+		}
+		// An exchange connection serves one request, and its JWT is checked only
+		// after the body arrives, so one deadline covers the head and the body.
+		if s.route == routeExchange {
+			tconn.SetReadDeadline(time.Now().Add(exchangeReadTimeout))
+		} else {
+			tconn.SetReadDeadline(time.Now().Add(idleTimeout))
+		}
+		head, err := peekHead(br)
+		p.setIdle(tconn, false)
+		if s.route != routeExchange {
+			tconn.SetReadDeadline(time.Time{})
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			p.reject(bw, nil, s, refHeaderTooLarge, "", nil)
+			bw.Flush()
+			return
+		}
+		if err != nil {
+			return
+		}
+		keep := false
+		if hasContentLengthAndTransferEncoding(head) {
+			p.reject(bw, nil, s, refLengthAndChunked, "", nil)
+		} else if req, err := http.ReadRequest(br); err != nil {
+			p.reject(bw, nil, s, refMalformedRequest, "", nil)
+		} else {
+			// An exchange connection's one deadline also covers its body.
+			if s.route != routeExchange {
+				req.Body = idleBody{req.Body, in, p.bodyIdle}
+			}
+			keep = p.serveRequest(ctx, bw, req, s)
+			s.watch.stop()
+		}
+		if bw.Flush() != nil || !keep {
+			return
+		}
+	}
+}
+
+// peekHead returns the request line and header block, through the empty line,
+// without consuming them.
+func peekHead(br *bufio.Reader) ([]byte, error) {
+	for {
+		if n := br.Buffered(); n > 0 {
+			b, _ := br.Peek(n)
+			if end := headEnd(b); end >= 0 {
+				return b[:end], nil
+			}
+			if n >= br.Size() {
+				return nil, bufio.ErrBufferFull
+			}
+		}
+		if _, err := br.Peek(br.Buffered() + 1); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// headEnd returns the offset just past the first empty line in b, or -1.
+func headEnd(b []byte) int {
+	start := 0
+	for {
+		i := bytes.IndexByte(b[start:], '\n')
+		if i < 0 {
+			return -1
+		}
+		line := bytes.TrimSuffix(b[start:start+i], []byte("\r"))
+		if len(line) == 0 {
+			return start + i + 1
+		}
+		start += i + 1
+	}
+}
+
+// hasContentLengthAndTransferEncoding inspects the raw header block: net/http
+// drops Content-Length when Transfer-Encoding is present, so the parsed request
+// cannot show both.
+func hasContentLengthAndTransferEncoding(head []byte) bool {
+	lines := strings.Split(string(head), "\n")
+	cl, te := false, false
+	for _, line := range lines[1:] {
+		name, _, ok := strings.Cut(line, ":")
+		if !ok || strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "content-length":
+			cl = true
+		case "transfer-encoding":
+			te = true
+		}
+	}
+	return cl && te
+}
+
+// requestLog is the one log line per request. It never carries a query string,
+// a header value or a body.
+type requestLog struct {
+	method, host, path, credential, agent string
+}
+
+func (p *Proxy) logRequest(l requestLog, decision string, status int, reason string) {
+	attrs := []any{"method", l.method, "host", l.host, "path", l.path, "credential", l.credential, "agent", l.agent, "decision", decision, "status", status}
+	if reason != "" {
+		attrs = append(attrs, "reason", reason)
+	}
+	p.log.Info("request", attrs...)
+}
+
+// lockedRefusal is the refusal of a request while the vault is locked: a
+// lock by a restart ("start" or "upgrade") or a window end tells the agent to
+// wait and resend; a lock by the person ("passkey" or "local") tells the agent
+// to stop and tell the person; any other lock asks the person to unlock
+// (docs/design/upgrade-robustness.md §3.3, Q4).
+func (p *Proxy) lockedRefusal() refusal {
+	switch p.cfg.Vault.LockedBy() {
+	case "start", "upgrade":
+		return refVaultRestarted
+	case "window":
+		return refVaultWindowEnded
+	case "passkey", "local":
+		return refVaultPersonLocked
+	}
+	if p.cfg.Vault.Unlocked() {
+		return refVaultReopened
+	}
+	return refVaultLocked
+}
+
+// reject writes the refusal kind (D115), logs it with detail and closes the
+// connection. detail goes only to the log.
+func (p *Proxy) reject(bw *bufio.Writer, req *http.Request, s *session, kind refusal, detail string, l *requestLog) bool {
+	return p.rejectWith(bw, req, s, kind, kind.message(req), detail, l)
+}
+
+// rejectWith is reject with the message msg, for a refusal whose reason holds
+// more than the route, such as expiredMessage.
+func (p *Proxy) rejectWith(bw *bufio.Writer, req *http.Request, s *session, kind refusal, msg, detail string, l *requestLog) bool {
+	if l == nil {
+		l = &requestLog{host: s.host, agent: s.agentID}
+	}
+	if k, ok := ephemeralRefusals[kind]; ok && (s.ephemeral || s.route == routeExchange) {
+		kind, msg = k, k.message(req)
+	}
+	spec := refusals[kind]
+	reason := msg
+	if detail != "" {
+		reason += " (" + detail + ")"
+	}
+	p.logRequest(*l, spec.logAs, spec.status, reason)
+	writeRefusal(bw, req, kind, msg, s)
+	return false
+}
+
+func writeSimple(bw *bufio.Writer, req *http.Request, status int, contentType string, body []byte, closeConn bool) error {
+	h := http.Header{}
+	if contentType != "" {
+		h.Set("Content-Type", contentType)
+	}
+	resp := &http.Response{
+		StatusCode: status, ProtoMajor: 1, ProtoMinor: 1, Header: h, Request: req,
+		Body: io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body)), Close: closeConn,
+	}
+	if req != nil && req.Method == http.MethodHead {
+		resp.Body = http.NoBody
+	}
+	return resp.Write(bw)
+}
+
+// writeUpstream relays an upstream response with hop-by-hop fields removed and
+// every secret scrubbed from header values and the body. Each body chunk is
+// flushed as the scrub releases it (D141).
+func writeUpstream(bw *bufio.Writer, req *http.Request, up *http.Response, secrets ...[]byte) error {
+	out := &http.Response{
+		StatusCode: up.StatusCode, ProtoMajor: 1, ProtoMinor: 1, Request: req,
+		Header: scrubHeader(up.Header, secrets...),
+		Close:  req.Close || !req.ProtoAtLeast(1, 1),
+	}
+	if req.Method == http.MethodHead || !bodyAllowed(up.StatusCode) {
+		out.Body = http.NoBody
+		if req.Method == http.MethodHead && up.ContentLength >= 0 {
+			out.ContentLength = up.ContentLength
+		}
+	} else {
+		out.Body = io.NopCloser(flushBeforeRead{bw, newScrubReader(up.Body, secrets...)})
+		out.ContentLength = -1
+		if req.ProtoAtLeast(1, 1) {
+			out.TransferEncoding = []string{"chunked"}
+		}
+	}
+	return out.Write(writerOnly{bw})
+}
+
+// writerOnly hides bw's ReadFrom from Response.Write. Unchunked, as for an
+// HTTP/1.0 client, Response.Write copies the body through
+// bufio.Writer.ReadFrom, which reads into bw's own buffer, and
+// flushBeforeRead's flush during that read would send stale buffer bytes in
+// place of the body.
+type writerOnly struct{ io.Writer }
+
+// writeObject relays the 2xx answer to an object read that carries a
+// Content-Encoding (C63): the head as writeUpstream sends it, with
+// Content-Length kept, and the body as S3 sent it, unscrubbed. The body is
+// not wrapped in flushBeforeRead: with a known length Response.Write copies it
+// through bw's ReadFrom, which reads into bw's own buffer, and a flush during
+// that read would corrupt it.
+func writeObject(bw *bufio.Writer, req *http.Request, up *http.Response, secrets ...[]byte) error {
+	out := &http.Response{
+		StatusCode: up.StatusCode, ProtoMajor: 1, ProtoMinor: 1, Request: req,
+		Header:        scrubHeader(up.Header, secrets...),
+		Close:         req.Close || !req.ProtoAtLeast(1, 1),
+		Body:          up.Body,
+		ContentLength: up.ContentLength,
+	}
+	if up.ContentLength < 0 && req.ProtoAtLeast(1, 1) {
+		out.TransferEncoding = []string{"chunked"}
+	}
+	return out.Write(bw)
+}
+
+// flushBeforeRead flushes w before each read of r. Response.Write writes the
+// head, then each chunk read from r, to w; net/http flushes after each chunk
+// only for a request body. Flushing before the next read sends the head and
+// every chunk before the proxy waits on upstream again.
+type flushBeforeRead struct {
+	w *bufio.Writer
+	r io.Reader
+}
+
+func (f flushBeforeRead) Read(p []byte) (int, error) {
+	if err := f.w.Flush(); err != nil {
+		return 0, err
+	}
+	return f.r.Read(p)
+}
+
+func bodyAllowed(status int) bool {
+	return status >= 200 && status != http.StatusNoContent && status != http.StatusNotModified
+}
+
+func pathOnly(target string) string {
+	path, _, _ := strings.Cut(target, "?")
+	return path
+}
+
+// allowedMethods are the methods a terminated connection accepts, in exact
+// uppercase (D79): a method-case differential could slip past the gate.
+var allowedMethods = map[string]bool{
+	http.MethodGet: true, http.MethodHead: true, http.MethodPost: true, http.MethodPut: true,
+	http.MethodPatch: true, http.MethodDelete: true, http.MethodOptions: true,
+}
+
+// handshakeTimeout bounds a client's TLS handshake, and reading its
+// ClientHello on a blind tunnel.
+var handshakeTimeout = 10 * time.Second
+
+// serveRequest handles one request on a terminated connection and reports
+// whether the connection may serve another.
+func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Request, s *session) bool {
+	l := requestLog{method: req.Method, host: s.host, path: pathOnly(req.RequestURI), agent: s.agentID}
+	if p.isStopping() {
+		return p.reject(bw, req, s, refRestarting, "", &l)
+	}
+	if !allowedMethods[req.Method] {
+		return p.reject(bw, req, s, refMethod, "", &l)
+	}
+	if !strings.HasPrefix(req.RequestURI, "/") {
+		l.path = ""
+		return p.reject(bw, nil, s, refTargetForm, "", &l)
+	}
+	if s.misnamed {
+		return p.reject(bw, req, s, refServerName, "", &l)
+	}
+	if h, err := allowlist.CanonicalHost(undotted(req.Host)); err != nil || h != s.host {
+		return p.reject(bw, req, s, refHostMismatch, "", &l)
+	}
+	if e := req.Header.Values("Expect"); len(e) > 1 || len(e) == 1 && !strings.EqualFold(e[0], "100-continue") {
+		return p.reject(bw, req, s, refExpect, "", &l)
+	}
+	if s.route == routeExchange {
+		return p.serveExchange(ctx, bw, req, s)
+	}
+	// A login of the agent machine's own on a host scro does not gate goes
+	// upstream with its own headers, locked or not: it opens no credential.
+	if s.route == routeCredentialed && !isUpgrade(req) && p.carriesOwnLogin(req.Header, s.host) {
+		return p.serveOwnLogin(ctx, bw, req, s, l)
+	}
+	// D48: nothing else on a terminated connection runs with a locked vault.
+	s.window = p.window.Load()
+	tok, err := p.verifiedToken(s)
+	if err != nil {
+		return p.refuseToken(bw, req, s, err, l)
+	}
+	l.agent = tok.CanonicalAgentID()
+	// A block refuses what would use a credential; the agent host still
+	// answers, so the agent can read why.
+	if s.route == routeCredentialed {
+		if f := p.blockFault(s, tok); f != nil {
+			return p.rejectFault(bw, req, s, *f, &l)
+		}
+	}
+	// An upgrade never reaches a route that would send it as a plain request.
+	if isUpgrade(req) {
+		return p.serveUpgrade(ctx, bw, req, s, tok, l)
+	}
+	if s.route == routeAgent && isIntakePath(req.RequestURI) {
+		if s.ephemeral {
+			p.logRequest(l, "intake", http.StatusForbidden, "ephemeral token refused on intake")
+			writeIntakeJSON(bw, req, http.StatusForbidden, map[string]string{"error": "ephemeral_token_forbidden", "message": "ephemeral tokens cannot use intake routes"}, false)
+			return false
+		}
+		return p.serveIntake(bw, req, s, tok, l)
+	}
+	if s.route == routeAgent && isKeyPath(req.RequestURI) {
+		if s.ephemeral && req.Method != http.MethodGet {
+			p.logRequest(l, "keys", http.StatusForbidden, "ephemeral token refused on a machine token onboarding route")
+			writeIntakeJSON(bw, req, http.StatusForbidden, map[string]string{"error": "ephemeral_token_forbidden", "message": "ephemeral tokens cannot use key onboarding routes; a machine token from token.mint can"}, false)
+			return false
+		}
+		return p.serveKeys(bw, req, s, tok, l)
+	}
+	if s.route == routeAgent && req.Method == http.MethodDelete && pathOnly(req.RequestURI) == oidcExchangePath {
+		return p.serveExchangeRevoke(bw, req, s, l)
+	}
+	if s.route == routeAgent {
+		return p.serveAgent(ctx, bw, req, s, tok, l)
+	}
+	return p.serveCredentialed(ctx, bw, req, s, tok, l)
+}
+
+// match returns the candidate credentials for a request among those tok may
+// use whose deny rules do not match and whose allow rules do: exactly one,
+// several that all share one credential group, sorted by id (D15, D106), or,
+// of several with no gate, the one whose placeholder header carries
+// (byPlaceholder). Otherwise it returns the refusal and a detail for the log.
+// encodedSlash lets a %2F through inside one path segment, as on the
+// rest-json rows of the sigv4 host table (docs/design/aws-proxy.md §4). On a
+// Google host, on api.cloudflare.com and on backboard.railway.com, pick
+// narrows the hits first (hitPick).
+func (p *Proxy) match(tok store.Token, req *http.Request, host string, encodedSlash bool, pick hitPick) ([]store.Credential, refusal, string) {
+	header := req.Header
+	alReq := matchRequest(req, host, encodedSlash)
+	var hits []store.Credential
+	var reasons []string
+	denied := false
+	for _, c := range p.cfg.Credentials.Credentials() {
+		if !tok.MayUse(c.ID) {
+			continue
+		}
+		d := allowlist.MatchWithAsk(alReq, c.Allow, c.Ask, c.Deny)
+		if d.Allowed {
+			hits = append(hits, c)
+		} else {
+			denied = denied || d.DenyRule
+			reasons = append(reasons, c.ID+": "+d.Reason)
+		}
+	}
+	slices.SortFunc(hits, func(a, b store.Credential) int { return strings.Compare(a.ID, b.ID) })
+	switch pick {
+	case pickGoogleBearer:
+		// The bearer token names the one credential (docs/design/google-cloud.md §3 item 1).
+		if len(hits) > 0 {
+			if c, ok := byGoogleBearer(hits, header); ok {
+				return []store.Credential{c}, 0, ""
+			}
+			return nil, refGoogleBearer, ""
+		}
+	case pickGoogleAll:
+		if len(hits) > 0 && !slices.ContainsFunc(hits, func(c store.Credential) bool { return c.Gate != gcp.Gate }) {
+			return hits, 0, ""
+		}
+	case pickPlaceholder:
+		// The gate cloudflare chooses by placeholder, which only the proxy
+		// process sees, so it gets one candidate (docs/design/cloudflare.md §7.1).
+		if len(hits) > 1 {
+			if c, ok := byPlaceholder(hits, host, header, true); ok {
+				return []store.Credential{c}, 0, ""
+			}
+			return nil, refSeveralCredentials, strings.Join(credentialIDs(hits), ", ")
+		}
+	case pickRailway:
+		// One match is the candidate whatever the request carries (C93). Of
+		// several, a credential group's too, the placeholder the CLI sends
+		// in Authorization or project-access-token picks one, and a request
+		// with neither header, as the CLI's public reads, gets the one under
+		// the CLI's own name, so the gate railway decides it with one
+		// candidate (docs/design/railway.md §7.1).
+		if len(hits) > 1 {
+			if c, ok := byPlaceholder(hits, host, header, true); ok {
+				return []store.Credential{c}, 0, ""
+			}
+			if len(header.Values("Authorization")) == 0 && len(header.Values(railway.ProjectTokenHeader)) == 0 {
+				if c, ok := railwayDefault(hits); ok {
+					return []store.Credential{c}, 0, ""
+				}
+			}
+			return nil, refRailwayCredentials, strings.Join(credentialIDs(hits), ", ")
+		}
+	}
+	switch {
+	case len(hits) == 1 || len(hits) > 1 && oneGroup(hits):
+		return hits, 0, ""
+	case len(hits) > 1:
+		if c, ok := byPlaceholder(hits, host, header, false); ok {
+			return []store.Credential{c}, 0, ""
+		}
+		return nil, refSeveralCredentials, strings.Join(credentialIDs(hits), ", ")
+	case denied:
+		return nil, refDenyRule, strings.Join(reasons, "; ")
+	}
+	return nil, refNotAllowed, strings.Join(reasons, "; ")
+}
+
+// denyNoteFor is the deny rule refusal of req with a preset's deny note: for
+// the first credential tok may use whose deny rule refuses req, when that
+// rule is one its preset (presets.PresetOf) notes. "" when none is.
+func (p *Proxy) denyNoteFor(tok store.Token, req *http.Request, host string, encodedSlash bool) string {
+	alReq := matchRequest(req, host, encodedSlash)
+	for _, c := range p.cfg.Credentials.Credentials() {
+		if !tok.MayUse(c.ID) {
+			continue
+		}
+		d := allowlist.MatchWithAsk(alReq, c.Allow, c.Ask, c.Deny)
+		if !d.DenyRule || d.MatchedRule == nil {
+			continue
+		}
+		preset, ok := presets.Named(presets.PresetOf(c))
+		if !ok {
+			continue
+		}
+		rule := allowlist.FormatRule(*d.MatchedRule)
+		for _, n := range preset.DenyNotes {
+			if allowlist.FormatRule(n.Rule) == rule {
+				return denyNoteMessage(req.Method+" "+pathOnly(req.RequestURI), n)
+			}
+		}
+	}
+	return ""
+}
+
+// matchRequest is req on host as the allowlist reads it. An upgrade sets
+// WebSocket, so only an allow rule that names WEBSOCKET lets it through, and
+// a request that is not one never matches that method
+// (docs/design/websocket.md §3).
+func matchRequest(req *http.Request, host string, encodedSlash bool) allowlist.Request {
+	return allowlist.Request{Method: req.Method, Host: host, Path: req.RequestURI, EncodedSlash: encodedSlash, WebSocket: isUpgrade(req)}
+}
+
+// byPlaceholder returns the one credential of hits whose placeholder header
+// carries where that credential's injection on host would put its secret.
+// Unless gated, it applies only when no credential of hits carries a gate: a
+// credential group's members are the gate's to pick (D106). The agent picks only among
+// credentials its token holds that all match the request, so it gains
+// nothing. The placeholder is compared and never logged; the upstream
+// request carries only the forwarded headers and the injection.
+func byPlaceholder(hits []store.Credential, host string, header http.Header, gated bool) (store.Credential, bool) {
+	var picked []store.Credential
+	for _, c := range hits {
+		if c.Gate != "" && !gated {
+			return store.Credential{}, false
+		}
+		if c.Placeholder == "" {
+			continue
+		}
+		inj, err := InjectionFor(c, host)
+		if err != nil {
+			continue
+		}
+		if v, ok := carried(header, inj); ok && v == c.Placeholder {
+			picked = append(picked, c)
+		}
+	}
+	if len(picked) != 1 {
+		return store.Credential{}, false
+	}
+	return picked[0], true
+}
+
+// hitPick is how match narrows its hits on a Google host, on
+// api.cloudflare.com and on backboard.railway.com.
+type hitPick int
+
+const (
+	// pickNone: any other host.
+	pickNone hitPick = iota
+	// pickGoogleBearer: a host of the Google host table, where the request's
+	// bearer token must be one hit's placeholder.
+	pickGoogleBearer
+	// pickGoogleAll: Google's token host, where every hit with gate gcp is a
+	// candidate and the caller picks.
+	pickGoogleAll
+	// pickPlaceholder: api.cloudflare.com and the hosts of the gate fly, where
+	// of several hits, gated or not, the one whose placeholder the request
+	// carries is the candidate.
+	pickPlaceholder
+	// pickRailway: backboard.railway.com, where one hit is the candidate
+	// and, of several, the one whose placeholder the request carries.
+	pickRailway
+)
+
+// railwayCLINames are the names the Railway CLI reads a token from, in the
+// order it prefers them (GQLClient::new_authorized).
+var railwayCLINames = []string{"RAILWAY_TOKEN", "RAILWAY_API_TOKEN"}
+
+// railwayDefault returns the one credential of hits whose placeholder names
+// hold the first of railwayCLINames that one of them holds.
+func railwayDefault(hits []store.Credential) (store.Credential, bool) {
+	for _, name := range railwayCLINames {
+		var named []store.Credential
+		for _, c := range hits {
+			if slices.Contains(c.Env, name) {
+				named = append(named, c)
+			}
+		}
+		if len(named) == 1 {
+			return named[0], true
+		}
+		if len(named) > 1 {
+			return store.Credential{}, false
+		}
+	}
+	return store.Credential{}, false
+}
+
+// byGoogleBearer returns the one credential of hits with gate gcp whose
+// placeholder the request carries as its bearer token. The placeholder is
+// compared and never logged.
+func byGoogleBearer(hits []store.Credential, header http.Header) (store.Credential, bool) {
+	bearer, ok := gcp.Bearer(header)
+	if !ok {
+		return store.Credential{}, false
+	}
+	var picked []store.Credential
+	for _, c := range hits {
+		if c.Gate == gcp.Gate && c.Placeholder != "" && c.Placeholder == bearer {
+			picked = append(picked, c)
+		}
+	}
+	if len(picked) != 1 {
+		return store.Credential{}, false
+	}
+	return picked[0], true
+}
+
+// oneGroup reports whether every credential in creds names the same non-empty
+// group and carries the same non-empty gate.
+func oneGroup(creds []store.Credential) bool {
+	for _, c := range creds {
+		if c.Group == "" || c.Group != creds[0].Group || c.Gate == "" || c.Gate != creds[0].Gate {
+			return false
+		}
+	}
+	return true
+}
+
+func credentialIDs(creds []store.Credential) []string {
+	ids := make([]string, len(creds))
+	for i, c := range creds {
+		ids[i] = c.ID
+	}
+	return ids
+}
+
+// exactURL builds scheme://authority{target} and checks that the client
+// writes exactly target as the request-target.
+func exactURL(scheme, authority, target string) (*url.URL, error) {
+	u, err := url.Parse(scheme + "://" + authority + target)
+	if err != nil || u.Host != authority || u.User != nil || u.Fragment != "" || u.RequestURI() != target {
+		return nil, errors.New("request target cannot be reproduced exactly")
+	}
+	return u, nil
+}
+
+// readBody buffers the full request body inside the body budget and returns
+// it with the room it holds, which the caller gives back when the request
+// ends. It takes room for at most bodyFirstRead bytes, answers Expect:
+// 100-continue, and reads them; a longer body then takes room for the rest of
+// its length, or of MaxBodyBytes when it is chunked, which it gives back once
+// read. Each take waits at most GateTimeout. When a take fails, the client
+// may be sending its body; readBody reads the rest into nothing, so the
+// client reads the refusal instead of a reset connection.
+func (p *Proxy) readBody(bw *bufio.Writer, req *http.Request) ([]byte, int64, refusal, error) {
+	limit, length := p.cfg.MaxBodyBytes, req.ContentLength
+	if length > limit {
+		return nil, 0, refBodyTooLarge, errors.New("request body too large")
+	}
+	want := limit
+	if length >= 0 {
+		want = length
+	}
+	busy := func() ([]byte, int64, refusal, error) {
+		_, _ = io.Copy(io.Discard, io.LimitReader(req.Body, limit))
+		return nil, 0, refBodyBudget, errors.New("no room in the body budget")
+	}
+	ctx, cancel := context.WithTimeout(p.closeCtx, p.cfg.GateTimeout)
+	defer cancel()
+	stopCtx, cancelStop := p.stopContext(ctx, nil)
+	defer cancelStop()
+	first := min(want, bodyFirstRead)
+	if !p.bodies.take(stopCtx, first, 0) {
+		if p.isStopping() {
+			return nil, 0, refRestarting, errors.New("proxy process is restarting")
+		}
+		// A client that asked for 100 Continue sends nothing before it.
+		if req.Header.Get("Expect") != "" {
+			return nil, 0, refBodyBudget, errors.New("no room in the body budget")
+		}
+		return busy()
+	}
+	held := first
+	fail := func(kind refusal, msg string) ([]byte, int64, refusal, error) {
+		p.bodies.give(held)
+		return nil, 0, kind, errors.New(msg)
+	}
+	unread := func(err error) ([]byte, int64, refusal, error) {
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return fail(refBodyStalled, "request body stopped arriving")
+		}
+		return fail(refMalformedBody, "malformed request body")
+	}
+	if req.Header.Get("Expect") != "" {
+		if _, err := bw.WriteString("HTTP/1.1 100 Continue\r\n\r\n"); err != nil {
+			return fail(refMalformedBody, err.Error())
+		}
+		if err := bw.Flush(); err != nil {
+			return fail(refMalformedBody, err.Error())
+		}
+	}
+	head, err := io.ReadAll(io.LimitReader(req.Body, first))
+	if err != nil || length >= 0 && int64(len(head)) < first {
+		return unread(err)
+	}
+	if length == first || length < 0 && int64(len(head)) < first {
+		p.bodies.give(held - int64(len(head)))
+		return head, int64(len(head)), 0, nil
+	}
+	if !p.bodies.take(stopCtx, want-first, held) {
+		p.bodies.give(held)
+		if p.isStopping() {
+			return nil, 0, refRestarting, errors.New("proxy process is restarting")
+		}
+		return busy()
+	}
+	held = want
+	if length >= 0 {
+		body := make([]byte, length)
+		copy(body, head)
+		if _, err := io.ReadFull(req.Body, body[first:]); err != nil {
+			return unread(err)
+		}
+		return body, held, 0, nil
+	}
+	body, err := io.ReadAll(io.MultiReader(bytes.NewReader(head), io.LimitReader(req.Body, limit-first+1)))
+	if err != nil {
+		return unread(err)
+	}
+	if int64(len(body)) > limit {
+		return fail(refBodyTooLarge, "request body too large")
+	}
+	p.bodies.give(held - int64(len(body)))
+	return body, int64(len(body)), 0, nil
+}
+
+func newRequestID() string {
+	return "req_" + randomID()
+}
+
+// upstreamError describes a transport error without the URL it carries.
+func upstreamError(err error, secrets ...[]byte) string {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	msg := err.Error()
+	for _, s := range secrets {
+		if len(s) > 0 {
+			msg = strings.ReplaceAll(msg, string(s), Redacted)
+		}
+	}
+	return "upstream request failed: " + msg
+}
+
+func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *http.Request, s *session, tok store.Token, l requestLog) bool {
+	if s.googleToken {
+		return p.serveGoogleToken(bw, req, s, tok, l)
+	}
+	// A pass route carries what the client holds, for a token that may use a
+	// credential on the host (internal/passroute).
+	if u, err := exactURL("https", s.urlHost, req.RequestURI); err == nil {
+		if r, ok := passroute.Lookup(req.Method, u); ok && p.tokenReaches(tok, s.host) {
+			return p.forwardUncredentialed(ctx, bw, req, s, l, r.Headers, r.Name)
+		}
+	}
+	pick := pickNone
+	if s.gcp != nil {
+		pick = pickGoogleBearer
+		// A request with no Authorization goes as a blind tunnel would send
+		// it, such as a download of a public object (§3 item 1).
+		if len(req.Header.Values("Authorization")) == 0 {
+			return p.forwardUncredentialed(ctx, bw, req, s, l, gcp.DeclaredNames, "no credential")
+		}
+	}
+	if s.cloudflare {
+		pick = pickPlaceholder
+	}
+	if s.railway {
+		pick = pickRailway
+	}
+	// Several Fly credentials, such as two orgs' tokens, are picked by the
+	// placeholder flyctl sends, so the gate fly sees one candidate.
+	if s.fly {
+		pick = pickPlaceholder
+	}
+	// A %2F inside one path segment passes on the rest-json rows of the
+	// sigv4 host table, on Cloud Storage, whose object names hold "/" and
+	// travel encoded in one segment (C336), and on api.cloudflare.com, whose
+	// KV key names do.
+	encodedSlash := s.aws != nil && s.aws.Protocol == sigv4.ProtocolRestJSON || s.gcp != nil && s.gcp.API == gcp.APIStorage || s.cloudflare
+	candidates, kind, detail := p.match(tok, req, s.host, encodedSlash, pick)
+	if candidates == nil {
+		msg := ""
+		switch kind {
+		case refNotAllowed:
+			msg = p.releasedMatchMessage(tok, req, s.host, encodedSlash)
+		case refDenyRule:
+			msg = p.denyNoteFor(tok, req, s.host, encodedSlash)
+		}
+		if msg != "" {
+			return p.rejectWith(bw, req, s, kind, msg, detail, &l)
+		}
+		return p.reject(bw, req, s, kind, detail, &l)
+	}
+	ids := credentialIDs(candidates)
+	l.credential = strings.Join(ids, ",")
+	injections := map[string]store.Injection{}
+	// The attach below opens these same records, so each stamp is that of
+	// the secret the gate's pick would attach.
+	stamps := map[string]string{}
+	for _, c := range candidates {
+		stamps[c.ID] = c.Stamp()
+		inj, err := InjectionFor(c, s.host)
+		if err != nil {
+			return p.reject(bw, req, s, refNoInjection, c.ID, &l)
+		}
+		injections[c.ID] = inj
+		// The put checks hold this for every credential stored since C33;
+		// one stored before them must not reach the gate either.
+		if !FitsHost(c, s.aws != nil) {
+			return p.reject(bw, req, s, refNotAWSCredential, c.ID, &l)
+		}
+		if !fitsGoogle(c, s.gcp != nil) {
+			return p.reject(bw, req, s, refNotGoogleCredential, c.ID, &l)
+		}
+	}
+	if !p.cfg.Vault.Unlocked() {
+		return p.reject(bw, req, s, p.lockedRefusal(), "", &l)
+	}
+	// match returns several candidates only when they share one gate. The
+	// gate process runs every gate; without one, a credential with a gate
+	// fails closed.
+	cred := candidates[0]
+	effectiveGate := cred.Gate
+	askRule := ""
+	if effectiveGate == "" && len(cred.Ask) > 0 {
+		if d := allowlist.MatchWithAsk(matchRequest(req, s.host, encodedSlash), cred.Allow, cred.Ask, cred.Deny); d.AskRule && d.MatchedRule != nil {
+			effectiveGate = routegate.Gate
+			askRule = allowlist.FormatRule(*d.MatchedRule)
+		}
+	}
+	if effectiveGate != "" && p.gate == nil {
+		return p.reject(bw, req, s, refGateNotConfigured, effectiveGate, &l)
+	}
+	u, err := exactURL("https", s.urlHost, req.RequestURI)
+	if err != nil {
+		return p.reject(bw, req, s, refTargetNotExact, "", &l)
+	}
+	// On a table host, refuse what the proxy process would not sign as given,
+	// judged on the URL it would send, before it reads the body or asks the
+	// gate (docs/design/aws-proxy.md §4).
+	if s.aws != nil {
+		if r, name := sigv4.Check(*s.aws, u, req.Header); r != 0 {
+			return p.reject(bw, req, s, awsRefusal[r], name, &l)
+		}
+	}
+	if s.gcp != nil {
+		if r, name := gcp.Check(*s.gcp, u, req.Header); r != gcp.RefNone {
+			return p.reject(bw, req, s, googleRefusal[r], name, &l)
+		}
+	}
+	if s.cloudflare {
+		if r, name := cloudflare.Check(req.Method, u, req.Header); r != cloudflare.RefNone {
+			return p.reject(bw, req, s, cloudflareRefusal[r], name, &l)
+		}
+	}
+	fwd, err := forwarded(req.Header, extraHeaders(cred.Gate, s.cloudflare))
+	if err != nil {
+		return p.reject(bw, req, s, headerRefusal(err), "", &l)
+	}
+	if s.aws != nil && !sigv4.CheckHeaderValues(fwd) {
+		return p.reject(bw, req, s, refNoCanonicalForm, "a header value outside printable ASCII", &l)
+	}
+	urlStr := "https://" + s.urlHost + req.RequestURI
+	// A stream route's body streams upstream after the gate decides the
+	// request without it (internal/streamroute, docs/design/fly.md §7). Every
+	// credential on its host carries the gate fly.
+	_, streamed := streamroute.Lookup(req.Method, u)
+	streamed = streamed && cred.Gate != ""
+	var body []byte
+	if !streamed {
+		var held int64
+		body, held, kind, err = p.readBody(bw, req)
+		if err != nil {
+			return p.reject(bw, req, s, kind, "", &l)
+		}
+		defer p.bodies.give(held)
+		// The token may have ended while the body arrived. The person is not
+		// asked about a request that is refused either way.
+		if _, err := p.verifiedToken(s); err != nil {
+			return p.refuseToken(bw, req, s, err, l)
+		}
+	}
+	// A route that mints a client secret takes only a lifetime within the
+	// lifetime cap, whatever the credential (docs/design/websocket.md §8.1).
+	if r, ok := lifetimecap.Lookup(req.Method, u); ok {
+		if msg, why := lifetimeCapMessage(req, r, body); msg != "" {
+			spec := refusals[refLifetimeCap]
+			p.logRequest(l, spec.logAs, spec.status, why)
+			writeRefusal(bw, req, refLifetimeCap, msg, s)
+			return false
+		}
+	}
+	// A route whose body may place a phone call over SIP takes only another
+	// transport, whatever the credential (internal/sipcall).
+	if r, ok := sipcall.Lookup(req.Method, u); ok {
+		if msg, why := sipCallMessage(req, r, body); msg != "" {
+			spec := refusals[refSIPCall]
+			p.logRequest(l, spec.logAs, spec.status, why)
+			writeRefusal(bw, req, refSIPCall, msg, s)
+			return false
+		}
+	}
+	// E2B sandbox creation refuses workload identity (iam), egress credential
+	// transforms (network.rules) and upstream SOCKS5 proxies
+	// (network.egressProxy), whatever the credential (internal/e2b).
+	if r, ok := e2b.LookupCreate(req.Method, u); ok {
+		if msg, why := e2bCreateMessage(req, r, body); msg != "" {
+			spec := refusals[refE2BSandboxCreate]
+			p.logRequest(l, spec.logAs, spec.status, why)
+			writeRefusal(bw, req, refE2BSandboxCreate, msg, s)
+			return false
+		}
+	}
+	keep := !req.Close && req.ProtoAtLeast(1, 1)
+	upCtx := ctx
+	ctx = s.watch.start(ctx)
+	if effectiveGate != "" {
+		// The gate spends no approval on a call that was cancelled.
+		gateCtx, cancelGate := p.stopContext(ctx, s.window.closed)
+		d, err := p.gate.Authorize(gateCtx, gate.Request{
+			RequestID: newRequestID(), Gate: effectiveGate, AgentID: tok.CanonicalAgentID(), InstanceID: s.instanceID, DisplayHint: s.displayHint, AgentAddr: s.agentAddr(), CredentialIDs: ids,
+			CredentialStamps: stamps, Method: req.Method, URL: urlStr, Headers: fwd, Body: body, BodyStreamed: streamed, SigV4: s.aws, AskRule: askRule,
+		})
+		cancelGate()
+		// D120: an allow that arrives for a client that left is never forwarded.
+		if clientGone(ctx) {
+			p.logRequest(l, "abandoned", 0, errClientGone.Error())
+			return false
+		}
+		if streamed {
+			// The body is read from here on, which the watch's peek would
+			// race; stopping it cancels ctx, so the upstream request takes
+			// the connection's own.
+			s.watch.stop()
+			ctx = upCtx
+		}
+		if err != nil {
+			if p.isStopping() {
+				if streamed {
+					p.drainUnasked(req)
+				}
+				return p.reject(bw, req, s, refRestarting, "", &l)
+			}
+			if _, ended := p.verifiedToken(s); ended != nil {
+				if streamed {
+					p.drainUnasked(req)
+				}
+				return p.rejectFault(bw, req, s, p.tokenFault(req, ended), &l)
+			}
+			return p.reject(bw, req, s, refGateUnavailable, err.Error(), &l)
+		}
+		if !d.Allow {
+			p.logRequest(l, "deny", d.Status, "gate denied")
+			if streamed {
+				// The client may be sending the body it was not asked to hold:
+				// read it into nothing, as readBody does for a refusal, and
+				// close, so it reads the deny.
+				p.drainUnasked(req)
+				keep = false
+			}
+			return writeSimple(bw, req, d.Status, d.ContentType, d.Body, !keep) == nil && keep
+		}
+		i := slices.IndexFunc(candidates, func(c store.Credential) bool { return c.ID == d.CredentialID })
+		if i < 0 {
+			// Authorize returns an allow only for a candidate; this guards the attach.
+			return p.reject(bw, req, s, refGateUnavailable, "the gate chose a credential that is not a candidate", &l)
+		}
+		cred = candidates[i]
+		l.credential = cred.ID
+	} else if len(candidates) != 1 {
+		return p.reject(bw, req, s, refSeveralCredentials, "several candidates and no gate", &l)
+	}
+	if p.isStopping() {
+		if streamed {
+			p.drainUnasked(req)
+		}
+		return p.reject(bw, req, s, refRestarting, "", &l)
+	}
+	check := func() *fault { return p.attachFault(s, req, cred, encodedSlash) }
+	if f := check(); f != nil {
+		if streamed {
+			p.drainUnasked(req)
+		}
+		return p.rejectFault(bw, req, s, *f, &l)
+	}
+	inj := injections[cred.ID]
+	secret, err := p.cfg.Vault.OpenSecret(cred)
+	defer clear(secret)
+	if err != nil {
+		kind := refCredentialUnavailable
+		if errors.Is(err, ErrVaultLocked) {
+			kind = p.lockedRefusal()
+		}
+		return p.reject(bw, req, s, kind, "", &l)
+	}
+	outCtx, ended, cancel := checkAtSend(ctx, check)
+	defer cancel()
+	var upBody io.Reader = bytes.NewReader(body)
+	var stream *streamedBody
+	if streamed && req.ContentLength != 0 {
+		stream = newStreamedBody(req.Body)
+		stream.check, stream.every, stream.ended = check, p.streamRecheck, ended
+		upBody = stream
+	}
+	out, err := http.NewRequestWithContext(outCtx, req.Method, urlStr, upBody)
+	if err != nil || out.URL.RequestURI() != u.RequestURI() {
+		return p.reject(bw, req, s, refTargetNotExact, "", &l)
+	}
+	if streamed {
+		out.ContentLength = req.ContentLength
+		if req.ContentLength == 0 {
+			out.Body = http.NoBody
+		}
+		if req.Header.Get("Expect") != "" {
+			if _, err := bw.WriteString("HTTP/1.1 100 Continue\r\n\r\n"); err != nil || bw.Flush() != nil {
+				p.logRequest(l, "abandoned", 0, errClientGone.Error())
+				return false
+			}
+		}
+	}
+	out.Header = headerFrom(fwd)
+	attach, rootSecrets := secret, [][]byte(nil)
+	if inj.Scheme == store.SchemeGoogleOAuth {
+		token, secrets, kind := p.googleToken(ctx, cred, secret)
+		if token == nil {
+			return p.reject(bw, req, s, kind, "", &l)
+		}
+		defer clear(token)
+		attach, rootSecrets = token, secrets
+	}
+	signature, err := Inject(out, inj, attach, p.cfg.Now())
+	if err != nil {
+		return p.reject(bw, req, s, refInjectionFailed, err.Error(), &l)
+	}
+	forms := longestFirst(append(WireForms(inj, attach, signature), rootSecrets...))
+	defer clearAll(forms)
+	client := p.upstream
+	if s.aws != nil && s.aws.IsS3() {
+		client = p.s3Upstream
+	}
+	resp, err := client.Do(out)
+	if clientGone(ctx) {
+		if err == nil {
+			resp.Body.Close()
+		}
+		p.logRequest(l, "abandoned", 0, errClientGone.Error())
+		return false
+	}
+	if err != nil {
+		if f := ended.Load(); f != nil {
+			clear(secret)
+			clearAll(forms)
+			p.rejectFault(bw, req, s, *f, &l)
+			// The client reads the refusal while it still sends.
+			if stream != nil && f.kind != refBodyStalled && bw.Flush() == nil && stream.released(streamBodyCloseWait) {
+				p.drain(req)
+			}
+			return false
+		}
+		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err, forms...), &l)
+	}
+	defer resp.Body.Close()
+	p.RecordUpstream(cred.ID, cred.Stamp(), resp.StatusCode)
+	// The mint guard (docs/design/aws-proxy.md §8): no byte of an IAM, STS or
+	// SSM answer that carries a new credential leaves, whatever the gate
+	// decided. 403, since the SDK retries a 5xx, and a retry would mint again.
+	// It reads only whole answers: a slice can hold a credential's value
+	// without the marker before it (C64).
+	guarded := s.aws != nil && s.aws.MintGuarded() || s.gcp != nil && s.gcp.MintGuarded(u.Path)
+	if guarded && (resp.StatusCode == http.StatusPartialContent || len(resp.Header.Values("Content-Range")) > 0) {
+		return p.reject(bw, req, s, refMintGuardPartial, "partial answer, upstream status "+strconv.Itoa(resp.StatusCode), &l)
+	}
+	// An object read's encoded answer is the stored object: AWS never writes
+	// the credential into it, and a redaction would corrupt the object and its
+	// checksum (C63).
+	if s.aws != nil && sigv4.ObjectRead(req.Method, u) && resp.StatusCode < 300 && undecodedEncoding(req, resp) {
+		p.logRequest(l, "allow", resp.StatusCode, "")
+		return writeObject(bw, req, resp, forms...) == nil && keep
+	}
+	if undecodedEncoding(req, resp) {
+		return p.reject(bw, req, s, refUpstreamEncoding, "", &l)
+	}
+	if guarded {
+		data, err := io.ReadAll(io.LimitReader(resp.Body, MintGuardMaxBytes+1))
+		if err != nil {
+			return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err, forms...), &l)
+		}
+		if len(data) > MintGuardMaxBytes {
+			return p.reject(bw, req, s, refMintGuardTooLarge, "", &l)
+		}
+		m := ""
+		if s.aws != nil {
+			m = sigv4.MintMarker(data)
+		} else {
+			m = s.gcp.MintMarker(u.Path, data)
+		}
+		if m != "" {
+			clear(data)
+			return p.reject(bw, req, s, refMintGuard, "marker "+m, &l)
+		}
+		resp.Body = io.NopCloser(bytes.NewReader(data))
+	}
+	if perms, ok := githubMissingPermission(req, cred, resp); ok {
+		msg := refGitHubTokenPermission.messageWith(req, "{credential}", cred.ID, "{permissions}", perms)
+		spec := refusals[refGitHubTokenPermission]
+		p.logRequest(l, spec.logAs, spec.status, "github token missing permission")
+		writeRefusal(bw, req, refGitHubTokenPermission, msg, s)
+		return false
+	}
+	p.logRequest(l, "allow", resp.StatusCode, "")
+	if writeUpstream(bw, req, resp, forms...) != nil || !keep || p.isStopping() {
+		return false
+	}
+	// A streamed body the transport has not closed after reading to its end
+	// may still be in use or leave unread bytes on the connection.
+	if stream != nil {
+		if bw.Flush() != nil {
+			return false
+		}
+		return stream.done(streamBodyCloseWait)
+	}
+	return true
+}
+
+// drainUnasked reads into nothing the body of a stream route request the
+// gate refused, at most MaxBodyBytes, unless the client waits for 100
+// Continue and so sends none: a client still sending reads the refusal
+// instead of a reset connection.
+func (p *Proxy) drainUnasked(req *http.Request) {
+	if req.Header.Get("Expect") == "" {
+		p.drain(req)
+	}
+}
+
+// drain reads req's body into nothing, up to MaxBodyBytes of it and for
+// about bodyIdle.
+func (p *Proxy) drain(req *http.Request) {
+	end, buf := time.Now().Add(p.bodyIdle), make([]byte, 32<<10)
+	for left := p.cfg.MaxBodyBytes; left > 0 && time.Now().Before(end); {
+		n, err := req.Body.Read(buf)
+		if err != nil {
+			return
+		}
+		left -= int64(n)
+	}
+}
+
+// streamedBody is a stream route request's body as the upstream request
+// reads it. Close leaves the client connection open so the next request can
+// read on after it, and signals that the transport has stopped reading.
+type streamedBody struct {
+	r io.Reader
+	// check, when set, is run at the first Read, then every every, and at the
+	// body's end: the request ends with the fault it returns, kept in ended,
+	// and upstream never gets the body's end.
+	check   func() *fault
+	every   time.Duration
+	checked time.Time
+	ended   *atomic.Pointer[fault]
+
+	eof    atomic.Bool
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newStreamedBody(r io.Reader) *streamedBody {
+	return &streamedBody{r: r, closed: make(chan struct{})}
+}
+
+func (b *streamedBody) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		b.ended.Store(&fault{kind: refBodyStalled, msg: refBodyStalled.message(nil)})
+	}
+	if b.check != nil && (time.Since(b.checked) >= b.every || errors.Is(err, io.EOF)) {
+		if f := b.check(); f != nil {
+			b.ended.Store(f)
+			return 0, errEnded
+		}
+		b.checked = time.Now()
+	}
+	if errors.Is(err, io.EOF) {
+		b.eof.Store(true)
+	}
+	return n, err
+}
+
+func (b *streamedBody) Close() error {
+	b.once.Do(func() { close(b.closed) })
+	return nil
+}
+
+// done waits up to wait for the transport to close the body, then reports
+// whether the body was read to its end.
+func (b *streamedBody) done(wait time.Duration) bool {
+	return b.released(wait) && b.eof.Load()
+}
+
+// released waits up to wait for the transport to close the body, and reports
+// whether it did.
+func (b *streamedBody) released(wait time.Duration) bool {
+	select {
+	case <-b.closed:
+		return true
+	default:
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-b.closed:
+		return true
+	case <-t.C:
+		return false
+	}
+}
+
+// MintGuardMaxBytes bounds the answer the mint guard buffers: the fetch
+// listener's bound, fetch.DefaultMaxResponseBytes, to which a test in
+// internal/fetch pins it, since that package imports this one.
+const MintGuardMaxBytes = 8 << 20
+
+// FitsHost reports whether c fits a host on the sigv4 host table (onTable) or
+// off it: on the table, c carries the gate aws and every injection of c is
+// sigv4; off it, c carries another gate or none.
+func FitsHost(c store.Credential, onTable bool) bool {
+	if !onTable {
+		return c.Gate != sigv4.Gate
+	}
+	return c.Gate == sigv4.Gate && len(c.Inject) > 0 &&
+		!slices.ContainsFunc(c.Inject, func(i store.Injection) bool { return i.Scheme != store.SchemeSigV4 })
+}
+
+// fitsGoogle reports whether c fits a host on the Google host table (onTable)
+// or off it: on the table, c carries the gate gcp and every injection of c is
+// google_oauth; off it, c carries another gate or none. Google's token host is
+// served before this check (serveGoogleToken).
+func fitsGoogle(c store.Credential, onTable bool) bool {
+	if !onTable {
+		return c.Gate != gcp.Gate
+	}
+	return c.Gate == gcp.Gate && len(c.Inject) > 0 &&
+		!slices.ContainsFunc(c.Inject, func(i store.Injection) bool { return i.Scheme != store.SchemeGoogleOAuth })
+}
+
+// googleToken returns the Google access token for cred, whose secret is its
+// Google root, and the root's secret members for the scrub; or nil and the
+// refusal (docs/design/google-cloud.md §2.2). The caller clears the token.
+func (p *Proxy) googleToken(ctx context.Context, cred store.Credential, secret []byte) ([]byte, [][]byte, refusal) {
+	root, err := gcp.ParseRoot(secret)
+	if err != nil {
+		return nil, nil, refCredentialUnavailable
+	}
+	token, err := p.google.Token(ctx, cred.ID+":"+cred.Stamp(), root)
+	switch {
+	case errors.Is(err, gcp.ErrRootRefused):
+		return nil, nil, refGoogleRootRefused
+	case errors.Is(err, gcp.ErrCleared):
+		return nil, nil, p.lockedRefusal()
+	case err != nil:
+		return nil, nil, refGoogleExchange
+	}
+	return token, root.Secrets(), 0
+}
+
+// serveGoogleToken answers a request on Google's token host itself and
+// forwards nothing: the refresh of one of the token's gcp placeholders gets
+// the token endpoint answer, anything else refGoogleToken
+// (docs/design/google-cloud.md §2.3).
+func (p *Proxy) serveGoogleToken(bw *bufio.Writer, req *http.Request, s *session, tok store.Token, l requestLog) bool {
+	candidates, kind, detail := p.match(tok, req, s.host, false, pickGoogleAll)
+	if candidates == nil {
+		return p.reject(bw, req, s, kind, detail, &l)
+	}
+	if req.Method != http.MethodPost || req.RequestURI != "/token" {
+		return p.reject(bw, req, s, refGoogleToken, "", &l)
+	}
+	body, held, kind, err := p.readBody(bw, req)
+	if err != nil {
+		return p.reject(bw, req, s, kind, "", &l)
+	}
+	defer p.bodies.give(held)
+	// C7's one parse of a body bound upstream: the refresh token is compared
+	// and never logged, and the body is zeroed. A real refresh token, from
+	// an ADC file left on the machine, lives on in Go strings until the
+	// collector takes them.
+	placeholder, ok := gcp.RefreshPlaceholder(req.Header, body)
+	clear(body)
+	if !ok {
+		return p.reject(bw, req, s, refGoogleToken, "", &l)
+	}
+	i := slices.IndexFunc(candidates, func(c store.Credential) bool {
+		return c.Gate == gcp.Gate && c.Placeholder != "" && c.Placeholder == placeholder
+	})
+	if i < 0 {
+		return p.reject(bw, req, s, refGoogleRealRefresh, "", &l)
+	}
+	if !p.cfg.Vault.Unlocked() {
+		return p.reject(bw, req, s, p.lockedRefusal(), "", &l)
+	}
+	l.credential = candidates[i].ID
+	p.logRequest(l, "allow", http.StatusOK, "token endpoint answer")
+	keep := !req.Close && req.ProtoAtLeast(1, 1)
+	return writeSimple(bw, req, http.StatusOK, "application/json", gcp.TokenAnswer(placeholder), !keep) == nil && keep
+}
+
+// forwardUncredentialed sends a request upstream with no credential and no
+// gate call, with the forwarded headers plus extra, as a blind tunnel would
+// carry it: a pass route, which what the client holds authorizes, and on a
+// host of the Google host table a request with no Authorization
+// (docs/design/google-cloud.md §3), whose session is terminated only for a
+// token that may use a gcp credential on the host (newSession).
+func (p *Proxy) forwardUncredentialed(ctx context.Context, bw *bufio.Writer, req *http.Request, s *session, l requestLog, extra []string, why string) bool {
+	fwd, err := forwarded(req.Header, headerSet{names: extra})
+	if err != nil {
+		return p.reject(bw, req, s, headerRefusal(err), "", &l)
+	}
+	return p.forwardBare(ctx, bw, req, s, l, headerFrom(fwd), why)
+}
+
+// carriesOwnLogin reports whether h carries a login of the agent machine's
+// own on host, where scro gates nothing: credentials name host and none
+// carries a gate or ask rules, and of the values h carries in Authorization
+// and in each header a preset or a credential on host injects into, one is
+// set and none is a placeholder (isPlaceholder).
+func (p *Proxy) carriesOwnLogin(h http.Header, host string) bool {
+	creds := p.namingHost(host)
+	if len(creds) == 0 || slices.ContainsFunc(creds, gatesRequests) {
+		return false
+	}
+	names := append([]string{"Authorization"}, presetKeyHeaders[host]...)
+	for _, c := range creds {
+		if inj, err := InjectionFor(c, host); err == nil && inj.Scheme == store.SchemeHeader {
+			names = append(names, inj.Name)
+		}
+	}
+	own := false
+	for _, name := range names {
+		for _, v := range h.Values(name) {
+			if strings.EqualFold(name, "Authorization") {
+				v = authorizationValue(v)
+			}
+			if p.isPlaceholder(v) {
+				return false
+			}
+			own = own || v != ""
+		}
+	}
+	return own
+}
+
+// placeholderWord matches "scro", or "cram" in a placeholder made before the
+// rename, as a word: with no letter or digit beside it, as in "token=scro".
+// Every placeholder the vault page builds and every preset's holds one. A
+// random token holds "scro" or "cram" somewhere about once in 90,000 (an
+// estimate for 100 base64url characters), and as a word about a thousand
+// times less often.
+var placeholderWord = regexp.MustCompile(`(^|[^A-Za-z0-9])(scro|cram)($|[^A-Za-z0-9])`)
+
+// isPlaceholder reports whether v stands for a credential: it holds
+// placeholderWord, which a stale placeholder or one of another host's
+// credential does too, or it is a stored credential's placeholder. It does not
+// go by store.ValidatePlaceholder's shape, which a real token whose random
+// part holds "scro" passes. A placeholder is compared and never logged.
+func (p *Proxy) isPlaceholder(v string) bool {
+	if placeholderWord.MatchString(v) {
+		return true
+	}
+	return v != "" && slices.ContainsFunc(p.cfg.Credentials.Credentials(), func(c store.Credential) bool { return c.Placeholder == v })
+}
+
+// presetKeyHeaders maps each host a preset injects a header into to the
+// names of those headers, where a client of the service sends a key of its
+// own too, such as x-api-key on api.anthropic.com.
+var presetKeyHeaders = func() map[string][]string {
+	out := map[string][]string{}
+	for _, pr := range presets.All() {
+		for _, inj := range pr.Inject {
+			if h, err := allowlist.CanonicalHost(inj.Host); err == nil && inj.Scheme == store.SchemeHeader {
+				out[h] = append(out[h], inj.Name)
+			}
+		}
+	}
+	return out
+}()
+
+// authorizationValue is the secret an Authorization value carries: the
+// password of Basic, what follows any other scheme word, or the whole value.
+func authorizationValue(v string) string {
+	word, rest, ok := strings.Cut(v, " ")
+	if !ok {
+		return v
+	}
+	rest = strings.TrimLeft(rest, " ")
+	if !strings.EqualFold(word, "Basic") {
+		return rest
+	}
+	pair, err := base64.StdEncoding.DecodeString(rest)
+	if err != nil {
+		return rest
+	}
+	_, password, _ := strings.Cut(string(pair), ":")
+	return password
+}
+
+// serveOwnLogin sends a request that carries the agent machine's own login
+// upstream with every header the client sent but those for this hop, and no
+// credential and no gate call, as a blind tunnel would carry it. The token is
+// checked as a CONNECT checks it, so the vault may be locked.
+func (p *Proxy) serveOwnLogin(ctx context.Context, bw *bufio.Writer, req *http.Request, s *session, l requestLog) bool {
+	tok, err := p.sessionToken(s, false)
+	if expired, ok := errors.AsType[tokenExpiredError](err); ok {
+		return p.rejectWith(bw, req, s, refTokenExpired, expiredMessage(expired.at), "", &l)
+	}
+	if err != nil {
+		return p.reject(bw, req, s, refTokenInvalid, err.Error(), &l)
+	}
+	l.agent = tok.CanonicalAgentID()
+	h := req.Header.Clone()
+	for _, name := range connectionTokens(h.Values("Connection")) {
+		h.Del(name)
+	}
+	// Accept-Encoding goes too: the transport asks for gzip and decodes it,
+	// so no answer arrives encoded (D84). readBody answered Expect.
+	for _, name := range []string{"Connection", "Keep-Alive", "Proxy-Authorization", "Proxy-Authenticate", "Proxy-Connection",
+		"Te", "Trailer", "Transfer-Encoding", "Upgrade", "Expect", "Accept-Encoding"} {
+		h.Del(name)
+	}
+	if _, ok := h["User-Agent"]; !ok {
+		h["User-Agent"] = []string{""}
+	}
+	return p.forwardBare(ctx, bw, req, s, l, h, "own login")
+}
+
+// forwardBare sends req upstream with header and no credential, reading its
+// body inside the body budget, and relays the answer.
+func (p *Proxy) forwardBare(ctx context.Context, bw *bufio.Writer, req *http.Request, s *session, l requestLog, header http.Header, why string) bool {
+	urlStr := "https://" + s.urlHost + req.RequestURI
+	u, err := exactURL("https", s.urlHost, req.RequestURI)
+	if err != nil {
+		return p.reject(bw, req, s, refTargetNotExact, "", &l)
+	}
+	body, held, kind, err := p.readBody(bw, req)
+	if err != nil {
+		return p.reject(bw, req, s, kind, "", &l)
+	}
+	defer p.bodies.give(held)
+	keep := !req.Close && req.ProtoAtLeast(1, 1)
+	ctx = s.watch.start(ctx)
+	if p.isStopping() {
+		return p.reject(bw, req, s, refRestarting, "", &l)
+	}
+	out, err := http.NewRequestWithContext(ctx, req.Method, urlStr, bytes.NewReader(body))
+	if err != nil || out.URL.RequestURI() != u.RequestURI() {
+		return p.reject(bw, req, s, refTargetNotExact, "", &l)
+	}
+	out.Header = header
+	resp, err := p.upstream.Do(out)
+	if clientGone(ctx) {
+		if err == nil {
+			resp.Body.Close()
+		}
+		p.logRequest(l, "abandoned", 0, errClientGone.Error())
+		return false
+	}
+	if err != nil {
+		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err), &l)
+	}
+	defer resp.Body.Close()
+	if undecodedEncoding(req, resp) {
+		return p.reject(bw, req, s, refUpstreamEncoding, "", &l)
+	}
+	p.logRequest(l, "allow", resp.StatusCode, why)
+	return writeUpstream(bw, req, resp) == nil && keep && !p.isStopping()
+}
+
+// undecodedEncoding reports whether resp would relay a body that still carries
+// a Content-Encoding: the transport decodes only the gzip it asked for, asks
+// for none on a Range request, and on the S3 rows decodes nothing, so the
+// scrub would see encoded bytes (D84).
+func undecodedEncoding(req *http.Request, resp *http.Response) bool {
+	return len(resp.Header.Values("Content-Encoding")) > 0 && req.Method != http.MethodHead && bodyAllowed(resp.StatusCode)
+}
+
+// serveAgent forwards a /v1/agent/ request to the gate process with a signed
+// agent id (docs/ARCHITECTURE.md "Agent identity").
+func (p *Proxy) serveAgent(ctx context.Context, bw *bufio.Writer, req *http.Request, s *session, tok store.Token, l requestLog) bool {
+	prefix := allowlist.Rule{Host: s.host, Methods: []string{"*"}, Path: "/v1/agent/**"}
+	if !strings.HasPrefix(req.RequestURI, "/v1/agent/") ||
+		!allowlist.Match(matchRequest(req, s.host, false), []allowlist.Rule{prefix}, nil).Allowed {
+		return p.reject(bw, req, s, refAgentPath, "", &l)
+	}
+	fwd, err := forwarded(req.Header, headerSet{})
+	if err != nil {
+		return p.reject(bw, req, s, headerRefusal(err), "", &l)
+	}
+	base := p.cfg.GateProcess.URL
+	target := base.Path + req.RequestURI
+	u, err := exactURL(base.Scheme, base.Host, target)
+	if err != nil {
+		return p.reject(bw, req, s, refTargetNotExact, "", &l)
+	}
+	body, held, kind, err := p.readBody(bw, req)
+	if err != nil {
+		return p.reject(bw, req, s, kind, "", &l)
+	}
+	defer p.bodies.give(held)
+	// The token may have ended while the body arrived.
+	if tok, err = p.verifiedToken(s); err != nil {
+		return p.refuseToken(bw, req, s, err, l)
+	}
+	keep := !req.Close && req.ProtoAtLeast(1, 1)
+	ctx = s.watch.start(ctx)
+	gateCtx, cancelGate := p.stopContext(ctx, nil)
+	// Do returns with the headers. Keep the Gate request alive through the body relay.
+	defer cancelGate()
+	out, err := http.NewRequestWithContext(gateCtx, req.Method, u.String(), bytes.NewReader(body))
+	if err != nil || out.URL.RequestURI() != target {
+		return p.reject(bw, req, s, refTargetNotExact, "", &l)
+	}
+	out.Header = headerFrom(fwd)
+	ts := strconv.FormatInt(p.cfg.Now().Unix(), 10)
+	secret := p.cfg.GateProcess.SeamSecret.Reveal()
+	agentAddr := s.agentAddr()
+	agentCreds := AgentCredentials(tok, p.cfg.Credentials.Credentials())
+	agentID := tok.CanonicalAgentID()
+	out.Header.Set("X-Scro-Agent-Id", agentID)
+	out.Header.Set("X-Scro-Agent-Addr", agentAddr)
+	out.Header.Set("X-Scro-Agent-Credentials", agentCreds)
+	if s.instanceID != "" {
+		out.Header.Set("X-Scro-Instance-Id", s.instanceID)
+	}
+	out.Header.Set("X-Scro-Timestamp", ts)
+	out.Header.Set("X-Scro-Signature", AgentSignature(secret, agentID, s.instanceID, agentAddr, agentCreds, ts, req.Method, target, body))
+	resp, err := p.agentHTTP.Do(out)
+	if clientGone(ctx) {
+		if err == nil {
+			resp.Body.Close()
+		}
+		p.logRequest(l, "abandoned", 0, errClientGone.Error())
+		return false
+	}
+	if err != nil {
+		if p.isStopping() {
+			return p.reject(bw, req, s, refRestarting, "", &l)
+		}
+		return p.reject(bw, req, s, refAgentUnavailable, upstreamError(err, []byte(secret)), &l)
+	}
+	defer resp.Body.Close()
+	if undecodedEncoding(req, resp) {
+		return p.reject(bw, req, s, refAgentEncoding, "", &l)
+	}
+	p.logRequest(l, "agent", resp.StatusCode, "")
+	return writeUpstream(bw, req, resp, []byte(secret)) == nil && keep
+}
