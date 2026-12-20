@@ -113,6 +113,13 @@ type Config struct {
 	Blocks Blocks
 	// TLS makes the proxy listener speak TLS with a proxy CA leaf (D12).
 	TLS bool
+	// RequireProxyProtocolV2 requires every incoming TCP connection on the
+	// proxy listener to arrive from TrustedRouters and begin with a valid
+	// PROXY protocol v2 header. Off by default.
+	RequireProxyProtocolV2 bool
+	// TrustedRouters are the router peer IPs/CIDRs permitted to send PROXY
+	// protocol v2 headers when RequireProxyProtocolV2 is true.
+	TrustedRouters []netip.Prefix
 	// GateProcess is the gate process every gate runs in; nil means none, and
 	// a request that would use a credential with a gate is refused.
 	GateProcess *config.GateProcess
@@ -318,6 +325,9 @@ func New(cfg Config) (*Proxy, error) {
 	if cfg.GateTimeout <= 0 {
 		return nil, errors.New("proxy: GateTimeout must be positive")
 	}
+	if err := config.ValidateTrustedRouters(cfg.RequireProxyProtocolV2, cfg.TrustedRouters); err != nil {
+		return nil, err
+	}
 	closeCtx, closeCancel := context.WithCancel(context.Background())
 	p := &Proxy{
 		cfg:            cfg,
@@ -387,9 +397,18 @@ func New(cfg Config) (*Proxy, error) {
 	return p, nil
 }
 
-// Serve accepts CONNECT requests on l until Close. With Config.TLS the
-// listener speaks TLS with a proxy CA leaf.
+// Serve accepts CONNECT requests on l until Close. With
+// Config.RequireProxyProtocolV2 it enforces trusted router peers and
+// mandatory PROXY protocol v2 headers before TLS or HTTP handling. With
+// Config.TLS the listener speaks TLS with a proxy CA leaf.
 func (p *Proxy) Serve(l net.Listener) error {
+	if p.cfg.RequireProxyProtocolV2 {
+		ppL, err := newProxyProtoListener(l, p.cfg.TrustedRouters, proxyV2ReadTimeout, p.log)
+		if err != nil {
+			return err
+		}
+		l = ppL
+	}
 	if p.cfg.TLS {
 		l = tls.NewListener(l, &tls.Config{
 			GetCertificate: p.cfg.CA.GetCertificate,

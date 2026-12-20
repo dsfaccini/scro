@@ -71,6 +71,13 @@ type Config struct {
 	AdminPlaintextPrivateNetwork bool
 	// ProxyTLS makes the proxy listener speak TLS with a proxy CA certificate.
 	ProxyTLS bool
+	// RequireProxyProtocolV2 requires every incoming TCP connection on the
+	// proxy listener to arrive from TrustedRouters and begin with a valid
+	// PROXY protocol v2 header. Off by default.
+	RequireProxyProtocolV2 bool
+	// TrustedRouters are the router peer IPs/CIDRs permitted to send PROXY
+	// protocol v2 headers when RequireProxyProtocolV2 is true.
+	TrustedRouters []netip.Prefix
 	// ProxyHosts are the proxy hosts, the names agent machines give the proxy
 	// listener in HTTPS_PROXY, which its leaf for a client without SNI names:
 	// SCRO_PROXY_PROXY_HOSTS, else the vault origin's host. Nil with
@@ -215,8 +222,12 @@ func (c Config) String() string {
 	if c.VaultTrustedProxy.IsValid() {
 		trusted = c.VaultTrustedProxy.String()
 	}
-	fmt.Fprintf(&b, "data_dir=%s proxy_addr=%s vault_addr=%s fetch_addr=%s vault_tls=%t vault_plaintext_private_network=%t proxy_tls=%t proxy_hosts=%s self_addrs=%s vault_origin=%s rp_id=%s ui_origin=%s vault_trusted_proxy=%s gate_timeout=%s max_window=%s max_token_ttl=%s token_set_credentials=%t passkey_offers=%t",
-		c.DataDir, c.ProxyAddr, c.AdminAddr, c.FetchAddr, c.AdminTLSCert != "", c.AdminPlaintextPrivateNetwork, c.ProxyTLS, strings.Join(c.ProxyHosts, ","), strings.Join(self, ","), c.AdminOrigin, c.RPID, c.UIOrigin, trusted, c.GateTimeout, c.MaxWindow, c.MaxTokenTTL, c.TokenSetCredentials, c.PasskeyOffers)
+	routers := make([]string, len(c.TrustedRouters))
+	for i, p := range c.TrustedRouters {
+		routers[i] = p.String()
+	}
+	fmt.Fprintf(&b, "data_dir=%s proxy_addr=%s vault_addr=%s fetch_addr=%s vault_tls=%t vault_plaintext_private_network=%t proxy_tls=%t require_proxy_protocol_v2=%t trusted_routers=%s proxy_hosts=%s self_addrs=%s vault_origin=%s rp_id=%s ui_origin=%s vault_trusted_proxy=%s gate_timeout=%s max_window=%s max_token_ttl=%s token_set_credentials=%t passkey_offers=%t",
+		c.DataDir, c.ProxyAddr, c.AdminAddr, c.FetchAddr, c.AdminTLSCert != "", c.AdminPlaintextPrivateNetwork, c.ProxyTLS, c.RequireProxyProtocolV2, strings.Join(routers, ","), strings.Join(c.ProxyHosts, ","), strings.Join(self, ","), c.AdminOrigin, c.RPID, c.UIOrigin, trusted, c.GateTimeout, c.MaxWindow, c.MaxTokenTTL, c.TokenSetCredentials, c.PasskeyOffers)
 	if p := c.GateProcess; p != nil {
 		fmt.Fprintf(&b, " gate_process={url=%s seam_secret=%s agent_host=%s}", p.URL, p.SeamSecret, p.AgentHost)
 	} else {
@@ -349,6 +360,22 @@ func Parse(environ []string) (Config, error) {
 	}
 	if c.ProxyTLS, err = strconv.ParseBool(get("SCRO_PROXY_PROXY_TLS", "true")); err != nil {
 		fail("SCRO_PROXY_PROXY_TLS", errors.New("must be true or false"))
+	}
+	rawRouters, hasRouters := lookup("SCRO_PROXY_TRUSTED_ROUTERS")
+	switch get("SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2", "off") {
+	case "on":
+		c.RequireProxyProtocolV2 = true
+		if !hasRouters {
+			fail("SCRO_PROXY_TRUSTED_ROUTERS", errors.New("must be set when SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on"))
+		} else if c.TrustedRouters, err = parseTrustedRouters(rawRouters); err != nil {
+			fail("SCRO_PROXY_TRUSTED_ROUTERS", err)
+		}
+	case "off":
+		if hasRouters {
+			fail("SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2", errors.New("must be on when SCRO_PROXY_TRUSTED_ROUTERS is set"))
+		}
+	default:
+		fail("SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2", errors.New("must be on or off"))
 	}
 	if c.SelfAddrs, err = parseSelfAddrs(get("SCRO_PROXY_SELF_ADDRS", "")); err != nil {
 		fail("SCRO_PROXY_SELF_ADDRS", err)
@@ -544,6 +571,75 @@ func HostName(h string) bool {
 		}
 	}
 	return true
+}
+
+// parseTrustedRouters reads SCRO_PROXY_TRUSTED_ROUTERS: a non-empty
+// comma-separated list of exact router IP addresses or CIDR prefixes, refusing
+// wildcard (0.0.0.0/0, ::/0), unspecified, multicast, mapped IPv4, zoned, or
+// non-canonical prefixes.
+func parseTrustedRouters(v string) ([]netip.Prefix, error) {
+	if v == "" {
+		return nil, errors.New("must be one or more router IP addresses or CIDR prefixes, comma-separated")
+	}
+	var out []netip.Prefix
+	for i, item := range strings.Split(v, ",") {
+		p, err := netip.ParsePrefix(item)
+		if err != nil {
+			a, aerr := netip.ParseAddr(item)
+			if aerr != nil || a.Zone() != "" {
+				return nil, fmt.Errorf("item %d must be an IP address or a CIDR prefix such as 10.0.0.10 or 10.0.0.0/30", i)
+			}
+			p = netip.PrefixFrom(a, a.BitLen())
+		}
+		if err := validateTrustedRouterPrefix(p, i); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// ValidateTrustedRouters checks that when PROXY protocol v2 is required,
+// routers is non-empty and contains no wildcard, unspecified, multicast,
+// mapped IPv4, zoned, or non-canonical prefixes.
+func ValidateTrustedRouters(require bool, routers []netip.Prefix) error {
+	if !require {
+		if len(routers) > 0 {
+			return errors.New("SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2: must be on when SCRO_PROXY_TRUSTED_ROUTERS is set")
+		}
+		return nil
+	}
+	if len(routers) == 0 {
+		return errors.New("SCRO_PROXY_TRUSTED_ROUTERS: must be set when SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on")
+	}
+	for i, p := range routers {
+		if err := validateTrustedRouterPrefix(p, i); err != nil {
+			return fmt.Errorf("SCRO_PROXY_TRUSTED_ROUTERS: %w", err)
+		}
+	}
+	return nil
+}
+
+func validateTrustedRouterPrefix(p netip.Prefix, i int) error {
+	if !p.IsValid() || p.Addr().Zone() != "" {
+		return fmt.Errorf("item %d must be a valid IP address or CIDR prefix without a zone", i)
+	}
+	if p.Addr().Is4In6() {
+		return fmt.Errorf("item %d must write an IPv4 address as IPv4", i)
+	}
+	if p != p.Masked() {
+		return fmt.Errorf("item %d has bits set past its prefix length", i)
+	}
+	if p.Bits() == 0 {
+		return fmt.Errorf("item %d must not be a wildcard prefix (0.0.0.0/0 or ::/0)", i)
+	}
+	if p.Addr().IsUnspecified() {
+		return fmt.Errorf("item %d must not be an unspecified address or prefix", i)
+	}
+	if p.Addr().IsMulticast() {
+		return fmt.Errorf("item %d must not be a multicast address or prefix", i)
+	}
+	return nil
 }
 
 // CheckAdminTransport returns an error when the vault listener would serve
