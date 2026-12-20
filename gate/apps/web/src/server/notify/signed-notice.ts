@@ -441,21 +441,139 @@ export interface SignedAlertPlaintext {
   readonly waiting?: PushWaiting | undefined
 }
 
+export const SettlementDecisionState = Schema.Literals(["approved", "denied", "settled_grant", "settled_policy"])
+export type SettlementDecisionState = typeof SettlementDecisionState.Type
+
+export interface SettlementDecisionFact {
+  readonly approval_id: string
+  readonly state: SettlementDecisionState
+  readonly decided_at_ms: string
+}
+
+export interface SignedSettlementPlaintext {
+  readonly purpose: "settlement"
+  readonly decisions: ReadonlyArray<SettlementDecisionFact>
+}
+
+export const maxSettlementDecisionsPerFrame = 24
+export const noticeMaxPlaintextBytes = noticeMaxHpkeBytes - 97 - 16 // 2,449 bytes
+
+const SettlementDecisionFactSchema = Schema.Struct({
+  approval_id: Schema.String.check(Schema.isPattern(approvalIdPattern)),
+  state: SettlementDecisionState,
+  decided_at_ms: Schema.String.check(Schema.makeFilter((v: string) => (isDPlus(v) ? undefined : "expected D+ integer string"))),
+})
+
+export const SignedAlertPlaintextSchema = Schema.Struct({
+  purpose: Schema.Literal("alert"),
+  title: Schema.String,
+  body: Schema.String,
+  url: Schema.String,
+  waits: Schema.Array(Schema.String),
+  waiting: Schema.optionalKey(
+    Schema.Struct({
+      count: Schema.Number,
+      ids: Schema.Array(Schema.String),
+      unread: Schema.Array(Schema.String),
+      partial: Schema.Boolean,
+    }),
+  ),
+})
+
+export const SignedSettlementPlaintextSchema = Schema.Struct({
+  purpose: Schema.Literal("settlement"),
+  decisions: Schema.Array(SettlementDecisionFactSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(maxSettlementDecisionsPerFrame),
+    Schema.makeFilter((list: ReadonlyArray<{ readonly approval_id: string }>) =>
+      new Set(list.map((d) => d.approval_id)).size === list.length ? undefined : "duplicate approval_id",
+    ),
+  ),
+})
+
+/** Parses a strict signed-alert plaintext JSON (rejects settlement or unknown purposes). */
+export const parseSignedAlertPlaintext = (plaintextJson: string): typeof SignedAlertPlaintextSchema.Type | undefined => {
+  try {
+    const parsed: unknown = JSON.parse(plaintextJson)
+    const result = Schema.decodeUnknownSync(SignedAlertPlaintextSchema, { onExcessProperty: "error" })(parsed)
+    return result
+  } catch {
+    return undefined
+  }
+}
+
+/** Parses a strict signed-settlement plaintext JSON (rejects alert or unknown purposes, bad IDs, duplicates). */
+export const parseSignedSettlementPlaintext = (
+  plaintextJson: string,
+): SignedSettlementPlaintext | undefined => {
+  try {
+    const parsed: unknown = JSON.parse(plaintextJson)
+    return Schema.decodeUnknownSync(SignedSettlementPlaintextSchema, { onExcessProperty: "error" })(parsed)
+  } catch {
+    return undefined
+  }
+}
+
 /**
- * Serializes a signed-alert plaintext JSON within the HPKE byte budget.
+ * Serializes a canonical signed-alert plaintext JSON within the HPKE byte budget.
  * Accounts for the 238-byte frame overhead + 97-byte P-384 enc + 16-byte tag.
  * Drops waiting IDs and sets `partial: true` when over budget.
  */
 export const buildAlertPlaintextJson = (payload: SignedAlertPlaintext): string | undefined => {
-  const maxPlaintext = noticeMaxHpkeBytes - 97 - 16 // 2,449 bytes
   const whole = JSON.stringify(payload)
-  if (Buffer.byteLength(whole, "utf8") <= maxPlaintext) return whole
+  if (Buffer.byteLength(whole, "utf8") <= noticeMaxPlaintextBytes) return whole
   if (payload.waiting === undefined) return undefined
   const trimmed = JSON.stringify({
     ...payload,
     waiting: { ...payload.waiting, ids: [], partial: true },
   })
-  return Buffer.byteLength(trimmed, "utf8") <= maxPlaintext ? trimmed : undefined
+  return Buffer.byteLength(trimmed, "utf8") <= noticeMaxPlaintextBytes ? trimmed : undefined
+}
+
+/**
+ * Builds canonical, deduplicated, sorted settlement plaintext JSON fitting within
+ * the P-384 HPKE byte budget (`noticeMaxPlaintextBytes`) and `maxSettlementDecisionsPerFrame`.
+ * Returns the exact serialized JSON plus the subset of approval IDs included so
+ * any overflow stays queued for the next flush.
+ */
+export const buildSettlementPlaintextJson = (
+  facts: ReadonlyArray<SettlementDecisionFact>,
+): { readonly json: string; readonly includedIds: ReadonlyArray<string> } | undefined => {
+  const byId = new Map<string, SettlementDecisionFact>()
+  for (const fact of facts) {
+    if (!isApprovalId(fact.approval_id) || !isDPlus(fact.decided_at_ms)) continue
+    if (!byId.has(fact.approval_id)) byId.set(fact.approval_id, fact)
+  }
+  const sorted = [...byId.values()].toSorted((a, b) => (a.approval_id < b.approval_id ? -1 : a.approval_id > b.approval_id ? 1 : 0))
+  const chosen: Array<SettlementDecisionFact> = []
+  let lastValid: string | undefined
+  for (const fact of sorted) {
+    if (chosen.length >= maxSettlementDecisionsPerFrame) break
+    chosen.push(fact)
+    const candidate = JSON.stringify({
+      decisions: chosen.map((d) => ({
+        approval_id: d.approval_id,
+        decided_at_ms: d.decided_at_ms,
+        state: d.state,
+      })),
+      purpose: "settlement",
+    })
+    if (Buffer.byteLength(candidate, "utf8") > noticeMaxPlaintextBytes) {
+      chosen.pop()
+      break
+    }
+    lastValid = candidate
+  }
+  if (lastValid === undefined || chosen.length === 0) return undefined
+  return { json: lastValid, includedIds: chosen.map((d) => d.approval_id) }
+}
+
+/** Seals and signs a v1 settlement frame (same SCN v1 frame + P-384 HPKE Base, `purpose: "settlement"`). */
+export const sealSignedSettlementFrame = (input: Parameters<typeof sealSignedAlertFrame>[0]): Promise<string> => {
+  if (parseSignedSettlementPlaintext(input.plaintextJson) === undefined) {
+    return Promise.reject(new TypeError("invalid signed settlement plaintext"))
+  }
+  return sealSignedAlertFrame(input)
 }
 
 /** Seals and signs a v1 alert frame to a P-384 recipient public key. */
@@ -504,7 +622,7 @@ export interface AllowlistedRegistrationReceipt {
     readonly namespace: string
     readonly pairing_id: string
     readonly recipient_fingerprint: string
-    readonly capabilities: { readonly settlement: false }
+    readonly capabilities: { readonly settlement: boolean }
     readonly muted: ReadonlyArray<typeof NoticeKind.Type>
   }
 }
@@ -520,6 +638,7 @@ export const buildAllowlistedReceipt = (input: {
   readonly namespace: string
   readonly pairingId: string
   readonly recipientFingerprint: string
+  readonly settlementCapable?: boolean
   readonly muted: ReadonlyArray<typeof NoticeKind.Type>
 }): AllowlistedRegistrationReceipt => ({
   state: "committed",
@@ -530,7 +649,7 @@ export const buildAllowlistedReceipt = (input: {
     namespace: input.namespace,
     pairing_id: input.pairingId,
     recipient_fingerprint: input.recipientFingerprint,
-    capabilities: { settlement: false },
+    capabilities: { settlement: input.settlementCapable === true },
     muted: [...input.muted],
   },
 })
@@ -556,7 +675,7 @@ const ApprovalIdSchema = Schema.String.check(Schema.isPattern(approvalIdPattern)
 const strict = { onExcessProperty: "error" } as const
 
 export const V1CapabilitiesSchema = Schema.Struct({
-  settlement: Schema.Literal(false),
+  settlement: Schema.Boolean,
 })
 
 export const V1CreateRegistrationSchema = Schema.Struct({
@@ -594,6 +713,7 @@ export const V1RefreshRegistrationSchema = Schema.Struct({
   expected_registration_revision: DPlusSchema,
   relay_token: RelayTokenSchema,
   relay_expires_at_s: DPlusSchema,
+  capabilities: Schema.optionalKey(V1CapabilitiesSchema),
 })
 
 export const V1RegistrationRequestSchema = Schema.Union([

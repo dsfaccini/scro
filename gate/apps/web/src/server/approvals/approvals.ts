@@ -18,6 +18,7 @@ import { AgentBlocks } from "./agent-blocks"
 import { containedYeses } from "./replace"
 import { settleWaiting } from "./settle"
 import { ApprovalSignals } from "./signals"
+import { SilentSettlementEmitter } from "../notify/silent-settlement"
 import type { EndReason } from "../../lib/now-api"
 import { ApprovalConflict, ApprovalNotFound, type ApprovalStoreOf } from "./store"
 
@@ -282,6 +283,12 @@ export const denyApproval = <T extends GateTypes, R>(
       options.deferWakes.add(id)
     } else {
       yield* (yield* ApprovalSignals).wake(id)
+      const emitterOpt = yield* Effect.serviceOption(SilentSettlementEmitter)
+      if (Option.isSome(emitterOpt)) {
+        yield* emitterOpt.value.emitDecisions([
+          { approval_id: id, state: "denied", decided_at_ms: String(Math.trunc(at)) },
+        ])
+      }
     }
     return record
   })
@@ -563,6 +570,18 @@ export const approveApproval = <T extends GateTypes, R>(
     } else {
       const signals = yield* ApprovalSignals
       for (const id of [input.id, ...record.settled]) yield* signals.wake(id)
+      const emitterOpt = yield* Effect.serviceOption(SilentSettlementEmitter)
+      if (Option.isSome(emitterOpt)) {
+        const settledAt = String(Math.trunc(wallNow))
+        yield* emitterOpt.value.emitDecisions([
+          { approval_id: input.id, state: "approved", decided_at_ms: String(Math.trunc(at)) },
+          ...record.settled.map((sid) => ({
+            approval_id: sid,
+            state: "settled_grant" as const,
+            decided_at_ms: settledAt,
+          })),
+        ])
+      }
     }
     return record.approved
   })

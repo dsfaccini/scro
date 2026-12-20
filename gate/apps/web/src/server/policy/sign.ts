@@ -25,6 +25,7 @@ import { endForPolicy, policyEnds } from "../approvals/policy-ends"
 import { refuseHeldVersion } from "../approvals/standing-denies"
 import { settleWaiting } from "../approvals/settle"
 import { ApprovalSignals } from "../approvals/signals"
+import { SilentSettlementEmitter } from "../notify/silent-settlement"
 
 /**
  * What a passkey signs to make `policy` the next version of a gate's policy
@@ -237,7 +238,7 @@ export const storePolicyVersion = <T extends GateTypes, R>(
     const store = yield* gate.policies
     const sql = yield* SqlClient.SqlClient
     const version = nextVersion(input.base)
-    const settled = yield* Effect.gen(function* () {
+    const committed = yield* Effect.gen(function* () {
       const inForce = yield* checkBase(gate, input.base, input.proposal)
       // A deny that stands for an hour wins over the version (C273).
       yield* refuseHeldVersion(gate, input.policy)
@@ -248,13 +249,26 @@ export const storePolicyVersion = <T extends GateTypes, R>(
       // The yeses it makes pointless or no longer permits end, and the denies of requests it allows (in-force-now §4.4).
       const now = yield* Clock.currentTimeMillis
       yield* endForPolicy(gate, yield* policyEnds(gate, { policy: input.policy, now }), { version, now })
-      return settled
+      return { settled, settledAtMs: now }
     }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
     if (input.deferWakes !== undefined) {
-      for (const id of settled) input.deferWakes.add(id)
+      for (const id of committed.settled) input.deferWakes.add(id)
     } else {
       const signals = yield* ApprovalSignals
-      for (const id of settled) yield* signals.wake(id)
+      for (const id of committed.settled) yield* signals.wake(id)
+      if (committed.settled.length > 0) {
+        const emitterOpt = yield* Effect.serviceOption(SilentSettlementEmitter)
+        if (Option.isSome(emitterOpt)) {
+          const decidedAtMs = String(Math.trunc(committed.settledAtMs))
+          yield* emitterOpt.value.emitDecisions(
+            committed.settled.map((sid) => ({
+              approval_id: sid,
+              state: "settled_policy" as const,
+              decided_at_ms: decidedAtMs,
+            })),
+          )
+        }
+      }
     }
     return version
   })

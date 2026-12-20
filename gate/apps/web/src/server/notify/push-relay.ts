@@ -143,3 +143,26 @@ export const sendRequest = (
     body: JSON.stringify({ relay_token: device.relayToken, notice, level, ttl: noticeTtlSeconds }),
   },
 })
+
+/**
+ * The `/v1/send-background` request for one signed silent settlement frame.
+ * Strictly sends `{ relay_token, notice, ttl }` with no `level` or presentation
+ * or collapse fields. Redirects fail so tokens never leave the relay URL.
+ */
+export const sendBackgroundRequest = (
+  relayUrl: string,
+  device: Pick<ApnsDevice, "relayToken">,
+  notice: string,
+  ttlSeconds: number,
+): { readonly url: string; readonly init: RequestInit } => {
+  const ttl = Math.max(0, Math.min(86_400, Math.floor(ttlSeconds)))
+  return {
+    url: `${relayUrl}/v1/send-background`,
+    init: {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      redirect: "error",
+      body: JSON.stringify({ relay_token: device.relayToken, notice, ttl }),
+    },
+  }
+}
