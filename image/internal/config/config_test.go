@@ -180,7 +180,10 @@ func TestRenderCaddyfile(t *testing.T) {
 		"admin off",
 		"auto_https disable_redirects",
 		"acme_ca https://acme-staging-v02.api.letsencrypt.org/directory",
+		"servers :443 {",
 		"protocols h1 h2",
+		"servers :80 {",
+		"protocols h1\n",
 		"proxy_protocol {",
 		"allow 10.20.0.11/32 10.20.0.12/32",
 		"fallback_policy reject",
@@ -194,6 +197,12 @@ func TestRenderCaddyfile(t *testing.T) {
 		if !strings.Contains(cf, want) {
 			t.Errorf("Caddyfile missing %q:\n%s", want, cf)
 		}
+	}
+	// The :80 server block must not carry a tls listener wrapper.
+	httpBlock := cf[strings.Index(cf, "servers :80 {"):]
+	httpBlock = httpBlock[:strings.Index(httpBlock, "\n\t}\n}")]
+	if strings.Contains(httpBlock, "\n\t\t\ttls\n") {
+		t.Errorf(":80 server block must not include tls wrapper:\n%s", httpBlock)
 	}
 	for _, forbid := range []string{"0.0.0.0/0", "h3", "\n\tlog "} {
 		if strings.Contains(cf, forbid) {

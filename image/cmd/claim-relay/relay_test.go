@@ -273,3 +273,234 @@ func TestRelayMTLS13(t *testing.T) {
 	}
 	res.Body.Close()
 }
+
+func issueServerCertForDNS(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey, dnsName string, serial int64, notBefore, notAfter time.Time) (certPEM, keyPEM []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(serial),
+		Subject:      pkix.Name{CommonName: dnsName},
+		DNSNames:     []string{dnsName},
+		NotBefore:    notBefore,
+		NotAfter:     notAfter,
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, &key.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kder, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kder})
+}
+
+func TestSelectTLSConfigValidation(t *testing.T) {
+	dir := t.TempDir()
+	ca := filepath.Join(dir, "ca.pem")
+	_, _, cliCAPEM := genCA(t, "cli-ca")
+	if err := os.WriteFile(ca, cliCAPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name                             string
+		cert, key, certDir, vaultHost, c string
+	}{
+		{"missing client-ca", "a", "b", "", "", ""},
+		{"missing both modes", "", "", "", "", ca},
+		{"mutually exclusive", "a", "b", dir, "vault.example.com", ca},
+		{"partial static cert only", "a", "", "", "", ca},
+		{"partial dynamic dir only", "", "", dir, "", ca},
+		{"partial dynamic host only", "", "", "", "vault.example.com", ca},
+		{"relative cert dir", "", "", "relative/dir", "vault.example.com", ca},
+		{"traversal vault host", "", "", dir, "../evil.example.com", ca},
+		{"slash vault host", "", "", dir, "a/b.example.com", ca},
+		{"uppercase vault host", "", "", dir, "Vault.Example.Com", ca},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := selectTLSConfig(tc.cert, tc.key, tc.certDir, tc.vaultHost, tc.c); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestRelayDynamicCaddyCertLifecycle(t *testing.T) {
+	const vaultHost = "vault-t1.scro.example"
+	base := t.TempDir()
+	certDir := filepath.Join(base, "certificates")
+	caFile := filepath.Join(base, "client-ca.pem")
+
+	srvCA, srvCAKey, srvCAPEM := genCA(t, "srv-ca")
+	cliCA, cliCAKey, cliCAPEM := genCA(t, "cli-ca")
+	_, rogueKey, _ := genCA(t, "rogue-ca")
+	rogueCA := &x509.Certificate{SerialNumber: big.NewInt(9), Subject: pkix.Name{CommonName: "rogue-ca"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
+	if err := os.WriteFile(caFile, cliCAPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tlsCfg, mode, err := selectTLSConfig("", "", certDir, vaultHost, caFile)
+	if err != nil || mode != "dynamic" {
+		t.Fatalf("selectTLSConfig dynamic: mode=%q err=%v", mode, err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/claim", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"generation": 1, "ready": true, "setup": "empty"})
+	})
+	sock := startFakeClaimSock(t, mux)
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", tlsCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: newRelay(sock).handler(), TLSConfig: tlsCfg}
+	go srv.Serve(ln)
+	defer srv.Close()
+
+	srvPool := x509.NewCertPool()
+	srvPool.AppendCertsFromPEM(srvCAPEM)
+	okPair, _ := tls.X509KeyPair(issueCert(t, cliCA, cliCAKey, "cp", nil, false))
+	roguePair, _ := tls.X509KeyPair(issueCert(t, rogueCA, rogueKey, "rogue", nil, false))
+	makeClient := func(pairs ...tls.Certificate) *http.Client {
+		return &http.Client{
+			Transport: &http.Transport{
+				DisableKeepAlives: true,
+				TLSClientConfig: &tls.Config{
+					RootCAs:      srvPool,
+					ServerName:   vaultHost,
+					MinVersion:   tls.VersionTLS13,
+					Certificates: pairs,
+				},
+			},
+		}
+	}
+	url := "https://" + ln.Addr().String() + "/v1/claim"
+
+	// 1. Before cert dir exists -> handshake fails closed.
+	if _, err := makeClient(okPair).Get(url); err == nil {
+		t.Fatal("expected handshake failure when caddy cert dir is absent")
+	}
+
+	// 2. Cert for wrong hostname -> handshake fails closed.
+	caSub := filepath.Join(certDir, "acme-staging-v02.api.letsencrypt.org-directory", vaultHost)
+	if err := os.MkdirAll(caSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wrongCrt, wrongKey := issueServerCertForDNS(t, srvCA, srvCAKey, "other.scro.example", 10, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	if err := os.WriteFile(filepath.Join(caSub, vaultHost+".crt"), wrongCrt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(caSub, vaultHost+".key"), wrongKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := makeClient(okPair).Get(url); err == nil {
+		t.Fatal("expected handshake failure when cert DNSName does not match vaultHost")
+	}
+
+	// 3. Expired cert -> handshake fails closed.
+	expCrt, expKey := issueServerCertForDNS(t, srvCA, srvCAKey, vaultHost, 11, time.Now().Add(-2*time.Hour), time.Now().Add(-time.Hour))
+	if err := os.WriteFile(filepath.Join(caSub, vaultHost+".crt"), expCrt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(caSub, vaultHost+".key"), expKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := makeClient(okPair).Get(url); err == nil {
+		t.Fatal("expected handshake failure for expired cert")
+	}
+
+	// 4. Valid cert appears dynamically -> handshake succeeds (TLS 1.3 mTLS).
+	c1, k1 := issueServerCertForDNS(t, srvCA, srvCAKey, vaultHost, 100, time.Now().Add(-time.Hour), time.Now().Add(2*time.Hour))
+	if err := os.WriteFile(filepath.Join(caSub, vaultHost+".crt"), c1, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(caSub, vaultHost+".key"), k1, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := makeClient(okPair).Get(url)
+	if err != nil || res.StatusCode != 200 {
+		t.Fatalf("expected 200 after cert appearance, got err=%v res=%v", err, res)
+	}
+	if res.TLS == nil || res.TLS.Version != tls.VersionTLS13 || res.TLS.PeerCertificates[0].SerialNumber.Int64() != 100 {
+		t.Fatalf("unexpected TLS state on cert 100: %+v", res.TLS)
+	}
+	res.Body.Close()
+
+	// 5. Missing or untrusted client cert still rejected in dynamic mode.
+	if _, err := makeClient().Get(url); err == nil {
+		t.Fatal("expected rejection without client cert in dynamic mode")
+	}
+	if _, err := makeClient(roguePair).Get(url); err == nil {
+		t.Fatal("expected rejection with rogue client cert in dynamic mode")
+	}
+
+	// 6. Renewal hot-swap in same dir (newer NotAfter, serial 200) picked up without restart.
+	c2, k2 := issueServerCertForDNS(t, srvCA, srvCAKey, vaultHost, 200, time.Now().Add(-time.Hour), time.Now().Add(4*time.Hour))
+	if err := os.WriteFile(filepath.Join(caSub, vaultHost+".crt"), c2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(caSub, vaultHost+".key"), k2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err = makeClient(okPair).Get(url)
+	if err != nil || res.StatusCode != 200 {
+		t.Fatalf("expected 200 after renewal, got err=%v res=%v", err, res)
+	}
+	if res.TLS.PeerCertificates[0].SerialNumber.Int64() != 200 {
+		t.Fatalf("expected renewed serial 200, got %d", res.TLS.PeerCertificates[0].SerialNumber.Int64())
+	}
+	res.Body.Close()
+
+	// 7. Newer cert in second CA subdir (serial 300) wins automatically.
+	caSub2 := filepath.Join(certDir, "acme-v02.api.letsencrypt.org-directory", vaultHost)
+	if err := os.MkdirAll(caSub2, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c3, k3 := issueServerCertForDNS(t, srvCA, srvCAKey, vaultHost, 300, time.Now().Add(-time.Hour), time.Now().Add(6*time.Hour))
+	if err := os.WriteFile(filepath.Join(caSub2, vaultHost+".crt"), c3, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(caSub2, vaultHost+".key"), k3, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err = makeClient(okPair).Get(url)
+	if err != nil || res.StatusCode != 200 {
+		t.Fatalf("expected 200 with newer CA subdir cert, got err=%v res=%v", err, res)
+	}
+	if res.TLS.PeerCertificates[0].SerialNumber.Int64() != 300 {
+		t.Fatalf("expected serial 300 from newer CA subdir, got %d", res.TLS.PeerCertificates[0].SerialNumber.Int64())
+	}
+	res.Body.Close()
+
+	// 8. Symlinked cert file rejected (must be regular file).
+	symlinkDir := filepath.Join(certDir, "symlink-ca", vaultHost)
+	if err := os.MkdirAll(symlinkDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c4, k4 := issueServerCertForDNS(t, srvCA, srvCAKey, vaultHost, 400, time.Now().Add(-time.Hour), time.Now().Add(24*time.Hour))
+	realC4 := filepath.Join(base, "outside.crt")
+	if err := os.WriteFile(realC4, c4, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realC4, filepath.Join(symlinkDir, vaultHost+".crt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(symlinkDir, vaultHost+".key"), k4, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err = makeClient(okPair).Get(url)
+	if err != nil || res.StatusCode != 200 {
+		t.Fatalf("expected fallback to valid regular cert 300 when symlinked 400 ignored, got err=%v res=%v", err, res)
+	}
+	if res.TLS.PeerCertificates[0].SerialNumber.Int64() != 300 {
+		t.Fatalf("symlinked cert 400 must be ignored, got serial %d", res.TLS.PeerCertificates[0].SerialNumber.Int64())
+	}
+	res.Body.Close()
+}
