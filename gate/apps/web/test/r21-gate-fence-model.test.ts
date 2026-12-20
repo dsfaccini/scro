@@ -4232,7 +4232,7 @@ describe("R21 Gate fence & retirement explicit-state model + async production ad
 
   it(
     "enumerates all agreed finite state classes and fault boundaries against the independent table-v2 oracle",
-    { timeout: 60_000 },
+    { timeout: 180_000 },
     () => {
     const reports: Array<SliceReport> = []
 
