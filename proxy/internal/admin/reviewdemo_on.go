@@ -135,9 +135,11 @@ func (h *Handler) acceptForReviewDemo(o *passkeyOffer, possession *webauthn.Asse
 		if err != nil && wait.IsZero() {
 			h.closeOfferLocked("demo enrollment failed")
 			if h.o.Vault.State() == vault.Unlocked {
-				if closeErr := h.commit(func(st *store.State) error {
-					st.CloseOpenPasskeyOffers(h.o.Now())
-					return nil
+				if closeErr := h.withLegacyFenceCommitLocked("review_demo.offer_close", func() error {
+					return h.commit(func(st *store.State) error {
+						st.CloseOpenPasskeyOffers(h.o.Now())
+						return nil
+					})
 				}); closeErr != nil {
 					h.o.Logger.Error("could not seal the closed review demo offer")
 				}
@@ -181,27 +183,34 @@ func (h *Handler) acceptForReviewDemo(o *passkeyOffer, possession *webauthn.Asse
 	}
 	a := parsedAction{kind: audit.KindReviewDemoPasskeyAdd, canonical: canonical}
 	var admittedAt time.Time
-	err = h.commit(func(st *store.State) error {
-		admittedAt = h.o.Now()
-		if !st.TransferPasskeyOffer(o.id, o.passkey.CredentialID, nil, admittedAt) {
-			return noOffer()
+	if h.dev != nil {
+		if _, ok := h.o.Store.(interface{ SetBeforePersist(func(store.State) error) }); !ok {
+			return &apiError{http.StatusServiceUnavailable, "fence_unavailable", "vault store cannot stage the external witness fence"}
 		}
-		stored := newStoredPasskey(o.passkey, o.name, nil, sealed, o.unwrapKey, admittedAt)
-		stored.ReviewDemo = true
-		if err := h.seal(&stored.MAC, stored.MACMessage); err != nil {
-			return err
-		}
-		st.ReviewDemo = true
-		for _, r := range removes {
-			st.Passkeys = slices.DeleteFunc(st.Passkeys, func(p store.Passkey) bool { return bytes.Equal(p.CredentialID, r) })
-			// A passkey that leaves the list takes its pending change with it.
-			st.DropSecurityChangesBy(r, admittedAt)
-		}
-		st.Passkeys = append(st.Passkeys, stored)
-		if err := checkRemove(*st, nil); err != nil {
-			return err
-		}
-		return h.recordEntry(a, o.passkey.CredentialID, &actionRequest{Nonce: o.id}, audit.Entry{Time: admittedAt, Assertion: possession})
+	}
+	err = h.withLegacyFenceCommitLocked(audit.KindReviewDemoPasskeyAdd, func() error {
+		return h.commit(func(st *store.State) error {
+			admittedAt = h.o.Now()
+			if !st.TransferPasskeyOffer(o.id, o.passkey.CredentialID, nil, admittedAt) {
+				return noOffer()
+			}
+			stored := newStoredPasskey(o.passkey, o.name, nil, sealed, o.unwrapKey, admittedAt)
+			stored.ReviewDemo = true
+			if err := h.seal(&stored.MAC, stored.MACMessage); err != nil {
+				return err
+			}
+			st.ReviewDemo = true
+			for _, r := range removes {
+				st.Passkeys = slices.DeleteFunc(st.Passkeys, func(p store.Passkey) bool { return bytes.Equal(p.CredentialID, r) })
+				// A passkey that leaves the list takes its pending change with it.
+				st.DropSecurityChangesBy(r, admittedAt)
+			}
+			st.Passkeys = append(st.Passkeys, stored)
+			if err := checkRemove(*st, nil); err != nil {
+				return err
+			}
+			return h.recordEntry(a, o.passkey.CredentialID, &actionRequest{Nonce: o.id}, audit.Entry{Time: admittedAt, Assertion: possession})
+		})
 	})
 	if err != nil {
 		return err
