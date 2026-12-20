@@ -4,7 +4,7 @@
       "name": "proxy",
       "source": {
         "repo": "dsfaccini/scro",
-        "branch": "main",
+        "branch": "release",
         "rootDirectory": "proxy"
       },
       "build": {},
@@ -118,7 +118,7 @@
       "name": "gate",
       "source": {
         "repo": "dsfaccini/scro",
-        "branch": "main",
+        "branch": "release",
         "rootDirectory": "gate"
       },
       "build": {},
@@ -173,7 +173,7 @@
       "name": "caddy",
       "source": {
         "repo": "dsfaccini/scro",
-        "branch": "main",
+        "branch": "release",
         "rootDirectory": "gate/deploy"
       },
       "build": {},

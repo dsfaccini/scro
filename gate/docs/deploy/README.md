@@ -40,8 +40,9 @@ Other ways to run it:
 - **Google Cloud**: `gcp.md`. The public ports model on a Compute Engine
   VM. A new account's Free Trial credit covers it during the trial, and a
   Google AI Ultra plan's credit may.
-- **Railway**: `railway.md`. Railway's TCP proxy forwards raw TCP on ports it
-  picks, and Caddy gets its certificates by DNS-01.
+- **Railway**: `railway.md`, by its template or the CLI. Railway's TCP proxy
+  forwards raw TCP on ports it picks, and Caddy gets its certificates by
+  DNS-01.
 - **Coolify, Dokploy, CapRover, Kamal, Dokku, Elestio**: each runs on a VM
   of yours, and its own proxy holds 80 and 443. Follow `vm.md` on that VM
   instead.
