@@ -1,0 +1,248 @@
+# Publishes multi-arch GHCR container images for scro-proxy and scro-gate:
+#   ghcr.io/<owner>/scro-proxy
+#   ghcr.io/<owner>/scro-gate
+#
+# A v<X.Y.Z> tag builds linux/amd64 and linux/arm64 natively, verifies
+# proxy/scripts/check-release-build.sh on each native proxy binary, pushes that
+# exact verified image, creates the multi-arch manifest list, signs each image
+# by immutable digest with keyless Cosign (OIDC), and attaches GitHub build
+# provenance attestations pushed to GHCR.
+#
+# workflow_dispatch runs a dry-run build and release check on both images and
+# architectures without pushing, signing, or attesting.
+#
+# Every action outside actions/ is pinned to a full commit SHA with its tag in
+# a comment, matching cli-release.yml (C525). No Actions build cache is read or
+# written on release tags.
+name: Images release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  build:
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - image: proxy
+            context: proxy
+            dockerfile: proxy/Dockerfile
+            platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-latest
+          - image: proxy
+            context: proxy
+            dockerfile: proxy/Dockerfile
+            platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+          - image: gate
+            context: gate
+            dockerfile: gate/apps/web/Dockerfile
+            platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-latest
+          - image: gate
+            context: gate
+            dockerfile: gate/apps/web/Dockerfile
+            platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Compute image name and version
+        id: info
+        env:
+          IMAGE: ${{ matrix.image }}
+          REPO: ${{ github.repository }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          owner="${REPO%%/*}"
+          owner_lc="${owner,,}"
+          echo "name=${REGISTRY}/${owner_lc}/scro-${IMAGE}" >> "$GITHUB_OUTPUT"
+          if [ "$REF_TYPE" = tag ]; then
+            echo "version=${REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build local image for verification
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platform }}
+          build-args: VERSION=${{ steps.info.outputs.version }}
+          load: true
+          push: false
+          no-cache: true
+          provenance: false
+          tags: scro-${{ matrix.image }}:verify
+
+      - name: Verify proxy binary is a release build
+        if: matrix.image == 'proxy'
+        run: |
+          docker create --name scro-proxy-verify scro-proxy:verify
+          docker cp scro-proxy-verify:/scro-proxy ./scro-proxy-verify
+          docker rm scro-proxy-verify
+          proxy/scripts/check-release-build.sh ./scro-proxy-verify
+          rm -f ./scro-proxy-verify
+
+      - name: Log in to GHCR
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push verified image and record digest
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          IMAGE: ${{ matrix.image }}
+          ARCH: ${{ matrix.arch }}
+          IMAGE_NAME: ${{ steps.info.outputs.name }}
+        run: |
+          set -euo pipefail
+          tmp_tag="${IMAGE_NAME}:build-${ARCH}-${GITHUB_SHA::12}"
+          docker tag "scro-${IMAGE}:verify" "$tmp_tag"
+          docker push "$tmp_tag"
+          repo_digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$tmp_tag")
+          digest="${repo_digest##*@sha256:}"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid digest from $repo_digest" >&2; exit 1; }
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${IMAGE}__${digest}"
+
+      - name: Upload digest artifact
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: digests-${{ matrix.image }}-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: true
+      matrix:
+        image: [proxy, gate]
+    steps:
+      - name: Compute image name
+        id: info
+        env:
+          IMAGE: ${{ matrix.image }}
+          REPO: ${{ github.repository }}
+        run: |
+          owner="${REPO%%/*}"
+          echo "name=${REGISTRY}/${owner,,}/scro-${IMAGE}" >> "$GITHUB_OUTPUT"
+
+      - name: Download digest artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: digests-${{ matrix.image }}-*
+          path: /tmp/digests
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata (tags and labels)
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ steps.info.outputs.name }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+            type=sha,prefix=sha-
+
+      - name: Create and push multi-arch manifest list
+        id: manifest
+        env:
+          IMAGE_NAME: ${{ steps.info.outputs.name }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          sources=()
+          for f in /tmp/digests/*; do
+            digest="${f##*__}"
+            [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid digest file $f" >&2; exit 1; }
+            sources+=("${IMAGE_NAME}@sha256:${digest}")
+          done
+          [ "${#sources[@]}" -eq 2 ] || { echo "expected 2 arch digests, got ${#sources[@]}" >&2; exit 1; }
+          tag_args=()
+          while IFS= read -r tag; do
+            [ -n "$tag" ] && tag_args+=(-t "$tag")
+          done <<<"$TAGS"
+          docker buildx imagetools create "${tag_args[@]}" "${sources[@]}"
+          first_tag=$(head -n 1 <<<"$TAGS")
+          manifest_digest=$(docker buildx imagetools inspect "$first_tag" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          [[ "$manifest_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "invalid manifest digest: $manifest_digest" >&2; exit 1; }
+          echo "digest=${manifest_digest}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign multi-arch manifest by immutable digest (keyless OIDC)
+        env:
+          IMAGE_NAME: ${{ steps.info.outputs.name }}
+          DIGEST: ${{ steps.manifest.outputs.digest }}
+        run: cosign sign --yes "${IMAGE_NAME}@${DIGEST}"
+
+      - name: Verify signature
+        env:
+          IMAGE_NAME: ${{ steps.info.outputs.name }}
+          DIGEST: ${{ steps.manifest.outputs.digest }}
+          WORKFLOW_REF: "https://github.com/${{ github.repository }}/.github/workflows/images-release.yml@${{ github.ref }}"
+        run: |
+          cosign verify "${IMAGE_NAME}@${DIGEST}" \
+            --certificate-identity "$WORKFLOW_REF" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ steps.info.outputs.name }}
+          subject-digest: ${{ steps.manifest.outputs.digest }}
+          push-to-registry: true
