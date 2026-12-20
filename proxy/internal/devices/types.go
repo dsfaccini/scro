@@ -121,6 +121,7 @@ const (
 	DomainPasskeyVerifier       = "scro/v1/passkey-verifier"
 	DomainWebPushDest           = "scro/v1/webpush-dest"
 	DomainAPNsDest              = "scro/v1/apns-dest"
+	DomainAPNsV1Dest            = "scro-apns-v1-destination"
 	DomainRelayDeviceAuth       = "scro/v1/relay-device-auth"
 	DomainScopedDenyAuth        = "scro/v1/scoped-deny-auth"
 	DomainDeviceDecision        = "scro/v1/device-decision"

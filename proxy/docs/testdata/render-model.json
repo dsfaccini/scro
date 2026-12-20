@@ -4575,6 +4575,179 @@
       ]
     },
     {
+      "name": "notice-recover",
+      "note": "Signed iOS notice signing-key recovery: replaces the gate namespace signing key (gate: null) with the proposed P-384 successor.",
+      "verdict": "valid",
+      "model": {
+        "v": 1,
+        "gate": null,
+        "ceremony": "notice.recover",
+        "signed": {
+          "change": "{\"expected_gate_epoch\":\"1\",\"kind\":\"notice.recover\",\"launch_generation\":\"bHN6gYiPlp2kq7K5wMfO1Q\",\"namespace\":\"DxYdJCsyOUBHTlVcY2pxeH-GjZSboqmwt77FzNPa4eg\",\"nonce\":\"0djf5u30-wIJEBceJSwzOg\",\"pairing_id\":\"LjU8Q0pRWF9mbXR7gomQlw\",\"pinned_key_id\":\"i5KZoKeutbzDytHY3-bt9PsCCRAXHiUsMzpBSE9WXWQ\",\"recipient_fingerprint\":\"TVRbYmlwd36FjJOaoaivtr3Ey9LZ4Ofu9fwDChEYHyY\",\"recovery_id\":\"8Pf-BQwTGiEoLzY9REtSWQ\",\"registration_id\":\"reg_synthetic_00000001\",\"registration_revision\":\"1\",\"retained_epoch_floor\":\"1\",\"successor\":{\"epoch\":\"2\",\"key_id\":\"ZqSS5Aio57xVPF0mmJLQhaSUBcEI46PjUjXTuw4gv6w\",\"public_key\":\"BAd6QdRgb_oUZHk8fl_cfZjLnTkQIC3NBr6k8kDTVm2mtAi7rlAmWA0C1-XHBQDIMcmV98oLDEKDfQu-lgKp_JmFILQchRFapfdoTA7cER6swkq9a-S10pi2XyhgCi8d8Q\"}}",
+          "nonce": "0djf5u30-wIJEBceJSwzOg"
+        },
+        "view": [
+          {
+            "title": "Replace signing key for entire gate namespace",
+            "items": [
+              {
+                "ref": "/pinned_key_id",
+                "label": "Previous key ID",
+                "style": "code"
+              },
+              {
+                "ref": "/successor/key_id",
+                "label": "New key ID",
+                "style": "code"
+              },
+              {
+                "ref": "/successor/epoch",
+                "label": "New epoch",
+                "style": "plain"
+              },
+              {
+                "ref": "/recipient_fingerprint",
+                "label": "Recipient fingerprint",
+                "style": "code"
+              }
+            ]
+          }
+        ],
+        "context": [
+          {
+            "label": "Gate-wide impact",
+            "text": "Confirming replaces the signing key for the entire gate namespace, affecting every signed notice registration at this gate.",
+            "tone": "warning"
+          }
+        ]
+      },
+      "grant_choice": null,
+      "grant": null,
+      "challenge": "FteXDEmA3MEbeSOGJZL0pd-UOAIyS-ctyGT-hwAPT_Q",
+      "rows": [
+        {
+          "doc": "change",
+          "section": "Replace signing key for entire gate namespace",
+          "label": "Previous key ID",
+          "ref": "/pinned_key_id",
+          "style": "code",
+          "value": "i5KZoKeutbzDytHY3-bt9PsCCRAXHiUsMzpBSE9WXWQ"
+        },
+        {
+          "doc": "change",
+          "section": "Replace signing key for entire gate namespace",
+          "label": "New key ID",
+          "ref": "/successor/key_id",
+          "style": "code",
+          "value": "ZqSS5Aio57xVPF0mmJLQhaSUBcEI46PjUjXTuw4gv6w"
+        },
+        {
+          "doc": "change",
+          "section": "Replace signing key for entire gate namespace",
+          "label": "New epoch",
+          "ref": "/successor/epoch",
+          "style": "plain",
+          "value": "2"
+        },
+        {
+          "doc": "change",
+          "section": "Replace signing key for entire gate namespace",
+          "label": "Recipient fingerprint",
+          "ref": "/recipient_fingerprint",
+          "style": "code",
+          "value": "TVRbYmlwd36FjJOaoaivtr3Ey9LZ4Ofu9fwDChEYHyY"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/expected_gate_epoch",
+          "ref": "/expected_gate_epoch",
+          "style": "code",
+          "value": "1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/kind",
+          "ref": "/kind",
+          "style": "code",
+          "value": "notice.recover"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/launch_generation",
+          "ref": "/launch_generation",
+          "style": "code",
+          "value": "bHN6gYiPlp2kq7K5wMfO1Q"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/namespace",
+          "ref": "/namespace",
+          "style": "code",
+          "value": "DxYdJCsyOUBHTlVcY2pxeH-GjZSboqmwt77FzNPa4eg"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/nonce",
+          "ref": "/nonce",
+          "style": "code",
+          "value": "0djf5u30-wIJEBceJSwzOg"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/pairing_id",
+          "ref": "/pairing_id",
+          "style": "code",
+          "value": "LjU8Q0pRWF9mbXR7gomQlw"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/recovery_id",
+          "ref": "/recovery_id",
+          "style": "code",
+          "value": "8Pf-BQwTGiEoLzY9REtSWQ"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/registration_id",
+          "ref": "/registration_id",
+          "style": "code",
+          "value": "reg_synthetic_00000001"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/registration_revision",
+          "ref": "/registration_revision",
+          "style": "code",
+          "value": "1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/retained_epoch_floor",
+          "ref": "/retained_epoch_floor",
+          "style": "code",
+          "value": "1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/successor/public_key",
+          "ref": "/successor/public_key",
+          "style": "code",
+          "value": "BAd6QdRgb_oUZHk8fl_cfZjLnTkQIC3NBr6k8kDTVm2mtAi7rlAmWA0C1-XHBQDIMcmV98oLDEKDfQu-lgKp_JmFILQchRFapfdoTA7cER6swkq9a-S10pi2XyhgCi8d8Q"
+        }
+      ]
+    },
+    {
       "name": "markup-is-text",
       "note": "Markup in labels, titles and context is valid and renders as literal text.",
       "verdict": "valid",

@@ -15,7 +15,7 @@ export const policyCeremonyTtlMillis = 30 * 60 * 1000
 const ttlForKind = (kind: CeremonyKind): number => (kind === "policy" ? policyCeremonyTtlMillis : ceremonyTtlMillis)
 
 /** The vault ceremonies, one per begin and finish pair of the relay. */
-export type CeremonyKind = "approval" | "approvals" | "policy" | "unfreeze" | "signin"
+export type CeremonyKind = "approval" | "approvals" | "policy" | "unfreeze" | "signin" | "notice-recovery"
 
 /**
  * Pending vault ceremonies. Each is bound to the object its begin named and

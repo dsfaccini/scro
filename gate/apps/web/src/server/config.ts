@@ -61,6 +61,13 @@ export interface WebConfigValues {
    * from 1 min to `sessionMaxMillis`, `defaultSessionIdleMillis` unless set (F3).
    */
   readonly sessionIdleMillis?: number
+  /**
+   * Path to the external signed-notice launch/restore fence marker file
+   * (`SCRO_GATE_NOTICE_FENCE`), kept outside SQLite and backups.
+   * When unset or invalid, signed detailed notices and versioned Waiting
+   * effects stay fenced.
+   */
+  readonly noticeFencePath?: string
 }
 
 /** A session ends this long after the passkey assertion that started it, however busy. */
@@ -198,6 +205,7 @@ export class WebConfig extends Context.Service<
       if (Option.isSome(sessionIdle) && sessionIdleMillis === undefined) {
         return yield* new InvalidWebConfig({ message: "SCRO_GATE_SESSION_IDLE is not a duration such as 24h, 90m or 1h30m" })
       }
+      const noticeFencePath = Option.filter(yield* Config.option(Config.String("SCRO_GATE_NOTICE_FENCE")), (p) => p !== "")
       return yield* WebConfig.make({
         origin,
         databasePath,
@@ -208,6 +216,7 @@ export class WebConfig extends Context.Service<
         ...Option.match(brokerCredentialId, { onNone: () => ({}), onSome: (id) => ({ brokerCredentialId: id }) }),
         ...Option.match(vaultUrl, { onNone: () => ({}), onSome: (url) => ({ vaultUrl: url }) }),
         ...Option.match(pushRelayUrl, { onNone: () => ({}), onSome: (url) => ({ pushRelayUrl: url }) }),
+        ...Option.match(noticeFencePath, { onNone: () => ({}), onSome: (p) => ({ noticeFencePath: p }) }),
         ...(sessionIdleMillis === undefined ? {} : { sessionIdleMillis }),
       })
     }),

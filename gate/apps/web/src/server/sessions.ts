@@ -186,6 +186,79 @@ export class Sessions extends Context.Service<
               RETURNING token_hash, device_id, ui_device_id`,
       })
 
+      const retireSessions = (sessionHash: string) =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          const rows = yield* SqlSchema.findAll({
+            Request: Schema.Void,
+            Result: Schema.Struct({
+              registration_id: Schema.NullOr(Schema.String),
+              notice_namespace: Schema.NullOr(Schema.String),
+              pairing_id: Schema.NullOr(Schema.String),
+              recipient_fingerprint: Schema.NullOr(Schema.String),
+              session_hash: Schema.String,
+              passkey_id: Schema.String,
+              enrollment_operation_id: Schema.NullOr(Schema.String),
+              legacy_device_key_digest: Schema.NullOr(Schema.String),
+              device_key: Schema.NullOr(Schema.String),
+              notice_version: Schema.Number,
+            }),
+            execute: () =>
+              sql`SELECT registration_id, notice_namespace, pairing_id, recipient_fingerprint,
+                         session_hash, passkey_id, enrollment_operation_id, legacy_device_key_digest, device_key, notice_version
+                  FROM push_subscriptions
+                  WHERE session_hash = ${sessionHash} AND status != 'staged'`,
+          })()
+          for (const r of rows) {
+            const sessCreated = yield* SqlSchema.findAll({
+              Request: Schema.Void,
+              Result: Schema.Struct({ created_at: Schema.Number }),
+              execute: () => sql`SELECT created_at FROM sessions WHERE token_hash = ${r.session_hash} LIMIT 1`,
+            })()
+            const expiresAtMs = (sessCreated[0]?.created_at ?? now) + sessionMaxMillis
+            if (r.notice_version === 1 && r.notice_namespace !== null && r.pairing_id !== null) {
+              yield* sql`
+                INSERT INTO notice_retired_bindings (
+                  registration_id, namespace, pairing_id, recipient_fingerprint,
+                  owner_session_hash, passkey_id, enrollment_operation_id, retired_by_operation_id,
+                  legacy_device_key_digest, retired_at_ms, expires_at_ms
+                ) VALUES (
+                  ${r.registration_id}, ${r.notice_namespace}, ${r.pairing_id}, ${r.recipient_fingerprint},
+                  ${r.session_hash}, ${r.passkey_id}, ${r.enrollment_operation_id}, NULL,
+                  ${r.legacy_device_key_digest}, ${now}, ${expiresAtMs}
+                )
+              `
+              yield* sql`
+                UPDATE notice_enrollment_operations
+                SET state = 'retired', receipt_json = NULL
+                WHERE namespace = ${r.notice_namespace}
+                  AND owner_session_hash = ${r.session_hash}
+                  AND pairing_id = ${r.pairing_id}
+              `
+              if (r.legacy_device_key_digest !== null && r.registration_id !== null) {
+                yield* sql`
+                  INSERT INTO notice_legacy_key_reservations (
+                    legacy_device_key_digest, namespace, registration_id, reason, reserved_at_ms
+                  ) VALUES (
+                    ${r.legacy_device_key_digest}, ${r.notice_namespace}, ${r.registration_id}, 'v1_retired', ${now}
+                  )
+                  ON CONFLICT (legacy_device_key_digest) DO NOTHING
+                `
+              }
+            } else if (r.notice_version === 0 && r.device_key !== null) {
+              yield* sql`
+                INSERT INTO notice_legacy_incarnation_barriers (
+                  owner_session_hash, legacy_device_key_digest, removed_at_ms, expires_at_ms
+                ) VALUES (
+                  ${r.session_hash}, ${sha256Base64Url(r.device_key)}, ${now}, ${expiresAtMs}
+                )
+                ON CONFLICT (owner_session_hash, legacy_device_key_digest)
+                DO UPDATE SET removed_at_ms = ${now}, expires_at_ms = max(expires_at_ms, ${expiresAtMs})
+              `
+            }
+          }
+        }).pipe(Effect.catchCause(() => Effect.void))
+
       const activateStaged = (stagedRowId: string) =>
         Effect.gen(function* () {
           const activatedOpt = yield* activateStagedRow(stagedRowId)
@@ -197,6 +270,19 @@ export class Sessions extends Context.Service<
             // preserving retained security-notice subscriptions and their original expiry
             // (`seen_at`, `relay_expires_at`, `passkey_gone_at`). One-component overlaps and
             // unrelated sessions remain untouched.
+            const replacedSessions = yield* SqlSchema.findAll({
+              Request: Schema.Void,
+              Result: Schema.Struct({ token_hash: Schema.String }),
+              execute: () =>
+                sql`SELECT token_hash FROM sessions
+                    WHERE device_id = ${devId}
+                      AND ui_device_id = ${uiDevId}
+                      AND token_hash != ${newTokenHash}
+                      AND published = 1`,
+            })().pipe(Effect.catchCause(() => Effect.succeed([])))
+            for (const old of replacedSessions) {
+              yield* retireSessions(old.token_hash)
+            }
             yield* sql`
               UPDATE push_subscriptions
               SET ordinary_eligible = 0, status = 'ended'
@@ -330,6 +416,7 @@ export class Sessions extends Context.Service<
         Effect.gen(function* () {
           const metaOpt = yield* readGateMeta()
           const enforced = Option.isSome(metaOpt) && metaOpt.value.enforcement_generation >= 1
+          yield* retireSessions(tokenHash)
           yield* sql`DELETE FROM sessions WHERE token_hash = ${tokenHash}`
           if (enforced) {
             // §5.2 & §5.4 #6: immediately disable ordinary delivery on local SQLite while retaining
@@ -342,9 +429,17 @@ export class Sessions extends Context.Service<
         }).pipe(sql.withTransaction, Effect.asVoid, Effect.orDie)
 
       const endAll = Effect.gen(function* () {
+        const distinctSessions = yield* SqlSchema.findAll({
+          Request: Schema.Void,
+          Result: Schema.Struct({ session_hash: Schema.String }),
+          execute: () => sql`SELECT DISTINCT session_hash FROM push_subscriptions WHERE status != 'staged'`,
+        })().pipe(Effect.catchCause(() => Effect.succeed([])))
+        for (const row of distinctSessions) {
+          yield* retireSessions(row.session_hash)
+        }
         yield* sql`DELETE FROM sessions`
         yield* sql`DELETE FROM signins`
-        yield* sql`UPDATE push_subscriptions SET ordinary_eligible = 0 WHERE status != 'staged'`
+        yield* sql`UPDATE push_subscriptions SET ordinary_eligible = 0, status = 'ended' WHERE status != 'staged'`
         yield* sql`DELETE FROM push_subscriptions WHERE status = 'staged'`
       }).pipe(sql.withTransaction, Effect.asVoid, Effect.orDie)
 
@@ -887,9 +982,10 @@ const assertLocalPublicationLive = (
 export const protectedRead = <R>(
   request: Request,
   gather: (session: Session) => Effect.Effect<Response, ApiError, R>,
+  options: { readonly rawBodyBytes?: Uint8Array } = {},
 ) =>
   Effect.gen(function* () {
-    const auth = yield* authorizeGateRequest(request, "gate.read")
+    const auth = yield* authorizeGateRequest(request, "gate.read", options.rawBodyBytes)
     if (!auth.enforced || auth.decision === undefined) {
       const response = yield* gather(auth.session)
       const headers = new Headers(response.headers)

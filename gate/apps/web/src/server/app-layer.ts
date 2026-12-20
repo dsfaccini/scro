@@ -24,6 +24,7 @@ import {
   OutboundFetch,
 } from "./notify/notifier"
 import { PushSubscriptions } from "./notify/push-subscriptions"
+import { NoticeFence, SignedNoticeStore } from "./notify/signed-notice-store"
 import { SecurityEventsFeed } from "./notify/security-events"
 import { PersonSettings } from "./person-settings"
 import { VapidKeys } from "./notify/vapid"
@@ -77,6 +78,8 @@ export interface AppEdges {
   readonly ordinaryNotifyPolicy?: Layer.Layer<OrdinaryNotifyPolicy>
   /** Immediate security-events outbox feed (`GET /v1/security-events`). Default: `SecurityEventsFeed.layer`. */
   readonly securityEventsFeed?: Layer.Layer<SecurityEventsFeed>
+  /** External launch/restore fence for signed iOS notices v1. Default: `NoticeFence.layer`. */
+  readonly noticeFence?: Layer.Layer<NoticeFence>
   /** The gates the pages serve. Default: every gate `gates.ts` wires. */
   readonly gates?: Layer.Layer<Gates>
 }
@@ -159,8 +162,12 @@ export const appLayer = <E, R>(config: Layer.Layer<WebConfig, E, R>, edges: AppE
     securityEventsFeed,
     edges.gates ?? gatesLayer,
   )
+  const noticeFence =
+    edges.noticeFence ?? preferOuterOrDefault(NoticeFence, NoticeFence.layer)
+  const signedNoticeStore = SignedNoticeStore.layer.pipe(Layer.provideMerge(noticeFence))
   const fenceAndNotifySeam = Layer.mergeAll(
     RevocationPoller.layer.pipe(Layer.provideMerge(GateFence.layer)),
+    signedNoticeStore,
     edges.ordinaryNotifyLocal ?? preferOuterOrDefault(OrdinaryNotifyLocalSeam, OrdinaryNotifyLocalSeam.layer),
   )
   return WorkflowScan.layer.pipe(

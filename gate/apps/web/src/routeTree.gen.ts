@@ -74,6 +74,14 @@ import { Route as ApiPushApnsUnregisterRouteImport } from './routes/api/push/apn
 import { Route as ApiPushDevicesIndexRouteImport } from './routes/api/push/devices/index'
 import { Route as ApiPushDevicesStopRouteImport } from './routes/api/push/devices/stop'
 import { Route as V1InternalSecurityEventsWakeRouteImport } from './routes/v1/internal/security-events/wake'
+import { Route as ApiPushApnsV1KeysRouteImport } from './routes/api/push/apns/v1/keys'
+import { Route as ApiPushApnsV1MutedRouteImport } from './routes/api/push/apns/v1/muted'
+import { Route as ApiPushApnsV1RegistrationRouteImport } from './routes/api/push/apns/v1/registration'
+import { Route as ApiPushApnsV1UnregisterRouteImport } from './routes/api/push/apns/v1/unregister'
+import { Route as ApiPushApnsV1WaitingRouteImport } from './routes/api/push/apns/v1/waiting'
+import { Route as ApiPushApnsV1RecoveryRedeemRouteImport } from './routes/api/push/apns/v1/recovery/redeem'
+import { Route as ApiPushApnsV1RecoveryStartRouteImport } from './routes/api/push/apns/v1/recovery/start'
+import { Route as ApiPushApnsV1RecoveryStatusRouteImport } from './routes/api/push/apns/v1/recovery/status'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -402,6 +410,50 @@ const V1InternalSecurityEventsWakeRoute =
     path: '/v1/internal/security-events/wake',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ApiPushApnsV1KeysRoute = ApiPushApnsV1KeysRouteImport.update({
+  id: '/api/push/apns/v1/keys',
+  path: '/api/push/apns/v1/keys',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPushApnsV1MutedRoute = ApiPushApnsV1MutedRouteImport.update({
+  id: '/api/push/apns/v1/muted',
+  path: '/api/push/apns/v1/muted',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPushApnsV1RegistrationRoute =
+  ApiPushApnsV1RegistrationRouteImport.update({
+    id: '/api/push/apns/v1/registration',
+    path: '/api/push/apns/v1/registration',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiPushApnsV1UnregisterRoute = ApiPushApnsV1UnregisterRouteImport.update({
+  id: '/api/push/apns/v1/unregister',
+  path: '/api/push/apns/v1/unregister',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPushApnsV1WaitingRoute = ApiPushApnsV1WaitingRouteImport.update({
+  id: '/api/push/apns/v1/waiting',
+  path: '/api/push/apns/v1/waiting',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPushApnsV1RecoveryRedeemRoute =
+  ApiPushApnsV1RecoveryRedeemRouteImport.update({
+    id: '/api/push/apns/v1/recovery/redeem',
+    path: '/api/push/apns/v1/recovery/redeem',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiPushApnsV1RecoveryStartRoute =
+  ApiPushApnsV1RecoveryStartRouteImport.update({
+    id: '/api/push/apns/v1/recovery/start',
+    path: '/api/push/apns/v1/recovery/start',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiPushApnsV1RecoveryStatusRoute =
+  ApiPushApnsV1RecoveryStatusRouteImport.update({
+    id: '/api/push/apns/v1/recovery/status',
+    path: '/api/push/apns/v1/recovery/status',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -469,6 +521,14 @@ export interface FileRoutesByFullPath {
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
   '/api/push/apns/': typeof ApiPushApnsIndexRoute
   '/api/push/devices/': typeof ApiPushDevicesIndexRoute
+  '/api/push/apns/v1/keys': typeof ApiPushApnsV1KeysRoute
+  '/api/push/apns/v1/muted': typeof ApiPushApnsV1MutedRoute
+  '/api/push/apns/v1/registration': typeof ApiPushApnsV1RegistrationRoute
+  '/api/push/apns/v1/unregister': typeof ApiPushApnsV1UnregisterRoute
+  '/api/push/apns/v1/waiting': typeof ApiPushApnsV1WaitingRoute
+  '/api/push/apns/v1/recovery/redeem': typeof ApiPushApnsV1RecoveryRedeemRoute
+  '/api/push/apns/v1/recovery/start': typeof ApiPushApnsV1RecoveryStartRoute
+  '/api/push/apns/v1/recovery/status': typeof ApiPushApnsV1RecoveryStatusRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -536,6 +596,14 @@ export interface FileRoutesByTo {
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
   '/api/push/apns': typeof ApiPushApnsIndexRoute
   '/api/push/devices': typeof ApiPushDevicesIndexRoute
+  '/api/push/apns/v1/keys': typeof ApiPushApnsV1KeysRoute
+  '/api/push/apns/v1/muted': typeof ApiPushApnsV1MutedRoute
+  '/api/push/apns/v1/registration': typeof ApiPushApnsV1RegistrationRoute
+  '/api/push/apns/v1/unregister': typeof ApiPushApnsV1UnregisterRoute
+  '/api/push/apns/v1/waiting': typeof ApiPushApnsV1WaitingRoute
+  '/api/push/apns/v1/recovery/redeem': typeof ApiPushApnsV1RecoveryRedeemRoute
+  '/api/push/apns/v1/recovery/start': typeof ApiPushApnsV1RecoveryStartRoute
+  '/api/push/apns/v1/recovery/status': typeof ApiPushApnsV1RecoveryStatusRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -604,6 +672,14 @@ export interface FileRoutesById {
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
   '/api/push/apns/': typeof ApiPushApnsIndexRoute
   '/api/push/devices/': typeof ApiPushDevicesIndexRoute
+  '/api/push/apns/v1/keys': typeof ApiPushApnsV1KeysRoute
+  '/api/push/apns/v1/muted': typeof ApiPushApnsV1MutedRoute
+  '/api/push/apns/v1/registration': typeof ApiPushApnsV1RegistrationRoute
+  '/api/push/apns/v1/unregister': typeof ApiPushApnsV1UnregisterRoute
+  '/api/push/apns/v1/waiting': typeof ApiPushApnsV1WaitingRoute
+  '/api/push/apns/v1/recovery/redeem': typeof ApiPushApnsV1RecoveryRedeemRoute
+  '/api/push/apns/v1/recovery/start': typeof ApiPushApnsV1RecoveryStartRoute
+  '/api/push/apns/v1/recovery/status': typeof ApiPushApnsV1RecoveryStatusRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -673,6 +749,14 @@ export interface FileRouteTypes {
     | '/v1/internal/security-events/wake'
     | '/api/push/apns/'
     | '/api/push/devices/'
+    | '/api/push/apns/v1/keys'
+    | '/api/push/apns/v1/muted'
+    | '/api/push/apns/v1/registration'
+    | '/api/push/apns/v1/unregister'
+    | '/api/push/apns/v1/waiting'
+    | '/api/push/apns/v1/recovery/redeem'
+    | '/api/push/apns/v1/recovery/start'
+    | '/api/push/apns/v1/recovery/status'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -740,6 +824,14 @@ export interface FileRouteTypes {
     | '/v1/internal/security-events/wake'
     | '/api/push/apns'
     | '/api/push/devices'
+    | '/api/push/apns/v1/keys'
+    | '/api/push/apns/v1/muted'
+    | '/api/push/apns/v1/registration'
+    | '/api/push/apns/v1/unregister'
+    | '/api/push/apns/v1/waiting'
+    | '/api/push/apns/v1/recovery/redeem'
+    | '/api/push/apns/v1/recovery/start'
+    | '/api/push/apns/v1/recovery/status'
   id:
     | '__root__'
     | '/'
@@ -807,6 +899,14 @@ export interface FileRouteTypes {
     | '/v1/internal/security-events/wake'
     | '/api/push/apns/'
     | '/api/push/devices/'
+    | '/api/push/apns/v1/keys'
+    | '/api/push/apns/v1/muted'
+    | '/api/push/apns/v1/registration'
+    | '/api/push/apns/v1/unregister'
+    | '/api/push/apns/v1/waiting'
+    | '/api/push/apns/v1/recovery/redeem'
+    | '/api/push/apns/v1/recovery/start'
+    | '/api/push/apns/v1/recovery/status'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -875,6 +975,14 @@ export interface RootRouteChildren {
   V1InternalSecurityEventsWakeRoute: typeof V1InternalSecurityEventsWakeRoute
   ApiPushApnsIndexRoute: typeof ApiPushApnsIndexRoute
   ApiPushDevicesIndexRoute: typeof ApiPushDevicesIndexRoute
+  ApiPushApnsV1KeysRoute: typeof ApiPushApnsV1KeysRoute
+  ApiPushApnsV1MutedRoute: typeof ApiPushApnsV1MutedRoute
+  ApiPushApnsV1RegistrationRoute: typeof ApiPushApnsV1RegistrationRoute
+  ApiPushApnsV1UnregisterRoute: typeof ApiPushApnsV1UnregisterRoute
+  ApiPushApnsV1WaitingRoute: typeof ApiPushApnsV1WaitingRoute
+  ApiPushApnsV1RecoveryRedeemRoute: typeof ApiPushApnsV1RecoveryRedeemRoute
+  ApiPushApnsV1RecoveryStartRoute: typeof ApiPushApnsV1RecoveryStartRoute
+  ApiPushApnsV1RecoveryStatusRoute: typeof ApiPushApnsV1RecoveryStatusRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -1334,6 +1442,62 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof V1InternalSecurityEventsWakeRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/push/apns/v1/keys': {
+      id: '/api/push/apns/v1/keys'
+      path: '/api/push/apns/v1/keys'
+      fullPath: '/api/push/apns/v1/keys'
+      preLoaderRoute: typeof ApiPushApnsV1KeysRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/push/apns/v1/muted': {
+      id: '/api/push/apns/v1/muted'
+      path: '/api/push/apns/v1/muted'
+      fullPath: '/api/push/apns/v1/muted'
+      preLoaderRoute: typeof ApiPushApnsV1MutedRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/push/apns/v1/registration': {
+      id: '/api/push/apns/v1/registration'
+      path: '/api/push/apns/v1/registration'
+      fullPath: '/api/push/apns/v1/registration'
+      preLoaderRoute: typeof ApiPushApnsV1RegistrationRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/push/apns/v1/unregister': {
+      id: '/api/push/apns/v1/unregister'
+      path: '/api/push/apns/v1/unregister'
+      fullPath: '/api/push/apns/v1/unregister'
+      preLoaderRoute: typeof ApiPushApnsV1UnregisterRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/push/apns/v1/waiting': {
+      id: '/api/push/apns/v1/waiting'
+      path: '/api/push/apns/v1/waiting'
+      fullPath: '/api/push/apns/v1/waiting'
+      preLoaderRoute: typeof ApiPushApnsV1WaitingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/push/apns/v1/recovery/redeem': {
+      id: '/api/push/apns/v1/recovery/redeem'
+      path: '/api/push/apns/v1/recovery/redeem'
+      fullPath: '/api/push/apns/v1/recovery/redeem'
+      preLoaderRoute: typeof ApiPushApnsV1RecoveryRedeemRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/push/apns/v1/recovery/start': {
+      id: '/api/push/apns/v1/recovery/start'
+      path: '/api/push/apns/v1/recovery/start'
+      fullPath: '/api/push/apns/v1/recovery/start'
+      preLoaderRoute: typeof ApiPushApnsV1RecoveryStartRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/push/apns/v1/recovery/status': {
+      id: '/api/push/apns/v1/recovery/status'
+      path: '/api/push/apns/v1/recovery/status'
+      fullPath: '/api/push/apns/v1/recovery/status'
+      preLoaderRoute: typeof ApiPushApnsV1RecoveryStatusRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -1403,6 +1567,14 @@ const rootRouteChildren: RootRouteChildren = {
   V1InternalSecurityEventsWakeRoute: V1InternalSecurityEventsWakeRoute,
   ApiPushApnsIndexRoute: ApiPushApnsIndexRoute,
   ApiPushDevicesIndexRoute: ApiPushDevicesIndexRoute,
+  ApiPushApnsV1KeysRoute: ApiPushApnsV1KeysRoute,
+  ApiPushApnsV1MutedRoute: ApiPushApnsV1MutedRoute,
+  ApiPushApnsV1RegistrationRoute: ApiPushApnsV1RegistrationRoute,
+  ApiPushApnsV1UnregisterRoute: ApiPushApnsV1UnregisterRoute,
+  ApiPushApnsV1WaitingRoute: ApiPushApnsV1WaitingRoute,
+  ApiPushApnsV1RecoveryRedeemRoute: ApiPushApnsV1RecoveryRedeemRoute,
+  ApiPushApnsV1RecoveryStartRoute: ApiPushApnsV1RecoveryStartRoute,
+  ApiPushApnsV1RecoveryStatusRoute: ApiPushApnsV1RecoveryStatusRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

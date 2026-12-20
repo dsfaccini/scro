@@ -20,7 +20,7 @@ import type { Loophole } from "./policy"
 
 export const renderModelVersion = 1
 
-export const ceremonies = ["approval", "policy.version", "branch.unfreeze", "ui.session"] as const
+export const ceremonies = ["approval", "policy.version", "branch.unfreeze", "ui.session", "notice.recover"] as const
 export type Ceremony = (typeof ceremonies)[number]
 
 export const viewStyles = ["plain", "code", "agent", "time", "document"] as const
@@ -37,6 +37,7 @@ export const renderBounds = {
     "policy.version": 64 * 1024,
     "branch.unfreeze": 4096,
     "ui.session": 4096,
+    "notice.recover": 4096,
   },
   grantScope: 4096,
   baseChange: 64 * 1024,
@@ -258,12 +259,14 @@ const PolicyShape = Schema.Struct({
 })
 const UnfreezeShape = Schema.Struct({ ...common, gate: GateId, ceremony: Schema.Literal("branch.unfreeze") })
 const SignInShape = Schema.Struct({ ...common, gate: Schema.Null, ceremony: Schema.Literal("ui.session") })
+const NoticeRecoverShape = Schema.Struct({ ...common, gate: Schema.Null, ceremony: Schema.Literal("notice.recover") })
 
 export type ApprovalModel = typeof ApprovalShape.Type
 export type PolicyModel = typeof PolicyShape.Type
 export type UnfreezeModel = typeof UnfreezeShape.Type
 export type SignInModel = typeof SignInShape.Type
-export type AnyRenderModel = ApprovalModel | PolicyModel | UnfreezeModel | SignInModel
+export type NoticeRecoverModel = typeof NoticeRecoverShape.Type
+export type AnyRenderModel = ApprovalModel | PolicyModel | UnfreezeModel | SignInModel | NoticeRecoverModel
 
 // ---------------------------------------------------------------- the rules of section 5.4
 
@@ -397,6 +400,30 @@ const ruleProblem = (model: AnyRenderModel): string | undefined => {
                   ? "the ui.session change has no origin"
                   : undefined,
               () => (model.ceremony === "policy.version" ? policyProblem(model, change) : undefined),
+              () => {
+                if (model.ceremony !== "notice.recover") return undefined
+                if (typeof change.recovery_id !== "string" || !nonce16.test(change.recovery_id)) {
+                  return "notice.recover recovery_id is invalid"
+                }
+                if (typeof change.pairing_id !== "string" || !nonce16.test(change.pairing_id)) {
+                  return "notice.recover pairing_id is invalid"
+                }
+                if (typeof change.launch_generation !== "string" || !nonce16.test(change.launch_generation)) {
+                  return "notice.recover launch_generation is invalid"
+                }
+                const succ = change.successor
+                if (succ === undefined || !isObject(succ)) return "notice.recover successor is missing"
+                if (typeof succ.epoch !== "string" || !/^[1-9][0-9]*$/.test(succ.epoch)) {
+                  return "notice.recover successor epoch is invalid"
+                }
+                if (typeof succ.key_id !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(succ.key_id)) {
+                  return "notice.recover successor key_id is invalid"
+                }
+                if (typeof succ.public_key !== "string" || !/^[A-Za-z0-9_-]{130}$/.test(succ.public_key)) {
+                  return "notice.recover successor public_key is invalid"
+                }
+                return undefined
+              },
             ])
       if (bound !== undefined) return bound
       for (const section of model.view) {
@@ -414,7 +441,7 @@ const ruleProblem = (model: AnyRenderModel): string | undefined => {
  * A render model, version 1. Decode it with `onExcessProperty: "error"`
  * (`decodeRenderModel`): a model has exactly the members of its ceremony.
  */
-export const RenderModel = Schema.Union([ApprovalShape, PolicyShape, UnfreezeShape, SignInShape]).check(
+export const RenderModel = Schema.Union([ApprovalShape, PolicyShape, UnfreezeShape, SignInShape, NoticeRecoverShape]).check(
   Schema.makeFilter(ruleProblem),
 )
 

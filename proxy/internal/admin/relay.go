@@ -37,6 +37,7 @@ var RelayNames = []string{
 	"approval.deny_scoped.begin", "approval.deny_scoped.finish",
 	"policy.begin", "policy.finish",
 	"unfreeze.begin", "unfreeze.finish",
+	"notice-recovery.begin", "notice-recovery.finish",
 	"signin.begin", "signin.finish",
 }
 
