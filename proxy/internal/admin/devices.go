@@ -96,7 +96,7 @@ func validateAbortCommitClassOp(commitClass, opKind string) bool {
 		}
 	case devices.CommitClassLivePublication:
 		switch opKind {
-		case "signin.finish", "push.subscribe", "push.apns":
+		case "signin.finish", "push.subscribe", "push.apns", "push.apns_v1":
 			return true
 		}
 	}
@@ -120,8 +120,11 @@ func validateOrdinaryCommitOpPurpose(commitClass, opKind, purpose string, relayN
 			if relayName == nil && purpose == "gate.signin_finish" {
 				return "signin_direct", true
 			}
-		case "push.subscribe", "push.apns":
+		case "push.subscribe", "push.apns", "push.apns_v1":
 			if relayName == nil && purpose == "gate.push_write" {
+				return "push_direct", true
+			}
+			if opKind == "push.apns_v1" && relayName == nil && purpose == "gate.session_action" {
 				return "push_direct", true
 			}
 		}
@@ -5067,7 +5070,7 @@ func (h *Handler) SeamAuthorizeRequest(rawBody []byte) (int, any) {
 	if err != nil {
 		return http.StatusInternalServerError, map[string]string{"error": "internal", "message": "signing failed"}
 	}
-	if req.Purpose == "gate.push_write" {
+	if req.Purpose == "gate.push_write" || (req.Purpose == "gate.session_action" && req.ProofHeader != "" && req.RequestDigest != "") {
 		for k, v := range h.dev.pendingAuths {
 			if !now.Before(v.ExpiresAt) {
 				delete(h.dev.pendingAuths, k)
@@ -5678,8 +5681,49 @@ func (h *Handler) SeamCommitAuthorize(rawBody []byte) (int, any) {
 		}
 	case "push_direct":
 		wantPath := "/api/push/subscribe"
+		wantPurpose := "gate.push_write"
 		if req.OpKind == "push.apns" {
 			wantPath = "/api/push/apns"
+		} else if req.OpKind == "push.apns_v1" {
+			if req.Purpose == "gate.session_action" {
+				wantPath = "/api/push/apns/v1/recovery/redeem"
+				wantPurpose = "gate.session_action"
+			} else {
+				wantPath = "/api/push/apns/v1/registration"
+			}
+			if req.RequestBody == "" {
+				return http.StatusBadRequest, map[string]string{"error": "bad_request", "message": "push.apns_v1 requires exact raw request_body"}
+			}
+			reqBodyBytes := []byte(req.RequestBody)
+			if subtle.ConstantTimeCompare([]byte(devices.BodySHA256Hex(reqBodyBytes)), []byte(req.BodySHA256)) != 1 {
+				return http.StatusForbidden, map[string]string{"error": "auth_id_mismatch", "message": "push.apns_v1 request_body does not match body_sha256"}
+			}
+			if _, cerr := devices.CanonicalRawJSON(reqBodyBytes); cerr != nil {
+				return http.StatusBadRequest, map[string]string{"error": "bad_request", "message": "push.apns_v1 request_body must be strict JSON"}
+			}
+			var v1Meta map[string]any
+			if jerr := json.Unmarshal(reqBodyBytes, &v1Meta); jerr != nil {
+				return http.StatusBadRequest, map[string]string{"error": "bad_request", "message": "push.apns_v1 request_body must be a JSON object"}
+			}
+			if req.Purpose == "gate.session_action" {
+				recID, _ := v1Meta["recovery_id"].(string)
+				propKeyID, _ := v1Meta["proposed_key_id"].(string)
+				propEpoch, _ := v1Meta["proposed_epoch"].(string)
+				if _, err := devices.ValidateB16(recID); err != nil {
+					return http.StatusBadRequest, map[string]string{"error": "bad_request", "message": "push.apns_v1 recover requires canonical recovery_id"}
+				}
+				if _, err := devices.ValidateB32(propKeyID); err != nil {
+					return http.StatusBadRequest, map[string]string{"error": "bad_request", "message": "push.apns_v1 recover requires canonical proposed_key_id"}
+				}
+				if _, err := devices.ValidateDPlus(propEpoch); err != nil {
+					return http.StatusBadRequest, map[string]string{"error": "bad_request", "message": "push.apns_v1 recover requires canonical proposed_epoch"}
+				}
+			} else {
+				op, _ := v1Meta["operation"].(string)
+				if op != "create" && op != "upgrade" && op != "refresh" {
+					return http.StatusBadRequest, map[string]string{"error": "bad_request", "message": "push.apns_v1 operation must be create, upgrade, or refresh"}
+				}
+			}
 		}
 		if req.RequestMethod != "" && req.RequestMethod != http.MethodPost {
 			return http.StatusBadRequest, map[string]string{"error": "bad_request", "message": "push write request_method must be POST"}
@@ -5689,7 +5733,7 @@ func (h *Handler) SeamCommitAuthorize(rawBody []byte) (int, any) {
 		}
 		wantDigest := devices.BuildRequestDigest(http.MethodPost, wantPath, req.BodySHA256)
 		if pa.Kind != pendingAuthKindDirectPush ||
-			pa.Purpose != "gate.push_write" ||
+			pa.Purpose != wantPurpose ||
 			pa.RequestDigest == "" ||
 			subtle.ConstantTimeCompare([]byte(pa.RequestDigest), []byte(wantDigest)) != 1 ||
 			pa.DeviceID == nil || *pa.DeviceID != req.DeviceID ||

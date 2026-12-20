@@ -630,6 +630,7 @@ export const listPushDevices = (request: Request) =>
             signedIn: device.sessionLive,
             thisBrowser: device.thisSession,
             lockAlertsUntil: device.passkeyGoneAt === null ? null : device.passkeyGoneAt + passkeyGoneAlertsMillis,
+            ...(device.noticeRegistration === undefined ? {} : { notice_registration: device.noticeRegistration }),
           })),
         })
       }),
@@ -651,6 +652,12 @@ export const stopPushDevice = (request: Request) =>
         return yield* new ApiError({
           status: 403,
           message: "Only that device stops its own notifications. Stop them on it, or remove its passkey on the vault page.",
+        })
+      }
+      if (stopped._tag === "SignedV1") {
+        return yield* new ApiError({
+          status: 409,
+          message: "This device uses signed notifications. Reload the page to stop it.",
         })
       }
       yield* (yield* Audit).record({

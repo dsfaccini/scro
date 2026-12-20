@@ -196,6 +196,12 @@ export interface PushDevice {
   readonly thisSession: boolean
   /** When its passkey left the list: it gets lock alerts only, until `passkeyGoneAlertsMillis` after. */
   readonly passkeyGoneAt: number | null
+  /** Signed v1 binding, populated ONLY for the owning session of an active signed row. */
+  readonly noticeRegistration?: {
+    readonly namespace: string
+    readonly pairing_id: string
+    readonly recipient_fingerprint: string
+  }
 }
 
 /**
@@ -243,6 +249,7 @@ export type StopResult =
   | { readonly _tag: "Stopped"; readonly kind: NotificationDevice["_tag"]; readonly userAgent: string | null }
   | { readonly _tag: "NotFound" }
   | { readonly _tag: "NotOwn" }
+  | { readonly _tag: "SignedV1" }
 
 const ListedRow = Schema.Struct({
   endpoint: Schema.NullOr(Schema.String),
@@ -428,11 +435,12 @@ export class PushSubscriptions extends Context.Service<
         execute: (now) =>
           sql`DELETE FROM push_subscriptions
               WHERE status != 'staged'
+                AND notice_version = 0
                 AND (seen_at <= ${now - pushSubscriptionIdleMillis} OR passkey_gone_at <= ${now - passkeyGoneAlertsMillis})`.pipe(
             Effect.andThen(
               sql`SELECT endpoint, p256dh, auth, device_key, relay_token, relay_expires_at, muted, passkey_gone_at
                   FROM push_subscriptions
-                  WHERE status != 'staged'
+                  WHERE status != 'staged' AND notice_version = 0
                   ORDER BY created_at`,
             ),
           ),
@@ -468,27 +476,19 @@ export class PushSubscriptions extends Context.Service<
                 AND p.device_id NOT IN (SELECT device_id FROM revoked_devices)
               ORDER BY p.created_at`,
       })
-      const devices = SqlSchema.findAll({
-        Request: Schema.Number,
-        Result: ListedRow,
-        execute: (now) =>
-          sql`SELECT p.endpoint, p.device_key, p.user_agent, p.created_at, p.seen_at, p.session_hash, p.passkey_id, p.passkey_gone_at,
-                EXISTS (SELECT 1 FROM sessions s WHERE s.token_hash = p.session_hash AND s.published = 1 AND s.expires_at > ${now}) AS session_live
-              FROM push_subscriptions p
-              WHERE p.status != 'staged'
-                AND p.seen_at > ${now - pushSubscriptionIdleMillis}
-                AND (p.passkey_gone_at IS NULL OR p.passkey_gone_at > ${now - passkeyGoneAlertsMillis})
-              ORDER BY p.created_at`,
-      })
       const owners = SqlSchema.findAll({
         Request: Schema.Void,
         Result: Schema.Struct({
           endpoint: Schema.NullOr(Schema.String),
           device_key: Schema.NullOr(Schema.String),
+          registration_id: Schema.NullOr(Schema.String),
+          notice_version: Schema.Number,
           user_agent: Schema.NullOr(Schema.String),
           session_hash: Schema.String,
         }),
-        execute: () => sql`SELECT endpoint, device_key, user_agent, session_hash FROM push_subscriptions WHERE status != 'staged'`,
+        execute: () =>
+          sql`SELECT endpoint, device_key, registration_id, notice_version, user_agent, session_hash
+              FROM push_subscriptions WHERE status != 'staged'`,
       })
       const liveSecurityRows = (now: number) =>
         Effect.gen(function* () {
@@ -667,16 +667,25 @@ export class PushSubscriptions extends Context.Service<
             `
             if (liveSess.length !== 1) return Option.none<ReadonlyArray<NoticeKind>>()
             const existing = yield* existingApns(registration.device_key)
+            // Cross-session migrated/v1-retired legacy-key reservation check (inside tx).
+            const reserved = yield* sql`
+              SELECT 1 FROM notice_legacy_key_reservations
+              WHERE legacy_device_key_digest = ${sha256Base64Url(registration.device_key)}
+              LIMIT 1
+            `
+            if (reserved.length > 0) return Option.none<ReadonlyArray<NoticeKind>>()
             if (Option.isSome(existing)) {
               if (existing.value.session_hash !== session.tokenHash || existing.value.passkey_id !== session.passkeyId) {
                 return Option.none<ReadonlyArray<NoticeKind>>()
               }
-              yield* sql`
+              const updated = yield* sql`
                 UPDATE push_subscriptions
                 SET relay_token = ${registration.relay_token}, relay_expires_at = ${registration.relay_expires_at},
                     seen_at = ${now}, user_agent = ${userAgentOf(userAgent)}, status = 'active'
-                WHERE device_key = ${registration.device_key} AND status != 'staged'
+                WHERE device_key = ${registration.device_key} AND status != 'staged' AND notice_version = 0
+                RETURNING device_key
               `
+              if (updated.length !== 1) return Option.none<ReadonlyArray<NoticeKind>>()
               return Option.some(mutedOf(existing.value.muted))
             }
             yield* sql`
@@ -775,11 +784,24 @@ export class PushSubscriptions extends Context.Service<
               deviceKey: registration.device_key,
               relayToken: registration.relay_token,
             })
+            // Cross-session migrated/v1-retired legacy-key reservation check.
+            const reserved = yield* sql`
+              SELECT 1 FROM notice_legacy_key_reservations
+              WHERE legacy_device_key_digest = ${sha256Base64Url(registration.device_key)}
+              LIMIT 1
+            `
+            if (reserved.length > 0) return Option.none<StagedPushPlan>()
             const existing = yield* existingApns(registration.device_key)
             if (Option.isSome(existing)) {
               if (existing.value.session_hash !== session.tokenHash || existing.value.passkey_id !== session.passkeyId) {
                 return Option.none<StagedPushPlan>()
               }
+              const v1Rows = yield* sql`
+                SELECT 1 FROM push_subscriptions
+                WHERE device_key = ${registration.device_key} AND status != 'staged' AND notice_version = 1
+                LIMIT 1
+              `
+              if (v1Rows.length > 0) return Option.none<StagedPushPlan>()
             }
             const staged = yield* existingStagedApns({
               deviceKey: registration.device_key,
@@ -965,10 +987,38 @@ export class PushSubscriptions extends Context.Service<
         },
 
         removeOwn: (device, sessionHash) =>
-          sql`DELETE FROM push_subscriptions WHERE ${where(device)} AND session_hash = ${sessionHash} AND status != 'staged'`.pipe(
-            Effect.asVoid,
-            Effect.orDie,
-          ),
+          Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis
+            if ("deviceKey" in device) {
+              const removed = yield* sql`
+                DELETE FROM push_subscriptions
+                WHERE device_key = ${device.deviceKey}
+                  AND session_hash = ${sessionHash}
+                  AND status != 'staged'
+                  AND notice_version = 0
+                RETURNING device_key
+              `
+              if (removed.length > 0) {
+                const sessRows = yield* SqlSchema.findAll({
+                  Request: Schema.Void,
+                  Result: Schema.Struct({ created_at: Schema.Number }),
+                  execute: () => sql`SELECT created_at FROM sessions WHERE token_hash = ${sessionHash} LIMIT 1`,
+                })()
+                const expMs = (sessRows[0]?.created_at ?? now) + 7 * 24 * 60 * 60 * 1000
+                yield* sql`
+                  INSERT INTO notice_legacy_incarnation_barriers (
+                    owner_session_hash, legacy_device_key_digest, removed_at_ms, expires_at_ms
+                  ) VALUES (
+                    ${sessionHash}, ${sha256Base64Url(device.deviceKey)}, ${now}, ${expMs}
+                  )
+                  ON CONFLICT (owner_session_hash, legacy_device_key_digest)
+                  DO UPDATE SET removed_at_ms = ${now}, expires_at_ms = max(expires_at_ms, ${expMs})
+                `
+              }
+              return
+            }
+            yield* sql`DELETE FROM push_subscriptions WHERE ${where(device)} AND session_hash = ${sessionHash} AND status != 'staged' AND notice_version = 0`
+          }).pipe(sql.withTransaction, Effect.asVoid, Effect.orDie),
 
         list: devicesFor(null),
         listSecurityNoticeRecipients: Clock.currentTimeMillis.pipe(
@@ -1207,42 +1257,96 @@ export class PushSubscriptions extends Context.Service<
 
         setMuted: (device, sessionHash, muted) =>
           sql`UPDATE push_subscriptions SET muted = ${JSON.stringify([...new Set(muted)])}
-              WHERE ${where(device)} AND session_hash = ${sessionHash} AND status != 'staged' RETURNING muted`.pipe(
+              WHERE ${where(device)} AND session_hash = ${sessionHash} AND status != 'staged' AND notice_version = 0 RETURNING muted`.pipe(
             Effect.map((rows) => rows.length > 0),
             Effect.orDie,
           ),
 
         devices: (sessionHash) =>
-          Clock.currentTimeMillis.pipe(
-            Effect.flatMap((now) => devices(now)),
-            Effect.map((rows) =>
-              rows.map(
-                (r): PushDevice => ({
-                  id: deviceId(r),
-                  kind: kindOf(r),
-                  userAgent: r.user_agent,
-                  createdAt: r.created_at,
-                  seenAt: r.seen_at,
-                  passkeyId: r.passkey_id,
-                  sessionLive: r.session_live === 1,
-                  thisSession: r.session_hash === sessionHash,
-                  passkeyGoneAt: r.passkey_gone_at,
-                }),
-              ),
-            ),
-            Effect.orDie,
-          ),
+          Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis
+            const rows = yield* SqlSchema.findAll({
+              Request: Schema.Number,
+              Result: Schema.Struct({
+                ...ListedRow.fields,
+                registration_id: Schema.NullOr(Schema.String),
+                notice_version: Schema.Number,
+                notice_namespace: Schema.NullOr(Schema.String),
+                pairing_id: Schema.NullOr(Schema.String),
+                recipient_fingerprint: Schema.NullOr(Schema.String),
+                status: Schema.String,
+              }),
+              execute: (t) =>
+                sql`SELECT p.endpoint, p.device_key, p.user_agent, p.created_at, p.seen_at, p.session_hash, p.passkey_id, p.passkey_gone_at,
+                           p.registration_id, p.notice_version, p.notice_namespace, p.pairing_id, p.recipient_fingerprint, p.status,
+                           EXISTS (SELECT 1 FROM sessions s WHERE s.token_hash = p.session_hash AND s.published = 1 AND s.expires_at > ${t}) AS session_live
+                    FROM push_subscriptions p
+                    WHERE p.status != 'staged'
+                      AND p.status != 'ended'
+                      AND p.seen_at > ${t - pushSubscriptionIdleMillis}
+                      AND (p.passkey_gone_at IS NULL OR p.passkey_gone_at > ${t - passkeyGoneAlertsMillis})
+                    ORDER BY p.created_at`,
+            })(now)
+            return rows.map((r): PushDevice => {
+              const isOwnV1 =
+                r.notice_version === 1 &&
+                r.session_hash === sessionHash &&
+                r.status === "active" &&
+                r.notice_namespace !== null &&
+                r.pairing_id !== null &&
+                r.recipient_fingerprint !== null
+              return {
+                id: r.registration_id ?? deviceId(r),
+                kind: kindOf(r),
+                userAgent: r.user_agent,
+                createdAt: r.created_at,
+                seenAt: r.seen_at,
+                passkeyId: r.passkey_id,
+                sessionLive: r.session_live === 1,
+                thisSession: r.session_hash === sessionHash,
+                passkeyGoneAt: r.passkey_gone_at,
+                ...(isOwnV1 && r.notice_namespace !== null && r.pairing_id !== null && r.recipient_fingerprint !== null
+                  ? {
+                      noticeRegistration: {
+                        namespace: r.notice_namespace,
+                        pairing_id: r.pairing_id,
+                        recipient_fingerprint: r.recipient_fingerprint,
+                      },
+                    }
+                  : {}),
+              }
+            })
+          }).pipe(Effect.orDie),
 
         stop: (id, sessionHash) =>
           Effect.gen(function* () {
-            const row = (yield* owners()).find((r) => deviceId(r) === id)
+            const now = yield* Clock.currentTimeMillis
+            const row = (yield* owners()).find((r) => (r.registration_id ?? deviceId(r)) === id)
             if (row === undefined) return { _tag: "NotFound" } satisfies StopResult
             if (row.session_hash !== sessionHash) return { _tag: "NotOwn" } satisfies StopResult
+            if (row.notice_version === 1) return { _tag: "SignedV1" } satisfies StopResult
             const removed = yield* sql`DELETE FROM push_subscriptions
               WHERE endpoint IS ${row.endpoint} AND device_key IS ${row.device_key}
-                AND session_hash = ${sessionHash} AND status != 'staged'
+                AND session_hash = ${sessionHash} AND status != 'staged' AND notice_version = 0
               RETURNING 1`
             if (removed.length === 0) return { _tag: "NotFound" } satisfies StopResult
+            if (row.device_key !== null) {
+              const sessRows = yield* SqlSchema.findAll({
+                Request: Schema.Void,
+                Result: Schema.Struct({ created_at: Schema.Number }),
+                execute: () => sql`SELECT created_at FROM sessions WHERE token_hash = ${sessionHash} LIMIT 1`,
+              })()
+              const expMs = (sessRows[0]?.created_at ?? now) + 7 * 24 * 60 * 60 * 1000
+              yield* sql`
+                INSERT INTO notice_legacy_incarnation_barriers (
+                  owner_session_hash, legacy_device_key_digest, removed_at_ms, expires_at_ms
+                ) VALUES (
+                  ${sessionHash}, ${sha256Base64Url(row.device_key)}, ${now}, ${expMs}
+                )
+                ON CONFLICT (owner_session_hash, legacy_device_key_digest)
+                DO UPDATE SET removed_at_ms = ${now}, expires_at_ms = max(expires_at_ms, ${expMs})
+              `
+            }
             return { _tag: "Stopped", kind: kindOf(row), userAgent: row.user_agent } satisfies StopResult
           }).pipe(sql.withTransaction, Effect.orDie),
       })

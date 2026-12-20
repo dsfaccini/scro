@@ -109,6 +109,7 @@ export {
   requestBodyItem,
   resolvePointer,
   ruleWarningContext,
+  type NoticeRecoverModel,
   type SignInModel,
   signInView,
   type Tone,

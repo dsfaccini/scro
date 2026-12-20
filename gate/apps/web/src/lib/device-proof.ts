@@ -423,13 +423,21 @@ export function gateProofPurpose(method: string, pathAndQuery: string): GateProo
     return null
   }
   if (upper === "POST" && pathname === "/api/signin/finish") return "gate.signin_finish"
-  if (upper === "POST" && (pathname === "/api/push/subscribe" || pathname === "/api/push/apns")) return "gate.push_write"
+  if (upper === "POST" && pathname === "/api/push/apns/v1/waiting") return "gate.read"
+  if (
+    upper === "POST" &&
+    (pathname === "/api/push/subscribe" || pathname === "/api/push/apns" || pathname === "/api/push/apns/v1/registration")
+  ) {
+    return "gate.push_write"
+  }
   if (
     upper === "POST" &&
     (pathname === "/api/push/muted" ||
       pathname === "/api/push/unsubscribe" ||
       pathname === "/api/push/apns/muted" ||
       pathname === "/api/push/apns/unregister" ||
+      pathname === "/api/push/apns/v1/muted" ||
+      pathname === "/api/push/apns/v1/unregister" ||
       pathname === "/api/push/devices/stop")
   ) {
     return "gate.push_narrow"

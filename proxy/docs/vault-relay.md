@@ -35,6 +35,7 @@ name list:
 | `approval.deny_scoped.begin`, `approval.deny_scoped.finish` | passkey-only scoped approval deny without known-device proof | `#approval=<approval id>` |
 | `policy.begin`, `policy.finish` | policy version: first, re-sign, next | `#policy=<draft id>[&return=<return path>]` |
 | `unfreeze.begin`, `unfreeze.finish` | frozen-branch lift | `#unfreeze=<pr repo>/<pr>/<frozen at>[&return=<return path>]`, e.g. `#unfreeze=octo/hello/12/1793533320000&return=/approvals` |
+| `notice-recovery.begin`, `notice-recovery.finish` | signed iOS notice signing-key recovery | `#notice-recovery=<recovery id>` |
 | `signin.begin`, `signin.finish` | UI sign-in | `#signin=<sign-in nonce>` |
 
 `&return=` names the UI origin page that sent the person, where the page's

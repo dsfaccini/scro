@@ -861,6 +861,36 @@ export const pushApnsEffectDigest = (input: {
     subscription_revision: input.subscription_revision,
   })
 
+export { apnsV1DestinationSha256 } from "./notify/signed-notice"
+
+export const apnsV1EffectDigest = (input: {
+  readonly destination_sha256: string
+  readonly device_id: string
+  readonly operation: "create" | "upgrade" | "refresh" | "recover"
+  readonly pairing_id: string
+  readonly passkey_id: string
+  readonly recipient_fingerprint: string
+  readonly relay_expires_at?: number | string
+  readonly session_binding_id: string
+  readonly session_hash: string
+  readonly subscription_id: string
+  readonly subscription_revision: string
+}): string =>
+  canonicalSha256({
+    destination_sha256: input.destination_sha256,
+    device_id: input.device_id,
+    op_kind: "push.apns_v1",
+    operation: input.operation,
+    pairing_id: input.pairing_id,
+    passkey_id: input.passkey_id,
+    recipient_fingerprint: input.recipient_fingerprint,
+    ...(input.relay_expires_at === undefined ? {} : { relay_expires_at: String(input.relay_expires_at) }),
+    session_binding_id: input.session_binding_id,
+    session_hash: input.session_hash,
+    subscription_id: input.subscription_id,
+    subscription_revision: input.subscription_revision,
+  })
+
 export const pushWriteResultSha256 = (input: {
   readonly subscription_id: string
   readonly subscription_revision: string

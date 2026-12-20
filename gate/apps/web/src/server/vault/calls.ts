@@ -10,6 +10,7 @@ import { approvalsBegin, approvalsFinish } from "./approval-group"
 import { approvalDenyScopedBegin, approvalDenyScopedFinish } from "./deny-scoped"
 import { vaultRoute } from "./http"
 import { unfreezeBegin, unfreezeFinish } from "./lifts"
+import { noticeRecoveryBegin, noticeRecoveryFinish } from "./notice-recovery"
 import { policyBegin, policyFinish } from "./policy"
 
 /** `POST /v1/vault/{name}`. */
@@ -24,6 +25,8 @@ export const vault = vaultRoute<Exclude<AppServices, GateFence>>({
   "policy.finish": policyFinish,
   "unfreeze.begin": unfreezeBegin,
   "unfreeze.finish": unfreezeFinish,
+  "notice-recovery.begin": noticeRecoveryBegin,
+  "notice-recovery.finish": noticeRecoveryFinish,
   "signin.begin": signInBegin,
   "signin.finish": signInFinish,
 })

@@ -95,7 +95,7 @@ const utf8Length = (text: string): number => new TextEncoder().encode(text).leng
 
 const bounds = {
   model: 262_144,
-  change: { approval: 196_608, "policy.version": 65_536, "branch.unfreeze": 4096, "ui.session": 4096 },
+  change: { approval: 196_608, "policy.version": 65_536, "branch.unfreeze": 4096, "ui.session": 4096, "notice.recover": 4096 },
   grantScope: 4096,
   baseChange: 65_536,
   assertion: 16_384,
@@ -113,7 +113,7 @@ const bounds = {
   choiceItems: 64,
 } as const
 
-const ceremonies = ["approval", "policy.version", "branch.unfreeze", "ui.session"] as const
+const ceremonies = ["approval", "policy.version", "branch.unfreeze", "ui.session", "notice.recover"] as const
 type Ceremony = (typeof ceremonies)[number]
 const styles = ["plain", "code", "agent", "time", "document"] as const
 const tones = ["info", "warning", "danger"] as const
@@ -338,9 +338,10 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
     "policy.version": ["summary", "base"],
     "branch.unfreeze": [],
     "ui.session": [],
+    "notice.recover": [],
   }
   const m = obj(raw, "", ["v", "gate", "ceremony", "signed", "view", "context", ...extra[ceremony]])
-  if (ceremony === "ui.session") {
+  if (ceremony === "ui.session" || ceremony === "notice.recover") {
     if (m.gate !== null) fail("shape", `/gate is not null for ${ceremony}`)
   } else if (!/^[a-z][a-z0-9]{0,31}$/.test(str(m.gate, "/gate"))) fail("shape", "/gate is not a gate id")
   const signed = obj(m.signed, "/signed", ["change", "nonce"])
@@ -407,6 +408,15 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
     if (resolve(change, "/kind") !== ceremony) fail("binding", `/kind is not ${ceremony}`)
     if (resolve(change, "/nonce") !== nonce) fail("binding", "/nonce differs from /signed/nonce")
     if (ceremony === "ui.session" && typeof resolve(change, "/origin") !== "string") fail("binding", "the ui.session change has no origin")
+    if (ceremony === "notice.recover") {
+      if (!nonceRe.other.test(str(resolve(change, "/recovery_id"), "/recovery_id"))) fail("binding", "notice.recover recovery_id invalid")
+      if (!nonceRe.other.test(str(resolve(change, "/pairing_id"), "/pairing_id"))) fail("binding", "notice.recover pairing_id invalid")
+      if (!nonceRe.other.test(str(resolve(change, "/launch_generation"), "/launch_generation"))) fail("binding", "notice.recover launch_generation invalid")
+      const succ = obj(resolve(change, "/successor"), "/successor", ["epoch", "key_id", "public_key"])
+      if (!/^[1-9][0-9]*$/.test(str(succ.epoch, "/successor/epoch"))) fail("binding", "notice.recover successor epoch invalid")
+      if (!/^[A-Za-z0-9_-]{43}$/.test(str(succ.key_id, "/successor/key_id"))) fail("binding", "notice.recover successor key_id invalid")
+      if (!/^[A-Za-z0-9_-]{130}$/.test(str(succ.public_key, "/successor/public_key"))) fail("binding", "notice.recover successor public_key invalid")
+    }
   }
 
   if (ceremony === "policy.version") {
@@ -817,6 +827,51 @@ const signinModel = {
   context: [{ label: "Session", text: "The session reads and narrows access. Every approval still takes its own tap.", tone: "info" }],
 }
 
+const noticeRecoverNonce = nonceOf(16, 15)
+const noticeRecoverChange = canonical({
+  kind: "notice.recover",
+  nonce: noticeRecoverNonce,
+  recovery_id: nonceOf(16, 16),
+  namespace: nonceOf(32, 17),
+  registration_id: "reg_synthetic_00000001",
+  pairing_id: nonceOf(16, 18),
+  recipient_fingerprint: nonceOf(32, 19),
+  registration_revision: "1",
+  launch_generation: nonceOf(16, 20),
+  pinned_key_id: nonceOf(32, 21),
+  retained_epoch_floor: "1",
+  expected_gate_epoch: "1",
+  successor: {
+    epoch: "2",
+    key_id: "ZqSS5Aio57xVPF0mmJLQhaSUBcEI46PjUjXTuw4gv6w",
+    public_key: "BAd6QdRgb_oUZHk8fl_cfZjLnTkQIC3NBr6k8kDTVm2mtAi7rlAmWA0C1-XHBQDIMcmV98oLDEKDfQu-lgKp_JmFILQchRFapfdoTA7cER6swkq9a-S10pi2XyhgCi8d8Q",
+  },
+})
+const noticeRecoverModel = {
+  v: 1,
+  gate: null,
+  ceremony: "notice.recover",
+  signed: { change: noticeRecoverChange, nonce: noticeRecoverNonce },
+  view: [
+    {
+      title: "Replace signing key for entire gate namespace",
+      items: [
+        { ref: "/pinned_key_id", label: "Previous key ID", style: "code" },
+        { ref: "/successor/key_id", label: "New key ID", style: "code" },
+        { ref: "/successor/epoch", label: "New epoch", style: "plain" },
+        { ref: "/recipient_fingerprint", label: "Recipient fingerprint", style: "code" },
+      ],
+    },
+  ],
+  context: [
+    {
+      label: "Gate-wide impact",
+      text: "Confirming replaces the signing key for the entire gate namespace, affecting every signed notice registration at this gate.",
+      tone: "warning",
+    },
+  ],
+}
+
 const proposalId = "Qm9yZ2V0LW1lLW5vdC1wcm9w"
 const policyFirst = policyModel({ base: null, inForce: policy0, next: policy0, nonce: nonceOf(16, 3), baseAssertion: null })
 const policyResign = policyModel({ base: 3, inForce: policyN(3), next: policyN(3), nonce: nonceOf(16, 4), baseAssertion: null })
@@ -970,6 +1025,7 @@ const cases = [
   await valid("policy-proposal", "A proposal with edits 0 and 2 accepted.", policyProposal),
   await valid("branch-unfreeze", "A frozen-branch lift; the freeze shows as a time and the head commit and cause are unsigned context.", unfreezeModel),
   await valid("signin", "A UI sign-in: the signed change names the UI origin the session is set on, which the page checks against its own.", signinModel),
+  await valid("notice-recover", "Signed iOS notice signing-key recovery: replaces the gate namespace signing key (gate: null) with the proposed P-384 successor.", noticeRecoverModel),
   await valid("markup-is-text", "Markup in labels, titles and context is valid and renders as literal text.", markupModel),
   await valid("aws-approval-policy-document", "An AWS bucket policy shared with another account: the policy as a document, its findings, and the loophole warning they trigger, signed; each finding also a danger context line. No grant.", awsPolicyModel),
   await valid("aws-approval-media", "An AWS upload shows its request metadata and the warning about the omitted body.", awsMediaModel),

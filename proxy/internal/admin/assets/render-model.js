@@ -11,7 +11,7 @@ const utf8Size = (s) => utf8.encode(s).length;
 
 export const BOUNDS = {
   model: 262144,
-  change: { approval: 196608, "policy.version": 65536, "branch.unfreeze": 4096, "ui.session": 4096 },
+  change: { approval: 196608, "policy.version": 65536, "branch.unfreeze": 4096, "ui.session": 4096, "notice.recover": 4096 },
   grantScope: 4096,
   baseChange: 65536,
   assertion: 16384,
@@ -29,7 +29,7 @@ export const BOUNDS = {
   choiceItems: 64,
 };
 
-export const CEREMONIES = ["approval", "policy.version", "branch.unfreeze", "ui.session"];
+export const CEREMONIES = ["approval", "policy.version", "branch.unfreeze", "ui.session", "notice.recover"];
 const STYLES = ["plain", "code", "agent", "time", "document"];
 const TONES = ["info", "warning", "danger"];
 // The page's own boxes; a gate title may not pass for one.
@@ -264,9 +264,9 @@ export function validateModel(raw, { skipSize = false } = {}) {
   if (raw.v !== 1) fail("version", "this vault page knows render model version 1 only");
   wellFormed(raw, "");
   const ceremony = oneOf(raw.ceremony, "/ceremony", CEREMONIES);
-  const extra = { approval: ["request_id", "grant"], "policy.version": ["summary", "base"], "branch.unfreeze": [], "ui.session": [] };
+  const extra = { approval: ["request_id", "grant"], "policy.version": ["summary", "base"], "branch.unfreeze": [], "ui.session": [], "notice.recover": [] };
   const m = obj(raw, "", ["v", "gate", "ceremony", "signed", "view", "context", ...extra[ceremony]]);
-  if (ceremony === "ui.session") {
+  if (ceremony === "ui.session" || ceremony === "notice.recover") {
     if (m.gate !== null) fail("shape", `/gate is not null for ${ceremony}`);
   } else if (!GATE_ID.test(str(m.gate, "/gate"))) fail("shape", "/gate is not a gate id");
   const signed = obj(m.signed, "/signed", ["change", "nonce"]);
@@ -334,6 +334,15 @@ export function validateModel(raw, { skipSize = false } = {}) {
     if (resolve(change, "/kind") !== ceremony) fail("binding", `/kind is not ${ceremony}`);
     if (resolve(change, "/nonce") !== nonce) fail("binding", "/nonce differs from /signed/nonce");
     if (ceremony === "ui.session" && typeof resolve(change, "/origin") !== "string") fail("binding", "the ui.session change has no origin");
+    if (ceremony === "notice.recover") {
+      if (!ID_16.test(str(resolve(change, "/recovery_id"), "/recovery_id"))) fail("binding", "notice.recover recovery_id invalid");
+      if (!ID_16.test(str(resolve(change, "/pairing_id"), "/pairing_id"))) fail("binding", "notice.recover pairing_id invalid");
+      if (!ID_16.test(str(resolve(change, "/launch_generation"), "/launch_generation"))) fail("binding", "notice.recover launch_generation invalid");
+      const succ = obj(resolve(change, "/successor"), "/successor", ["epoch", "key_id", "public_key"]);
+      if (!/^[1-9][0-9]*$/.test(str(succ.epoch, "/successor/epoch"))) fail("binding", "notice.recover successor epoch invalid");
+      if (!/^[A-Za-z0-9_-]{43}$/.test(str(succ.key_id, "/successor/key_id"))) fail("binding", "notice.recover successor key_id invalid");
+      if (!/^[A-Za-z0-9_-]{130}$/.test(str(succ.public_key, "/successor/public_key"))) fail("binding", "notice.recover successor public_key invalid");
+    }
   }
 
   let base = null;
@@ -458,7 +467,7 @@ const RETURNS = new Set(["policy", "unfreeze"]);
 // unfreeze may name its return path in &return=; one that is not a return path
 // makes the whole hand-off invalid.
 export function parseHandoff(hash) {
-  const m = /^#(approvals|approval|policy|unfreeze|signin|unlock)=(.*)$/s.exec(hash || "");
+  const m = /^#(approvals|approval|policy|unfreeze|notice-recovery|signin|unlock)=(.*)$/s.exec(hash || "");
   if (!m) return null;
   const [, kind] = m;
   let value = m[2];
@@ -482,6 +491,8 @@ export function parseHandoff(hash) {
     }
     case "policy":
       return ID_16.test(value) ? handoff("policy.version", { draft_id: value }) : { kind, invalid: true };
+    case "notice-recovery":
+      return ID_16.test(value) ? handoff("notice.recover", { recovery_id: value }) : { kind, invalid: true };
     case "unfreeze": {
       const u = /^([a-z0-9_.-]+\/[a-z0-9_.-]+)\/([0-9]+)\/([0-9]+)$/.exec(value);
       if (!u || !SAFE(u[2]) || !SAFE(u[3])) return { kind, invalid: true };
@@ -500,6 +511,9 @@ export function handoffMismatch(handoff, change, ceremony) {
   const b = handoff.body;
   if (ceremony === "branch.unfreeze" && (change.prRepo !== b.pr_repo || change.pr !== b.pr || change.frozenAt !== b.frozen_at)) {
     return "the signed change names another freeze than the hand-off";
+  }
+  if (ceremony === "notice.recover" && change.recovery_id !== b.recovery_id) {
+    return "the signed change names another recovery than the hand-off";
   }
   return null;
 }

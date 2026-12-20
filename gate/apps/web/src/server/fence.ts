@@ -38,6 +38,7 @@ import {
   normalizeChainPayloadSha256,
   parseStrictJsonObject,
   ProofReplayCache,
+  apnsV1EffectDigest,
   pushApnsEffectDigest,
   pushSubscribeEffectDigest,
   pushWriteResultSha256,
@@ -269,7 +270,7 @@ export interface Class2PublishAllowPayload {
   readonly fence_seq: string
   readonly global_signout_epoch: string
   readonly issued_at_s: string
-  readonly op_kind: "signin.finish" | "push.subscribe" | "push.apns"
+  readonly op_kind: "signin.finish" | "push.subscribe" | "push.apns" | "push.apns_v1"
   readonly passkey_id: string
   readonly result_sha256: string
   readonly session_binding_id: string
@@ -557,7 +558,7 @@ export class DeviceAuthority extends Context.Service<
       readonly commit_id: string
       readonly commit_seq: string
       readonly commit_class: "live_publication"
-      readonly op_kind: "signin.finish" | "push.subscribe" | "push.apns"
+      readonly op_kind: "signin.finish" | "push.subscribe" | "push.apns" | "push.apns_v1"
       readonly staged_row_id: string
       readonly staged_row_version: string
       readonly effect_digest: string
@@ -965,7 +966,7 @@ export interface Class1CommitInput<A, E, R> {
 export interface Class2CommitInput<A> {
   readonly commitId?: string
   readonly targetScope: string
-  readonly opKind: "signin.finish" | "push.subscribe" | "push.apns"
+  readonly opKind: "signin.finish" | "push.subscribe" | "push.apns" | "push.apns_v1"
   readonly purpose: string
   readonly relayName: string | null
   readonly authId: string
@@ -1140,7 +1141,7 @@ const parseStringArrayJson = (raw: string): ReadonlyArray<string> | undefined =>
 }
 
 const verifyClass2ResultJson = (
-  opKind: "signin.finish" | "push.subscribe" | "push.apns",
+  opKind: "signin.finish" | "push.subscribe" | "push.apns" | "push.apns_v1",
   resultJson: string,
   expectedResultSha256: string,
 ): boolean => {
@@ -1172,6 +1173,40 @@ const verifyClass2ResultJson = (
       }) === expectedResultSha256
     )
   }
+  if (opKind === "push.apns_v1") {
+    if (parsed.state !== "committed") return false
+    if (isRecordObj(parsed.registration)) {
+      const reg = parsed.registration
+      if (
+        typeof reg.registration_id !== "string" ||
+        reg.registration_id.length === 0 ||
+        typeof reg.registration_revision !== "string" ||
+        !isDPlus(reg.registration_revision)
+      ) {
+        return false
+      }
+      return (
+        pushWriteResultSha256({
+          subscription_id: reg.registration_id,
+          subscription_revision: reg.registration_revision,
+        }) === expectedResultSha256
+      )
+    }
+    if (
+      typeof parsed.recovery_id === "string" &&
+      typeof parsed.registration_id === "string" &&
+      typeof parsed.registration_revision === "string" &&
+      isDPlus(parsed.registration_revision)
+    ) {
+      return (
+        pushWriteResultSha256({
+          subscription_id: parsed.registration_id,
+          subscription_revision: parsed.registration_revision,
+        }) === expectedResultSha256
+      )
+    }
+    return false
+  }
   if (
     typeof parsed.subscription_id !== "string" ||
     parsed.subscription_id.length === 0 ||
@@ -1195,7 +1230,7 @@ const verifyClass2ResultJson = (
 }
 
 const resultsMatchStoredClass2 = (
-  _opKind: "signin.finish" | "push.subscribe" | "push.apns",
+  _opKind: "signin.finish" | "push.subscribe" | "push.apns" | "push.apns_v1",
   callerResultJson: string,
   storedResultJson: string,
 ): boolean => {
@@ -1216,7 +1251,7 @@ interface StagedPushResultSource {
 
 const reconstructStagedClass2ResultJson = (
   vaultId: string,
-  opKind: "signin.finish" | "push.subscribe" | "push.apns",
+  opKind: "signin.finish" | "push.subscribe" | "push.apns" | "push.apns_v1",
   row: PendingCommitRecord,
   parsedPayload: Record<string, unknown>,
   stagedPush?: StagedPushResultSource,
@@ -1310,7 +1345,7 @@ const reconstructStagedClass2ResultJson = (
 }
 
 const recomputeStagedClass2EffectDigest = (
-  opKind: "signin.finish" | "push.subscribe" | "push.apns",
+  opKind: "signin.finish" | "push.subscribe" | "push.apns" | "push.apns_v1",
   row: PendingCommitRecord,
   parsedPayload: Readonly<Record<string, unknown>>,
 ): string | undefined => {
@@ -1369,6 +1404,38 @@ const recomputeStagedClass2EffectDigest = (
       destination_sha256: destinationSha256,
       device_id: deviceId,
       passkey_id: passkeyId,
+      session_binding_id: sessionBindingId,
+      session_hash: sessionHash,
+      subscription_id: subscriptionId,
+      subscription_revision: subscriptionRevision,
+    })
+  }
+  if (opKind === "push.apns_v1") {
+    const operation = isRecordWithString(parsedPayload, "operation")
+    const pairingId = isRecordWithString(parsedPayload, "pairing_id")
+    const recipientFp = isRecordWithString(parsedPayload, "recipient_fingerprint")
+    if (
+      (operation !== "create" && operation !== "upgrade" && operation !== "refresh" && operation !== "recover") ||
+      pairingId === undefined ||
+      recipientFp === undefined
+    ) {
+      return undefined
+    }
+    const rawExpV1 = parsedPayload.relay_expires_at
+    const relayExpiresAtV1 =
+      typeof rawExpV1 === "string" && rawExpV1.length > 0
+        ? rawExpV1
+        : typeof rawExpV1 === "number" && Number.isSafeInteger(rawExpV1)
+          ? String(rawExpV1)
+          : undefined
+    return apnsV1EffectDigest({
+      destination_sha256: destinationSha256,
+      device_id: deviceId,
+      operation,
+      pairing_id: pairingId,
+      passkey_id: passkeyId,
+      recipient_fingerprint: recipientFp,
+      ...(relayExpiresAtV1 === undefined ? {} : { relay_expires_at: relayExpiresAtV1 }),
       session_binding_id: sessionBindingId,
       session_hash: sessionHash,
       subscription_id: subscriptionId,
@@ -1568,7 +1635,7 @@ const expectedCommitPurposeForOpKind = (
   if (opKind === "signin.finish") {
     return { relayName: null, purpose: "gate.signin_finish", scopedDeny: false }
   }
-  if (opKind === "push.subscribe" || opKind === "push.apns") {
+  if (opKind === "push.subscribe" || opKind === "push.apns" || opKind === "push.apns_v1") {
     return { relayName: null, purpose: "gate.push_write", scopedDeny: false }
   }
   return undefined
@@ -1746,7 +1813,7 @@ export class GateFence extends Context.Service<
       readonly allow: Class2PublishAllowResponse
       readonly expectedCommitId: string
       readonly expectedCommitSeq: string
-      readonly expectedOpKind: "signin.finish" | "push.subscribe" | "push.apns"
+      readonly expectedOpKind: "signin.finish" | "push.subscribe" | "push.apns" | "push.apns_v1"
       readonly expectedStagedRowId: string
       readonly expectedStagedRowVersion: string
       readonly expectedEffectDigest: string
@@ -1768,7 +1835,7 @@ export class GateFence extends Context.Service<
      */
     recheckPublishedClass2(input: {
       readonly commitId: string
-      readonly opKind: "signin.finish" | "push.subscribe" | "push.apns"
+      readonly opKind: "signin.finish" | "push.subscribe" | "push.apns" | "push.apns_v1"
       readonly deviceId: string
       readonly deviceRevocationVersion: string
       readonly globalSignoutEpoch: string
@@ -2648,7 +2715,7 @@ export class GateFence extends Context.Service<
         readonly allow: Class2PublishAllowResponse
         readonly expectedCommitId: string
         readonly expectedCommitSeq: string
-        readonly expectedOpKind: "signin.finish" | "push.subscribe" | "push.apns"
+        readonly expectedOpKind: "signin.finish" | "push.subscribe" | "push.apns" | "push.apns_v1"
         readonly expectedStagedRowId: string
         readonly expectedStagedRowVersion: string
         readonly expectedEffectDigest: string
@@ -3107,7 +3174,7 @@ export class GateFence extends Context.Service<
         readonly commitId: string
         readonly commitSeq: number
         readonly committedFenceSeq: number
-        readonly opKind: "signin.finish" | "push.subscribe" | "push.apns"
+        readonly opKind: "signin.finish" | "push.subscribe" | "push.apns" | "push.apns_v1"
         readonly stagedRowId: string
         readonly stagedRowVersion: number
         readonly effectDigest: string
@@ -3720,7 +3787,7 @@ export class GateFence extends Context.Service<
 
       const recheckPublishedClass2 = (input: {
         readonly commitId: string
-        readonly opKind: "signin.finish" | "push.subscribe" | "push.apns"
+        readonly opKind: "signin.finish" | "push.subscribe" | "push.apns" | "push.apns_v1"
         readonly deviceId: string
         readonly deviceRevocationVersion: string
         readonly globalSignoutEpoch: string
@@ -3926,7 +3993,7 @@ export class GateFence extends Context.Service<
             row.effect_digest === null ||
             row.result_sha256 === null ||
             row.device_id === null ||
-            (opKind !== "signin.finish" && opKind !== "push.subscribe" && opKind !== "push.apns")
+            (opKind !== "signin.finish" && opKind !== "push.subscribe" && opKind !== "push.apns" && opKind !== "push.apns_v1")
           ) {
             return yield* new FenceError({
               status: 503,
@@ -3940,7 +4007,7 @@ export class GateFence extends Context.Service<
           const drv = isRecordWithString(parsed, "device_revocation_version") ?? "1"
           const epoch = isRecordWithString(parsed, "global_signout_epoch") ?? String(cur.globalSignoutEpoch)
           let stagedPushMeta: StagedPushResultSource | undefined = undefined
-          if (opKind === "push.subscribe" || opKind === "push.apns") {
+          if (opKind === "push.subscribe" || opKind === "push.apns" || opKind === "push.apns_v1") {
             const stagedPushOpt = yield* SqlSchema.findOneOption({
               Request: Schema.String,
               Result: Schema.Struct({
@@ -4980,7 +5047,7 @@ export class GateFence extends Context.Service<
                     readonly kind: "staged_class2_publish"
                     readonly row: PendingCommitRecord
                     readonly allow: Class2PublishAllowResponse
-                    readonly opKind: "signin.finish" | "push.subscribe" | "push.apns"
+                    readonly opKind: "signin.finish" | "push.subscribe" | "push.apns" | "push.apns_v1"
                     readonly stagedRowId: string
                     readonly effectDigest: string
                     readonly resultSha256: string
@@ -5034,7 +5101,7 @@ export class GateFence extends Context.Service<
                     row.body_sha256 === null ||
                     row.ceremony_id === null ||
                     row.enforcement_generation !== 1 ||
-                    (opKind !== "signin.finish" && opKind !== "push.subscribe" && opKind !== "push.apns")
+                    (opKind !== "signin.finish" && opKind !== "push.subscribe" && opKind !== "push.apns" && opKind !== "push.apns_v1")
                   ) {
                     yield* enterFenced(`malformed staged seq-1 Class 2 row ${row.commit_id} during (1, W) restart`)
                     return yield* new FenceError({
@@ -5050,7 +5117,7 @@ export class GateFence extends Context.Service<
                   const drv = isRecordWithString(parsed, "device_revocation_version") ?? "1"
                   const epoch = isRecordWithString(parsed, "global_signout_epoch") ?? String(cur.globalSignoutEpoch)
                   let stagedPushMeta: StagedPushResultSource | undefined = undefined
-                  if (opKind === "push.subscribe" || opKind === "push.apns") {
+                  if (opKind === "push.subscribe" || opKind === "push.apns" || opKind === "push.apns_v1") {
                     const stagedPushOpt = yield* SqlSchema.findOneOption({
                       Request: Schema.String,
                       Result: Schema.Struct({

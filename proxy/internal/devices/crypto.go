@@ -521,6 +521,25 @@ func APNsDestinationSHA256(deviceKeyX963B65, relayToken string) (string, error) 
 	return SHA256Hex(joinNullUTF8(DomainAPNsDest, deviceKeyX963B65, relayToken)), nil
 }
 
+// APNsV1DestinationSHA256 computes the domain-separated signed-notice v1 APNs
+// destination digest shared byte-for-byte with Gate TypeScript
+// (`gate/apps/web/src/server/notify/signed-notice.ts`).
+func APNsV1DestinationSHA256(recipientPublicKeyB97, relayToken, pairingIDB16, namespaceB32 string) (string, error) {
+	if _, _, err := ParsePublicKey(AlgES384, recipientPublicKeyB97); err != nil {
+		return "", fmt.Errorf("invalid P-384 recipient public key: %w", err)
+	}
+	if len(relayToken) < 100 || len(relayToken) > 1024 {
+		return "", errors.New("invalid relay token length")
+	}
+	if _, err := ValidateB16(pairingIDB16); err != nil {
+		return "", fmt.Errorf("invalid pairing_id: %w", err)
+	}
+	if _, err := ValidateB32(namespaceB32); err != nil {
+		return "", fmt.Errorf("invalid namespace: %w", err)
+	}
+	return SHA256Hex(joinNullUTF8(DomainAPNsV1Dest, recipientPublicKeyB97, relayToken, pairingIDB16, namespaceB32)), nil
+}
+
 // DeriveSeamSubkey returns HMAC-SHA256(seamSecretUTF8, label) (§1.4 #4).
 func DeriveSeamSubkey(seamSecret, label string) []byte {
 	return HMACParts([]byte(seamSecret), []byte(label))

@@ -607,7 +607,7 @@ export const Class2PublishAllowSchema = Schema.Struct({
   fence_seq: D0,
   global_signout_epoch: DPlus,
   issued_at_s: DPlus,
-  op_kind: Schema.Literals(["signin.finish", "push.subscribe", "push.apns"]),
+  op_kind: Schema.Literals(["signin.finish", "push.subscribe", "push.apns", "push.apns_v1"]),
   passkey_id: B64u,
   purpose: Schema.Literal("class2.publish"),
   result_sha256: Hex64,
@@ -971,7 +971,7 @@ export const expectedCommitPurposeForOpKind = (
   if (opKind === "signin.finish") {
     return { relayName: null, purpose: "gate.signin_finish", scopedDeny: false }
   }
-  if (opKind === "push.subscribe" || opKind === "push.apns") {
+  if (opKind === "push.subscribe" || opKind === "push.apns" || opKind === "push.apns_v1") {
     return { relayName: null, purpose: "gate.push_write", scopedDeny: false }
   }
   return undefined
@@ -1143,7 +1143,7 @@ export interface CheckLiveCommitInput {
   readonly commit_id: string
   readonly commit_seq: string
   readonly commit_class: "live_publication"
-  readonly op_kind: "signin.finish" | "push.subscribe" | "push.apns"
+  readonly op_kind: "signin.finish" | "push.subscribe" | "push.apns" | "push.apns_v1"
   readonly staged_row_id: string
   readonly staged_row_version: string
   readonly effect_digest: string
