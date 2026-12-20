@@ -18,11 +18,12 @@ var (
 // of requests: never a device token, relay token, proof, address or notice
 // (push-relay.md §5).
 type stats struct {
-	mu          sync.Mutex
-	register    map[string]int64
-	send        map[string]int64
-	proofChecks map[string]int64
-	apnsReasons map[string]int64
+	mu             sync.Mutex
+	register       map[string]int64
+	send           map[string]int64
+	sendBackground map[string]int64
+	proofChecks    map[string]int64
+	apnsReasons    map[string]int64
 }
 
 func newStats() *stats {
@@ -34,6 +35,7 @@ func newStats() *stats {
 func (s *stats) reset() {
 	s.register = map[string]int64{}
 	s.send = map[string]int64{}
+	s.sendBackground = map[string]int64{}
 	s.proofChecks = map[string]int64{}
 	s.apnsReasons = map[string]int64{}
 }
@@ -48,6 +50,12 @@ func (s *stats) countSend(outcome string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.send[outcome]++
+}
+
+func (s *stats) countSendBackground(outcome string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sendBackground[outcome]++
 }
 
 // countProof counts a registration refused by the named check of
@@ -74,6 +82,7 @@ func (s *stats) flush(log *slog.Logger, window time.Duration) {
 		slog.Int64("window_s", int64(window.Seconds())),
 		group("register", registerOutcomes, s.register),
 		group("send", sendOutcomes, s.send),
+		group("send_background", sendOutcomes, s.sendBackground),
 		group("proof_checks", slices.Sorted(maps.Keys(s.proofChecks)), s.proofChecks),
 		group("apns_reasons", slices.Sorted(maps.Keys(s.apnsReasons)), s.apnsReasons),
 	)

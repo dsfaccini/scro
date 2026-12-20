@@ -55,6 +55,7 @@ func TestStatsCountDuringFlush(t *testing.T) {
 		for range requests {
 			stats.countRegister("ok")
 			stats.countSend("apns_error")
+			stats.countSendBackground("sent")
 			stats.countAPNsReason("InternalServerError")
 		}
 	})
@@ -64,13 +65,14 @@ func TestStatsCountDuringFlush(t *testing.T) {
 	requestsDone.Wait()
 	stats.flush(logger, time.Minute)
 
-	var registrations, sendErrors, apnsErrors int64
+	var registrations, sendErrors, bgSent, apnsErrors int64
 	decoder := json.NewDecoder(&logs)
 	for {
 		var counts struct {
-			Register    map[string]int64 `json:"register"`
-			Send        map[string]int64 `json:"send"`
-			APNsReasons map[string]int64 `json:"apns_reasons"`
+			Register       map[string]int64 `json:"register"`
+			Send           map[string]int64 `json:"send"`
+			SendBackground map[string]int64 `json:"send_background"`
+			APNsReasons    map[string]int64 `json:"apns_reasons"`
 		}
 		if err := decoder.Decode(&counts); err == io.EOF {
 			break
@@ -79,11 +81,12 @@ func TestStatsCountDuringFlush(t *testing.T) {
 		}
 		registrations += counts.Register["ok"]
 		sendErrors += counts.Send["apns_error"]
+		bgSent += counts.SendBackground["sent"]
 		apnsErrors += counts.APNsReasons["InternalServerError"]
 	}
-	if registrations != requests || sendErrors != requests || apnsErrors != requests {
-		t.Errorf("flushed %d registrations, %d failed sends, %d APNs errors, want %d each",
-			registrations, sendErrors, apnsErrors, requests)
+	if registrations != requests || sendErrors != requests || bgSent != requests || apnsErrors != requests {
+		t.Errorf("flushed %d registrations, %d failed sends, %d background sends, %d APNs errors, want %d each",
+			registrations, sendErrors, bgSent, apnsErrors, requests)
 	}
 }
 
@@ -177,6 +180,25 @@ func TestLogsHoldCountsOnly(t *testing.T) {
 	spend(h.relay.sendLimit, testDeviceHex, h.clock.now())
 	code, _ = post("/v1/send", sendBody(t, token, notice, "active", 60))
 	expect("send over the limit", code, http.StatusTooManyRequests)
+
+	sendBg := func(what string, status int, body string, want int) {
+		t.Helper()
+		h.clock.advance(time.Minute)
+		h.apns.answer(status, body)
+		code, _ := post("/v1/send-background", backgroundSendBody(t, token, notice, 60))
+		expect(what, code, want)
+	}
+	sendBg("bg sent", 200, "", http.StatusOK)
+	sendBg("bg 410", 410, `{"reason":"Unregistered"}`, http.StatusGone)
+	sendBg("bg 500", 500, `{"reason":"InternalServerError"}`, http.StatusBadGateway)
+	code, _ = post("/v1/send-background", backgroundSendBody(t, "not-a-token", notice, 60))
+	expect("bg made-up relay token", code, http.StatusForbidden)
+	code, _ = post("/v1/send-background", `{"relay_token":"`+token+`","notice":"`+notice+`","ttl":60,"level":"active"}`)
+	expect("bg unknown field", code, http.StatusBadRequest)
+	spend(h.relay.sendLimit, testDeviceHex, h.clock.now())
+	code, _ = post("/v1/send-background", backgroundSendBody(t, token, notice, 60))
+	expect("bg over the limit", code, http.StatusTooManyRequests)
+
 	spend(h.relay.registerLimit, testAddress, h.clock.now())
 	code, _ = post("/v1/register", registerBody(t, testDeviceHex, "production", "storekit", jws))
 	expect("register over the limit", code, http.StatusTooManyRequests)
@@ -186,6 +208,8 @@ func TestLogsHoldCountsOnly(t *testing.T) {
 	expect("register that panics", code, 0)
 	code, _ = post("/v1/send", sendBody(t, token, notice, "active", 60))
 	expect("send that panics", code, 0)
+	code, _ = post("/v1/send-background", backgroundSendBody(t, token, notice, 60))
+	expect("bg send that panics", code, 0)
 	panicWith.Store(nil)
 
 	// A request net/http refuses before any handler: a header line without a
@@ -213,8 +237,9 @@ func TestLogsHoldCountsOnly(t *testing.T) {
 	for _, want := range []string{
 		`"register":{"ok":1,"bad_request":1,"proof":1,"rate_limited":1,"panic":1}`,
 		`"send":{"sent":1,"bad_request":1,"expired":1,"unregistered":2,"rate_limited":1,"apns_error":1,"panic":1}`,
+		`"send_background":{"sent":1,"bad_request":1,"expired":1,"unregistered":1,"rate_limited":1,"apns_error":1,"panic":1}`,
 		`"proof_checks":{"expiresDate":1}`,
-		`"apns_reasons":{"BadDeviceToken":1,"InternalServerError":1,"Unregistered":1}`,
+		`"apns_reasons":{"BadDeviceToken":1,"InternalServerError":2,"Unregistered":2}`,
 	} {
 		if !strings.Contains(logs, want) {
 			t.Errorf("the logs lack %s", want)

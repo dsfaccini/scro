@@ -7,6 +7,12 @@ push relay's key. The gate process posts each notice, sealed to the device,
 with that relay token, and the push relay sends it to APNs with the
 publisher's APNs key. It keeps no table and logs counts only.
 
+- `POST /v1/send` sends a generic Active alert carrying an opaque sealed notice.
+- `POST /v1/send-background` sends a silent background update carrying only
+  `aps.content-available: 1` and the opaque frame at `apns-priority: 5`, with
+  strict JSON decoding and no caller presentation or collapse fields.
+  Both send routes share the per-device rate limit.
+
 The routes, the relay token, the proof checks, the answers and the rate
 limits are in [`docs/design/push-relay.md`](../docs/design/push-relay.md).
 The reasons are in `docs/design/native-app.md` §5.

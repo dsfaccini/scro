@@ -495,6 +495,256 @@ func TestSendRefused(t *testing.T) {
 	}
 }
 
+func TestSendBackground(t *testing.T) {
+	h := newHarness(t)
+	prodCurrent := h.register(t, "production")
+	devCurrent := h.register(t, "development")
+
+	legacyDeviceHex := strings.Repeat("cd", 32)
+	sealLegacy := func(env string) string {
+		t.Helper()
+		tok, err := h.relay.tokens.seal(tokenClaims{
+			DeviceToken: legacyDeviceHex,
+			Environment: env,
+			Kind:        "storekit",
+			Expiry:      testNow.AddDate(0, 0, 7).Unix(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	prodLegacy := sealLegacy("production")
+	devLegacy := sealLegacy("development")
+
+	cases := []struct {
+		name           string
+		token          string
+		ttl            int64
+		noticeBytes    int
+		wantPath       string
+		wantExpiration string
+	}{
+		{
+			name:           "production max budget",
+			token:          prodCurrent,
+			ttl:            3600,
+			noticeBytes:    maxNoticeBytes,
+			wantPath:       "/3/device/" + testDeviceHex,
+			wantExpiration: strconv.FormatInt(testNow.Unix()+3600, 10),
+		},
+		{
+			name:           "production min budget ttl 0",
+			token:          prodCurrent,
+			ttl:            0,
+			noticeBytes:    minNoticeBytes,
+			wantPath:       "/3/device/" + testDeviceHex,
+			wantExpiration: "0",
+		},
+		{
+			name:           "development max budget",
+			token:          devCurrent,
+			ttl:            300,
+			noticeBytes:    maxNoticeBytes,
+			wantPath:       "/sandbox/3/device/" + testDeviceHex,
+			wantExpiration: strconv.FormatInt(testNow.Unix()+300, 10),
+		},
+		{
+			name:           "legacy production",
+			token:          prodLegacy,
+			ttl:            120,
+			noticeBytes:    200,
+			wantPath:       "/3/device/" + legacyDeviceHex,
+			wantExpiration: strconv.FormatInt(testNow.Unix()+120, 10),
+		},
+		{
+			name:           "legacy development ttl 0",
+			token:          devLegacy,
+			ttl:            0,
+			noticeBytes:    200,
+			wantPath:       "/sandbox/3/device/" + legacyDeviceHex,
+			wantExpiration: "0",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := h.apns.count()
+			notice := testNotice(tc.noticeBytes)
+			req := httptest.NewRequest(http.MethodPost, "/v1/send-background", strings.NewReader(backgroundSendBody(t, tc.token, notice, tc.ttl)))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(testAddressHdr, testAddress)
+			// Caller headers must never override APNs routing or presentation.
+			req.Header.Set("apns-topic", "com.example.other")
+			req.Header.Set("apns-priority", "10")
+			req.Header.Set("apns-push-type", "alert")
+			req.Header.Set("apns-collapse-id", "caller-collapse")
+			w := httptest.NewRecorder()
+			h.handler.ServeHTTP(w, req)
+			if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"status":"sent"}` {
+				t.Fatalf("send-background: %d %s", w.Code, w.Body)
+			}
+			if gotCount := h.apns.count(); gotCount != before+1 {
+				t.Fatalf("APNs request count %d, want %d", gotCount, before+1)
+			}
+			checkBackgroundAPNsRequest(t, h.apns.last(t), &h.apnsKey.PublicKey, testNow, tc.wantPath, tc.wantExpiration, notice)
+		})
+	}
+}
+
+func checkBackgroundAPNsRequest(t *testing.T, got apnsRequest, pub *ecdsa.PublicKey, now time.Time, wantPath, wantExpiration, notice string) {
+	t.Helper()
+	if got.proto != 2 || got.method != http.MethodPost || got.path != wantPath {
+		t.Fatalf("APNs got HTTP/%d %s %s, want HTTP/2 POST %s", got.proto, got.method, got.path, wantPath)
+	}
+	for name, want := range map[string]string{
+		"apns-topic":      testBundleID,
+		"apns-push-type":  "background",
+		"apns-priority":   "5",
+		"apns-expiration": wantExpiration,
+		"content-type":    "application/json",
+	} {
+		if v := got.header.Get(name); v != want {
+			t.Errorf("%s: %q, want %q", name, v, want)
+		}
+	}
+	if got.header.Get("apns-collapse-id") != "" {
+		t.Errorf("apns-collapse-id must be absent, got %q", got.header.Get("apns-collapse-id"))
+	}
+	checkProviderToken(t, got.header.Get("authorization"), pub, now)
+
+	if len(got.body) > 4096 {
+		t.Errorf("APNs background payload is %d bytes, exceeds 4096-byte limit", len(got.body))
+	}
+	wantBody := `{"aps":{"content-available":1},"n":"` + notice + `"}`
+	if got.body != wantBody {
+		t.Errorf("body\n%s\nwant\n%s", got.body, wantBody)
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(got.body), &top); err != nil {
+		t.Fatalf("APNs body is not valid JSON: %v", err)
+	}
+	if len(top) != 2 {
+		t.Fatalf("top-level JSON keys unexpected: %v", top)
+	}
+	var gotNotice string
+	if err := json.Unmarshal(top["n"], &gotNotice); err != nil || gotNotice != notice {
+		t.Fatalf("n = %s (%v), want %q", top["n"], err, notice)
+	}
+	var aps map[string]json.RawMessage
+	if err := json.Unmarshal(top["aps"], &aps); err != nil || len(aps) != 1 {
+		t.Fatalf("aps object unexpected: %s (%v)", top["aps"], err)
+	}
+	var contentAvailable int
+	if err := json.Unmarshal(aps["content-available"], &contentAvailable); err != nil || contentAvailable != 1 {
+		t.Fatalf("content-available = %s (%v), want 1", aps["content-available"], err)
+	}
+}
+
+func TestSendBackgroundAnswers(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		code   int
+		answer string
+	}{
+		{"sent", 200, "", 200, `{"status":"sent"}`},
+		{"410", 410, `{"reason":"Unregistered"}`, 410, `{"error":"unregistered"}`},
+		{"400 BadDeviceToken", 400, `{"reason":"BadDeviceToken"}`, 410, `{"error":"unregistered"}`},
+		{"400 DeviceTokenNotForTopic", 400, `{"reason":"DeviceTokenNotForTopic"}`, 410, `{"error":"unregistered"}`},
+		{"500 InternalServerError", 500, `{"reason":"InternalServerError"}`, 502, `{"error":"apns","reason":"InternalServerError"}`},
+		{"503 not JSON", 503, `down`, 502, `{"error":"apns","reason":"unknown"}`},
+	}
+	h := newHarness(t)
+	token := h.register(t, "production")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h.clock.advance(time.Minute)
+			h.apns.answer(tc.status, tc.body)
+			w := h.do(t, "/v1/send-background", backgroundSendBody(t, token, testNotice(200), 60))
+			if w.Code != tc.code || strings.TrimSpace(w.Body.String()) != tc.answer {
+				t.Fatalf("got %d %s, want %d %s", w.Code, w.Body, tc.code, tc.answer)
+			}
+		})
+	}
+}
+
+func TestSendBackgroundRefused(t *testing.T) {
+	h := newHarness(t)
+	token := h.register(t, "production")
+	ok := testNotice(200)
+	base := `{"relay_token":"` + token + `","notice":"` + ok + `","ttl":60`
+	cases := []struct {
+		name        string
+		contentType string
+		body        string
+		code        int
+		err         string
+		message     string
+	}{
+		{"Content-Type", "text/plain", backgroundSendBody(t, token, ok, 60), 400, "bad_request", "Content-Type"},
+		{"not JSON", "application/json", "relay_token=" + token, 400, "bad_request", "shape"},
+		{"null body", "application/json", "null", 400, "bad_request", "shape"},
+		{"array body", "application/json", "[]", 400, "bad_request", "shape"},
+		{"trailing object", "application/json", base + `}{}`, 400, "bad_request", "shape"},
+		{"over 8 KiB", "application/json", backgroundSendBody(t, token, testNotice(6200), 60), 400, "bad_request", "8 KiB"},
+		{"rejects level", "application/json", base + `,"level":"active"}`, 400, "bad_request", "Only relay_token, notice and ttl"},
+		{"rejects aps", "application/json", base + `,"aps":{"alert":"hi"}}`, 400, "bad_request", "Only relay_token, notice and ttl"},
+		{"rejects alert", "application/json", base + `,"alert":"hi"}`, 400, "bad_request", "Only relay_token, notice and ttl"},
+		{"rejects title", "application/json", base + `,"title":"hi"}`, 400, "bad_request", "Only relay_token, notice and ttl"},
+		{"rejects body", "application/json", base + `,"body":"hi"}`, 400, "bad_request", "Only relay_token, notice and ttl"},
+		{"rejects sound", "application/json", base + `,"sound":"default"}`, 400, "bad_request", "Only relay_token, notice and ttl"},
+		{"rejects badge", "application/json", base + `,"badge":1}`, 400, "bad_request", "Only relay_token, notice and ttl"},
+		{"rejects interruption-level", "application/json", base + `,"interruption-level":"active"}`, 400, "bad_request", "Only relay_token, notice and ttl"},
+		{"rejects mutable-content", "application/json", base + `,"mutable-content":1}`, 400, "bad_request", "Only relay_token, notice and ttl"},
+		{"rejects collapse-id", "application/json", base + `,"collapse-id":"abc"}`, 400, "bad_request", "Only relay_token, notice and ttl"},
+		{"rejects apns-collapse-id", "application/json", base + `,"apns-collapse-id":"abc"}`, 400, "bad_request", "Only relay_token, notice and ttl"},
+		{"rejects apns-priority", "application/json", base + `,"apns-priority":"10"}`, 400, "bad_request", "Only relay_token, notice and ttl"},
+		{"rejects apns-topic", "application/json", base + `,"apns-topic":"com.example.other"}`, 400, "bad_request", "Only relay_token, notice and ttl"},
+		{"rejects apns-push-type", "application/json", base + `,"apns-push-type":"alert"}`, 400, "bad_request", "Only relay_token, notice and ttl"},
+		{"rejects case variant TTL", "application/json", `{"relay_token":"` + token + `","notice":"` + ok + `","TTL":60}`, 400, "bad_request", "Only relay_token, notice and ttl"},
+		{"rejects duplicate ttl", "application/json", base + `,"ttl":120}`, 400, "bad_request", "Duplicate field ttl"},
+		{"rejects duplicate notice", "application/json", base + `,"notice":"` + ok + `"}`, 400, "bad_request", "Duplicate field notice"},
+		{"ttl string", "application/json", `{"relay_token":"` + token + `","notice":"` + ok + `","ttl":"60"}`, 400, "bad_request", "ttl"},
+		{"ttl float", "application/json", `{"relay_token":"` + token + `","notice":"` + ok + `","ttl":60.0}`, 400, "bad_request", "ttl"},
+		{"ttl null", "application/json", `{"relay_token":"` + token + `","notice":"` + ok + `","ttl":null}`, 400, "bad_request", "ttl"},
+		{"ttl bool", "application/json", `{"relay_token":"` + token + `","notice":"` + ok + `","ttl":true}`, 400, "bad_request", "ttl"},
+		{"relay_token null", "application/json", `{"relay_token":null,"notice":"` + ok + `","ttl":60}`, 400, "bad_request", "relay_token"},
+		{"notice number", "application/json", `{"relay_token":"` + token + `","notice":123,"ttl":60}`, 400, "bad_request", "notice"},
+		{"no relay token", "application/json", backgroundSendBody(t, "", ok, 60), 400, "bad_request", "relay_token"},
+		{"notice too long", "application/json", backgroundSendBody(t, token, testNotice(maxNoticeBytes+1), 60), 400, "bad_request", "2,800 bytes"},
+		{"notice too short", "application/json", backgroundSendBody(t, token, testNotice(minNoticeBytes-1), 60), 400, "bad_request", "notice"},
+		{"notice padded", "application/json", backgroundSendBody(t, token, ok+"==", 60), 400, "bad_request", "notice"},
+		{"notice with line feed", "application/json", backgroundSendBody(t, token, ok[:8]+"\n"+ok[8:], 60), 400, "bad_request", "base64url"},
+		{"ttl negative", "application/json", backgroundSendBody(t, token, ok, -1), 400, "bad_request", "ttl"},
+		{"ttl over a day", "application/json", backgroundSendBody(t, token, ok, maxTTL+1), 400, "bad_request", "ttl"},
+		{"ttl missing", "application/json", `{"relay_token":"` + token + `","notice":"` + ok + `"}`, 400, "bad_request", "ttl"},
+		{"token of another key", "application/json", backgroundSendBody(t, sealWith(t, newTestSealer(t)), ok, 60), 403, "expired", "relay token"},
+		{"token not a token", "application/json", backgroundSendBody(t, "abc", ok, 60), 403, "expired", "relay token"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/v1/send-background", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", tc.contentType)
+			w := httptest.NewRecorder()
+			h.handler.ServeHTTP(w, req)
+			a := decodeAnswer(t, w)
+			if w.Code != tc.code || a.Error != tc.err || !strings.Contains(a.Message, tc.message) {
+				t.Fatalf("got %d %s, want %d %s naming %q", w.Code, w.Body, tc.code, tc.err, tc.message)
+			}
+		})
+	}
+	if n := h.apns.count(); n != 0 {
+		t.Fatalf("APNs got %d refused background notices", n)
+	}
+
+	h.clock.advance(8 * 24 * time.Hour)
+	w := h.do(t, "/v1/send-background", backgroundSendBody(t, token, ok, 60))
+	if a := decodeAnswer(t, w); w.Code != http.StatusForbidden || a.Error != "expired" {
+		t.Fatalf("past expiry: %d %s", w.Code, w.Body)
+	}
+}
+
 func sealWith(t *testing.T, s tokenSealer) string {
 	t.Helper()
 	token, err := s.seal(tokenClaims{DeviceToken: testDeviceHex, Environment: "production", Kind: "storekit", Expiry: testNow.Add(time.Hour).Unix()})

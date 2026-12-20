@@ -148,3 +148,49 @@ func TestSendRateLimit(t *testing.T) {
 		t.Fatalf("after %v: %d, want 200", sendInterval, w.Code)
 	}
 }
+
+func TestSendAndBackgroundShareRateLimit(t *testing.T) {
+	h := newHarness(t)
+	token := h.register(t, "production")
+	alertBody := sendBody(t, token, testNotice(200), "active", 60)
+	bgBody := backgroundSendBody(t, token, testNotice(200), 60)
+	half := sendBurst / 2
+	for i := range half {
+		if w := h.do(t, "/v1/send", alertBody); w.Code != http.StatusOK {
+			t.Fatalf("alert %d: %d %s", i+1, w.Code, w.Body)
+		}
+	}
+	for i := range sendBurst - half {
+		if w := h.do(t, "/v1/send-background", bgBody); w.Code != http.StatusOK {
+			t.Fatalf("background %d: %d %s", i+1, w.Code, w.Body)
+		}
+	}
+	if w := h.do(t, "/v1/send-background", bgBody); w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "2" || strings.TrimSpace(w.Body.String()) != `{"error":"rate_limited"}` {
+		t.Fatalf("background over shared limit: %d %q Retry-After %q", w.Code, w.Body, w.Header().Get("Retry-After"))
+	}
+	if w := h.do(t, "/v1/send", alertBody); w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "2" {
+		t.Fatalf("alert over shared limit: %d %q Retry-After %q", w.Code, w.Body, w.Header().Get("Retry-After"))
+	}
+	// A fresh relay token for the same device shares the aggregate bucket.
+	renewed := h.register(t, "production")
+	if w := h.do(t, "/v1/send-background", backgroundSendBody(t, renewed, testNotice(200), 60)); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("renewed token background over shared limit: %d, want 429", w.Code)
+	}
+	// Another device keeps its own bucket.
+	otherDevice := strings.Repeat("fd", 32)
+	reg := h.do(t, "/v1/register", registerBody(t, otherDevice, "production", "storekit", h.validJWS(t)))
+	if w := h.do(t, "/v1/send-background", backgroundSendBody(t, decodeAnswer(t, reg).RelayToken, testNotice(200), 60)); w.Code != http.StatusOK {
+		t.Fatalf("other device background: %d, want 200", w.Code)
+	}
+	if got := h.apns.count(); got != sendBurst+1 {
+		t.Fatalf("APNs got %d requests, want %d", got, sendBurst+1)
+	}
+	// Refilling one token serves either route, then blocks the other.
+	h.clock.advance(sendInterval)
+	if w := h.do(t, "/v1/send-background", bgBody); w.Code != http.StatusOK {
+		t.Fatalf("background after refill: %d, want 200", w.Code)
+	}
+	if w := h.do(t, "/v1/send", alertBody); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("alert after background spent refilled token: %d, want 429", w.Code)
+	}
+}
