@@ -28,15 +28,16 @@ for name in proxy gate caddy claim-relay; do
 done
 
 # One HTTP/1.0 GET against link-local metadata using bash /dev/tcp (busybox wget crashes in this root).
+# Sends Metadata-Token: cloudinit as required by metadata services that expose user-data in /v1.json.
 # Returns 0 on HTTP 200 (body written to $2), 1 on non-200 HTTP response, 2 on unreachable.
 meta_get() {
-  local path=$1 out=$2 hdr line code tmp
+  local path=$1 out=$2 line code tmp
   tmp="${out}.raw"
   rm -f "$tmp" "$out"
   if ! /usr/bin/timeout 3 /bin/bash -c '
     set -e
     exec 3<>"/dev/tcp/169.254.169.254/80"
-    printf "GET %s HTTP/1.0\r\nHost: 169.254.169.254\r\nConnection: close\r\n\r\n" "$1" >&3
+    printf "GET %s HTTP/1.0\r\nHost: 169.254.169.254\r\nMetadata-Token: cloudinit\r\nConnection: close\r\n\r\n" "$1" >&3
     cat <&3 > "$2"
     exec 3<&-
   ' _ "$path" "$tmp" 2>/dev/null; then
@@ -50,13 +51,15 @@ meta_get() {
     rm -f "$tmp"
     return 1
   fi
-  $BB sed '1,/^\r\{0,1\}$/d' "$tmp" > "$out"
+  $BB awk 'body{print} !body && /^\r?$/{body=1}' "$tmp" > "$out"
   rm -f "$tmp"
   return 0
 }
 
-# --- Hosted settings (non-secret) via metadata user_data ----------------------------------------------------
+# --- Hosted settings (non-secret) via metadata /v1.json -----------------------------------------------------
 USERDATA_FILE=/run/scro-userdata.json
+META_FILE=/run/scro-meta.json
+META_NET_SH=/run/scro-meta-net.sh
 SETTINGS_ENV=/run/scro-settings.env
 SCRO_USERDATA_PRESENT=0
 VAULT_HOST=vault.scro.invalid
@@ -72,18 +75,37 @@ SCRO_CLAIM_RELAY_PORT=8443
 SCRO_HAS_CONTROL_PLANE_CA=0
 
 if [ ! -f "$USERDATA_FILE" ]; then
-  if meta_get /v1.json /run/scro-meta-probe.json; then
-    rm -f /run/scro-meta-probe.json
-    if ! meta_get /v1/user-data "$USERDATA_FILE"; then
-      fail "metadata service responded but /v1/user-data could not be read"
+  meta_rc=2
+  meta_attempt=1
+  while [ "$meta_attempt" -le 3 ]; do
+    if meta_get /v1.json "$META_FILE"; then
+      meta_rc=0
+      break
+    else
+      meta_rc=$?
     fi
-    $BB chmod 0600 "$USERDATA_FILE"
+    if [ "$meta_rc" -eq 1 ]; then
+      break
+    fi
+    if [ "$meta_attempt" -lt 3 ]; then
+      $BB sleep 1
+    fi
+    meta_attempt=$((meta_attempt + 1))
+  done
+  if [ "$meta_rc" -eq 0 ]; then
+    $BB chmod 0600 "$META_FILE"
+    if ! /usr/local/bin/scro-config extract-meta "$META_FILE" "$USERDATA_FILE" "$META_NET_SH"; then
+      rm -f "$META_FILE" "$USERDATA_FILE" "$META_NET_SH"
+      fail "metadata /v1.json missing or invalid user-data or private interface settings"
+    fi
+    rm -f "$META_FILE"
+    $BB chmod 0600 "$USERDATA_FILE" "$META_NET_SH"
+    . "$META_NET_SH" || fail "failed to configure private secondary network interface from metadata"
+  elif [ "$meta_rc" -eq 1 ]; then
+    rm -f "$META_FILE"
+    fail "metadata service returned non-200 on /v1.json"
   else
-    rc=$?
-    rm -f /run/scro-meta-probe.json
-    if [ "$rc" -eq 1 ]; then
-      fail "metadata service returned non-200 on /v1.json"
-    fi
+    rm -f "$META_FILE"
     say "no metadata service reachable; starting in .invalid placeholder mode"
   fi
 fi
