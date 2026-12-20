@@ -30,6 +30,8 @@ FROM manifests AS runtime-deps
 RUN bun install --frozen-lockfile --production --filter @scro/web --ignore-scripts
 
 FROM ${NODE_IMAGE}
+LABEL org.opencontainers.image.source="https://github.com/dsfaccini/scro" \
+      org.opencontainers.image.licenses="Apache-2.0"
 ENV NODE_ENV=production \
     PORT=3000 \
     SCRO_GATE_DATABASE=/data/scro.db
