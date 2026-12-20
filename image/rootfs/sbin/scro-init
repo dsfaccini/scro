@@ -120,40 +120,34 @@ $BB chmod 0400 /data/seam-secret
 SEAM=$(cat /data/seam-secret)
 
 run_proxy() {
+  set -- \
+    PATH="$PATH" GOMEMLIMIT=96MiB \
+    SCRO_PROXY_DATA_DIR=/data/proxy \
+    SCRO_PROXY_GATES_FILE=/etc/scro/proxy-gate.env \
+    SCRO_PROXY_VAULT_ORIGIN="https://$VAULT_HOST" \
+    SCRO_PROXY_UI_ORIGIN="https://$UI_HOST" \
+    SCRO_PROXY_VAULT_PLAINTEXT=private-network \
+    SCRO_PROXY_VAULT_TRUSTED_PROXY=127.0.0.1 \
+    SCRO_PROXY_FETCH_ADDR=127.0.0.1:8082 \
+    SCRO_PROXY_SELF_ADDRS="$ip" \
+    SCRO_PROXY_GATE_URL=http://127.0.0.1:3000 \
+    SCRO_PROXY_SEAM_SECRET="$SEAM" \
+    SCRO_PROXY_AGENT_HOST=scro.agent
   if [ "$SCRO_USERDATA_PRESENT" = "1" ]; then
-    env -i PATH="$PATH" GOMEMLIMIT=96MiB \
-      SCRO_PROXY_DATA_DIR=/data/proxy \
-      SCRO_PROXY_GATES_FILE=/etc/scro/proxy-gate.env \
-      SCRO_PROXY_VAULT_ORIGIN="https://$VAULT_HOST" \
-      SCRO_PROXY_UI_ORIGIN="https://$UI_HOST" \
-      SCRO_PROXY_VAULT_PLAINTEXT=private-network \
-      SCRO_PROXY_VAULT_TRUSTED_PROXY=127.0.0.1 \
-      SCRO_PROXY_FETCH_ADDR=127.0.0.1:8082 \
-      SCRO_PROXY_SELF_ADDRS="$ip" \
-      SCRO_PROXY_GATE_URL=http://127.0.0.1:3000 \
-      SCRO_PROXY_SEAM_SECRET="$SEAM" \
-      SCRO_PROXY_AGENT_HOST=scro.agent \
+    set -- "$@" \
       SCRO_PROXY_HOSTED_CLAIM="$SCRO_PROXY_HOSTED_CLAIM" \
       SCRO_PROXY_HOSTED_CLAIM_HASH="$SCRO_PROXY_HOSTED_CLAIM_HASH" \
       SCRO_PROXY_HOSTED_CLAIM_OPERATION="$SCRO_PROXY_HOSTED_CLAIM_OPERATION" \
       SCRO_PROXY_HOSTED_CLAIM_EXPIRES_AT="$SCRO_PROXY_HOSTED_CLAIM_EXPIRES_AT" \
-      SCRO_PROXY_HOSTED_CLAIM_SOCKET="$SCRO_PROXY_HOSTED_CLAIM_SOCKET" \
-      $BB start-stop-daemon -S -c scro-proxy:scro-proxy -x /usr/local/bin/scro-proxy -- serve
-  else
-    env -i PATH="$PATH" GOMEMLIMIT=96MiB \
-      SCRO_PROXY_DATA_DIR=/data/proxy \
-      SCRO_PROXY_GATES_FILE=/etc/scro/proxy-gate.env \
-      SCRO_PROXY_VAULT_ORIGIN="https://$VAULT_HOST" \
-      SCRO_PROXY_UI_ORIGIN="https://$UI_HOST" \
-      SCRO_PROXY_VAULT_PLAINTEXT=private-network \
-      SCRO_PROXY_VAULT_TRUSTED_PROXY=127.0.0.1 \
-      SCRO_PROXY_FETCH_ADDR=127.0.0.1:8082 \
-      SCRO_PROXY_SELF_ADDRS="$ip" \
-      SCRO_PROXY_GATE_URL=http://127.0.0.1:3000 \
-      SCRO_PROXY_SEAM_SECRET="$SEAM" \
-      SCRO_PROXY_AGENT_HOST=scro.agent \
-      $BB start-stop-daemon -S -c scro-proxy:scro-proxy -x /usr/local/bin/scro-proxy -- serve
+      SCRO_PROXY_HOSTED_CLAIM_SOCKET="$SCRO_PROXY_HOSTED_CLAIM_SOCKET"
   fi
+  if [ -n "$SCRO_ROUTER_VPC_ADDRS" ]; then
+    set -- "$@" \
+      SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on \
+      SCRO_PROXY_TRUSTED_ROUTERS="$SCRO_ROUTER_VPC_ADDRS"
+  fi
+  env -i "$@" \
+    $BB start-stop-daemon -S -c scro-proxy:scro-proxy -x /usr/local/bin/scro-proxy -- serve
 }
 
 run_gate() {
