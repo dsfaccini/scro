@@ -104,6 +104,63 @@ func TestTestUpstreamsOn(t *testing.T) {
 	}
 }
 
+func TestTestUpstreamsStrict(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "strict "+r.Host)
+	}))
+	defer srv.Close()
+	caPath := writeTestCA(t, srv)
+	target := srv.Listener.Addr().String()
+	env := []string{
+		"SCRO_PROXY_DATA_DIR=/tmp/x",
+		"SCRO_PROXY_TEST_UPSTREAM=example.com=" + target,
+		"SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath,
+		"SCRO_PROXY_TEST_UPSTREAM_STRICT=1",
+	}
+	var log bytes.Buffer
+	rest, o, err := TestUpstreams(env, slog.New(slog.NewJSONHandler(&log, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(rest, []string{"SCRO_PROXY_DATA_DIR=/tmp/x"}) {
+		t.Errorf("rest = %v, want test variables stripped", rest)
+	}
+	if !strings.Contains(log.String(), `"strict":true`) {
+		t.Errorf("log = %s, want strict:true", log.String())
+	}
+
+	// Mapped host resolves and dials normally.
+	addrs, err := o.Resolver.LookupNetIP(context.Background(), "ip", "example.com")
+	if err != nil || len(addrs) != 1 || !testUpstreamNet.Contains(addrs[0]) {
+		t.Fatalf("mapped LookupNetIP = %v, %v", addrs, err)
+	}
+	conn, err := o.Dial(context.Background(), "tcp", net.JoinHostPort(addrs[0].String(), "443"))
+	if err != nil {
+		t.Fatalf("mapped dial by address failed: %v", err)
+	}
+	conn.Close()
+	conn, err = o.Dial(context.Background(), "tcp", "example.com:443")
+	if err != nil {
+		t.Fatalf("mapped dial by name failed: %v", err)
+	}
+	conn.Close()
+
+	// Unmapped DNS lookups fail closed instead of calling net.DefaultResolver.
+	for _, host := range []string{"localhost", "unmapped.example.com"} {
+		if got, err := o.Resolver.LookupNetIP(context.Background(), "ip", host); err == nil {
+			t.Errorf("strict LookupNetIP(%q) = %v, want error", host, got)
+		}
+	}
+
+	// Direct dials to unmapped hosts or IPs (even live local listeners) fail closed.
+	for _, addr := range []string{target, "192.0.2.200:443", "unmapped.example.com:443", "localhost:443"} {
+		if c, err := o.Dial(context.Background(), "tcp", addr); err == nil {
+			c.Close()
+			t.Errorf("strict Dial(%q) succeeded, want error", addr)
+		}
+	}
+}
+
 func TestTestUpstreamsAbsentWarns(t *testing.T) {
 	var log bytes.Buffer
 	env := []string{"SCRO_PROXY_DATA_DIR=/tmp/x"}
@@ -127,22 +184,26 @@ func TestTestUpstreamsRejects(t *testing.T) {
 		many = append(many, fmt.Sprintf("h%d.test=127.0.0.1:1", i))
 	}
 	for name, env := range map[string][]string{
-		"spec without CA":  {"SCRO_PROXY_TEST_UPSTREAM=a.test=127.0.0.1:1"},
-		"CA without spec":  {"SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
-		"duplicate var":    {"SCRO_PROXY_TEST_UPSTREAM=a.test=127.0.0.1:1", "SCRO_PROXY_TEST_UPSTREAM=b.test=127.0.0.1:1", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
-		"empty spec":       {"SCRO_PROXY_TEST_UPSTREAM=", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
-		"no equals":        {"SCRO_PROXY_TEST_UPSTREAM=a.test", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
-		"uppercase host":   {"SCRO_PROXY_TEST_UPSTREAM=A.test=127.0.0.1:1", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
-		"IP host":          {"SCRO_PROXY_TEST_UPSTREAM=10.0.0.1=127.0.0.1:1", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
-		"host with port":   {"SCRO_PROXY_TEST_UPSTREAM=a.test:443=127.0.0.1:1", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
-		"duplicate host":   {"SCRO_PROXY_TEST_UPSTREAM=a.test=127.0.0.1:1,a.test=127.0.0.1:2", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
-		"name target":      {"SCRO_PROXY_TEST_UPSTREAM=a.test=localhost:1", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
-		"port zero":        {"SCRO_PROXY_TEST_UPSTREAM=a.test=127.0.0.1:0", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
-		"missing CA file":  {"SCRO_PROXY_TEST_UPSTREAM=a.test=127.0.0.1:1", "SCRO_PROXY_TEST_UPSTREAM_CA=/nonexistent.pem"},
-		"CA file not PEM":  {"SCRO_PROXY_TEST_UPSTREAM=a.test=127.0.0.1:1", "SCRO_PROXY_TEST_UPSTREAM_CA=" + notPEM},
-		"too many hosts":   {"SCRO_PROXY_TEST_UPSTREAM=" + strings.Join(many, ","), "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
-		"trailing comma":   {"SCRO_PROXY_TEST_UPSTREAM=a.test=127.0.0.1:1,", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
-		"leading dot host": {"SCRO_PROXY_TEST_UPSTREAM=.a.test=127.0.0.1:1", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
+		"spec without CA":   {"SCRO_PROXY_TEST_UPSTREAM=a.test=127.0.0.1:1"},
+		"CA without spec":   {"SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
+		"duplicate var":     {"SCRO_PROXY_TEST_UPSTREAM=a.test=127.0.0.1:1", "SCRO_PROXY_TEST_UPSTREAM=b.test=127.0.0.1:1", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
+		"empty spec":        {"SCRO_PROXY_TEST_UPSTREAM=", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
+		"no equals":         {"SCRO_PROXY_TEST_UPSTREAM=a.test", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
+		"uppercase host":    {"SCRO_PROXY_TEST_UPSTREAM=A.test=127.0.0.1:1", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
+		"IP host":           {"SCRO_PROXY_TEST_UPSTREAM=10.0.0.1=127.0.0.1:1", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
+		"host with port":    {"SCRO_PROXY_TEST_UPSTREAM=a.test:443=127.0.0.1:1", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
+		"duplicate host":    {"SCRO_PROXY_TEST_UPSTREAM=a.test=127.0.0.1:1,a.test=127.0.0.1:2", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
+		"name target":       {"SCRO_PROXY_TEST_UPSTREAM=a.test=localhost:1", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
+		"port zero":         {"SCRO_PROXY_TEST_UPSTREAM=a.test=127.0.0.1:0", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
+		"missing CA file":   {"SCRO_PROXY_TEST_UPSTREAM=a.test=127.0.0.1:1", "SCRO_PROXY_TEST_UPSTREAM_CA=/nonexistent.pem"},
+		"CA file not PEM":   {"SCRO_PROXY_TEST_UPSTREAM=a.test=127.0.0.1:1", "SCRO_PROXY_TEST_UPSTREAM_CA=" + notPEM},
+		"too many hosts":    {"SCRO_PROXY_TEST_UPSTREAM=" + strings.Join(many, ","), "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
+		"trailing comma":    {"SCRO_PROXY_TEST_UPSTREAM=a.test=127.0.0.1:1,", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
+		"leading dot host":  {"SCRO_PROXY_TEST_UPSTREAM=.a.test=127.0.0.1:1", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath},
+		"strict without up": {"SCRO_PROXY_TEST_UPSTREAM_STRICT=1"},
+		"strict bad value":  {"SCRO_PROXY_TEST_UPSTREAM=a.test=127.0.0.1:1", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath, "SCRO_PROXY_TEST_UPSTREAM_STRICT=true"},
+		"strict zero":       {"SCRO_PROXY_TEST_UPSTREAM=a.test=127.0.0.1:1", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath, "SCRO_PROXY_TEST_UPSTREAM_STRICT=0"},
+		"duplicate strict":  {"SCRO_PROXY_TEST_UPSTREAM=a.test=127.0.0.1:1", "SCRO_PROXY_TEST_UPSTREAM_CA=" + caPath, "SCRO_PROXY_TEST_UPSTREAM_STRICT=1", "SCRO_PROXY_TEST_UPSTREAM_STRICT=1"},
 	} {
 		if _, _, err := TestUpstreams(env, slog.New(slog.NewJSONHandler(io.Discard, nil))); err == nil {
 			t.Errorf("%s: accepted", name)

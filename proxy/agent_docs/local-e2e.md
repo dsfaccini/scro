@@ -6,8 +6,10 @@ to a fake GitHub on one machine, unattended. `e2e/testkit` runs this flow in
 
 The production binary cannot redirect an upstream host (D85). The test build
 can: `bin/scro-proxy-test`, built with the `proxytest` tag, reads
-`SCRO_PROXY_TEST_UPSTREAM` and `SCRO_PROXY_TEST_UPSTREAM_CA` (D96). `bin/scro-proxy`
-refuses both as unknown variables. Never deploy the test build.
+`SCRO_PROXY_TEST_UPSTREAM`, `SCRO_PROXY_TEST_UPSTREAM_CA` (D96) and
+`SCRO_PROXY_TEST_UPSTREAM_STRICT` (C-proxy-test-upstream-strict).
+`bin/scro-proxy` refuses all three as unknown variables. Never deploy the test
+build.
 
 `bin/scro-proxy-testkit` plays the person at the vault page with a software
 passkey. Its state file holds that passkey's private key: test material only.
@@ -74,9 +76,12 @@ proxy_pid=$!
   `"gate": "github"` for a GitHub credential. `SCRO_PROXY_AGENT_HOST` is the
   agent host the `scro` CLI reaches the gate process at.
 - The first log line is a `WARN` starting `TEST BUILD: test upstreams are
-  active`. A hostname not in `SCRO_PROXY_TEST_UPSTREAM` resolves through real DNS.
-- `SCRO_PROXY_TEST_UPSTREAM` takes IP literals, not names. Both variables are set
-  together or not at all; either alone stops `serve`.
+  active`. Without `SCRO_PROXY_TEST_UPSTREAM_STRICT=1`, a hostname not in
+  `SCRO_PROXY_TEST_UPSTREAM` resolves through real DNS; with
+  `SCRO_PROXY_TEST_UPSTREAM_STRICT=1`, unmapped lookups and dials fail closed.
+- `SCRO_PROXY_TEST_UPSTREAM` takes IP literals, not names. The upstream map and
+  CA variables are set together or not at all; `SCRO_PROXY_TEST_UPSTREAM_STRICT=1`
+  requires both and rejects any value other than `1`.
 
 ## 4. Bootstrap
 
