@@ -219,6 +219,10 @@ These rules are for the maintainers' agents. An outside contributor follows
 - `main` is the integration branch.
 - A bare `#N` names an issue of this repo. Cite no issue of the private
   repo: not in a file, a commit message or a pull request.
+- Link each new issue as a GitHub Sub-issue under its matching pinned epic:
+  `#27` (CLI, setup & local safety), `#28` (presets, rules & provider gates),
+  or `#29` (deploy guides, packaging & docs), with
+  `gh api -X POST repos/dsfaccini/scro/issues/<epic>/sub_issues -F sub_issue_id=<issue-id>`.
 - Work in the main checkout on `main`. Use a branch in its own git worktree,
   cut from `origin/main`, only while another agent edits overlapping files at
   the same time. Keep each branch to one concern.
