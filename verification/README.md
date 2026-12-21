@@ -115,6 +115,20 @@ removing selected safeguards produces an invariant violation.
   `allowNestedEscape`) exiting 12 and four witnesses confirming reachability.
   Paired with the deterministic schedule replay tests in
   [confinement-lease.test.ts](../gate/apps/cli/src/forwarder/confinement-lease.test.ts).
+- `CanaryResponse.tla` checks breach-canary safety and queue isolation across
+  two machines (`M1`, `M2`), session groups (`G1`, `G2`, `G3`), token
+  generations, decoy states (`prepared`, `active`, `retired`), response
+  policies (`alert`, `block_session`, `block_machine`, `lock_vault`), and the
+  shared 30-token push-relay budget (`SettlementCap = 4`, `CanaryBurstCap = 6`).
+  It proves `CanaryNeverAuthorizesUpstream`, `DefaultNeverLocksVault`,
+  `CoalescedQueueNeverStarvesApprovals`, and `ScopedBlockIsolatesTargetOnly`,
+  with negative fault configs (`allowFallbackOnDecoy`, `lockOnDefaultAlert`,
+  `unboundedCanaryRelay`, `crossMachineBlock`, `escalateUnattributedSession`,
+  `enforceOnPreparedOrRetired`, `extendBlockOnRepeat`, `enforceOnAnomaly`)
+  exiting 12 and witnesses confirming reachability. Paired with
+  [response_replay_test.go](../proxy/internal/canaries/response_replay_test.go)
+  and
+  [canary-alerts.test.ts](../gate/apps/web/src/server/notify/canary-alerts.test.ts).
 
 For a lost reply after consumption, the gate tests cover concurrent
 consumption and the proxy's `TestGateFailuresFailClosed` covers a truncated

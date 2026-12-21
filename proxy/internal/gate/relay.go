@@ -217,3 +217,23 @@ func (r *Relay) WakeSecurityEvents(ctx context.Context) {
 		_ = resp.Body.Close()
 	}
 }
+
+// WakeCanaryEvents sends a best-effort zero-authority wake poke to Gate's isolated canary alerts poller.
+func (r *Relay) WakeCanaryEvents(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	u := r.base
+	u.Path += "/v1/internal/canary-events/wake"
+	u.RawPath = ""
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader([]byte("{}")))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+r.secret.Reveal())
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := r.http.Do(req)
+	if err == nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}
+}

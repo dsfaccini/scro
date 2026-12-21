@@ -138,6 +138,8 @@ type Config struct {
 	OnUpstream func(credentialID, stamp string, status int)
 	// DevicesSeam serves R21 /v1/devices/* and /v1/security-events seam routes.
 	DevicesSeam DevicesSeam
+	// CanaryEvents serves GET /v1/canary-events with seam bearer auth.
+	CanaryEvents CanaryEvents
 }
 
 // Handler serves POST /v1/fetch, GET /v1/passkeys, GET /v1/vault-state,
@@ -311,6 +313,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case SecurityEventsPath:
 		h.serveSecurityEvents(w, r)
+		return
+	case CanaryEventsPath:
+		h.serveCanaryEvents(w, r)
 		return
 	case DeviceRevocationsPath:
 		h.serveDeviceRevocations(w, r)

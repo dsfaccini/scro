@@ -210,6 +210,9 @@
     </div>
     <div class="sub" data-sub="tokens">
     <div id="window-notice-tokens" class="banner warn" role="status" hidden></div>
+    <section id="security-incidents" class="security-incidents" aria-label="Security incidents" hidden>
+      <ul id="security-incident-list" class="incident-list"></ul>
+    </section>
     <!-- Machines enrolling with scro setup forwarder --enroll: 1-tap hardware-bound tokens. -->
     <section id="machine-offers" class="offers" aria-labelledby="machine-offers-title" hidden>
       <h2 id="machine-offers-title">Waiting machines</h2>
@@ -765,6 +768,46 @@
       <p class="busy-note" role="status" hidden>Working…</p>
       <div class="row">
         <button type="submit" class="needs-unlock-button">Save alerts</button>
+      </div>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="canary-policy-dialog" class="form-dialog" data-presentation="view" aria-labelledby="canary-policy-dialog-title">
+  <header class="dialog-head">
+    <h2 id="canary-policy-dialog-title">Breach detection</h2>
+  </header>
+  <div class="dialog-error banner danger" role="alert" tabindex="-1" hidden></div>
+  <form id="canary-policy-form" autocomplete="off">
+    <div class="dialog-body">
+      <fieldset class="canary-policy-fieldset">
+        <legend>Response when an active canary is used</legend>
+        <div class="canary-policy-options" id="canary-policy-choices">
+          <label class="canary-policy-option"><input type="radio" name="canary_policy" value="alert" checked><span>Alert only <span class="hint-inline">(recommended)</span></span></label>
+          <label class="canary-policy-option"><input type="radio" name="canary_policy" value="block_session"><span>Block session group (1 h)</span></label>
+          <label class="canary-policy-option"><input type="radio" name="canary_policy" value="block_machine"><span>Block machine (1 h)</span></label>
+          <label class="canary-policy-option"><input type="radio" name="canary_policy" value="lock_vault"><span>Lock entire vault</span></label>
+        </div>
+        <div id="canary-lock-warning" class="banner danger canary-lock-warning" role="alert" hidden>
+          <p><strong>Vault-wide denial-of-service risk:</strong> Locking the entire vault stops every machine and CI job sharing this vault until you unlock it with a passkey.</p>
+        </div>
+        <p class="hint">Network anomalies (proof or address mismatches) always alert only. Unattributed decoy hits never escalate past alert.</p>
+        <p class="field-error" id="canary-policy-field-error" aria-live="polite"></p>
+      </fieldset>
+      <section class="canary-decoy-section" aria-label="Enrolled breach canaries">
+        <div class="canary-decoy-head">
+          <h3>Enrolled decoys</h3>
+          <span id="canary-health-badge" class="badge outline">None</span>
+        </div>
+        <ul id="canary-decoy-list" class="canary-decoy-list"></ul>
+        <button type="button" id="canary-rotate-btn" class="secondary needs-unlock-button">Rotate decoys</button>
+      </section>
+      <p class="hint needs-unlock">Changing breach detection needs an unlocked vault. <a href="#vault" data-close>Unlock</a></p>
+    </div>
+    <footer class="dialog-foot">
+      <p class="busy-note" role="status" hidden>Working…</p>
+      <div class="row">
+        <button type="submit" class="needs-unlock-button">Save policy</button>
       </div>
     </footer>
   </form>

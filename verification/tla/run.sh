@@ -146,4 +146,17 @@ cp "$(dirname "$0")"/*.tla "$work_dir"
     for predicate in WitnessLeaseConnectAndCleanReuse WitnessExhaustionRefusesSecondSession WitnessRecordRotationTearsDownLeaseTunnel WitnessNestedInheritedReuseOnly; do
         witness ConfinementLease 'Fault = "none"' "$predicate"
     done
+
+    check CanaryResponse CanaryResponseGuarded 'Fault = "none"' 0 'Model checking completed. No error has been found.' \
+        CanaryNeverAuthorizesUpstream DefaultNeverLocksVault CoalescedQueueNeverStarvesApprovals ScopedBlockIsolatesTargetOnly
+    witness CanaryResponse 'Fault = "allowFallbackOnDecoy"' CanaryNeverAuthorizesUpstream
+    witness CanaryResponse 'Fault = "lockOnDefaultAlert"' DefaultNeverLocksVault
+    witness CanaryResponse 'Fault = "unboundedCanaryRelay"' CoalescedQueueNeverStarvesApprovals
+    for fault in crossMachineBlock escalateUnattributedSession enforceOnPreparedOrRetired extendBlockOnRepeat enforceOnAnomaly; do
+        check CanaryResponse "CanaryResponse_$fault" "Fault = \"$fault\"" 12 \
+            'Error: Invariant ScopedBlockIsolatesTargetOnly is violated.' ScopedBlockIsolatesTargetOnly
+    done
+    for predicate in NoActiveBlockMachine NoActiveBlockSession NoLockVaultOptIn NoApprovalDelivered NoRetiredDecoy; do
+        witness CanaryResponse 'Fault = "none"' "$predicate"
+    done
 )

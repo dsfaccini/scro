@@ -62,6 +62,12 @@ const (
 	KindTokenSetCIDRs       = "token.set_cidrs"
 	// KindTokenSetAlerts changes a token's expiry alerts (C179).
 	KindTokenSetAlerts = "token.set_alerts"
+	// KindTokenSetCanaryPolicy sets a token's opt-in breach-canary response policy.
+	KindTokenSetCanaryPolicy = "token.set_canary_policy"
+	// KindCanaryAckIncident acknowledges a redacted security incident.
+	KindCanaryAckIncident = "canary.ack_incident"
+	// KindCanaryRotateRemote advances a token's canary generation and retires stale decoys.
+	KindCanaryRotateRemote = "canary.rotate_remote"
 	// KindCredentialSetLabel changes a credential's display label, which is
 	// not part of its record (C149).
 	KindCredentialSetLabel = "credential.set_label"
@@ -415,6 +421,22 @@ type tokenSetAlertsAction struct {
 	Alerts []int64 `json:"alerts_s"`
 }
 
+type tokenSetCanaryPolicyAction struct {
+	kindField
+	ID           string `json:"id"`
+	CanaryPolicy string `json:"canary_policy"`
+}
+
+type canaryAckIncidentAction struct {
+	kindField
+	IncidentID string `json:"incident_id"`
+}
+
+type canaryRotateRemoteAction struct {
+	kindField
+	ID string `json:"id"`
+}
+
 type tokenSetCIDRsAction struct {
 	kindField
 	ID string `json:"id"`
@@ -495,6 +517,9 @@ var actionKinds = map[string]func() actionBody{
 	KindTokenSetLabel:            func() actionBody { return &tokenSetLabelAction{} },
 	KindTokenSetCIDRs:            func() actionBody { return &tokenSetCIDRsAction{} },
 	KindTokenSetAlerts:           func() actionBody { return &tokenSetAlertsAction{} },
+	KindTokenSetCanaryPolicy:     func() actionBody { return &tokenSetCanaryPolicyAction{} },
+	KindCanaryAckIncident:        func() actionBody { return &canaryAckIncidentAction{} },
+	KindCanaryRotateRemote:       func() actionBody { return &canaryRotateRemoteAction{} },
 	KindCredentialSetLabel:       func() actionBody { return &credentialSetLabelAction{} },
 	KindCredentialSetRules:       func() actionBody { return &credentialSetRulesAction{} },
 	KindCredentialSetEnv:         func() actionBody { return &credentialSetEnvAction{} },
@@ -1381,6 +1406,30 @@ func (a *tokenSetAlertsAction) check(l limits) error {
 		return errors.New("alerts_s must be a list, [] for none")
 	}
 	return checkAlerts(a.Alerts, l)
+}
+
+func (a *tokenSetCanaryPolicyAction) check(limits) error {
+	if !tokenIDPattern.MatchString(a.ID) {
+		return errors.New("id is not a token id")
+	}
+	if a.CanaryPolicy == "" {
+		return errors.New("canary_policy is required")
+	}
+	return store.ValidateCanaryPolicy(a.CanaryPolicy)
+}
+
+func (a *canaryAckIncidentAction) check(limits) error {
+	if !strings.HasPrefix(a.IncidentID, "inc_") || len(a.IncidentID) != 36 {
+		return errors.New("incident_id is not a valid incident id")
+	}
+	return nil
+}
+
+func (a *canaryRotateRemoteAction) check(limits) error {
+	if !tokenIDPattern.MatchString(a.ID) {
+		return errors.New("id is not a token id")
+	}
+	return nil
 }
 
 func (a *tokenSetCIDRsAction) check(limits) error {

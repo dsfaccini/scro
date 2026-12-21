@@ -88,6 +88,7 @@ import { Route as ApiPushApnsMutedRouteImport } from './routes/api/push/apns/mut
 import { Route as ApiPushApnsUnregisterRouteImport } from './routes/api/push/apns/unregister'
 import { Route as ApiPushDevicesIndexRouteImport } from './routes/api/push/devices/index'
 import { Route as ApiPushDevicesStopRouteImport } from './routes/api/push/devices/stop'
+import { Route as V1InternalCanaryEventsWakeRouteImport } from './routes/v1/internal/canary-events/wake'
 import { Route as V1InternalSecurityEventsWakeRouteImport } from './routes/v1/internal/security-events/wake'
 import { Route as ApiPushApnsV1KeysRouteImport } from './routes/api/push/apns/v1/keys'
 import { Route as ApiPushApnsV1MutedRouteImport } from './routes/api/push/apns/v1/muted'
@@ -500,6 +501,12 @@ const ApiPushDevicesStopRoute = ApiPushDevicesStopRouteImport.update({
   path: '/api/push/devices/stop',
   getParentRoute: () => rootRouteImport,
 } as any)
+const V1InternalCanaryEventsWakeRoute =
+  V1InternalCanaryEventsWakeRouteImport.update({
+    id: '/v1/internal/canary-events/wake',
+    path: '/v1/internal/canary-events/wake',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const V1InternalSecurityEventsWakeRoute =
   V1InternalSecurityEventsWakeRouteImport.update({
     id: '/v1/internal/security-events/wake',
@@ -628,6 +635,7 @@ export interface FileRoutesByFullPath {
   '/api/push/apns/muted': typeof ApiPushApnsMutedRoute
   '/api/push/apns/unregister': typeof ApiPushApnsUnregisterRoute
   '/api/push/devices/stop': typeof ApiPushDevicesStopRoute
+  '/v1/internal/canary-events/wake': typeof V1InternalCanaryEventsWakeRoute
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
   '/api/bundles/templates/': typeof ApiBundlesTemplatesIndexRoute
   '/api/push/apns/': typeof ApiPushApnsIndexRoute
@@ -718,6 +726,7 @@ export interface FileRoutesByTo {
   '/api/push/apns/muted': typeof ApiPushApnsMutedRoute
   '/api/push/apns/unregister': typeof ApiPushApnsUnregisterRoute
   '/api/push/devices/stop': typeof ApiPushDevicesStopRoute
+  '/v1/internal/canary-events/wake': typeof V1InternalCanaryEventsWakeRoute
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
   '/api/bundles/templates': typeof ApiBundlesTemplatesIndexRoute
   '/api/push/apns': typeof ApiPushApnsIndexRoute
@@ -809,6 +818,7 @@ export interface FileRoutesById {
   '/api/push/apns/muted': typeof ApiPushApnsMutedRoute
   '/api/push/apns/unregister': typeof ApiPushApnsUnregisterRoute
   '/api/push/devices/stop': typeof ApiPushDevicesStopRoute
+  '/v1/internal/canary-events/wake': typeof V1InternalCanaryEventsWakeRoute
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
   '/api/bundles/templates/': typeof ApiBundlesTemplatesIndexRoute
   '/api/push/apns/': typeof ApiPushApnsIndexRoute
@@ -901,6 +911,7 @@ export interface FileRouteTypes {
     | '/api/push/apns/muted'
     | '/api/push/apns/unregister'
     | '/api/push/devices/stop'
+    | '/v1/internal/canary-events/wake'
     | '/v1/internal/security-events/wake'
     | '/api/bundles/templates/'
     | '/api/push/apns/'
@@ -991,6 +1002,7 @@ export interface FileRouteTypes {
     | '/api/push/apns/muted'
     | '/api/push/apns/unregister'
     | '/api/push/devices/stop'
+    | '/v1/internal/canary-events/wake'
     | '/v1/internal/security-events/wake'
     | '/api/bundles/templates'
     | '/api/push/apns'
@@ -1081,6 +1093,7 @@ export interface FileRouteTypes {
     | '/api/push/apns/muted'
     | '/api/push/apns/unregister'
     | '/api/push/devices/stop'
+    | '/v1/internal/canary-events/wake'
     | '/v1/internal/security-events/wake'
     | '/api/bundles/templates/'
     | '/api/push/apns/'
@@ -1172,6 +1185,7 @@ export interface RootRouteChildren {
   ApiPushApnsMutedRoute: typeof ApiPushApnsMutedRoute
   ApiPushApnsUnregisterRoute: typeof ApiPushApnsUnregisterRoute
   ApiPushDevicesStopRoute: typeof ApiPushDevicesStopRoute
+  V1InternalCanaryEventsWakeRoute: typeof V1InternalCanaryEventsWakeRoute
   V1InternalSecurityEventsWakeRoute: typeof V1InternalSecurityEventsWakeRoute
   ApiBundlesTemplatesIndexRoute: typeof ApiBundlesTemplatesIndexRoute
   ApiPushApnsIndexRoute: typeof ApiPushApnsIndexRoute
@@ -1741,6 +1755,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPushDevicesStopRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/v1/internal/canary-events/wake': {
+      id: '/v1/internal/canary-events/wake'
+      path: '/v1/internal/canary-events/wake'
+      fullPath: '/v1/internal/canary-events/wake'
+      preLoaderRoute: typeof V1InternalCanaryEventsWakeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/v1/internal/security-events/wake': {
       id: '/v1/internal/security-events/wake'
       path: '/v1/internal/security-events/wake'
@@ -1884,6 +1905,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiPushApnsMutedRoute: ApiPushApnsMutedRoute,
   ApiPushApnsUnregisterRoute: ApiPushApnsUnregisterRoute,
   ApiPushDevicesStopRoute: ApiPushDevicesStopRoute,
+  V1InternalCanaryEventsWakeRoute: V1InternalCanaryEventsWakeRoute,
   V1InternalSecurityEventsWakeRoute: V1InternalSecurityEventsWakeRoute,
   ApiBundlesTemplatesIndexRoute: ApiBundlesTemplatesIndexRoute,
   ApiPushApnsIndexRoute: ApiPushApnsIndexRoute,

@@ -1,0 +1,129 @@
+package admin
+
+import (
+	"net/http"
+	"slices"
+
+	"github.com/dsfaccini/scro/proxy/internal/canaries"
+	"github.com/dsfaccini/scro/proxy/internal/store"
+)
+
+// CanaryStore is the subset of *canaries.Manager consumed by admin.
+type CanaryStore interface {
+	Incidents() []canaries.Incident
+	AckIncident(incidentID string) (canaries.Incident, error)
+	AllTokenMirrors() []canaries.TokenMirror
+	SyncTokenMirror(tokenID, agentID, canaryPolicy string) error
+	BumpTokenGeneration(tokenID, agentID, canaryPolicy string) (uint64, error)
+	DecoySummaries() []canaries.PublicDecoySummary
+	Diagnostics() canaries.Diagnostics
+}
+
+type canaryTokenPolicyView struct {
+	TokenID         string `json:"token_id"`
+	AgentID         string `json:"agent_id"`
+	CanaryPolicy    string `json:"canary_policy"`
+	TokenGeneration uint64 `json:"token_generation"`
+}
+
+func (h *Handler) canariesRead(w http.ResponseWriter, _ *http.Request) {
+	incidents := []canaries.Incident{}
+	decoys := []canaries.PublicDecoySummary{}
+	var diag canaries.Diagnostics
+	mirrors := map[string]canaries.TokenMirror{}
+	if h.o.Canaries != nil {
+		if list := h.o.Canaries.Incidents(); list != nil {
+			incidents = list
+		}
+		if d := h.o.Canaries.DecoySummaries(); d != nil {
+			decoys = d
+		}
+		for _, m := range h.o.Canaries.AllTokenMirrors() {
+			mirrors[m.TokenID] = m
+		}
+		diag = h.o.Canaries.Diagnostics()
+	}
+	policies := []canaryTokenPolicyView{}
+	for _, t := range h.o.Store.Snapshot().Tokens {
+		gen := uint64(1)
+		if m, ok := mirrors[t.ID]; ok && m.TokenGeneration > 0 {
+			gen = m.TokenGeneration
+		}
+		policies = append(policies, canaryTokenPolicyView{
+			TokenID:         t.ID,
+			AgentID:         t.CanonicalAgentID(),
+			CanaryPolicy:    store.EffectiveCanaryPolicy(t.CanaryPolicy),
+			TokenGeneration: gen,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"incidents":   incidents,
+		"policies":    policies,
+		"decoys":      decoys,
+		"diagnostics": diag,
+	})
+}
+
+type setCanaryPolicyResponse struct {
+	ID           string `json:"id"`
+	AgentID      string `json:"agent_id"`
+	CanaryPolicy string `json:"canary_policy"`
+}
+
+func (h *Handler) tokenSetCanaryPolicy(a parsedAction, body *tokenSetCanaryPolicyAction, req *actionRequest, signer store.Passkey) (any, error) {
+	if err := store.ValidateCanaryPolicy(body.CanaryPolicy); err != nil {
+		return nil, badRequest(err.Error())
+	}
+	eff := store.EffectiveCanaryPolicy(body.CanaryPolicy)
+	storedPolicy := eff
+	if eff == store.CanaryPolicyAlert {
+		storedPolicy = ""
+	}
+	tok, err := h.updateToken(a, body.ID, func(t *store.Token) { t.CanaryPolicy = storedPolicy }, req, signer)
+	if err != nil {
+		return nil, err
+	}
+	if h.o.Canaries != nil {
+		if err := h.o.Canaries.SyncTokenMirror(tok.ID, tok.CanonicalAgentID(), eff); err != nil {
+			h.o.Logger.Warn("canaries: mirror policy update failed", "token", tok.ID, "err", err)
+		}
+	}
+	return setCanaryPolicyResponse{ID: tok.ID, AgentID: tok.CanonicalAgentID(), CanaryPolicy: eff}, nil
+}
+
+func (h *Handler) canaryAckIncident(a parsedAction, body *canaryAckIncidentAction, req *actionRequest, signer store.Passkey) (any, error) {
+	if h.o.Canaries == nil {
+		return nil, &apiError{http.StatusNotFound, "not_found", "canaries not configured"}
+	}
+	inc, err := h.o.Canaries.AckIncident(body.IncidentID)
+	if err != nil {
+		return nil, &apiError{http.StatusNotFound, "not_found", "no incident with this id"}
+	}
+	if err := h.record(a, signer.CredentialID, req, req.Assertion, 0); err != nil {
+		return nil, err
+	}
+	return inc, nil
+}
+
+func (h *Handler) canaryRotateRemote(a parsedAction, body *canaryRotateRemoteAction, req *actionRequest, signer store.Passkey) (any, error) {
+	if h.o.Canaries == nil {
+		return nil, &apiError{http.StatusNotFound, "not_found", "canaries not configured"}
+	}
+	if err := h.requireUnlocked(); err != nil {
+		return nil, err
+	}
+	st := h.o.Store.Snapshot()
+	i := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == body.ID })
+	if i < 0 {
+		return nil, &apiError{http.StatusNotFound, "not_found", "no token with this id"}
+	}
+	tok := st.Tokens[i]
+	gen, err := h.o.Canaries.BumpTokenGeneration(tok.ID, tok.CanonicalAgentID(), tok.CanaryPolicy)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.record(a, signer.CredentialID, req, req.Assertion, 0); err != nil {
+		return nil, err
+	}
+	return map[string]any{"id": tok.ID, "agent_id": tok.CanonicalAgentID(), "token_generation": gen}, nil
+}

@@ -335,6 +335,12 @@ func (h *Handler) apply(r *http.Request, a parsedAction, req *actionRequest, rea
 		resp, err = h.tokenSetLabel(a, body, req, signer)
 	case *tokenSetAlertsAction:
 		resp, err = h.tokenSetAlerts(a, body, req, signer)
+	case *tokenSetCanaryPolicyAction:
+		resp, err = h.tokenSetCanaryPolicy(a, body, req, signer)
+	case *canaryAckIncidentAction:
+		resp, err = h.canaryAckIncident(a, body, req, signer)
+	case *canaryRotateRemoteAction:
+		resp, err = h.canaryRotateRemote(a, body, req, signer)
 	case *tokenSetCIDRsAction:
 		resp, err = h.tokenSetCIDRs(a, body, req, signer)
 	case *credentialSetLabelAction:
@@ -471,6 +477,7 @@ func (h *Handler) verifyAssertion(a parsedAction, req *actionRequest, reader boo
 				return err
 			}
 		} else if a.kind != KindVaultUnlock && a.kind != KindVaultLock && a.kind != KindVaultRead && a.kind != KindSecurityCancel && a.kind != KindPasskeyRemove &&
+			a.kind != KindCanaryAckIncident &&
 			a.kind != KindDeviceEnrollInitialStart && a.kind != KindDeviceEnrollStart && a.kind != KindDeviceAttemptRefresh && a.kind != KindDeviceUIKeyRebind {
 			return conflict("vault_locked", "this action needs an unlocked vault")
 		}
@@ -545,6 +552,10 @@ func checkSignerKind(kind string, signer store.Passkey) error {
 		return &apiError{http.StatusForbidden, "approves_only", "this passkey approves only; managing cloud jobs needs a passkey that unlocks"}
 	case KindBlockLift:
 		return &apiError{http.StatusForbidden, "approves_only", "this passkey approves only; lifting a block needs a passkey that unlocks"}
+	case KindTokenSetCanaryPolicy:
+		return &apiError{http.StatusForbidden, "approves_only", "this passkey approves only; changing breach-detection policy needs a passkey that unlocks"}
+	case KindCanaryRotateRemote:
+		return &apiError{http.StatusForbidden, "approves_only", "this passkey approves only; rotating breach canaries needs a passkey that unlocks"}
 	}
 	if what, ok := widening[kind]; ok {
 		return &apiError{http.StatusForbidden, "approves_only", "this passkey approves only; " + what + " needs a passkey that unlocks, since it widens what an agent can do with the stored credentials"}

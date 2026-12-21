@@ -166,9 +166,13 @@ type Token struct {
 	PublicKey []byte `json:"public_key,omitempty"`
 	// KeyTier names the custody tier of PublicKey ("secure_enclave", "tpm2",
 	// or "forwarder"). Absent when PublicKey is empty.
-	KeyTier   string    `json:"key_tier,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	ExpiresAt time.Time `json:"expires_at"`
+	KeyTier string `json:"key_tier,omitempty"`
+	// CanaryPolicy sets the opt-in response policy for verified active breach
+	// canary hits on this token ("alert", "block_session", "block_machine", or
+	// "lock_vault"). Absent means "alert" so older tokens keep their record MAC.
+	CanaryPolicy string    `json:"canary_policy,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	ExpiresAt    time.Time `json:"expires_at"`
 	// MAC is the record MAC (docs/formats.md, "Record MAC").
 	MAC []byte `json:"mac"`
 }
@@ -290,6 +294,33 @@ const (
 	MaxAlerts = 4
 	MinAlertS = 300
 )
+
+// Canary response policy values for Token.CanaryPolicy.
+const (
+	CanaryPolicyAlert        = "alert"
+	CanaryPolicyBlockSession = "block_session"
+	CanaryPolicyBlockMachine = "block_machine"
+	CanaryPolicyLockVault    = "lock_vault"
+)
+
+// ValidateCanaryPolicy checks a token's canary response policy. Empty means
+// the default "alert".
+func ValidateCanaryPolicy(p string) error {
+	switch p {
+	case "", CanaryPolicyAlert, CanaryPolicyBlockSession, CanaryPolicyBlockMachine, CanaryPolicyLockVault:
+		return nil
+	default:
+		return errors.New("canary_policy must be alert, block_session, block_machine, or lock_vault")
+	}
+}
+
+// EffectiveCanaryPolicy returns the effective policy for p ("alert" when empty).
+func EffectiveCanaryPolicy(p string) string {
+	if p == "" {
+		return CanaryPolicyAlert
+	}
+	return p
+}
 
 // ValidateAlerts checks a token's expiry alerts: at most MaxAlerts, each at
 // least MinAlertS seconds before the expiry, longest first, none twice.

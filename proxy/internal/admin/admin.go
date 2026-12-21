@@ -199,6 +199,8 @@ type Options struct {
 	// Blocks keeps the blocks (docs/ARCHITECTURE.md, "Blocks"); nil answers
 	// the block routes 404.
 	Blocks Blocks
+	// Canaries manages breach-canary incidents, policy mirrors, and decoy health.
+	Canaries CanaryStore
 	// Runs lists the runs of a cloud job that hold a live ephemeral token,
 	// newest first; nil lists none.
 	Runs func(trustID string) []jwttrust.Run
@@ -371,6 +373,7 @@ func New(o Options) (*Handler, error) {
 	h.mux.HandleFunc("POST /v1/jwt-trusts/check", h.readers(h.checkJWTTrust))
 	h.mux.HandleFunc("GET /v1/blocks", h.readers(h.blockList))
 	h.mux.HandleFunc("POST /v1/blocks", h.readers(h.blockStart))
+	h.mux.HandleFunc("GET /v1/canaries", h.readers(h.canariesRead))
 	h.mux.HandleFunc("GET /v1/audit", h.readers(h.auditTail))
 	h.mux.HandleFunc("GET /v1/ca.pem", h.caPEM)
 	h.mux.HandleFunc("POST /v1/challenges", h.issue)
@@ -1056,6 +1059,8 @@ type tokenView struct {
 	KeyTier string `json:"key_tier,omitempty"`
 	// PublicKeySHA256 is the hex SHA-256 of the enrolled public key, absent for plain tokens.
 	PublicKeySHA256 string `json:"public_key_sha256,omitempty"`
+	// CanaryPolicy is the opt-in breach-canary response policy ("alert" default).
+	CanaryPolicy string `json:"canary_policy"`
 	// Sessions are recently active forwarder sessions on this machine.
 	Sessions []SessionView `json:"sessions,omitempty"`
 }
@@ -1108,6 +1113,7 @@ func (h *Handler) tokens(w http.ResponseWriter, _ *http.Request) {
 			Stamp:           stamp,
 			KeyTier:         t.KeyTier,
 			PublicKeySHA256: pkHash,
+			CanaryPolicy:    store.EffectiveCanaryPolicy(t.CanaryPolicy),
 			Sessions:        sessions,
 		})
 	}
