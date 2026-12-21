@@ -45,6 +45,7 @@ export const handRows: ReadonlyArray<HandRow> = [
     id: "scro:service-environment-routes",
     method: "GET",
     template: "/accounts/{account_id}/workers/services/{service_name}/environments/{environment_name}/routes",
+    query: ["show_zonename"],
   },
   // The dashboard-drift download wrangler deploy runs when the Worker was last
   // deployed from the dashboard (fetchWorkerConfig in wrangler@4.169.0's

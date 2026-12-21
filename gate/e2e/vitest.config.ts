@@ -7,6 +7,7 @@ export default defineConfig({
   root: import.meta.dirname,
   test: {
     include: [releaseSmoke ? "src/first-approval.smoke.ts" : "src/**/*.test.ts"],
+    exclude: ["src/**/*.unit.test.ts"],
     // Builds both processes and prepares the CLI once per run (src/build.ts).
     globalSetup: ["src/build.ts"],
     reporters: ["verbose"],

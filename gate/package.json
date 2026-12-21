@@ -10,6 +10,7 @@
     "lint": "oxlint --deny-warnings",
     "test": "vitest run",
     "e2e": "vitest run --config e2e/vitest.config.ts",
+    "rehearse": "bun e2e/src/rehearse/cli.ts",
     "browser": "bun run --filter @scro/web build && scripts/headless-chromium.sh vitest run --config apps/web/browser/vitest.config.ts"
   },
   "devDependencies": {

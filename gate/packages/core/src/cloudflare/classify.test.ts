@@ -733,4 +733,12 @@ describe("the dogfood's requests", () => {
     assert.deepStrictEqual(actionsOf({ method: "GET", url: `${A}/workers/workers/scro-dogfood-worker/versions/fee7c1c7-ba0a-4d88-aec4-133f73bc240d` }), ["read"])
     assert.deepStrictEqual(actionsOf({ method: "GET", url: `${A}/workers/scripts/scro-dogfood-worker/versions` }), ["read"])
   })
+
+  it("reads a service environment's routes with show_zonename=true as read", () => {
+    const routeRead = only({
+      method: "GET",
+      url: `${A}/workers/services/scro-dogfood-worker/environments/production/routes?show_zonename=true`,
+    })
+    assert.deepInclude(routeRead, { action: "read", resource: "worker/scro-dogfood-worker" })
+  })
 })

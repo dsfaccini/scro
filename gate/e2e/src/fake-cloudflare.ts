@@ -27,6 +27,7 @@ export const cloudflareHost = "api.cloudflare.com"
 /** The fixed ids of the fake's world; every one is Cloudflare's shape. */
 export const cloudflareWorld = {
   account: { id: "e2e0c1a5e2e0c1a5e2e0c1a5e2e0c1a5", name: "scro e2e" },
+  secondAccount: { id: "e2e0c1a5e2e0c1a5e2e0c1a5e2e0c1a6", name: "scro e2e secondary" },
   zone: { id: "e2e02a0ee2e02a0ee2e02a0ee2e02a0e", name: "scro-e2e.dev" },
   /** A record the zone starts with, which `cf dns records list` shows. */
   record: { id: "e2e0dd00e2e0dd00e2e0dd00e2e0dd00", name: "www.scro-e2e.dev", type: "A", content: "192.0.2.10" },
@@ -73,7 +74,15 @@ interface Worker {
   readonly parts: ReadonlyArray<string>
   readonly metadata: unknown
   readonly assetsJwt: string | undefined
+  readonly lastDeployedFrom?: "api" | "dash"
+  readonly bindings?: ReadonlyArray<Readonly<Record<string, unknown>>>
+  readonly schedules?: ReadonlyArray<{ readonly cron: string; readonly created_on?: string; readonly modified_on?: string }>
+  readonly secrets?: ReadonlyArray<{ readonly name: string; readonly type: "secret_text" }>
+  readonly subdomainEnabled?: boolean
 }
+
+export type AccountsMode = "single" | "multi"
+export type MembershipsMode = "ok" | "error-9106" | "error-10000" | "error-unrelated"
 
 /** The request bodies the fake reads, as Cloudflare documents them. */
 const DnsBody = Schema.Struct({ name: Schema.String, type: Schema.String, content: Schema.String, proxied: Schema.optionalKey(Schema.Boolean), ttl: Schema.optionalKey(Schema.Number) })
@@ -131,6 +140,10 @@ export class FakeCloudflare {
   readonly assets = new Set<string>()
   readonly pagesDeployments: Array<{ readonly id: string; readonly manifest: unknown }> = []
   readonly accessPolicies: Array<unknown> = []
+  /** Controls `/accounts` response behavior for account-discovery scenarios. */
+  accountsMode: AccountsMode = "single"
+  /** Controls `/memberships` response behavior for Wrangler fallback error scenarios. */
+  membershipsMode: MembershipsMode = "ok"
   /** Each session's hashes still to upload, by session id. */
   readonly #sessions = new Map<string, Set<string>>()
   /** The D1 exports started, by bookmark. */
@@ -183,6 +196,33 @@ export class FakeCloudflare {
   /** The requests from `mark` on that the fake answered as `kind`. */
   kinds(kind: string, mark = 0): ReadonlyArray<CloudflareRequest> {
     return this.since(mark).filter((r) => r.kind === kind)
+  }
+
+  /** Seeds a Worker service with configurable dashboard-drift metadata, bindings, schedules, secrets, and routes. */
+  seedWorker(
+    name: string,
+    input: {
+      readonly lastDeployedFrom?: "api" | "dash"
+      readonly bindings?: ReadonlyArray<Readonly<Record<string, unknown>>>
+      readonly schedules?: ReadonlyArray<{ readonly cron: string; readonly created_on?: string; readonly modified_on?: string }>
+      readonly secrets?: ReadonlyArray<{ readonly name: string; readonly type: "secret_text" }>
+      readonly routes?: ReadonlyArray<string>
+      readonly subdomainEnabled?: boolean
+    } = {},
+  ): void {
+    this.workers.set(name, {
+      parts: [],
+      metadata: {},
+      assetsJwt: undefined,
+      ...(input.lastDeployedFrom === undefined ? {} : { lastDeployedFrom: input.lastDeployedFrom }),
+      ...(input.bindings === undefined ? {} : { bindings: input.bindings }),
+      ...(input.schedules === undefined ? {} : { schedules: input.schedules }),
+      ...(input.secrets === undefined ? {} : { secrets: input.secrets }),
+      ...(input.subdomainEnabled === undefined ? {} : { subdomainEnabled: input.subdomainEnabled }),
+    })
+    if (input.routes !== undefined) {
+      this.routes.set(name, input.routes)
+    }
   }
 
   #mint(kind: JwtKind, claims: Readonly<Record<string, unknown>>): string {
@@ -305,8 +345,29 @@ export class FakeCloudflare {
     // The account, the user and the token.
     if (method === "GET" && p === "/user") return ok("user.read", { id: hex(16), email: "e2e@scro-e2e.dev" })
     if (method === "GET" && p === "/user/tokens/verify") return ok("token.verify", { id: hex(16), status: "active" })
-    if (method === "GET" && p === "/accounts") return list("accounts.list", [{ id: account.id, name: account.name }])
-    if (method === "GET" && p === "/memberships") return list("memberships.list", [{ id: hex(16), account: { id: account.id, name: account.name }, status: "accepted" }])
+    if (method === "GET" && p === "/accounts") {
+      const items =
+        this.accountsMode === "multi"
+          ? [
+              { id: account.id, name: account.name },
+              { id: cloudflareWorld.secondAccount.id, name: cloudflareWorld.secondAccount.name },
+            ]
+          : [{ id: account.id, name: account.name }]
+      return list("accounts.list", items)
+    }
+    if (method === "GET" && p === "/memberships") {
+      if (this.membershipsMode === "error-9106") return fail("memberships.error-9106", 403, 9106, "Authentication error")
+      if (this.membershipsMode === "error-10000") return fail("memberships.error-10000", 403, 10000, "Authentication error")
+      if (this.membershipsMode === "error-unrelated") return fail("memberships.error-unrelated", 500, 99999, "Upstream memberships service error")
+      const items =
+        this.accountsMode === "multi"
+          ? [
+              { id: hex(16), account: { id: account.id, name: account.name }, status: "accepted" },
+              { id: hex(16), account: { id: cloudflareWorld.secondAccount.id, name: cloudflareWorld.secondAccount.name }, status: "accepted" },
+            ]
+          : [{ id: hex(16), account: { id: account.id, name: account.name }, status: "accepted" }]
+      return list("memberships.list", items)
+    }
     if (method === "GET" && p === A) return ok("account.read", { id: account.id, name: account.name })
     if (method === "POST" && (p === "/user/tokens" || p === `${A}/tokens`)) return ok("token.create", { id: hex(16), value: hex(20) })
 
@@ -352,13 +413,47 @@ export class FakeCloudflare {
       const worker = this.workers.get(scriptName)
       const missing = () => fail("worker.missing", 404, p.includes("/services/") ? 10090 : 10007, "This Worker does not exist on your account.")
       if (method === "GET" && p.startsWith(`${A}/workers/services/`) && rest === "") {
-        return worker === undefined ? missing() : ok("worker.service", { id: scriptName, default_environment: { environment: "production", script: { id: scriptName } } })
+        return worker === undefined
+          ? missing()
+          : ok("worker.service", {
+              id: scriptName,
+              default_environment: {
+                environment: "production",
+                script: {
+                  id: scriptName,
+                  last_deployed_from: worker.lastDeployedFrom ?? "api",
+                  compatibility_date: "2026-11-01",
+                },
+              },
+            })
+      }
+      if (method === "GET" && p.startsWith(`${A}/workers/services/`) && /^\/environments\/[^/]+$/.test(rest)) {
+        return worker === undefined
+          ? missing()
+          : ok("worker.env-read", {
+              environment: rest.slice("/environments/".length),
+              script: {
+                id: scriptName,
+                last_deployed_from: worker.lastDeployedFrom ?? "api",
+                handlers: ["fetch"],
+                compatibility_date: "2026-11-01",
+              },
+            })
+      }
+      if (method === "GET" && p.startsWith(`${A}/workers/services/`) && /^\/environments\/[^/]+\/bindings$/.test(rest)) {
+        return worker === undefined ? missing() : ok("worker.env-bindings", worker.bindings ?? [])
+      }
+      if (method === "GET" && p.startsWith(`${A}/workers/services/`) && /^\/environments\/[^/]+\/subdomain$/.test(rest)) {
+        return worker === undefined
+          ? missing()
+          : ok("worker.env-subdomain", { enabled: worker.subdomainEnabled ?? false, previews_enabled: false })
       }
       if (method === "GET" && p.startsWith(`${A}/workers/workers/`) && rest === "") {
         return worker === undefined ? missing() : ok("worker.read", { id: scriptName, name: scriptName, subdomain: { enabled: false, previews_enabled: false } })
       }
-      if (method === "GET" && rest === "/settings") return worker === undefined ? missing() : ok("worker.settings", { bindings: [] })
-      if (method === "GET" && rest === "/secrets") return worker === undefined ? missing() : ok("worker.secrets", [])
+      if (method === "GET" && rest === "/settings") return worker === undefined ? missing() : ok("worker.settings", { bindings: worker.bindings ?? [] })
+      if (method === "GET" && rest === "/secrets") return worker === undefined ? missing() : ok("worker.secrets", worker.secrets ?? [])
+      if (method === "GET" && rest === "/schedules") return worker === undefined ? missing() : ok("worker.schedules", { schedules: worker.schedules ?? [] })
       if (method === "POST" && rest === "/assets-upload-session") {
         const hashes = Object.values(json(AssetsManifest).manifest).map((entry) => entry.hash)
         const todo = hashes.filter((h) => !this.assets.has(h))
@@ -373,8 +468,26 @@ export class FakeCloudflare {
         const metadata = Schema.decodeUnknownSync(Schema.fromJsonString(WorkerMetadata))(metadataPart.content.toString("utf8"))
         const jwt = metadata.assets?.jwt
         if (jwt !== undefined && this.#claims(jwt)?.["kind"] !== "assets-completion") return fail("worker.bad-assets-jwt", 400, 10021, "Invalid assets completion token")
-        this.workers.set(scriptName, { parts: parts.map((part) => part.name), metadata, assetsJwt: jwt })
+        this.workers.set(scriptName, { ...worker, parts: parts.map((part) => part.name), metadata, assetsJwt: jwt })
         return ok("worker.upload", { id: scriptName, etag: hex(16), handlers: ["fetch"], deployment_id: hex(16), has_assets: jwt !== undefined, has_modules: true })
+      }
+      if (method === "POST" && rest === "/versions") {
+        const metadataPart = parts.find((part) => part.name === "metadata")
+        if (metadataPart === undefined) return fail("worker.no-metadata", 400, 10021, "The upload has no metadata part")
+        const metadata = Schema.decodeUnknownSync(Schema.fromJsonString(WorkerMetadata))(metadataPart.content.toString("utf8"))
+        const jwt = metadata.assets?.jwt
+        if (jwt !== undefined && this.#claims(jwt)?.["kind"] !== "assets-completion") return fail("worker.bad-assets-jwt", 400, 10021, "Invalid assets completion token")
+        this.workers.set(scriptName, { ...worker, parts: parts.map((part) => part.name), metadata, assetsJwt: jwt })
+        return ok("worker.upload", {
+          id: hex(16),
+          number: 1,
+          startup_time_ms: 1,
+          metadata: { hasPreview: false },
+          resources: { script: { etag: hex(16), handlers: ["fetch"], last_deployed_from: "wrangler" }, bindings: [] },
+        })
+      }
+      if (method === "POST" && rest === "/deployments") {
+        return ok("worker.deployment-create", { id: hex(16), source: "api", strategy: "percentage", versions: [] })
       }
       if (rest === "/subdomain") {
         if (method === "GET") return worker === undefined ? missing() : ok("worker.subdomain", { enabled: false, previews_enabled: false })
@@ -386,13 +499,36 @@ export class FakeCloudflare {
         return ok("worker.routes", patterns.map((pattern) => ({ id: hex(16), pattern, script: scriptName })))
       }
       if (method === "GET" && rest === "/environments/production/routes") {
-        return ok("worker.env-routes", (this.routes.get(scriptName) ?? []).map((pattern) => ({ id: hex(16), pattern, zone_name: zone.name })))
+        const showZoneName = query.get("show_zonename") === "true"
+        return ok(
+          "worker.env-routes",
+          (this.routes.get(scriptName) ?? []).map((pattern) => ({
+            id: hex(16),
+            pattern,
+            ...(showZoneName ? { zone_name: zone.name } : {}),
+          })),
+        )
       }
       if (method === "GET" && rest === "/deployments") return ok("worker.deployments", { deployments: [] })
     }
     if (method === "GET" && p === `${A}/workers/subdomain`) return ok("workers.subdomain", { subdomain: cloudflareWorld.workersSubdomain })
     if (method === "GET" && p === `${Z}/workers/routes`) {
       return ok("zone.routes", [...this.routes].flatMap(([name, patterns]) => patterns.map((pattern) => ({ id: hex(16), pattern, script: name }))))
+    }
+
+    // KV keys list: enforces Cloudflare's limit >= 10 validation (10028) and cursor pagination.
+    if (method === "GET" && p === `${A}/storage/kv/namespaces/${cloudflareWorld.kvNamespace}/keys`) {
+      const rawLimit = query.get("limit")
+      const limit = rawLimit === null ? 1000 : Number(rawLimit)
+      if (!Number.isInteger(limit) || limit < 10) {
+        return fail("kv.keys-bad-limit", 400, 10028, "limit must be at least 10")
+      }
+      const allKeys = [...this.kv.keys()].toSorted()
+      const rawCursor = query.get("cursor")
+      const offset = rawCursor !== null && /^\d+$/.test(rawCursor) ? Number(rawCursor) : 0
+      const page = allKeys.slice(offset, offset + limit)
+      const nextCursor = offset + page.length < allKeys.length ? String(offset + page.length) : ""
+      return ok("kv.keys-list", page.map((name) => ({ name })), { result_info: { count: page.length, cursor: nextCursor } })
     }
 
     // KV, with the key escaped in one segment.
