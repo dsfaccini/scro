@@ -522,7 +522,7 @@ describe("axe on every page", () => {
     await button("Review and approve").waitFor()
     await question.getByRole("group", { name: "For" }).getByRole("button", { name: "4 h", exact: true }).click()
     await button(/^Review: allow until /).waitFor()
-    await page.getByText(/End it any time on Now\.$/).waitFor()
+    await page.locator(".live-sentence", { hasText: /until / }).waitFor()
     await audit("approval, until a time, Pattern A controls")
     await question.getByRole("group", { name: "For" }).getByRole("button", { name: "From now on", exact: true }).click()
     await button("Review the policy change").waitFor()
