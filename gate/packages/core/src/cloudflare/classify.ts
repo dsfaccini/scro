@@ -443,6 +443,7 @@ interface Extra {
   /** Present to replace the path's resource; `undefined` with `unknown` or `unresolved` naming why. */
   readonly resource?: string | undefined
   readonly account?: string
+  readonly zoneId?: string
   readonly zone?: string
   readonly object?: string
   readonly key?: string
@@ -470,7 +471,7 @@ const add = (b: Builder, action: CloudflareActionName, extra: Extra = {}): void 
     ...(action === "write.other" ? { operation: b.op.id } : {}),
     operationId: b.op.id,
     account: extra.account ?? b.path.account,
-    zoneId: b.path.zoneId,
+    zoneId: extra.zoneId ?? b.path.zoneId,
     zone: extra.zone,
     resource: "resource" in extra ? extra.resource : b.path.resource,
     ...(extra.object === undefined ? {} : { object: extra.object }),
@@ -846,8 +847,97 @@ const bodyResource = (b: Builder, base: CloudflareActionName, name: string, reso
 
 const zoneRoutes = /^\/zones\/\{zone_id\}\/workers\/routes(\/\{route_id\})?$/
 
-/** Worker routes and custom domains on an account route name their zone in the body, which the gate does not read. */
-const accountRoute = (b: Builder, base: CloudflareActionName): void => add(b, base, b.path.zoneId === undefined ? { unknown: ["zone"] } : {})
+const accountDomainUpdate = /^\/accounts\/\{account_id\}\/workers\/domains$/
+const accountDomainsBody = /^\/accounts\/\{account_id\}\/workers\/scripts\/\{script_name\}\/domains\/(changeset|records)$/
+const accountScriptRoutes = /^\/accounts\/\{account_id\}\/workers\/scripts\/\{script_name\}\/routes$/
+const zoneIdPattern = /^[A-Za-z0-9_-]{1,255}$/
+const maxDnsName = 253
+const maxRoutePattern = 1024
+
+interface AccountRouteEntry {
+  readonly zoneId: string | undefined
+  readonly zoneName: string | undefined
+  readonly host: string | undefined
+  readonly valid: boolean
+}
+
+const safeDnsName = (raw: string): string | undefined => {
+  if (raw.length === 0 || raw.length > maxDnsName || !/^[\x21-\x7e]+$/.test(raw)) return undefined
+  const name = raw.toLowerCase().replace(/\.$/, "")
+  return name === "" || name.includes("/") || name.includes("?") || name.includes("#") || name.includes("@") || name.includes(":") ? undefined : name
+}
+
+const safeRouteHost = (raw: string, allowWildcard: boolean): string | undefined => {
+  const limit = allowWildcard ? maxRoutePattern : maxDnsName
+  if (raw.length === 0 || raw.length > limit || !/^[\x21-\x7e]+$/.test(raw)) return undefined
+  const bare = allowWildcard ? raw.replace(/^https?:\/\//i, "") : raw
+  const slash = allowWildcard ? bare.indexOf("/") : -1
+  if (!allowWildcard && bare.includes("/")) return undefined
+  const authority = (slash < 0 ? bare : bare.slice(0, slash)).toLowerCase().replace(/\.$/, "")
+  if (authority === "" || authority.length > maxDnsName || /[?#@:]/.test(authority)) return undefined
+  const host = allowWildcard && authority.startsWith("*.") ? authority.slice(2) : authority
+  return host === "" || host.includes("*") ? undefined : host
+}
+
+const readRouteEntry = (item: JsonValue, kind: "domain" | "route"): AccountRouteEntry => {
+  if (typeof item === "string") {
+    if (kind !== "route") return { zoneId: undefined, zoneName: undefined, host: undefined, valid: false }
+    const host = safeRouteHost(item, true)
+    return { zoneId: undefined, zoneName: undefined, host, valid: host !== undefined }
+  }
+  if (!isJsonObject(item)) return { zoneId: undefined, zoneName: undefined, host: undefined, valid: false }
+  const rawZoneId = stringMember(item, "zone_id")
+  const rawZoneName = stringMember(item, "zone_name")
+  const rawHost = kind === "route" ? stringMember(item, "pattern") : stringMember(item, "hostname")
+  const zoneId = rawZoneId === undefined ? undefined : zoneIdPattern.test(rawZoneId) ? rawZoneId : undefined
+  const zoneName = rawZoneName === undefined ? undefined : safeDnsName(rawZoneName)
+  const host = rawHost === undefined ? undefined : safeRouteHost(rawHost, kind === "route")
+  const valid = (rawZoneId === undefined || zoneId !== undefined) && (rawZoneName === undefined || zoneName !== undefined) && (rawHost === undefined || host !== undefined)
+  return { zoneId, zoneName, host, valid }
+}
+
+const accountRouteEntries = (b: Builder, body: JsonValue): ReadonlyArray<AccountRouteEntry> | undefined => {
+  if (accountDomainUpdate.test(b.op.template)) return [readRouteEntry(body, "domain")]
+  if (accountDomainsBody.test(b.op.template)) {
+    if (!isJsonObject(body)) return undefined
+    const origins = arrayMember(body, "origins")
+    return origins.length === 0 ? undefined : origins.map((item) => readRouteEntry(item, "domain"))
+  }
+  if (accountScriptRoutes.test(b.op.template)) {
+    const routes = items(body, "the routes")
+    return routes.length === 0 ? undefined : routes.map((item) => readRouteEntry(item, "route"))
+  }
+  return undefined
+}
+
+const hostInZone = (host: string, zoneName: string): boolean => host === zoneName || host.endsWith(`.${zoneName}`)
+
+/**
+ * Worker routes and custom domains on an account route may carry `zone_id`,
+ * `zone_name`, `hostname` or `pattern` in the body. When every entry agrees on
+ * one valid `zone_id`, look the zone up authoritatively on Cloudflare. An
+ * unverified `zone_name` is kept only as request-supplied display text while
+ * leaving `zone` in `unknown` so policy, re-checks and stop-asking fail closed.
+ */
+const accountRoute = (b: Builder, base: CloudflareActionName): void => {
+  if (b.path.zoneId !== undefined) return add(b, base, {})
+  if (cutBody(b, false)) return add(b, base, { unknown: ["zone"] })
+  const body = json(b)
+  if (body === undefined) return add(b, base, { unknown: ["zone"] })
+  const entries = accountRouteEntries(b, body)
+  if (entries === undefined || entries.length === 0 || entries.some((e) => !e.valid)) return add(b, base, { unknown: ["zone"] })
+  const zoneIds = new Set(entries.map((e) => e.zoneId))
+  const [singleZoneId] = zoneIds
+  if (zoneIds.size === 1 && singleZoneId !== undefined) {
+    return add(b, base, { zoneId: singleZoneId, unresolved: ["zone"], lookups: [{ kind: "zone", zoneId: singleZoneId }] })
+  }
+  const zoneNames = new Set(entries.map((e) => e.zoneName))
+  const [singleZoneName] = zoneNames
+  if (zoneNames.size === 1 && singleZoneName !== undefined && entries.every((e) => e.host !== undefined && hostInZone(e.host, singleZoneName))) {
+    return add(b, base, { zone: singleZoneName, unknown: ["zone"] })
+  }
+  add(b, base, { unknown: ["zone"] })
+}
 
 // ---------------------------------------------------------------- findings from the body
 

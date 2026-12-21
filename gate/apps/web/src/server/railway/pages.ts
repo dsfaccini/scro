@@ -69,7 +69,7 @@ export const railwayStores = {
 /** What a Railway grant covers in one line: `service.deploy (up) on service 0b1c… in environment 0b1c…`. */
 export const railwayGrantText = (scope: RailwayGrantScope): string => {
   const { service, environment, project, resource, workspace } = scope.targets
-  const shown = (v: string | undefined): v is string => v !== undefined && v !== "(none)"
+  const shown = (v: string | undefined): v is string => v !== undefined && v !== "(none)" && v !== "(unknown)"
   const where = [
     ...(shown(service) ? [`service ${service}`] : []),
     ...(shown(resource) ? [resource] : []),

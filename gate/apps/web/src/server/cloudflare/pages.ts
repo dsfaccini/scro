@@ -65,10 +65,22 @@ export const cloudflareStores = {
   proposals: makeProposalStore(cloudflareGateId, { policy: policyJson, edits: editsJson }),
 }
 
+const isShown = (value: string | undefined): value is string => value !== undefined && value !== "(none)" && value !== "(unknown)"
+
 /** What a Cloudflare grant covers in one line: `worker.deploy (any operation) on worker/api`. */
 export const cloudflareGrantText = (scope: CloudflareGrantScope): string => {
   const { resource, zone, account } = scope.targets
-  const where = resource !== undefined && resource !== "(none)" ? (zone === undefined ? resource : `${resource} (${zone})`) : zone !== undefined ? `zone ${zone}` : account !== undefined ? `account ${account}` : ""
+  const shownZone = isShown(zone) ? zone : undefined
+  const shownAccount = isShown(account) ? account : undefined
+  const where = isShown(resource)
+    ? shownZone === undefined
+      ? resource
+      : `${resource} (${shownZone})`
+    : shownZone !== undefined
+      ? `zone ${shownZone}`
+      : shownAccount !== undefined
+        ? `account ${shownAccount}`
+        : ""
   const how = scope.width === "anyOperation" ? "any operation" : (scope.operationId ?? "this operation")
   return `${scope.action} (${how})${where === "" ? "" : ` on ${where}`}`
 }
