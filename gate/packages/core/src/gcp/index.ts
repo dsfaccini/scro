@@ -90,11 +90,13 @@ export {
   gcpHighImpactActions,
   type GcpModeChange,
   gcpModeChangeText,
+  type GcpPayloadVisibilityChange,
   gcpPolicyChange,
   gcpPolicyDiff,
   type GcpPolicyDiff,
   diffGcpGrantCaps,
   diffGcpModes,
+  diffGcpPayloadVisibility,
   maxGcpDiffWork,
 } from "./policy-diff"
 export { gcpApprovalContext, gcpAskedAction, type GcpGateTypes, gcpGrantOffer, gcpNoGrantReason, gcpPresenter, gcpTargetLabels, vertexInvokeGrantSentence, vertexMethodShort } from "./present"

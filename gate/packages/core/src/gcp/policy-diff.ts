@@ -25,8 +25,9 @@ import { revealInvisible } from "../intent-schema"
 import type { Mode } from "../mode"
 import { actionPatternMatches, evaluateActionWorkWith, type Loophole, loopholesOf } from "../policy"
 import { boundText, renderBounds } from "../render-model"
+import { type PayloadVisibility, payloadVisibilityLoosens } from "../llm-payload"
 import { type GcpActionName, gcpActionNames, gcpActions, type GcpConditionKey, gcpConditionKeys } from "./actions"
-import { type GcpFactsAction, gcpFactsRules, gcpGrantCapFor, gcpOtherAction, gcpPolicyRules, type GcpPolicy, type GcpRule, type GcpRuleFacts } from "./policy"
+import { type GcpFactsAction, gcpFactsRules, gcpGrantCapFor, gcpOtherAction, gcpPayloadVisibilityOf, gcpPolicyRules, type GcpPolicy, type GcpRule, type GcpRuleFacts } from "./policy"
 
 export const maxGcpDiffWork = 250_000
 
@@ -47,10 +48,17 @@ export interface GcpGrantCapChange {
   readonly loosens: boolean
 }
 
+export interface GcpPayloadVisibilityChange {
+  readonly before: PayloadVisibility
+  readonly after: PayloadVisibility
+  readonly loosens: boolean
+}
+
 export interface GcpPolicyDiff {
   readonly modes: ReadonlyArray<GcpModeChange>
   readonly tooLargeToCompare: boolean
   readonly grantCaps: ReadonlyArray<GcpGrantCapChange>
+  readonly payloadVisibility?: GcpPayloadVisibilityChange
 }
 
 const strictness: Record<Mode, number> = { allow: 0, ask: 1, deny: 2 }
@@ -256,13 +264,28 @@ export const diffGcpGrantCaps = (before: GcpPolicy, after: GcpPolicy): ReadonlyA
     return JSON.stringify(a) === JSON.stringify(b) ? [] : [{ action, before: b, after: a, loosens: !capWithin(a, b) }]
   })
 
+/** Whether the effective payload visibility changes; reducing visibility loosens. */
+export const diffGcpPayloadVisibility = (before: GcpPolicy, after: GcpPolicy): GcpPayloadVisibilityChange | undefined => {
+  const b = gcpPayloadVisibilityOf(before)
+  const a = gcpPayloadVisibilityOf(after)
+  return b === a ? undefined : { before: b, after: a, loosens: payloadVisibilityLoosens(b, a) }
+}
+
 export const gcpPolicyDiff = (before: GcpPolicy, after: GcpPolicy, work: number = maxGcpDiffWork): GcpPolicyDiff => {
   const modes = diffGcpModes(before, after, work)
-  return { modes: modes ?? [], tooLargeToCompare: modes === undefined, grantCaps: diffGcpGrantCaps(before, after) }
+  const payloadVisibility = diffGcpPayloadVisibility(before, after)
+  return {
+    modes: modes ?? [],
+    tooLargeToCompare: modes === undefined,
+    grantCaps: diffGcpGrantCaps(before, after),
+    ...(payloadVisibility === undefined ? {} : { payloadVisibility }),
+  }
 }
 
 export const gcpDiffLoosens = (diff: GcpPolicyDiff): boolean =>
-  diff.tooLargeToCompare || [...diff.modes, ...diff.grantCaps].some((c) => c.loosens)
+  diff.tooLargeToCompare ||
+  diff.payloadVisibility?.loosens === true ||
+  [...diff.modes, ...diff.grantCaps].some((c) => c.loosens)
 
 const dimensionWords: ReadonlyArray<readonly [GcpDiffDimension, string]> = [
   ["agent", "agent"],
@@ -296,6 +319,17 @@ export const gcpChangeLines = (
       loopholes: c.loosens && c.after === "allow" ? loopholesOf(gcpPolicyRules, c.action) : [],
     })),
     ...diff.grantCaps.map((c) => ({ text: `${c.action} grant cap: ${capText(c.before)} → ${capText(c.after)}`, loosens: c.loosens, loopholes: [] })),
+    ...(diff.payloadVisibility === undefined
+      ? []
+      : [
+          {
+            text: diff.payloadVisibility.loosens
+              ? `Approval payload visibility: ${diff.payloadVisibility.before} → ${diff.payloadVisibility.after} — approvers will see less request payload text on approvals and in History`
+              : `Approval payload visibility: ${diff.payloadVisibility.before} → ${diff.payloadVisibility.after} — prompt text previews will appear on approvals and in History`,
+            loosens: diff.payloadVisibility.loosens,
+            loopholes: [],
+          },
+        ]),
   ].toSorted((a, b) => Number(b.loosens) - Number(a.loosens))
 
 const addedRules = (baseline: GcpPolicy, next: GcpPolicy): ReadonlyArray<GcpRule> => {

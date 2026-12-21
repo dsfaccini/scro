@@ -207,13 +207,17 @@ export {
   defaultAwsPayloadVisibility,
   defaultGcpPayloadVisibility,
   extractLlmPayload,
+  extractVertexLlmPayload,
   isLlmBedrockOperation,
+  isLlmVertexMethod,
+  llmVertexMethodPattern,
   payloadVisibilityLoosens,
   payloadVisibilityMaxChars,
   scrubCredentials,
 } from "./llm-payload"
 export {
   type Unshown,
+  omittedTurnsPattern,
   policyRedactedContext,
   policyRedactedFact,
   policyRedactedItem,

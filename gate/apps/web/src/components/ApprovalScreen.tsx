@@ -150,10 +150,18 @@ function Pending({
     const presented = {
       ...detail,
       summary: quoteSuppliedText(detail.summary),
-      view: detail.view.map((section) => ({
-        ...section,
-        items: section.items.map((item) => item.style === "agent" ? { ...item, label: `${item.label} (supplied text)` } : item),
-      })),
+      view: detail.view.map((section) => {
+        const isPureAgentPayload =
+          section.title === "What the request carries" &&
+          section.items.length > 0 &&
+          section.items.every((item) => item.style === "agent")
+        return isPureAgentPayload
+          ? section
+          : {
+              ...section,
+              items: section.items.map((item) => (item.style === "agent" ? { ...item, label: `${item.label} (supplied text)` } : item)),
+            }
+      }),
     }
     return <GateApprovalDeciding {...shared} detail={presented} pick={pick} onPick={onPick} />
   }

@@ -10,16 +10,17 @@ import { Base64Url } from "effect/encoding"
 import type { AuthorizeRequest } from "../authorize-request"
 import { utf8 } from "../digest"
 import { canonicalJson } from "../intent"
+import { isLlmVertexMethod } from "../llm-payload"
 import { asJson, resolvePointer } from "../render-model"
 import { gcpActionNames, gcpActions } from "./actions"
 import { classifyGcpCall, type GcpAction } from "./classify"
 import { coveringGcpGrants, type GcpGrant, gcpGrantScopeFor } from "./grant"
 import { buildGcpIntent, gatherGcpIntent, gcpIntentSummary, parseGcpIntent } from "./intent"
-import { evaluateGcp, gcpDefaultPolicy, GcpPolicy, type GcpRule } from "./policy"
-import { gcpAgentProposalIssue, gcpPolicyDiff } from "./policy-diff"
+import { methodAction } from "./method-actions"
+import { evaluateGcp, gcpDefaultPolicy, gcpPayloadVisibilityOf, GcpPolicy, type GcpRule } from "./policy"
+import { gcpAgentProposalIssue, gcpChangeLines, gcpDiffLoosens, gcpPolicyDiff } from "./policy-diff"
 import { gcpApprovalContext, gcpGrantOffer, gcpPresenter } from "./present"
 import { applyGcpEdits } from "./proposal"
-import { gcpPayloadVisibilityOf } from "./policy"
 
 const vertex = "https://us-central1-aiplatform.googleapis.com/v1/projects/p1/locations/us-central1"
 
@@ -186,10 +187,10 @@ describe("the effective diff and proposals", () => {
 })
 
 describe("the intent and the approval view", () => {
-  const intentOf = (call: AuthorizeRequest) =>
+  const intentOf = (call: AuthorizeRequest, policy: GcpPolicy = gcpDefaultPolicy) =>
     Effect.gen(function* () {
-      const decision = decide(gcpDefaultPolicy, call)
-      const gathered = yield* gatherGcpIntent(call, decision)
+      const decision = decide(policy, call)
+      const gathered = yield* gatherGcpIntent(call, decision, policy)
       return buildGcpIntent({ call, url: call.url, decision, gathered, credential: { id: "gcp-main" }, bodyHmac: "1".repeat(64) })
     })
 
@@ -265,4 +266,151 @@ describe("the intent and the approval view", () => {
     const edited = Result.getOrThrow(applyGcpEdits(explicit, [{ _tag: "AddRule", rule: { action: "object.read", mode: "allow" } }]))
     assert.strictEqual(edited.payloadVisibility, "summary")
   })
+
+  it("diffs GcpPolicy payloadVisibility with full -> summary -> redacted marked loosening", () => {
+    const full: GcpPolicy = { ...gcpDefaultPolicy, payloadVisibility: "full" }
+    const summary: GcpPolicy = { ...gcpDefaultPolicy, payloadVisibility: "summary" }
+    const redacted: GcpPolicy = { ...gcpDefaultPolicy, payloadVisibility: "redacted" }
+
+    for (const [before, after] of [
+      [full, summary],
+      [full, redacted],
+      [summary, redacted],
+    ] as const) {
+      const diff = gcpPolicyDiff(before, after)
+      assert.strictEqual(diff.payloadVisibility?.loosens, true)
+      assert.isTrue(gcpDiffLoosens(diff))
+      assert.include(gcpChangeLines(diff)[0]?.text ?? "", `${before.payloadVisibility} → ${after.payloadVisibility}`)
+    }
+
+    const raised = gcpPolicyDiff(gcpDefaultPolicy, summary)
+    assert.strictEqual(raised.payloadVisibility?.before, "redacted")
+    assert.strictEqual(raised.payloadVisibility?.after, "summary")
+    assert.strictEqual(raised.payloadVisibility?.loosens, false)
+    assert.isFalse(gcpDiffLoosens(raised))
+    assert.include(gcpChangeLines(raised)[0]?.text ?? "", "redacted → summary")
+  })
+
+  it("aligns isLlmVertexMethod strictly with vertex.invoke classifier rows", () => {
+    const covered = [
+      "aiplatform.projects.locations.publishers.models.generateContent",
+      "aiplatform.projects.locations.publishers.models.streamGenerateContent",
+      "aiplatform.projects.locations.publishers.models.rawPredict",
+      "aiplatform.projects.locations.publishers.models.streamRawPredict",
+      "aiplatform.projects.locations.publishers.models.countTokens",
+      "aiplatform.projects.locations.endpoints.generateContent",
+      "aiplatform.projects.locations.endpoints.streamGenerateContent",
+      "aiplatform.projects.locations.endpoints.rawPredict",
+      "aiplatform.projects.locations.endpoints.streamRawPredict",
+      "aiplatform.projects.locations.endpoints.countTokens",
+    ]
+    for (const id of covered) {
+      assert.isTrue(isLlmVertexMethod(id), id)
+      assert.strictEqual(methodAction(id), "vertex.invoke", id)
+    }
+    for (const uncovered of [
+      "aiplatform.projects.locations.publishers.models.embedContent",
+      "aiplatform.projects.locations.endpoints.predict",
+      "aiplatform.projects.locations.endpoints.chat.completions",
+      "aiplatform.projects.locations.endpoints.openapi.responses",
+    ]) {
+      assert.isFalse(isLlmVertexMethod(uncovered), uncovered)
+      assert.strictEqual(methodAction(uncovered), "vertex.invoke", uncovered)
+    }
+  })
+
+  it.effect("keeps absent-default GCP redacted Vertex intent strictly count-only with zero sentinels in canonical signed bytes", () =>
+    Effect.gen(function* () {
+      const call = authorize("POST", `${vertex}/publishers/google/models/gemini-2.5-flash:generateContent`, {
+        systemInstruction: { parts: [{ text: "VERTEX_SYS_SENTINEL_83" }] },
+        generationConfig: { maxOutputTokens: 512, temperature: 0.3, topK: 20 },
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { text: "VERTEX_PROMPT_SENTINEL_83" },
+              { inlineData: { mimeType: "image/x-sentinel-mime", data: "YWJjZA==" } },
+              { fileData: { mimeType: "application/pdf", fileUri: "https://files.example/VERTEX_URI_SENTINEL_83" } },
+            ],
+          },
+          {
+            role: "model",
+            parts: [{ functionCall: { name: "VERTEX_FN_CALL_SENTINEL_83", args: { secret: "VERTEX_FN_ARG_SENTINEL_83" } } }],
+          },
+        ],
+        tools: [
+          { functionDeclarations: [{ name: "VERTEX_TOOL_SENTINEL_83", description: "VERTEX_TOOL_DESC_83" }] },
+          { codeExecution: {} },
+          { computerUse: {} },
+        ],
+      })
+      const intent = yield* intentOf(call, gcpDefaultPolicy)
+      const canonical = Result.getOrThrow(canonicalJson(intent))
+      for (const sentinel of [
+        "VERTEX_SYS_SENTINEL_83",
+        "VERTEX_PROMPT_SENTINEL_83",
+        "x-sentinel-mime",
+        "VERTEX_URI_SENTINEL_83",
+        "VERTEX_FN_CALL_SENTINEL_83",
+        "VERTEX_FN_ARG_SENTINEL_83",
+        "VERTEX_TOOL_SENTINEL_83",
+        "VERTEX_TOOL_DESC_83",
+      ]) {
+        assert.notInclude(canonical, sentinel, `redacted intent leaked sentinel: ${sentinel}`)
+      }
+      assert.strictEqual(intent.facts.find((f) => f.key === "llm:tools")?.value, "3 tools (2 high risk)")
+      assert.strictEqual(intent.facts.find((f) => f.key === "request:policy-redacted")?.label, "Withheld by policy (redacted)")
+      assert.isDefined(intent.facts.find((f) => f.key.startsWith("finding:") && f.key.endsWith(":llm-high-risk-tool")))
+      const ctx = gcpApprovalContext(gcpDefaultPolicy, intent, null)
+      assert.isTrue(ctx.some((c) => c.label === "Withheld by policy (redacted)" && c.tone === "info"))
+      assert.isTrue(ctx.some((c) => c.label === "Finding: High-risk model tools" && c.tone === "danger"))
+      const sections = gcpPresenter.approval(intent)
+      const carried = sections.find((s) => s.title === "What the request carries")
+      assert.isTrue(carried !== undefined && carried.items.length > 0 && carried.items.every((it) => it.style === "agent"))
+      const findingSection = sections.find((s) => s.title === "What scro found in the request")
+      assert.isTrue(findingSection !== undefined && findingSection.items.some((it) => it.label.includes("High-risk model tools")))
+    }),
+  )
+
+  it.effect("renders Vertex summary/full modes with tool names, latest user before system, and fails closed on truncated/non-JSON bodies", () =>
+    Effect.gen(function* () {
+      const summaryPolicy: GcpPolicy = { ...gcpDefaultPolicy, payloadVisibility: "summary" }
+      const call = authorize("POST", `${vertex}/publishers/google/models/gemini-2.5-flash:generateContent`, {
+        systemInstruction: { parts: [{ text: "Follow safety policy." }] },
+        contents: [
+          { role: "user", parts: [{ text: "Earlier prompt." }] },
+          { role: "user", parts: [{ text: "Latest prompt." }] },
+          { role: "model", parts: [{ text: "Trailing reply." }] },
+        ],
+        tools: [{ functionDeclarations: [{ name: "lookup_docs" }] }, { codeExecution: {} }],
+      })
+      const intent = yield* intentOf(call, summaryPolicy)
+      const keys = intent.facts.map((f) => f.key)
+      assert.isBelow(keys.indexOf("llm:latest-user"), keys.indexOf("llm:system"))
+      assert.include(intent.facts.find((f) => f.key === "llm:tools")?.value ?? "", "lookup_docs")
+      assert.strictEqual(intent.facts.find((f) => f.key === "request:policy-redacted")?.value, "messages (2 other turns: 1 earlier, 1 after)")
+
+      // Uncovered vertex.invoke method keeps zero-prompt gcp:body-members path even in summary mode.
+      const embedCall = authorize("POST", `${vertex}/publishers/google/models/text-embedding-004:embedContent`, {
+        content: { parts: [{ text: "EMBED_SENTINEL_83" }] },
+      })
+      const embedIntent = yield* intentOf(embedCall, summaryPolicy)
+      assert.notInclude(Result.getOrThrow(canonicalJson(embedIntent)), "EMBED_SENTINEL_83")
+      assert.isDefined(embedIntent.facts.find((f) => f.key === "gcp:body-members"))
+
+      // Truncated Vertex body fails closed to request:unshown: the body.
+      const cutCall: AuthorizeRequest = {
+        ...authorize("POST", `${vertex}/publishers/google/models/gemini-2.5-flash:generateContent`, '{"contents":[{"role":"user","parts":[{"text":"CUT_SENTINEL_83'),
+        body_truncated: true,
+      }
+      const cutIntent = yield* intentOf(cutCall, summaryPolicy)
+      assert.notInclude(Result.getOrThrow(canonicalJson(cutIntent)), "CUT_SENTINEL_83")
+      assert.strictEqual(cutIntent.facts.find((f) => f.key === "request:unshown")?.value, "the body")
+
+      // Non-JSON Vertex body fails closed to request:unshown: the body.
+      const badJsonCall = authorize("POST", `${vertex}/publishers/google/models/gemini-2.5-flash:generateContent`, "{not-json")
+      const badIntent = yield* intentOf(badJsonCall, summaryPolicy)
+      assert.strictEqual(badIntent.facts.find((f) => f.key === "request:unshown")?.value, "the body")
+    }),
+  )
 })

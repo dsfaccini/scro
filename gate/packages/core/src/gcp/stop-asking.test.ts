@@ -38,7 +38,7 @@ const intentOf = (policy: GcpPolicy, call: AuthorizeRequest) =>
     const out = classifyGcpCall(call)
     if (Result.isFailure(out)) return assert.fail(out.failure.message)
     const decision = evaluateGcp(policy, { agentId: call.agent_id, actions: out.success.actions })
-    const gathered = yield* gatherGcpIntent(call, decision)
+    const gathered = yield* gatherGcpIntent(call, decision, policy)
     return buildGcpIntent({ call, url: call.url, decision, gathered, credential: { id: "gcp-main" }, bodyHmac: "1".repeat(64) })
   })
 

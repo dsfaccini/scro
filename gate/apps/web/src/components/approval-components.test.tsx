@@ -1222,8 +1222,9 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
     const redactedIdx = html.indexOf("Earlier turns withheld (summary): <code>messages (2 earlier turns)</code>")
     assert.isAbove(stripIdx, summaryEnd)
     assert.isAbove(redactedIdx, summaryEnd)
-    // Exactly ONE dashed untrusted section card + always-visible 'Request payload' Hint trigger (only for the all-agent section, not mixed or empty).
-    assert.strictEqual(html.split("agent-section-card").length - 1, 1)
+    // Exactly ONE dashed untrusted disclosure card (no nested agent-section-card inside body) + always-visible 'Request payload' Hint trigger.
+    assert.strictEqual(html.split("payload-disclosure-card is-agent").length - 1, 1)
+    assert.strictEqual(html.split("agent-section-card").length - 1, 0)
     assert.strictEqual(html.split("agent-section-hint-btn").length - 1, 1)
     assert.include(html, "<span>Request payload</span>")
     assert.include(html, AGENT_SECTION_HINT)
@@ -1261,6 +1262,28 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
     )
     assert.include(html, 'class="payload-summary-caveat is-calm">redacted by policy</span>')
     assert.include(html, 'class="llm-prose-inline">maxTokens: 512</span>')
+  })
+
+  it("N3: renders exact other-turns wording without splitting on internal comma", () => {
+    const facts = [
+      { key: "llm:turns", label: "Conversation", value: "3 turns (user → user → assistant)", code: false },
+      { key: "request:policy-redacted", label: "Withheld by policy (summary)", value: "messages (2 other turns: 1 earlier, 1 after)", code: true },
+    ]
+    const view: ApprovalDetail["view"] = [
+      { title: "Generate content", items: [{ ref: "/facts/1/value", label: "Withheld by policy (summary)", style: "code" }] },
+      { title: "What the request carries", items: [{ ref: "/facts/0/value", label: "Conversation", style: "agent" }] },
+    ]
+    const html = renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={makeDetail(view, facts)}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+      />,
+    )
+    assert.include(html, 'class="payload-summary-caveat is-warn">⚠ Other turns withheld (2: 1 earlier, 1 after)</span>')
   })
 
   it("keeps raw revealed text when JSON contains integers over 2^53 to avoid rounding", () => {

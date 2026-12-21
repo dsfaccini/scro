@@ -69,7 +69,7 @@ const seedVertexApproval = (id: string) =>
     })
     const classified = Result.getOrThrow(classifyGcpCall(call))
     const decision = evaluateGcp(vertexPolicy, { agentId: call.agent_id, actions: classified.actions })
-    const gathered = yield* gatherGcpIntent(call, decision)
+    const gathered = yield* gatherGcpIntent(call, decision, vertexPolicy)
     const intent = buildGcpIntent({ call, url: classified.url, decision, gathered, credential: { id: "gcp-main" }, bodyHmac: "0".repeat(64) })
     const held = yield* Effect.forkChild(
       Effect.gen(function* () {

@@ -1430,6 +1430,11 @@ strong {
   overflow: hidden;
 }
 
+.card.payload-disclosure-card.is-agent:has(> .payload-section-details[open]) {
+  border: 1px dashed var(--agent-border);
+  background: var(--agent-soft);
+}
+
 .payload-section-details {
   min-width: 0;
 }

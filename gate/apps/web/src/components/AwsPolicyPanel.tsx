@@ -1,4 +1,4 @@
-import { type Mode, type PayloadVisibility, revealInvisible } from "@scro/core"
+import { type Mode, revealInvisible } from "@scro/core"
 import { awsPayloadVisibilityOf, AwsPolicy, awsRuleText } from "@scro/core/aws"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Result, Schema } from "effect"
@@ -15,6 +15,7 @@ import { policySignFlow, policySignReads, signedPast } from "../ui-flows/policy-
 import { CredentialIdLink } from "./CredentialLink"
 import { Icon } from "./icons"
 import { LoopholeWarnings } from "./LoopholeWarnings"
+import { PayloadVisibilityCard, type PayloadVisibilityOption } from "./PayloadVisibilityCard"
 import { DraftBarFailure, type DraftFailure, draftFailure } from "./DraftBarFailure"
 import { ChangesAndSign, SignerName } from "./ReviewAndSign"
 import { Banner, Button, Card, ErrorBanner, Field, Hint, Loading, ModeBadge, OutcomeBanner } from "./ui"
@@ -52,11 +53,7 @@ const readDraft = (text: string): Result.Result<AwsPolicy, string> =>
     (json) => Result.mapError(Schema.decodeUnknownResult(AwsPolicy)(json), (error) => `Invalid policy: ${error.message}`),
   )
 
-const payloadVisibilityOptions: ReadonlyArray<{
-  readonly value: PayloadVisibility
-  readonly label: string
-  readonly description: string
-}> = [
+const payloadVisibilityOptions: ReadonlyArray<PayloadVisibilityOption> = [
   {
     value: "summary",
     label: "Summary",
@@ -159,7 +156,6 @@ export function AwsPolicyPanel({ gatePick, vaultUrl = null }: { readonly gatePic
 
   const { policy } = inForce
   const activeVisibility = awsPayloadVisibilityOf(policy)
-  const activeVisibilityMeta = payloadVisibilityOptions.find((o) => o.value === activeVisibility) ?? payloadVisibilityOptions[0]
   const viewing = step._tag === "Viewing" || step._tag === "Signed"
   const reviewing = step._tag === "Reviewing" || step._tag === "HandedOff" ? step : null
   const signed =
@@ -234,36 +230,15 @@ export function AwsPolicyPanel({ gatePick, vaultUrl = null }: { readonly gatePic
               </ul>
             )}
           </Card>
-          <Card className="visibility-card">
-            <div className="card-head-row">
-              <div className="card-title">
-                <h2>Approval payload visibility</h2>
-                <Hint label="About approval payload visibility">
-                  Controls how much LLM request payload text appears on approvals and in History. Reducing visibility requires confirming that approvers see less before signing.
-                </Hint>
-              </div>
-              <span className="muted small">Person-only</span>
-            </div>
-            <div className="seg-group" role="group" aria-label="Approval payload visibility">
-              {payloadVisibilityOptions.map((option) => (
-                <button
-                  key={option.value}
-                  type="button"
-                  className="seg-btn visibility-seg-btn"
-                  aria-pressed={activeVisibility === option.value}
-                  disabled={busy}
-                  onClick={() => {
-                    if (option.value === activeVisibility) return
-                    const nextPolicy: AwsPolicy = { ...policy, payloadVisibility: option.value }
-                    review(pretty(nextPolicy))
-                  }}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-            {activeVisibilityMeta !== undefined && <p className="muted small">{activeVisibilityMeta.description}</p>}
-          </Card>
+          <PayloadVisibilityCard
+            active={activeVisibility}
+            options={payloadVisibilityOptions}
+            busy={busy}
+            onSelect={(value) => {
+              const nextPolicy: AwsPolicy = { ...policy, payloadVisibility: value }
+              review(pretty(nextPolicy))
+            }}
+          />
           {(!searching || filteredCredentials.length > 0) && (
             <Card title="Credential map" about="The account each AWS credential's key pair is in.">
               {filteredCredentials.length === 0 ? (

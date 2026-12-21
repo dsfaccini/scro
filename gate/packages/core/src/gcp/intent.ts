@@ -21,15 +21,17 @@ import { Effect, Result, Schema } from "effect"
 import { type AuthorizeRequest, authorizeRequestBody } from "../authorize-request"
 import type { GatheredIntent, RetryRequest } from "../gate-module"
 import { canonicalJson } from "../intent"
+import { isJsonObject, parseStrictJson } from "../github/classify/json"
+import { extractVertexLlmPayload, isLlmVertexMethod, type PayloadVisibility, payloadVisibilityMaxChars } from "../llm-payload"
 import { actionLabel, AgentText, IntentFact, IntentRequestV3, intentVersion, parseIntentWith, revealInvisible } from "../intent-schema"
 import { Mode } from "../mode"
 import { boundText, loopholeText } from "../render-model"
-import { type Unshown, unshownFact, unshownOfBody, wholeBody } from "../unshown"
+import { type Unshown, truncatedAndUnshownFacts, unshownFact, unshownOfBody, wholeBody } from "../unshown"
 import { type GcpActionName, gcpActions } from "./actions"
 import { type GcpAction, type GcpClassification, classifyGcpCall, type GcpFinding, type GcpTargetKind, gcpTargetKinds } from "./classify"
 import { GcpTargetsSchema } from "./grant"
 import { type GcpApi, gcpDocumentNames } from "./model"
-import { GcpActionNameSchema, GcpCredential, type GcpDecision } from "./policy"
+import { GcpActionNameSchema, GcpCredential, type GcpDecision, gcpPayloadVisibilityOf, type GcpPolicy } from "./policy"
 import { gcpResourceText, type GcpSignedAction, gcpSignedAction } from "./recheck"
 
 export const GcpIntentAction = Schema.Struct({
@@ -77,6 +79,7 @@ export const parseGcpIntent = parseIntentWith(GcpIntent)
 
 const maxUserAgent = 1024
 const maxHeaderText = 1024
+const maxMemberText = 4096
 
 /** The Google Cloud `retryRequest`: every header but `user-agent`; the body by its `body_sha256`. */
 export const gcpRetryRequest = (call: Pick<AuthorizeRequest, "headers">): RetryRequest => ({
@@ -96,6 +99,11 @@ export const findingText = (finding: GcpFinding): { readonly label: string; read
       return { label: "No object name", text: "the upload names no object scro can read" }
     case "public":
       return { label: "Public", text: `${finding.where} names allUsers or allAuthenticatedUsers, or a public ACL: anyone gets access` }
+    case "llm-high-risk-tool":
+      return {
+        label: "High-risk model tools",
+        text: `Request declares high-risk model tools: ${finding.categories.join(", ")}`,
+      }
   }
 }
 
@@ -131,27 +139,87 @@ const unshownBody = (call: AuthorizeRequest, classification: GcpClassification):
   return unshownOfBody(call, shown)
 }
 
-/** The facts a Google Cloud approval signs, from the call read and classified again. */
-export const gcpFacts = (call: AuthorizeRequest, classification: GcpClassification, actions: ReadonlyArray<GcpActionName>): ReadonlyArray<IntentFact> => [
-  { key: "gcp:method", label: "Google API method", value: classification.method, code: true },
-  { key: "gcp:document", label: "API and version", value: classification.document, code: true },
-  ...headerFact(call, "x-goog-user-project", "gcp:quota-project", "Quota project, which the agent sets"),
-  ...headerFact(call, "anthropic-beta", "gcp:anthropic-beta", "Anthropic beta features, which the agent sets"),
-  ...unshownFact(unshownBody(call, classification)),
-  ...(classification.bodyMembers === undefined || classification.bodyMembers.length === 0
-    ? []
-    : [{ key: "gcp:body-members", label: "Body members", value: boundText(classification.bodyMembers.join(", "), 4096), code: true }]),
-  ...classification.findings.map((finding, i): IntentFact => {
-    const { label, text } = findingText(finding)
-    return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
-  }),
-  ...triggeredLoopholes(actions, classification.findings).flatMap((action): ReadonlyArray<IntentFact> => {
-    const loophole = gcpActions[action].loophole
-    return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
-  }),
-]
+/** The facts a Google Cloud approval signs, from the call read and classified again under `visibility`. */
+export const gcpFacts = (
+  call: AuthorizeRequest,
+  classification: GcpClassification,
+  actions: ReadonlyArray<GcpActionName>,
+  visibility: PayloadVisibility,
+): ReadonlyArray<IntentFact> => {
+  const baseFacts: ReadonlyArray<IntentFact> = [
+    { key: "gcp:method", label: "Google API method", value: classification.method, code: true },
+    { key: "gcp:document", label: "API and version", value: classification.document, code: true },
+    ...headerFact(call, "x-goog-user-project", "gcp:quota-project", "Quota project, which the agent sets"),
+    ...headerFact(call, "anthropic-beta", "gcp:anthropic-beta", "Anthropic beta features, which the agent sets"),
+  ]
+  if (isLlmVertexMethod(classification.method)) {
+    const bytes = authorizeRequestBody(call)
+    if (call.body_streamed === true || call.body_truncated) {
+      return [
+        ...baseFacts,
+        ...unshownFact(wholeBody),
+        ...classification.findings.map((finding, i): IntentFact => {
+          const { label, text } = findingText(finding)
+          return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
+        }),
+        ...triggeredLoopholes(actions, classification.findings).flatMap((action): ReadonlyArray<IntentFact> => {
+          const loophole = gcpActions[action].loophole
+          return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
+        }),
+      ]
+    }
+    if (bytes.length > 0) {
+      const parsed = parseStrictJson(bytes)
+      if (Result.isFailure(parsed) || !isJsonObject(parsed.success)) {
+        return [
+          ...baseFacts,
+          ...unshownFact(wholeBody),
+          ...classification.findings.map((finding, i): IntentFact => {
+            const { label, text } = findingText(finding)
+            return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
+          }),
+          ...triggeredLoopholes(actions, classification.findings).flatMap((action): ReadonlyArray<IntentFact> => {
+            const loophole = gcpActions[action].loophole
+            return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
+          }),
+        ]
+      }
+      const extracted = extractVertexLlmPayload(parsed.success, visibility, { where: "body", maxFullChars: maxMemberText })
+      const maxChars = visibility === "full" ? maxMemberText : payloadVisibilityMaxChars.summary
+      const allFindings: ReadonlyArray<GcpFinding> = [...classification.findings, ...extracted.findings]
+      return [
+        ...baseFacts,
+        ...extracted.facts,
+        ...truncatedAndUnshownFacts(extracted.unshown, extracted.truncated, maxChars, extracted.policyRedacted, visibility),
+        ...allFindings.map((finding, i): IntentFact => {
+          const { label, text } = findingText(finding)
+          return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
+        }),
+        ...triggeredLoopholes(actions, allFindings).flatMap((action): ReadonlyArray<IntentFact> => {
+          const loophole = gcpActions[action].loophole
+          return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
+        }),
+      ]
+    }
+  }
+  return [
+    ...baseFacts,
+    ...unshownFact(unshownBody(call, classification)),
+    ...(classification.bodyMembers === undefined || classification.bodyMembers.length === 0
+      ? []
+      : [{ key: "gcp:body-members", label: "Body members", value: boundText(classification.bodyMembers.join(", "), 4096), code: true }]),
+    ...classification.findings.map((finding, i): IntentFact => {
+      const { label, text } = findingText(finding)
+      return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
+    }),
+    ...triggeredLoopholes(actions, classification.findings).flatMap((action): ReadonlyArray<IntentFact> => {
+      const loophole = gcpActions[action].loophole
+      return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
+    }),
+  ]
+}
 
-export const gatherGcpIntent = (call: AuthorizeRequest, decision: GcpDecision): Effect.Effect<GatheredIntent> =>
+export const gatherGcpIntent = (call: AuthorizeRequest, decision: GcpDecision, policy: GcpPolicy): Effect.Effect<GatheredIntent> =>
   Effect.sync((): GatheredIntent => {
     const classified = classifyGcpCall(call)
     if (Result.isFailure(classified)) {
@@ -162,6 +230,7 @@ export const gatherGcpIntent = (call: AuthorizeRequest, decision: GcpDecision): 
         call,
         classified.success,
         decision.actions.map((d) => d.action.action),
+        gcpPayloadVisibilityOf(policy),
       ),
       agentText: [],
       unreviewable: [],
