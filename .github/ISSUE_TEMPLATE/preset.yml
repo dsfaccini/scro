@@ -1,6 +1,6 @@
 name: Preset request
 description: Ask for a preset for a service scro has none for.
-labels: [enhancement]
+labels: [preset]
 body:
   - type: markdown
     attributes:
