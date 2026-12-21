@@ -8,9 +8,11 @@ import { AgentBlockNotice, DisplayHint, InstanceBlockNotice } from "./AgentBlock
 import { ApprovalDecision, type DenyChoice } from "./ApprovalDecision"
 import { ApprovalWords, askContextLine } from "./ApprovalView"
 import { CredentialIdLink } from "./CredentialLink"
-import { Icon } from "./icons"
 import { AgentWaitIndicator, FirstTime, IntentChanges, SameAddressNotice, UnshownNotice } from "./IntentView"
-import { Ago, Badge, Card, ErrorBanner, Fact, FactList } from "./ui"
+import { Ago, Badge, Card, ErrorBanner, Fact, FactList, Hint } from "./ui"
+
+export const AGENT_SECTION_HINT =
+  "Written by the agent. scro verified the action and targets, not this content — it can say anything."
 
 const factsOf = Schema.decodeUnknownOption(Schema.Array(IntentFact))
 
@@ -32,33 +34,37 @@ interface AgentPayloadSummary {
 /**
  * Classifies a long or multiline untrusted (`style: "agent"`) payload for a
  * `<details>` disclosure: shape + char count + revealed 1-line preview in the
- * summary, pretty-printed JSON (when valid) or revealed raw text on expand.
+ * summary, pretty-printed JSON (when valid and free of >2^53 integers) or
+ * revealed raw text on expand.
  */
 function formatAgentPayload(rawText: string, markedTruncated: boolean): AgentPayloadSummary | null {
-  if (rawText.length <= AGENT_COLLAPSE_THRESHOLD && !rawText.includes("\n")) return null
+  const revealed = revealInvisible(rawText)
+  if (revealed.length <= AGENT_COLLAPSE_THRESHOLD && !revealed.includes("\n")) return null
   const trimmed = rawText.trim()
-  let meta = `Text · ${formatCharCount(rawText.length)} chars`
-  let expanded = revealInvisible(rawText)
-  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-    meta = `JSON · ${formatCharCount(rawText.length)} chars`
+  let meta = `Text · ${formatCharCount(revealed.length)} chars`
+  let expanded = revealed
+  if ((trimmed.startsWith("{") || trimmed.startsWith("[")) && !/\b\d{16,}\b/.test(trimmed)) {
+    meta = `JSON · ${formatCharCount(revealed.length)} chars`
     try {
       const parsed: unknown = JSON.parse(trimmed)
       if (Array.isArray(parsed)) {
-        meta = `JSON array · ${parsed.length} ${parsed.length === 1 ? "item" : "items"} · ${formatCharCount(rawText.length)} chars`
+        meta = `JSON array · ${parsed.length} ${parsed.length === 1 ? "item" : "items"} · ${formatCharCount(revealed.length)} chars`
         expanded = revealInvisible(JSON.stringify(parsed, null, 2))
       } else if (typeof parsed === "object" && parsed !== null) {
         const count = Object.keys(parsed).length
-        meta = `JSON object · ${count} ${count === 1 ? "key" : "keys"} · ${formatCharCount(rawText.length)} chars`
+        meta = `JSON object · ${count} ${count === 1 ? "key" : "keys"} · ${formatCharCount(revealed.length)} chars`
         expanded = revealInvisible(JSON.stringify(parsed, null, 2))
       }
     } catch {
       // Truncated or non-JSON starting with { or [ keeps revealed raw text.
     }
+  } else if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    meta = `JSON · ${formatCharCount(revealed.length)} chars`
   }
-  const singleLine = revealInvisible(rawText).replace(/\s+/g, " ").trim()
+  const singleLine = revealed.replace(/\s+/g, " ").trim()
   const chars = [...singleLine]
   const preview = chars.length > AGENT_PREVIEW_LIMIT ? `${chars.slice(0, AGENT_PREVIEW_LIMIT).join("")}…` : singleLine
-  const truncated = markedTruncated || (rawText.endsWith("…") && rawText.length >= AGENT_COLLAPSE_THRESHOLD)
+  const truncated = markedTruncated || (rawText.endsWith("…") && revealed.length >= AGENT_COLLAPSE_THRESHOLD)
   return { meta, truncated, preview, expanded }
 }
 
@@ -257,14 +263,24 @@ export function GateApprovalDeciding({
             const allAgent = resolved.length > 0 && resolved.every(({ item }) => item.style === "agent")
             // Do not repeat the first section title already shown in the page heading.
             const title = i === 0 && section.title === detail.view[0]?.title ? undefined : revealInvisible(section.title)
+            const agentHint = allAgent ? (
+              <Hint
+                icon="alert"
+                label="From the agent — about unverified request content"
+                buttonClass="agent-section-hint-btn"
+                trigger={<span>From the agent</span>}
+              >
+                {AGENT_SECTION_HINT}
+              </Hint>
+            ) : undefined
             return [
-              <Card key={`${i}:${section.title}`} title={title}>
-                {allAgent && (
-                  <p className="agent-section-note">
-                    <Icon name="agent" />
-                    <span>Text scro did not check — values below came from the request.</span>
-                  </p>
-                )}
+              <Card
+                key={`${i}:${section.title}`}
+                {...(allAgent ? { className: "agent-section-card" } : {})}
+                {...(title !== undefined ? { title } : {})}
+                {...(title !== undefined && agentHint !== undefined ? { actions: agentHint } : {})}
+              >
+                {allAgent && title === undefined && <div className="agent-section-head">{agentHint}</div>}
                 <FactList>
                   {resolved.map(({ item, value }) => (
                     <Fact key={item.ref} label={revealInvisible(item.label)}>

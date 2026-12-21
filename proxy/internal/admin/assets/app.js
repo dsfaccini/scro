@@ -9551,18 +9551,24 @@ const breakable = (text) => String(text).split(/(?<=[/-])/).flatMap((part, i) =>
 
 const AGENT_COLLAPSE_THRESHOLD = 140;
 const AGENT_PREVIEW_LIMIT = 110;
+const AGENT_SECTION_HINT = "Written by the agent. scro verified the action and targets, not this content — it can say anything.";
 const formatCharCount = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+
+const agentSectionHint = () => h("details", { class: "agent-section-hint" },
+  h("summary", { class: "agent-section-hint-btn" }, "⚠ From the agent"),
+  h("p", { class: "agent-section-hint-body" }, AGENT_SECTION_HINT));
 
 // formatAgentPayload collapses long or multiline untrusted (`style: "agent"`)
 // values behind a <details> disclosure with shape, char count, and a revealed
-// 1-line preview, expanding to pretty-printed JSON when valid or revealed text.
+// 1-line preview, expanding to pretty-printed JSON (when valid and free of
+// >2^53 integers) or revealed text.
 function formatAgentPayload(rawText) {
   const revealed = rm.reveal(String(rawText));
   if (revealed.length <= AGENT_COLLAPSE_THRESHOLD && !revealed.includes("\n")) return null;
   const trimmed = revealed.trim();
   let meta = `Text · ${formatCharCount(revealed.length)} chars`;
   let expanded = revealed;
-  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+  if ((trimmed.startsWith("{") || trimmed.startsWith("[")) && !/\b\d{16,}\b/.test(trimmed)) {
     meta = `JSON · ${formatCharCount(revealed.length)} chars`;
     try {
       const parsed = JSON.parse(trimmed);
@@ -9577,6 +9583,8 @@ function formatAgentPayload(rawText) {
     } catch {
       // Truncated or non-JSON keeps revealed text.
     }
+  } else if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    meta = `JSON · ${formatCharCount(revealed.length)} chars`;
   }
   const singleLine = rm.reveal(revealed).replace(/\s+/g, " ").trim();
   const chars = [...singleLine];
@@ -9681,9 +9689,12 @@ function signedRows(rows, documentsOpen = true, level = "h3") {
     if (!visibleEntries.length) return [];
     const allAgent = !g.also && visibleEntries.every(({ row }) => row.style === "agent");
     const visible = visibleEntries.map(({ row, above }) => renderSignedFact(row, above, g.also, documentsOpen, !allAgent));
-    return [h(g.also ? "details" : "section", { class: g.also ? "signed-section also-signed" : "signed-section" },
-      g.also ? h("summary", null, rm.ALSO_SIGNED) : h(level, null, rm.reveal(g.title)),
-      allAgent ? h("p", { class: "agent-section-note" }, "Text scro did not check — values below came from the request.") : null,
+    return [h(g.also ? "details" : "section", { class: g.also ? "signed-section also-signed" : allAgent ? "signed-section agent-section" : "signed-section" },
+      g.also
+        ? h("summary", null, rm.ALSO_SIGNED)
+        : allAgent
+          ? h("div", { class: "agent-section-head" }, h(level, null, rm.reveal(g.title)), agentSectionHint())
+          : h(level, null, rm.reveal(g.title)),
       h("dl", { class: "facts-dl" }, visible))];
   });
   if (technical.length) {
@@ -10482,7 +10493,9 @@ function requestFacts(rows) {
       const run = [];
       while (i < rows.length && rows[i].section === sec) run.push(rows[i++]);
       nodes.push(h("div", { class: "agent-review-group" },
-        h("p", { class: "agent-section-note" }, "Text scro did not check — fields below came from the request."),
+        h("div", { class: "agent-section-head" },
+          h("span", { class: "agent-review-title" }, rm.reveal(sec)),
+          agentSectionHint()),
         ...run.map((row) => renderRow(row, false))));
     } else {
       nodes.push(renderRow(rows[i++], true));

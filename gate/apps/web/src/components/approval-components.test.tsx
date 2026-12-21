@@ -16,7 +16,7 @@ import { ApprovalDecision, endsAbout, typedMinutes, widthWords } from "./Approva
 import { durationsUnder } from "../server/approvals/gate-options"
 import { ApprovalDecided, ApprovalDeciding, askContextLine } from "./ApprovalView"
 import { DecidedLine } from "./DecidedLine"
-import { GateApprovalDeciding } from "./GateApprovalView"
+import { AGENT_SECTION_HINT, GateApprovalDeciding } from "./GateApprovalView"
 import { approvalFacts, FirstTime, IntentActions, IntentAgentText, IntentChanges, IntentFactDetails, IntentFacts, IntentTitles, SameAddressNotice, UnshownNotice } from "./IntentView"
 import { pickOnce } from "../ui-flows/approval"
 
@@ -1205,8 +1205,11 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
     const stripIdx = html.indexOf("Truncated (first 4,096 chars shown): <code>system</code>")
     assert.isAtLeast(stripIdx, 0)
     assert.isBelow(stripIdx, html.indexOf("agent-payload"))
-    // Exactly ONE section-level untrusted notice (only for the all-agent section, not mixed or empty).
-    assert.strictEqual(html.split('class="agent-section-note"').length - 1, 1)
+    // Exactly ONE dashed untrusted section card + always-visible 'From the agent' Hint trigger (only for the all-agent section, not mixed or empty).
+    assert.strictEqual(html.split("agent-section-card").length - 1, 1)
+    assert.strictEqual(html.split("agent-section-hint-btn").length - 1, 1)
+    assert.include(html, "<span>From the agent</span>")
+    assert.include(html, AGENT_SECTION_HINT)
     assert.notInclude(html, ">Empty<")
     // Long JSON array collapses with shape + char count + revealed invisible char in preview AND expanded pretty JSON.
     assert.include(html, "JSON array · 1 item ·")
@@ -1218,6 +1221,26 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
     assert.include(html, `class="agent-section-value">${shortConfig.replace(/"/g, "&quot;")}</span>`)
     // Mixed Request section keeps per-row agent-text-inline for User agent.
     assert.include(html, 'class="agent-text-inline">Botocore/1.44.15</span>')
+  })
+
+  it("keeps raw revealed text when JSON contains integers over 2^53 to avoid rounding", () => {
+    const bigIntJson = `{"id":9007199254740993,"note":"${"a".repeat(150)}"}`
+    const facts = [{ key: "member:payload", label: "payload", value: bigIntJson, code: true }]
+    const view: ApprovalDetail["view"] = [
+      { title: "What the request carries", items: [{ ref: "/facts/0/value", label: "payload", style: "agent" }] },
+    ]
+    const html = renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={makeDetail(view, facts)}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+      />,
+    )
+    assert.include(html, "9007199254740993")
+    assert.notInclude(html, "9007199254740992")
   })
 
   it("keeps per-row untrusted label in a mixed section containing both trusted and long untrusted fields", () => {
@@ -1244,7 +1267,8 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
         onLiftBlock={noop}
       />,
     )
-    assert.notInclude(html, 'class="agent-section-note"')
+    assert.notInclude(html, "agent-section-card")
+    assert.notInclude(html, "agent-section-hint-btn")
     assert.include(html, 'class="agent-text-inline-note">Text scro did not check</p>')
     assert.include(html, "25 bytes, not shown")
   })
