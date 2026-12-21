@@ -106,6 +106,7 @@ export interface AgentCall {
   readonly method: string
   readonly url: URL
   readonly body: Uint8Array
+  readonly signal?: AbortSignal
 }
 
 const unauthorized = new ApiError({ status: 401, message: "Call scro through the proxy process's agent host" })
@@ -229,6 +230,7 @@ export class AgentSignatures extends Context.Service<
             method: request.method,
             url,
             body,
+            signal: request.signal,
           }
         })
 

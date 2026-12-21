@@ -14,6 +14,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/intake"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
+	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -216,9 +217,14 @@ func checkPresetNames(c customFields) string {
 	return ""
 }
 
+// offerWithPreset is the keybox offer a Custom or static-key MCP offer's fields make, for the check.
+func (c customFields) offerWithPreset(preset string, allow []allowlist.Rule) keybox.Offer {
+	return keybox.Offer{Preset: preset, Hosts: c.Hosts, Allow: allow, Ask: c.Ask, Deny: c.Deny, Inject: c.Inject, Env: c.Env}
+}
+
 // offer is the keybox offer a Custom offer's fields make, for the check.
 func (c customFields) offer(allow []allowlist.Rule) keybox.Offer {
-	return keybox.Offer{Preset: presets.Custom, Hosts: c.Hosts, Allow: allow, Ask: c.Ask, Deny: c.Deny, Inject: c.Inject, Env: c.Env}
+	return c.offerWithPreset(presets.Custom, allow)
 }
 
 var (
@@ -495,13 +501,13 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 		var agents, regions []string
 		var problem string
 		switch {
-		case in.Preset == presets.Custom:
+		case in.Preset == presets.Custom || in.Preset == mcp.Gate:
 			agents, problem = checkCustomOffer(in)
 			if in.GoogleRoot != nil {
 				problem = "only an offer of the preset gcp names a google_root"
 			}
 			if problem == "" {
-				if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offer(in.Allow)); err != nil {
+				if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offerWithPreset(in.Preset, in.Allow)); err != nil {
 					return refuse(keysBadCustom, err.Error())
 				}
 			}
@@ -576,7 +582,7 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 			forAgents = append(forAgents, lower)
 		}
 		forAgents = sortedUnique(forAgents)
-		if in.Preset != "" && in.Preset != presets.Custom {
+		if in.Preset != "" && in.Preset != presets.Custom && in.Preset != mcp.Gate {
 			if _, ok := presets.Named(in.Preset); !ok {
 				return refuse(noPreset(), "")
 			}
@@ -590,10 +596,14 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 			}
 			return answer(http.StatusOK, struct{}{})
 		}
-		if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offer(in.Allow)); err != nil {
+		preset := in.Preset
+		if preset == "" {
+			preset = presets.Custom
+		}
+		if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offerWithPreset(preset, in.Allow)); err != nil {
 			return refuse(keysBadCustom, err.Error())
 		}
-		if code, credID, msg := p.cfg.Keys.CheckOfferOverlap(presets.Custom, in.Env, forAgents); code != "" {
+		if code, credID, msg := p.cfg.Keys.CheckOfferOverlap(preset, in.Env, forAgents); code != "" {
 			p.logRequest(l, "keys", http.StatusConflict, msg)
 			writeIntakeJSON(bw, req, http.StatusConflict, map[string]string{"error": code, "message": "scro: " + msg, "credential_id": credID}, true)
 			return false

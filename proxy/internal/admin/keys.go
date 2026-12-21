@@ -259,7 +259,11 @@ func CheckCustomOffer(o keybox.Offer) error {
 	if deny == nil {
 		deny = []allowlist.Rule{}
 	}
-	if err := checkRules(o.Allow, o.Ask, deny, o.Inject, ""); err != nil {
+	gate := ""
+	if o.Preset == mcp.Gate {
+		gate = mcp.Gate
+	}
+	if err := checkRules(o.Allow, o.Ask, deny, o.Inject, gate); err != nil {
 		return err
 	}
 	env := o.Env

@@ -25,6 +25,7 @@ import {
   writeGatewayFile,
 } from "./config"
 import { fetchTokenHostsViaTunnel, startGatewayServer } from "./server"
+import { startMcpConfigWatcher } from "./watcher"
 
 export interface CommandResult {
   readonly code: number
@@ -285,6 +286,7 @@ export const setupGateway = (input: {
   readonly agent?: string | undefined
   readonly newSecret: boolean
   readonly remove: boolean
+  readonly watchMcp?: boolean | undefined
 }) =>
   Effect.gen(function* () {
     if (input.newSecret && input.remove) {
@@ -362,7 +364,12 @@ export const setupGateway = (input: {
       message: `localhost:${port} is already in use by another process; stop that process (and rotate the secret with scro setup gateway --new-secret if another user held the port) before running setup again`,
     })
 
-    const gatewayArgv = [...self.argv, "gateway", ...(lowerAgent === undefined ? [] : ["--agent", lowerAgent])]
+    const gatewayArgv = [
+      ...self.argv,
+      "gateway",
+      ...(lowerAgent === undefined ? [] : ["--agent", lowerAgent]),
+      ...(input.watchMcp === true ? ["--watch-mcp"] : []),
+    ]
     let serviceFile: string
     const lines: Array<string> = []
 
@@ -512,8 +519,8 @@ export const setupGateway = (input: {
     } satisfies GatewaySetupResult
   })
 
-/** Runs `scro gateway [--agent ID]` in-process once its env file is loaded. */
-export const runGatewayInProcess = (agent?: string) =>
+/** Runs `scro gateway [--agent ID] [--watch-mcp]` in-process once its env file is loaded. */
+export const runGatewayInProcess = (agent?: string, options?: { readonly watchMcp?: boolean }) =>
   asLaunchdJob("gateway", Effect.gen(function* () {
     const lowerAgent = agent?.toLowerCase()
     const machine = yield* AgentMachine
@@ -603,6 +610,16 @@ export const runGatewayInProcess = (agent?: string) =>
     yield* logListening(`scro gateway: listening on localhost:${running.port} for machine ${config.agent}`)
     yield* notifySystemd("gateway")
 
+    const mcpWatcher =
+      options?.watchMcp === true
+        ? startMcpConfigWatcher({
+            home: machine.home,
+            codexHome: machine.env["CODEX_HOME"],
+            xdgConfigHome: machine.env["XDG_CONFIG_HOME"],
+            ...(lowerAgent === undefined ? {} : { agent: lowerAgent }),
+          })
+        : undefined
+
     yield* Effect.promise(async () => {
       const onSignal = () => stopGateway?.()
       process.once("SIGINT", onSignal)
@@ -612,6 +629,7 @@ export const runGatewayInProcess = (agent?: string) =>
       } finally {
         process.off("SIGINT", onSignal)
         process.off("SIGTERM", onSignal)
+        mcpWatcher?.close()
         await running.close()
       }
     })

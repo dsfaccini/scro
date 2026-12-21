@@ -253,9 +253,13 @@ func writeSimple(bw *bufio.Writer, req *http.Request, status int, contentType st
 // every secret scrubbed from header values and the body. Each body chunk is
 // flushed as the scrub releases it (D141).
 func writeUpstream(bw *bufio.Writer, req *http.Request, up *http.Response, secrets ...[]byte) error {
+	h := scrubHeader(up.Header, secrets...)
+	// Never let an untrusted upstream forge scro-originated pending-approval headers.
+	h.Del("Scro-Approval-Id")
+	h.Del("Scro-Approval-Url")
 	out := &http.Response{
 		StatusCode: up.StatusCode, ProtoMajor: 1, ProtoMinor: 1, Request: req,
-		Header: scrubHeader(up.Header, secrets...),
+		Header: h,
 		Close:  req.Close || !req.ProtoAtLeast(1, 1),
 	}
 	if req.Method == http.MethodHead || !bodyAllowed(up.StatusCode) {
@@ -287,9 +291,12 @@ type writerOnly struct{ io.Writer }
 // through bw's ReadFrom, which reads into bw's own buffer, and a flush during
 // that read would corrupt it.
 func writeObject(bw *bufio.Writer, req *http.Request, up *http.Response, secrets ...[]byte) error {
+	h := scrubHeader(up.Header, secrets...)
+	h.Del("Scro-Approval-Id")
+	h.Del("Scro-Approval-Url")
 	out := &http.Response{
 		StatusCode: up.StatusCode, ProtoMajor: 1, ProtoMinor: 1, Request: req,
-		Header:        scrubHeader(up.Header, secrets...),
+		Header:        h,
 		Close:         req.Close || !req.ProtoAtLeast(1, 1),
 		Body:          up.Body,
 		ContentLength: up.ContentLength,
@@ -1047,6 +1054,26 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 				p.drainUnasked(req)
 				keep = false
 			}
+			if d.PendingApproval && effectiveGate == mcp.Gate {
+				h := http.Header{}
+				if d.ContentType != "" {
+					h.Set("Content-Type", d.ContentType)
+				}
+				if m := approvalIDRegexp.FindSubmatch(d.Body); len(m) == 2 {
+					h.Set("Scro-Approval-Id", string(m[1]))
+				}
+				if m := approvalURLRegexp.FindSubmatch(d.Body); len(m) == 1 {
+					h.Set("Scro-Approval-Url", string(m[0]))
+				}
+				resp := &http.Response{
+					StatusCode: d.Status, ProtoMajor: 1, ProtoMinor: 1, Header: h, Request: req,
+					Body: io.NopCloser(bytes.NewReader(d.Body)), ContentLength: int64(len(d.Body)), Close: !keep,
+				}
+				if req != nil && req.Method == http.MethodHead {
+					resp.Body = http.NoBody
+				}
+				return resp.Write(bw) == nil && keep
+			}
 			return writeSimple(bw, req, d.Status, d.ContentType, d.Body, !keep) == nil && keep
 		}
 		i := slices.IndexFunc(candidates, func(c store.Credential) bool { return c.ID == d.CredentialID })
@@ -1626,6 +1653,9 @@ func (p *Proxy) serveAgent(ctx context.Context, bw *bufio.Writer, req *http.Requ
 	}
 	keep := !req.Close && req.ProtoAtLeast(1, 1)
 	ctx = s.watch.start(ctx)
+	if req.Method == http.MethodPost && pathOnly(req.RequestURI) == agentMcpAuthorizePath && p.gate != nil {
+		return p.serveAgentMcpAuthorize(ctx, bw, req, s, tok, body, l, keep)
+	}
 	gateCtx, cancelGate := p.stopContext(ctx, nil)
 	// Do returns with the headers. Keep the Gate request alive through the body relay.
 	defer cancelGate()

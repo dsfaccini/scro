@@ -24,6 +24,7 @@ import {
   withdrawBundleProposal,
 } from "./bundles"
 import { can, getPolicy, listActions, listProposals, propose, whoami } from "./handlers"
+import { authorizeStdioMcp } from "./mcp-authorize"
 import { AgentRateLimits } from "./rate-limit"
 import { type AgentCall, AgentSignatures } from "./signature"
 import { requestUnfreeze } from "./unfreeze-requests"
@@ -39,6 +40,7 @@ const routes: ReadonlyMap<string, { readonly GET?: AgentHandler; readonly POST?:
   [agentPaths.approvals, { GET: listApprovals }],
   [agentPaths.unfreezeRequests, { POST: requestUnfreeze }],
   [agentPaths.auditExports, { POST: createAuditExport }],
+  [agentPaths.mcpAuthorize, { POST: authorizeStdioMcp }],
   [agentPaths.bundles, { GET: listBundles }],
   [`${agentPaths.bundles}/proposals`, { POST: createBundleProposal }],
 ])

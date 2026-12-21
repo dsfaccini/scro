@@ -566,14 +566,17 @@ it. The proxy process sends it on every authorize call.
 
 The CLI and MCP server reach the gate process at the proxy process's one agent
 host (`SCRO_PROXY_AGENT_HOST`, e.g. `scro.agent`). The agent API belongs to the
-gate process, not to one gate. The proxy process forwards only `/v1/agent/`
-paths to `SCRO_PROXY_GATE_URL`, drops client `X-Scro-*` headers, and adds
+gate process, not to one gate. The proxy process forwards `/v1/agent/` paths
+to `SCRO_PROXY_GATE_URL`, except that `serveAgent` intercepts
+`POST /v1/agent/mcp/authorize` and translates it into `POST /v1/authorize`
+(recording the proxy request record so stdio approvals verify identically to
+remote HTTPS MCP requests). It drops client `X-Scro-*` headers, and adds
 `X-Scro-Agent-Id`, `X-Scro-Agent-Addr`, `X-Scro-Agent-Credentials`,
 for an ephemeral token or forwarder session `X-Scro-Instance-Id`,
 `X-Scro-Timestamp` and `X-Scro-Signature`. It serves the intake routes under
-`/v1/intake/` itself, for `scro key import` (`docs/intake.md` §3), and forwards
-nothing under that prefix: the gate process never sees an intake's code, key or
-upload. Forwarder sessions (any connection carrying `instance_suffix` or an
+`/v1/intake/` and `POST /v1/mcp/enroll-intent` (in `serveKeys`) itself, and
+forwards nothing under those routes: the gate process never sees an intake's
+code, key or upload. Forwarder sessions (any connection carrying `instance_suffix` or an
 explicit `allowed_credential_ids` subset in `Scro-Key-Proof`) are refused
 `403 subsession_forbidden` on `/v1/intake/*` and non-GET `/v1/credential-*`,
 and their `X-Scro-Agent-Credentials` carries only the intersection with

@@ -8292,8 +8292,8 @@ async function readKey(flow) {
   if (!presetCache) await loadPresets();
   const p = o && o.preset === CUSTOM_PRESET
     ? customPreset(o)
-    : o && o.preset === "mcp" && o.mcp_oauth
-      ? mcpOAuthPreset(o)
+    : o && o.preset === "mcp"
+      ? mcpOfferPreset(o)
       : (presetCache || []).find((x) => x.name === (o ? o.preset : k.request.preset));
   if (!p) return sendKey("gone");
   k.preset = p;
@@ -8331,7 +8331,7 @@ const CUSTOM_PRESET = "custom";
 // the rules are a preset's, so keyRules takes the offer's alone.
 const customPreset = (o) => ({ name: CUSTOM_PRESET, title: o.title, allow: [], deny: [], inject: [], env: o.env, gate: "" });
 
-const mcpOAuthPreset = (o) => ({ name: "mcp", title: o.title, allow: o.allow || [], deny: o.deny || [], inject: o.inject || [], env: o.env || [], gate: "mcp" });
+const mcpOfferPreset = (o) => ({ name: "mcp", title: o.title, allow: o.allow || [], deny: o.deny || [], inject: o.inject || [], env: o.env || [], gate: "mcp" });
 
 // keyRules are the offer's preset's rules, its host templates filled with
 // the offer's regions, plus the allow rules the offer adds and less the deny
@@ -8339,7 +8339,7 @@ const mcpOAuthPreset = (o) => ({ name: "mcp", title: o.title, allow: o.allow || 
 // offer's rules are its own.
 function keyRules(k) {
   const p = k.preset;
-  if (p.name === CUSTOM_PRESET || (k.offer && k.offer.mcp_oauth)) return { allow: k.offer.allow, deny: k.offer.deny, inject: k.offer.inject };
+  if (p.name === CUSTOM_PRESET || (k.offer && p.name === "mcp")) return { allow: k.offer.allow, deny: k.offer.deny, inject: k.offer.inject };
   const base = hasTemplates(p) ? fillPreset(p, { [offerParam(p)]: k.offer.regions }) : { allow: p.allow, deny: p.deny, inject: p.inject };
   const key = (r) => v.canonicalize(r);
   const dropped = new Set(k.offer.drop_deny.map(key));
@@ -8384,7 +8384,7 @@ function keyAction(k) {
 function widenings(o) {
   if (o.mcp_oauth) return [];
   const red = (items, text) => h("ul", { class: "plain danger" }, items.map((x) => h("li", null, text(x))));
-  if (o.preset === CUSTOM_PRESET) {
+  if (o.preset === CUSTOM_PRESET || o.preset === "mcp") {
     return [
       ["Hosts", red(o.hosts, mono)],
       ["Allow rules", red(o.allow, ruleText)],
@@ -8443,7 +8443,7 @@ function findKeyClash(k) {
 // canReplaceWithOffer reports whether k's add offer can rotate old in place.
 function canReplaceWithOffer(k, old) {
   if (!k.offer || k.offer.sealed || widenings(k.offer).length > 0) return false;
-  if (k.offer.preset === CUSTOM_PRESET) return false;
+  if (k.offer.preset === CUSTOM_PRESET || k.offer.preset === "mcp") return false;
   const names = presetsOf(old);
   return names.length > 0 && names[0].name === k.offer.preset && Boolean(k.offer.google_root) === (old.gate === "gcp");
 }
@@ -8529,7 +8529,7 @@ async function renderKeyFold(k) {
 async function runKeyCheck(k) {
   const box = $("key-check");
   if (!box) return;
-  if (k.preset.name === CUSTOM_PRESET || (k.offer && k.offer.mcp_oauth)) {
+  if (k.preset.name === CUSTOM_PRESET || k.preset.name === "mcp" || (k.offer && k.offer.mcp_oauth)) {
     fill(box, h("p", { class: "hint" }, k.offer && k.offer.mcp_oauth ? "Exchanged with the upstream OAuth server." : "Not checked."));
     return;
   }
@@ -8700,12 +8700,12 @@ function renderKeyReady(k) {
           "This MCP server's token endpoint is on a different domain than the resource origin. Confirm you trust it before storing.")
       : null,
     o.mcp_oauth ? factList(mcpOAuthOfferFacts(o)) : null,
-    o.preset !== CUSTOM_PRESET && (o.env || []).length
+    o.preset !== CUSTOM_PRESET && o.preset !== "mcp" && (o.env || []).length
       ? factList([["Placeholder names", h("ul", { class: "plain danger", id: "key-env" }, o.env.map((n) => h("li", null, mono(n))))]]) : null,
     warningBlock(actionMintWarnings(presetCache, keyAction(k)), "key-warn"),
     wide.length ? h("section", { class: "tap-danger", "aria-labelledby": "key-danger-title" },
-      h("h2", { id: "key-danger-title" }, o.preset === CUSTOM_PRESET ? "Everything this key reaches" : "Changes that widen access"),
-      o.preset === CUSTOM_PRESET ? null : h("p", null, `The offer changes the ${o.title} preset's rules:`),
+      h("h2", { id: "key-danger-title" }, o.preset === CUSTOM_PRESET || o.preset === "mcp" ? "Everything this key reaches" : "Changes that widen access"),
+      o.preset === CUSTOM_PRESET || o.preset === "mcp" ? null : h("p", null, `The offer changes the ${o.title} preset's rules:`),
       factList(wide),
       h("label", { class: "check confirm" },
         h("input", { type: "checkbox", id: "key-widen", onchange: (ev) => {

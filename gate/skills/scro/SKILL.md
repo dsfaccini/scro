@@ -493,7 +493,7 @@ to check.
 ## Check before you act
 
 `scro policy check` checks GitHub requests only. It has no AWS, Google Cloud,
-Cloudflare, Railway, Fly.io, Hetzner Cloud or generic gate support yet.
+Cloudflare, Railway, Fly.io, Hetzner Cloud, MCP or generic gate support yet.
 
 Run `scro policy check` before a GitHub step whose answer you do not know:
 
@@ -534,7 +534,7 @@ When scro answers that approval `apr_…` is pending:
 ## Change the policy only by proposal
 
 Each service has its own policy. `--gate <gate>` names it: `github`, the
-default, `aws`, `gcp`, `cloudflare`, `railway`, `fly` or `hetzner`. The MCP
+default, `aws`, `gcp`, `cloudflare`, `railway`, `fly`, `hetzner` or `mcp`. The MCP
 tools take it as `gate`.
 
 When the same kind of request keeps asking on a service other than GitHub,
@@ -877,6 +877,29 @@ names and seals what they keep with their passkey.
 - Never print the credentials it finds or the values in the files it
   rewrites.
 
+## Work with MCP servers
+
+- Connect remote Streamable HTTP / OAuth MCP servers through `scro gateway`
+  (`scro setup gateway`, optionally with `--watch-mcp`) and adopt existing
+  harness configs (Antigravity, Claude Code, Codex, Pax) with `scro mcp adopt`.
+- `scro mcp adopt` rewrites remote HTTPS entries to the gateway's loopback URL,
+  wraps local `stdio` entries with `scro mcp wrap --name SERVER -- CMD ...`,
+  seals inline plaintext API keys as one-tap credential offers (printing only
+  the 8-digit verification code; for `stdio` `env` blocks, sealing covers
+  built-in preset variable names and prints `scro key add custom` guidance for
+  unknown env keys, leaving that entry untouched), and leaves git-tracked repo
+  config files untouched unless `--in-place` is passed. Run
+  `scro mcp adopt --remove` to restore original URLs and commands while keeping
+  sealed placeholders.
+- When a tool call or resource read needs approval and the 50-second hold
+  expires, scro returns a JSON-RPC `CallToolResult` with `isError: true` and a
+  message naming `apr_…`. Run `scro approval wait apr_…` (or call MCP tool
+  `wait_for_approval` with `id: "apr_…"`) and then retry the **exact same tool
+  name and arguments** without mutating parameters.
+- If a server's `inputSchema` changes after the person signed `Stop asking`,
+  the `mcp` gate drops back to `ask` with a schema-drift finding until the
+  person reviews and approves the updated tool schema.
+
 ## Commands
 
 | Command | What it does |
@@ -914,7 +937,9 @@ names and seals what they keep with their passkey.
 | `scro setup aws [--dir DIR] [--shim \| --no-shim \| --remove]` | Writes S3 path-style addressing to AWS config and offers the managed `aws` shim (see "Work on AWS"). |
 | `scro setup <e2b\|gh\|cloudflare\|hcloud> [--dir DIR] [--shim \| --no-shim \| --remove]` | Offer/manage shim (see "Managed CLI shims"). |
 | `scro setup gcloud [--project PROJECT] [--dir DIR] [--shim \| --no-shim \| --remove]` | Writes placeholder ADC/token files and gcloud config (refusing real Google ADC), and offers the managed `gcloud` shim (see "Work on Google Cloud"). |
-| `scro setup gateway [--agent ID] [--new-secret] [--remove]` | Sets up the loopback gateway (`scro gateway`) for apps that ignore `HTTPS_PROXY` or trust only system certificates. The app must let you set its API base URL. Writes the gateway file at mode 0600, installs the user service and starts it. Keep `HTTPS_PROXY` for agents. Never print the gateway file. |
+| `scro setup gateway [--agent ID] [--new-secret] [--remove] [--watch-mcp]` | Sets up the loopback gateway (`scro gateway`) for apps that ignore `HTTPS_PROXY` or trust only system certificates, and for remote HTTP/OAuth MCP servers outside `scro run`. `--watch-mcp` opts in to watching user-scope MCP configs and auto-adopting newly added servers. Writes the gateway file at mode 0600, installs the user service and starts it. Keep `HTTPS_PROXY` for agents. Never print the gateway file. |
+| `scro mcp adopt [--remove] [--in-place] [--dry-run] [--agent ID]` | Adopts Antigravity, Claude Code, Codex, and Pax MCP configs onto `scro gateway` loopback URLs and `scro mcp wrap`, sealing inline plaintext API keys to the vault without printing secrets. Never edits git-tracked repo files without `--in-place`. `--remove` restores original entries cleanly. |
+| `scro mcp wrap --name SERVER [--agent ID] [--credential ID] -- CMD [ARGS...]` | Wraps a local `stdio` MCP server with scro's env file, CA bundle, `NODE_USE_ENV_PROXY=1`, and inline JSON-RPC tool-call authorization through `POST https://scro.agent/v1/agent/mcp/authorize`. |
 | `sudo scro setup forwarder [--enroll (--vault URL \| --proxy HOST:PORT --ca-sha256 SHA256) [--replace TOKEN_ID]] --user NAME [--agent ID] [--new-secret \| --refresh-ca SHA256 \| --upgrade \| --remove] [--stdin]` | For an admin, from a terminal that is not the agents': enrolls a hardware-bound machine key (`--enroll`, 1-tap `machine_offer`) or installs a setup line into the local token forwarder (`scro forwarder`) under its own OS user (`_scro` on macOS, `scro` on Linux) so agents hold only a loopback forwarder secret, never the machine token or machine key. |
 
 Every command takes `--json`. The list commands (`scro key list`, `scro approval list`,

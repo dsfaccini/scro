@@ -27,6 +27,8 @@ export const agentPaths = {
   unfreezeRequests: "/v1/agent/unfreeze-requests",
   /** `POST` requests an export; `GET /{id}` polls; `POST /{id}/withdraw` cancels; `GET /{id}/data` collects. */
   auditExports: "/v1/agent/audit-exports",
+  /** `POST` authorizes a local stdio MCP JSON-RPC frame through the `mcp` gate. */
+  mcpAuthorize: "/v1/agent/mcp/authorize",
   /** Grant bundle proposals, templates, activation requests, and self-revoke (`docs/design/grant-bundles.md`). */
   bundles: "/v1/agent/bundles",
 } as const
