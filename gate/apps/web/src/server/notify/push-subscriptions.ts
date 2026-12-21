@@ -495,6 +495,7 @@ export class PushSubscriptions extends Context.Service<
         Effect.gen(function* () {
           yield* sql`DELETE FROM push_subscriptions
             WHERE status != 'staged'
+              AND notice_version = 0
               AND (seen_at <= ${now - pushSubscriptionIdleMillis}
                OR (passkey_gone_at IS NOT NULL AND passkey_gone_at <= ${now - passkeyGoneAlertsMillis})
                OR (relay_expires_at IS NOT NULL AND relay_expires_at * 1000 <= ${now}))`
@@ -511,6 +512,7 @@ export class PushSubscriptions extends Context.Service<
                          session_hash, subscription_revision, destination_sha256
                   FROM push_subscriptions
                   WHERE status != 'staged'
+                    AND notice_version = 0
                   ORDER BY created_at`,
           })()
         })
@@ -900,6 +902,7 @@ export class PushSubscriptions extends Context.Service<
                   DELETE FROM push_subscriptions
                   WHERE device_key = ${staged.value.device_key}
                     AND status != 'staged'
+                    AND notice_version = 0
                     AND subscription_revision < ${subscriptionRevision}
                 `
               }
@@ -946,6 +949,7 @@ export class PushSubscriptions extends Context.Service<
                   AND subscription_revision = ${device.subscriptionRevision}
                   AND destination_sha256 = ${device.destinationSha256}
                   AND status != 'staged'
+                  AND notice_version = 0
               `.pipe(Effect.asVoid, Effect.orDie)
             }
             // Partial Web Push Gone cleanup may ONLY delete legacy unversioned staged rows (gen 0);
@@ -954,6 +958,7 @@ export class PushSubscriptions extends Context.Service<
               DELETE FROM push_subscriptions
               WHERE endpoint = ${device.endpoint}
                 AND status != 'staged'
+                AND notice_version = 0
                 AND enforcement_generation = 0
                 AND device_id IS NULL
                 AND destination_sha256 IS NULL
@@ -972,6 +977,7 @@ export class PushSubscriptions extends Context.Service<
                 AND subscription_revision = ${device.subscriptionRevision}
                 AND destination_sha256 = ${device.destinationSha256}
                 AND status != 'staged'
+                AND notice_version = 0
             `.pipe(Effect.asVoid, Effect.orDie)
           }
           // Partial APNs Gone cleanup may ONLY delete legacy unversioned staged rows (gen 0);
@@ -981,6 +987,7 @@ export class PushSubscriptions extends Context.Service<
             WHERE device_key = ${device.deviceKey}
               AND relay_token = ${device.relayToken}
               AND status != 'staged'
+              AND notice_version = 0
               AND enforcement_generation = 0
               AND device_id IS NULL
               AND destination_sha256 IS NULL
@@ -1165,6 +1172,7 @@ export class PushSubscriptions extends Context.Service<
               AND subscription_revision = ${rev}
               AND destination_sha256 = ${destinationSha256}
               AND status != 'staged'
+              AND notice_version = 0
           `.pipe(Effect.asVoid, Effect.orDie)
         },
 
@@ -1225,6 +1233,7 @@ export class PushSubscriptions extends Context.Service<
                   AND p.subscription_revision = ${revision}
                   AND p.session_hash = ${recipient.sessionHash}
                   AND p.status = 'active'
+                  AND p.notice_version = 0
                   AND p.ordinary_eligible = 1
                   AND s.published = 1
                   AND s.expires_at > ${now}

@@ -658,12 +658,15 @@ const nonStagedSql = (sql: SqlClient.SqlClient, cols: ReadonlySet<string>) =>
       ? sql`staged_row_id IS NULL`
       : sql`1 = 1`
 
+const legacyNoticeSql = (sql: SqlClient.SqlClient, cols: ReadonlySet<string>) =>
+  cols.has("notice_version") ? sql`notice_version = 0` : sql`1 = 1`
+
 /**
  * Reads retained security-notice device recipients (`WebPush` + `Apns`) from
  * `OrdinaryNotifyLocalSeam` when provided, or atomically from the same
- * `push_subscriptions` SQLite row (pruning C272-expired non-staged rows first,
- * excluding staged Class 2 registrations on migrated tables, and capturing
- * `session_hash` + `subscription_revision` whenever the column exists).
+ * `push_subscriptions` SQLite row (pruning C272-expired non-staged legacy rows
+ * first, excluding staged Class 2 and signed v1 rows on migrated tables, and
+ * capturing `session_hash` + `subscription_revision` whenever the column exists).
  */
 export const readSecurityNoticeDevices = (
   sql: SqlClient.SqlClient,
@@ -676,8 +679,10 @@ export const readSecurityNoticeDevices = (
   return Effect.gen(function* () {
     const cols = yield* pushSubscriptionColumns(sql)
     const nonStaged = nonStagedSql(sql, cols)
+    const legacyNotice = legacyNoticeSql(sql, cols)
     yield* sql`DELETE FROM push_subscriptions
                WHERE ${nonStaged}
+                 AND ${legacyNotice}
                  AND (seen_at <= ${nowMs - pushSubscriptionIdleMillis}
                       OR passkey_gone_at <= ${nowMs - passkeyGoneAlertsMillis})`
     if (cols.has("subscription_revision")) {
@@ -689,6 +694,7 @@ export const readSecurityNoticeDevices = (
                      session_hash, CAST(subscription_revision AS TEXT) AS subscription_revision
               FROM push_subscriptions
               WHERE ${nonStaged}
+                AND ${legacyNotice}
               ORDER BY created_at`,
       })()
       return rows.flatMap(securityRecipientFromRow)
@@ -701,6 +707,7 @@ export const readSecurityNoticeDevices = (
                    session_hash
             FROM push_subscriptions
             WHERE ${nonStaged}
+              AND ${legacyNotice}
             ORDER BY created_at`,
     })()
     return rows.flatMap((row) => securityRecipientFromRow({ ...row, subscription_revision: null }))
@@ -878,8 +885,10 @@ export class Notifier extends Context.Service<
           const cols = yield* pushSubscriptionColumns(sql)
           if (cols.has("status") || cols.has("staged_row_id")) {
             const nonStaged = nonStagedSql(sql, cols)
+            const legacyNotice = legacyNoticeSql(sql, cols)
             yield* sql`DELETE FROM push_subscriptions
                        WHERE ${nonStaged}
+                         AND ${legacyNotice}
                          AND device_key = ${device.deviceKey}
                          AND relay_token = ${device.relayToken}`
             return

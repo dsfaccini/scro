@@ -33,12 +33,13 @@ export const lapseNotices = Effect.gen(function* () {
     execute: () =>
       sql`SELECT endpoint, p256dh, auth, device_key, relay_token, relay_expires_at, seen_at FROM push_subscriptions
           WHERE seen_at <= ${now - pushSubscriptionIdleMillis + lapseNoticeMillis} AND seen_at > ${now - pushSubscriptionIdleMillis}
-            AND passkey_gone_at IS NULL AND (lapse_noticed_at IS NULL OR lapse_noticed_at < seen_at)`,
+            AND passkey_gone_at IS NULL AND notice_version = 0
+            AND (lapse_noticed_at IS NULL OR lapse_noticed_at < seen_at)`,
   })().pipe(Effect.orDie)
   for (const row of due) {
     const marked = yield* sql`UPDATE push_subscriptions SET lapse_noticed_at = ${now}
         WHERE endpoint IS ${row.endpoint} AND device_key IS ${row.device_key} AND relay_token IS ${row.relay_token}
-          AND seen_at = ${row.seen_at} AND passkey_gone_at IS NULL
+          AND seen_at = ${row.seen_at} AND passkey_gone_at IS NULL AND notice_version = 0
           AND (lapse_noticed_at IS NULL OR lapse_noticed_at < seen_at)
         RETURNING 1`.pipe(Effect.orDie)
     if (marked.length === 0) continue

@@ -3113,7 +3113,8 @@ describe("ordinary-send dispatch guard in Notifier.notify", () => {
           subscription_revision INTEGER NOT NULL DEFAULT 1,
           destination_sha256 TEXT,
           staged_row_id TEXT UNIQUE,
-          status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('staged', 'active', 'ended'))
+          status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('staged', 'active', 'ended')),
+          notice_version INTEGER NOT NULL DEFAULT 0 CHECK (notice_version IN (0, 1))
         ) STRICT
       `
       yield* sql`CREATE UNIQUE INDEX push_subscriptions_endpoint_live ON push_subscriptions (endpoint) WHERE endpoint IS NOT NULL AND status != 'staged'`
