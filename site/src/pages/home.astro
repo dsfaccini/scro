@@ -16,36 +16,43 @@ const gates = [
 		name: 'GitHub',
 		icon: 'github',
 		text: 'Pushes to main, pull request merges, secrets, releases, and workflows.',
+		cmd: 'scro run -- gh',
 	},
 	{
 		name: 'AWS',
 		icon: 'aws',
 		text: 'S3 bucket policies, IAM, STS, Secrets Manager, SSM, and Bedrock with live state lookups.',
+		cmd: 'scro run -- aws',
 	},
 	{
 		name: 'Google Cloud',
 		icon: 'google-cloud',
 		text: 'Vertex AI, Cloud Storage, IAM, and Resource Manager operations.',
+		cmd: 'scro run -- gcloud',
 	},
 	{
 		name: 'Cloudflare',
 		icon: 'cloudflare',
 		text: 'DNS records, Workers deploys, R2 storage, WAF rules, and tunnels.',
+		cmd: 'scro run -- wrangler',
 	},
 	{
 		name: 'Railway',
 		icon: 'railway',
 		text: 'Service deploys, environment variables, and project deletes.',
+		cmd: 'scro run -- railway',
 	},
 	{
 		name: 'Fly.io',
 		icon: 'fly',
 		text: 'App deploys, Machines, volumes, and secrets.',
+		cmd: 'scro run -- fly',
 	},
 	{
 		name: 'Hetzner Cloud',
 		icon: 'hetzner',
 		text: 'Server creates, deletes, and renames, with per-server rules and grants.',
+		cmd: 'scro run -- hcloud',
 	},
 ];
 
@@ -342,20 +349,22 @@ const presets = [
 							gates.map((gate) => (
 								<article class="gate-card">
 									<BrandIcon name={gate.icon} alt={gate.name} size="md" />
-									<div>
+									<div class="gate-card-body">
 										<h3>{gate.name}</h3>
 										<p>{gate.text}</p>
+										<code class="gate-cmd">{gate.cmd}</code>
 									</div>
 								</article>
 							))
 						}
 						<article class="gate-card">
-							<span class="card-icon" style="width: 40px; height: 40px; border-radius: 10px;">
+							<span class="card-icon card-icon--md">
 								<UiIcon name="globe" size={20} />
 							</span>
-							<div>
+							<div class="gate-card-body">
 								<h3>Custom HTTPS APIs</h3>
 								<p>Route-level allow, ask, and deny rules for OpenAI, Anthropic, Tailscale, or any custom API key.</p>
+								<code class="gate-cmd">scro run -- curl</code>
 							</div>
 						</article>
 					</div>
@@ -416,8 +425,35 @@ const presets = [
 						</article>
 						<article class="card">
 							<span class="card-icon"><UiIcon name="clock" size={18} /></span>
-							<h3>Short lock windows</h3>
-							<p>While the vault is open, host root could read keys; short timers keep exposure bounded.</p>
+							<h3>Time-gated approvals &amp; reach</h3>
+							<p>Pick how long an approval lasts and how wide it reaches — from once, to a bounded grant, to a lasting rule.</p>
+							<div class="boundary-picker" data-ui aria-label="Approval duration and reach picker preview">
+								<div class="boundary-row">
+									<span class="boundary-label">For</span>
+									<div class="boundary-chips">
+										<span class="ui-chip">15 min</span>
+										<span class="ui-chip">1 h</span>
+										<span class="ui-chip ui-chip--active">4 h</span>
+										<span class="ui-chip">8 h</span>
+										<span class="ui-chip">24 h</span>
+										<span class="ui-chip">Other</span>
+									</div>
+								</div>
+								<div class="boundary-row">
+									<span class="boundary-label">Covers</span>
+									<div class="boundary-chips">
+										<span class="ui-chip ui-chip--active">This branch</span>
+										<span class="ui-chip">Any branch</span>
+									</div>
+								</div>
+								<div class="boundary-row">
+									<span class="boundary-label">Where</span>
+									<div class="boundary-chips">
+										<span class="ui-chip ui-chip--active">acme/web</span>
+										<span class="ui-chip">all of acme</span>
+									</div>
+								</div>
+							</div>
 						</article>
 						<article class="card">
 							<span class="card-icon"><UiIcon name="shield-check" size={18} /></span>
