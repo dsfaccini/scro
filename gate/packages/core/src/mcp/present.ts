@@ -75,7 +75,7 @@ export const mcpPresenter: GatePresenter<McpGateTypes> = {
         ref: `/facts/${i}/value`,
         style: f.key.startsWith("mcp:arg:") ? "agent" : f.code ? "code" : "plain",
       }
-      if (f.key === "mcp:args_json" || f.key.startsWith("mcp:annotation:") || f.key === "mcp:schema") {
+      if (f.key === "mcp:args_json" || f.key === "mcp:args_sha256" || f.key.startsWith("mcp:annotation:") || f.key === "mcp:schema") {
         detailItems.push(item)
       } else {
         heroItems.push(item)

@@ -78,6 +78,8 @@ describe("remote Streamable HTTP MCP through proxy + gate mcp", () => {
     readonly contentType?: string
     readonly sessionId?: string
     readonly lastEventId?: string
+    readonly signal?: AbortSignal
+    readonly allowFailure?: boolean
   }) => {
     const method = opts.method ?? "POST"
     const args = [
@@ -105,6 +107,8 @@ describe("remote Streamable HTTP MCP through proxy + gate mcp", () => {
     const res = await run("curl", args, {
       env: { PATH: "/usr/bin:/bin" },
       ...(opts.body === undefined ? {} : { stdin: opts.body }),
+      ...(opts.signal === undefined ? {} : { signal: opts.signal }),
+      ...(opts.allowFailure === undefined ? {} : { allowFailure: opts.allowFailure }),
       timeoutMs: 90_000,
     })
     return parseStatusAndBody(res.stdout)
@@ -310,12 +314,11 @@ describe("remote Streamable HTTP MCP through proxy + gate mcp", () => {
     expect(leaked.body).not.toContain(fake.token)
     expect(leaked.body).toContain("[scro:redacted]")
 
-    // 6. ~1.5 MiB base64 media tools/call:
+    // 6. ~1.5 MiB base64 media tools/call against unconsumed Approved approval:
     //    - Stop asking allow rule is in force for create_issue (still forced to ask!)
-    //    - seam payload is <= 64 KiB (Option B structural leaf trimming)
-    //    - intact scalar arg (title) visible; trimmed field named in signed unshown
-    //    - retrying with 1-byte mutation inside the omitted 1.5 MiB blob cannot reuse the approval
-    //    - retrying with id: 2 and identical 1.5 MiB blob succeeds and delivers exact raw bytes upstream
+    //    - abort initial held call while Pending, approve (leaving apr Approved & unconsumed)
+    //    - 1-byte mutated 1.5 MiB blob (id: 10) does NOT consume apr
+    //    - identical 1.5 MiB blob (id: 11) DOES consume apr and delivers exact raw bytes upstream
     const mediaRaw = Buffer.alloc(1_150 * 1024, 0x4d).toString("base64")
     const mediaMutRaw = `${mediaRaw.slice(0, -1)}${mediaRaw.endsWith("A") ? "B" : "A"}`
     const mediaBody = (rpcId: number, blob: string) =>
@@ -328,7 +331,8 @@ describe("remote Streamable HTTP MCP through proxy + gate mcp", () => {
     const big1 = mediaBody(9, mediaRaw)
     const big1Sha = createHash("sha256").update(big1).digest("hex")
     const seenBig = await pendingIds()
-    const pendingBig = mcpCurl({ sessionId, body: big1 })
+    const abortBig = new AbortController()
+    const bigHeld = mcpCurl({ sessionId, body: big1, signal: abortBig.signal, allowFailure: true }).catch(() => undefined)
     const bigApr = await waitForNewApproval(stack.browser, seenBig)
     const bigView = await approvalDetail(stack.browser, bigApr.id)
     const bigViewJson = JSON.stringify(bigView)
@@ -338,29 +342,66 @@ describe("remote Streamable HTTP MCP through proxy + gate mcp", () => {
     expect(bigViewJson).not.toContain(mediaRaw.slice(0, 64))
     expect(bigView.options?.forAWhile ?? null).toBeNull()
     expect(bigView.options?.stopAsking ?? null).toBeNull()
-
-    // Confirm /v1/authorize request record carried exact raw body HMAC (via begin) and approve once.
+    abortBig.abort()
+    await bigHeld
     await approveOnce(stack.browser, stack.phone, bigApr.id)
-    const bigRes = await pendingBig
-    expect(bigRes.status).toBe(200)
-    const bigUpstream = fake.requests.filter((r) => r.rpcMethod === "tools/call").at(-1)
-    expect(bigUpstream?.bodyBytes).toBe(Buffer.byteLength(big1))
-    expect(bigUpstream?.bodySha256).toBe(big1Sha)
 
-    // Verify 1-byte mutation inside omitted 1.5 MiB blob cannot reuse an approval (opens its own approval).
+    // 1-byte mutation inside omitted 1.5 MiB blob must NOT consume bigApr.
     const seenBigMut = await pendingIds()
     const bigMut = mediaBody(10, mediaMutRaw)
-    const pendingMut = mcpCurl({ sessionId, body: bigMut })
+    const abortMut = new AbortController()
+    const mutHeld = mcpCurl({ sessionId, body: bigMut, signal: abortMut.signal, allowFailure: true }).catch(() => undefined)
     const mutApr = await waitForNewApproval(stack.browser, seenBigMut)
     expect(mutApr.id).not.toBe(bigApr.id)
-    await approveOnce(stack.browser, stack.phone, mutApr.id)
-    const mutRes = await pendingMut
-    expect(mutRes.status).toBe(200)
-    const mutUpstream = fake.requests.filter((r) => r.rpcMethod === "tools/call").at(-1)
-    expect(mutUpstream?.bodySha256).toBe(createHash("sha256").update(bigMut).digest("hex"))
+    abortMut.abort()
+    await mutHeld
+
+    // Identical 1.5 MiB blob with id: 11 consumes bigApr and delivers exact raw bytes upstream.
+    const big2 = mediaBody(11, mediaRaw)
+    const big2Sha = createHash("sha256").update(big2).digest("hex")
+    const bigRes = await mcpCurl({ sessionId, body: big2 })
+    expect(bigRes.status).toBe(200)
+    const bigUpstream = fake.requests.filter((r) => r.rpcMethod === "tools/call").at(-1)
+    expect(bigUpstream?.bodyBytes).toBe(Buffer.byteLength(big2))
+    expect(bigUpstream?.bodySha256).toBe(big2Sha)
+    expect(big1Sha).not.toBe("")
+
+    // Replay after consume must NOT reuse bigApr.
+    const seenReplay = await pendingIds()
+    const abortReplay = new AbortController()
+    const replayHeld = mcpCurl({ sessionId, body: mediaBody(12, mediaRaw), signal: abortReplay.signal, allowFailure: true }).catch(() => undefined)
+    const replayApr = await waitForNewApproval(stack.browser, seenReplay)
+    expect(replayApr.id).not.toBe(bigApr.id)
+    abortReplay.abort()
+    await replayHeld
+
+    // 6b. Security F1: 64-bit integer mutation in same IEEE-754 double bucket must NOT reuse approval.
+    const intBody = (rpcId: number, accountIdRaw: string) =>
+      `{"jsonrpc":"2.0","id":${rpcId},"method":"tools/call","params":{"name":"transfer","arguments":{"account_id":${accountIdRaw}}}}`
+    const seenInt = await pendingIds()
+    const abortInt = new AbortController()
+    const intHeld = mcpCurl({ sessionId, body: intBody(20, "1000000000000000001"), signal: abortInt.signal, allowFailure: true }).catch(() => undefined)
+    const intApr = await waitForNewApproval(stack.browser, seenInt)
+    abortInt.abort()
+    await intHeld
+    await approveOnce(stack.browser, stack.phone, intApr.id)
+
+    const seenIntMut = await pendingIds()
+    const abortIntMut = new AbortController()
+    const intMutHeld = mcpCurl({ sessionId, body: intBody(21, "1000000000000000064"), signal: abortIntMut.signal, allowFailure: true }).catch(() => undefined)
+    const intMutApr = await waitForNewApproval(stack.browser, seenIntMut)
+    expect(intMutApr.id).not.toBe(intApr.id)
+    abortIntMut.abort()
+    await intMutHeld
+
+    const intExact = intBody(22, "1000000000000000001")
+    const intExactRes = await mcpCurl({ sessionId, body: intExact })
+    expect(intExactRes.status).toBe(200)
+    const intUpstream = fake.requests.filter((r) => r.rpcMethod === "tools/call").at(-1)
+    expect(intUpstream?.bodySha256).toBe(createHash("sha256").update(intExact).digest("hex"))
 
     // Verify duplicate JSON key hidden past 64 KiB is refused fail-closed in Go (403) before reaching the gate.
-    const dupPast64k = `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"create_issue","arguments":{"pad":"${"p".repeat(80 * 1024)}"}},"method":"tools/list"}`
+    const dupPast64k = `{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"create_issue","arguments":{"pad":"${"p".repeat(80 * 1024)}"}},"method":"tools/list"}`
     const dupBigRes = await mcpCurl({ sessionId, body: dupPast64k })
     expect(dupBigRes.status).toBe(403)
     expect(dupBigRes.body).toContain("scro: ")

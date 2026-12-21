@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -91,9 +92,17 @@ func TestPreparePreviewRefusesHostileAndOversizedSkeleton(t *testing.T) {
 			for i := 0; i < MaxTrimmedFields+5; i++ {
 				parts = append(parts, fmt.Sprintf(`"f%d":"%s"`, i, strings.Repeat("q", 300)))
 			}
-			// Keep a ~66 KiB numeric array so trimming 256 string leaves still leaves > 64 KiB.
-			return `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","arguments":{"nums":[` + strings.Repeat("1,", 33<<10) + `1],` + strings.Join(parts, ",") + `}}}`
+			// Keep a ~66 KiB numeric array so trimming 256 string leaves still leaves > 64 KiB (within maxJSONNodes).
+			return `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","arguments":{"nums":[` + strings.Repeat("12345,", 11000) + `1],` + strings.Join(parts, ",") + `}}}`
 		}()},
+		{name: "exceeds maxJSONNodes flat array", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","arguments":{"nums":[` + strings.Repeat("1,", maxJSONNodes+10) + `1]}}}`},
+		{name: "lone high UTF-16 surrogate", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","arguments":{"s":"\uD800"}}}`},
+		{name: "lone low UTF-16 surrogate", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","arguments":{"s":"\uDC00"}}}`},
+		{name: "unknown top-level key", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","extra":true,"params":{"name":"a"}}`},
+		{name: "unknown tools/call params key", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","evil":1}}`},
+		{name: "non-object tools/call arguments", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","arguments":[1,2]}}`},
+		{name: "unknown resources/read params key", body: `{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"docs://a","extra":1}}`},
+		{name: "unknown prompts/get params key", body: `{"jsonrpc":"2.0","id":1,"method":"prompts/get","params":{"name":"p","extra":1}}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -101,5 +110,34 @@ func TestPreparePreviewRefusesHostileAndOversizedSkeleton(t *testing.T) {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
 		})
+	}
+}
+
+func TestEncodedJSONStringLenMatchesWriteJSONString(t *testing.T) {
+	samples := []string{
+		"",
+		"hello",
+		"\"\\\b\f\n\r\t\x00\x1f",
+		"<script>&</script>",
+		"line\u2028sep\u2029end",
+		"emoji \U0001F680 café",
+	}
+	for _, s := range samples {
+		var buf bytes.Buffer
+		writeJSONString(&buf, s)
+		if got, want := encodedJSONStringLen(s), buf.Len(); got != want {
+			t.Fatalf("encodedJSONStringLen(%q) = %d, want %d (%s)", s, got, want, buf.String())
+		}
+	}
+}
+
+func TestPreparePreviewAllowsValidSurrogatePair(t *testing.T) {
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","arguments":{"s":"\uD83D\uDE80"}}}`
+	got, err := PreparePreview([]byte(body), 64<<10)
+	if err != nil {
+		t.Fatalf("valid surrogate pair rejected: %v", err)
+	}
+	if !strings.Contains(string(got.Preview), "🚀") {
+		t.Fatalf("expected decoded rocket emoji in preview, got %s", got.Preview)
 	}
 }

@@ -106,7 +106,17 @@ Content-Type: application/json
   `x-goog-request-params`, `x-goog-user-project`,
   `x-upload-content-length` and `x-upload-content-type`
   (`proxy/internal/gcp` `DeclaredNames`); its `signing` is `null`, and it
-  classifies by host and path. The gate `cloudflare` declares the names of
+  classifies by host and path. The gate `mcp` declares `last-event-id`,
+  `mcp-protocol-version` and `mcp-session-id` (`proxy/internal/mcp`
+  `DeclaredNames`, `proxy/docs/testdata/mcp_headers.json`); `mcp-session-id`
+  is redacted in request records (§5). On `gate: "mcp"` calls, two optional
+  fields are excluded from `request_hash`: `mcp_schema_sha256` (passively
+  observed canonical `inputSchema` SHA-256 from `tools/list` on the same
+  `(credential_id, stamp, toolName)`) and `mcp_trimmed_fields`
+  (`[{ path, bytes, sha256 }]`, sorted RFC 6901 pointers, at most 256, when
+  Go's `mcp.PreparePreview` structurally trimmed oversized string leaves out
+  of a `POST` body over `64 KiB` while keeping `body_sha256` over the exact
+  raw upstream bytes). The gate `cloudflare` declares the names of
   `proxy/docs/testdata/cloudflare_headers.json` (`proxy/internal/cloudflare`
   `DeclaredNames`), which a credential with no gate on `api.cloudflare.com`
   sends too; its `signing` is `null`. One of them,

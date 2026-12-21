@@ -248,11 +248,19 @@ export const mcpPolicyDiff = (before: McpPolicy, after: McpPolicy): McpPolicyDif
   const creds = sampleValues(allRules.flatMap((r) => (r.credential === undefined ? [] : [r.credential])))
   const tools = sampleValues(allRules.flatMap((r) => (r.tool === undefined ? [] : [r.tool])))
   const uris = sampleValues(allRules.flatMap((r) => (r.uri === undefined ? [] : [r.uri])))
+  const prompts = sampleValues(allRules.flatMap((r) => (r.prompt === undefined ? [] : [r.prompt])))
   const agents = sampleValues(allRules.flatMap((r) => (r.when?.agent === undefined ? [] : [r.when.agent])))
   const modes: Array<McpModeChange> = []
 
   for (const action of mcpActionNames) {
-    const targets = action === "mcp.tool_call" ? tools : action === "mcp.resource_read" ? uris : [{ label: "(any)", value: "" }]
+    const targets =
+      action === "mcp.tool_call"
+        ? tools
+        : action === "mcp.resource_read"
+          ? uris
+          : action === "mcp.prompt_get"
+            ? prompts
+            : [{ label: "(any)", value: "" }]
     for (const c of creds) {
       for (const t of targets) {
         for (const a of agents) {
@@ -262,6 +270,7 @@ export const mcpPolicyDiff = (before: McpPolicy, after: McpPolicy): McpPolicyDif
               credential: c.value,
               ...(action === "mcp.tool_call" && t.value !== "" ? { tool: t.value } : {}),
               ...(action === "mcp.resource_read" && t.value !== "" ? { uri: t.value } : {}),
+              ...(action === "mcp.prompt_get" && t.value !== "" ? { prompt: t.value } : {}),
             },
             unresolved: [],
             credential: c.value,
@@ -269,6 +278,7 @@ export const mcpPolicyDiff = (before: McpPolicy, after: McpPolicy): McpPolicyDif
             method: action,
             ...(action === "mcp.tool_call" && t.value !== "" ? { tool: t.value } : {}),
             ...(action === "mcp.resource_read" && t.value !== "" ? { uri: t.value } : {}),
+            ...(action === "mcp.prompt_get" && t.value !== "" ? { prompt: t.value } : {}),
             bodyTruncated: false,
             scalarArgs: [],
             omittedArgs: [],

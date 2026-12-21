@@ -225,8 +225,9 @@ type wireResponse struct {
 // (checkCloudflareDeny), for a call of the gate railway, a deny outside the
 // shape the Railway CLI prints on its route (checkRailwayDeny), for a call of
 // the gate fly, a deny outside the shape flyctl prints on its route
-// (checkFlyDeny), and for a call of the gate hetzner, a deny outside Hetzner
-// Cloud's v1 error envelope (checkHetznerDeny).
+// (checkFlyDeny), for a call of the gate hetzner, a deny outside Hetzner
+// Cloud's v1 error envelope (checkHetznerDeny), and for a call of the gate mcp,
+// a deny outside the JSON-RPC 2.0 shapes (checkMCPDeny).
 func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err error) {
 	if r.Gate == "" {
 		return Decision{}, errors.New("authorize call: no gate")

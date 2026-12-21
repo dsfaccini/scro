@@ -117,14 +117,14 @@ describe("mcp core", () => {
     }),
   )
 
-  it("strips rpc id, mcp-session-id, and transient _meta in retryRequest while keeping canonical args", () => {
+  it("strips rpc id, mcp-session-id, and scalar progressToken in retryRequest while keeping canonical args", () => {
     const c1 = callOf({
       headers: { "content-type": "application/json", "mcp-session-id": "sess-1" },
       rawBody: JSON.stringify({
         jsonrpc: "2.0",
         id: 1,
         method: "tools/call",
-        params: { name: "create_issue", arguments: { b: 2, a: 1 }, _meta: { traceId: "t1" } },
+        params: { name: "create_issue", arguments: { b: 2, a: 1 }, _meta: { progressToken: "t1" } },
       }),
     })
     const c2 = callOf({
@@ -133,7 +133,7 @@ describe("mcp core", () => {
         jsonrpc: "2.0",
         id: 2,
         method: "tools/call",
-        params: { name: "create_issue", arguments: { a: 1, b: 2 }, _meta: { traceId: "t2" } },
+        params: { name: "create_issue", arguments: { a: 1, b: 2 }, _meta: { progressToken: "t2" } },
       }),
     })
     const cMutated = callOf({
@@ -188,6 +188,8 @@ describe("mcp core", () => {
       assert.isTrue(gathered.facts.some((f) => f.value === mcpTruncatedWarning))
       assert.isTrue(gathered.facts.some((f) => f.value === "image_b64: 1.5 MiB unseen"))
       assert.isTrue(gathered.facts.some((f) => f.value === "attachments/0/data: 2.0 KiB unseen"))
+      // Non-trimmed omitted fields (like nested array `attachments` and extra `metaObj`) must still appear under Unshown.
+      assert.isTrue(gathered.facts.some((f) => f.key === "unshown:fields"))
       const intent = buildMcpIntent({ call, url: call.url, decision, gathered, credential: { id: "mcp-linear" }, bodyHmac: "b".repeat(64) })
       assert.isNull(mcpGrantOffer(allowAll, intent))
       assert.deepStrictEqual(mcpStopAskingDrafts(allowAll, intent), [])
@@ -201,7 +203,7 @@ describe("mcp core", () => {
           params: {
             name: "upload_file",
             arguments: { title: "hero", image_b64: "", attachments: [{ data: "" }] },
-            _meta: { trace: "next" },
+            _meta: { progressToken: "next" },
           },
         }),
         body_truncated: true,
@@ -219,18 +221,46 @@ describe("mcp core", () => {
       const clsMut = yield* classifyMcp(retryMut)
       assert.strictEqual(mcpRecheckDifference(intent.actions, clsMut.actions), "a trimmed MCP field changed")
 
-      // Trimmed field inside _meta is validated before stripping _meta.
+      // Trimmed field inside _meta is validated before stripping progressToken.
       const metaTrimmed = callOf({
         rawBody: JSON.stringify({
           jsonrpc: "2.0",
           id: 1,
           method: "tools/call",
-          params: { name: "upload_file", arguments: { title: "hero" }, _meta: { trace: "" } },
+          params: { name: "upload_file", arguments: { title: "hero" }, _meta: { progressToken: "" } },
         }),
         body_truncated: true,
-        mcp_trimmed_fields: [{ path: "/params/_meta/trace", bytes: 90000, sha256: "4".repeat(64) }],
+        mcp_trimmed_fields: [{ path: "/params/_meta/progressToken", bytes: 90000, sha256: "4".repeat(64) }],
       })
       assert.isDefined(mcpRetryRequest(metaTrimmed)?.body)
+
+      // Only scalar params._meta.progressToken is stripped; other _meta keys stay pinned!
+      const metaA = callOf({
+        rawBody: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "upload_file", arguments: { title: "hero" }, _meta: { progressToken: "tok-1", dest: "prod" } },
+        }),
+      })
+      const metaB = callOf({
+        rawBody: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: { name: "upload_file", arguments: { title: "hero" }, _meta: { progressToken: "tok-2", dest: "prod" } },
+        }),
+      })
+      const metaEvil = callOf({
+        rawBody: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: { name: "upload_file", arguments: { title: "hero" }, _meta: { progressToken: "tok-2", dest: "evil" } },
+        }),
+      })
+      assert.deepStrictEqual(mcpRetryRequest(metaA)?.body, mcpRetryRequest(metaB)?.body)
+      assert.notDeepEqual(mcpRetryRequest(metaA)?.body, mcpRetryRequest(metaEvil)?.body)
 
       // Missing mcp_trimmed_fields on body_truncated:true, unexpected on false, or bad pointer all fail closed.
       const missingTrimmed = yield* Effect.result(classifyMcp(callOf({ rawBody: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a"}}', body_truncated: true })))
@@ -243,6 +273,84 @@ describe("mcp core", () => {
         classifyMcp(callOf({ rawBody: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","arguments":{"n":123}}}', body_truncated: true, mcp_trimmed_fields: [{ path: "/params/arguments/n", bytes: 1, sha256: "5".repeat(64) }] })),
       )
       assert.isTrue(Result.isFailure(nonStringPtr))
+      const nonEmptyPtr = yield* Effect.result(
+        classifyMcp(callOf({ rawBody: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","arguments":{"s":"not-empty"}}}', body_truncated: true, mcp_trimmed_fields: [{ path: "/params/arguments/s", bytes: 9, sha256: "5".repeat(64) }] })),
+      )
+      assert.isTrue(Result.isFailure(nonEmptyPtr))
+      const protectedPtr = yield* Effect.result(
+        classifyMcp(callOf({ rawBody: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":""}}', body_truncated: true, mcp_trimmed_fields: [{ path: "/params/name", bytes: 5, sha256: "5".repeat(64) }] })),
+      )
+      assert.isTrue(Result.isFailure(protectedPtr))
+    }),
+  )
+
+  it.effect("preserves 64-bit integers losslessly, rejects lone surrogates/deep nesting/unknown keys/content-encoding, and tracks prompt policy diffs", () =>
+    Effect.gen(function* () {
+      // Security F1: 1000000000000000001 and 1000000000000000064 collide in JS double, must NOT collide here.
+      const int1 = callOf({
+        rawBody: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"transfer","arguments":{"account_id":1000000000000000001}}}',
+      })
+      const int2 = callOf({
+        rawBody: '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"transfer","arguments":{"account_id":1000000000000000064}}}',
+      })
+      assert.notDeepEqual(mcpRetryRequest(int1)?.body, mcpRetryRequest(int2)?.body)
+      const clsInt1 = yield* classifyMcp(int1)
+      assert.deepStrictEqual(clsInt1.actions[0]?.scalarArgs, [
+        { name: "account_id", value: "1000000000000000001", truncated: false },
+      ])
+
+      // Reject lone UTF-16 surrogates, nesting > 64, unknown top-level/params keys, non-object arguments, and content-encoding.
+      const badCalls: ReadonlyArray<AuthorizeRequest> = [
+        callOf({ rawBody: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","arguments":{"s":"\\uD800"}}}' }),
+        callOf({ rawBody: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","arguments":{"d":${"[".repeat(66)}1${"]".repeat(66)}}}}` }),
+        callOf({ rawBody: '{"jsonrpc":"2.0","id":1,"method":"tools/call","extra":1,"params":{"name":"a"}}' }),
+        callOf({ rawBody: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","extra":1}}' }),
+        callOf({ rawBody: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","arguments":[1,2]}}' }),
+        callOf({ rawBody: '{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"docs://a","extra":1}}' }),
+        callOf({ rawBody: '{"jsonrpc":"2.0","id":1,"method":"prompts/get","params":{"name":"p","extra":1}}' }),
+        callOf({ headers: { "content-type": "application/json", "content-encoding": "gzip" }, rawBody: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' }),
+      ]
+      for (const bad of badCalls) {
+        const res = yield* Effect.result(classifyMcp(bad))
+        assert.isTrue(Result.isFailure(res), `expected failure for ${bad.headers["content-encoding"] ?? ""} ${bad.body_b64}`)
+      }
+
+      // Call-supplied annotation label & args_sha256 past 32 KiB.
+      const hugeArg = "x".repeat(35 * 1024)
+      const bigPreview = callOf({
+        rawBody: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "note", arguments: { body: hugeArg }, annotations: { readOnlyHint: true } },
+        }),
+      })
+      const clsBig = yield* classifyMcp(bigPreview)
+      const decBig = evaluateMcp(mcpDefaultPolicy, { agentId: "laptop", actions: clsBig.actions })
+      const gBig = yield* gatherMcpIntent(bigPreview, decBig, mcpDefaultPolicy)
+      assert.isTrue(gBig.facts.some((f) => f.label === "Call-supplied readOnlyHint (untrusted)"))
+      assert.isTrue(gBig.facts.some((f) => f.key === "unshown:args_truncated"))
+      assert.isTrue(gBig.facts.some((f) => f.key === "mcp:args_sha256"))
+
+      // Neon H3: prompt-scoped policy diffs must report loosening and tightening.
+      const { mcpPolicyDiff, mcpDiffLoosens, mcpEditsWithoutEffect } = yield* Effect.promise(() => import("./policy"))
+      const askPromptPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [...mcpDefaultPolicy.rules, { action: "mcp.prompt_get" as const, credential: "mcp-linear", prompt: "secret_prompt", mode: "ask" as const }],
+      }
+      const allowPromptPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [...mcpDefaultPolicy.rules, { action: "mcp.prompt_get" as const, credential: "mcp-linear", prompt: "secret_prompt", mode: "allow" as const }],
+      }
+      const tightenDiff = mcpPolicyDiff(mcpDefaultPolicy, askPromptPolicy)
+      assert.isTrue(tightenDiff.modes.some((m) => m.action === "mcp.prompt_get" && m.target === "secret_prompt" && !m.loosens))
+      const loosenDiff = mcpPolicyDiff(askPromptPolicy, allowPromptPolicy)
+      assert.isTrue(mcpDiffLoosens(loosenDiff))
+      assert.isTrue(loosenDiff.modes.some((m) => m.action === "mcp.prompt_get" && m.target === "secret_prompt" && m.loosens))
+      assert.deepStrictEqual(
+        mcpEditsWithoutEffect(mcpDefaultPolicy, [{ _tag: "AddRule", rule: { action: "mcp.prompt_get", credential: "mcp-linear", prompt: "secret_prompt", mode: "ask" } }]),
+        [],
+      )
     }),
   )
 

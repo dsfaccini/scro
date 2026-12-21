@@ -3,7 +3,9 @@
  * for the MCP gate (`mcp`).
  */
 import { Effect, Schema } from "effect"
+import { Hex } from "effect/encoding"
 import { type AuthorizeRequest, McpTrimmedFields, Sha256Hex } from "../authorize-request"
+import { sha256, utf8 } from "../digest"
 import type { GatheredIntent } from "../gate-module"
 import { type IntentFact, intentActionSchema, intentSchemas, intentVersion, parseIntentWith } from "../intent-schema"
 import type { Mode } from "../mode"
@@ -44,7 +46,7 @@ export const gatherMcpIntent = (
   decision: McpDecision,
   policy: McpPolicy,
 ): Effect.Effect<GatheredIntent> =>
-  Effect.sync((): GatheredIntent => {
+  Effect.gen(function* () {
     const first = decision.actions.find((d) => d.mode === "ask")?.action ?? decision.actions[0]?.action
     if (first === undefined) return { facts: [], agentText: [], unreviewable: [] }
 
@@ -90,27 +92,52 @@ export const gatherMcpIntent = (
       })
     }
 
+    if (first.unexpectedMetaKeys !== undefined && first.unexpectedMetaKeys.length > 0) {
+      facts.push(fact("unshown:meta", "Unshown", `Additional _meta fields: ${first.unexpectedMetaKeys.join(", ")}`))
+    }
+
     for (const arg of first.scalarArgs) {
       const value = arg.truncated ? `${arg.value}…` : arg.value
       facts.push(fact(`mcp:arg:${arg.name}`, arg.name, value, true))
     }
 
-    if (first.omittedArgs.length > 0 && !isTrimmed) {
-      facts.push(fact("unshown:fields", "Unshown", `Omitted or truncated fields: ${first.omittedArgs.join(", ")}`))
+    if (first.omittedArgs.length > 0) {
+      const trimmedTopLevelKeys = new Set(
+        trimmedFields
+          .filter((tf) => tf.path.startsWith("/params/arguments/"))
+          .map((tf) => tf.path.slice("/params/arguments/".length))
+          .filter((rest) => !rest.includes("/"))
+          .map((seg) => seg.replaceAll("~1", "/").replaceAll("~0", "~")),
+      )
+      const nonTrimmedOmitted = first.omittedArgs.filter((k) => !trimmedTopLevelKeys.has(k))
+      if (nonTrimmedOmitted.length > 0) {
+        facts.push(fact("unshown:fields", "Unshown", `Omitted or truncated fields: ${nonTrimmedOmitted.join(", ")}`))
+      }
     }
 
+    let argsPreviewTruncated = first.rawArgsTruncated === true
     if (first.rawArgsPreview !== undefined) {
       const currentSize = JSON.stringify(facts).length
       const budget = Math.max(0, maxIntentFactsBytes - currentSize)
       if (budget > 64) {
-        const sliced = first.rawArgsPreview.slice(0, budget)
+        const chars = [...first.rawArgsPreview]
+        const sliced = chars.length > budget ? chars.slice(0, budget).join("") : first.rawArgsPreview
+        if (chars.length > budget) argsPreviewTruncated = true
         facts.push(fact("mcp:args_json", "Arguments (folded)", sliced, true))
+      } else {
+        argsPreviewTruncated = true
       }
+    }
+
+    if (argsPreviewTruncated && first.rawArgsCanonical !== undefined) {
+      const digest = Hex.encode(yield* sha256(utf8(first.rawArgsCanonical)))
+      facts.push(fact("unshown:args_truncated", "Unshown", "Arguments preview exceeds 32 KiB; review full SHA-256 in Details"))
+      facts.push(fact("mcp:args_sha256", "Arguments SHA-256", digest, true))
     }
 
     if (first.untrustedAnnotations !== undefined) {
       for (const ann of first.untrustedAnnotations) {
-        facts.push(fact(`mcp:annotation:${ann.key}`, `Server-reported ${ann.key} (untrusted)`, ann.value))
+        facts.push(fact(`mcp:annotation:${ann.key}`, `Call-supplied ${ann.key} (untrusted)`, ann.value))
       }
     }
 

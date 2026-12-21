@@ -952,12 +952,13 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	ctx = s.watch.start(ctx)
 	requestID := newRequestID()
 	hetznerCreate := s.hetzner && effectiveGate != "" && req.Method == http.MethodPost && u.Path == "/v1/servers"
+	var (
+		bodyPreview      []byte
+		mcpTrimmedFields []mcp.TrimmedField
+		mcpSchemaSHA256  string
+		mcpObserve       bool
+	)
 	if effectiveGate != "" {
-		var (
-			bodyPreview      []byte
-			mcpTrimmedFields []mcp.TrimmedField
-			mcpSchemaSHA256  string
-		)
 		if effectiveGate == mcp.Gate {
 			var toolName string
 			if req.Method == http.MethodPost && len(body) > gate.BodyPreviewLimit {
@@ -973,8 +974,12 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 					mcpTrimmedFields = prep.Trimmed
 				}
 				toolName = prep.ToolName
-			} else {
+				mcpObserve = prep.Method == "tools/list"
+			} else if req.Method == http.MethodPost {
 				toolName, _ = mcp.ExtractToolCallName(body)
+				mcpObserve = mcp.IsToolsListRequest(body)
+			} else if req.Method == http.MethodGet {
+				mcpObserve = true
 			}
 			if len(candidates) == 1 && toolName != "" {
 				mcpSchemaSHA256 = p.mcpSchemas.Lookup(cred.ID, cred.Stamp(), toolName)
@@ -1188,7 +1193,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		writeRefusal(bw, req, refGitHubTokenPermission, msg, s)
 		return false
 	}
-	if effectiveGate == mcp.Gate && resp.StatusCode == http.StatusOK && len(candidates) == 1 {
+	if effectiveGate == mcp.Gate && mcpObserve && resp.StatusCode == http.StatusOK && len(candidates) == 1 {
 		resp.Body = mcp.NewObserver(resp.Body, p.mcpSchemas, cred.ID, cred.Stamp(), resp.Header.Get("Content-Type"))
 	}
 	p.logRequest(l, "allow", resp.StatusCode, "")

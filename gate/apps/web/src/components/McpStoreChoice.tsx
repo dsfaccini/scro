@@ -138,7 +138,14 @@ export function McpStoreChoice({ credentialId }: { readonly credentialId: string
           </p>
         </Banner>
       )}
-      {reviewing !== null && reviewing.review.added > 0 && (
+      {reviewing !== null && reviewing.review.added > 0 && reviewing.review.review.lines.length === 0 && !reviewing.review.review.tooLarge && (
+        <Banner tone="success">
+          <p role="status">
+            Nothing to sign: every tool call on <code translate="no">{credentialId}</code> gets this answer already.
+          </p>
+        </Banner>
+      )}
+      {reviewing !== null && reviewing.review.added > 0 && (reviewing.review.review.lines.length > 0 || reviewing.review.review.tooLarge) && (
         <Card title={<>On <code translate="no">{credentialId}</code></>}>
           <ChangesAndSign
             lines={gateChangeLines(reviewing.review.review)}
