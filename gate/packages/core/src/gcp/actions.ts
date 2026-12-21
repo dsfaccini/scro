@@ -48,6 +48,7 @@ export type GcpConditionKey = (typeof gcpConditionKeys)[number]
 export type GcpActionMeta = ActionMeta<GcpConditionKey>
 
 const hour20: GrantLimit = { minutes: 60, uses: 20 }
+const hours8_50k: GrantLimit = { minutes: 480, uses: 50_000 }
 
 const meta = (description: string, defaultMode: Mode, grantCap: GrantCap = "none"): GcpActionMeta => ({
   description,
@@ -78,8 +79,8 @@ export const gcpActions: Readonly<Record<GcpActionName, GcpActionMeta>> = {
   ),
   "vertex.invoke": allow(
     "Run inference on a Vertex AI model or endpoint",
-    hour20,
-    "Vertex AI inference runs per request without modifying resources, so grants stay capped at 1 h and 20 uses.",
+    hours8_50k,
+    "Vertex AI inference runs per request without modifying resources, so grants stay capped at 8 h and 50,000 uses.",
   ),
   "vertex.data_read": ask(
     "Read the data a Vertex AI store holds: a RAG corpus or Vertex AI Search data store a model call retrieves from, memories, examples, feature values or index datapoints",

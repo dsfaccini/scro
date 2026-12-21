@@ -151,12 +151,16 @@ describe("allow-by-default grant caps across all gates", () => {
         if (choice._tag === "Refused") return assert.fail(choice.message)
         const intent = buildAwsIntent({ call, url: classified.url, decision, gathered, credential: choice.credential, bodyHmac: "0".repeat(64) })
 
+        const isBedrock = name === "bedrock-runtime Converse"
+        const expectedCap = isBedrock ? { minutes: 480, uses: 50_000 } : { minutes: 60, uses: 50 }
+        const expectedDurations = isBedrock ? [240, 15, 60, 480] : [60, 15]
+
         const offer = awsGrantOffer(tightened, intent)
         assert.isNotNull(offer, `${name} should offer timed grants`)
-        assert.deepStrictEqual(offer?.cap, { minutes: 60, uses: 50 }, name)
+        assert.deepStrictEqual(offer?.cap, expectedCap, name)
         assert.deepStrictEqual(
           offer?.choices.map((c) => c.width),
-          name === "bedrock-runtime Converse"
+          isBedrock
             ? ["exact", "exactAnyOp", "exactAnyRegion", "baseModel", "baseModelAnyRegion", "anyModel", "anyModelAnyRegion"]
             : ["exact"],
           name,
@@ -164,13 +168,13 @@ describe("allow-by-default grant caps across all gates", () => {
 
         const options = awsApprovalPages.options?.(tightened, intent) ?? null
         assert.isNotNull(options?.forAWhile, `${name} approval options should include forAWhile (not forced to Once only)`)
-        assert.deepStrictEqual(options?.forAWhile?.durations, [60, 15], name)
-        assert.strictEqual(options?.forAWhile?.uses, 50, name)
+        assert.deepStrictEqual(options?.forAWhile?.durations, expectedDurations, name)
+        assert.strictEqual(options?.forAWhile?.uses, expectedCap.uses, name)
 
         const action = decision.actions[0]?.action
         assert.isDefined(action)
         if (action !== undefined) {
-          assert.isTrue(Result.isSuccess(awsGrantScopeFor(tightened, { agentId: "laptop", action, width: "exact", limit: { minutes: 60, uses: 50 } })), name)
+          assert.isTrue(Result.isSuccess(awsGrantScopeFor(tightened, { agentId: "laptop", action, width: "exact", limit: expectedCap })), name)
         }
       }
     }),
@@ -206,7 +210,7 @@ describe("allow-by-default grant caps across all gates", () => {
           assert.isNull(offer, "assets.upload must stay Once only (returns upload token)")
         } else {
           assert.isNotNull(offer, `${actionName} should offer timed grants`)
-          assert.deepStrictEqual(offer?.cap, { minutes: 60, uses: 100 }, actionName)
+          assert.deepStrictEqual(offer?.cap, actionName === "ai.invoke" ? { minutes: 480, uses: 50_000 } : { minutes: 60, uses: 100 }, actionName)
         }
       }
     }),
@@ -225,9 +229,9 @@ describe("allow-by-default grant caps across all gates", () => {
     )
     const action = classified.actions[0]
     assert.strictEqual(action?.action, "vertex.invoke")
-    assert.deepStrictEqual(gcpGrantCapFor(gcpDefaultPolicy, "vertex.invoke"), { minutes: 60, uses: 20 })
+    assert.deepStrictEqual(gcpGrantCapFor(gcpDefaultPolicy, "vertex.invoke"), { minutes: 480, uses: 50_000 })
     if (action !== undefined) {
-      assert.isTrue(Result.isSuccess(gcpGrantScopeFor(gcpDefaultPolicy, { agentId: "laptop", action, limit: { minutes: 60, uses: 20 } })))
+      assert.isTrue(Result.isSuccess(gcpGrantScopeFor(gcpDefaultPolicy, { agentId: "laptop", action, limit: { minutes: 480, uses: 50_000 } })))
     }
   })
 

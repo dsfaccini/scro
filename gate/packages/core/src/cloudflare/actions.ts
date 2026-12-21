@@ -79,6 +79,7 @@ const quarter5 = limit(15, 5)
 const hour5 = limit(60, 5)
 const hour20 = limit(60, 20)
 const hour100 = limit(60, 100)
+const hours8_50k = limit(480, 50_000)
 
 const meta = (description: string, defaultMode: Mode, grantCap: GrantCap = "none", conditions: ReadonlyArray<CloudflareConditionKey> = []): CloudflareActionMeta => ({
   description,
@@ -122,8 +123,8 @@ export const cloudflareActions: Readonly<Record<CloudflareActionName, Cloudflare
   ),
   "ai.invoke": allow(
     "Run Workers AI inference or Browser Rendering",
-    hour100,
-    "Workers AI and Browser Rendering calls run per request without modifying resources, so grants stay capped at 1 h and 100 uses.",
+    hours8_50k,
+    "Workers AI and Browser Rendering calls run per request without modifying resources, so grants stay capped at 8 h and 50,000 uses.",
   ),
   // Returns a session upload token credential, so tightening to ask keeps every request individually approved.
   "assets.upload": allow("Start an asset upload session, which answers an upload token for content-addressed assets", "none"),

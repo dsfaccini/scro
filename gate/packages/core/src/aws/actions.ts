@@ -74,16 +74,19 @@ export type AwsActionMeta = ActionMeta<AwsConditionKey>
 const min15_10: GrantLimit = { minutes: 15, uses: 10 }
 const hour20: GrantLimit = { minutes: 60, uses: 20 }
 const hour50: GrantLimit = { minutes: 60, uses: 50 }
+const hour2000: GrantLimit = { minutes: 60, uses: 2_000 }
+const hours4_10k: GrantLimit = { minutes: 240, uses: 10_000 }
+const hours8_50k: GrantLimit = { minutes: 480, uses: 50_000 }
 
-/** Explicit per-width grant caps for `bedrock.invoke` (all <= base `hour50`, strictly tighter when widened). */
+/** Explicit per-width grant caps for `bedrock.invoke` (all <= base `hours8_50k`, strictly tighter when widened). */
 export const bedrockInvokeWidthCaps = {
-  exact: hour50,
-  exactAnyOp: hour50,
-  baseModel: hour50,
-  exactAnyRegion: hour20,
-  baseModelAnyRegion: hour20,
-  anyModel: hour20,
-  anyModelAnyRegion: min15_10,
+  exact: hours8_50k,
+  exactAnyOp: hours8_50k,
+  baseModel: hours8_50k,
+  exactAnyRegion: hours4_10k,
+  baseModelAnyRegion: hours4_10k,
+  anyModel: hours4_10k,
+  anyModelAnyRegion: hour2000,
 } as const satisfies Readonly<Record<string, GrantLimit>>
 
 /** Explicit per-width grant caps for `bedrock.async_invoke` (all <= base `hour20`, strictly tighter when widened). */
@@ -161,8 +164,8 @@ export const awsActions: Readonly<Record<AwsActionName, AwsActionMeta>> = {
   "bedrock.invoke": {
     ...allow(
       "Run inference on a Bedrock model",
-      hour50,
-      "Synchronous Bedrock inference runs per request without modifying resources, so grants stay capped at 1 h and 50 uses (tighter when widened across models or regions).",
+      hours8_50k,
+      "Synchronous Bedrock inference runs per request without modifying resources, so grants stay capped at 8 h and 50,000 uses (tighter when widened across models or regions).",
     ),
     widthCaps: bedrockInvokeWidthCaps,
   },

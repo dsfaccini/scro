@@ -271,13 +271,13 @@ describe("7 Bedrock widths, signed sentences & target retention (Q1, C1, C3)", (
 
   it("pins explicit widthCaps for all 7 bedrock.invoke and all 7 bedrock.async_invoke widths (<= base grantCap)", () => {
     assert.deepStrictEqual(bedrockInvokeWidthCaps, {
-      exact: { minutes: 60, uses: 50 },
-      exactAnyOp: { minutes: 60, uses: 50 },
-      baseModel: { minutes: 60, uses: 50 },
-      exactAnyRegion: { minutes: 60, uses: 20 },
-      baseModelAnyRegion: { minutes: 60, uses: 20 },
-      anyModel: { minutes: 60, uses: 20 },
-      anyModelAnyRegion: { minutes: 15, uses: 10 },
+      exact: { minutes: 480, uses: 50_000 },
+      exactAnyOp: { minutes: 480, uses: 50_000 },
+      baseModel: { minutes: 480, uses: 50_000 },
+      exactAnyRegion: { minutes: 240, uses: 10_000 },
+      baseModelAnyRegion: { minutes: 240, uses: 10_000 },
+      anyModel: { minutes: 240, uses: 10_000 },
+      anyModelAnyRegion: { minutes: 60, uses: 2_000 },
     })
     assert.deepStrictEqual(bedrockAsyncInvokeWidthCaps, {
       exact: { minutes: 60, uses: 20 },
@@ -305,14 +305,16 @@ describe("7 Bedrock widths, signed sentences & target retention (Q1, C1, C3)", (
     }
 
     // Tightening override clamps exact & narrower widths without loosening anyModelAnyRegion.
-    const tighter: AwsPolicy = { ...basePolicy, grantCaps: [{ action: "bedrock.invoke", cap: { minutes: 60, uses: 30 } }] }
-    assert.deepStrictEqual(awsGrantCapFor(tighter, "bedrock.invoke", "exact"), { minutes: 60, uses: 30 })
-    assert.deepStrictEqual(awsGrantCapFor(tighter, "bedrock.invoke", "anyModelAnyRegion"), { minutes: 15, uses: 10 })
+    const tighter: AwsPolicy = { ...basePolicy, grantCaps: [{ action: "bedrock.invoke", cap: { minutes: 240, uses: 5_000 } }] }
+    assert.deepStrictEqual(awsGrantCapFor(tighter, "bedrock.invoke", "exact"), { minutes: 240, uses: 5_000 })
+    assert.deepStrictEqual(awsGrantCapFor(tighter, "bedrock.invoke", "anyModel"), { minutes: 240, uses: 5_000 })
+    assert.deepStrictEqual(awsGrantCapFor(tighter, "bedrock.invoke", "anyModelAnyRegion"), { minutes: 60, uses: 2_000 })
 
     // Raising base cap override never silently raises a widened width's built-in cap.
-    const raised: AwsPolicy = { ...basePolicy, grantCaps: [{ action: "bedrock.invoke", cap: { minutes: 240, uses: 100 } }] }
-    assert.deepStrictEqual(awsGrantCapFor(raised, "bedrock.invoke", "anyModelAnyRegion"), { minutes: 15, uses: 10 })
-    assert.deepStrictEqual(awsGrantCapFor(raised, "bedrock.invoke", "anyModel"), { minutes: 60, uses: 20 })
+    const raised: AwsPolicy = { ...basePolicy, grantCaps: [{ action: "bedrock.invoke", cap: { minutes: 1440, uses: 100_000 } }] }
+    assert.deepStrictEqual(awsGrantCapFor(raised, "bedrock.invoke", "anyModelAnyRegion"), { minutes: 60, uses: 2_000 })
+    assert.deepStrictEqual(awsGrantCapFor(raised, "bedrock.invoke", "anyModel"), { minutes: 240, uses: 10_000 })
+    assert.deepStrictEqual(awsGrantCapFor(raised, "bedrock.invoke", "exact"), { minutes: 480, uses: 50_000 })
   })
 
   it("evaluates covering, containment, and fail-closed absent matchers (C1, C2)", () => {
