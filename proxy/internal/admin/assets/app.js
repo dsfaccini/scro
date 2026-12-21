@@ -12168,56 +12168,140 @@ function fetchLine(a) {
   return `${host}${what} by ${a.gate} with ${a.credential_id}`;
 }
 
-function renderAudit(records) {
-  const names = new Map(status.passkeys.map((p) => [p.credential_id, p.name]));
-  const item = (r, detail, unchecked) => h("li", null,
+let auditRecords = [];
+let auditNextBefore = null;
+let auditView = null;
+let auditLoadingMore = false;
+let auditGeneration = 0;
+
+function auditRecordKey(r) {
+  return `${r && r.prev ? r.prev : ""}\0${r && r.time ? r.time : ""}\0${r && r.kind ? r.kind : ""}`;
+}
+
+function auditRow(r, names) {
+  const item = (rec, detail, unchecked) => h("li", null,
     h("p", { class: "audit-head" },
-      h("span", { class: "audit-what" }, AUDIT_LABELS[r.kind] || r.kind),
-      h("time", { class: "meta", datetime: r.time }, fmtTime(r.time))),
+      h("span", { class: "audit-what" }, AUDIT_LABELS[rec.kind] || rec.kind),
+      h("time", { class: "meta", datetime: rec.time }, fmtTime(rec.time))),
     h("p", { class: "meta", translate: "no" }, detail),
     unchecked);
-  fill($("audit-list"), ...(records.length ? records.slice().reverse().map((r) => {
-    if ((r.kind === "fetch.get" || r.kind === "fetch.call") && r.action) return item(r, fetchLine(r.action));
-    const who = r.kind === "token.bind" || r.kind === "jwt_trust.exchange" ? "the proxy process" : r.kind === "token.release_credentials" ? `machine ${r.action.agent_addr}` : r.passkey_id ? names.get(r.passkey_id) || `removed passkey ${r.passkey_id.slice(0, 12)}…` : "no passkey";
-    const detail = [];
-    if (r.duration_s) detail.push(fmtDuration(r.duration_s));
-    if (r.action && r.action.id) detail.push(r.action.id);
-    if (r.kind === "jwt_trust.exchange" && r.action) {
-      detail.push(r.action.trust_id, r.action.instance_id, r.action.result || "ok");
-    }
-    if (r.kind === "credential.put_many") detail.push(`${count(r.action.credentials.length, "credential")}: ${r.action.credentials.map((c) => c.id).join(", ")}`);
-    if (r.kind === "token.set_credentials") detail.push(`now ${r.action.credentials.join(", ") || "none"}`);
-    if (r.kind === "credential.set_folder") detail.push(`${r.action.ids.join(", ")} ${r.action.folder ? `to ${r.action.folder}` : "out of every folder"}`);
-    if (r.kind === "token.set_label" || r.kind === "credential.set_label") detail.push(r.action.label ? `label ${r.action.label}` : "label cleared");
-    if (r.kind === "credential.put" && r.action.replaces) detail.push("replaced");
-    if (r.kind === "credential.set_rules") detail.push(`now ${count(r.action.allow.length, "allow rule")}${r.action.ask && r.action.ask.length ? `, ${count(r.action.ask.length, "ask rule")}` : ""}, ${count(r.action.deny.length, "deny rule")}, ${count(r.action.inject.length, "injection")}`);
-    if (r.kind === "credential.set_env") detail.push(`now ${r.action.env.join(", ") || "none"}`);
-    if (r.kind === "credential.set_tokens") {
-      const who = (ts) => ts.map(({ id }) => {
-        const tok = tokens.find((t) => t.id === id);
-        if (!tok) return `token ${id}`;
-        return tokens.some((t) => t.id !== id && t.agent_id === tok.agent_id) ? `${tok.agent_id} token ${id}` : tok.agent_id;
-      }).join(", ");
-      if (r.action.add) detail.push(`given to ${who(r.action.add)}`);
-      if (r.action.remove) detail.push(`taken from ${who(r.action.remove)}`);
-    }
-    if (r.kind === "token.set_cidrs") detail.push(r.action.bind_first_use ? "binds again at its next use" : `now ${r.action.source_cidrs.join(", ")}`);
-    if (r.kind === "token.bind") detail.push(`to ${r.action.source_cidrs.join(", ")}`);
-    if (r.kind === "token.release_credentials") detail.push(`released ${r.action.credentials.join(", ")}`);
-    if (r.kind === "token.replace") detail.push(`revokes ${r.action.revokes}`);
-    if (r.action && r.action.agent_id) detail.push(r.action.agent_id);
-    if ((r.kind === "block.start" || r.kind === "block.lift") && r.action.instance_id) detail.push(r.action.instance_id);
-    // A started add has not added its passkey: its name is text scro did not check (changeWhat).
-    const startedAdd = r.kind === "security.start" && r.action && r.action.name;
-    if (r.action && r.action.name && !startedAdd) detail.push(r.action.name);
-    if (r.kind === "passkey.remove") detail.push(names.get(r.action.credential_id) || `passkey ${r.action.credential_id.slice(0, 12)}…`);
-    return item(r, [`by ${who}`, ...detail].join(" · "), startedAdd ? uncheckedText(rm.reveal(r.action.name), "Name scro did not check") : null);
-  }) : [h("li", { class: "empty" }, h("p", null, "No records in this view."))]));
+  if ((r.kind === "fetch.get" || r.kind === "fetch.call") && r.action) return item(r, fetchLine(r.action));
+  const who = r.kind === "token.bind" || r.kind === "jwt_trust.exchange" ? "the proxy process" : r.kind === "token.release_credentials" ? `machine ${r.action.agent_addr}` : r.passkey_id ? names.get(r.passkey_id) || `removed passkey ${r.passkey_id.slice(0, 12)}…` : "no passkey";
+  const detail = [];
+  if (r.duration_s) detail.push(fmtDuration(r.duration_s));
+  if (r.action && r.action.id) detail.push(r.action.id);
+  if (r.kind === "jwt_trust.exchange" && r.action) {
+    detail.push(r.action.trust_id, r.action.instance_id, r.action.result || "ok");
+  }
+  if (r.kind === "credential.put_many") detail.push(`${count(r.action.credentials.length, "credential")}: ${r.action.credentials.map((c) => c.id).join(", ")}`);
+  if (r.kind === "token.set_credentials") detail.push(`now ${r.action.credentials.join(", ") || "none"}`);
+  if (r.kind === "credential.set_folder") detail.push(`${r.action.ids.join(", ")} ${r.action.folder ? `to ${r.action.folder}` : "out of every folder"}`);
+  if (r.kind === "token.set_label" || r.kind === "credential.set_label") detail.push(r.action.label ? `label ${r.action.label}` : "label cleared");
+  if (r.kind === "credential.put" && r.action.replaces) detail.push("replaced");
+  if (r.kind === "credential.set_rules") detail.push(`now ${count(r.action.allow.length, "allow rule")}${r.action.ask && r.action.ask.length ? `, ${count(r.action.ask.length, "ask rule")}` : ""}, ${count(r.action.deny.length, "deny rule")}, ${count(r.action.inject.length, "injection")}`);
+  if (r.kind === "credential.set_env") detail.push(`now ${r.action.env.join(", ") || "none"}`);
+  if (r.kind === "credential.set_tokens") {
+    const tokenNames = (ts) => ts.map(({ id }) => {
+      const tok = tokens.find((t) => t.id === id);
+      if (!tok) return `token ${id}`;
+      return tokens.some((t) => t.id !== id && t.agent_id === tok.agent_id) ? `${tok.agent_id} token ${id}` : tok.agent_id;
+    }).join(", ");
+    if (r.action.add) detail.push(`given to ${tokenNames(r.action.add)}`);
+    if (r.action.remove) detail.push(`taken from ${tokenNames(r.action.remove)}`);
+  }
+  if (r.kind === "token.set_cidrs") detail.push(r.action.bind_first_use ? "binds again at its next use" : `now ${r.action.source_cidrs.join(", ")}`);
+  if (r.kind === "token.bind") detail.push(`to ${r.action.source_cidrs.join(", ")}`);
+  if (r.kind === "token.release_credentials") detail.push(`released ${r.action.credentials.join(", ")}`);
+  if (r.kind === "token.replace") detail.push(`revokes ${r.action.revokes}`);
+  if (r.action && r.action.agent_id) detail.push(r.action.agent_id);
+  if ((r.kind === "block.start" || r.kind === "block.lift") && r.action.instance_id) detail.push(r.action.instance_id);
+  // A started add has not added its passkey: its name is text scro did not check (changeWhat).
+  const startedAdd = r.kind === "security.start" && r.action && r.action.name;
+  if (r.action && r.action.name && !startedAdd) detail.push(r.action.name);
+  if (r.kind === "passkey.remove") detail.push(names.get(r.action.credential_id) || `passkey ${r.action.credential_id.slice(0, 12)}…`);
+  return item(r, [`by ${who}`, ...detail].join(" · "), startedAdd ? uncheckedText(rm.reveal(r.action.name), "Name scro did not check") : null);
+}
+
+function renderAuditFooter() {
+  const footer = $("audit-footer");
+  const statusEl = $("audit-status");
+  const more = $("audit-more");
+  const viewSelect = $("audit-view");
+  if (!footer || !statusEl || !more) return;
+  if (viewSelect) viewSelect.disabled = auditLoadingMore;
+  if (!auditRecords.length) {
+    footer.hidden = true;
+    statusEl.textContent = "";
+    more.hidden = true;
+    more.disabled = false;
+    more.textContent = "Show older";
+    return;
+  }
+  footer.hidden = false;
+  const hasMore = auditNextBefore !== null;
+  statusEl.textContent = hasMore ? `Showing ${auditRecords.length}` : `Showing ${auditRecords.length} · End of audit log`;
+  const moveFocus = !hasMore && document.activeElement === more;
+  more.hidden = !hasMore;
+  more.disabled = auditLoadingMore;
+  more.textContent = auditLoadingMore ? "Loading…" : "Show older";
+  if (moveFocus) statusEl.focus({ preventScroll: true });
+}
+
+function renderAudit(records) {
+  const names = new Map(status.passkeys.map((p) => [p.credential_id, p.name]));
+  fill($("audit-list"), ...(records.length ? records.slice().reverse().map((r) => auditRow(r, names)) : [h("li", { class: "empty" }, h("p", null, "No records in this view."))]));
+  renderAuditFooter();
 }
 
 async function refreshAudit() {
-  const read = await readList(`/v1/audit?limit=50&fetch=${$("audit-view").value}`);
-  if (read) renderAudit(read.records);
+  const view = $("audit-view").value;
+  const gen = ++auditGeneration;
+  auditLoadingMore = false;
+  const read = await readList(`/v1/audit?limit=50&fetch=${view}`);
+  if (gen !== auditGeneration || view !== $("audit-view").value) return;
+  if (!read) return;
+  auditView = view;
+  auditRecords = Array.isArray(read.records) ? read.records.slice() : [];
+  auditNextBefore = Number.isInteger(read.next_before) && read.next_before > 0 ? read.next_before : null;
+  renderAudit(auditRecords);
+}
+
+async function loadOlderAudit() {
+  if (auditLoadingMore || auditNextBefore === null) return;
+  if (auditView !== null && auditView !== $("audit-view").value) return;
+  const view = auditView ?? $("audit-view").value;
+  const before = auditNextBefore;
+  const gen = auditGeneration;
+  auditLoadingMore = true;
+  renderAuditFooter();
+  try {
+    const read = await readList(`/v1/audit?limit=50&fetch=${view}&before=${before}`);
+    if (gen !== auditGeneration || view !== $("audit-view").value) return;
+    if (!read) return;
+    const seen = new Set(auditRecords.map(auditRecordKey));
+    const incoming = Array.isArray(read.records) ? read.records : [];
+    const older = incoming.filter((r) => {
+      const k = auditRecordKey(r);
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    const next = Number.isInteger(read.next_before) && read.next_before > 0 && read.next_before < before ? read.next_before : null;
+    if (older.length) {
+      auditRecords = older.concat(auditRecords);
+      const names = new Map(status.passkeys.map((p) => [p.credential_id, p.name]));
+      const list = $("audit-list");
+      const hadEmpty = Boolean(list.querySelector("li.empty"));
+      if (hadEmpty) renderAudit(auditRecords);
+      else list.append(...older.slice().reverse().map((r) => auditRow(r, names)));
+    }
+    auditNextBefore = next;
+  } finally {
+    if (gen === auditGeneration) {
+      auditLoadingMore = false;
+      renderAuditFooter();
+    }
+  }
 }
 
 // canRead: whether this browser's read cookie lets it list the vault, null
@@ -14486,6 +14570,7 @@ function init() {
   $("passkey-form").addEventListener("submit", run(addPasskey));
   $("passkey-form").addEventListener("change", renderPasskeyTaps);
   $("audit-refresh").addEventListener("click", run(refreshAudit));
+  $("audit-more").addEventListener("click", run(loadOlderAudit, { refreshAfter: false }));
   $("read-button").addEventListener("click", run(readVault, { refreshAfter: false }));
   $("audit-view").addEventListener("change", run(refreshAudit));
   for (const nav of document.querySelectorAll("#nav, .subtabs")) nav.addEventListener("click", (e) => {

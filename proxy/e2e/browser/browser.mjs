@@ -5322,6 +5322,71 @@ checks.addChange.audit = await page.evaluate(() => {
 });
 await capture("audit-started-add");
 await page.unroute(auditRoute);
+// Pagination: Show older appends older pages without duplicating records, stops at End of audit log, resets on view change, and fits 320px/390px light/dark.
+{
+  const auditCalls = [];
+  const mkRec = (idx, kind, prev) => ({ kind, prev, time: hoursFromNow(-(idx + 1)), passkey_id: state.passkey.id, action: { kind } });
+  const r2 = mkRec(2, "vault.unlock", "p2");
+  const r1 = mkRec(1, "vault.lock", "p1");
+  const r0 = mkRec(0, "vault.setup", "");
+  await page.route(auditRoute, (route) => {
+    const url = new URL(route.request().url());
+    auditCalls.push(url.search);
+    const fetchMode = url.searchParams.get("fetch");
+    const before = url.searchParams.get("before");
+    if (fetchMode === "only") {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          records: [{ kind: "fetch.get", prev: "pf", time: hoursFromNow(-4), action: { kind: "fetch.get", gate: "github", credential_id: "github-octo", host: "api.github.com:443", path: "/repos/o/r" } }],
+          next_before: null,
+        }),
+      });
+    }
+    if (!before) {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ records: [r1, r2], next_before: 1 }) });
+    }
+    // Include r1 again to verify client-side deduplication.
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ records: [r0, r1], next_before: null }) });
+  });
+  await page.click("#audit-refresh");
+  await page.waitForFunction(() => !document.body.classList.contains("busy") && document.getElementById("audit-more")?.hidden === false, null, { timeout: 15000 });
+  const beforeMore = await page.evaluate(() => ({
+    status: document.getElementById("audit-status").textContent,
+    items: [...document.querySelectorAll("#audit-list .audit-what")].map((el) => el.textContent),
+  }));
+  const prevVP = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  const moreBoxPhone = await page.evaluate(() => {
+    const b = document.getElementById("audit-more").getBoundingClientRect();
+    return { h: b.height, w: b.width, overflow: document.documentElement.scrollWidth > window.innerWidth + 1 };
+  });
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.emulateMedia({ colorScheme: "light" });
+  const overflow320 = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+  if (prevVP) await page.setViewportSize(prevVP);
+  await page.click("#audit-more");
+  await page.waitForFunction(() => !document.body.classList.contains("busy") && document.getElementById("audit-more")?.hidden === true, null, { timeout: 15000 });
+  const afterMore = await page.evaluate(() => ({
+    status: document.getElementById("audit-status").textContent,
+    items: [...document.querySelectorAll("#audit-list .audit-what")].map((el) => el.textContent),
+  }));
+  await page.selectOption("#audit-view", "only");
+  await page.waitForFunction(() => !document.body.classList.contains("busy") && document.getElementById("audit-status")?.textContent === "Showing 1 · End of audit log", null, { timeout: 15000 });
+  await page.selectOption("#audit-view", "exclude");
+  await page.waitForFunction(() => !document.body.classList.contains("busy") && document.getElementById("audit-more")?.hidden === false, null, { timeout: 15000 });
+  await page.unroute(auditRoute);
+  expect("audit pagination: Show older loads older page, deduplicates, preserves newest-first order, shows End of audit log, resets on filter change, and fits 320px/390px",
+    beforeMore.status === "Showing 2"
+    && JSON.stringify(beforeMore.items) === JSON.stringify(["Vault unlocked", "Vault locked"])
+    && moreBoxPhone.h >= 44 && moreBoxPhone.w >= 44 && !moreBoxPhone.overflow && !overflow320
+    && afterMore.status === "Showing 3 · End of audit log"
+    && JSON.stringify(afterMore.items) === JSON.stringify(["Vault unlocked", "Vault locked", "Vault set up"])
+    && auditCalls.some((q) => q.includes("before=1")),
+    { beforeMore, afterMore, moreBoxPhone, overflow320, auditCalls });
+}
 // While the vault is locked, Cancel still works and Finish waits for an unlock (C-cancel-while-locked).
 await page.unroute("https://broker.test/v1/status");
 await stubStatus({ vault: "locked", security_changes: [dueChange] });
