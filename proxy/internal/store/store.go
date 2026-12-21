@@ -524,6 +524,9 @@ func (st State) Validate() error {
 		if err := ValidateLabel(c.Label); err != nil {
 			return fail("credential %q: %v", c.ID, err)
 		}
+		if err := ValidateMCPOAuth(c.MCPOAuth); err != nil {
+			return fail("credential %q: %v", c.ID, err)
+		}
 	}
 	for i, id := range st.RetiredCredentialIDs {
 		if id == "" || i > 0 && st.RetiredCredentialIDs[i-1] >= id {
@@ -706,6 +709,11 @@ func (c Credential) clone() Credential {
 	c.Deny = cloneRules(c.Deny)
 	c.Inject = slices.Clone(c.Inject)
 	c.Env = slices.Clone(c.Env)
+	if c.MCPOAuth != nil {
+		m := *c.MCPOAuth
+		m.Scopes = slices.Clone(m.Scopes)
+		c.MCPOAuth = &m
+	}
 	return c
 }
 

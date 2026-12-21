@@ -55,13 +55,18 @@ These are the product. A change that weakens one is a bug, whatever else it fixe
   credential read returns (C472).
 - Open a credential only after the allowlist matches and only while unlocked.
 - Every admin mutation needs a fresh assertion over its own action. The proxy
-  process makes four writes without a passkey assertion, each audited under
-  its own kind, and all but `block.start` only while unlocked. `token.bind` (first use, C159) and
+  process makes five writes without a passkey assertion, all but `block.start`
+  only while unlocked. `token.bind` (first use, C159) and
   `token.release_credentials` (agent credential release,
   `docs/design/credential-prompts.md` §2) each strictly narrow one token.
   `jwt_trust.exchange` mints an in-memory ephemeral token whose authority is a
   subset of one passkey-signed `jwt_trust` (`docs/design/jwt-trust.md` §2).
   `block.start` stops a machine for an hour (`docs/ARCHITECTURE.md`, "Blocks").
+  `oauth_sessions.json` (`internal/oauthcache/`) persists rotated MCP OAuth 2.1
+  access and refresh tokens sealed with
+  `AES-256-GCM(HKDF-SHA256(vault_key, "scro/v1/mcp-oauth-session"), aad = cred.ID ‖ 0x00 ‖ cred.Stamp())`
+  for an existing passkey-signed `mcp_oauth` credential; it never modifies
+  `state.json`, never widens rules, and is strictly unreadable while locked.
   The `scrodemo` build also accepts app passkey offers on the demo vault
   (`docs/design/native-app.md` §8.3).
 - Never log a secret, a machine token, the setup code after first use, a

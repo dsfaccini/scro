@@ -458,8 +458,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The gate gcp makes no read-through fetch: its secret is a Google root,
 	// never a value to attach (docs/design/google-cloud.md §2).
-	if inj.Scheme == store.SchemeGoogleOAuth {
-		h.failCode(w, l, http.StatusForbidden, "allowlist_refused", "a google_oauth credential takes no read-through fetch", "")
+	if inj.Scheme == store.SchemeGoogleOAuth || inj.Scheme == store.SchemeMCPOAuth {
+		h.failCode(w, l, http.StatusForbidden, "allowlist_refused", "an oauth credential takes no read-through fetch", "")
 		return
 	}
 	if (inj.Scheme == store.SchemeSigV4) != onTable {

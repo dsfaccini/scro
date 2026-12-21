@@ -91,6 +91,7 @@ func TestUpstreams(environ []string, logger *slog.Logger) ([]string, Options, er
 	logger.Warn("TEST BUILD: test upstreams are active; upstream hosts are redirected and upstream TLS trusts only the test CA; never run this binary in production",
 		"hosts", u.hosts(), "ca_file", caPath, "strict", u.strict)
 	opts.UpstreamRoots, opts.Resolver, opts.Dial = roots, u, u.dial
+	opts.TestMappedHost = u.mapped
 	return rest, opts, nil
 }
 
@@ -165,6 +166,11 @@ func (u *testUpstreams) hosts() []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+func (u *testUpstreams) mapped(host string) bool {
+	_, ok := u.byHost[strings.ToLower(host)]
+	return ok
 }
 
 // LookupNetIP implements proxy.Resolver.

@@ -271,9 +271,9 @@ func Inject(r *http.Request, inj store.Injection, secret []byte, now time.Time) 
 		r.Header.Set(inj.Name, string(secret))
 	case store.SchemeSigV4:
 		return signSigV4(r, secret, now)
-	case store.SchemeGoogleOAuth:
-		// secret is the Google access token the proxy process got from the
-		// root, never the root (docs/design/google-cloud.md §2.2).
+	case store.SchemeGoogleOAuth, store.SchemeMCPOAuth:
+		// secret is the access token the proxy process got from the root or
+		// oauth_sessions.json, never the root or refresh token.
 		r.Header.Set("Authorization", "Bearer "+string(secret))
 	case store.SchemeFlyV1:
 		r.Header.Set("Authorization", "FlyV1 "+string(secret))
@@ -293,7 +293,7 @@ func injectedHeader(inj store.Injection) string {
 }
 
 // authSchemes are the scheme words Inject writes before a secret in Authorization.
-var authSchemes = map[store.Scheme]string{store.SchemeBearer: "Bearer", store.SchemeToken: "token", store.SchemeBasic: "Basic", store.SchemeGoogleOAuth: "Bearer", store.SchemeFlyV1: "FlyV1"}
+var authSchemes = map[store.Scheme]string{store.SchemeBearer: "Bearer", store.SchemeToken: "token", store.SchemeBasic: "Basic", store.SchemeGoogleOAuth: "Bearer", store.SchemeFlyV1: "FlyV1", store.SchemeMCPOAuth: "Bearer"}
 
 // carried returns the value h carries where inj would put a secret: for
 // bearer and token the one Authorization value after its scheme word, which

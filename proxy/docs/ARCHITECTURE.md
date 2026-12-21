@@ -2697,3 +2697,21 @@ The wire format is `docs/seam.md` §4, §5, §7, §8, §9, §10 and §11.
   the vault listener, one loopback or private address. Only from that peer
   does the vault listener read the client address from the rightmost
   `X-Forwarded-For` entry, for the approver's address on the vault page.
+
+## MCP OAuth 2.1 broker
+
+The proxy process hosts a two-leg federated OAuth 2.1 broker
+(`internal/mcpoauth/`, `internal/oauthcache/`, `C-mcp-oauth-custody`):
+
+- `POST /v1/mcp/enroll-intent` on the agent host (non-ephemeral machine token,
+  unlocked vault, 15-minute TTL, capped at 16 active hosts per token) marks an
+  unenrolled HTTPS MCP host for TLS termination for that machine token only.
+- Leg 1 serves RFC 9728 Protected Resource Metadata, RFC 8414 Authorization
+  Server Metadata, `/register` (accepting only loopback or
+  `https://antigravity.google/oauth-callback` redirect URIs), `/authorize`, and
+  `/token` (PKCE `S256`, `scro-mcp-<cred_id>` placeholders, HTTP `503` while
+  locked, never `401`).
+- Leg 2 discovers upstream PRM/AS metadata and exchanges/refreshes tokens
+  inside proxy RAM through `dialPublic` (the network guard SSRF checks),
+  sealing the immutable enrollment root as a `keybox` credential offer and
+  persisting rotated tokens to `oauth_sessions.json` before attaching.

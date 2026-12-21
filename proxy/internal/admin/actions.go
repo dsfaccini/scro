@@ -21,6 +21,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/intake"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
+	"github.com/dsfaccini/scro/proxy/internal/oauthcache"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -194,8 +195,9 @@ type credentialFields struct {
 	// Placeholder is the credential's placeholder and Folder its folder;
 	// each is absent for none, so the canonical action of a put without
 	// them stays.
-	Placeholder string `json:"placeholder,omitempty"`
-	Folder      string `json:"folder,omitempty"`
+	Placeholder string          `json:"placeholder,omitempty"`
+	Folder      string          `json:"folder,omitempty"`
+	MCPOAuth    *store.MCPOAuth `json:"mcp_oauth,omitempty"`
 }
 
 // credential is the store.Credential record f describes, without its
@@ -212,6 +214,7 @@ func (f credentialFields) credential() store.Credential {
 		Env:         f.Env,
 		Placeholder: f.Placeholder,
 		Folder:      f.Folder,
+		MCPOAuth:    f.MCPOAuth,
 	}
 }
 
@@ -784,6 +787,12 @@ func (a *credentialFields) check() error {
 	if err := store.ValidateFolder(a.Folder); err != nil {
 		return err
 	}
+	if err := store.ValidateMCPOAuth(a.MCPOAuth); err != nil {
+		return err
+	}
+	if err := checkMCPOAuthBinding(a.Inject, a.Gate, a.MCPOAuth); err != nil {
+		return err
+	}
 	return checkEnv(a.Env)
 }
 
@@ -830,14 +839,41 @@ func checkRules(allow, ask, deny []allowlist.Rule, inject []store.Injection, gat
 }
 
 // checkMCP checks that a credential carrying Gate: "mcp" uses only bearer,
-// header, basic, or token injections.
+// header, basic, token, or mcp_oauth injections.
 func checkMCP(inject []store.Injection, gate string) error {
 	if gate != mcp.Gate {
+		for i, inj := range inject {
+			if inj.Scheme == store.SchemeMCPOAuth {
+				return fmt.Errorf("inject %d: mcp_oauth requires gate %s", i, mcp.Gate)
+			}
+		}
 		return nil
 	}
 	for i, inj := range inject {
-		if !mcp.IsAllowedScheme(string(inj.Scheme)) {
-			return fmt.Errorf("inject %d: gate %s supports bearer, header, basic and token injections only, not %s", i, mcp.Gate, inj.Scheme)
+		if inj.Scheme != store.SchemeMCPOAuth && !mcp.IsAllowedScheme(string(inj.Scheme)) {
+			return fmt.Errorf("inject %d: gate %s supports bearer, header, basic, token and mcp_oauth injections only, not %s", i, mcp.Gate, inj.Scheme)
+		}
+	}
+	return nil
+}
+
+func checkMCPOAuthBinding(inject []store.Injection, gate string, oauth *store.MCPOAuth) error {
+	hasOAuth := slices.ContainsFunc(inject, func(i store.Injection) bool { return i.Scheme == store.SchemeMCPOAuth })
+	if !hasOAuth {
+		if oauth != nil {
+			return errors.New("mcp_oauth metadata requires an mcp_oauth injection")
+		}
+		return nil
+	}
+	if gate != mcp.Gate {
+		return fmt.Errorf("mcp_oauth requires gate %s", mcp.Gate)
+	}
+	if oauth == nil {
+		return errors.New("mcp_oauth injection requires mcp_oauth binding metadata")
+	}
+	for i, inj := range inject {
+		if inj.Scheme != store.SchemeMCPOAuth {
+			return fmt.Errorf("inject %d: every injection of an mcp_oauth credential must use mcp_oauth", i)
 		}
 	}
 	return nil
@@ -1020,6 +1056,8 @@ func secretCheck(inject []store.Injection, failed *error) (func([]byte) error, s
 		return func(s []byte) error { _, *failed = sigv4.ParseSecret(s); return *failed }, "an AWS key pair sigv4 can sign with"
 	case store.SchemeGoogleOAuth:
 		return func(s []byte) error { _, *failed = gcp.ParseRoot(s); return *failed }, "a Google root, an authorized_user or service_account file"
+	case store.SchemeMCPOAuth:
+		return func(s []byte) error { _, *failed = oauthcache.ParseMCPRoot(s); return *failed }, "an MCP OAuth enrollment root"
 	}
 	return nil, ""
 }
@@ -1064,7 +1102,7 @@ func checkInjections(allow []allowlist.Rule, inject []store.Injection) error {
 
 func checkInjectionName(inj store.Injection) error {
 	switch inj.Scheme {
-	case store.SchemeBearer, store.SchemeToken, store.SchemeSigV4, store.SchemeGoogleOAuth, store.SchemeFlyV1:
+	case store.SchemeBearer, store.SchemeToken, store.SchemeSigV4, store.SchemeGoogleOAuth, store.SchemeFlyV1, store.SchemeMCPOAuth:
 		if inj.Name != "" {
 			return errors.New("name must be empty for this scheme")
 		}

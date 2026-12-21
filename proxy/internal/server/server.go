@@ -36,6 +36,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/jwttrust"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/keycheck"
+	"github.com/dsfaccini/scro/proxy/internal/oauthcache"
 	"github.com/dsfaccini/scro/proxy/internal/proxy"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -76,6 +77,9 @@ type Options struct {
 	// ReviewDemo is the review demo's switches, from ReviewDemoSwitches: an
 	// empty struct in every build but the scrodemo one.
 	ReviewDemo ReviewDemo
+	// TestMappedHost is populated only in proxytest builds for explicitly mapped
+	// SCRO_PROXY_TEST_UPSTREAM hosts. Always nil in release builds.
+	TestMappedHost func(host string) bool
 }
 
 // Addrs are the bound listener addresses.
@@ -315,8 +319,14 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		KeyChecker:             keycheck.New(keycheck.Options{UpstreamRoots: o.UpstreamRoots, Dial: o.Dial, Now: o.Clock.Now}),
 		JWTTrustChecker:        jwtVerifier,
 		OnJWTTrustChanged:      func(trustID string) { ephemeral.RevokeTrust(trustID) },
-		Blocks:                 blockList,
-		Runs:                   ephemeral.Runs,
+		OnMCPOAuthStored: func(offerID []byte, credID, credStamp string) (string, error) {
+			if px == nil {
+				return "", errors.New("proxy not ready")
+			}
+			return px.OnMCPOAuthOfferStored(offerID, credID, credStamp)
+		},
+		Blocks: blockList,
+		Runs:   ephemeral.Runs,
 		Sessions: func(agentID string) []admin.SessionView {
 			if px == nil {
 				return nil
@@ -393,18 +403,24 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 			h, _ := brokerCA.SubjectHash()
 			return h
 		},
-		SelfAddrs:     cfg.SelfAddrs,
-		Now:           o.Clock.Now,
-		Logger:        logger,
-		UpstreamRoots: o.UpstreamRoots,
-		Resolver:      o.Resolver,
-		Dial:          o.Dial,
+		OAuthSessionsPath: filepath.Join(cfg.DataDir, oauthcache.SessionsFile),
+		OAuthKeySource:    func() ([]byte, error) { return v.DeriveSessionKey(oauthcache.HKDFInfo) },
+		OAuthSealToKey:    v.SealToSealKey,
+		OAuthSendOffer:    func(o keybox.Offer) (keybox.Offer, error) { return box.Send(o, vault.OfferCode) },
+		OAuthAllowHost:    o.TestMappedHost,
+		SelfAddrs:         cfg.SelfAddrs,
+		Now:               o.Clock.Now,
+		Logger:            logger,
+		UpstreamRoots:     o.UpstreamRoots,
+		Resolver:          o.Resolver,
+		Dial:              o.Dial,
 	})
 	if err != nil {
 		return err
 	}
 	v.OnClose(px.DropGoogleTokens)
 	v.OnClose(px.DropMCPSchemas)
+	v.OnClose(px.DropMCPOAuth)
 	v.OnClose(px.WindowClosed)
 	v.OnClose(ephemeral.ClearAll)
 	fetchHandler, err := fetch.New(fetch.Config{

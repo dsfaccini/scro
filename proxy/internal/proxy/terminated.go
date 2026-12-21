@@ -365,6 +365,18 @@ func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Re
 	if s.route == routeEnroll {
 		return p.serveEnroll(ctx, bw, req, s)
 	}
+	// Leg 1 /token on an enroll-intent or MCP OAuth host must return HTTP 503
+	// (never 401) while the vault is locked so harnesses keep their OAuth state.
+	if (s.route == routeMCPEnroll || (s.route == routeCredentialed && s.mcp)) && pathOnly(req.RequestURI) == mcpTokenPath {
+		tok, err := p.sessionToken(s, false)
+		if expired, ok := errors.AsType[tokenExpiredError](err); ok {
+			return p.rejectWith(bw, req, s, refTokenExpired, expiredMessage(expired.at), "", &l)
+		}
+		if err != nil {
+			return p.reject(bw, req, s, refTokenInvalid, err.Error(), &l)
+		}
+		return p.serveMCPOAuth(ctx, bw, req, s, tok, l)
+	}
 	// A login of the agent machine's own on a host scro does not gate goes
 	// upstream with its own headers, locked or not: it opens no credential.
 	if s.route == routeCredentialed && !isUpgrade(req) && p.carriesOwnLogin(req.Header, s.host) {
@@ -421,6 +433,9 @@ func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Re
 	}
 	if s.route == routeAgent {
 		return p.serveAgent(ctx, bw, req, s, tok, l)
+	}
+	if s.route == routeMCPEnroll {
+		return p.serveMCPOAuth(ctx, bw, req, s, tok, l)
 	}
 	return p.serveCredentialed(ctx, bw, req, s, tok, l)
 }
@@ -781,6 +796,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	if s.googleToken {
 		return p.serveGoogleToken(bw, req, s, tok, l)
 	}
+	if s.mcp && isMCPOAuthPath(req.RequestURI) {
+		return p.serveMCPOAuth(ctx, bw, req, s, tok, l)
+	}
 	// A pass route carries what the client holds, for a token that may use a
 	// credential on the host (internal/passroute).
 	if u, err := exactURL("https", s.urlHost, req.RequestURI); err == nil {
@@ -1092,6 +1110,14 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	attach, rootSecrets := secret, [][]byte(nil)
 	if inj.Scheme == store.SchemeGoogleOAuth {
 		token, secrets, kind := p.googleToken(ctx, cred, secret)
+		if token == nil {
+			return p.reject(bw, req, s, kind, "", &l)
+		}
+		defer clear(token)
+		attach, rootSecrets = token, secrets
+	}
+	if inj.Scheme == store.SchemeMCPOAuth {
+		token, secrets, kind := p.mcpOAuthToken(ctx, cred, secret)
 		if token == nil {
 			return p.reject(bw, req, s, kind, "", &l)
 		}

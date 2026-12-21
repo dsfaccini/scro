@@ -83,7 +83,7 @@ func WireForms(inj store.Injection, secret []byte, signature string) [][]byte {
 	}
 	var out [][]byte
 	switch inj.Scheme {
-	case store.SchemeBearer, store.SchemeGoogleOAuth:
+	case store.SchemeBearer, store.SchemeGoogleOAuth, store.SchemeMCPOAuth:
 		out = append(out, append([]byte("Bearer "), secret...))
 	case store.SchemeToken:
 		out = append(out, append([]byte("token "), secret...))

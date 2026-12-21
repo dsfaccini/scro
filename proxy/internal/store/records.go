@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -37,7 +38,21 @@ const (
 	// the secret its macaroons without the scheme word (docs/design/fly.md
 	// §5.1).
 	SchemeFlyV1 Scheme = "flyv1"
+	// SchemeMCPOAuth attaches an OAuth 2.1 access token, Authorization: Bearer
+	// {token}, refreshed by the proxy process from oauth_sessions.json under
+	// the unlocked vault key. Ciphertext seals the immutable enrollment root
+	// so Credential.Stamp() stays constant across hourly refreshes.
+	SchemeMCPOAuth Scheme = "mcp_oauth"
 )
+
+// MCPOAuth binds an OAuth 2.1 MCP credential to its immutable enrollment
+// target and client metadata. It is covered by the credential's record MAC.
+type MCPOAuth struct {
+	ResourceOrigin string   `json:"resource_origin"`
+	TokenEndpoint  string   `json:"token_endpoint"`
+	ClientID       string   `json:"client_id"`
+	Scopes         []string `json:"scopes,omitempty"`
+}
 
 // Injection attaches a credential's secret on one credentialed host.
 type Injection struct {
@@ -91,7 +106,11 @@ type Credential struct {
 	// Hint is the key hint (C472), set when the secret is stored and covered
 	// by the record MAC. The zero value is absent from state.json, so a
 	// credential stored before hints keeps its record MAC.
-	Hint      KeyHint   `json:"hint,omitzero"`
+	Hint KeyHint `json:"hint,omitzero"`
+	// MCPOAuth binds a SchemeMCPOAuth credential to its immutable OAuth 2.1
+	// resource origin, token endpoint, client id, and scopes. Nil is absent
+	// from state.json so non-OAuth credentials keep their record MAC.
+	MCPOAuth  *MCPOAuth `json:"mcp_oauth,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 	// MAC is the record MAC (docs/formats.md, "Record MAC").
 	MAC []byte `json:"mac"`
@@ -297,6 +316,52 @@ func checkText(what, s string, limit int) error {
 	}
 	if strings.IndexFunc(s, unicode.IsControl) >= 0 {
 		return fmt.Errorf("%s must not contain control characters", what)
+	}
+	return nil
+}
+
+// MaxMCPOAuthScopes bounds the scopes stored on an MCPOAuth binding.
+const MaxMCPOAuthScopes = 64
+
+// ValidateMCPOAuth checks an MCPOAuth binding: canonical https resource origin
+// (no path, query, fragment or userinfo), https token endpoint with a host
+// (no userinfo or fragment), non-empty client_id, and bounded unique scopes.
+func ValidateMCPOAuth(m *MCPOAuth) error {
+	if m == nil {
+		return nil
+	}
+	ro, err := url.Parse(m.ResourceOrigin)
+	if err != nil || ro.Scheme != "https" || ro.Host == "" || ro.User != nil || ro.RawQuery != "" || ro.Fragment != "" || (ro.Path != "" && ro.Path != "/") {
+		return errors.New("mcp_oauth.resource_origin must be an https origin without path, query, fragment, or userinfo")
+	}
+	if ro.Path == "/" {
+		return errors.New("mcp_oauth.resource_origin must not end with '/'")
+	}
+	te, err := url.Parse(m.TokenEndpoint)
+	if err != nil || te.Scheme != "https" || te.Host == "" || te.User != nil || te.Fragment != "" {
+		return errors.New("mcp_oauth.token_endpoint must be an https URL with a host and no userinfo or fragment")
+	}
+	if m.ClientID == "" {
+		return errors.New("mcp_oauth.client_id must be non-empty")
+	}
+	if err := checkText("mcp_oauth.client_id", m.ClientID, 255); err != nil {
+		return err
+	}
+	if len(m.Scopes) > MaxMCPOAuthScopes {
+		return fmt.Errorf("mcp_oauth.scopes must hold at most %d entries", MaxMCPOAuthScopes)
+	}
+	seen := make(map[string]bool, len(m.Scopes))
+	for _, s := range m.Scopes {
+		if s == "" || strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) >= 0 {
+			return errors.New("mcp_oauth.scopes entries must be non-empty with no whitespace or control characters")
+		}
+		if len(s) > 255 {
+			return errors.New("mcp_oauth.scopes entries must be at most 255 bytes")
+		}
+		if seen[s] {
+			return errors.New("mcp_oauth.scopes must not hold duplicates")
+		}
+		seen[s] = true
 	}
 	return nil
 }

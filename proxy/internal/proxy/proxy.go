@@ -33,7 +33,10 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/gate"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/hetzner"
+	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
+	"github.com/dsfaccini/scro/proxy/internal/mcpoauth"
+	"github.com/dsfaccini/scro/proxy/internal/oauthcache"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -174,11 +177,25 @@ type Config struct {
 	// from which a credential request's answer builds the link that opens it;
 	// empty for none.
 	VaultOrigin string
-	// CAHash is the proxy CA's subject hash, which GET /v1/setup-lines's
-	// SSL_CERT_DIR line needs; "" leaves that line out. When CAHashFunc is
-	// set, it is read dynamically so an in-place CA replacement updates it.
+	// CAHashFunc, when set, is read dynamically so an in-place CA replacement updates it.
 	CAHash     string
 	CAHashFunc func() string
+	// OAuthSessionsPath is the path to oauth_sessions.json in the proxy data dir.
+	OAuthSessionsPath string
+	// OAuthKeySource derives the 32-byte oauth_sessions.json AEAD key from the
+	// unlocked vault key.
+	OAuthKeySource func() ([]byte, error)
+	// OAuthCIMDURL overrides the default CIMD client metadata URL.
+	OAuthCIMDURL string
+	// OAuthSealToKey seals an immutable MCP OAuth enrollment root to the seal key.
+	OAuthSealToKey func(info, secret []byte) (enc, ct []byte, err error)
+	// OAuthSendOffer stages an MCP OAuth credential offer in keybox.
+	OAuthSendOffer func(o keybox.Offer) (keybox.Offer, error)
+	// OAuthAllowHost is set only in proxytest builds to permit explicitly mapped
+	// test upstream OAuth hosts while keeping SSRF blocking active for all others.
+	OAuthAllowHost func(host string) bool
+	// OAuthAllowInsecureHTTP permits http:// upstream OAuth endpoints in unit tests only.
+	OAuthAllowInsecureHTTP bool
 }
 
 // Proxy is the proxy listener. Create it with New.
@@ -201,7 +218,12 @@ type Proxy struct {
 	// mcpSchemas passively caches tools/list inputSchema hashes for Gate: "mcp";
 	// DropMCPSchemas clears it when the vault's window closes.
 	mcpSchemas *mcp.SchemaCache
-	srv        *http.Server
+	// oauthCache persists rotated MCP OAuth 2.1 tokens in oauth_sessions.json
+	// sealed under HKDF-SHA256(vault_key, "scro/v1/mcp-oauth-session").
+	oauthCache *oauthcache.Cache
+	// oauth coordinates the two-leg federated OAuth 2.1 broker and enroll-intents.
+	oauth *mcpoauth.Broker
+	srv   *http.Server
 	// bodies is the body budget (C303).
 	bodies *bodyBudget
 	// exchangeLimits bounds unauthenticated POST /v1/oidc/exchange calls per IP.
@@ -384,6 +406,19 @@ func New(cfg Config) (*Proxy, error) {
 	p.upstream = &http.Client{Transport: transport, CheckRedirect: noRedirect}
 	p.google = gcp.NewExchanger(p.upstream, cfg.Now)
 	p.mcpSchemas = mcp.NewSchemaCache(mcp.DefaultMaxSchemaEntries)
+	p.oauthCache = oauthcache.NewCache(cfg.OAuthSessionsPath, cfg.OAuthKeySource, p.currentCredStamp, cfg.Now)
+	oauthTransport := transport.Clone()
+	oauthTransport.DialContext = p.dialPublic
+	oauthHTTP := &http.Client{Transport: oauthTransport, CheckRedirect: noRedirect, Timeout: cfg.GateTimeout}
+	p.oauth = mcpoauth.NewBroker(oauthHTTP, cfg.Now, mcpoauth.OfferDeps{
+		Unlocked:          cfg.Vault.Unlocked,
+		SealToKey:         cfg.OAuthSealToKey,
+		SendOffer:         cfg.OAuthSendOffer,
+		Cache:             p.oauthCache,
+		VaultOrigin:       cfg.VaultOrigin,
+		CIMDURL:           cfg.OAuthCIMDURL,
+		AllowInsecureHTTP: cfg.OAuthAllowInsecureHTTP,
+	})
 	s3 := transport.Clone()
 	s3.DisableCompression = true
 	p.s3Upstream = &http.Client{Transport: s3, CheckRedirect: noRedirect}
@@ -581,6 +616,7 @@ const (
 	routeAgent
 	routeExchange
 	routeEnroll
+	routeMCPEnroll
 )
 
 func (r route) String() string {
@@ -593,6 +629,8 @@ func (r route) String() string {
 		return "exchange"
 	case routeEnroll:
 		return "enroll"
+	case routeMCPEnroll:
+		return "mcp_enroll"
 	}
 	return "tunnel"
 }
@@ -1207,6 +1245,11 @@ func (p *Proxy) newSession(authority string, tok store.Token) (*session, error) 
 		s.fly = fly.IsHost(s.urlHost)
 		s.hetzner = hetzner.IsHost(s.urlHost)
 		s.mcp = slices.ContainsFunc(p.namingHost(canonical), func(c store.Credential) bool { return c.Gate == mcp.Gate })
+		return s, nil
+	}
+	if p.oauth != nil && p.oauth.Intents.Has(tok.ID, canonical) {
+		s.route = routeMCPEnroll
+		s.mcp = true
 	}
 	return s, nil
 }

@@ -234,6 +234,26 @@ func contains(addrs []netip.Addr, a netip.Addr) bool {
 	return false
 }
 
+// dialPublic dials an upstream OAuth endpoint strictly through the network
+// guard SSRF checks: resolves once, rejects non-public IPs, local interface
+// addresses, self addresses, and the gate process address/port, and dials only
+// a validated IP. Under proxytest only, explicitly mapped test upstream hosts
+// in Config.OAuthAllowHost are allowed to reach their local test fixture.
+func (p *Proxy) dialPublic(ctx context.Context, network, address string) (net.Conn, error) {
+	name, portStr, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	if p.cfg.OAuthAllowHost != nil && p.cfg.OAuthAllowHost(name) {
+		return p.dialUpstream(ctx, network, address)
+	}
+	c, err := p.dialTunnel(ctx, name, net.JoinHostPort(name, portStr))
+	if err != nil {
+		return nil, err
+	}
+	return &checkedConn{Conn: c}, nil
+}
+
 // dialUpstream dials a credentialed host wherever it resolves: a passkey-signed
 // allow rule named it. It resolves once and dials the addresses it got.
 func (p *Proxy) dialUpstream(ctx context.Context, network, address string) (net.Conn, error) {

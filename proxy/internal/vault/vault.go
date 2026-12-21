@@ -5,9 +5,11 @@ package vault
 
 import (
 	"bytes"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/hpke"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"sync"
@@ -479,6 +481,31 @@ func (v *Vault) SealKeyPQ() ([]byte, error) {
 		return nil, ErrLocked
 	}
 	return v.sealKeyPQ.PublicKey().Bytes(), nil
+}
+
+// DeriveSessionKey derives a 32-byte HKDF-SHA256 subkey from the vault key
+// for info while a window is open, without exposing the vault key. Returns
+// ErrLocked while locked.
+func (v *Vault) DeriveSessionKey(info string) ([]byte, error) {
+	v.mu.Lock()
+	expired := v.expireDueLocked()
+	defer v.notify(expired)
+	defer v.mu.Unlock()
+	if v.state != Unlocked {
+		return nil, ErrLocked
+	}
+	return hkdf.Key(sha256.New, v.key, nil, info, KeySize)
+}
+
+// SealToSealKey seals secret to the current P-256 seal key for info while the
+// vault is unlocked, so the proxy process can stage a credential offer without
+// exposing the vault key. Returns ErrLocked while locked.
+func (v *Vault) SealToSealKey(info, secret []byte) (enc, ciphertext []byte, err error) {
+	pub, err := v.SealKey()
+	if err != nil {
+		return nil, nil, err
+	}
+	return SealToKey(pub, info, secret)
 }
 
 func (v *Vault) sealKeyForLocked(enc []byte) hpke.PrivateKey {
