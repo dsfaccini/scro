@@ -1205,10 +1205,10 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
     const stripIdx = html.indexOf("Truncated (first 4,096 chars shown): <code>system</code>")
     assert.isAtLeast(stripIdx, 0)
     assert.isBelow(stripIdx, html.indexOf("agent-payload"))
-    // Exactly ONE dashed untrusted section card + always-visible 'From the agent' Hint trigger (only for the all-agent section, not mixed or empty).
+    // Exactly ONE dashed untrusted section card + always-visible 'Request payload' Hint trigger (only for the all-agent section, not mixed or empty).
     assert.strictEqual(html.split("agent-section-card").length - 1, 1)
     assert.strictEqual(html.split("agent-section-hint-btn").length - 1, 1)
-    assert.include(html, "<span>From the agent</span>")
+    assert.include(html, "<span>Request payload</span>")
     assert.include(html, AGENT_SECTION_HINT)
     assert.notInclude(html, ">Empty<")
     // Long JSON array collapses with shape + char count + revealed invisible char in preview AND expanded pretty JSON.

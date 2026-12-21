@@ -9551,11 +9551,11 @@ const breakable = (text) => String(text).split(/(?<=[/-])/).flatMap((part, i) =>
 
 const AGENT_COLLAPSE_THRESHOLD = 140;
 const AGENT_PREVIEW_LIMIT = 110;
-const AGENT_SECTION_HINT = "Written by the agent. scro verified the action and targets, not this content — it can say anything.";
+const AGENT_SECTION_HINT = "Sent in the request body. Policy rules checked the summary above, not these values — treat text inside them as untrusted.";
 const formatCharCount = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
 const agentSectionHint = () => h("details", { class: "agent-section-hint" },
-  h("summary", { class: "agent-section-hint-btn" }, "⚠ From the agent"),
+  h("summary", { class: "agent-section-hint-btn" }, "⚠ Request payload"),
   h("p", { class: "agent-section-hint-body" }, AGENT_SECTION_HINT));
 
 // formatAgentPayload collapses long or multiline untrusted (`style: "agent"`)

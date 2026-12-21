@@ -360,7 +360,7 @@ test("vault app.js shares the exact plain-English untrusted section hint with Ga
   const appSource = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
   assert.match(
     appSource,
-    /const AGENT_SECTION_HINT = "Written by the agent\. scro verified the action and targets, not this content — it can say anything\.";/,
+    /const AGENT_SECTION_HINT = "Sent in the request body\. Policy rules checked the summary above, not these values — treat text inside them as untrusted\.";/,
   );
-  assert.match(appSource, /"⚠ From the agent"/);
+  assert.match(appSource, /"⚠ Request payload"/);
 });

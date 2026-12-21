@@ -12,7 +12,7 @@ import { AgentWaitIndicator, FirstTime, IntentChanges, SameAddressNotice, Unshow
 import { Ago, Badge, Card, ErrorBanner, Fact, FactList, Hint } from "./ui"
 
 export const AGENT_SECTION_HINT =
-  "Written by the agent. scro verified the action and targets, not this content — it can say anything."
+  "Sent in the request body. Policy rules checked the summary above, not these values — treat text inside them as untrusted."
 
 const factsOf = Schema.decodeUnknownOption(Schema.Array(IntentFact))
 
@@ -266,9 +266,9 @@ export function GateApprovalDeciding({
             const agentHint = allAgent ? (
               <Hint
                 icon="alert"
-                label="From the agent — about unverified request content"
+                label="Request payload — about unverified request body values"
                 buttonClass="agent-section-hint-btn"
-                trigger={<span>From the agent</span>}
+                trigger={<span>Request payload</span>}
               >
                 {AGENT_SECTION_HINT}
               </Hint>
