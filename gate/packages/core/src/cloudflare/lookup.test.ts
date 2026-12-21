@@ -71,6 +71,32 @@ describe("the zone lookup", () => {
       ["example.com", "api.example.com", "api.example.com", "example.com", "api.other.com.example.com"],
     )
   })
+
+  it.effect("resolves zone_id from an account-level worker.route_write body and fails closed on account mismatch", () =>
+    Effect.gen(function* () {
+      const fake = fakeCloudflare()
+      const route = authorize({
+        method: "PUT",
+        url: `${A}/workers/scripts/api/routes`,
+        body: [{ pattern: "api.example.com/*", zone_id: zone, zone_name: "evil.com" }],
+      })
+      const a = oneOf(yield* actionsOf(route, fake))
+      assert.deepInclude(a, { action: "worker.route_write", zoneId: zone, zone: "example.com", account, resource: "worker/api", unresolved: [], unknown: [] })
+      assert.deepStrictEqual(fake.seen, [`${api}/zones/${zone}`])
+      const policy: CloudflarePolicy = {
+        rules: [...cloudflareDefaultPolicy.rules, { action: "worker.route_write", account, zone: "example.com", mode: "allow" }],
+        grantCaps: [],
+      }
+      assert.strictEqual(evaluateCloudflare(policy, { agentId: "laptop", actions: [a] }).mode, "allow")
+
+      const wrongAccount = answering({ [`${api}/zones/${zone}`]: envelope({ id: zone, name: "example.com", account: { id: "9".repeat(32) } }) })
+      const failedAction = oneOf(yield* actionsOf(route, wrongAccount))
+      assert.include(failedAction.unknown, "zone")
+      assert.strictEqual(failedAction.zone, undefined)
+      assert.include(failedAction.lookupFailed ?? "", "another account")
+      assert.strictEqual(evaluateCloudflare(policy, { agentId: "laptop", actions: [failedAction] }).mode, "ask")
+    }),
+  )
 })
 
 describe("a DNS record by id", () => {

@@ -392,8 +392,12 @@ const resolveAction = (action: CloudflareAction, read: Read): CloudflareCallActi
   if (action.zoneId !== undefined && unresolved.delete("zone")) {
     const z = read.zones.get(action.zoneId) ?? failed("the zone lookup did not run")
     if (z._tag === "Found") {
-      zone = z.value.name
-      account ??= z.value.account
+      if (account !== undefined && z.value.account !== account) {
+        fail("zone", "the zone belongs to another account", "zone")
+      } else {
+        zone = z.value.name
+        account ??= z.value.account
+      }
     } else {
       const targets: Array<CloudflareTargetKind> = account === undefined ? ["zone", "account"] : ["zone"]
       fail("zone", z._tag === "Failed" ? z.detail : "no zone", ...targets)

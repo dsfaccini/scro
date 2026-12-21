@@ -65,18 +65,22 @@ export const flyStores = {
   proposals: makeProposalStore(flyGateId, { policy: policyJson, edits: editsJson }),
 }
 
+const isShown = (value: string | undefined): value is string => value !== undefined && value !== "(none)" && value !== "(unknown)"
+
 /** What a Fly grant covers in one line: `machine.write (any operation) on app you-proxy`. */
 export const flyGrantText = (scope: FlyGrantScope): string => {
   const { resource, app, org } = scope.targets
+  const shownApp = isShown(app) ? app : undefined
+  const shownOrg = isShown(org) ? org : undefined
   const where =
-    scope.width !== "wholeApp" && resource !== undefined && resource !== "(none)"
-      ? app === undefined
+    scope.width !== "wholeApp" && isShown(resource)
+      ? shownApp === undefined
         ? resource
-        : `${resource} (${app})`
-      : app !== undefined && app !== "(none)"
-        ? `app ${app}`
-        : org !== undefined
-          ? `org ${org}`
+        : `${resource} (${shownApp})`
+      : shownApp !== undefined
+        ? `app ${shownApp}`
+        : shownOrg !== undefined
+          ? `org ${shownOrg}`
           : ""
   const how = scope.width === "exact" ? (scope.operationId ?? "this operation") : "any operation"
   return `${scope.action} (${how})${where === "" ? "" : ` on ${where}`}`
