@@ -1,5 +1,11 @@
 # End-to-end run
 
+This file covers Vitest cross-process suites with a software authenticator. For
+single-process gate UI layout, axe and CSP checks (with a stubbed vault page and
+fetch listener), read `agent_docs/browser.md`. For fast Vitest-free autonomous
+rehearsal with headless Chromium, a CDP virtual passkey and both origins, read
+`agent_docs/rehearse.md`.
+
 `bun run e2e` runs the real `gh`, `git` and `scro` CLI on this machine
 through the proxy process's test build and the built gate web server to a fake
 GitHub. Nothing reaches the real GitHub. Terms are in `../GLOSSARY.md`.

@@ -38,6 +38,10 @@ Go is at `~/.local/go/bin`. Put it on `PATH`.
   cross-repo end-to-end runs (`agent_docs/local-e2e.md`). Never ship the test build.
 - `make fake-aws` — the self-test of the fake AWS (`e2e/fake-aws/README.md`).
   Needs uv. Run it after you change `e2e/fake-aws/`; `check` never runs it.
+- `bun run rehearse <scenario>` (from `../gate`) — autonomous rehearsal across
+  the proxy process test build, the gate process, the vault page and real CLIs.
+  Read `../gate/agent_docs/rehearse.md` before you iterate on vault ceremonies,
+  relay routes, presets, upstream injection, test upstreams or the seam.
 
 ## Security invariants
 

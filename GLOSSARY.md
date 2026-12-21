@@ -32,8 +32,9 @@ term to its scro term.
 | person | The human who owns the vault. |
 | canary | A recorded run of the plan in `gate/scripts/canary/` against the real GitHub, in scratch repos of one owner, through the proxy process: every action and every reachable review `[verify]` tag, each checked for whether the mode the gate gives and the effect GitHub reports agree with the plan (`gate/agent_docs/canary.md`). |
 | canary sweep | What a canary run does once its report is written: it closes the PRs and issues it opened that are still open, found by the run id that starts their titles, and deletes the branches it pushed (`canary/<run>/…`, `release/canary-<run>`), through the proxy process as the agent. A failure is listed in the report and judges no item. |
-| test build | `bin/scro-proxy-test` in `proxy/`, built with the `proxytest` tag. Redirects upstream hosts named in `SCRO_PROXY_TEST_UPSTREAM`. Never deployed. |
+| test build | `bin/scro-proxy-test` in `proxy/`, built with the `proxytest` tag. Redirects upstream hosts named in `SCRO_PROXY_TEST_UPSTREAM`, and fails closed on unmapped lookups and dials when `SCRO_PROXY_TEST_UPSTREAM_STRICT=1` is set. Never deployed. |
 | test upstream | A host the test build sends to a local address instead of its real one, verified against `SCRO_PROXY_TEST_UPSTREAM_CA`. |
+| autonomous rehearsal | A Vitest-free local run (`bun run rehearse` in `gate/`) that drives the real gate process, the proxy process test build, headless Chromium with a CDP virtual passkey across the UI origin and vault origin, and real provider CLIs against local test upstreams with zero real keys and no live mode (`gate/agent_docs/rehearse.md`). |
 | software authenticator | A WebAuthn authenticator in test code that produces real registration and assertion responses. |
 
 ## Vault and passkeys

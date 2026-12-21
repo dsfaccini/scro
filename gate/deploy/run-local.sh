@@ -19,11 +19,13 @@
 #
 # What differs: there is no Caddy and every listener binds 127.0.0.1. The gate
 # process serves the UI origin http://localhost:$SCRO_GATE_PORT by default. The vault
-# listener is plain HTTP on 127.0.0.1:$PROXY_VAULT_PORT with the origin
-# https://vault.test, whose host is every passkey's RP ID and which no browser
-# reaches: scro-proxy-testkit, and the e2e's approver, play the person there
-# (proxy/agent_docs/local-e2e.md, agent_docs/e2e.md). The gate process takes
-# that origin as SCRO_GATE_VAULT_URL, so the relay's X-Scro-Vault-Origin matches.
+# listener is plain HTTP on 127.0.0.1:$PROXY_VAULT_PORT with the vault origin
+# https://vault.test, whose host is every passkey's RP ID: scro-proxy-testkit
+# and the e2e's approver play the person there directly, and autonomous
+# rehearsal reaches both origins with headless Chromium through a local HTTPS
+# origin bridge (proxy/agent_docs/local-e2e.md, agent_docs/e2e.md,
+# agent_docs/rehearse.md). The gate process takes that origin as
+# SCRO_GATE_VAULT_URL, so the relay's X-Scro-Vault-Origin matches.
 #
 # Environment (all optional):
 #   SCRO_PROXY_DIR    proxy process source; default ../proxy next to this folder
@@ -31,11 +33,12 @@
 #                        SCRO_PROXY_TEST_UPSTREAM works. Default: the production build.
 #   BUILT_BIN           a <bin dir> that `build` wrote with the same PROXY_BUILD: `start`
 #                        copies its binaries and builds nothing
-#   SCRO_PROXY_TEST_UPSTREAM, SCRO_PROXY_TEST_UPSTREAM_CA   passed to the test build
+#   SCRO_PROXY_TEST_UPSTREAM, SCRO_PROXY_TEST_UPSTREAM_CA, SCRO_PROXY_TEST_UPSTREAM_STRICT   passed to the test build
 #   SCRO_PROXY_PASSKEY_OFFERS   passed to the proxy process; "on" only for a test or the canary box
 #   SCRO_PROXY_TEST_CLOCK_FILE  offset in seconds for the test build's clock
 #   SCRO_GATE_SEAM_SECRET   the seam secret; default: a fresh random one
 #   SCRO_GATE_ORIGIN       logical UI origin for both processes, independent of the listener
+#   SCRO_GATE_PUSH_RELAY_URL   push relay URL for the gate process; default: "off"
 #   SCRO_GATE_PORT PROXY_LISTEN_PORT PROXY_VAULT_PORT PROXY_FETCH_PORT   default 3000 8080 8081 8082
 #
 # `start` writes into the work dir: bin/, proxy-data/, scro.db, proxy.log,
@@ -158,6 +161,7 @@ start_gate() {
     SCRO_GATE_DATABASE="$work/scro.db" \
     SCRO_GATE_SEAM_SECRET="$secret" \
     SCRO_GATE_PROXY_FETCH_URL="http://127.0.0.1:$fetch_port" \
+    SCRO_GATE_PUSH_RELAY_URL="${gate_push_relay_url:-off}" \
     ${admission[@]+"${admission[@]}"} \
     node node_modules/srvx/bin/srvx.mjs --prod dist/server/server.js >>"$work/gate.log" 2>&1) &
   echo $! >"$work/gate.pid"
@@ -192,7 +196,7 @@ write_settings() (
   file=$(mktemp "$work/settings.XXXXXX")
   trap 'rm -f "$file"' EXIT
   {
-    for name in gate_port gate_seam_port gate_origin proxy_port admin_port fetch_port secret broker_bin fetch_vars proxy_fence_path proxy_admission_key_file gate_admission_key_file; do
+    for name in gate_port gate_seam_port gate_origin gate_push_relay_url proxy_port admin_port fetch_port secret broker_bin fetch_vars proxy_fence_path proxy_admission_key_file gate_admission_key_file; do
       printf '%s=%q\n' "$name" "${!name}"
     done
     printf 'test_vars=('
@@ -217,6 +221,7 @@ start() {
     *[!0-9]*) echo "run-local: the Gate seam port must be numeric" >&2; return 1 ;;
   esac
   local gate_origin=${SCRO_GATE_ORIGIN:-http://localhost:$gate_port}
+  local gate_push_relay_url=${SCRO_GATE_PUSH_RELAY_URL:-off}
   local proxy_port=${PROXY_LISTEN_PORT:-8080}
   local admin_port=${PROXY_VAULT_PORT:-8081}
   local fetch_port=${PROXY_FETCH_PORT:-8082}
@@ -237,6 +242,7 @@ start() {
   local test_vars=()
   [ -n "${SCRO_PROXY_TEST_UPSTREAM:-}" ] && test_vars+=("SCRO_PROXY_TEST_UPSTREAM=$SCRO_PROXY_TEST_UPSTREAM")
   [ -n "${SCRO_PROXY_TEST_UPSTREAM_CA:-}" ] && test_vars+=("SCRO_PROXY_TEST_UPSTREAM_CA=$SCRO_PROXY_TEST_UPSTREAM_CA")
+  [ -n "${SCRO_PROXY_TEST_UPSTREAM_STRICT:-}" ] && test_vars+=("SCRO_PROXY_TEST_UPSTREAM_STRICT=$SCRO_PROXY_TEST_UPSTREAM_STRICT")
   [ -n "${SCRO_PROXY_TEST_CLOCK_FILE:-}" ] && test_vars+=("SCRO_PROXY_TEST_CLOCK_FILE=$SCRO_PROXY_TEST_CLOCK_FILE")
   [ -n "${SCRO_PROXY_PASSKEY_OFFERS:-}" ] && test_vars+=("SCRO_PROXY_PASSKEY_OFFERS=$SCRO_PROXY_PASSKEY_OFFERS")
 
@@ -280,7 +286,7 @@ restart() {
     *) echo "usage: $0 restart <work dir> proxy|gate" >&2; exit 2 ;;
   esac
   local proxy_fence_path="" proxy_admission_key_file="" gate_admission_key_file=""
-  local gate_port gate_origin proxy_port admin_port fetch_port secret broker_bin fetch_vars test_vars
+  local gate_port gate_origin gate_push_relay_url proxy_port admin_port fetch_port secret broker_bin fetch_vars test_vars
   local gate_seam_port=""
   # shellcheck source=/dev/null
   . "$work/settings.sh"

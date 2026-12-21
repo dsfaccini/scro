@@ -21,6 +21,7 @@ func TestTestUpstreamsOffInDefaultBuild(t *testing.T) {
 		"SCRO_PROXY_VAULT_ORIGIN=https://vault.example.com",
 		"SCRO_PROXY_TEST_UPSTREAM=api.github.com=127.0.0.1:9443",
 		"SCRO_PROXY_TEST_UPSTREAM_CA=/nonexistent/ca.pem",
+		"SCRO_PROXY_TEST_UPSTREAM_STRICT=1",
 	}
 	var log bytes.Buffer
 	rest, o, err := TestUpstreams(slices.Clone(env), slog.New(slog.NewJSONHandler(&log, nil)))
@@ -37,7 +38,7 @@ func TestTestUpstreamsOffInDefaultBuild(t *testing.T) {
 		t.Errorf("default build logged: %s", log.String())
 	}
 	_, err = config.Parse(rest)
-	for _, name := range []string{"SCRO_PROXY_TEST_UPSTREAM:", "SCRO_PROXY_TEST_UPSTREAM_CA:"} {
+	for _, name := range []string{"SCRO_PROXY_TEST_UPSTREAM:", "SCRO_PROXY_TEST_UPSTREAM_CA:", "SCRO_PROXY_TEST_UPSTREAM_STRICT:"} {
 		if err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("config.Parse = %v, want %s rejected", err, name)
 		}

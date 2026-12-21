@@ -3,12 +3,13 @@
  * build`, the gate process and the proxy process test build once per run.
  * Every `Stack.start` then starts from these binaries instead of building again.
  */
-import { accessSync, constants, existsSync, mkdtempSync, rmSync, statSync } from "node:fs"
+import { accessSync, constants, mkdtempSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { isAbsolute, join, resolve } from "node:path"
+import { isAbsolute, join } from "node:path"
 import type { TestProject } from "vitest/node"
 import { releaseCli, releaseCliVersion, releaseSmoke, repoRoot } from "./paths"
 import { run } from "./processes"
+import { brokerDir, buildArtifacts, runLocal, toolEnv } from "./topology"
 
 declare module "vitest" {
   export interface ProvidedContext {
@@ -17,29 +18,7 @@ declare module "vitest" {
   }
 }
 
-export const runLocal = join(repoRoot, "deploy", "run-local.sh")
-
-/** The proxy process checkout: `SCRO_PROXY_DIR`, else `../proxy` next to this folder. */
-export const brokerDir = () => {
-  const dir = resolve(process.env["SCRO_PROXY_DIR"] ?? join(repoRoot, "..", "proxy"))
-  if (!existsSync(join(dir, "cmd", "scro-proxy-testkit"))) {
-    throw new Error(
-      `${dir} is not a proxy process source with scro-proxy-testkit. ` +
-        "Set SCRO_PROXY_DIR to one; see agent_docs/e2e.md.",
-    )
-  }
-  return dir
-}
-
-/** The variables the build tools need from the caller's environment, and nothing else. */
-export const toolEnv = (): Record<string, string> => {
-  const env: Record<string, string> = {}
-  for (const name of ["PATH", "HOME", "GOPATH", "GOCACHE", "GOMODCACHE", "GOFLAGS", "GOPROXY", "TMPDIR", "UV_CACHE_DIR"]) {
-    const value = process.env[name]
-    if (value !== undefined) env[name] = value
-  }
-  return env
-}
+export { brokerDir, runLocal, toolEnv }
 
 export default async function setup(project: TestProject) {
   if (releaseSmoke) {
@@ -57,22 +36,23 @@ export default async function setup(project: TestProject) {
       throw new Error(`SCRO_E2E_CLI must report scro v${releaseCliVersion}, got ${JSON.stringify(result.stdout.trim())}.`)
     }
     console.log(`Release smoke executable: ${releaseCli} (${result.stdout.trim()})`)
-  } else {
-    await run("bun", ["run", "--filter", "@scro/cli", "build"], { env: toolEnv(), cwd: repoRoot, timeoutMs: 600_000 })
+    const dir = mkdtempSync(join(tmpdir(), "scro-e2e-build-"))
+    const bin = join(dir, "bin")
+    const cleanup = () => rmSync(dir, { recursive: true, force: true })
+    try {
+      await run("bash", [runLocal, "build", bin], {
+        env: { ...toolEnv(), SCRO_PROXY_DIR: brokerDir(), PROXY_BUILD: "test" },
+        cwd: repoRoot,
+        timeoutMs: 600_000,
+      })
+      project.provide("builtBin", bin)
+      return cleanup
+    } catch (error) {
+      cleanup()
+      throw error
+    }
   }
-  const dir = mkdtempSync(join(tmpdir(), "scro-e2e-build-"))
-  const bin = join(dir, "bin")
-  const cleanup = () => rmSync(dir, { recursive: true, force: true })
-  try {
-    await run("bash", [runLocal, "build", bin], {
-      env: { ...toolEnv(), SCRO_PROXY_DIR: brokerDir(), PROXY_BUILD: "test" },
-      cwd: repoRoot,
-      timeoutMs: 600_000,
-    })
-    project.provide("builtBin", bin)
-    return cleanup
-  } catch (error) {
-    cleanup()
-    throw error
-  }
+  const built = await buildArtifacts({ reuseBuild: false })
+  project.provide("builtBin", built.binDir)
+  return () => built.cleanup()
 }
