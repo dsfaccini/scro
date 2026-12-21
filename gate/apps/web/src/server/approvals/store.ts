@@ -121,7 +121,10 @@ export interface ApprovalStoreOf<I, G> {
    */
   recordDenial(id: string, until: number | null, reason: string | null): Effect.Effect<void>
   /** Stores the grant option the person picked on the approval page while it is pending; `null` for approve once. */
-  choose(id: string, chosen: { readonly width: string; readonly minutes: number; readonly audience?: GrantAudience | undefined } | null): Effect.Effect<void>
+  choose(
+    id: string,
+    chosen: { readonly width: string; readonly minutes: number; readonly uses?: number | undefined; readonly audience?: GrantAudience | undefined } | null,
+  ): Effect.Effect<void>
   /** Every pending approval, oldest first. */
   readonly listPending: Effect.Effect<ReadonlyArray<ApprovalRecordOf<I, G>>>
   /** Every approved approval whose request the agent has not sent and may still send at `now`, oldest first. */
@@ -185,7 +188,14 @@ const ApprovalRow = Schema.Struct({
   deny_reason: Schema.NullOr(Schema.String),
   denied_by_person: Schema.NullOr(Schema.Number),
   chosen: Schema.NullOr(
-    Schema.fromJsonString(Schema.Struct({ width: Schema.String, minutes: Schema.Int, audience: Schema.optionalKey(GrantAudience) })),
+    Schema.fromJsonString(
+      Schema.Struct({
+        width: Schema.String,
+        minutes: Schema.Int,
+        uses: Schema.optionalKey(Schema.Int),
+        audience: Schema.optionalKey(GrantAudience),
+      }),
+    ),
   ),
   ended_by: Schema.NullOr(EndReason),
 })
@@ -365,7 +375,16 @@ export const makeApprovalStore = <I, G>(gate: string, codecs: ApprovalCodecs<I, 
                 ORDER BY denied_until DESC LIMIT 1`),
 
       choose: (id, chosen) =>
-        sql`UPDATE approvals SET chosen = ${chosen === null ? null : JSON.stringify({ width: chosen.width, minutes: chosen.minutes, ...(chosen.audience === undefined ? {} : { audience: chosen.audience }) })}
+        sql`UPDATE approvals SET chosen = ${
+          chosen === null
+            ? null
+            : JSON.stringify({
+                width: chosen.width,
+                minutes: chosen.minutes,
+                ...(chosen.uses === undefined ? {} : { uses: chosen.uses }),
+                ...(chosen.audience === undefined ? {} : { audience: chosen.audience }),
+              })
+        }
             WHERE id = ${id} AND gate = ${gate} AND status = 'pending'`.pipe(Effect.asVoid, Effect.orDie),
 
       recordDenial: (id, until, reason) =>

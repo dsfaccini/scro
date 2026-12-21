@@ -88,8 +88,16 @@ const meta = (description: string, defaultMode: Mode, grantCap: GrantCap = "none
   conditions,
 })
 const allow = (description: string): CloudflareActionMeta => meta(description, "allow")
-const ask = (description: string, grantCap: GrantCap = "none", conditions: ReadonlyArray<CloudflareConditionKey> = []): CloudflareActionMeta =>
-  meta(description, "ask", grantCap, conditions)
+const ask = (
+  description: string,
+  grantCap: GrantCap = "none",
+  conditions: ReadonlyArray<CloudflareConditionKey> = [],
+  capReason?: string,
+): CloudflareActionMeta => ({
+  ...meta(description, "ask", grantCap, conditions),
+  ...(capReason === undefined ? {} : { capReason }),
+})
+const withCapReason = (m: CloudflareActionMeta, reason: string): CloudflareActionMeta => ({ ...m, capReason: reason })
 const deny = (description: string): CloudflareActionMeta => meta(description, "deny")
 const locked = (description: string): CloudflareActionMeta => ({ ...meta(description, "deny"), locked: true })
 const loophole = (m: CloudflareActionMeta, risk: string, narrower?: string): CloudflareActionMeta => ({
@@ -108,105 +116,105 @@ export const cloudflareActions: Readonly<Record<CloudflareActionName, Cloudflare
   "ai.invoke": allow("Run Workers AI inference or Browser Rendering"),
   "assets.upload": allow("Start an asset upload session, which answers an upload token for content-addressed assets"),
   "cache.purge": allow("Purge cached files or tags"),
-  "cache.purge_broad": ask("Purge everything, or whole hosts or prefixes, from a zone's cache", hour20),
-  "analytics.query": loophole(
+  "cache.purge_broad": withCapReason(ask("Purge everything, or whole hosts or prefixes, from a zone's cache", hour20), "Broad cache purges can increase origin load and latency, so grants stay capped at 1 h and 20 uses."),
+  "analytics.query": withCapReason(loophole(
     ask("Query analytics: GraphQL, Analytics Engine or SQL analytics", limit(480, 200)),
     "Answers can hold visitor addresses, request paths and user agents.",
     "Scope the rule to one zone.",
-  ),
-  "secret.read": loophole(
+  ), "Analytics queries are read-only but may include visitor metadata, capped at 8 h and 200 uses."),
+  "secret.read": withCapReason(loophole(
     ask("Read configuration whose answer holds a secret", quarter5),
     "The secret in the answer works without scro.",
     "Scope the rule to named resources that hold no credential.",
-  ),
-  "data.read": ask("Read stored data or logs: KV values, R2 objects, D1 exports, queue messages, request logs", hour100),
-  "d1.query": ask("Run SQL on a D1 database, which may read or write", hour100),
-  "d1.write": ask("Create, change, import into or restore a D1 database", hour20),
-  "d1.delete": ask("Delete a D1 database, which undelete can bring back", hour5),
-  "kv.write": ask("Write KV values, or create or rename a namespace", hour100),
-  "kv.delete": ask("Delete KV values", hour20),
-  "r2.object_write": ask("Put an R2 object, which replaces any object at its key", hour100),
-  "r2.object_delete": ask("Delete R2 objects", hour20),
-  "r2.bucket_write": ask("Create or change an R2 bucket's settings, CORS, lock, notifications or migrations", hour20),
-  "r2.bucket_delete": ask("Delete an empty R2 bucket", hour5),
-  "r2.lifecycle_write": ask("Put an R2 bucket's lifecycle rules, which can delete its objects", hour5),
+  ), "Secret values work outside scro, so grants stay capped at 15 min and 5 uses."),
+  "data.read": withCapReason(ask("Read stored data or logs: KV values, R2 objects, D1 exports, queue messages, request logs", hour100), "Reading stored data or logs can expose private records, so grants stay capped at 1 h and 100 uses."),
+  "d1.query": withCapReason(ask("Run SQL on a D1 database, which may read or write", hour100), "D1 queries can read or modify database rows, so grants stay capped at 1 h and 100 uses."),
+  "d1.write": withCapReason(ask("Create, change, import into or restore a D1 database", hour20), "Schema and database mutations can disrupt data integrity, so grants stay capped at 1 h and 20 uses."),
+  "d1.delete": withCapReason(ask("Delete a D1 database, which undelete can bring back", hour5), "Deleting a D1 database interrupts traffic until restored, so grants stay capped at 1 h and 5 uses."),
+  "kv.write": withCapReason(ask("Write KV values, or create or rename a namespace", hour100), "KV writes overwrite live values across the edge, so grants stay capped at 1 h and 100 uses."),
+  "kv.delete": withCapReason(ask("Delete KV values", hour20), "Deleting KV keys removes live state immediately, so grants stay capped at 1 h and 20 uses."),
+  "r2.object_write": withCapReason(ask("Put an R2 object, which replaces any object at its key", hour100), "R2 writes overwrite stored objects, so grants stay capped at 1 h and 100 uses."),
+  "r2.object_delete": withCapReason(ask("Delete R2 objects", hour20), "Deleting R2 objects can permanently remove data, so grants stay capped at 1 h and 20 uses."),
+  "r2.bucket_write": withCapReason(ask("Create or change an R2 bucket's settings, CORS, lock, notifications or migrations", hour20), "Bucket setting changes affect access and retention across objects, so grants stay capped at 1 h and 20 uses."),
+  "r2.bucket_delete": withCapReason(ask("Delete an empty R2 bucket", hour5), "Deleting a bucket removes its namespace and configuration, so grants stay capped at 1 h and 5 uses."),
+  "r2.lifecycle_write": withCapReason(ask("Put an R2 bucket's lifecycle rules, which can delete its objects", hour5), "Lifecycle rules can expire objects automatically, so grants stay capped at 1 h and 5 uses."),
   "r2.public_write": loophole(
     ask("Make an R2 bucket public through its r2.dev URL or a custom domain"),
     "Anyone can read the bucket, and those reads never pass scro.",
     "Serve the objects through a Worker that checks each request.",
   ),
-  "queue.write": ask("Create, change or delete a queue or its consumers, or send, acknowledge or purge messages", hour100),
-  "worker.deploy": loophole(ask("Deploy Worker code: a script, version, deployment, trigger or Workflow", quarter5, ["secretBindings"]), codeRisk, codeNarrower),
-  "worker.preview": ask("Upload a wrangler dev --remote preview, which runs with the Worker's bindings", limit(60, 200)),
-  "worker.settings_write": loophole(
+  "queue.write": withCapReason(ask("Create, change or delete a queue or its consumers, or send, acknowledge or purge messages", hour100), "Queue writes can drop or trigger processing of messages, so grants stay capped at 1 h and 100 uses."),
+  "worker.deploy": withCapReason(loophole(ask("Deploy Worker code: a script, version, deployment, trigger or Workflow", quarter5, ["secretBindings"]), codeRisk, codeNarrower), "Deployed Worker code runs with every bound secret outside scro, so grants stay capped at 15 min and 5 uses."),
+  "worker.preview": withCapReason(ask("Upload a wrangler dev --remote preview, which runs with the Worker's bindings", limit(60, 200)), "Remote previews run with Worker bindings for active iteration, capped at 1 h and 200 uses."),
+  "worker.settings_write": withCapReason(loophole(
     ask("Change a Worker's settings: bindings, tail consumers, Logpush, schedules, workers.dev", quarter5, ["secretBindings"]),
     codeRisk,
     codeNarrower,
-  ),
-  "secret.write": ask("Put or delete a stored secret: Worker secrets, Secrets Store, AI Search tokens, scanner credentials", hour20),
-  "worker.route_write": ask("Send a zone's traffic to a Worker: routes and custom domains", quarter5),
-  "worker.delete": ask("Delete a Worker that implements no Durable Object", hour5),
-  "worker.tail": ask("Open a live log stream of a Worker or Pages deployment, which works without scro", hour20),
-  "pages.deploy": ask("Deploy, retry or roll back a Pages deployment", quarter5),
-  "pages.write": ask("Create or change a Pages project, its environment variables or domains", hour20),
-  "pages.delete": ask("Delete a Pages project or deployment", hour5),
-  "build.trigger": ask("Trigger a Workers Builds or Pages build", hour20),
-  "zone.code_write": loophole(
+  ), "Changing Worker settings can expose secret bindings or logs, so grants stay capped at 15 min and 5 uses."),
+  "secret.write": withCapReason(ask("Put or delete a stored secret: Worker secrets, Secrets Store, AI Search tokens, scanner credentials", hour20), "Secret changes affect live runtime credentials, so grants stay capped at 1 h and 20 uses."),
+  "worker.route_write": withCapReason(ask("Send a zone's traffic to a Worker: routes and custom domains", quarter5), "Route changes redirect live domain traffic immediately, so grants stay capped at 15 min and 5 uses."),
+  "worker.delete": withCapReason(ask("Delete a Worker that implements no Durable Object", hour5), "Deleting a Worker interrupts every route serving it, so grants stay capped at 1 h and 5 uses."),
+  "worker.tail": withCapReason(ask("Open a live log stream of a Worker or Pages deployment, which works without scro", hour20), "Live log streams continue outside scro and may print sensitive data, so grants stay capped at 1 h and 20 uses."),
+  "pages.deploy": withCapReason(ask("Deploy, retry or roll back a Pages deployment", quarter5), "Pages deploys publish new live code immediately, so grants stay capped at 15 min and 5 uses."),
+  "pages.write": withCapReason(ask("Create or change a Pages project, its environment variables or domains", hour20), "Pages project changes affect builds, domains, and env vars, so grants stay capped at 1 h and 20 uses."),
+  "pages.delete": withCapReason(ask("Delete a Pages project or deployment", hour5), "Deleting a Pages project or deployment takes content offline, so grants stay capped at 1 h and 5 uses."),
+  "build.trigger": withCapReason(ask("Trigger a Workers Builds or Pages build", hour20), "Triggered builds consume build minutes and may deploy code, so grants stay capped at 1 h and 20 uses."),
+  "zone.code_write": withCapReason(loophole(
     ask("Change code or HTML on every page of a zone: Snippets, Zaraz, custom pages", quarter5),
     "The code runs in every visitor's browser or on every request, and can read what they send.",
     "Scope the rule to one zone.",
-  ),
-  "dns.record_write": loophole(ask("Create or change DNS records", hour20, ["recordType"]), dnsRisk, dnsNarrower),
-  "dns.record_delete": loophole(ask("Delete DNS records", hour20, ["recordType"]), dnsRisk, dnsNarrower),
-  "dns.settings_write": ask("Change who answers for a zone: DNSSEC, DNS settings, secondary DNS, nameservers", quarter5),
-  "zone.write": ask("Add a zone, or pause it, change its plan or its vanity nameservers", quarter5),
-  "zone.settings_write": ask("Change a zone's caching, performance or other settings", hour20),
-  "security.write": loophole(
+  ), "Zone code executes on every visitor request, so grants stay capped at 15 min and 5 uses."),
+  "dns.record_write": withCapReason(loophole(ask("Create or change DNS records", hour20, ["recordType"]), dnsRisk, dnsNarrower), "DNS writes can redirect domain traffic or mail, so grants stay capped at 1 h and 20 uses."),
+  "dns.record_delete": withCapReason(loophole(ask("Delete DNS records", hour20, ["recordType"]), dnsRisk, dnsNarrower), "Deleting DNS records can break routing or verification, so grants stay capped at 1 h and 20 uses."),
+  "dns.settings_write": withCapReason(ask("Change who answers for a zone: DNSSEC, DNS settings, secondary DNS, nameservers", quarter5), "Zone DNS setting changes alter authority for the whole domain, so grants stay capped at 15 min and 5 uses."),
+  "zone.write": withCapReason(ask("Add a zone, or pause it, change its plan or its vanity nameservers", quarter5), "Zone-level changes affect routing, billing, or availability, so grants stay capped at 15 min and 5 uses."),
+  "zone.settings_write": withCapReason(ask("Change a zone's caching, performance or other settings", hour20), "Zone settings affect caching and delivery across the domain, so grants stay capped at 1 h and 20 uses."),
+  "security.write": withCapReason(loophole(
     ask("Change a protection: rulesets, firewall, WAF, rate limits, bots, SSL mode and the other security settings", quarter5),
     "A change can turn a protection off for every visitor.",
     "Scope the rule to one zone.",
-  ),
-  "ssl.write": ask("Change certificates: custom, packs, keyless, custom hostnames, mTLS, Origin CA", hour20),
-  "traffic.write": ask("Send a zone's traffic elsewhere: load balancers, Spectrum, page rules, redirects, origin rules", quarter5),
-  "email.routing_write": loophole(
+  ), "Security setting changes can disable protections for every visitor, so grants stay capped at 15 min and 5 uses."),
+  "ssl.write": withCapReason(ask("Change certificates: custom, packs, keyless, custom hostnames, mTLS, Origin CA", hour20), "Certificate changes affect TLS trust and uptime, so grants stay capped at 1 h and 20 uses."),
+  "traffic.write": withCapReason(ask("Send a zone's traffic elsewhere: load balancers, Spectrum, page rules, redirects, origin rules", quarter5), "Traffic routing changes redirect live requests immediately, so grants stay capped at 15 min and 5 uses."),
+  "email.routing_write": withCapReason(loophole(
     ask("Change a zone's email routing or its destination addresses", quarter5),
     "A forward receives the domain's mail, its password resets among it.",
     "Scope the rule to one zone.",
-  ),
-  "logs.export_write": loophole(
+  ), "Email routing changes can forward sensitive mail outside the domain, so grants stay capped at 15 min and 5 uses."),
+  "logs.export_write": withCapReason(loophole(
     ask("Create or change a Logpush job", quarter5),
     "Request logs, with visitor addresses and headers, go to a destination outside Cloudflare.",
     "Scope the rule to one zone.",
-  ),
-  "tunnel.write": loophole(
+  ), "Logpush sends request metadata to an external destination, so grants stay capped at 15 min and 5 uses."),
+  "tunnel.write": withCapReason(loophole(
     ask("Create, change or delete a tunnel, its ingress, routes or connectors", quarter5),
     "An ingress rule can expose an internal service on a public hostname.",
     "Scope the rule to one tunnel.",
-  ),
-  "access.app_write": loophole(
+  ), "Tunnel changes can expose internal services publicly, so grants stay capped at 15 min and 5 uses."),
+  "access.app_write": withCapReason(loophole(
     ask("Create or change a self-hosted Access app or its policies", quarter5),
     "A policy decides who reaches a private app; an include of everyone, an email domain or an IP range lets many in.",
     "Scope the rule to one app.",
-  ),
+  ), "Access policy changes control who reaches private apps, so grants stay capped at 15 min and 5 uses."),
   "access.app_delete": loophole(
     deny("Delete an Access app"),
     "The hostname the app protected opens to anyone.",
     "Remove the hostname's DNS record or Worker route first.",
   ),
-  "access.revoke": ask("Take access away: revoke Access tokens, users or seats, remove members or roles", hour20),
+  "access.revoke": withCapReason(ask("Take access away: revoke Access tokens, users or seats, remove members or roles", hour20), "Revoking access can lock out users or services, so grants stay capped at 1 h and 20 uses."),
   "access.grant": locked("Decide whom the account trusts: identity providers, SCIM, Access groups, CAs, mTLS roots, members, roles, invites, IAM"),
-  "zerotrust.write": ask("Change Zero Trust filtering or devices: Gateway, device settings and posture, DLP, CASB, DEX, email security", quarter5),
-  "network.write": ask("Change the routing of the person's networks: Magic Transit and WAN, BYOIP, CNI, DNS firewall", quarter5),
-  "account.write": ask("Change account settings, alerting or audit logs", hour5),
+  "zerotrust.write": withCapReason(ask("Change Zero Trust filtering or devices: Gateway, device settings and posture, DLP, CASB, DEX, email security", quarter5), "Zero Trust policy changes affect network filtering and device posture, so grants stay capped at 15 min and 5 uses."),
+  "network.write": withCapReason(ask("Change the routing of the person's networks: Magic Transit and WAN, BYOIP, CNI, DNS firewall", quarter5), "Network routing changes affect private connectivity immediately, so grants stay capped at 15 min and 5 uses."),
+  "account.write": withCapReason(ask("Change account settings, alerting or audit logs", hour5), "Account setting changes affect alerting and audit visibility, so grants stay capped at 1 h and 5 uses."),
   "credential.mint": locked("Mint or read a credential that works without scro: API and service tokens, OAuth clients, tunnel tokens, signing keys"),
   // The deletes of `credential.mint`, which hand out nothing (C34).
-  "credential.revoke": ask("Delete a token, service token, OAuth client, signing key or deploy hook", hour20),
-  "app.secret_mint": ask("Mint a secret for one app's end users: Turnstile, Calls, RealtimeKit, Stream playback, MoQ, Workflows", hour20),
+  "credential.revoke": withCapReason(ask("Delete a token, service token, OAuth client, signing key or deploy hook", hour20), "Revoking credentials can break services relying on them, so grants stay capped at 1 h and 20 uses."),
+  "app.secret_mint": withCapReason(ask("Mint a secret for one app's end users: Turnstile, Calls, RealtimeKit, Stream playback, MoQ, Workflows", hour20), "Minted app secrets work outside scro, so grants stay capped at 1 h and 20 uses."),
   "store.destroy": locked("Destroy a whole store irreversibly: a zone, KV namespace, account, Vectorize index, AI Search instance, Artifacts repo, Durable Objects"),
   "spend.commit": ask("Commit spend: register, renew or transfer a domain, order certificates, turn Argo on"),
   "billing.write": deny("Change billing or subscriptions"),
   "user.write": deny("Change the user's own profile"),
-  "write.other": ask("Any other operation the OpenAPI names, keyed by its operation id", hour20),
+  "write.other": withCapReason(ask("Any other operation the OpenAPI names, keyed by its operation id", hour20), "Unclassified operations have unknown impact, so grants stay capped at 1 h and 20 uses."),
 }
 
 /** Every action the Cloudflare classifier can emit, in table order. */

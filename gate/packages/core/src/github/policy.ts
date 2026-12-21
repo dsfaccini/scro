@@ -429,9 +429,9 @@ export const evaluate = (
   request: { readonly agentId: string; readonly actions: ReadonlyArray<ClassifiedAction> },
 ): Decision => evaluateWith(githubPolicyRules, policy, request)
 
-/** The grant cap in force for an action: the built-in cap, tightened by the policy. */
-export const grantCapFor = (policy: Pick<Policy, "grantCaps">, action: ActionName): GrantCap =>
-  grantCapForWith(meta, policy, action)
+/** The grant cap in force for an action (and optional width): the built-in cap, or the policy override within the hard ceiling. */
+export const grantCapFor = (policy: Pick<Policy, "grantCaps">, action: ActionName, width?: string): GrantCap =>
+  grantCapForWith(meta, policy, action, width)
 
 /**
  * A chatops command or text as the matcher compares it: folded (`fold.ts`, so

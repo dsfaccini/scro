@@ -7,6 +7,7 @@
  */
 import { approvalSchemas, type GrantError } from "@scro/core"
 import {
+  awsActions,
   applyAwsEdits,
   awsAgentProposalIssue,
   awsApprovalContext,
@@ -93,6 +94,7 @@ const awsOptions = (policy: AwsPolicy, intent: AwsIntent) => {
   return gateApprovalOptions({
     agentId: intent.agentId,
     offer: awsGrantOffer(policy, intent),
+    capReason: awsActions[action.action].capReason,
     width: (width) => widthWords(intent.agentId, action, width),
     preselected: undefined,
     drafts: awsStopAskingDrafts(policy, intent).map((draft) => ({
@@ -141,7 +143,7 @@ export const awsApprovalPages: ApprovalPages<AwsGateTypes, GateServices> = {
   // An AWS grant keeps nothing out but what its width and facts leave: no exclusion names why it does not cover.
   notCoveredBy: () => null,
   options: awsOptions,
-  stopAsking: (policy, intent, reach) => awsStopAskingDrafts(policy, intent).find((d) => d.reach === reach)?.policy,
+  stopAsking: (policy, intent, reach, machine) => awsStopAskingDrafts(policy, intent, machine).find((d) => d.reach === reach)?.policy,
 }
 
 export const awsPolicyPages: PolicyPages<AwsGateTypes> = {

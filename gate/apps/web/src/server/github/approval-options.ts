@@ -11,11 +11,13 @@ import {
   actions as actionMeta,
   agentProposalIssue,
   botAuthorToken,
+  canScopeRuleToAgent,
   type ClassifiedAction,
   defaultBranchToken,
   excludedBy,
   type ExclusionKey,
   gateLabelToken,
+  grantCapFor,
   type GrantOffer,
   type GrantScope,
   grantScopeOf,
@@ -27,8 +29,9 @@ import {
   revealInvisible,
   type StopAskingDraft,
   stopAskingDrafts,
+  type StopAskingMachineReach,
 } from "@scro/core/github"
-import type { ApprovalOptions, ForAWhileWidth, StopAskingReach } from "../../lib/approval-api"
+import type { ApprovalOptions, ForAWhileWidth, StopAskingMachineOption, StopAskingReach } from "../../lib/approval-api"
 import { grantReach, grantStillAsks, stillAsksWords } from "../../lib/grant-words"
 import { durationsUnder } from "../approvals/gate-options"
 import { askedAction, grantChoices, grantOffer } from "./grant-offer"
@@ -75,14 +78,20 @@ const widthChip = (action: IntentAction, width: GrantWidth): string => {
   switch (width) {
     case "exact":
       // A rerun's exact grant keeps its workflow, event and branch, so it covers every rerun of that workflow there, not one run.
-      if (action.action === "workflow.rerun") return "This workflow and branch"
+      if (action.action === "workflow.rerun") {
+        return action.targets.pr !== undefined ? `This workflow on #${action.targets.pr}` : "This workflow and branch"
+      }
       return action.targets.branch !== undefined ? "This branch" : action.targets.pr !== undefined ? "This issue or PR" : "This target"
     case "anyCommit":
       return "Any commit"
     case "anyPr":
       return action.action === "pr.merge" || action.action === "pr.auto_merge" ? "Any PR" : "Any issue or PR"
+    case "anyWorkflow":
+      return action.targets.pr !== undefined ? `Any workflow on #${action.targets.pr}` : "Any workflow"
+    case "anyRef":
+      return "This workflow on any branch"
     case "wholeRepo":
-      return action.action === "git.push" ? "Any branch" : "Anything in the repo"
+      return action.action === "git.push" ? "Any branch" : action.action === "workflow.rerun" ? "Any rerun" : "Anything in the repo"
   }
 }
 
@@ -97,12 +106,14 @@ const forAWhile = (policy: Policy, action: IntentAction, offer: GrantOffer): App
     if (choice.letThrough.length > 0 || scope === undefined) return []
     const wider = choices.find((c) => c.width === choice.width && c.letThrough.length > 0)
     const widerScope = wider === undefined ? undefined : scopeAt(wider)
+    const widthCap = grantCapFor(policy, action.action, choice.width)
     return [
       {
         key: choice.key,
         chip: widthChip(action, choice.width),
         reach: grantReach(scope),
         stillAsks: grantStillAsks(scope),
+        ...(widthCap === "none" ? {} : { cap: widthCap }),
         letThrough:
           wider === undefined || widerScope === undefined
             ? null
@@ -116,12 +127,14 @@ const forAWhile = (policy: Policy, action: IntentAction, offer: GrantOffer): App
     ]
   })
   if (widths.length === 0) return null
+  const capReason = actionMeta[action.action].capReason
   return {
     label: kindLabel(action),
     widths,
     durations: durationsUnder(offer.cap.minutes),
     uses: offer.cap.uses,
     usesNoun: usesNoun(action.action),
+    ...(capReason === undefined ? {} : { capReason }),
     ...(offer.group === undefined ? {} : { group: offer.group }),
     preselected: null,
   }
@@ -193,8 +206,33 @@ const reachOf = (policy: Policy, draft: StopAskingDraft, owner: string, agentId:
   const rule = draft.rule
   const action = rule?.action ?? ""
   const still = draft.stillAsks.map((key) => stillAsksWords(action, key))
-  const sentence = `Changes your policy: every agent, not only ${revealInvisible(agentId)}, may ${rule === null ? "do this" : ruleReach(rule)} until you change it back.${still.length === 0 ? "" : ` Still asks: ${still.join(", ")}.`}`
-  return { reach: draft.reach, chip: draft.reach === "owner" ? `all of ${owner}` : (rule?.repo ?? ""), sentence, highImpact }
+  const reachWords = rule === null ? "do this" : ruleReach(rule)
+  const stillText = still.length === 0 ? "" : ` Still asks: ${still.join(", ")}.`
+  const shownAgent = revealInvisible(agentId)
+  const sentence = `Changes your policy: every agent, not only ${shownAgent}, may ${reachWords} until you change it back.${stillText}`
+  const machines: ReadonlyArray<StopAskingMachineOption> = [
+    ...(canScopeRuleToAgent(agentId)
+      ? [
+          {
+            reach: "thisMachine" as const,
+            chip: `Only ${shownAgent}`,
+            sentence: `Changes your policy: only ${shownAgent} may ${reachWords} until you change it back.${stillText}`,
+          },
+        ]
+      : []),
+    {
+      reach: "everyMachine" as const,
+      chip: "Every machine",
+      sentence,
+    },
+  ]
+  return {
+    reach: draft.reach,
+    chip: draft.reach === "owner" ? `all of ${owner}` : (rule?.repo ?? ""),
+    sentence,
+    highImpact,
+    machines,
+  }
 }
 
 const classified = (action: IntentAction): ClassifiedAction => {
@@ -203,10 +241,14 @@ const classified = (action: IntentAction): ClassifiedAction => {
 }
 
 /** The "Stop asking" drafts for the intent's one ask action, narrowest first. */
-export const stopAskingFor = (policy: Policy, intent: Intent): ReadonlyArray<StopAskingDraft> => {
+export const stopAskingFor = (
+  policy: Policy,
+  intent: Intent,
+  machine?: StopAskingMachineReach,
+): ReadonlyArray<StopAskingDraft> => {
   const action = askedAction(intent)
   const credential = "credential" in intent ? intent.credential : undefined
-  return action === undefined ? [] : stopAskingDrafts(policy, intent.agentId, classified(action), credential)
+  return action === undefined ? [] : stopAskingDrafts(policy, intent.agentId, classified(action), credential, machine)
 }
 
 /**
@@ -236,7 +278,17 @@ export const approvalOptions = (policy: Policy, intent: Intent): ApprovalOptions
     : drafts.some((d) => d.reach === "listOwner")
       ? `List ${owner} as your owner`
       : `${kindLabel(action)}, from now on`
-  return { once: onceWords(action), forAWhile: grant, stopAsking: reaches.length === 0 ? null : { label, reaches } }
+  const summary =
+    reaches.length === 0
+      ? undefined
+      : reaches.some((r) => r.machines !== undefined)
+        ? `Only ${revealInvisible(intent.agentId)} or every machine, until you change it back.`
+        : reaches[0]?.sentence
+  return {
+    once: onceWords(action),
+    forAWhile: grant,
+    stopAsking: reaches.length === 0 ? null : { label, ...(summary === undefined ? {} : { summary }), reaches },
+  }
 }
 
 /** Why the request asks although `action`'s exclusion `key` is all that keeps a grant out, in words. */

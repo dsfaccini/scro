@@ -58,9 +58,16 @@ export const grantOffer = (policy: Policy, intent: Intent): GrantOffer | null =>
   const action = askedAction(intent)
   if (action === undefined) return null
   const choices = grantChoices(policy, action)
+  const caps = choices.map((c) => grantCapFor(policy, action.action, c.width))
+  const timed = caps.filter((c) => c !== "none")
+  if (timed.length === 0) return null
+  const cap = timed.reduce((acc, c) => ({
+    minutes: Math.max(acc.minutes, c.minutes),
+    uses: Math.max(acc.uses, c.uses),
+  }))
   return grantOfferWith({
     action: action.action,
-    cap: grantCapFor(policy, action.action),
+    cap,
     widths: choices.map((c) => c.key),
     group: grantOfferGroup("instanceId" in intent ? intent.instanceId : undefined),
     scopeAt: (key, limit) => {
@@ -88,7 +95,15 @@ export const checkedGrant = (policy: Policy, intent: Intent, text: string): Resu
     scope: GrantScopeSchema,
     widthsOf: (scope): ReadonlyArray<GrantChoiceOf & { readonly groupId?: string }> => {
       if (scope.groupId !== undefined && scope.groupId !== expectedGroup) return []
-      const widths: ReadonlyArray<GrantWidth> = scope.wholeRepo ? ["wholeRepo"] : scope.anyCommit === true ? ["anyCommit"] : ["exact", "anyPr"]
+      const widths: ReadonlyArray<GrantWidth> = scope.wholeRepo
+        ? ["wholeRepo"]
+        : scope.anyCommit === true
+          ? ["anyCommit"]
+          : scope.anyWorkflow === true
+            ? ["anyWorkflow"]
+            : scope.anyRef === true
+              ? ["anyRef"]
+              : ["exact", "anyPr"]
       return widths.flatMap((width) =>
         [[], optional].map((letThrough) => ({
           key: grantChoiceKey(width, letThrough),

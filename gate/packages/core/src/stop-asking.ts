@@ -41,6 +41,42 @@ const scopeKey = <R extends RuleShape>(rule: R): string => {
   )
 }
 
+/** Whether a "From now on" rule names only the asking machine or every machine. */
+export type StopAskingMachineReach = "thisMachine" | "everyMachine"
+
+/** Whether `agentId` can be named exactly in `when.agent`. */
+export const canScopeRuleToAgent = (agentId: string): boolean => agentId !== "" && !agentId.includes("*")
+
+/** Returns `rule` scoped to `agentId` when `machine === "thisMachine"`. */
+export const ruleWithMachine = <R extends RuleShape>(
+  rule: R,
+  agentId: string,
+  machine: StopAskingMachineReach | undefined,
+): R =>
+  machine === "thisMachine" && canScopeRuleToAgent(agentId)
+    ? { ...rule, when: { ...rule.when, agent: agentId.toLowerCase() } }
+    : rule
+
+/**
+ * Applies `machine` (`thisMachine` narrows the drafted rule to `when.agent`)
+ * to `policy` by replacing or adding the rule; keeps existing rules intact.
+ */
+export const withMachineReach = <R extends RuleShape, P extends PolicyShape<R>>(
+  policy: P,
+  baseRule: R,
+  agentId: string,
+  machine: StopAskingMachineReach | undefined,
+): P => {
+  if (machine !== "thisMachine" || !canScopeRuleToAgent(agentId)) return policy
+  const scoped = ruleWithMachine(baseRule, agentId, "thisMachine")
+  const key = scopeKey(scoped)
+  const same = policy.rules.findIndex((r) => scopeKey(r) === key)
+  if (same >= 0) {
+    return { ...policy, rules: policy.rules.map((r, i) => (i === same ? { ...r, mode: "allow" as const } : r)) }
+  }
+  return { ...policy, rules: [...policy.rules, scoped] }
+}
+
 /**
  * The drafts of `candidates` that allow `action`, narrowest first as given,
  * one per scope; none when the action offers none or does not ask now.
@@ -55,24 +91,27 @@ export const ruleDraftsWith = <C extends ClassifiedShape<K>, R extends RuleShape
     readonly action: C
     readonly candidates: ReadonlyArray<RuleDraftCandidate<R, Reach>>
     readonly isPolicy: (policy: unknown) => boolean
+    readonly machine?: StopAskingMachineReach | undefined
   },
 ): ReadonlyArray<RuleDraft<P, R, Reach>> => {
-  const { policy, agentId, action } = input
+  const { policy, agentId, action, machine } = input
   const meta = rules.meta(action.action)
   if (meta.locked || (meta.defaultMode === "ask" && meta.grantCap === "none")) return []
   if (evaluateActionWorkWith(rules, policy, agentId, action).decision.mode !== "ask") return []
+  if (machine === "thisMachine" && !canScopeRuleToAgent(agentId)) return []
   const seen = new Set<string>()
   return input.candidates.flatMap((candidate) => {
-    const key = scopeKey(candidate.rule)
+    const rule = ruleWithMachine(candidate.rule, agentId, machine)
+    const key = scopeKey(rule)
     if (seen.has(key)) return []
     seen.add(key)
     const same = policy.rules.findIndex((r) => scopeKey(r) === key)
     const next = {
       ...policy,
-      rules: same >= 0 ? policy.rules.map((r, i) => (i === same ? { ...r, mode: "allow" as const } : r)) : [...policy.rules, candidate.rule],
+      rules: same >= 0 ? policy.rules.map((r, i) => (i === same ? { ...r, mode: "allow" as const } : r)) : [...policy.rules, rule],
     }
     if (!input.isPolicy(next) || evaluateActionWorkWith(rules, next, agentId, action).decision.mode !== "allow") return []
-    return [{ ...candidate, policy: next }]
+    return [{ ...candidate, rule, policy: next }]
   })
 }
 

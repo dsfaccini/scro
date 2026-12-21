@@ -531,10 +531,24 @@ describe("chatops match (C187, docs/design/chatops-matching.md)", () => {
 })
 
 describe("grantCapFor", () => {
-  it("tightens the built-in cap with the policy override", () => {
+  it("applies owner overrides within the 24 h ceiling and keeps locked actions none (C-owner-raised-grant-caps)", () => {
     assert.deepStrictEqual(grantCapFor(base, "pr.merge"), { minutes: 1440, uses: 100 })
-    const tight: Policy = { ...base, grantCaps: [{ action: "pr.merge", cap: { minutes: 10, uses: 500 } }] }
+    const tight: Policy = { ...base, grantCaps: [{ action: "pr.merge", cap: { minutes: 10, uses: 100 } }] }
     assert.deepStrictEqual(grantCapFor(tight, "pr.merge"), { minutes: 10, uses: 100 })
+    const raised = Schema.decodeUnknownResult(Policy)({
+      ...base,
+      grantCaps: [{ action: "review.approve", cap: { minutes: 1440, uses: 250 } }],
+    })
+    assert.isTrue(Result.isSuccess(raised))
+    assert.deepStrictEqual(grantCapFor(Result.getOrThrow(raised), "review.approve"), { minutes: 1440, uses: 250 })
+    assert.isTrue(
+      Result.isFailure(
+        Schema.decodeUnknownResult(Policy)({
+          ...base,
+          grantCaps: [{ action: "review.approve", cap: { minutes: 1441, uses: 20 } }],
+        }),
+      ),
+    )
     assert.strictEqual(grantCapFor({ ...base, grantCaps: [{ action: "pr.merge", cap: "none" }] }, "pr.merge"), "none")
     assert.strictEqual(grantCapFor(base, "credential.write"), "none")
   })

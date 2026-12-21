@@ -6,6 +6,7 @@
  */
 import { approvalSchemas, type GrantError } from "@scro/core"
 import {
+  cloudflareActions,
   applyCloudflareEdits,
   checkedCloudflareGrant,
   cloudflareAgentProposalIssue,
@@ -88,6 +89,7 @@ const cloudflareOptions = (policy: CloudflarePolicy, intent: CloudflareIntent) =
   return gateApprovalOptions({
     agentId: intent.agentId,
     offer: cloudflareGrantOffer(policy, intent),
+    capReason: cloudflareActions[action.action].capReason,
     width: (width) => widthWords(intent.agentId, action, width),
     preselected: cloudflarePreselectedWidth(action),
     drafts: cloudflareStopAskingDrafts(policy, intent).map((draft) => ({
@@ -137,7 +139,7 @@ export const cloudflareApprovalPages: ApprovalPages<CloudflareGateTypes, GateSer
   // A Cloudflare grant keeps nothing out but what its width leaves: no exclusion names why it does not cover.
   notCoveredBy: () => null,
   options: cloudflareOptions,
-  stopAsking: (policy, intent, reach) => cloudflareStopAskingDrafts(policy, intent).find((d) => d.reach === reach)?.policy,
+  stopAsking: (policy, intent, reach, machine) => cloudflareStopAskingDrafts(policy, intent, machine).find((d) => d.reach === reach)?.policy,
 }
 
 export const cloudflarePolicyPages: PolicyPages<CloudflareGateTypes> = {

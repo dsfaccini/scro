@@ -29,6 +29,7 @@
  * lacks can match. The comparison stops at `maxAwsDiffWork`; a diff that
  * would take more is `tooLargeToCompare` and counts as loosening.
  */
+import { raisedGrantCapIssue } from "../policy"
 import { capWithin, type GrantCap } from "../grant"
 import type { PolicyChangePresentation } from "../gate-module"
 import { revealInvisible } from "../intent-schema"
@@ -539,17 +540,19 @@ export const awsPolicyChange = (baseline: AwsPolicy, next: AwsPolicy): PolicyCha
 
 /** A high-impact change in `proposed` over `inForce`, or a comparison past its budget. */
 export type AwsAgentProposalIssue =
-  | { readonly _tag: "HighImpact"; readonly kind: "allow" | "credential-map"; readonly change: string }
+  | { readonly _tag: "HighImpact"; readonly kind: "allow" | "credential-map" | "grant-cap"; readonly change: string }
   | { readonly _tag: "TooLarge" }
 
 /**
  * Flags a high-impact change from `inForce` to `proposed` (§6, "High-impact"),
- * or `undefined` when none applies: a credential map change (`credential-map`)
- * or a high-impact action (`isAwsHighImpact`, every `deny` row among them)
- * becoming `allow` in some cell (`allow`). Either requires a single-edit
- * proposal with red confirmation before signing.
+ * or `undefined` when none applies: a raised grant cap (`grant-cap`,
+ * owner-only), a credential map change (`credential-map`), or a high-impact
+ * action (`isAwsHighImpact`, every `deny` row among them) becoming `allow` in
+ * some cell (`allow`).
  */
 export const awsAgentProposalIssue = (inForce: AwsPolicy, proposed: AwsPolicy, work: number = maxAwsDiffWork): AwsAgentProposalIssue | undefined => {
+  const raisedCap = raisedGrantCapIssue(awsActionNames, (name) => awsActions[name], inForce, proposed)
+  if (raisedCap !== undefined) return { _tag: "HighImpact", kind: "grant-cap", change: raisedCap }
   const modes = diffAwsModes(inForce, proposed, work)
   if (modes === undefined) return { _tag: "TooLarge" }
   const [moved] = diffAwsCredentials(inForce, proposed)

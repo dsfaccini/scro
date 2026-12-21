@@ -59,7 +59,9 @@ export const grantChoiceKey = (width: GrantWidth, letThrough: ReadonlyArray<Excl
   letThrough.includes("sensitive") ? `${width}AndSensitive` : width
 
 /** What a grant lets the agent do without asking, after "may": `push to main of pydantic/pydantic-ai`. */
-export const grantReach = (scope: Pick<GrantScope, "action" | "repo" | "wholeRepo" | "anyCommit" | "targets">): string => {
+export const grantReach = (
+  scope: Pick<GrantScope, "action" | "repo" | "wholeRepo" | "anyCommit" | "anyWorkflow" | "anyRef" | "targets">,
+): string => {
   const { action, repo, targets } = scope
   const shown = (value: string) => revealInvisible(value)
   switch (action) {
@@ -74,6 +76,14 @@ export const grantReach = (scope: Pick<GrantScope, "action" | "repo" | "wholeRep
     case "pr.auto_merge":
       if (targets.pr === undefined) return `turn on auto-merge for any PR into ${shown(targets.base ?? "")} of ${repo}`
       return `turn on auto-merge for #${targets.pr} of ${repo}${scope.anyCommit === true ? " at any head" : ""}`
+    case "workflow.rerun": {
+      if (scope.wholeRepo) return `rerun any workflow in ${repo}`
+      if (scope.anyWorkflow === true && targets.pr !== undefined) return `rerun any workflow on #${targets.pr} of ${repo}`
+      const event = targets.event === undefined ? "" : ` started by ${shown(targets.event)}`
+      if (scope.anyRef === true && targets.workflow !== undefined) return `rerun ${shown(targets.workflow)}${event} on any branch of ${repo}`
+      if (targets.workflow !== undefined && targets.pr !== undefined) return `rerun ${shown(targets.workflow)}${event} on #${targets.pr} of ${repo}`
+      return `do ${grantScopeText(scope)}`
+    }
     default:
       return `do ${grantScopeText(scope)}`
   }

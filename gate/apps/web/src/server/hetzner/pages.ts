@@ -4,6 +4,7 @@
  */
 import { approvalSchemas, type GrantError, intentRequestBodyHmac } from "@scro/core"
 import {
+  hetznerActions,
   applyHetznerEdits,
   checkedHetznerGrant,
   hetznerAgentProposalIssue,
@@ -89,6 +90,7 @@ const hetznerOptions = (policy: HetznerPolicy, intent: HetznerIntent) => {
   return gateApprovalOptions({
     agentId: intent.agentId,
     offer: hetznerGrantOffer(policy, intent),
+    capReason: hetznerActions[action.action].capReason,
     ...(action.action === "server.create" ? { grantLabel: "This exact create" } : {}),
     width: (width) => widthWords(intent.agentId, action, width, intentRequestBodyHmac(intent)),
     preselected: undefined,
@@ -145,7 +147,7 @@ export const hetznerApprovalPages: ApprovalPages<HetznerGateTypes, GateServices>
   policyEnds: hetznerPolicyEnds,
   notCoveredBy: () => null,
   options: hetznerOptions,
-  stopAsking: (policy, intent, reach) => hetznerStopAskingDrafts(policy, intent).find((d) => d.reach === reach)?.policy,
+  stopAsking: (policy, intent, reach, machine) => hetznerStopAskingDrafts(policy, intent, machine).find((d) => d.reach === reach)?.policy,
 }
 
 export const hetznerPolicyPages: PolicyPages<HetznerGateTypes> = {

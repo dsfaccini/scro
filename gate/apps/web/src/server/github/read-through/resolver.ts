@@ -169,9 +169,26 @@ const WorkflowRunAnswer = Schema.Struct({
       databaseId: Schema.optionalKey(Schema.NullOr(Schema.Int)),
       event: Schema.optionalKey(Schema.String),
       file: Schema.optionalKey(Schema.NullOr(Schema.Struct({ path: Schema.String }))),
-      workflow: Schema.optionalKey(Schema.Struct({ resourcePath: Schema.String })),
+      workflow: Schema.optionalKey(Schema.Struct({ name: Schema.optionalKey(Schema.String), resourcePath: Schema.String })),
       checkSuite: Schema.optionalKey(
-        Schema.Struct({ branch: Schema.NullOr(Schema.Struct({ name: Schema.String, prefix: Schema.String })), repository: InRepo }),
+        Schema.Struct({
+          branch: Schema.NullOr(Schema.Struct({ name: Schema.String, prefix: Schema.String })),
+          repository: InRepo,
+          matchingPullRequests: Schema.optionalKey(
+            Schema.NullOr(
+              Schema.Struct({
+                nodes: Schema.Array(
+                  Schema.NullOr(
+                    Schema.Struct({
+                      number: PositiveInt,
+                      headRepository: Schema.optionalKey(Schema.NullOr(InRepo)),
+                    }),
+                  ),
+                ),
+              }),
+            ),
+          ),
+        }),
       ),
     }),
   ),
@@ -1112,7 +1129,18 @@ export const brokerResolver = (
           // A ref under anything but refs/heads/ counts as a tag: a branch is what a rule may let through.
           const branch = run.checkSuite.branch
           const ref = branch === null ? undefined : { name: branch.name, tag: branch.prefix !== "refs/heads/" }
-          return Effect.succeed({ event: run.event, path, ...(ref === undefined ? {} : { ref }) })
+          const workflowName = run.workflow?.name !== undefined && run.workflow.name !== "" ? run.workflow.name : undefined
+          const sameRepoPrs = (run.checkSuite.matchingPullRequests?.nodes ?? []).flatMap((node) =>
+            node !== null && node.headRepository?.nameWithOwner === repo ? [node.number] : [],
+          )
+          const pr = sameRepoPrs.length === 1 ? sameRepoPrs[0] : undefined
+          return Effect.succeed({
+            event: run.event,
+            path,
+            ...(workflowName === undefined ? {} : { workflowName }),
+            ...(ref === undefined ? {} : { ref }),
+            ...(pr === undefined ? {} : { pr }),
+          })
         },
         ownerOfRepo(repo),
       ),

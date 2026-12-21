@@ -23,6 +23,7 @@ import {
   evaluateWith,
   grantCapForWith,
   grantCapsIssue,
+  raisedGrantCapIssue,
   lockedRuleIssue,
   type Loophole,
   loopholesOf,
@@ -257,7 +258,9 @@ export const hetznerChangeLines = (
 export const hetznerAgentProposalIssue = (
   before: HetznerPolicy,
   after: HetznerPolicy,
-): { readonly _tag: "HighImpact"; readonly kind: "allow"; readonly change: string } | undefined => {
+): { readonly _tag: "HighImpact"; readonly kind: "allow" | "grant-cap"; readonly change: string } | undefined => {
+  const raisedCap = raisedGrantCapIssue(hetznerActionNames, meta, before, after)
+  if (raisedCap !== undefined) return { _tag: "HighImpact", kind: "grant-cap", change: raisedCap }
   const diff = hetznerPolicyDiff(before, after)
   for (const m of diff.modes) {
     if (m.loosens && m.after === "allow" && isHetznerHighImpact(m.action)) {
