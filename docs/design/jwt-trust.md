@@ -137,7 +137,7 @@ The agent API matches an approval on (machine name, instance id). The proxy send
 Everything else stays per fleet, keyed on the machine name:
 
 - A standing deny (`standingDenyKey`) denies the same request from every instance.
-- A grant covers every instance, and when it is given it settles every instance's pending approvals it covers. The approval page's for-a-while choice on an instance's approval therefore ends "for all of `<machine name>`".
+- A timed grant can be scoped either to **this run** (`"This run"`, via `GrantScope.groupId`, settling only that run's matching pending approvals) or to **every instance** (`"All of <machine name>"`, settling every instance's matching pending approvals).
 - The pending-approval and held-approval caps, the agent API rate limits and the block of every run count or stop all instances together.
 
 ### Seam contract impact
