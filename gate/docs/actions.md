@@ -173,8 +173,10 @@ the list names is caught by login only.
 
 ## Loophole warnings
 
-A rule or grant that allows one of these actions shows its loophole warning
-on the policy page, the Now page's details and the vault page (C36): each can hand
+A rule that allows one of these actions shows its loophole warning on the
+policy page, proposal reviews, and the vault page's policy ceremony (C36,
+C-loophole-warnings-policy-only); grants and approval ceremonies omit unsigned
+loophole warning lines: each can hand
 the repo's secrets or a workflow token to a run or a bot, which then act
 outside scro. `actions.ts` holds the risk and the narrower alternative of
 each.

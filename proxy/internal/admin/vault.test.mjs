@@ -237,6 +237,14 @@ test("a hosted claim link preserves its exact secret", () => {
   assert.equal(typeof v.parseLinkFragment(`#setup=${code}&setup=${code}`).refused, "string");
 });
 
+test("credential deep-links parse valid ids and refuse invalid ones", () => {
+  assert.deepEqual(v.parseLinkFragment("#credential=github-k3n9x2ab"), { kind: "credential", credentialId: "github-k3n9x2ab", returnPath: null });
+  assert.deepEqual(v.parseLinkFragment("#credential=aws-main&return=/approvals"), { kind: "credential", credentialId: "aws-main", returnPath: "/approvals" });
+  assert.equal(typeof v.parseLinkFragment("#credential=INVALID!").refused, "string");
+  assert.equal(typeof v.parseLinkFragment("#credential=github-k3n9x2ab&extra=1").refused, "string");
+  assert.equal(typeof v.parseLinkFragment("#credential=github-k3n9x2ab&return=https://evil.example").refused, "string");
+});
+
 test("setup validates the vault's input format before prompting for a passkey", async () => {
   const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
   const handler = app.match(/^async function setup\(ev\) \{[\s\S]*?^\}/m);

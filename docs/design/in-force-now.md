@@ -196,7 +196,8 @@ pick made there (C-approval-page-return).
 ```
 
 "Change what still asks" holds the one exclusion the person may let through,
-unticked, with its loophole warning (C190, kept), and the wider reach when the
+unticked (without a loophole badge or warning, which stay on policy changes
+only, C-loophole-warnings-policy-only), and the wider reach when the
 action has one ("Any branch but main").
 
 "from now on" picked:

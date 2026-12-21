@@ -274,10 +274,9 @@ describe("the intent and the approval view", () => {
       assert.deepStrictEqual(railwayApprovalContext(railwayDefaultPolicy, intent, offer), [
         { label: "Not shown here", text: "Approving sends the body unseen.", tone: "warning" },
       ])
-      assert.deepInclude(railwayApprovalContext(railwayDefaultPolicy, intent, { ...offer, chosen: { width: "exact", minutes: 15 } })[1] ?? {}, {
-        label: "Loophole warning: a grant of service.deploy",
-        tone: "danger",
-      })
+      assert.deepStrictEqual(railwayApprovalContext(railwayDefaultPolicy, intent, { ...offer, chosen: { width: "exact", minutes: 15 } }), [
+        { label: "Not shown here", text: "Approving sends the body unseen.", tone: "warning" },
+      ])
     }),
   )
 

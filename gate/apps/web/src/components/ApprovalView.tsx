@@ -209,7 +209,7 @@ export function ApprovalDeciding({
         {detail.previous !== null && (
           <IntentChanges approvedAt={detail.previous.approvedAt} changes={detail.previous.changes} />
         )}
-        <IntentActions intent={intent} />
+        <IntentActions intent={intent} vaultUrl={detail.vaultUrl} />
         <IntentAgentText intent={intent} />
         {others.length > 0 && (
           <Card

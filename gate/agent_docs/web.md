@@ -92,7 +92,7 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
     `ReviewAndSign` (the diff, loosening first in red, the second confirm,
     the button that hands off to the vault page), `ProposalStatus`, `RejectProposal` (asks what to
     tell the agent), `LoopholeWarnings` (the loophole warning of each action
-    a rule, a loosening, a proposed rule or a grant allows; `ruleLoopholes`
+    a rule, a loosening or a proposed rule allows; `ruleLoopholes`
     and `actionLoophole` in `lib/policy-view.ts` pick them, and
     `ruleLoopholesWith` and `actionLoopholeWith` for any gate's action table).
   - `AgentText` (the labeled box for text the gate did not check, D29: the
@@ -798,10 +798,9 @@ goes through by the grant or rule that settled it.
 
 Signing, on the vault page: `approval.begin` answers the grant offer the
 policy in force allows (`github/grant-offer.ts`: each width's scope and the
-cap), with one unsigned `danger` context line when the grant chosen on the
-approval page leaves a loophole warning open (core's `grantLoophole` and
-`grantLoopholeContext`). The page offers that grant alone, its durations
-within the cap, and approves once when none is chosen (C287). At
+cap). The page offers that grant alone, its durations
+within the cap, and approves once when none is chosen (C287,
+C-loophole-warnings-policy-only). At
 `approval.finish` the gate accepts the scope only if it equals
 `grantScopeFor`'s at a width the policy allows, else `409 grant_refused`,
 and recomputes the D50 challenge before it verifies. Lifting a freeze signs the D60

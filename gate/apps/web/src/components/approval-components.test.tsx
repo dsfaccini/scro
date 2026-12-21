@@ -840,13 +840,66 @@ describe("another gate's approval (C74)", () => {
       />,
     )
     for (const section of model.view) assert.include(html, section.title)
-    // The heading opens with the first section's operation words, and the approval id sits under the buttons.
+    // The heading opens with the first section's operation words without repeating them as the first card's title.
     assert.include(html, `<h1 class="approval-action"><span>${model.view[0]?.title ?? ""}</span>`)
+    assert.strictEqual(html.split(model.view[0]?.title ?? "").length - 1, 1)
     assert.include(html, "Approval <code>apr_1</code>")
     assert.notInclude(html, "not in the intent")
     assert.include(html, "<legend>Allow</legend>")
     assert.include(html, "Requests like this, until ")
     assert.include(html, "Review and approve")
+  })
+
+  it("deep-links credential id to the vault page when vaultUrl is set, and omits empty optional rows", () => {
+    const html = renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={{
+          id: "apr_cred",
+          gate: "aws",
+          agentId: "claude-fleet",
+          status: "pending",
+          createdAt: 0,
+          waiting: true,
+          deniedUntil: null,
+          denyReason: null,
+          expiredBy: null,
+          blockedUntil: null,
+          intent: model.signed.change,
+          summary: "secret.read prod/db",
+          view: [
+            ...model.view,
+            { title: "Optional", items: [{ label: "Absent field", ref: "/missingOptional", style: "plain" }] },
+          ],
+          grantAction: null,
+          grantCap: null,
+          grantWidths: [],
+          noGrant: null,
+          options: null,
+          grant: null,
+          settledBy: null,
+          agentPending: [],
+          group: [],
+          repeatOf: null,
+          askContext: null,
+          next: null,
+          afterDecision: "next",
+          firstTime: { repos: [], agent: false },
+          previous: null,
+          sameAddressAsAgent: "no",
+          vaultUrl: "https://vault.example",
+        }}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+        onPick={noop}
+      />,
+    )
+    assert.notInclude(html, "Optional")
+    assert.notInclude(html, "Absent field")
+    assert.notInclude(html, "not in the intent")
+    assert.include(html, 'href="https://vault.example/#credential=aws-main"')
   })
 
   it("shows verified instanceId, boxed untrusted displayHint, and per-instance block option", () => {

@@ -8,10 +8,8 @@ import {
   type GrantScope,
   GrantScope as GrantScopeSchema,
   type GrantWidth,
-  githubPolicyRules,
   grantCapFor,
   grantExclusions,
-  grantLoophole,
   grantScopeFor,
   grantScopeOf,
   type Intent,
@@ -20,7 +18,7 @@ import {
   offeredGrantWidths,
   type Policy,
 } from "@scro/core/github"
-import { type ContextLine, contextLine, grantLoopholeContext, grantOfferGroup, groupOf, unshownContext } from "@scro/core"
+import { type ContextLine, contextLine, grantOfferGroup, groupOf, unshownContext } from "@scro/core"
 import { Result } from "effect"
 import { grantChoiceKey } from "../../lib/grant-words"
 import { checkedGrantWith, grantOfferWith } from "../vault/grant-offer"
@@ -135,30 +133,13 @@ export const noGrant = (policy: Policy, intent: Intent): string | null => {
 }
 
 /**
- * The loophole warning of the grant the person chose on the approval page
- * (`grantLoophole`); none for approve once, as the vault page then offers
- * no grant (C287).
- */
-const chosenLoophole = (policy: Policy, intent: Intent, action: IntentAction, offer: GrantOffer) => {
-  const chosen = offer.chosen
-  const choice = chosen === null ? undefined : grantChoices(policy, action).find((c) => c.key === chosen.width)
-  if (choice === undefined) return undefined
-  const scope = grantScopeOf({ agentId: intent.agentId, action, limit: offer.cap, width: choice.width, letThrough: choice.letThrough })
-  return scope === undefined ? githubPolicyRules.meta(action.action).loophole : grantLoophole(scope)
-}
-
-/**
  * The GitHub lines of an approval's unsigned context: what the request
- * sends that the approval does not show, then why no grant is offered, or
- * the loophole warning of the grant it would allow.
+ * sends that the approval does not show, then why no grant is offered.
  */
 export const approvalContext = (policy: Policy, intent: Intent, offer: GrantOffer | null): ReadonlyArray<ContextLine> => {
   const unshown = unshownContext(intent.facts)
   const action = askedAction(intent)
-  if (action === undefined) return unshown
-  if (offer === null) {
-    const reason = noGrantReason(policy, action)
-    return [...unshown, ...(reason === undefined ? [] : [contextLine("No grant", reason, "info")])]
-  }
-  return [...unshown, ...grantLoopholeContext(action.action, chosenLoophole(policy, intent, action, offer))]
+  if (action === undefined || offer !== null) return unshown
+  const reason = noGrantReason(policy, action)
+  return [...unshown, ...(reason === undefined ? [] : [contextLine("No grant", reason, "info")])]
 }

@@ -33,7 +33,7 @@ import {
 import { Clock, Effect, Option, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
 import { SqlClient } from "effect/sql"
-import { changeText, mergeSameChanges } from "../../lib/change-words"
+import { mergeSameChanges } from "../../lib/change-words"
 import { AgentBlocks } from "../approvals/agent-blocks"
 import { approveApproval, expireOverdue, findApprovalOn, sameRequest } from "../approvals/approvals"
 import { containedYeses, replacesLines, staysDenied, staysDeniedLines } from "../approvals/replace"
@@ -71,9 +71,9 @@ const isCurrentIntent = Schema.is(Schema.Struct({ version: Schema.Literal(intent
 
 /**
  * The unsigned context the vault page shows in "From the gate, not signed":
- * the gate's own lines (why no grant is offered, the loophole warning of the
- * action a grant offered would allow), then what is a first, the agent's
- * block, and what changed since the last approval of the same subject.
+ * the gate's own lines (why no grant is offered), then what is a first, the
+ * agent's block, and a single summary line for what changed since the last
+ * approval of the same subject (replacing raw Body HMAC diffs with plain text).
  */
 const approvalContext = <T extends GateTypes>(
   gate: ServedGate<T, GateServices>,
@@ -102,15 +102,18 @@ const approvalContext = <T extends GateTypes>(
       const changes = mergeSameChanges(gate.pages.intentChanges(previous.value.intent, record.intent))
       if (changes.length > 0) {
         const approvedAt = previous.value.approvedAt ?? previous.value.state.createdAt
+        const labels = changes.map((change) => (change.label === "Body HMAC" ? "request body" : change.label))
+        const bodyOnly = labels.length === 1 && labels[0] === "request body"
         lines.push(
           contextLine(
             "Changed since your last approval",
-            `You approved the same action on the same target on ${utc(approvedAt)}.`,
+            bodyOnly
+              ? `Request body changed since ${utc(approvedAt)}.`
+              : `Differs from your last approval (${utc(approvedAt)}): ${labels.join(", ")}.`,
             "warning",
           ),
         )
       }
-      for (const change of changes) lines.push(contextLine(`Changed: ${change.label}`, changeText(change), "warning"))
     }
     return lines.slice(0, renderBounds.context)
   })

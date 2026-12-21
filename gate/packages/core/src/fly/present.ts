@@ -6,8 +6,7 @@
  * needs no Fly code (C15).
  *
  * Also the grant offer and the approval's unsigned context: each finding as
- * a `danger` line, why no grant is offered, and the offered action's
- * loophole warning of the grant the person picked. A `machine.write`
+ * a `danger` line and why no grant is offered. A `machine.write`
  * approval opens with `wholeApp` picked at the row's cap, so the other
  * Machine changes, releases and image pushes of one `fly deploy` pass under
  * it; a `machine.exec` approval opens with `anyOperation` on that Machine.
@@ -24,14 +23,13 @@ import {
   contextLine,
   type GrantChoice,
   type GrantOffer,
-  grantLoopholeContext,
   operationWords,
   renderBounds,
   requestBodyItem,
   type ViewItem,
   type ViewSection,
 } from "../render-model"
-import { flyActionNames, flyActions } from "./actions"
+import { flyActions } from "./actions"
 import { type FlyGrant, flyGrantIssue, type FlyGrantScope, flyGrantScopeOf, type FlyGrantWidth, flyGrantWidthsFor } from "./grant"
 import { type FlyIntent, type FlyIntentAction, flyIntentAction } from "./intent"
 import type { FlyCallAction, FlyResolver } from "./lookup"
@@ -207,12 +205,9 @@ export const flyNoGrantReason = (policy: FlyPolicy, intent: FlyIntent): string |
 export const flyApprovalContext = (policy: FlyPolicy, intent: FlyIntent, offer: GrantOffer | null): ReadonlyArray<ContextLine> => {
   const findings = intent.facts.flatMap((f) => (f.key.startsWith("finding:") ? [contextLine(f.label, f.value, "danger")] : []))
   const reason = offer === null ? flyNoGrantReason(policy, intent) : undefined
-  const offered = offer === null ? undefined : flyActionNames.find((a) => a === offer.action)
   return [
     ...unshownContext(intent.facts),
     ...findings,
     ...(reason === undefined ? [] : [contextLine("No grant", reason, "info")]),
-    // The loophole warning of the grant the person picked; none for approve once, which grants nothing (C287).
-    ...(offer === null || offer.chosen === null || offered === undefined ? [] : grantLoopholeContext(offer.action, flyActions[offered].loophole)),
   ].slice(0, renderBounds.context)
 }

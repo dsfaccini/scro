@@ -831,8 +831,9 @@ left a gap:
 - **Loophole warnings**: a warning whose "When" (section 6) is "always" signs
   on every approval that names its action, in any mode; the others sign when
   a finding of their kind is in the request (`loopholeFindings`).
-- **Context**, unsigned: each finding as a `danger` line, "Not waiting", why
-  no grant is offered, and the offered action's loophole warning.
+- **Context**, unsigned: each finding as a `danger` line, "Not waiting", and
+  why no grant is offered (unsigned grant loophole warnings were removed by
+  C-loophole-warnings-policy-only).
 - **`gatherIntent`** reads and classifies the call again, since the decision
   carries neither findings nor members; a failure is unreviewable, so the
   gate denies.
@@ -1030,8 +1031,9 @@ on, so approving lets one retry through (glossary: hold). The retry matches it b
     saw. The limit control starts at 30 minutes and 5 uses within the cap
     (C19). `approval.finish` rebuilds the scope from the width and limit and
     refuses any other, as `checkedGrant` does for GitHub
-    (`gate/apps/web/src/server/vault/approval.ts`). A choice whose action
-    carries a loophole warning adds it as a `danger` context line.
+    (`gate/apps/web/src/server/vault/approval.ts`). Unsigned grant loophole
+    warnings are no longer added to approval context
+    (C-loophole-warnings-policy-only).
 - **High-impact** (proposals making them `allow` must carry only that one
   edit, show in red and require confirmation before signing, as GitHub's
   `highImpactActions`): `iam.pass_role`, every `iam.*` write, the data reads
@@ -1183,9 +1185,8 @@ warnings, high-impact), `policy.ts` (rules, credential map, default policy,
 - **A rule with no scope** ties with the default rule of its action, and the
   stricter wins: a person's `allow` names an account, region, resource or
   condition, or replaces the default.
-- **The grant choice's warning** is the generic `grantLoopholeContext`, one
-  `danger` context line for the offer's action, which GitHub's
-  `approval.begin` now adds too.
+- **The grant choice's warning** (`grantLoopholeContext`) is no longer added
+  to approval ceremonies (C-loophole-warnings-policy-only).
 - **Governance bypass** (C72): an `allow` rule decides at most `ask` for an
   `object.delete` that bypasses governance retention, through the same
   `atLeast` as the S3 owner rule, since no rule can name the bypass; and no
@@ -1211,7 +1212,8 @@ to.
 
 - **The policy page** (UI origin): beside every rule that allows an action
   with a warning, in the editor, the effective diff and an agent's
-  proposal, and beside every active grant of one.
+  proposal. (Live grants on Now omit loophole warnings under
+  C-loophole-warnings-policy-only.)
 - **The vault page, policy ceremony:** one `danger` context line per such
   loosening, under render model version 1, so the person reads it at the
   tap. The context is unsigned, like the loosening lines it sits by.

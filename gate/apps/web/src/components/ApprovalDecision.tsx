@@ -7,7 +7,7 @@ import { grantTargetText } from "../lib/grant-words"
 import { clockTime } from "../lib/time"
 import { BlockMachineLink, StopEveryAgent } from "./AgentBlock"
 import { Icon } from "./icons"
-import { Badge, Button, ErrorBanner, Field } from "./ui"
+import { Button, ErrorBanner, Field } from "./ui"
 
 /**
  * A deny: what to tell the agent, empty for nothing, and whether it stands,
@@ -319,7 +319,7 @@ function ApprovalQuestion({
                   <label className="check">
                     <input type="checkbox" checked={pick.letThrough} onChange={(event) => onPick({ ...pick, letThrough: event.target.checked })} />
                     <span>
-                      {width.letThrough.label} <Badge tone="deny">loophole</Badge>
+                      {width.letThrough.label}
                       {pick.letThrough && <span className="muted small option-warning">{width.letThrough.warning}</span>}
                     </span>
                   </label>

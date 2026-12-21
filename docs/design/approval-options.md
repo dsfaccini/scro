@@ -289,7 +289,7 @@ Approve today (gate D281):
 │   build or dependency files.         │
 │   End it any time.                   │
 │   ☐ Let pushes that change those     │
-│     files through too   ⚠ loophole   │
+│     files through too                │
 │                                      │
 │ [ Review: approve for 4 h ] [ Deny ] │
 ```
@@ -373,8 +373,9 @@ needs no passkey) and "Stop asking for these" (§6.6).
 - **Width: the narrowest that covers more than this request**, first in the
   row; a wider one is a second pick.
 - **Exclusions: on.** One the person may turn off is a checkbox, unticked,
-  with the action's loophole warning beside it (C36). The others are fixed
-  (§6.5).
+  with a short sensitive-paths note when checked (loophole badges and
+  warnings show on policy changes only, C-loophole-warnings-policy-only). The
+  others are fixed (§6.5).
 - **Where, for option 3: this repo**, then the owner's repos (`owner/*`).
   No chip for `*`: a rule for every repo also reaches owners the policy does
   not list.
