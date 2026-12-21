@@ -857,7 +857,7 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
                 LIMIT 1
               `
               if (livePairing.length > 0) return Result.fail(conflict("Pairing already has an active registration."))
-              const regId = yield* randomBase64Url(24)
+              const regId = yield* randomBase64Url(32)
               const syntheticDeviceKey = `v1:${regId}`
               const subId = regId
               const destSha = createHash("sha256")
