@@ -143,9 +143,24 @@ with a letter, digit, `-`, `_` or `/` on its left at every place it appears,
 as in a path, a URL or an email address, still asks (C445). The agent's
 message then names the command and that word, at most 20 characters on each
 side of the command. The approval page, which shows the whole text, says only
-that the command is inside a longer word. Glue on the right alone gets no
+that the command is inside a longer word. When the command merges, queues or
+approves a PR, approving still freezes the PR's head branch, and both the
+approval page and the agent's message say so. Glue on the right alone gets no
 such note: it can be the command's argument (`bors r=alice`), a longer login
 of the same bot (`@copilot-swe-agent`) or another slash command.
+
+On a confirmed non-PR — a new issue, a GraphQL `updateIssue` or `addComment`
+on an issue, a discussion or commit comment, or a dual endpoint (REST
+`issues/update`, REST `issues/create-comment`, GraphQL `updateIssueComment`)
+whose pull request lookup reports no such pull request — a PR-only command
+(`pr.merge`, `pr.auto_merge`, `review.approve`) emits `bot.invoke` with `bot`
+set to that command, no `command` target and no frozen branch, so workflows on
+issues still ask without failing on a missing PR base. Known non-PRs skip the
+pull request lookup; dual endpoints still run it to tell an issue from a PR,
+and fail closed when the repo is missing or the lookup fails. REST
+`issues/update-comment` has no PR or issue number in its path, runs no pull
+request lookup, and stays fail closed. A new PR still emits the PR action and
+is denied because it has no PR number to freeze.
 
 A `bot.invoke` names the bot (`bot`, the command that matched: `@coderabbitai`,
 `/gemini`; `@login` for an account no command names) and what the request

@@ -26,7 +26,7 @@ import {
 } from "../classified-action"
 import { fold } from "../../fold"
 import { type ChatopsCommand, chatopsCommandsIn, chatopsKey, chatopsLongerWord } from "../policy"
-import { botTargets, withLongerWord } from "./act"
+import { botTargets, isConfirmedNonPr, nonPrBotTargets, withLongerWord } from "./act"
 import { type NodeInfo, Resolver } from "../resolver"
 import { ChatopsCommands } from "./chatops"
 import { decodeUtf8 } from "./json"
@@ -931,6 +931,7 @@ const triggered = (
   command: string,
   action: ActionName,
   texts: ReadonlyArray<string> = [],
+  nonPr = false,
 ): Effect.Effect<ReadonlyArray<ClassifiedAction>, never, Resolver> => {
   const scope = botScope(first, command)
   if (action === "bot.invoke") {
@@ -939,17 +940,41 @@ const triggered = (
   if (action === "read") return Effect.succeed([])
   if (action === "write.other") return Effect.succeed([writeOther(field)])
   if (action === "pr.merge" || action === "pr.auto_merge" || action === "review.approve") {
+    if (nonPr) {
+      return Effect.succeed([act("bot.invoke", { ...scope, targets: nonPrBotTargets(scope.targets, command) })])
+    }
     const requestBase = first.action === "pr.create" || first.action === "pr.retarget" ? first.targets.base : undefined
-    const withPrBase =
-      requestBase !== undefined
-        ? Effect.succeed(
-            extend(scope, {
-              base: requestBase,
-              ...(first.targets.defaultBranch === undefined ? {} : { defaultBranch: first.targets.defaultBranch }),
-            }),
-          )
-        : withBase(scope, action !== "review.approve")
-    return withPrBase.pipe(Effect.map((s) => [act(action, s)]))
+    if (requestBase !== undefined) {
+      return Effect.succeed([
+        act(
+          action,
+          extend(scope, {
+            base: requestBase,
+            ...(first.targets.defaultBranch === undefined ? {} : { defaultBranch: first.targets.defaultBranch }),
+          }),
+        ),
+      ])
+    }
+    return Effect.gen(function* () {
+      const { repo, pr, nodeId } = scope.targets
+      // On addComment, nodeId was already resolved to Issue vs PullRequest (memoized).
+      if (nodeId !== undefined && field === "addComment") {
+        const node = yield* Effect.option((yield* Resolver).node(nodeId))
+        if (Option.isSome(node) && node.value.type === "Issue") {
+          return [act("bot.invoke", { ...scope, targets: nonPrBotTargets(scope.targets, command) })]
+        }
+      }
+      if (repo === undefined || pr === undefined) return [act(action, extend(scope, {}, ["base"]))]
+      const info = yield* Effect.result((yield* Resolver).pullRequest(repo, pr))
+      if (Result.isFailure(info)) {
+        return isConfirmedNonPr(info.failure)
+          ? [act("bot.invoke", { ...scope, targets: nonPrBotTargets(scope.targets, command) })]
+          : [act(action, extend(scope, {}, ["base"]))]
+      }
+      const headSha = action !== "review.approve" ? { headSha: info.success.headSha } : {}
+      const resolved = yield* withDefaultBranch(extend(scope, { base: info.success.base, ...headSha }))
+      return [act(action, resolved)]
+    })
   }
   return Effect.succeed([act(action, scope)])
 }
@@ -960,7 +985,7 @@ const triggered = (
  * triggers it (`triggered`) and every posted text that carries it. `where`
  * names the mutation's `body` for the approval page.
  */
-const withChatops = (rule: MutationRule, where: string): MutationRule => ({
+const withChatops = (rule: MutationRule, where: string, nonPr = false): MutationRule => ({
   actions: rule.actions,
   classify: (input, field) =>
     Effect.gen(function* () {
@@ -988,6 +1013,7 @@ const withChatops = (rule: MutationRule, where: string): MutationRule => ({
             chatops.command,
             chatops.action,
             carrying.map((t) => t.text),
+            nonPr,
           ),
           (out) => out.map((a) => withLongerWord(reading(a, carrying), word)),
         )
@@ -1233,8 +1259,8 @@ export const mutationRules: Readonly<Record<string, MutationRule>> = {
   deleteIssueComment: onNode("comment.delete", "id", ["IssueComment"]),
   pinIssueComment: onNode("comment.edit", "issueCommentId", ["IssueComment"]),
   unpinIssueComment: onNode("comment.edit", "issueCommentId", ["IssueComment"]),
-  addDiscussionComment: withChatops(onNode("comment.create", "discussionId", ["Discussion"]), "comment"),
-  updateDiscussionComment: withChatops(onNode("comment.edit", "commentId", ["DiscussionComment"]), "comment"),
+  addDiscussionComment: withChatops(onNode("comment.create", "discussionId", ["Discussion"]), "comment", true),
+  updateDiscussionComment: withChatops(onNode("comment.edit", "commentId", ["DiscussionComment"]), "comment", true),
   deleteDiscussionComment: onNode("comment.delete", "id", ["DiscussionComment"]),
   markDiscussionCommentAsAnswer: onNode("comment.edit", "id", ["DiscussionComment"]),
   unmarkDiscussionCommentAsAnswer: onNode("comment.edit", "id", ["DiscussionComment"]),
@@ -1250,8 +1276,8 @@ export const mutationRules: Readonly<Record<string, MutationRule>> = {
   addDiscussionPollVote: fixed("reaction"),
 
   // Issues
-  createIssue: withChatops(withBots("assign", createIssue, "issue body"), "issue body"),
-  updateIssue: withChatops(withBots("assign", updateIssue, "issue body"), "issue body"),
+  createIssue: withChatops(withBots("assign", createIssue, "issue body"), "issue body", true),
+  updateIssue: withChatops(withBots("assign", updateIssue, "issue body"), "issue body", true),
   closeIssue: onNode("issue.close", "issueId", issueTypes),
   reopenIssue: onNode("issue.close", "issueId", issueTypes),
   deleteIssue: onNode("issue.delete", "issueId", issueTypes),

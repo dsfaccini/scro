@@ -209,8 +209,8 @@ export const okDenyAnswer = (
 export const longerWordNotes = (decision: Decision): ReadonlyArray<string> =>
   longerWordCommands(decision.actions).map(longerWordNote)
 
-const longerWordNote = ({ command, word }: LongerWordCommand): string =>
-  `${command} sits inside the longer word "${word}"; scro asks anyway, since a workflow that tests the text with contains() fires on it.`
+const longerWordNote = ({ command, word, freezesPr }: LongerWordCommand): string =>
+  `${command} sits inside the longer word "${word}"; scro asks anyway, since a workflow that tests the text with contains() fires on it.${freezesPr ? " Approving freezes the PR's head branch until the PR merges or closes, or you unfreeze it." : ""}`
 
 /** `pr.merge on octo/hello#12 base main`. */
 export const describeAction = (action: {

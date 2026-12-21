@@ -80,8 +80,10 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
   never granted (D161).
 - A chatops command matches anywhere in a comment, review, issue or PR body,
   REST or GraphQL, after the fold, or only as a whole word when the policy
-  marks it `word`, as the default does `/gemini`; the comment also carries the
-  action the bot performs (D68→D136→C187, D88, D101, D189, D191).
+  marks it `word`, as the default does `/gemini`; the request also carries the
+  action the bot performs, except that on a confirmed non-PR a PR-only command
+  emits `bot.invoke` (D68→D136→C187, D88, D101, D189, D191,
+  C-chatops-issue-scope).
 - Making a bot or AI agent act (mention, assignment, review request) is
   `bot.invoke`: `ask`, no grant, high-impact; the default commands list the
   common bots. It names the bot and a short `command`, both rule conditions
@@ -254,8 +256,13 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
   and the PR out of its merge queue, or the merge label gone, or when the
   person lifts it with a signature (D194, D243, D266, C225). The check reads
   the PR over REST and only the merge queue over GraphQL (C225).
-- A bot command or merge label on a request that names no PR is denied (D243,
-  D266).
+- A bot command on a new PR or a merge label on a request that names no PR is
+  denied (D243, D266), as is a PR-only chatops command on REST
+  `issues/update-comment` (no `pr` target) or on a dual endpoint whose pull
+  request lookup fails (`unresolved: ["base"]`). On a confirmed non-PR (an
+  issue body or comment, discussion comment, or commit comment), a PR-only
+  chatops command emits `bot.invoke` instead of denying for a missing PR base
+  (C-chatops-issue-scope).
 - A freeze matches its repo by name; renaming a repo is `repo.settings`,
   `deny` by default (D295).
 

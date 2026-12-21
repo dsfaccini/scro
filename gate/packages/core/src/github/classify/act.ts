@@ -8,7 +8,7 @@ import type { ActionName } from "../actions"
 import type { BotText, ClassifiedAction, RepoName, TargetKey, Targets } from "../classified-action"
 import { fold } from "../../fold"
 import { botCommandIn, type ChatopsCommand, chatopsCommandsIn, chatopsLongerWord } from "../policy"
-import { Resolver } from "../resolver"
+import { Resolver, type ResolverError } from "../resolver"
 import { ChatopsCommands } from "./chatops"
 import { ClassifyError, denied } from "./error"
 import { isJsonObject, type JsonObject, type JsonValue } from "./json"
@@ -155,6 +155,19 @@ export const posted = (where: string, text: string | undefined): BotText | undef
   text === undefined ? undefined : { where, text }
 
 /**
+ * Whether a `pullRequest` lookup proved the target exists as a non-PR (an
+ * issue) rather than failing on a missing repo or an unavailable lookup.
+ */
+export const isConfirmedNonPr = (error: ResolverError): boolean =>
+  error.reason === "not-found" && error.detail === "no such pull request"
+
+/** Targets for a PR-only chatops command on a confirmed non-PR surface (C-chatops-issue-scope). */
+export const nonPrBotTargets = (targets: Targets, command: string): Targets => {
+  const { command: _, ...rest } = targets
+  return { ...rest, bot: command }
+}
+
+/**
  * The actions a comment, issue or PR body triggers through chatops commands
  * (D25, D68), each with the `command` that triggers it and the text as a bot
  * text. A merge a bot performs cannot pin the head SHA (D18); the action
@@ -162,20 +175,23 @@ export const posted = (where: string, text: string | undefined): BotText | undef
  * approved (D88), and the bot merges whatever head exists when it runs.
  *
  * `base` is the base the request itself gives the PR (opening or retargeting
- * it): the bot runs after the request, against that base. Otherwise the PR's
- * base is looked up, and a text on no PR (a new issue, a commit comment) leaves
- * it unresolved.
+ * it): the bot runs after the request, against that base. On a confirmed
+ * non-PR (`nonPr` or a `pullRequest` lookup returning `no such pull request`),
+ * a PR-only command emits `bot.invoke` with no `command` target and no base
+ * lookup (C-chatops-issue-scope). Otherwise a failed lookup leaves `base`
+ * unresolved.
  */
 export const chatops = (
   text: BotText | undefined,
   targets: Targets,
   base?: string,
+  nonPr = false,
 ): Effect.Effect<ReadonlyArray<ClassifiedAction>, never, Resolver> =>
   Effect.gen(function* () {
     if (text === undefined) return []
     const triggered = chatopsCommandsIn(yield* ChatopsCommands, text.text)
     return yield* Effect.forEach(triggered, (command) =>
-      Effect.map(commandAction(command, text.text, targets, base), (action) =>
+      Effect.map(commandAction(command, text.text, targets, base, nonPr), (action) =>
         withLongerWord({ ...action, botTexts: [text] }, chatopsLongerWord(command, text.text)),
       ),
     )
@@ -204,15 +220,29 @@ const commandAction = (
   body: string,
   targets: Targets,
   base?: string,
+  nonPr = false,
 ): Effect.Effect<ClassifiedAction, never, Resolver> => {
   if (action === "bot.invoke") return Effect.succeed(act(action, botTargets(targets, command, { texts: [body] })))
   const scoped = { ...targets, command }
   if (!needsBase.includes(action)) return Effect.succeed(act(action, scoped))
+  if (nonPr) return Effect.succeed(act("bot.invoke", nonPrBotTargets(targets, command)))
   if (base !== undefined) return Effect.succeed(act(action, { ...scoped, base }))
   const repo = targets.repo
-  return repo === undefined
-    ? Effect.succeed(act(action, scoped, ["base"]))
-    : withPullBase(action, { ...scoped, repo }, action !== "review.approve")
+  const prNumber = targets.pr
+  if (repo === undefined || prNumber === undefined) return Effect.succeed(act(action, scoped, ["base"]))
+  return Effect.gen(function* () {
+    const pr = yield* Effect.result((yield* Resolver).pullRequest(repo, prNumber))
+    if (Result.isFailure(pr)) {
+      return isConfirmedNonPr(pr.failure)
+        ? act("bot.invoke", nonPrBotTargets(targets, command))
+        : act(action, scoped, ["base"])
+    }
+    return act(action, {
+      ...scoped,
+      base: pr.success.base,
+      ...(action !== "review.approve" && targets.headSha === undefined ? { headSha: pr.success.headSha } : {}),
+    })
+  })
 }
 
 /** The chatops actions `body` triggers, without bot texts. */

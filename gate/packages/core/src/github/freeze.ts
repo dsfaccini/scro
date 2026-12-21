@@ -37,3 +37,8 @@ export const freezeTrigger = (
   }
   return undefined
 }
+
+/** Whether a `BotCommand` action names a PR whose head branch approving it freezes. */
+export const botCommandFreezesPr = (action: ClassifiedAction): boolean =>
+  action.targets.pr !== undefined &&
+  freezeTrigger({ gateLabels: [], mergeLabels: [] }, action)?._tag === "BotCommand"

@@ -26,7 +26,7 @@ import type { RequestFactsContext } from "./classify/index"
 import { canonicalJson } from "../intent"
 import { utf8 } from "../digest"
 import { lookupFailure, retryNextStep } from "./agent-words"
-import { freezeTrigger } from "./freeze"
+import { botCommandFreezesPr, freezeTrigger } from "./freeze"
 import { type AgentText, actionLabel, type IntentFact, invisibleCount, targetLabel } from "./intent-schema"
 import type { Mode } from "../mode"
 import { renderBounds } from "../render-model"
@@ -857,11 +857,12 @@ const chatopsNamed = (action: ClassifiedAction): string | undefined =>
 /** The key of the fact that names what a bot does for `named`. */
 const chatopsFactKey = (action: ActionName, named: string) => `chatops:${action}:${named.toLowerCase()}`
 
-/** A chatops command the request carries only inside a longer word: the action it triggers and that word, cut. */
+/** A chatops command the request carries only inside a longer word: the action it triggers, that word (cut), and whether approving freezes the PR's head branch. */
 export interface LongerWordCommand {
   readonly action: ActionName
   readonly command: string
   readonly word: string
+  readonly freezesPr?: true
 }
 
 /**
@@ -877,8 +878,21 @@ export const longerWordCommands = (actions: ReadonlyArray<GatherInput>): Readonl
     const command = chatopsNamed(action)
     if (mode !== "ask" || command === undefined) continue
     const key = chatopsKey(command)
+    const freezesPr = botCommandFreezesPr(action)
     if (action.longerWord === undefined) found.set(key, null)
-    else if (!found.has(key)) found.set(key, { action: action.action, command, word: action.longerWord })
+    else {
+      const prev = found.get(key)
+      if (prev === undefined) {
+        found.set(key, {
+          action: action.action,
+          command,
+          word: action.longerWord,
+          ...(freezesPr ? { freezesPr: true as const } : {}),
+        })
+      } else if (prev !== null && prev.freezesPr !== true && freezesPr) {
+        found.set(key, { ...prev, freezesPr: true })
+      }
+    }
   }
   return [...found.values()].flatMap((c) => (c === null ? [] : [c]))
 }
@@ -890,10 +904,12 @@ export const longerWordCommands = (actions: ReadonlyArray<GatherInput>): Readonl
  * which can carry a secret, would be a second copy in the signed intent,
  * shown again in the glance and in the changes since the last approval.
  */
-const longerWordFact = ({ action, command }: LongerWordCommand): IntentFact => ({
+const longerWordFact = ({ action, command, freezesPr }: LongerWordCommand): IntentFact => ({
   key: `${chatopsFactKey(action, command)}:longer-word`,
   label: `${command} in the text`,
-  value: "only inside a longer word, such as a path or a URL; a workflow that tests the text with contains() still fires",
+  value: freezesPr
+    ? "only inside a longer word, such as a path or a URL; a workflow that tests the text with contains() still fires, so approving freezes the PR's head branch"
+    : "only inside a longer word, such as a path or a URL; a workflow that tests the text with contains() still fires",
   code: false,
 })
 

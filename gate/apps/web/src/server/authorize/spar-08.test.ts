@@ -191,12 +191,70 @@ describe("spar-08 §2: a bot merge freezes the head branch", () => {
     }).pipe(Effect.provide(worldLayer(world)))
   })
 
-  it.effect("a bot command in a request that names no PR is denied", () =>
+  it.effect("a bot command in a new PR is denied, and in a new issue asks as bot.invoke when only pr.merge is allowed", () =>
     Effect.gen(function* () {
-      const issue = yield* brokerCall({ method: "POST", url: `${api}/issues`, body: JSON.stringify({ title: "t", body: "bors r+" }) })
-      assert.strictEqual(issue.decision, "deny")
+      const pr = yield* brokerCall({
+        method: "POST",
+        url: `${api}/pulls`,
+        body: JSON.stringify({ title: "t", head: "feature", base: "main", body: "bors r+" }),
+      })
+      assert.strictEqual(pr.decision, "deny")
+      assert.include(messageOf(pr), "the bot command names no pull request whose head branch scro can freeze")
     }).pipe(Effect.provide(worldLayer(worldFor(botMergeAllowed)))),
   )
+
+  it.effect("issue #61: a PR body with refs/pull/123/merge and a PR comment with standalone /merge both freeze the head branch when approved", () => {
+    const world = worldFor(defaultPolicy(["octo"]))
+    return Effect.gen(function* () {
+      const browser = new TestBrowser()
+      const phone = newAuthenticator()
+      yield* setUp(browser, phone)
+      const edit = yield* Effect.forkChild(
+        brokerCall({ method: "PATCH", url: `${api}/pulls/12`, body: JSON.stringify({ body: "See refs/pull/123/merge" }) }),
+      )
+      const [id = ""] = yield* pendingApprovals(browser)
+      const intent = Result.getOrThrow(parseIntent((yield* approvalDetail(browser, id)).intent))
+      assert.include(intent.facts.find((fact) => fact.key === "pr:octo/hello#12:freeze")?.value ?? "", "scro freezes branch feature-12")
+      assert.include(intent.facts.find((fact) => fact.key.endsWith(":longer-word"))?.value ?? "", "approving freezes the PR's head branch")
+      assert.strictEqual((yield* approve(browser, phone, id)).status, 200)
+      assert.strictEqual((yield* Fiber.join(edit)).decision, "allow")
+      assert.strictEqual((yield* brokerCall(contentsPush("feature-12"))).decision, "deny")
+
+      // Close and reopen PR #12 to clear the first freeze, then verify standalone /merge in a PR comment freezes again.
+      setAutoMerge(world, "closed", false)
+      assert.strictEqual((yield* brokerCall(contentsPush("feature-12"))).decision, "allow")
+      setAutoMerge(world, "open", false)
+      const standalone = yield* Effect.forkChild(brokerCall(comment("/merge")))
+      const [id2 = ""] = yield* pendingApprovals(browser)
+      const intent2 = Result.getOrThrow(parseIntent((yield* approvalDetail(browser, id2)).intent))
+      assert.isFalse(intent2.facts.some((fact) => fact.key.endsWith(":longer-word")))
+      assert.include(intent2.facts.find((fact) => fact.key === "pr:octo/hello#12:freeze")?.value ?? "", "scro freezes branch feature-12")
+      assert.strictEqual((yield* approve(browser, phone, id2)).status, 200)
+      assert.strictEqual((yield* Fiber.join(standalone)).decision, "allow")
+      assert.strictEqual((yield* brokerCall(contentsPush("feature-12"))).decision, "deny")
+    }).pipe(Effect.provide(worldLayer(world)))
+  })
+
+  it.effect("issue #61: a new issue with bors r+ asks as bot.invoke even when pr.merge is allowed", () => {
+    const mergeOnlyAllowed: Policy = {
+      ...autoMergeAllowed,
+      rules: [...autoMergeAllowed.rules, { action: "pr.merge", repo: "octo/hello", mode: "allow" }],
+    }
+    return Effect.gen(function* () {
+      const browser = new TestBrowser()
+      const phone = newAuthenticator()
+      yield* setUp(browser, phone)
+      const held = yield* Effect.forkChild(
+        brokerCall({ method: "POST", url: `${api}/issues`, body: JSON.stringify({ title: "t", body: "bors r+" }) }),
+      )
+      const [id = ""] = yield* pendingApprovals(browser)
+      const intent = Result.getOrThrow(parseIntent((yield* approvalDetail(browser, id)).intent))
+      assert.deepStrictEqual(intent.actions.map((a) => a.action), ["issue.create", "bot.invoke"])
+      assert.strictEqual((yield* approve(browser, phone, id)).status, 200)
+      assert.strictEqual((yield* Fiber.join(held)).decision, "allow")
+      assert.strictEqual((yield* brokerCall(contentsPush("feature-12"))).decision, "allow")
+    }).pipe(Effect.provide(worldLayer(worldFor(mergeOnlyAllowed))))
+  })
 
   it.effect("the approval page says a bot merge freezes the branch, and approving it does", () =>
     Effect.gen(function* () {
