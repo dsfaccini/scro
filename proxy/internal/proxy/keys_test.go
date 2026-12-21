@@ -16,6 +16,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/admin"
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
+	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
@@ -355,6 +356,117 @@ func TestCustomOffer(t *testing.T) {
 	}
 	// A preset's offer names none of a Custom offer's members.
 	intakeRefused(t, "a preset offer with hosts", h.intakePost("POST", "/v1/credential-offers", offerJSON(other, "typesafe", map[string]any{"hosts": []string{"api.typesafe.dev"}}, enc, ct)), http.StatusBadRequest, "bad_request")
+}
+
+// TestStaticMCPKeyOffer verifies that static-key preset "mcp" offers carrying
+// custom MCP hosts, allow rules, and bearer/header injections pass both
+// POST /v1/credential-offers/check and POST /v1/credential-offers, and pass
+// the "mcp" preset name to CheckOfferOverlap.
+func TestStaticMCPKeyOffer(t *testing.T) {
+	var overlapPreset string
+	h, box, pk := newKeysHarness(t)
+	prev := h.proxy.cfg.Keys.(testKeys)
+	prev.overlap = func(preset string, _, _ []string) (string, string, string) {
+		overlapPreset = preset
+		return "", "", ""
+	}
+	h.proxy.cfg.Keys = prev
+
+	type staticMCPOfferCheckBody struct {
+		Preset string            `json:"preset"`
+		Hosts  []string          `json:"hosts"`
+		Allow  []allowlist.Rule  `json:"allow"`
+		Inject []store.Injection `json:"inject"`
+	}
+	type staticMCPOfferBody struct {
+		OfferID    string            `json:"offer_id"`
+		Preset     string            `json:"preset"`
+		Label      string            `json:"label"`
+		Folder     string            `json:"folder"`
+		For        []string          `json:"for"`
+		Regions    []string          `json:"regions"`
+		Hosts      []string          `json:"hosts"`
+		Allow      []allowlist.Rule  `json:"allow"`
+		DropDeny   []allowlist.Rule  `json:"drop_deny"`
+		Inject     []store.Injection `json:"inject"`
+		Enc        string            `json:"enc"`
+		Ciphertext string            `json:"ciphertext"`
+	}
+	bearerSpec := staticMCPOfferCheckBody{
+		Preset: mcp.Gate,
+		Hosts:  []string{"mcp.team.example.com"},
+		Allow:  []allowlist.Rule{{Host: "mcp.team.example.com", Methods: []string{"*"}, Path: "/**"}},
+		Inject: []store.Injection{{Host: "mcp.team.example.com", Scheme: store.SchemeBearer}},
+	}
+	checkBody, _ := json.Marshal(bearerSpec)
+	if r := h.intakePost("POST", "/v1/credential-offers/check", string(checkBody)); r.status != http.StatusOK || strings.TrimSpace(r.body) != "{}" {
+		t.Fatalf("mcp check (bearer) = %d %s", r.status, r.body)
+	}
+	if overlapPreset != mcp.Gate {
+		t.Fatalf("CheckOfferOverlap preset = %q, want %q", overlapPreset, mcp.Gate)
+	}
+
+	idBearer := bytes.Repeat([]byte{0x11}, keybox.IDSize)
+	encB, ctB, err := vault.SealToKey(pk, vault.OfferInfo(idBearer, mcp.Gate), []byte("mcp_bearer_secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bearerOffer := staticMCPOfferBody{
+		OfferID:    b64u(idBearer),
+		Preset:     bearerSpec.Preset,
+		For:        []string{"buildbox"},
+		Regions:    []string{},
+		Hosts:      bearerSpec.Hosts,
+		Allow:      bearerSpec.Allow,
+		DropDeny:   []allowlist.Rule{},
+		Inject:     bearerSpec.Inject,
+		Enc:        b64u(encB),
+		Ciphertext: b64u(ctB),
+	}
+	bearerJSON, _ := json.Marshal(bearerOffer)
+	if r := h.intakePost("POST", "/v1/credential-offers", string(bearerJSON)); r.status != http.StatusCreated {
+		t.Fatalf("mcp offer (bearer) = %d %s", r.status, r.body)
+	}
+	ob, err := box.Offer(idBearer)
+	if err != nil || ob.Preset != mcp.Gate || !slices.Equal(ob.Hosts, []string{"mcp.team.example.com"}) || len(ob.Inject) != 1 || ob.Inject[0].Scheme != store.SchemeBearer {
+		t.Fatalf("recorded bearer offer = %+v, %v", ob, err)
+	}
+
+	headerSpec := staticMCPOfferCheckBody{
+		Preset: mcp.Gate,
+		Hosts:  []string{"api.mcp.example.com"},
+		Allow:  []allowlist.Rule{{Host: "api.mcp.example.com", Methods: []string{"POST"}, Path: "/mcp"}},
+		Inject: []store.Injection{{Host: "api.mcp.example.com", Scheme: store.SchemeHeader, Name: "X-API-Key"}},
+	}
+	checkHeaderBody, _ := json.Marshal(headerSpec)
+	if r := h.intakePost("POST", "/v1/credential-offers/check", string(checkHeaderBody)); r.status != http.StatusOK || strings.TrimSpace(r.body) != "{}" {
+		t.Fatalf("mcp check (header) = %d %s", r.status, r.body)
+	}
+	idHeader := bytes.Repeat([]byte{0x12}, keybox.IDSize)
+	encH, ctH, err := vault.SealToKey(pk, vault.OfferInfo(idHeader, mcp.Gate), []byte("mcp_header_secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	headerOffer := staticMCPOfferBody{
+		OfferID:    b64u(idHeader),
+		Preset:     headerSpec.Preset,
+		For:        []string{"buildbox"},
+		Regions:    []string{},
+		Hosts:      headerSpec.Hosts,
+		Allow:      headerSpec.Allow,
+		DropDeny:   []allowlist.Rule{},
+		Inject:     headerSpec.Inject,
+		Enc:        b64u(encH),
+		Ciphertext: b64u(ctH),
+	}
+	headerJSON, _ := json.Marshal(headerOffer)
+	if r := h.intakePost("POST", "/v1/credential-offers", string(headerJSON)); r.status != http.StatusCreated {
+		t.Fatalf("mcp offer (header) = %d %s", r.status, r.body)
+	}
+	oh, err := box.Offer(idHeader)
+	if err != nil || oh.Preset != mcp.Gate || !slices.Equal(oh.Hosts, []string{"api.mcp.example.com"}) || len(oh.Inject) != 1 || oh.Inject[0].Scheme != store.SchemeHeader || oh.Inject[0].Name != "X-API-Key" {
+		t.Fatalf("recorded header offer = %+v, %v", oh, err)
+	}
 }
 
 // TestPresetOfferNames: a preset's offer may name its own placeholder names,

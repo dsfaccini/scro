@@ -24,6 +24,8 @@ import { parseGatewayFile, readGatewayFile } from "./config"
 import {
   type EnrollIntentResult,
   firstSecretCandidate,
+  hashAuthHeader,
+  isInitializeRequest,
   McpGatewayExtensionState,
   type ParsedMcpGatewayRoute,
   parseMcpGatewayRoute,
@@ -33,7 +35,13 @@ import {
   rewriteProtectedResourceMetadata,
   rewriteWwwAuthenticate,
 } from "./mcp-routes"
-import { extractMcpRpcId, parseTasksGetRequest } from "@scro/core/mcp"
+import {
+  emptyMcpClientCapabilities,
+  extractMcpClientCapabilities,
+  extractMcpRpcId,
+  type McpClientCapabilities,
+  parseTasksGetRequest,
+} from "@scro/core/mcp"
 
 const connectTimeoutMillis = 15_000
 /**
@@ -844,8 +852,12 @@ export const startGatewayServer = async (options: GatewayServerOptions): Promise
 
     const rawSessionId = req.headers["mcp-session-id"]
     const sessionId = typeof rawSessionId === "string" ? rawSessionId : ""
-    const capKey = `${route.hostPort}|${sessionId}`
+    const authSha256 = hashAuthHeader(req.headers["authorization"])
+    const capKey = `${route.hostPort}|${sessionId !== "" ? sessionId : "stateless"}`
     let bufferedReqBody: Buffer | undefined
+    let isInitReq = false
+    let initCaps: McpClientCapabilities | undefined
+    let activeCaps: McpClientCapabilities = mcpExt.capabilitiesFor(capKey)
 
     if (route._tag === "Mcp" && route.kind === "mcp" && req.method === "POST") {
       const cl = Number(req.headers["content-length"] ?? 0)
@@ -853,11 +865,21 @@ export const startGatewayServer = async (options: GatewayServerOptions): Promise
         bufferedReqBody = await readRequestBodyBounded(req, maxBufferedMcpBytes)
         if (bufferedReqBody !== undefined) {
           const reqText = bufferedReqBody.toString("utf8")
-          mcpExt.recordCapabilities(capKey, reqText)
-          if (sessionId !== "") mcpExt.recordCapabilities(route.hostPort, reqText)
+          isInitReq = isInitializeRequest(reqText)
+          if (isInitReq) {
+            initCaps = extractMcpClientCapabilities(reqText, emptyMcpClientCapabilities)
+            activeCaps = initCaps
+          } else {
+            activeCaps = extractMcpClientCapabilities(reqText, mcpExt.capabilitiesFor(capKey))
+          }
           const taskGet = parseTasksGetRequest(reqText)
           if (taskGet !== undefined) {
-            const taskReply = await mcpExt.handleTasksGet(taskGet.rpcId, taskGet.taskId, doBufferedMcpCall)
+            const taskReply = await mcpExt.handleTasksGet(
+              { host: route.host, port: route.port, sessionId, authSha256 },
+              taskGet.rpcId,
+              taskGet.taskId,
+              doBufferedMcpCall,
+            )
             if (taskReply !== undefined) {
               sendJson(res, 200, taskReply)
               return
@@ -867,15 +889,7 @@ export const startGatewayServer = async (options: GatewayServerOptions): Promise
       }
     }
 
-    const tunnel = await openProxyTunnel(options.proxyUrl, route.host, route.port, options.proxyCaPem)
-    if (tunnel._tag === "Refused" || tunnel._tag === "Error") {
-      sendPlain(res, 502, tunnel.reason)
-      return
-    }
-
     const rewriteMeta = route._tag === "WellKnownPRM" || route._tag === "WellKnownAS"
-    const activeCaps =
-      sessionId !== "" ? mcpExt.capabilitiesFor(capKey) : mcpExt.capabilitiesFor(route.hostPort)
     const shouldInspectMcpResponse =
       route._tag === "Mcp" &&
       route.kind === "mcp" &&
@@ -883,123 +897,175 @@ export const startGatewayServer = async (options: GatewayServerOptions): Promise
       bufferedReqBody !== undefined &&
       ((activeCaps.tasks && activeCaps.actionableDenials) || activeCaps.elicitationUrl)
 
-    await new Promise<void>((resolveReq) => {
-      let finished = false
-      activeUpstreamSockets.add(tunnel.socket)
-      const done = () => {
-        if (finished) return
-        finished = true
-        activeUpstreamSockets.delete(tunnel.socket)
-        res.removeListener("close", onResClose)
-        resolveReq()
-      }
-      if (bufferedReqBody !== undefined) {
-        upstreamHeaders["content-length"] = String(bufferedReqBody.length)
-        delete upstreamHeaders["transfer-encoding"]
-      }
-      const upstreamReq = httpRequest(
-        {
-          method: req.method,
-          path: route.upstreamPath,
-          headers: upstreamHeaders,
-          createConnection: () => tunnel.socket,
-        },
-        (upstreamRes) => {
-          const status = upstreamRes.statusCode ?? 502
-          const outHeaders = filterHeaders(upstreamRes.rawHeaders, { stripHost: false, stripCors: true })
-          outHeaders["cross-origin-resource-policy"] = "same-origin"
-          if (outHeaders["x-content-type-options"] === undefined) {
-            outHeaders["x-content-type-options"] = "nosniff"
-          }
-          const respSessionId = outHeaders["mcp-session-id"]
-          if (typeof respSessionId === "string" && respSessionId !== "" && bufferedReqBody !== undefined) {
-            mcpExt.recordCapabilities(`${route.hostPort}|${respSessionId}`, bufferedReqBody.toString("utf8"))
-          }
-          if (outHeaders["www-authenticate"] !== undefined) {
-            const rawAuth = Array.isArray(outHeaders["www-authenticate"])
-              ? outHeaders["www-authenticate"][0]
-              : outHeaders["www-authenticate"]
-            if (rawAuth !== undefined) {
-              outHeaders["www-authenticate"] = rewriteWwwAuthenticate(
-                rawAuth,
-                reqHostHeader,
-                route.secret,
-                route.host,
-                route.port,
-                route.hostPort,
-              )
-            }
-          }
-          if (status >= 300 && status < 400 && outHeaders["location"] !== undefined) {
-            const loc = Array.isArray(outHeaders["location"]) ? outHeaders["location"][0] : outHeaders["location"]
-            if (loc !== undefined) {
-              outHeaders["location"] = rewriteOAuthLocation(
-                loc,
-                reqHostHeader,
-                route.secret,
-                route.host,
-                route.port,
-                route.hostPort,
-              )
-            }
-          }
-          const contentTypeHeader = outHeaders["content-type"]
-          const contentType = Array.isArray(contentTypeHeader) ? (contentTypeHeader[0] ?? "") : (contentTypeHeader ?? "")
-          const isJson = contentType.toLowerCase().includes("application/json")
-          const isSse = contentType.toLowerCase().includes("text/event-stream")
+    const methodUpper = (req.method ?? "").toUpperCase()
+    const canRetryAfterReenroll =
+      methodUpper === "GET" ||
+      methodUpper === "HEAD" ||
+      methodUpper === "OPTIONS" ||
+      methodUpper === "DELETE" ||
+      bufferedReqBody !== undefined
 
-          if (!isSse && (rewriteMeta || (shouldInspectMcpResponse && status === 200 && isJson))) {
-            const chunks: Array<Buffer> = []
-            let size = 0
-            let overflow = false
-            upstreamRes.on("data", (chunk: Buffer) => {
-              if (overflow) {
-                if (res.headersSent) res.write(chunk)
+    const attemptUpstream = async (allowEnrollRetry: boolean): Promise<void> => {
+      const tunnel = await openProxyTunnel(options.proxyUrl, route.host, route.port, options.proxyCaPem)
+      if (tunnel._tag === "Refused" || tunnel._tag === "Error") {
+        sendPlain(res, 502, tunnel.reason)
+        return
+      }
+
+      let retryNeeded = false
+      await new Promise<void>((resolveReq) => {
+        let finished = false
+        activeUpstreamSockets.add(tunnel.socket)
+        const done = () => {
+          if (finished) return
+          finished = true
+          activeUpstreamSockets.delete(tunnel.socket)
+          res.removeListener("close", onResClose)
+          resolveReq()
+        }
+        if (bufferedReqBody !== undefined) {
+          upstreamHeaders["content-length"] = String(bufferedReqBody.length)
+          delete upstreamHeaders["transfer-encoding"]
+        }
+        const upstreamReq = httpRequest(
+          {
+            method: req.method,
+            path: route.upstreamPath,
+            headers: upstreamHeaders,
+            createConnection: () => tunnel.socket,
+          },
+          (upstreamRes) => {
+            const status = upstreamRes.statusCode ?? 502
+            if (
+              status === 403 &&
+              allowEnrollRetry &&
+              !tokenHosts.has(canonicalTarget) &&
+              enrolledHosts.has(canonicalTarget)
+            ) {
+              enrolledHosts.delete(canonicalTarget)
+              if (canRetryAfterReenroll) {
+                retryNeeded = true
+                upstreamRes.resume()
+                tunnel.socket.destroy()
+                done()
                 return
               }
-              size += chunk.length
-              if (size > maxBufferedMcpBytes) {
-                overflow = true
-                delete outHeaders["content-length"]
-                res.writeHead(status, outHeaders)
-                res.flushHeaders()
-                for (const c of chunks) res.write(c)
-                res.write(chunk)
-                return
+            }
+            const outHeaders = filterHeaders(upstreamRes.rawHeaders, { stripHost: false, stripCors: true })
+            outHeaders["cross-origin-resource-policy"] = "same-origin"
+            if (outHeaders["x-content-type-options"] === undefined) {
+              outHeaders["x-content-type-options"] = "nosniff"
+            }
+            const respSessionId = outHeaders["mcp-session-id"]
+            if (isInitReq && initCaps !== undefined) {
+              const targetKey =
+                typeof respSessionId === "string" && respSessionId !== ""
+                  ? `${route.hostPort}|${respSessionId}`
+                  : sessionId !== ""
+                    ? `${route.hostPort}|${sessionId}`
+                    : `${route.hostPort}|stateless`
+              mcpExt.setCapabilities(targetKey, initCaps)
+            }
+            if (outHeaders["www-authenticate"] !== undefined) {
+              const rawAuth = Array.isArray(outHeaders["www-authenticate"])
+                ? outHeaders["www-authenticate"][0]
+                : outHeaders["www-authenticate"]
+              if (rawAuth !== undefined) {
+                outHeaders["www-authenticate"] = rewriteWwwAuthenticate(
+                  rawAuth,
+                  reqHostHeader,
+                  route.secret,
+                  route.host,
+                  route.port,
+                  route.hostPort,
+                )
               }
-              chunks.push(chunk)
-            })
-            upstreamRes.on("end", () => {
-              if (overflow) {
-                res.end()
-              } else {
-                let text = Buffer.concat(chunks).toString("utf8")
-                if (route._tag === "WellKnownPRM" && status === 200 && isJson) {
-                  text = rewriteProtectedResourceMetadata(text, reqHostHeader, route.secret, route.host, route.port, route.hostPort)
-                } else if (route._tag === "WellKnownAS" && status === 200 && isJson) {
-                  text = rewriteAuthServerMetadata(text, reqHostHeader, route.secret, route.host, route.port, route.hostPort)
-                } else if (shouldInspectMcpResponse && bufferedReqBody !== undefined && status === 200 && isJson) {
-                  const caps =
-                    typeof respSessionId === "string" && respSessionId !== ""
-                      ? mcpExt.capabilitiesFor(`${route.hostPort}|${respSessionId}`)
-                      : activeCaps
-                  text = mcpExt.maybeTransformPendingResponse({
-                    caps,
-                    rawResponse: text,
-                    rpcId: extractMcpRpcId(bufferedReqBody),
-                    host: route.host,
-                    port: route.port,
-                    upstreamPath: route.upstreamPath,
-                    originalBody: bufferedReqBody,
-                    forwardHeaders: upstreamHeaders,
-                    ...(options.gateOrigin === undefined ? {} : { gateOrigin: options.gateOrigin }),
-                  })
+            }
+            if (status >= 300 && status < 400 && outHeaders["location"] !== undefined) {
+              const loc = Array.isArray(outHeaders["location"]) ? outHeaders["location"][0] : outHeaders["location"]
+              if (loc !== undefined) {
+                outHeaders["location"] = rewriteOAuthLocation(
+                  loc,
+                  reqHostHeader,
+                  route.secret,
+                  route.host,
+                  route.port,
+                  route.hostPort,
+                )
+              }
+            }
+            const contentTypeHeader = outHeaders["content-type"]
+            const contentType = Array.isArray(contentTypeHeader) ? (contentTypeHeader[0] ?? "") : (contentTypeHeader ?? "")
+            const isJson = contentType.toLowerCase().includes("application/json")
+            const isSse = contentType.toLowerCase().includes("text/event-stream")
+
+            if (!isSse && (rewriteMeta || (shouldInspectMcpResponse && status === 200 && isJson))) {
+              const chunks: Array<Buffer> = []
+              let size = 0
+              let overflow = false
+              upstreamRes.on("data", (chunk: Buffer) => {
+                if (overflow) {
+                  if (res.headersSent) res.write(chunk)
+                  return
                 }
-                delete outHeaders["transfer-encoding"]
-                outHeaders["content-length"] = String(Buffer.byteLength(text))
-                res.writeHead(status, outHeaders)
-                res.end(text)
-              }
+                size += chunk.length
+                if (size > maxBufferedMcpBytes) {
+                  overflow = true
+                  delete outHeaders["content-length"]
+                  res.writeHead(status, outHeaders)
+                  res.flushHeaders()
+                  for (const c of chunks) res.write(c)
+                  res.write(chunk)
+                  return
+                }
+                chunks.push(chunk)
+              })
+              upstreamRes.on("end", () => {
+                if (overflow) {
+                  res.end()
+                } else {
+                  let text = Buffer.concat(chunks).toString("utf8")
+                  if (route._tag === "WellKnownPRM" && status === 200 && isJson) {
+                    text = rewriteProtectedResourceMetadata(text, reqHostHeader, route.secret, route.host, route.port, route.hostPort)
+                  } else if (route._tag === "WellKnownAS" && status === 200 && isJson) {
+                    text = rewriteAuthServerMetadata(text, reqHostHeader, route.secret, route.host, route.port, route.hostPort)
+                  } else if (shouldInspectMcpResponse && bufferedReqBody !== undefined && status === 200 && isJson) {
+                    const effectiveSessionId =
+                      typeof respSessionId === "string" && respSessionId !== "" ? respSessionId : sessionId
+                    text = mcpExt.maybeTransformPendingResponse({
+                      caps: activeCaps,
+                      rawResponse: text,
+                      rpcId: extractMcpRpcId(bufferedReqBody),
+                      host: route.host,
+                      port: route.port,
+                      sessionId: effectiveSessionId,
+                      authSha256,
+                      upstreamPath: route.upstreamPath,
+                      originalBody: bufferedReqBody,
+                      forwardHeaders: upstreamHeaders,
+                      ...(options.gateOrigin === undefined ? {} : { gateOrigin: options.gateOrigin }),
+                    })
+                  }
+                  delete outHeaders["transfer-encoding"]
+                  outHeaders["content-length"] = String(Buffer.byteLength(text))
+                  res.writeHead(status, outHeaders)
+                  res.end(text)
+                }
+                tunnel.socket.destroy()
+                done()
+              })
+              upstreamRes.on("error", () => {
+                tunnel.socket.destroy()
+                res.destroy()
+                done()
+              })
+              return
+            }
+
+            res.writeHead(status, outHeaders)
+            res.flushHeaders()
+            upstreamRes.pipe(res)
+            upstreamRes.on("end", () => {
               tunnel.socket.destroy()
               done()
             })
@@ -1008,46 +1074,45 @@ export const startGatewayServer = async (options: GatewayServerOptions): Promise
               res.destroy()
               done()
             })
-            return
+          },
+        )
+
+        const onResClose = () => {
+          if (!res.writableEnded) {
+            upstreamReq.destroy()
+            tunnel.socket.destroy()
+            done()
           }
-
-          res.writeHead(status, outHeaders)
-          res.flushHeaders()
-          upstreamRes.pipe(res)
-          upstreamRes.on("end", () => {
-            tunnel.socket.destroy()
-            done()
-          })
-          upstreamRes.on("error", () => {
-            tunnel.socket.destroy()
-            res.destroy()
-            done()
-          })
-        },
-      )
-
-      const onResClose = () => {
-        if (!res.writableEnded) {
+        }
+        res.on("close", onResClose)
+        upstreamReq.on("error", (err: Error) => {
+          tunnel.socket.destroy()
+          sendPlain(res, 502, `scro: upstream request to ${route.host} failed: ${err.message}`)
+          done()
+        })
+        req.on("aborted", () => {
           upstreamReq.destroy()
           tunnel.socket.destroy()
           done()
+        })
+        if (bufferedReqBody !== undefined) upstreamReq.end(bufferedReqBody)
+        else if (req.readableEnded) upstreamReq.end()
+        else req.pipe(upstreamReq)
+      })
+
+      if (retryNeeded) {
+        const reenrolled = await enrollHost(route.hostPort)
+        if (reenrolled._tag === "Error") {
+          const msg = reenrolled.message.startsWith("scro:") ? reenrolled.message : `scro: ${reenrolled.message}`
+          sendPlain(res, reenrolled.status === 407 ? 502 : reenrolled.status, msg)
+          return
         }
+        enrolledHosts.set(canonicalTarget, Date.now())
+        await attemptUpstream(false)
       }
-      res.on("close", onResClose)
-      upstreamReq.on("error", (err: Error) => {
-        tunnel.socket.destroy()
-        sendPlain(res, 502, `scro: upstream request to ${route.host} failed: ${err.message}`)
-        done()
-      })
-      req.on("aborted", () => {
-        upstreamReq.destroy()
-        tunnel.socket.destroy()
-        done()
-      })
-      if (bufferedReqBody !== undefined) upstreamReq.end(bufferedReqBody)
-      else if (req.readableEnded) upstreamReq.end()
-      else req.pipe(upstreamReq)
-    })
+    }
+
+    await attemptUpstream(true)
   }
   const adoptedHeadTimeoutMillis = options.adoptedHeadTimeoutMillis ?? defaultAdoptedHeadTimeoutMillis
   // Data does not reset a head deadline, so a connection that sends its head a byte at a time still closes.

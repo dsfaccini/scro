@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import {
+  hashAuthHeader,
   McpGatewayExtensionState,
   parseMcpGatewayRoute,
   rewriteAuthServerMetadata,
@@ -79,7 +80,28 @@ describe("gateway MCP & OAuth route parsing and rewriting", () => {
       port: 443,
       hostPort: "mcp.example.com",
       resourcePath: "/mcp",
-      upstreamPath: "/.well-known/oauth-protected-resource",
+      upstreamPath: "/.well-known/oauth-protected-resource/mcp",
+    })
+
+    const trailingPrm = parseMcpGatewayRoute(`/${secret}/mcp/mcp.example.com/.well-known/oauth-protected-resource/v2`)
+    expect(trailingPrm).toEqual({
+      _tag: "WellKnownPRM",
+      secret,
+      host: "mcp.example.com",
+      port: 443,
+      hostPort: "mcp.example.com",
+      resourcePath: "/v2",
+      upstreamPath: "/.well-known/oauth-protected-resource/v2",
+    })
+
+    const trailingAs = parseMcpGatewayRoute(`/${secret}/mcp/mcp.example.com/.well-known/oauth-authorization-server`)
+    expect(trailingAs).toEqual({
+      _tag: "WellKnownAS",
+      secret,
+      host: "mcp.example.com",
+      port: 443,
+      hostPort: "mcp.example.com",
+      upstreamPath: "/.well-known/oauth-authorization-server",
     })
 
     const asMeta = parseMcpGatewayRoute(`/.well-known/oauth-authorization-server/${secret}/mcp/mcp.example.com`)
@@ -212,7 +234,7 @@ describe("gateway MCP & OAuth route parsing and rewriting", () => {
     }
   })
 
-  it("negotiates SEP-2848 deferred tasks and elicitation.url only when declared by the client", () => {
+  it("negotiates SEP-2848 deferred tasks and elicitation.url only when declared by the client", async () => {
     const state = new McpGatewayExtensionState()
     const pendingBody = JSON.stringify({
       jsonrpc: "2.0",
@@ -222,6 +244,8 @@ describe("gateway MCP & OAuth route parsing and rewriting", () => {
         content: [{ type: "text", text: "scro: approval needed (apr_test1234). Wait and retry." }],
       },
     })
+    const authA = hashAuthHeader("Bearer tok-a")
+    const authB = hashAuthHeader("Bearer tok-b")
 
     // Non-negotiating client gets the raw CallToolResult untouched.
     const untouched = state.maybeTransformPendingResponse({
@@ -230,6 +254,8 @@ describe("gateway MCP & OAuth route parsing and rewriting", () => {
       rpcId: 7,
       host: "mcp.example.com",
       port: 443,
+      sessionId: "",
+      authSha256: authA,
       upstreamPath: "/mcp",
       originalBody: Buffer.from('{"jsonrpc":"2.0","id":7,"method":"tools/call"}'),
       forwardHeaders: {},
@@ -256,13 +282,21 @@ describe("gateway MCP & OAuth route parsing and rewriting", () => {
         },
       }),
     )
+    // (a) Capabilities recorded on sess-A never leak to sessionless or sess-B on the same host.
+    state.setCapabilities("mcp.example.com|sess-A", caps)
+    expect(state.capabilitiesFor("mcp.example.com|stateless")).toEqual(emptyMcpClientCapabilities)
+    expect(state.capabilitiesFor("mcp.example.com|sess-B")).toEqual(emptyMcpClientCapabilities)
+    expect(state.capabilitiesFor("mcp.example.com")).toEqual(emptyMcpClientCapabilities)
+
     const deferred = JSON.parse(
       state.maybeTransformPendingResponse({
-        caps,
+        caps: state.capabilitiesFor("mcp.example.com|sess-A"),
         rawResponse: pendingBody,
         rpcId: 7,
         host: "mcp.example.com",
         port: 443,
+        sessionId: "sess-A",
+        authSha256: authA,
         upstreamPath: "/mcp",
         originalBody: Buffer.from('{"jsonrpc":"2.0","id":7,"method":"tools/call"}'),
         forwardHeaders: {},
@@ -275,5 +309,60 @@ describe("gateway MCP & OAuth route parsing and rewriting", () => {
     expect(deferred.result._meta[mcpActionableDenialsCapKey].remediationHints).toEqual([{ type: "task" }])
     expect(deferred.result._meta[mcpElicitationUrlMetaKey]).toBe("https://gate.example/approvals/apr_test1234")
     expect(createHash("sha256").update(deferred.result.taskId).digest("hex").length).toBe(64)
+
+    // (b) tasks/get from a different host, session, or Authorization token cannot read or burn sess-A's task.
+    let replays = 0
+    const replay = async () => {
+      replays++
+      return {
+        status: 200,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 7, result: { isError: false, content: [{ type: "text", text: "done" }] } }),
+      }
+    }
+    expect(
+      await state.handleTasksGet({ host: "other.example.com", port: 443, sessionId: "sess-A", authSha256: authA }, 9, deferred.result.taskId, replay),
+    ).toBeUndefined()
+    expect(
+      await state.handleTasksGet({ host: "mcp.example.com", port: 443, sessionId: "sess-B", authSha256: authA }, 9, deferred.result.taskId, replay),
+    ).toBeUndefined()
+    expect(
+      await state.handleTasksGet({ host: "mcp.example.com", port: 443, sessionId: "sess-A", authSha256: authB }, 9, deferred.result.taskId, replay),
+    ).toBeUndefined()
+    expect(replays).toBe(0)
+
+    const completedRaw = await state.handleTasksGet(
+      { host: "mcp.example.com", port: 443, sessionId: "sess-A", authSha256: authA },
+      9,
+      deferred.result.taskId,
+      replay,
+    )
+    expect(completedRaw).toBeDefined()
+    expect(JSON.parse(completedRaw ?? "{}").result.status).toBe("completed")
+    expect(replays).toBe(1)
+
+    // (c) elicitation.url extracts the gate approval URL directly from the pending message when gateOrigin is omitted.
+    const msgWithUrl = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 8,
+      result: {
+        isError: true,
+        content: [{ type: "text", text: "scro: pending apr_live9999. Open https://real-gate.example/approvals/apr_live9999 to approve." }],
+      },
+    })
+    const hinted = JSON.parse(
+      state.maybeTransformPendingResponse({
+        caps: { tasks: false, actionableDenials: false, elicitationUrl: true },
+        rawResponse: msgWithUrl,
+        rpcId: 8,
+        host: "mcp.example.com",
+        port: 443,
+        sessionId: "",
+        authSha256: authA,
+        upstreamPath: "/mcp",
+        originalBody: Buffer.from('{"jsonrpc":"2.0","id":8,"method":"tools/call"}'),
+        forwardHeaders: {},
+      }),
+    )
+    expect(hinted.result._meta[mcpElicitationUrlMetaKey]).toBe("https://real-gate.example/approvals/apr_live9999")
   })
 })

@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/gate"
@@ -65,9 +66,12 @@ func (p *Proxy) serveMCPEnrollIntent(
 	if err != nil {
 		return refuse(keysBadBody, "invalid host")
 	}
-	return answer(http.StatusOK, map[string]any{
-		"host":       canon,
-		"expires_at": expiresAt.UTC(),
+	return answer(http.StatusOK, struct {
+		Host      string    `json:"host"`
+		ExpiresAt time.Time `json:"expires_at"`
+	}{
+		Host:      canon,
+		ExpiresAt: expiresAt.UTC(),
 	})
 }
 
@@ -280,8 +284,62 @@ var (
 	stdioSlugNonAlnum  = regexp.MustCompile(`[^a-z0-9._-]+`)
 	stdioSlugTrimEdges = regexp.MustCompile(`^[-._]+|[-._]+$`)
 	approvalIDRegexp   = regexp.MustCompile(`\b(apr_[A-Za-z0-9_-]{4,64})\b`)
+	approvalURLRegexp  = regexp.MustCompile(`https?://[^\s)"'\]]+/approvals/apr_[A-Za-z0-9_-]{4,64}`)
 	credIDRegexp       = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	sha256HexRegexp    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
+
+type agentMcpAuthError struct {
+	Error string `json:"error"`
+}
+
+type agentMcpAuthReply struct {
+	Decision        string `json:"decision"`
+	JSONRPCResponse string `json:"jsonRpcResponse,omitempty"`
+	PendingApproval bool   `json:"pendingApproval,omitempty"`
+	ApprovalID      string `json:"approvalId,omitempty"`
+	ApprovalURL     string `json:"approvalUrl,omitempty"`
+}
+
+type jsonRPCErrorBody struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type jsonRPCErrorReply struct {
+	JSONRPC string           `json:"jsonrpc"`
+	ID      json.RawMessage  `json:"id"`
+	Error   jsonRPCErrorBody `json:"error"`
+}
+
+func sanitizeStdioDisplayHint(serverName string) string {
+	var b strings.Builder
+	b.WriteString("stdio:")
+	for _, r := range serverName {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	runes := []rune(b.String())
+	if len(runes) > 80 {
+		return string(runes[:80])
+	}
+	return string(runes)
+}
+
+func extractJSONRPCID(raw []byte) json.RawMessage {
+	var env struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &env); err == nil {
+		trimmed := bytes.TrimSpace(env.ID)
+		if len(trimmed) > 0 && (trimmed[0] == '"' || trimmed[0] == '-' || (trimmed[0] >= '0' && trimmed[0] <= '9')) {
+			return trimmed
+		}
+	}
+	return json.RawMessage("null")
+}
 
 // stdioCredentialID matches gate/apps/web/src/server/agent/mcp-authorize.ts so
 // stdio approvals and rules use the exact same valid CredentialId on both sides.
@@ -308,8 +366,7 @@ func stdioCredentialID(serverName string) string {
 // and the vault page's GET /v1/requests/{id} verifies stdio approvals identically
 // to remote HTTPS MCP requests.
 func (p *Proxy) serveAgentMcpAuthorize(ctx context.Context, bw *bufio.Writer, req *http.Request, s *session, tok store.Token, body []byte, l requestLog, keep bool) bool {
-	writeJSON := func(status int, payload any) bool {
-		raw, err := json.Marshal(payload)
+	writeRaw := func(status int, raw []byte, err error) bool {
 		if err != nil {
 			raw = []byte(`{"error":"internal error"}`)
 			status = http.StatusInternalServerError
@@ -330,6 +387,14 @@ func (p *Proxy) serveAgentMcpAuthorize(ctx context.Context, bw *bufio.Writer, re
 		p.logRequest(l, "agent", status, "")
 		return out.Write(bw) == nil && keep
 	}
+	writeErr := func(status int, msg string) bool {
+		raw, err := json.Marshal(agentMcpAuthError{Error: msg})
+		return writeRaw(status, raw, err)
+	}
+	writeReply := func(status int, reply agentMcpAuthReply) bool {
+		raw, err := json.Marshal(reply)
+		return writeRaw(status, raw, err)
+	}
 
 	var in struct {
 		ServerName     string  `json:"serverName"`
@@ -338,22 +403,25 @@ func (p *Proxy) serveAgentMcpAuthorize(ctx context.Context, bw *bufio.Writer, re
 		SchemaSHA256   *string `json:"schemaSha256,omitempty"`
 	}
 	if err := intake.DecodeStrict(body, &in); err != nil {
-		return writeJSON(http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		return writeErr(http.StatusBadRequest, "invalid request body")
 	}
 	serverName := strings.TrimSpace(in.ServerName)
 	if serverName == "" || len(serverName) > 128 {
-		return writeJSON(http.StatusBadRequest, map[string]string{"error": "serverName must be 1..128 bytes"})
+		return writeErr(http.StatusBadRequest, "serverName must be 1..128 bytes")
 	}
 	rawBytes := []byte(in.RawJsonRpcBody)
 	if len(rawBytes) > gate.BodyPreviewLimit {
-		errResp, _ := json.Marshal(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      nil,
-			"error":   map[string]any{"code": -32600, "message": "scro: stdio MCP JSON-RPC frame exceeds 64 KiB limit"},
+		errResp, _ := json.Marshal(jsonRPCErrorReply{
+			JSONRPC: "2.0",
+			ID:      extractJSONRPCID(rawBytes),
+			Error: jsonRPCErrorBody{
+				Code:    -32600,
+				Message: "scro: stdio MCP JSON-RPC frame exceeds 64 KiB limit",
+			},
 		})
-		return writeJSON(http.StatusOK, map[string]any{
-			"decision":        "deny",
-			"jsonRpcResponse": string(errResp),
+		return writeReply(http.StatusOK, agentMcpAuthReply{
+			Decision:        "deny",
+			JSONRPCResponse: string(errResp),
 		})
 	}
 
@@ -361,12 +429,12 @@ func (p *Proxy) serveAgentMcpAuthorize(ctx context.Context, bw *bufio.Writer, re
 	if in.CredentialID != nil && *in.CredentialID != "" {
 		credID := *in.CredentialID
 		if !credIDRegexp.MatchString(credID) {
-			return writeJSON(http.StatusBadRequest, map[string]string{"error": "invalid credentialId"})
+			return writeErr(http.StatusBadRequest, "invalid credentialId")
 		}
 		isStdioScoped := credID == resolvedCredID
 		heldByToken := p.tokenHoldsMCPCredential(tok, credID)
 		if !isStdioScoped && !heldByToken {
-			return writeJSON(http.StatusForbidden, map[string]string{"error": "token does not hold MCP credential " + credID})
+			return writeErr(http.StatusForbidden, "token does not hold MCP credential "+credID)
 		}
 		resolvedCredID = credID
 	} else if p.tokenHoldsMCPCredential(tok, resolvedCredID) {
@@ -378,17 +446,17 @@ func (p *Proxy) serveAgentMcpAuthorize(ctx context.Context, bw *bufio.Writer, re
 	}
 
 	schemaSHA := ""
-	if in.SchemaSHA256 != nil {
+	if in.SchemaSHA256 != nil && *in.SchemaSHA256 != "" {
+		if !sha256HexRegexp.MatchString(*in.SchemaSHA256) {
+			return writeErr(http.StatusBadRequest, "schemaSha256 must be 64 lowercase hex digits")
+		}
 		schemaSHA = *in.SchemaSHA256
 	}
 
 	agentID := tok.CanonicalAgentID()
 	stampSum := sha256.Sum256([]byte("scro/v1/stdio-stamp:" + strings.ToLower(agentID) + ":" + resolvedCredID))
 	stamp := hex.EncodeToString(stampSum[:])[:32]
-	displayHint := "stdio:" + serverName
-	if len(displayHint) > 80 {
-		displayHint = displayHint[:80]
-	}
+	displayHint := sanitizeStdioDisplayHint(serverName)
 
 	var closed <-chan struct{}
 	if s.window != nil {
@@ -422,19 +490,22 @@ func (p *Proxy) serveAgentMcpAuthorize(ctx context.Context, bw *bufio.Writer, re
 		return p.reject(bw, req, s, refGateUnavailable, err.Error(), &l)
 	}
 	if d.Allow {
-		return writeJSON(http.StatusOK, map[string]any{"decision": "allow"})
+		return writeReply(http.StatusOK, agentMcpAuthReply{Decision: "allow"})
 	}
-	reply := map[string]any{
-		"decision":        "deny",
-		"jsonRpcResponse": string(d.Body),
+	reply := agentMcpAuthReply{
+		Decision:        "deny",
+		JSONRPCResponse: string(d.Body),
 	}
 	if d.PendingApproval {
-		reply["pendingApproval"] = true
+		reply.PendingApproval = true
 		if m := approvalIDRegexp.FindSubmatch(d.Body); len(m) == 2 {
-			reply["approvalId"] = string(m[1])
+			reply.ApprovalID = string(m[1])
+		}
+		if m := approvalURLRegexp.FindSubmatch(d.Body); len(m) == 1 {
+			reply.ApprovalURL = string(m[0])
 		}
 	}
-	return writeJSON(http.StatusOK, reply)
+	return writeReply(http.StatusOK, reply)
 }
 
 func (p *Proxy) tokenHoldsMCPCredential(tok store.Token, credID string) bool {

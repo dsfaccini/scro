@@ -3,7 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { formatGatewayBaseUrl, gatewayFilePath, newGatewaySecret } from "../gateway/config"
-import { adoptMcpConfigs, scanUnrewrittenMcpHosts } from "./adopt"
+import { adoptMcpConfigs, adoptStatePath, scanUnrewrittenMcpHosts } from "./adopt"
 
 const dirs: Array<string> = []
 afterEach(() => {
@@ -74,14 +74,19 @@ describe("scro mcp adopt", () => {
       codexHome,
       agent: "box1",
       sealSecret: async (input) => {
-        sealedCalls.push(`${input.serverName}:${input.fieldName}`)
+        sealedCalls.push(`${input.serverName}:${input.fieldName}:${input.authScheme ?? ""}`)
         return { placeholder: "scro-mcp-offer123", code: "1234 5678", offerId: "offer123" }
       },
     })
 
-    expect(sealedCalls.sort()).toEqual(["linear:Authorization", "local:TAVILY_API_KEY"])
+    expect(sealedCalls.sort()).toEqual(["linear:Authorization:bearer", "local:TAVILY_API_KEY:"])
     expect(res.verificationCodes.map((c) => c.code)).toEqual(["1234 5678", "1234 5678"])
     expect(JSON.stringify(res)).not.toContain(rawKey)
+    const sealChanges = res.changes.filter((c) => c.kind === "seal_secret")
+    expect(sealChanges.map((c) => ({ harness: c.harness, sourcePath: c.sourcePath, targetPath: c.targetPath }))).toEqual([
+      { harness: "antigravity", sourcePath: agyPath, targetPath: agyPath },
+      { harness: "codex", sourcePath: codexPath, targetPath: codexPath },
+    ])
 
     const agyAfter = JSON.parse(readFileSync(agyPath, "utf8"))
     expect(agyAfter.mcpServers.linear.serverUrl).toBe(`http://127.0.0.1:${port}/${secret}/mcp/mcp.linear.app/mcp`)
@@ -98,13 +103,22 @@ describe("scro mcp adopt", () => {
     const second = await adoptMcpConfigs({ home, cwd, codexHome, agent: "box1" })
     expect(second.changes.every((c) => c.kind === "skip_adopted")).toBe(true)
 
-    // --remove restores exact pre-adopt entries cleanly.
+    // State file never persists sealed plaintext secrets.
+    expect(readFileSync(adoptStatePath(home), "utf8")).not.toContain(rawKey)
+
+    // --remove restores original URLs/commands cleanly while keeping sealed placeholders.
     const removed = await adoptMcpConfigs({ home, cwd, codexHome, remove: true })
     expect(removed.changes.every((c) => c.kind === "restore")).toBe(true)
-    expect(JSON.parse(readFileSync(agyPath, "utf8"))).toEqual(agyOrig)
+    const agyRestored = JSON.parse(readFileSync(agyPath, "utf8"))
+    expect(agyRestored.mcpServers.linear.serverUrl).toBe(agyOrig.mcpServers.linear.serverUrl)
+    expect(agyRestored.mcpServers.linear.headers.Authorization).toBe("Bearer scro-mcp-offer123")
+    expect(agyRestored.mcpServers.fs).toEqual(agyOrig.mcpServers.fs)
     expect(JSON.parse(readFileSync(claudePath, "utf8")).mcpServers.docs.url).toBe("https://docs.mcp.example/mcp")
     expect(JSON.parse(readFileSync(paxPath, "utf8")).mcpServers.paxdocs.url).toBe("https://pax.mcp.example/mcp")
-    expect(readFileSync(codexPath, "utf8")).toContain('url = "https://search.example/mcp"')
+    const codexRestored = readFileSync(codexPath, "utf8")
+    expect(codexRestored).toContain('url = "https://search.example/mcp"')
+    expect(codexRestored).toContain('TAVILY_API_KEY = "scro-mcp-offer123"')
+    expect(codexRestored).not.toContain(rawKey)
   })
 
   it("never modifies git-tracked repo .mcp.json without --in-place and writes local Claude override instead", async () => {
@@ -134,5 +148,43 @@ describe("scro mcp adopt", () => {
     const claudeRestored = JSON.parse(readFileSync(join(home, ".claude.json"), "utf8"))
     expect(claudeRestored.projects[cwd].mcpServers.shared).toBeUndefined()
     expect(readFileSync(repoMcp, "utf8")).toBe(originalRepo)
+  })
+
+  it("skips unknown stdio env secrets with skip_no_host and includes XDG_CONFIG_HOME Pax config", async () => {
+    const { home, cwd, codexHome, secret, port } = setupFixture()
+    const xdgConfigHome = join(home, "custom-xdg")
+    const paxXdgPath = join(xdgConfigHome, "pydantic-ai-pax", "mcp.json")
+    mkdirSync(join(xdgConfigHome, "pydantic-ai-pax"), { recursive: true })
+    writeFileSync(
+      paxXdgPath,
+      JSON.stringify({
+        mcpServers: {
+          remote: { url: "https://xdg.mcp.example/mcp" },
+          customStdio: { command: "node", args: ["srv.js"], env: { MY_CUSTOM_API_KEY: "super_secret_unknown" } },
+        },
+      }),
+    )
+
+    const sealedCalls: Array<string> = []
+    const res = await adoptMcpConfigs({
+      home,
+      cwd,
+      codexHome,
+      xdgConfigHome,
+      sealSecret: async (input) => {
+        sealedCalls.push(input.fieldName)
+        return { placeholder: "scro-unused", code: "0000 0000", offerId: "unused" }
+      },
+    })
+
+    expect(sealedCalls).toEqual([])
+    const skip = res.changes.find((c) => c.kind === "skip_no_host")
+    expect(skip?.harness).toBe("pax")
+    expect(skip?.sourcePath).toBe(paxXdgPath)
+    expect(skip?.detail).toContain("scro key add custom --host <api-host> --env MY_CUSTOM_API_KEY")
+
+    const after = JSON.parse(readFileSync(paxXdgPath, "utf8"))
+    expect(after.mcpServers.remote.url).toBe(`http://127.0.0.1:${port}/${secret}/mcp/xdg.mcp.example/mcp`)
+    expect(after.mcpServers.customStdio.env.MY_CUSTOM_API_KEY).toBe("super_secret_unknown")
   })
 })

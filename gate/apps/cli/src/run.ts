@@ -373,7 +373,12 @@ export const runWithEnvFile = (
     // readable harness configs so Mode A sessions capture OAuth/MCP traffic.
     yield* Effect.promise(async () => {
       try {
-        const hosts = await scanUnrewrittenMcpHosts(machine.home, process.cwd(), machine.env["CODEX_HOME"])
+        const hosts = await scanUnrewrittenMcpHosts(
+          machine.home,
+          machine.cwd,
+          machine.env["CODEX_HOME"],
+          machine.env["XDG_CONFIG_HOME"],
+        )
         if (hosts.length === 0) return
         const envText = await Effect.runPromise(readEnvFile(path))
         const rawProxy =

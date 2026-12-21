@@ -17,12 +17,14 @@ import { request as httpRequest } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
-import { Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { McpAgentAuthorizeResponse } from "../../packages/core/src/mcp"
 import { ApprovalQueue } from "../../apps/web/src/lib/approval-api"
-import { newGatewaySecret } from "../../apps/cli/src/gateway/config"
-import { fetchTokenHostsViaTunnel, startGatewayServer, type RunningGateway } from "../../apps/cli/src/gateway/server"
+import { ClientError, ScroClient } from "../../apps/cli/src/client"
+import { formatGatewayBaseUrl, gatewayFilePath, newGatewaySecret } from "../../apps/cli/src/gateway/config"
+import { fetchTokenHostsViaTunnel, openProxyTunnel, startGatewayServer, type RunningGateway } from "../../apps/cli/src/gateway/server"
+import { adoptMcpConfigs, sealInlineSecretViaProxy } from "../../apps/cli/src/mcp-adopt/adopt"
 import { buildWrappedChildEnv, runMcpWrap } from "../../apps/cli/src/mcp-wrap/wrap"
 import { approveOnce, waitForNewApproval } from "./approver"
 import { authOAuthHost, type FakeMcpOAuth, mcpOAuthHost } from "./fake-mcp-oauth"
@@ -41,6 +43,18 @@ const OfferView = Schema.Struct({
     token_endpoint: Schema.String,
     client_id: Schema.String,
   }),
+})
+const StaticOfferView = Schema.Struct({
+  offer_id: Schema.String,
+  preset: Schema.String,
+  hosts: Schema.Array(Schema.String),
+  inject: Schema.Array(
+    Schema.Struct({
+      host: Schema.String,
+      scheme: Schema.String,
+      name: Schema.optionalKey(Schema.String),
+    }),
+  ),
 })
 const AddResult = Schema.Struct({ id: Schema.String, redirect_url: Schema.String })
 
@@ -462,6 +476,122 @@ rl.on("line", (line) => {
 
     stdin.end()
     expect(await wrapPromise).toBe(0)
+  }, 120_000)
+
+  it("seals an inline Authorization: Bearer secret via scro-proxy-test into a static-key mcp credential offer", async () => {
+    const rawSecret = `sk_mcp_adopt_e2e_${randomBytes(16).toString("hex")}`
+    const adoptHome = mkdtempSync(join(tmpdir(), "scro-mcp-adopt-e2e-"))
+    const adoptCwd = mkdtempSync(join(tmpdir(), "scro-mcp-adopt-cwd-"))
+    try {
+      mkdirSync(join(adoptHome, ".config", "scro"), { recursive: true, mode: 0o700 })
+      writeFileSync(
+        gatewayFilePath(adoptHome),
+        JSON.stringify({ agent: harnessAgent, base_url: formatGatewayBaseUrl(gw.port, gwSecret) }),
+      )
+      const claudeCfg = join(adoptHome, ".claude.json")
+      writeFileSync(
+        claudeCfg,
+        JSON.stringify(
+          {
+            mcpServers: {
+              staticMcp: {
+                url: "https://static-mcp.example.com/mcp",
+                headers: { Authorization: `Bearer ${rawSecret}` },
+              },
+            },
+          },
+          null,
+          2,
+        ),
+      )
+
+      const proxyUrl = new URL(proxyLine)
+      const caPem = readFileSync(caPemPath, "utf8")
+      const client = ScroClient.of({
+        url: "https://scro.agent",
+        call: <A>(method: "GET" | "POST", path: string, schema: Schema.Decoder<A>, opts?: { readonly body?: unknown }) =>
+          Effect.tryPromise({
+            try: async () => {
+              const tunnel = await openProxyTunnel(proxyUrl, "scro.agent", 443, caPem)
+              if (tunnel._tag !== "Connected") throw new Error(`tunnel failed: ${tunnel.reason}`)
+              try {
+                const payload = opts?.body === undefined ? undefined : JSON.stringify(opts.body)
+                const reply = await new Promise<{ readonly status: number; readonly body: string }>((resolve, reject) => {
+                  const req = httpRequest(
+                    {
+                      method,
+                      path,
+                      headers: {
+                        host: "scro.agent",
+                        accept: "application/json",
+                        connection: "close",
+                        ...(payload === undefined
+                          ? {}
+                          : { "content-type": "application/json", "content-length": String(Buffer.byteLength(payload)) }),
+                      },
+                      createConnection: () => tunnel.socket,
+                    },
+                    (res) => {
+                      const chunks: Array<Buffer> = []
+                      res.on("data", (c: Buffer) => chunks.push(c))
+                      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }))
+                    },
+                  )
+                  req.on("error", reject)
+                  if (payload !== undefined) req.write(payload)
+                  req.end()
+                })
+                if (reply.status < 200 || reply.status >= 300) {
+                  throw new Error(`${method} ${path} failed (${reply.status}): ${reply.body}`)
+                }
+                const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(schema))(reply.body)
+                if (Option.isNone(decoded)) throw new Error(`malformed reply for ${path}: ${reply.body}`)
+                return decoded.value
+              } finally {
+                tunnel.socket.destroy()
+              }
+            },
+            catch: (err) => new ClientError({ message: err instanceof Error ? err.message : String(err) }),
+          }),
+      })
+
+      let capturedOfferId = ""
+      const adoptRes = await adoptMcpConfigs({
+        home: adoptHome,
+        cwd: adoptCwd,
+        codexHome: join(adoptHome, ".codex"),
+        agent: harnessAgent,
+        sealSecret: async (input) => {
+          const res = await sealInlineSecretViaProxy(client, harnessAgent, input)
+          if (res !== undefined) capturedOfferId = res.offerId
+          return res
+        },
+      })
+
+      expect(capturedOfferId.length).toBeGreaterThan(0)
+      expect(adoptRes.verificationCodes).toHaveLength(1)
+      expect(JSON.stringify(adoptRes)).not.toContain(rawSecret)
+
+      const rewritten = JSON.parse(readFileSync(claudeCfg, "utf8"))
+      expect(rewritten.mcpServers.staticMcp.url).toBe(
+        `http://127.0.0.1:${gw.port}/${gwSecret}/mcp/static-mcp.example.com/mcp`,
+      )
+      expect(rewritten.mcpServers.staticMcp.headers.Authorization).toMatch(/^Bearer scro-mcp-[A-Za-z0-9_-]{12}$/)
+
+      const offer = await page.call("GET", `/v1/credential-offers/${capturedOfferId}`, StaticOfferView)
+      expect(offer.preset).toBe("mcp")
+      expect(offer.hosts).toEqual(["static-mcp.example.com"])
+      expect(offer.inject).toEqual([{ host: "static-mcp.example.com", scheme: "bearer" }])
+
+      for (const root of [adoptHome, adoptCwd, stack.dir]) {
+        for (const file of walkFiles(root)) {
+          expect(readFileSync(file).includes(Buffer.from(rawSecret, "utf8"))).toBe(false)
+        }
+      }
+    } finally {
+      rmSync(adoptHome, { recursive: true, force: true })
+      rmSync(adoptCwd, { recursive: true, force: true })
+    }
   }, 120_000)
 
   it("leaves zero upstream OAuth secrets on disk across temp HOME, CODEX_HOME, CLAUDE_CONFIG_DIR, SQLite DBs, and logs", () => {

@@ -7,7 +7,7 @@
  * RFC 9207 `iss` validation so harnesses outside `scro run` complete OAuth 2.1
  * over plain loopback HTTP without `HTTPS_PROXY` or a custom CA.
  */
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { request as httpRequest } from "node:http"
 import type { Socket } from "node:net"
 import {
@@ -112,7 +112,10 @@ export const parseMcpGatewayRoute = (rawUrl: string): ParsedMcpGatewayRoute | un
       secret,
       ...hp,
       resourcePath,
-      upstreamPath: `/.well-known/oauth-protected-resource${rawQuery}`,
+      upstreamPath:
+        tail === ""
+          ? `/.well-known/oauth-protected-resource${rawQuery}`
+          : `/.well-known/oauth-protected-resource/${tail}${rawQuery}`,
     }
   }
 
@@ -139,6 +142,28 @@ export const parseMcpGatewayRoute = (rawUrl: string): ParsedMcpGatewayRoute | un
     if (secret === "" || hp === undefined) return undefined
     const tail = parts.slice(4).join("/")
     const pathname = tail === "" ? "/mcp" : `/${tail}`
+    if (pathname === "/.well-known/oauth-authorization-server") {
+      return {
+        _tag: "WellKnownAS",
+        secret,
+        ...hp,
+        upstreamPath: `/.well-known/oauth-authorization-server${rawQuery}`,
+      }
+    }
+    if (
+      pathname === "/.well-known/oauth-protected-resource" ||
+      pathname.startsWith("/.well-known/oauth-protected-resource/")
+    ) {
+      const prmTail = pathname.slice("/.well-known/oauth-protected-resource".length)
+      const resourcePath = prmTail === "" || prmTail === "/" ? "/mcp" : prmTail
+      return {
+        _tag: "WellKnownPRM",
+        secret,
+        ...hp,
+        resourcePath,
+        upstreamPath: `${pathname}${rawQuery}`,
+      }
+    }
     const kind = mcpOAuthPaths.has(pathname) || pathname.startsWith("/.well-known/oauth-") ? "oauth" : "mcp"
     return {
       _tag: "Mcp",
@@ -368,11 +393,32 @@ export const postEnrollIntentOverSocket = (
     req.end(payload)
   })
 
+const approvalUrlPattern = /https?:\/\/[^\s)"'\]]+\/approvals\/apr_[A-Za-z0-9_-]{4,64}/
+
+/** Extracts a gate approval page URL from a pending MCP `CallToolResult` message, if present. */
+export const extractMcpApprovalUrl = (text: string): string | undefined => approvalUrlPattern.exec(text)?.[0]
+
+/** Hashes a request `Authorization` header (or empty string when absent) for task scoping. */
+export const hashAuthHeader = (authHeader: string | undefined): string =>
+  createHash("sha256").update(authHeader ?? "").digest("hex")
+
+/** Reports whether a raw JSON-RPC request body is an `initialize` call. */
+export const isInitializeRequest = (rawJson: string): boolean => {
+  try {
+    const parsed: unknown = JSON.parse(rawJson)
+    return isRecord(parsed) && parsed["method"] === "initialize"
+  } catch {
+    return false
+  }
+}
+
 interface DeferredTaskEntry {
   readonly taskId: string
   readonly approvalId: string
   readonly host: string
   readonly port: number
+  readonly sessionId: string
+  readonly authSha256: string
   readonly upstreamPath: string
   readonly originalBody: Buffer
   readonly forwardHeaders: Record<string, string | Array<string>>
@@ -400,14 +446,18 @@ export class McpGatewayExtensionState {
   private readonly capabilities = new Map<string, McpClientCapabilities>()
   private readonly tasks = new Map<string, DeferredTaskEntry>()
 
-  recordCapabilities(sessionKey: string, rawJson: string): McpClientCapabilities {
-    const prev = this.capabilities.get(sessionKey) ?? emptyMcpClientCapabilities
-    const next = extractMcpClientCapabilities(rawJson, prev)
+  setCapabilities(sessionKey: string, caps: McpClientCapabilities): void {
     if (this.capabilities.size > 512 && !this.capabilities.has(sessionKey)) {
       const oldest = this.capabilities.keys().next().value
       if (oldest !== undefined) this.capabilities.delete(oldest)
     }
-    this.capabilities.set(sessionKey, next)
+    this.capabilities.set(sessionKey, caps)
+  }
+
+  recordCapabilities(sessionKey: string, rawJson: string): McpClientCapabilities {
+    const prev = this.capabilities.get(sessionKey) ?? emptyMcpClientCapabilities
+    const next = extractMcpClientCapabilities(rawJson, prev)
+    this.setCapabilities(sessionKey, next)
     return next
   }
 
@@ -433,6 +483,8 @@ export class McpGatewayExtensionState {
     readonly rpcId: string | number | null
     readonly host: string
     readonly port: number
+    readonly sessionId: string
+    readonly authSha256: string
     readonly upstreamPath: string
     readonly originalBody: Buffer
     readonly forwardHeaders: Record<string, string | Array<string>>
@@ -456,10 +508,10 @@ export class McpGatewayExtensionState {
     if (!isPendingError) return input.rawResponse
     const approvalId = extractMcpApprovalId(message)
     if (approvalId === undefined) return input.rawResponse
-    const approvalUrl =
-      input.caps.elicitationUrl && input.gateOrigin !== undefined
-        ? `${input.gateOrigin.replace(/\/$/, "")}/approvals/${approvalId}`
-        : undefined
+    const extractedUrl = extractMcpApprovalUrl(message)
+    const approvalUrl = input.caps.elicitationUrl
+      ? (extractedUrl ?? (input.gateOrigin !== undefined ? `${input.gateOrigin.replace(/\/$/, "")}/approvals/${approvalId}` : undefined))
+      : undefined
 
     if (canDeferMcpTask(input.caps)) {
       if (this.tasks.size >= maxDeferredTasks) {
@@ -472,6 +524,8 @@ export class McpGatewayExtensionState {
         approvalId,
         host: input.host,
         port: input.port,
+        sessionId: input.sessionId,
+        authSha256: input.authSha256,
         upstreamPath: input.upstreamPath,
         originalBody: Buffer.from(input.originalBody),
         forwardHeaders: { ...input.forwardHeaders },
@@ -498,9 +552,10 @@ export class McpGatewayExtensionState {
   /**
    * Handles a `tasks/get` request by replaying the original `tools/call` once
    * for completion when `apr_…` resolves, or returning `status: "working"` if
-   * it is still pending.
+   * it is still pending. Scoped strictly to `(host, port, sessionId, authSha256)`.
    */
   async handleTasksGet(
+    scope: { readonly host: string; readonly port: number; readonly sessionId: string; readonly authSha256: string },
     rpcId: string | number | null,
     taskId: string,
     replay: (entry: {
@@ -514,6 +569,14 @@ export class McpGatewayExtensionState {
     this.sweep()
     const entry = this.tasks.get(taskId)
     if (entry === undefined) return undefined
+    if (
+      entry.host !== scope.host ||
+      entry.port !== scope.port ||
+      entry.sessionId !== scope.sessionId ||
+      entry.authSha256 !== scope.authSha256
+    ) {
+      return undefined
+    }
     if (entry.status === "completed" && entry.completedResult !== undefined) {
       return buildCompletedMcpTaskResponse({
         rpcId,
