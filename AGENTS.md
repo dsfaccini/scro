@@ -11,6 +11,10 @@ one product that runs as two processes:
   allowlist and the gate allow. Read `proxy/AGENTS.md` before you change
   `proxy/`.
 
+Read `agent_docs/machine-security.md` before you change machine setup,
+token custody, the token forwarder, session groups, or how scro describes
+its machine security boundaries.
+
 The iOS app's push relay lives in `push-relay/`. Its protocol is in
 `docs/design/push-relay.md`.
 
