@@ -123,7 +123,13 @@ export interface ApprovalStoreOf<I, G> {
   /** Stores the grant option the person picked on the approval page while it is pending; `null` for approve once. */
   choose(
     id: string,
-    chosen: { readonly width: string; readonly minutes: number; readonly uses?: number | undefined; readonly audience?: GrantAudience | undefined } | null,
+    chosen: {
+      readonly width: string
+      readonly minutes: number
+      readonly uses?: number | undefined
+      readonly audience?: GrantAudience | undefined
+      readonly prefix?: string | undefined
+    } | null,
   ): Effect.Effect<void>
   /** Every pending approval, oldest first. */
   readonly listPending: Effect.Effect<ReadonlyArray<ApprovalRecordOf<I, G>>>
@@ -194,6 +200,7 @@ const ApprovalRow = Schema.Struct({
         minutes: Schema.Int,
         uses: Schema.optionalKey(Schema.Int),
         audience: Schema.optionalKey(GrantAudience),
+        prefix: Schema.optionalKey(Schema.String),
       }),
     ),
   ),
@@ -383,6 +390,7 @@ export const makeApprovalStore = <I, G>(gate: string, codecs: ApprovalCodecs<I, 
                 minutes: chosen.minutes,
                 ...(chosen.uses === undefined ? {} : { uses: chosen.uses }),
                 ...(chosen.audience === undefined ? {} : { audience: chosen.audience }),
+                ...(chosen.prefix === undefined ? {} : { prefix: chosen.prefix }),
               })
         }
             WHERE id = ${id} AND gate = ${gate} AND status = 'pending'`.pipe(Effect.asVoid, Effect.orDie),

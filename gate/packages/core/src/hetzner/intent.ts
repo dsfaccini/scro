@@ -2,18 +2,27 @@
  * The Hetzner Cloud gate's signed intent, fact gathering and re-check.
  */
 import { Effect, Schema } from "effect"
-import type { AuthorizeRequest } from "../authorize-request"
+import { type AuthorizeRequest, Sha256Hex } from "../authorize-request"
 import type { GatheredIntent } from "../gate-module"
 import { type IntentFact, intentActionSchema, intentSchemas, intentVersion, parseIntentWith } from "../intent-schema"
 import type { Mode } from "../mode"
 import { unshownFact, unshownOfBody } from "../unshown"
 import { type HetznerCallAction, type HetznerTargetKind } from "./classify"
+import { HetznerLocationKind } from "./grant"
 import { HetznerActionNameSchema, HetznerCredential, type HetznerDecision } from "./policy"
 
 export const HetznerTargets = Schema.Struct({
   server: Schema.optionalKey(Schema.String),
   serverId: Schema.optionalKey(Schema.String),
   newName: Schema.optionalKey(Schema.String),
+  /** Pinned `server_type` from the create body (used by `namePrefix` grants). */
+  serverType: Schema.optionalKey(Schema.String),
+  /** Pinned `location` or `datacenter` from the create body (used by `namePrefix` grants). */
+  location: Schema.optionalKey(Schema.String),
+  /** Whether `location` came from `location` or `datacenter`. */
+  locationKind: Schema.optionalKey(HetznerLocationKind),
+  /** Keyed HMAC of the canonical create body with only top-level `name` excluded. */
+  bodyNoNameHmac: Schema.optionalKey(Sha256Hex),
 })
 export type HetznerTargets = typeof HetznerTargets.Type
 
@@ -123,6 +132,10 @@ const toIntentAction = (action: HetznerCallAction, mode: Mode): HetznerIntentAct
     ...(action.server === undefined ? {} : { server: action.server }),
     ...(action.serverId === undefined ? {} : { serverId: action.serverId }),
     ...(action.newName === undefined ? {} : { newName: action.newName }),
+    ...(action.action !== "server.create" || action.createInfo?.serverType === undefined ? {} : { serverType: action.createInfo.serverType }),
+    ...(action.action !== "server.create" || action.createInfo?.location === undefined ? {} : { location: action.createInfo.location }),
+    ...(action.action !== "server.create" || action.createInfo?.locationKind === undefined ? {} : { locationKind: action.createInfo.locationKind }),
+    ...(action.action !== "server.create" || action.createInfo?.bodyNoNameHmac === undefined ? {} : { bodyNoNameHmac: action.createInfo.bodyNoNameHmac }),
   },
 })
 
@@ -175,30 +188,48 @@ export const hetznerIntentMatchesCredential = (intent: HetznerIntent, credential
 
 export const hetznerIntentSignedActions = (intent: HetznerIntent): ReadonlyArray<HetznerIntentAction> => intent.actions
 
-export const hetznerIntentActions = (intent: HetznerIntent): ReadonlyArray<HetznerCallAction> =>
-  intent.actions.map((a) => ({
+const toCallAction = (a: HetznerIntentAction): HetznerCallAction => {
+  const server = a.targets.server
+  const hasCreateMeta =
+    a.action === "server.create" &&
+    server !== undefined &&
+    (a.targets.serverType !== undefined || a.targets.location !== undefined || a.targets.bodyNoNameHmac !== undefined)
+  return {
     action: a.action,
-    targets: a.targets.server === undefined ? {} : { server: a.targets.server },
-    unresolved: a.targets.server === undefined ? (["server"] satisfies ReadonlyArray<HetznerTargetKind>) : [],
-    ...(a.targets.server === undefined ? {} : { server: a.targets.server }),
+    targets: server === undefined ? {} : { server },
+    unresolved: server === undefined ? (["server"] satisfies ReadonlyArray<HetznerTargetKind>) : [],
+    ...(server === undefined ? {} : { server }),
     ...(a.targets.serverId === undefined ? {} : { serverId: a.targets.serverId }),
     ...(a.targets.newName === undefined ? {} : { newName: a.targets.newName }),
-  }))
+    ...(hasCreateMeta && server !== undefined
+      ? {
+          createInfo: {
+            name: server,
+            ...(a.targets.serverType === undefined ? {} : { serverType: a.targets.serverType }),
+            ...(a.targets.location === undefined ? {} : { location: a.targets.location }),
+            ...(a.targets.locationKind === undefined ? {} : { locationKind: a.targets.locationKind }),
+            ...(a.targets.bodyNoNameHmac === undefined ? {} : { bodyNoNameHmac: a.targets.bodyNoNameHmac }),
+            sshKeys: [],
+            shown: ["name"],
+          },
+        }
+      : {}),
+  }
+}
+
+export const hetznerIntentActions = (intent: HetznerIntent): ReadonlyArray<HetznerCallAction> => intent.actions.map(toCallAction)
 
 export const hetznerAskedAction = (intent: HetznerIntent): HetznerCallAction | undefined => {
   const asked = intent.actions.filter((a) => a.mode === "ask")
   if (asked.length !== 1) return undefined
   const [only] = asked
   if (only === undefined) return undefined
-  return {
-    action: only.action,
-    targets: only.targets.server === undefined ? {} : { server: only.targets.server },
-    unresolved: only.targets.server === undefined ? ["server"] : [],
-    ...(only.targets.server === undefined ? {} : { server: only.targets.server }),
-    ...(only.targets.serverId === undefined ? {} : { serverId: only.targets.serverId }),
-    ...(only.targets.newName === undefined ? {} : { newName: only.targets.newName }),
-  }
+  return toCallAction(only)
 }
+
+/** The `bodyNoNameHmac` recorded on a `server.create` intent's asked action, if any. */
+export const hetznerIntentBodyNoNameHmac = (intent: HetznerIntent): string | undefined =>
+  hetznerAskedAction(intent)?.createInfo?.bodyNoNameHmac
 
 /**
  * Re-checks an approved Hetzner request before sending it upstream: ensures the
@@ -219,5 +250,16 @@ export const hetznerRecheckDifference = (
   if (aServer !== bServer) return `the server name changed from ${aServer ?? "unknown"} to ${bServer ?? "unknown"}`
   const aNew = "mode" in a ? a.targets.newName : a.newName
   if (aNew !== b.newName) return `the new server name changed from ${aNew ?? "none"} to ${b.newName ?? "none"}`
+  if (a.action === "server.create") {
+    const aType = "mode" in a ? a.targets.serverType : a.createInfo?.serverType
+    const bType = b.createInfo?.serverType
+    if (aType !== undefined && aType !== bType) return `the server type changed from ${aType} to ${bType ?? "none"}`
+    const aLoc = "mode" in a ? a.targets.location : a.createInfo?.location
+    const bLoc = b.createInfo?.location
+    if (aLoc !== undefined && aLoc !== bLoc) return `the location changed from ${aLoc} to ${bLoc ?? "none"}`
+    const aNoName = "mode" in a ? a.targets.bodyNoNameHmac : a.createInfo?.bodyNoNameHmac
+    const bNoName = b.createInfo?.bodyNoNameHmac
+    if (aNoName !== undefined && aNoName !== bNoName) return "the create request body changed"
+  }
   return undefined
 }

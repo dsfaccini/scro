@@ -6,12 +6,25 @@
  */
 import { lookup } from "node:dns/promises"
 import { networkInterfaces } from "node:os"
+import { bodyHmac, sha256 } from "@scro/core"
 import { HetznerLookupFailed, HetznerResolver, unavailableHetznerResolver } from "@scro/core/hetzner"
-import { Effect, Option } from "effect"
+import { Effect, Option, Redacted } from "effect"
+import { Hex } from "effect/encoding"
 import { WebConfig } from "../config"
+import { bodyKey } from "../crypto"
 import { fetchListenerUrl } from "../fetch-listener"
 import { brokerFetchBytes, type FetchListener } from "../github/read-through/broker-fetch"
 import { defaultFetchTimeout } from "../github/read-through/config"
+
+const encoder = new TextEncoder()
+
+export const makeHetznerBodyNoNameHmac = (secret: Redacted.Redacted<string>) => {
+  const key = bodyKey(Redacted.value(secret))
+  return (canonicalWithoutName: string): Effect.Effect<string> =>
+    sha256(encoder.encode(canonicalWithoutName)).pipe(
+      Effect.flatMap((digest) => bodyHmac(key, Hex.encode(digest))),
+    )
+}
 
 const interfaceAddresses = (): ReadonlyArray<string> => {
   const out: Array<string> = []
@@ -37,6 +50,7 @@ const resolveHost = (rawUrl: string | undefined): Effect.Effect<ReadonlyArray<st
 export const brokerHetznerResolver = (
   listener: FetchListener,
   extraHosts: ReadonlyArray<string | undefined> = [],
+  hmacBodyWithoutName?: (canonicalWithoutName: string) => Effect.Effect<string>,
 ): HetznerResolver["Service"] =>
   HetznerResolver.of({
     fetch: (credentialId, url) =>
@@ -47,16 +61,22 @@ export const brokerHetznerResolver = (
       const resolved = yield* Effect.forEach(extraHosts, resolveHost)
       return [...new Set([...interfaceAddresses(), ...resolved.flat()])]
     }),
+    ...(hmacBodyWithoutName === undefined ? {} : { hmacBodyWithoutName }),
   })
 
 export const hetznerResolverFromConfig = Effect.gen(function* () {
   const { brokerFetchUrl, seamSecret, vault } = yield* WebConfig
   if (brokerFetchUrl === undefined || seamSecret === undefined) return unavailableHetznerResolver
+  const hmac = makeHetznerBodyNoNameHmac(seamSecret)
   const url = yield* Effect.option(fetchListenerUrl(brokerFetchUrl, "/v1/fetch"))
   return Option.match(url, {
-    onNone: () => unavailableHetznerResolver,
+    onNone: () =>
+      HetznerResolver.of({
+        ...unavailableHetznerResolver,
+        hmacBodyWithoutName: hmac,
+      }),
     onSome: (u) =>
-      brokerHetznerResolver({ url: u, secret: seamSecret, timeout: defaultFetchTimeout }, [brokerFetchUrl, vault?.origin]),
+      brokerHetznerResolver({ url: u, secret: seamSecret, timeout: defaultFetchTimeout }, [brokerFetchUrl, vault?.origin], hmac),
   })
 })
 

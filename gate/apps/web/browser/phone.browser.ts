@@ -826,25 +826,57 @@ describe("phone layout", () => {
     assert.deepStrictEqual(errors, [])
   })
 
-  it("the Hetzner Cloud policy editor reviews a draft, and a review that fails shows in the draft bar by its button, not in the JSON field", async () => {
+  it("the Hetzner Cloud policy editor edits rules with a form, keeps raw JSON behind a disclosure, and shows review failures in the draft bar", async () => {
     await page.goto(`${origin}/policy?gate=hetzner`)
     await page.getByRole("button", { name: "Edit the Hetzner Cloud policy" }).click()
-    const json = page.locator("textarea.policy-json")
-    const draft = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ rules: Schema.Array(Schema.Unknown), grantCaps: Schema.Array(Schema.Unknown) })))(
-      await json.inputValue(),
-    )
-    const text = JSON.stringify({ ...draft, rules: [...draft.rules, { action: "server.delete", server: "scro-ci", mode: "allow" }] }, null, 2)
-    await json.fill(text)
+    await fitsWidth("the Hetzner policy rule form")
+    await checkTargets("the Hetzner policy rule form")
+
+    // Add a bltest-* rule via the form (no JSON required on a phone).
+    await page.getByRole("button", { name: "Add rule" }).click()
+    await page.getByLabel("Action").selectOption("server.delete")
+    await page.getByLabel("Server name or prefix").fill("bltest-*")
+    await page.getByLabel("Machine", { exact: true }).selectOption("specific")
+    await page.getByLabel("Machine name", { exact: true }).fill("laptop-claude")
+    await page.getByLabel("Mode").selectOption("allow")
+    await page.locator(".hz-rule-actions").getByRole("button", { name: "Add rule" }).click()
+    await page.getByText("server.delete on server bltest-*, machine laptop-claude").waitFor()
+    await fitsWidth("the Hetzner policy rule form with added rule")
+    await checkTargets("the Hetzner policy rule form with added rule")
+
+    // Check 320px narrow width and dark color scheme on the form editor.
+    await page.emulateMedia({ colorScheme: "dark" })
+    await page.setViewportSize({ width: 320, height: 568 })
+    await fitsWidth("the Hetzner policy rule form at 320px dark")
+    await page.setViewportSize(phone)
+    await page.emulateMedia({ colorScheme: "light" })
+
+    // Edit the added rule.
+    await page.getByRole("button", { name: /Edit rule allow server\.delete on server bltest-\*/ }).click()
+    await page.getByLabel("Server name or prefix").fill("scro-ci")
+    await page.getByLabel("Machine", { exact: true }).selectOption("every")
+    await page.getByRole("button", { name: "Save rule" }).click()
+    await page.getByText("server.delete on server scro-ci").waitFor()
+
+    // Remove and Undo.
+    await page.getByRole("button", { name: /Remove rule allow server\.delete on server scro-ci/ }).click()
+    await page.getByRole("button", { name: "Undo" }).click()
+    await page.getByText("server.delete on server scro-ci").waitFor()
+
+    // Review changes from the form edit.
     const review = page.getByRole("button", { name: "Review changes" })
     await review.click()
     await page.getByText("server.delete on server scro-ci: ask → allow").waitFor()
     await page.getByRole("button", { name: "Back to the draft" }).click()
 
+    // Open raw JSON secondary disclosure and verify failure UX stays in the draft bar.
+    await page.getByText("Edit raw JSON").click()
+    const json = page.locator("textarea.policy-json")
+    const text = await json.inputValue()
+
     const barFailure = page.locator(".draft-bar .banner")
     const invalid = () => json.getAttribute("aria-invalid")
-    /** The bar's failure is on screen beside the button, the JSON field is not marked, and nothing behind the bar moved. */
     const failsInBar = async (message: string) => {
-      // Scrolled into the draft, as a person editing a long one is.
       await json.evaluate((el) => el.scrollIntoView({ block: "center" }))
       const before = await json.boundingBox()
       await review.click()
@@ -858,7 +890,6 @@ describe("phone layout", () => {
       await checkTargets(`the draft bar with "${message}"`)
     }
 
-    // The policy changed under the draft: Reload reads it again and keeps the draft.
     await page.route("**/api/policy/review", (route) => route.fulfill({ status: 409, json: { error: "The policy changed since this was made." } }))
     await failsInBar("The policy changed since you opened it.")
     await page.unroute("**/api/policy/review")
@@ -866,7 +897,6 @@ describe("phone layout", () => {
     await barFailure.waitFor({ state: "detached" })
     assert.strictEqual(await json.inputValue(), text)
 
-    // scro does not answer; the next edit clears the bar.
     await page.route("**/api/policy/review", (route) => route.abort("internetdisconnected"))
     await failsInBar("scro did not answer. Check your connection, then try again.")
     await page.unroute("**/api/policy/review")
@@ -874,7 +904,6 @@ describe("phone layout", () => {
     await json.press("Space")
     await barFailure.waitFor({ state: "detached" })
 
-    // A draft that is not JSON is the field's error alone.
     await json.fill("{")
     await review.click()
     await page.locator(".field-error").getByText("The draft is not JSON.").waitFor()

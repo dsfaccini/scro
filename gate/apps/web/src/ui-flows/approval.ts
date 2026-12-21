@@ -36,6 +36,7 @@ export type ApprovalPick =
       readonly minutes: number
       readonly letThrough: boolean
       readonly audience?: GrantAudience | undefined
+      readonly prefix?: string | undefined
     }
   | { readonly _tag: "StopAsking"; readonly reach: StopAskingReach["reach"] }
 
@@ -64,14 +65,17 @@ export const pickHolds = (options: ApprovalOptions | null, pick: ApprovalPick): 
   switch (pick._tag) {
     case "Once":
       return true
-    case "ForAWhile":
+    case "ForAWhile": {
+      const width = options?.forAWhile?.widths.find((w) => w.key === pick.key && (!pick.letThrough || w.letThrough !== null))
+      if (width === undefined || options?.forAWhile == null) return false
+      const maxMinutes = capMinutes(width.durations ?? options.forAWhile.durations)
       return (
-        options?.forAWhile?.widths.some((w) => w.key === pick.key && (!pick.letThrough || w.letThrough !== null)) === true &&
         Number.isInteger(pick.minutes) &&
         pick.minutes >= 1 &&
-        pick.minutes <= capMinutes(options.forAWhile.durations) &&
+        pick.minutes <= maxMinutes &&
         (pick.audience !== "group" || options.forAWhile.group !== undefined)
       )
+    }
     case "StopAsking":
       return options?.stopAsking?.reaches.some((r) => r.reach === pick.reach) === true
   }
@@ -86,6 +90,7 @@ const KeptPick = Schema.Union([
     minutes: Schema.Int,
     letThrough: Schema.Boolean,
     audience: Schema.optionalKey(GrantAudience),
+    prefix: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({ _tag: Schema.Literal("StopAsking"), reach: StopAskingReach.fields.reach }),
 ])

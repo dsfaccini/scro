@@ -16,22 +16,30 @@ import { utf8 } from "../digest"
 import { unshownFact, unshownKey, unshownLimit, unshownNameLength, unshownProblem } from "../unshown"
 import {
   buildHetznerIntent,
+  canonicalBodyWithoutName,
   classifyHetznerWithLookups,
   coveringHetznerGrants,
   evaluateHetzner,
   gatherHetznerIntent,
+  hasDuplicateJsonKeys,
   hetznerApprovalContext,
   hetznerDefaultPolicy,
   HetznerGrant,
   hetznerGrantContains,
+  hetznerGrantCovers,
   hetznerGrantOffer,
+  hetznerGrantScopeFor,
   hetznerIntentSummary,
   HetznerLookupFailed,
+  hetznerNameMatchesPrefix,
   hetznerPresenter,
   type HetznerPolicy,
   hetznerRecheckDifference,
   HetznerResolver,
   hetznerStopAskingDrafts,
+  hetznerWidthCapFor,
+  isValidHetznerPrefix,
+  proposeHetznerPrefix,
 } from "./index"
 
 const base64 = (s: string): string => {
@@ -481,6 +489,150 @@ describe("Hetzner Cloud gate core", () => {
         ] as const) {
           assert.strictEqual(yield* outcomeOf(method, path, "{}"), "allow api.call", path)
         }
+      }),
+    )
+  })
+
+  describe("namePrefix grants and canonical body pins", () => {
+    const hmacA = "11".repeat(32)
+    const hmacB = "22".repeat(32)
+
+    it("enforces strict prefix charset, trailing hyphen, and length bounds", () => {
+      assert.strictEqual(proposeHetznerPrefix("bltest-7f3a"), "bltest-")
+      assert.strictEqual(proposeHetznerPrefix("bltest-run-1"), "bltest-run-")
+      assert.isUndefined(proposeHetznerPrefix("singleton"))
+      assert.isUndefined(proposeHetznerPrefix("-leading"))
+      assert.isUndefined(proposeHetznerPrefix("BLTEST-1"))
+      assert.isUndefined(proposeHetznerPrefix("bltest_bad-1"))
+      assert.isUndefined(proposeHetznerPrefix("a-1"))
+
+      assert.isTrue(isValidHetznerPrefix("bltest-"))
+      assert.isTrue(isValidHetznerPrefix("ci-"))
+      assert.isFalse(isValidHetznerPrefix("a-"))
+      assert.isFalse(isValidHetznerPrefix("bltest"))
+      assert.isFalse(isValidHetznerPrefix("BLTEST-"))
+      assert.isFalse(isValidHetznerPrefix("bl_test-"))
+      assert.isFalse(isValidHetznerPrefix(`${"a".repeat(59)}-`))
+
+      assert.isTrue(hetznerNameMatchesPrefix("bltest-7f3a", "bltest-"))
+      assert.isFalse(hetznerNameMatchesPrefix("bltest-", "bltest-"))
+      assert.isFalse(hetznerNameMatchesPrefix("bltest-BAD", "bltest-"))
+      assert.isFalse(hetznerNameMatchesPrefix(`bltest-${"a".repeat(60)}`, "bltest-"))
+    })
+
+    it("detects duplicate JSON keys at any depth and strips only top-level name", () => {
+      assert.isFalse(hasDuplicateJsonKeys('{"name":"bltest-1","labels":{"name":"nested"}}'))
+      assert.isTrue(hasDuplicateJsonKeys('{"name":"bltest-1","server_type":"cx23","server_type":"cx99"}'))
+      assert.isTrue(hasDuplicateJsonKeys('{"name":"bltest-1","labels":{"env":"a","env":"b"}}'))
+
+      const canon = canonicalBodyWithoutName({ name: "bltest-1", server_type: "cx23", labels: { name: "keep-nested" } })
+      assert.isTrue(Result.isSuccess(canon))
+      if (Result.isSuccess(canon)) {
+        assert.strictEqual(canon.success, '{"labels":{"name":"keep-nested"},"server_type":"cx23"}')
+      }
+    })
+
+    it("caps exact width at 1h/20 and namePrefix at 24h/100 unless policy tightens", () => {
+      assert.deepStrictEqual(hetznerWidthCapFor(hetznerDefaultPolicy, "server.create", "server"), { minutes: 60, uses: 20 })
+      assert.deepStrictEqual(hetznerWidthCapFor(hetznerDefaultPolicy, "server.create", "namePrefix"), { minutes: 1440, uses: 100 })
+      const tightened = { grantCaps: [{ action: "server.create" as const, cap: { minutes: 15, uses: 5 } }] }
+      assert.deepStrictEqual(hetznerWidthCapFor(tightened, "server.create", "server"), { minutes: 15, uses: 5 })
+      assert.deepStrictEqual(hetznerWidthCapFor(tightened, "server.create", "namePrefix"), { minutes: 15, uses: 5 })
+      const disabled = { grantCaps: [{ action: "server.create" as const, cap: "none" as const }] }
+      assert.strictEqual(hetznerWidthCapFor(disabled, "server.create", "namePrefix"), "none")
+    })
+
+    it("never authorizes server.delete purely from a namePrefix grant scope", () => {
+      const scopeResult = hetznerGrantScopeFor(hetznerDefaultPolicy, {
+        agentId: "agent-a",
+        action: {
+          action: "server.create",
+          targets: { server: "bltest-1" },
+          unresolved: [],
+          server: "bltest-1",
+          createInfo: { name: "bltest-1", serverType: "cx23", location: "fsn1", locationKind: "location", bodyNoNameHmac: hmacA, sshKeys: [], shown: ["name"] },
+        },
+        width: "namePrefix",
+        limit: { minutes: 1440, uses: 100 },
+        bodyHmac: hmacB,
+        bodyNoNameHmac: hmacA,
+      })
+      assert.isTrue(Result.isSuccess(scopeResult))
+      if (Result.isFailure(scopeResult)) return
+      const grant = { id: "gr_1", scope: scopeResult.success, createdAt: 1000, used: 0 }
+
+      assert.isTrue(
+        hetznerGrantCovers(hetznerDefaultPolicy, grant, {
+          agentId: "agent-a",
+          now: 2000,
+          bodyNoNameHmac: hmacA,
+          action: {
+            action: "server.create",
+            targets: { server: "bltest-2" },
+            unresolved: [],
+            server: "bltest-2",
+            createInfo: { name: "bltest-2", serverType: "cx23", location: "fsn1", locationKind: "location", bodyNoNameHmac: hmacA, sshKeys: [], shown: ["name"] },
+          },
+        }),
+      )
+
+      assert.isFalse(
+        hetznerGrantCovers(hetznerDefaultPolicy, grant, {
+          agentId: "agent-a",
+          now: 2000,
+          bodyNoNameHmac: hmacB,
+          action: {
+            action: "server.create",
+            targets: { server: "bltest-2" },
+            unresolved: [],
+            server: "bltest-2",
+            createInfo: { name: "bltest-2", serverType: "cx23", location: "fsn1", locationKind: "location", bodyNoNameHmac: hmacB, sshKeys: [], shown: ["name"] },
+          },
+        }),
+      )
+
+      assert.isFalse(
+        hetznerGrantCovers(hetznerDefaultPolicy, grant, {
+          agentId: "agent-a",
+          now: 2000,
+          action: {
+            action: "server.delete",
+            targets: { server: "bltest-2" },
+            unresolved: [],
+            server: "bltest-2",
+            serverId: "99",
+          },
+        }),
+      )
+
+      assert.isFalse(
+        hetznerGrantCovers(hetznerDefaultPolicy, grant, {
+          agentId: "agent-a",
+          now: 1000 + 1440 * 60_000,
+          bodyNoNameHmac: hmacA,
+          action: {
+            action: "server.create",
+            targets: { server: "bltest-2" },
+            unresolved: [],
+            server: "bltest-2",
+            createInfo: { name: "bltest-2", serverType: "cx23", location: "fsn1", locationKind: "location", bodyNoNameHmac: hmacA, sshKeys: [], shown: ["name"] },
+          },
+        }),
+      )
+    })
+
+    it.effect("rejects duplicate JSON keys in POST /v1/servers", () =>
+      Effect.gen(function* () {
+        const call = callOf("POST", "https://api.hetzner.cloud/v1/servers", '{"name":"bltest-1","server_type":"cx23","server_type":"cx99"}')
+        const res = yield* Effect.result(
+          classifyHetznerWithLookups(call).pipe(
+            Effect.provideService(
+              HetznerResolver,
+              HetznerResolver.of({ fetch: () => Effect.fail(new HetznerLookupFailed({ detail: "no" })), selfAddresses: Effect.succeed([]) }),
+            ),
+          ),
+        )
+        assert.isTrue(Result.isFailure(res))
       }),
     )
   })

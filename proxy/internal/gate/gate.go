@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
@@ -387,6 +388,57 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		return deny, nil
 	}
 	return Decision{}, errors.New("authorize call: decision is neither allow nor deny")
+}
+
+// HetznerCreateOutcome is the upstream outcome of an authorized
+// `POST /v1/servers` call reported to the gate process so only positively
+// observed, lookup-verified server IDs become deletable under a `namePrefix`
+// grant.
+type HetznerCreateOutcome struct {
+	RequestID  string `json:"request_id"`
+	Status     int    `json:"status"`
+	ServerID   string `json:"server_id,omitempty"`
+	ServerName string `json:"server_name,omitempty"`
+	ServerType string `json:"server_type,omitempty"`
+	Location   string `json:"location,omitempty"`
+	Datacenter string `json:"datacenter,omitempty"`
+	Ambiguous  bool   `json:"ambiguous,omitempty"`
+}
+
+// ReportHetznerCreateOutcome posts the outcome of an authorized Hetzner server
+// create to `{gate}/v1/hetzner/create-outcome`. Errors fail closed on the gate
+// (the server ID is not tracked, so deleting it asks the person).
+func (c *Client) ReportHetznerCreateOutcome(ctx context.Context, o HetznerCreateOutcome) error {
+	if o.RequestID == "" {
+		return errors.New("hetzner create outcome: missing request_id")
+	}
+	payload, err := json.Marshal(o)
+	if err != nil {
+		return err
+	}
+	timeout := c.timeout
+	if timeout <= 0 || timeout > 10*time.Second {
+		timeout = 10 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	endpoint := strings.TrimSuffix(c.endpoint, "/v1/authorize") + "/v1/hetzner/create-outcome"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.secret.Reveal())
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("hetzner create outcome: %w", stripURL(err))
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("hetzner create outcome: status %d", resp.StatusCode)
+	}
+	return nil
 }
 
 // redacted replaces a credential's value in a request record, as the scrub's

@@ -7,6 +7,7 @@ import { grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { intentRequestBodyHmac, revealInvisible } from "../intent-schema"
 import {
+  boundText,
   type ContextLine,
   contextLine,
   type GrantOffer,
@@ -23,9 +24,10 @@ import {
   type HetznerGrantScope,
   hetznerGrantScopeOf,
   hetznerGrantWidthsFor,
+  hetznerWidthCapFor,
 } from "./grant"
 import type { HetznerGateTypes } from "./index"
-import { hetznerAskedAction, type HetznerIntent, hetznerIntentActions } from "./intent"
+import { hetznerAskedAction, type HetznerIntent, hetznerIntentActions, hetznerIntentBodyNoNameHmac } from "./intent"
 import {
   evaluateHetzner,
   hetznerGrantCapFor,
@@ -39,27 +41,64 @@ const factValue = (intent: HetznerIntent, key: string): string | undefined => in
 const createFields = new Set(["name", "type", "image", "location", "ssh_keys"])
 const lookupFields = new Set(["name", "status", "type", "location", "addresses"])
 
+const pinSummary = (scope: HetznerGrantScope): string => {
+  const parts = [
+    ...(scope.serverType === undefined ? [] : [revealInvisible(scope.serverType)]),
+    scope.location === undefined ? "any location" : revealInvisible(scope.location),
+  ]
+  return parts.join(", ")
+}
+
 const grantLabel = (scope: HetznerGrantScope): string => {
+  if (scope.width === "namePrefix" && scope.prefix !== undefined) {
+    const prefix = revealInvisible(scope.prefix)
+    return boundText(
+      `Create ${prefix}* and delete only servers this grant created (${pinSummary(scope)})`,
+      renderBounds.label,
+    )
+  }
   const server = revealInvisible(scope.server)
   if (scope.action === "server.create") return `This exact create of ${server} again`
   return scope.action === "server.delete" ? `Deletes of ${server}` : `${scope.action} on ${server}`
 }
 
 const bodyHmacItem: ViewItem = { label: "Body HMAC", ref: "/bodyHmac", style: "code" }
+const bodyNoNameHmacItem: ViewItem = { label: "Body HMAC (without name)", ref: "/bodyNoNameHmac", style: "code" }
 
-const grantView = (scope: HetznerGrantScope): { readonly label: string; readonly tone: "info" | "warning" | "danger"; readonly items: ReadonlyArray<ViewItem> } => ({
-  label: grantLabel(scope),
-  tone: "warning",
-  items: [
-    { label: "Action", ref: "/action", style: "code" },
-    { label: "Server", ref: "/server", style: "code" },
-    ...(scope.bodyHmac === undefined ? [] : [bodyHmacItem]),
-    { label: "Machine name", ref: "/agentId", style: "code" },
-    { label: "Width", ref: "/width", style: "code" },
-    { label: "Minutes", ref: "/limit/minutes", style: "plain" },
-    { label: "Uses", ref: "/limit/uses", style: "plain" },
-  ],
-})
+const grantView = (scope: HetznerGrantScope): { readonly label: string; readonly tone: "info" | "warning" | "danger"; readonly items: ReadonlyArray<ViewItem> } => {
+  if (scope.width === "namePrefix") {
+    return {
+      label: grantLabel(scope),
+      tone: "warning",
+      items: [
+        { label: "Action", ref: "/action", style: "code" },
+        { label: "Prefix", ref: "/prefix", style: "code" },
+        { label: "Paired delete (only servers this grant created)", ref: "/pairedDelete", style: "plain" },
+        ...(scope.serverType === undefined ? [] : [{ label: "Pinned server type", ref: "/serverType", style: "code" as const }]),
+        ...(scope.location === undefined ? [] : [{ label: scope.locationKind === "datacenter" ? "Pinned datacenter" : "Pinned location", ref: "/location", style: "code" as const }]),
+        ...(scope.bodyNoNameHmac === undefined ? [] : [bodyNoNameHmacItem]),
+        { label: "Approved server", ref: "/server", style: "code" },
+        { label: "Machine name", ref: "/agentId", style: "code" },
+        { label: "Width", ref: "/width", style: "code" },
+        { label: "Minutes", ref: "/limit/minutes", style: "plain" },
+        { label: "Uses (creates)", ref: "/limit/uses", style: "plain" },
+      ],
+    }
+  }
+  return {
+    label: grantLabel(scope),
+    tone: "warning",
+    items: [
+      { label: "Action", ref: "/action", style: "code" },
+      { label: "Server", ref: "/server", style: "code" },
+      ...(scope.bodyHmac === undefined ? [] : [bodyHmacItem]),
+      { label: "Machine name", ref: "/agentId", style: "code" },
+      { label: "Width", ref: "/width", style: "code" },
+      { label: "Minutes", ref: "/limit/minutes", style: "plain" },
+      { label: "Uses", ref: "/limit/uses", style: "plain" },
+    ],
+  }
+}
 
 export const hetznerPresenter: GatePresenter<HetznerGateTypes> = {
   approval: (intent): ReadonlyArray<ViewSection> => {
@@ -82,6 +121,14 @@ export const hetznerPresenter: GatePresenter<HetznerGateTypes> = {
     const sent = "sentUrl" in intent.request ? intent.request.sentUrl : undefined
     const url: ViewItem = sent === undefined ? { label: "URL", ref: "/request/url", style: "code" } : { label: "URL as sent", ref: "/request/sentUrl", style: "code" }
     const query = sent?.includes("?") === true
+    const hasBodyNoName = hetznerIntentBodyNoNameHmac(intent) !== undefined
+    const hasServerType = intent.actions[0]?.targets.serverType !== undefined
+    const hasLocation = intent.actions[0]?.targets.location !== undefined
+    const pinItems: ReadonlyArray<ViewItem> = [
+      ...(hasServerType ? [{ label: "Pinned server type", ref: "/actions/0/targets/serverType", style: "code" as const }] : []),
+      ...(hasLocation ? [{ label: "Pinned location", ref: "/actions/0/targets/location", style: "code" as const }] : []),
+      ...(hasBodyNoName ? [{ label: "Body HMAC (without name)", ref: "/actions/0/targets/bodyNoNameHmac", style: "code" as const }] : []),
+    ]
     return [
       { title, items: query ? [...heroItems, url] : heroItems },
       {
@@ -91,6 +138,7 @@ export const hetznerPresenter: GatePresenter<HetznerGateTypes> = {
           { label: "Credential", ref: "/credential/id", style: "code" },
           { label: "Method", ref: "/request/method", style: "code" },
           ...(query ? [] : [url]),
+          ...pinItems,
         ],
       },
     ]
@@ -100,13 +148,29 @@ export const hetznerPresenter: GatePresenter<HetznerGateTypes> = {
   changes: {},
 }
 
-export const hetznerGrantOffer = (policy: HetznerPolicy, intent: HetznerIntent): GrantOffer | null => {
+export const hetznerGrantOffer = (
+  policy: HetznerPolicy,
+  intent: HetznerIntent,
+  chosen?: { readonly width: string; readonly minutes: number; readonly prefix?: string | undefined } | null,
+): GrantOffer | null => {
   const action = hetznerAskedAction(intent)
   if (action === undefined) return null
-  const cap = hetznerGrantCapFor(policy, action.action)
+  const offerWidth = chosen?.width === "namePrefix" ? "namePrefix" : "server"
+  const cap = hetznerWidthCapFor(policy, action.action, offerWidth)
   if (cap === "none") return null
+  const bodyNoNameHmac = hetznerIntentBodyNoNameHmac(intent)
   const choices = hetznerGrantWidthsFor(action).flatMap((width) => {
-    const scope = hetznerGrantScopeOf({ agentId: intent.agentId, action, width, limit: cap, bodyHmac: intentRequestBodyHmac(intent) })
+    const widthCap = hetznerWidthCapFor(policy, action.action, width)
+    if (widthCap === "none") return []
+    const scope = hetznerGrantScopeOf({
+      agentId: intent.agentId,
+      action,
+      width,
+      limit: widthCap,
+      bodyHmac: intentRequestBodyHmac(intent),
+      bodyNoNameHmac,
+      ...(width === "namePrefix" && chosen?.prefix !== undefined ? { prefix: chosen.prefix } : {}),
+    })
     if (scope === undefined) return []
     const { limit: _limit, ...withoutLimit } = scope
     const text = canonicalJson(withoutLimit)
@@ -188,7 +252,14 @@ export const hetznerLetsThrough = (
   const instanceId = "instanceId" in intent ? intent.instanceId : undefined
   return letsThroughWith(
     decision.mode,
-    () => coveringHetznerGrants(policy, decision, grants, { agentId: intent.agentId, instanceId, now, bodyHmac: intentRequestBodyHmac(intent) }) !== undefined,
+    () =>
+      coveringHetznerGrants(policy, decision, grants, {
+        agentId: intent.agentId,
+        instanceId,
+        now,
+        bodyHmac: intentRequestBodyHmac(intent),
+        bodyNoNameHmac: hetznerIntentBodyNoNameHmac(intent),
+      }) !== undefined,
   )
 }
 
@@ -200,10 +271,28 @@ export const hetznerPolicyEnds = (
 ): "policy" | "forbidden" | null => {
   const decision = storedDecision(policy, intent)
   const instanceId = "instanceId" in intent ? intent.instanceId : undefined
+  // A `namePrefix` grant ends whenever a policy change denies or allows `server.delete` on the prefix
+  // or denies/caps `server.create`, so create and paired delete always end together.
+  if (grant !== null && grant.scope.width === "namePrefix" && grant.scope.prefix !== undefined) {
+    const deleteDecision = evaluateHetzner(policy, {
+      agentId: intent.agentId,
+      actions: [{ action: "server.delete", targets: { server: `${grant.scope.prefix}x` }, unresolved: [], server: `${grant.scope.prefix}x` }],
+    })
+    if (deleteDecision.mode === "deny") return "forbidden"
+    if (decision.mode === "deny") return "forbidden"
+    if (decision.mode === "allow") return "policy"
+  }
   return policyEndsWith(
     decision.mode,
     grant === null
       ? null
-      : () => coveringHetznerGrants(policy, decision, [grant], { agentId: intent.agentId, instanceId, now, bodyHmac: intentRequestBodyHmac(intent) }) !== undefined,
+      : () =>
+          coveringHetznerGrants(policy, decision, [grant], {
+            agentId: intent.agentId,
+            instanceId,
+            now,
+            bodyHmac: intentRequestBodyHmac(intent),
+            bodyNoNameHmac: hetznerIntentBodyNoNameHmac(intent),
+          }) !== undefined,
   )
 }

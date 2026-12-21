@@ -192,7 +192,7 @@ export const approvalModel = <T extends GateTypes>(
     }
     const policy = yield* gate.policy
     yield* refuseMovedCredential(gate, record, policy)
-    const offer = grant ? withChosen(gate.pages.grantOffer(policy, record.intent), record.chosen) : null
+    const offer = grant ? withChosen(gate.pages.grantOffer(policy, record.intent, record.chosen), record.chosen) : null
     const context = yield* approvalContext(gate, record, policy, offer)
     const nonce = yield* randomBase64Url(challengeNonceLength)
     const model: ApprovalModel = {

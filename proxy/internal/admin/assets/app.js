@@ -9803,7 +9803,8 @@ function grantControl(c, chosen) {
     update();
   });
   c.updateGrant = update;
-  return [h("details", { class: "grant-change", id: "grant-change" }, h("summary", null, reach, " ", h("span", { class: "link" }, "Change duration")), limit), targets, below];
+  const detailsClass = chosen.choice.tone === "warning" ? "grant-change grant-warning" : "grant-change";
+  return [h("details", { class: detailsClass, id: "grant-change" }, h("summary", null, reach, " ", h("span", { class: "link" }, "Change duration")), limit), targets, below];
 }
 
 // pickGrant builds the grant the person picked and its digest. A limit out

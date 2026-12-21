@@ -55,6 +55,7 @@ describe("sqlite", () => {
         "gate_commit_watermarks",
         "gate_meta",
         "grants",
+        "hetzner_grant_servers",
         "notice_settlement_outbox",
         "passkey_changes",
         "pending_commits",

@@ -949,11 +949,13 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	keep := !req.Close && req.ProtoAtLeast(1, 1)
 	upCtx := ctx
 	ctx = s.watch.start(ctx)
+	requestID := newRequestID()
+	hetznerCreate := s.hetzner && effectiveGate != "" && req.Method == http.MethodPost && u.Path == "/v1/servers"
 	if effectiveGate != "" {
 		// The gate spends no approval on a call that was cancelled.
 		gateCtx, cancelGate := p.stopContext(ctx, s.window.closed)
 		d, err := p.gate.Authorize(gateCtx, gate.Request{
-			RequestID: newRequestID(), Gate: effectiveGate, AgentID: tok.CanonicalAgentID(), InstanceID: s.instanceID, DisplayHint: s.displayHint, AgentAddr: s.agentAddr(), CredentialIDs: ids,
+			RequestID: requestID, Gate: effectiveGate, AgentID: tok.CanonicalAgentID(), InstanceID: s.instanceID, DisplayHint: s.displayHint, AgentAddr: s.agentAddr(), CredentialIDs: ids,
 			CredentialStamps: stamps, Method: req.Method, URL: urlStr, Headers: fwd, Body: body, BodyStreamed: streamed, SigV4: s.aws, AskRule: askRule,
 		})
 		cancelGate()
@@ -1078,10 +1080,20 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		if err == nil {
 			resp.Body.Close()
 		}
+		if hetznerCreate && p.gate != nil {
+			reportCtx, cancelReport := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = p.gate.ReportHetznerCreateOutcome(reportCtx, gate.HetznerCreateOutcome{RequestID: requestID, Status: 0, Ambiguous: true})
+			cancelReport()
+		}
 		p.logRequest(l, "abandoned", 0, errClientGone.Error())
 		return false
 	}
 	if err != nil {
+		if hetznerCreate && p.gate != nil {
+			reportCtx, cancelReport := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = p.gate.ReportHetznerCreateOutcome(reportCtx, gate.HetznerCreateOutcome{RequestID: requestID, Status: 0, Ambiguous: true})
+			cancelReport()
+		}
 		if f := ended.Load(); f != nil {
 			clear(secret)
 			clearAll(forms)
@@ -1113,7 +1125,13 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		return writeObject(bw, req, resp, forms...) == nil && keep
 	}
 	if undecodedEncoding(req, resp) {
+		if hetznerCreate && p.gate != nil {
+			_ = p.gate.ReportHetznerCreateOutcome(ctx, gate.HetznerCreateOutcome{RequestID: requestID, Status: resp.StatusCode, Ambiguous: true})
+		}
 		return p.reject(bw, req, s, refUpstreamEncoding, "", &l)
+	}
+	if hetznerCreate && p.gate != nil {
+		p.reportHetznerCreate(ctx, requestID, resp)
 	}
 	if guarded {
 		data, err := io.ReadAll(io.LimitReader(resp.Body, MintGuardMaxBytes+1))

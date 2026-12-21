@@ -111,7 +111,10 @@ export const makeGrantStore = <S extends GrantScopeShape>(gate: string, scope: S
       Result: LiveGrantRow,
       execute: (now) =>
         sql`SELECT id, approval_id, scope, created_at, used FROM grants
-            WHERE gate = ${gate} AND expires_at > ${now} AND used < uses AND revoked_at IS NULL
+            WHERE gate = ${gate} AND expires_at > ${now} AND revoked_at IS NULL
+              AND (used < uses OR (gate = 'hetzner' AND EXISTS (
+                SELECT 1 FROM hetzner_grant_servers s WHERE s.grant_id = grants.id AND s.status = 'tracked'
+              )))
             ORDER BY created_at DESC, rowid DESC`,
     })
 
@@ -120,7 +123,10 @@ export const makeGrantStore = <S extends GrantScopeShape>(gate: string, scope: S
       Result: Schema.Struct({ agent_id: Schema.String }),
       execute: ({ id, now, reason }) =>
         sql`UPDATE grants SET revoked_at = ${now}, revoke_reason = ${reason}
-            WHERE id = ${id} AND gate = ${gate} AND expires_at > ${now} AND used < uses AND revoked_at IS NULL
+            WHERE id = ${id} AND gate = ${gate} AND expires_at > ${now} AND revoked_at IS NULL
+              AND (used < uses OR (gate = 'hetzner' AND EXISTS (
+                SELECT 1 FROM hetzner_grant_servers s WHERE s.grant_id = grants.id AND s.status = 'tracked'
+              )))
             RETURNING agent_id`,
     })
 
@@ -130,10 +136,16 @@ export const makeGrantStore = <S extends GrantScopeShape>(gate: string, scope: S
       execute: ({ agentId, now, reason, createdBefore }) =>
         createdBefore === null
           ? sql`UPDATE grants SET revoked_at = ${now}, revoke_reason = ${reason}
-                WHERE agent_id = ${agentId} AND gate = ${gate} AND expires_at > ${now} AND used < uses AND revoked_at IS NULL
+                WHERE agent_id = ${agentId} AND gate = ${gate} AND expires_at > ${now} AND revoked_at IS NULL
+                  AND (used < uses OR (gate = 'hetzner' AND EXISTS (
+                    SELECT 1 FROM hetzner_grant_servers s WHERE s.grant_id = grants.id AND s.status = 'tracked'
+                  )))
                 RETURNING id`
           : sql`UPDATE grants SET revoked_at = ${now}, revoke_reason = ${reason}
-                WHERE agent_id = ${agentId} AND gate = ${gate} AND created_at <= ${createdBefore} AND expires_at > ${now} AND used < uses AND revoked_at IS NULL
+                WHERE agent_id = ${agentId} AND gate = ${gate} AND created_at <= ${createdBefore} AND expires_at > ${now} AND revoked_at IS NULL
+                  AND (used < uses OR (gate = 'hetzner' AND EXISTS (
+                    SELECT 1 FROM hetzner_grant_servers s WHERE s.grant_id = grants.id AND s.status = 'tracked'
+                  )))
                 RETURNING id`,
     })
 
@@ -149,10 +161,16 @@ export const makeGrantStore = <S extends GrantScopeShape>(gate: string, scope: S
       execute: ({ agentId, groupId, now, reason, createdBefore }) =>
         createdBefore === null
           ? sql`UPDATE grants SET revoked_at = ${now}, revoke_reason = ${reason}
-                WHERE agent_id = ${agentId} AND group_id = ${groupId} AND gate = ${gate} AND expires_at > ${now} AND used < uses AND revoked_at IS NULL
+                WHERE agent_id = ${agentId} AND group_id = ${groupId} AND gate = ${gate} AND expires_at > ${now} AND revoked_at IS NULL
+                  AND (used < uses OR (gate = 'hetzner' AND EXISTS (
+                    SELECT 1 FROM hetzner_grant_servers s WHERE s.grant_id = grants.id AND s.status = 'tracked'
+                  )))
                 RETURNING id`
           : sql`UPDATE grants SET revoked_at = ${now}, revoke_reason = ${reason}
-                WHERE agent_id = ${agentId} AND group_id = ${groupId} AND gate = ${gate} AND created_at <= ${createdBefore} AND expires_at > ${now} AND used < uses AND revoked_at IS NULL
+                WHERE agent_id = ${agentId} AND group_id = ${groupId} AND gate = ${gate} AND created_at <= ${createdBefore} AND expires_at > ${now} AND revoked_at IS NULL
+                  AND (used < uses OR (gate = 'hetzner' AND EXISTS (
+                    SELECT 1 FROM hetzner_grant_servers s WHERE s.grant_id = grants.id AND s.status = 'tracked'
+                  )))
                 RETURNING id`,
     })
 
@@ -161,7 +179,10 @@ export const makeGrantStore = <S extends GrantScopeShape>(gate: string, scope: S
       Result: Schema.Struct({ id: Schema.String, agent_id: Schema.String }),
       execute: ({ now, reason }) =>
         sql`UPDATE grants SET revoked_at = ${now}, revoke_reason = ${reason}
-            WHERE gate = ${gate} AND expires_at > ${now} AND used < uses AND revoked_at IS NULL
+            WHERE gate = ${gate} AND expires_at > ${now} AND revoked_at IS NULL
+              AND (used < uses OR (gate = 'hetzner' AND EXISTS (
+                SELECT 1 FROM hetzner_grant_servers s WHERE s.grant_id = grants.id AND s.status = 'tracked'
+              )))
             RETURNING id, agent_id`,
     })
 
@@ -171,7 +192,13 @@ export const makeGrantStore = <S extends GrantScopeShape>(gate: string, scope: S
       Result: EndedGrantRow,
       execute: ({ now, limit }) =>
         sql`SELECT id, approval_id, agent_id, scope, created_at, used, uses, expires_at, revoked_at, revoke_reason FROM grants
-            WHERE gate = ${gate} AND (revoked_at IS NOT NULL OR expires_at <= ${now} OR used >= uses)
+            WHERE gate = ${gate} AND (
+              revoked_at IS NOT NULL
+              OR expires_at <= ${now}
+              OR (used >= uses AND NOT (gate = 'hetzner' AND EXISTS (
+                SELECT 1 FROM hetzner_grant_servers s WHERE s.grant_id = grants.id AND s.status = 'tracked'
+              )))
+            )
             ORDER BY coalesce(revoked_at, min(expires_at, ${now})) DESC, rowid DESC LIMIT ${limit}`,
     })
 

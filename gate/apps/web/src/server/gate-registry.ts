@@ -7,11 +7,12 @@
  */
 import type { GateTypes } from "@scro/core"
 import { Context, Effect, Option } from "effect"
+import type { AgentBlocks } from "./approvals/agent-blocks"
 import type { ServedGate } from "./authorize/served-gate"
 import type { GithubGateServices } from "./github/gate"
 
 /** What every served gate's edge may need. A gate whose wiring needs another service adds it here. */
-export type GateServices = GithubGateServices
+export type GateServices = GithubGateServices | AgentBlocks
 
 /**
  * One served gate behind its module's types: `use` runs code written once

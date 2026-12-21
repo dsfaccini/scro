@@ -394,8 +394,10 @@ export const chooseRoute = (request: Request) =>
           if (record.state._tag !== "Pending") return yield* notPending
           const { chosen } = body
           if (chosen !== null) {
+            const prefixError = gate.pages.validChosenPrefix?.(record.intent, chosen.width, chosen.prefix)
+            if (prefixError !== undefined) return yield* new ApiError({ status: 400, message: prefixError })
             const policy = yield* gate.policy
-            const offer = gate.pages.grantOffer(policy, record.intent)
+            const offer = gate.pages.grantOffer(policy, record.intent, chosen)
             const opts = gate.pages.options(policy, record.intent)
             const baseWidth = chosen.width.endsWith("AndSensitive") ? chosen.width.slice(0, -"AndSensitive".length) : chosen.width
             const widthCap = opts?.forAWhile?.widths.find((w) => w.key === chosen.width || w.key === baseWidth)?.cap ?? offer?.cap
