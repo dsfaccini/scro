@@ -7,6 +7,41 @@ scro is at 0.x: a release may change commands, settings or behavior, and its
 notes say what changed and how to upgrade. A renamed command keeps its old name
 as a hidden alias.
 
+## v0.12.0 — 2026-12-21
+
+### Highlights
+
+- **Hardware-bound machine identity, 1-tap enrollment & local session groups (#34):** Makes the OS-isolated token forwarder (`sudo scro setup forwarder --enroll`) the default macOS and Linux setup with one-tap 8-digit `machine_offer` enrollment and zero pasted secrets (`scro setup env --connect` remains the fallback for containers and machines without admin). Binds enrolled machine tokens to non-exportable macOS Secure Enclave (`libscro_se.dylib`) or Linux TPM 2.0 (`/dev/tpmrm0`) P-256 keys — or an OS-isolated `0600` forwarder key when no hardware chip is present — proven on every TLS 1.3 `CONNECT` via `Scro-Key-Proof` (`EXPORTER-scro-connect-v1`), removing IP CIDR restrictions on roaming laptops and behind L4 proxies. Adds forwarder-minted local sessions (`scro session`, `scro run --session/--isolated/--only/--no-credentials/--ttl`) with monotonic credential and TTL attenuation, group grants (`grants.group_id`, migration `0046`), and explicit group blocks (`fw:<token_id>:g_<group>/*`).
+- **Pattern A approval reach UI & unified Gate/Vault duration picker (#38, #40, #46, #49):** Replaces the multi-radio approval card with a single live signed sentence, calm entity highlights, direct scope switches, compact `Time` chip row (`Once` default, presets, `Other`, cap hints), choosable grant counts (`uses`), remembered picks (7-day Apply/Forget bar, never preselected, migration `0048`), per-action `capReason` across all seven gates, owner-raised timed grant caps up to 24 h / 250 uses (agent proposals above built-in caps refused), `thisMachine` narrowest-first Stop asking reach, `workflow.rerun` `anyWorkflow` (24 h) and `anyRef` widths with overlap replacement, and a unified Gate and Vault duration picker while keeping the `v:1` `RenderModel` closed. Declutters Vault and Gate approvals, links credential IDs to `#credential=<id>`, folds technical details, and limits loophole warnings to policy-change views.
+- **Hetzner Cloud `namePrefix` tracked-ID paired delete & policy form editor (#39):** Adds `server.create` `namePrefix` grants (24 h / 100 creates) with tracked-ID paired `server.delete` (migration `0049`), authorizing deletes strictly for server IDs observed created under that grant via proxy outcome reporting and live `GET /v1/servers/{id}` validation, with RFC 8785 canonical body HMAC pinning (excluding top-level `name` only), delete-time prefix/type/location recheck, and atomic single-use delete consumption. Replaces the raw Hetzner policy JSON editor with a mobile-friendly form editor with 5 s reversible undo.
+- **Paginated audit history & passkey-signed audit exports (#37, #41, #47):** Adds cursor pagination and multi-facet filtering across Gate History and audit logs (migration `0047`), `GET /v1/audit` cursor pagination with Vault "Show older", and passkey-approved CLI/MCP audit exports (`scro audit`, migration `0050`) with frozen snapshots and permanent exclusion of session, push, recovery, and passkey records.
+- **Multi-arch GHCR images & one-click Railway template (#6, #13, #26):** Publishes signed multi-arch (`linux/amd64`, `linux/arm64`) `ghcr.io/dsfaccini/scro-proxy` and `ghcr.io/dsfaccini/scro-gate` container images with keyless Cosign signatures and build provenance attestations, plus a Railway template tracking the `release` branch.
+- **Signed iOS v1 alerts & silent settlement (#4, #5, #11, #19, #22, #33):** Adds P-384/HPKE-sealed iOS v1 push notices, best-effort silent background settlement via `push-relay`, and scopes legacy push cleanup strictly to `notice_version = 0`.
+
+### Also in this release
+
+- **Hosting & VM image networking (#7, #8, #10, #12, #14, #15, #16, #17, #18):** Adds mandatory PROXY protocol v2 support for trusted routers, multi-NIC DHCP and metadata `/v1.json` wiring, dynamic Caddy certificates in `claim-relay`, and macOS bash 3.2 compatibility in `run-local.sh`.
+- **Docs, site & CI (#3, #25, #32, #35, #36, #42, #43, #44, #45, #48):** Publishes `/terms/` and `/privacy/`, refreshes the interactive demo, homepage, and README for Two-Wall machine security and Pattern A approval reach, updates shared `scroDescription`, adds `agent_docs/machine-security.md`, adds the autonomous local rehearsal harness (`#36`), hardens CI for external fork PRs (`#25`, `#32`), and mutes `setup-uv` empty-workdir warnings in `cli-release.yml` (`#35`).
+
+### Upgrade
+
+`scro-host upgrade --apply` upgrades both processes and applies SQLite
+migrations `0046`–`0050` (`grant_group_id`, `audit_history_indexes`,
+`remembered_picks`, `hetzner_tracked_servers`, `audit_exports`). Unlock the
+vault once after upgrading.
+
+After upgrading the CLI (`@scro/cli` on npm, `scro` on PyPI, or the GitHub
+Release archive), run `scro setup skill` on every agent machine. To switch a
+macOS or Linux machine to hardware-bound token forwarding, run
+`sudo scro setup forwarder --enroll --user NAME --vault URL` (existing
+`scro setup env --connect` and earlier forwarder setups continue to work).
+
+### Rollback
+
+Never start a gate older than v0.12.0 on a database migrated to `0046`–`0050`:
+gates since v0.10.0 refuse newer database schemas, and gates older than v0.10.0
+do not check.
+
 ## v0.11.0 — 2026-12-20
 
 ### Highlights
