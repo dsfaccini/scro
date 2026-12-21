@@ -82,6 +82,9 @@ allow. It takes effect only if you sign it.
 
 - While the vault is unlocked, whoever controls the scro server can read the
   keys. Keep unlock windows short.
+- Silicon binding stops off-machine replay and same-user token theft, not
+  requests your policy already allows from that live box while the vault is
+  unlocked.
 - SSH goes around it: use HTTPS remotes, and make sure GitHub accepts no SSH
   key from the agent's machine. `scro doctor` lists the GitHub SSH remotes and
   real tokens it finds there.

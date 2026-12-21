@@ -9,7 +9,7 @@ import '../styles/marketing.css';
 
 const title = 'scro — Credential broker and key vault for AI agents';
 const description =
-	'Self-hosted credential broker for AI coding agents. Keep API keys in a passkey-locked vault, let safe calls run, and approve risky actions from your phone.';
+	'Self-hosted credential broker for AI coding agents. OS-isolated and bound to Secure Enclave or TPM 2.0, with risky calls waiting for a phone passkey tap.';
 
 const gates = [
 	{
@@ -83,7 +83,7 @@ const presets = [
 						<span class="eyebrow-pill">Apache 2.0 · Self-hosted · 7 native service gates</span>
 						<h1>Credential broker for AI coding agents</h1>
 						<p class="hero-lead">
-							Agents run git, gh, AWS, and Wrangler with placeholders on their machine. Safe calls pass; risky ones wait for your phone passkey tap.
+							Agents run git, gh, AWS, and Wrangler with placeholders. Your machine token sits behind an OS user boundary and Secure Enclave or TPM 2.0; risky calls wait for your phone passkey tap.
 						</p>
 						<div class="hero-actions">
 							<a class="btn btn-primary" href={setupRoute}>Deploy scro!</a>
@@ -148,7 +148,7 @@ const presets = [
 								<ol>
 									<li>The agent requests an OpenAI key via <code>scro key request openai</code>; you store it on the vault page and the agent gets a placeholder.</li>
 									<li>The agent runs <code>gh secret set OPENAI_API_KEY</code> with that placeholder while scro holds for your passkey tap.</li>
-									<li>Pushing commits to <code>main</code> asks for approval and lets you issue a temporary grant.</li>
+									<li>Pushing commits to <code>main</code> asks for approval and lets you issue a timed grant.</li>
 									<li>Pushing release tag <code>v1.4.0</code> and creating the GitHub release wait for your approval.</li>
 									<li>Trying to drop a required production reviewer is denied under policy.</li>
 								</ol>

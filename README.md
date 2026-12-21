@@ -21,7 +21,8 @@ and machines without admin fall back to `scro setup env --connect`):
    backup copying `scro_…` and `.key` off the machine fails with `407` — even
    with zero IP restrictions (`0.0.0.0/0`) for roaming laptops and L4 proxies.
    *(Hosts without a hardware chip keep Wall 1 with an OS-isolated `0600`
-   forwarder key, badged clearly.)*
+   forwarder key, badged clearly. Local `scro session` groups scope credentials
+   and timed grants cleanly to an agent and its subagents.)*
 
 ![An agent's push to main waits for a passkey tap: the agent's terminal beside the approval page](gate/docs/screenshots/approval-desktop.png)
 

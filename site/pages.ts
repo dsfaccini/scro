@@ -44,19 +44,20 @@ export const groups: Group[] = [
 				source: 'gate/docs/getting-started.md',
 				slug: 'connect/getting-started',
 				description:
-					'What scro protects, the whole setup in seven steps, what expires, lost passkeys, the GitHub tokens, and what scro cannot protect.',
+					'What scro protects, setup in seven steps with 1-tap hardware-bound enrollment, expirations, lost passkeys, GitHub tokens, and limits.',
 			},
 			{
 				source: 'proxy/docs/how-it-works.md',
 				slug: 'evaluate/how-it-works',
-				description: 'The proxy process and the gate process, one request end to end, and the setup step by step.',
+				description:
+					'The proxy process and the gate process, per-CONNECT Scro-Key-Proof verification, one request end to end, and the setup step by step.',
 			},
 			{
 				source: 'docs/why-scro.md',
 				slug: 'evaluate/why-scro',
 				label: 'Why scro',
 				description:
-					"Why a coding agent's token grants too much, and how scro keeps keys off the agent's machine and asks you before the risky requests.",
+					"Why agent tokens grant too much, and how scro's two-wall hardware-bound identity keeps keys off the host and gates risky requests.",
 			},
 		],
 	},
@@ -144,7 +145,7 @@ export const groups: Group[] = [
 				slug: 'connect/agent-machine',
 				label: 'Checklist',
 				description:
-					'Checklist to connect a machine: install the CLI and skill, enroll with the token forwarder, log gh out, set timeouts, and retire old tokens.',
+					'Connect a machine with default forwarder --enroll (OS + Secure Enclave/TPM 2.0) or env --connect fallback, log gh out, and retire old tokens.',
 				omitFromSmall: ['Managed CLI shims', 'E2B', 'Apps that ignore HTTPS_PROXY'],
 			},
 			{
