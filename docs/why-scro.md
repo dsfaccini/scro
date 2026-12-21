@@ -32,6 +32,30 @@ That's how it works for GitHub. AWS, Google Cloud, Cloudflare, Railway,
 Fly.io and Hetzner Cloud get gates of their own, and any other API key can
 sit in the vault with rules of its own.
 
+## Two walls on the agent's machine
+
+Keeping real keys on the scro server still leaves one question: what stops an
+agent — or an attacker who copies your disk — from taking the machine token
+that authenticates to the proxy?
+
+On macOS and Linux, the default install (`sudo scro setup forwarder --enroll`)
+enrolls with one passkey tap via an 8-digit offer — no token pasted in a
+terminal — and puts two walls in the way (`scro setup env --connect` remains
+the fallback for containers and machines without admin):
+
+- **Wall 1 — OS user boundary (`_scro` on macOS, `scro` on Linux):** Agents
+  hold only placeholders (`scro-*`) and a loopback-only secret (`scrofw_…`).
+  The machine token (`scro_…`) lives under a dedicated OS user, so reading it
+  requires privilege escalation.
+- **Wall 2 — Silicon binding (Secure Enclave on macOS, TPM 2.0 on Linux):**
+  Every TLS 1.3 `CONNECT` requires a fresh signature over exported keying
+  material (`Scro-Key-Proof`) from a non-exportable P-256 key in the machine's
+  hardware chip. Even if someone gets `root` or copies `scro_…` and `.key`
+  from a disk backup, every off-machine call fails (`407`) — even with no IP
+  restrictions (`0.0.0.0/0`) on roaming laptops or behind Fly/Railway L4
+  proxies. On hosts without a hardware chip, Wall 1 still holds with an
+  OS-isolated `0600` forwarder key, badged clearly.
+
 ## It looks before it asks
 
 An approval that says "PUT /bucket/policy" teaches you to tap yes. So for
@@ -44,7 +68,7 @@ You approve what the request would do, not the shape of the URL.
 ## Set the rules for what keeps asking
 
 Your policy can let agents push feature branches and still ask for your
-passkey before they merge into main. Some approvals offer a temporary grant.
+passkey before they merge into main. Some approvals offer a timed grant.
 While the grant lasts and has uses left, matching requests that would
 otherwise need your approval go through.
 
@@ -58,6 +82,9 @@ allow. It takes effect only if you sign it.
 
 - While the vault is unlocked, whoever controls the scro server can read the
   keys. Keep unlock windows short.
+- Silicon binding stops off-machine replay and same-user token theft, not
+  requests your policy already allows from that live box while the vault is
+  unlocked.
 - SSH goes around it: use HTTPS remotes, and make sure GitHub accepts no SSH
   key from the agent's machine. `scro doctor` lists the GitHub SSH remotes and
   real tokens it finds there.

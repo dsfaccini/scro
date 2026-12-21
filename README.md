@@ -6,6 +6,24 @@ server where no agent holds root, and attaches one only to a request the gate
 allows. Safe actions just work, risky ones wait for a passkey tap on your
 phone, and every change that widens access needs your passkey.
 
+## Two-wall machine security
+
+On macOS and Linux, the default setup is `sudo scro setup forwarder --enroll`
+(one passkey tap via an 8-digit machine offer, zero pasted secrets; containers
+and machines without admin fall back to `scro setup env --connect`):
+
+1. **Wall 1 — OS user boundary (`_scro` on macOS, `scro` on Linux):** Agents
+   see only placeholders and a loopback-only secret (`scrofw_…`). Reading the
+   machine token (`scro_…`) requires breaking an OS-user privilege boundary.
+2. **Wall 2 — Silicon binding (`Secure Enclave` on macOS, `TPM 2.0` on Linux):**
+   Every TLS 1.3 `CONNECT` signs exported keying material (`Scro-Key-Proof`)
+   with a non-exportable P-256 chip key. Even `root` or a stolen full-disk
+   backup copying `scro_…` and `.key` off the machine fails with `407` — even
+   with zero IP restrictions (`0.0.0.0/0`) for roaming laptops and L4 proxies.
+   *(Hosts without a hardware chip keep Wall 1 with an OS-isolated `0600`
+   forwarder key, badged clearly. Local `scro session` groups scope credentials
+   and timed grants cleanly to an agent and its subagents.)*
+
 ![An agent's push to main waits for a passkey tap: the agent's terminal beside the approval page](gate/docs/screenshots/approval-desktop.png)
 
 ## Start here
@@ -42,9 +60,11 @@ no telemetry today. The docs site: https://scro.dev/docs/.
 ## What happens when your agent pushes
 
 1. Your agent runs `git push`. Its machine connects through the local token
-   forwarder (holding a hardware-bound or OS-isolated machine key and token
-   under its own OS user) or a direct machine token, plus a placeholder — never
-   the GitHub token — and `HTTPS_PROXY` sends the push to the proxy process.
+   forwarder (under its own `_scro`/`scro` OS user, holding the machine token
+   and a Secure Enclave or TPM 2.0 key — or an OS-isolated `0600` key on hosts
+   without a hardware chip) or a direct machine token, plus a placeholder —
+   never the GitHub token — and `HTTPS_PROXY` sends the push to the proxy
+   process.
 2. The proxy process checks the token, refuses while your vault is locked,
    and matches the push against the allow and deny rules of the GitHub
    credential.
