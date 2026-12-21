@@ -143,6 +143,7 @@ export {
   railwayStandingDenyKey,
   railwayTargetText,
 } from "./recheck"
+export { railwayEnvironmentAxis, railwayOperationAxis, railwayScopeAxes, railwayServiceAxis } from "./scope-axes"
 export {
   railwayLetsThrough,
   railwayPolicyEnds,

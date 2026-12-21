@@ -2,7 +2,7 @@
  * The Hetzner Cloud gate's stores and page hooks for approvals, grants,
  * policy and proposals.
  */
-import { approvalSchemas, type GrantError, intentRequestBodyHmac } from "@scro/core"
+import { approvalSchemas, entityChipsFromAxes, type GrantError, intentRequestBodyHmac } from "@scro/core"
 import {
   hetznerActions,
   applyHetznerEdits,
@@ -36,6 +36,7 @@ import {
   HetznerProposalChange,
   hetznerRuleReach,
   hetznerRuleWarnings,
+  hetznerScopeAxes,
   hetznerStopAskingDrafts,
   hetznerWidthCapFor,
   isHetznerHighImpact,
@@ -155,6 +156,7 @@ const hetznerOptions = (policy: HetznerPolicy, intent: HetznerIntent) => {
     ...(action.action === "server.create" ? { grantLabel: "Create servers" } : {}),
     width: (width) => widthWords(policy, intent.agentId, action, width, bodyHmac, bodyNoNameHmac),
     preselected: undefined,
+    scopeAxes: hetznerScopeAxes,
     drafts: hetznerStopAskingDrafts(policy, intent).map((draft) => ({
       reach: draft.reach,
       chip: draft.rule.server ?? "this server",
@@ -187,7 +189,18 @@ const hetznerOptions = (policy: HetznerPolicy, intent: HetznerIntent) => {
   }
 }
 
+/** Scro-verified structured target chips for Hetzner Cloud approvals derived from `hetznerScopeAxes` (D29). */
+export const hetznerTargetChips = (intent: HetznerIntent) => {
+  const action = hetznerAskedAction(intent)
+  if (action === undefined) return []
+  return entityChipsFromAxes(hetznerScopeAxes, {
+    server: action.server,
+    location: action.serverInfo?.location ?? action.createInfo?.location,
+  })
+}
+
 export const hetznerApprovalPages: ApprovalPages<HetznerGateTypes, GateServices> = {
+  targetChips: hetznerTargetChips,
   parseIntent: parseHetznerIntent,
   stateJson,
   grantScopeJson: Schema.fromJsonString(HetznerGrantScope),

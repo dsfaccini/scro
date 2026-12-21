@@ -23,9 +23,9 @@ import { Glob, globMatches, globRank } from "../pattern"
 import {
   type ActionDecisionOf,
   actionPatternSchema,
+  composableGrantCapForWith,
   type DecisionOf,
   evaluateWith,
-  grantCapForWith,
   grantCapsIssue,
   lockedRuleIssue,
   match,
@@ -206,7 +206,16 @@ export type GcpDecision = DecisionOf<GcpAction, GcpTargetKey>
 export const evaluateGcp = (policy: GcpPolicy, request: { readonly agentId: string; readonly actions: ReadonlyArray<GcpAction> }): GcpDecision =>
   evaluateWith(gcpPolicyRules, policy, request)
 
-export const gcpGrantCapFor = (policy: Pick<GcpPolicy, "grantCaps">, action: GcpActionName) => grantCapForWith(meta, policy, action)
+/**
+ * The grant cap in force for an action (and optional width): explicit
+ * `widthCaps` stay strictly honored (including `none-wins`), and policy
+ * overrides can tighten any width further.
+ */
+export const gcpGrantCapFor = (
+  policy: Pick<GcpPolicy, "grantCaps">,
+  action: GcpActionName,
+  width?: string,
+) => composableGrantCapForWith(meta, policy, action, width)
 
 /** The effective payload visibility for a GCP policy: absent defaults to `"redacted"`. */
 export const gcpPayloadVisibilityOf = (policy: Pick<GcpPolicy, "payloadVisibility">): PayloadVisibility =>

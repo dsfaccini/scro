@@ -48,7 +48,18 @@ export type GcpConditionKey = (typeof gcpConditionKeys)[number]
 export type GcpActionMeta = ActionMeta<GcpConditionKey>
 
 const hour20: GrantLimit = { minutes: 60, uses: 20 }
+const hour2000: GrantLimit = { minutes: 60, uses: 2_000 }
+const hours4_10k: GrantLimit = { minutes: 240, uses: 10_000 }
 const hours8_50k: GrantLimit = { minutes: 480, uses: 50_000 }
+
+/** Explicit per-width grant caps for `vertex.invoke` (all <= base `hours8_50k`, strictly tighter when widened). */
+export const vertexInvokeWidthCaps = {
+  exact: hours8_50k,
+  exactAnyOp: hours8_50k,
+  exactAnyLocation: hours4_10k,
+  anyModel: hours4_10k,
+  anyModelAnyLocation: hour2000,
+} as const satisfies Readonly<Record<string, GrantLimit>>
 
 const meta = (description: string, defaultMode: Mode, grantCap: GrantCap = "none"): GcpActionMeta => ({
   description,
@@ -77,11 +88,14 @@ export const gcpActions: Readonly<Record<GcpActionName, GcpActionMeta>> = {
     hour20,
     "Metadata reads do not change state, so grants stay capped at 1 h and 20 uses.",
   ),
-  "vertex.invoke": allow(
-    "Run inference on a Vertex AI model or endpoint",
-    hours8_50k,
-    "Vertex AI inference runs per request without modifying resources, so grants stay capped at 8 h and 50,000 uses.",
-  ),
+  "vertex.invoke": {
+    ...allow(
+      "Run inference on a Vertex AI model or endpoint",
+      hours8_50k,
+      "Vertex AI inference runs per request without modifying resources, so grants stay capped at 8 h and 50,000 uses (tighter when widened across models or locations).",
+    ),
+    widthCaps: vertexInvokeWidthCaps,
+  },
   "vertex.data_read": ask(
     "Read the data a Vertex AI store holds: a RAG corpus or Vertex AI Search data store a model call retrieves from, memories, examples, feature values or index datapoints",
     hour20,

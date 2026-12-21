@@ -4,9 +4,7 @@ import { type ReactNode, useEffect, useId, useRef, useState } from "react"
 import { Ok } from "../lib/api"
 import type { ApprovalOptions, ForAWhileWidth, RememberedPickHint } from "../lib/approval-api"
 import {
-  bedrockKeyForAxes,
-  bedrockReachForAxes,
-  buildBedrockDofState,
+  buildComposableDofState,
   buildDofSwitches,
   isPairedDeleteWidth,
   policyEligibility,
@@ -413,8 +411,8 @@ function PatternAQuestion({
       : pick._tag === "StopAsking"
         ? (lastWidthKey ?? forAWhile?.widths.find((w) => w.key === "anyRef")?.key ?? firstWidth?.key ?? "")
         : (firstWidth?.key ?? "")
-  const bedrockKey = pick._tag === "StopAsking" ? pick.reach : activeWidthKey
-  const bedrock = buildBedrockDofState(options, bedrockKey, isPolicy)
+  const composableKey = pick._tag === "StopAsking" ? pick.reach : activeWidthKey
+  const composable = buildComposableDofState(options, composableKey, isPolicy)
   const activeWidth = forAWhile?.widths.find((w) => w.key === activeWidthKey) ?? firstWidth
   const widthCap = forAWhile !== null ? widthCapOf(forAWhile, activeWidth) : null
   const activeUses = pick._tag === "ForAWhile" ? (pick.uses ?? widthCap?.uses ?? 1) : 1
@@ -443,7 +441,7 @@ function PatternAQuestion({
   const [forgetError, setForgetError] = useState<string | null>(null)
   const [forgetting, setForgetting] = useState(false)
 
-  const switches = bedrock !== null ? bedrock.switches : forAWhile !== null ? buildDofSwitches(forAWhile, activeWidth?.key ?? "") : []
+  const switches = composable !== null ? composable.switches : forAWhile !== null ? buildDofSwitches(forAWhile, activeWidth?.key ?? "", options.scopeAxes) : []
   const remembered: RememberedPickHint | null =
     !forgotten && forAWhile?.rememberedPick != null ? forAWhile.rememberedPick : null
   const rememberedWidth =
@@ -503,8 +501,8 @@ function PatternAQuestion({
         ? (targetReach.machines?.find((m) => m.reach === pick.machine)?.reach ??
           targetReach.machines?.find((m) => m.reach === "everyMachine")?.reach)
         : targetReach.machines?.find((m) => m.reach === "everyMachine")?.reach
-    if (bedrock !== null) {
-      setLastWidthKey(bedrockKeyForAxes(bedrock.model, bedrock.region, "any"))
+    if (composable !== null) {
+      setLastWidthKey(composable.widthKeyFor(composable.model, composable.where, "any"))
     }
     onPick({
       _tag: "StopAsking",
@@ -514,8 +512,8 @@ function PatternAQuestion({
   }
 
   const pickPolicy = () => {
-    if (bedrock !== null) {
-      const desiredReach = bedrockReachForAxes(bedrock.model, bedrock.region)
+    if (composable !== null) {
+      const desiredReach = composable.reachKeyFor(composable.model, composable.where)
       const matched = stopAsking?.reaches.find((r) => r.reach === desiredReach) ?? stopAsking?.reaches[0]
       if (matched === undefined) return
       setLastWidthKey(activeWidthKey)
@@ -629,32 +627,39 @@ function PatternAQuestion({
                 <code>{agent}</code>
               )}{" "}
               may{" "}
-              {bedrock !== null ? (
+              {composable !== null ? (
                 <>
                   run{" "}
-                  <span className="ent ent-c">
-                    {bedrock.op === "exact" ? bedrock.labels.exactOp : `any ${bedrock.labels.action} op`}
+                  <span className={`ent ent-${composable.opTone}`}>
+                    {composable.op === "exact"
+                      ? composable.exactOp
+                      : `any ${composable.action} ${composable.kind === "vertex" ? "method" : "op"}`}
                   </span>{" "}
                   on{" "}
-                  <span className="ent ent-a">
-                    {bedrock.hasModelAxis
-                      ? bedrock.model === "any"
+                  <span className={`ent ent-${composable.modelTone}`}>
+                    {composable.hasModelAxis
+                      ? composable.model === "any"
                         ? "any model"
-                        : bedrock.model === "baseModel"
-                          ? `${bedrock.labels.baseModelName ?? ""} (any region prefix)`
-                          : (bedrock.labels.modelName ?? "this model")
-                      : `guardrail ${bedrock.labels.guardrailName ?? ""}`}
+                        : composable.model === "baseModel"
+                          ? `${composable.baseModelName ?? ""} (any region prefix)`
+                          : (composable.modelName ?? "this model")
+                      : `${composable.kind === "vertex" ? "endpoint" : "guardrail"} ${composable.secondaryTargetName ?? ""}`}
                   </span>
-                  {bedrock.labels.bucketText !== "" && (
+                  {composable.bucketText !== "" && (
                     <>
                       {" "}
-                      to <code>{bedrock.keyPrefix ? activeWidth.reach.split(" to ")[1]?.split(" in ")[0] ?? bedrock.labels.bucketText : bedrock.labels.bucketText}</code>
+                      to <code>{composable.keyPrefix ? activeWidth.reach.split(" to ")[1]?.split(" in ")[0] ?? composable.bucketText : composable.bucketText}</code>
                     </>
                   )}{" "}
-                  <span className="ent ent-b">
-                    {bedrock.region === "any" ? "in any region" : `in ${bedrock.labels.regionName}`}
-                  </span>{" "}
-                  of account <code>{bedrock.labels.account}</code>{" "}
+                  <span className={`ent ent-${composable.whereTone}`}>
+                    {composable.where === "any" ? `in any ${composable.whereKind}` : `in ${composable.whereName}`}
+                  </span>
+                  {composable.scopeValue !== "" && (
+                    <>
+                      {" "}
+                      of {composable.scopeWord} <code>{composable.scopeValue}</code>
+                    </>
+                  )}{" "}
                   <span className="ent ent-t">until {endsAbout(pick.minutes)}</span>
                   {group !== undefined ? (
                     audience === "machine" ? (
@@ -712,7 +717,11 @@ function PatternAQuestion({
           )}
           {pick._tag === "StopAsking" && activeReach !== undefined && (
             <>
-              <span className="ent ent-policy">{activeMachine?.sentence ?? activeReach.sentence}</span>
+              <span className="ent ent-policy">
+                {activeReach.highImpact
+                  ? (activeMachine?.sentence ?? activeReach.sentence)
+                  : (activeMachine?.sentence ?? activeReach.sentence).replace(/\s+until you change it back(?=\.|$)/i, "")}
+              </span>
             </>
           )}
         </p>
@@ -793,42 +802,40 @@ function PatternAQuestion({
           </div>
         ))}
 
-      {/* Compact secondary chip-toggles for Bedrock Operation / Output key & Machine (keeps <= 2 primary segmented switches on phone) */}
-      {bedrock !== null && (bedrock.secondary !== null || (isPolicy && activeReach?.machines !== undefined && activeReach.machines.length > 1)) && (
+      {/* Compact secondary chip-toggles for composable Operation / Output key & Machine (keeps <= 2 primary segmented switches on phone) */}
+      {composable !== null && (composable.secondary !== null || (isPolicy && activeReach?.machines !== undefined && activeReach.machines.length > 1)) && (
         <div className="secondary-toggle-row">
-          {bedrock.secondary !== null && (
-            <div className="secondary-group" role="group" aria-label={bedrock.secondary.label}>
+          {composable.secondary !== null && (
+            <div className="secondary-group" role="group" aria-label={composable.secondary.label}>
               <span className="dof-label secondary-label">
-                <span className="dof-swatch dof-swatch-c" aria-hidden="true" />
-                {bedrock.secondary.label}
+                <span className={`dof-swatch dof-swatch-${composable.secondary.tone}`} aria-hidden="true" />
+                {composable.secondary.label}
               </span>
-              {bedrock.secondary.lockedActiveLabel !== undefined ? (
+              {composable.secondary.lockedActiveLabel !== undefined ? (
                 <button
                   type="button"
-                  className="secondary-chip ent-c-chip is-locked-on"
+                  className={`secondary-chip ent-${composable.secondary.tone}-chip is-locked-on`}
                   aria-disabled="true"
                   aria-pressed="true"
                   onClick={() =>
                     setLockedNote({
-                      id: `bedrock-secondary-locked`,
-                      text: isPolicy
-                        ? `Policy rules match ${bedrock.labels.action} as an action, not an individual SDK operation.`
-                        : `Widening model or region also covers any ${bedrock.labels.action} operation.`,
+                      id: "composable-secondary-locked",
+                      text: composable.secondary?.lockedActiveReason ?? "Locked on widened scopes.",
                       actions: [],
                     })
                   }
                 >
                   <Icon name="lock" />
-                  <span>{bedrock.secondary.lockedActiveLabel}</span>
+                  <span>{composable.secondary.lockedActiveLabel}</span>
                 </button>
               ) : (
-                bedrock.secondary.options.map((opt) => {
+                composable.secondary.options.map((opt) => {
                   const targetKey = opt.widthKey
                   return (
                     <button
                       key={opt.id}
                       type="button"
-                      className="secondary-chip ent-c-chip"
+                      className={`secondary-chip ent-${composable.secondary?.tone ?? "c"}-chip`}
                       disabled={busy}
                       aria-pressed={opt.active}
                       onClick={() => {
@@ -995,8 +1002,8 @@ function PatternAQuestion({
         </div>
       )}
 
-      {/* Conditional From now on reach & machine reach (non-Bedrock gates; Bedrock renders composable switches above) */}
-      {bedrock === null && pick._tag === "StopAsking" && stopAsking !== null && activeReach !== undefined && (
+      {/* Conditional From now on reach & machine reach (non-composable gates; composable gates render switches above) */}
+      {composable === null && pick._tag === "StopAsking" && stopAsking !== null && activeReach !== undefined && (
         <div className="policy-inline" data-option="stop-asking">
           {stopAsking.reaches.length > 1 && (
             <div className="seg-group seg-wrap" role="group" aria-label="Where">

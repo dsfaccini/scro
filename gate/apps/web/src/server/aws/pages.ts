@@ -5,7 +5,7 @@
  * pages and the agent API serve AWS records beside GitHub's. Step 10's
  * `aws/gate.ts` spreads `awsStores` and these hooks into its `ServedGate`.
  */
-import { approvalSchemas, type GrantError } from "@scro/core"
+import { approvalSchemas, entityChipsFromAxes, type GrantError, resolveScopeAxis, type ScopeAxis } from "@scro/core"
 import {
   awsActions,
   applyAwsEdits,
@@ -37,8 +37,10 @@ import {
   awsRuleChip,
   awsRuleReach,
   awsRuleWarnings,
+  awsScopeAxesForAction,
   awsStopAskingDrafts,
   bedrockGrantSentence,
+  bedrockTargetBaseModel,
   checkedAwsGrant,
   effectiveMatchers,
   isAwsHighImpact,
@@ -155,6 +157,72 @@ const widthWords = (policy: AwsPolicy, intent: AwsIntent, action: AwsCallAction,
   }
 }
 
+/**
+ * Resolves gate-owned AWS `ScopeAxis` descriptors (preserving `#76` `observable`
+ * metadata and Pattern A color tones) for an AWS approval.
+ */
+const awsRuntimeAxes = (policy: AwsPolicy, intent: AwsIntent, action: AwsCallAction): ReadonlyArray<ScopeAxis> => {
+  const specs = awsScopeAxesForAction(action.action, { hasModel: action.targets.model !== undefined })
+  if (specs.length === 0) return []
+  if (!isBedrockComposableAction(action.action)) return specs
+  const region = action.targets.model?.region ?? action.targets.guardrail?.region ?? action.targets.bucket?.region ?? intent.request.signing?.region ?? "This region"
+  const baseModel = bedrockTargetBaseModel(action.targets.model)
+  const offer = awsGrantOffer(policy, intent)
+  const offered = new Set(offer?.choices.map((c) => c.width) ?? [])
+  return specs.flatMap((spec): ReadonlyArray<ScopeAxis> => {
+    if (spec.id === "model") {
+      if (action.targets.model === undefined) return []
+      return [
+        resolveScopeAxis(spec, {
+          options: [
+            { id: "exact", label: action.targets.model.name, active: true },
+            ...(baseModel === undefined ? [] : [{ id: "baseModel", label: baseModel, active: false }]),
+            { id: "any", label: "Any model", active: false },
+          ],
+        }),
+      ]
+    }
+    if (spec.id === "guardrail") {
+      return action.targets.guardrail === undefined
+        ? []
+        : [resolveScopeAxis(spec, { options: [{ id: "exact", label: action.targets.guardrail.name, active: true }] })]
+    }
+    if (spec.id === "region") {
+      return [
+        resolveScopeAxis(spec, {
+          options: [
+            { id: "exact", label: region, active: true },
+            { id: "any", label: "Any region", active: false },
+          ],
+        }),
+      ]
+    }
+    if (spec.id === "operation") {
+      if (!offered.has("exactAnyOp")) return []
+      return [
+        resolveScopeAxis(spec, {
+          options: [
+            { id: "exact", label: intent.request.operation, active: true, widthKey: "exact" },
+            { id: "any", label: `Any ${action.action} op`, active: false, widthKey: "exactAnyOp" },
+          ],
+        }),
+      ]
+    }
+    if (spec.id === "key") {
+      if (!offered.has("keyPrefix")) return []
+      return [
+        resolveScopeAxis(spec, {
+          options: [
+            { id: "exact", label: "This key", active: true, widthKey: "exact" },
+            { id: "prefix", label: "Same key prefix", active: false, widthKey: "keyPrefix" },
+          ],
+        }),
+      ]
+    }
+    return [spec]
+  })
+}
+
 /** The approval page's options: this request, until a time on the vault page's offer, or from now on (`gate-parity.md` G1, G2). */
 const awsOptions = (policy: AwsPolicy, intent: AwsIntent) => {
   const action = awsAskedAction(intent)
@@ -165,6 +233,7 @@ const awsOptions = (policy: AwsPolicy, intent: AwsIntent) => {
     capReason: awsActions[action.action].capReason,
     width: (width) => widthWords(policy, intent, action, width),
     preselected: undefined,
+    scopeAxes: awsRuntimeAxes(policy, intent, action),
     drafts: awsStopAskingDrafts(policy, intent).map((draft) => ({
       reach: draft.reach,
       chip: awsRuleChip(draft.rule),
@@ -176,25 +245,32 @@ const awsOptions = (policy: AwsPolicy, intent: AwsIntent) => {
 }
 
 /**
- * Scro-verified structured target chips for AWS Bedrock approvals, matching
- * Pattern A Scope axis colors (`a` = Model/Guardrail, `b` = Region,
- * `c` = Operation). Never reads untrusted agent text or free-text fields (D29).
+ * Scro-verified structured target chips for AWS approvals (Bedrock, S3,
+ * Secrets Manager, SSM Parameter Store), derived strictly from gate-owned
+ * `awsScopeAxesForAction` descriptors. Never reads untrusted agent text or
+ * free-text payload fields (D29).
  */
 export const awsTargetChips = (intent: AwsIntent): ReadonlyArray<EntityChip> => {
   const action = awsAskedAction(intent)
-  if (action === undefined || !isBedrockComposableAction(action.action)) return []
-  const chips: Array<EntityChip> = []
-  if (action.targets.model !== undefined) {
-    chips.push({ tone: "a", label: "Model", text: action.targets.model.name })
-  } else if (action.targets.guardrail !== undefined) {
-    chips.push({ tone: "a", label: "Guardrail", text: action.targets.guardrail.name })
-  }
-  const region = action.targets.model?.region ?? action.targets.guardrail?.region ?? intent.request.signing?.region
-  if (region !== undefined && region !== "") {
-    chips.push({ tone: "b", label: "Region", text: region })
-  }
-  chips.push({ tone: "c", label: "Operation", text: intent.request.operation })
-  return chips
+  if (action === undefined) return []
+  const axes = awsScopeAxesForAction(action.action, { hasModel: action.targets.model !== undefined })
+  if (axes.length === 0) return []
+  const region =
+    action.targets.model?.region ??
+    action.targets.guardrail?.region ??
+    action.targets.bucket?.region ??
+    action.targets.secret?.region ??
+    action.targets.parameter?.region ??
+    intent.request.signing?.region
+  return entityChipsFromAxes(axes, {
+    model: action.targets.model?.name,
+    guardrail: action.targets.guardrail?.name,
+    bucket: action.targets.bucket?.name,
+    secret: action.targets.secret?.name,
+    parameter: action.targets.parameter?.name,
+    region,
+    operation: intent.request.operation,
+  })
 }
 
 export const awsApprovalPages: ApprovalPages<AwsGateTypes, GateServices> = {

@@ -4,7 +4,7 @@
  * the vault page, the policy page, the proposals pages and the agent API
  * serve its records beside GitHub's and AWS's.
  */
-import { approvalSchemas, type GrantError } from "@scro/core"
+import { approvalSchemas, entityChipsFromAxes, type GrantError, resolveScopeAxis, type ScopeAxis } from "@scro/core"
 import {
   gcpActions,
   applyGcpEdits,
@@ -20,9 +20,11 @@ import {
   gcpEditText,
   type GcpGateTypes,
   gcpGrantContains,
+  gcpGrantCapFor,
   gcpGrantOffer,
   GcpGrantScope,
   gcpGrantScopeOf,
+  GcpGrantWidth,
   gcpHighImpactActions,
   type GcpIntent,
   gcpIntentSummary,
@@ -35,8 +37,12 @@ import {
   gcpResourceText,
   gcpRuleChip,
   gcpRuleReach,
+  gcpScopeAxesForAction,
   gcpStopAskingDrafts,
+  isVertexComposableAction,
   parseGcpIntent,
+  vertexInvokeGrantSentence,
+  vertexMethodShort,
 } from "@scro/core/gcp"
 import { Effect, Result, Schema } from "effect"
 import { gateApprovalOptions } from "../approvals/gate-options"
@@ -64,20 +70,129 @@ export const gcpStores = {
   proposals: makeProposalStore(gcpGateId, { policy: policyJson, edits: editsJson }),
 }
 
-/** What a Google Cloud grant covers in one line: `object.read (storage.objects.get) on gs://bkt/a.txt`. */
-export const gcpGrantText = (scope: GcpGrantScope): string => `${scope.action} (${scope.method}) on ${gcpResourceText(scope.resource, false)}`
+/** What a Google Cloud grant covers in one line. */
+export const gcpGrantText = (scope: GcpGrantScope): string => {
+  if (isVertexComposableAction(scope.action) && (scope.width !== "exact" || scope.targets.model !== undefined || scope.targets.endpoint !== undefined)) {
+    const methodText = scope.operationMatch === "anyAction" ? `any ${scope.action} method` : `${vertexMethodShort(scope.method)} (${scope.action})`
+    const targetText =
+      scope.modelMatch === "any"
+        ? "any model"
+        : scope.targets.model !== undefined
+          ? scope.targets.model
+          : scope.targets.endpoint !== undefined
+            ? `endpoint ${scope.targets.endpoint}`
+            : gcpResourceText(scope.resource, false)
+    const locationText = scope.locationMatch === "any" ? "in any location" : scope.targets.location !== undefined ? `in ${scope.targets.location}` : ""
+    const projectText = scope.targets.project !== undefined ? ` of project ${scope.targets.project}` : ""
+    return `${methodText} on ${targetText}${locationText === "" ? "" : ` ${locationText}`}${projectText}`
+  }
+  return `${scope.action} (${scope.method}) on ${gcpResourceText(scope.resource, false)}`
+}
+
+const isGcpWidth = Schema.is(GcpGrantWidth)
+
+const gcpWidthChip = (width: GcpGrantWidth): string => {
+  switch (width) {
+    case "exact":
+      return "This target"
+    case "exactAnyOp":
+      return "Any method"
+    case "exactAnyLocation":
+      return "Any location"
+    case "anyModel":
+      return "Any model"
+    case "anyModelAnyLocation":
+      return "Any model, any location"
+  }
+}
+
+const gcpRuntimeAxes = (policy: GcpPolicy, intent: GcpIntent, action: NonNullable<ReturnType<typeof gcpAskedAction>>): ReadonlyArray<ScopeAxis> => {
+  const specs = gcpScopeAxesForAction(action.action, { hasModel: action.targets.model !== undefined })
+  if (specs.length === 0) return []
+  if (!isVertexComposableAction(action.action)) return specs
+  const offer = gcpGrantOffer(policy, intent)
+  const offered = new Set(offer?.choices.map((c) => c.width) ?? [])
+  return specs.flatMap((spec): ReadonlyArray<ScopeAxis> => {
+    if (spec.id === "model") {
+      if (action.targets.model === undefined) return []
+      return [
+        resolveScopeAxis(spec, {
+          options: [
+            { id: "exact", label: action.targets.model, active: true },
+            { id: "any", label: "Any model", active: false },
+          ],
+        }),
+      ]
+    }
+    if (spec.id === "endpoint") {
+      return action.targets.endpoint === undefined
+        ? []
+        : [resolveScopeAxis(spec, { options: [{ id: "exact", label: action.targets.endpoint, active: true }] })]
+    }
+    if (spec.id === "location") {
+      if (action.targets.location === undefined) return []
+      return [
+        resolveScopeAxis(spec, {
+          options: [
+            { id: "exact", label: action.targets.location, active: true },
+            { id: "any", label: "Any location", active: false },
+          ],
+        }),
+      ]
+    }
+    if (spec.id === "operation") {
+      if (!offered.has("exactAnyOp")) return []
+      return [
+        resolveScopeAxis(spec, {
+          options: [
+            { id: "exact", label: vertexMethodShort(action.method), active: true, widthKey: "exact" },
+            { id: "any", label: `Any ${action.action} method`, active: false, widthKey: "exactAnyOp" },
+          ],
+        }),
+      ]
+    }
+    return [spec]
+  })
+}
+
+/** Scro-verified structured target chips for GCP approvals derived from `gcpScopeAxesForAction` (D29). */
+export const gcpTargetChips = (intent: GcpIntent) => {
+  const action = gcpAskedAction(intent)
+  if (action === undefined) return []
+  const axes = gcpScopeAxesForAction(action.action, { hasModel: action.targets.model !== undefined })
+  if (axes.length === 0) return []
+  return entityChipsFromAxes(axes, {
+    model: action.targets.model,
+    endpoint: action.targets.endpoint,
+    location: action.targets.location,
+    bucket: action.targets.bucket,
+    operation: vertexMethodShort(action.method),
+  })
+}
 
 /** The approval page's options: this request, until a time on the vault page's offer, or from now on (`gate-parity.md` G1, G2). */
 const gcpOptions = (policy: GcpPolicy, intent: GcpIntent) => {
   const action = gcpAskedAction(intent)
   if (action === undefined) return null
-  const scope = gcpGrantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 } })
   return gateApprovalOptions({
     agentId: intent.agentId,
     offer: gcpGrantOffer(policy, intent),
     capReason: gcpActions[action.action].capReason,
-    width: (width) => (width !== "exact" || scope === undefined ? undefined : { chip: "This target", reach: `do ${gcpGrantText(scope)}` }),
+    width: (width) => {
+      if (!isGcpWidth(width)) return undefined
+      const scope = gcpGrantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 }, width })
+      if (scope === undefined) return undefined
+      const cap = gcpGrantCapFor(policy, action.action, width)
+      const reach = isVertexComposableAction(action.action) ? `run ${vertexInvokeGrantSentence(intent, scope)}` : `do ${gcpGrantText(scope)}`
+      return {
+        chip: gcpWidthChip(width),
+        reach,
+        ...(cap === "none" ? {} : { cap }),
+        ...(width === "exact" ? {} : { tone: "warning" as const }),
+      }
+    },
     preselected: undefined,
+    scopeAxes: gcpRuntimeAxes(policy, intent, action),
     drafts: gcpStopAskingDrafts(policy, intent).map((draft) => ({
       reach: draft.reach,
       chip: draft.reach === "project" ? "whole project" : gcpRuleChip(draft.rule),
@@ -89,6 +204,7 @@ const gcpOptions = (policy: GcpPolicy, intent: GcpIntent) => {
 }
 
 export const gcpApprovalPages: ApprovalPages<GcpGateTypes, GateServices> = {
+  targetChips: gcpTargetChips,
   parseIntent: parseGcpIntent,
   stateJson,
   grantScopeJson: Schema.fromJsonString(GcpGrantScope),

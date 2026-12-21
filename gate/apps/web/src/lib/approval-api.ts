@@ -1,21 +1,11 @@
-import { ExpireReason, GrantAudience, GrantLimit, ViewSection } from "@scro/core"
+import { EntityChip, ExpireReason, GrantAudience, GrantLimit, ScopeAxis, ViewSection } from "@scro/core"
 import { Schema } from "effect"
 import { StandingDeny } from "./api"
 
 // Request and response bodies of the approval and push API. The server decodes
 // requests and the browser decodes responses with these schemas.
 
-/**
- * A scro-verified structured target chip colored to match its Pattern A Scope
- * axis (`--ent-a-*`, `--ent-b-*`, `--ent-c-*`; never red/green/amber, and
- * never populated from untrusted agent text or free-text payload fields).
- */
-export const EntityChip = Schema.Struct({
-  tone: Schema.Literals(["a", "b", "c"]),
-  label: Schema.String,
-  text: Schema.String,
-})
-export type EntityChip = typeof EntityChip.Type
+export { EntityChip }
 
 export const ApprovalSummary = Schema.Struct({
   id: Schema.String,
@@ -177,10 +167,12 @@ export const StopAskingReach = Schema.Struct({
     "org",
     "exact",
     "exactAnyRegion",
+    "exactAnyLocation",
     "baseModel",
     "baseModelAnyRegion",
     "anyModel",
     "anyModelAnyRegion",
+    "anyModelAnyLocation",
   ]),
   /** The chip: `acme/web`, `all of acme`, `worker/api`, `any model, any region`. */
   chip: Schema.String,
@@ -247,6 +239,8 @@ export const ApprovalOptions = Schema.Struct({
       reaches: Schema.Array(StopAskingReach),
     }),
   ),
+  /** Optional gate-owned `ScopeAxis` descriptors driving Pattern A controls and entity color mapping. */
+  scopeAxes: Schema.optionalKey(Schema.Array(ScopeAxis)),
 })
 export type ApprovalOptions = typeof ApprovalOptions.Type
 

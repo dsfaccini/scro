@@ -396,6 +396,31 @@ export const grantCapForWith = <A extends string>(
   return override.cap
 }
 
+const minCap = (a: GrantCap, b: GrantCap): GrantCap =>
+  a === "none" || b === "none" ? "none" : { minutes: Math.min(a.minutes, b.minutes), uses: Math.min(a.uses, b.uses) }
+
+/**
+ * Grant cap for actions whose per-width caps tighten on widened axes (AWS
+ * Bedrock, GCP Vertex AI): `none` always wins (including a built-in
+ * `widthCap === "none"`), policy overrides tighten any width further via
+ * `minCap`, and overrides never raise a width above its built-in `widthCap`.
+ */
+export const composableGrantCapForWith = <A extends string>(
+  meta: (action: A) => ActionMeta,
+  policy: { readonly grantCaps: ReadonlyArray<{ readonly action: A; readonly cap: GrantCap }> },
+  action: A,
+  width?: string,
+): GrantCap => {
+  const builtIn = meta(action)
+  if (builtIn.locked) return "none"
+  const widthCap = width === undefined ? undefined : builtIn.widthCaps?.[width]
+  const override = policy.grantCaps.find((o) => o.action === action)
+  if (override === undefined) return widthCap ?? builtIn.grantCap
+  if (override.cap === "none" || builtIn.grantCap === "none" || widthCap === "none") return "none"
+  if (widthCap !== undefined) return minCap(override.cap, widthCap)
+  return override.cap
+}
+
 /** The actions no policy can make anything but `deny`. */
 export const lockedActions = <A extends string>(actionNames: ReadonlyArray<A>, meta: (action: A) => ActionMeta): ReadonlyArray<A> =>
   actionNames.filter((name) => meta(name).locked)

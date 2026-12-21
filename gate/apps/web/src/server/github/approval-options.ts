@@ -16,6 +16,8 @@ import {
   excludedBy,
   type ExclusionKey,
   gateLabelToken,
+  githubRepoAxis,
+  githubRerunScopeAxes,
   grantCapFor,
   type GrantOffer,
   type GrantScope,
@@ -286,6 +288,7 @@ export const approvalOptions = (policy: Policy, intent: Intent): ApprovalOptions
     once: onceWords(action),
     forAWhile: grant,
     stopAsking: reaches.length === 0 ? null : { label, ...(summary === undefined ? {} : { summary }), reaches },
+    scopeAxes: action.action === "workflow.rerun" ? githubRerunScopeAxes : [githubRepoAxis],
   }
 }
 

@@ -1,7 +1,7 @@
 /**
  * The MCP gate's stores and page hooks for approvals, grants, policy and proposals.
  */
-import { approvalSchemas, type GrantError } from "@scro/core"
+import { approvalSchemas, entityChipsFromAxes, type GrantError } from "@scro/core"
 import {
   applyMcpEdits,
   checkedMcpGrant,
@@ -34,6 +34,7 @@ import {
   McpProposalChange,
   mcpRuleReach,
   mcpRuleWarnings,
+  mcpScopeAxes,
   mcpStopAskingDrafts,
   isMcpHighImpact,
   parseMcpIntent,
@@ -110,6 +111,7 @@ const mcpOptions = (policy: McpPolicy, intent: McpIntent) => {
     capReason: mcpActions[action.action].capReason,
     width: (width) => widthWords(policy, intent.agentId, action, width),
     preselected: undefined,
+    scopeAxes: mcpScopeAxes,
     drafts: mcpStopAskingDrafts(policy, intent).map((draft) => ({
       reach: draft.reach,
       chip: draft.rule.tool ?? draft.rule.uri ?? draft.rule.credential ?? "this target",
@@ -131,7 +133,18 @@ const mcpOptions = (policy: McpPolicy, intent: McpIntent) => {
   }
 }
 
+/** Scro-verified structured target chips for MCP approvals derived from `mcpScopeAxes` (D29). */
+export const mcpTargetChips = (intent: McpIntent) => {
+  const action = mcpAskedAction(intent)
+  if (action === undefined) return []
+  return entityChipsFromAxes(mcpScopeAxes, {
+    tool: action.tool ?? action.uri ?? action.prompt,
+    credential: action.credential,
+  })
+}
+
 export const mcpApprovalPages: ApprovalPages<McpGateTypes, GateServices> = {
+  targetChips: mcpTargetChips,
   parseIntent: parseMcpIntent,
   stateJson,
   grantScopeJson: grantJson,

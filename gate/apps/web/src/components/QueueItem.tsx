@@ -29,6 +29,7 @@ const sep = "\u00a0· "
  */
 export function QueueItem({ approval, agentId }: { readonly approval: ApprovalSummary; readonly agentId?: string | undefined }) {
   const [action, ...target] = approval.summary.split(" ")
+  const primaryChips = approval.targetChips?.filter((c) => c.tone !== "c") ?? []
   return (
     <Link to="/approvals/$id" params={{ id: approval.id }} className="list-row">
       <span className="list-main">
@@ -40,24 +41,21 @@ export function QueueItem({ approval, agentId }: { readonly approval: ApprovalSu
             </>
           )}
           <code>
-            <strong>{action}</strong> {target.join(" ")}
+            <strong>{action}</strong>
+            {primaryChips.length === 0 && target.length > 0 ? ` ${target.join(" ")}` : ""}
           </code>
         </span>
         <ListTitle title={approval.title} />
-        {approval.targetChips !== undefined && (() => {
-          const primary = approval.targetChips.filter((c) => c.tone !== "c")
-          if (primary.length === 0) return null
-          return (
-            <span className="entity-chips entity-chips-compact" aria-label="Verified targets">
-              {primary.map((chip, i) => (
-                <span key={`${i}:${chip.tone}:${chip.label}`} className={`entity-chip ent ent-${chip.tone}`} translate="no">
-                  <span className="visually-hidden">{chip.label}: </span>
-                  {revealInvisible(chip.text)}
-                </span>
-              ))}
-            </span>
-          )
-        })()}
+        {primaryChips.length > 0 && (
+          <span className="entity-chips entity-chips-compact" aria-label="Verified targets">
+            {primaryChips.map((chip, i) => (
+              <span key={`${i}:${chip.tone}:${chip.label}`} className={`entity-chip ent ent-${chip.tone}`} translate="no">
+                <span className="visually-hidden">{chip.label}: </span>
+                {revealInvisible(chip.text)}
+              </span>
+            ))}
+          </span>
+        )}
         <span className="list-meta">
           {approval.gate !== "github" && (
             <>
