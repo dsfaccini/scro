@@ -257,6 +257,10 @@ export interface SettlementRecipient {
   readonly relayExpiresAtS: number
 }
 
+export interface AlertRecipient extends SettlementRecipient {
+  readonly muted: ReadonlyArray<NoticeKind>
+}
+
 export interface SignedNoticeStoreShape {
   readonly withNamespaceLock: <A, E, R>(eff: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   readonly ensureSigningKey: Effect.Effect<Option.Option<NoticeKeyView>>
@@ -327,8 +331,17 @@ export interface SignedNoticeStoreShape {
     namespace: string,
     nowMs: number,
   ) => Effect.Effect<ReadonlyArray<SettlementRecipient>>
+  readonly listAlertRecipients: (
+    namespace: string,
+    nowMs: number,
+  ) => Effect.Effect<ReadonlyArray<AlertRecipient>>
+  readonly hasActiveV1AlertRecipients: Effect.Effect<boolean>
   readonly recheckSettlementRecipientBeforeTransmit: (
     recipient: SettlementRecipient,
+    nowMs: number,
+  ) => Effect.Effect<"ok" | "ineligible" | "retired" | "token_expired" | "binding_mismatch">
+  readonly recheckAlertRecipientBeforeTransmit: (
+    recipient: AlertRecipient,
     nowMs: number,
   ) => Effect.Effect<"ok" | "ineligible" | "retired" | "token_expired" | "binding_mismatch">
   readonly commitWaitingCapture: (input: {
@@ -1804,6 +1817,8 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
           Effect.orDie,
         )
 
+      const decodeMutedKinds = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(NoticeKind)))
+
       const SettlementRowSchema = Schema.Struct({
         subscription_id: Schema.String,
         subscription_revision: Schema.Number,
@@ -1826,6 +1841,7 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
         recipient_fingerprint: Schema.NullOr(Schema.String),
         relay_token: Schema.NullOr(Schema.String),
         relay_expires_at: Schema.NullOr(Schema.Number),
+        muted: Schema.String,
       })
 
       const mapSettlementRow = (row: typeof SettlementRowSchema.Type): SettlementRecipient | undefined => {
@@ -1862,7 +1878,7 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
         }
       }
 
-      const listSettlementRecipients: SignedNoticeStoreShape["listSettlementRecipients"] = (namespace, nowMs) =>
+      const listV1Recipients = (namespace: string, nowMs: number, requireSettlementCapable: boolean) =>
         SqlSchema.findAll({
           Request: Schema.Void,
           Result: SettlementRowSchema,
@@ -1874,16 +1890,17 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
                        p.notice_version, p.settlement_capable,
                        p.registration_id, p.notice_namespace, p.pairing_id,
                        p.recipient_public_key, p.recipient_fingerprint,
-                       p.relay_token, p.relay_expires_at
+                       p.relay_token, p.relay_expires_at, p.muted
                 FROM push_subscriptions p
                 JOIN sessions s ON s.token_hash = p.session_hash
                 JOIN gate_meta m ON m.id = 1
                 WHERE p.notice_version = 1
                   AND p.status = 'active'
-                  AND p.settlement_capable = 1
+                  AND (${requireSettlementCapable ? 1 : 0} = 0 OR p.settlement_capable = 1)
                   AND p.notice_namespace = ${namespace}
                   AND p.relay_token IS NOT NULL
                   AND p.relay_expires_at * 1000 > ${nowMs}
+                  AND p.recipient_public_key IS NOT NULL
                   AND p.passkey_gone_at IS NULL
                   AND p.seen_at > ${nowMs - pushSubscriptionIdleMillis}
                   AND s.expires_at > ${nowMs}
@@ -1903,17 +1920,41 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
                       AND rb.owner_session_hash = p.session_hash
                       AND (rb.registration_id = p.registration_id OR rb.pairing_id = p.pairing_id)
                   )`,
-        })().pipe(
+        })().pipe(Effect.orDie)
+
+      const listSettlementRecipients: SignedNoticeStoreShape["listSettlementRecipients"] = (namespace, nowMs) =>
+        listV1Recipients(namespace, nowMs, true).pipe(
           Effect.map((rows) => rows.flatMap((row) => {
             const mapped = mapSettlementRow(row)
             return mapped === undefined ? [] : [mapped]
           })),
-          Effect.orDie,
         )
 
-      const recheckSettlementRecipientBeforeTransmit: SignedNoticeStoreShape["recheckSettlementRecipientBeforeTransmit"] = (
-        recipient,
-        nowMs,
+      const listAlertRecipients: SignedNoticeStoreShape["listAlertRecipients"] = (namespace, nowMs) =>
+        listV1Recipients(namespace, nowMs, false).pipe(
+          Effect.map((rows) => rows.flatMap((row) => {
+            const mapped = mapSettlementRow(row)
+            if (mapped === undefined) return []
+            const muted: ReadonlyArray<NoticeKind> = Option.getOrElse(decodeMutedKinds(row.muted), () => [])
+            return [{ ...mapped, muted }]
+          })),
+        )
+
+      const hasActiveV1AlertRecipients: SignedNoticeStoreShape["hasActiveV1AlertRecipients"] = sql`
+        SELECT 1 FROM push_subscriptions
+        WHERE notice_version = 1
+          AND status = 'active'
+          AND passkey_gone_at IS NULL
+        LIMIT 1
+      `.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.orDie,
+      )
+
+      const recheckV1RecipientBeforeTransmit = (
+        recipient: SettlementRecipient,
+        nowMs: number,
+        requireSettlementCapable: boolean,
       ) =>
         Effect.gen(function* () {
           const retired = yield* sql`
@@ -1936,7 +1977,7 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
                          p.notice_version, p.settlement_capable,
                          p.registration_id, p.notice_namespace, p.pairing_id,
                          p.recipient_public_key, p.recipient_fingerprint,
-                         p.relay_token, p.relay_expires_at
+                         p.relay_token, p.relay_expires_at, p.muted
                   FROM push_subscriptions p
                   JOIN sessions s ON s.token_hash = p.session_hash
                   JOIN gate_meta m ON m.id = 1
@@ -1963,7 +2004,8 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
             row === undefined ||
             row.notice_version !== 1 ||
             row.status !== "active" ||
-            row.settlement_capable !== 1
+            (requireSettlementCapable && row.settlement_capable !== 1) ||
+            row.recipient_public_key === null
           ) {
             return "ineligible" as const
           }
@@ -1982,6 +2024,16 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
           }
           return "ok" as const
         })
+
+      const recheckSettlementRecipientBeforeTransmit: SignedNoticeStoreShape["recheckSettlementRecipientBeforeTransmit"] = (
+        recipient,
+        nowMs,
+      ) => recheckV1RecipientBeforeTransmit(recipient, nowMs, true)
+
+      const recheckAlertRecipientBeforeTransmit: SignedNoticeStoreShape["recheckAlertRecipientBeforeTransmit"] = (
+        recipient,
+        nowMs,
+      ) => recheckV1RecipientBeforeTransmit(recipient, nowMs, false)
 
       const commitWaitingCapture: SignedNoticeStoreShape["commitWaitingCapture"] = (input) =>
         withNamespaceLock(
@@ -2693,7 +2745,10 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
         deactivateRegistration,
         allocateSendSequence,
         listSettlementRecipients,
+        listAlertRecipients,
+        hasActiveV1AlertRecipients,
         recheckSettlementRecipientBeforeTransmit,
+        recheckAlertRecipientBeforeTransmit,
         commitWaitingCapture,
         latestWaitingCapture,
         readDecisions,

@@ -463,6 +463,7 @@ export class PushSubscriptions extends Context.Service<
                 AND p.global_signout_epoch = m.global_signout_epoch
                 AND s.global_signout_epoch = m.global_signout_epoch
                 AND p.status = 'active'
+                AND p.notice_version = 0
                 AND p.ordinary_eligible = 1
                 AND p.subscription_id IS NOT NULL
                 AND p.device_id IS NOT NULL
@@ -1187,6 +1188,7 @@ export class PushSubscriptions extends Context.Service<
                 AND p.destination_sha256 = ${destinationSha256}
                 AND p.session_hash = ${sessionHash}
                 AND p.status = 'active'
+                AND p.notice_version = 0
                 AND p.ordinary_eligible = 1
                 AND s.published = 1
                 AND s.expires_at > ${now}
