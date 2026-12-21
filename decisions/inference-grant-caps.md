@@ -1,0 +1,8 @@
+- C-inference-grant-caps [grants] Synchronous inference actions (`bedrock.invoke`, `vertex.invoke`, `ai.invoke`) carry a base grant cap of `480 min / 50,000 uses`, with tighter per-width caps on widened Bedrock scopes and `bedrock.async_invoke` unchanged at `60 min / 20 uses` — coding-agent loops exhaust short inference caps mid-session without reducing resource mutation risk.
+
+Resolves `dsfaccini/scro#79` and reconciles the `bedrock.invoke` per-width caps introduced by `C-composable-scopes`:
+
+- **Base caps (`480 min / 50,000 uses`):** `gate/packages/core/src/aws/actions.ts` (`bedrock.invoke`), `gate/packages/core/src/gcp/actions.ts` (`vertex.invoke`), and `gate/packages/core/src/cloudflare/actions.ts` (`ai.invoke`), matching `mcp.prompt_get`.
+- **Bedrock `bedrock.invoke` `widthCaps`:** Narrow (`exact`, `exactAnyOp`, `baseModel`) at `480 min / 50,000 uses`; single-axis widened (`exactAnyRegion`, `baseModelAnyRegion`, `anyModel`) at `240 min / 10,000 uses`; double-axis widened (`anyModelAnyRegion`) at `60 min / 2,000 uses`.
+- **Unchanged:** `bedrock.async_invoke` stays at `60 min / 20 uses` (with its existing tighter `widthCaps`) because async invocations write output to S3. All other AWS, GCP, and Cloudflare actions remain unchanged.
+- **Enforcement:** On AWS, `awsGrantCapFor` (`gate/packages/core/src/aws/policy.ts`) lets a policy override tighten any width, and clamps raised overrides back to each width's built-in `widthCap` (while `awsGrantCapFor` with no `width` returns `override.cap`). On GCP and Cloudflare, owner-signed `grantCaps` overrides follow `grantCapForWith` / `grantCapCeiling` (`gate/packages/core/src/policy.ts`). Over-cap selections return HTTP 409 with no silent clamping.

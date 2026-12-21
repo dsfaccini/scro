@@ -53,21 +53,21 @@ const grantOf = (action: AwsCallAction, width: AwsGrantWidth, limit = { minutes:
 const covers = (grant: AwsGrant, action: AwsCallAction, agentId = "laptop") => awsGrantCovers(policy, grant, { agentId, action, now })
 
 describe("the grant caps and widths of section 6", () => {
-  const table: ReadonlyArray<readonly [AwsActionName, number]> = [
-    ["read", 50],
-    ["bedrock.invoke", 50],
-    ["object.put", 50],
-    ["object.read", 20],
-    ["bedrock.async_invoke", 20],
-    ["object.delete", 20],
-    ["secret.read", 20],
-    ["parameter.read", 20],
+  const table: ReadonlyArray<readonly [AwsActionName, { readonly minutes: number; readonly uses: number }]> = [
+    ["read", { minutes: 60, uses: 50 }],
+    ["bedrock.invoke", { minutes: 480, uses: 50_000 }],
+    ["object.put", { minutes: 60, uses: 50 }],
+    ["object.read", { minutes: 60, uses: 20 }],
+    ["bedrock.async_invoke", { minutes: 60, uses: 20 }],
+    ["object.delete", { minutes: 60, uses: 20 }],
+    ["secret.read", { minutes: 60, uses: 20 }],
+    ["parameter.read", { minutes: 60, uses: 20 }],
   ]
 
-  it("caps the eight grantable actions at 60 minutes and gives every other action none", () => {
+  it("caps the eight grantable actions at their built-in limits and gives every other action none", () => {
     for (const name of awsActionNames) {
       const row = table.find(([a]) => a === name)
-      assert.deepStrictEqual(awsGrantCapFor(policy, name), row === undefined ? "none" : { minutes: 60, uses: row[1] }, name)
+      assert.deepStrictEqual(awsGrantCapFor(policy, name), row === undefined ? "none" : row[1], name)
     }
     for (const [name] of table) assert.notStrictEqual(awsActions[name].defaultMode, "deny")
   })

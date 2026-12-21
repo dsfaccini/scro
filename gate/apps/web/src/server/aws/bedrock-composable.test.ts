@@ -113,15 +113,16 @@ describe("AWS Bedrock composable server routes (#69 Part 2a)", () => {
       }
 
       // Over-cap on widened widths returns 409 (no silent clamping!).
-      const overMin = yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId, chosen: { width: "anyModelAnyRegion", minutes: 60 } })
+      const overMin = yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId, chosen: { width: "anyModelAnyRegion", minutes: 61 } })
       assert.strictEqual(overMin.status, 409, JSON.stringify(overMin))
-      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId, chosen: { width: "anyModelAnyRegion", minutes: 15, uses: 11 } })).status, 409)
-      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId, chosen: { width: "anyModel", minutes: 60, uses: 21 } })).status, 409)
-      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId, chosen: { width: "exactAnyRegion", minutes: 60, uses: 21 } })).status, 409)
+      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId, chosen: { width: "anyModelAnyRegion", minutes: 60, uses: 2_001 } })).status, 409)
+      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId, chosen: { width: "anyModel", minutes: 241, uses: 10_000 } })).status, 409)
+      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId, chosen: { width: "anyModel", minutes: 240, uses: 10_001 } })).status, 409)
+      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId, chosen: { width: "exactAnyRegion", minutes: 240, uses: 10_001 } })).status, 409)
 
       // Within-cap succeeds.
-      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId, chosen: { width: "anyModelAnyRegion", minutes: 15, uses: 10 } })).status, 200)
-      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId, chosen: { width: "baseModel", minutes: 60, uses: 50 } })).status, 200)
+      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId, chosen: { width: "anyModelAnyRegion", minutes: 60, uses: 2_000 } })).status, 200)
+      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId, chosen: { width: "baseModel", minutes: 480, uses: 50_000 } })).status, 200)
 
       // All 12 (model x region x machine) Stop-asking combinations draft cleanly via POST /api/approvals/stop-asking.
       const reaches = ["exact", "exactAnyRegion", "baseModel", "baseModelAnyRegion", "anyModel", "anyModelAnyRegion"] as const

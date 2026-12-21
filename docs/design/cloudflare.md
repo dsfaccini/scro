@@ -747,7 +747,7 @@ the floor denies says so.
 | Action | Default | Grant cap | Operations | Targets |
 |---|---|---|---|---|
 | `read` | allow | 1 h, 100 | Every `GET` no row below names; the reviewed `POST` reads (§8.2) | account, zone, resource |
-| `ai.invoke` | allow | 1 h, 100 | `ai/run`, `ai/run/{model_name+}`, the OpenAI-compatible hand rows; Browser Rendering's `browser-rendering/*` `POST`s | model |
+| `ai.invoke` | allow | 8 h, 50,000 | `ai/run`, `ai/run/{model_name+}`, the OpenAI-compatible hand rows; Browser Rendering's `browser-rendering/*` `POST`s | model |
 | `assets.upload` | allow | none | `assets-upload-session` for Workers and Workers for Platforms, Pages `upload-token`: each answers an upload token that writes content-addressed assets and nothing live (the pass routes carry the uploads) | worker, project |
 | `cache.purge` | allow | 1 h, 100 | `purge_cache` naming only `files` or `tags` | zone |
 | `cache.purge_broad` | ask | 1 h, 20 | `purge_cache` with `purge_everything`, `hosts` or `prefixes`: every visitor's next request for them reaches the origin (R§11 e) | zone |

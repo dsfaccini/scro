@@ -59,7 +59,7 @@ and nothing on the approval page ends the asking.
 | A version ends a yes it makes pointless (C246) | yes | yes | yes | yes | yes | built: G3 |
 | "Not covered by" line | yes | — | — | — | — | semantics differ: only GitHub's grants have exclusions |
 | Grant widths | `exact`, `anyCommit`, `anyPr`, `wholeRepo`, with exclusions (C190) | `exact`, `keyPrefix` (C68) | `exact` | `exact`, `anyOperation` (C351) | `exact`, `anyOperation` on one service or resource (C407) | semantics differ: fine |
-| Grant caps | 24 h and 5× uses for ten daily actions, else 1 h (C190) | 1 h | 1 h | 15 min to 8 h (`cloudflare.md` §8.5) | 15 min to 1 h (`railway.md` §8.5) | set before the cloud gates had options: Q3 |
+| Grant caps | 24 h and 5× uses for ten daily actions, else 1 h (C190) | 15 min to 8 h (`aws-gate.md` §6) | 1 h to 8 h (`google-cloud.md` §4.3) | 15 min to 8 h (`cloudflare.md` §8.5) | 15 min to 1 h (`railway.md` §8.5) | set before the cloud gates had options: Q3 |
 | One command, one tap | yes | one CLI call is one request | one call is one request | a deploy asks per action: upload, settings, routes, 2 to 4 taps (`cloudflare-deploys.md` §3, C519) | a command asks per action: `up` with no service and `variable delete` ask twice (C407) | deliberate, challenged: `cloudflare-deploys.md` |
 | Policy page | editor: Actions, Owners, Labels, Chatops, Grant caps (`PolicyView.tsx`) | JSON, with the account check (`AwsPolicyPanel.tsx`, C85) | JSON (`JsonPolicyPanel.tsx`) | JSON (C353) | JSON | deliberate (C353); G2 lowers the need |
 | Agent proposals | `scro policy show`, `actions`, `propose` | `--gate aws`, and `gate` on the MCP tools | `--gate gcp` | `--gate cloudflare` | `--gate railway` | built: G4 |

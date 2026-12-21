@@ -1012,7 +1012,7 @@ on, so approving lets one retry through (glossary: hold). The retry matches it b
   |---|---|---|
   | `object.put` | `exact`, `keyPrefix` | 60 minutes, 50 uses |
   | `read` | `exact` (when tightened to `ask`) | 60 minutes, 50 uses |
-  | `bedrock.invoke` | `exact`, `exactAnyOp`, `baseModel` (`60 min / 50`); `exactAnyRegion`, `baseModelAnyRegion`, `anyModel` (`60 min / 20`); `anyModelAnyRegion` (`15 min / 10`) (guardrail-only ops omit `baseModel`/`anyModel`) | 60 minutes, 50 uses (per-width caps tighter when widened) |
+  | `bedrock.invoke` | `exact`, `exactAnyOp`, `baseModel` (`480 min / 50,000`); `exactAnyRegion`, `baseModelAnyRegion`, `anyModel` (`240 min / 10,000`); `anyModelAnyRegion` (`60 min / 2,000`) (guardrail-only ops omit `baseModel`/`anyModel`) | 480 minutes, 50,000 uses (per-width caps tighter when widened) |
   | `object.read` | `exact`, `keyPrefix` | 60 minutes, 20 uses |
   | `bedrock.async_invoke` | `exact`, `keyPrefix`, `baseModel` (`60 min / 20`); `exactAnyRegion`, `baseModelAnyRegion`, `anyModel`, `anyModelAnyRegion` (`15 min / 10`), all under the S3 owner rule | 60 minutes, 20 uses (per-width caps tighter when widened) |
   | `object.delete`, `secret.read`, `parameter.read` | `exact` | 60 minutes, 20 uses |
@@ -1851,10 +1851,13 @@ settle it:
    writes. This doc gives `bucket.acl_write` and `bucket.public_access_write`
    the same treatment, `ask` with a finding and the loophole warning, and
    `ssm.policy_write` the warning when it names `All` or another account.
-5. **Grant caps and the prefix level** (section 6). The caps follow
-   GitHub's 60 minutes with 20 or 50 uses. `keyPrefix` offers one level, the
-   key's parent; deeper or shallower levels would each need their own width,
-   since widths are distinct within an offer (`vault-relay.md` §5).
+5. **Grant caps and the prefix level** (section 6). The original caps followed
+   GitHub's 60 minutes with 20 or 50 uses; `bedrock.invoke` now carries
+   480 min / 50,000 uses with tighter per-width caps (`C-inference-grant-caps`),
+   and widened `bedrock.async_invoke` widths cap at 15 min / 10 uses.
+   `keyPrefix` offers one level, the key's parent; deeper or shallower levels
+   would each need their own width, since widths are distinct within an offer
+   (`vault-relay.md` §5).
 6. **Removals inside locked AWS rows.** Under `gate/AGENTS.md` "Locking an
    action", the deletes and deactivations in `iam.credential_write` and the
    provider deletes in `iam.federation_write` hand out nothing, so the rule

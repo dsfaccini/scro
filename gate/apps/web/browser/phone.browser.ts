@@ -1432,10 +1432,10 @@ describe("phone layout", () => {
                 tone: c.tone,
                 letThrough: null,
               })),
-              durations: [60, 15],
+              durations: [240, 15, 60, 480],
               uses: offer.cap.uses,
               usesNoun: "uses",
-              capReason: "Synchronous Bedrock inference runs per request without modifying resources.",
+              capReason: "Synchronous Bedrock inference runs per request without modifying resources, so grants stay capped at 8 h and 50,000 uses (tighter when widened across models or regions).",
               preselected: null,
             },
             stopAsking: drafts.length === 0 ? null : {
