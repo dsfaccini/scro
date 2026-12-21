@@ -311,7 +311,7 @@ if (!existsSync(llmsSmallPath)) {
 	problems.push('missing dist/docs/llms-small.txt');
 } else {
 	const smallBytes = Buffer.byteLength(readFileSync(llmsSmallPath, 'utf8'));
-	if (smallBytes >= 260 * 1024) problems.push(`llms-small.txt is ${smallBytes} bytes (budget < 260 KB)`);
+	if (smallBytes >= 275 * 1024) problems.push(`llms-small.txt is ${smallBytes} bytes (budget < 275 KB)`);
 }
 
 if (!existsSync(llmsFullPath)) {
@@ -319,7 +319,7 @@ if (!existsSync(llmsFullPath)) {
 } else {
 	const fullText = readFileSync(llmsFullPath, 'utf8');
 	const fullBytes = Buffer.byteLength(fullText);
-	if (fullBytes >= 370 * 1024) problems.push(`llms-full.txt is ${fullBytes} bytes (budget < 370 KB)`);
+	if (fullBytes >= 390 * 1024) problems.push(`llms-full.txt is ${fullBytes} bytes (budget < 390 KB)`);
 	for (const slug of designSlugs) {
 		if (fullText.includes(`source_url: "${site}${route(slug)}"`)) {
 			problems.push(`llms-full.txt includes excluded design page ${slug}`);

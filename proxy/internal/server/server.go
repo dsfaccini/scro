@@ -333,19 +333,19 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 			}
 			return out
 		},
-		ReadCookieKey:          readCookieKey,
-		HintClient:             hintClient(o),
-		Build:                  o.Build,
-		StartedAt:              startedAt,
-		Now:                    o.Clock.Now,
-		Logger:                 logger,
-		DataDir:                cfg.DataDir,
-		Fence:                  fenceBackend,
-		DeviceMetaKey:          deviceMetaKey,
-		SeamSecret:             seamSecret.Reveal(),
-		AdmissionKey:           admissionKey,
-		VaultOrigin:            cfg.AdminOrigin,
-		VaultRPID:              cfg.RPID,
+		ReadCookieKey: readCookieKey,
+		HintClient:    hintClient(o),
+		Build:         o.Build,
+		StartedAt:     startedAt,
+		Now:           o.Clock.Now,
+		Logger:        logger,
+		DataDir:       cfg.DataDir,
+		Fence:         fenceBackend,
+		DeviceMetaKey: deviceMetaKey,
+		SeamSecret:    seamSecret.Reveal(),
+		AdmissionKey:  admissionKey,
+		VaultOrigin:   cfg.AdminOrigin,
+		VaultRPID:     cfg.RPID,
 	})
 	if err != nil {
 		return err
