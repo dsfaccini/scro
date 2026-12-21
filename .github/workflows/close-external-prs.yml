@@ -1,0 +1,35 @@
+name: close external PRs
+
+# Closes pull requests opened or reopened from external forks with a link to
+# CONTRIBUTING.md. Runs on pull_request_target without checking out code or
+# using third-party actions, and passes only fixed repository metadata via env.
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions: {}
+
+concurrency:
+  group: close-external-prs-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  close:
+    if: github.event.pull_request.head.repo.full_name != github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Comment and close external pull request
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
+          comment='Thanks for your interest in scro! Pull requests are not accepted — please open an issue instead to describe the change you would like. See https://github.com/dsfaccini/scro/blob/main/CONTRIBUTING.md for details.'
+          gh api -X POST "repos/${REPO}/issues/${PR_NUMBER}/comments" -f body="$comment"
+          gh api -X PATCH "repos/${REPO}/pulls/${PR_NUMBER}" -f state=closed
