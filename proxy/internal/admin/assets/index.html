@@ -265,7 +265,7 @@
     <div class="title-row">
       <h1 id="audit-title">Audit log</h1>
       <details class="about"><summary aria-label="About the audit log"><svg class="about-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></summary><div class="about-body">
-        <p>The last 50 records, newest first. A spike in read-through fetches can mean a leaked seam secret.</p>
+        <p>50 records at a time, newest first. A spike in read-through fetches can mean a leaked seam secret.</p>
       </div></details>
     </div>
     <div class="toolbar needs-read">
@@ -279,6 +279,10 @@
       <button type="button" id="audit-refresh" class="secondary">Refresh</button>
     </div>
     <ol id="audit-list" class="needs-read rows card audit"></ol>
+    <div id="audit-footer" class="needs-read audit-footer" hidden>
+      <p id="audit-status" class="meta audit-status" role="status" aria-live="polite" tabindex="-1"></p>
+      <button type="button" id="audit-more" class="secondary" hidden>Show older</button>
+    </div>
   </section>
 
   <!-- A gate ceremony the UI origin handed off in the fragment, e.g. #approval=<id>. -->

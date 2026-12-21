@@ -1947,7 +1947,7 @@ no `/.well-known/webauthn` (`404`), so no other origin can claim the RP ID (C3).
 | `GET /v1/wrapped-vault-keys` | — | `{wrapped_vault_keys: [{credential_id, prf_salt, unwrap_key, wrapped_vault_key}]}`, one per passkey that unlocks; `prf_salt` for a PRF passkey, `unwrap_key` for a scro app passkey, whose `wrapped_vault_key` is the sealed vault key |
 | `GET /v1/credentials` | — | read cookie; `{credentials: [{id, allow, deny, inject, gate, group, env, placeholder, folder, label, hint, updated_at}], retired_credential_ids: [...]}` (`gate`, `placeholder`, `folder` and `label` are `""` and `env` and `retired_credential_ids` are `[]` for none; `hint` is the key hint, `{last4, provider_id}`, each absent for none, C472) |
 | `GET /v1/tokens` | — | read cookie; `{tokens: [{id, agent_id, label, credentials, source_cidrs, bind_first_use, bound_at, alerts_s, created_at, expires_at, stamp}]}` (`stamp` is the token stamp, which `credential.set_tokens` names the token with; `label` is `""` for none; `bound_at` only once a first use bound the token, C159; `alerts_s` `[]` for none, C179) |
-| `GET /v1/audit?limit=n&fetch=f` | — | read cookie; `{records: [...]}`, the last `n` (default 100, at most 1000), oldest first; `fetch=exclude` counts every record but `fetch.get` and `fetch.call`, `fetch=only` only those, no `fetch` all records (D127) |
+| `GET /v1/audit?limit=n&fetch=f&before=b` | — | read cookie; `{records: [...], next_before: idx \| null}`, up to `n` (default 100, at most 1000) matching records, oldest first; `fetch=exclude` counts every record but `fetch.get` and `fetch.call`, `fetch=only` only those, no `fetch` all records (D127); `before` is a non-negative 0-based line index (`0` returns `[]` and `next_before: null`), and `next_before` is the oldest returned record's 0-based index when an older matching record exists |
 | `GET /v1/ca.pem` | — | the proxy CA certificate, PEM |
 | `GET /v1/presets` | — | `{presets: [{name, title, allow, ask, deny, inject, env, placeholder, setup, host_env, gate, secret_page, host_params, mint_notes?}]}` (`gate` and `secret_page` are `""` for none, `host_params` `{}`; `mint_notes`, each `{method, host, path, kind, seconds}`, is absent for none, `docs/design/websocket.md` §8.3) |
 | `GET /`, `GET /assets/{name}` | — | the vault page (HTML, CSS, JavaScript modules), gzipped when the request takes gzip |
@@ -2664,10 +2664,11 @@ The wire format is `docs/seam.md` §4, §5, §7, §8, §9, §10 and §11.
   wrapped vault key, one with a duration, or one whose action is not exactly
   `kind`, a non-empty `agent_id` and an optional `instance_id`. The vault page
   shows them as "Block started" and "Block lifted".
-- The vault page reads the last 50 records of one view: vault and access
+- The vault page reads 50 records at a time of one view: vault and access
   changes (`fetch=exclude`, the default) or read-through fetches
   (`fetch=only`: `fetch.get` and `fetch.call`), so fetch records never push
-  an access change out of view (D127).
+  an access change out of view (D127), and loads older records with `Show older`
+  via `before=<next_before>`.
 - `scro-proxy audit verify` re-checks the chain.
 
 ## Deployment

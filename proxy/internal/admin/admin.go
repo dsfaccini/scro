@@ -1121,6 +1121,21 @@ func (h *Handler) auditTail(w http.ResponseWriter, r *http.Request) {
 		}
 		n = v
 	}
+	hasBefore := r.URL.Query().Has("before")
+	before := 0
+	if hasBefore {
+		q := r.URL.Query().Get("before")
+		if q == "" || !allDigits(q) {
+			h.writeError(w, badRequest("before must be a non-negative integer"))
+			return
+		}
+		v, err := strconv.Atoi(q)
+		if err != nil {
+			h.writeError(w, badRequest("before must be a non-negative integer"))
+			return
+		}
+		before = v
+	}
 	keep := func(string) bool { return true }
 	if q := r.URL.Query().Get("fetch"); q != "" {
 		f, ok := auditFetchFilters[q]
@@ -1135,8 +1150,14 @@ func (h *Handler) auditTail(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err)
 		return
 	}
+	start := len(lines) - 1
+	if hasBefore {
+		start = min(before, len(lines)) - 1
+	}
 	var kept []json.RawMessage
-	for i := len(lines) - 1; i >= 0 && len(kept) < n; i-- {
+	oldestIdx := -1
+	hasMore := false
+	for i := start; i >= 0; i-- {
 		var rec struct {
 			Kind string `json:"kind"`
 		}
@@ -1144,9 +1165,15 @@ func (h *Handler) auditTail(w http.ResponseWriter, r *http.Request) {
 			h.writeError(w, err)
 			return
 		}
-		if keep(rec.Kind) {
-			kept = append(kept, lines[i])
+		if !keep(rec.Kind) {
+			continue
 		}
+		if len(kept) == n {
+			hasMore = true
+			break
+		}
+		kept = append(kept, lines[i])
+		oldestIdx = i
 	}
 	out := make([]map[string]json.RawMessage, len(kept))
 	for i, line := range kept {
@@ -1157,7 +1184,20 @@ func (h *Handler) auditTail(w http.ResponseWriter, r *http.Request) {
 		}
 		out[len(kept)-1-i] = rec
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"records": out})
+	var nextBefore *int
+	if hasMore && oldestIdx > 0 {
+		nextBefore = &oldestIdx
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"records": out, "next_before": nextBefore})
+}
+
+func allDigits(s string) bool {
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // auditFetchFilters are the values of the audit read's fetch parameter. Each

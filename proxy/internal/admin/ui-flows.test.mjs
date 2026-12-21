@@ -142,3 +142,15 @@ test("V20/V21/O4-a: no nested button in presetAskUpdatePrompt, no Dismiss in cha
     assert.ok(!keyGlyphRule[1].includes(indirect), `key glyph must not mark indirect ${indirect}`);
   }
 });
+
+test("audit log pagination: Show older calls before= without refreshAfter and updates footer", () => {
+  const html = readFileSync(new URL("./assets/index.html", import.meta.url), "utf8");
+  const style = readFileSync(new URL("./assets/style.css", import.meta.url), "utf8");
+  for (const id of ["audit-footer", "audit-status", "audit-more"]) {
+    assert.ok(html.includes(`id="${id}"`), `index.html must include #${id}`);
+  }
+  assert.ok(app.includes('$("audit-more").addEventListener("click", run(loadOlderAudit, { refreshAfter: false }));'));
+  assert.ok(app.includes("`/v1/audit?limit=50&fetch=${view}&before=${before}`"));
+  assert.ok(app.includes("End of audit log"));
+  assert.ok(style.includes("#audit-more") && style.includes("min-height: var(--control)"));
+});

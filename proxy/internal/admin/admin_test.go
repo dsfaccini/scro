@@ -755,6 +755,208 @@ func TestAuditFetchFilter(t *testing.T) {
 	}
 }
 
+func TestAuditPagination(t *testing.T) {
+	e := newEnv(t)
+	p, _ := e.setUp()
+	// Emit enough non-fetch and fetch records to span multiple pages.
+	e.unlock(p, 600)
+	e.mustAct(map[string]any{"kind": admin.KindVaultLock}, p.cred, nil, nil)
+	e.unlock(p, 600)
+	e.mustAct(map[string]any{"kind": admin.KindVaultLock}, p.cred, nil, nil)
+	e.unlock(p, 600)
+	for i := range 5 {
+		get, err := audit.FetchGet(e.clock.Now(), "github", "github-main", "api.github.com:443", "/p/"+strconv.Itoa(i), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.audit.Append(get); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	type pageBody struct {
+		Records    []json.RawMessage `json:"records"`
+		NextBefore *int              `json:"next_before"`
+	}
+	getPage := func(query string) pageBody {
+		t.Helper()
+		status, resp := e.do("GET", "/v1/audit"+query, nil)
+		if status != 200 {
+			t.Fatalf("GET /v1/audit%s = %d %v", query, status, resp)
+		}
+		var b pageBody
+		if err := json.Unmarshal([]byte(e.responses[len(e.responses)-1]), &b); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	keyOf := func(raw json.RawMessage) string {
+		t.Helper()
+		var r struct {
+			Prev string `json:"prev"`
+			Kind string `json:"kind"`
+			Time string `json:"time"`
+		}
+		if err := json.Unmarshal(raw, &r); err != nil {
+			t.Fatal(err)
+		}
+		return r.Prev + "\x00" + r.Kind + "\x00" + r.Time
+	}
+
+	// Walk all three filter modes with limit=2, appending new records after page 1.
+	for _, tc := range []struct {
+		name   string
+		fetch  string
+		wantN  int
+		append func()
+	}{
+		{
+			name:  "unfiltered",
+			fetch: "",
+			wantN: 11, // setup, 3x unlock, 2x lock, 5x fetch.get
+			append: func() {
+				g, err := audit.FetchGet(e.clock.Now(), "github", "github-main", "api.github.com:443", "/during-walk-all", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := e.audit.Append(g); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:  "exclude",
+			fetch: "exclude",
+			wantN: 6, // setup, 3x unlock, 2x lock
+			append: func() {
+				e.mustAct(map[string]any{"kind": admin.KindVaultLock}, p.cred, nil, nil)
+				e.unlock(p, 600)
+			},
+		},
+		{
+			name:  "only",
+			fetch: "only",
+			wantN: 6, // 5 initial + /during-walk-all
+			append: func() {
+				c, err := audit.FetchCall(e.clock.Now(), "aws", "aws-main", "iam.amazonaws.com:443", "iam:GetRole")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := e.audit.Append(c); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			seen := map[string]bool{}
+			var collected []json.RawMessage
+			var before *int
+			pages := 0
+			for {
+				q := "?limit=2"
+				if tc.fetch != "" {
+					q += "&fetch=" + tc.fetch
+				}
+				if before != nil {
+					q += "&before=" + strconv.Itoa(*before)
+				}
+				page := getPage(q)
+				pages++
+				for _, raw := range page.Records {
+					k := keyOf(raw)
+					if seen[k] {
+						t.Fatalf("duplicate record across pages: %s", k)
+					}
+					seen[k] = true
+				}
+				// Verify oldest-first within page; prepend onto collected.
+				collected = append(append([]json.RawMessage{}, page.Records...), collected...)
+				if pages == 1 {
+					tc.append()
+				}
+				if page.NextBefore == nil {
+					break
+				}
+				if *page.NextBefore <= 0 {
+					t.Fatalf("next_before = %d, want > 0", *page.NextBefore)
+				}
+				if before != nil && *page.NextBefore >= *before {
+					t.Fatalf("next_before did not advance: %d >= %d", *page.NextBefore, *before)
+				}
+				before = page.NextBefore
+				if pages > 20 {
+					t.Fatal("pagination did not terminate")
+				}
+			}
+			if len(collected) != tc.wantN {
+				t.Fatalf("collected %d records, want %d", len(collected), tc.wantN)
+			}
+			// Older pages must keep vault.setup secrets redacted.
+			if tc.fetch != "only" {
+				var setup struct {
+					Kind   string                     `json:"kind"`
+					Action map[string]json.RawMessage `json:"action"`
+				}
+				if err := json.Unmarshal(collected[0], &setup); err != nil {
+					t.Fatal(err)
+				}
+				if setup.Kind != admin.KindVaultSetup {
+					t.Fatalf("oldest record kind = %s, want %s", setup.Kind, admin.KindVaultSetup)
+				}
+				for _, m := range []string{"wrapped_vault_key", "vault_check"} {
+					if _, leaked := setup.Action[m]; leaked {
+						t.Fatalf("older page leaked raw %s", m)
+					}
+					if _, hashed := setup.Action[m+"_sha256"]; !hashed {
+						t.Fatalf("older page missing %s_sha256", m)
+					}
+				}
+			}
+		})
+	}
+
+	// Verify next_before is null when only non-matching records exist below the page.
+	e2 := newEnv(t)
+	p2, _ := e2.setUp()
+	g, err := audit.FetchGet(e2.clock.Now(), "github", "github-main", "api.github.com:443", "/old-fetch", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e2.audit.Append(g); err != nil {
+		t.Fatal(err)
+	}
+	e2.unlock(p2, 600)
+	// lines: [setup, fetch, unlock] -> fetch=only&limit=1 returns [fetch], next_before must be null.
+	_, resp := e2.do("GET", "/v1/audit?fetch=only&limit=1", nil)
+	if resp["next_before"] != nil {
+		t.Fatalf("fetch=only&limit=1 next_before = %v, want nil", resp["next_before"])
+	}
+
+	// Boundary cases on e.
+	zero := getPage("?before=0")
+	if len(zero.Records) != 0 || zero.NextBefore != nil {
+		t.Fatalf("before=0 = %d records, next_before %v; want 0, nil", len(zero.Records), zero.NextBefore)
+	}
+	all := getPage("?limit=1000")
+	huge := getPage("?limit=1000&before=999999")
+	if len(huge.Records) != len(all.Records) || huge.NextBefore != nil {
+		t.Fatalf("before=999999 = %d records, next_before %v; want %d, nil", len(huge.Records), huge.NextBefore, len(all.Records))
+	}
+
+	for _, q := range []string{"?before=", "?before=-1", "?before=+1", "?before=abc", "?before=1.5", "?before=999999999999999999999999999999"} {
+		status, resp := e.do("GET", "/v1/audit"+q, nil)
+		wantError(t, q, status, resp, 400, "bad_request")
+	}
+
+	// Read-cookie guard applies when before is supplied.
+	savedCookie := e.readCookie
+	e.readCookie = ""
+	status, resp := e.do("GET", "/v1/audit?before=1", nil)
+	wantError(t, "before without cookie", status, resp, http.StatusUnauthorized, "read_tap_needed")
+	e.readCookie = savedCookie
+}
+
 // D101: audit verify takes passkeys only from the log, so a passkey written
 // into state.json outside the admin API fails it, with or without records
 // signed by that passkey.
