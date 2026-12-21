@@ -41,6 +41,8 @@ on:
       - gate/apps/web/src/server/hetzner/**
       - gate/apps/web/src/server/mcp/**
       - proxy/internal/mcp/**
+      - proxy/internal/mcpoauth/**
+      - proxy/internal/oauthcache/**
       - gate/deploy/proxy-gate.env.example
       - gate/apps/web/src/routes/v1/agent/$.ts
       - gate/apps/web/src/server/agent/**
@@ -128,6 +130,7 @@ on:
       - proxy/internal/proxy/socket.go
       - proxy/internal/proxy/clientgone.go
       - proxy/internal/proxy/scrub.go
+      - proxy/internal/proxy/mcp_oauth.go
       - proxy/cmd/scro-proxy-testkit/**
       - proxy/go.mod
       - proxy/internal/intake/**
