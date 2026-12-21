@@ -675,7 +675,7 @@ describe("phone layout", () => {
         requested.resolve()
         await heldRead.promise
       }
-      await route.fulfill({ json: { afterDecision: first ? changed : original } })
+      await route.fulfill({ json: { afterDecision: first ? changed : original, skipApprovalDone: false } })
     })
     try {
       await returned()
