@@ -7,6 +7,18 @@ scro is at 0.x: a release may change commands, settings or behavior, and its
 notes say what changed and how to upgrade. A renamed command keeps its old name
 as a hidden alias.
 
+## v0.12.1 — 2026-12-21
+
+### Fixes
+
+- **Fix HTTP/3 0-RTT `400` on host Caddy ingress-fence (#56, #57):** Removes `header_up X-Forwarded-For {http.request.remote.host}` from `gate/deploy/admission-fence/Caddyfile.host` so Caddy's default `addForwardedHeaders` preserves the socket peer IP instead of overwriting `X-Forwarded-For` with an empty header during HTTP/3 0-RTT early data, adds `(no_early_data)` (`425 Too Early`) ahead of `reverse_proxy` for standalone installs, and emits `servers { 0rtt off }` in `scro-host`'s host Caddy configuration (`r21_caddy_config()`).
+
+### Upgrade
+
+`scro-host upgrade --apply` upgrades both processes and refreshes the host
+Caddy configuration (no new SQLite migrations). Unlock the vault once after
+upgrading.
+
 ## v0.12.0 — 2026-12-21
 
 ### Highlights
