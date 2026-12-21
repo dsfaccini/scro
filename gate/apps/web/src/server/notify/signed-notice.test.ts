@@ -19,6 +19,7 @@ import {
   checkNoticeFrameFreshness,
   decodeSignedNoticeFrame,
   generateP384SigningKey,
+  isB32,
   legacyDeviceIdOf,
   loadValidatedP384PrivateKey,
   noticeHpkeInfo,
@@ -672,6 +673,7 @@ describe("SignedNoticeStore integration over SQLite 0044", () => {
       assert.isTrue(Result.isSuccess(regC))
       if (Result.isFailure(regC)) return
       const regCId = regC.success.registration.registration_id
+      assert.isTrue(isB32(regCId))
 
       const startA = yield* store.startRecovery(
         {
