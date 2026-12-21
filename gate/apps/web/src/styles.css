@@ -3943,7 +3943,7 @@ details.fold[open] > summary {
 }
 
 @media (hover: hover) {
-  .seg-btn:not(.is-locked):hover {
+  .seg-btn:not(.is-locked):not([aria-pressed="true"]):hover {
     background: var(--surface-sunken);
   }
 }
@@ -4016,7 +4016,7 @@ details.fold[open] > summary {
 }
 
 @media (hover: hover) {
-  .time-chip:not(.is-locked):hover {
+  .time-chip:not(.is-locked):not([aria-pressed="true"]):hover {
     background: var(--surface-sunken);
   }
 }

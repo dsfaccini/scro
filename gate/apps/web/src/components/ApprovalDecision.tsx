@@ -263,7 +263,7 @@ function TimePresets({
           typed === null ? (
             <button
               type="button"
-              className="time-chip"
+              className="time-chip time-chip-other"
               disabled={busy}
               aria-pressed={false}
               onClick={() => {

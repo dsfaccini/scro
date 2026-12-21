@@ -48,10 +48,11 @@ window.navigation?.addEventListener("navigate", (event) => {
   host.leave(window, to.href)
 })
 
-// The demo records a run for each duration chip, not for a typed time, so the
-// approval page offers no Other: every duration it shows plays as picked.
+// The demo records a run for each duration chip at the cap count, not for a
+// typed time or lowered count, so the approval page hides Other and the count
+// stepper: every control it shows plays as picked.
 const recordedOnly = new CSSStyleSheet()
-recordedOnly.replaceSync('[role="group"][aria-label="For"] > button:last-child { display: none; }')
+recordedOnly.replaceSync('[role="group"][aria-label="For"] > .time-chip-other, .count-row { display: none; }')
 document.adoptedStyleSheets = [...document.adoptedStyleSheets, recordedOnly]
 
 // The demo never asks the viewer's browser to allow notifications for the

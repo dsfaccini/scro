@@ -20,6 +20,9 @@
 	--accent-fg-on-solid: #ffffff;
 	--accent-tint: rgba(34, 81, 204, 0.22);
 	--accent-border: rgba(141, 176, 255, 0.42);
+	--teal: #7ce3d6;
+	--teal-tint: rgba(124, 227, 214, 0.14);
+	--teal-border: rgba(124, 227, 214, 0.42);
 	--allow: #5ccb8a;
 	--allow-tint: rgba(92, 203, 138, 0.14);
 	--allow-border: rgba(92, 203, 138, 0.42);
@@ -67,6 +70,9 @@
 	--accent-fg-on-solid: #ffffff;
 	--accent-tint: rgba(34, 81, 204, 0.1);
 	--accent-border: rgba(34, 81, 204, 0.36);
+	--teal: #0e5d56;
+	--teal-tint: rgba(14, 93, 86, 0.1);
+	--teal-border: rgba(14, 93, 86, 0.36);
 	--allow: #12632f;
 	--allow-tint: rgba(18, 99, 47, 0.1);
 	--allow-border: rgba(18, 99, 47, 0.34);
@@ -1277,6 +1283,33 @@ kbd {
 	gap: 8px;
 }
 
+.boundary-sentence {
+	font-size: 0.78rem;
+	line-height: 1.5;
+	color: var(--ink);
+}
+
+.boundary-pill {
+	display: inline-block;
+	padding: 1px 7px;
+	border-radius: 6px;
+	font-weight: 600;
+	border: 1px solid var(--border-strong);
+	background: var(--tile-ink-bg);
+}
+
+.boundary-pill--a {
+	color: var(--accent);
+	background: var(--accent-tint);
+	border-color: var(--accent-border);
+}
+
+.boundary-pill--b {
+	color: var(--teal);
+	background: var(--teal-tint);
+	border-color: var(--teal-border);
+}
+
 .boundary-row {
 	display: grid;
 	grid-template-columns: 52px minmax(0, 1fr);
@@ -1804,6 +1837,17 @@ kbd {
 	border-color: var(--accent);
 	background: var(--accent-tint);
 	color: var(--accent);
+}
+
+.ui-chip--teal {
+	border-color: var(--teal-border);
+	background: var(--teal-tint);
+	color: var(--teal);
+}
+
+.ui-chip--locked {
+	border-style: dashed;
+	color: var(--subtle);
 }
 
 .ui-card-actions {
