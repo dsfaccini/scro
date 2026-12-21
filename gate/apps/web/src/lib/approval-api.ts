@@ -5,6 +5,18 @@ import { StandingDeny } from "./api"
 // Request and response bodies of the approval and push API. The server decodes
 // requests and the browser decodes responses with these schemas.
 
+/**
+ * A scro-verified structured target chip colored to match its Pattern A Scope
+ * axis (`--ent-a-*`, `--ent-b-*`, `--ent-c-*`; never red/green/amber, and
+ * never populated from untrusted agent text or free-text payload fields).
+ */
+export const EntityChip = Schema.Struct({
+  tone: Schema.Literals(["a", "b", "c"]),
+  label: Schema.String,
+  text: Schema.String,
+})
+export type EntityChip = typeof EntityChip.Type
+
 export const ApprovalSummary = Schema.Struct({
   id: Schema.String,
   /** The gate whose request it is (C4). */
@@ -15,6 +27,8 @@ export const ApprovalSummary = Schema.Struct({
   displayHint: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Action and target, from `intentSummary`. Never agent-written text. */
   summary: Schema.String,
+  /** Optional scro-verified target chips matching the gate's Pattern A Scope axes. */
+  targetChips: Schema.optionalKey(Schema.Array(EntityChip)),
   /** The PR title from GitHub when the agent asked (`intentTitle`); a contributor or the agent may have written it. */
   title: Schema.NullOr(Schema.String),
   createdAt: Schema.Number,
@@ -149,8 +163,26 @@ export const StopAskingReach = Schema.Struct({
    * `service`, `environment`, then `project`; on Fly.io `resource`, `app`,
    * then `org`.
    */
-  reach: Schema.Literals(["repo", "owner", "outsideOwners", "listOwner", "resource", "account", "project", "service", "environment", "app", "org"]),
-  /** The chip: `acme/web`, `all of acme`, `worker/api`, `whole account`. */
+  reach: Schema.Literals([
+    "repo",
+    "owner",
+    "outsideOwners",
+    "listOwner",
+    "resource",
+    "account",
+    "project",
+    "service",
+    "environment",
+    "app",
+    "org",
+    "exact",
+    "exactAnyRegion",
+    "baseModel",
+    "baseModelAnyRegion",
+    "anyModel",
+    "anyModelAnyRegion",
+  ]),
+  /** The chip: `acme/web`, `all of acme`, `worker/api`, `any model, any region`. */
   chip: Schema.String,
   /** What the change lets every agent do, one sentence. */
   sentence: Schema.String,
@@ -318,6 +350,8 @@ export const ApprovalDetail = Schema.Struct({
   intent: Schema.String,
   /** The intent in one line, the gate module's `intentSummary`. Never agent-written text. */
   summary: Schema.String,
+  /** Optional scro-verified target chips matching the gate's Pattern A Scope axes. */
+  targetChips: Schema.optionalKey(Schema.Array(EntityChip)),
   /** The gate's presenter sections over the intent: JSON Pointers the page resolves in `intent`, as the vault page does. */
   view: Schema.Array(ViewSection),
   /** The action a grant would cover, the vault page's grant offer's; `null` when the policy allows no grant. */

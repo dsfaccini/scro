@@ -3,7 +3,15 @@ import { hetznerNameMatchesPrefix, isValidHetznerPrefix } from "@scro/core/hetzn
 import { type ReactNode, useEffect, useId, useRef, useState } from "react"
 import { Ok } from "../lib/api"
 import type { ApprovalOptions, ForAWhileWidth, RememberedPickHint } from "../lib/approval-api"
-import { buildDofSwitches, isPairedDeleteWidth, policyEligibility, widthCapOf } from "../lib/approval-dof"
+import {
+  bedrockKeyForAxes,
+  bedrockReachForAxes,
+  buildBedrockDofState,
+  buildDofSwitches,
+  isPairedDeleteWidth,
+  policyEligibility,
+  widthCapOf,
+} from "../lib/approval-dof"
 import { postJson } from "../lib/client"
 import { alwaysAllowHref, type BotCommand } from "../lib/draft"
 import { chipWords, endsAbout, hasCustomDuration, otherUnit, parseDurationInput, spanWords, timeRowPresets } from "../lib/duration"
@@ -398,12 +406,15 @@ function PatternAQuestion({
   const group = forAWhile?.group
   const firstWidth = forAWhile?.widths[0]
   const [lastWidthKey, setLastWidthKey] = useState<string | null>(null)
+  const isPolicy = pick._tag === "StopAsking"
   const activeWidthKey =
     pick._tag === "ForAWhile"
       ? pick.key
       : pick._tag === "StopAsking"
         ? (lastWidthKey ?? forAWhile?.widths.find((w) => w.key === "anyRef")?.key ?? firstWidth?.key ?? "")
         : (firstWidth?.key ?? "")
+  const bedrockKey = pick._tag === "StopAsking" ? pick.reach : activeWidthKey
+  const bedrock = buildBedrockDofState(options, bedrockKey, isPolicy)
   const activeWidth = forAWhile?.widths.find((w) => w.key === activeWidthKey) ?? firstWidth
   const widthCap = forAWhile !== null ? widthCapOf(forAWhile, activeWidth) : null
   const activeUses = pick._tag === "ForAWhile" ? (pick.uses ?? widthCap?.uses ?? 1) : 1
@@ -432,7 +443,7 @@ function PatternAQuestion({
   const [forgetError, setForgetError] = useState<string | null>(null)
   const [forgetting, setForgetting] = useState(false)
 
-  const switches = forAWhile !== null ? buildDofSwitches(forAWhile, activeWidth?.key ?? "") : []
+  const switches = bedrock !== null ? bedrock.switches : forAWhile !== null ? buildDofSwitches(forAWhile, activeWidth?.key ?? "") : []
   const remembered: RememberedPickHint | null =
     !forgotten && forAWhile?.rememberedPick != null ? forAWhile.rememberedPick : null
   const rememberedWidth =
@@ -484,7 +495,38 @@ function PatternAQuestion({
     onPick({ ...pick, uses: clamped })
   }
 
+  const selectReach = (reachKey: string) => {
+    const targetReach = stopAsking?.reaches.find((r) => r.reach === reachKey)
+    if (targetReach === undefined) return
+    const nextMachine =
+      pick._tag === "StopAsking"
+        ? (targetReach.machines?.find((m) => m.reach === pick.machine)?.reach ??
+          targetReach.machines?.find((m) => m.reach === "everyMachine")?.reach)
+        : targetReach.machines?.find((m) => m.reach === "everyMachine")?.reach
+    if (bedrock !== null) {
+      setLastWidthKey(bedrockKeyForAxes(bedrock.model, bedrock.region, "any"))
+    }
+    onPick({
+      _tag: "StopAsking",
+      reach: targetReach.reach,
+      ...(nextMachine === undefined ? {} : { machine: nextMachine }),
+    })
+  }
+
   const pickPolicy = () => {
+    if (bedrock !== null) {
+      const desiredReach = bedrockReachForAxes(bedrock.model, bedrock.region)
+      const matched = stopAsking?.reaches.find((r) => r.reach === desiredReach) ?? stopAsking?.reaches[0]
+      if (matched === undefined) return
+      setLastWidthKey(activeWidthKey)
+      const defaultMachine = matched.machines?.find((m) => m.reach === "everyMachine")?.reach
+      onPick({
+        _tag: "StopAsking",
+        reach: matched.reach,
+        ...(defaultMachine === undefined ? {} : { machine: defaultMachine }),
+      })
+      return
+    }
     const firstReach = stopAsking?.reaches[0]
     if (firstReach === undefined) return
     if (activeWidth !== undefined) setLastWidthKey(activeWidth.key)
@@ -511,7 +553,6 @@ function PatternAQuestion({
       })
   }
 
-  const isPolicy = pick._tag === "StopAsking"
   const pairedDelete = pick._tag === "ForAWhile" && isPairedDeleteWidth(activeWidth)
   const usesLabel = forAWhile?.usesNoun ?? "uses"
 
@@ -588,7 +629,51 @@ function PatternAQuestion({
                 <code>{agent}</code>
               )}{" "}
               may{" "}
-              {pairedDelete ? (
+              {bedrock !== null ? (
+                <>
+                  run{" "}
+                  <span className="ent ent-c">
+                    {bedrock.op === "exact" ? bedrock.labels.exactOp : `any ${bedrock.labels.action} op`}
+                  </span>{" "}
+                  on{" "}
+                  <span className="ent ent-a">
+                    {bedrock.hasModelAxis
+                      ? bedrock.model === "any"
+                        ? "any model"
+                        : bedrock.model === "baseModel"
+                          ? `${bedrock.labels.baseModelName ?? ""} (any region prefix)`
+                          : (bedrock.labels.modelName ?? "this model")
+                      : `guardrail ${bedrock.labels.guardrailName ?? ""}`}
+                  </span>
+                  {bedrock.labels.bucketText !== "" && (
+                    <>
+                      {" "}
+                      to <code>{bedrock.keyPrefix ? activeWidth.reach.split(" to ")[1]?.split(" in ")[0] ?? bedrock.labels.bucketText : bedrock.labels.bucketText}</code>
+                    </>
+                  )}{" "}
+                  <span className="ent ent-b">
+                    {bedrock.region === "any" ? "in any region" : `in ${bedrock.labels.regionName}`}
+                  </span>{" "}
+                  of account <code>{bedrock.labels.account}</code>{" "}
+                  <span className="ent ent-t">until {endsAbout(pick.minutes)}</span>
+                  {group !== undefined ? (
+                    audience === "machine" ? (
+                      <>
+                        {" "}
+                        for all of <code>{agent}</code>
+                      </>
+                    ) : null
+                  ) : (
+                    instanceId !== null && (
+                      <>
+                        {" "}
+                        for all of <code>{agent}</code>
+                      </>
+                    )
+                  )}
+                  .
+                </>
+              ) : pairedDelete ? (
                 <>
                   <span className="ent ent-b">
                     create Hetzner servers matching <code>{activePrefix ?? activeWidth.prefixDefault ?? "prefix-"}*</code>
@@ -654,54 +739,128 @@ function PatternAQuestion({
               {sw.label}
             </span>
           </div>
-          <div
-            className={`seg-group${sw.options.length > 2 ? " seg-wrap" : ""}`}
-            role="group"
-            aria-label={sw.label}
-          >
-            {sw.options.map((opt) => {
-              if (opt.lockedReason !== undefined || opt.widthKey === undefined) {
-                const reason = opt.lockedReason ?? "This option is not offered."
+            <div
+              className={`seg-group${sw.options.length > 2 ? " seg-wrap" : ""}`}
+              role="group"
+              aria-label={sw.label}
+            >
+              {sw.options.map((opt) => {
+                if (opt.lockedReason !== undefined || (opt.widthKey === undefined && opt.reachKey === undefined)) {
+                  const reason = opt.lockedReason ?? "This option is not offered."
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`seg-btn ent-${sw.tone}-btn is-locked`}
+                      aria-disabled="true"
+                      onClick={() =>
+                        setLockedNote({
+                          id: `${sw.id}-${opt.id}`,
+                          text: reason,
+                          actions: [],
+                        })
+                      }
+                    >
+                      <Icon name="lock" />
+                      <span>{opt.label}</span>
+                    </button>
+                  )
+                }
+                const targetWidthKey = opt.widthKey
+                const targetReachKey = opt.reachKey
                 return (
                   <button
                     key={opt.id}
                     type="button"
-                    className={`seg-btn ent-${sw.tone}-btn is-locked`}
-                    aria-disabled="true"
-                    onClick={() =>
-                      setLockedNote({
-                        id: `${sw.id}-${opt.id}`,
-                        text: reason,
-                        actions: [],
-                      })
-                    }
+                    className={`seg-btn ent-${sw.tone}-btn`}
+                    disabled={busy}
+                    aria-pressed={opt.active}
+                    onClick={() => {
+                      setLockedNote(null)
+                      if (isPolicy && targetReachKey !== undefined) {
+                        selectReach(targetReachKey)
+                      } else if (targetWidthKey !== undefined) {
+                        selectWidth(targetWidthKey)
+                      }
+                    }}
                   >
-                    <Icon name="lock" />
                     <span>{opt.label}</span>
+                    {opt.badge !== undefined && <span className="seg-badge">{opt.badge}</span>}
                   </button>
                 )
-              }
-              const targetKey = opt.widthKey
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className={`seg-btn ent-${sw.tone}-btn`}
-                  disabled={busy}
-                  aria-pressed={opt.active}
-                  onClick={() => {
-                    setLockedNote(null)
-                    selectWidth(targetKey)
-                  }}
-                >
-                  <span>{opt.label}</span>
-                  {opt.badge !== undefined && <span className="seg-badge">{opt.badge}</span>}
-                </button>
-              )
-            })}
+              })}
+            </div>
           </div>
+        ))}
+
+      {/* Compact secondary chip-toggles for Bedrock Operation / Output key & Machine (keeps <= 2 primary segmented switches on phone) */}
+      {bedrock !== null && (bedrock.secondary !== null || (isPolicy && activeReach?.machines !== undefined && activeReach.machines.length > 1)) && (
+        <div className="secondary-toggle-row">
+          {bedrock.secondary !== null && (
+            <div className="secondary-group" role="group" aria-label={bedrock.secondary.label}>
+              <span className="dof-label secondary-label">
+                <span className="dof-swatch dof-swatch-c" aria-hidden="true" />
+                {bedrock.secondary.label}
+              </span>
+              {bedrock.secondary.lockedActiveLabel !== undefined ? (
+                <button
+                  type="button"
+                  className="secondary-chip ent-c-chip is-locked-on"
+                  aria-disabled="true"
+                  aria-pressed="true"
+                  onClick={() =>
+                    setLockedNote({
+                      id: `bedrock-secondary-locked`,
+                      text: isPolicy
+                        ? `Policy rules match ${bedrock.labels.action} as an action, not an individual SDK operation.`
+                        : `Widening model or region also covers any ${bedrock.labels.action} operation.`,
+                      actions: [],
+                    })
+                  }
+                >
+                  <Icon name="lock" />
+                  <span>{bedrock.secondary.lockedActiveLabel}</span>
+                </button>
+              ) : (
+                bedrock.secondary.options.map((opt) => {
+                  const targetKey = opt.widthKey
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className="secondary-chip ent-c-chip"
+                      disabled={busy}
+                      aria-pressed={opt.active}
+                      onClick={() => {
+                        setLockedNote(null)
+                        if (targetKey !== undefined) selectWidth(targetKey)
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  )
+                })
+              )}
+            </div>
+          )}
+          {isPolicy && activeReach?.machines !== undefined && activeReach.machines.length > 1 && (
+            <div className="secondary-group" role="group" aria-label="Which machines">
+              {activeReach.machines.map((m) => (
+                <button
+                  key={m.reach}
+                  type="button"
+                  className="secondary-chip ent-p-chip"
+                  disabled={busy}
+                  aria-pressed={(activeMachine?.reach ?? "everyMachine") === m.reach}
+                  onClick={() => onPick({ _tag: "StopAsking", reach: activeReach.reach, machine: m.reach })}
+                >
+                  {m.chip}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
-      ))}
+      )}
 
       {/* Editable Hetzner server name prefix input */}
       {pick._tag === "ForAWhile" && activeWidth?.prefixDefault !== undefined && (
@@ -836,8 +995,8 @@ function PatternAQuestion({
         </div>
       )}
 
-      {/* Conditional From now on reach & machine reach */}
-      {pick._tag === "StopAsking" && stopAsking !== null && activeReach !== undefined && (
+      {/* Conditional From now on reach & machine reach (non-Bedrock gates; Bedrock renders composable switches above) */}
+      {bedrock === null && pick._tag === "StopAsking" && stopAsking !== null && activeReach !== undefined && (
         <div className="policy-inline" data-option="stop-asking">
           {stopAsking.reaches.length > 1 && (
             <div className="seg-group seg-wrap" role="group" aria-label="Where">

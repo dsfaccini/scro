@@ -7,7 +7,7 @@
  * classified action, never from the agent's text. GitHub's are
  * `../github/approval-options.ts`.
  */
-import { canScopeRuleToAgent, type GrantOffer, revealInvisible } from "@scro/core"
+import { canScopeRuleToAgent, type GrantLimit, type GrantOffer, revealInvisible } from "@scro/core"
 import type { ApprovalOptions, StopAskingMachineOption, StopAskingReach } from "../../lib/approval-api"
 
 /**
@@ -46,7 +46,7 @@ export const gateApprovalOptions = (input: {
   readonly offer: GrantOffer | null
   readonly grantLabel?: string
   readonly capReason?: string | undefined
-  readonly width: (width: string) => { readonly chip: string; readonly reach: string } | undefined
+  readonly width: (width: string) => { readonly chip: string; readonly reach: string; readonly cap?: GrantLimit; readonly tone?: "info" | "warning" | "danger" } | undefined
   readonly preselected: string | undefined
   readonly drafts: ReadonlyArray<GateReachWords>
 }): ApprovalOptions | null => {
@@ -56,7 +56,19 @@ export const gateApprovalOptions = (input: {
       ? []
       : offer.choices.flatMap((choice) => {
           const words = input.width(choice.width)
-          return words === undefined ? [] : [{ key: choice.width, chip: words.chip, reach: words.reach, stillAsks: [], letThrough: null }]
+          return words === undefined
+            ? []
+            : [
+                {
+                  key: choice.width,
+                  chip: words.chip,
+                  reach: words.reach,
+                  ...(words.cap === undefined ? {} : { cap: words.cap }),
+                  ...(words.tone === undefined ? {} : { tone: words.tone }),
+                  stillAsks: [],
+                  letThrough: null,
+                },
+              ]
         })
   const forAWhile =
     offer === null || widths.length === 0

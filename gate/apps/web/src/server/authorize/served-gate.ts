@@ -41,7 +41,7 @@ import type { WebConfig } from "../config"
 import type { GrantStoreOf } from "../approvals/grant-store"
 import type { ProposalStoreOf } from "../policy/proposal-store"
 import type { PolicyStoreOf } from "../policy/store"
-import type { ApprovalOptions, StopAskingReach } from "../../lib/approval-api"
+import type { ApprovalOptions, EntityChip, StopAskingReach } from "../../lib/approval-api"
 import type { EndReason } from "../../lib/now-api"
 
 /** One approval as the store keeps it, for a module's intent `I` and grant scope `G`. */
@@ -293,6 +293,8 @@ export interface ApprovalPages<T extends GateTypes, R> {
    * "Not covered by …" line (in-force-now §3.2); `null` otherwise.
    */
   readonly notCoveredBy: (scope: T["grantScope"], intent: T["intent"]) => string | null
+  /** Optional scro-verified structured target chips matching Pattern A Scope axes (`--ent-a-*`, `--ent-b-*`, `--ent-c-*`). */
+  readonly targetChips?: (intent: T["intent"]) => ReadonlyArray<EntityChip>
   /** The approval page's three options (approval-options §6.1); `null` for approve once only. */
   readonly options: (policy: T["policy"], intent: T["intent"]) => ApprovalOptions | null
   /** The policy option 3 drafts at `reach`; `undefined` when it offers none there now. */

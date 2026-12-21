@@ -4,12 +4,15 @@
  * app and runs this file; agent_docs/browser.md explains the browser.
  */
 import type { ChildProcess } from "node:child_process"
+import { mkdirSync } from "node:fs"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import axe from "axe-core"
 import { type Browser, chromium, type Locator, type Page } from "playwright-core"
 import { afterAll, assert, beforeAll, describe, inject, it } from "vitest"
 import { Result, Schema } from "effect"
+import { awsGrantOffer, awsPresenter, awsRuleChip, awsRuleReach, awsStopAskingDrafts, awsAskedAction, bedrockInvokeWidthCaps, type AwsIntent, type AwsPolicy, awsDefaultPolicy, awsIntentSummary } from "@scro/core/aws"
 import { buildIntent, canonicalJson, defaultPolicy, evaluate, type Intent, intentSummary } from "@scro/core/github"
 import type { ApprovalDetail } from "../src/lib/approval-api"
 import { approvalOptions } from "../src/server/github/approval-options"
@@ -1291,6 +1294,292 @@ describe("phone layout", () => {
         await page.setViewportSize(phone)
       } finally {
         await page.unroute(routePattern)
+      }
+    }
+
+    // Pattern A AWS Bedrock composable scopes (#69 Part 2a): 390x844 layout, touch targets, axe WCAG 2.2 AA,
+    // locked Operation chip when widened, Stop-asking honesty (zero "whole account"), and guardrail-only (no Model axis).
+    {
+      const account = "123456789012"
+      const shotsDir = process.env["SCRO_BEDROCK_SHOTS_DIR"]
+      if (shotsDir !== undefined && shotsDir !== "") mkdirSync(shotsDir, { recursive: true })
+      const runAxe = async (label: string) => {
+        await page.evaluate(axe.source)
+        const result = await page.evaluate(
+          `axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } })`,
+        )
+        const decoded = Schema.decodeUnknownSync(
+          Schema.Struct({ violations: Schema.Array(Schema.Struct({ id: Schema.String, help: Schema.String })) }),
+        )(result)
+        assert.deepStrictEqual(
+          decoded.violations.map((v) => `${v.id}: ${v.help}`),
+          [],
+          `axe violations on ${label}`,
+        )
+      }
+      const saveShot = async (name: string) => {
+        if (shotsDir === undefined || shotsDir === "") return
+        await page.screenshot({ path: join(shotsDir, name), fullPage: true })
+      }
+      const bPolicy: AwsPolicy = {
+        ...awsDefaultPolicy,
+        credentials: [{ credential: "aws-main", account }],
+        rules: [...awsDefaultPolicy.rules, { action: "bedrock.invoke", account, mode: "ask" }],
+      }
+      const makeModelIntent = (model: string): AwsIntent => ({
+        version: 3,
+        agentId: "laptop-claude",
+        credential: { id: "aws-main", account },
+        request: {
+          method: "POST",
+          url: `https://bedrock-runtime.us-east-1.amazonaws.com/model/${encodeURIComponent(model)}/converse`,
+          sentUrl: `https://bedrock-runtime.us-east-1.amazonaws.com/model/${encodeURIComponent(model)}/converse`,
+          bodyHmac: "0".repeat(64),
+          bodyTruncated: false,
+          operation: "Converse",
+          signing: { service: "bedrock", region: "us-east-1", service_model: "bedrock-runtime" },
+        },
+        actions: [
+          {
+            action: "bedrock.invoke",
+            mode: "ask",
+            targets: { model: { name: model, account, region: "us-east-1" } },
+            facts: {},
+          },
+        ],
+        facts: [{ key: "aws:iam-actions", label: "IAM actions", value: "bedrock:InvokeModel", code: true }],
+        agentText: [],
+        documents: [],
+      })
+      const makeGuardrailIntent = (guardrail: string): AwsIntent => ({
+        version: 3,
+        agentId: "laptop-claude",
+        credential: { id: "aws-main", account },
+        request: {
+          method: "POST",
+          url: `https://bedrock-runtime.us-east-1.amazonaws.com/guardrail/${guardrail}/version/DRAFT/apply`,
+          sentUrl: `https://bedrock-runtime.us-east-1.amazonaws.com/guardrail/${guardrail}/version/DRAFT/apply`,
+          bodyHmac: "0".repeat(64),
+          bodyTruncated: false,
+          operation: "ApplyGuardrail",
+          signing: { service: "bedrock", region: "us-east-1", service_model: "bedrock-runtime" },
+        },
+        actions: [
+          {
+            action: "bedrock.invoke",
+            mode: "ask",
+            targets: { guardrail: { name: guardrail, account, region: "us-east-1" } },
+            facts: {},
+          },
+        ],
+        facts: [{ key: "aws:iam-actions", label: "IAM actions", value: "bedrock:ApplyGuardrail", code: true }],
+        agentText: [],
+        documents: [],
+      })
+      const widthChips: Readonly<Record<string, string>> = {
+        exact: "This target",
+        exactAnyOp: "Any op",
+        exactAnyRegion: "Any region",
+        baseModel: "Base model",
+        baseModelAnyRegion: "Base model, any region",
+        anyModel: "Any model",
+        anyModelAnyRegion: "Any model, any region",
+      }
+      const makeBedrockDetail = (id: string, intent: AwsIntent): ApprovalDetail => {
+        const offer = awsGrantOffer(bPolicy, intent)
+        const action = awsAskedAction(intent)
+        const drafts = awsStopAskingDrafts(bPolicy, intent)
+        const caps: Readonly<Record<string, { readonly minutes: number; readonly uses: number }>> = bedrockInvokeWidthCaps
+        return {
+          id,
+          gate: "aws",
+          agentId: intent.agentId,
+          status: "pending",
+          createdAt: Date.now(),
+          waiting: false,
+          deniedUntil: null,
+          denyReason: null,
+          expiredBy: null,
+          blockedUntil: null,
+          intent: Result.getOrThrow(canonicalJson(intent)),
+          summary: awsIntentSummary(intent),
+          targetChips: (() => {
+            const action = awsAskedAction(intent)
+            if (action === undefined) return []
+            const chips: Array<{ readonly tone: "a" | "b" | "c"; readonly label: string; readonly text: string }> = []
+            if (action.targets.model !== undefined) chips.push({ tone: "a", label: "Model", text: action.targets.model.name })
+            else if (action.targets.guardrail !== undefined) chips.push({ tone: "a", label: "Guardrail", text: action.targets.guardrail.name })
+            const region = action.targets.model?.region ?? action.targets.guardrail?.region ?? intent.request.signing?.region
+            if (region !== undefined && region !== "") chips.push({ tone: "b", label: "Region", text: region })
+            chips.push({ tone: "c", label: "Operation", text: intent.request.operation })
+            return chips
+          })(),
+          view: awsPresenter.approval(intent),
+          grantAction: offer?.action ?? null,
+          grantCap: offer?.cap ?? null,
+          grantWidths: offer?.choices.map((c) => c.width) ?? [],
+          noGrant: null,
+          options: offer === null || action === undefined ? null : {
+            once: "This request only",
+            forAWhile: {
+              label: "Requests like this",
+              widths: offer.choices.map((c) => ({
+                key: c.width,
+                chip: widthChips[c.width] ?? c.width,
+                reach: `run ${c.label}`,
+                stillAsks: [],
+                ...(caps[c.width] === undefined ? {} : { cap: caps[c.width] }),
+                tone: c.tone,
+                letThrough: null,
+              })),
+              durations: [60, 15],
+              uses: offer.cap.uses,
+              usesNoun: "uses",
+              capReason: "Synchronous Bedrock inference runs per request without modifying resources.",
+              preselected: null,
+            },
+            stopAsking: drafts.length === 0 ? null : {
+              label: "Requests like this, from now on",
+              reaches: drafts.map((d) => ({
+                reach: d.reach,
+                chip: awsRuleChip(d.rule),
+                sentence: `Changes your policy: every agent, not only ${intent.agentId}, may ${awsRuleReach(d.rule)} until you change it back.`,
+                highImpact: false,
+                machines: [
+                  { reach: "thisMachine" as const, chip: `Only ${intent.agentId}`, sentence: `Changes your policy: only ${intent.agentId} may ${awsRuleReach(d.rule)} until you change it back.` },
+                  { reach: "everyMachine" as const, chip: "Every machine", sentence: `Changes your policy: every agent, not only ${intent.agentId}, may ${awsRuleReach(d.rule)} until you change it back.` },
+                ],
+              })),
+            },
+          },
+          grant: null,
+          settledBy: null,
+          agentPending: [],
+          group: [],
+          repeatOf: null,
+          askContext: null,
+          next: null,
+          afterDecision: "next",
+          firstTime: { repos: [], agent: false },
+          sameAddressAsAgent: "no",
+          previous: null,
+          vaultUrl: vaultOrigin,
+        }
+      }
+
+      const modelDetail = makeBedrockDetail("apr_bedrock_model", makeModelIntent("global.amazon.ergo-1.0"))
+      const guardrailDetail = makeBedrockDetail("apr_bedrock_guardrail", makeGuardrailIntent("gr-prod-1"))
+      const modelRoute = /\/api\/approval\?id=apr_bedrock_model$/
+      const guardrailRoute = /\/api\/approval\?id=apr_bedrock_guardrail$/
+      await page.route(modelRoute, (route) => route.fulfill({ json: modelDetail }))
+      await page.route(guardrailRoute, (route) => route.fulfill({ json: guardrailDetail }))
+      try {
+        await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
+        await page.setViewportSize(phone)
+        await page.goto(`${origin}/approvals/apr_bedrock_model`)
+        await page.getByRole("group", { name: "Model" }).waitFor()
+        await page.getByRole("group", { name: "Region" }).waitFor()
+        // Narrow exact timed grant
+        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", exact: true }).click()
+        await page.getByRole("group", { name: "Operation" }).getByRole("button", { name: "Converse", exact: true }).waitFor()
+        assert.include(await page.locator(".live-sentence").innerText(), "Converse")
+        await fitsWidth("Bedrock narrow exact at 390px")
+        await checkTargets("Bedrock narrow exact at 390px")
+        await runAxe("Bedrock narrow exact light")
+        await saveShot("01-bedrock-exact-light-390x844.png")
+
+        // baseModel + anyRegion -> Operation visibly flips to locked "Any bedrock.invoke op"
+        await page.getByRole("group", { name: "Model" }).getByRole("button", { name: "amazon.ergo-1.0", exact: true }).click()
+        await page.getByRole("group", { name: "Region" }).getByRole("button", { name: "Any region" }).click()
+        const lockedOp = page.getByRole("group", { name: "Operation" }).getByRole("button", { name: /Any bedrock\.invoke op/ })
+        assert.strictEqual(await lockedOp.getAttribute("aria-disabled"), "true")
+        assert.include(await page.locator(".live-sentence").innerText(), "any bedrock.invoke op")
+        assert.include(await page.locator(".live-sentence").innerText(), "amazon.ergo-1.0 (any region prefix)")
+        assert.include(await page.locator(".live-sentence").innerText(), "in any region")
+        await fitsWidth("Bedrock baseModel+anyRegion at 390px")
+        await checkTargets("Bedrock baseModel+anyRegion at 390px")
+        await runAxe("Bedrock baseModel+anyRegion light")
+        await saveShot("02-bedrock-basemodel-anyregion-light-390x844.png")
+
+        await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" })
+        await runAxe("Bedrock baseModel+anyRegion dark")
+        await saveShot("02b-bedrock-basemodel-anyregion-dark-390x844.png")
+        await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
+
+        // From now on preserves Model & Region axes, honest text, zero "whole account"
+        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "From now on", exact: true }).click()
+        await page.getByRole("group", { name: "Which machines" }).waitFor()
+        const bodyText = (await page.locator("main").innerText()).toLowerCase()
+        assert.notInclude(bodyText, "whole account")
+        assert.include(await page.locator(".live-sentence").innerText(), "amazon.ergo-1.0 (any region prefix)")
+        assert.include(await page.locator(".live-sentence").innerText(), "in any region")
+        assert.strictEqual(
+          await page.getByRole("group", { name: "Model" }).getByRole("button", { name: "amazon.ergo-1.0", exact: true }).getAttribute("aria-pressed"),
+          "true",
+        )
+        assert.strictEqual(
+          await page.getByRole("group", { name: "Region" }).getByRole("button", { name: "Any region" }).getAttribute("aria-pressed"),
+          "true",
+        )
+        await fitsWidth("Bedrock From now on at 390px")
+        await checkTargets("Bedrock From now on at 390px")
+        await runAxe("Bedrock From now on light")
+        await saveShot("03-bedrock-stop-asking-light-390x844.png")
+
+        // Guardrail-only ApplyGuardrail omits Model axis completely
+        await page.goto(`${origin}/approvals/apr_bedrock_guardrail`)
+        await page.getByRole("group", { name: "Region" }).waitFor()
+        assert.strictEqual(await page.getByRole("group", { name: "Model" }).count(), 0)
+        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", exact: true }).click()
+        assert.include(await page.locator(".live-sentence").innerText(), "guardrail gr-prod-1")
+        await fitsWidth("Bedrock guardrail-only at 390px")
+        await checkTargets("Bedrock guardrail-only at 390px")
+        await runAxe("Bedrock guardrail-only light")
+        await saveShot("04-bedrock-guardrail-only-light-390x844.png")
+
+        // Verify entity-colored target chips on Now -> Waiting rows fit cleanly at 390px without overflow.
+        const waitingRoute = /\/api\/waiting$/
+        await page.route(waitingRoute, async (route) => {
+          const response = await route.fetch()
+          const body = Schema.decodeUnknownSync(
+            Schema.Struct({
+              count: Schema.Int,
+              items: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
+              unread: Schema.Array(Schema.String),
+              holding: Schema.Array(Schema.String),
+            }),
+          )(await response.json())
+          const item = {
+            kind: "approval",
+            id: "approval:apr_bedrock_model",
+            agentId: "laptop-claude",
+            at: Date.now(),
+            approval: {
+              id: "apr_bedrock_model",
+              gate: "aws",
+              summary: modelDetail.summary,
+              targetChips: modelDetail.targetChips ?? [],
+              title: null,
+              createdAt: Date.now(),
+              waiting: false,
+            },
+          }
+          await route.fulfill({ json: { ...body, count: body.count + 1, items: [item, ...body.items] } })
+        })
+        try {
+          await page.goto(`${origin}/approvals`)
+          await page.locator(".entity-chips-compact").first().waitFor()
+          await fitsWidth("Now waiting with Bedrock target chips at 390px")
+          await runAxe("Now waiting Bedrock target chips light")
+          const chipRowHeight = await page.locator(".entity-chips-compact").first().evaluate((el) => el.getBoundingClientRect().height)
+          assert.isAtMost(chipRowHeight, 44, `compact chips must stay within 2 lines (got ${chipRowHeight}px)`)
+          await saveShot("05-now-waiting-chips-light-390x844.png")
+        } finally {
+          await page.unroute(waitingRoute)
+        }
+      } finally {
+        await page.unroute(modelRoute)
+        await page.unroute(guardrailRoute)
       }
     }
 

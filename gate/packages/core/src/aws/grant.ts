@@ -37,6 +37,7 @@ import {
 } from "../grant"
 import { canonicalJson } from "../intent"
 import type { AwsActionName } from "./actions"
+import { bedrockTargetBaseModel, isBedrockComposableAction } from "./bedrock"
 import { type AwsTargetKind } from "./classify"
 import {
   AccountId,
@@ -49,10 +50,67 @@ import {
   targetAccount,
 } from "./policy"
 
-export const AwsGrantWidth = Schema.Literals(["exact", "keyPrefix"])
+/**
+ * Grant widths offered on AWS approvals.
+ * - `exact` / `keyPrefix`: existing widths across AWS grantable actions.
+ * - `exactAnyOp`, `exactAnyRegion`, `baseModel`, `baseModelAnyRegion`,
+ *   `anyModel`, `anyModelAnyRegion`: composable AWS Bedrock widths (strictly
+ *   <= 7 choices per approval, within iOS v1.0 `renderBounds.choices = 8`).
+ */
+export const AwsGrantWidth = Schema.Literals([
+  "exact",
+  "keyPrefix",
+  "exactAnyOp",
+  "exactAnyRegion",
+  "baseModel",
+  "baseModelAnyRegion",
+  "anyModel",
+  "anyModelAnyRegion",
+])
 export type AwsGrantWidth = typeof AwsGrantWidth.Type
 
-/** A target as a grant keeps it. */
+export const AwsModelMatch = Schema.Literals(["exact", "baseModel", "any"])
+export type AwsModelMatch = typeof AwsModelMatch.Type
+
+export const AwsRegionMatch = Schema.Literals(["exact", "any"])
+export type AwsRegionMatch = typeof AwsRegionMatch.Type
+
+export const AwsOperationMatch = Schema.Literals(["exact", "anyAction"])
+export type AwsOperationMatch = typeof AwsOperationMatch.Type
+
+/** Canonical matcher triple implied by each grant width. */
+export const widthMatchers = (
+  width: AwsGrantWidth,
+): { readonly modelMatch: AwsModelMatch; readonly regionMatch: AwsRegionMatch; readonly operationMatch: AwsOperationMatch } => {
+  switch (width) {
+    case "exact":
+    case "keyPrefix":
+      return { modelMatch: "exact", regionMatch: "exact", operationMatch: "exact" }
+    case "exactAnyOp":
+      return { modelMatch: "exact", regionMatch: "exact", operationMatch: "anyAction" }
+    case "exactAnyRegion":
+      return { modelMatch: "exact", regionMatch: "any", operationMatch: "anyAction" }
+    case "baseModel":
+      return { modelMatch: "baseModel", regionMatch: "exact", operationMatch: "anyAction" }
+    case "baseModelAnyRegion":
+      return { modelMatch: "baseModel", regionMatch: "any", operationMatch: "anyAction" }
+    case "anyModel":
+      return { modelMatch: "any", regionMatch: "exact", operationMatch: "anyAction" }
+    case "anyModelAnyRegion":
+      return { modelMatch: "any", regionMatch: "any", operationMatch: "anyAction" }
+  }
+}
+
+/** Fail-closed effective matchers: every absent optional matcher defaults to `"exact"` (C1). */
+export const effectiveMatchers = (
+  scope: Pick<AwsGrantScope, "modelMatch" | "regionMatch" | "operationMatch">,
+): { readonly modelMatch: AwsModelMatch; readonly regionMatch: AwsRegionMatch; readonly operationMatch: AwsOperationMatch } => ({
+  modelMatch: scope.modelMatch ?? "exact",
+  regionMatch: scope.regionMatch ?? "exact",
+  operationMatch: scope.operationMatch ?? "exact",
+})
+
+/** A target as an intent (and exact grant) keeps it: both `name` and `region` required. */
 export const AwsGrantTarget = Schema.Struct({
   name: Schema.String,
   arn: Schema.optionalKey(Schema.String),
@@ -62,7 +120,22 @@ export const AwsGrantTarget = Schema.Struct({
 })
 export type AwsGrantTarget = typeof AwsGrantTarget.Type
 
+/**
+ * A target inside a composable grant scope: `name`, `arn` and `region` may be
+ * omitted strictly according to the target-retention invariant (e.g. omitting
+ * `targets.model.name` when `modelMatch` is `baseModel`/`any`, omitting
+ * `region` when `regionMatch` is `any`).
+ */
+export const AwsGrantScopeTarget = Schema.Struct({
+  name: Schema.optionalKey(Schema.String),
+  arn: Schema.optionalKey(Schema.String),
+  account: Schema.optionalKey(AccountId),
+  region: Schema.optionalKey(Schema.String),
+})
+export type AwsGrantScopeTarget = typeof AwsGrantScopeTarget.Type
+
 const grantTarget = Schema.optionalKey(AwsGrantTarget)
+const grantScopeTarget = Schema.optionalKey(AwsGrantScopeTarget)
 
 /** What the classifier says of one action beyond its targets (`AwsActionFacts`), as an intent signs it and a grant keeps it. */
 export const AwsActionFactsSchema = Schema.Struct({
@@ -102,28 +175,84 @@ export const AwsGrantTargets = Schema.Struct({
 })
 export type AwsGrantTargets = typeof AwsGrantTargets.Type
 
+export const AwsGrantScopeTargets = Schema.Struct({
+  bucket: grantScopeTarget,
+  command: grantTarget,
+  destination: grantTarget,
+  document: grantTarget,
+  group: grantTarget,
+  guardrail: grantScopeTarget,
+  instance: grantTarget,
+  job: grantTarget,
+  key: grantScopeTarget,
+  logGroup: grantTarget,
+  model: grantScopeTarget,
+  parameter: grantTarget,
+  policy: grantTarget,
+  provider: grantTarget,
+  role: grantTarget,
+  secret: grantTarget,
+  setting: grantTarget,
+  user: grantTarget,
+  window: grantTarget,
+})
+export type AwsGrantScopeTargets = typeof AwsGrantScopeTargets.Type
+
 export const AwsGrantScope = Schema.Struct({
   agentId: Schema.NonEmptyString,
   groupId: Schema.optionalKey(Schema.NonEmptyString),
   action: AwsActionNameSchema,
-  /** The SDK operation. */
+  /** The SDK operation that opened the approval. */
   operation: Schema.NonEmptyString,
   /** The account the credential map gives the credential, which every S3 owner must equal. */
   account: AccountId,
   width: AwsGrantWidth,
-  /** For `exact` every target; for `keyPrefix` all but the key. */
-  targets: AwsGrantTargets,
+  /** Optional additive matchers (absent defaults fail-closed to `"exact"`). */
+  modelMatch: Schema.optionalKey(AwsModelMatch),
+  /** Required iff `modelMatch === "baseModel"`. */
+  baseModel: Schema.optionalKey(Schema.NonEmptyString),
+  regionMatch: Schema.optionalKey(AwsRegionMatch),
+  operationMatch: Schema.optionalKey(AwsOperationMatch),
+  /** Retained targets per width and matcher target-retention invariants. */
+  targets: AwsGrantScopeTargets,
   /** For `keyPrefix`: the approved key through its last `/`. */
   keyPrefix: Schema.optionalKey(Schema.NonEmptyString),
   /** The approved action's facts, which each covered call's must stay within (`awsFactsCovered`). */
   facts: AwsActionFactsSchema,
   limit: GrantLimit,
 }).check(
-  Schema.makeFilter((scope) =>
-    (scope.width === "keyPrefix") === (scope.keyPrefix !== undefined) && !(scope.width === "keyPrefix" && scope.targets.key !== undefined)
-      ? undefined
-      : "a keyPrefix grant names a key prefix and no key; an exact one names no prefix",
-  ),
+  Schema.makeFilter((scope) => {
+    if ((scope.width === "keyPrefix") !== (scope.keyPrefix !== undefined) || (scope.width === "keyPrefix" && scope.targets.key !== undefined)) {
+      return "a keyPrefix grant names a key prefix and no key; an exact one names no prefix"
+    }
+    const want = widthMatchers(scope.width)
+    const got = effectiveMatchers(scope)
+    if (got.modelMatch !== want.modelMatch || got.regionMatch !== want.regionMatch || got.operationMatch !== want.operationMatch) {
+      return `grant matchers do not match width ${scope.width}`
+    }
+    if ((got.modelMatch === "baseModel") !== (scope.baseModel !== undefined)) {
+      return "a baseModel grant names baseModel and no other width does"
+    }
+    if ((got.modelMatch === "baseModel" || got.modelMatch === "any") && (scope.targets.model?.name !== undefined || scope.targets.model?.arn !== undefined)) {
+      return "a baseModel or any model grant must omit targets.model.name and targets.model.arn"
+    }
+    if ((got.modelMatch === "baseModel" || got.modelMatch === "any") && got.regionMatch === "any" && scope.targets.model !== undefined) {
+      return "a widened model grant with any region must omit targets.model"
+    }
+    if (got.regionMatch === "any" && (scope.targets.model?.region !== undefined || scope.targets.model?.arn !== undefined)) {
+      return "an any region grant must omit targets.model.region and targets.model.arn"
+    }
+    if (got.regionMatch === "any" && (scope.targets.guardrail?.region !== undefined || scope.targets.bucket?.region !== undefined || scope.targets.key?.region !== undefined)) {
+      return "an any region grant must omit region on guardrail, bucket and key targets"
+    }
+    if (got.modelMatch === "exact" && scope.targets.model !== undefined && scope.targets.model.name === undefined) {
+      return "an exact model grant with targets.model must keep targets.model.name"
+    }
+    if (got.regionMatch === "exact" && scope.targets.model !== undefined && scope.targets.model.region === undefined) {
+      return "an exact region grant with targets.model must keep targets.model.region"
+    }
+    return undefined
+  }),
 )
 export type AwsGrantScope = typeof AwsGrantScope.Type
 
@@ -135,6 +264,26 @@ const objectActions: ReadonlyArray<AwsActionName> = ["object.put", "object.read"
 
 /** The actions a `keyPrefix` grant may cover (C31): never a delete. */
 const keyPrefixActions: ReadonlyArray<AwsActionName> = ["object.put", "object.read", "bedrock.async_invoke"]
+
+/** The Bedrock widths offered per action (both strictly <= 7 choices, within iOS v1.0 `renderBounds.choices = 8`). */
+const bedrockInvokeWidths: ReadonlyArray<AwsGrantWidth> = [
+  "exact",
+  "exactAnyOp",
+  "exactAnyRegion",
+  "baseModel",
+  "baseModelAnyRegion",
+  "anyModel",
+  "anyModelAnyRegion",
+]
+const bedrockAsyncInvokeWidths: ReadonlyArray<AwsGrantWidth> = [
+  "exact",
+  "keyPrefix",
+  "exactAnyRegion",
+  "baseModel",
+  "baseModelAnyRegion",
+  "anyModel",
+  "anyModelAnyRegion",
+]
 
 /** The key through its last `/`, or `undefined` for a key with none. */
 export const keyParent = (key: string): string | undefined => {
@@ -159,14 +308,63 @@ export const awsGrantWidthIssue = (action: AwsCallAction, width: AwsGrantWidth):
     }
   }
   if (width === "exact") return undefined
-  if (!keyPrefixActions.includes(action.action)) return `${action.action} gets an exact grant only`
-  return keyParent(targets.key?.name ?? "") === undefined ? "the key has no /, so a key prefix would cover the whole bucket" : undefined
+  if (width === "keyPrefix") {
+    if (!keyPrefixActions.includes(action.action)) return `${action.action} gets an exact grant only`
+    return keyParent(targets.key?.name ?? "") === undefined ? "the key has no /, so a key prefix would cover the whole bucket" : undefined
+  }
+  // Composable Bedrock widths are strictly limited to non-destructive Bedrock inference actions (C5).
+  if (!isBedrockComposableAction(action.action)) return `${action.action} gets no composable Bedrock width`
+  if (action.action === "bedrock.async_invoke" && width === "exactAnyOp") {
+    return "bedrock.async_invoke has a single operation and does not offer exactAnyOp"
+  }
+  const m = widthMatchers(width)
+  if (m.modelMatch === "baseModel" || m.modelMatch === "any") {
+    if (targets.model === undefined) {
+      return "a model-widened grant requires a model target and never applies to guardrail-only calls"
+    }
+    if (m.modelMatch === "baseModel" && bedrockTargetBaseModel(targets.model) === undefined) {
+      return "this model identifier does not map to a verified Bedrock base model"
+    }
+  }
+  return undefined
 }
 
-const keptTarget = (action: AwsCallAction, kind: AwsTargetKind): AwsGrantTarget | undefined => {
+const keptTarget = (action: AwsCallAction, kind: AwsTargetKind, width: AwsGrantWidth): AwsGrantScopeTarget | undefined => {
   const target = action.targets[kind]
   if (target === undefined) return undefined
+  const m = widthMatchers(width)
   const account = targetAccount(target, action.call)
+  if (kind === "model") {
+    if (m.modelMatch === "any" && m.regionMatch === "any") return undefined
+    if (m.modelMatch === "baseModel" && m.regionMatch === "any") return undefined
+    if (m.modelMatch === "any") {
+      return { region: target.region }
+    }
+    if (m.modelMatch === "baseModel") {
+      return {
+        ...(account === undefined ? {} : { account }),
+        region: target.region,
+      }
+    }
+    if (m.regionMatch === "any") {
+      return {
+        name: target.name,
+        ...(account === undefined ? {} : { account }),
+      }
+    }
+    return {
+      name: target.name,
+      ...(target.arn === undefined ? {} : { arn: target.arn }),
+      ...(account === undefined ? {} : { account }),
+      region: target.region,
+    }
+  }
+  if ((kind === "guardrail" || kind === "bucket" || kind === "key") && m.regionMatch === "any") {
+    return {
+      name: target.name,
+      ...(account === undefined ? {} : { account }),
+    }
+  }
   return {
     name: target.name,
     ...(target.arn === undefined ? {} : { arn: target.arn }),
@@ -178,11 +376,11 @@ const keptTarget = (action: AwsCallAction, kind: AwsTargetKind): AwsGrantTarget 
 const kinds = (targets: object): ReadonlyArray<AwsTargetKind> => awsTargetKinds.filter((k) => Object.hasOwn(targets, k))
 
 /** The targets a grant of `width` keeps. */
-const keptTargets = (action: AwsCallAction, width: AwsGrantWidth): AwsGrantTargets => {
-  const out: { -readonly [K in keyof AwsGrantTargets]: AwsGrantTargets[K] } = {}
+const keptTargets = (action: AwsCallAction, width: AwsGrantWidth): AwsGrantScopeTargets => {
+  const out: Record<string, AwsGrantScopeTarget | undefined> = {}
   for (const kind of kinds(action.targets)) {
     if (width === "keyPrefix" && kind === "key") continue
-    const kept = keptTarget(action, kind)
+    const kept = keptTarget(action, kind, width)
     if (kept !== undefined) out[kind] = kept
   }
   return out
@@ -203,6 +401,9 @@ export const awsGrantScopeOf = (options: {
   const account = action.call.credentialAccount
   if (account === undefined || awsGrantWidthIssue(action, width) !== undefined) return undefined
   const prefix = width === "keyPrefix" ? keyParent(action.targets.key?.name ?? "") : undefined
+  const m = widthMatchers(width)
+  const baseModel = m.modelMatch === "baseModel" ? bedrockTargetBaseModel(action.targets.model) : undefined
+  if (m.modelMatch === "baseModel" && baseModel === undefined) return undefined
   return {
     agentId,
     ...(groupId === undefined ? {} : { groupId }),
@@ -210,6 +411,10 @@ export const awsGrantScopeOf = (options: {
     operation: action.call.operation,
     account,
     width,
+    ...(m.modelMatch === "exact" ? {} : { modelMatch: m.modelMatch }),
+    ...(baseModel === undefined ? {} : { baseModel }),
+    ...(m.regionMatch === "exact" ? {} : { regionMatch: m.regionMatch }),
+    ...(m.operationMatch === "exact" ? {} : { operationMatch: m.operationMatch }),
     targets: keptTargets(action, width),
     ...(prefix === undefined ? {} : { keyPrefix: prefix }),
     facts: action.facts,
@@ -217,9 +422,16 @@ export const awsGrantScopeOf = (options: {
   }
 }
 
-/** The widths the approval page offers, `exact` first: each the action fits, under a cap other than `none`. */
-export const offeredAwsGrantWidths = (policy: Pick<AwsPolicy, "grantCaps">, action: AwsCallAction): ReadonlyArray<AwsGrantWidth> =>
-  awsGrantCapFor(policy, action.action) === "none" ? [] : AwsGrantWidth.literals.filter((w) => awsGrantWidthIssue(action, w) === undefined)
+/** The widths the approval page offers, narrowest first: each the action fits, under a cap other than `none`. */
+export const offeredAwsGrantWidths = (policy: Pick<AwsPolicy, "grantCaps">, action: AwsCallAction): ReadonlyArray<AwsGrantWidth> => {
+  const candidates: ReadonlyArray<AwsGrantWidth> =
+    action.action === "bedrock.invoke"
+      ? bedrockInvokeWidths
+      : action.action === "bedrock.async_invoke"
+        ? bedrockAsyncInvokeWidths
+        : ["exact", "keyPrefix"]
+  return candidates.filter((w) => awsGrantCapFor(policy, action.action, w) !== "none" && awsGrantWidthIssue(action, w) === undefined)
+}
 
 /** A grant scope for an approved action, checked against the policy: a cap, a limit under it, and a width the action fits. */
 export const awsGrantScopeFor = (
@@ -227,13 +439,13 @@ export const awsGrantScopeFor = (
   options: { readonly agentId: string; readonly groupId?: string | undefined; readonly action: AwsCallAction; readonly limit: GrantLimit; readonly width: AwsGrantWidth },
 ): Result.Result<AwsGrantScope, GrantError> => {
   const { action, limit, width } = options
-  const cap = awsGrantCapFor(policy, action.action)
+  const cap = awsGrantCapFor(policy, action.action, width)
   if (cap === "none") return Result.fail(new GrantError({ reason: "not-grantable", message: `${action.action} cannot be granted` }))
   const issue = awsGrantWidthIssue(action, width)
   if (issue !== undefined) return Result.fail(new GrantError({ reason: "not-grantable", message: issue }))
   if (!fitsCap(limit, cap)) {
     return Result.fail(
-      new GrantError({ reason: "cap-exceeded", message: `${action.action} grants are capped at ${cap.minutes} min and ${cap.uses} uses` }),
+      new GrantError({ reason: "cap-exceeded", message: `${action.action} grants at width ${width} are capped at ${cap.minutes} min and ${cap.uses} uses` }),
     )
   }
   const scope = awsGrantScopeOf(options)
@@ -261,7 +473,7 @@ export const checkedAwsGrant = (
   )
 }
 
-const sameTarget = (a: AwsGrantTarget | undefined, b: AwsGrantTarget | undefined): boolean =>
+const sameTarget = (a: AwsGrantScopeTarget | undefined, b: AwsGrantScopeTarget | undefined): boolean =>
   a === undefined || b === undefined
     ? a === b
     : a.name === b.name && a.arn === b.arn && a.account === b.account && a.region === b.region
@@ -287,10 +499,12 @@ export const awsFactsCovered = (granted: AwsActionFactsSchema, call: AwsActionFa
 }
 
 /**
- * Whether an active grant covers one action: same agent, action, operation
- * and credential account, a width the action still fits (the S3 owner rule
- * among it), the grant within the policy's current cap, the same targets,
- * a `keyPrefix` grant's key under its prefix, and facts within the grant's.
+ * Whether an active grant covers one action: same agent, action, credential
+ * account, operation (unless `operationMatch === "anyAction"`), a width the
+ * action still fits (including S3 owner rule and model requirement), the
+ * grant within the policy's current per-width cap, matching retained targets,
+ * `baseModel` when `modelMatch === "baseModel"`, a `keyPrefix` grant's key
+ * under its prefix, and facts within the grant's.
  */
 export const awsGrantCovers = (
   policy: Pick<AwsPolicy, "grantCaps">,
@@ -299,17 +513,25 @@ export const awsGrantCovers = (
 ): boolean => {
   const { scope } = grant
   const { action } = request
+  const m = effectiveMatchers(scope)
   if (
     grantStatus(grant, request.now) !== "active" ||
-    !fitsCap(scope.limit, awsGrantCapFor(policy, scope.action)) ||
+    !fitsCap(scope.limit, awsGrantCapFor(policy, scope.action, scope.width)) ||
     scope.agentId.toLowerCase() !== request.agentId.toLowerCase() ||
     !grantGroupMatches(scope.groupId, request.instanceId) ||
     scope.action !== action.action ||
-    scope.operation !== action.call.operation ||
+    (m.operationMatch === "exact" && scope.operation !== action.call.operation) ||
     scope.account !== action.call.credentialAccount ||
     awsGrantWidthIssue(action, scope.width) !== undefined ||
     !awsFactsCovered(scope.facts, action.facts)
   ) {
+    return false
+  }
+  if (m.modelMatch === "baseModel") {
+    if (scope.baseModel === undefined || bedrockTargetBaseModel(action.targets.model) !== scope.baseModel) {
+      return false
+    }
+  } else if (m.modelMatch === "any" && action.targets.model === undefined) {
     return false
   }
   const kept = keptTargets(action, scope.width)
@@ -327,28 +549,73 @@ export const coveringAwsGrants = (
 ): ReadonlyArray<GrantUse> | undefined =>
   coveringGrantsWith((grant: AwsGrant, action: AwsCallAction) => awsGrantCovers(policy, grant, { ...request, action }), decision, grants)
 
+const targetCoveredBy = (
+  outer: AwsGrantScopeTarget | undefined,
+  inner: AwsGrantScopeTarget | undefined,
+  regionMatch: AwsRegionMatch,
+): boolean => {
+  if (outer === undefined || inner === undefined) return outer === inner
+  if (outer.name !== inner.name || outer.account !== inner.account) return false
+  if (regionMatch === "any") return true
+  return outer.region === inner.region && outer.arn === inner.arn
+}
+
 /** Whether `outer` covers every request `inner` covers for AWS grants. */
 export const awsGrantContains = (outer: AwsGrantScope, inner: AwsGrantScope): boolean => {
+  const om = effectiveMatchers(outer)
+  const im = effectiveMatchers(inner)
   if (
     outer.agentId.toLowerCase() !== inner.agentId.toLowerCase() ||
     !grantGroupContains(outer.groupId, inner.groupId) ||
     outer.action !== inner.action ||
-    outer.operation !== inner.operation ||
     outer.account !== inner.account ||
     !awsFactsCovered(outer.facts, inner.facts)
   ) {
     return false
   }
-  const all = new Set([...kinds(outer.targets), ...kinds(inner.targets)])
-  if (outer.width === "keyPrefix") {
-    for (const kind of all) {
-      if (kind === "key") continue
-      if (!sameTarget(outer.targets[kind], inner.targets[kind])) return false
-    }
-    if (inner.width === "keyPrefix") {
-      return outer.keyPrefix !== undefined && inner.keyPrefix !== undefined && inner.keyPrefix.startsWith(outer.keyPrefix)
-    }
-    return outer.keyPrefix !== undefined && (inner.targets.key?.name.startsWith(outer.keyPrefix) ?? false)
+  if (om.operationMatch === "exact" && (im.operationMatch !== "exact" || outer.operation !== inner.operation)) {
+    return false
   }
-  return inner.width === "exact" && [...all].every((kind) => sameTarget(outer.targets[kind], inner.targets[kind]))
+  if (om.regionMatch === "exact" && im.regionMatch !== "exact") {
+    return false
+  }
+  // Check model axis containment.
+  if (om.modelMatch === "any") {
+    // An `anyModel` grant only covers inner grants that also require a model target.
+    if (im.modelMatch === "exact" && inner.targets.model === undefined) return false
+    if (om.regionMatch === "exact" && outer.targets.model?.region !== inner.targets.model?.region) return false
+  } else if (om.modelMatch === "baseModel") {
+    if (im.modelMatch === "any") return false
+    if (im.modelMatch === "baseModel") {
+      if (outer.baseModel !== inner.baseModel) return false
+    } else {
+      const innerBase = inner.targets.model === undefined ? undefined : bedrockTargetBaseModel({ name: inner.targets.model.name ?? "", ...(inner.targets.model.arn === undefined ? {} : { arn: inner.targets.model.arn }) })
+      if (outer.baseModel === undefined || innerBase !== outer.baseModel) return false
+    }
+    if (om.regionMatch === "exact" && (outer.targets.model?.region !== inner.targets.model?.region || outer.targets.model?.account !== inner.targets.model?.account)) {
+      return false
+    }
+  } else {
+    if (im.modelMatch !== "exact") return false
+    if (!targetCoveredBy(outer.targets.model, inner.targets.model, om.regionMatch)) return false
+  }
+  const all = new Set([...kinds(outer.targets), ...kinds(inner.targets)])
+  for (const kind of all) {
+    if (kind === "model") continue
+    if (kind === "key" && outer.width === "keyPrefix") {
+      if (inner.width === "keyPrefix") {
+        if (!(outer.keyPrefix !== undefined && inner.keyPrefix !== undefined && inner.keyPrefix.startsWith(outer.keyPrefix))) return false
+      } else {
+        if (!(outer.keyPrefix !== undefined && (inner.targets.key?.name?.startsWith(outer.keyPrefix) ?? false))) return false
+      }
+      continue
+    }
+    if (kind === "key" && inner.width === "keyPrefix") return false
+    if (kind === "guardrail" || kind === "bucket" || kind === "key") {
+      if (!targetCoveredBy(outer.targets[kind], inner.targets[kind], om.regionMatch)) return false
+      continue
+    }
+    if (!sameTarget(outer.targets[kind], inner.targets[kind])) return false
+  }
+  return true
 }

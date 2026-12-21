@@ -29,10 +29,21 @@ import {
   type ViewSection,
 } from "../render-model"
 import { awsActions } from "./actions"
+import { isBedrockComposableAction } from "./bedrock"
 import type { AwsTargetKind } from "./classify"
 import type { AwsResolver } from "./lookup"
 import type { AwsPolicyEdit } from "./proposal"
-import { type AwsGrant, type AwsGrantScope, awsGrantScopeOf, awsGrantWidthIssue, type AwsGrantWidth, AwsGrantWidth as AwsGrantWidthSchema, offeredAwsGrantWidths } from "./grant"
+import {
+  type AwsGrant,
+  type AwsGrantScope,
+  type AwsGrantScopeTargets,
+  awsGrantScopeOf,
+  awsGrantWidthIssue,
+  type AwsGrantWidth,
+  AwsGrantWidth as AwsGrantWidthSchema,
+  effectiveMatchers,
+  offeredAwsGrantWidths,
+} from "./grant"
 import { type AwsIntent, type AwsIntentAction, type AwsIntentCredential, awsIntentCallAction } from "./intent"
 import { awsPolicyChange } from "./policy-diff"
 import { type AwsCallAction, type AwsPolicy, type AwsRule, type AwsTargetKey, awsGrantCapFor, awsTargetKinds } from "./policy"
@@ -94,17 +105,17 @@ const actionFactLabels: Readonly<Record<keyof AwsIntentAction["facts"], string>>
 
 const scalarFacts = ["createsOnly", "unplacedRole", "bypassesGovernance", "decrypts", "versionId", "versionStage", "recursive", "parameterVersion"] as const
 
-const targetItems = (base: string, targets: AwsIntentAction["targets"], prefix: string): ReadonlyArray<ViewItem> =>
+const targetItems = (base: string, targets: AwsGrantScopeTargets, prefix: string): ReadonlyArray<ViewItem> =>
   awsTargetKinds.flatMap((kind): ReadonlyArray<ViewItem> => {
     const target = targets[kind]
     if (target === undefined) return []
     const at = `${base}/${pointerToken(kind)}`
     const name = awsTargetLabels[kind]
     return [
-      { ref: `${at}/name`, label: label(`${prefix}${name}`), style: "agent" },
+      ...(target.name === undefined ? [] : [{ ref: `${at}/name`, label: label(`${prefix}${name}`), style: "agent" } satisfies ViewItem]),
       ...(target.arn === undefined ? [] : [{ ref: `${at}/arn`, label: label(`${prefix}${name} ARN`), style: "agent" } satisfies ViewItem]),
       ...(target.account === undefined ? [] : [{ ref: `${at}/account`, label: label(`${prefix}${name} account`), style: "code" } satisfies ViewItem]),
-      { ref: `${at}/region`, label: label(`${prefix}${name} region`), style: "code" },
+      ...(target.region === undefined ? [] : [{ ref: `${at}/region`, label: label(`${prefix}${name} region`), style: "code" } satisfies ViewItem]),
     ]
   })
 
@@ -212,34 +223,81 @@ const approval = (intent: AwsIntent): ReadonlyArray<ViewSection> => {
 
 const isWidth = (width: string): width is AwsGrantWidth => AwsGrantWidthSchema.literals.some((w) => w === width)
 
+/** Signed grant sentence for AWS Bedrock scopes: names operation, model, region and account verbatim (Q1). */
+export const bedrockGrantSentence = (intent: AwsIntent, scope: AwsGrantScope): string => {
+  const m = effectiveMatchers(scope)
+  const opText = m.operationMatch === "anyAction" ? `any ${scope.action} op` : `${scope.operation} (${scope.action})`
+  const modelName = intent.actions.find((a) => a.mode === "ask")?.targets.model?.name ?? scope.targets.model?.name
+  const guardrailName = scope.targets.guardrail?.name
+  const targetText =
+    m.modelMatch === "any"
+      ? "any model"
+      : m.modelMatch === "baseModel"
+        ? `${scope.baseModel ?? ""} (any region prefix)`
+        : modelName !== undefined
+          ? modelName
+          : guardrailName !== undefined
+            ? `guardrail ${guardrailName}`
+            : "no target"
+  const bucketText =
+    scope.action === "bedrock.async_invoke" && scope.targets.bucket?.name !== undefined
+      ? scope.keyPrefix !== undefined
+        ? ` to s3://${scope.targets.bucket.name}/${scope.keyPrefix}`
+        : scope.targets.key?.name !== undefined
+          ? ` to s3://${scope.targets.bucket.name}/${scope.targets.key.name}`
+          : ` to bucket ${scope.targets.bucket.name}`
+      : ""
+  const regionName =
+    scope.targets.model?.region ??
+    scope.targets.guardrail?.region ??
+    scope.targets.bucket?.region ??
+    intent.request.signing?.region ??
+    ""
+  const regionText = m.regionMatch === "any" ? "in any region" : `in ${regionName}`
+  return `${opText} on ${targetText}${bucketText} ${regionText} of account ${scope.account}`
+}
+
 /**
- * One grant choice. `exact` keeps this operation on these targets; the
- * `keyPrefix` choice covers keys the person never saw, so its label and view
- * name the bucket, the prefix and the owner account, tone `warning` (§6).
+ * One grant choice. `exact` keeps this operation on these targets; widened
+ * widths (`keyPrefix` and composable Bedrock widths) carry tone `warning` and
+ * state every widened axis verbatim in their label (§6, Q1).
  */
-const grant = (_intent: AwsIntent, width: string, scope: AwsGrantScope): GrantPresentation => {
+const grant = (intent: AwsIntent, width: string, scope: AwsGrantScope): GrantPresentation => {
   const prefix = scope.keyPrefix
+  const m = effectiveMatchers(scope)
+  const isBedrock = isBedrockComposableAction(scope.action)
   const shown: { readonly label: string; readonly tone: Tone } =
-    width === "exact"
-      ? { label: "This operation on these targets only", tone: "info" }
-      : width === "keyPrefix" && prefix !== undefined
+    width === "keyPrefix" && prefix !== undefined
+      ? {
+          label: label(`Any key under s3://${scope.targets.bucket?.name ?? ""}/${prefix} in bucket owner account ${scope.account}`),
+          tone: "warning",
+        }
+      : isBedrock && isWidth(width)
         ? {
-            label: label(`Any key under s3://${scope.targets.bucket?.name ?? ""}/${prefix} in bucket owner account ${scope.account}`),
-            tone: "warning",
+            label: label(bedrockGrantSentence(intent, scope)),
+            tone: width === "exact" ? "info" : "warning",
           }
-        : { label: label(isWidth(width) ? width : `Width ${width}`), tone: "danger" }
+        : width === "exact"
+          ? { label: "This operation on these targets only", tone: "info" }
+          : { label: label(isWidth(width) ? width : `Width ${width}`), tone: "danger" }
   return {
     label: shown.label,
     tone: shown.tone,
     items: [
       { ref: "/action", label: "Action", style: "code" },
       { ref: "/operation", label: "SDK operation", style: "code" },
+      ...(scope.operationMatch === undefined ? [] : [{ ref: "/operationMatch", label: "Operation match", style: "code" } satisfies ViewItem]),
+      ...(scope.modelMatch === undefined ? [] : [{ ref: "/modelMatch", label: "Model match", style: "code" } satisfies ViewItem]),
+      ...(scope.baseModel === undefined ? [] : [{ ref: "/baseModel", label: "Base model", style: "code" } satisfies ViewItem]),
+      ...(scope.regionMatch === undefined ? [] : [{ ref: "/regionMatch", label: "Region match", style: "code" } satisfies ViewItem]),
       { ref: "/agentId", label: "Machine name", style: "code" },
       { ref: "/account", label: "Credential's account, which every bucket owner must be", style: "code" },
       { ref: "/width", label: "Width", style: "code" },
       ...(prefix === undefined ? [] : [{ ref: "/keyPrefix", label: "Any key under", style: "code" } satisfies ViewItem]),
       ...targetItems("/targets", scope.targets, ""),
-      ...(awsTargetKinds.some((k) => scope.targets[k] !== undefined) ? [] : [{ ref: "/targets", label: "Targets", style: "plain" } satisfies ViewItem]),
+      ...(awsTargetKinds.some((k) => scope.targets[k] !== undefined) || m.modelMatch === "any" || m.modelMatch === "baseModel"
+        ? []
+        : [{ ref: "/targets", label: "Targets", style: "plain" } satisfies ViewItem]),
       ...actionFactItems("/facts", scope.facts, "Each call: "),
       { ref: "/limit/minutes", label: "Minutes", style: "plain" },
       { ref: "/limit/uses", label: "Uses", style: "plain" },

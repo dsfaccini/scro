@@ -38,6 +38,7 @@ import { fold } from "../fold"
 import { actionPatternMatches, evaluateActionWorkWith, type Loophole, loopholesOf } from "../policy"
 import { boundText, renderBounds } from "../render-model"
 import { type AwsActionName, awsActionNames, awsActions, type AwsConditionKey, awsConditionKeys, isAwsHighImpact } from "./actions"
+import { bedrockBaseModel } from "./bedrock"
 import {
   type AwsFactsAction,
   awsFactsRules,
@@ -56,7 +57,7 @@ import {
 /** The work one diff may do: one unit per rule matched against a sample, one per pair of matching rules ranked. */
 export const maxAwsDiffWork = 250_000
 
-export type AwsDiffDimension = "agent" | "account" | "region" | "resource" | AwsConditionKey | "bucketOwner"
+export type AwsDiffDimension = "agent" | "account" | "region" | "resource" | AwsConditionKey | "baseModel" | "bucketOwner"
 
 export interface AwsModeChange {
   /** The action, or `write.other:{Operation}`. */
@@ -205,7 +206,7 @@ const accountCells = (patterns: ReadonlyArray<string>): ReadonlyArray<Cell> => {
 }
 
 type Dimension =
-  | { readonly kind: "scalar"; readonly name: "agent" | "account" | "region" | "resource" | AwsConditionKey; readonly cells: ReadonlyArray<Cell> }
+  | { readonly kind: "scalar"; readonly name: "agent" | "account" | "region" | "resource" | AwsConditionKey | "baseModel"; readonly cells: ReadonlyArray<Cell> }
   | { readonly kind: "owner"; readonly cells: ReadonlyArray<Cell> }
 
 const patternsOf = (rules: ReadonlyArray<AwsRule>, read: (rule: AwsRule) => string | undefined): ReadonlyArray<string> =>
@@ -252,6 +253,22 @@ const dimensions = (rules: ReadonlyArray<AwsRule>): ReadonlyArray<Dimension> | u
       : []
     if (!glob(key, (r) => r.when?.[key], [{ label: none, value: undefined }, { label: unknown, value: unknownName }, ...sets])) return undefined
   }
+  const baseModels = [...new Set(patternsOf(rules, (r) => r.when?.baseModel))]
+  if (baseModels.length > 0) {
+    let otherBase = "other.model-0"
+    let n = 0
+    while (baseModels.includes(otherBase)) otherBase = `other.model-${++n}`
+    dims.push({
+      kind: "scalar",
+      name: "baseModel",
+      cells: [
+        ...baseModels.map((p) => ({ label: p, value: p })),
+        { label: other, value: otherBase },
+        { label: none, value: undefined },
+        { label: unknown, value: unknownName },
+      ],
+    })
+  }
   if (rules.some((r) => r.mode === "allow" && namesBucket(r))) {
     dims.push({
       kind: "owner",
@@ -276,6 +293,9 @@ const sampleFacts = (dims: ReadonlyArray<Dimension>, cells: ReadonlyArray<Cell>)
   let bucketOwner: BucketOwner | undefined
   let bareResource: string | undefined
   let bareSecret: string | undefined
+  let baseModel: string | undefined
+  let hasBaseModelDim = false
+  let baseModelCell: Cell | undefined
   const names: Partial<Record<AwsConditionKey, string>> = {}
   const unknownNames: Array<AwsConditionKey> = []
   dims.forEach((dim, i) => {
@@ -286,12 +306,37 @@ const sampleFacts = (dims: ReadonlyArray<Dimension>, cells: ReadonlyArray<Cell>)
     else if (dim.name === "account") account = cell.value
     else if (dim.name === "region") region = cell.value
     else if (dim.name === "resource") [resource, bareResource] = [cell.value, cell.bare]
-    else if (cell.value === unknownName) unknownNames.push(dim.name)
+    else if (dim.name === "baseModel") {
+      hasBaseModelDim = true
+      baseModelCell = cell
+      if (cell.value !== undefined && cell.value !== unknownName) baseModel = cell.value
+    } else if (cell.value === unknownName) unknownNames.push(dim.name)
     else if (cell.value !== undefined) {
       names[dim.name] = cell.value
       if (dim.name === "secret") bareSecret = cell.bare
     }
   })
+  // Keep `model` and `baseModel` dimensions coherent when both are sampled.
+  if (hasBaseModelDim && baseModelCell !== undefined) {
+    const hasModelDim = dims.some((d) => d.kind === "scalar" && d.name === "model")
+    if (hasModelDim) {
+      if (unknownNames.includes("model")) {
+        if (baseModelCell.value !== unknownName) return undefined
+      } else if (names.model === undefined) {
+        if (baseModelCell.value !== undefined) return undefined
+      } else {
+        const derived = bedrockBaseModel(names.model)
+        if (baseModelCell.value === undefined) return undefined
+        if (baseModelCell.value === unknownName) {
+          if (derived !== undefined) return undefined
+        } else if (derived !== undefined && derived !== baseModelCell.value) {
+          return undefined
+        }
+      }
+    } else if (baseModelCell.value !== undefined && names.model === undefined) {
+      names.model = baseModelCell.value === unknownName ? "opaque-profile" : baseModelCell.value
+    }
+  }
   // A secret read from a full ARN has the name that ARN gives.
   const bareName = bareSecret ?? names.secret ?? (bareResource === undefined ? undefined : secretArnName(bareResource))
   const secretWithoutSuffix =
@@ -306,6 +351,7 @@ const sampleFacts = (dims: ReadonlyArray<Dimension>, cells: ReadonlyArray<Cell>)
       region,
       resource,
       names,
+      ...(baseModel === undefined ? {} : { baseModel }),
       unknownNames,
       bucketOwner: bucketOwner ?? (names.bucket === undefined ? "none" : "matches"),
       ...(secretWithoutSuffix === undefined ? {} : { secretWithoutSuffix }),
@@ -456,6 +502,7 @@ const dimensionWords: ReadonlyArray<readonly [AwsDiffDimension, string]> = [
   ["region", "region"],
   ["resource", "resource"],
   ...awsConditionKeys.map((k): readonly [AwsDiffDimension, string] => [k, k]),
+  ["baseModel", "baseModel"],
   ["bucketOwner", "bucket owner"],
 ]
 

@@ -53,16 +53,20 @@ const notPending = new ApiError({ status: 409, message: "This approval is no lon
 export const summaryOf = <T extends GateTypes>(gate: ServedGate<T, GateServices>, record: ApprovalRecordOf<T["intent"], T["grantScope"]>) =>
   Effect.map(
     ApprovalSignals.use((signals) => signals.held(record.id)),
-    (waiting): ApprovalSummary => ({
-      id: record.id,
-      gate: gate.module.id,
-      instanceId: record.instanceId,
-      displayHint: record.displayHint,
-      summary: gate.module.intentSummary(record.intent),
-      title: gate.pages.intentTitle(record.intent),
-      createdAt: record.state.createdAt,
-      waiting,
-    }),
+    (waiting): ApprovalSummary => {
+      const targetChips = gate.pages.targetChips?.(record.intent)
+      return {
+        id: record.id,
+        gate: gate.module.id,
+        instanceId: record.instanceId,
+        displayHint: record.displayHint,
+        summary: gate.module.intentSummary(record.intent),
+        ...(targetChips === undefined || targetChips.length === 0 ? {} : { targetChips }),
+        title: gate.pages.intentTitle(record.intent),
+        createdAt: record.state.createdAt,
+        waiting,
+      }
+    },
   )
 
 /** Every served gate's pending approvals, oldest first, each with its agent, as the queue lists them. */
@@ -300,6 +304,10 @@ const detailOf = <T extends GateTypes>(
       blockedUntil: Option.getOrNull(blockedUntil),
       intent: record.intentText,
       summary: gate.module.intentSummary(record.intent),
+      ...(() => {
+        const targetChips = gate.pages.targetChips?.(record.intent)
+        return targetChips === undefined || targetChips.length === 0 ? {} : { targetChips }
+      })(),
       view: gate.module.present.approval(record.intent),
       grantAction: offer?.action ?? null,
       grantCap: offer?.cap ?? null,

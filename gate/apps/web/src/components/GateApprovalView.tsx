@@ -210,6 +210,16 @@ export function GateApprovalDeciding({
             <ApprovalWords detail={detail} />
             <code translate="no">{revealInvisible(detail.summary)}</code>
           </h1>
+          {detail.targetChips !== undefined && detail.targetChips.length > 0 && (
+            <div className="entity-chips" aria-label="Verified targets">
+              {detail.targetChips.map((chip, i) => (
+                <span key={`${i}:${chip.tone}:${chip.label}`} className={`entity-chip ent ent-${chip.tone}`} translate="no">
+                  <span className="visually-hidden">{chip.label}: </span>
+                  {revealInvisible(chip.text)}
+                </span>
+              ))}
+            </div>
+          )}
           {!detail.waiting && (
             <p className="hold-state">Stopped waiting · approves one retry for 15 min.</p>
           )}

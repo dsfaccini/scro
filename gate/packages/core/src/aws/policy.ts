@@ -56,7 +56,7 @@
 import { Schema } from "effect"
 import { CredentialId } from "../credential"
 import { fold } from "../fold"
-import { GrantCap } from "../grant"
+import { capWithin, GrantCap } from "../grant"
 import { Mode } from "../mode"
 import { Glob, globMatches, globMatchesFolded, globRank } from "../pattern"
 import {
@@ -64,7 +64,6 @@ import {
   actionPatternSchema,
   type DecisionOf,
   evaluateWith,
-  grantCapForWith,
   grantCapsIssue,
   lockedRuleIssue,
   type Loophole,
@@ -77,6 +76,7 @@ import {
 } from "../policy"
 import { type IntentDocument, revealInvisible } from "../intent-schema"
 import { type AwsActionName, awsActionNames, awsActions, type AwsConditionKey, awsConditionKeys } from "./actions"
+import { bedrockBaseModel, bedrockCrisPrefixes, bedrockTargetBaseModel } from "./bedrock"
 import { type AwsClassification, type AwsClassifiedAction, type AwsTarget, type AwsTargetKind, bucketOwnerMatches } from "./classify"
 import { isAccountId, parseArn } from "./classify/arn"
 import { targetMembers } from "./classify/targets"
@@ -104,6 +104,15 @@ export const ArnPattern = Glob.check(
   Schema.isPattern(/^(?:\*|arn:.*)$/s, { message: "expected `*` or an ARN, optionally ending in `*`" }),
 )
 
+/** An exact Bedrock base foundation model id: no CRIS prefix, no ARN, no wildcard. */
+export const ExactBaseModel = Schema.String.check(
+  Schema.makeFilter((s: string) =>
+    bedrockBaseModel(s) === s && !bedrockCrisPrefixes.some((p) => s.startsWith(p))
+      ? undefined
+      : "expected an exact Bedrock base model id without a region prefix or wildcard",
+  ),
+)
+
 export const AwsConditions = Schema.Struct({
   agent: Schema.optionalKey(Glob),
   role: Schema.optionalKey(Glob),
@@ -115,6 +124,8 @@ export const AwsConditions = Schema.Struct({
   secret: Schema.optionalKey(Glob),
   parameter: Schema.optionalKey(Glob),
   model: Schema.optionalKey(Glob),
+  /** Exact match on verified `bedrockBaseModel(call.model)`; no wildcards. */
+  baseModel: Schema.optionalKey(ExactBaseModel),
   job: Schema.optionalKey(Glob),
   guardrail: Schema.optionalKey(Glob),
   document: Schema.optionalKey(Glob),
@@ -268,6 +279,8 @@ export interface AwsRuleFacts {
   readonly region: string | undefined
   readonly resource: string | undefined
   readonly names: Readonly<Partial<Record<AwsConditionKey, string>>>
+  /** Verified Bedrock base model id extracted from `targets.model` (absent for guardrail-only calls or opaque ARNs). */
+  readonly baseModel?: string
   /** Kinds the operation names that this action leaves unknown. */
   readonly unknownNames: ReadonlyArray<AwsConditionKey>
   readonly bucketOwner: BucketOwner
@@ -398,11 +411,13 @@ export const ruleFacts = (action: AwsCallAction): AwsRuleFacts => {
           ? present[0]?.arn
           : undefined
   const secretWithoutSuffix = secretWithoutSuffixOf(targets.secret, resource)
+  const baseModel = bedrockTargetBaseModel(targets.model)
   return {
     account: present.length === 0 ? call.credentialAccount : one(present.map((t) => targetAccount(t, call))),
     region: present.length === 0 ? call.region : one(present.map((t) => t.region)),
     resource,
     names,
+    ...(baseModel === undefined ? {} : { baseModel }),
     unknownNames,
     bucketOwner: bucketOwnerOf(action),
     ...(action.facts.bypassesGovernance === true ? { bypassesGovernance: true } : {}),
@@ -496,6 +511,17 @@ const matchReading = (rule: AwsRule, facts: AwsRuleFacts): RuleMatchOf<never> =>
     const pattern = when[key]
     if (pattern !== undefined && !conditionMatches(key, pattern, facts, rule.mode)) return noMatch
   }
+  if (when.baseModel !== undefined) {
+    if (facts.unknownNames.includes("model")) {
+      if (rule.mode === "allow") return noMatch
+    } else if (facts.names.model === undefined) {
+      return noMatch
+    } else if (facts.baseModel === undefined) {
+      if (rule.mode === "allow") return noMatch
+    } else if (facts.baseModel !== when.baseModel) {
+      return noMatch
+    }
+  }
   if (rule.mode === "allow" && facts.bypassesGovernance === true) return matchAtLeast("ask")
   return rule.mode === "allow" && facts.bucketOwner === "differs" && namesBucket(rule) ? matchAtLeast("ask") : match
 }
@@ -504,7 +530,12 @@ const matchReading = (rule: AwsRule, facts: AwsRuleFacts): RuleMatchOf<never> =>
 const conditionRanks = (rule: AwsRule): ReadonlyArray<number> => {
   const rank = (p: string | undefined) => (p === undefined ? -1 : globRank(p))
   const when: AwsConditions = rule.when ?? {}
-  return [rank(rule.region), rank(rule.resource), ...awsConditionKeys.map((key) => rank(when[key]))]
+  return [
+    rank(rule.region),
+    rank(rule.resource),
+    ...awsConditionKeys.map((key) => rank(when[key])),
+    when.baseModel === undefined ? -1 : Number.POSITIVE_INFINITY,
+  ]
 }
 
 const scopeRank = (rule: AwsRule): number => (rule.account === undefined ? -1 : globRank(rule.account))
@@ -552,8 +583,30 @@ export const evaluateAws = (
   request: { readonly agentId: string; readonly actions: ReadonlyArray<AwsCallAction> },
 ): AwsDecision => evaluateWith(awsPolicyRules, policy, request)
 
-/** The grant cap in force for an action: the built-in cap, tightened by the policy. */
-export const awsGrantCapFor = (policy: Pick<AwsPolicy, "grantCaps">, action: AwsActionName) => grantCapForWith(meta, policy, action)
+const minCap = (a: GrantCap, b: GrantCap): GrantCap =>
+  a === "none" || b === "none" ? "none" : { minutes: Math.min(a.minutes, b.minutes), uses: Math.min(a.uses, b.uses) }
+
+/**
+ * The grant cap in force for an action (and optional width): explicit
+ * `widthCaps` stay strictly honored (never silently raised above a width's
+ * built-in cap), and policy overrides can tighten any width further.
+ */
+export const awsGrantCapFor = (
+  policy: Pick<AwsPolicy, "grantCaps">,
+  action: AwsActionName,
+  width?: string,
+): GrantCap => {
+  const builtIn = meta(action)
+  if (builtIn.locked) return "none"
+  const widthCap = width === undefined ? undefined : builtIn.widthCaps?.[width]
+  const override = policy.grantCaps.find((o) => o.action === action)
+  if (override === undefined) return widthCap ?? builtIn.grantCap
+  if (override.cap === "none" || builtIn.grantCap === "none") return "none"
+  if (widthCap !== undefined && widthCap !== "none") {
+    return capWithin(override.cap, builtIn.grantCap) ? minCap(override.cap, widthCap) : widthCap
+  }
+  return override.cap
+}
 
 /** The policy before the first signed version: each unlocked action's default mode, on any scope (§6). */
 export const awsDefaultPolicy: AwsPolicy = {

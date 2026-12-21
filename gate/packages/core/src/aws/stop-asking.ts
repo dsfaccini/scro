@@ -21,13 +21,30 @@ import {
   type StopAskingMachineReach,
 } from "../stop-asking"
 import { awsConditionKeys } from "./actions"
+import { bedrockTargetBaseModel, isBedrockComposableAction } from "./bedrock"
 import { type AwsGrant, coveringAwsGrants } from "./grant"
 import { type AwsIntent, awsIntentCallAction } from "./intent"
 import { type AwsCallAction, type AwsConditions, awsOtherAction, AwsPolicy, awsPolicyRules, type AwsRule, evaluateAws, ruleFacts } from "./policy"
 import { awsAskedAction } from "./present"
 
-/** Where an AWS "from now on" rule reaches: the request's resource, or every resource of its account. */
-export type AwsStopAskingReach = "resource" | "account"
+/**
+ * Where an AWS "from now on" rule reaches:
+ * - Bedrock (`bedrock.invoke` with model, `bedrock.async_invoke`): composable
+ *   `(model × region)` reaches (`exact`, `exactAnyRegion`, `baseModel`,
+ *   `baseModelAnyRegion`, `anyModel`, `anyModelAnyRegion`), combined with
+ *   `machine` for all 12 honest Stop-asking drafts.
+ * - Other AWS actions (and guardrail-only `bedrock.invoke`): `resource`, then
+ *   `account` (labeled honestly by target/action — never `"whole account"`).
+ */
+export type AwsStopAskingReach =
+  | "resource"
+  | "account"
+  | "exact"
+  | "exactAnyRegion"
+  | "baseModel"
+  | "baseModelAnyRegion"
+  | "anyModel"
+  | "anyModelAnyRegion"
 
 export type AwsStopAskingDraft = RuleDraft<AwsPolicy, AwsRule, AwsStopAskingReach>
 
@@ -35,7 +52,50 @@ const isPolicy = Schema.is(AwsPolicy)
 
 const s3Arn = "arn:aws:s3:::"
 
-/** The "from now on" drafts for the intent's one asked action, the resource first, then the account. */
+const bedrockDraftCandidates = (
+  action: AwsCallAction,
+  account: string,
+  region: string | undefined,
+): ReadonlyArray<RuleDraftCandidate<AwsRule, AwsStopAskingReach>> => {
+  const modelName = action.targets.model?.name
+  const baseModel = bedrockTargetBaseModel(action.targets.model)
+  const bucket = action.action === "bedrock.async_invoke" ? action.targets.bucket?.name : undefined
+  const asyncWhen = bucket === undefined ? {} : { bucket }
+  const ruleFor = (
+    modelClause: { readonly model?: string; readonly baseModel?: string },
+    includeRegion: boolean,
+  ): AwsRule => {
+    const when: AwsConditions = { ...asyncWhen, ...modelClause }
+    const hasWhen = Object.keys(when).length > 0
+    return {
+      action: action.action,
+      account,
+      ...(includeRegion && region !== undefined ? { region } : {}),
+      ...(hasWhen ? { when } : {}),
+      mode: "allow",
+    }
+  }
+  const hasRegion = region !== undefined
+  const exactWhen = modelName !== undefined && !modelName.includes("*") ? { model: modelName } : {}
+  return [
+    ...(Object.keys(exactWhen).length === 0
+      ? []
+      : [
+          { reach: "exact" as const, rule: ruleFor(exactWhen, true), anyOf: [] },
+          ...(hasRegion ? [{ reach: "exactAnyRegion" as const, rule: ruleFor(exactWhen, false), anyOf: [] }] : []),
+        ]),
+    ...(baseModel === undefined
+      ? []
+      : [
+          { reach: "baseModel" as const, rule: ruleFor({ baseModel }, true), anyOf: [] },
+          ...(hasRegion ? [{ reach: "baseModelAnyRegion" as const, rule: ruleFor({ baseModel }, false), anyOf: [] }] : []),
+        ]),
+    { reach: "anyModel" as const, rule: ruleFor({}, true), anyOf: [] },
+    ...(hasRegion ? [{ reach: "anyModelAnyRegion" as const, rule: ruleFor({}, false), anyOf: [] }] : []),
+  ]
+}
+
+/** The "from now on" drafts for the intent's one asked action, narrowest first. */
 export const awsStopAskingDrafts = (
   policy: AwsPolicy,
   intent: AwsIntent,
@@ -46,6 +106,10 @@ export const awsStopAskingDrafts = (
   const facts = ruleFacts(action)
   const { account } = facts
   if (account === undefined || action.call.credentialAccount === undefined) return []
+  if (isBedrockComposableAction(action.action) && action.targets.model !== undefined) {
+    const candidates = bedrockDraftCandidates(action, account, facts.region)
+    return ruleDraftsWith(awsPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy, machine })
+  }
   const pattern = action.action === awsOtherAction ? `${awsOtherAction}:${action.operation ?? ""}` : action.action
   const { bucket, key } = facts.names
   const object = bucket !== undefined && key !== undefined && facts.resource?.startsWith(s3Arn) === true
@@ -77,15 +141,32 @@ export const awsStopAskingDrafts = (
   return ruleDraftsWith(awsPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy, machine })
 }
 
-const whenParts = (rule: AwsRule): ReadonlyArray<string> =>
-  awsConditionKeys.flatMap((k) => {
+const whenParts = (rule: AwsRule): ReadonlyArray<string> => [
+  ...awsConditionKeys.flatMap((k) => {
     const value = rule.when?.[k]
     return value === undefined ? [] : [`${k} ${value}`]
-  })
+  }),
+  ...(rule.when?.baseModel === undefined ? [] : [`baseModel ${rule.when.baseModel}`]),
+]
 
-/** What a draft's rule lets every agent do, after "may": `do object.read on any object in bucket logs of account 111122223333`. */
+const isBedrockRule = (rule: AwsRule): boolean => rule.action === "bedrock.invoke" || rule.action === "bedrock.async_invoke"
+
+/** What a draft's rule lets agents do, after "may": names concrete entities, never `"whole account"`. */
 export const awsRuleReach = (rule: AwsRule): string => {
   const account = rule.account ?? "*"
+  if (isBedrockRule(rule)) {
+    const modelText =
+      rule.when?.model !== undefined
+        ? rule.when.model
+        : rule.when?.baseModel !== undefined
+          ? `${rule.when.baseModel} (any region prefix)`
+          : rule.when?.guardrail !== undefined
+            ? `guardrail ${rule.when.guardrail}`
+            : "any model"
+    const bucketText = rule.when?.bucket !== undefined ? ` writing to bucket ${rule.when.bucket}` : ""
+    const regionText = rule.region !== undefined ? `in ${rule.region}` : "in any region"
+    return revealInvisible(`do ${rule.action} on ${modelText}${bucketText} ${regionText} of account ${account}`)
+  }
   const bucket = rule.when?.bucket
   const named = whenParts(rule)
   const where =
@@ -95,17 +176,26 @@ export const awsRuleReach = (rule: AwsRule): string => {
         : `${rule.resource}`
       : named.length > 0
         ? `${named.join(", ")} in account ${account}`
-        : `anything in account ${account}`
+        : `any target in account ${account}`
   return revealInvisible(`do ${rule.action} on ${where}`)
 }
 
-/** A rule's resource in two or three words, for its chip: `bucket logs`, `secret prod/db`. */
+/** A rule's scope in a short chip, naming widened axes honestly (zero `"whole account"` mislabel). */
 export const awsRuleChip = (rule: AwsRule): string => {
+  if (isBedrockRule(rule)) {
+    const regionSuffix = rule.region !== undefined ? ` in ${rule.region}` : ", any region"
+    const bucketSuffix = rule.when?.bucket !== undefined ? ` · bucket ${rule.when.bucket}` : ""
+    if (rule.when?.model !== undefined) return revealInvisible(`model ${rule.when.model}${regionSuffix}${bucketSuffix}`)
+    if (rule.when?.baseModel !== undefined) return revealInvisible(`${rule.when.baseModel} (base)${regionSuffix}${bucketSuffix}`)
+    if (rule.when?.guardrail !== undefined) return revealInvisible(`guardrail ${rule.when.guardrail}${regionSuffix}`)
+    return revealInvisible(`any model${regionSuffix}${bucketSuffix}`)
+  }
   const bucket = rule.when?.bucket
   if (bucket !== undefined && rule.resource === `${s3Arn}${bucket}/*`) return revealInvisible(`bucket ${bucket}`)
   if (rule.resource !== undefined) return revealInvisible(rule.resource.split(":").slice(5).join(":"))
   const named = whenParts(rule)
-  return revealInvisible(named.join(", "))
+  if (named.length > 0) return revealInvisible(named.join(", "))
+  return rule.region !== undefined ? revealInvisible(`any target in ${rule.region}`) : "any target"
 }
 
 /** The stored request's actions as the policy reads them; `undefined` when one names a service model the gate does not vendor. */
