@@ -248,18 +248,24 @@ const presets = [
 
 					<div class="grid-3 mt-28">
 						<article class="card card--elevated">
-							<span class="card-icon"><UiIcon name="shield-check" size={18} /></span>
-							<h3>Inspects live state before asking</h3>
+							<div class="card-head">
+								<h3>Inspects live state before asking</h3>
+								<span class="card-icon"><UiIcon name="shield-check" size={18} /></span>
+							</div>
 							<p>Reads the current bucket policy or pull request target so you approve what changes.</p>
 						</article>
 						<article class="card card--elevated">
-							<span class="card-icon"><UiIcon name="clock" size={18} /></span>
-							<h3>Grants and lasting rules</h3>
+							<div class="card-head">
+								<h3>Timed grants and lasting rules</h3>
+								<span class="card-icon"><UiIcon name="clock" size={18} /></span>
+							</div>
 							<p>Approve once, grant similar calls for 15 minutes to 24 hours, or use Stop asking to sign a lasting rule.</p>
 						</article>
 						<article class="card card--elevated">
-							<span class="card-icon"><UiIcon name="fingerprint-pattern" size={18} /></span>
-							<h3>Hardware passkey custody</h3>
+							<div class="card-head">
+								<h3>Hardware passkey custody</h3>
+								<span class="card-icon"><UiIcon name="fingerprint-pattern" size={18} /></span>
+							</div>
 							<p>Credentials rest as ciphertext; your passkey opens vault access and signs every policy change.</p>
 						</article>
 					</div>
@@ -430,8 +436,10 @@ const presets = [
 
 					<div class="grid-2 boundary-grid">
 						<article class="card boundary-card">
-							<span class="card-icon"><UiIcon name="server" size={18} /></span>
-							<h3>Separate server</h3>
+							<div class="card-head">
+								<h3>Separate server</h3>
+								<span class="card-icon"><UiIcon name="server" size={18} /></span>
+							</div>
 							<p>Runs on a VM agents cannot log into, never on the agent's own machine.</p>
 							<div class="boundary-stage boundary-isolation" data-ui aria-label="Host isolation diagram: agent host reaches scro VM only through HTTPS_PROXY, with SSH blocked">
 								<div class="boundary-zone">
@@ -470,8 +478,10 @@ const presets = [
 						</article>
 
 						<article class="card boundary-card">
-							<span class="card-icon"><UiIcon name="clock" size={18} /></span>
-							<h3>Timed grants &amp; approval reach</h3>
+							<div class="card-head">
+								<h3>Timed grants &amp; approval reach</h3>
+								<span class="card-icon"><UiIcon name="clock" size={18} /></span>
+							</div>
 							<p>Pick how long an approval lasts and how wide it reaches — from once, to a timed grant, to a lasting rule.</p>
 							<div class="boundary-stage boundary-picker" data-ui aria-label="Approval duration and reach picker preview">
 								<div class="boundary-row">
@@ -503,8 +513,10 @@ const presets = [
 						</article>
 
 						<article class="card boundary-card">
-							<span class="card-icon"><UiIcon name="shield-check" size={18} /></span>
-							<h3>No silent bypasses</h3>
+							<div class="card-head">
+								<h3>No silent bypasses</h3>
+								<span class="card-icon"><UiIcon name="shield-check" size={18} /></span>
+							</div>
 							<p>scro doctor flags SSH remotes and raw tokens that would route around the proxy.</p>
 							<div class="boundary-stage boundary-term" data-ui aria-label="scro doctor output preview">
 								<div class="boundary-term-bar">
@@ -522,8 +534,10 @@ const presets = [
 						</article>
 
 						<article class="card boundary-card">
-							<span class="card-icon"><UiIcon name="lock" size={18} /></span>
-							<h3>Apache 2.0 with zero telemetry</h3>
+							<div class="card-head">
+								<h3>Apache 2.0 with zero telemetry</h3>
+								<span class="card-icon"><UiIcon name="lock" size={18} /></span>
+							</div>
 							<p>Full source on GitHub. Sends no telemetry.</p>
 							<dl class="boundary-stage boundary-manifest" data-ui aria-label="License, source, and telemetry details">
 								<div class="boundary-row boundary-row--wide">
