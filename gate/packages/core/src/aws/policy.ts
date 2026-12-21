@@ -75,6 +75,7 @@ import {
   specificityWith,
 } from "../policy"
 import { type IntentDocument, revealInvisible } from "../intent-schema"
+import { defaultAwsPayloadVisibility, PayloadVisibility } from "../llm-payload"
 import { type AwsActionName, awsActionNames, awsActions, type AwsConditionKey, awsConditionKeys } from "./actions"
 import { bedrockBaseModel, bedrockCrisPrefixes, bedrockTargetBaseModel } from "./bedrock"
 import { type AwsClassification, type AwsClassifiedAction, type AwsTarget, type AwsTargetKind, bucketOwnerMatches } from "./classify"
@@ -160,6 +161,8 @@ export const AwsPolicy = Schema.Struct({
   grantCaps: Schema.Array(AwsGrantCapOverride),
   /** The account of each credential. Absent: the policy maps none. */
   credentials: Schema.optionalKey(Schema.Array(CredentialAccount)),
+  /** How much LLM request payload text appears on approvals and in History. Absent: `"summary"`. */
+  payloadVisibility: Schema.optionalKey(PayloadVisibility),
 }).check(
   Schema.makeFilter((policy) => {
     const caps = grantCapsIssue(meta, policy.grantCaps)
@@ -607,6 +610,10 @@ export const awsGrantCapFor = (
   }
   return override.cap
 }
+
+/** The effective payload visibility for an AWS policy: absent defaults to `"summary"`. */
+export const awsPayloadVisibilityOf = (policy: Pick<AwsPolicy, "payloadVisibility">): PayloadVisibility =>
+  policy.payloadVisibility ?? defaultAwsPayloadVisibility
 
 /** The policy before the first signed version: each unlocked action's default mode, on any scope (§6). */
 export const awsDefaultPolicy: AwsPolicy = {

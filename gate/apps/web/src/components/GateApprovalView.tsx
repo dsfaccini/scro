@@ -1,4 +1,20 @@
-import { formatInstanceScope, IntentFact, type Json, parseSignedText, renderBounds, resolvePointer, revealInvisible, truncatedKey, type ViewItem } from "@scro/core"
+import {
+  formatInstanceScope,
+  IntentFact,
+  type Json,
+  parseSignedText,
+  policyRedactedContext,
+  policyRedactedKey,
+  renderBounds,
+  resolvePointer,
+  revealInvisible,
+  truncatedContext,
+  truncatedKey,
+  unshownLimit,
+  unshownNameLength,
+  unshownProblem,
+  type ViewItem,
+} from "@scro/core"
 import { Option, Result, Schema } from "effect"
 import type { ApprovalDetail } from "../lib/approval-api"
 import { type ApprovalPick, pickOnce } from "../ui-flows/approval"
@@ -8,7 +24,7 @@ import { AgentBlockNotice, DisplayHint, InstanceBlockNotice } from "./AgentBlock
 import { ApprovalDecision, type DenyChoice } from "./ApprovalDecision"
 import { ApprovalWords, askContextLine } from "./ApprovalView"
 import { CredentialIdLink } from "./CredentialLink"
-import { AgentWaitIndicator, FirstTime, IntentChanges, SameAddressNotice, UnshownNotice } from "./IntentView"
+import { AgentWaitIndicator, FirstTime, IntentChanges, PayloadCaveatNotices, SameAddressNotice, UnshownNotice } from "./IntentView"
 import { Ago, Badge, Card, ErrorBanner, Fact, FactList, Hint } from "./ui"
 
 export const AGENT_SECTION_HINT =
@@ -68,6 +84,76 @@ function formatAgentPayload(rawText: string, markedTruncated: boolean): AgentPay
   return { meta, truncated, preview, expanded }
 }
 
+const llmFactAliases: Readonly<Record<string, string>> = {
+  "llm:system": "system",
+  "llm:latest-user": "messages",
+  "llm:tools": "tools",
+}
+
+const isLlmFact = (key: string | undefined): boolean => key !== undefined && key.startsWith("llm:")
+
+const splitCsv = (value: string): ReadonlyArray<string> =>
+  value
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+
+interface SummaryCaveat {
+  readonly text: string
+  readonly warn: boolean
+  readonly fitsInSummary: boolean
+}
+
+/**
+ * Builds the collapsible `"What the request carries"` `<summary>` caveat
+ * from signed `request:policy-redacted` and `request:truncated` facts.
+ * Never reduces an unbounded caveat to a bare count: returns
+ * `fitsInSummary: false` when names exceed shared bounds so Gate keeps the
+ * caveats outside the collapse.
+ */
+function buildSummaryCaveat(facts: ReadonlyArray<IntentFact>): SummaryCaveat | null {
+  if (unshownProblem(facts) !== undefined) {
+    return { text: "⚠ Request payload caveats exceed summary bounds", warn: true, fitsInSummary: false }
+  }
+  const policyFact = facts.find((f) => f.key === policyRedactedKey)
+  const truncatedFact = facts.find((f) => f.key === truncatedKey)
+  const [policyLine] = policyRedactedContext(facts)
+  const [truncatedLine] = truncatedContext(facts)
+  if (policyFact === undefined && truncatedFact === undefined) return null
+
+  const parts: Array<string> = []
+  let warn = false
+  const allNames: Array<string> = []
+
+  if (policyFact !== undefined && policyLine !== undefined) {
+    const names = splitCsv(policyFact.value)
+    allNames.push(...names)
+    if (policyLine.tone === "info") {
+      parts.push("redacted by policy")
+    } else {
+      warn = true
+      const turnMatch = /^messages \((\d+) earlier turns?\)$/.exec(policyFact.value)
+      if (turnMatch !== null) {
+        parts.push(`Earlier turns withheld (${turnMatch[1]})`)
+      } else {
+        parts.push(`Withheld: ${revealInvisible(policyFact.value)}`)
+      }
+    }
+  }
+  if (truncatedFact !== undefined && truncatedLine !== undefined) {
+    warn = true
+    const names = splitCsv(truncatedFact.value)
+    allNames.push(...names)
+    parts.push(`truncated: ${revealInvisible(truncatedFact.value)}`)
+  }
+  const text = parts.join(" · ")
+  const fitsInSummary =
+    allNames.length <= unshownLimit &&
+    allNames.every((n) => [...n].length <= unshownNameLength) &&
+    text.length <= 240
+  return { text, warn, fitsInSummary }
+}
+
 /** One presenter item over the intent, in the style the gate names. */
 function ItemValue({
   item,
@@ -75,12 +161,14 @@ function ItemValue({
   vaultUrl = null,
   inAgentSection = false,
   truncatedNames,
+  factKey,
 }: {
   readonly item: ViewItem
   readonly value: Json
   readonly vaultUrl?: string | null
   readonly inAgentSection?: boolean
   readonly truncatedNames?: ReadonlySet<string>
+  readonly factKey?: string | undefined
 }) {
   if (item.ref === "/credential/id" && typeof value === "string") {
     return <CredentialIdLink id={value} vaultUrl={vaultUrl} />
@@ -92,7 +180,10 @@ function ItemValue({
       return <pre>{revealInvisible(valueText(value))}</pre>
     case "agent": {
       const raw = valueText(value)
-      const collapsed = formatAgentPayload(raw, truncatedNames?.has(item.label) ?? false)
+      const alias = factKey === undefined ? undefined : llmFactAliases[factKey]
+      const isTruncated = (truncatedNames?.has(item.label) ?? false) || (alias !== undefined && (truncatedNames?.has(alias) ?? false))
+      const proseLlm = isLlmFact(factKey) && !raw.trim().startsWith("{") && !raw.trim().startsWith("[")
+      const collapsed = formatAgentPayload(raw, isTruncated)
       if (collapsed !== null) {
         const disclosure = (
           <details className="agent-payload">
@@ -101,9 +192,13 @@ function ItemValue({
                 <span>{collapsed.meta}</span>
                 {collapsed.truncated && <span className="agent-payload-tag">truncated</span>}
               </span>
-              <code className="agent-payload-preview">{collapsed.preview}</code>
+              <span className={proseLlm ? "agent-payload-preview llm-prose-preview" : "agent-payload-preview"}>
+                {collapsed.preview}
+              </span>
             </summary>
-            <pre className="agent-payload-pre" tabIndex={0}>{collapsed.expanded}</pre>
+            <pre className={proseLlm ? "agent-payload-pre llm-prose-pre" : "agent-payload-pre"} tabIndex={0}>
+              {collapsed.expanded}
+            </pre>
           </details>
         )
         return inAgentSection ? (
@@ -114,6 +209,9 @@ function ItemValue({
             {disclosure}
           </div>
         )
+      }
+      if (proseLlm) {
+        return <span className="llm-prose-inline">{revealInvisible(raw)}</span>
       }
       return inAgentSection ? (
         <span className="agent-section-value">{revealInvisible(raw)}</span>
@@ -170,12 +268,11 @@ export function GateApprovalDeciding({
   const instanceBlockedUntil = detail.instanceBlockedUntil ?? null
   const intent = parseSignedText(detail.intent, renderBounds.change.approval)
   const intentFacts = Result.isSuccess(intent) ? Option.getOrElse(factsOf(resolvePointer(intent.success, "/facts")), () => []) : []
-  const truncatedNames = new Set(
-    (intentFacts.find((f) => f.key === truncatedKey)?.value ?? "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0),
-  )
+  const truncatedNames = new Set(splitCsv(intentFacts.find((f) => f.key === truncatedKey)?.value ?? ""))
+  const factKeyByRef = new Map<string, string>(intentFacts.map((f, idx) => [`/facts/${idx}/value`, f.key]))
+  const hasPayloadSection = detail.view.some((s) => s.title === "What the request carries")
+  const summaryCaveat = Result.isSuccess(intent) ? buildSummaryCaveat(intentFacts) : null
+  const caveatsInsidePayload = hasPayloadSection && (summaryCaveat === null || summaryCaveat.fitsInSummary)
   return (
     <div className="approval approval-pending">
       <div className="approval-summary stack">
@@ -224,7 +321,9 @@ export function GateApprovalDeciding({
             <p className="hold-state">Stopped waiting · approves one retry for 15 min.</p>
           )}
         </header>
-        {Result.isSuccess(intent) && <UnshownNotice facts={intentFacts} />}
+        {Result.isSuccess(intent) && (
+          <UnshownNotice facts={intentFacts} includePayloadCaveats={!caveatsInsidePayload} />
+        )}
         <SameAddressNotice match={detail.sameAddressAsAgent} desktop={desktop} />
         {blockedUntil !== null && (
           <AgentBlockNotice agentId={detail.agentId} until={blockedUntil} busy={busy || opening} onLift={() => onLiftBlock(blockedUntil)} />
@@ -266,11 +365,14 @@ export function GateApprovalDeciding({
         ) : (
           detail.view.flatMap((section, i) => {
             const resolved = section.items.flatMap((item) => {
+              const fk = factKeyByRef.get(item.ref)
+              if (i === 0 && (fk === truncatedKey || fk === policyRedactedKey)) return []
               const value = resolvePointer(intent.success, item.ref)
-              return value === undefined ? [] : [{ item, value }]
+              return value === undefined ? [] : [{ item, value, factKey: fk }]
             })
             if (resolved.length === 0) return []
             const allAgent = resolved.length > 0 && resolved.every(({ item }) => item.style === "agent")
+            const isPayloadSection = section.title === "What the request carries"
             // Do not repeat the first section title already shown in the page heading.
             const title = i === 0 && section.title === detail.view[0]?.title ? undefined : revealInvisible(section.title)
             const agentHint = allAgent ? (
@@ -283,6 +385,47 @@ export function GateApprovalDeciding({
                 {AGENT_SECTION_HINT}
               </Hint>
             ) : undefined
+            if (isPayloadSection) {
+              const summaryLabel = title ?? "What the request carries"
+              return [
+                <Card key={`${i}:${section.title}`} className="payload-disclosure-card">
+                  <details className="payload-section-details">
+                    <summary className="payload-section-summary">
+                      <span className="payload-section-summary-top">
+                        <span className="payload-section-title">{summaryLabel}</span>
+                        <span className="payload-section-count">
+                          {resolved.length} {resolved.length === 1 ? "item" : "items"}
+                        </span>
+                      </span>
+                      {summaryCaveat !== null && summaryCaveat.fitsInSummary && (
+                        <span className={summaryCaveat.warn ? "payload-summary-caveat is-warn" : "payload-summary-caveat is-calm"}>
+                          {summaryCaveat.warn ? "⚠ " : ""}
+                          {summaryCaveat.text}
+                        </span>
+                      )}
+                    </summary>
+                    <div className={allAgent ? "payload-section-body agent-section-card" : "payload-section-body"}>
+                      {allAgent && <div className="agent-section-head">{agentHint}</div>}
+                      {caveatsInsidePayload && <PayloadCaveatNotices facts={intentFacts} />}
+                      <FactList>
+                        {resolved.map(({ item, value, factKey }) => (
+                          <Fact key={item.ref} label={revealInvisible(item.label)}>
+                            <ItemValue
+                              item={item}
+                              value={value}
+                              vaultUrl={detail.vaultUrl}
+                              inAgentSection={allAgent}
+                              truncatedNames={truncatedNames}
+                              factKey={factKey}
+                            />
+                          </Fact>
+                        ))}
+                      </FactList>
+                    </div>
+                  </details>
+                </Card>,
+              ]
+            }
             return [
               <Card
                 key={`${i}:${section.title}`}
@@ -292,7 +435,7 @@ export function GateApprovalDeciding({
               >
                 {allAgent && title === undefined && <div className="agent-section-head">{agentHint}</div>}
                 <FactList>
-                  {resolved.map(({ item, value }) => (
+                  {resolved.map(({ item, value, factKey }) => (
                     <Fact key={item.ref} label={revealInvisible(item.label)}>
                       <ItemValue
                         item={item}
@@ -300,6 +443,7 @@ export function GateApprovalDeciding({
                         vaultUrl={detail.vaultUrl}
                         inAgentSection={allAgent}
                         truncatedNames={truncatedNames}
+                        factKey={factKey}
                       />
                     </Fact>
                   ))}

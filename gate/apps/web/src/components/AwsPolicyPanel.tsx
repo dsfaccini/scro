@@ -1,5 +1,5 @@
-import { type Mode, revealInvisible } from "@scro/core"
-import { AwsPolicy, awsRuleText } from "@scro/core/aws"
+import { type Mode, type PayloadVisibility, revealInvisible } from "@scro/core"
+import { awsPayloadVisibilityOf, AwsPolicy, awsRuleText } from "@scro/core/aws"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Result, Schema } from "effect"
 import { type ReactNode, useCallback, useRef, useState } from "react"
@@ -51,6 +51,28 @@ const readDraft = (text: string): Result.Result<AwsPolicy, string> =>
     Result.try({ try: (): unknown => JSON.parse(text), catch: () => "The draft is not JSON." }),
     (json) => Result.mapError(Schema.decodeUnknownResult(AwsPolicy)(json), (error) => `Invalid policy: ${error.message}`),
   )
+
+const payloadVisibilityOptions: ReadonlyArray<{
+  readonly value: PayloadVisibility
+  readonly label: string
+  readonly description: string
+}> = [
+  {
+    value: "summary",
+    label: "Summary",
+    description: "Shows inference settings, tools, latest prompt, and system prompt (up to 1,024 chars).",
+  },
+  {
+    value: "redacted",
+    label: "Redacted",
+    description: "Shows metadata and tool names only — zero prompt text on approvals or in History.",
+  },
+  {
+    value: "full",
+    label: "Full",
+    description: "Shows all conversation turns and tool schemas (up to 4,096 chars per field).",
+  },
+]
 
 /**
  * The AWS gate's policy on the policy page (C74): its rules with their
@@ -136,6 +158,8 @@ export function AwsPolicyPanel({ gatePick, vaultUrl = null }: { readonly gatePic
     })
 
   const { policy } = inForce
+  const activeVisibility = awsPayloadVisibilityOf(policy)
+  const activeVisibilityMeta = payloadVisibilityOptions.find((o) => o.value === activeVisibility) ?? payloadVisibilityOptions[0]
   const viewing = step._tag === "Viewing" || step._tag === "Signed"
   const reviewing = step._tag === "Reviewing" || step._tag === "HandedOff" ? step : null
   const signed =
@@ -209,6 +233,36 @@ export function AwsPolicyPanel({ gatePick, vaultUrl = null }: { readonly gatePic
                 ))}
               </ul>
             )}
+          </Card>
+          <Card className="visibility-card">
+            <div className="card-head-row">
+              <div className="card-title">
+                <h2>Approval payload visibility</h2>
+                <Hint label="About approval payload visibility">
+                  Controls how much LLM request payload text appears on approvals and in History. Reducing visibility requires confirming that approvers see less before signing.
+                </Hint>
+              </div>
+              <span className="muted small">Person-only</span>
+            </div>
+            <div className="seg-group" role="group" aria-label="Approval payload visibility">
+              {payloadVisibilityOptions.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  className="seg-btn visibility-seg-btn"
+                  aria-pressed={activeVisibility === option.value}
+                  disabled={busy}
+                  onClick={() => {
+                    if (option.value === activeVisibility) return
+                    const nextPolicy: AwsPolicy = { ...policy, payloadVisibility: option.value }
+                    review(pretty(nextPolicy))
+                  }}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+            {activeVisibilityMeta !== undefined && <p className="muted small">{activeVisibilityMeta.description}</p>}
           </Card>
           {(!searching || filteredCredentials.length > 0) && (
             <Card title="Credential map" about="The account each AWS credential's key pair is in.">

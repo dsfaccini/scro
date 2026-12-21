@@ -122,6 +122,8 @@ export type AwsFinding =
   | { readonly kind: "bypasses-governance"; readonly where: string }
   /** An object write without `If-None-Match: *`, which replaces any object at the key. */
   | { readonly kind: "may-replace-object"; readonly bucket: string; readonly key: string; readonly where: string }
+  /** An LLM inference request declaring high-risk built-in or remote tools; categories only, never raw names or URLs. */
+  | { readonly kind: "llm-high-risk-tool"; readonly categories: ReadonlyArray<string>; readonly where: string }
 
 /** A secret member the request carries: where, and its byte length, never its value. */
 export interface SecretMemberLength {

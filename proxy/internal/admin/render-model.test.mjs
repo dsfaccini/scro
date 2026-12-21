@@ -392,3 +392,11 @@ test("vault app.js shares the exact plain-English untrusted section hint with Ga
   );
   assert.match(appSource, /"⚠ Request payload"/);
 });
+
+test("vault app.js surfaces policy-redacted and truncated caveats above the passkey tap (Option V1)", () => {
+  const appSource = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  assert.match(appSource, /const isPolicyRedactedLine = \(c\) => \/\^Earlier turns withheld\\b\|\^Withheld by policy\\b\/\.test\(c\.label\);/);
+  assert.match(appSource, /const isTruncatedLine = \(c\) => \/\^Truncated \\\(first \[\\d,\]\+ chars shown\\\)\/\.test\(c\.label\);/);
+  assert.match(appSource, /isPolicyRedactedLine\(c\)\)/);
+  assert.match(appSource, /role: "alert"/);
+});

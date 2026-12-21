@@ -638,6 +638,11 @@ can reach:
 5. **Overlapping credentials (shared Choice 4 in `docs/design/cloudflare.md`
    §16.4):** allow two credentials to map to the same project in policy so
    different machine tokens can hold different service accounts on one
+   project.
+
+## Payload visibility default (`GcpPolicy`)
+
+`GcpPolicy` accepts optional person-only `payloadVisibility` (`"summary" | "redacted" | "full"`), excluded from `GcpPolicyEdit` and preserved verbatim by `applyGcpEdits`. When absent, GCP defaults to `"redacted"` (`defaultGcpPayloadVisibility`), preserving zero prompt-text persistence on approvals and in History until a person explicitly signs a policy change (`C-llm-payload-visibility`).
    project, and fail closed (`403`) at authorize time when ≥2 offered
    candidates on one token match the target, naming both ids and pointing to
    `scro key names` / `--env` (4A, recommended) vs strict 1-to-1 project

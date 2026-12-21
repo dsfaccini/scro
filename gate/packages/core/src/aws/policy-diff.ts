@@ -38,12 +38,14 @@ import { fold } from "../fold"
 import { actionPatternMatches, evaluateActionWorkWith, type Loophole, loopholesOf } from "../policy"
 import { boundText, renderBounds } from "../render-model"
 import { type AwsActionName, awsActionNames, awsActions, type AwsConditionKey, awsConditionKeys, isAwsHighImpact } from "./actions"
+import { type PayloadVisibility, payloadVisibilityLoosens } from "../llm-payload"
 import { bedrockBaseModel } from "./bedrock"
 import {
   type AwsFactsAction,
   awsFactsRules,
   awsGrantCapFor,
   awsOtherAction,
+  awsPayloadVisibilityOf,
   awsPolicyRules,
   type AwsPolicy,
   type AwsRule,
@@ -86,12 +88,20 @@ export interface AwsCredentialChange {
   readonly loosens: boolean
 }
 
+export interface AwsPayloadVisibilityChange {
+  readonly before: PayloadVisibility
+  readonly after: PayloadVisibility
+  /** Reducing visibility (`full -> summary`, `full -> redacted`, `summary -> redacted`) loosens because approvers inspect less. */
+  readonly loosens: boolean
+}
+
 export interface AwsPolicyDiff {
   readonly modes: ReadonlyArray<AwsModeChange>
   /** The mode comparison ran past `maxAwsDiffWork`: `modes` is empty and the change counts as loosening. */
   readonly tooLargeToCompare: boolean
   readonly grantCaps: ReadonlyArray<AwsGrantCapChange>
   readonly credentials: ReadonlyArray<AwsCredentialChange>
+  readonly payloadVisibility?: AwsPayloadVisibilityChange
 }
 
 const strictness: Record<Mode, number> = { allow: 0, ask: 1, deny: 2 }
@@ -481,19 +491,30 @@ export const diffAwsCredentials = (before: AwsPolicy, after: AwsPolicy): Readonl
   })
 }
 
+/** Whether the effective payload visibility changes; reducing visibility loosens. */
+export const diffAwsPayloadVisibility = (before: AwsPolicy, after: AwsPolicy): AwsPayloadVisibilityChange | undefined => {
+  const b = awsPayloadVisibilityOf(before)
+  const a = awsPayloadVisibilityOf(after)
+  return b === a ? undefined : { before: b, after: a, loosens: payloadVisibilityLoosens(b, a) }
+}
+
 export const awsPolicyDiff = (before: AwsPolicy, after: AwsPolicy, work: number = maxAwsDiffWork): AwsPolicyDiff => {
   const modes = diffAwsModes(before, after, work)
+  const payloadVisibility = diffAwsPayloadVisibility(before, after)
   return {
     modes: modes ?? [],
     tooLargeToCompare: modes === undefined,
     grantCaps: diffAwsGrantCaps(before, after),
     credentials: diffAwsCredentials(before, after),
+    ...(payloadVisibility === undefined ? {} : { payloadVisibility }),
   }
 }
 
 /** Whether any change gives agents more; a diff too large to compare does. */
 export const awsDiffLoosens = (diff: AwsPolicyDiff): boolean =>
-  diff.tooLargeToCompare || [...diff.modes, ...diff.grantCaps, ...diff.credentials].some((c) => c.loosens)
+  diff.tooLargeToCompare ||
+  diff.payloadVisibility?.loosens === true ||
+  [...diff.modes, ...diff.grantCaps, ...diff.credentials].some((c) => c.loosens)
 
 /** The dimensions in the order a change names them, with their words. */
 const dimensionWords: ReadonlyArray<readonly [AwsDiffDimension, string]> = [
@@ -533,6 +554,17 @@ export const awsChangeLines = (
       loosens: c.loosens,
       loopholes: [],
     })),
+    ...(diff.payloadVisibility === undefined
+      ? []
+      : [
+          {
+            text: diff.payloadVisibility.loosens
+              ? `Approval payload visibility: ${diff.payloadVisibility.before} → ${diff.payloadVisibility.after} — approvers will see less request payload text on approvals and in History`
+              : `Approval payload visibility: ${diff.payloadVisibility.before} → ${diff.payloadVisibility.after} — prompt text previews will appear on approvals and in History`,
+            loosens: diff.payloadVisibility.loosens,
+            loopholes: [],
+          },
+        ]),
   ].toSorted((a, b) => Number(b.loosens) - Number(a.loosens))
 
 /** The rules `next` has that `baseline` lacks: added, or changed. */

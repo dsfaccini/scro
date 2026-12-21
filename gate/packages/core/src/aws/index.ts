@@ -72,6 +72,7 @@ export {
   awsFactsRules,
   awsGrantCapFor,
   awsOtherAction,
+  awsPayloadVisibilityOf,
   AwsPolicy,
   awsPolicyRules,
   type AwsLookedUp,
@@ -102,6 +103,7 @@ export {
   type AwsGrantCapChange,
   type AwsModeChange,
   awsModeChangeText,
+  type AwsPayloadVisibilityChange,
   awsPolicyChange,
   awsPolicyDiff,
   type AwsPolicyDiff,
@@ -109,6 +111,7 @@ export {
   diffAwsCredentials,
   diffAwsGrantCaps,
   diffAwsModes,
+  diffAwsPayloadVisibility,
   maxAwsDiffWork,
 } from "./policy-diff"
 export {

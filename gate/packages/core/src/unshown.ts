@@ -20,6 +20,13 @@ export const unshownKey = "request:unshown"
  */
 export const truncatedKey = "request:truncated"
 /**
+ * Fields intentionally withheld by the policy's `payloadVisibility` mode
+ * (such as earlier conversation turns omitted in `summary` mode, or prompt
+ * text omitted in `redacted` mode). Shares `unshownLimit` / `unshownNameLength`
+ * with `request:unshown` and `request:truncated`.
+ */
+export const policyRedactedKey = "request:policy-redacted"
+/**
  * The fact that stands in for the list when the vault page cannot name every
  * unshown or truncated member; its value says why. The gate denies such a
  * request (`unshownProblem`), so no approval holds it.
@@ -33,7 +40,11 @@ const formatCount = (n: number): string => String(n).replace(/\B(?=(\d{3})+(?!\d
 export const truncatedLabel = (maxChars: number): string => `Truncated (first ${formatCount(maxChars)} chars shown)`
 
 const formatMemberNames = (names: ReadonlyArray<string>): string =>
-  names.map((name) => (/^(?:\d+\. )?[\w.[\]-]+$/u.test(name) ? name : quoteSuppliedText(name))).join(", ")
+  names
+    .map((name) =>
+      /^(?:\d+\. )?[\w.[\]-]+$/u.test(name) || /^messages \(\d+ earlier turns?\)$/u.test(name) ? name : quoteSuppliedText(name),
+    )
+    .join(", ")
 /**
  * The most unshown members an approval names. On a 390 px phone the vault
  * page fits about 43 characters on a line of a long code row, so 16 names of
@@ -129,25 +140,63 @@ export const truncatedFact = (truncated: ReadonlyArray<string>, maxChars: number
     : [{ key: unshownOverflowKey, label, value: problem, code: false }]
 }
 
+/** Label for a `request:policy-redacted` fact reflecting the visibility mode. */
+export const policyRedactedLabel = (mode: "summary" | "redacted", hasEarlierTurns: boolean): string =>
+  mode === "redacted"
+    ? "Withheld by policy (redacted)"
+    : hasEarlierTurns
+      ? "Earlier turns withheld (summary)"
+      : "Withheld by policy (summary)"
+
 /**
- * Combined facts for omitted (`unshown`) and partially shown (`truncated`)
- * fields, enforcing the shared `unshownLimit` and `unshownNameLength` bounds
- * across both lists together so vault screen bounds stay unchanged.
+ * The fact naming fields withheld by `payloadVisibility`. Uses warning tone
+ * context in default `summary` mode and calm Gate context in explicit
+ * `redacted` mode.
+ */
+export const policyRedactedFact = (
+  policyRedacted: ReadonlyArray<string>,
+  mode: "summary" | "redacted" = "summary",
+): ReadonlyArray<IntentFact> => {
+  if (policyRedacted.length === 0) return []
+  const problem = overflowProblem(policyRedacted, "fields the approval does not show in full")
+  if (problem !== undefined) return [{ key: unshownOverflowKey, label, value: problem, code: false }]
+  const hasEarlierTurns = policyRedacted.some((entry) => /^messages \(\d+ earlier turns?\)$/u.test(entry))
+  return [
+    {
+      key: policyRedactedKey,
+      label: policyRedactedLabel(mode, hasEarlierTurns),
+      value: formatMemberNames(policyRedacted),
+      code: true,
+    },
+  ]
+}
+
+/**
+ * Combined facts for omitted (`unshown`), partially shown (`truncated`), and
+ * policy-withheld (`policyRedacted`) fields, enforcing the shared
+ * `unshownLimit` and `unshownNameLength` bounds across all three lists together.
  */
 export const truncatedAndUnshownFacts = (
   unshown: Unshown,
   truncated: ReadonlyArray<string>,
   maxChars: number,
+  policyRedacted: ReadonlyArray<string> = [],
+  visibility: "summary" | "redacted" | "full" = "summary",
 ): ReadonlyArray<IntentFact> => {
-  if (truncated.length === 0) return unshownFact(unshown)
+  if (truncated.length === 0 && policyRedacted.length === 0) return unshownFact(unshown)
   const unshownNames = unshown === wholeBody ? [] : unshown
-  const combined = [...unshownNames, ...truncated]
+  const combined = [...unshownNames, ...truncated, ...policyRedacted]
   const problem = overflowProblem(combined, "fields the approval does not show in full")
   if (problem !== undefined) return [{ key: unshownOverflowKey, label, value: problem, code: false }]
-  return [...unshownFact(unshown), ...truncatedFact(truncated, maxChars)]
+  const mode: "summary" | "redacted" = visibility === "redacted" ? "redacted" : "summary"
+  return [
+    ...unshownFact(unshown),
+    ...policyRedactedFact(policyRedacted, mode),
+    ...truncatedFact(truncated, maxChars),
+  ]
 }
 
-/** Why the vault page cannot show an approval of `facts`: it cannot name every unshown or truncated member. None when it can. */
+/** Why the vault page cannot show an approval of `facts`: it cannot name every unshown, truncated or policy-redacted member. None when it can. */
 export const unshownProblem = (facts: ReadonlyArray<IntentFact>): string | undefined =>
   facts.find((f) => f.key === unshownOverflowKey)?.value
 
@@ -156,6 +205,13 @@ export const unshownItem = (facts: ReadonlyArray<IntentFact>): ReadonlyArray<Vie
   const i = facts.findIndex((f) => f.key === unshownKey)
   const fact = facts[i]
   return fact === undefined ? [] : [{ label, ref: `/facts/${i}/value`, style: fact.code ? "code" : "plain" }]
+}
+
+/** The item for the policy-redacted fact, if `facts` holds it. */
+export const policyRedactedItem = (facts: ReadonlyArray<IntentFact>): ReadonlyArray<ViewItem> => {
+  const i = facts.findIndex((f) => f.key === policyRedactedKey)
+  const fact = facts[i]
+  return fact === undefined ? [] : [{ label: fact.label, ref: `/facts/${i}/value`, style: fact.code ? "code" : "plain" }]
 }
 
 /** The first section's item for the truncated fact, if `facts` holds it. */
@@ -170,6 +226,21 @@ export const unshownContext = (facts: ReadonlyArray<IntentFact>): ReadonlyArray<
   const fact = facts.find((f) => f.key === unshownKey)
   if (fact === undefined) return []
   return [contextLine(label, fact.code ? "Approving sends these fields unseen." : `Approving sends ${fact.value} unseen.`, "warning")]
+}
+
+/**
+ * The context line for the policy-redacted fact, if `facts` holds it.
+ * Default `summary` mode carries warning tone; explicit `redacted` mode
+ * carries info tone (still surfaced above the passkey tap on Vault).
+ */
+export const policyRedactedContext = (facts: ReadonlyArray<IntentFact>): ReadonlyArray<ContextLine> => {
+  const fact = facts.find((f) => f.key === policyRedactedKey)
+  if (fact === undefined) return []
+  const isRedactedMode = fact.label.includes("(redacted)")
+  const text = isRedactedMode
+    ? `${fact.value} not shown by policy — review before signing.`
+    : `${fact.value} not shown — review before signing.`
+  return [contextLine(fact.label, text.slice(0, 500), isRedactedMode ? "info" : "warning")]
 }
 
 /** The warning line for the truncated fact, if `facts` holds it, carrying the bound from the fact's own label. */

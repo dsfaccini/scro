@@ -19,6 +19,7 @@ import { evaluateGcp, gcpDefaultPolicy, GcpPolicy, type GcpRule } from "./policy
 import { gcpAgentProposalIssue, gcpPolicyDiff } from "./policy-diff"
 import { gcpApprovalContext, gcpGrantOffer, gcpPresenter } from "./present"
 import { applyGcpEdits } from "./proposal"
+import { gcpPayloadVisibilityOf } from "./policy"
 
 const vertex = "https://us-central1-aiplatform.googleapis.com/v1/projects/p1/locations/us-central1"
 
@@ -256,4 +257,12 @@ describe("the intent and the approval view", () => {
       })
     }),
   )
+
+  it("defaults absent GcpPolicy payloadVisibility to redacted and preserves explicit values across edits", () => {
+    assert.strictEqual(gcpPayloadVisibilityOf(gcpDefaultPolicy), "redacted")
+    const explicit = { ...gcpDefaultPolicy, payloadVisibility: "summary" as const }
+    assert.strictEqual(gcpPayloadVisibilityOf(explicit), "summary")
+    const edited = Result.getOrThrow(applyGcpEdits(explicit, [{ _tag: "AddRule", rule: { action: "object.read", mode: "allow" } }]))
+    assert.strictEqual(edited.payloadVisibility, "summary")
+  })
 })
