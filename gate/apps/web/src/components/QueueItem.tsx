@@ -44,6 +44,20 @@ export function QueueItem({ approval, agentId }: { readonly approval: ApprovalSu
           </code>
         </span>
         <ListTitle title={approval.title} />
+        {approval.targetChips !== undefined && (() => {
+          const primary = approval.targetChips.filter((c) => c.tone !== "c")
+          if (primary.length === 0) return null
+          return (
+            <span className="entity-chips entity-chips-compact" aria-label="Verified targets">
+              {primary.map((chip, i) => (
+                <span key={`${i}:${chip.tone}:${chip.label}`} className={`entity-chip ent ent-${chip.tone}`} translate="no">
+                  <span className="visually-hidden">{chip.label}: </span>
+                  {revealInvisible(chip.text)}
+                </span>
+              ))}
+            </span>
+          )
+        })()}
         <span className="list-meta">
           {approval.gate !== "github" && (
             <>

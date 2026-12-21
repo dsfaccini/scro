@@ -24,7 +24,7 @@ export type AwsPolicyEdit = typeof AwsPolicyEdit.Type
 /** One example of each edit kind, for `GET /v1/agent/actions?gate=aws`; a test checks that each one decodes. */
 export const awsEditGuide: ReadonlyArray<GateEditGuideOf<AwsPolicyEdit>> = ruleEditGuide<AwsPolicyEdit>({
   gate: "aws",
-  scope: "account is a twelve-digit account id, aws or *; region takes an exact value, prefix* or *; resource is an ARN, optionally ending in *, or *",
+  scope: "account is a twelve-digit account id, aws or *; region takes an exact value, prefix* or *; resource is an ARN, optionally ending in *, or *; when.baseModel is an exact Bedrock base model id without a CRIS prefix or wildcard",
   addRule: { _tag: "AddRule", rule: { action: "object.read", resource: "arn:aws:s3:::web-assets/*", mode: "allow" } },
   removeRule: { _tag: "RemoveRule", rule: { action: "secret.read", account: "123456789012", mode: "ask" } },
   setGrantCap: { _tag: "SetGrantCap", override: { action: "object.read", cap: { minutes: 15, uses: 5 } } },

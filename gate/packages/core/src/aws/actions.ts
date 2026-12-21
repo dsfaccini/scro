@@ -71,8 +71,31 @@ export type AwsConditionKey = (typeof awsConditionKeys)[number]
 /** The AWS gate's action metadata: the generic `ActionMeta` over its condition keys. */
 export type AwsActionMeta = ActionMeta<AwsConditionKey>
 
+const min15_10: GrantLimit = { minutes: 15, uses: 10 }
 const hour20: GrantLimit = { minutes: 60, uses: 20 }
 const hour50: GrantLimit = { minutes: 60, uses: 50 }
+
+/** Explicit per-width grant caps for `bedrock.invoke` (all <= base `hour50`, strictly tighter when widened). */
+export const bedrockInvokeWidthCaps = {
+  exact: hour50,
+  exactAnyOp: hour50,
+  baseModel: hour50,
+  exactAnyRegion: hour20,
+  baseModelAnyRegion: hour20,
+  anyModel: hour20,
+  anyModelAnyRegion: min15_10,
+} as const satisfies Readonly<Record<string, GrantLimit>>
+
+/** Explicit per-width grant caps for `bedrock.async_invoke` (all <= base `hour20`, strictly tighter when widened). */
+export const bedrockAsyncInvokeWidthCaps = {
+  exact: hour20,
+  keyPrefix: hour20,
+  baseModel: hour20,
+  exactAnyRegion: min15_10,
+  baseModelAnyRegion: min15_10,
+  anyModel: min15_10,
+  anyModelAnyRegion: min15_10,
+} as const satisfies Readonly<Record<string, GrantLimit>>
 
 const meta = (description: string, defaultMode: Mode, grantCap: GrantCap = "none"): AwsActionMeta => ({
   description,
@@ -135,16 +158,22 @@ export const awsActions: Readonly<Record<AwsActionName, AwsActionMeta>> = {
     "Scope the rule to named parameters that hold no credential, and store a credential in the vault, so the agent uses it through scro.",
   ),
   "ssm.data_read": ask("Read SSM command output, a document, or the parameters a command or task runs with"),
-  "bedrock.invoke": allow(
-    "Run inference on a Bedrock model",
-    hour50,
-    "Synchronous Bedrock inference runs per request without modifying resources, so grants stay capped at 1 h and 50 uses.",
-  ),
-  "bedrock.async_invoke": ask(
-    "Start an asynchronous Bedrock invocation that writes to an S3 URI",
-    hour20,
-    "Async Bedrock invocations incur spend and write output to S3, so grants stay capped at 1 h and 20 uses.",
-  ),
+  "bedrock.invoke": {
+    ...allow(
+      "Run inference on a Bedrock model",
+      hour50,
+      "Synchronous Bedrock inference runs per request without modifying resources, so grants stay capped at 1 h and 50 uses (tighter when widened across models or regions).",
+    ),
+    widthCaps: bedrockInvokeWidthCaps,
+  },
+  "bedrock.async_invoke": {
+    ...ask(
+      "Start an asynchronous Bedrock invocation that writes to an S3 URI",
+      hour20,
+      "Async Bedrock invocations incur spend and write output to S3, so grants stay capped at 1 h and 20 uses (tighter when widened across models or regions).",
+    ),
+    widthCaps: bedrockAsyncInvokeWidthCaps,
+  },
   "bedrock.job_create": ask("Create a Bedrock customization, invocation, import, copy or evaluation job"),
   "bedrock.spend_commit": ask("Commit spend or terms: provisioned throughput, a model agreement, a marketplace endpoint, or a trusted access program's enrollment or application"),
   "bedrock.logging_write": ask("Change where Bedrock logs or keeps prompts and responses: logging, a model provider's data retention storage, or a project's data retention"),

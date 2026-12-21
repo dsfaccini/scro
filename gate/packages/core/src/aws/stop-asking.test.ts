@@ -141,8 +141,12 @@ describe("from now on on AWS", () => {
       assert.deepStrictEqual(
         bedrockDrafts.map((d) => [d.reach, d.rule]),
         [
-          ["resource", { action: "bedrock.async_invoke", account, region: "us-east-1", when: { bucket: "out-bucket", model: "amazon.nova-reel-v1:0" }, mode: "allow" }],
-          ["account", { action: "bedrock.async_invoke", account, mode: "allow" }],
+          ["exact", { action: "bedrock.async_invoke", account, region: "us-east-1", when: { bucket: "out-bucket", model: "amazon.nova-reel-v1:0" }, mode: "allow" }],
+          ["exactAnyRegion", { action: "bedrock.async_invoke", account, when: { bucket: "out-bucket", model: "amazon.nova-reel-v1:0" }, mode: "allow" }],
+          ["baseModel", { action: "bedrock.async_invoke", account, region: "us-east-1", when: { bucket: "out-bucket", baseModel: "amazon.nova-reel-v1:0" }, mode: "allow" }],
+          ["baseModelAnyRegion", { action: "bedrock.async_invoke", account, when: { bucket: "out-bucket", baseModel: "amazon.nova-reel-v1:0" }, mode: "allow" }],
+          ["anyModel", { action: "bedrock.async_invoke", account, region: "us-east-1", when: { bucket: "out-bucket" }, mode: "allow" }],
+          ["anyModelAnyRegion", { action: "bedrock.async_invoke", account, when: { bucket: "out-bucket" }, mode: "allow" }],
         ],
       )
       const [bedrockNarrow] = bedrockDrafts

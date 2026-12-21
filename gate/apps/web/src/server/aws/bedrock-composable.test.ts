@@ -1,0 +1,165 @@
+/**
+ * Server-side HTTP route checks for AWS Bedrock composable scopes (`#69` Part 2a):
+ * - `POST /api/approvals/choose` enforces explicit per-width `widthCaps` with 409 (no silent clamping).
+ * - `POST /api/approvals/stop-asking` drafts all 12 `(model x region x machine)` Bedrock combinations cleanly
+ *   with zero `"whole account"` mislabel.
+ * - `awsApprovalPages.options` omits `Model` axis for guardrail-only `ApplyGuardrail`.
+ */
+import { assert, beforeEach, describe, it } from "@effect/vitest"
+import { AuthorizeRequest, authorizeRequestBody, sha256 } from "@scro/core"
+import {
+  awsCallActions,
+  awsCredentialChoice,
+  type AwsPolicy,
+  buildAwsIntent,
+  callAccount,
+  classifyAwsCall,
+  evaluateAws,
+  gatherAwsIntent,
+} from "@scro/core/aws"
+import { Effect, Result, Schema } from "effect"
+import { Hex } from "effect/encoding"
+import { call as testCall } from "../../../../../packages/core/src/aws/read/test-call"
+import { awsAccount, awsPolicy, testAws, testAwsGate, withAwsGate } from "../../../test/aws-gate"
+import { newAuthenticator, pendingApprovals, setUp, signDraft, TestBrowser, TestWorld, worldLayer } from "../../../test/harness"
+import { buildBedrockDofState } from "../../lib/approval-dof"
+import { chooseRoute, stopAskingRoute } from "../approvals/handlers"
+import { handlerFor } from "../authorize/flow"
+import { createPolicyDraft } from "../policy/handlers"
+import { awsApprovalPages, awsTargetChips } from "./pages"
+
+const layer = () => worldLayer(new TestWorld(), undefined, withAwsGate)
+const flow = handlerFor(testAwsGate)
+const policy: AwsPolicy = {
+  ...awsPolicy,
+  rules: [...awsPolicy.rules, { action: "bedrock.invoke", account: awsAccount, mode: "ask" }],
+}
+
+const seedBedrockApproval = (id: string, model: string, guardrail?: string) =>
+  Effect.gen(function* () {
+    const raw =
+      guardrail !== undefined
+        ? testCall("bedrock-runtime", "POST", `https://bedrock-runtime.us-east-1.amazonaws.com/guardrail/${guardrail}/version/DRAFT/apply`, {
+            region: "us-east-1",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ source: "INPUT", content: [{ text: { text: "hello" } }] }),
+          })
+        : testCall("bedrock-runtime", "POST", `https://bedrock-runtime.us-east-1.amazonaws.com/model/${encodeURIComponent(model)}/converse`, {
+            region: "us-east-1",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ messages: [{ role: "user", content: [{ text: "hello" }] }] }),
+          })
+    const hash = yield* sha256(authorizeRequestBody(raw))
+    const call = Schema.decodeUnknownSync(AuthorizeRequest)({
+      ...raw,
+      request_id: `req_${id.padEnd(22, "0").slice(0, 22)}`,
+      gate: "aws",
+      agent_id: "laptop-claude",
+      agent_addr: "192.0.2.10",
+      credential_ids: ["aws-main"],
+      credential_stamps: { "aws-main": "5a".repeat(16) },
+      body_sha256: Hex.encode(hash),
+    })
+    const credAcc = callAccount(policy, call.credential_ids)
+    const classified = Result.getOrThrow(classifyAwsCall(call, credAcc === undefined ? {} : { credentialAccount: credAcc }))
+    const decision = evaluateAws(policy, { agentId: call.agent_id, actions: awsCallActions(classified, credAcc) })
+    const gathered = yield* gatherAwsIntent(call, decision, policy)
+    const choice = awsCredentialChoice(policy, call.credential_ids)
+    if (choice._tag === "Refused") return assert.fail(choice.message)
+    const intent = buildAwsIntent({ call, url: classified.url, decision, gathered, credential: choice.credential, bodyHmac: "0".repeat(64) })
+    const { outcome } = yield* flow.decide(call, new AbortController().signal)
+    const answer = yield* flow.answer(call, outcome)
+    if (answer.decision !== "deny") return assert.fail(`expected deny, got ${answer.decision}`)
+    assert.isTrue(answer.pending_approval, answer.body)
+    return { intent, call }
+  })
+
+describe("AWS Bedrock composable server routes (#69 Part 2a)", () => {
+  beforeEach(() => testAws.reset())
+
+  it.effect("enforces explicit widthCaps with 409 on /api/approvals/choose and drafts all 12 Stop-asking combinations", () =>
+    Effect.gen(function* () {
+      const browser = new TestBrowser()
+      const phone = newAuthenticator()
+      assert.strictEqual((yield* setUp(browser, phone)).status, 200)
+      const draft = yield* browser.post(createPolicyDraft, "/api/policy/drafts", {
+        gate: "aws",
+        base: null,
+        policy,
+        regions: { "aws-main": "us-east-1" },
+      })
+      assert.strictEqual((yield* signDraft(phone, draft, true)).status, 200)
+
+      const { intent } = yield* seedBedrockApproval("apr_bedrock_routes", "global.amazon.ergo-1.0")
+      const [approvalId] = yield* pendingApprovals(browser)
+      if (approvalId === undefined) return assert.fail("expected pending approval")
+      const chips = awsTargetChips({
+        ...intent,
+        agentText: [{ key: "agent:note", label: "Agent note", text: "evil-spoofed-model" }],
+      })
+      assert.deepStrictEqual(chips, [
+        { tone: "a", label: "Model", text: "global.amazon.ergo-1.0" },
+        { tone: "b", label: "Region", text: "us-east-1" },
+        { tone: "c", label: "Operation", text: "Converse" },
+      ])
+      const options = awsApprovalPages.options?.(policy, intent) ?? null
+      assert.isNotNull(options)
+      assert.strictEqual(options?.forAWhile?.widths.length, 7)
+
+      // Zero "whole account" mislabel in any Stop-asking chip or sentence.
+      for (const reach of options?.stopAsking?.reaches ?? []) {
+        assert.notInclude(reach.chip.toLowerCase(), "whole account")
+        assert.notInclude(reach.sentence.toLowerCase(), "whole account")
+      }
+
+      // Over-cap on widened widths returns 409 (no silent clamping!).
+      const overMin = yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId, chosen: { width: "anyModelAnyRegion", minutes: 60 } })
+      assert.strictEqual(overMin.status, 409, JSON.stringify(overMin))
+      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId, chosen: { width: "anyModelAnyRegion", minutes: 15, uses: 11 } })).status, 409)
+      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId, chosen: { width: "anyModel", minutes: 60, uses: 21 } })).status, 409)
+      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId, chosen: { width: "exactAnyRegion", minutes: 60, uses: 21 } })).status, 409)
+
+      // Within-cap succeeds.
+      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId, chosen: { width: "anyModelAnyRegion", minutes: 15, uses: 10 } })).status, 200)
+      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId, chosen: { width: "baseModel", minutes: 60, uses: 50 } })).status, 200)
+
+      // All 12 (model x region x machine) Stop-asking combinations draft cleanly via POST /api/approvals/stop-asking.
+      const reaches = ["exact", "exactAnyRegion", "baseModel", "baseModelAnyRegion", "anyModel", "anyModelAnyRegion"] as const
+      const machines = ["thisMachine", "everyMachine"] as const
+      let drafted = 0
+      for (const reach of reaches) {
+        for (const machine of machines) {
+          const reply = yield* browser.post(stopAskingRoute, "/api/approvals/stop-asking", { approvalId, reach, machine })
+          assert.strictEqual(reply.status, 200, `${reach} / ${machine}`)
+          drafted += 1
+        }
+      }
+      assert.strictEqual(drafted, 12)
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("omits Model switch for guardrail-only ApplyGuardrail approvals", () =>
+    Effect.gen(function* () {
+      const browser = new TestBrowser()
+      const phone = newAuthenticator()
+      assert.strictEqual((yield* setUp(browser, phone)).status, 200)
+      const draft = yield* browser.post(createPolicyDraft, "/api/policy/drafts", {
+        gate: "aws",
+        base: null,
+        policy,
+        regions: { "aws-main": "us-east-1" },
+      })
+      assert.strictEqual((yield* signDraft(phone, draft, true)).status, 200)
+      const { intent } = yield* seedBedrockApproval("apr_guardrail_only", "", "g-123")
+      const options = awsApprovalPages.options?.(policy, intent) ?? null
+      assert.isNotNull(options)
+      assert.deepStrictEqual(options?.forAWhile?.widths.map((w) => w.key), ["exact", "exactAnyOp", "exactAnyRegion"])
+      if (options !== null) {
+        const dof = buildBedrockDofState(options, "exact", false)
+        assert.isNotNull(dof)
+        assert.isFalse(dof?.hasModelAxis)
+        assert.deepStrictEqual(dof?.switches.map((s) => s.id), ["region"])
+      }
+    }).pipe(Effect.provide(layer())),
+  )
+})

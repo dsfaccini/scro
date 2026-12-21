@@ -154,7 +154,13 @@ describe("allow-by-default grant caps across all gates", () => {
         const offer = awsGrantOffer(tightened, intent)
         assert.isNotNull(offer, `${name} should offer timed grants`)
         assert.deepStrictEqual(offer?.cap, { minutes: 60, uses: 50 }, name)
-        assert.deepStrictEqual(offer?.choices.map((c) => c.width), ["exact"], name)
+        assert.deepStrictEqual(
+          offer?.choices.map((c) => c.width),
+          name === "bedrock-runtime Converse"
+            ? ["exact", "exactAnyOp", "exactAnyRegion", "baseModel", "baseModelAnyRegion", "anyModel", "anyModelAnyRegion"]
+            : ["exact"],
+          name,
+        )
 
         const options = awsApprovalPages.options?.(tightened, intent) ?? null
         assert.isNotNull(options?.forAWhile, `${name} approval options should include forAWhile (not forced to Once only)`)

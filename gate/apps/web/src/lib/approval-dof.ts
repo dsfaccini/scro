@@ -1,5 +1,5 @@
 import type { GrantLimit } from "@scro/core"
-import type { ApprovalOptions, ForAWhileWidth } from "./approval-api"
+import type { ApprovalOptions, ForAWhileWidth, StopAskingReach } from "./approval-api"
 
 /** One option in a Degrees of Freedom (DoF) segmented switch. */
 export interface DofOption {
@@ -10,6 +10,8 @@ export interface DofOption {
   readonly lockedReason?: string
   /** Target width key when selecting this option (undefined when locked). */
   readonly widthKey?: string
+  /** Optional Stop-asking reach key when switching axes in `From now on` mode. */
+  readonly reachKey?: string
   /** Optional "New" badge for recently added widths. */
   readonly badge?: string
 }
@@ -18,9 +20,244 @@ export interface DofOption {
 export interface DofSwitch {
   readonly id: string
   readonly label: string
-  /** Visual entity link tone: `a` = indigo (action/workflow), `b` = teal (target/PR/branch/prefix). */
-  readonly tone: "a" | "b"
+  /** Visual entity link tone: `a` = indigo, `b` = teal, `c` = violet. */
+  readonly tone: "a" | "b" | "c"
   readonly options: ReadonlyArray<DofOption>
+}
+
+/** Compact secondary chip-toggle row for Bedrock `Operation` / `Output key` (keeps <= 2 primary segmented switches on phone). */
+export interface BedrockSecondaryToggle {
+  readonly id: "operation" | "key"
+  readonly label: string
+  readonly lockedActiveLabel?: string
+  readonly options: ReadonlyArray<DofOption>
+}
+
+export interface BedrockAxisLabels {
+  readonly action: string
+  readonly exactOp: string
+  readonly modelName: string | undefined
+  readonly baseModelName: string | undefined
+  readonly regionName: string
+  readonly account: string
+  readonly bucketText: string
+  readonly guardrailName: string | undefined
+}
+
+export interface BedrockDofState {
+  readonly hasModelAxis: boolean
+  readonly hasBaseModel: boolean
+  readonly hasAnyModel: boolean
+  readonly hasAnyRegion: boolean
+  readonly hasAnyOp: boolean
+  readonly hasKeyPrefix: boolean
+  readonly model: "exact" | "baseModel" | "any"
+  readonly region: "exact" | "any"
+  readonly op: "exact" | "any"
+  readonly keyPrefix: boolean
+  readonly labels: BedrockAxisLabels
+  readonly switches: ReadonlyArray<DofSwitch>
+  readonly secondary: BedrockSecondaryToggle | null
+}
+
+/** Whether `widths` come from AWS Bedrock composable scopes (`bedrock.invoke`, `bedrock.async_invoke`). */
+export const isBedrockComposableWidths = (widths: ReadonlyArray<ForAWhileWidth>): boolean =>
+  widths.some(
+    (w) =>
+      w.key === "exactAnyOp" ||
+      w.key === "exactAnyRegion" ||
+      w.key === "baseModel" ||
+      w.key === "baseModelAnyRegion" ||
+      w.key === "anyModel" ||
+      w.key === "anyModelAnyRegion",
+  )
+
+const parseBedrockLabels = (widths: ReadonlyArray<ForAWhileWidth>): BedrockAxisLabels => {
+  const exact = widths.find((w) => w.key === "exact")
+  const base = widths.find((w) => w.key === "baseModel" || w.key === "baseModelAnyRegion")
+  const exactReach = exact?.reach ?? ""
+  const match =
+    /^run\s+([^\s(]+)\s+\((bedrock\.(?:invoke|async_invoke))\)\s+on\s+(guardrail\s+)?(.+?)(?:\s+to\s+s3:\/\/([^/]+)\/(\S+))?\s+in\s+(\S+)\s+of\s+account\s+(\d{12})$/.exec(
+      exactReach,
+    )
+  const baseMatch = base === undefined ? null : /\bon\s+([^\s]+)\s+\(any region prefix\)/.exec(base.reach)
+  const exactOp = match?.[1] ?? "op"
+  const action = match?.[2] ?? (widths.some((w) => w.key === "keyPrefix") ? "bedrock.async_invoke" : "bedrock.invoke")
+  const isGuardrail = match?.[3] !== undefined
+  const targetName = match?.[4]
+  const bucket = match?.[5]
+  const key = match?.[6]
+  return {
+    action,
+    exactOp,
+    modelName: isGuardrail ? undefined : targetName,
+    baseModelName: baseMatch?.[1],
+    regionName: match?.[7] ?? "This region",
+    account: match?.[8] ?? "",
+    bucketText: bucket !== undefined ? (key !== undefined ? `s3://${bucket}/${key}` : `bucket ${bucket}`) : "",
+    guardrailName: isGuardrail ? targetName : undefined,
+  }
+}
+
+export const bedrockAxesOfKey = (
+  key: string,
+): { readonly model: "exact" | "baseModel" | "any"; readonly region: "exact" | "any"; readonly op: "exact" | "any"; readonly keyPrefix: boolean } => {
+  switch (key) {
+    case "keyPrefix":
+      return { model: "exact", region: "exact", op: "exact", keyPrefix: true }
+    case "exactAnyOp":
+      return { model: "exact", region: "exact", op: "any", keyPrefix: false }
+    case "exactAnyRegion":
+      return { model: "exact", region: "any", op: "any", keyPrefix: false }
+    case "baseModel":
+      return { model: "baseModel", region: "exact", op: "any", keyPrefix: false }
+    case "baseModelAnyRegion":
+      return { model: "baseModel", region: "any", op: "any", keyPrefix: false }
+    case "anyModel":
+      return { model: "any", region: "exact", op: "any", keyPrefix: false }
+    case "anyModelAnyRegion":
+      return { model: "any", region: "any", op: "any", keyPrefix: false }
+    default:
+      return { model: "exact", region: "exact", op: "exact", keyPrefix: false }
+  }
+}
+
+export const bedrockKeyForAxes = (
+  model: "exact" | "baseModel" | "any",
+  region: "exact" | "any",
+  op: "exact" | "any",
+  keyPrefix = false,
+): string => {
+  if (model === "any") return region === "any" ? "anyModelAnyRegion" : "anyModel"
+  if (model === "baseModel") return region === "any" ? "baseModelAnyRegion" : "baseModel"
+  if (region === "any") return "exactAnyRegion"
+  if (keyPrefix) return "keyPrefix"
+  return op === "any" ? "exactAnyOp" : "exact"
+}
+
+export const bedrockReachForAxes = (
+  model: "exact" | "baseModel" | "any",
+  region: "exact" | "any",
+): StopAskingReach["reach"] => {
+  if (model === "any") return region === "any" ? "anyModelAnyRegion" : "anyModel"
+  if (model === "baseModel") return region === "any" ? "baseModelAnyRegion" : "baseModel"
+  return region === "any" ? "exactAnyRegion" : "exact"
+}
+
+/**
+ * Builds Pattern A composable controls for AWS Bedrock (`<= 2` primary
+ * segmented switches: `Model` and `Region`, plus compact secondary chip-toggle
+ * for `Operation` or `Output key`). Omits `Model` completely on guardrail-only
+ * `bedrock.invoke` calls, and flips `Operation` to locked `"Any <action> op"`
+ * whenever Model/Region widens or `From now on` is active (Q1).
+ */
+export const buildBedrockDofState = (
+  options: ApprovalOptions,
+  activeKey: string,
+  isPolicy: boolean,
+): BedrockDofState | null => {
+  const { forAWhile, stopAsking } = options
+  if (forAWhile === null || !isBedrockComposableWidths(forAWhile.widths)) return null
+  const widths = forAWhile.widths
+  const byWidth = new Map(widths.map((w) => [w.key, w]))
+  const byReach = new Map((stopAsking?.reaches ?? []).map((r) => [r.reach, r]))
+  const hasBaseModel = byWidth.has("baseModel") || byWidth.has("baseModelAnyRegion") || byReach.has("baseModel") || byReach.has("baseModelAnyRegion")
+  const hasAnyModel = byWidth.has("anyModel") || byWidth.has("anyModelAnyRegion") || byReach.has("anyModel") || byReach.has("anyModelAnyRegion")
+  const hasModelAxis = hasBaseModel || hasAnyModel
+  // Guardrail-only `bedrock.invoke` falls back to standard Stop-asking chips when `From now on` is active.
+  if (isPolicy && !hasModelAxis && !byReach.has("exact") && !byReach.has("exactAnyRegion")) return null
+  const hasAnyRegion = byWidth.has("exactAnyRegion") || byWidth.has("baseModelAnyRegion") || byWidth.has("anyModelAnyRegion") || byReach.has("exactAnyRegion")
+  const hasAnyOp = byWidth.has("exactAnyOp")
+  const hasKeyPrefix = byWidth.has("keyPrefix")
+  const labels = parseBedrockLabels(widths)
+  const parsed = bedrockAxesOfKey(activeKey)
+  const model: "exact" | "baseModel" | "any" =
+    !hasModelAxis ? "exact" : parsed.model === "baseModel" && !hasBaseModel ? "exact" : parsed.model === "any" && !hasAnyModel ? "exact" : parsed.model
+  const region: "exact" | "any" = parsed.region === "any" && hasAnyRegion ? "any" : "exact"
+  const opLocked = isPolicy || model !== "exact" || region !== "exact"
+  const op: "exact" | "any" = opLocked ? "any" : parsed.op
+
+  const linkFor = (nextModel: "exact" | "baseModel" | "any", nextRegion: "exact" | "any"): { readonly widthKey?: string; readonly reachKey?: string; readonly lockedReason?: string } => {
+    const reachKey = bedrockReachForAxes(nextModel, nextRegion)
+    const widthKey = bedrockKeyForAxes(nextModel, nextRegion, opLocked ? "any" : parsed.op, !opLocked && parsed.keyPrefix)
+    if (isPolicy) {
+      return byReach.has(reachKey)
+        ? { reachKey }
+        : { lockedReason: "Your policy in force keeps this scope asking." }
+    }
+    const target = byWidth.has(widthKey) ? widthKey : bedrockKeyForAxes(nextModel, nextRegion, "exact", false)
+    return byWidth.has(target) ? { widthKey: target } : { lockedReason: "This scope is not offered by the policy in force." }
+  }
+
+  const switches: Array<DofSwitch> = []
+  if (hasModelAxis) {
+    const modelOptions: Array<DofOption> = [
+      { id: "model-exact", label: labels.modelName ?? "This profile", active: model === "exact", ...linkFor("exact", region) },
+      ...(hasBaseModel
+        ? [{ id: "model-base", label: labels.baseModelName ?? "Base model", active: model === "baseModel", ...linkFor("baseModel", region) }]
+        : []),
+      ...(hasAnyModel ? [{ id: "model-any", label: "Any model", active: model === "any", ...linkFor("any", region) }] : []),
+    ]
+    switches.push({ id: "model", label: "Model", tone: "a", options: modelOptions })
+  }
+  if (hasAnyRegion) {
+    switches.push({
+      id: "region",
+      label: "Region",
+      tone: "b",
+      options: [
+        { id: "region-exact", label: labels.regionName, active: region === "exact", ...linkFor(model, "exact") },
+        { id: "region-any", label: "Any region", active: region === "any", ...linkFor(model, "any") },
+      ],
+    })
+  }
+
+  const secondary: BedrockSecondaryToggle | null = hasAnyOp
+    ? {
+        id: "operation",
+        label: "Operation",
+        ...(opLocked
+          ? {
+              lockedActiveLabel: `Any ${labels.action} op`,
+              options: [],
+            }
+          : {
+              options: [
+                { id: "op-exact", label: labels.exactOp, active: op === "exact", widthKey: "exact" },
+                { id: "op-any", label: `Any ${labels.action} op`, active: op === "any", widthKey: "exactAnyOp" },
+              ],
+            }),
+      }
+    : hasKeyPrefix
+      ? {
+          id: "key",
+          label: "Output key",
+          ...(isPolicy || model !== "exact" || region !== "exact"
+            ? { lockedActiveLabel: isPolicy ? "Bucket-wide in policy" : "This key only", options: [] }
+            : {
+                options: [
+                  { id: "key-exact", label: "This key", active: !parsed.keyPrefix, widthKey: "exact" },
+                  { id: "key-prefix", label: "Same key prefix", active: parsed.keyPrefix, widthKey: "keyPrefix" },
+                ],
+              }),
+        }
+      : null
+
+  return {
+    hasModelAxis,
+    hasBaseModel,
+    hasAnyModel,
+    hasAnyRegion,
+    hasAnyOp,
+    hasKeyPrefix,
+    model,
+    region,
+    op,
+    keyPrefix: !opLocked && parsed.keyPrefix,
+    labels,
+    switches,
+    secondary,
+  }
 }
 
 /** The active width's effective cap (`minutes` + `uses`). */

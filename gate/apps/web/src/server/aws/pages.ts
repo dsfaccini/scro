@@ -20,6 +20,7 @@ import {
   awsEditsWithoutEffect,
   awsEditText,
   type AwsGateTypes,
+  awsGrantCapFor,
   awsGrantContains,
   awsGrantOffer,
   AwsGrantScope,
@@ -37,8 +38,11 @@ import {
   awsRuleReach,
   awsRuleWarnings,
   awsStopAskingDrafts,
+  bedrockGrantSentence,
   checkedAwsGrant,
+  effectiveMatchers,
   isAwsHighImpact,
+  isBedrockComposableAction,
   parseAwsIntent,
 } from "@scro/core/aws"
 import { Effect, Result, Schema } from "effect"
@@ -46,6 +50,7 @@ import { gateApprovalOptions } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
 import { awsRuleLoopholes } from "../../lib/policy-view"
+import type { EntityChip } from "../../lib/approval-api"
 import type { ApprovalPages, PolicyPages } from "../authorize/served-gate"
 import type { GateServices } from "../gate-registry"
 import { makeProposalStore } from "../policy/proposal-store"
@@ -69,10 +74,44 @@ export const awsStores = {
   proposals: makeProposalStore(awsGateId, { policy: policyJson, edits: editsJson }),
 }
 
-/** What an AWS grant covers in one line: `object.put (PutObject) in 111122223333: bucket … under logs/`. */
+/** What an AWS grant covers in one line. */
 export const awsGrantText = (scope: AwsGrantScope): string => {
+  if (isBedrockComposableAction(scope.action)) {
+    const m = effectiveMatchers(scope)
+    const opText = m.operationMatch === "anyAction" ? `any ${scope.action} op` : `${scope.operation} (${scope.action})`
+    const modelText =
+      m.modelMatch === "any"
+        ? "any model"
+        : m.modelMatch === "baseModel"
+          ? `${scope.baseModel ?? ""} (any region prefix)`
+          : scope.targets.model?.name !== undefined
+            ? scope.targets.model.name
+            : scope.targets.guardrail?.name !== undefined
+              ? `guardrail ${scope.targets.guardrail.name}`
+              : "no target"
+    const bucketText =
+      scope.action === "bedrock.async_invoke" && scope.targets.bucket?.name !== undefined
+        ? scope.keyPrefix !== undefined
+          ? ` to s3://${scope.targets.bucket.name}/${scope.keyPrefix}`
+          : scope.targets.key?.name !== undefined
+            ? ` to s3://${scope.targets.bucket.name}/${scope.targets.key.name}`
+            : ` to bucket ${scope.targets.bucket.name}`
+        : ""
+    const region = scope.targets.model?.region ?? scope.targets.guardrail?.region ?? scope.targets.bucket?.region
+    const regionText = m.regionMatch === "any" ? "in any region" : region !== undefined ? `in ${region}` : "in this region"
+    return `${opText} on ${modelText}${bucketText} ${regionText} of account ${scope.account}`
+  }
   const targets = Object.entries(scope.targets).flatMap(([kind, target]) =>
-    target === undefined ? [] : [`${kind} ${awsIntentTargetText(target)}`],
+    target === undefined || target.name === undefined || target.region === undefined
+      ? []
+      : [
+          `${kind} ${awsIntentTargetText({
+            name: target.name,
+            region: target.region,
+            ...(target.arn === undefined ? {} : { arn: target.arn }),
+            ...(target.account === undefined ? {} : { account: target.account }),
+          })}`,
+        ],
   )
   const under = scope.keyPrefix === undefined ? "" : `, any key under ${scope.keyPrefix}`
   return `${scope.action} (${scope.operation}) in ${scope.account}: ${targets.length === 0 ? "no target" : targets.join(", ")}${under}`
@@ -80,11 +119,40 @@ export const awsGrantText = (scope: AwsGrantScope): string => {
 
 const isWidth = Schema.is(AwsGrantWidth)
 
-/** A width's chip and what its grant lets the agent do, after "may". */
-const widthWords = (agentId: string, action: AwsCallAction, width: string) => {
+const awsWidthChip = (width: AwsGrantWidth): string => {
+  switch (width) {
+    case "exact":
+      return "This target"
+    case "keyPrefix":
+      return "Same key prefix"
+    case "exactAnyOp":
+      return "Any op"
+    case "exactAnyRegion":
+      return "Any region"
+    case "baseModel":
+      return "Base model"
+    case "baseModelAnyRegion":
+      return "Base model, any region"
+    case "anyModel":
+      return "Any model"
+    case "anyModelAnyRegion":
+      return "Any model, any region"
+  }
+}
+
+/** A width's chip, cap and what its grant lets the agent do, after "may". */
+const widthWords = (policy: AwsPolicy, intent: AwsIntent, action: AwsCallAction, width: string) => {
   if (!isWidth(width)) return undefined
-  const scope = awsGrantScopeOf({ agentId, action, width, limit: { minutes: 1, uses: 1 } })
-  return scope === undefined ? undefined : { chip: width === "keyPrefix" ? "Same key prefix" : "This target", reach: `do ${awsGrantText(scope)}` }
+  const scope = awsGrantScopeOf({ agentId: intent.agentId, action, width, limit: { minutes: 1, uses: 1 } })
+  if (scope === undefined) return undefined
+  const cap = awsGrantCapFor(policy, action.action, width)
+  const reach = isBedrockComposableAction(action.action) ? `run ${bedrockGrantSentence(intent, scope)}` : `do ${awsGrantText(scope)}`
+  return {
+    chip: awsWidthChip(width),
+    reach,
+    ...(cap === "none" ? {} : { cap }),
+    ...(width === "exact" ? {} : { tone: "warning" as const }),
+  }
 }
 
 /** The approval page's options: this request, until a time on the vault page's offer, or from now on (`gate-parity.md` G1, G2). */
@@ -95,11 +163,11 @@ const awsOptions = (policy: AwsPolicy, intent: AwsIntent) => {
     agentId: intent.agentId,
     offer: awsGrantOffer(policy, intent),
     capReason: awsActions[action.action].capReason,
-    width: (width) => widthWords(intent.agentId, action, width),
+    width: (width) => widthWords(policy, intent, action, width),
     preselected: undefined,
     drafts: awsStopAskingDrafts(policy, intent).map((draft) => ({
       reach: draft.reach,
-      chip: draft.reach === "account" ? "whole account" : awsRuleChip(draft.rule),
+      chip: awsRuleChip(draft.rule),
       may: awsRuleReach(draft.rule),
       anyOf: draft.anyOf,
       highImpact: awsAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
@@ -107,7 +175,30 @@ const awsOptions = (policy: AwsPolicy, intent: AwsIntent) => {
   })
 }
 
+/**
+ * Scro-verified structured target chips for AWS Bedrock approvals, matching
+ * Pattern A Scope axis colors (`a` = Model/Guardrail, `b` = Region,
+ * `c` = Operation). Never reads untrusted agent text or free-text fields (D29).
+ */
+export const awsTargetChips = (intent: AwsIntent): ReadonlyArray<EntityChip> => {
+  const action = awsAskedAction(intent)
+  if (action === undefined || !isBedrockComposableAction(action.action)) return []
+  const chips: Array<EntityChip> = []
+  if (action.targets.model !== undefined) {
+    chips.push({ tone: "a", label: "Model", text: action.targets.model.name })
+  } else if (action.targets.guardrail !== undefined) {
+    chips.push({ tone: "a", label: "Guardrail", text: action.targets.guardrail.name })
+  }
+  const region = action.targets.model?.region ?? action.targets.guardrail?.region ?? intent.request.signing?.region
+  if (region !== undefined && region !== "") {
+    chips.push({ tone: "b", label: "Region", text: region })
+  }
+  chips.push({ tone: "c", label: "Operation", text: intent.request.operation })
+  return chips
+}
+
 export const awsApprovalPages: ApprovalPages<AwsGateTypes, GateServices> = {
+  targetChips: awsTargetChips,
   parseIntent: parseAwsIntent,
   stateJson,
   grantScopeJson: Schema.fromJsonString(AwsGrantScope),

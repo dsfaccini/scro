@@ -72,12 +72,28 @@ describe("the grant caps and widths of section 6", () => {
     for (const [name] of table) assert.notStrictEqual(awsActions[name].defaultMode, "deny")
   })
 
-  it("offers exact for bedrock.invoke and read when tightened to ask, and keyPrefix for put/read/async_invoke only", () => {
-    assert.deepStrictEqual(offeredAwsGrantWidths(policy, first(captured("bedrock-runtime Converse"))), ["exact"])
+  it("offers composable widths for bedrock.invoke and bedrock.async_invoke, exact for read, and keyPrefix for put/read/async_invoke only", () => {
+    assert.deepStrictEqual(offeredAwsGrantWidths(policy, first(captured("bedrock-runtime Converse"))), [
+      "exact",
+      "exactAnyOp",
+      "exactAnyRegion",
+      "baseModel",
+      "baseModelAnyRegion",
+      "anyModel",
+      "anyModelAnyRegion",
+    ])
     assert.deepStrictEqual(offeredAwsGrantWidths(policy, first(captured("s3 ListBuckets"))), ["exact"])
     assert.deepStrictEqual(offeredAwsGrantWidths(policy, put("reports/2026/a.csv")), ["exact", "keyPrefix"])
     assert.deepStrictEqual(offeredAwsGrantWidths(policy, first(owned(atKey(captured("s3 GetObject"), "dir/x")))), ["exact", "keyPrefix"])
-    assert.deepStrictEqual(offeredAwsGrantWidths(policy, first(captured("bedrock-runtime StartAsyncInvoke"))), ["exact", "keyPrefix"])
+    assert.deepStrictEqual(offeredAwsGrantWidths(policy, first(captured("bedrock-runtime StartAsyncInvoke"))), [
+      "exact",
+      "keyPrefix",
+      "exactAnyRegion",
+      "baseModel",
+      "baseModelAnyRegion",
+      "anyModel",
+      "anyModelAnyRegion",
+    ])
     assert.deepStrictEqual(offeredAwsGrantWidths(policy, first(owned(atKey(captured("s3 DeleteObject"), "reports/a.csv")))), ["exact"])
     assert.deepStrictEqual(offeredAwsGrantWidths(policy, first(captured("secretsmanager GetSecretValue"))), ["exact"])
     assert.deepStrictEqual(offeredAwsGrantWidths(policy, first(captured("ssm GetParameter"))), ["exact"])

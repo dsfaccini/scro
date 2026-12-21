@@ -2,7 +2,16 @@
  * The AWS gate module's entry point, `@scro/core/aws` (`gate/docs/design/aws-gate.md`).
  */
 export type { AwsActionMeta, AwsActionName, AwsConditionKey } from "./actions"
-export { awsActionNames, awsActions, awsConditionKeys, awsHighImpactActions, isAwsHighImpact } from "./actions"
+export {
+  awsActionNames,
+  awsActions,
+  awsConditionKeys,
+  awsHighImpactActions,
+  bedrockAsyncInvokeWidthCaps,
+  bedrockInvokeWidthCaps,
+  isAwsHighImpact,
+} from "./actions"
+export { bedrockBaseModel, bedrockCrisPrefixes, bedrockTargetBaseModel, isBedrockComposableAction } from "./bedrock"
 export {
   type AwsActionFacts,
   type AwsClassification,
@@ -24,9 +33,14 @@ export { awsModels, botocoreVersion } from "./models.gen"
 export {
   AwsGrant,
   AwsGrantScope,
+  AwsGrantScopeTarget,
+  AwsGrantScopeTargets,
   AwsGrantTarget,
   AwsGrantTargets,
   AwsGrantWidth,
+  AwsModelMatch,
+  AwsOperationMatch,
+  AwsRegionMatch,
   awsGrantContains,
   awsGrantCovers,
   awsGrantScopeFor,
@@ -34,8 +48,10 @@ export {
   awsGrantWidthIssue,
   checkedAwsGrant,
   coveringAwsGrants,
+  effectiveMatchers,
   keyParent,
   offeredAwsGrantWidths,
+  widthMatchers,
 } from "./grant"
 export {
   AccountId,
@@ -68,6 +84,7 @@ export {
   callAccount,
   conditionMatches,
   CredentialAccount,
+  ExactBaseModel,
   evaluateAws,
   matchFacts,
   namesBucket,
@@ -134,6 +151,7 @@ export {
   awsNoGrantReason,
   awsPresenter,
   awsTargetLabels,
+  bedrockGrantSentence,
 } from "./present"
 export {
   type AccountRead,

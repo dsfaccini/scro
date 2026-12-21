@@ -18,7 +18,7 @@ export function CredentialIdLink({
   const label = <code>{revealInvisible(id)}</code>
   if (href === null) return label
   return (
-    <a href={href} target="_blank" rel="noopener noreferrer">
+    <a className="credential-link" href={href} target="_blank" rel="noopener noreferrer">
       {label}
     </a>
   )

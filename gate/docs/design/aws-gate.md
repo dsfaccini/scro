@@ -1011,13 +1011,29 @@ on, so approving lets one retry through (glossary: hold). The retry matches it b
   | Action | Widths | Cap |
   |---|---|---|
   | `object.put` | `exact`, `keyPrefix` | 60 minutes, 50 uses |
-  | `read`, `bedrock.invoke` | `exact` (when tightened to `ask`) | 60 minutes, 50 uses |
+  | `read` | `exact` (when tightened to `ask`) | 60 minutes, 50 uses |
+  | `bedrock.invoke` | `exact`, `exactAnyOp`, `baseModel` (`60 min / 50`); `exactAnyRegion`, `baseModelAnyRegion`, `anyModel` (`60 min / 20`); `anyModelAnyRegion` (`15 min / 10`) (guardrail-only ops omit `baseModel`/`anyModel`) | 60 minutes, 50 uses (per-width caps tighter when widened) |
   | `object.read` | `exact`, `keyPrefix` | 60 minutes, 20 uses |
-  | `bedrock.async_invoke` | `exact`, `keyPrefix` on its output URI, same model | 60 minutes, 20 uses |
+  | `bedrock.async_invoke` | `exact`, `keyPrefix`, `baseModel` (`60 min / 20`); `exactAnyRegion`, `baseModelAnyRegion`, `anyModel`, `anyModelAnyRegion` (`15 min / 10`), all under the S3 owner rule | 60 minutes, 20 uses (per-width caps tighter when widened) |
   | `object.delete`, `secret.read`, `parameter.read` | `exact` | 60 minutes, 20 uses |
   | every other AWS ask | none: each request needs its own approval | `none` |
 
   - `exact` is the same operation on the same targets, account and owner.
+  - Composable Bedrock widths (`bedrock.invoke`, `bedrock.async_invoke`)
+    normalize cross-region inference profile ids strictly through
+    `bedrockBaseModel()` (`gate/packages/core/src/aws/bedrock.ts`) using the
+    case-sensitive prefix allowlist `global.`, `us.`, `eu.`, `apac.`, `jp.`,
+    `au.`, `ca.`, and `us-gov.`. When `target.arn` is present, only anchored
+    `inference-profile/<prefix>.<id>` and `foundation-model/<id>` ARNs resolve;
+    opaque `application-inference-profile/*`, `custom-model/*`,
+    `provisioned-model/*`, `imported-model/*`, and `prompt-router/*` ARNs fail
+    closed. Absent matchers on `AwsGrantScope` default to `"exact"`. Widened
+    Bedrock widths auto-widen `operationMatch` to `"anyAction"`, disclose every
+    widened axis verbatim in the signed sentence and lock the UI Operation
+    control to match, and drop widened `model`/`region` leaves from
+    `targets.model`. Policy rules support exact `when.baseModel` matching with
+    no wildcards, and Stop-asking drafts name concrete model/region/account
+    entities without `"whole account"` mislabels.
   - `keyPrefix` is the same bucket and owner, and any key under the
     approved key's parent: the key through its last `/`. A key with no `/`
     gets `exact` only, so no width reaches a whole bucket. Deletes get no
