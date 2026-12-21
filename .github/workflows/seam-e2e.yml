@@ -61,6 +61,7 @@ on:
       - gate/apps/web/src/server/signin.ts
       - gate/deploy/run-local.sh
       - gate/e2e/**
+      - gate/scripts/headless-chromium.sh
       - gate/package.json
       - gate/bun.lock
       - gate/.node-version
@@ -137,9 +138,7 @@ on:
       - proxy/internal/jwttrust/**
       - proxy/internal/admin/intake.go
       - proxy/internal/admin/jwt_trust.go
-      - proxy/internal/admin/assets/vault.js
-      - proxy/internal/admin/assets/dotenv.js
-      - proxy/internal/admin/assets/render-model.js
+      - proxy/internal/admin/assets/**
       - proxy/internal/presets/aws.go
       - proxy/internal/presets/gcp.go
       - proxy/internal/presets/services.go
@@ -227,6 +226,9 @@ jobs:
       # cloudflare.test.ts, which installs them itself when run alone.
       - name: Install cf and Wrangler
         run: bun install --frozen-lockfile --cwd e2e/cloudflare-clients
+      # mcp-oauth.test.ts drives the vault offer page in headless Chromium.
+      - name: Install headless Chromium
+        run: scripts/headless-chromium.sh
       - run: bun run e2e
         env:
           SCRO_PROXY_DIR: ${{ github.workspace }}/proxy
