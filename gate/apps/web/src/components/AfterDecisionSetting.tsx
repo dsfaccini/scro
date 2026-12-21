@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { useRef, useState } from "react"
+import { useId, useRef, useState } from "react"
 import { Ok } from "../lib/api"
 import { AfterDecision } from "../lib/approval-api"
 import { errorMessage, postJson } from "../lib/client"
@@ -8,21 +8,31 @@ import { Field } from "./ui"
 const decode = Schema.decodeUnknownOption(AfterDecision)
 
 /**
- * The person's setting for where the app goes once they decide a request
+ * The person's settings for where the app goes once they decide a request
  * (C217), on the Settings page (C506). A pick shows at once and saves
  * for every device; a failed save puts the old pick back and says why.
  */
 export function AfterDecisionSetting({
   value,
+  skipApprovalDone,
   onChange,
+  onSkipChange,
 }: {
   readonly value: AfterDecision
+  readonly skipApprovalDone: boolean
   readonly onChange: (value: AfterDecision) => void
+  readonly onSkipChange: (value: boolean) => void
 }) {
   const [error, setError] = useState<string | null>(null)
   const [status, setStatus] = useState<"idle" | "saving" | "saved">("idle")
   const committed = useRef<AfterDecision>(value)
   const seq = useRef(0)
+
+  const [skipError, setSkipError] = useState<string | null>(null)
+  const [skipStatus, setSkipStatus] = useState<"idle" | "saving" | "saved">("idle")
+  const committedSkip = useRef<boolean>(skipApprovalDone)
+  const skipSeq = useRef(0)
+  const skipId = useId()
 
   const pick = (raw: string) => {
     const picked = decode(raw)
@@ -43,6 +53,26 @@ export function AfterDecisionSetting({
         onChange(committed.current)
         setStatus("idle")
         setError(errorMessage(cause))
+      },
+    )
+  }
+
+  const toggleSkip = (next: boolean) => {
+    const id = ++skipSeq.current
+    setSkipError(null)
+    setSkipStatus("saving")
+    onSkipChange(next)
+    postJson("/api/settings", { skipApprovalDone: next }, Ok).then(
+      () => {
+        if (skipSeq.current !== id) return
+        committedSkip.current = next
+        setSkipStatus("saved")
+      },
+      (cause: unknown) => {
+        if (skipSeq.current !== id) return
+        onSkipChange(committedSkip.current)
+        setSkipStatus("idle")
+        setSkipError(errorMessage(cause))
       },
     )
   }
@@ -75,6 +105,34 @@ export function AfterDecisionSetting({
           </select>
         )}
       </Field>
+
+      <div className="field">
+        <label className="check-setting" htmlFor={skipId}>
+          <input
+            id={skipId}
+            type="checkbox"
+            checked={skipApprovalDone}
+            disabled={skipStatus === "saving"}
+            aria-busy={skipStatus === "saving" || undefined}
+            onChange={(event) => toggleSkip(event.currentTarget.checked)}
+          />
+          <span>Skip the confirmation screen after approving</span>
+        </label>
+        {skipError !== null && (
+          <p className="field-error" role="alert">
+            <span>{skipError}</span>
+          </p>
+        )}
+        <p className="field-hint">
+          {skipStatus === "idle" ? (
+            "Goes straight back to scro after your passkey tap. Saved for every device."
+          ) : (
+            <span role="status" aria-live="polite">
+              {skipStatus === "saving" ? "Saving…" : "Saved"}
+            </span>
+          )}
+        </p>
+      </div>
     </div>
   )
 }

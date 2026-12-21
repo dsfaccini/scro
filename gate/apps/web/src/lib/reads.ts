@@ -11,7 +11,7 @@ import {
   WorkflowScanReply,
 } from "./activity-api"
 import { CloudflareAccounts, KnownCredentials, PasskeyList, PolicyInForce, ProposalList, SessionStatus } from "./api"
-import { ApprovalDetail, PushDeviceList, SettingsRequest } from "./approval-api"
+import { ApprovalDetail, PushDeviceList, SettingsResponse } from "./approval-api"
 import { getJson, RequestFailed } from "./client"
 import { signInAgain } from "./landing"
 import { NowReply } from "./now-api"
@@ -64,7 +64,7 @@ export const reads = {
   /** The waiting list (C253): the Now icon's count, Now's Waiting for you, the overview's count. */
   waiting: queryOptions({ queryKey: ["waiting"], queryFn: signedIn(() => getJson("/api/waiting", WaitingReply)) }),
   session: queryOptions({ queryKey: ["session"], queryFn: () => getJson("/api/session", SessionStatus) }),
-  settings: queryOptions({ queryKey: ["settings"], queryFn: signedIn(() => getJson("/api/settings", SettingsRequest)) }),
+  settings: queryOptions({ queryKey: ["settings"], queryFn: signedIn(() => getJson("/api/settings", SettingsResponse)) }),
   approval: (id: string) =>
     queryOptions({
       queryKey: ["approval", id],

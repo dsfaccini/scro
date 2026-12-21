@@ -4,6 +4,7 @@
  */
 import type { GateFence } from "../fence"
 import type { AppServices } from "../runtime"
+import { vaultSkipApprovalDone } from "../person-settings"
 import { signInBegin, signInFinish } from "../signin"
 import { approvalBegin, approvalFinish } from "./approval"
 import { approvalsBegin, approvalsFinish } from "./approval-group"
@@ -32,4 +33,5 @@ export const vault = vaultRoute<Exclude<AppServices, GateFence>>({
   "audit_export.finish": auditExportFinish,
   "signin.begin": signInBegin,
   "signin.finish": signInFinish,
+  "settings.skip_approval_done": vaultSkipApprovalDone,
 })

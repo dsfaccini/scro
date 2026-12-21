@@ -40,6 +40,7 @@ var RelayNames = []string{
 	"notice-recovery.begin", "notice-recovery.finish",
 	"audit_export.begin", "audit_export.finish",
 	"signin.begin", "signin.finish",
+	"settings.skip_approval_done",
 }
 
 // RelayWithHeaders is optionally implemented by Relay to forward R21 seam headers

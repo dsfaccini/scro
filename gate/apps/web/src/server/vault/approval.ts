@@ -43,6 +43,7 @@ import { ApprovalSignals } from "../approvals/signals"
 import type { ApprovalRecordOf, ServedGate } from "../authorize/served-gate"
 import { Ceremonies } from "../ceremonies"
 import { utc } from "../notify/lock-alerts"
+import { PersonSettings } from "../person-settings"
 import { randomBase64Url } from "../crypto"
 import type { GateServices } from "../gate-registry"
 import { sha256Hex } from "../device-proof"
@@ -428,7 +429,8 @@ const finish = <T extends GateTypes>(
       mapFenceError,
     })
     if (waiting) yield* signals.released(record.id).pipe(Effect.timeoutOption(outcomeWaitMillis))
-    return res
+    const skipDone = yield* (yield* PersonSettings).skipApprovalDone
+    return skipDone ? { ...res, auto_return: true as const } : res
   })
 
 export const approvalFinish = vaultCall(

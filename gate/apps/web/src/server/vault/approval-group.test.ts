@@ -215,6 +215,30 @@ describe("the group tap (C487)", () => {
       }).pipe(Effect.provide(worldLayer(world, undefined, joinsMidFinish)))
     }),
   )
+
+  it.effect("approvals.finish includes auto_return: true only when skipApprovalDone is enabled", () =>
+    Effect.gen(function* () {
+      const world = new TestWorld(defaultPolicy(["octo"]))
+      world.setPullRequest({ repo: "octo/hello", number: 12, base: "main", headSha: "1".repeat(40), title: "a", labels: [] })
+      world.setPullRequest({ repo: "octo/hello", number: 13, base: "main", headSha: "3".repeat(40), title: "b", labels: [] })
+      return yield* Effect.gen(function* () {
+        const { browser, phone } = yield* setUpPhone
+        const relayOn = yield* vaultCall("settings.skip_approval_done", { skip_approval_done: true })
+        assert.strictEqual(relayOn.status, 200)
+        const h1 = yield* Effect.forkChild(brokerCall({ ...merge(12), body: JSON.stringify({ sha: "1".repeat(40) }) }))
+        const h2 = yield* Effect.forkChild(brokerCall({ ...merge(13), body: JSON.stringify({ sha: "3".repeat(40) }) }))
+        yield* holding(2)
+        const ids = yield* pendingApprovals(browser)
+        const begun = yield* vaultCall("approvals.begin", { approval_ids: ids }).pipe(Effect.flatMap(decode(GroupBegun)))
+        const assertion = yield* tap(phone, yield* challengeOf(begun))
+        const finished = yield* vaultCall("approvals.finish", { ceremony_id: begun.ceremony_id, assertion })
+        assert.strictEqual(finished.status, 200)
+        assert.deepStrictEqual(finished.body, { ok: true, auto_return: true })
+        yield* Fiber.join(h1)
+        yield* Fiber.join(h2)
+      }).pipe(Effect.provide(worldLayer(world)))
+    }),
+  )
 })
 
 const Vector = Schema.Struct({

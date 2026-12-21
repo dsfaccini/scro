@@ -38,6 +38,7 @@ name list:
 | `notice-recovery.begin`, `notice-recovery.finish` | signed iOS notice signing-key recovery | `#notice-recovery=<recovery id>` |
 | `audit_export.begin`, `audit_export.finish` | passkey-approved one-off frozen-snapshot audit export | `#audit-export=<export id>` |
 | `signin.begin`, `signin.finish` | UI sign-in | `#signin=<sign-in nonce>` |
+| `settings.skip_approval_done` | save whether approval signings skip the confirmation screen | — |
 
 `&return=` names the UI origin page that sent the person, where the page's
 Back to scro goes after the tap: `/` or segments of letters, digits, `_` and
@@ -193,7 +194,9 @@ The page, before the tap:
    (`gate/packages/core/src/intent.ts` `challengeMessage`).
 
 **`approval.finish`** `{"ceremony_id": "…", "grant": "<text>" | null,
-"assertion": {…}}` → `200 {"ok": true}`.
+"assertion": {…}}` → `200 {"ok": true}` (or `200 {"ok": true, "auto_return": true}`
+when the person enabled `skip_approval_done`, in which case the vault page skips its
+done screen and returns immediately to `/approvals/<id>/next`).
 
 The gate takes the ceremony (`410`) and checks the approval is still pending
 (`409 not_pending`). A non-null `grant` must be a signed text that decodes as
@@ -255,7 +258,9 @@ credential, keeps begin's fingerprint, and differs from begin's text in
 `/request/bodyHmac` at most (`409 intent_changed`). It rebuilds each D50 digest from what begin stored,
 verifies the one assertion over the approval group challenge (`403`), then
 approves each member once as `approval.finish` does, keeping the approval
-group change in each approval's audit record. A member decided or changed
+group change in each approval's audit record. When `skip_approval_done` is
+enabled, `approvals.finish` likewise returns `{"ok": true, "auto_return": true}`
+and the vault page returns immediately to `/approvals/<first id>/next`. A member decided or changed
 between those checks and its own approval stops the rest (`409 not_pending`), and the
 message says how many members were approved before it. The page offers
 Back to scro beside Start again. It answers once every held request has its answer,

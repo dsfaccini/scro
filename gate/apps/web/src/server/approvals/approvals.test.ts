@@ -137,10 +137,40 @@ describe("approval pages API", () => {
       assert.strictEqual((yield* new TestBrowser().post(settingsRoute, "/api/settings", { afterDecision: "list" })).status, 401)
       assert.strictEqual((yield* queue(browser)).afterDecision, "next")
       // C228: the menu reads it on its own.
-      assert.deepStrictEqual((yield* browser.get(getSettings, "/api/settings")).body, { afterDecision: "next" })
+      assert.deepStrictEqual((yield* browser.get(getSettings, "/api/settings")).body, {
+        afterDecision: "next",
+        skipApprovalDone: false,
+      })
       assert.strictEqual((yield* new TestBrowser().get(getSettings, "/api/settings")).status, 401)
-      yield* runOutHold()
+      // Empty update is rejected; skipApprovalDone saves on every device via both /api/settings and the vault relay.
+      assert.strictEqual((yield* browser.post(settingsRoute, "/api/settings", {})).status, 400)
+      assert.strictEqual((yield* browser.post(settingsRoute, "/api/settings", { skipApprovalDone: true })).status, 200)
+      assert.deepStrictEqual((yield* laptop.get(getSettings, "/api/settings")).body, {
+        afterDecision: "next",
+        skipApprovalDone: true,
+      })
+      const relayOff = yield* vaultCall("settings.skip_approval_done", { skip_approval_done: false })
+      assert.strictEqual(relayOff.status, 200)
+      assert.deepStrictEqual(relayOff.body, { ok: true, skip_approval_done: false })
+      assert.deepStrictEqual((yield* browser.get(getSettings, "/api/settings")).body, {
+        afterDecision: "next",
+        skipApprovalDone: false,
+      })
+      // approval.finish omits auto_return when false (byte-identical default) and includes auto_return: true when enabled.
+      const finOff = yield* approve(browser, phone, id)
+      assert.strictEqual(finOff.status, 200)
+      assert.deepStrictEqual(finOff.body, { ok: true })
       yield* Fiber.join(held)
+
+      const relayOn = yield* vaultCall("settings.skip_approval_done", { skip_approval_done: true })
+      assert.strictEqual(relayOn.status, 200)
+      const held2 = yield* Effect.forkChild(brokerCall(merge(13)))
+      yield* holding(1)
+      const [id2 = ""] = yield* pendingApprovals(browser)
+      const finOn = yield* approve(browser, phone, id2)
+      assert.strictEqual(finOn.status, 200)
+      assert.deepStrictEqual(finOn.body, { ok: true, auto_return: true })
+      yield* Fiber.join(held2)
     }).pipe(Effect.provide(worldLayer(worldWithPrs()))),
   )
 

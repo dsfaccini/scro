@@ -81,6 +81,7 @@ const lastCall = (method, url) => [...calls].reverse().find((e) => e.call.method
 
 const ceremonies = new Map();
 let markupNext = false;
+let skipApprovalDone = false;
 // The next finish answers as a gate that cannot read the passkey list, as
 // after a proxy process restart since the page read its status.
 let passkeysUnavailableNext = false;
@@ -166,6 +167,7 @@ const APPROVALS = {
   apr_commenta00000000: commentEdit(211),
   apr_commentb00000000: commentEdit(222),
   apr_commentc00000000: commentEdit(233),
+  apr_autoreturn000000: commentEdit(234),
   apr_automerge0000000: {
     vector: "approval-grant-merge-any-pr", patch: true, context: [], present: autoMerge,
     request: { method: "POST", url: "https://api.github.com/graphql", sentUrl: "https://api.github.com/graphql" },
@@ -283,11 +285,11 @@ async function finish(name, body) {
   if (name === "approval.finish") {
     const live = calls.find((e) => e.call.request_id === c.model.request_id);
     if (live) live.release(grant === null ? "approved once in the browser check" : "approved with a grant in the browser check");
-    return [200, { ok: true }];
+    return [200, skipApprovalDone ? { ok: true, auto_return: true } : { ok: true }];
   }
   if (name === "approvals.finish") {
     for (const m of c.members) calls.find((e) => e.call.request_id === m.model.request_id)?.release("approved once with its group in the browser check");
-    return [200, { ok: true }];
+    return [200, skipApprovalDone ? { ok: true, auto_return: true } : { ok: true }];
   }
   if (name === "policy.finish") {
     const s = c.model.summary;
@@ -325,7 +327,7 @@ http.createServer((req, res) => {
     }
     if (req.headers.authorization !== `Bearer ${SECRET}`) return json(res, 401, { error: "unauthorized", message: "bad bearer" });
     if (req.url === "/v1/authorize") return authorize(req, res, body);
-    const m = /^\/v1\/vault\/([a-z.]+)$/.exec(req.url);
+    const m = /^\/v1\/vault\/([a-z._]+)$/.exec(req.url);
     if (!m) return json(res, 404, { error: "not_found", message: "no such route" });
     const name = m[1];
     if (req.headers["x-scro-vault-origin"] !== VAULT_ORIGIN) return json(res, 400, { error: "bad_request", message: "X-Scro-Vault-Origin" });
@@ -335,6 +337,12 @@ http.createServer((req, res) => {
       parsed = JSON.parse(body);
     } catch {
       return json(res, 400, { error: "bad_request", message: "not JSON" });
+    }
+    if (name === "settings.skip_approval_done") {
+      if (typeof parsed.skip_approval_done !== "boolean") return json(res, 400, { error: "bad_request", message: "skip_approval_done must be boolean" });
+      skipApprovalDone = parsed.skip_approval_done;
+      log({ event: "skip_approval_done", value: skipApprovalDone });
+      return json(res, 200, { ok: true, skip_approval_done: skipApprovalDone });
     }
     if (name.endsWith(".finish")) {
       const [status, out] = await finish(name, parsed);

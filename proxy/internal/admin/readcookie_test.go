@@ -315,7 +315,7 @@ func TestApprovalReadBoundary(t *testing.T) {
 			if tc.want == http.StatusUnauthorized && len(g.received()) != before {
 				t.Error("refused approval calls reached the gate")
 			}
-			for _, name := range []string{"policy.begin", "unfreeze.begin"} {
+			for _, name := range []string{"policy.begin", "unfreeze.begin", "settings.skip_approval_done"} {
 				want := http.StatusUnauthorized
 				if tc.cookie == signedIn {
 					want = http.StatusOK

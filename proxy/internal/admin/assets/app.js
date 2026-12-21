@@ -9464,7 +9464,7 @@ async function relayCall(name, body, proofOpts = null) {
   const ctx = r21Ctx();
   const scopedDeny = name === "approval.deny_scoped.begin" || name === "approval.deny_scoped.finish";
   if (ctx && ctx.enforced && !scopedDeny) {
-    if (name.endsWith(".begin") && name !== "signin.begin") {
+    if ((name.endsWith(".begin") && name !== "signin.begin") || name === "settings.skip_approval_done") {
       await attachVaultReadProof(headers, "POST", `/v1/relay/${name}`, rawBody);
     } else if (name.endsWith(".finish") && proofOpts?.challengeDigestB32) {
       const key = await dk.loadDeviceKey();
@@ -10868,8 +10868,10 @@ async function tapCeremony() {
   if (!live()) return;
   c.grant = grant;
   sendHandoff("finished");
-  // A sign-in goes on at once to /signin with its code.
-  if (ho0.kind === "signin") sendHandoff("back");
+  // Sign-in always returns at once to /signin; approval signings return at once
+  // to /approvals/<id>/next when the person enabled skip_approval_done.
+  const isApproval = ho0.kind === "approval" || ho0.kind === "approvals";
+  if (ho0.kind === "signin" || (isApproval && c.res?.auto_return === true)) sendHandoff("back");
 }
 
 // backHref is where the hand-off goes back to on SCRO_PROXY_UI_ORIGIN, never
@@ -10897,12 +10899,46 @@ function backHref(c) {
 function renderHandoffDone(c) {
   ceremonyHeading(textOf(c).title);
   const back = backHref(c);
+  const isApproval = c.handoff.kind === "approval" || c.handoff.kind === "approvals";
+  let savingSkip = null;
+  const skipStatus = isApproval ? h("span", { class: "skip-done-status", role: "status", "aria-live": "polite" }) : null;
+  const skipToggle = isApproval
+    ? h("div", { class: "skip-done-wrap" },
+        h("label", { class: "check skip-done-check", for: "skip-approval-done" },
+          h("input", {
+            type: "checkbox",
+            id: "skip-approval-done",
+            onchange: (ev) => {
+              const input = ev.currentTarget;
+              const next = input.checked;
+              input.disabled = true;
+              if (skipStatus) skipStatus.textContent = "Saving…";
+              const req = relayCall("settings.skip_approval_done", { skip_approval_done: next }).then(
+                () => {
+                  if (skipStatus) skipStatus.textContent = next ? "Saved — next approval skips this screen." : "Saved.";
+                },
+                (err) => {
+                  input.checked = !next;
+                  if (skipStatus) skipStatus.textContent = refusalText(err);
+                },
+              ).finally(() => {
+                input.disabled = false;
+                if (savingSkip === req) savingSkip = null;
+              });
+              savingSkip = req;
+            },
+          }),
+          h("span", null, "Skip this screen next time")),
+        skipStatus)
+    : null;
   fill($("ceremony-main"), h("div", { class: "banner ok", role: "status", tabindex: "-1", id: "ceremony-done" },
     h("p", null, DONE_TEXT[c.handoff.kind](c, c.res)),
-    back ? h("a", { class: "button", href: back, rel: "noreferrer", onclick: (ev) => {
+    back ? h("a", { class: "button", href: back, rel: "noreferrer", onclick: async (ev) => {
       ev.preventDefault();
+      if (savingSkip) await savingSkip;
       sendHandoff("back");
-    } }, "Back to scro") : null));
+    } }, "Back to scro") : null,
+    skipToggle));
   showFromTop($("ceremony-done"));
 }
 
