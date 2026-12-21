@@ -6,7 +6,7 @@ server where no agent holds root, and attaches one only to a request the gate
 allows. Safe actions just work, risky ones wait for a passkey tap on your
 phone, and every change that widens access needs your passkey.
 
-### Two-wall machine security
+## Two-wall machine security
 
 On macOS and Linux, the default setup is `sudo scro setup forwarder --enroll`
 (one passkey tap via an 8-digit machine offer, zero pasted secrets; containers
