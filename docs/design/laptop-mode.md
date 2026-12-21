@@ -786,11 +786,17 @@ profile.
 | `gate/skills/scro/SKILL.md` | What a confined agent sees when a tool ignores `HTTPS_PROXY` |
 | `docs/design/telemetry.md` §2 | A counter for laptop deployments and one for confined runs, at the build |
 
-## 10. Proposed term
+## 10. Local command confinement vs. laptop deployment
 
-| Term | Meaning |
-|---|---|
-| confinement | The restrictions that apply to the whole agent and keep its access to scro on the proxy listener. Candidates are an OS sandbox or a microVM configured to meet section 3.1. |
+Opt-in per-command kernel confinement for enrolled forwarder machines
+(`scro run --confinement=sandbox`, C-local-confinement) is implemented
+separately from full laptop deployment: it adds Darwin Seatbelt with per-port
+data-only forwarder session leases and Linux `bwrap` namespaces in
+shared-loopback compatibility mode (`~/.config/scro/confinement.json`,
+default `none`), and defines `confinement`, `confinement file`, and
+`session lease` in `GLOSSARY.md`. Full laptop deployment (running the proxy
+and gate processes under a dedicated local OS user with whole-agent OS
+qualification) remains gated on section 8.
 
 ## 11. Open implementation choices
 

@@ -53,10 +53,19 @@ const SessionViewSchema = Schema.Struct({
   created_at: Schema.Number,
 })
 
+export const LeaseInfoSchema = Schema.Struct({
+  port: Schema.Int,
+  pool_start: Schema.Int,
+  pool_end: Schema.Int,
+  management_port: Schema.Int,
+})
+export type LeaseInfo = typeof LeaseInfoSchema.Type
+
 const MintReplySchema = Schema.Struct({
   secret: Schema.String,
   proxy_url: Schema.String,
   session: SessionViewSchema,
+  lease: Schema.optionalKey(LeaseInfoSchema),
 })
 
 const ListReplySchema = Schema.Struct({
@@ -160,6 +169,7 @@ export const mintForwarderSession = async (
     readonly label?: string
     readonly allowedCredentialIds?: ReadonlyArray<string>
     readonly ttlSeconds?: number
+    readonly lease?: boolean
   },
 ): Promise<MintedSession> => {
   const res = await controlRequest(endpoint, "POST", "/_scro/v1/sessions", {
@@ -167,6 +177,7 @@ export const mintForwarderSession = async (
     ...(req.label === undefined ? {} : { label: req.label }),
     ...(req.allowedCredentialIds === undefined ? {} : { allowed_credential_ids: req.allowedCredentialIds }),
     ...(req.ttlSeconds === undefined ? {} : { ttl_seconds: req.ttlSeconds }),
+    ...(req.lease === true ? { lease: true } : {}),
   })
   if (res.status !== 201) {
     throw new Error(readError(res.text, res.status))

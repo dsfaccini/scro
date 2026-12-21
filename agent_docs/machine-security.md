@@ -68,6 +68,37 @@ setup path in code, CLI guidance, and docs:
   `jwt:<trust_id>:<key>`). Blocking `fw:<token_id>:g_<group>/*` stops every
   member and isolated descendant of that group and revokes that group's
   grants without touching sibling groups.
+- Keep opt-in local command confinement fail-closed and honest
+  (C-local-confinement):
+  - Saved per machine/login in `~/.config/scro/confinement.json` (mode `0600`,
+    default `none` when missing; symlinks, group/world-writable modes, wrong
+    UID, invalid JSON, or unknown schema fields fail closed). Selectable via
+    `sudo scro setup forwarder --confinement`, `scro forwarder confinement set`,
+    or `scro run --confinement`.
+  - On macOS (`darwin-seatbelt`), the forwarder reserves a dual-stack loopback
+    session lease port (`49100..49199` by default, configurable with
+    `--lease-pool`) before returning `201`. Lease ports refuse non-`CONNECT` and
+    `X-Scro-Forwarder-Control` requests with `403`, accept `CONNECT` only for
+    their mapped active session secret at the current record generation, and
+    destroy active sockets and close TCP listeners before returning the port to
+    the free pool. Seatbelt denies the management port, sibling pool ports,
+    other configured forwarder ports, `~/.config/scro` (keeping public CA files
+    readable), and writes to high-value persistence targets and `.git/hooks`.
+  - On Linux (`linux-bwrap`), `bwrap` runs in shared-loopback compatibility
+    mode with private user/PID namespaces, fresh `/proc`, `--tmpfs /tmp`,
+    read-only temp `HOME` when under `/tmp/`, writable checkout/common gitdir
+    (keeping `HOME` read-only when `cwd === HOME`), read-only overlays for
+    hooks and dotfiles, and trailing `--tmpfs ~/.config/scro` with read-only
+    public CA re-binds.
+  - Parent `scro run` parses the env file in memory, atomically builds
+    `~/.config/scro/ca-bundle.pem` (`0644`), strips root secrets and
+    multiplexer/agent socket vars, and passes no open fd 3 or `/bin/sh` wrapper.
+    Nested runs inside an active sandbox reuse only the inherited session URL
+    and refuse `--confinement=none` and scope-changing flags.
+  - Boundary statement: confinement hardens individual commands against local
+    scro credential reads, accidental lateral session use, and common dotfile
+    or hook persistence. It is not mutual hostile-tenant isolation across
+    processes sharing one OS login, and Linux v1 shares host loopback.
 
 ## Authoritative sources
 

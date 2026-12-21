@@ -14,12 +14,29 @@
  * (`proxyFromEnvFile`).
  */
 import { spawn } from "node:child_process"
-import { readdir, readFile, stat } from "node:fs/promises"
+import { constants as fsConstants } from "node:fs"
+import { access, readdir, readFile, stat } from "node:fs/promises"
 import { constants } from "node:os"
 import { basename, join } from "node:path"
 import { Console, Context, Effect, Layer, Option, Result } from "effect"
 import packageJson from "../package.json" with { type: "json" }
 import {
+  buildBwrapArgs,
+  buildConfinedChildEnv,
+  buildSeatbeltArgs,
+  buildSeatbeltProfile,
+  CONFINEMENT_ACTIVE_ENV,
+  applyLabelToProxyUrl,
+  type ConfinementMode,
+  extractEnvFileSettings,
+  materializeCaBundle,
+  readConfinementConfig,
+  resolveBwrapBinary,
+  runConfinementPreflight,
+  SEATBELT_BINARY,
+} from "./confinement"
+import {
+  endForwarderSession,
   isForwarderSessionUrl,
   mintForwarderSession,
   parseCredentialRestriction,
@@ -255,6 +272,88 @@ export interface RunSessionOptions {
   readonly only?: string | undefined
   readonly noCredentials?: boolean
   readonly ttlSeconds?: number | undefined
+  readonly confinement?: ConfinementMode | undefined
+}
+
+const errorCodeOf = (error: unknown): string | undefined =>
+  error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined
+
+/**
+ * Detects whether this process is executing inside an active confined run:
+ * either `SCRO_CONFINEMENT_ACTIVE=1` is set, or the inherited proxy is a
+ * forwarder session URL while `~/.config/scro/env` is hidden (`ENOENT` /
+ * `EACCES` / `EPERM`) and `~/.config/scro/ca.pem` remains readable.
+ */
+export const detectActiveConfinedSession = async (machine: {
+  readonly home: string
+  readonly env: Readonly<Record<string, string>>
+}): Promise<boolean> => {
+  if (machine.env[CONFINEMENT_ACTIVE_ENV] === "1") return true
+  const inheritedProxy = [machine.env["HTTPS_PROXY"], machine.env["https_proxy"]].find((v) => v !== undefined && v !== "")
+  if (inheritedProxy === undefined || !isForwarderSessionUrl(inheritedProxy)) return false
+  const envHidden = await access(envFilePath(machine.home), fsConstants.R_OK).then(
+    () => false,
+    (error: unknown) => {
+      const code = errorCodeOf(error)
+      return code === "ENOENT" || code === "EACCES" || code === "EPERM"
+    },
+  )
+  if (!envHidden) return false
+  return access(join(machine.home, ".config", "scro", "ca.pem"), fsConstants.R_OK).then(
+    () => true,
+    () => false,
+  )
+}
+
+const spawnInherited = (
+  binary: string,
+  args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string>>,
+): Effect.Effect<number> =>
+  Effect.uninterruptible(
+    Effect.callback<number>((resume) => {
+      const child = spawn(binary, [...args], {
+        stdio: ["inherit", "inherit", "inherit"],
+        env,
+      })
+      const passOn = forwarded.map((signal) => [signal, () => child.kill(signal)] as const)
+      for (const [signal, listener] of passOn) process.on(signal, listener)
+      let settled = false
+      const settle = (exitCode: number) => {
+        if (settled) return
+        settled = true
+        for (const [signal, listener] of passOn) process.off(signal, listener)
+        resume(Effect.succeed(exitCode))
+      }
+      child.on("error", () => settle(127))
+      child.on("exit", (exitCode, signal) => settle(exitCode ?? 128 + (signal === null ? 0 : constants.signals[signal])))
+    }),
+  )
+
+const bestEffortEnrollMcpHosts = async (input: {
+  readonly home: string
+  readonly cwd: string
+  readonly env: Readonly<Record<string, string>>
+  readonly rawProxy: string | undefined
+}): Promise<void> => {
+  try {
+    const hosts = await scanUnrewrittenMcpHosts(input.home, input.cwd, input.env["CODEX_HOME"], input.env["XDG_CONFIG_HOME"])
+    if (hosts.length === 0 || input.rawProxy === undefined || input.rawProxy === "") return
+    const proxyUrl = URL.parse(input.rawProxy)
+    if (proxyUrl === null) return
+    const caPath = input.env["NODE_EXTRA_CA_CERTS"] ?? join(input.home, ".config", "scro", "ca.pem")
+    const caPem = await readFile(caPath, "utf8").catch(() => undefined)
+    if (caPem === undefined) return
+    await Promise.allSettled(
+      hosts.slice(0, 16).map(async (host) => {
+        const tunnel = await openProxyTunnel(proxyUrl, "scro.agent", 443, caPem, 2_000)
+        if (tunnel._tag !== "Connected") return
+        await postEnrollIntentOverSocket(tunnel.socket, host, `scro-cli/${packageJson.version}`, 2_000)
+      }),
+    )
+  } catch {
+    // Best-effort only: never block or fail `scro run`.
+  }
 }
 
 /**
@@ -306,12 +405,46 @@ export const runWithEnvFile = (
     const inheritedProxy = [machine.env["HTTPS_PROXY"], machine.env["https_proxy"]].find((v) => v !== undefined && v !== "")
     const inheritedParsed = parseForwarderProxyUrl(inheritedProxy)
     const inInheritedSession = inheritedProxy !== undefined && isForwarderSessionUrl(inheritedProxy)
+    const inActiveSandbox = yield* Effect.promise(() => detectActiveConfinedSession(machine))
+
+    if (inActiveSandbox) {
+      if (sessionOptions?.confinement === "none") {
+        return {
+          _tag: "Refused",
+          reason: "scro: cannot disable confinement from inside an active sandbox",
+        } satisfies RunOutcome
+      }
+      if (wantsNewSession || (lowerAgent !== undefined && inheritedParsed?.agentId !== lowerAgent)) {
+        return {
+          _tag: "Refused",
+          reason: "scro: cannot mint or change session scope from inside a confined run",
+        } satisfies RunOutcome
+      }
+      const [bin, ...rest] = command
+      if (bin === undefined) {
+        return { _tag: "Refused", reason: "scro run needs a command after --, such as scro run -- claude" } satisfies RunOutcome
+      }
+      const childEnv: Record<string, string> = {
+        ...machine.env,
+        [CONFINEMENT_ACTIVE_ENV]: "1",
+      }
+      if (inheritedProxy !== undefined && effectiveLabel !== undefined) {
+        const labeled = applyLabelToProxyUrl(inheritedProxy, effectiveLabel)
+        childEnv["HTTPS_PROXY"] = labeled
+        childEnv["https_proxy"] = labeled
+      }
+      if (effectiveLabel !== undefined) childEnv["SCRO_SESSION_LABEL"] = effectiveLabel
+      const code = yield* spawnInherited(bin, rest, childEnv)
+      return { _tag: "Exited", code } satisfies RunOutcome
+    }
+
     if (inInheritedSession && lowerAgent !== undefined && inheritedParsed?.agentId !== lowerAgent) {
       return {
         _tag: "Refused",
         reason: "cannot switch --agent while running inside a scoped forwarder session",
       } satisfies RunOutcome
     }
+
     const named = lowerAgent ?? proxyAgent(machine.env)
     // --agent names its token's file and never falls back to another agent's.
     const setup = yield* Effect.result(prepareEnvFile(machine.home,
@@ -320,6 +453,164 @@ export const runWithEnvFile = (
     if (Result.isFailure(setup)) return { _tag: "Refused", reason: setup.failure } satisfies RunOutcome
     const { path, exists } = setup.success
     if (!exists) return { _tag: "Refused", reason: noEnvFile(path, machine.home, named) } satisfies RunOutcome
+
+    let effectiveConfinement: ConfinementMode
+    if (sessionOptions?.confinement !== undefined) {
+      effectiveConfinement = sessionOptions.confinement
+    } else {
+      const cfg = yield* Effect.result(
+        Effect.tryPromise({
+          try: () => readConfinementConfig(machine.home),
+          catch: (error) => (error instanceof Error ? error.message : String(error)),
+        }),
+      )
+      if (Result.isFailure(cfg)) {
+        return { _tag: "Refused", reason: cfg.failure } satisfies RunOutcome
+      }
+      effectiveConfinement = cfg.success.mode
+    }
+
+    if (effectiveConfinement === "sandbox") {
+      const envText = yield* readEnvFile(path)
+      if (envText === undefined) {
+        return { _tag: "Refused", reason: noEnvFile(path, machine.home, named) } satisfies RunOutcome
+      }
+      const extracted = extractEnvFileSettings(envText, machine.home, machine.env)
+      const mintEndpoint = inInheritedSession ? inheritedParsed : parseForwarderProxyUrl(extracted.proxyUrl)
+      if (mintEndpoint === undefined) {
+        return {
+          _tag: "Refused",
+          reason:
+            "scro: local confinement requires a key-bound token forwarder (bearer env-file tokens are not supported). Run sudo scro setup forwarder --enroll --user NAME --vault URL",
+        } satisfies RunOutcome
+      }
+      const preflight = yield* Effect.promise(() =>
+        runConfinementPreflight({
+          home: machine.home,
+          env: machine.env,
+          ...(lowerAgent === undefined ? {} : { agent: lowerAgent }),
+          endpoint: mintEndpoint,
+        }),
+      )
+      if (!preflight.ok) {
+        return {
+          _tag: "Refused",
+          reason: preflight.reason ?? "scro: local confinement preflight failed",
+        } satisfies RunOutcome
+      }
+
+      const caBundleRes = yield* Effect.result(
+        Effect.tryPromise({
+          try: () => materializeCaBundle(machine.home),
+          catch: (error) => (error instanceof Error ? error.message : String(error)),
+        }),
+      )
+      if (Result.isFailure(caBundleRes)) {
+        return { _tag: "Refused", reason: caBundleRes.failure } satisfies RunOutcome
+      }
+      const caBundlePath = caBundleRes.success
+
+      const mode: "init" | "fork" | "spawn" =
+        sessionOptions?.isolated === true ? "spawn" : mintEndpoint.isSession ? "fork" : "init"
+      const wantLease = preflight.backend === "darwin-seatbelt"
+      const mintedRes = yield* Effect.result(
+        Effect.tryPromise({
+          try: () =>
+            mintForwarderSession(mintEndpoint, {
+              mode,
+              ...(effectiveLabel === undefined ? {} : { label: effectiveLabel }),
+              ...(restriction.allowedCredentialIds === undefined ? {} : { allowedCredentialIds: restriction.allowedCredentialIds }),
+              ...(sessionOptions?.ttlSeconds === undefined ? {} : { ttlSeconds: sessionOptions.ttlSeconds }),
+              ...(wantLease ? { lease: true } : {}),
+            }),
+          catch: (err) => (err instanceof Error ? err.message : String(err)),
+        }),
+      )
+      if (Result.isFailure(mintedRes)) {
+        return { _tag: "Refused", reason: `could not start local confinement session: ${mintedRes.failure}` } satisfies RunOutcome
+      }
+      const minted = mintedRes.success
+      const revokeSession = Effect.promise(() =>
+        endForwarderSession({ ...mintEndpoint, secret: minted.secret }, {}).catch(() => 0),
+      )
+
+      return yield* Effect.gen(function* () {
+        if (wantLease && minted.lease === undefined) {
+          return {
+            _tag: "Refused",
+            reason: "scro: forwarder did not allocate a Darwin confinement lease port; upgrade the forwarder and retry",
+          } satisfies RunOutcome
+        }
+        const certsDirExists = yield* Effect.promise(() =>
+          stat(join(machine.home, ".config", "scro", "certs")).then(
+            (s) => s.isDirectory() || s.isSymbolicLink(),
+            () => false,
+          ),
+        )
+        const childEnv = buildConfinedChildEnv({
+          parentEnv: machine.env,
+          extracted,
+          sessionProxyUrl: minted.proxy_url,
+          home: machine.home,
+          caBundlePath,
+          ...(effectiveLabel === undefined ? {} : { label: effectiveLabel }),
+          isLinuxBwrap: preflight.backend === "linux-bwrap",
+          certsDirExists,
+        })
+        yield* Effect.promise(() =>
+          bestEffortEnrollMcpHosts({
+            home: machine.home,
+            cwd: machine.cwd,
+            env: childEnv,
+            rawProxy: minted.proxy_url,
+          }),
+        )
+
+        if (preflight.backend === "darwin-seatbelt" && minted.lease !== undefined) {
+          const leaseInfo = minted.lease
+          const profileRes = yield* Effect.result(
+            Effect.tryPromise({
+              try: () =>
+                buildSeatbeltProfile({
+                  home: machine.home,
+                  cwd: machine.cwd,
+                  lease: leaseInfo,
+                }),
+              catch: (error) => (error instanceof Error ? error.message : String(error)),
+            }),
+          )
+          if (Result.isFailure(profileRes)) {
+            return { _tag: "Refused", reason: profileRes.failure } satisfies RunOutcome
+          }
+          const code = yield* spawnInherited(SEATBELT_BINARY, buildSeatbeltArgs(profileRes.success, command), childEnv)
+          return { _tag: "Exited", code } satisfies RunOutcome
+        }
+
+        const bwrap = yield* Effect.promise(() => resolveBwrapBinary(machine.env["PATH"]))
+        if (bwrap === undefined) {
+          return {
+            _tag: "Refused",
+            reason: "scro: local confinement requires bubblewrap (bwrap), which was not found on PATH",
+          } satisfies RunOutcome
+        }
+        const bwrapArgsRes = yield* Effect.result(
+          Effect.tryPromise({
+            try: () =>
+              buildBwrapArgs({
+                home: machine.home,
+                cwd: machine.cwd,
+                command,
+              }),
+            catch: (error) => (error instanceof Error ? error.message : String(error)),
+          }),
+        )
+        if (Result.isFailure(bwrapArgsRes)) {
+          return { _tag: "Refused", reason: bwrapArgsRes.failure } satisfies RunOutcome
+        }
+        const code = yield* spawnInherited(bwrap, bwrapArgsRes.success, childEnv)
+        return { _tag: "Exited", code } satisfies RunOutcome
+      }).pipe(Effect.ensuring(revokeSession))
+    }
 
     const preserveInheritedSession = inInheritedSession
 
@@ -372,36 +663,18 @@ export const runWithEnvFile = (
     // Best-effort: register any unrewritten remote https:// MCP server hosts from
     // readable harness configs so Mode A sessions capture OAuth/MCP traffic.
     yield* Effect.promise(async () => {
-      try {
-        const hosts = await scanUnrewrittenMcpHosts(
-          machine.home,
-          machine.cwd,
-          machine.env["CODEX_HOME"],
-          machine.env["XDG_CONFIG_HOME"],
-        )
-        if (hosts.length === 0) return
-        const envText = await Effect.runPromise(readEnvFile(path))
-        const rawProxy =
-          sessionProxyOverride ??
-          (envText === undefined ? undefined : proxyUrlOf(envText)) ??
-          machine.env["HTTPS_PROXY"] ??
-          machine.env["https_proxy"]
-        if (rawProxy === undefined || rawProxy === "") return
-        const proxyUrl = URL.parse(rawProxy)
-        if (proxyUrl === null) return
-        const caPath = machine.env["NODE_EXTRA_CA_CERTS"] ?? join(machine.home, ".config", "scro", "ca.pem")
-        const caPem = await readFile(caPath, "utf8").catch(() => undefined)
-        if (caPem === undefined) return
-        await Promise.allSettled(
-          hosts.slice(0, 16).map(async (host) => {
-            const tunnel = await openProxyTunnel(proxyUrl, "scro.agent", 443, caPem, 2_000)
-            if (tunnel._tag !== "Connected") return
-            await postEnrollIntentOverSocket(tunnel.socket, host, `scro-cli/${packageJson.version}`, 2_000)
-          }),
-        )
-      } catch {
-        // Best-effort only: never block or fail `scro run`.
-      }
+      const envText = await Effect.runPromise(readEnvFile(path))
+      const rawProxy =
+        sessionProxyOverride ??
+        (envText === undefined ? undefined : proxyUrlOf(envText)) ??
+        machine.env["HTTPS_PROXY"] ??
+        machine.env["https_proxy"]
+      await bestEffortEnrollMcpHosts({
+        home: machine.home,
+        cwd: machine.cwd,
+        env: machine.env,
+        rawProxy,
+      })
     })
     const baseChildEnv = effectiveLabel === undefined ? machine.env : { ...machine.env, SCRO_SESSION_LABEL: effectiveLabel }
     const childEnv =
@@ -459,6 +732,9 @@ export const withEnvFileLoaded = <E, R>(
   Effect.gen(function* () {
     const machine = yield* AgentMachine
     if (machine.env[envFileLoaded] === "1") return yield* inProcess
+    if (path === undefined && (yield* Effect.promise(() => detectActiveConfinedSession(machine)))) {
+      return yield* inProcess
+    }
     const named = path === undefined ? proxyAgent(machine.env) : undefined
     const setup = yield* Effect.result(prepareEnvFile(machine.home, path === undefined ? envFileFor(machine.home, named) : Effect.succeed(path)))
     if (Result.isFailure(setup)) {

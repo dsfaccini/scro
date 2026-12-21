@@ -17,6 +17,8 @@ import { connect as connectTls } from "node:tls"
 import { isDeepStrictEqual } from "node:util"
 import { Console, Context, Effect, Layer, Option, Redacted, Result, Schema } from "effect"
 import packageJson from "../../package.json" with { type: "json" }
+import { type ConfinementMode, readConfinementConfig } from "../confinement/config"
+import { runConfinementPreflight } from "../confinement/preflight"
 import type { Finding } from "../doctor"
 import { pickFreeLoopbackPort } from "../gateway/config"
 import { constantTimeEqual } from "../gateway/server"
@@ -61,16 +63,20 @@ import {
   checkRootOwnedPath,
   checkSourceBinarySafe,
   defaultForwarderPaths,
+  defaultLeasePoolEnd,
+  defaultLeasePoolStart,
   type FileOwner,
   formatForwarderUrl,
   forwarderConfigPath,
   type ForwarderPaths,
   hashForwarderSecret,
+  type LeasePool,
   listAgentRecords,
   listAgentRecordsStrict,
   listPrivateAgentRecords,
   newForwarderSecret,
   osUserShape,
+  parseLeasePoolRange,
   type PrivateAgentRecordEntry,
   readAgentRecord,
   readForwarderConfig,
@@ -996,7 +1002,12 @@ const installOrRestartForwarderService = (
     return undefined
   })
 
-const writeStatusFile = (port: number, binarySha256?: string, version: string = packageJson.version) =>
+const writeStatusFile = (
+  port: number,
+  binarySha256?: string,
+  version: string = packageJson.version,
+  leasePool?: LeasePool,
+) =>
   Effect.gen(function* () {
     const sys = yield* ForwarderSystem
     const records = yield* listAgentRecords(sys.paths.storeDir)
@@ -1009,12 +1020,16 @@ const writeStatusFile = (port: number, binarySha256?: string, version: string = 
     yield* sys.ensureRootDir(dirname(sys.paths.statusPath)).pipe(
       Effect.mapError((m) => new UsageError({ message: `could not prepare ${dirname(sys.paths.statusPath)}: ${m}` })),
     )
+    const effectiveLeasePool =
+      leasePool ??
+      (sys.platform === "darwin" ? { start: defaultLeasePoolStart, end: defaultLeasePoolEnd } : undefined)
     const status = {
       version,
       port,
       agents,
       ...(binarySha256 !== undefined ? { binary_sha256: binarySha256 } : {}),
       ...(Object.keys(keyTiers).length > 0 ? { key_tiers: keyTiers } : {}),
+      ...(effectiveLeasePool !== undefined ? { lease_pool: effectiveLeasePool } : {}),
     }
     yield* sys.writeStoreJson(sys.paths.statusPath, status, 0o644, { uid: 0, gid: 0 }).pipe(
       Effect.mapError((m) => new UsageError({ message: `${sys.paths.statusPath} could not be written: ${m}` })),
@@ -1159,10 +1174,22 @@ export const setupForwarder = (input: {
   readonly upgrade: boolean
   readonly remove: boolean
   readonly stdin: boolean
+  readonly confinement?: ConfinementMode | undefined
+  readonly leasePool?: string | undefined
 }) =>
   Effect.gen(function* () {
     const refreshCa = input.refreshCa
     const enroll = input.enroll === true
+    const explicitConfinement = input.confinement
+    if (input.remove && (explicitConfinement !== undefined || input.leasePool !== undefined)) {
+      return yield* new UsageError({ message: "--confinement and --lease-pool cannot be combined with --remove" })
+    }
+    let parsedLeasePool: LeasePool | undefined
+    if (input.leasePool !== undefined) {
+      const checked = parseLeasePoolRange(input.leasePool)
+      if (!checked.ok) return yield* new UsageError({ message: checked.error })
+      parsedLeasePool = { start: checked.start, end: checked.end }
+    }
     const modes = [enroll, input.newSecret, refreshCa !== undefined, input.upgrade, input.remove].filter(Boolean).length
     if (modes > 1) {
       return yield* new UsageError({ message: "--enroll, --new-secret, --refresh-ca, --upgrade and --remove are mutually exclusive" })
@@ -1493,11 +1520,24 @@ export const setupForwarder = (input: {
       const caPath = displayPath(join(targetUser.home, ".config", "scro", "ca.pem"), targetUser.home)
       const certsPath = displayPath(join(targetUser.home, ".config", "scro", "certs"), targetUser.home)
       const stalePeers = rechecked.sameEndpointPeers.filter((r) => r.ca_pem !== caPem)
+      if (explicitConfinement !== undefined) {
+        yield* runLockedUserHome(targetUser, (lockOwner) => ({
+          op: "write-confinement",
+          home: targetUser.home,
+          mode: explicitConfinement,
+          lockOwner,
+        })).pipe(
+          Effect.mapError((failure) => new UsageError({
+            message: `could not update ${input.user}'s confinement preference: ${failure.message}`,
+          })),
+        )
+      }
       const lines: Array<string> = [
         alreadyMatched
           ? `The forwarder's proxy CA pin for ${target.agent_id} already matched; refreshed ${input.user}'s home CA.`
           : `Updated the proxy CA pin for ${target.agent_id} (kept the machine token, forwarder secret and env file).`,
         `Updated ${caPath} and ${certsPath} for ${input.user}.`,
+        ...(explicitConfinement !== undefined ? [`Saved local confinement mode: ${explicitConfinement}.`] : []),
         ...(stalePeers.length > 0
           ? [
               `Other machines for ${input.user} at ${target.proxy_host}:${target.proxy_port} still need their own refresh: ${stalePeers.map((r) => r.agent_id).join(", ")} (pass --agent ID).`,
@@ -1525,6 +1565,22 @@ export const setupForwarder = (input: {
       }
       const forwarderUser = yield* ensureForwarderUser
       const existingStatus = yield* readForwarderStatus(sys.paths.statusPath)
+      const nextPool: LeasePool | undefined =
+        parsedLeasePool ??
+        (config.lease_pool_start !== undefined && config.lease_pool_end !== undefined
+          ? { start: config.lease_pool_start, end: config.lease_pool_end }
+          : existingStatus?.lease_pool)
+      if (parsedLeasePool !== undefined) {
+        const cfgPath = forwarderConfigPath(sys.paths.storeDir)
+        yield* sys
+          .writeStoreJson(
+            cfgPath,
+            { port: config.port, lease_pool_start: parsedLeasePool.start, lease_pool_end: parsedLeasePool.end },
+            0o600,
+            { uid: forwarderUser.uid, gid: forwarderUser.gid },
+          )
+          .pipe(Effect.mapError((m) => new UsageError({ message: `${cfgPath} could not be written: ${m}` })))
+      }
       const binaryChanged = yield* sys.copyBinary(sys.execPath(), sys.paths.binaryPath, targetUser).pipe(
         Effect.mapError((m) => new UsageError({ message: `could not copy CLI binary to ${sys.paths.binaryPath}: ${m}` })),
       )
@@ -1535,12 +1591,27 @@ export const setupForwarder = (input: {
       const runningBinaryChanged = binaryChanged || (installedSha !== undefined && existingStatus?.binary_sha256 !== installedSha)
       const logOffset = yield* installOrRestartForwarderService(forwarderUser, { port: config.port, binaryChanged: runningBinaryChanged })
       yield* awaitForwarderStart(config.port, logOffset)
-      yield* writeStatusFile(config.port, installedSha)
+      yield* writeStatusFile(config.port, installedSha, packageJson.version, nextPool)
+      if (explicitConfinement !== undefined) {
+        yield* runLockedUserHome(targetUser, (lockOwner) => ({
+          op: "write-confinement",
+          home: targetUser.home,
+          mode: explicitConfinement,
+          lockOwner,
+        })).pipe(
+          Effect.mapError((failure) => new UsageError({
+            message: `Upgraded token forwarder, but could not update ${input.user}'s confinement preference: ${failure.message}`,
+          })),
+        )
+      }
       return {
         action: "upgraded",
         user: input.user,
         warnings,
-        lines: [`Upgraded token forwarder binary at ${sys.paths.binaryPath} to v${packageJson.version} and ensured the service is running.`],
+        lines: [
+          `Upgraded token forwarder binary at ${sys.paths.binaryPath} to v${packageJson.version} and ensured the service is running.`,
+          ...(explicitConfinement !== undefined ? [`Saved local confinement mode: ${explicitConfinement}.`] : []),
+        ],
       } satisfies ForwarderSetupResult
     }
 
@@ -1702,12 +1773,25 @@ export const setupForwarder = (input: {
           return sameForwarder || observed.success.envDigest === envDigest ? "prior" : "unknown"
         }),
       )
+      if (explicitConfinement !== undefined) {
+        yield* runLockedUserHome(targetUser, (lockOwner) => ({
+          op: "write-confinement",
+          home: targetUser.home,
+          mode: explicitConfinement,
+          lockOwner,
+        })).pipe(
+          Effect.mapError((failure) => new UsageError({
+            message: `Rotated the forwarder secret, but could not update ${input.user}'s confinement preference: ${failure.message}`,
+          })),
+        )
+      }
       return {
         action: "rotated",
         user: input.user,
         warnings,
         lines: [
           `Rotated the forwarder secret for ${target.agent_id} in ${displayPath(envPath, targetUser.home)} (the machine token stays as it is).`,
+          ...(explicitConfinement !== undefined ? [`Saved local confinement mode: ${explicitConfinement}.`] : []),
           `Restart any agent running as ${input.user} so it loads the new forwarder secret.`,
         ],
       } satisfies ForwarderSetupResult
@@ -1931,10 +2015,25 @@ export const setupForwarder = (input: {
 
     const existingConfig = yield* readForwarderConfig(sys.paths.storeDir)
     const port = existingConfig?.port ?? (yield* pickFreeLoopbackPort().pipe(Effect.mapError((m) => new UsageError({ message: m }))))
+    const effectiveLeasePool: LeasePool | undefined =
+      parsedLeasePool ??
+      (existingConfig?.lease_pool_start !== undefined && existingConfig?.lease_pool_end !== undefined
+        ? { start: existingConfig.lease_pool_start, end: existingConfig.lease_pool_end }
+        : undefined)
     const cfgPath = forwarderConfigPath(sys.paths.storeDir)
-    yield* sys.writeStoreJson(cfgPath, { port }, 0o600, { uid: forwarderUser.uid, gid: forwarderUser.gid }).pipe(
-      Effect.mapError((m) => new UsageError({ message: `${cfgPath} could not be written: ${m}` })),
-    )
+    yield* sys
+      .writeStoreJson(
+        cfgPath,
+        {
+          port,
+          ...(effectiveLeasePool === undefined
+            ? {}
+            : { lease_pool_start: effectiveLeasePool.start, lease_pool_end: effectiveLeasePool.end }),
+        },
+        0o600,
+        { uid: forwarderUser.uid, gid: forwarderUser.gid },
+      )
+      .pipe(Effect.mapError((m) => new UsageError({ message: `${cfgPath} could not be written: ${m}` })))
 
     // Keep the existing forwarder secret on a re-mint or token.replace for the same agent id (§4.5).
     let secret = newForwarderSecret()
@@ -1991,7 +2090,7 @@ export const setupForwarder = (input: {
     // Before any forwarder secret goes over localhost.
     yield* awaitForwarderStart(port, logOffset)
     // Record status.json (including binary_sha256) only after the service is running on the installed binary.
-    yield* writeStatusFile(port, installedSha)
+    yield* writeStatusFile(port, installedSha, packageJson.version, effectiveLeasePool)
 
     const servedLines = yield* sys.fetchSetupLines({ port, agent, secret, caPem })
     const forwarderLine = `export HTTPS_PROXY=${formatForwarderUrl(agent, secret, port)}`
@@ -2008,6 +2107,7 @@ export const setupForwarder = (input: {
       expectedEnvDigest,
       expectedEndpoint: { host, port: proxyPort },
       lockOwner,
+      ...(explicitConfinement === undefined ? {} : { confinement: explicitConfinement }),
     })).pipe(
       Effect.mapError((failure) => {
         if (failure.outcome === "unconfirmed" || failure.code === "unconfirmed") {
@@ -2026,6 +2126,40 @@ export const setupForwarder = (input: {
       }),
     )
 
+    let savedConfinement: ConfinementMode | undefined = explicitConfinement
+    const keysForConfinement = yield* KeyInput
+    if (
+      keysForConfinement.isTTY &&
+      !input.newSecret &&
+      refreshCa === undefined &&
+      !input.upgrade &&
+      !input.remove &&
+      explicitConfinement === undefined
+    ) {
+      const picked = yield* Effect.result(
+        keysForConfinement.chooseAgent("Local confinement for scro run (default: Standard)", [
+          { title: "Standard (default) — usual local access", value: "none" },
+          {
+            title: "Sandbox (preview) — limit child access to local scro files and sibling sessions (nested sandboxes may restrict child tools)",
+            value: "sandbox",
+          },
+        ]),
+      )
+      if (Result.isSuccess(picked) && (picked.success === "none" || picked.success === "sandbox")) {
+        savedConfinement = picked.success
+        yield* runLockedUserHome(targetUser, (lockOwner) => ({
+          op: "write-confinement",
+          home: targetUser.home,
+          mode: picked.success === "sandbox" ? "sandbox" : "none",
+          lockOwner,
+        })).pipe(
+          Effect.mapError((failure) => new UsageError({
+            message: `Saved the token forwarder record for ${agent}, but could not save ${input.user}'s confinement preference: ${failure.message}`,
+          })),
+        )
+      }
+    }
+
     const beside = envPath !== envFilePath(targetUser.home)
     const shownEnv = displayPath(envPath, targetUser.home)
     const lines: Array<string> = [
@@ -2033,6 +2167,7 @@ export const setupForwarder = (input: {
       ...(enrolledKey === undefined ? [] : [`Machine key custody: ${keyTierDisplayName(enrolledKey.tier)}.`]),
       `Token forwarder listening on localhost:${port} as ${sys.paths.user} for machine ${agent}.`,
       `Wrote ${envPath} (${shownEnv}, owned by ${input.user}, mode 0600).`,
+      ...(savedConfinement === undefined ? [] : [`Saved local confinement mode: ${savedConfinement}.`]),
       ...(servedLines === undefined
         ? ["Could not fetch setup lines right now (the vault may be locked); run scro setup env once unlocked."]
         : []),
@@ -2098,12 +2233,17 @@ export const runForwarderInProcess = asLaunchdJob("forwarder", Effect.gen(functi
     catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
   })
 
+  const leasePool =
+    config.lease_pool_start !== undefined && config.lease_pool_end !== undefined
+      ? { start: config.lease_pool_start, end: config.lease_pool_end }
+      : undefined
   const running = yield* Effect.tryPromise({
     try: () =>
       startForwarderServer({
         port: config.port,
         storeDir: sys.paths.storeDir,
         ...(listenFds !== undefined ? { listenFds } : {}),
+        ...(leasePool === undefined ? {} : { leasePool }),
         onLog: (entry) => {
           console.error(
             `scro forwarder: agent=${entry.agent} target=${entry.target} status=${entry.status} in=${entry.bytesIn} out=${entry.bytesOut}`,
@@ -2190,6 +2330,35 @@ export const checkForwarderService = Effect.gen(function* () {
       issue: `runs, but this account may not read its log ${logPath}, so scro doctor could not check whether its latest start failed`,
       fix: `Run sudo tail -n 5 ${logPath}: a last line that starts with scro: is a failed start. Do what it says, then run sudo scro setup forwarder --user ${user}.`,
     })
+  }
+  const confinementCfg = yield* Effect.result(
+    Effect.tryPromise({
+      try: () => readConfinementConfig(machine.home),
+      catch: (error) => (error instanceof Error ? error.message : String(error)),
+    }),
+  )
+  if (Result.isFailure(confinementCfg)) {
+    checks.push({
+      kind: "forwarder",
+      path: join(machine.home, ".config", "scro", "confinement.json"),
+      issue: confinementCfg.failure.replace(/^scro:\s*/, ""),
+      fix: "Run scro forwarder confinement set none to reset it.",
+    })
+  } else if (confinementCfg.success.mode === "sandbox") {
+    const preflight = yield* Effect.promise(() =>
+      runConfinementPreflight(
+        { home: machine.home, env: machine.env },
+        { forwarderStatusPath: sys.paths.statusPath },
+      ),
+    )
+    if (!preflight.ok) {
+      checks.push({
+        kind: "forwarder",
+        path: join(machine.home, ".config", "scro", "confinement.json"),
+        issue: `saved confinement mode is sandbox, but host preflight failed: ${(preflight.reason ?? "unknown error").replace(/^scro:\s*/, "")}`,
+        fix: "Fix the preflight issue above, or run scro forwarder confinement set none.",
+      })
+    }
   }
   return checks
 })

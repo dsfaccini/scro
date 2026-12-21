@@ -1,0 +1,109 @@
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, describe, expect, it } from "vitest"
+import {
+  assertSafeSbplPath,
+  buildSeatbeltArgs,
+  buildSeatbeltProfile,
+  discoverOtherForwarderPorts,
+  escapeSbplString,
+} from "./seatbelt"
+
+const tempDirs: Array<string> = []
+
+const makeTempDir = async (prefix: string): Promise<string> => {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()
+    if (dir !== undefined) await rm(dir, { recursive: true, force: true })
+  }
+})
+
+describe("seatbelt SBPL generator", () => {
+  it("rejects control characters and escapes backslashes and double quotes", () => {
+    expect(() => assertSafeSbplPath("/tmp/bad\nline")).toThrow(/control characters/)
+    expect(() => assertSafeSbplPath("/tmp/bad\rline")).toThrow(/control characters/)
+    expect(() => assertSafeSbplPath("/tmp/bad\0null")).toThrow(/control characters/)
+    expect(() => assertSafeSbplPath("/tmp/bad\x1fctl")).toThrow(/control characters/)
+    expect(escapeSbplString('/tmp/a"b\\c')).toBe('/tmp/a\\"b\\\\c')
+  })
+
+  it("denies management port, sibling pool ports, and extra forwarder ports while leaving leased port open", async () => {
+    const home = await makeTempDir("scro-sbpl-home-")
+    const repo = join(home, "repo")
+    const scroDir = join(home, ".config", "scro")
+    const certsHashDir = join(scroDir, "certs.abcdef12")
+    const hooksDir = join(repo, ".git", "hooks")
+    await mkdir(certsHashDir, { recursive: true, mode: 0o700 })
+    await mkdir(hooksDir, { recursive: true })
+    await writeFile(join(scroDir, "ca.pem"), "fake-ca\n")
+    await writeFile(join(scroDir, "ca-bundle.pem"), "fake-bundle\n")
+    await symlink("certs.abcdef12", join(scroDir, "certs"))
+    await writeFile(join(scroDir, "env"), "export HTTPS_PROXY=http://a:scrofw_root@localhost:49050\n")
+    await writeFile(join(scroDir, "env.other"), "export HTTPS_PROXY=http://b:scrofw_other@localhost:49060\n")
+    await writeFile(join(home, ".zshrc"), "# zshrc\n")
+    await mkdir(join(home, ".ssh"), { recursive: true, mode: 0o700 })
+
+    const ports = await discoverOtherForwarderPorts(home)
+    expect(ports).toEqual([49_050, 49_060])
+
+    const tokensDir = await makeTempDir("scro-sbpl-tokens-")
+    const profile = await buildSeatbeltProfile({
+      home,
+      cwd: repo,
+      lease: { port: 49_101, pool_start: 49_100, pool_end: 49_103, management_port: 49_050 },
+      tokensDir,
+    })
+
+    expect(profile).toContain("(version 1)")
+    expect(profile).toContain("(allow default)")
+    expect(profile).toContain('(deny network-outbound (remote ip "localhost:49050"))')
+    expect(profile).toContain('(deny network-outbound (remote ip "localhost:49060"))')
+    expect(profile).toContain('(deny network-outbound (remote ip "localhost:49100"))')
+    expect(profile).toContain('(deny network-outbound (remote ip "localhost:49102"))')
+    expect(profile).toContain('(deny network-outbound (remote ip "localhost:49103"))')
+    expect(profile).not.toContain('(deny network-outbound (remote ip "localhost:49101"))')
+
+    const realScroDir = await realpath(scroDir)
+    const realCa = await realpath(join(scroDir, "ca.pem"))
+    const realBundle = await realpath(join(scroDir, "ca-bundle.pem"))
+    const realCerts = await realpath(certsHashDir)
+    const realHooks = await realpath(hooksDir)
+    const realTokens = await realpath(tokensDir)
+    const realZshrc = await realpath(join(home, ".zshrc"))
+
+    expect(profile.indexOf(`(deny file-read* file-write* (subpath "${realScroDir}"))`)).toBeLessThan(
+      profile.indexOf(`(allow file-read* (literal "${realCa}"))`),
+    )
+    expect(profile).toContain(`(allow file-read-metadata (literal "${realScroDir}"))`)
+    expect(profile).toContain(`(allow file-read* (literal "${realBundle}"))`)
+    expect(profile).toContain(`(allow file-read* (subpath "${realCerts}"))`)
+    expect(profile).toContain(`(deny file-read* file-write* (subpath "${realTokens}"))`)
+    expect(profile).toContain(`(deny file-write* (literal "${realZshrc}"))`)
+    expect(profile).toContain(`(deny file-write* (subpath "${realHooks}"))`)
+
+    const args = buildSeatbeltArgs(profile, ["/usr/bin/true"])
+    expect(args).toEqual(["-p", profile, "--", "/usr/bin/true"])
+  })
+
+  it("escapes quotes in canonicalized repo hook paths", async () => {
+    const home = await makeTempDir("scro-sbpl-quote-")
+    const tricky = join(home, 'repo"name')
+    const hooksDir = join(tricky, ".git", "hooks")
+    await mkdir(hooksDir, { recursive: true })
+    await mkdir(join(home, ".config", "scro"), { recursive: true })
+
+    const profile = await buildSeatbeltProfile({
+      home,
+      cwd: tricky,
+      lease: { port: 49_100, pool_start: 49_100, pool_end: 49_100, management_port: 49_050 },
+    })
+    expect(profile).toContain('repo\\"name/.git/hooks')
+  })
+})

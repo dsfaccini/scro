@@ -13,6 +13,8 @@ import { access, open, readdir, realpath, stat } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { Effect, Option, Schema } from "effect"
 import { parse as parseYaml } from "yaml"
+import { readConfinementConfig } from "./confinement/config"
+import { runConfinementPreflight } from "./confinement/preflight"
 import type { ServiceCheck } from "./gateway/setup"
 import { AgentMachine, type Candidate, type Discovery, displayPath, lineRanges } from "./intake/source"
 import { awsSource } from "./intake/sources/aws"
@@ -3412,6 +3414,34 @@ const fromProxyCa = Effect.gen(function* () {
   return out
 })
 
+const confinementNotes = (machine: { readonly home: string; readonly env: Readonly<Record<string, string>> }) =>
+  Effect.promise(async (): Promise<ReadonlyArray<Finding>> => {
+    try {
+      const cfg = await readConfinementConfig(machine.home)
+      if (cfg.mode !== "sandbox") return []
+      const preflight = await runConfinementPreflight({ home: machine.home, env: machine.env })
+      if (preflight.ok) return []
+      return [
+        {
+          source: "~/.config/scro/confinement.json",
+          what: `saved confinement mode is sandbox, but host preflight failed (${(preflight.reason ?? "unknown error").replace(/^scro:\s*/, "")})`,
+          fix: "Fix the preflight issue above or run scro forwarder confinement set none.",
+          note: true,
+        },
+      ]
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return [
+        {
+          source: "~/.config/scro/confinement.json",
+          what: message.replace(/^scro:\s*/, "").replace(/\. Run scro forwarder confinement set none to reset it$/, ""),
+          fix: "Run scro forwarder confinement set none to reset it.",
+          note: true,
+        },
+      ]
+    }
+  })
+
 /** Every bypass and note scro doctor finds, in the order it reads the places. */
 export const runDoctor = Effect.gen(function* () {
   const machine = yield* AgentMachine
@@ -3426,6 +3456,7 @@ export const runDoctor = Effect.gen(function* () {
   const findings: ReadonlyArray<Finding> = [
     ...fromEnvironment(machine.env),
     ...(yield* scroDirNotes(machine.home)),
+    ...(yield* confinementNotes(machine)),
     ...(yield* fromRcFiles),
     ...imported.findings,
     ...ghHosts,

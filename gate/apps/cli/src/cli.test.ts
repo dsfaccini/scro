@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -955,6 +955,7 @@ describe("scro --json", () => {
       const id2 = (yield* pendingApprovals(browser)).find((p) => p !== id) ?? ""
       const edits = tempFile("edits.json", JSON.stringify([{ _tag: "AddRule", rule: { action: "label.manage", repo: "octo/hello", mode: "allow" } }]))
       const machine = fixture()
+      chmodSync(machine.home, 0o700)
       machine.gh(undefined)
       const freeze = { repo: "octo/hello", branch: "feature-12", prRepo: "octo/hello", pr: 12, headSha: "a".repeat(40) }
       yield* (yield* FrozenBranches).freeze([freeze], "laptop", yield* Clock.currentTimeMillis)
@@ -993,6 +994,36 @@ describe("scro --json", () => {
         ["withdraw", [id2], AgentApproval],
         ["request-unfreeze", ["octo/hello#12"], UnfreezeRequested],
         ["mint-request", ["--agent", "laptop", "--vault-host", "vault.example.com"], Schema.Struct({ url: Schema.String, agentId: Schema.String })],
+        [
+          "forwarder confinement status",
+          [],
+          Schema.Struct({
+            mode: Schema.Literals(["none", "sandbox"]),
+            source: Schema.String,
+            backend: Schema.String,
+            network_boundary: Schema.String,
+            ready: Schema.Boolean,
+          }),
+        ],
+        [
+          "forwarder confinement check",
+          [],
+          Schema.Struct({
+            ok: Schema.Boolean,
+            backend: Schema.String,
+            networkBoundary: Schema.String,
+          }),
+        ],
+        [
+          "forwarder confinement set",
+          ["none"],
+          Schema.Struct({
+            mode: Schema.Literals(["none", "sandbox"]),
+            version: Schema.Literal(1),
+            updated_at: Schema.String,
+            path: Schema.String,
+          }),
+        ],
       ]
       // run hands --json to the command it runs, mcp speaks MCP's JSON-RPC, and the rest print text.
       const noReply = [
@@ -1003,7 +1034,6 @@ describe("scro --json", () => {
         "bundle request",
         "bundle revoke",
         "bundle show",
-        "forwarder",
         "gateway",
         "import",
         "key add",

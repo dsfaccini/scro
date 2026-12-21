@@ -121,6 +121,24 @@ export class SessionRegistry {
     this.nowFn = nowFn
   }
 
+  /** Resolves an active session by its SHA-256 secret hash for `agentId` under `recordGeneration`. */
+  lookupByHash(secretHash: string, agentId: string, recordGeneration: string): ForwarderSession | undefined {
+    const s = this.byHash.get(secretHash)
+    if (s === undefined) return undefined
+    if (s.agentId !== agentId.toLowerCase() || s.recordGeneration !== recordGeneration) return undefined
+    const nowSec = Math.floor(this.nowFn() / 1000)
+    if (s.expiresAt > 0 && nowSec >= s.expiresAt) {
+      this.byHash.delete(secretHash)
+      return undefined
+    }
+    return s
+  }
+
+  /** Returns active session secret hashes currently registered in memory. */
+  activeSecretHashes(): ReadonlySet<string> {
+    return new Set(this.byHash.keys())
+  }
+
   /** Drops expired sessions and any sessions whose token record changed or was removed. */
   sweep(activeGenerations: ReadonlyMap<string, string>): void {
     const nowSec = Math.floor(this.nowFn() / 1000)

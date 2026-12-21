@@ -56,8 +56,37 @@ export const defaultForwarderPaths = (platform: string): ForwarderPaths =>
         socketPath: "/etc/systemd/system/scro-forwarder.socket",
       }
 
+export const defaultLeasePoolStart = 49_100
+export const defaultLeasePoolEnd = 49_199
+export const maxLeasePoolSpan = 256
+
+export const LeasePoolSchema = Schema.Struct({
+  start: Schema.Int,
+  end: Schema.Int,
+})
+export type LeasePool = typeof LeasePoolSchema.Type
+
+/** Parses `START-END`, enforcing `1024 <= start <= end <= 65535` and span `<= 256`. */
+export const parseLeasePoolRange = (raw: string): { readonly ok: true; readonly start: number; readonly end: number } | { readonly ok: false; readonly error: string } => {
+  const match = /^(\d{4,5})-(\d{4,5})$/.exec(raw.trim())
+  if (match === null) {
+    return { ok: false, error: `--lease-pool must be START-END (for example ${defaultLeasePoolStart}-${defaultLeasePoolEnd})` }
+  }
+  const start = Number(match[1])
+  const end = Number(match[2])
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1024 || end > 65535 || start > end) {
+    return { ok: false, error: `--lease-pool bounds must satisfy 1024 <= start <= end <= 65535 (got ${raw})` }
+  }
+  if (end - start + 1 > maxLeasePoolSpan) {
+    return { ok: false, error: `--lease-pool range cannot exceed ${maxLeasePoolSpan} ports (got ${end - start + 1})` }
+  }
+  return { ok: true, start, end }
+}
+
 export const ForwarderConfigSchema = Schema.Struct({
   port: Schema.Int,
+  lease_pool_start: Schema.optionalKey(Schema.Int),
+  lease_pool_end: Schema.optionalKey(Schema.Int),
 })
 export type ForwarderConfig = typeof ForwarderConfigSchema.Type
 
@@ -83,6 +112,7 @@ export const ForwarderStatusSchema = Schema.Struct({
   agents: Schema.Record(Schema.String, Schema.String),
   binary_sha256: Schema.optionalKey(Schema.String),
   key_tiers: Schema.optionalKey(Schema.Record(Schema.String, KeyTierSchema)),
+  lease_pool: Schema.optionalKey(LeasePoolSchema),
 })
 export type ForwarderStatus = typeof ForwarderStatusSchema.Type
 

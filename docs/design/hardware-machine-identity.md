@@ -140,12 +140,17 @@ forwarder restart or whenever the parent token record's generation changes.
   is refused `403 subsession_forbidden` on `/v1/intake/*` and non-GET
   `/v1/credential-*` on the agent host so an agent session cannot mutate the
   parent machine token's credentials or upload to an intake.
-- **CLI surface:** `scro session {init,fork,spawn,list,end}` and
-  `scro run {--session,--isolated,--only,--no-credentials,--ttl}`. Both nested
-  `scro run` and env-file wrapper commands (`withEnvFileLoaded`, such as
+- **CLI surface:** `scro session {init,fork,spawn,list,end}`,
+  `scro run {--session,--isolated,--only,--no-credentials,--ttl,--confinement}`,
+  and `scro forwarder confinement {status,check,set}`. Both nested `scro run`
+  and env-file wrapper commands (`withEnvFileLoaded`, such as
   `scro key release`) preserve an inherited `scrofw_s_...` session proxy URL
   instead of widening back to the base env file, and `scro run --agent <other>`
-  is refused inside a scoped session.
+  is refused inside a scoped session. With `--confinement=sandbox`
+  (C-local-confinement), `scro run` uses Darwin Seatbelt with per-port
+  data-only session leases (`lease: true`) or Linux `bwrap` namespaces with
+  shared loopback, refusing `--confinement=none` and scope-changing flags
+  inside an active sandbox.
 
 ## 5. Group grants and explicit group blocks
 

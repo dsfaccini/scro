@@ -97,9 +97,10 @@ jobs:
           go-version-file: proxy/go.mod
           cache: false
       - run: bun install --frozen-lockfile
-      # The host kit's setup-code --qr test (apps/cli/src/setup-code-qr.test.ts) runs the real qrencode.
-      - name: Install qrencode
-        run: sudo apt-get install -y -q --no-install-recommends qrencode || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends qrencode; }
+      # The host kit's setup-code --qr test (apps/cli/src/setup-code-qr.test.ts) runs the real qrencode,
+      # and confinement-smoke.test.ts runs real bwrap on Linux.
+      - name: Install qrencode and bubblewrap
+        run: sudo apt-get install -y -q --no-install-recommends qrencode bubblewrap || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends qrencode bubblewrap; }
       - run: bun run check
       - run: bun run --filter @scro/web build
       - run: bun run --filter @scro/cli build

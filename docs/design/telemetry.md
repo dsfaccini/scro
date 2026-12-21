@@ -210,6 +210,7 @@ lockdowns (`docs/design/recovery.md` §6.4).
 | `agent_user` (C127) | Needs a third deployment variable for one rare deviation |
 | CLI commands that never reach scro (`scro doctor`, `scro run`, `scro cloudflare token-url`, `scro setup gateway`) | The CLI sends nothing (§7) |
 | Loopback gateway and bearer-token forwarder requests | Neither adds a marker header; key-bound forwarder enrollment is counted only via `tokens_by_key_tier` and `machine_offers` above, never per request |
+| Local command confinement (`--confinement=sandbox`) | Adds zero upstream marker headers and zero telemetry counters |
 | Page views, clicks | No page sends anything (§7) |
 
 ### 2.8 An example report
