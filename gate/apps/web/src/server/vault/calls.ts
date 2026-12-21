@@ -7,6 +7,7 @@ import type { AppServices } from "../runtime"
 import { signInBegin, signInFinish } from "../signin"
 import { approvalBegin, approvalFinish } from "./approval"
 import { approvalsBegin, approvalsFinish } from "./approval-group"
+import { auditExportBegin, auditExportFinish } from "./audit-export"
 import { approvalDenyScopedBegin, approvalDenyScopedFinish } from "./deny-scoped"
 import { vaultRoute } from "./http"
 import { unfreezeBegin, unfreezeFinish } from "./lifts"
@@ -27,6 +28,8 @@ export const vault = vaultRoute<Exclude<AppServices, GateFence>>({
   "unfreeze.finish": unfreezeFinish,
   "notice-recovery.begin": noticeRecoveryBegin,
   "notice-recovery.finish": noticeRecoveryFinish,
+  "audit_export.begin": auditExportBegin,
+  "audit_export.finish": auditExportFinish,
   "signin.begin": signInBegin,
   "signin.finish": signInFinish,
 })

@@ -1,4 +1,4 @@
-import { Console, Effect, FileSystem, Option, Ref, Result, Runtime, Schema } from "effect"
+import { Clock, Console, Effect, FileSystem, Option, Ref, Result, Runtime, Schema } from "effect"
 import { Argument, CliConfig, Command, Flag, GlobalFlag, Param, Prompt, TerminalCapabilities } from "effect/cli"
 import { type AgentApproval, conditionTokens, editGuide } from "@scro/core/github"
 import packageJson from "../package.json" with { type: "json" }
@@ -65,6 +65,7 @@ import { checkSkills, setupSkill, skillBody, skillLines } from "./setup/skill"
 import {
   canAction,
   canRequest,
+  collectAllAuditExportPages,
   getGatePolicy,
   getPolicy,
   isGitHubGate,
@@ -74,16 +75,21 @@ import {
   listKeys,
   listProposals,
   parseDuration,
+  parseExportKinds,
+  parseTimeBound,
   propose,
   proposeToGate,
+  requestAuditExport,
   requestUnfreeze,
   type TargetOption,
   targetOptions,
   UsageError,
   waitForApproval,
+  waitForAuditExport,
   waitForScro,
   whoamiWithToken,
   withdrawApproval,
+  withdrawAuditExport,
 } from "./operations"
 import { escapeLines, escapeTerminal, shellArg, terminalJson } from "./terminal"
 import { askCommand, pickCommand, Question } from "./wizard"
@@ -384,8 +390,36 @@ const makeApprovalsCommand = <const Name extends string>(name: Name) =>
     name,
     {
       pending: Flag.Boolean("pending").pipe(Flag.withDescription("Only approvals still waiting for the person"), Flag.withDefault(false)),
+      gate: Flag.String("gate").pipe(Flag.withDescription("Only approvals from this gate (e.g. github, aws)"), Flag.optional),
+      since: Flag.String("since").pipe(Flag.withDescription("Only approvals created at or after this time (e.g. 7d, 24h, ISO, unix ms)"), Flag.optional),
+      until: Flag.String("until").pipe(Flag.withDescription("Only approvals created at or before this time (ISO, unix ms, or duration ago)"), Flag.optional),
+      before: Flag.String("before").pipe(Flag.withDescription("Pagination cursor (<createdAt>:<id>) from the previous page"), Flag.optional),
+      limit: Flag.String("limit").pipe(Flag.withDescription("Maximum approvals per page (1..200, default 50)"), Flag.optional),
     },
-    ({ pending }) => reported(Effect.flatMap(listApprovals(pending), (reply) => output(reply, formatApprovals, formatApprovalsTable))),
+    ({ pending, gate, since, until, before, limit }) =>
+      reported(
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          const sinceMs = Option.isSome(since) ? yield* parseTimeBound(since.value, now) : undefined
+          const untilMs = Option.isSome(until) ? yield* parseTimeBound(until.value, now) : undefined
+          let limitNum: number | undefined
+          if (Option.isSome(limit)) {
+            if (!/^\d+$/.test(limit.value.trim())) {
+              return yield* new UsageError({ message: `Expected an integer between 1 and 200 for --limit, got ${limit.value}` })
+            }
+            limitNum = Number(limit.value.trim())
+          }
+          const reply = yield* listApprovals({
+            pending,
+            gate: Option.getOrUndefined(gate),
+            since: sinceMs,
+            until: untilMs,
+            before: Option.getOrUndefined(before),
+            limit: limitNum,
+          })
+          return yield* output(reply, formatApprovals, formatApprovalsTable)
+        }),
+      ),
   ).pipe(Command.withDescription("List this agent's approvals: what the person approved, denied or has yet to decide"))
 
 const approvalListCommand = makeApprovalsCommand("list")
@@ -2093,6 +2127,132 @@ const doctorCommand = Command.make("doctor", {}, () =>
   Command.withExamples([{ command: "scro doctor", description: "Check this machine after setup, after a scro key import, and after a CLI upgrade" }]),
 )
 
+const writeCollectedExport = (id: string, outPath: Option.Option<string>) =>
+  Effect.gen(function* () {
+    if (Option.isNone(outPath)) {
+      return yield* collectAllAuditExportPages(id, (row) => Console.log(JSON.stringify(row)))
+    }
+    const target = outPath.value
+    const lines: Array<string> = []
+    const count = yield* collectAllAuditExportPages(id, (row) =>
+      Effect.sync(() => {
+        lines.push(JSON.stringify(row))
+      }),
+    )
+    const content = lines.length === 0 ? "" : `${lines.join("\n")}\n`
+    yield* Effect.tryPromise({
+      try: async () => {
+        const fs = await import("node:fs/promises")
+        const path = await import("node:path")
+        const dir = path.dirname(target)
+        await fs.mkdir(dir, { recursive: true })
+        const tmp = `${target}.${process.pid}.${Date.now()}.tmp`
+        const fh = await fs.open(tmp, "w", 0o600)
+        try {
+          await fh.writeFile(content, "utf8")
+        } finally {
+          await fh.close()
+        }
+        await fs.chmod(tmp, 0o600)
+        await fs.rename(tmp, target)
+      },
+      catch: (err) => new UsageError({ message: `Failed to write ${target}: ${err instanceof Error ? err.message : String(err)}` }),
+    })
+    yield* Console.error(`wrote ${count} rows to ${escapeTerminal(target)} (mode 0600)`)
+    return count
+  })
+
+const auditExportExitForStatus = (status: string): number =>
+  status === "pending" ? waitExitCodes.pending : status === "approved" ? 0 : waitExitCodes.denied
+
+const waitAndCollectAuditExport = (id: string, timeoutText: string, outPath: Option.Option<string>) =>
+  Effect.gen(function* () {
+    const timeoutMillis = yield* parseDuration(timeoutText)
+    const result = yield* waitForAuditExport(id, timeoutMillis, sayWaiting)
+    if (result.status === "approved") {
+      yield* writeCollectedExport(id, outPath)
+      return
+    }
+    yield* Console.error(escapeTerminal(result.message))
+    if (result.status === "pending") {
+      yield* Console.error(`resume with: scro audit export wait ${escapeTerminal(id)}`)
+    }
+    return yield* Effect.fail(new ExitCode({ code: auditExportExitForStatus(result.status) }))
+  })
+
+const auditExportWaitCommand = Command.make(
+  "wait",
+  {
+    id: Argument.String("id").pipe(Argument.withDescription("Audit export id (exp_…)")),
+    out: Flag.String("out").pipe(Flag.withDescription("Write JSONL atomically to this file (mode 0600) instead of stdout"), Flag.optional),
+    timeout: waitTimeoutFlag,
+  },
+  ({ id, out, timeout }) => reported(waitAndCollectAuditExport(id, timeout, out)),
+).pipe(Command.withDescription("Wait for an audit export request to be approved and collect its frozen snapshot once"))
+
+const auditExportWithdrawCommand = Command.make(
+  "withdraw",
+  {
+    id: Argument.String("id").pipe(Argument.withDescription("Audit export id (exp_…)")),
+  },
+  ({ id }) =>
+    reported(
+      Effect.flatMap(withdrawAuditExport(id), (reply) =>
+        Console.log(JSON.stringify(reply)),
+      ),
+    ),
+).pipe(Command.withDescription("Withdraw a pending or uncollected audit export request"))
+
+const auditExportCommand = Command.make(
+  "export",
+  {
+    since: Flag.String("since").pipe(Flag.withDescription("Start time (e.g. 7d, 24h, ISO, unix ms)"), Flag.optional),
+    until: Flag.String("until").pipe(Flag.withDescription("End time (ISO, unix ms, or duration ago)"), Flag.optional),
+    afterApproval: Flag.String("after-approval").pipe(Flag.withDescription("Start at the creation time of one of your own approvals (apr_…)"), Flag.optional),
+    gate: Flag.String("gate").pipe(Flag.withDescription("Gate id(s), comma-separated (default: all)"), Flag.optional),
+    kinds: Flag.String("kinds").pipe(Flag.withDescription("Comma-separated kinds: decisions,approvals,grants,blocks,policy"), Flag.optional),
+    allMachines: Flag.Boolean("all-machines").pipe(Flag.withDescription("Request history from all machines (person still confirms on vault)"), Flag.withDefault(false)),
+    label: Flag.String("label").pipe(Flag.withDescription("Optional display-only session hint (untrusted)"), Flag.optional),
+    reason: Flag.String("reason").pipe(Flag.withDescription("Why you need this audit export")),
+    out: Flag.String("out").pipe(Flag.withDescription("Write JSONL atomically to this file (mode 0600) instead of stdout"), Flag.optional),
+    timeout: waitTimeoutFlag,
+  },
+  ({ since, until, afterApproval, gate, kinds, allMachines, label, reason, out, timeout }) =>
+    reported(
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        const sinceMs = Option.isSome(since) ? yield* parseTimeBound(since.value, now) : undefined
+        const untilMs = Option.isSome(until) ? yield* parseTimeBound(until.value, now) : undefined
+        const parsedKinds = Option.isSome(kinds) ? yield* parseExportKinds(kinds.value) : undefined
+        const gates = Option.isSome(gate)
+          ? gate.value.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)
+          : undefined
+        const displayHint = Option.getOrUndefined(label) ?? (process.env.SCRO_SESSION_LABEL?.trim() || undefined)
+        const created = yield* requestAuditExport({
+          since: sinceMs,
+          until: untilMs,
+          afterApprovalId: Option.getOrUndefined(afterApproval),
+          gates: gates !== undefined && gates.length > 0 ? gates : undefined,
+          kinds: parsedKinds,
+          allMachines,
+          displayHint,
+          reason,
+        })
+        yield* Console.error(`export request: ${escapeTerminal(created.id)}`)
+        yield* Console.error(`approve on scro: ${escapeTerminal(created.url)}`)
+        yield* waitAndCollectAuditExport(created.id, timeout, out)
+      }),
+    ),
+).pipe(
+  Command.withDescription("Request a passkey-approved, one-off, frozen-snapshot audit export (streams JSONL to stdout or --out)"),
+  Command.withSubcommands([auditExportWaitCommand, auditExportWithdrawCommand]),
+)
+
+const auditCommand = Command.make("audit").pipe(
+  Command.withDescription("Request and collect passkey-approved one-off audit history exports"),
+  Command.withSubcommands([auditExportCommand]),
+)
+
 const skillCommand = Command.make("skill", {}, () => Console.log(skillBody.trimEnd())).pipe(
   Command.withDescription(
     [
@@ -2117,6 +2277,7 @@ export const scro = Command.make("scro").pipe(
     whoamiCommand,
     keyCommand,
     approvalCommand,
+    auditCommand,
     vaultCommand,
     policyCommand,
     branchCommand,

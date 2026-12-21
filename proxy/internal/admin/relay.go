@@ -38,6 +38,7 @@ var RelayNames = []string{
 	"policy.begin", "policy.finish",
 	"unfreeze.begin", "unfreeze.finish",
 	"notice-recovery.begin", "notice-recovery.finish",
+	"audit_export.begin", "audit_export.finish",
 	"signin.begin", "signin.finish",
 }
 

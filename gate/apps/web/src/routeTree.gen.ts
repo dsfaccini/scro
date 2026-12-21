@@ -31,6 +31,7 @@ import { Route as ApiSettingsRouteImport } from './routes/api/settings'
 import { Route as ApiWorkflowScanRouteImport } from './routes/api/workflow-scan'
 import { Route as ApprovalsIndexRouteImport } from './routes/approvals.index'
 import { Route as ApprovalsIdRouteImport } from './routes/approvals.$id'
+import { Route as AuditExportsIdRouteImport } from './routes/audit-exports.$id'
 import { Route as ProposalsIndexRouteImport } from './routes/proposals.index'
 import { Route as ProposalsIdRouteImport } from './routes/proposals.$id'
 import { Route as SigninBindRouteImport } from './routes/signin_.bind'
@@ -42,6 +43,8 @@ import { Route as ApiApprovalsChooseRouteImport } from './routes/api/approvals/c
 import { Route as ApiApprovalsDenyRouteImport } from './routes/api/approvals/deny'
 import { Route as ApiApprovalsEndRouteImport } from './routes/api/approvals/end'
 import { Route as ApiApprovalsStopAskingRouteImport } from './routes/api/approvals/stop-asking'
+import { Route as ApiAuditExportsIdRouteImport } from './routes/api/audit-exports/$id'
+import { Route as ApiAuditExportsDenyRouteImport } from './routes/api/audit-exports/deny'
 import { Route as ApiCloudflareAccountsRouteImport } from './routes/api/cloudflare/accounts'
 import { Route as ApiCredentialsIndexRouteImport } from './routes/api/credentials/index'
 import { Route as ApiCredentialsCheckRouteImport } from './routes/api/credentials/check'
@@ -198,6 +201,11 @@ const ApprovalsIdRoute = ApprovalsIdRouteImport.update({
   path: '/approvals/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuditExportsIdRoute = AuditExportsIdRouteImport.update({
+  id: '/audit-exports/$id',
+  path: '/audit-exports/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ProposalsIndexRoute = ProposalsIndexRouteImport.update({
   id: '/proposals/',
   path: '/proposals/',
@@ -251,6 +259,16 @@ const ApiApprovalsEndRoute = ApiApprovalsEndRouteImport.update({
 const ApiApprovalsStopAskingRoute = ApiApprovalsStopAskingRouteImport.update({
   id: '/api/approvals/stop-asking',
   path: '/api/approvals/stop-asking',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiAuditExportsIdRoute = ApiAuditExportsIdRouteImport.update({
+  id: '/api/audit-exports/$id',
+  path: '/api/audit-exports/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiAuditExportsDenyRoute = ApiAuditExportsDenyRouteImport.update({
+  id: '/api/audit-exports/deny',
+  path: '/api/audit-exports/deny',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiCloudflareAccountsRoute = ApiCloudflareAccountsRouteImport.update({
@@ -508,6 +526,7 @@ export interface FileRoutesByFullPath {
   '/api/settings': typeof ApiSettingsRoute
   '/api/workflow-scan': typeof ApiWorkflowScanRoute
   '/approvals/$id': typeof ApprovalsIdRoute
+  '/audit-exports/$id': typeof AuditExportsIdRoute
   '/proposals/$id': typeof ProposalsIdRoute
   '/signin/bind': typeof SigninBindRoute
   '/v1/authorize': typeof V1AuthorizeRoute
@@ -519,6 +538,8 @@ export interface FileRoutesByFullPath {
   '/api/approvals/deny': typeof ApiApprovalsDenyRoute
   '/api/approvals/end': typeof ApiApprovalsEndRoute
   '/api/approvals/stop-asking': typeof ApiApprovalsStopAskingRoute
+  '/api/audit-exports/$id': typeof ApiAuditExportsIdRoute
+  '/api/audit-exports/deny': typeof ApiAuditExportsDenyRoute
   '/api/cloudflare/accounts': typeof ApiCloudflareAccountsRoute
   '/api/credentials/check': typeof ApiCredentialsCheckRoute
   '/api/grants/revoke': typeof ApiGrantsRevokeRoute
@@ -588,6 +609,7 @@ export interface FileRoutesByTo {
   '/api/settings': typeof ApiSettingsRoute
   '/api/workflow-scan': typeof ApiWorkflowScanRoute
   '/approvals/$id': typeof ApprovalsIdRoute
+  '/audit-exports/$id': typeof AuditExportsIdRoute
   '/proposals/$id': typeof ProposalsIdRoute
   '/signin/bind': typeof SigninBindRoute
   '/v1/authorize': typeof V1AuthorizeRoute
@@ -599,6 +621,8 @@ export interface FileRoutesByTo {
   '/api/approvals/deny': typeof ApiApprovalsDenyRoute
   '/api/approvals/end': typeof ApiApprovalsEndRoute
   '/api/approvals/stop-asking': typeof ApiApprovalsStopAskingRoute
+  '/api/audit-exports/$id': typeof ApiAuditExportsIdRoute
+  '/api/audit-exports/deny': typeof ApiAuditExportsDenyRoute
   '/api/cloudflare/accounts': typeof ApiCloudflareAccountsRoute
   '/api/credentials/check': typeof ApiCredentialsCheckRoute
   '/api/grants/revoke': typeof ApiGrantsRevokeRoute
@@ -669,6 +693,7 @@ export interface FileRoutesById {
   '/api/settings': typeof ApiSettingsRoute
   '/api/workflow-scan': typeof ApiWorkflowScanRoute
   '/approvals/$id': typeof ApprovalsIdRoute
+  '/audit-exports/$id': typeof AuditExportsIdRoute
   '/proposals/$id': typeof ProposalsIdRoute
   '/signin_/bind': typeof SigninBindRoute
   '/v1/authorize': typeof V1AuthorizeRoute
@@ -680,6 +705,8 @@ export interface FileRoutesById {
   '/api/approvals/deny': typeof ApiApprovalsDenyRoute
   '/api/approvals/end': typeof ApiApprovalsEndRoute
   '/api/approvals/stop-asking': typeof ApiApprovalsStopAskingRoute
+  '/api/audit-exports/$id': typeof ApiAuditExportsIdRoute
+  '/api/audit-exports/deny': typeof ApiAuditExportsDenyRoute
   '/api/cloudflare/accounts': typeof ApiCloudflareAccountsRoute
   '/api/credentials/check': typeof ApiCredentialsCheckRoute
   '/api/grants/revoke': typeof ApiGrantsRevokeRoute
@@ -751,6 +778,7 @@ export interface FileRouteTypes {
     | '/api/settings'
     | '/api/workflow-scan'
     | '/approvals/$id'
+    | '/audit-exports/$id'
     | '/proposals/$id'
     | '/signin/bind'
     | '/v1/authorize'
@@ -762,6 +790,8 @@ export interface FileRouteTypes {
     | '/api/approvals/deny'
     | '/api/approvals/end'
     | '/api/approvals/stop-asking'
+    | '/api/audit-exports/$id'
+    | '/api/audit-exports/deny'
     | '/api/cloudflare/accounts'
     | '/api/credentials/check'
     | '/api/grants/revoke'
@@ -831,6 +861,7 @@ export interface FileRouteTypes {
     | '/api/settings'
     | '/api/workflow-scan'
     | '/approvals/$id'
+    | '/audit-exports/$id'
     | '/proposals/$id'
     | '/signin/bind'
     | '/v1/authorize'
@@ -842,6 +873,8 @@ export interface FileRouteTypes {
     | '/api/approvals/deny'
     | '/api/approvals/end'
     | '/api/approvals/stop-asking'
+    | '/api/audit-exports/$id'
+    | '/api/audit-exports/deny'
     | '/api/cloudflare/accounts'
     | '/api/credentials/check'
     | '/api/grants/revoke'
@@ -911,6 +944,7 @@ export interface FileRouteTypes {
     | '/api/settings'
     | '/api/workflow-scan'
     | '/approvals/$id'
+    | '/audit-exports/$id'
     | '/proposals/$id'
     | '/signin_/bind'
     | '/v1/authorize'
@@ -922,6 +956,8 @@ export interface FileRouteTypes {
     | '/api/approvals/deny'
     | '/api/approvals/end'
     | '/api/approvals/stop-asking'
+    | '/api/audit-exports/$id'
+    | '/api/audit-exports/deny'
     | '/api/cloudflare/accounts'
     | '/api/credentials/check'
     | '/api/grants/revoke'
@@ -992,6 +1028,7 @@ export interface RootRouteChildren {
   ApiSettingsRoute: typeof ApiSettingsRoute
   ApiWorkflowScanRoute: typeof ApiWorkflowScanRoute
   ApprovalsIdRoute: typeof ApprovalsIdRoute
+  AuditExportsIdRoute: typeof AuditExportsIdRoute
   ProposalsIdRoute: typeof ProposalsIdRoute
   SigninBindRoute: typeof SigninBindRoute
   V1AuthorizeRoute: typeof V1AuthorizeRoute
@@ -1003,6 +1040,8 @@ export interface RootRouteChildren {
   ApiApprovalsDenyRoute: typeof ApiApprovalsDenyRoute
   ApiApprovalsEndRoute: typeof ApiApprovalsEndRoute
   ApiApprovalsStopAskingRoute: typeof ApiApprovalsStopAskingRoute
+  ApiAuditExportsIdRoute: typeof ApiAuditExportsIdRoute
+  ApiAuditExportsDenyRoute: typeof ApiAuditExportsDenyRoute
   ApiCloudflareAccountsRoute: typeof ApiCloudflareAccountsRoute
   ApiCredentialsCheckRoute: typeof ApiCredentialsCheckRoute
   ApiGrantsRevokeRoute: typeof ApiGrantsRevokeRoute
@@ -1207,6 +1246,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApprovalsIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/audit-exports/$id': {
+      id: '/audit-exports/$id'
+      path: '/audit-exports/$id'
+      fullPath: '/audit-exports/$id'
+      preLoaderRoute: typeof AuditExportsIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/proposals/': {
       id: '/proposals/'
       path: '/proposals'
@@ -1282,6 +1328,20 @@ declare module '@tanstack/react-router' {
       path: '/api/approvals/stop-asking'
       fullPath: '/api/approvals/stop-asking'
       preLoaderRoute: typeof ApiApprovalsStopAskingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/audit-exports/$id': {
+      id: '/api/audit-exports/$id'
+      path: '/api/audit-exports/$id'
+      fullPath: '/api/audit-exports/$id'
+      preLoaderRoute: typeof ApiAuditExportsIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/audit-exports/deny': {
+      id: '/api/audit-exports/deny'
+      path: '/api/audit-exports/deny'
+      fullPath: '/api/audit-exports/deny'
+      preLoaderRoute: typeof ApiAuditExportsDenyRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/cloudflare/accounts': {
@@ -1624,6 +1684,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiSettingsRoute: ApiSettingsRoute,
   ApiWorkflowScanRoute: ApiWorkflowScanRoute,
   ApprovalsIdRoute: ApprovalsIdRoute,
+  AuditExportsIdRoute: AuditExportsIdRoute,
   ProposalsIdRoute: ProposalsIdRoute,
   SigninBindRoute: SigninBindRoute,
   V1AuthorizeRoute: V1AuthorizeRoute,
@@ -1635,6 +1696,8 @@ const rootRouteChildren: RootRouteChildren = {
   ApiApprovalsDenyRoute: ApiApprovalsDenyRoute,
   ApiApprovalsEndRoute: ApiApprovalsEndRoute,
   ApiApprovalsStopAskingRoute: ApiApprovalsStopAskingRoute,
+  ApiAuditExportsIdRoute: ApiAuditExportsIdRoute,
+  ApiAuditExportsDenyRoute: ApiAuditExportsDenyRoute,
   ApiCloudflareAccountsRoute: ApiCloudflareAccountsRoute,
   ApiCredentialsCheckRoute: ApiCredentialsCheckRoute,
   ApiGrantsRevokeRoute: ApiGrantsRevokeRoute,

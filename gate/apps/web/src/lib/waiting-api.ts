@@ -54,6 +54,17 @@ export const WaitingItem = Schema.Union([
   }),
   /** A frozen branch an agent asked the person to unfreeze (C229). */
   Schema.Struct({ kind: Schema.Literal("unfreeze"), ...item, freeze: FrozenBranchSummary }),
+  /** An agent's pending audit export request (`decisions/audit-export.md`). */
+  Schema.Struct({
+    kind: Schema.Literal("audit_export"),
+    ...item,
+    exportId: Schema.String,
+    instanceId: Schema.NullOr(Schema.String),
+    displayHint: Schema.NullOr(Schema.String),
+    reason: Schema.String,
+    allMachines: Schema.Boolean,
+    expiresAt: Schema.Number,
+  }),
   /** A capability token at an expiry alert, or expired. `label` is `""` for none. */
   Schema.Struct({
     kind: Schema.Literal("token"),
@@ -150,6 +161,7 @@ export const waitingId = {
   machineOffer: (id: string) => `machine-offer:${id}`,
   request: (id: string) => `request:${id}`,
   unfreeze: (f: { readonly prRepo: string; readonly pr: number; readonly frozenAt: number }) => `unfreeze:${f.prRepo}#${f.pr}@${f.frozenAt}`,
+  auditExport: (id: string) => `audit-export:${id}`,
   token: (token: { readonly id: string; readonly expires_at: string }, stage: TokenStage) => `token:${token.id}@${token.expires_at}:${stage}`,
   locked: (since: string) => `vault:locked@${since}`,
   window: (endsAt: string) => `vault:window@${endsAt}`,

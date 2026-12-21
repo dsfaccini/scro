@@ -25,6 +25,8 @@ export const agentPaths = {
   /** `GET` lists; `GET {approvals}/{id}` reads one; `POST {approvals}/{id}/withdraw` withdraws one. */
   approvals: "/v1/agent/approvals",
   unfreezeRequests: "/v1/agent/unfreeze-requests",
+  /** `POST` requests an export; `GET /{id}` polls; `POST /{id}/withdraw` cancels; `GET /{id}/data` collects. */
+  auditExports: "/v1/agent/audit-exports",
 } as const
 
 export const AgentError = Schema.Struct({ error: Schema.String })
@@ -299,8 +301,11 @@ export const AgentApproval = Schema.Struct({
 })
 export type AgentApproval = typeof AgentApproval.Type
 
-/** `GET /v1/agent/approvals[?status=…]`: the calling agent's approvals, newest first. */
-export const AgentApprovals = Schema.Struct({ approvals: Schema.Array(AgentApproval) })
+/** `GET /v1/agent/approvals[?status=…&gate=…&since=…&until=…&before=…&limit=…]`: the calling agent's approvals, newest first. */
+export const AgentApprovals = Schema.Struct({
+  approvals: Schema.Array(AgentApproval),
+  next: Schema.optionalKey(Schema.NullOr(Schema.String)),
+})
 export type AgentApprovals = typeof AgentApprovals.Type
 
 /** `POST /v1/agent/unfreeze-requests`: ask the person to unfreeze the head branch of the PR `repo#pr`. */

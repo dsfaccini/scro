@@ -95,7 +95,7 @@ const utf8Length = (text: string): number => new TextEncoder().encode(text).leng
 
 const bounds = {
   model: 262_144,
-  change: { approval: 196_608, "policy.version": 65_536, "branch.unfreeze": 4096, "ui.session": 4096, "notice.recover": 4096 },
+  change: { approval: 196_608, "policy.version": 65_536, "branch.unfreeze": 4096, "ui.session": 4096, "notice.recover": 4096, "audit.export": 8192 },
   grantScope: 4096,
   baseChange: 65_536,
   assertion: 16_384,
@@ -113,7 +113,9 @@ const bounds = {
   choiceItems: 64,
 } as const
 
-const ceremonies = ["approval", "policy.version", "branch.unfreeze", "ui.session", "notice.recover"] as const
+const ceremonies = ["approval", "policy.version", "branch.unfreeze", "ui.session", "notice.recover", "audit.export"] as const
+const auditExportKinds = new Set(["decisions", "approvals", "grants", "blocks", "policy"])
+const auditExportIdRe = /^exp_[A-Za-z0-9_-]{22}$/
 type Ceremony = (typeof ceremonies)[number]
 const styles = ["plain", "code", "agent", "time", "document"] as const
 const tones = ["info", "warning", "danger"] as const
@@ -339,9 +341,10 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
     "branch.unfreeze": [],
     "ui.session": [],
     "notice.recover": [],
+    "audit.export": [],
   }
   const m = obj(raw, "", ["v", "gate", "ceremony", "signed", "view", "context", ...extra[ceremony]])
-  if (ceremony === "ui.session" || ceremony === "notice.recover") {
+  if (ceremony === "ui.session" || ceremony === "notice.recover" || ceremony === "audit.export") {
     if (m.gate !== null) fail("shape", `/gate is not null for ${ceremony}`)
   } else if (!/^[a-z][a-z0-9]{0,31}$/.test(str(m.gate, "/gate"))) fail("shape", "/gate is not a gate id")
   const signed = obj(m.signed, "/signed", ["change", "nonce"])
@@ -443,6 +446,32 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
       if (!/^[1-9][0-9]*$/.test(str(succ.epoch, "/successor/epoch"))) fail("binding", "notice.recover successor epoch invalid")
       if (!/^[A-Za-z0-9_-]{43}$/.test(str(succ.key_id, "/successor/key_id"))) fail("binding", "notice.recover successor key_id invalid")
       if (!/^[A-Za-z0-9_-]{130}$/.test(str(succ.public_key, "/successor/public_key"))) fail("binding", "notice.recover successor public_key invalid")
+    }
+    if (ceremony === "audit.export") {
+      if (resolve(change, "/version") !== 1) fail("binding", "audit.export version must be 1")
+      if (!auditExportIdRe.test(str(resolve(change, "/exportId"), "/exportId"))) fail("binding", "audit.export exportId invalid")
+      if (str(resolve(change, "/requestingAgentId"), "/requestingAgentId").length === 0) fail("binding", "audit.export requestingAgentId invalid")
+      const reqInst = resolve(change, "/requestingInstanceId")
+      if (reqInst !== null && (typeof reqInst !== "string" || reqInst.length === 0)) fail("binding", "audit.export requestingInstanceId invalid")
+      const agents = resolve(change, "/agents")
+      if (agents !== "all" && (agents === undefined || !isArray(agents) || agents.length === 0 || !agents.every((a) => typeof a === "string" && a.length > 0))) {
+        fail("binding", "audit.export agents invalid")
+      }
+      const gates = resolve(change, "/gates")
+      if (gates !== "all" && (gates === undefined || !isArray(gates) || gates.length === 0 || !gates.every((g) => typeof g === "string" && g.length > 0))) {
+        fail("binding", "audit.export gates invalid")
+      }
+      const kinds = resolve(change, "/kinds")
+      if (kinds === undefined || !isArray(kinds) || kinds.length === 0 || !kinds.every((k) => typeof k === "string" && auditExportKinds.has(k))) {
+        fail("binding", "audit.export kinds invalid or excluded")
+      }
+      const since = resolve(change, "/since")
+      if (since !== null && (typeof since !== "number" || !Number.isSafeInteger(since) || since < 0)) fail("binding", "audit.export since invalid")
+      const until = resolve(change, "/until")
+      if (typeof until !== "number" || !Number.isSafeInteger(until) || until < 0) fail("binding", "audit.export until invalid")
+      if (typeof resolve(change, "/includeDenyReasons") !== "boolean") fail("binding", "audit.export includeDenyReasons must be boolean")
+      const snap = resolve(change, "/snapshotAuditId")
+      if (typeof snap !== "number" || !Number.isSafeInteger(snap) || snap < 0) fail("binding", "audit.export snapshotAuditId invalid")
     }
   }
 
@@ -899,6 +928,51 @@ const noticeRecoverModel = {
   ],
 }
 
+const auditExportNonce = nonceOf(16, 22)
+const auditExportChange = canonical({
+  kind: "audit.export",
+  version: 1,
+  exportId: `exp_${nonceOf(16, 23)}`,
+  requestingAgentId: "laptop-claude",
+  requestingInstanceId: null,
+  agents: ["laptop-claude"],
+  gates: "all",
+  kinds: ["approvals", "decisions", "grants"],
+  since: null,
+  until: 1_793_533_320_000,
+  includeDenyReasons: false,
+  snapshotAuditId: 42,
+  nonce: auditExportNonce,
+})
+const auditExportModel = {
+  v: 1,
+  gate: null,
+  ceremony: "audit.export",
+  signed: { change: auditExportChange, nonce: auditExportNonce },
+  view: [
+    {
+      title: "Audit export scope",
+      items: [
+        { ref: "/exportId", label: "Export ID", style: "code" },
+        { ref: "/requestingAgentId", label: "Requesting machine", style: "code" },
+        { ref: "/agents", label: "Machines included", style: "document" },
+        { ref: "/gates", label: "Gates included", style: "document" },
+        { ref: "/kinds", label: "Record kinds", style: "document" },
+        { ref: "/until", label: "Through", style: "time" },
+        { ref: "/includeDenyReasons", label: "Include deny notes", style: "plain" },
+        { ref: "/snapshotAuditId", label: "Snapshot upper bound (audit id)", style: "plain" },
+      ],
+    },
+  ],
+  context: [
+    {
+      label: "One-off collection",
+      text: "Collectible once within 15 minutes of approval; permanently excludes session, push, recovery, and passkey logs.",
+      tone: "info",
+    },
+  ],
+}
+
 const proposalId = "Qm9yZ2V0LW1lLW5vdC1wcm9w"
 const policyFirst = policyModel({ base: null, inForce: policy0, next: policy0, nonce: nonceOf(16, 3), baseAssertion: null })
 const policyResign = policyModel({ base: 3, inForce: policyN(3), next: policyN(3), nonce: nonceOf(16, 4), baseAssertion: null })
@@ -1089,6 +1163,7 @@ const cases = [
   await valid("branch-unfreeze", "A frozen-branch lift; the freeze shows as a time and the head commit and cause are unsigned context.", unfreezeModel),
   await valid("signin", "A UI sign-in: the signed change names the UI origin the session is set on, which the page checks against its own.", signinModel),
   await valid("notice-recover", "Signed iOS notice signing-key recovery: replaces the gate namespace signing key (gate: null) with the proposed P-384 successor.", noticeRecoverModel),
+  await valid("audit-export", "Passkey-approved one-off frozen-snapshot audit export (gate: null) with closed kinds allowlist and opt-in deny notes.", auditExportModel),
   await valid("markup-is-text", "Markup in labels, titles and context is valid and renders as literal text.", markupModel),
   await valid("aws-approval-policy-document", "An AWS bucket policy shared with another account: the policy as a document, its findings, and the loophole warning they trigger, signed; each finding also a danger context line. No grant.", awsPolicyModel),
   await valid("aws-approval-media", "An AWS upload shows its request metadata and the warning about the omitted body.", awsMediaModel),

@@ -58,6 +58,11 @@ export type AuditKind =
   | "hetzner.server_tracked"
   | "hetzner.create_untracked"
   | "hetzner.paired_delete"
+  | "audit_export.request"
+  | "audit_export.approve"
+  | "audit_export.deny"
+  | "audit_export.withdraw"
+  | "audit_export.collect"
 
 export interface AuditEntry {
   readonly kind: AuditKind

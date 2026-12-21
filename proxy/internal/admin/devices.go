@@ -91,7 +91,7 @@ func validateAbortCommitClassOp(commitClass, opKind string) bool {
 	switch commitClass {
 	case devices.CommitClassHistoricDecision:
 		switch opKind {
-		case "approval.finish", "approvals.finish", "policy.finish", "unfreeze.finish", "approval.deny_scoped":
+		case "approval.finish", "approvals.finish", "policy.finish", "unfreeze.finish", "audit_export.finish", "approval.deny_scoped":
 			return true
 		}
 	case devices.CommitClassLivePublication:
@@ -109,7 +109,7 @@ func validateOrdinaryCommitOpPurpose(commitClass, opKind, purpose string, relayN
 	switch commitClass {
 	case devices.CommitClassHistoricDecision:
 		switch opKind {
-		case "approval.finish", "approvals.finish", "policy.finish", "unfreeze.finish":
+		case "approval.finish", "approvals.finish", "policy.finish", "unfreeze.finish", "audit_export.finish":
 			if relayName != nil && *relayName == opKind && purpose == "relay.finish:"+opKind {
 				return "relay", true
 			}

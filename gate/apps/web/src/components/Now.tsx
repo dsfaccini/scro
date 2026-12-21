@@ -10,6 +10,7 @@ import { viewedKinds, type WaitingItem } from "../lib/waiting-api"
 import type { ResolveTarget } from "../ui-flows/resolve"
 import { endFlow, endStart } from "../ui-flows/end"
 import { type FlowRoot, useUiFlow } from "../ui-flows/flow"
+import { DisplayHint } from "./AgentBlock"
 import { Icon } from "./icons"
 import { QueueItem } from "./QueueItem"
 import { Button, ErrorBanner } from "./ui"
@@ -389,6 +390,42 @@ export function WaitingSection({
           ),
         }
       }
+      case "audit_export":
+        return {
+          sentence: (
+            <>
+              Asks to export audit history{item.allMachines ? " (all machines requested)" : ""}
+              {item.displayHint !== null && (
+                <>
+                  {" "}
+                  <DisplayHint hint={item.displayHint} />
+                </>
+              )}
+            </>
+          ),
+          details: (
+            <>
+              {item.instanceId !== null && (
+                <p>
+                  Session: <code>{revealInvisible(item.instanceId)}</code>
+                </p>
+              )}
+              <p>Reason (untrusted): {revealInvisible(item.reason)}</p>
+              <p>Review the scope and sign on the vault page for a one-off snapshot.</p>
+            </>
+          ),
+          meta: `export · expires ${clockTime(item.expiresAt)}`,
+          button: (
+            <Link
+              to="/audit-exports/$id"
+              params={{ id: item.exportId }}
+              className="btn btn-secondary btn-sm"
+              aria-label={`Review audit export request from ${revealInvisible(item.agentId ?? "")}`}
+            >
+              Review
+            </Link>
+          ),
+        }
       case "token": {
         const expired = item.expiresAt <= now
         const name = item.label === "" ? "Token" : `Token “${item.label}”`

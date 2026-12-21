@@ -6000,6 +6000,183 @@
       ]
     },
     {
+      "name": "audit-export",
+      "note": "Passkey-approved one-off frozen-snapshot audit export (gate: null) with closed kinds allowlist and opt-in deny notes.",
+      "verdict": "valid",
+      "model": {
+        "v": 1,
+        "gate": null,
+        "ceremony": "audit.export",
+        "signed": {
+          "change": "{\"agents\":[\"laptop-claude\"],\"exportId\":\"exp_ydDX3uXs8_oBCA8WHSQrMg\",\"gates\":\"all\",\"includeDenyReasons\":false,\"kind\":\"audit.export\",\"kinds\":[\"approvals\",\"decisions\",\"grants\"],\"nonce\":\"qrG4v8bN1Nvi6fD3_gUMEw\",\"requestingAgentId\":\"laptop-claude\",\"requestingInstanceId\":null,\"since\":null,\"snapshotAuditId\":42,\"until\":1793533320000,\"version\":1}",
+          "nonce": "qrG4v8bN1Nvi6fD3_gUMEw"
+        },
+        "view": [
+          {
+            "title": "Audit export scope",
+            "items": [
+              {
+                "ref": "/exportId",
+                "label": "Export ID",
+                "style": "code"
+              },
+              {
+                "ref": "/requestingAgentId",
+                "label": "Requesting machine",
+                "style": "code"
+              },
+              {
+                "ref": "/agents",
+                "label": "Machines included",
+                "style": "document"
+              },
+              {
+                "ref": "/gates",
+                "label": "Gates included",
+                "style": "document"
+              },
+              {
+                "ref": "/kinds",
+                "label": "Record kinds",
+                "style": "document"
+              },
+              {
+                "ref": "/until",
+                "label": "Through",
+                "style": "time"
+              },
+              {
+                "ref": "/includeDenyReasons",
+                "label": "Include deny notes",
+                "style": "plain"
+              },
+              {
+                "ref": "/snapshotAuditId",
+                "label": "Snapshot upper bound (audit id)",
+                "style": "plain"
+              }
+            ]
+          }
+        ],
+        "context": [
+          {
+            "label": "One-off collection",
+            "text": "Collectible once within 15 minutes of approval; permanently excludes session, push, recovery, and passkey logs.",
+            "tone": "info"
+          }
+        ]
+      },
+      "grant_choice": null,
+      "grant": null,
+      "challenge": "pl1C3BJyInM9D5uvJvaJivFagGLGyYqGwR71QVdHAmk",
+      "rows": [
+        {
+          "doc": "change",
+          "section": "Audit export scope",
+          "label": "Export ID",
+          "ref": "/exportId",
+          "style": "code",
+          "value": "exp_ydDX3uXs8_oBCA8WHSQrMg"
+        },
+        {
+          "doc": "change",
+          "section": "Audit export scope",
+          "label": "Requesting machine",
+          "ref": "/requestingAgentId",
+          "style": "code",
+          "value": "laptop-claude"
+        },
+        {
+          "doc": "change",
+          "section": "Audit export scope",
+          "label": "Machines included",
+          "ref": "/agents",
+          "style": "document",
+          "value": "[\n  \"laptop-claude\"\n]"
+        },
+        {
+          "doc": "change",
+          "section": "Audit export scope",
+          "label": "Gates included",
+          "ref": "/gates",
+          "style": "document",
+          "value": "\"all\""
+        },
+        {
+          "doc": "change",
+          "section": "Audit export scope",
+          "label": "Record kinds",
+          "ref": "/kinds",
+          "style": "document",
+          "value": "[\n  \"approvals\",\n  \"decisions\",\n  \"grants\"\n]"
+        },
+        {
+          "doc": "change",
+          "section": "Audit export scope",
+          "label": "Through",
+          "ref": "/until",
+          "style": "time",
+          "value": "2026-11-01T11:42:00.000Z"
+        },
+        {
+          "doc": "change",
+          "section": "Audit export scope",
+          "label": "Include deny notes",
+          "ref": "/includeDenyReasons",
+          "style": "plain",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Audit export scope",
+          "label": "Snapshot upper bound (audit id)",
+          "ref": "/snapshotAuditId",
+          "style": "plain",
+          "value": "42"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/kind",
+          "ref": "/kind",
+          "style": "code",
+          "value": "audit.export"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/nonce",
+          "ref": "/nonce",
+          "style": "code",
+          "value": "qrG4v8bN1Nvi6fD3_gUMEw"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/requestingInstanceId",
+          "ref": "/requestingInstanceId",
+          "style": "code",
+          "value": "null"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/since",
+          "ref": "/since",
+          "style": "code",
+          "value": "null"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/version",
+          "ref": "/version",
+          "style": "code",
+          "value": "1"
+        }
+      ]
+    },
+    {
       "name": "markup-is-text",
       "note": "Markup in labels, titles and context is valid and renders as literal text.",
       "verdict": "valid",

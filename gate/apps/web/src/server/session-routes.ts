@@ -12,6 +12,8 @@ import {
 } from "./approvals/start-over"
 import type { Signer } from "./assertion"
 import { Audit } from "./audit"
+import { AuditExportSignedChange } from "@scro/core"
+import { AuditExports } from "./audit-exports/store"
 import type { ApprovalRecordOf, ServedGate } from "./authorize/served-gate"
 import { WebConfig } from "./config"
 import { isDPlus, parseStrictJsonObject, sha256Hex } from "./device-proof"
@@ -330,6 +332,16 @@ const UnfreezeFinishRedoSchema = Schema.Struct({
   signer: RedoSignerSchema,
 })
 
+const AuditExportFinishRedoSchema = Schema.Struct({
+  change: Schema.String,
+  export_id: Schema.String,
+  nonce: Schema.String,
+  signature: Schema.String,
+  signer: RedoSignerSchema,
+  snapshot_at: Schema.Number,
+  snapshot_audit_id: Schema.Number,
+})
+
 const SignedApprovalRowSchema = Schema.Struct({
   signed_by: Schema.NullOr(Schema.String),
   nonce: Schema.NullOr(Schema.String),
@@ -584,7 +596,7 @@ export const createGateStartupCallbacks = (options?: {
     const vaultStateOpt = yield* Effect.serviceOption(ProxyVaultState)
     const agentBlocksOpt = yield* Effect.serviceOption(AgentBlocks)
     const redoServices = yield* Effect.context<
-      Gates | SqlClient.SqlClient | Audit | ApprovalSignals | PolicyDrafts | FrozenBranches | GateServices
+      Gates | SqlClient.SqlClient | Audit | ApprovalSignals | PolicyDrafts | FrozenBranches | AuditExports | GateServices
     >()
 
     const runHistoricRedo = (
@@ -853,6 +865,51 @@ export const createGateStartupCallbacks = (options?: {
             }
           }).pipe(Effect.provide(redoServices))
           return { resultJson: JSON.stringify({ ok: true }), wakeApprovalIds: [...deferredWakes] }
+        }
+
+        if (entry.op_kind === "audit_export.finish") {
+          const decoded = Schema.decodeUnknownOption(AuditExportFinishRedoSchema)(parsed)
+          if (Option.isNone(decoded)) {
+            return yield* redoApplyFailed(`Malformed audit_export.finish redo payload for ${entry.commit_id}.`)
+          }
+          const data = decoded.value
+          if (data.signer.credential_id !== entry.passkey_id) {
+            return yield* redoApplyFailed(`Redo signer credential_id mismatch for ${entry.commit_id}.`)
+          }
+          const signedChange = Schema.decodeUnknownOption(Schema.fromJsonString(AuditExportSignedChange))(data.change)
+          if (Option.isNone(signedChange) || signedChange.value.exportId !== data.export_id) {
+            return yield* redoApplyFailed(`Invalid audit export signed change in redo ${entry.commit_id}.`)
+          }
+          const signer = toSigner(data.signer)
+          yield* Effect.gen(function* () {
+            const store = yield* AuditExports
+            if (mode === "validate_after_start_over") {
+              const found = yield* store.find(data.export_id)
+              if (Option.isNone(found)) {
+                return yield* redoApplyFailed(`Audit export ${data.export_id} is absent for redo ${entry.commit_id}.`)
+              }
+              return
+            }
+            yield* store
+              .approve({
+                id: data.export_id,
+                change: signedChange.value,
+                changeJson: data.change,
+                snapshotAt: data.snapshot_at,
+                signer,
+                signature: data.signature,
+                nonce: data.nonce,
+              })
+              .pipe(
+                Effect.catchTags({
+                  AuditExportNotFoundError: () =>
+                    Effect.fail(redoApplyFailed(`Audit export ${data.export_id} missing for redo ${entry.commit_id}.`)),
+                  AuditExportConflictError: (err) =>
+                    Effect.fail(redoApplyFailed(`Audit export ${data.export_id} conflict for redo ${entry.commit_id}: ${err.message}`)),
+                }),
+              )
+          }).pipe(Effect.provide(redoServices))
+          return { resultJson: JSON.stringify({ ok: true, export_id: data.export_id }), wakeApprovalIds: [...deferredWakes] }
         }
 
         return yield* unhandledRedoError(entry.op_kind, entry.commit_id)

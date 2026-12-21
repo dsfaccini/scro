@@ -7,6 +7,7 @@
  * `stopAskingDrafts`, which the page shows only when they allow the request.
  */
 import {
+  actions,
   agentProposalIssue,
   botAuthorToken,
   canScopeRuleToAgent,
@@ -124,7 +125,7 @@ const forAWhile = (policy: Policy, action: IntentAction, offer: GrantOffer): App
     ]
   })
   if (widths.length === 0) return null
-  const capReason = actionMeta[action.action].capReason
+  const capReason = actions[action.action].capReason
   return {
     label: kindLabel(action),
     widths,

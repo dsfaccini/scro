@@ -1077,6 +1077,12 @@ it.effect("a registered passkey signs in", () =>
 - `vault/vault.test.ts` covers the relay's transport, the assertion check,
   sign-in and the re-sign; `vault/render-model.test.ts` checks the render
   model vectors in `../proxy/docs/testdata/render-model.json`.
+  `audit-exports/serializer.test.ts` and `audit-exports/audit-exports.test.ts`
+  cover self-scoped approval list pagination, the redaction allowlist,
+  exact creator binding, gate-side snapshot freeze, cursor binding, and
+  single-collection lifecycle. Pending export requests appear in `Now → Waiting`
+  and hand off from `/audit-exports/$id` (no key icon) to the vault page's
+  `#audit-export=<id>` navigable `<section class="view">`.
   `authorize/authorize.test.ts`, `approvals/approvals.test.ts` and
   `notify/notify.test.ts` cover the authorizer, the approval API and
   notifications.

@@ -2208,3 +2208,44 @@ button.fold-view-btn:hover:not(:disabled) { background: var(--muted); color: var
 .danger-outline:hover:not(:disabled) {
   background: var(--danger-soft);
 }
+.audit-export-controls {
+  display: grid;
+  gap: var(--space-3);
+}
+.audit-export-field {
+  display: grid;
+  gap: var(--space-1);
+}
+.audit-export-select,
+.audit-export-input {
+  width: 100%;
+  min-height: max(44px, var(--tap));
+  font-size: max(16px, 1rem);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  color: var(--foreground);
+}
+.audit-export-fieldset {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.audit-export-kind-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: var(--space-1);
+}
+.audit-export-check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: max(44px, var(--tap));
+  cursor: pointer;
+}
+.audit-export-summary {
+  font-weight: 500;
+  margin: 0;
+}

@@ -8,6 +8,7 @@ import { SqlClient } from "effect/sql"
 import { orderWaiting, SeenRequest, type WaitingItem, type WaitingReply, waitingId } from "../lib/waiting-api"
 import { expireOverdue } from "./approvals/approvals"
 import { askedFreezeSummaries, pendingSummaries } from "./approvals/handlers"
+import { AuditExports } from "./audit-exports/store"
 import { syncVaultStartOver } from "./approvals/start-over"
 import { syncVaultBlocks } from "./approvals/vault-blocks"
 import { respond } from "./http"
@@ -44,7 +45,21 @@ export const waitingReply = Effect.gen(function* () {
       freeze,
     }),
   )
-  const items = orderWaiting([...proxy.items, ...approvals, ...(yield* openProposals).map(proposalItem), ...freezes], yield* seenIds)
+  const exports = (yield* (yield* AuditExports).listPending).map(
+    (exp): WaitingItem => ({
+      kind: "audit_export",
+      id: waitingId.auditExport(exp.id),
+      agentId: exp.agentId,
+      at: exp.createdAt,
+      exportId: exp.id,
+      instanceId: exp.instanceId,
+      displayHint: exp.displayHint,
+      reason: exp.requestedScope.reason,
+      allMachines: exp.requestedScope.agents === "all",
+      expiresAt: exp.deadline,
+    }),
+  )
+  const items = orderWaiting([...proxy.items, ...approvals, ...(yield* openProposals).map(proposalItem), ...freezes, ...exports], yield* seenIds)
   const reply: WaitingReply = { count: items.length, items, unread: proxy.unread, holding: proxy.holding }
   return reply
 })
