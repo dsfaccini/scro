@@ -63,6 +63,7 @@ func TestLLMInjections(t *testing.T) {
 			{Host: "registry.fly.io", Scheme: store.SchemeBasic, Name: "x"}, {Host: "fly.io", Scheme: store.SchemeFlyV1}},
 		"vultr": {bearer("api.vultr.com")},
 		"e2b":   {{Host: "api.e2b.app", Scheme: store.SchemeHeader, Name: "X-API-Key"}},
+		"mcp":   {},
 	}
 	for _, p := range All() {
 		if p.Gate != "" {

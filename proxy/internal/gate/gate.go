@@ -31,6 +31,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/fly"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/hetzner"
+	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
@@ -46,11 +47,18 @@ const BodyPreviewLimit = 64 << 10
 // cut body but on git and release asset uploads.
 const GitHubBodyPreviewLimit = 1 << 20
 
+// McpBodyPreviewLimit is the mcp gate's preview cap (256 KiB): changing this
+// constant adjusts the cap across the proxy process.
+const McpBodyPreviewLimit = 256 << 10
+
 // PreviewLimit is how many leading body bytes the authorize call of gate
 // carries: bodyPreviewLimitOf in gate/packages/core.
 func PreviewLimit(gate string) int {
-	if gate == "github" {
+	switch gate {
+	case "github":
 		return GitHubBodyPreviewLimit
+	case mcp.Gate:
+		return McpBodyPreviewLimit
 	}
 	return BodyPreviewLimit
 }
@@ -101,6 +109,9 @@ type Request struct {
 	// AskRule is the formatted ask rule that matched when Gate is "route";
 	// empty for every other call.
 	AskRule string
+	// MCPSchemaSHA256 is the passively observed canonical inputSchema SHA-256
+	// for a tools/call on Gate: "mcp"; excluded from request_hash.
+	MCPSchemaSHA256 string
 }
 
 // Decision is the gate's answer. An allow names the candidate to attach;
@@ -186,6 +197,8 @@ type wireRequest struct {
 	Signing *sigv4.Signing `json:"signing"`
 	// AskRule is omitted unless set by a credential's ask rule.
 	AskRule string `json:"ask_rule,omitempty"`
+	// MCPSchemaSHA256 is omitted unless observed for a tools/call on Gate: "mcp".
+	MCPSchemaSHA256 string `json:"mcp_schema_sha256,omitempty"`
 }
 
 type wireResponse struct {
@@ -264,6 +277,7 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		BodyStreamed:     r.BodyStreamed,
 		Signing:          signing,
 		AskRule:          r.AskRule,
+		MCPSchemaSHA256:  r.MCPSchemaSHA256,
 	})
 	if err != nil {
 		return Decision{}, err
@@ -378,6 +392,12 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 			}
 			return deny, nil
 		}
+		if r.Gate == mcp.Gate {
+			if err := checkMCPDeny(deny); err != nil {
+				return Decision{}, fmt.Errorf("authorize call: %w", err)
+			}
+			return deny, nil
+		}
 		if w.Status == http.StatusOK {
 			if err := checkDeny200(r, deny.ContentType, deny.Body); err != nil {
 				return Decision{}, fmt.Errorf("authorize call: %w", err)
@@ -446,11 +466,17 @@ func (c *Client) ReportHetznerCreateOutcome(ctx context.Context, o HetznerCreate
 const redacted = "[scro:redacted]"
 
 // recordHeaders is h as the request record keeps it: a declared header that
-// carries a credential (cloudflare.CredentialNames) keeps its name, and its
-// value is redacted, so the vault page never shows it (docs/seam.md §5).
+// carries a credential (cloudflare.CredentialNames, mcp.CredentialNames) keeps
+// its name, and its value is redacted, so the vault page never shows it
+// (docs/seam.md §5).
 func recordHeaders(h map[string]string) map[string]string {
 	out := maps.Clone(h)
 	for _, name := range cloudflare.CredentialNames {
+		if _, ok := out[name]; ok {
+			out[name] = redacted
+		}
+	}
+	for _, name := range mcp.CredentialNames {
 		if _, ok := out[name]; ok {
 			out[name] = redacted
 		}

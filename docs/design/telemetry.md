@@ -111,7 +111,7 @@ are absent in a week whose every counter read found the vault locked.
 | Counter | Type | Source | Why it is safe |
 |---|---|---|---|
 | `credentials` | bucket | Counter read | A count |
-| `credentials_by_gate` | map `github`, `aws`, `gcp`, `cloudflare`, `railway`, `fly`, `hetzner`, `none` → bucket | Counter read: each credential's `gate` member (`proxy/internal/store/records.go`) | Gate ids from the gate registry |
+| `credentials_by_gate` | map `github`, `aws`, `gcp`, `cloudflare`, `railway`, `fly`, `hetzner`, `mcp`, `none` → bucket | Counter read: each credential's `gate` member (`proxy/internal/store/records.go`) | Gate ids from the gate registry |
 | `credentials_skipping_gate` | map gate id → bucket | Counter read: credentials with no `gate` member whose allow rules name a host of a preset with that gate (`gateRules.gatedHost`, `proxy/internal/admin/actions.go`), but `aws` and `gcp`, whose hosts take no such credential: keys stored before their preset gained the gate, which the vault page asks the person to replace (C315, C358). Tells how many upgrades still skip a gate | Gate ids from the gate registry |
 | `credentials_by_preset` | map preset name or `custom` → bucket | Counter read. The credential record holds no preset member, so the proxy takes the built-in preset (`presets.All()`, `proxy/internal/presets/presets.go`) whose name prefixes the credential id (an id is the preset's name, `-` and a random suffix, C149; the longest match wins, so `zai-coding-plan` beats `zai`); for an older id, the one preset whose hosts all its allow rules name; else `custom` | Names from the public, fixed preset list; never a host. Reveals which vendors an install uses; decided (Q1) |
 | `tokens` | bucket | Counter read: machine tokens | A count |

@@ -15,6 +15,7 @@ import { anyGate, Gates } from "./gate-registry"
 import { githubGate } from "./github/gate"
 import { flyGate } from "./fly/gate"
 import { hetznerGate } from "./hetzner/gate"
+import { mcpGate } from "./mcp/gate"
 import { railwayGate } from "./railway/gate"
 import { routeGate } from "./route/gate"
 
@@ -27,6 +28,7 @@ export const gates = new Map([
   [railwayGate.module.id, handlerFor(railwayGate)],
   [flyGate.module.id, handlerFor(flyGate)],
   [hetznerGate.module.id, handlerFor(hetznerGate)],
+  [mcpGate.module.id, handlerFor(mcpGate)],
   [routeGate.module.id, handlerFor(routeGate)],
 ])
 
@@ -42,6 +44,7 @@ export const servedGates = [
   anyGate(railwayGate),
   anyGate(flyGate),
   anyGate(hetznerGate),
+  anyGate(mcpGate),
   anyGate(routeGate),
 ]
 

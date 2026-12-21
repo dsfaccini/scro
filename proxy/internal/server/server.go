@@ -404,6 +404,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		return err
 	}
 	v.OnClose(px.DropGoogleTokens)
+	v.OnClose(px.DropMCPSchemas)
 	v.OnClose(px.WindowClosed)
 	v.OnClose(ephemeral.ClearAll)
 	fetchHandler, err := fetch.New(fetch.Config{

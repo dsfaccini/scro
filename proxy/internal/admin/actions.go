@@ -20,6 +20,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/intake"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
+	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -822,7 +823,24 @@ func checkRules(allow, ask, deny []allowlist.Rule, inject []store.Injection, gat
 	if err := checkSigV4(inject, gate); err != nil {
 		return err
 	}
+	if err := checkMCP(inject, gate); err != nil {
+		return err
+	}
 	return checkGoogle(inject, gate)
+}
+
+// checkMCP checks that a credential carrying Gate: "mcp" uses only bearer,
+// header, basic, or token injections.
+func checkMCP(inject []store.Injection, gate string) error {
+	if gate != mcp.Gate {
+		return nil
+	}
+	for i, inj := range inject {
+		if !mcp.IsAllowedScheme(string(inj.Scheme)) {
+			return fmt.Errorf("inject %d: gate %s supports bearer, header, basic and token injections only, not %s", i, mcp.Gate, inj.Scheme)
+		}
+	}
+	return nil
 }
 
 // gateRules are what a credential's gate is checked against (C4): hosts maps

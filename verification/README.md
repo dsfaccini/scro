@@ -78,6 +78,16 @@ removing selected safeguards produces an invariant violation.
   In [keyproof_test.go](../proxy/internal/proxy/keyproof_test.go),
   TLS 1.3 key-proof enforcement, empty credential subset attenuation, session
   expiry, and group block matching are exercised against the proxy.
+- `McpApprovalBind.tla` checks MCP JSON-RPC 2.0 approval retry binding across
+  changing request IDs (`id: 1` -> `id: 2`), `3A` `inputSchema` SHA-256 pinning
+  on `Stop asking` rules, and stale restart reconciliation after a retry
+  rebinds the approval. It proves `ExactToolAndArgsBind`,
+  `RpcIdIndependentBind`, `SchemaPinDowngradesOnDrift`, and
+  `StaleRestartPreservesReboundRetry`, with weakened-fault configs
+  (`ignoreArgs`, `includeRpcId`, `ignoreSchemaDrift`, `doubleConsume`) exiting
+  12 and witnesses confirming reachability.
+  Paired with the deterministic schedule replay tests in
+  [gate.test.ts](../gate/apps/web/src/server/mcp/gate.test.ts).
 
 For a lost reply after consumption, the gate tests cover concurrent
 consumption and the proxy's `TestGateFailuresFailClosed` covers a truncated

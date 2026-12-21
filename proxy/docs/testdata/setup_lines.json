@@ -4099,6 +4099,16 @@
       "placeholder": "e2b_scro",
       "setup": [],
       "host_params": {}
+    },
+    {
+      "name": "mcp",
+      "title": "MCP server",
+      "allow": [],
+      "deny": [],
+      "inject": [],
+      "placeholder": "scro",
+      "setup": [],
+      "host_params": {}
     }
   ],
   "cases": [

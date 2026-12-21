@@ -24,6 +24,7 @@ export const presetNames = [
   "huggingface",
   "logfire",
   "logfire-read",
+  "mcp",
   "minimax",
   "mistral",
   "moonshotai",

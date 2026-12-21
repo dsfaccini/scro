@@ -85,6 +85,9 @@ scro covers today:
 - **Cloudflare, Railway, Fly.io and Hetzner Cloud**, through the gates
   `cloudflare`, `railway`, `fly` and `hetzner`, which decide each API call by
   its action, such as a DNS record edit, a deploy or a volume delete.
+- **MCP servers** (remote Streamable HTTP), through the gate `mcp`, which
+  decides each JSON-RPC request by its action, such as calling a tool, reading
+  a resource or fetching a prompt.
 - **API-key presets** for model providers and other services, such as
   OpenAI, Anthropic and Tailscale. They take no gate of their own: each
   preset's allow, ask and deny rules are the control. An ask rule, such as

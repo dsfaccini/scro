@@ -51,9 +51,12 @@ export const bodyPreviewLimit = 64 * 1024
  */
 export const githubBodyPreviewLimit = 1024 * 1024
 
+/** The gate `mcp`'s preview cap (256 KiB): changing this constant adjusts the cap across the gate process. */
+export const mcpBodyPreviewLimit = 256 * 1024
+
 /** How many leading body bytes the proxy process sends a call of `gate`: `PreviewLimit` in `proxy/internal/gate`. */
 export const bodyPreviewLimitOf = (gate: string): number =>
-  gate === "github" ? githubBodyPreviewLimit : bodyPreviewLimit
+  gate === "github" ? githubBodyPreviewLimit : gate === "mcp" ? mcpBodyPreviewLimit : bodyPreviewLimit
 
 /**
  * The candidate credentials: at least one, sorted and distinct. Credential
@@ -139,6 +142,8 @@ export const AuthorizeRequest = Schema.Struct({
   signing: Schema.NullOr(Signing),
   /** The ask rule that matched when `gate` is `"route"`. Absent otherwise. */
   ask_rule: Schema.optionalKey(Schema.String),
+  /** Passively observed canonical `inputSchema` SHA-256 for a `tools/call` on `gate: "mcp"`. Not covered by `request_hash`. */
+  mcp_schema_sha256: Schema.optionalKey(Sha256Hex),
 }).check(
   Schema.makeFilter((call) => {
     const stamped = Object.keys(call.credential_stamps).sort()

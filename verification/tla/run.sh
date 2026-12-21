@@ -109,4 +109,16 @@ cp "$(dirname "$0")"/*.tla "$work_dir"
     for predicate in NoSiblingGrantShare NoMemberBlockPreservesSibling NoGroupBlockRefusal NoRapidBlockLiftRevokes NoAncestorBlockStopsChild NoChildIsolatedFromParentGrant NoCrossGroupRefusal NoEmptySubsetRefusal NoKeyReplacedRefusal; do
         witness ScopeAuthority 'Fault = "none"' "$predicate"
     done
+
+    check McpApprovalBind McpApprovalBindGuarded 'Fault = "none"' 0 'Model checking completed. No error has been found.' \
+        ExactToolAndArgsBind RpcIdIndependentBind SchemaPinDowngradesOnDrift StaleRestartPreservesReboundRetry
+    for fault in ignoreArgs doubleConsume; do
+        check McpApprovalBind "McpApprovalBind_$fault" "Fault = \"$fault\"" 12 \
+            'Error: Invariant ExactToolAndArgsBind is violated.' ExactToolAndArgsBind
+    done
+    witness McpApprovalBind 'Fault = "includeRpcId"' RpcIdIndependentBind
+    witness McpApprovalBind 'Fault = "ignoreSchemaDrift"' SchemaPinDowngradesOnDrift
+    for predicate in NoRetryReboundConsume NoMutatedArgsRefusal NoSchemaDriftDowngrade NoStaleRestartPreserved; do
+        witness McpApprovalBind 'Fault = "none"' "$predicate"
+    done
 )

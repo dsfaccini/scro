@@ -69,7 +69,7 @@ describe("the actions of a gate", () => {
       for (const { gate, said } of refusals) {
         const reply = yield* laptop.get(`${agentPaths.actions}?gate=${gate}`)
         assert.strictEqual(reply.status, 404, gate)
-        assert.include(JSON.stringify(reply.body), `${said}. Name one of the gates with a policy: github, aws, gcp, cloudflare, railway, fly, hetzner`)
+        assert.include(JSON.stringify(reply.body), `${said}. Name one of the gates with a policy: github, aws, gcp, cloudflare, railway, fly, hetzner, mcp`)
       }
     }).pipe(Effect.provide(worldLayer(new TestWorld()))),
   )

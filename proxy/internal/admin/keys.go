@@ -16,6 +16,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/keycheck"
+	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
@@ -231,6 +232,11 @@ func CheckCustomOffer(o keybox.Offer) error {
 			return fmt.Errorf("allow: the rule on %s names a host the offer does not name with --host", r.Host)
 		}
 	}
+	for _, r := range o.Ask {
+		if outside(r.Host) {
+			return fmt.Errorf("ask: the rule on %s names a host the offer does not name with --host", r.Host)
+		}
+	}
 	for h := range hosts {
 		if !named[h] {
 			return fmt.Errorf("host %s has no allow rule", h)
@@ -250,7 +256,7 @@ func CheckCustomOffer(o keybox.Offer) error {
 	if deny == nil {
 		deny = []allowlist.Rule{}
 	}
-	if err := checkRules(o.Allow, nil, deny, o.Inject, ""); err != nil {
+	if err := checkRules(o.Allow, o.Ask, deny, o.Inject, ""); err != nil {
 		return err
 	}
 	env := o.Env
@@ -316,7 +322,7 @@ func (h *Handler) checkAdd(st store.State, a *credentialAddAction) (keybox.Offer
 		return keybox.Offer{}, badRequest("sealed_sha256 is not the offer's sealed key")
 	}
 	var hosts []string
-	if o.Preset == presets.Custom {
+	if o.Preset == presets.Custom || o.Preset == mcp.Gate {
 		for _, host := range o.Hosts {
 			if h, err := allowlist.CanonicalHost(host); err == nil {
 				hosts = append(hosts, h)
@@ -649,7 +655,7 @@ func viewCredentialOffer(o keybox.Offer) credentialOfferView {
 	title := o.Preset
 	if p, ok := presets.Named(o.Preset); ok {
 		title = p.Title
-	} else if o.Preset == presets.Custom && len(o.Hosts) > 0 {
+	} else if (o.Preset == presets.Custom || o.Preset == mcp.Gate) && len(o.Hosts) > 0 {
 		title = o.Hosts[0]
 	}
 	v := credentialOfferView{
