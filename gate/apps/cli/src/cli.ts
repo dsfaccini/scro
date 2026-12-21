@@ -49,7 +49,7 @@ import { setupEnvInProcess } from "./keys/setup-env"
 import { connectFromPrompt, setupDoneLines } from "./keys/setup-proxy"
 import { type Injection, parseInjection, parseRule } from "./keys/wire"
 import { mcpServer } from "./mcp"
-import { mcpAdoptCommandEffect } from "./mcp-adopt/adopt"
+import { formatAdoptLines, mcpAdoptCommandEffect, runMcpAdoptWithEnv } from "./mcp-adopt/adopt"
 import { mcpWrap } from "./mcp-wrap/wrap"
 import { setupAwsConfig } from "./setup/aws-config"
 import { preflightAwsShimDir, scopeAwsShimLines, scopeAwsShimRefusal, setupAwsShim } from "./shims/aws"
@@ -196,7 +196,7 @@ const whoamiCommand = Command.make("whoami", {}, () =>
 
 /** The gate whose policy a policy command reads or changes; without it, GitHub's. */
 const gateFlag = Flag.String("gate").pipe(
-  Flag.withDescription("The gate: github, the default, aws, gcp, cloudflare, railway, fly or hetzner"),
+  Flag.withDescription("The gate: github, the default, aws, gcp, cloudflare, railway, fly, hetzner or mcp"),
   Flag.optional,
 )
 
@@ -2324,11 +2324,27 @@ const mcpAdoptCommand = Command.make(
   ({ remove, inPlace, dryRun, agent }) =>
     reported(
       exited(
-        mcpAdoptCommandEffect({
-          remove,
-          inPlace,
-          dryRun,
-          ...(Option.isSome(agent) ? { agent: agent.value } : {}),
+        Effect.gen(function* () {
+          const { asJson } = yield* validateOutputFlags(false)
+          const agentVal = Option.isSome(agent) ? agent.value : undefined
+          const runInner = Effect.gen(function* () {
+            const { result, home } = yield* mcpAdoptCommandEffect({
+              remove,
+              inPlace,
+              dryRun,
+              ...(agentVal === undefined ? {} : { agent: agentVal }),
+            })
+            yield* output(result, (r) => formatAdoptLines(r, home))
+            return result.unsealedSecrets.length > 0 ? 1 : 0
+          })
+          return yield* runMcpAdoptWithEnv({
+            remove,
+            inPlace,
+            dryRun,
+            asJson,
+            ...(agentVal === undefined ? {} : { agent: agentVal }),
+            runInner,
+          })
         }),
       ),
     ),

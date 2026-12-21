@@ -394,7 +394,7 @@ export const runWithEnvFile = (
         if (caPem === undefined) return
         await Promise.allSettled(
           hosts.slice(0, 16).map(async (host) => {
-            const tunnel = await openProxyTunnel(proxyUrl, "scro.agent", 443, caPem)
+            const tunnel = await openProxyTunnel(proxyUrl, "scro.agent", 443, caPem, 2_000)
             if (tunnel._tag !== "Connected") return
             await postEnrollIntentOverSocket(tunnel.socket, host, `scro-cli/${packageJson.version}`, 2_000)
           }),

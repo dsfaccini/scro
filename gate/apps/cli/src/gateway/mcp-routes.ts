@@ -18,7 +18,6 @@ import {
   canDeferMcpTask,
   emptyMcpClientCapabilities,
   extractJsonRpcContent,
-  extractMcpApprovalId,
   extractMcpClientCapabilities,
   type McpClientCapabilities,
 } from "@scro/core/mcp"
@@ -393,10 +392,14 @@ export const postEnrollIntentOverSocket = (
     req.end(payload)
   })
 
-const approvalUrlPattern = /https?:\/\/[^\s)"'\]]+\/approvals\/apr_[A-Za-z0-9_-]{4,64}/
+const verifiedApprovalIdPattern = /^apr_[A-Za-z0-9_-]{4,64}$/
 
-/** Extracts a gate approval page URL from a pending MCP `CallToolResult` message, if present. */
-export const extractMcpApprovalUrl = (text: string): string | undefined => approvalUrlPattern.exec(text)?.[0]
+const safeHttpUrl = (raw: string | undefined): string | undefined => {
+  if (raw === undefined || raw === "") return undefined
+  const parsed = URL.parse(raw)
+  if (parsed === null || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) return undefined
+  return parsed.toString()
+}
 
 /** Hashes a request `Authorization` header (or empty string when absent) for task scoping. */
 export const hashAuthHeader = (authHeader: string | undefined): string =>
@@ -425,6 +428,7 @@ interface DeferredTaskEntry {
   readonly approvalUrl?: string
   readonly message: string
   status: "working" | "completed"
+  inFlight?: Promise<{ readonly status: "working"; readonly message: string } | { readonly status: "completed" }> | undefined
   completedResult?: {
     readonly disposition: "approved-executed" | "denied-not-executed" | "approved-not-executed" | "execution-error" | "outcome-unknown"
     readonly isError: boolean
@@ -489,8 +493,17 @@ export class McpGatewayExtensionState {
     readonly originalBody: Buffer
     readonly forwardHeaders: Record<string, string | Array<string>>
     readonly gateOrigin?: string
+    /** Approval ID from the proxy-authenticated `Scro-Approval-Id` header. */
+    readonly verifiedApprovalId?: string
+    /** Approval URL from the proxy-authenticated `Scro-Approval-Url` header. */
+    readonly verifiedApprovalUrl?: string
   }): string {
     this.sweep()
+    const approvalId =
+      input.verifiedApprovalId !== undefined && verifiedApprovalIdPattern.test(input.verifiedApprovalId)
+        ? input.verifiedApprovalId
+        : undefined
+    if (approvalId === undefined) return input.rawResponse
     let message = ""
     let isPendingError = false
     try {
@@ -499,18 +512,16 @@ export class McpGatewayExtensionState {
         const content = parsed["result"]["content"]
         if (Array.isArray(content) && isRecord(content[0]) && typeof content[0]["text"] === "string") {
           message = content[0]["text"]
-          isPendingError = message.includes("apr_")
+          isPendingError = true
         }
       }
     } catch {
       return input.rawResponse
     }
     if (!isPendingError) return input.rawResponse
-    const approvalId = extractMcpApprovalId(message)
-    if (approvalId === undefined) return input.rawResponse
-    const extractedUrl = extractMcpApprovalUrl(message)
+    const validatedHeaderUrl = safeHttpUrl(input.verifiedApprovalUrl)
     const approvalUrl = input.caps.elicitationUrl
-      ? (extractedUrl ?? (input.gateOrigin !== undefined ? `${input.gateOrigin.replace(/\/$/, "")}/approvals/${approvalId}` : undefined))
+      ? (validatedHeaderUrl ?? (input.gateOrigin !== undefined ? `${input.gateOrigin.replace(/\/$/, "")}/approvals/${approvalId}` : undefined))
       : undefined
 
     if (canDeferMcpTask(input.caps)) {
@@ -584,36 +595,51 @@ export class McpGatewayExtensionState {
         ...entry.completedResult,
       })
     }
-    const res = await replay({
-      host: entry.host,
-      port: entry.port,
-      upstreamPath: entry.upstreamPath,
-      body: entry.originalBody,
-      headers: entry.forwardHeaders,
-    })
-    const extracted = extractJsonRpcContent(res.body)
-    const firstText = isRecord(extracted.content[0]) && typeof extracted.content[0]["text"] === "string" ? extracted.content[0]["text"] : ""
-    if (extracted.isError && firstText.includes(entry.approvalId)) {
+    if (entry.inFlight === undefined) {
+      entry.inFlight = replay({
+        host: entry.host,
+        port: entry.port,
+        upstreamPath: entry.upstreamPath,
+        body: entry.originalBody,
+        headers: entry.forwardHeaders,
+      })
+        .then((res) => {
+          const extracted = extractJsonRpcContent(res.body)
+          const firstText = isRecord(extracted.content[0]) && typeof extracted.content[0]["text"] === "string" ? extracted.content[0]["text"] : ""
+          if (extracted.isError && firstText.includes(entry.approvalId)) {
+            const working: { readonly status: "working"; readonly message: string } = { status: "working", message: firstText }
+            return working
+          }
+          const disposition = extracted.isError
+            ? firstText.includes("scro: denied") || firstText.includes("was denied")
+              ? "denied-not-executed"
+              : "execution-error"
+            : "approved-executed"
+          entry.status = "completed"
+          entry.completedResult = {
+            disposition,
+            isError: extracted.isError,
+            content: extracted.content,
+            ...(extracted.structuredContent === undefined ? {} : { structuredContent: extracted.structuredContent }),
+          }
+          const done: { readonly status: "completed" } = { status: "completed" }
+          return done
+        })
+        .finally(() => {
+          entry.inFlight = undefined
+        })
+    }
+    const outcome = await entry.inFlight
+    if (outcome.status === "working") {
       return buildWorkingMcpTaskResponse({
         rpcId,
         taskId,
         approvalId: entry.approvalId,
-        message: firstText,
+        message: outcome.message,
         ...(entry.approvalUrl === undefined ? {} : { approvalUrl: entry.approvalUrl }),
       })
     }
-    const disposition = extracted.isError
-      ? firstText.includes("scro: denied") || firstText.includes("was denied")
-        ? "denied-not-executed"
-        : "execution-error"
-      : "approved-executed"
-    entry.status = "completed"
-    entry.completedResult = {
-      disposition,
-      isError: extracted.isError,
-      content: extracted.content,
-      ...(extracted.structuredContent === undefined ? {} : { structuredContent: extracted.structuredContent }),
-    }
+    if (entry.completedResult === undefined) return undefined
     return buildCompletedMcpTaskResponse({
       rpcId,
       taskId,

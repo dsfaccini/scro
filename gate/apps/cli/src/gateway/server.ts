@@ -293,6 +293,7 @@ export const openProxyTunnel = (
   targetHost: string,
   targetPort: number,
   proxyCaPem: string,
+  timeoutMillis = connectTimeoutMillis,
 ): Promise<ConnectResult> =>
   new Promise((resolve) => {
     const proxyIsTls = proxyUrl.protocol === "https:"
@@ -418,7 +419,7 @@ export const openProxyTunnel = (
             settled = true
             resolve(result)
           }
-          inner.setTimeout(connectTimeoutMillis, () =>
+          inner.setTimeout(timeoutMillis, () =>
             tlsDone({ _tag: "Error", reason: `scro: TLS handshake through proxy timed out for ${targetHost}` }),
           )
           inner.once("error", (err: Error) => {
@@ -493,7 +494,7 @@ export const openProxyTunnel = (
       finish({ _tag: "Error", reason: `scro: could not reach proxy at ${proxyUrl.host}: ${err.message}` })
     }
 
-    outerSocket.setTimeout(connectTimeoutMillis, () => {
+    outerSocket.setTimeout(timeoutMillis, () => {
       finish({ _tag: "Error", reason: `scro: proxy at ${proxyUrl.host} did not answer CONNECT` })
     })
     outerSocket.on("error", onError)
@@ -625,6 +626,8 @@ export interface GatewayServerOptions {
   readonly gateOrigin?: string
   /** Optional override for posting `POST /v1/mcp/enroll-intent` (defaults to `scro.agent` over `openProxyTunnel`). */
   readonly enrollIntent?: (host: string) => Promise<EnrollIntentResult>
+  /** Optional override for opening CONNECT tunnels (used in unit tests). */
+  readonly openTunnel?: typeof openProxyTunnel
 }
 
 export interface RunningGateway {
@@ -712,40 +715,56 @@ export const startGatewayServer = async (options: GatewayServerOptions): Promise
   const enrollCacheTtlMillis = 10 * 60_000
   const maxBufferedMcpBytes = 128 * 1024
 
+  const openTunnel = options.openTunnel ?? openProxyTunnel
   const defaultEnrollIntent = async (host: string): Promise<EnrollIntentResult> => {
-    const tunnel = await openProxyTunnel(options.proxyUrl, "scro.agent", 443, options.proxyCaPem)
+    const tunnel = await openTunnel(options.proxyUrl, "scro.agent", 443, options.proxyCaPem)
     if (tunnel._tag === "Refused") return { _tag: "Error", status: tunnel.status, message: tunnel.reason }
     if (tunnel._tag === "Error") return { _tag: "Error", status: 503, message: tunnel.reason }
     return postEnrollIntentOverSocket(tunnel.socket, host, `scro-cli/${packageJson.version}`, connectTimeoutMillis)
   }
   const enrollHost = options.enrollIntent ?? defaultEnrollIntent
 
-  const readRequestBodyBounded = (req: IncomingMessage, limit: number): Promise<Buffer | undefined> =>
+  type ReadBodyResult =
+    | { readonly _tag: "Complete"; readonly body: Buffer }
+    | { readonly _tag: "Overflow"; readonly prefix: Buffer }
+    | { readonly _tag: "Error" }
+
+  const readRequestBodyBounded = (req: IncomingMessage, limit: number): Promise<ReadBodyResult> =>
     new Promise((resolve) => {
-      const contentLen = Number(req.headers["content-length"] ?? 0)
-      if (Number.isFinite(contentLen) && contentLen > limit) {
-        resolve(undefined)
-        return
-      }
       const chunks: Array<Buffer> = []
       let total = 0
-      let overflow = false
-      req.on("data", (chunk: Buffer) => {
-        if (overflow) return
+      let settled = false
+      const cleanup = () => {
+        req.removeListener("data", onData)
+        req.removeListener("end", onEnd)
+        req.removeListener("error", onError)
+      }
+      const onData = (chunk: Buffer) => {
+        if (settled) return
+        chunks.push(chunk)
         total += chunk.length
         if (total > limit) {
-          overflow = true
-          resolve(undefined)
-          return
+          settled = true
+          req.pause()
+          cleanup()
+          resolve({ _tag: "Overflow", prefix: Buffer.concat(chunks) })
         }
-        chunks.push(chunk)
-      })
-      req.on("end", () => {
-        if (!overflow) resolve(Buffer.concat(chunks))
-      })
-      req.on("error", () => {
-        if (!overflow) resolve(undefined)
-      })
+      }
+      const onEnd = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve({ _tag: "Complete", body: Buffer.concat(chunks) })
+      }
+      const onError = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve({ _tag: "Error" })
+      }
+      req.on("data", onData)
+      req.on("end", onEnd)
+      req.on("error", onError)
       req.resume()
     })
 
@@ -772,7 +791,7 @@ export const startGatewayServer = async (options: GatewayServerOptions): Promise
     readonly body: Buffer
     readonly headers: Record<string, string | Array<string>>
   }): Promise<{ readonly status: number; readonly body: string }> => {
-    const tunnel = await openProxyTunnel(options.proxyUrl, input.host, input.port, options.proxyCaPem)
+    const tunnel = await openTunnel(options.proxyUrl, input.host, input.port, options.proxyCaPem)
     if (tunnel._tag !== "Connected") {
       return { status: 502, body: JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32001, message: tunnel.reason } }) }
     }
@@ -853,24 +872,36 @@ export const startGatewayServer = async (options: GatewayServerOptions): Promise
     const rawSessionId = req.headers["mcp-session-id"]
     const sessionId = typeof rawSessionId === "string" ? rawSessionId : ""
     const authSha256 = hashAuthHeader(req.headers["authorization"])
-    const capKey = `${route.hostPort}|${sessionId !== "" ? sessionId : "stateless"}`
+    const capKey = sessionId !== "" ? `${route.hostPort}|${sessionId}` : undefined
     let bufferedReqBody: Buffer | undefined
+    let overflowPrefix: Buffer | undefined
     let isInitReq = false
     let initCaps: McpClientCapabilities | undefined
-    let activeCaps: McpClientCapabilities = mcpExt.capabilitiesFor(capKey)
+    let activeCaps: McpClientCapabilities = capKey !== undefined ? mcpExt.capabilitiesFor(capKey) : emptyMcpClientCapabilities
 
     if (route._tag === "Mcp" && route.kind === "mcp" && req.method === "POST") {
-      const cl = Number(req.headers["content-length"] ?? 0)
-      if (Number.isFinite(cl) && cl >= 0 && cl <= maxBufferedMcpBytes) {
-        bufferedReqBody = await readRequestBodyBounded(req, maxBufferedMcpBytes)
-        if (bufferedReqBody !== undefined) {
+      const clHeader = req.headers["content-length"]
+      const clNum = clHeader === undefined ? undefined : Number(clHeader)
+      const shouldBuffer = clNum === undefined || (Number.isFinite(clNum) && clNum >= 0 && clNum <= maxBufferedMcpBytes)
+      if (shouldBuffer) {
+        const readRes = await readRequestBodyBounded(req, maxBufferedMcpBytes)
+        if (readRes._tag === "Error") {
+          sendPlain(res, 400, "scro: failed to read MCP request body")
+          return
+        }
+        if (readRes._tag === "Overflow") {
+          overflowPrefix = readRes.prefix
+        } else {
+          bufferedReqBody = readRes.body
           const reqText = bufferedReqBody.toString("utf8")
           isInitReq = isInitializeRequest(reqText)
           if (isInitReq) {
             initCaps = extractMcpClientCapabilities(reqText, emptyMcpClientCapabilities)
             activeCaps = initCaps
-          } else {
+          } else if (capKey !== undefined) {
             activeCaps = extractMcpClientCapabilities(reqText, mcpExt.capabilitiesFor(capKey))
+          } else {
+            activeCaps = extractMcpClientCapabilities(reqText, emptyMcpClientCapabilities)
           }
           const taskGet = parseTasksGetRequest(reqText)
           if (taskGet !== undefined) {
@@ -899,15 +930,28 @@ export const startGatewayServer = async (options: GatewayServerOptions): Promise
 
     const methodUpper = (req.method ?? "").toUpperCase()
     const canRetryAfterReenroll =
-      methodUpper === "GET" ||
-      methodUpper === "HEAD" ||
-      methodUpper === "OPTIONS" ||
-      methodUpper === "DELETE" ||
-      bufferedReqBody !== undefined
+      overflowPrefix === undefined &&
+      (methodUpper === "GET" ||
+        methodUpper === "HEAD" ||
+        methodUpper === "OPTIONS" ||
+        methodUpper === "DELETE" ||
+        bufferedReqBody !== undefined)
 
     const attemptUpstream = async (allowEnrollRetry: boolean): Promise<void> => {
-      const tunnel = await openProxyTunnel(options.proxyUrl, route.host, route.port, options.proxyCaPem)
+      const tunnel = await openTunnel(options.proxyUrl, route.host, route.port, options.proxyCaPem)
       if (tunnel._tag === "Refused" || tunnel._tag === "Error") {
+        if (allowEnrollRetry && canRetryAfterReenroll && !tokenHosts.has(canonicalTarget) && enrolledHosts.has(canonicalTarget)) {
+          enrolledHosts.delete(canonicalTarget)
+          const reenrolled = await enrollHost(route.hostPort)
+          if (reenrolled._tag === "Ok") {
+            enrolledHosts.set(canonicalTarget, Date.now())
+            await attemptUpstream(false)
+            return
+          }
+          const msg = reenrolled.message.startsWith("scro:") ? reenrolled.message : `scro: ${reenrolled.message}`
+          sendPlain(res, reenrolled.status === 407 ? 502 : reenrolled.status, msg)
+          return
+        }
         sendPlain(res, 502, tunnel.reason)
         return
       }
@@ -952,19 +996,25 @@ export const startGatewayServer = async (options: GatewayServerOptions): Promise
               }
             }
             const outHeaders = filterHeaders(upstreamRes.rawHeaders, { stripHost: false, stripCors: true })
+            const rawApprovalId = outHeaders["scro-approval-id"]
+            const verifiedApprovalId = typeof rawApprovalId === "string" ? rawApprovalId : undefined
+            const rawApprovalUrl = outHeaders["scro-approval-url"]
+            const verifiedApprovalUrl = typeof rawApprovalUrl === "string" ? rawApprovalUrl : undefined
+            delete outHeaders["scro-approval-id"]
+            delete outHeaders["scro-approval-url"]
             outHeaders["cross-origin-resource-policy"] = "same-origin"
             if (outHeaders["x-content-type-options"] === undefined) {
               outHeaders["x-content-type-options"] = "nosniff"
             }
             const respSessionId = outHeaders["mcp-session-id"]
             if (isInitReq && initCaps !== undefined) {
-              const targetKey =
+              const targetSession =
                 typeof respSessionId === "string" && respSessionId !== ""
-                  ? `${route.hostPort}|${respSessionId}`
-                  : sessionId !== ""
-                    ? `${route.hostPort}|${sessionId}`
-                    : `${route.hostPort}|stateless`
-              mcpExt.setCapabilities(targetKey, initCaps)
+                  ? respSessionId
+                  : sessionId
+              if (targetSession !== "") {
+                mcpExt.setCapabilities(`${route.hostPort}|${targetSession}`, initCaps)
+              }
             }
             if (outHeaders["www-authenticate"] !== undefined) {
               const rawAuth = Array.isArray(outHeaders["www-authenticate"])
@@ -1044,6 +1094,8 @@ export const startGatewayServer = async (options: GatewayServerOptions): Promise
                       originalBody: bufferedReqBody,
                       forwardHeaders: upstreamHeaders,
                       ...(options.gateOrigin === undefined ? {} : { gateOrigin: options.gateOrigin }),
+                      ...(verifiedApprovalId === undefined ? {} : { verifiedApprovalId }),
+                      ...(verifiedApprovalUrl === undefined ? {} : { verifiedApprovalUrl }),
                     })
                   }
                   delete outHeaders["transfer-encoding"]
@@ -1096,8 +1148,11 @@ export const startGatewayServer = async (options: GatewayServerOptions): Promise
           done()
         })
         if (bufferedReqBody !== undefined) upstreamReq.end(bufferedReqBody)
-        else if (req.readableEnded) upstreamReq.end()
-        else req.pipe(upstreamReq)
+        else {
+          if (overflowPrefix !== undefined) upstreamReq.write(overflowPrefix)
+          if (req.readableEnded) upstreamReq.end()
+          else req.pipe(upstreamReq)
+        }
       })
 
       if (retryNeeded) {
@@ -1224,7 +1279,7 @@ export const startGatewayServer = async (options: GatewayServerOptions): Promise
     }
 
     // Steps 5 & 6: open CONNECT tunnel and verify upstream TLS against proxy CA alone.
-    const tunnel = await openProxyTunnel(options.proxyUrl, parsed.host, parsed.port, options.proxyCaPem)
+    const tunnel = await openTunnel(options.proxyUrl, parsed.host, parsed.port, options.proxyCaPem)
     if (tunnel._tag === "Refused") {
       sendPlain(res, 502, tunnel.reason)
       return

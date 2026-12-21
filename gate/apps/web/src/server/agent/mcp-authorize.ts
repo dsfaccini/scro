@@ -10,8 +10,9 @@
 import { createHash, randomBytes } from "node:crypto"
 import { type AuthorizeRequest, bodyPreviewLimit } from "@scro/core"
 import { extractMcpRpcId, McpAgentAuthorizeRequest } from "@scro/core/mcp"
-import { Effect } from "effect"
+import { Clock, Effect, Option } from "effect"
 import { Base64Url } from "effect/encoding"
+import { AgentBlocks } from "../approvals/agent-blocks"
 import { AuthorizeAuthorityContext, syncStartOverForAuthorize } from "../approvals/start-over"
 import { Audit } from "../audit"
 import { deny, handlerFor } from "../authorize/flow"
@@ -31,10 +32,7 @@ const encoder = new TextEncoder()
  */
 export const stdioCredentialId = (serverName: string): string => {
   const lower = serverName.trim().toLowerCase()
-  const slug = lower
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .replace(/^[._-]+/, "")
+  const slug = lower.replace(/[^a-z0-9._-]+/g, "-").replace(/^[-._]+|[-._]+$/g, "")
   const exact = slug !== "" && slug === lower && slug.length <= 58
   if (exact) return `stdio-${slug}`
   const hash = createHash("sha256").update(serverName, "utf8").digest("hex").slice(0, 8)
@@ -115,7 +113,53 @@ export const authorizeStdioMcp = (call: AgentCall) =>
     }
 
     const audit = yield* Audit
+    const blocks = yield* AgentBlocks
     const config = yield* WebConfig
+    const activeBlockUntil = () =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        const machineBlock = yield* blocks.blockedUntil(agentId, now)
+        if (Option.isSome(machineBlock)) return machineBlock.value
+        if (call.instanceId !== undefined) {
+          const instBlock = yield* blocks.instanceBlockedUntil(agentId, call.instanceId, now)
+          if (Option.isSome(instBlock)) return instBlock.value
+        }
+        return undefined
+      })
+    const blockDenyResponse = (untilMs: number, approvalId?: string) =>
+      Effect.gen(function* () {
+        yield* audit.record({
+          kind: "decision",
+          gate: "mcp",
+          agentId,
+          ...(approvalId === undefined ? {} : { approvalId }),
+          data: {
+            requestId,
+            method: "POST",
+            path,
+            ...(call.instanceId === undefined ? {} : { instanceId: call.instanceId }),
+            ...(displayHint === "" ? {} : { displayHint }),
+            decision: "deny",
+            reason: "blocked",
+            actions: [],
+            status: 403,
+          },
+        })
+        return agentJson({
+          decision: "deny",
+          jsonRpcResponse: jsonRpcError(
+            extractMcpRpcId(rawBytes),
+            -32001,
+            `scro: the person blocked your requests until ${new Date(untilMs).toISOString()}`,
+          ),
+        })
+      })
+
+    const preBlockUntil = yield* activeBlockUntil()
+    if (preBlockUntil !== undefined) {
+      return yield* blockDenyResponse(preBlockUntil)
+    }
+
     const confirmedAuthority = yield* syncStartOverForAuthorize(agentId)
     if (confirmedAuthority === undefined) {
       const text = "scro: could not confirm vault identity; the request was not sent"
@@ -146,6 +190,12 @@ export const authorizeStdioMcp = (call: AgentCall) =>
     )
 
     const answer = yield* mcpHandler.answer(authReq, outcome)
+    if (answer.decision === "allow") {
+      const postBlockUntil = yield* activeBlockUntil()
+      if (postBlockUntil !== undefined) {
+        return yield* blockDenyResponse(postBlockUntil, outcome.approvalId)
+      }
+    }
     yield* audit.record({
       kind: "decision",
       gate: "mcp",

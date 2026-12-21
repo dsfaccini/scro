@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -431,18 +432,20 @@ func (p *Proxy) serveAgentMcpAuthorize(ctx context.Context, bw *bufio.Writer, re
 		if !credIDRegexp.MatchString(credID) {
 			return writeErr(http.StatusBadRequest, "invalid credentialId")
 		}
-		isStdioScoped := credID == resolvedCredID
-		heldByToken := p.tokenHoldsMCPCredential(tok, credID)
-		if !isStdioScoped && !heldByToken {
+		if p.hasStoredCredentialID(credID) {
+			if !p.tokenHoldsMCPCredential(tok, credID) {
+				return writeErr(http.StatusForbidden, "token does not hold MCP credential "+credID)
+			}
+		} else if credID != resolvedCredID {
 			return writeErr(http.StatusForbidden, "token does not hold MCP credential "+credID)
 		}
 		resolvedCredID = credID
-	} else if p.tokenHoldsMCPCredential(tok, resolvedCredID) {
-		sum := sha256.Sum256([]byte("stdio:" + serverName))
-		if len(resolvedCredID) > 55 {
-			resolvedCredID = resolvedCredID[:55]
-		}
-		resolvedCredID = resolvedCredID + "-" + hex.EncodeToString(sum[:])[:8]
+	} else if p.hasStoredCredentialID(resolvedCredID) {
+		resolvedCredID = p.disambiguateStdioCredentialID(serverName, resolvedCredID)
+	}
+
+	if f := p.blockFault(s, tok); f != nil {
+		return p.rejectFault(bw, req, s, *f, &l)
 	}
 
 	schemaSHA := ""
@@ -489,6 +492,16 @@ func (p *Proxy) serveAgentMcpAuthorize(ctx context.Context, bw *bufio.Writer, re
 		}
 		return p.reject(bw, req, s, refGateUnavailable, err.Error(), &l)
 	}
+	tokNow, tokErr := p.verifiedToken(s)
+	if tokErr != nil {
+		return p.rejectFault(bw, req, s, p.tokenFault(req, tokErr), &l)
+	}
+	if f := p.blockFault(s, tokNow); f != nil {
+		return p.rejectFault(bw, req, s, *f, &l)
+	}
+	if p.hasStoredCredentialID(resolvedCredID) && !p.tokenHoldsMCPCredential(tokNow, resolvedCredID) {
+		return writeErr(http.StatusForbidden, "token does not hold MCP credential "+resolvedCredID)
+	}
 	if d.Allow {
 		return writeReply(http.StatusOK, agentMcpAuthReply{Decision: "allow"})
 	}
@@ -506,6 +519,37 @@ func (p *Proxy) serveAgentMcpAuthorize(ctx context.Context, bw *bufio.Writer, re
 		}
 	}
 	return writeReply(http.StatusOK, reply)
+}
+
+func (p *Proxy) hasStoredCredentialID(credID string) bool {
+	if p.cfg.Credentials == nil {
+		return false
+	}
+	for _, c := range p.cfg.Credentials.Credentials() {
+		if c.ID == credID {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Proxy) disambiguateStdioCredentialID(serverName, base string) string {
+	for i := 0; ; i++ {
+		input := "stdio:" + serverName
+		if i > 0 {
+			input = "stdio:" + serverName + ":" + strconv.Itoa(i)
+		}
+		sum := sha256.Sum256([]byte(input))
+		head := base
+		if len(head) > 55 {
+			head = head[:55]
+		}
+		head = strings.TrimRight(head, "-._")
+		candidate := head + "-" + hex.EncodeToString(sum[:])[:8]
+		if !p.hasStoredCredentialID(candidate) {
+			return candidate
+		}
+	}
 }
 
 func (p *Proxy) tokenHoldsMCPCredential(tok store.Token, credID string) bool {

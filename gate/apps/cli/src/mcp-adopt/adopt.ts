@@ -16,19 +16,22 @@ import { existsSync } from "node:fs"
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { basename, dirname, join, resolve } from "node:path"
 import { agentPaths } from "@scro/core/github"
-import { Console, Effect, Option, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { ScroClient } from "../client"
 import { AgentMachine, displayPath } from "../intake/source"
 import { gatewayFilePath, readGatewayFile } from "../gateway/config"
 import { offerCode, sealedSha256, sealOffer } from "../keys/seal"
 import { base64Url, fromBase64Url, keyPaths, OfferReply, SealKeyReply } from "../keys/wire"
 import { UsageError } from "../operations"
+import { agentEnvFile, envFilePath, hasEnvFile, withEnvFileLoaded } from "../run"
 import { escapeTerminal } from "../terminal"
 import {
-  type CodexMcpServerEntry,
+  type CodexMcpServerPatch,
   parseCodexMcpServers,
+  patchCodexMcpServerBlock,
   removeCodexMcpServer,
-  upsertCodexMcpServer,
+  renderCodexMcpServerBlock,
+  upsertCodexMcpServerRaw,
 } from "./toml"
 
 export type HarnessId = "antigravity" | "claude" | "codex" | "pax"
@@ -48,6 +51,10 @@ export interface SealedSecretResult {
   readonly code: string
   readonly offerId: string
 }
+
+export type SealSecretResult =
+  | { readonly ok: true; readonly value: SealedSecretResult }
+  | { readonly ok: false; readonly reason: string }
 
 export interface SealInlineSecretInput {
   readonly serverName: string
@@ -69,7 +76,7 @@ export interface AdoptOptions {
   readonly dryRun?: boolean | undefined
   readonly userScopeOnly?: boolean | undefined
   readonly isGitTracked?: ((filePath: string, cwd: string) => boolean) | undefined
-  readonly sealSecret?: ((input: SealInlineSecretInput) => Promise<SealedSecretResult | undefined>) | undefined
+  readonly sealSecret?: ((input: SealInlineSecretInput) => Promise<SealSecretResult>) | undefined
 }
 
 export interface AdoptChange {
@@ -77,13 +84,30 @@ export interface AdoptChange {
   readonly serverName: string
   readonly sourcePath: string
   readonly targetPath: string
-  readonly kind: "rewrite_remote" | "wrap_stdio" | "restore" | "seal_secret" | "skip_adopted" | "skip_tracked" | "skip_no_host"
+  readonly kind:
+    | "rewrite_remote"
+    | "wrap_stdio"
+    | "restore"
+    | "seal_secret"
+    | "skip_adopted"
+    | "skip_tracked"
+    | "skip_no_host"
+    | "skip_no_gateway"
+    | "skip_unsealed_secret"
   readonly detail: string
+}
+
+export interface UnsealedSecretIssue {
+  readonly harness: HarnessId
+  readonly serverName: string
+  readonly field: string
+  readonly reason: string
 }
 
 export interface AdoptResult {
   readonly changes: ReadonlyArray<AdoptChange>
   readonly verificationCodes: ReadonlyArray<{ readonly serverName: string; readonly field: string; readonly code: string }>
+  readonly unsealedSecrets: ReadonlyArray<UnsealedSecretIssue>
 }
 
 const AdoptStateEntrySchema = Schema.Struct({
@@ -380,8 +404,7 @@ const restoreAdopted = async (options: AdoptOptions): Promise<AdoptResult> => {
       if (!entry.existedInTarget) {
         next = removeCodexMcpServer(current, entry.serverName)
       } else if (entry.originalToml !== undefined) {
-        const parsed = parseCodexMcpServers(entry.originalToml).get(entry.serverName)
-        next = parsed === undefined ? removeCodexMcpServer(current, entry.serverName) : upsertCodexMcpServer(current, parsed)
+        next = upsertCodexMcpServerRaw(current, entry.serverName, entry.originalToml)
       } else {
         remaining.push(entry)
         continue
@@ -431,11 +454,18 @@ const restoreAdopted = async (options: AdoptOptions): Promise<AdoptResult> => {
     for (const [path, text] of tomlCache) {
       await atomicWrite(path, text, 0o600)
     }
-    await writeState(options.home, { version: 1, entries: remaining })
+    if (jsonCache.size > 0 || tomlCache.size > 0) {
+      await writeState(options.home, { version: 1, entries: remaining })
+    }
   }
 
-  return { changes, verificationCodes: [] }
+  return { changes, verificationCodes: [], unsealedSecrets: [] }
 }
+
+type FieldSealOutcome =
+  | { readonly kind: "unchanged"; readonly value: string }
+  | { readonly kind: "sealed"; readonly value: string }
+  | { readonly kind: "unsealed" }
 
 /** Runs `scro mcp adopt` (or `--remove`) across all four harnesses' MCP configs. */
 export const adoptMcpConfigs = async (options: AdoptOptions): Promise<AdoptResult> => {
@@ -456,6 +486,7 @@ export const adoptMcpConfigs = async (options: AdoptOptions): Promise<AdoptResul
   const stateByKey = new Map<string, AdoptStateEntry>(state.entries.map((e) => [stateKey(e), e]))
   const changes: Array<AdoptChange> = []
   const verificationCodes: Array<{ readonly serverName: string; readonly field: string; readonly code: string }> = []
+  const unsealedSecrets: Array<UnsealedSecretIssue> = []
 
   const jsonDocs = new Map<string, Record<string, unknown>>()
   const dirtyJson = new Set<string>()
@@ -479,6 +510,20 @@ export const adoptMcpConfigs = async (options: AdoptOptions): Promise<AdoptResul
     return text
   }
 
+  const recordUnsealed = (
+    target: AdoptConfigTarget,
+    writePath: string,
+    serverName: string,
+    fieldName: string,
+    kind: "skip_unsealed_secret" | "skip_no_host",
+    detail: string,
+    reason: string,
+  ): FieldSealOutcome => {
+    changes.push({ harness: target.harness, serverName, sourcePath: target.path, targetPath: writePath, kind, detail })
+    unsealedSecrets.push({ harness: target.harness, serverName, field: fieldName, reason })
+    return { kind: "unsealed" }
+  }
+
   const sealIfNeeded = async (
     target: AdoptConfigTarget,
     writePath: string,
@@ -487,11 +532,22 @@ export const adoptMcpConfigs = async (options: AdoptOptions): Promise<AdoptResul
     fieldName: string,
     rawValue: string,
     isHeader: boolean,
-  ): Promise<string> => {
-    if (options.dryRun === true || options.sealSecret === undefined) return rawValue
+  ): Promise<FieldSealOutcome> => {
+    if (options.dryRun === true) return { kind: "unchanged", value: rawValue }
     if (isHeader) {
       const bearer = bearerSecretOf(rawValue)
       if (bearer !== undefined) {
+        if (options.sealSecret === undefined) {
+          return recordUnsealed(
+            target,
+            writePath,
+            serverName,
+            fieldName,
+            "skip_unsealed_secret",
+            `left ${fieldName} unsealed (no proxy client available; run scro mcp adopt)`,
+            "no proxy client available",
+          )
+        }
         const buf = Buffer.from(bearer.secret, "utf8")
         try {
           const sealed = await options.sealSecret({
@@ -502,57 +558,104 @@ export const adoptMcpConfigs = async (options: AdoptOptions): Promise<AdoptResul
             authScheme: bearer.authScheme,
             secretValue: bearer.secret,
           })
-          if (sealed !== undefined) {
-            verificationCodes.push({ serverName, field: fieldName, code: sealed.code })
+          if (sealed.ok) {
+            verificationCodes.push({ serverName, field: fieldName, code: sealed.value.code })
             changes.push({
               harness: target.harness,
               serverName,
               sourcePath: target.path,
               targetPath: writePath,
               kind: "seal_secret",
-              detail: `sealed inline header ${fieldName} (code ${sealed.code})`,
+              detail: `sealed inline header ${fieldName} (code ${sealed.value.code})`,
             })
-            return `${bearer.scheme} ${sealed.placeholder}`
+            return { kind: "sealed", value: `${bearer.scheme} ${sealed.value.placeholder}` }
           }
-          return rawValue
+          return recordUnsealed(
+            target,
+            writePath,
+            serverName,
+            fieldName,
+            "skip_unsealed_secret",
+            `could not seal inline header ${fieldName}: ${sealed.reason}`,
+            sealed.reason,
+          )
         } finally {
           buf.fill(0)
         }
       }
-      if (fieldName.toLowerCase() === "authorization") return rawValue
+      if (fieldName.toLowerCase() === "authorization") {
+        const trimmed = rawValue.trim()
+        const m = /^(Bearer|Token|Basic)\s+(.+)$/i.exec(trimmed)
+        if (m !== null && m[2] !== undefined && isPlaceholderValue(m[2])) {
+          return { kind: "unchanged", value: rawValue }
+        }
+        if (isPlaceholderValue(trimmed)) {
+          return { kind: "unchanged", value: rawValue }
+        }
+        return recordUnsealed(
+          target,
+          writePath,
+          serverName,
+          fieldName,
+          "skip_unsealed_secret",
+          `left ${fieldName} unsealed (unparseable Authorization scheme)`,
+          "unparseable Authorization scheme",
+        )
+      }
     }
-    if (!looksLikeSecretHeader(fieldName) && !looksLikeSecretEnvKey(fieldName)) return rawValue
-    if (isPlaceholderValue(rawValue)) return rawValue
+    if (!looksLikeSecretHeader(fieldName) && !looksLikeSecretEnvKey(fieldName)) {
+      return { kind: "unchanged", value: rawValue }
+    }
+    if (isPlaceholderValue(rawValue)) return { kind: "unchanged", value: rawValue }
     if (!isHeader && host === undefined && !stdioEnvPresets.has(fieldName)) {
-      changes.push({
-        harness: target.harness,
+      return recordUnsealed(
+        target,
+        writePath,
         serverName,
-        sourcePath: target.path,
-        targetPath: writePath,
-        kind: "skip_no_host",
-        detail: `left ${fieldName} unreplaced (no host or matching preset; run scro key add custom --host <api-host> --env ${fieldName})`,
-      })
-      return rawValue
+        fieldName,
+        "skip_no_host",
+        `left ${fieldName} unreplaced (no host or matching preset; run scro key add custom --host <api-host> --env ${fieldName})`,
+        "no host or matching built-in preset",
+      )
+    }
+    if (options.sealSecret === undefined) {
+      return recordUnsealed(
+        target,
+        writePath,
+        serverName,
+        fieldName,
+        "skip_unsealed_secret",
+        `left ${fieldName} unsealed (no proxy client available; run scro mcp adopt)`,
+        "no proxy client available",
+      )
     }
     const buf = Buffer.from(rawValue, "utf8")
     try {
       const sealed = await options.sealSecret({ serverName, host, fieldName, isHeader, secretValue: rawValue })
-      if (sealed !== undefined) {
-        verificationCodes.push({ serverName, field: fieldName, code: sealed.code })
+      if (sealed.ok) {
+        verificationCodes.push({ serverName, field: fieldName, code: sealed.value.code })
         changes.push({
           harness: target.harness,
           serverName,
           sourcePath: target.path,
           targetPath: writePath,
           kind: "seal_secret",
-          detail: `sealed inline ${isHeader ? "header" : "env"} ${fieldName} (code ${sealed.code})`,
+          detail: `sealed inline ${isHeader ? "header" : "env"} ${fieldName} (code ${sealed.value.code})`,
         })
-        return sealed.placeholder
+        return { kind: "sealed", value: sealed.value.placeholder }
       }
+      return recordUnsealed(
+        target,
+        writePath,
+        serverName,
+        fieldName,
+        "skip_unsealed_secret",
+        `could not seal inline ${isHeader ? "header" : "env"} ${fieldName}: ${sealed.reason}`,
+        sealed.reason,
+      )
     } finally {
       buf.fill(0)
     }
-    return rawValue
   }
 
   const targets = mcpConfigTargets(options.home, options.cwd, options.codexHome, options.xdgConfigHome).filter(
@@ -582,58 +685,37 @@ export const adoptMcpConfigs = async (options: AdoptOptions): Promise<AdoptResul
           changes.push({ harness: target.harness, serverName, sourcePath: target.path, targetPath: writePath, kind: "skip_adopted", detail: "already wrapped with scro mcp wrap" })
           continue
         }
-        let nextEntry: CodexMcpServerEntry | undefined
+
+        // Order rewrite-eligibility BEFORE sealing any inline secrets.
         let kind: AdoptChange["kind"] | undefined
         let detail = ""
+        let rewrittenUrl: string | undefined
+        let wrapArgs: Array<string> | undefined
 
-        const nextHeaders: Record<string, string> = { ...srv.httpHeaders }
-        const nextEnv: Record<string, string> = { ...srv.env }
-        const host = remoteHostOfUrl(srv.url)
-        const sealedHeaderFields = new Set<string>()
-        const sealedEnvFields = new Set<string>()
-        let sealedBearer = false
-        let nextBearer = srv.bearerToken
-        if (nextBearer !== undefined && !isPlaceholderValue(nextBearer)) {
-          const sealed = await sealIfNeeded(target, writePath, serverName, host, "bearer_token", nextBearer, false)
-          if (sealed !== nextBearer) {
-            nextBearer = sealed
-            sealedBearer = true
-          }
-        }
-        for (const [k, v] of Object.entries(nextHeaders)) {
-          if (looksLikeSecretHeader(k)) {
-            const sealed = await sealIfNeeded(target, writePath, serverName, host, k, v, true)
-            if (sealed !== v) {
-              nextHeaders[k] = sealed
-              sealedHeaderFields.add(k)
+        if (srv.url !== undefined && srv.command === undefined) {
+          const parsedUrl = URL.parse(srv.url)
+          if (parsedUrl !== null && parsedUrl.protocol === "https:") {
+            if (gw === undefined) {
+              changes.push({
+                harness: target.harness,
+                serverName,
+                sourcePath: target.path,
+                targetPath: writePath,
+                kind: "skip_no_gateway",
+                detail: "run scro setup gateway before adopting remote MCP servers",
+              })
+              continue
             }
-          }
-        }
-        for (const [k, v] of Object.entries(nextEnv)) {
-          if (looksLikeSecretEnvKey(k)) {
-            const sealed = await sealIfNeeded(target, writePath, serverName, host, k, v, false)
-            if (sealed !== v) {
-              nextEnv[k] = sealed
-              sealedEnvFields.add(k)
-            }
-          }
-        }
-
-        if (srv.url !== undefined && gw !== undefined) {
-          const rewritten = gatewayLoopbackMcpUrl(gw.port, gw.secret, srv.url)
-          if (rewritten !== undefined) {
-            nextEntry = {
-              ...srv,
-              url: rewritten,
-              ...(nextBearer === undefined ? {} : { bearerToken: nextBearer }),
-              httpHeaders: nextHeaders,
-              env: nextEnv,
-            }
+            const rewritten = gatewayLoopbackMcpUrl(gw.port, gw.secret, srv.url)
+            if (rewritten === undefined) continue
+            rewrittenUrl = rewritten
             kind = "rewrite_remote"
             detail = trackedRepoFile ? "wrote loopback override to user config (git-tracked file untouched)" : "rewrote remote URL to scro gateway"
+          } else {
+            continue
           }
         } else if (srv.command !== undefined) {
-          const wrapArgs = [
+          wrapArgs = [
             "mcp",
             "wrap",
             "--name",
@@ -643,49 +725,74 @@ export const adoptMcpConfigs = async (options: AdoptOptions): Promise<AdoptResul
             srv.command,
             ...(srv.args ?? []),
           ]
-          nextEntry = {
-            ...srv,
-            command: "scro",
-            args: wrapArgs,
-            ...(nextBearer === undefined ? {} : { bearerToken: nextBearer }),
-            httpHeaders: nextHeaders,
-            env: nextEnv,
-          }
           kind = "wrap_stdio"
           detail = trackedRepoFile ? "wrote stdio wrap override to user config (git-tracked file untouched)" : "wrapped stdio server with scro mcp wrap"
+        } else {
+          continue
         }
 
-        if (nextEntry === undefined || kind === undefined) continue
+        const host = remoteHostOfUrl(srv.url)
+        const sealedHeaders: Record<string, string> = {}
+        const sealedEnv: Record<string, string> = {}
+        let sealedBearer: string | undefined
+        let hasUnsealed = false
+
+        if (srv.bearerToken !== undefined && !isPlaceholderValue(srv.bearerToken)) {
+          const outcome = await sealIfNeeded(target, writePath, serverName, host, "bearer_token", srv.bearerToken, false)
+          if (outcome.kind === "sealed") sealedBearer = outcome.value
+          else if (outcome.kind === "unsealed") hasUnsealed = true
+        }
+        for (const [k, v] of Object.entries(srv.httpHeaders)) {
+          if (looksLikeSecretHeader(k)) {
+            const outcome = await sealIfNeeded(target, writePath, serverName, host, k, v, true)
+            if (outcome.kind === "sealed") sealedHeaders[k] = outcome.value
+            else if (outcome.kind === "unsealed") hasUnsealed = true
+          }
+        }
+        for (const [k, v] of Object.entries(srv.env)) {
+          if (looksLikeSecretEnvKey(k)) {
+            const outcome = await sealIfNeeded(target, writePath, serverName, host, k, v, false)
+            if (outcome.kind === "sealed") sealedEnv[k] = outcome.value
+            else if (outcome.kind === "unsealed") hasUnsealed = true
+          }
+        }
+
+        if (hasUnsealed) {
+          continue
+        }
+
+        const sealedPatch: CodexMcpServerPatch = {
+          ...(sealedBearer === undefined ? {} : { bearerToken: sealedBearer }),
+          ...(Object.keys(sealedHeaders).length === 0 ? {} : { httpHeaders: sealedHeaders }),
+          ...(Object.keys(sealedEnv).length === 0 ? {} : { env: sealedEnv }),
+        }
+        const adoptPatch: CodexMcpServerPatch = {
+          ...(rewrittenUrl === undefined ? {} : { url: rewrittenUrl }),
+          ...(wrapArgs === undefined ? {} : { command: "scro", args: wrapArgs }),
+          ...sealedPatch,
+        }
+
         if (!stateByKey.has(key)) {
           const prev = destExisting.get(serverName)
-          const redactedPrev: CodexMcpServerEntry | undefined =
-            prev === undefined
-              ? undefined
-              : {
-                  ...prev,
-                  ...(sealedBearer && nextBearer !== undefined ? { bearerToken: nextBearer } : {}),
-                  httpHeaders: {
-                    ...prev.httpHeaders,
-                    ...Object.fromEntries([...sealedHeaderFields].map((k) => [k, nextHeaders[k] ?? ""])),
-                  },
-                  env: {
-                    ...prev.env,
-                    ...Object.fromEntries([...sealedEnvFields].map((k) => [k, nextEnv[k] ?? ""])),
-                  },
-                }
+          const prevRaw = prev === undefined ? undefined : (prev.rawBlock ?? renderCodexMcpServerBlock(prev))
+          const hasSealed =
+            sealedBearer !== undefined || Object.keys(sealedHeaders).length > 0 || Object.keys(sealedEnv).length > 0
+          const redactedRaw =
+            prevRaw === undefined ? undefined : hasSealed ? patchCodexMcpServerBlock(prevRaw, sealedPatch) : prevRaw
           stateByKey.set(key, {
             harness: target.harness,
             serverName,
             sourcePath: target.path,
             targetPath: writePath,
             existedInTarget: prev !== undefined,
-            ...(redactedPrev === undefined ? {} : { originalToml: renderOrigToml(redactedPrev) }),
-            ...(nextEntry.url === undefined ? {} : { adoptedUrl: nextEntry.url }),
-            ...(nextEntry.command === undefined ? {} : { adoptedCommand: nextEntry.command }),
-            ...(nextEntry.args === undefined ? {} : { adoptedArgs: [...nextEntry.args] }),
+            ...(redactedRaw === undefined ? {} : { originalToml: redactedRaw }),
+            ...(rewrittenUrl === undefined ? {} : { adoptedUrl: rewrittenUrl }),
+            ...(wrapArgs === undefined ? {} : { adoptedCommand: "scro", adoptedArgs: [...wrapArgs] }),
           })
         }
-        nextDest = upsertCodexMcpServer(nextDest, nextEntry)
+        const srcRaw = srv.rawBlock ?? renderCodexMcpServerBlock(srv)
+        const nextBlock = patchCodexMcpServerBlock(srcRaw, adoptPatch)
+        nextDest = upsertCodexMcpServerRaw(nextDest, serverName, nextBlock)
         tomlDocs.set(writePath, nextDest)
         dirtyToml.add(writePath)
         changes.push({ harness: target.harness, serverName, sourcePath: target.path, targetPath: writePath, kind, detail })
@@ -723,57 +830,36 @@ export const adoptMcpConfigs = async (options: AdoptOptions): Promise<AdoptResul
           continue
         }
 
-        const updated: Record<string, unknown> = { ...rawSrv }
-        const host = remoteHostOfUrl(rawUrl)
-        const sealedJsonHeaders = new Map<string, Record<string, string>>()
-        const sealedJsonEnv = new Map<string, string>()
-        const headerMapKeys: ReadonlyArray<string> = ["headers", "httpHeaders"]
-        for (const mapKey of headerMapKeys) {
-          if (isRecord(rawSrv[mapKey])) {
-            const nextMap: Record<string, unknown> = { ...rawSrv[mapKey] }
-            for (const [k, v] of Object.entries(rawSrv[mapKey])) {
-              if (typeof v === "string" && looksLikeSecretHeader(k)) {
-                const sealed = await sealIfNeeded(target, writePath, serverName, host, k, v, true)
-                if (sealed !== v) {
-                  nextMap[k] = sealed
-                  const mapChanges = sealedJsonHeaders.get(mapKey) ?? {}
-                  mapChanges[k] = sealed
-                  sealedJsonHeaders.set(mapKey, mapChanges)
-                }
-              }
-            }
-            updated[mapKey] = nextMap
-          }
-        }
-        if (isRecord(rawSrv["env"])) {
-          const nextEnv: Record<string, unknown> = { ...rawSrv["env"] }
-          for (const [k, v] of Object.entries(rawSrv["env"])) {
-            if (typeof v === "string" && looksLikeSecretEnvKey(k)) {
-              const sealed = await sealIfNeeded(target, writePath, serverName, host, k, v, false)
-              if (sealed !== v) {
-                nextEnv[k] = sealed
-                sealedJsonEnv.set(k, sealed)
-              }
-            }
-          }
-          updated["env"] = nextEnv
-        }
-
+        // Order rewrite-eligibility BEFORE sealing any inline secrets.
         let kind: AdoptChange["kind"] | undefined
         let detail = ""
         let adoptedUrl: string | undefined
         let adoptedCommand: string | undefined
         let adoptedArgs: Array<string> | undefined
 
-        if (rawUrl !== undefined && urlField !== undefined && gw !== undefined) {
-          const rewritten = gatewayLoopbackMcpUrl(gw.port, gw.secret, rawUrl)
-          if (rewritten !== undefined) {
-            updated[urlField] = rewritten
+        if (rawUrl !== undefined && urlField !== undefined && rawCmd === undefined) {
+          const parsedUrl = URL.parse(rawUrl)
+          if (parsedUrl !== null && parsedUrl.protocol === "https:") {
+            if (gw === undefined) {
+              changes.push({
+                harness: target.harness,
+                serverName,
+                sourcePath: target.path,
+                targetPath: writePath,
+                kind: "skip_no_gateway",
+                detail: "run scro setup gateway before adopting remote MCP servers",
+              })
+              continue
+            }
+            const rewritten = gatewayLoopbackMcpUrl(gw.port, gw.secret, rawUrl)
+            if (rewritten === undefined) continue
             adoptedUrl = rewritten
             kind = "rewrite_remote"
             detail = trackedRepoFile
               ? "wrote loopback override to local/user config (git-tracked file untouched)"
               : "rewrote remote URL to scro gateway"
+          } else {
+            continue
           }
         } else if (rawCmd !== undefined) {
           const wrapArgs = [
@@ -786,17 +872,69 @@ export const adoptMcpConfigs = async (options: AdoptOptions): Promise<AdoptResul
             rawCmd,
             ...rawArgs,
           ]
-          updated["command"] = "scro"
-          updated["args"] = wrapArgs
           adoptedCommand = "scro"
           adoptedArgs = wrapArgs
           kind = "wrap_stdio"
           detail = trackedRepoFile
             ? "wrote stdio wrap override to local/user config (git-tracked file untouched)"
             : "wrapped stdio server with scro mcp wrap"
+        } else {
+          continue
         }
 
-        if (kind === undefined) continue
+        const updated: Record<string, unknown> = { ...rawSrv }
+        const host = remoteHostOfUrl(rawUrl)
+        const sealedJsonHeaders = new Map<string, Record<string, string>>()
+        const sealedJsonEnv = new Map<string, string>()
+        let hasUnsealed = false
+
+        const headerMapKeys: ReadonlyArray<string> = ["headers", "httpHeaders"]
+        for (const mapKey of headerMapKeys) {
+          if (isRecord(rawSrv[mapKey])) {
+            const nextMap: Record<string, unknown> = { ...rawSrv[mapKey] }
+            for (const [k, v] of Object.entries(rawSrv[mapKey])) {
+              if (typeof v === "string" && looksLikeSecretHeader(k)) {
+                const outcome = await sealIfNeeded(target, writePath, serverName, host, k, v, true)
+                if (outcome.kind === "sealed") {
+                  nextMap[k] = outcome.value
+                  const mapChanges = sealedJsonHeaders.get(mapKey) ?? {}
+                  mapChanges[k] = outcome.value
+                  sealedJsonHeaders.set(mapKey, mapChanges)
+                } else if (outcome.kind === "unsealed") {
+                  hasUnsealed = true
+                }
+              }
+            }
+            updated[mapKey] = nextMap
+          }
+        }
+        if (isRecord(rawSrv["env"])) {
+          const nextEnv: Record<string, unknown> = { ...rawSrv["env"] }
+          for (const [k, v] of Object.entries(rawSrv["env"])) {
+            if (typeof v === "string" && looksLikeSecretEnvKey(k)) {
+              const outcome = await sealIfNeeded(target, writePath, serverName, host, k, v, false)
+              if (outcome.kind === "sealed") {
+                nextEnv[k] = outcome.value
+                sealedJsonEnv.set(k, outcome.value)
+              } else if (outcome.kind === "unsealed") {
+                hasUnsealed = true
+              }
+            }
+          }
+          updated["env"] = nextEnv
+        }
+
+        if (hasUnsealed) {
+          continue
+        }
+
+        if (adoptedUrl !== undefined && urlField !== undefined) {
+          updated[urlField] = adoptedUrl
+        } else if (adoptedCommand !== undefined && adoptedArgs !== undefined) {
+          updated["command"] = adoptedCommand
+          updated["args"] = adoptedArgs
+        }
+
         const destDoc = await loadJson(writePath)
         const destServers = { ...getJsonServerMap(destDoc, effectiveProjectKey) }
         if (!stateByKey.has(key)) {
@@ -835,7 +973,7 @@ export const adoptMcpConfigs = async (options: AdoptOptions): Promise<AdoptResul
     }
   }
 
-  if (options.dryRun !== true) {
+  if (options.dryRun !== true && (dirtyJson.size > 0 || dirtyToml.size > 0)) {
     for (const path of dirtyJson) {
       const doc = jsonDocs.get(path)
       if (doc !== undefined) await atomicWrite(path, `${JSON.stringify(doc, null, 2)}\n`, 0o600)
@@ -847,24 +985,7 @@ export const adoptMcpConfigs = async (options: AdoptOptions): Promise<AdoptResul
     await writeState(options.home, { version: 1, entries: [...stateByKey.values()] })
   }
 
-  return { changes, verificationCodes }
-}
-
-const renderOrigToml = (entry: CodexMcpServerEntry): string => {
-  const lines: Array<string> = [`[mcp_servers.${JSON.stringify(entry.name)}]`]
-  if (entry.url !== undefined) lines.push(`url = ${JSON.stringify(entry.url)}`)
-  if (entry.command !== undefined) lines.push(`command = ${JSON.stringify(entry.command)}`)
-  if (entry.args !== undefined) lines.push(`args = [${entry.args.map((a) => JSON.stringify(a)).join(", ")}]`)
-  if (entry.bearerToken !== undefined) lines.push(`bearer_token = ${JSON.stringify(entry.bearerToken)}`)
-  if (Object.keys(entry.httpHeaders).length > 0) {
-    lines.push(`[mcp_servers.${JSON.stringify(entry.name)}.http_headers]`)
-    for (const [k, v] of Object.entries(entry.httpHeaders)) lines.push(`${JSON.stringify(k)} = ${JSON.stringify(v)}`)
-  }
-  if (Object.keys(entry.env).length > 0) {
-    lines.push(`[mcp_servers.${JSON.stringify(entry.name)}.env]`)
-    for (const [k, v] of Object.entries(entry.env)) lines.push(`${JSON.stringify(k)} = ${JSON.stringify(v)}`)
-  }
-  return `${lines.join("\n")}\n`
+  return { changes, verificationCodes, unsealedSecrets }
 }
 
 /** Seals an inline secret to the proxy's HPKE seal key as a 1-tap `credential offer` without printing the secret. */
@@ -872,12 +993,18 @@ export const sealInlineSecretViaProxy = (
   client: ScroClient["Service"],
   agent: string | undefined,
   input: SealInlineSecretInput,
-): Promise<SealedSecretResult | undefined> =>
+): Promise<SealSecretResult> =>
   Effect.runPromise(
     Effect.gen(function* () {
       const matchedPreset = input.host === undefined ? stdioEnvPresets.get(input.fieldName) : undefined
-      if (input.host === undefined && matchedPreset === undefined) return undefined
-      if (input.isHeader && input.authScheme === undefined && input.fieldName.toLowerCase() === "authorization") return undefined
+      if (input.host === undefined && matchedPreset === undefined) {
+        const fail: SealSecretResult = { ok: false, reason: `no built-in preset for env var ${input.fieldName}` }
+        return fail
+      }
+      if (input.isHeader && input.authScheme === undefined && input.fieldName.toLowerCase() === "authorization") {
+        const fail: SealSecretResult = { ok: false, reason: "unparseable Authorization header scheme" }
+        return fail
+      }
       const preset = input.host === undefined ? (matchedPreset ?? "") : "mcp"
       const sealKey = yield* client.call("GET", keyPaths.sealKey, SealKeyReply, { noNonce: true })
       const recipient = fromBase64Url(sealKey.seal_key_mlkem768_x25519 ?? sealKey.seal_key)
@@ -928,16 +1055,45 @@ export const sealInlineSecretViaProxy = (
         noNonce: true,
         body: offerBody,
       })
-      if (offerReply.code !== sealedAndCode.code) return undefined
-      return {
-        placeholder: `scro-${preset}-${offerReply.offer_id.slice(0, 12)}`,
-        code: sealedAndCode.code,
-        offerId: offerReply.offer_id,
+      if (offerReply.code !== sealedAndCode.code) {
+        const fail: SealSecretResult = { ok: false, reason: "verification code mismatch from proxy" }
+        return fail
       }
-    }).pipe(Effect.orElseSucceed(() => undefined)),
+      const ok: SealSecretResult = {
+        ok: true,
+        value: {
+          placeholder: `scro-${preset}-${offerReply.offer_id.slice(0, 12)}`,
+          code: sealedAndCode.code,
+          offerId: offerReply.offer_id,
+        },
+      }
+      return ok
+    }).pipe(
+      Effect.catch((err) => {
+        const fail: SealSecretResult = {
+          ok: false,
+          reason: err instanceof Error ? err.message : String(err),
+        }
+        return Effect.succeed(fail)
+      }),
+    ),
   )
 
-/** CLI entry point for `scro mcp adopt`. */
+/** Formats an `AdoptResult` into plain terminal lines (used with `cli.ts`'s `output`). */
+export const formatAdoptLines = (result: AdoptResult, home: string): ReadonlyArray<string> => {
+  if (result.changes.length === 0) return ["scro: no MCP server changes needed"]
+  const lines: Array<string> = []
+  for (const c of result.changes) {
+    const target = c.targetPath === "" ? "" : ` (${displayPath(c.targetPath, home)})`
+    lines.push(`${c.kind}: ${escapeTerminal(c.harness)}/${escapeTerminal(c.serverName)} — ${escapeTerminal(c.detail)}${escapeTerminal(target)}`)
+  }
+  for (const vc of result.verificationCodes) {
+    lines.push(`offer code for ${escapeTerminal(vc.serverName)} ${escapeTerminal(vc.field)}: ${vc.code}`)
+  }
+  return lines
+}
+
+/** CLI entry point for `scro mcp adopt`. Returns `AdoptResult` after loading the env file when present. */
 export const mcpAdoptCommandEffect = (input: {
   readonly remove: boolean
   readonly inPlace: boolean
@@ -966,18 +1122,33 @@ export const mcpAdoptCommandEffect = (input: {
         }),
       catch: (err) => new UsageError({ message: err instanceof Error ? err.message : String(err) }),
     })
-    if (result.changes.length === 0) {
-      yield* Console.log("scro: no MCP server changes needed")
-      return 0
+    return { result, home: machine.home }
+  })
+
+/** Loads the machine's env file (if present) before running `scro mcp adopt`, while still allowing non-secret adoption without one. */
+export const runMcpAdoptWithEnv = <E, R>(input: {
+  readonly remove: boolean
+  readonly inPlace: boolean
+  readonly dryRun: boolean
+  readonly asJson: boolean
+  readonly agent?: string
+  readonly runInner: Effect.Effect<number, E, R>
+}) =>
+  Effect.gen(function* () {
+    if (input.dryRun || input.remove) return yield* input.runInner
+    const machine = yield* AgentMachine
+    const envPath = input.agent === undefined ? envFilePath(machine.home) : yield* agentEnvFile(machine.home, input.agent)
+    if (!(yield* hasEnvFile(envPath))) {
+      return yield* input.runInner
     }
-    for (const c of result.changes) {
-      const target = c.targetPath === "" ? "" : ` (${displayPath(c.targetPath, machine.home)})`
-      yield* Console.log(`${c.kind}: ${escapeTerminal(c.harness)}/${escapeTerminal(c.serverName)} — ${escapeTerminal(c.detail)}${escapeTerminal(target)}`)
-    }
-    for (const vc of result.verificationCodes) {
-      yield* Console.log(`offer code for ${escapeTerminal(vc.serverName)} ${escapeTerminal(vc.field)}: ${vc.code}`)
-    }
-    return 0
+    const reexecArgs = [
+      ...(input.asJson ? ["--json"] : []),
+      "mcp",
+      "adopt",
+      ...(input.inPlace ? ["--in-place"] : []),
+      ...(input.agent === undefined ? [] : ["--agent", input.agent]),
+    ]
+    return yield* withEnvFileLoaded(reexecArgs, input.runInner, undefined, envPath)
   })
 
 // Re-export path helper for tests and callers.

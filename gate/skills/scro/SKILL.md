@@ -493,7 +493,7 @@ to check.
 ## Check before you act
 
 `scro policy check` checks GitHub requests only. It has no AWS, Google Cloud,
-Cloudflare, Railway, Fly.io, Hetzner Cloud or generic gate support yet.
+Cloudflare, Railway, Fly.io, Hetzner Cloud, MCP or generic gate support yet.
 
 Run `scro policy check` before a GitHub step whose answer you do not know:
 
@@ -534,7 +534,7 @@ When scro answers that approval `apr_…` is pending:
 ## Change the policy only by proposal
 
 Each service has its own policy. `--gate <gate>` names it: `github`, the
-default, `aws`, `gcp`, `cloudflare`, `railway`, `fly` or `hetzner`. The MCP
+default, `aws`, `gcp`, `cloudflare`, `railway`, `fly`, `hetzner` or `mcp`. The MCP
 tools take it as `gate`.
 
 When the same kind of request keeps asking on a service other than GitHub,
@@ -885,9 +885,12 @@ names and seals what they keep with their passkey.
 - `scro mcp adopt` rewrites remote HTTPS entries to the gateway's loopback URL,
   wraps local `stdio` entries with `scro mcp wrap --name SERVER -- CMD ...`,
   seals inline plaintext API keys as one-tap credential offers (printing only
-  the 8-digit verification code), and leaves git-tracked repo config files
-  untouched unless `--in-place` is passed. Run `scro mcp adopt --remove` to
-  restore the original entries.
+  the 8-digit verification code; for `stdio` `env` blocks, sealing covers
+  built-in preset variable names and prints `scro key add custom` guidance for
+  unknown env keys, leaving that entry untouched), and leaves git-tracked repo
+  config files untouched unless `--in-place` is passed. Run
+  `scro mcp adopt --remove` to restore original URLs and commands while keeping
+  sealed placeholders.
 - When a tool call or resource read needs approval and the 50-second hold
   expires, scro returns a JSON-RPC `CallToolResult` with `isError: true` and a
   message naming `apr_…`. Run `scro approval wait apr_…` (or call MCP tool

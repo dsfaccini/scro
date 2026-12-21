@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
@@ -75,7 +75,7 @@ describe("scro mcp adopt", () => {
       agent: "box1",
       sealSecret: async (input) => {
         sealedCalls.push(`${input.serverName}:${input.fieldName}:${input.authScheme ?? ""}`)
-        return { placeholder: "scro-mcp-offer123", code: "1234 5678", offerId: "offer123" }
+        return { ok: true, value: { placeholder: "scro-mcp-offer123", code: "1234 5678", offerId: "offer123" } }
       },
     })
 
@@ -173,7 +173,7 @@ describe("scro mcp adopt", () => {
       xdgConfigHome,
       sealSecret: async (input) => {
         sealedCalls.push(input.fieldName)
-        return { placeholder: "scro-unused", code: "0000 0000", offerId: "unused" }
+        return { ok: true, value: { placeholder: "scro-unused", code: "0000 0000", offerId: "unused" } }
       },
     })
 
@@ -182,9 +182,112 @@ describe("scro mcp adopt", () => {
     expect(skip?.harness).toBe("pax")
     expect(skip?.sourcePath).toBe(paxXdgPath)
     expect(skip?.detail).toContain("scro key add custom --host <api-host> --env MY_CUSTOM_API_KEY")
+    expect(res.unsealedSecrets).toEqual([
+      { harness: "pax", serverName: "customStdio", field: "MY_CUSTOM_API_KEY", reason: "no host or matching built-in preset" },
+    ])
 
     const after = JSON.parse(readFileSync(paxXdgPath, "utf8"))
     expect(after.mcpServers.remote.url).toBe(`http://127.0.0.1:${port}/${secret}/mcp/xdg.mcp.example/mcp`)
+    expect(after.mcpServers.customStdio.command).toBe("node")
     expect(after.mcpServers.customStdio.env.MY_CUSTOM_API_KEY).toBe("super_secret_unknown")
+  })
+
+  it("preserves multiline Codex TOML args, unknown fields, and subtables across adopt and --remove", async () => {
+    const { home, cwd, codexHome } = setupFixture()
+    mkdirSync(codexHome, { recursive: true })
+    const codexPath = join(codexHome, "config.toml")
+    const orig = [
+      "[mcp_servers.local]",
+      'command = "npx"',
+      "args = [",
+      '  "-y",',
+      '  "@modelcontextprotocol/server-filesystem",',
+      '  "/tmp", # workspace root',
+      "]",
+      'cwd = "/work/app"',
+      "startup_timeout_sec = 45",
+      'enabled_tools = ["read", "search"]',
+      "",
+      "[mcp_servers.local.env_http_headers]",
+      'X-Custom = "MY_HEADER_ENV"',
+      "",
+    ].join("\n")
+    writeFileSync(codexPath, orig)
+
+    const res = await adoptMcpConfigs({ home, cwd, codexHome, agent: "box1" })
+    expect(res.unsealedSecrets).toEqual([])
+    const adopted = readFileSync(codexPath, "utf8")
+    expect(adopted).toContain('command = "scro"')
+    expect(adopted).toContain('"@modelcontextprotocol/server-filesystem"')
+    expect(adopted).toContain('cwd = "/work/app"')
+    expect(adopted).toContain("startup_timeout_sec = 45")
+    expect(adopted).toContain('enabled_tools = ["read", "search"]')
+    expect(adopted).toContain("[mcp_servers.local.env_http_headers]")
+    expect(adopted).toContain('X-Custom = "MY_HEADER_ENV"')
+
+    await adoptMcpConfigs({ home, cwd, codexHome, remove: true })
+    expect(readFileSync(codexPath, "utf8")).toBe(orig)
+  })
+
+  it("orders gateway check before sealing, leaves unsealed entries untouched, and avoids no-op state writes", async () => {
+    const home = mkdtempSync(join(tmpdir(), "scro-adopt-nogw-"))
+    const cwd = mkdtempSync(join(tmpdir(), "scro-adopt-nogw-repo-"))
+    dirs.push(home, cwd)
+    const claudePath = join(home, ".claude.json")
+    writeFileSync(
+      claudePath,
+      JSON.stringify({
+        mcpServers: {
+          remote: {
+            url: "https://nogw.mcp.example/mcp",
+            headers: { Authorization: "Bearer secret-should-not-seal" },
+          },
+        },
+      }),
+    )
+
+    let sealedCalls = 0
+    const noGwRes = await adoptMcpConfigs({
+      home,
+      cwd,
+      sealSecret: async () => {
+        sealedCalls++
+        return { ok: true, value: { placeholder: "scro-mcp-unused", code: "1111 2222", offerId: "o1" } }
+      },
+    })
+    expect(sealedCalls).toBe(0)
+    expect(noGwRes.changes.some((c) => c.kind === "skip_no_gateway")).toBe(true)
+    expect(existsSync(adoptStatePath(home))).toBe(false)
+
+    // With gateway present, a failed seal or unparseable Authorization header leaves the entry untouched.
+    const secret = newGatewaySecret()
+    mkdirSync(join(home, ".config", "scro"), { recursive: true })
+    writeFileSync(gatewayFilePath(home), JSON.stringify({ agent: "box1", base_url: formatGatewayBaseUrl(49998, secret) }))
+    writeFileSync(
+      claudePath,
+      JSON.stringify({
+        mcpServers: {
+          failSeal: {
+            url: "https://fail.mcp.example/mcp",
+            headers: { Authorization: "Bearer sk_real_fail" },
+          },
+          weirdAuth: {
+            url: "https://weird.mcp.example/mcp",
+            headers: { Authorization: "CustomScheme rawsecret" },
+          },
+        },
+      }),
+    )
+    const failRes = await adoptMcpConfigs({
+      home,
+      cwd,
+      sealSecret: async () => ({ ok: false, reason: "proxy unreachable" }),
+    })
+    expect(failRes.unsealedSecrets.length).toBe(2)
+    expect(failRes.changes.filter((c) => c.kind === "skip_unsealed_secret").length).toBe(2)
+    const afterFail = JSON.parse(readFileSync(claudePath, "utf8"))
+    expect(afterFail.mcpServers.failSeal.url).toBe("https://fail.mcp.example/mcp")
+    expect(afterFail.mcpServers.weirdAuth.url).toBe("https://weird.mcp.example/mcp")
+    expect(existsSync(adoptStatePath(home))).toBe(false)
   })
 })

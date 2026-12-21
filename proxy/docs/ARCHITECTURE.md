@@ -2544,10 +2544,12 @@ The wire format is `docs/seam.md` §4, §5, §7, §8, §9, §10 and §11.
   terminates TLS for it like a credentialed host. The agent API belongs to the
   gate process, not to one gate.
 - A request to the agent host normally needs a valid machine token (or
-  ephemeral token) and reaches `/v1/agent/`, `/v1/intake/` (tokens from
-  `token.mint` only), the key routes (tokens from `token.mint` only for writes), or
-  `DELETE /v1/oidc/exchange` (self-revoke for an ephemeral token); any other
-  path → `403`. In addition, `CONNECT` to the agent host with a password
+  ephemeral token) and reaches `/v1/agent/` (with `serveAgent` intercepting
+  `POST /v1/agent/mcp/authorize` into `POST /v1/authorize` so the proxy
+  records the request record), `/v1/intake/` (tokens from `token.mint` only),
+  the key routes including `POST /v1/mcp/enroll-intent` (in `serveKeys`;
+  tokens from `token.mint` only for writes), or `DELETE /v1/oidc/exchange`
+  (self-revoke for an ephemeral token); any other path → `403`. In addition, `CONNECT` to the agent host with a password
   prefixed `oidc:` or `jwt:` admits only `POST /v1/oidc/exchange`, which
   verifies the JWT against stored `jwt_trust` records and mints an in-memory
   ephemeral token (`docs/design/jwt-trust.md`).

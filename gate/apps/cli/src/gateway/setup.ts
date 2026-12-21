@@ -615,6 +615,7 @@ export const runGatewayInProcess = (agent?: string, options?: { readonly watchMc
         ? startMcpConfigWatcher({
             home: machine.home,
             codexHome: machine.env["CODEX_HOME"],
+            xdgConfigHome: machine.env["XDG_CONFIG_HOME"],
             ...(lowerAgent === undefined ? {} : { agent: lowerAgent }),
           })
         : undefined

@@ -8443,7 +8443,7 @@ function findKeyClash(k) {
 // canReplaceWithOffer reports whether k's add offer can rotate old in place.
 function canReplaceWithOffer(k, old) {
   if (!k.offer || k.offer.sealed || widenings(k.offer).length > 0) return false;
-  if (k.offer.preset === CUSTOM_PRESET) return false;
+  if (k.offer.preset === CUSTOM_PRESET || k.offer.preset === "mcp") return false;
   const names = presetsOf(old);
   return names.length > 0 && names[0].name === k.offer.preset && Boolean(k.offer.google_root) === (old.gate === "gcp");
 }
@@ -8529,7 +8529,7 @@ async function renderKeyFold(k) {
 async function runKeyCheck(k) {
   const box = $("key-check");
   if (!box) return;
-  if (k.preset.name === CUSTOM_PRESET || (k.offer && k.offer.mcp_oauth)) {
+  if (k.preset.name === CUSTOM_PRESET || k.preset.name === "mcp" || (k.offer && k.offer.mcp_oauth)) {
     fill(box, h("p", { class: "hint" }, k.offer && k.offer.mcp_oauth ? "Exchanged with the upstream OAuth server." : "Not checked."));
     return;
   }
@@ -8700,12 +8700,12 @@ function renderKeyReady(k) {
           "This MCP server's token endpoint is on a different domain than the resource origin. Confirm you trust it before storing.")
       : null,
     o.mcp_oauth ? factList(mcpOAuthOfferFacts(o)) : null,
-    o.preset !== CUSTOM_PRESET && (o.env || []).length
+    o.preset !== CUSTOM_PRESET && o.preset !== "mcp" && (o.env || []).length
       ? factList([["Placeholder names", h("ul", { class: "plain danger", id: "key-env" }, o.env.map((n) => h("li", null, mono(n))))]]) : null,
     warningBlock(actionMintWarnings(presetCache, keyAction(k)), "key-warn"),
     wide.length ? h("section", { class: "tap-danger", "aria-labelledby": "key-danger-title" },
-      h("h2", { id: "key-danger-title" }, o.preset === CUSTOM_PRESET ? "Everything this key reaches" : "Changes that widen access"),
-      o.preset === CUSTOM_PRESET ? null : h("p", null, `The offer changes the ${o.title} preset's rules:`),
+      h("h2", { id: "key-danger-title" }, o.preset === CUSTOM_PRESET || o.preset === "mcp" ? "Everything this key reaches" : "Changes that widen access"),
+      o.preset === CUSTOM_PRESET || o.preset === "mcp" ? null : h("p", null, `The offer changes the ${o.title} preset's rules:`),
       factList(wide),
       h("label", { class: "check confirm" },
         h("input", { type: "checkbox", id: "key-widen", onchange: (ev) => {

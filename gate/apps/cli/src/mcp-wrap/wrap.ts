@@ -128,24 +128,67 @@ export const buildWrappedChildEnv = (
   return out
 }
 
-/** Splits a byte stream into complete newline-delimited UTF-8 lines. */
-const attachLineReader = (stream: Readable, onLine: (line: string) => void, onEnd?: () => void): void => {
+const stdinMaxLineBytes = 256 * 1024
+const childStdoutMaxLineBytes = 64 * 1024 * 1024
+
+/** Splits a byte stream into complete newline-delimited UTF-8 lines with a hard per-line byte bound. */
+const attachLineReader = (
+  stream: Readable,
+  onLine: (line: string) => void,
+  options: { readonly maxLineBytes: number; readonly onOverflow: () => void; readonly onEnd?: () => void },
+): void => {
   let pending = ""
+  let pendingBytes = 0
+  let discarding = false
   stream.setEncoding("utf8")
   stream.on("data", (chunk: string) => {
-    pending += chunk
-    let idx = pending.indexOf("\n")
-    while (idx !== -1) {
-      const line = pending.slice(0, idx).replace(/\r$/, "")
-      pending = pending.slice(idx + 1)
-      if (line.trim() !== "") onLine(line)
-      idx = pending.indexOf("\n")
+    let offset = 0
+    while (offset < chunk.length) {
+      const nl = chunk.indexOf("\n", offset)
+      if (discarding) {
+        if (nl === -1) return
+        discarding = false
+        pending = ""
+        pendingBytes = 0
+        offset = nl + 1
+        continue
+      }
+      if (nl === -1) {
+        const piece = chunk.slice(offset)
+        pendingBytes += Buffer.byteLength(piece, "utf8")
+        if (pendingBytes > options.maxLineBytes) {
+          pending = ""
+          pendingBytes = 0
+          discarding = true
+          options.onOverflow()
+          return
+        }
+        pending += piece
+        return
+      }
+      const piece = chunk.slice(offset, nl)
+      pendingBytes += Buffer.byteLength(piece, "utf8")
+      if (pendingBytes > options.maxLineBytes) {
+        pending = ""
+        pendingBytes = 0
+        options.onOverflow()
+      } else {
+        const line = (pending + piece).replace(/\r$/, "")
+        pending = ""
+        pendingBytes = 0
+        if (line.trim() !== "") onLine(line)
+      }
+      offset = nl + 1
     }
   })
   stream.on("end", () => {
-    const tail = pending.replace(/\r$/, "")
-    if (tail.trim() !== "") onLine(tail)
-    onEnd?.()
+    if (!discarding) {
+      const tail = pending.replace(/\r$/, "")
+      if (tail.trim() !== "") onLine(tail)
+    }
+    pending = ""
+    pendingBytes = 0
+    options.onEnd?.()
   })
 }
 
@@ -183,6 +226,32 @@ const messageTextFromJsonRpc = (rawJson: string): string => {
   return "scro: approval needed before this MCP tool call can run"
 }
 
+const rewriteJsonRpcId = (rawLine: string, newId: string): string | undefined => {
+  try {
+    const parsed: unknown = JSON.parse(rawLine)
+    if (!isRecord(parsed)) return undefined
+    parsed["id"] = newId
+    return JSON.stringify(parsed)
+  } catch {
+    return undefined
+  }
+}
+
+type TaskPollOutcome =
+  | {
+      readonly status: "working"
+      readonly approvalId: string
+      readonly message: string
+      readonly approvalUrl?: string
+    }
+  | {
+      readonly status: "completed"
+      readonly disposition: "approved-executed" | "denied-not-executed" | "approved-not-executed" | "execution-error" | "outcome-unknown"
+      readonly isError: boolean
+      readonly content: ReadonlyArray<unknown>
+      readonly structuredContent?: unknown
+    }
+
 interface DeferredStdioTask {
   readonly taskId: string
   readonly approvalId: string
@@ -191,6 +260,7 @@ interface DeferredStdioTask {
   readonly toolName?: string
   readonly approvalUrl?: string
   status: "working" | "completed"
+  inFlight?: Promise<TaskPollOutcome> | undefined
   completedReply?: {
     readonly disposition: "approved-executed" | "denied-not-executed" | "approved-not-executed" | "execution-error" | "outcome-unknown"
     readonly isError: boolean
@@ -223,7 +293,7 @@ export const runMcpWrap = (options: RunMcpWrapOptions): Promise<number> =>
     const deferredTasks = new Map<string, DeferredStdioTask>()
     const pendingTaskResponses = new Map<
       string,
-      { readonly task: DeferredStdioTask; readonly taskGetRpcId: string | number | null; readonly resolve: () => void }
+      { readonly task: DeferredStdioTask; readonly resolve: (outcome: TaskPollOutcome) => void }
     >()
     let clientCaps: McpClientCapabilities = emptyMcpClientCapabilities
     let childExited = false
@@ -271,39 +341,44 @@ export const runMcpWrap = (options: RunMcpWrapOptions): Promise<number> =>
     options.stdout.on("error", () => undefined)
     child.stdin.on("error", () => undefined)
 
-    attachLineReader(child.stdout, (line) => {
-      // Passively cache inputSchema SHA-256 values from tools/list responses.
-      for (const [toolName, canonical] of extractToolsListCanonicalSchemas(line)) {
-        schemaHashes.set(toolName, createHash("sha256").update(canonical, "utf8").digest("hex"))
-      }
-      const respId = extractResponseRpcId(line)
-      if (respId !== undefined) {
-        const key = rpcIdKey(respId)
-        const waiting = pendingTaskResponses.get(key)
-        if (waiting !== undefined) {
-          pendingTaskResponses.delete(key)
-          const extracted = extractJsonRpcContent(line)
-          waiting.task.status = "completed"
-          waiting.task.completedReply = {
-            disposition: extracted.isError ? "execution-error" : "approved-executed",
-            isError: extracted.isError,
-            content: extracted.content,
-            ...(extracted.structuredContent === undefined ? {} : { structuredContent: extracted.structuredContent }),
-          }
-          writeOut(
-            buildCompletedMcpTaskResponse({
-              rpcId: waiting.taskGetRpcId,
-              taskId: waiting.task.taskId,
-              ...waiting.task.completedReply,
-            }),
-          )
-          waiting.resolve()
-          maybeEndChildStdin()
-          return
+    attachLineReader(
+      child.stdout,
+      (line) => {
+        // Passively cache inputSchema SHA-256 values from tools/list responses.
+        for (const [toolName, canonical] of extractToolsListCanonicalSchemas(line)) {
+          schemaHashes.set(toolName, createHash("sha256").update(canonical, "utf8").digest("hex"))
         }
-      }
-      writeOut(line)
-    })
+        const respId = extractResponseRpcId(line)
+        if (respId !== undefined) {
+          const key = rpcIdKey(respId)
+          const waiting = pendingTaskResponses.get(key)
+          if (waiting !== undefined) {
+            pendingTaskResponses.delete(key)
+            const extracted = extractJsonRpcContent(line)
+            const completedReply: NonNullable<DeferredStdioTask["completedReply"]> = {
+              disposition: extracted.isError ? "execution-error" : "approved-executed",
+              isError: extracted.isError,
+              content: extracted.content,
+              ...(extracted.structuredContent === undefined ? {} : { structuredContent: extracted.structuredContent }),
+            }
+            waiting.task.status = "completed"
+            waiting.task.completedReply = completedReply
+            waiting.resolve({ status: "completed", ...completedReply })
+            maybeEndChildStdin()
+            return
+          }
+        }
+        writeOut(line)
+      },
+      {
+        maxLineBytes: childStdoutMaxLineBytes,
+        onOverflow: () => {
+          if (!options.stderr.destroyed && options.stderr.writable) {
+            options.stderr.write(`scro: wrapped MCP server ${escapeTerminal(options.serverName)} emitted a line exceeding 64 MiB limit; dropped\n`)
+          }
+        },
+      },
+    )
 
     const handleFrame = async (line: string): Promise<void> => {
       clientCaps = extractMcpClientCapabilities(line, clientCaps)
@@ -328,56 +403,89 @@ export const runMcpWrap = (options: RunMcpWrapOptions): Promise<number> =>
           writeOut(buildCompletedMcpTaskResponse({ rpcId: route.rpcId, taskId: task.taskId, ...task.completedReply }))
           return
         }
-        const observedSchema = task.toolName === undefined ? undefined : schemaHashes.get(task.toolName)
-        let decision: McpAgentAuthorizeResponse
-        try {
-          decision = await options.authorize({
-            serverName: options.serverName,
-            ...(options.credentialId === undefined ? {} : { credentialId: options.credentialId }),
-            rawJsonRpcBody: task.originalLine,
-            ...(observedSchema === undefined ? {} : { schemaSha256: observedSchema }),
+        if (task.inFlight === undefined) {
+          const observedSchema = task.toolName === undefined ? undefined : schemaHashes.get(task.toolName)
+          task.inFlight = (async (): Promise<TaskPollOutcome> => {
+            let decision: McpAgentAuthorizeResponse
+            try {
+              decision = await options.authorize({
+                serverName: options.serverName,
+                ...(options.credentialId === undefined ? {} : { credentialId: options.credentialId }),
+                rawJsonRpcBody: task.originalLine,
+                ...(observedSchema === undefined ? {} : { schemaSha256: observedSchema }),
+              })
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err)
+              return {
+                status: "working",
+                approvalId: task.approvalId,
+                message: `scro: could not check approval ${task.approvalId}: ${msg}`,
+                ...(task.approvalUrl === undefined ? {} : { approvalUrl: task.approvalUrl }),
+              }
+            }
+            if (decision.decision === "deny") {
+              if (decision.pendingApproval) {
+                return {
+                  status: "working",
+                  approvalId: decision.approvalId ?? task.approvalId,
+                  message: messageTextFromJsonRpc(decision.jsonRpcResponse),
+                  ...(decision.approvalUrl === undefined ? {} : { approvalUrl: decision.approvalUrl }),
+                }
+              }
+              const completedReply: NonNullable<DeferredStdioTask["completedReply"]> = {
+                disposition: "denied-not-executed",
+                isError: true,
+                content: [{ type: "text", text: messageTextFromJsonRpc(decision.jsonRpcResponse) }],
+              }
+              task.status = "completed"
+              task.completedReply = completedReply
+              return { status: "completed", ...completedReply }
+            }
+            // Approved: rewrite the JSON-RPC id to a unique synthetic ID so it never collides with reused client IDs.
+            const syntheticId = `__scro_task_${task.taskId}`
+            const rewritten = rewriteJsonRpcId(task.originalLine, syntheticId)
+            if (rewritten === undefined) {
+              const completedReply: NonNullable<DeferredStdioTask["completedReply"]> = {
+                disposition: "execution-error",
+                isError: true,
+                content: [{ type: "text", text: "scro: could not prepare deferred MCP request for child process" }],
+              }
+              task.status = "completed"
+              task.completedReply = completedReply
+              return { status: "completed", ...completedReply }
+            }
+            const key = rpcIdKey(syntheticId)
+            return new Promise<TaskPollOutcome>((resolveWait) => {
+              pendingTaskResponses.set(key, { task, resolve: resolveWait })
+              writeChild(rewritten)
+            })
+          })().finally(() => {
+            task.inFlight = undefined
           })
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err)
+        }
+        const outcome = await task.inFlight
+        if (outcome.status === "working") {
           writeOut(
             buildWorkingMcpTaskResponse({
               rpcId: route.rpcId,
               taskId: task.taskId,
-              approvalId: task.approvalId,
-              message: `scro: could not check approval ${task.approvalId}: ${msg}`,
-              ...(task.approvalUrl === undefined ? {} : { approvalUrl: task.approvalUrl }),
+              approvalId: outcome.approvalId,
+              message: outcome.message,
+              ...(outcome.approvalUrl === undefined ? {} : { approvalUrl: outcome.approvalUrl }),
             }),
           )
           return
         }
-        if (decision.decision === "deny") {
-          if (decision.pendingApproval) {
-            writeOut(
-              buildWorkingMcpTaskResponse({
-                rpcId: route.rpcId,
-                taskId: task.taskId,
-                approvalId: decision.approvalId ?? task.approvalId,
-                message: messageTextFromJsonRpc(decision.jsonRpcResponse),
-                ...(decision.approvalUrl === undefined ? {} : { approvalUrl: decision.approvalUrl }),
-              }),
-            )
-            return
-          }
-          task.status = "completed"
-          task.completedReply = {
-            disposition: "denied-not-executed",
-            isError: true,
-            content: [{ type: "text", text: messageTextFromJsonRpc(decision.jsonRpcResponse) }],
-          }
-          writeOut(buildCompletedMcpTaskResponse({ rpcId: route.rpcId, taskId: task.taskId, ...task.completedReply }))
-          return
-        }
-        // Approved: forward the original call to child stdin and complete the task on response.
-        const key = rpcIdKey(task.originalRpcId)
-        await new Promise<void>((resolveWait) => {
-          pendingTaskResponses.set(key, { task, taskGetRpcId: route.rpcId, resolve: resolveWait })
-          writeChild(task.originalLine)
-        })
+        writeOut(
+          buildCompletedMcpTaskResponse({
+            rpcId: route.rpcId,
+            taskId: task.taskId,
+            disposition: outcome.disposition,
+            isError: outcome.isError,
+            content: outcome.content,
+            ...(outcome.structuredContent === undefined ? {} : { structuredContent: outcome.structuredContent }),
+          }),
+        )
         return
       }
 
@@ -450,9 +558,21 @@ export const runMcpWrap = (options: RunMcpWrapOptions): Promise<number> =>
           maybeEndChildStdin()
         })
       },
-      () => {
-        stdinEnded = true
-        maybeEndChildStdin()
+      {
+        maxLineBytes: stdinMaxLineBytes,
+        onOverflow: () => {
+          writeOut(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: null,
+              error: { code: -32600, message: "scro: stdio MCP JSON-RPC frame exceeds 64 KiB limit" },
+            }),
+          )
+        },
+        onEnd: () => {
+          stdinEnded = true
+          maybeEndChildStdin()
+        },
       },
     )
 
@@ -466,20 +586,14 @@ export const runMcpWrap = (options: RunMcpWrapOptions): Promise<number> =>
     child.on("close", (code, signal) => {
       childExited = true
       for (const waiting of pendingTaskResponses.values()) {
-        waiting.task.status = "completed"
-        waiting.task.completedReply = {
+        const completedReply: NonNullable<DeferredStdioTask["completedReply"]> = {
           disposition: "outcome-unknown",
           isError: true,
           content: [{ type: "text", text: "scro: MCP child process exited before replying" }],
         }
-        writeOut(
-          buildCompletedMcpTaskResponse({
-            rpcId: waiting.taskGetRpcId,
-            taskId: waiting.task.taskId,
-            ...waiting.task.completedReply,
-          }),
-        )
-        waiting.resolve()
+        waiting.task.status = "completed"
+        waiting.task.completedReply = completedReply
+        waiting.resolve({ status: "completed", ...completedReply })
       }
       pendingTaskResponses.clear()
       if (signal !== null) finish(128)

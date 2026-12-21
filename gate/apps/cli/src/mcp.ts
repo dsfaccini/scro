@@ -92,7 +92,7 @@ export class ToolFailure extends Schema.TaggedError<ToolFailure>()("ToolFailure"
 
 const optionalText = (description: string) => Schema.optionalKey(Schema.String.annotate({ description }))
 
-const gateParameter = optionalText("The gate: github, the default, aws, gcp, cloudflare, railway, fly or hetzner")
+const gateParameter = optionalText("The gate: github, the default, aws, gcp, cloudflare, railway, fly, hetzner or mcp")
 
 /** The gate a tool call names, or `undefined` for GitHub's. */
 const otherGate = (gate: string | undefined): string | undefined => (isGitHubGate(gate) ? undefined : gate)

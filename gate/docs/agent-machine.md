@@ -235,7 +235,7 @@ remote and a remote MCP server that reaches a gated service without a
 placeholder. `scro doctor` lists each bypass it finds in
 the environment, shell rc files, `.env` files, CLI credential files
 (`~/.aws`, `gh`, `~/.terraform.d`, `~/.terraformrc` and others), the MCP
-configs of Claude Code, Claude Desktop, Codex, Cursor, VS Code, Copilot CLI, opencode, Gemini CLI, Windsurf, Factory, pi, Zed, Cline, Roo Code, Amp, Continue and Goose (remote MCP servers and real tokens),
+configs of Claude Code, Claude Desktop, Codex, Cursor, VS Code, Copilot CLI, opencode, Gemini CLI, Windsurf, Factory, pi, Zed, Cline, Roo Code, Amp, Continue, Goose, Antigravity and Pax (remote MCP servers and real tokens), MCP OAuth token stores (`.credentials.json`, `mcp-oauth-tokens-v2.json`, encrypted Pax `credentials-mcp-*.enc`, and macOS Keychain attributes),
 git's config files and the current repo's `.gitmodules` — where each is
 and what to do, never a value. It exits 2 when it finds one. It prints what
 it cannot tell is a bypass, such as a remote MCP server for a service scro
@@ -249,37 +249,9 @@ On Linux, doctor checks the trust bundles before suggesting removal from a
 trust store. On macOS, it reads only Keychain item attributes. Verify reported
 password items in Keychain Access and look there for older session labels.
 
-## Connect MCP servers
-
-Remote Streamable HTTP / OAuth MCP servers and local `stdio` MCP servers work
-both inside `scro run` and outside it:
-
-1. Start the loopback gateway (`scro setup gateway`, adding `--watch-mcp` to
-   opt in to automatic adoption of newly added user-scope MCP entries).
-2. Run `scro mcp adopt` in each project directory to route Antigravity, Claude
-   Code, Codex, and Pax MCP entries through `scro gateway` (remote HTTP/OAuth)
-   and `scro mcp wrap --name SERVER -- CMD ...` (local `stdio`).
-   - Inline plaintext API keys found in headers or `env` blocks are sealed to
-     the proxy seal key as one-tap credential offers; only the 8-digit
-     verification code is printed.
-   - Git-tracked repository files (`.mcp.json`, `.codex/config.toml`,
-     `.pax/mcp_servers.json`, `.agents/mcp_config.json`) are left untouched
-     unless `--in-place` is passed; overrides go to local/user scope instead.
-   - Run `scro mcp adopt --remove` to restore the exact pre-adopt entries.
-3. For a single local `stdio` MCP server, wrap it directly with
-   `scro mcp wrap --name SERVER [--agent ID] -- CMD [ARGS...]`. It loads the
-   machine's env file (including `HTTPS_PROXY`, `SSL_CERT_FILE`,
-   `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `NODE_USE_ENV_PROXY=1`, and
-   placeholders) into the child process and gates `tools/call`,
-   `resources/read`, and `prompts/get` inline through
-   `POST https://scro.agent/v1/agent/mcp/authorize`.
-4. Under `scro run`, unrewritten remote `https://` MCP server hosts in readable
-   configs are registered best-effort via `POST /v1/mcp/enroll-intent` before
-   the target command starts.
-Check the credential helper's
-own store, local gateways, claude.ai connectors and other harnesses' MCP
-configs separately. Once the agents can reach the services through scro,
-revoke the old service logins at their issuers
+Check the credential helper's own store, local gateways, claude.ai connectors
+and other harnesses' MCP configs separately. Once the agents can reach the
+services through scro, revoke the old service logins at their issuers
 ([Move a machine that already holds tokens](getting-started.md#move-a-machine-that-already-holds-tokens)).
 Expect approval requests from every agent on the machine at first.
 
@@ -302,6 +274,41 @@ names the accepted key's fingerprint. A key from a forwarded SSH agent
 (`ssh -A`) is the person's own: they turn forwarding off for this machine
 instead. Then switch each remote to HTTPS:
 `git remote set-url origin https://github.com/OWNER/REPO.git`.
+
+## Connect MCP servers
+
+Remote Streamable HTTP / OAuth MCP servers and local `stdio` MCP servers work
+both inside `scro run` and outside it:
+
+1. Start the loopback gateway (`scro setup gateway`, adding `--watch-mcp` to
+   opt in to automatic adoption of newly added user-scope MCP entries).
+2. Run `scro mcp adopt` in each project directory to route Antigravity, Claude
+   Code, Codex, and Pax MCP entries through `scro gateway` (remote HTTP/OAuth)
+   and `scro mcp wrap --name SERVER -- CMD ...` (local `stdio`).
+   - Inline plaintext API keys found in headers or `env` blocks are sealed to
+     the seal key as one-tap credential offers; only the 8-digit verification
+     code is printed. For `stdio` `env` blocks, secret sealing covers built-in
+     preset variable names; unknown `stdio` env keys print
+     `scro key add custom --host <api-host> --env <VAR>` guidance and leave
+     that server entry untouched so you can seal it and re-run `scro mcp adopt`.
+   - Plain-loopback OAuth discovery rewrites Leg 1 OAuth metadata served on
+     the MCP resource host. Cross-origin OAuth enrollments can be completed
+     once under `scro run` and used over loopback afterwards.
+   - Git-tracked repository files (`.mcp.json`, `.codex/config.toml`,
+     `.pax/mcp_servers.json`, `.agents/mcp_config.json`) are left untouched
+     unless `--in-place` is passed; overrides go to local/user scope instead.
+   - Run `scro mcp adopt --remove` to restore original URLs and commands while
+     keeping sealed placeholders.
+3. For a single local `stdio` MCP server, wrap it directly with
+   `scro mcp wrap --name SERVER [--agent ID] -- CMD [ARGS...]`. It loads the
+   machine's env file (including `HTTPS_PROXY`, `SSL_CERT_FILE`,
+   `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `NODE_USE_ENV_PROXY=1`, and
+   placeholders) into the child process and gates `tools/call`,
+   `resources/read`, and `prompts/get` inline through
+   `POST https://scro.agent/v1/agent/mcp/authorize`.
+4. Under `scro run`, unrewritten remote `https://` MCP server hosts in readable
+   configs are registered best-effort via `POST /v1/mcp/enroll-intent` before
+   the target command starts.
 
 ## What runs out
 
@@ -480,6 +487,9 @@ proxy CA signs. A CI runner that ends with its job is the exception.
 
 The gateway forwards only to the token's hosts, verifies upstream TLS against
 the proxy CA alone, follows no redirects (rewriting a `3xx` `Location` that
-names a token host back onto itself), and sends no CORS headers. On a machine
-using the token forwarder, the gateway loads the env file's forwarder line and
-holds no machine token either.
+names a token host back onto itself), and sends no CORS headers. It also serves
+`/<secret>/mcp/<host>[:<port>]/<path>` and
+`/.well-known/oauth-*/<secret>/mcp/...` for remote HTTP/OAuth MCP servers,
+automatically posting `POST /v1/mcp/enroll-intent` for unenrolled MCP hosts.
+On a machine using the token forwarder, the gateway loads the env file's
+forwarder line and holds no machine token either.

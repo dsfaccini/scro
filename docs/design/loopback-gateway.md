@@ -89,8 +89,8 @@ GUI app ──http://localhost:PORT/<gateway secret>/<host>/<path>──▶ scro
 ### 4.1 The command
 
 ```
-scro gateway [--agent ID]
-scro setup gateway [--agent ID] [--new-secret] [--remove]
+scro gateway [--agent ID] [--watch-mcp]
+scro setup gateway [--agent ID] [--new-secret] [--remove] [--watch-mcp]
 ```
 
 - `scro gateway` serves one env file: ID's (`~/.config/scro/env.<ID>`), or
@@ -113,15 +113,24 @@ scro setup gateway [--agent ID] [--new-secret] [--remove]
 
 ### 4.2 One request
 
-The app sends `METHOD /<gateway secret>/<host>[:<port>]/<path>[?<query>]`.
+The app sends `METHOD /<gateway secret>/<host>[:<port>]/<path>[?<query>]`, or
+for remote HTTP/OAuth MCP servers
+`METHOD /<gateway secret>/mcp/<host>[:<port>]/<path>[?<query>]` (plus
+`/.well-known/oauth-protected-resource/<gateway secret>/mcp/...` and
+`/.well-known/oauth-authorization-server/<gateway secret>/mcp/...`).
 
 1. **Host header.** `localhost:PORT`, `127.0.0.1:PORT` or `[::1]:PORT`,
    else `403`. A web page that rebinds its own name to `127.0.0.1` sends its
    own name.
 2. **Gateway secret.** The first path segment equals the gateway file's
-   secret, compared in constant time, else `403`.
+   secret (or the segment after `/.well-known/oauth-*/` on well-known MCP
+   routes), compared in constant time, else `403`.
 3. **The token's hosts.** `<host>[:<port>]`, port 443 when absent, is one of
    the token's hosts (§4.3), else `403` that names the host and the machine name.
+   On `/mcp/` and `/.well-known/oauth-*/` MCP routes, an unenrolled host
+   triggers an automatic `POST /v1/mcp/enroll-intent` before relaying, and
+   same-host Leg 1 OAuth metadata, `WWW-Authenticate`, and RFC 9207 `iss`
+   redirects are rewritten onto the loopback gateway origin.
 4. **Form.** An absolute-form target or a `CONNECT` → `400`. Any other
    method goes on; the proxy listener refuses one outside its seven (step 3).
 5. **The upstream request.** `https://<host>[:<port>]/<path>[?<query>]`,
@@ -334,9 +343,12 @@ refusals directly without a second round trip.
   when the user manager itself is not running).
 - **A web page in the person's browser.** It cannot guess the secret, a
   rebound name fails step 1, and without CORS headers it reads no answer.
-- **An open forwarder.** The gateway sends only to the token's hosts, each
-  a credentialed host, and trusts only the proxy CA upstream, so it reaches
-  no host the token's credentials do not name.
+- **An open forwarder.** Classic routes send only to the token's hosts, each
+  a credentialed host, and trust only the proxy CA upstream, so they reach no
+  host the token's credentials do not name. MCP/OAuth routes (`/mcp/` and
+  `/.well-known/oauth-*/.../mcp/`) enroll unenrolled hosts explicitly through
+  `POST /v1/mcp/enroll-intent` before relaying through the proxy listener under
+  the same proxy CA verification.
 - **Redirect steering.** The gateway follows no `Location`. One that names
   a token host comes back through the gateway, where the proxy listener
   checks the hop; one that names any other host goes back unchanged, and an
@@ -368,9 +380,9 @@ refusals directly without a second round trip.
 
 | Where | Change |
 |---|---|
-| the proxy process | nothing: `GET /v1/token` (C480) already lists each credential's hosts |
+| the proxy process | `GET /v1/token` (C480) already lists each credential's hosts; `POST /v1/mcp/enroll-intent` registers unenrolled MCP hosts for OAuth/MCP routing |
 | `proxy/PRODUCT.md` | "Machine" and "Out of scope", as Q1 decides |
-| `gate/apps/cli` | `scro gateway`, which reads `GET /v1/token`, opens its own `CONNECT` + TLS tunnel (`openProxyTunnel`), and rewrites a `Location` (§4.2); `scro setup gateway`; `gatewayCommand` running `runGatewayInProcess` directly in-process with systemd/launchd socket activation; `scro doctor` names a gateway service whose binary or env file is gone, and on macOS one whose latest start failed or could not be checked |
+| `gate/apps/cli` | `scro gateway [--watch-mcp]`, which reads `GET /v1/token`, serves classic and `/<secret>/mcp/...` + `/.well-known/oauth-*/<secret>/mcp/...` routes, opens its own `CONNECT` + TLS tunnel (`openProxyTunnel`), and rewrites a `Location` (§4.2); `scro setup gateway [--watch-mcp]`; `gatewayCommand` running `runGatewayInProcess` directly in-process with systemd/launchd socket activation; `scro doctor` names a gateway service whose binary or env file is gone, and on macOS one whose latest start failed or could not be checked |
 | the gate process | nothing: the gateway's requests are the token's, from the machine's address |
 | `gate/skills/scro/SKILL.md` | the gateway is for apps: an agent keeps `HTTPS_PROXY`; never print the gateway file. The words "It cannot read … a local gateway" in its `scro doctor` line mean a gateway that holds a real token, and stay |
 | `gate/docs/agent-machine.md` | a section "Apps that ignore HTTPS_PROXY": the setup, the base URL, the placeholder, `NSAllowsLocalNetworking` |

@@ -12,6 +12,7 @@ import { adoptMcpConfigs, mcpConfigTargets } from "../mcp-adopt/adopt"
 export interface McpConfigWatcherOptions {
   readonly home: string
   readonly codexHome?: string | undefined
+  readonly xdgConfigHome?: string | undefined
   readonly agent?: string | undefined
   readonly debounceMillis?: number | undefined
   readonly onAdopted?: ((count: number) => void) | undefined
@@ -25,7 +26,7 @@ export interface RunningMcpConfigWatcher {
 /** Starts watching user-scope MCP config directories for newly added servers. */
 export const startMcpConfigWatcher = (options: McpConfigWatcherOptions): RunningMcpConfigWatcher => {
   const debounceMillis = options.debounceMillis ?? 250
-  const userTargets = mcpConfigTargets(options.home, options.home, options.codexHome).filter((t) => t.scope === "user")
+  const userTargets = mcpConfigTargets(options.home, options.home, options.codexHome, options.xdgConfigHome).filter((t) => t.scope === "user")
   const watchedDirs = new Map<string, Set<string>>()
   for (const target of userTargets) {
     const dir = dirname(target.path)
@@ -52,6 +53,7 @@ export const startMcpConfigWatcher = (options: McpConfigWatcherOptions): Running
         home: options.home,
         cwd: options.home,
         codexHome: options.codexHome,
+        xdgConfigHome: options.xdgConfigHome,
         ...(options.agent === undefined ? {} : { agent: options.agent }),
         userScopeOnly: true,
       })

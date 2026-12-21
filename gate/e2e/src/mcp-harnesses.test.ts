@@ -563,7 +563,7 @@ rl.on("line", (line) => {
         agent: harnessAgent,
         sealSecret: async (input) => {
           const res = await sealInlineSecretViaProxy(client, harnessAgent, input)
-          if (res !== undefined) capturedOfferId = res.offerId
+          if (res.ok) capturedOfferId = res.value.offerId
           return res
         },
       })

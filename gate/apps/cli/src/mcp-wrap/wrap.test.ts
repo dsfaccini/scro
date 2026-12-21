@@ -181,13 +181,27 @@ rl.on("line", (line) => {
     expect(deferred.result._meta[mcpElicitationUrlMetaKey]).toBe("https://gate.example/approvals/apr_wrap1234")
     expect(seenAuth[0]).toEqual({ serverName: "demo", schemaSha256: expectedSchemaHash })
 
-    // Approve and poll tasks/get -> executes on child and returns approved-executed disposition.
+    // Approve and send concurrent tasks/get calls -> executes once on child and completes both with matching rpcIds.
     allowDeploy = true
     stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tasks/get", params: { taskId: deferred.result.taskId } }) + "\n")
-    const completed = JSON.parse(await reader.next())
-    expect(completed.result.status).toBe("completed")
-    expect(completed.result._meta[mcpToolApprovalDispositionMetaKey]).toBe("approved-executed")
-    expect(completed.result.content[0].text).toBe("executed:deploy:proxy=1")
+    stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tasks/get", params: { taskId: deferred.result.taskId } }) + "\n")
+    const c1 = JSON.parse(await reader.next())
+    const c2 = JSON.parse(await reader.next())
+    const byId = new Map<number, typeof c1>([
+      [c1.id, c1],
+      [c2.id, c2],
+    ])
+    expect(byId.get(4)?.result.status).toBe("completed")
+    expect(byId.get(4)?.result._meta[mcpToolApprovalDispositionMetaKey]).toBe("approved-executed")
+    expect(byId.get(4)?.result.content[0].text).toBe("executed:deploy:proxy=1")
+    expect(byId.get(5)?.result.status).toBe("completed")
+    expect(seenAuth).toHaveLength(2)
+
+    // Oversized >256 KiB stdin line immediately returns -32600 without forwarding to child.
+    stdin.write("x".repeat(260 * 1024) + "\n")
+    const overflowErr = JSON.parse(await reader.next())
+    expect(overflowErr.error.code).toBe(-32600)
+    expect(overflowErr.error.message).toContain("exceeds 64 KiB limit")
 
     stdin.end()
     expect(await wrapPromise).toBe(0)
