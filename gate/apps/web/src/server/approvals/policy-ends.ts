@@ -75,6 +75,7 @@ export const endForPolicy = <T extends GateTypes, R>(
       if (Option.isNone(yield* grants.revoke(yes.grant.id, input.now, reason))) continue
       yield* audit.record({
         kind: "grant.revoke",
+        gate: gate.module.id,
         agentId: yes.grant.scope.agentId.toLowerCase(),
         grantId: yes.grant.id,
         data: { reason, version: input.version },

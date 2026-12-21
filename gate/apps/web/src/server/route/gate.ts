@@ -91,11 +91,11 @@ export const routeGate: ServedGate<RouteGateTypes, GateServices> = {
   policy: Effect.succeed(routeDefaultPolicy),
   signed: Effect.succeed(true),
   expireOverdue: Effect.gen(function* () {
-    yield* expireOverdueIn(yield* routeStores.approvals)
+    yield* expireOverdueIn(yield* routeStores.approvals, { gate: "route" })
   }),
   expireApproval: (record, reason) =>
     Effect.gen(function* () {
-      yield* expireApprovalIn(yield* routeStores.approvals, record, reason)
+      yield* expireApprovalIn(yield* routeStores.approvals, record, reason, "route")
     }),
   opened: (record) =>
     Effect.gen(function* () {

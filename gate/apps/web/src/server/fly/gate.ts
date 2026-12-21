@@ -81,11 +81,11 @@ export const flyGate: ServedGate<FlyGateTypes, GateServices> = {
     return (yield* (yield* flyStores.policies).current).version !== null
   }),
   expireOverdue: Effect.gen(function* () {
-    yield* expireOverdueIn(yield* flyStores.approvals)
+    yield* expireOverdueIn(yield* flyStores.approvals, { gate: "fly" })
   }),
   expireApproval: (record, reason) =>
     Effect.gen(function* () {
-      yield* expireApprovalIn(yield* flyStores.approvals, record, reason)
+      yield* expireApprovalIn(yield* flyStores.approvals, record, reason, "fly")
     }),
   opened: (record) =>
     Effect.gen(function* () {

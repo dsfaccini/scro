@@ -42,7 +42,7 @@ export const pollEvery = Duration.seconds(15)
  * drops a record up to its gate timeout after that, with no restart.
  * Whether it ended it.
  */
-const endAfterRestart = <I, G>(store: ApprovalStoreOf<I, G>, record: ApprovalRecordOf<I, G>) =>
+const endAfterRestart = <I, G>(store: ApprovalStoreOf<I, G>, record: ApprovalRecordOf<I, G>, gate: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     const audit = yield* Audit
@@ -58,6 +58,7 @@ const endAfterRestart = <I, G>(store: ApprovalStoreOf<I, G>, record: ApprovalRec
       if (Option.isNone(ended)) return false
       yield* audit.record({
         kind: "approval.expire",
+        gate,
         agentId: record.agentId,
         approvalId: record.id,
         data: { reason: "restart", requestId: record.requestId },
@@ -70,7 +71,7 @@ const endAfterRestart = <I, G>(store: ApprovalStoreOf<I, G>, record: ApprovalRec
  * Gives each unused approval approved before a restart lock its 15 min retry
  * window again from `unlockedAt`, once (docs/design/upgrade-robustness.md §3.4, Q9).
  */
-const extendApprovedAfterRestart = <I, G>(store: ApprovalStoreOf<I, G>, startedAt: number, unlockedAt: number) =>
+const extendApprovedAfterRestart = <I, G>(store: ApprovalStoreOf<I, G>, startedAt: number, unlockedAt: number, gate: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     for (const record of yield* store.listApprovedBefore(startedAt)) {
@@ -78,7 +79,7 @@ const extendApprovedAfterRestart = <I, G>(store: ApprovalStoreOf<I, G>, startedA
       yield* Effect.gen(function* () {
         const current = yield* store.find(record.id)
         if (Option.isNone(current)) return
-        yield* extendApprovedOnce(store, current.value, startedAt, unlockedAt)
+        yield* extendApprovedOnce(store, current.value, startedAt, unlockedAt, gate)
       }).pipe(sql.withTransaction, Effect.catchTag("SqlError", (error) => Effect.die(error)))
     }
   })
@@ -110,14 +111,14 @@ export const restartCheck = Effect.gen(function* () {
     Effect.gen(function* () {
       const store = yield* gate.approvals
       if (restartUnlock !== undefined) {
-        yield* extendApprovedAfterRestart(store, restartUnlock.startedAt, restartUnlock.unlockedAt)
+        yield* extendApprovedAfterRestart(store, restartUnlock.startedAt, restartUnlock.unlockedAt, gate.module.id)
       }
       // An approval past its hour expires by its deadline first, so it never reads as ended by a restart.
       yield* gate.expireOverdue
       const ended: Array<string> = []
       for (const record of yield* store.listPending) {
         const kept = yield* Effect.result(records.kept(record.requestId))
-        if (Result.isSuccess(kept) && !kept.success && (yield* endAfterRestart(store, record))) ended.push(record.id)
+        if (Result.isSuccess(kept) && !kept.success && (yield* endAfterRestart(store, record, gate.module.id))) ended.push(record.id)
       }
       return ended
     }),

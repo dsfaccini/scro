@@ -68,11 +68,11 @@ export const hetznerGate: ServedGate<HetznerGateTypes, GateServices> = {
     return (yield* (yield* hetznerStores.policies).current).version !== null
   }),
   expireOverdue: Effect.gen(function* () {
-    yield* expireOverdueIn(yield* hetznerStores.approvals)
+    yield* expireOverdueIn(yield* hetznerStores.approvals, { gate: "hetzner" })
   }),
   expireApproval: (record, reason) =>
     Effect.gen(function* () {
-      yield* expireApprovalIn(yield* hetznerStores.approvals, record, reason)
+      yield* expireApprovalIn(yield* hetznerStores.approvals, record, reason, "hetzner")
     }),
   opened: (record) =>
     Effect.gen(function* () {

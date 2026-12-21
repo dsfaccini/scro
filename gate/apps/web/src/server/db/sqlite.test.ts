@@ -517,4 +517,30 @@ describe("sqlite", () => {
       assert.lengthOf(yield* sql`SELECT id FROM audit`, records.length)
     }).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" }))),
   )
+
+  it.effect("0047 adds audit.gate and history pagination indexes", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const cols = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ name: Schema.String })))(
+        yield* sql`PRAGMA table_info(audit)`,
+      )
+      assert.include(cols.map((c) => c.name), "gate")
+      const indexes = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ name: Schema.String })))(
+        yield* sql`SELECT name FROM sqlite_master WHERE type = 'index' ORDER BY name`,
+      ).map((row) => row.name)
+      for (const name of [
+        "audit_at_id",
+        "audit_agent_id",
+        "audit_kind_id",
+        "audit_gate_id",
+        "audit_approval_id",
+        "approvals_created_id",
+        "approvals_gate_created",
+        "approvals_agent_created",
+        "grants_gate_ended",
+      ]) {
+        assert.include(indexes, name)
+      }
+    }).pipe(Effect.provide(sqliteLayer(":memory:"))),
+  )
 })

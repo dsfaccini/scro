@@ -83,11 +83,11 @@ export const gcpGate: ServedGate<GcpGateTypes, GateServices> = {
     return (yield* (yield* gcpStores.policies).current).version !== null
   }),
   expireOverdue: Effect.gen(function* () {
-    yield* expireOverdueIn(yield* gcpStores.approvals)
+    yield* expireOverdueIn(yield* gcpStores.approvals, { gate: "gcp" })
   }),
   expireApproval: (record, reason) =>
     Effect.gen(function* () {
-      yield* expireApprovalIn(yield* gcpStores.approvals, record, reason)
+      yield* expireApprovalIn(yield* gcpStores.approvals, record, reason, "gcp")
     }),
   opened: (record) =>
     Effect.gen(function* () {

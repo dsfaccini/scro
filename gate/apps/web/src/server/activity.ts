@@ -9,21 +9,140 @@ import { GrantScope } from "@scro/core/github"
 import { Clock, Effect, Option, Schema } from "effect"
 import { grantScopeText } from "../lib/grant-words"
 import { SqlClient } from "effect/sql"
-import { type ApprovalOutcome, AuditFilter, type EndedYes, GrantIdRequest, type HistoryItem } from "../lib/activity-api"
+import {
+  type ApprovalOutcome,
+  AuditFilter,
+  type EndedReasonFilter,
+  EndedReasonFilter as EndedReasonFilterSchema,
+  type EndedYes,
+  GrantIdRequest,
+  type HistoryItem,
+  type HistoryOutcomeFilter,
+  HistoryOutcomeFilter as HistoryOutcomeFilterSchema,
+} from "../lib/activity-api"
+import { EndReason } from "../lib/now-api"
 import { expireOverdue } from "./approvals/approvals"
 import { ApprovalSignals } from "./approvals/signals"
 import type { ApprovalRecordOf, ServedGate } from "./authorize/served-gate"
-import { everyGate, type GateServices } from "./gate-registry"
+import { type AnyGate, everyGate, Gates, type GateServices } from "./gate-registry"
 import { Audit, type AuditQuery, type AuditRecord } from "./audit"
 import { ApiError, respond } from "./http"
 import { protectedRead, readAuthenticatedJson } from "./sessions"
 
-/** How many approvals the history lists, newest first. */
+/** How many approvals `GET /api/activity` lists, newest first. */
 export const historyLimit = 100
-/** How many audit records one page of the log lists. */
-export const auditPageSize = 50
+/** How many ended yeses `GET /api/activity` lists, most recently ended first. */
+export const endedLimit = 50
+/** Default page size for paginated history and audit endpoints. */
+export const defaultPageSize = 50
+/** Maximum page size allowed for paginated history and audit endpoints. */
+export const maxPageSize = 200
+/** Maximum search query length in characters. */
+export const maxSearchLength = 128
+/** How many audit records one page of the log lists by default. */
+export const auditPageSize = defaultPageSize
 
-type AnyRecord = ApprovalRecordOf<unknown, unknown>
+type AnyRecord = Pick<
+  ApprovalRecordOf<unknown, unknown>,
+  "id" | "agentId" | "instanceId" | "displayHint" | "intent" | "state" | "approvedAt" | "deniedByPerson" | "endedBy"
+>
+
+interface CompoundCursor {
+  readonly at: number
+  readonly id: string
+}
+
+const escapeLike = (value: string): string => value.replace(/[\\%_]/g, (ch) => `\\${ch}`)
+
+const parseLimit = (raw: string | null, fallback: number): Effect.Effect<number, ApiError> => {
+  if (raw === null || raw === "") return Effect.succeed(fallback)
+  if (!/^-?\d+$/.test(raw)) return Effect.fail(new ApiError({ status: 400, message: "Invalid limit" }))
+  const parsed = Number(raw)
+  if (!Number.isSafeInteger(parsed)) return Effect.fail(new ApiError({ status: 400, message: "Invalid limit" }))
+  return Effect.succeed(Math.min(maxPageSize, Math.max(1, parsed)))
+}
+
+const parseMillis = (raw: string | null, label: string): Effect.Effect<number | undefined, ApiError> => {
+  if (raw === null || raw === "") return Effect.succeed(undefined)
+  if (!/^\d+$/.test(raw)) return Effect.fail(new ApiError({ status: 400, message: `Invalid ${label}` }))
+  const parsed = Number(raw)
+  if (!Number.isSafeInteger(parsed)) return Effect.fail(new ApiError({ status: 400, message: `Invalid ${label}` }))
+  return Effect.succeed(parsed)
+}
+
+const parseCursor = (raw: string | null): Effect.Effect<CompoundCursor | undefined, ApiError> => {
+  if (raw === null || raw === "") return Effect.succeed(undefined)
+  const sep = raw.indexOf(":")
+  if (sep <= 0 || sep === raw.length - 1) return Effect.fail(new ApiError({ status: 400, message: "Invalid cursor" }))
+  const atRaw = raw.slice(0, sep)
+  const id = raw.slice(sep + 1)
+  if (!/^\d+$/.test(atRaw) || id.length === 0) return Effect.fail(new ApiError({ status: 400, message: "Invalid cursor" }))
+  const at = Number(atRaw)
+  if (!Number.isSafeInteger(at)) return Effect.fail(new ApiError({ status: 400, message: "Invalid cursor" }))
+  return Effect.succeed({ at, id })
+}
+
+const parseSearchPattern = (raw: string | null): Effect.Effect<string | undefined, ApiError> => {
+  if (raw === null) return Effect.succeed(undefined)
+  const trimmed = raw.trim()
+  if (trimmed === "") return Effect.succeed(undefined)
+  if (trimmed.length > maxSearchLength) {
+    return Effect.fail(new ApiError({ status: 400, message: `Search must be at most ${maxSearchLength} characters` }))
+  }
+  return Effect.succeed(`%${escapeLike(trimmed.toLowerCase())}%`)
+}
+
+const parseGateFilter = (raw: string | null, knownGates: ReadonlySet<string>): Effect.Effect<string | undefined, ApiError> => {
+  if (raw === null || raw === "") return Effect.succeed(undefined)
+  if (!knownGates.has(raw)) return Effect.fail(new ApiError({ status: 400, message: "Unknown gate" }))
+  return Effect.succeed(raw)
+}
+
+const parseAgentFilter = (raw: string | null): string | undefined => {
+  if (raw === null || raw === "") return undefined
+  return raw.toLowerCase()
+}
+
+const outcomeStatuses: Readonly<Record<Exclude<HistoryOutcomeFilter, "all">, ReadonlyArray<string>>> = {
+  waiting: ["pending"],
+  approved: ["approved", "consumed"],
+  denied: ["denied"],
+  expired: ["expired"],
+  settled: ["settled"],
+  withdrawn: ["withdrawn"],
+}
+
+const CrossGateApprovalRow = Schema.Struct({
+  id: Schema.String,
+  gate: Schema.String,
+  agent_id: Schema.String,
+  instance_id: Schema.NullOr(Schema.String),
+  display_hint: Schema.NullOr(Schema.String),
+  intent: Schema.String,
+  state: Schema.String,
+  approved_at: Schema.NullOr(Schema.Number),
+  denied_by_person: Schema.NullOr(Schema.Number),
+  ended_by: Schema.NullOr(EndReason),
+  created_at: Schema.Number,
+})
+
+const CrossGateEndedRow = Schema.Struct({
+  id: Schema.String,
+  gate: Schema.String,
+  approval_id: Schema.String,
+  agent_id: Schema.String,
+  group_id: Schema.NullOr(Schema.String),
+  scope: Schema.String,
+  used: Schema.Number,
+  uses: Schema.Number,
+  expires_at: Schema.Number,
+  revoked_at: Schema.NullOr(Schema.Number),
+  revoke_reason: Schema.NullOr(EndReason),
+  ended_at: Schema.Number,
+})
+
+const AgentIdRow = Schema.Struct({ agent_id: Schema.String })
+const GateIdRow = Schema.Struct({ gate: Schema.String })
 
 const outcomeOf = (record: AnyRecord, held: boolean): ApprovalOutcome => {
   switch (record.state._tag) {
@@ -69,11 +188,18 @@ const decidedAt = (record: AnyRecord): number | null => {
 const granted = (record: AnyRecord): boolean =>
   (record.state._tag === "Approved" || record.state._tag === "Consumed") && record.state.grant !== null
 
-const historyItem = <T extends GateTypes>(gate: ServedGate<T, GateServices>, record: ApprovalRecordOf<T["intent"], T["grantScope"]>) =>
+const historyItem = <T extends GateTypes>(
+  gate: ServedGate<T, GateServices>,
+  record: Pick<
+    ApprovalRecordOf<T["intent"], T["grantScope"]>,
+    "id" | "agentId" | "instanceId" | "displayHint" | "intent" | "state" | "approvedAt" | "deniedByPerson" | "endedBy"
+  >,
+) =>
   Effect.map(
     ApprovalSignals.use((signals) => signals.held(record.id)),
     (held): HistoryItem => ({
       id: record.id,
+      gate: gate.module.id,
       agentId: record.agentId,
       instanceId: record.instanceId,
       displayHint: record.displayHint,
@@ -86,45 +212,285 @@ const historyItem = <T extends GateTypes>(gate: ServedGate<T, GateServices>, rec
     }),
   )
 
-/** How many ended yeses the History page lists. */
-export const endedLimit = 50
+interface RequestsQuery {
+  readonly before?: CompoundCursor
+  readonly since?: number
+  readonly until?: number
+  readonly agent?: string
+  readonly gate?: string
+  readonly outcome: HistoryOutcomeFilter
+  readonly qPattern?: string
+  readonly limit: number
+}
 
-/** GET /api/activity: the newest approvals, and the yeses for a while that ended (protected read `gate.read` + `check-live`). */
+const decodeHistoryRow = (gateById: ReadonlyMap<string, AnyGate>, row: typeof CrossGateApprovalRow.Type) =>
+  Effect.gen(function* () {
+    const served = gateById.get(row.gate)
+    if (served === undefined) {
+      yield* Effect.logWarning(`approval ${row.id} of unknown gate ${row.gate} is skipped in history`)
+      return Option.none<HistoryItem>()
+    }
+    return yield* served.use((gate) =>
+      Effect.gen(function* () {
+        const intent = yield* Effect.fromResult(gate.pages.parseIntent(row.intent)).pipe(Effect.option)
+        const state = yield* Schema.decodeEffect(gate.pages.stateJson)(row.state).pipe(Effect.option)
+        if (Option.isNone(intent) || Option.isNone(state)) {
+          yield* Effect.logWarning(`approval ${row.id} of gate ${row.gate} is skipped: failed to decode`)
+          return Option.none<HistoryItem>()
+        }
+        return Option.some(
+          yield* historyItem(gate, {
+            id: row.id,
+            agentId: row.agent_id.toLowerCase(),
+            instanceId: row.instance_id,
+            displayHint: row.display_hint,
+            intent: intent.value,
+            state: state.value,
+            approvedAt: row.approved_at,
+            deniedByPerson: row.denied_by_person === 1,
+            endedBy: row.ended_by,
+          }),
+        )
+      }),
+    )
+  })
+
+const queryRequests = (query: RequestsQuery) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const gateById = new Map((yield* Gates).map((g) => [g.id, g]))
+    const outcomeFilter =
+      query.outcome === "all"
+        ? sql`1`
+        : sql`status IN ${sql.in(outcomeStatuses[query.outcome])}`
+    const qFilter =
+      query.qPattern === undefined
+        ? sql`1`
+        : sql`(lower(id) LIKE ${query.qPattern} ESCAPE '\\'
+            OR lower(subject) LIKE ${query.qPattern} ESCAPE '\\'
+            OR lower(agent_id) LIKE ${query.qPattern} ESCAPE '\\'
+            OR lower(coalesce(display_hint, '')) LIKE ${query.qPattern} ESCAPE '\\'
+            OR lower(intent) LIKE ${query.qPattern} ESCAPE '\\')`
+    const cursorFilter =
+      query.before === undefined
+        ? sql`1`
+        : sql`(created_at < ${query.before.at} OR (created_at = ${query.before.at} AND id < ${query.before.id}))`
+    const rawRows = yield* sql`
+      SELECT id, gate, agent_id, instance_id, display_hint, intent, state, approved_at, denied_by_person, ended_by, created_at
+      FROM approvals
+      WHERE ${outcomeFilter}
+        AND (${query.since ?? null} IS NULL OR created_at >= ${query.since ?? null})
+        AND (${query.until ?? null} IS NULL OR created_at <= ${query.until ?? null})
+        AND (${query.agent ?? null} IS NULL OR agent_id = ${query.agent ?? null})
+        AND (${query.gate ?? null} IS NULL OR gate = ${query.gate ?? null})
+        AND ${qFilter}
+        AND ${cursorFilter}
+      ORDER BY created_at DESC, id DESC
+      LIMIT ${query.limit + 1}`.pipe(Effect.orDie)
+    const rows = yield* Schema.decodeUnknownEffect(Schema.Array(CrossGateApprovalRow))(rawRows).pipe(Effect.orDie)
+    const page = rows.slice(0, query.limit)
+    const decoded = yield* Effect.forEach(page, (row) => decodeHistoryRow(gateById, row))
+    const items = decoded.flatMap((entry) => (Option.isSome(entry) ? [entry.value] : []))
+    const agentRows = yield* sql`SELECT DISTINCT agent_id FROM approvals ORDER BY agent_id`.pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(AgentIdRow))),
+      Effect.orDie,
+    )
+    const gateRows = yield* sql`SELECT DISTINCT gate FROM approvals ORDER BY gate`.pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(GateIdRow))),
+      Effect.orDie,
+    )
+    const last = page.at(-1)
+    return {
+      items,
+      agents: agentRows.map((row) => row.agent_id),
+      gates: gateRows.map((row) => row.gate),
+      next: rows.length > query.limit && last !== undefined ? `${last.created_at}:${last.id}` : null,
+    }
+  })
+
+interface EndedQuery {
+  readonly before?: CompoundCursor
+  readonly since?: number
+  readonly until?: number
+  readonly agent?: string
+  readonly gate?: string
+  readonly reason: EndedReasonFilter
+  readonly qPattern?: string
+  readonly limit: number
+}
+
+const decodeEndedRow = (gateById: ReadonlyMap<string, AnyGate>, row: typeof CrossGateEndedRow.Type, now: number) =>
+  Effect.gen(function* () {
+    const served = gateById.get(row.gate)
+    if (served === undefined) {
+      yield* Effect.logWarning(`grant ${row.id} of unknown gate ${row.gate} is skipped in history`)
+      return Option.none<EndedYes>()
+    }
+    return yield* served.use((gate) =>
+      Schema.decodeEffect(gate.pages.grantScopeJson)(row.scope).pipe(
+        Effect.map((scope): Option.Option<EndedYes> =>
+          Option.some({
+            id: row.id,
+            gate: gate.module.id,
+            approvalId: row.approval_id,
+            agentId: scope.agentId.toLowerCase(),
+            groupId: row.group_id,
+            reach: gate.pages.grantReach(scope),
+            ended: row.revoked_at !== null ? (row.revoke_reason ?? "person") : row.used >= row.uses ? "used-up" : "ran-out",
+            endedAt: row.revoked_at ?? Math.min(row.expires_at, now),
+            used: row.used,
+            uses: scope.limit.uses,
+          }),
+        ),
+        Effect.catch(() =>
+          Effect.as(Effect.logWarning(`grant ${row.id} of gate ${row.gate} is ignored: its scope does not decode`), Option.none<EndedYes>()),
+        ),
+      ),
+    )
+  })
+
+const queryEnded = (query: EndedQuery, now: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const gateById = new Map((yield* Gates).map((g) => [g.id, g]))
+    const endedExpr = sql`coalesce(revoked_at, min(expires_at, ${now}))`
+    const reasonFilter =
+      query.reason === "all"
+        ? sql`1`
+        : query.reason === "ran-out"
+          ? sql`(revoked_at IS NULL AND used < uses AND expires_at <= ${now})`
+          : query.reason === "used-up"
+            ? sql`(revoked_at IS NULL AND used >= uses)`
+            : sql`(revoked_at IS NOT NULL AND coalesce(revoke_reason, 'person') = ${query.reason})`
+    const qFilter =
+      query.qPattern === undefined
+        ? sql`1`
+        : sql`(lower(id) LIKE ${query.qPattern} ESCAPE '\\'
+            OR lower(approval_id) LIKE ${query.qPattern} ESCAPE '\\'
+            OR lower(agent_id) LIKE ${query.qPattern} ESCAPE '\\'
+            OR lower(scope) LIKE ${query.qPattern} ESCAPE '\\')`
+    const cursorFilter =
+      query.before === undefined
+        ? sql`1`
+        : sql`(${endedExpr} < ${query.before.at} OR (${endedExpr} = ${query.before.at} AND id < ${query.before.id}))`
+    const rawRows = yield* sql`
+      SELECT id, gate, approval_id, agent_id, group_id, scope, used, uses, expires_at, revoked_at, revoke_reason, ${endedExpr} AS ended_at
+      FROM grants
+      WHERE (revoked_at IS NOT NULL OR expires_at <= ${now} OR used >= uses)
+        AND ${reasonFilter}
+        AND (${query.since ?? null} IS NULL OR ${endedExpr} >= ${query.since ?? null})
+        AND (${query.until ?? null} IS NULL OR ${endedExpr} <= ${query.until ?? null})
+        AND (${query.agent ?? null} IS NULL OR agent_id = ${query.agent ?? null})
+        AND (${query.gate ?? null} IS NULL OR gate = ${query.gate ?? null})
+        AND ${qFilter}
+        AND ${cursorFilter}
+      ORDER BY ${endedExpr} DESC, id DESC
+      LIMIT ${query.limit + 1}`.pipe(Effect.orDie)
+    const rows = yield* Schema.decodeUnknownEffect(Schema.Array(CrossGateEndedRow))(rawRows).pipe(Effect.orDie)
+    const page = rows.slice(0, query.limit)
+    const decoded = yield* Effect.forEach(page, (row) => decodeEndedRow(gateById, row, now))
+    const items = decoded.flatMap((entry) => (Option.isSome(entry) ? [entry.value] : []))
+    const agentRows = yield* sql`SELECT DISTINCT agent_id FROM grants ORDER BY agent_id`.pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(AgentIdRow))),
+      Effect.orDie,
+    )
+    const gateRows = yield* sql`SELECT DISTINCT gate FROM grants ORDER BY gate`.pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(GateIdRow))),
+      Effect.orDie,
+    )
+    const last = page.at(-1)
+    return {
+      items,
+      agents: agentRows.map((row) => row.agent_id),
+      gates: gateRows.map((row) => row.gate),
+      next: rows.length > query.limit && last !== undefined ? `${last.ended_at}:${last.id}` : null,
+    }
+  })
+
+/** GET /api/history/requests: paginated, filterable approvals across every gate (protected read `gate.read` + `check-live`). */
+export const listHistoryRequests = (request: Request) =>
+  respond(
+    protectedRead(request, () =>
+      Effect.gen(function* () {
+        const params = new URL(request.url).searchParams
+        const knownGates = new Set((yield* Gates).map((g) => g.id))
+        const before = yield* parseCursor(params.get("before"))
+        const since = yield* parseMillis(params.get("since"), "since")
+        const until = yield* parseMillis(params.get("until"), "until")
+        const agent = parseAgentFilter(params.get("agent"))
+        const gate = yield* parseGateFilter(params.get("gate"), knownGates)
+        const outcome = yield* Schema.decodeUnknownEffect(HistoryOutcomeFilterSchema)(params.get("outcome") ?? "all").pipe(
+          Effect.mapError(() => new ApiError({ status: 400, message: "Unknown outcome filter" })),
+        )
+        const qPattern = yield* parseSearchPattern(params.get("q"))
+        const limit = yield* parseLimit(params.get("limit"), defaultPageSize)
+        yield* expireOverdue
+        return Response.json(
+          yield* queryRequests({
+            ...(before === undefined ? {} : { before }),
+            ...(since === undefined ? {} : { since }),
+            ...(until === undefined ? {} : { until }),
+            ...(agent === undefined ? {} : { agent }),
+            ...(gate === undefined ? {} : { gate }),
+            outcome,
+            ...(qPattern === undefined ? {} : { qPattern }),
+            limit,
+          }),
+        )
+      }),
+    ),
+  )
+
+/** GET /api/history/ended: paginated, filterable ended grants across every gate (protected read `gate.read` + `check-live`). */
+export const listHistoryEnded = (request: Request) =>
+  respond(
+    protectedRead(request, () =>
+      Effect.gen(function* () {
+        const params = new URL(request.url).searchParams
+        const knownGates = new Set((yield* Gates).map((g) => g.id))
+        const before = yield* parseCursor(params.get("before"))
+        const since = yield* parseMillis(params.get("since"), "since")
+        const until = yield* parseMillis(params.get("until"), "until")
+        const agent = parseAgentFilter(params.get("agent"))
+        const gate = yield* parseGateFilter(params.get("gate"), knownGates)
+        const reason = yield* Schema.decodeUnknownEffect(EndedReasonFilterSchema)(params.get("reason") ?? "all").pipe(
+          Effect.mapError(() => new ApiError({ status: 400, message: "Unknown end reason filter" })),
+        )
+        const qPattern = yield* parseSearchPattern(params.get("q"))
+        const limit = yield* parseLimit(params.get("limit"), defaultPageSize)
+        const now = yield* Clock.currentTimeMillis
+        return Response.json(
+          yield* queryEnded(
+            {
+              ...(before === undefined ? {} : { before }),
+              ...(since === undefined ? {} : { since }),
+              ...(until === undefined ? {} : { until }),
+              ...(agent === undefined ? {} : { agent }),
+              ...(gate === undefined ? {} : { gate }),
+              reason,
+              ...(qPattern === undefined ? {} : { qPattern }),
+              limit,
+            },
+            now,
+          ),
+        )
+      }),
+    ),
+  )
+
+/** GET /api/activity: backwards-compatible wrapper returning the newest approvals and ended grants (protected read `gate.read` + `check-live`). */
 export const getActivity = (request: Request) =>
   respond(
     protectedRead(request, () =>
       Effect.gen(function* () {
         yield* expireOverdue
-      const now = yield* Clock.currentTimeMillis
-      const perGate = yield* everyGate((gate) =>
-        Effect.gen(function* () {
-          const ended = (yield* (yield* gate.grants).ended(now, endedLimit)).map(
-            ({ grant, approvalId, ended, endedAt }): EndedYes => ({
-              id: grant.id,
-              gate: gate.module.id,
-              approvalId,
-              agentId: grant.scope.agentId.toLowerCase(),
-              reach: gate.pages.grantReach(grant.scope),
-              ended,
-              endedAt,
-              used: grant.used,
-              uses: grant.scope.limit.uses,
-            }),
-          )
-          const history = yield* Effect.forEach(yield* (yield* gate.approvals).listRecent(historyLimit), (record) =>
-            Effect.map(historyItem(gate, record), (item) => ({ item, rowOrder: record.state.createdAt })),
-          )
-          return { ended, history }
-        }),
-      )
-      const history = perGate
-        .flatMap((g) => g.history)
-        .toSorted((a, b) => b.rowOrder - a.rowOrder)
-        .slice(0, historyLimit)
-        .map((h) => h.item)
-      const ended = perGate.flatMap((g) => g.ended).toSorted((a, b) => b.endedAt - a.endedAt).slice(0, endedLimit)
-      return Response.json({ history, ended })
-    }),
+        const now = yield* Clock.currentTimeMillis
+        const [requests, ended] = yield* Effect.all([
+          queryRequests({ outcome: "all", limit: historyLimit }),
+          queryEnded({ reason: "all", limit: endedLimit }, now),
+        ])
+        return Response.json({ history: requests.items, ended: ended.items })
+      }),
     ),
   )
 
@@ -139,12 +505,17 @@ export const revokeGrant = (request: Request) =>
       const sql = yield* SqlClient.SqlClient
       const revoked = yield* Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis
-        const revokedBy = yield* everyGate((gate) => Effect.flatMap(gate.grants, (store) => store.revoke(body.grantId, now, "person")))
-        const agentId = Option.firstSomeOf(revokedBy)
-        if (Option.isNone(agentId)) return false
+        const revokedBy = yield* everyGate((gate) =>
+          Effect.flatMap(gate.grants, (store) =>
+            Effect.map(store.revoke(body.grantId, now, "person"), Option.map((agentId) => ({ gate: gate.module.id, agentId }))),
+          ),
+        )
+        const match = Option.firstSomeOf(revokedBy)
+        if (Option.isNone(match)) return false
         yield* (yield* Audit).record({
           kind: "grant.revoke",
-          agentId: agentId.value,
+          gate: match.value.gate,
+          agentId: match.value.agentId,
           grantId: body.grantId,
           passkeyId: session.passkeyId,
           data: {},
@@ -158,7 +529,7 @@ export const revokeGrant = (request: Request) =>
     }),
   )
 
-const queries: { readonly [F in AuditFilter]: Omit<AuditQuery, "agentId" | "before" | "limit"> } = {
+const queries: { readonly [F in AuditFilter]: Omit<AuditQuery, "agentId" | "gate" | "since" | "until" | "qPattern" | "before" | "limit"> } = {
   all: { kinds: [] },
   denied: { kinds: ["decision"], decision: "deny" },
   allowed: { kinds: ["decision"], decision: "allow" },
@@ -383,41 +754,53 @@ const AuditParams = Schema.Struct({
   before: Schema.optionalKey(Schema.NumberFromString),
 })
 
-/** GET /api/audit?show=…&agent=…&before=…: one page of the audit log, newest first (protected read `gate.read` + `check-live`). */
+/** GET /api/audit?show=…&agent=…&gate=…&since=…&until=…&q=…&limit=…&before=…: one page of the audit log, newest first (protected read `gate.read` + `check-live`). */
 export const listAudit = (request: Request) =>
   respond(
     protectedRead(request, () =>
       Effect.gen(function* () {
         const params = new URL(request.url).searchParams
-      const query = yield* Schema.decodeUnknownEffect(AuditParams)({
-        show: params.get("show") ?? "all",
-        ...(params.get("agent") === null || params.get("agent") === "" ? {} : { agent: params.get("agent") }),
-        ...(params.get("before") === null ? {} : { before: params.get("before") }),
-      }).pipe(Effect.mapError(() => new ApiError({ status: 400, message: "Unknown audit filter" })))
-      const audit = yield* Audit
-      const rows = yield* audit.list({
-        ...queries[query.show],
-        ...(query.agent === undefined ? {} : { agentId: query.agent }),
-        ...(query.before === undefined ? {} : { before: query.before }),
-        limit: auditPageSize + 1,
-      })
-      const page = rows.slice(0, auditPageSize)
-      return Response.json({
-        entries: page.map((row) => {
-          const displayHint = auditHint(row)
-          return {
-            id: row.id,
-            at: row.at,
-            kind: row.kind,
-            agentId: row.agent_id,
-            approvalId: row.approval_id,
-            text: auditText(row),
-            ...(displayHint === undefined ? {} : { displayHint }),
-          }
-        }),
-        agents: yield* audit.agents,
-        next: rows.length > auditPageSize ? (page.at(-1)?.id ?? null) : null,
-      })
-    }),
+        const knownGates = new Set((yield* Gates).map((g) => g.id))
+        const query = yield* Schema.decodeUnknownEffect(AuditParams)({
+          show: params.get("show") ?? "all",
+          ...(params.get("agent") === null || params.get("agent") === "" ? {} : { agent: params.get("agent") }),
+          ...(params.get("before") === null ? {} : { before: params.get("before") }),
+        }).pipe(Effect.mapError(() => new ApiError({ status: 400, message: "Unknown audit filter" })))
+        const gate = yield* parseGateFilter(params.get("gate"), knownGates)
+        const since = yield* parseMillis(params.get("since"), "since")
+        const until = yield* parseMillis(params.get("until"), "until")
+        const qPattern = yield* parseSearchPattern(params.get("q"))
+        const limit = yield* parseLimit(params.get("limit"), defaultPageSize)
+        const audit = yield* Audit
+        const rows = yield* audit.list({
+          ...queries[query.show],
+          ...(query.agent === undefined ? {} : { agentId: query.agent }),
+          ...(gate === undefined ? {} : { gate }),
+          ...(since === undefined ? {} : { since }),
+          ...(until === undefined ? {} : { until }),
+          ...(qPattern === undefined ? {} : { qPattern }),
+          ...(query.before === undefined ? {} : { before: query.before }),
+          limit: limit + 1,
+        })
+        const page = rows.slice(0, limit)
+        return Response.json({
+          entries: page.map((row) => {
+            const displayHint = auditHint(row)
+            return {
+              id: row.id,
+              at: row.at,
+              kind: row.kind,
+              gate: row.gate,
+              agentId: row.agent_id,
+              approvalId: row.approval_id,
+              text: auditText(row),
+              ...(displayHint === undefined ? {} : { displayHint }),
+            }
+          }),
+          agents: yield* audit.agents,
+          gates: yield* audit.gates,
+          next: rows.length > limit ? (page.at(-1)?.id ?? null) : null,
+        })
+      }),
     ),
   )

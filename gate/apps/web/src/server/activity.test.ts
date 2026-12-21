@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import { defaultPolicy } from "@scro/core/github"
+import { defaultPolicy, type GrantScope } from "@scro/core/github"
 import { Clock, Effect, Fiber } from "effect"
 import { TestClock } from "effect/testing"
 import {
@@ -21,8 +21,9 @@ import {
   TestWorld,
   worldLayer,
 } from "../../test/harness"
-import { ActivityReply, AuditReply } from "../lib/activity-api"
-import { auditText, getActivity, listAudit, revokeGrant } from "./activity"
+import { ActivityReply, AuditReply, HistoryEndedReply, HistoryRequestsReply } from "../lib/activity-api"
+import { auditText, getActivity, listAudit, listHistoryEnded, listHistoryRequests, revokeGrant } from "./activity"
+import { GrantStore } from "./approvals/grant-store"
 import { askAgainRoute, denyApprovalRoute, endApprovalRoute } from "./approvals/handlers"
 
 const shaA = "a".repeat(40)
@@ -64,6 +65,12 @@ const activity = (browser: TestBrowser) => browser.get(getActivity, "/api/activi
 
 const audit = (browser: TestBrowser, query: string) =>
   browser.get(listAudit, `/api/audit?${query}`).pipe(Effect.flatMap(decode(AuditReply)))
+
+const historyRequests = (browser: TestBrowser, query = "") =>
+  browser.get(listHistoryRequests, `/api/history/requests${query === "" ? "" : `?${query}`}`).pipe(Effect.flatMap(decode(HistoryRequestsReply)))
+
+const historyEnded = (browser: TestBrowser, query = "") =>
+  browser.get(listHistoryEnded, `/api/history/ended${query === "" ? "" : `?${query}`}`).pipe(Effect.flatMap(decode(HistoryEndedReply)))
 
 /** A request that waits out the hold, so its approval stays pending with no call on it. */
 const askedAndLeft = (request: AgentRequest, browser: TestBrowser, known: ReadonlyArray<string> = []) =>
@@ -415,4 +422,154 @@ describe("activity page API", () => {
     assert.strictEqual(unfreeze("merged"), `unfroze "feature-12" in "octo/hello": the PR is merged`)
     assert.strictEqual(unfreeze("lifted"), `unfroze "feature-12" in "octo/hello": you lifted it with your passkey`)
   })
+
+  it.effect("history requests and ended endpoints enforce session auth and paginate cleanly across duplicate timestamps", () =>
+    Effect.gen(function* () {
+      const unauth = new TestBrowser()
+      assert.strictEqual((yield* unauth.get(listHistoryRequests, "/api/history/requests")).status, 401)
+      assert.strictEqual((yield* unauth.get(listHistoryEnded, "/api/history/ended")).status, 401)
+
+      const { browser, phone } = yield* signedIn
+      // Three requests created at the exact same timestamp test compound cursor `<createdAt>:<id>`.
+      const id1 = yield* askedAndLeft(label(12, "needs-a", "laptop"), browser)
+      const id2 = yield* askedAndLeft(label(13, "needs-b", "ci-bot"), browser, [id1])
+      const id3 = yield* askedAndLeft(label(14, "needs-c", "laptop"), browser, [id1, id2])
+      assert.strictEqual((yield* browser.post(denyApprovalRoute, "/api/approvals/deny", { approvalId: id2 })).status, 200)
+      yield* approve(browser, phone, id3, { minutes: 15, uses: 1 })
+
+      const page1 = yield* historyRequests(browser, "limit=2")
+      assert.lengthOf(page1.items, 2)
+      assert.isNotNull(page1.next)
+      assert.deepStrictEqual(page1.gates, ["github"])
+      assert.deepStrictEqual(page1.agents, ["ci-bot", "laptop"])
+      assert.isTrue(page1.items.every((item) => item.gate === "github"))
+
+      const page2 = yield* historyRequests(browser, `limit=2&before=${encodeURIComponent(page1.next ?? "")}`)
+      assert.lengthOf(page2.items, 1)
+      assert.isNull(page2.next)
+      const seenIds = [...page1.items, ...page2.items].map((item) => item.id).toSorted()
+      assert.deepStrictEqual(seenIds, [id1, id2, id3].toSorted())
+
+      // Filters: agent, gate, outcome, since/until.
+      const onlyDenied = yield* historyRequests(browser, "outcome=denied")
+      assert.deepStrictEqual(onlyDenied.items.map((item) => item.id), [id2])
+      const onlyCi = yield* historyRequests(browser, "agent=ci-bot")
+      assert.deepStrictEqual(onlyCi.items.map((item) => item.id), [id2])
+      const onlyGithub = yield* historyRequests(browser, "gate=github")
+      assert.lengthOf(onlyGithub.items, 3)
+      const futureWindow = yield* historyRequests(browser, `since=${(yield* Clock.currentTimeMillis) + 60_000}`)
+      assert.deepStrictEqual(futureWindow.items, [])
+
+      // Ended grants pagination & reason filter.
+      const [grant] = (yield* nowRead(browser)).allowed
+      if (grant === undefined) return assert.fail("expected grant")
+      assert.strictEqual((yield* browser.post(revokeGrant, "/api/grants/revoke", { grantId: grant.id })).status, 200)
+      const endedPerson = yield* historyEnded(browser, "reason=person&gate=github&agent=laptop")
+      assert.deepStrictEqual(endedPerson.items.map((item) => item.id), [grant.id])
+      assert.deepStrictEqual(endedPerson.gates, ["github"])
+      assert.deepStrictEqual(endedPerson.agents, ["laptop"])
+      const endedRanOut = yield* historyEnded(browser, "reason=ran-out")
+      assert.deepStrictEqual(endedRanOut.items, [])
+
+      // Limit clamping: 0 clamps to 1, 999 clamps to 200.
+      const clampedMin = yield* historyRequests(browser, "limit=0")
+      assert.lengthOf(clampedMin.items, 1)
+      const clampedMax = yield* historyRequests(browser, "limit=999")
+      assert.lengthOf(clampedMax.items, 3)
+
+      // Invalid params return 400.
+      assert.strictEqual((yield* browser.get(listHistoryRequests, "/api/history/requests?gate=unknown")).status, 400)
+      assert.strictEqual((yield* browser.get(listHistoryRequests, "/api/history/requests?before=notacursor")).status, 400)
+      assert.strictEqual((yield* browser.get(listHistoryRequests, "/api/history/requests?outcome=bogus")).status, 400)
+      assert.strictEqual((yield* browser.get(listHistoryRequests, `/api/history/requests?q=${"a".repeat(129)}`)).status, 400)
+      assert.strictEqual((yield* browser.get(listHistoryRequests, "/api/history/requests?limit=abc")).status, 400)
+      assert.strictEqual((yield* browser.get(listHistoryEnded, "/api/history/ended?reason=bogus")).status, 400)
+      assert.strictEqual((yield* browser.get(listHistoryEnded, "/api/history/ended?gate=unknown")).status, 400)
+      assert.strictEqual((yield* browser.get(listAudit, "/api/audit?gate=unknown")).status, 400)
+      assert.strictEqual((yield* browser.get(listAudit, `/api/audit?q=${"x".repeat(129)}`)).status, 400)
+    }).pipe(Effect.provide(worldLayer(world()))),
+  )
+
+  it.effect("search q escapes SQL LIKE wildcards (%, _, \\) on requests, ended, and audit", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* signedIn
+      const literalHint = "batch_100%_done\\ok"
+      const otherHint = "batchX100YYdoneZok"
+      assert.strictEqual(
+        (yield* brokerCall({ method: "GET", url: "https://api.github.com/repos/octo/hello", displayHint: literalHint })).decision,
+        "allow",
+      )
+      assert.strictEqual(
+        (yield* brokerCall({ method: "GET", url: "https://api.github.com/repos/octo/hello", displayHint: otherHint })).decision,
+        "allow",
+      )
+      const askLiteral = yield* askedAndLeft({ ...label(12, "needs-a"), displayHint: literalHint }, browser)
+      yield* askedAndLeft({ ...label(13, "needs-b"), displayHint: otherHint }, browser, [askLiteral])
+
+      // Audit search matches only rows carrying literal `%`, `_`, `\`.
+      const auditMatch = yield* audit(browser, `q=${encodeURIComponent(literalHint)}&gate=github`)
+      assert.isTrue(auditMatch.entries.length > 0)
+      assert.isTrue(auditMatch.entries.every((entry) => entry.displayHint === literalHint))
+      assert.deepStrictEqual(auditMatch.gates, ["github"])
+      const auditPercentOnly = yield* audit(browser, `q=${encodeURIComponent("100%")}`)
+      assert.isTrue(auditPercentOnly.entries.length > 0)
+      assert.isTrue(auditPercentOnly.entries.every((entry) => entry.displayHint === literalHint))
+
+      // Requests search also escapes wildcards.
+      const reqMatch = yield* historyRequests(browser, `q=${encodeURIComponent("100%_done\\ok")}`)
+      assert.deepStrictEqual(reqMatch.items.map((item) => item.id), [askLiteral])
+
+      // Ended search accepts escaped wildcards cleanly without matching everything.
+      const endedNoMatch = yield* historyEnded(browser, `q=${encodeURIComponent("%")}`)
+      assert.deepStrictEqual(endedNoMatch.items, [])
+
+      // Audit time window and limit clamping.
+      const now = yield* Clock.currentTimeMillis
+      const emptyAudit = yield* audit(browser, `since=${now + 60_000}`)
+      assert.deepStrictEqual(emptyAudit.entries, [])
+      const oneAudit = yield* audit(browser, "limit=0")
+      assert.lengthOf(oneAudit.entries, 1)
+      assert.isNotNull(oneAudit.next)
+    }).pipe(Effect.provide(worldLayer(world()))),
+  )
+
+  it.effect("tags gate on gate-scoped audit records and leaves audit.gate null for gate-less events", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* signedIn
+      assert.strictEqual((yield* brokerCall({ method: "GET", url: "https://api.github.com/repos/octo/hello" })).decision, "allow")
+      const allowed = yield* audit(browser, "show=allowed")
+      assert.strictEqual(allowed.entries[0]?.gate, "github")
+      assert.deepStrictEqual(allowed.gates, ["github"])
+      const sessions = yield* audit(browser, "show=sessions")
+      assert.isTrue(sessions.entries.every((entry) => entry.gate == null))
+    }).pipe(Effect.provide(worldLayer(world()))),
+  )
+
+  it.effect("GET /api/history/ended includes groupId for group-scoped grants and null for machine-wide grants", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* signedIn
+      const wideApproval = yield* askedAndLeft(label(12, "needs-a"), browser)
+      const groupApproval = yield* askedAndLeft(label(13, "needs-b"), browser, [wideApproval])
+      const grants = yield* GrantStore
+      const now = yield* Clock.currentTimeMillis
+      const groupId = "fw:tok_1:g_alpha"
+      const baseScope: GrantScope = {
+        agentId: "laptop",
+        action: "label.add",
+        repo: "octo/hello",
+        wholeRepo: true,
+        targets: {},
+        limit: { minutes: 15, uses: 3 },
+      }
+      const wideGrant = yield* grants.create({ approvalId: wideApproval, scope: baseScope, now })
+      const groupGrant = yield* grants.create({ approvalId: groupApproval, scope: { ...baseScope, groupId }, now })
+      assert.strictEqual((yield* browser.post(revokeGrant, "/api/grants/revoke", { grantId: wideGrant.id })).status, 200)
+      assert.strictEqual((yield* browser.post(revokeGrant, "/api/grants/revoke", { grantId: groupGrant.id })).status, 200)
+
+      const ended = yield* historyEnded(browser, "reason=person")
+      const byId = new Map(ended.items.map((item) => [item.id, item.groupId]))
+      assert.strictEqual(byId.get(wideGrant.id), null)
+      assert.strictEqual(byId.get(groupGrant.id), groupId)
+    }).pipe(Effect.provide(worldLayer(world()))),
+  )
 })

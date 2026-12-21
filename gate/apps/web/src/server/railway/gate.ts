@@ -78,11 +78,11 @@ export const railwayGate: ServedGate<RailwayGateTypes, GateServices> = {
     return (yield* (yield* railwayStores.policies).current).version !== null
   }),
   expireOverdue: Effect.gen(function* () {
-    yield* expireOverdueIn(yield* railwayStores.approvals)
+    yield* expireOverdueIn(yield* railwayStores.approvals, { gate: "railway" })
   }),
   expireApproval: (record, reason) =>
     Effect.gen(function* () {
-      yield* expireApprovalIn(yield* railwayStores.approvals, record, reason)
+      yield* expireApprovalIn(yield* railwayStores.approvals, record, reason, "railway")
     }),
   opened: (record) =>
     Effect.gen(function* () {

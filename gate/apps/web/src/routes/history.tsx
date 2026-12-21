@@ -1,14 +1,23 @@
 import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, useNavigate } from "@tanstack/react-router"
 import { useCallback, useState } from "react"
-import { AuditLog, auditFilters, EndedList, HistoryList } from "../components/Activity"
+import {
+  AuditLog,
+  auditFilters,
+  EndedList,
+  endedReasonOptions,
+  HistoryFilterBar,
+  HistoryList,
+  historyOutcomeOptions,
+  historyRangeOptions,
+} from "../components/Activity"
 import { Page } from "../components/Page"
 import { sectionSearch, SubTabs } from "../components/SubTabs"
 import { ErrorBanner, Loading } from "../components/ui"
 import { WorkflowSecrets } from "../components/WorkflowSecrets"
-import { type AuditFilter, WorkflowScanStarted } from "../lib/activity-api"
+import { type AuditFilter, type EndedReasonFilter, type HistoryOutcomeFilter, WorkflowScanStarted } from "../lib/activity-api"
 import { errorMessage, postJson } from "../lib/client"
-import { reads } from "../lib/reads"
+import { type HistoryRangePreset, reads } from "../lib/reads"
 import { onReturn, useReads } from "../ui-flows/flow"
 
 /** History's sub-tabs (C239), Requests first. */
@@ -21,18 +30,58 @@ const historyTabs = [
 type HistoryTab = (typeof historyTabs)[number]["id"]
 const historySection = sectionSearch(historyTabs.map((t) => t.id))
 
-const auditSearch = (search: Record<string, unknown>): { readonly show?: AuditFilter; readonly agent?: string } => {
-  const show = auditFilters.find((f) => f.value === search["show"])?.value
-  const agent = typeof search["agent"] === "string" && search["agent"] !== "" ? search["agent"] : undefined
+type HistorySearchParams = {
+  readonly section?: HistoryTab
+  readonly range?: HistoryRangePreset
+  readonly since?: number | undefined
+  readonly until?: number | undefined
+  readonly agent?: string
+  readonly gate?: string
+  readonly q?: string
+  readonly outcome?: HistoryOutcomeFilter
+  readonly reason?: EndedReasonFilter
+  readonly show?: AuditFilter
+}
+
+const parseSearchMillis = (value: unknown): number | undefined => {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return value
+  if (typeof value === "string" && /^\d+$/.test(value)) {
+    const parsed = Number(value)
+    if (Number.isSafeInteger(parsed) && parsed >= 0) return parsed
+  }
+  return undefined
+}
+
+const parseHistorySearch = (search: Record<string, unknown>): HistorySearchParams => {
+  const section = historySection(search)
+  const range = historyRangeOptions.find((option) => option.value === search["range"])?.value
+  const since = range === "custom" ? parseSearchMillis(search["since"]) : undefined
+  const until = range === "custom" ? parseSearchMillis(search["until"]) : undefined
+  const agent = typeof search["agent"] === "string" && search["agent"].trim() !== "" ? search["agent"].trim().toLowerCase() : undefined
+  const rawGate = typeof search["gate"] === "string" ? search["gate"].trim() : ""
+  const gate = /^[a-z][a-z0-9-]{0,31}$/.test(rawGate) ? rawGate : undefined
+  const rawQ = typeof search["q"] === "string" ? search["q"].trim() : ""
+  const q = rawQ !== "" && rawQ.length <= 128 ? rawQ : undefined
+  const outcome = historyOutcomeOptions.find((option) => option.value === search["outcome"])?.value
+  const reason = endedReasonOptions.find((option) => option.value === search["reason"])?.value
+  const show = auditFilters.find((option) => option.value === search["show"])?.value
   return {
-    ...(show === undefined || show === "all" ? {} : { show }),
+    ...section,
+    ...(range === undefined || range === "all" ? {} : { range }),
+    ...(since === undefined ? {} : { since }),
+    ...(until === undefined ? {} : { until }),
     ...(agent === undefined ? {} : { agent }),
+    ...(gate === undefined ? {} : { gate }),
+    ...(q === undefined ? {} : { q }),
+    ...(outcome === undefined || outcome === "all" ? {} : { outcome }),
+    ...(reason === undefined || reason === "all" ? {} : { reason }),
+    ...(show === undefined || show === "all" ? {} : { show }),
   }
 }
 
 export const Route = createFileRoute("/history")({
   head: () => ({ meta: [{ title: "History · scro" }] }),
-  validateSearch: (search: Record<string, unknown>) => ({ ...historySection(search), ...auditSearch(search) }),
+  validateSearch: parseHistorySearch,
   component: History,
 })
 
@@ -44,26 +93,106 @@ export const Route = createFileRoute("/history")({
 function History() {
   const search = Route.useSearch()
   const tab: HistoryTab = search.section ?? "requests"
-  const show: AuditFilter = search.show ?? "all"
+  const range: HistoryRangePreset = search.range ?? "all"
+  const since = range === "custom" ? search.since : undefined
+  const until = range === "custom" ? search.until : undefined
   const agent = search.agent ?? ""
+  const gate = search.gate ?? ""
+  const q = search.q ?? ""
+  const outcome: HistoryOutcomeFilter = search.outcome ?? "all"
+  const reason: EndedReasonFilter = search.reason ?? "all"
+  const show: AuditFilter = search.show ?? "all"
   const navigate = useNavigate({ from: Route.fullPath })
   const queries = useQueryClient()
-  const activity = useQuery(reads.activity)
-  const scan = useQuery(reads.workflowScan)
-  // Another filter keeps the list it shows until its own read answers.
-  const audit = useInfiniteQuery({ ...reads.audit(show, agent), placeholderData: keepPreviousData })
+
+  // Each sub-tab loads on demand so opening Requests does not block on scan or audit.
+  const requests = useInfiniteQuery({
+    ...reads.historyRequests({ range, since, until, agent, gate, outcome, q }),
+    enabled: tab === "requests",
+    placeholderData: keepPreviousData,
+  })
+  const ended = useInfiniteQuery({
+    ...reads.historyEnded({ range, since, until, agent, gate, reason, q }),
+    enabled: tab === "ended",
+    placeholderData: keepPreviousData,
+  })
+  const scan = useQuery({
+    ...reads.workflowScan,
+    enabled: tab === "scan",
+  })
+  const audit = useInfiniteQuery({
+    ...reads.audit({ show, agent, gate, range, since, until, q }),
+    enabled: tab === "audit",
+    placeholderData: keepPreviousData,
+  })
+
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const failed = [activity, scan, audit].find((read) => read.data === undefined && read.error !== null)
-  const shown = error ?? (failed === undefined ? null : errorMessage(failed.error))
-  // The first visit waits for every part, so nothing above moves once the page shows.
-  const ready = activity.data !== undefined && scan.data !== undefined && audit.data !== undefined
+
+  const activeRead = tab === "requests" ? requests : tab === "ended" ? ended : tab === "scan" ? scan : audit
+  const failed = activeRead.data === undefined && activeRead.error !== null ? activeRead.error : null
+  const shown = error ?? (failed === null ? null : errorMessage(failed))
+
+  const sharedParams = (prev: HistorySearchParams): HistorySearchParams => ({
+    ...(prev.range === undefined || prev.range === "all" ? {} : { range: prev.range }),
+    ...(prev.range === "custom" && prev.since !== undefined ? { since: prev.since } : {}),
+    ...(prev.range === "custom" && prev.until !== undefined ? { until: prev.until } : {}),
+    ...(prev.agent === undefined ? {} : { agent: prev.agent }),
+    ...(prev.gate === undefined ? {} : { gate: prev.gate }),
+    ...(prev.q === undefined ? {} : { q: prev.q }),
+  })
+
+  const updateSearch = useCallback(
+    (patch: Partial<HistorySearchParams>) => {
+      void navigate({
+        search: (prev) => {
+          const merged: HistorySearchParams = { ...prev, ...patch }
+          const nextRange = merged.range ?? "all"
+          return {
+            ...(merged.section === undefined || merged.section === "requests" ? {} : { section: merged.section }),
+            ...(nextRange === "all" ? {} : { range: nextRange }),
+            ...(nextRange === "custom" && merged.since !== undefined ? { since: merged.since } : {}),
+            ...(nextRange === "custom" && merged.until !== undefined ? { until: merged.until } : {}),
+            ...(merged.agent === undefined || merged.agent === "" ? {} : { agent: merged.agent }),
+            ...(merged.gate === undefined || merged.gate === "" ? {} : { gate: merged.gate }),
+            ...(merged.q === undefined || merged.q.trim() === "" ? {} : { q: merged.q.trim() }),
+            ...(merged.section === undefined || merged.section === "requests"
+              ? merged.outcome === undefined || merged.outcome === "all"
+                ? {}
+                : { outcome: merged.outcome }
+              : {}),
+            ...(merged.section === "ended"
+              ? merged.reason === undefined || merged.reason === "all"
+                ? {}
+                : { reason: merged.reason }
+              : {}),
+            ...(merged.section === "audit"
+              ? merged.show === undefined || merged.show === "all"
+                ? {}
+                : { show: merged.show }
+              : {}),
+          }
+        },
+        replace: true,
+      })
+    },
+    [navigate],
+  )
+
+  const clearFilters = useCallback(() => {
+    void navigate({
+      search: (prev) => (prev.section === undefined || prev.section === "requests" ? {} : { section: prev.section }),
+      replace: true,
+    })
+  }, [navigate])
 
   const load = useCallback(
     () =>
       Promise.all([
-        queries.invalidateQueries({ queryKey: reads.activity.queryKey }),
+        queries.invalidateQueries({ queryKey: ["history-requests"] }),
+        queries.invalidateQueries({ queryKey: ["history-ended"] }),
         queries.invalidateQueries({ queryKey: reads.workflowScan.queryKey }),
+        queries.invalidateQueries({ queryKey: ["audit"] }),
       ]),
     [queries],
   )
@@ -74,10 +203,74 @@ function History() {
     setBusy(true)
     setError(null)
     action()
-      .then(() => Promise.all([load(), queries.invalidateQueries({ queryKey: ["audit"] })]))
+      .then(() => load())
       .catch((cause: unknown) => setError(errorMessage(cause)))
       .finally(() => setBusy(false))
   }
+
+  const hasSharedFilters = range !== "all" || agent !== "" || gate !== "" || q !== ""
+  const hasFilters =
+    hasSharedFilters ||
+    (tab === "requests" && outcome !== "all") ||
+    (tab === "ended" && reason !== "all") ||
+    (tab === "audit" && show !== "all")
+
+  const onSearch = useCallback((nextQ: string) => updateSearch({ q: nextQ }), [updateSearch])
+  const onRange = useCallback(
+    (nextRange: HistoryRangePreset, nextSince?: number, nextUntil?: number) =>
+      updateSearch({ range: nextRange, since: nextSince, until: nextUntil }),
+    [updateSearch],
+  )
+  const onAgent = useCallback((nextAgent: string) => updateSearch({ agent: nextAgent }), [updateSearch])
+  const onGate = useCallback((nextGate: string) => updateSearch({ gate: nextGate }), [updateSearch])
+
+  const filterAgents =
+    tab === "requests"
+      ? (requests.data?.pages[0]?.agents ?? [])
+      : tab === "ended"
+        ? (ended.data?.pages[0]?.agents ?? [])
+        : (audit.data?.pages[0]?.agents ?? [])
+
+  const filterGates =
+    tab === "requests"
+      ? (requests.data?.pages[0]?.gates ?? [])
+      : tab === "ended"
+        ? (ended.data?.pages[0]?.gates ?? [])
+        : (audit.data?.pages[0]?.gates ?? [])
+
+  const tabControl =
+    tab === "requests"
+      ? {
+          label: "Outcome",
+          value: outcome,
+          defaultValue: "all",
+          options: historyOutcomeOptions,
+          onChange: (value: string) => {
+            const picked = historyOutcomeOptions.find((option) => option.value === value)?.value
+            if (picked !== undefined) updateSearch({ outcome: picked })
+          },
+        }
+      : tab === "ended"
+        ? {
+            label: "Ended by",
+            value: reason,
+            defaultValue: "all",
+            options: endedReasonOptions,
+            onChange: (value: string) => {
+              const picked = endedReasonOptions.find((option) => option.value === value)?.value
+              if (picked !== undefined) updateSearch({ reason: picked })
+            },
+          }
+        : {
+            label: "Show",
+            value: show,
+            defaultValue: "all",
+            options: auditFilters,
+            onChange: (value: string) => {
+              const picked = auditFilters.find((option) => option.value === value)?.value
+              if (picked !== undefined) updateSearch({ show: picked })
+            },
+          }
 
   return (
     <Page title="History" about="What your agents asked and how it ended, what you allowed that ended, and everything scro recorded.">
@@ -89,52 +282,86 @@ function History() {
           onPick={(section) => {
             void navigate({
               search: (prev) => ({
-                section,
-                ...(section === "audit" ? { ...(prev.show === undefined ? {} : { show: prev.show }), ...(prev.agent === undefined ? {} : { agent: prev.agent }) } : {}),
+                ...(section === "requests" ? {} : { section }),
+                ...(section === "scan" ? {} : sharedParams(prev)),
               }),
               replace: true,
             })
           }}
         />
-        {shown && <ErrorBanner>{shown}</ErrorBanner>}
-        {!ready ? (
-          shown ? null : <Loading />
-        ) : (
-          <>
-            {tab === "scan" && (
-              <WorkflowSecrets
-                scan={scan.data}
-                busy={busy}
-                onScan={() => run(() => postJson("/api/workflow-scan", {}, WorkflowScanStarted))}
-              />
-            )}
-            {tab === "requests" && <HistoryList history={activity.data.history} />}
-            {tab === "ended" && <EndedList ended={activity.data.ended} />}
-            {tab === "audit" && (
-              <AuditLog
-                entries={audit.data.pages.flatMap((page) => page.entries)}
-                agents={audit.data.pages[0]?.agents ?? []}
-                show={show}
-                agent={agent}
-                more={audit.hasNextPage}
-                busy={busy || audit.isFetchingNextPage}
-                onFilter={(nextShow, nextAgent) => {
-                  void navigate({
-                    search: {
-                      section: "audit",
-                      ...(nextShow === "all" ? {} : { show: nextShow }),
-                      ...(nextAgent === "" ? {} : { agent: nextAgent }),
-                    },
-                    replace: true,
-                  })
-                }}
-                onMore={() => {
-                  audit.fetchNextPage().catch((cause: unknown) => setError(errorMessage(cause)))
-                }}
-              />
-            )}
-          </>
+        {tab !== "scan" && (
+          <HistoryFilterBar
+            q={q}
+            range={range}
+            since={since}
+            until={until}
+            agent={agent}
+            gate={gate}
+            agents={filterAgents}
+            gates={filterGates}
+            tabControl={tabControl}
+            onSearch={onSearch}
+            onRange={onRange}
+            onAgent={onAgent}
+            onGate={onGate}
+          />
         )}
+        {shown && <ErrorBanner>{shown}</ErrorBanner>}
+        {tab === "scan" &&
+          (scan.data === undefined ? (
+            shown ? null : <Loading />
+          ) : (
+            <WorkflowSecrets
+              scan={scan.data}
+              busy={busy}
+              onScan={() => run(() => postJson("/api/workflow-scan", {}, WorkflowScanStarted))}
+            />
+          ))}
+        {tab === "requests" &&
+          (requests.data === undefined ? (
+            shown ? null : <Loading />
+          ) : (
+            <HistoryList
+              history={requests.data.pages.flatMap((page) => page.items)}
+              filtered={hasFilters}
+              more={requests.hasNextPage}
+              busy={busy || requests.isFetchingNextPage || requests.isPlaceholderData}
+              onClearFilters={clearFilters}
+              onMore={() => {
+                requests.fetchNextPage().catch((cause: unknown) => setError(errorMessage(cause)))
+              }}
+            />
+          ))}
+        {tab === "ended" &&
+          (ended.data === undefined ? (
+            shown ? null : <Loading />
+          ) : (
+            <EndedList
+              ended={ended.data.pages.flatMap((page) => page.items)}
+              filtered={hasFilters}
+              more={ended.hasNextPage}
+              busy={busy || ended.isFetchingNextPage || ended.isPlaceholderData}
+              onClearFilters={clearFilters}
+              onMore={() => {
+                ended.fetchNextPage().catch((cause: unknown) => setError(errorMessage(cause)))
+              }}
+            />
+          ))}
+        {tab === "audit" &&
+          (audit.data === undefined ? (
+            shown ? null : <Loading />
+          ) : (
+            <AuditLog
+              entries={audit.data.pages.flatMap((page) => page.entries)}
+              filtered={hasFilters}
+              more={audit.hasNextPage}
+              busy={busy || audit.isFetchingNextPage || audit.isPlaceholderData}
+              onClearFilters={clearFilters}
+              onMore={() => {
+                audit.fetchNextPage().catch((cause: unknown) => setError(errorMessage(cause)))
+              }}
+            />
+          ))}
       </div>
     </Page>
   )

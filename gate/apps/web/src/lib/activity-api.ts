@@ -15,6 +15,8 @@ export const EndedYes = Schema.Struct({
   gate: Schema.String,
   approvalId: Schema.String,
   agentId: Schema.String,
+  /** Group scope (`grants.group_id`) when group-scoped; `null` for machine-wide grants. */
+  groupId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** What the agent was allowed, after "may". */
   reach: Schema.String,
   ended: Schema.Union([Schema.Literals(["ran-out", "used-up"]), EndReason]),
@@ -65,6 +67,7 @@ export type ApprovalOutcome = typeof ApprovalOutcome.Type
 
 export const HistoryItem = Schema.Struct({
   id: Schema.String,
+  gate: Schema.String,
   agentId: Schema.String,
   instanceId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   displayHint: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -80,6 +83,34 @@ export const HistoryItem = Schema.Struct({
   decidedAt: Schema.NullOr(Schema.Number),
 })
 export type HistoryItem = typeof HistoryItem.Type
+
+/** Grouped outcome filter for `GET /api/history/requests`. */
+export const HistoryOutcomeFilter = Schema.Literals(["all", "waiting", "approved", "denied", "expired", "settled", "withdrawn"])
+export type HistoryOutcomeFilter = typeof HistoryOutcomeFilter.Type
+
+/** Reason filter for `GET /api/history/ended`. */
+export const EndedReasonFilter = Schema.Union([Schema.Literals(["all", "ran-out", "used-up"]), EndReason])
+export type EndedReasonFilter = typeof EndedReasonFilter.Type
+
+/** `GET /api/history/requests`: paginated, filterable approvals across every gate. */
+export const HistoryRequestsReply = Schema.Struct({
+  items: Schema.Array(HistoryItem),
+  agents: Schema.Array(Schema.String),
+  gates: Schema.Array(Schema.String),
+  /** Compound cursor `<createdAt>:<id>` for the next older page; `null` when there is none. */
+  next: Schema.NullOr(Schema.String),
+})
+export type HistoryRequestsReply = typeof HistoryRequestsReply.Type
+
+/** `GET /api/history/ended`: paginated, filterable ended grants across every gate. */
+export const HistoryEndedReply = Schema.Struct({
+  items: Schema.Array(EndedYes),
+  agents: Schema.Array(Schema.String),
+  gates: Schema.Array(Schema.String),
+  /** Compound cursor `<endedAt>:<id>` for the next older page; `null` when there is none. */
+  next: Schema.NullOr(Schema.String),
+})
+export type HistoryEndedReply = typeof HistoryEndedReply.Type
 
 /** `GET /api/activity`, the History page: what was asked and how it ended, and what ended and why. Nothing in force (C226, R1). */
 export const ActivityReply = Schema.Struct({
@@ -98,6 +129,7 @@ export const AuditItem = Schema.Struct({
   id: Schema.Number,
   at: Schema.Number,
   kind: Schema.String,
+  gate: Schema.optionalKey(Schema.NullOr(Schema.String)),
   agentId: Schema.NullOr(Schema.String),
   approvalId: Schema.NullOr(Schema.String),
   /** The record in one line, from what scro stored; never a body, header value or query string. */
@@ -111,6 +143,8 @@ export const AuditReply = Schema.Struct({
   entries: Schema.Array(AuditItem),
   /** Every agent the log names, for the filter. */
   agents: Schema.Array(Schema.String),
+  /** Every gate the log names, for the filter. */
+  gates: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Pass as `before` for the next older page; `null` when there is none. */
   next: Schema.NullOr(Schema.Number),
 })

@@ -49,6 +49,7 @@ export const extendApprovedOnce = <I, G>(
   record: ApprovalRecordOf<I, G>,
   startedAt: number,
   unlockedAt: number,
+  gate?: string,
 ) =>
   Effect.gen(function* () {
     if (record.state._tag !== "Approved" || record.state.extendedUntil !== undefined) return false
@@ -71,6 +72,7 @@ export const extendApprovedOnce = <I, G>(
       if (Option.isNone(extended)) return false
       yield* audit.record({
         kind: "approval.extend",
+        ...(gate === undefined ? {} : { gate }),
         agentId: current.value.agentId,
         approvalId: record.id,
         data: { reason: "restart", unlockedAt },
@@ -120,6 +122,7 @@ export const expireOverdueIn = <I, G>(
   options?: {
     readonly beforeWrite?: (id: string) => Effect.Effect<void>
     readonly beforeExtend?: (id: string) => Effect.Effect<void>
+    readonly gate?: string
   },
 ) =>
   Effect.gen(function* () {
@@ -160,7 +163,7 @@ export const expireOverdueIn = <I, G>(
           if (options?.beforeExtend !== undefined) {
             yield* options.beforeExtend(id)
           }
-          if (yield* extendApprovedOnce(store, found.value, startedAt, unlockedAt)) {
+          if (yield* extendApprovedOnce(store, found.value, startedAt, unlockedAt, options?.gate)) {
             if (Math.max(found.value.state.approvedAt + approvedTtlMs, unlockedAt + approvedTtlMs) > now) continue
           }
         }
@@ -182,6 +185,7 @@ export const expireOverdueIn = <I, G>(
         if (Option.isNone(expired)) return
         yield* audit.record({
           kind: "approval.expire",
+          ...(options?.gate === undefined ? {} : { gate: options.gate }),
           agentId: expired.value.agentId,
           approvalId: id,
           data: { reason: "deadline" },
@@ -191,7 +195,12 @@ export const expireOverdueIn = <I, G>(
   })
 
 /** Expires one approval of one gate's store early, e.g. because the PR it approved changed. */
-export const expireApprovalIn = <I, G>(store: ApprovalStoreOf<I, G>, record: { readonly id: string; readonly agentId: string }, reason: string) =>
+export const expireApprovalIn = <I, G>(
+  store: ApprovalStoreOf<I, G>,
+  record: { readonly id: string; readonly agentId: string },
+  reason: string,
+  gate?: string,
+) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     const audit = yield* Audit
@@ -203,12 +212,20 @@ export const expireApprovalIn = <I, G>(store: ApprovalStoreOf<I, G>, record: { r
       if (yield* hasActiveApprovalReservation(sql, record.id)) return
       const expired = yield* Effect.option(store.apply(record.id, { _tag: "Expire", at: now }))
       if (Option.isNone(expired)) return
-      yield* audit.record({ kind: "approval.expire", agentId: record.agentId, approvalId: record.id, data: { reason } })
+      yield* audit.record({
+        kind: "approval.expire",
+        ...(gate === undefined ? {} : { gate }),
+        agentId: record.agentId,
+        approvalId: record.id,
+        data: { reason },
+      })
     }).pipe(sql.withTransaction, Effect.catchTag("SqlError", (error) => Effect.die(error)))
   })
 
 /** Expires every served gate's overdue approvals. */
-export const expireOverdue = everyGate((gate) => Effect.flatMap(gate.approvals, expireOverdueIn)).pipe(Effect.asVoid)
+export const expireOverdue = everyGate((gate) =>
+  Effect.flatMap(gate.approvals, (store) => expireOverdueIn(store, { gate: gate.module.id })),
+).pipe(Effect.asVoid)
 
 /** The approval with this id on whichever served gate holds it. */
 export const findApprovalOn = <A, E, R>(
@@ -272,6 +289,7 @@ export const denyApproval = <T extends GateTypes, R>(
       yield* store.recordDenial(id, until, reason)
       yield* audit.record({
         kind: "approval.deny",
+        gate: gate.module.id,
         agentId: r.agentId,
         approvalId: id,
         passkeyId,
@@ -322,6 +340,7 @@ export const withdrawApproval = <T extends GateTypes, R>(
       const r = yield* store.apply(id, { _tag: "Withdraw", at: now })
       yield* audit.record({
         kind: "approval.withdraw",
+        gate: gate.module.id,
         agentId: r.agentId,
         approvalId: id,
         data: { was: r.approvedAt === null ? "pending" : "approved" },
@@ -392,6 +411,7 @@ export const approveApproval = <T extends GateTypes, R>(
       )
       yield* audit.record({
         kind: "approval.approve",
+        gate: gate.module.id,
         agentId: approved.agentId,
         approvalId: approved.id,
         signer: input.signer,
@@ -413,6 +433,7 @@ export const approveApproval = <T extends GateTypes, R>(
       if (grant !== null) {
         yield* audit.record({
           kind: "grant.create",
+          gate: gate.module.id,
           agentId: approved.agentId,
           approvalId: approved.id,
           grantId: grant.id,
@@ -456,6 +477,7 @@ export const approveApproval = <T extends GateTypes, R>(
           if (Option.isSome(revoked)) {
             yield* audit.record({
               kind: "grant.revoke",
+              gate: gate.module.id,
               agentId: approved.agentId,
               grantId: grant.id,
               data: { reason: "block" },
@@ -493,6 +515,7 @@ export const approveApproval = <T extends GateTypes, R>(
             if (Option.isSome(revoked)) {
               yield* audit.record({
                 kind: "grant.revoke",
+                gate: gate.module.id,
                 agentId: approved.agentId,
                 grantId: grant.id,
                 data: {
@@ -524,6 +547,7 @@ export const approveApproval = <T extends GateTypes, R>(
             if (Option.isSome(revoked)) {
               yield* audit.record({
                 kind: "grant.revoke",
+                gate: gate.module.id,
                 agentId: approved.agentId,
                 grantId: grant.id,
                 data: {
@@ -606,6 +630,7 @@ export const endApproved = <T extends GateTypes, R>(
     yield* store.markEnded(record.id, reason)
     yield* (yield* Audit).record({
       kind: "approval.end",
+      gate: gate.module.id,
       agentId: record.agentId,
       approvalId: record.id,
       ...(passkeyId === null ? {} : { passkeyId }),
@@ -630,6 +655,7 @@ export const replaceContained = <T extends GateTypes, R>(
       if (Option.isNone(yield* store.revoke(grant.id, input.now, "replaced"))) continue
       yield* audit.record({
         kind: "grant.revoke",
+        gate: gate.module.id,
         agentId: grant.scope.agentId.toLowerCase(),
         grantId: grant.id,
         data: { reason: "replaced", by: input.grant.id },
@@ -652,6 +678,6 @@ export const askAgain = <T extends GateTypes, R>(
   Effect.gen(function* () {
     const store = yield* gate.approvals
     const ended = yield* store.endDenial(record.id, yield* Clock.currentTimeMillis)
-    if (ended) yield* (yield* Audit).record({ kind: "approval.ask_again", agentId: record.agentId, approvalId: record.id, passkeyId, data: {} })
+    if (ended) yield* (yield* Audit).record({ kind: "approval.ask_again", gate: gate.module.id, agentId: record.agentId, approvalId: record.id, passkeyId, data: {} })
     return ended
   })

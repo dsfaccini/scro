@@ -1,6 +1,15 @@
 import { infiniteQueryOptions, isServer, QueryClient, queryOptions } from "@tanstack/react-query"
 import { Schema } from "effect"
-import { ActivityReply, AuditReply, type AuditFilter, WorkflowScanReply } from "./activity-api"
+import {
+  ActivityReply,
+  AuditReply,
+  type AuditFilter,
+  type EndedReasonFilter,
+  HistoryEndedReply,
+  type HistoryOutcomeFilter,
+  HistoryRequestsReply,
+  WorkflowScanReply,
+} from "./activity-api"
 import { CloudflareAccounts, KnownCredentials, PasskeyList, PolicyInForce, ProposalList, SessionStatus } from "./api"
 import { ApprovalDetail, PushDeviceList, SettingsRequest } from "./approval-api"
 import { getJson, RequestFailed } from "./client"
@@ -13,6 +22,30 @@ import { WaitingReply, waitingId } from "./waiting-api"
 // to a view never starts from empty. The cache lives in this page's memory
 // only, from its load until the next full load or sign-out; nothing of it
 // reaches storage.
+
+export type HistoryRangePreset = "all" | "1h" | "24h" | "7d" | "30d" | "custom"
+
+const rangeDurationsMs: Readonly<Record<Exclude<HistoryRangePreset, "all" | "custom">, number>> = {
+  "1h": 60 * 60_000,
+  "24h": 24 * 60 * 60_000,
+  "7d": 7 * 24 * 60 * 60_000,
+  "30d": 30 * 24 * 60 * 60_000,
+}
+
+const resolveTimeWindow = (
+  range: HistoryRangePreset,
+  since: number | undefined,
+  until: number | undefined,
+): { readonly since?: number; readonly until?: number } => {
+  if (range === "all") return {}
+  if (range === "custom") {
+    return {
+      ...(since === undefined ? {} : { since }),
+      ...(until === undefined ? {} : { until }),
+    }
+  }
+  return { since: Math.max(0, Date.now() - rangeDurationsMs[range]) }
+}
 
 /** A read that answers 401 sends the person to sign in, with this page to come back to (C234). */
 const signedIn =
@@ -42,16 +75,96 @@ export const reads = {
     queryKey: ["workflow-scan"],
     queryFn: signedIn(() => getJson("/api/workflow-scan", WorkflowScanReply)),
   }),
-  /** The audit log by filter, page by page: each next page is the one before `next`. */
-  audit: (show: AuditFilter, agent: string) =>
+  /** Paginated, filterable approvals across every gate (`GET /api/history/requests`). */
+  historyRequests: (filters: {
+    readonly range: HistoryRangePreset
+    readonly since?: number | undefined
+    readonly until?: number | undefined
+    readonly agent: string
+    readonly gate: string
+    readonly outcome: HistoryOutcomeFilter
+    readonly q: string
+  }) =>
     infiniteQueryOptions({
-      queryKey: ["audit", show, agent],
+      queryKey: ["history-requests", filters.range, filters.since ?? null, filters.until ?? null, filters.agent, filters.gate, filters.outcome, filters.q],
+      initialPageParam: null,
+      queryFn: ({ pageParam }: { readonly pageParam: string | null }) =>
+        signedIn(() => {
+          const params = new URLSearchParams()
+          const window = resolveTimeWindow(filters.range, filters.since, filters.until)
+          if (window.since !== undefined) params.set("since", String(window.since))
+          if (window.until !== undefined) params.set("until", String(window.until))
+          if (filters.agent !== "") params.set("agent", filters.agent)
+          if (filters.gate !== "") params.set("gate", filters.gate)
+          if (filters.outcome !== "all") params.set("outcome", filters.outcome)
+          if (filters.q !== "") params.set("q", filters.q)
+          if (pageParam !== null) params.set("before", pageParam)
+          const qs = params.toString()
+          return getJson(`/api/history/requests${qs === "" ? "" : `?${qs}`}`, HistoryRequestsReply)
+        })(),
+      getNextPageParam: (last) => last.next,
+    }),
+  /** Paginated, filterable ended grants across every gate (`GET /api/history/ended`). */
+  historyEnded: (filters: {
+    readonly range: HistoryRangePreset
+    readonly since?: number | undefined
+    readonly until?: number | undefined
+    readonly agent: string
+    readonly gate: string
+    readonly reason: EndedReasonFilter
+    readonly q: string
+  }) =>
+    infiniteQueryOptions({
+      queryKey: ["history-ended", filters.range, filters.since ?? null, filters.until ?? null, filters.agent, filters.gate, filters.reason, filters.q],
+      initialPageParam: null,
+      queryFn: ({ pageParam }: { readonly pageParam: string | null }) =>
+        signedIn(() => {
+          const params = new URLSearchParams()
+          const window = resolveTimeWindow(filters.range, filters.since, filters.until)
+          if (window.since !== undefined) params.set("since", String(window.since))
+          if (window.until !== undefined) params.set("until", String(window.until))
+          if (filters.agent !== "") params.set("agent", filters.agent)
+          if (filters.gate !== "") params.set("gate", filters.gate)
+          if (filters.reason !== "all") params.set("reason", filters.reason)
+          if (filters.q !== "") params.set("q", filters.q)
+          if (pageParam !== null) params.set("before", pageParam)
+          const qs = params.toString()
+          return getJson(`/api/history/ended${qs === "" ? "" : `?${qs}`}`, HistoryEndedReply)
+        })(),
+      getNextPageParam: (last) => last.next,
+    }),
+  /** The audit log by filter, page by page: each next page is the one before `next`. */
+  audit: (filters: {
+    readonly show: AuditFilter
+    readonly agent: string
+    readonly gate?: string
+    readonly range?: HistoryRangePreset
+    readonly since?: number | undefined
+    readonly until?: number | undefined
+    readonly q?: string
+  }) =>
+    infiniteQueryOptions({
+      queryKey: [
+        "audit",
+        filters.show,
+        filters.agent,
+        filters.gate ?? "",
+        filters.range ?? "all",
+        filters.since ?? null,
+        filters.until ?? null,
+        filters.q ?? "",
+      ],
       // The newest page names no `before`.
       initialPageParam: null,
       queryFn: ({ pageParam }: { readonly pageParam: number | null }) =>
         signedIn(() => {
-          const params = new URLSearchParams({ show })
-          if (agent !== "") params.set("agent", agent)
+          const params = new URLSearchParams({ show: filters.show })
+          const window = resolveTimeWindow(filters.range ?? "all", filters.since, filters.until)
+          if (window.since !== undefined) params.set("since", String(window.since))
+          if (window.until !== undefined) params.set("until", String(window.until))
+          if (filters.agent !== "") params.set("agent", filters.agent)
+          if (filters.gate !== undefined && filters.gate !== "") params.set("gate", filters.gate)
+          if (filters.q !== undefined && filters.q !== "") params.set("q", filters.q)
           if (pageParam !== null) params.set("before", String(pageParam))
           return getJson(`/api/audit?${params.toString()}`, AuditReply)
         })(),

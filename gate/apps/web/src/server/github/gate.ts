@@ -232,11 +232,11 @@ export const githubGate: ServedGate<GithubGateTypes, GithubGateServices> = {
     return yield* ProposalStore
   }),
   expireOverdue: Effect.gen(function* () {
-    yield* expireOverdueIn(yield* ApprovalStore)
+    yield* expireOverdueIn(yield* ApprovalStore, { gate: "github" })
   }),
   expireApproval: (record, reason) =>
     Effect.gen(function* () {
-      yield* expireApprovalIn(yield* ApprovalStore, record, reason)
+      yield* expireApprovalIn(yield* ApprovalStore, record, reason, "github")
     }),
   opened: (record) =>
     Effect.gen(function* () {
