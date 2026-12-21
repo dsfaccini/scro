@@ -133,6 +133,9 @@ type Offer struct {
 	// GoogleRoot is what an offer of the preset gcp names of its key, nil
 	// for none.
 	GoogleRoot *GoogleRoot
+	// MCPOAuth is non-secret metadata for an MCP OAuth 2.1 enrollment offer,
+	// nil for non-OAuth offers.
+	MCPOAuth *MCPOAuthOffer
 	// Replaces is the stored credential id this offer rotates in place
 	// (scro key replace), "" for a new credential.
 	Replaces string
@@ -180,6 +183,16 @@ func (r GoogleRoot) Check() error {
 // Names reports whether root is the Google root r names.
 func (r GoogleRoot) Names(root gcp.Root) bool {
 	return root.Kind == r.Type && root.ClientID == r.ClientID && root.ClientEmail == r.ClientEmail
+}
+
+// MCPOAuthOffer carries non-secret OAuth 2.1 metadata displayed on the vault
+// page before the person taps to store an mcp_oauth credential.
+type MCPOAuthOffer struct {
+	ResourceOrigin         string   `json:"resource_origin"`
+	TokenEndpoint          string   `json:"token_endpoint"`
+	ClientID               string   `json:"client_id"`
+	Scopes                 []string `json:"scopes,omitempty"`
+	CrossSiteTokenEndpoint bool     `json:"cross_site_token_endpoint,omitempty"`
 }
 
 // StoredResult is what credential.add stored from an offer.
@@ -286,6 +299,11 @@ func copyOffer(o *Offer) Offer {
 	if o.GoogleRoot != nil {
 		r := *o.GoogleRoot
 		c.GoogleRoot = &r
+	}
+	if o.MCPOAuth != nil {
+		m := *o.MCPOAuth
+		m.Scopes = slices.Clone(m.Scopes)
+		c.MCPOAuth = &m
 	}
 	if o.Result != nil {
 		r := *o.Result

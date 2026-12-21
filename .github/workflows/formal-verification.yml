@@ -24,6 +24,7 @@ on:
       - gate/apps/web/src/server/railway/**
       - gate/apps/web/src/server/fly/**
       - gate/apps/web/src/server/hetzner/**
+      - gate/apps/web/src/server/mcp/**
       - gate/apps/web/src/server/db/migrations/**
       - gate/apps/web/src/server/ceremonies.ts
       - gate/apps/web/src/server/proxy-request-records.ts
@@ -38,6 +39,9 @@ on:
       - proxy/internal/fetch/notices.go
       - proxy/internal/fetch/vaultstate.go
       - proxy/internal/gate/**
+      - proxy/internal/mcp/**
+      - proxy/internal/mcpoauth/**
+      - proxy/internal/oauthcache/**
       - proxy/internal/proxy/**
       - proxy/internal/store/**
       - proxy/e2e/**
@@ -102,6 +106,7 @@ jobs:
               gate/apps/web/src/server/approvals/restart-check.test.ts \
               gate/apps/web/src/server/authorize/ask-refusal.test.ts \
               gate/apps/web/src/server/authorize/authorize.test.ts \
+              proxy/internal/oauthcache/exchange_test.go \
               proxy/internal/proxy/keyproof_test.go \
               proxy/internal/proxy/proxy_test.go \
               proxy/internal/proxy/recheck_test.go

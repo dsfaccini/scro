@@ -293,10 +293,8 @@ func TestExchangeClearDuringExchange(t *testing.T) {
 	if err := <-done; !errors.Is(err, ErrCleared) {
 		t.Fatalf("token across Clear: err = %v", err)
 	}
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	if len(x.entries) != 0 {
-		t.Fatalf("entries kept: %d", len(x.entries))
+	if n := x.sf.Len(); n != 0 {
+		t.Fatalf("entries kept: %d", n)
 	}
 }
 

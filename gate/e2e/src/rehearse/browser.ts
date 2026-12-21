@@ -178,7 +178,7 @@ const resolveBrowsersPath = (): string => {
     : join(homedir(), ".cache", "ms-playwright")
 }
 
-const buildBrowserEnv = (browserHome: string): Record<string, string> => {
+export const buildBrowserEnv = (browserHome: string): Record<string, string> => {
   const env: Record<string, string> = {
     PATH: process.env["PATH"] ?? "/usr/bin:/bin",
     HOME: browserHome,

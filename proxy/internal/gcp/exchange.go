@@ -16,8 +16,9 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/dsfaccini/scro/proxy/internal/oauthcache"
 )
 
 // Scope is the one scope the proxy process asks for. The gate and the
@@ -25,10 +26,9 @@ import (
 const Scope = "https://www.googleapis.com/auth/cloud-platform"
 
 const (
-	// refreshBefore is how long before expiry the proxy process gets a new token.
-	refreshBefore = 5 * time.Minute
-	// retryAfter is how long a refused or failed exchange is not tried again.
-	retryAfter = 30 * time.Second
+	// refreshBefore and retryAfter match oauthcache defaults.
+	refreshBefore = oauthcache.RefreshBefore
+	retryAfter    = oauthcache.RetryAfter
 	// maxAnswer bounds Google's token answer.
 	maxAnswer = 64 << 10
 	// maxToken bounds an access token.
@@ -44,7 +44,7 @@ var (
 	ErrExchange = errors.New("could not get a Google access token")
 	// ErrCleared: the tokens were cleared, as the vault's window closed,
 	// while the request held or fetched one.
-	ErrCleared = errors.New("google tokens cleared")
+	ErrCleared = oauthcache.ErrCleared
 )
 
 // Exchanger gets Google access tokens from roots and keeps them in memory, one
@@ -57,18 +57,7 @@ type Exchanger struct {
 	URL string
 	Now func() time.Time
 
-	mu      sync.Mutex
-	entries map[string]*entry
-	// epoch counts the calls to Clear; a token fetched across one is dropped.
-	epoch uint64
-}
-
-type entry struct {
-	mu      sync.Mutex
-	token   []byte
-	expiry  time.Time
-	failed  time.Time
-	failure error
+	sf oauthcache.Singleflight
 }
 
 // NewExchanger returns an Exchanger that sends grants to TokenURL with client.
@@ -80,52 +69,9 @@ func NewExchanger(client *http.Client, now func() time.Time) *Exchanger {
 // credential and its stamp, exchanging root for a new one when none is held or
 // it is due. The caller clears the copy when the request is done.
 func (x *Exchanger) Token(ctx context.Context, key string, root Root) ([]byte, error) {
-	x.mu.Lock()
-	if x.entries == nil {
-		x.entries = map[string]*entry{}
-	}
-	e := x.entries[key]
-	if e == nil {
-		e = &entry{}
-		x.entries[key] = e
-	}
-	epoch := x.epoch
-	x.mu.Unlock()
-	cleared := func() bool {
-		x.mu.Lock()
-		defer x.mu.Unlock()
-		return x.epoch != epoch
-	}
-
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	now := x.Now()
-	if e.token != nil && now.Add(refreshBefore).Before(e.expiry) {
-		if cleared() {
-			return nil, ErrCleared
-		}
-		return bytes.Clone(e.token), nil
-	}
-	if e.failure != nil && now.Sub(e.failed) < retryAfter {
-		return nil, e.failure
-	}
-	token, life, err := x.exchange(ctx, root, now)
-	if err != nil {
-		// A request whose client left does not hold back the next one.
-		if ctx.Err() == nil {
-			e.failed, e.failure = now, err
-		}
-		return nil, err
-	}
-	// Clear ran while the exchange was out: its entry is gone, and this
-	// token is not kept.
-	if cleared() {
-		clear(token)
-		return nil, ErrCleared
-	}
-	clear(e.token)
-	e.token, e.expiry, e.failure = token, now.Add(life), nil
-	return bytes.Clone(token), nil
+	return x.sf.GetWithClock(ctx, key, x.Now, func(ctx context.Context, now time.Time) ([]byte, time.Duration, error) {
+		return x.exchange(ctx, root, now)
+	})
 }
 
 // Clear zeroes and drops every held token. The proxy process calls it when the
@@ -133,30 +79,7 @@ func (x *Exchanger) Token(ctx context.Context, key string, root Root) ([]byte, e
 // vault key. It never waits for an exchange in flight: an entry such an
 // exchange holds is zeroed once the exchange returns, and the exchange's
 // token is dropped (ErrCleared).
-func (x *Exchanger) Clear() {
-	x.mu.Lock()
-	entries := x.entries
-	x.entries = nil
-	x.epoch++
-	x.mu.Unlock()
-	for _, e := range entries {
-		if e.mu.TryLock() {
-			e.zero()
-			e.mu.Unlock()
-			continue
-		}
-		go func() {
-			e.mu.Lock()
-			defer e.mu.Unlock()
-			e.zero()
-		}()
-	}
-}
-
-func (e *entry) zero() {
-	clear(e.token)
-	e.token, e.expiry = nil, time.Time{}
-}
+func (x *Exchanger) Clear() { x.sf.Clear() }
 
 func (x *Exchanger) exchange(ctx context.Context, root Root, now time.Time) ([]byte, time.Duration, error) {
 	form := url.Values{}

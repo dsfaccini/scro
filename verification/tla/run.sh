@@ -122,4 +122,14 @@ cp "$(dirname "$0")"/*.tla "$work_dir"
     for predicate in NoRetryReboundConsume NoMutatedArgsRefusal NoSchemaDriftDowngrade NoStaleRestartPreserved NoTrimmedMutationRefusal; do
         witness McpApprovalBind 'Fault = "none"' "$predicate"
     done
+
+    check McpOAuthRefresh McpOAuthRefreshGuarded 'Fault = "none"' 0 'Model checking completed. No error has been found.' \
+        ZeroPlaintextWhenLocked StampAADIsolation SingleflightPersistBeforeAttach
+    witness McpOAuthRefresh 'Fault = "noEpochCheck"' ZeroPlaintextWhenLocked
+    witness McpOAuthRefresh 'Fault = "noStampAAD"' StampAADIsolation
+    witness McpOAuthRefresh 'Fault = "noSingleflight"' SingleflightPersistBeforeAttach
+    witness McpOAuthRefresh 'Fault = "useBeforeFsync"' SingleflightPersistBeforeAttach
+    for predicate in NoSuccessfulAttach NoAbortAfterLock NoAbortAfterReplace NoUnlockRecovery; do
+        witness McpOAuthRefresh 'Fault = "none"' "$predicate"
+    done
 )

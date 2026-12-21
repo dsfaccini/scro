@@ -90,6 +90,17 @@ removing selected safeguards produces an invariant violation.
   `ignoreTrimmedSha`) exiting 12 and witnesses confirming reachability.
   Paired with the deterministic schedule replay tests in
   [gate.test.ts](../gate/apps/web/src/server/mcp/gate.test.ts).
+- `McpOAuthRefresh.tla` checks MCP OAuth 2.1 singleflight refresh, lock/close
+  epoch checks, `credStamp` AAD isolation across `credential.replace`, and
+  atomic persist-before-attach ordering for `oauth_sessions.json` against a
+  single-use rotating upstream refresh token and two concurrent requests.
+  It proves `ZeroPlaintextWhenLocked`, `StampAADIsolation`, and
+  `SingleflightPersistBeforeAttach`, with weakened-fault configs
+  (`noEpochCheck`, `noStampAAD`, `noSingleflight`, `useBeforeFsync`) exiting
+  12 and witnesses confirming reachability of normal attach, abort after lock,
+  abort after replace, and unlock recovery. Paired with the deterministic
+  schedule replay tests in
+  [exchange_test.go](../proxy/internal/oauthcache/exchange_test.go).
 
 For a lost reply after consumption, the gate tests cover concurrent
 consumption and the proxy's `TestGateFailuresFailClosed` covers a truncated

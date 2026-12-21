@@ -27,6 +27,7 @@ import type { FakeGoogle } from "./fake-google"
 import type { FakeGitHub } from "./fake-github/server"
 import type { FakeHetzner } from "./fake-hetzner"
 import type { FakeMcp } from "./fake-mcp"
+import type { FakeMcpOAuth } from "./fake-mcp-oauth"
 import type { FakeKeyApis } from "./fake-key-apis"
 import type { FakeRailway } from "./fake-railway"
 import { owner } from "./fake-github/world"
@@ -98,6 +99,8 @@ export interface StackOptions {
   readonly hetzner?: boolean
   /** Also starts the fake MCP server (`fake-mcp.ts`) and maps `mcp.e2e.test` to it. */
   readonly mcp?: boolean
+  /** Also starts the fake OAuth 2.1 AS + MCP server (`fake-mcp-oauth.ts`). */
+  readonly mcpOAuth?: boolean
 }
 
 const Hex64 = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))
@@ -192,6 +195,8 @@ export class Stack {
     readonly fakeHetzner: FakeHetzner | undefined,
     /** The fake MCP server, with `mcp`. */
     readonly fakeMcp: FakeMcp | undefined,
+    /** The fake OAuth 2.1 AS + MCP server, with `mcpOAuth`. */
+    readonly fakeMcpOAuth: FakeMcpOAuth | undefined,
     private readonly topology: RunningTopology,
     readonly waitForStagedWitnessReady: () => Promise<void>,
   ) {}
@@ -220,6 +225,7 @@ export class Stack {
         ...(options.fly === undefined ? {} : { fly: options.fly }),
         ...(options.hetzner === undefined ? {} : { hetzner: options.hetzner }),
         ...(options.mcp === undefined ? {} : { mcp: options.mcp }),
+        ...(options.mcpOAuth === undefined ? {} : { mcpOAuth: options.mcpOAuth }),
       })
       const upstream = topology.fakes.github
       if (upstream === undefined) throw new Error("topology did not start FakeGitHub")
@@ -272,6 +278,7 @@ export class Stack {
         topology.fakes.fly,
         topology.fakes.hetzner,
         topology.fakes.mcp,
+        topology.fakes.mcpOAuth,
         topology,
         ready,
       )

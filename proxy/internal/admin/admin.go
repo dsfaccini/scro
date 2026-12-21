@@ -189,6 +189,13 @@ type Options struct {
 	// OnJWTTrustChanged is called after a jwt_trust is added, updated, or
 	// removed so the proxy ends live ephemeral tokens minted under it.
 	OnJWTTrustChanged func(trustID string)
+	// OnMCPOAuthStored is called after credential.add commits an mcp_oauth
+	// offer so the proxy seals pending RAM tokens into oauth_sessions.json
+	// and returns the validated harness callback redirect URL.
+	OnMCPOAuthStored func(offerID []byte, credID, credStamp string) (string, error)
+	// OnMCPOAuthEvict is called after credential.delete or credential.replace
+	// commits so any cached OAuth session for credID is purged from memory and disk.
+	OnMCPOAuthEvict func(credID string)
 	// Blocks keeps the blocks (docs/ARCHITECTURE.md, "Blocks"); nil answers
 	// the block routes 404.
 	Blocks Blocks

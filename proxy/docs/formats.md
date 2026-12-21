@@ -998,3 +998,19 @@ In `enforced` mode, `__Host-scro-read` uses the v3 format
 (`scro/v3/read-cookie`) paired with `X-Scro-Device-Proof` (`ES384` for browser
 installations, `ES256` for native iOS installations). Canonical wire vectors
 live in `proxy/docs/testdata/r21-known-device-v1.json`.
+
+## MCP OAuth session cache (`oauth_sessions.json`)
+
+For a `mcp_oauth` credential (`C-mcp-oauth-custody`), `state.json` stores the
+MAC-covered `mcp_oauth` binding (`resource_origin`, `token_endpoint`,
+`client_id`, optional `scopes`), and `Ciphertext` seals the immutable
+enrollment root (`client_secret`, `initial_refresh_token_sha256`,
+`enrolled_at`) so `Credential.Stamp()` stays constant across refreshes.
+
+Mutable `{access_token, refresh_token, expires_at, rotation_seq}` values live
+in `oauth_sessions.json` (mode `0600`) in the proxy data directory, mapped by
+credential id and encrypted with
+`AES-256-GCM(HKDF-SHA256(vault_key, "scro/v1/mcp-oauth-session"), aad = cred.ID ‖ 0x00 ‖ cred.Stamp())`.
+Each entry is written atomically (`tmp` + `fsync` + `rename`) before returning
+any refreshed access token to a caller. All in-memory buffers are zeroed on
+`Vault.OnClose`.

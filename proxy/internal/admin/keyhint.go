@@ -54,6 +54,8 @@ func localHint(inject []store.Injection, secret []byte) store.KeyHint {
 			return store.KeyHint{ProviderID: root.ClientEmail}
 		}
 		return store.KeyHint{}
+	case has(store.SchemeMCPOAuth):
+		return store.KeyHint{}
 	case len(secret) < hintMinSecret:
 		return store.KeyHint{}
 	}

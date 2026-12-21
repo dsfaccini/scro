@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"slices"
 	"time"
@@ -80,13 +81,15 @@ type credentialAddAction struct {
 	// Offer is the credential offer whose sealed secret this stores; absent
 	// when the vault page sealed it and the request carries it.
 	Offer webauthn.Base64URL `json:"offer,omitempty"`
+	// MCPOAuth binds a SchemeMCPOAuth credential to its immutable enrollment target.
+	MCPOAuth *store.MCPOAuth `json:"mcp_oauth,omitempty"`
 }
 
 // fields are the action's members a credential.put of a new credential
 // shares, so they are checked by the same rules.
 func (a *credentialAddAction) fields() credentialFields {
 	return credentialFields{ID: a.ID, CiphertextSHA256: a.SealedSHA256, Allow: a.Allow, Ask: a.Ask, Deny: a.Deny, Inject: a.Inject,
-		Gate: a.Gate, Group: a.Group, Env: a.Env, Placeholder: a.Placeholder, Folder: a.Folder}
+		Gate: a.Gate, Group: a.Group, Env: a.Env, Placeholder: a.Placeholder, Folder: a.Folder, MCPOAuth: a.MCPOAuth}
 }
 
 func (a *credentialAddAction) check(limits) error {
@@ -347,6 +350,15 @@ func (h *Handler) checkAdd(st store.State, a *credentialAddAction) (keybox.Offer
 			return keybox.Offer{}, badRequest(outsideOffer(o))
 		}
 	}
+	if o.MCPOAuth != nil {
+		if a.MCPOAuth == nil ||
+			a.MCPOAuth.ResourceOrigin != o.MCPOAuth.ResourceOrigin ||
+			a.MCPOAuth.TokenEndpoint != o.MCPOAuth.TokenEndpoint ||
+			a.MCPOAuth.ClientID != o.MCPOAuth.ClientID ||
+			!slices.Equal(a.MCPOAuth.Scopes, o.MCPOAuth.Scopes) {
+			return keybox.Offer{}, badRequest("mcp_oauth binding must match the credential offer")
+		}
+	}
 	return o, nil
 }
 
@@ -359,8 +371,9 @@ func outsideOffer(o keybox.Offer) string {
 }
 
 type addResponse struct {
-	ID     string         `json:"id"`
-	Tokens []addedToToken `json:"tokens"`
+	ID          string         `json:"id"`
+	Tokens      []addedToToken `json:"tokens"`
+	RedirectURL string         `json:"redirect_url,omitempty"`
 }
 
 type addedToToken struct {
@@ -459,6 +472,14 @@ func (h *Handler) credentialAdd(a parsedAction, body *credentialAddAction, req *
 	if len(body.Offer) > 0 {
 		if err := h.o.Keys.Store(body.Offer, keybox.StoredResult{CredentialID: cred.ID, Agents: agents, Env: cred.Env}); err != nil {
 			h.o.Logger.Warn("credential stored, but its offer closed before the store; scro key add reads no result", "err", err)
+		}
+		if offer.MCPOAuth != nil && h.o.OnMCPOAuthStored != nil {
+			redirectURL, err := h.o.OnMCPOAuthStored(body.Offer, cred.ID, cred.Stamp())
+			if err != nil {
+				h.o.Logger.Warn("mcp_oauth credential stored, but oauth session seed failed", "err", err)
+			} else {
+				resp.RedirectURL = redirectURL
+			}
 		}
 	}
 	return resp, nil
@@ -598,6 +619,9 @@ func (h *Handler) credentialReplace(a parsedAction, body *credentialReplaceActio
 			h.o.Logger.Warn("credential replaced, but its offer closed before the store; scro key replace reads no result", "err", err)
 		}
 	}
+	if stored.MCPOAuth != nil && h.o.OnMCPOAuthEvict != nil {
+		h.o.OnMCPOAuthEvict(cred.ID)
+	}
 	return resp, nil
 }
 
@@ -633,35 +657,42 @@ type credentialOfferView struct {
 	// Hosts, Deny and Inject are a Custom offer's; [] for a preset's. Env
 	// is a Custom offer's names, or a preset offer's own; [] for the
 	// preset's.
-	Hosts        []string            `json:"hosts"`
-	Deny         []allowlist.Rule    `json:"deny"`
-	Inject       []store.Injection   `json:"inject"`
-	Env          []string            `json:"env"`
-	GoogleRoot   *keybox.GoogleRoot  `json:"google_root"`
-	Replaces     string              `json:"replaces,omitempty"`
-	AgentID      string              `json:"agent_id"`
-	TokenID      string              `json:"token_id"`
-	TokenLabel   string              `json:"token_label"`
-	AgentAddr    string              `json:"agent_addr"`
-	SentAt       time.Time           `json:"sent_at"`
-	ExpiresAt    time.Time           `json:"expires_at"`
-	SealedSHA256 string              `json:"sealed_sha256"`
-	Length       int                 `json:"length"`
-	Answers      *webauthn.Base64URL `json:"answers"`
-	CredentialID string              `json:"credential_id"`
+	Hosts        []string              `json:"hosts"`
+	Deny         []allowlist.Rule      `json:"deny"`
+	Inject       []store.Injection     `json:"inject"`
+	Env          []string              `json:"env"`
+	GoogleRoot   *keybox.GoogleRoot    `json:"google_root"`
+	MCPOAuth     *keybox.MCPOAuthOffer `json:"mcp_oauth,omitempty"`
+	Replaces     string                `json:"replaces,omitempty"`
+	AgentID      string                `json:"agent_id"`
+	TokenID      string                `json:"token_id"`
+	TokenLabel   string                `json:"token_label"`
+	AgentAddr    string                `json:"agent_addr"`
+	SentAt       time.Time             `json:"sent_at"`
+	ExpiresAt    time.Time             `json:"expires_at"`
+	SealedSHA256 string                `json:"sealed_sha256"`
+	Length       int                   `json:"length"`
+	Answers      *webauthn.Base64URL   `json:"answers"`
+	CredentialID string                `json:"credential_id"`
 }
 
 func viewCredentialOffer(o keybox.Offer) credentialOfferView {
 	title := o.Preset
 	if p, ok := presets.Named(o.Preset); ok {
 		title = p.Title
+	} else if o.MCPOAuth != nil && len(o.Hosts) > 0 {
+		if h, port, err := net.SplitHostPort(o.Hosts[0]); err == nil && port == "443" {
+			title = h
+		} else {
+			title = o.Hosts[0]
+		}
 	} else if (o.Preset == presets.Custom || o.Preset == mcp.Gate) && len(o.Hosts) > 0 {
 		title = o.Hosts[0]
 	}
 	v := credentialOfferView{
 		OfferID: o.ID, State: o.State.String(), Preset: o.Preset, Title: title, Label: o.Label, Folder: o.Folder,
 		For: nonNilStrings(o.For), Regions: nonNilStrings(o.Regions), Allow: nonNilRules(o.Allow), DropDeny: nonNilRules(o.DropDeny),
-		Hosts: nonNilStrings(o.Hosts), Deny: nonNilRules(o.Deny), Inject: nonNilInjections(o.Inject), Env: nonNilStrings(o.Env), GoogleRoot: o.GoogleRoot, Replaces: o.Replaces,
+		Hosts: nonNilStrings(o.Hosts), Deny: nonNilRules(o.Deny), Inject: nonNilInjections(o.Inject), Env: nonNilStrings(o.Env), GoogleRoot: o.GoogleRoot, MCPOAuth: o.MCPOAuth, Replaces: o.Replaces,
 		AgentID: o.Sender.AgentID, TokenID: o.Sender.TokenID, TokenLabel: o.Sender.TokenLabel, AgentAddr: o.Sender.AgentAddr,
 		SentAt: o.SentAt, ExpiresAt: o.ExpiresAt, SealedSHA256: hex.EncodeToString(o.SealedSHA256[:]),
 		Length: max(len(o.Ciphertext)-16, 0),

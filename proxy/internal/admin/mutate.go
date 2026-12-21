@@ -1161,9 +1161,11 @@ func (h *Handler) credentialDelete(a parsedAction, body *credentialDeleteAction,
 		return err
 	}
 	st := h.o.Store.Snapshot()
-	if !slices.ContainsFunc(st.Credentials, func(c store.Credential) bool { return c.ID == body.ID }) {
+	idx := slices.IndexFunc(st.Credentials, func(c store.Credential) bool { return c.ID == body.ID })
+	if idx < 0 {
 		return &apiError{http.StatusNotFound, "not_found", "no credential with this id"}
 	}
+	deleted := st.Credentials[idx]
 	var toks []store.Token
 	for _, tok := range st.Tokens {
 		if !slices.Contains(tok.Credentials, body.ID) {
@@ -1209,6 +1211,9 @@ func (h *Handler) credentialDelete(a parsedAction, body *credentialDeleteAction,
 		for _, jt := range trusts {
 			h.o.OnJWTTrustChanged(jt.ID)
 		}
+	}
+	if err == nil && deleted.MCPOAuth != nil && h.o.OnMCPOAuthEvict != nil {
+		h.o.OnMCPOAuthEvict(body.ID)
 	}
 	return err
 }

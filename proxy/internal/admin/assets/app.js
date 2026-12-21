@@ -872,6 +872,7 @@ const FIELD_LABELS = {
   instance_id: "Run",
   intake_id: "Intake",
   label: "Label",
+  mcp_oauth: "OAuth 2.1 binding",
   name: "Passkey name",
   offer: "Passkey offer",
   placeholder: "Placeholder",
@@ -2599,7 +2600,7 @@ async function addCredential(form, { id, label, secret, rules, gate, group, env,
 
 // addAction is a credential.add: members with no value are left out, as the
 // proxy process's canonical form leaves them (docs/formats.md).
-function addAction({ id, sealed_sha256, allow, ask, deny, inject, gate, group, env, placeholder, folder, label, tokens: ids = [], offer }) {
+function addAction({ id, sealed_sha256, allow, ask, deny, inject, gate, group, env, placeholder, folder, label, tokens: ids = [], offer, mcp_oauth }) {
   const action = { kind: "credential.add", id, sealed_sha256, allow, deny, inject, gate, group, env };
   if (ask && ask.length) action.ask = ask;
   if (placeholder) action.placeholder = placeholder;
@@ -2607,6 +2608,7 @@ function addAction({ id, sealed_sha256, allow, ask, deny, inject, gate, group, e
   if (label) action.label = label;
   if (ids.length) action.tokens = [...new Set(ids)].sort();
   if (offer) action.offer = offer;
+  if (mcp_oauth) action.mcp_oauth = mcp_oauth;
   return action;
 }
 
@@ -2663,8 +2665,19 @@ function storeLabel(ids) {
   return `Store for ${names.join(" and ")} with passkey`;
 }
 
+// originHostname extracts the host portion from an origin URL without default :443 port noise.
+function originHostname(raw) {
+  return String(raw || "").replace(/^https?:\/\//i, "").replace(/[/?#].*$/, "").replace(/:443$/, "");
+}
+
 // addIntro is the one line of what a credential.add does.
 function addIntro(action) {
+  if (action.mcp_oauth) {
+    const host = originHostname(action.mcp_oauth.resource_origin)
+      || [...new Set(action.allow.map((r) => r.host.replace(/:443$/, "")))].join(", ") || "no host";
+    const names = agentNames(action.tokens || []);
+    return `Stores this OAuth 2.1 credential for ${names.length ? names.join(", ") : host}. You sign the sealed secret's hash.`;
+  }
   const hosts = [...new Set(action.allow.map((r) => r.host))];
   const names = agentNames(action.tokens || []);
   const reach = names.length ? `lets ${names.join(", ")} use it` : "no machine uses it yet";
@@ -8277,7 +8290,11 @@ async function readKey(flow) {
   }
   if (!live()) return;
   if (!presetCache) await loadPresets();
-  const p = o && o.preset === CUSTOM_PRESET ? customPreset(o) : (presetCache || []).find((x) => x.name === (o ? o.preset : k.request.preset));
+  const p = o && o.preset === CUSTOM_PRESET
+    ? customPreset(o)
+    : o && o.preset === "mcp" && o.mcp_oauth
+      ? mcpOAuthPreset(o)
+      : (presetCache || []).find((x) => x.name === (o ? o.preset : k.request.preset));
   if (!p) return sendKey("gone");
   k.preset = p;
   if (o && o.replaces) {
@@ -8314,13 +8331,15 @@ const CUSTOM_PRESET = "custom";
 // the rules are a preset's, so keyRules takes the offer's alone.
 const customPreset = (o) => ({ name: CUSTOM_PRESET, title: o.title, allow: [], deny: [], inject: [], env: o.env, gate: "" });
 
+const mcpOAuthPreset = (o) => ({ name: "mcp", title: o.title, allow: o.allow || [], deny: o.deny || [], inject: o.inject || [], env: o.env || [], gate: "mcp" });
+
 // keyRules are the offer's preset's rules, its host templates filled with
 // the offer's regions, plus the allow rules the offer adds and less the deny
 // rules it drops: what the person sees in red before the tap. A Custom
 // offer's rules are its own.
 function keyRules(k) {
   const p = k.preset;
-  if (p.name === CUSTOM_PRESET) return { allow: k.offer.allow, deny: k.offer.deny, inject: k.offer.inject };
+  if (p.name === CUSTOM_PRESET || (k.offer && k.offer.mcp_oauth)) return { allow: k.offer.allow, deny: k.offer.deny, inject: k.offer.inject };
   const base = hasTemplates(p) ? fillPreset(p, { [offerParam(p)]: k.offer.regions }) : { allow: p.allow, deny: p.deny, inject: p.inject };
   const key = (r) => v.canonicalize(r);
   const dropped = new Set(k.offer.drop_deny.map(key));
@@ -8346,15 +8365,24 @@ function keyAction(k) {
   }
   const rules = keyRules(k);
   const gate = k.preset.gate || "";
+  const mo = k.offer && k.offer.mcp_oauth ? {
+    resource_origin: k.offer.mcp_oauth.resource_origin,
+    token_endpoint: k.offer.mcp_oauth.token_endpoint,
+    client_id: k.offer.mcp_oauth.client_id,
+    ...((k.offer.mcp_oauth.scopes || []).length ? { scopes: k.offer.mcp_oauth.scopes } : {}),
+  } : undefined;
   return addAction({
     id: k.id, sealed_sha256: k.offer.sealed_sha256, ...rules, gate, group: credentialGroup(gate, null), env: keyEnv(k),
     placeholder: proposePlaceholder(rules, k.id), folder: k.folder, label: k.label, tokens: [...k.picked], offer: k.offer.sealed ? null : k.offer.offer_id,
+    mcp_oauth: mo,
   });
 }
 
 // widenings are the offer's rule changes against its preset, each a row in
 // red; for a Custom offer, every host, rule, injection and placeholder name.
+// MCP OAuth offers carry their own fixed host and scheme shown in offer facts.
 function widenings(o) {
+  if (o.mcp_oauth) return [];
   const red = (items, text) => h("ul", { class: "plain danger" }, items.map((x) => h("li", null, text(x))));
   if (o.preset === CUSTOM_PRESET) {
     return [
@@ -8501,8 +8529,8 @@ async function renderKeyFold(k) {
 async function runKeyCheck(k) {
   const box = $("key-check");
   if (!box) return;
-  if (k.preset.name === CUSTOM_PRESET) {
-    fill(box, h("p", { class: "hint" }, "Not checked."));
+  if (k.preset.name === CUSTOM_PRESET || (k.offer && k.offer.mcp_oauth)) {
+    fill(box, h("p", { class: "hint" }, k.offer && k.offer.mcp_oauth ? "Exchanged with the upstream OAuth server." : "Not checked."));
     return;
   }
   fill(box, h("p", { class: "hint" }, `Checking key against ${k.offer.title}…`));
@@ -8532,6 +8560,33 @@ const googleOfferFacts = (o) => [
   ["Vertex AI locations", ["global", ...o.regions].join(", ")],
 ];
 
+// mcpOAuthHost extracts the resource hostname without default :443 port noise.
+function mcpOAuthHost(o) {
+  if (o.mcp_oauth && o.mcp_oauth.resource_origin) return originHostname(o.mcp_oauth.resource_origin);
+  return String(o.title || (o.hosts && o.hosts[0]) || "").replace(/:443$/, "");
+}
+
+// mcpOAuthOfferFacts displays the immutable OAuth 2.1 binding shown on the
+// vault store screen before the passkey tap.
+const mcpOAuthOfferFacts = (o) => {
+  const m = o.mcp_oauth;
+  if (!m) return [];
+  return [
+    ["Resource origin", mono(m.resource_origin)],
+    ["Token endpoint", mono(m.token_endpoint)],
+    ["Scopes", (m.scopes || []).length ? mono(m.scopes.join(" ")) : "Default"],
+  ];
+};
+
+const OAUTH_LOOPBACK_RETURN = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?(?:\/[^#\s]*)?$/;
+const OAUTH_HOSTED_RETURN = new RegExp(`^https:${"//"}antigravity\\.google\\/oauth-callback(?:\\?[^#\\s]*)?$`);
+
+function safeOAuthReturnHref(raw) {
+  if (typeof raw !== "string" || !raw) return null;
+  if (OAUTH_LOOPBACK_RETURN.test(raw) || OAUTH_HOSTED_RETURN.test(raw)) return raw;
+  return null;
+}
+
 function renderKeyReady(k) {
   const o = k.offer;
   if (k.replaces) {
@@ -8560,7 +8615,9 @@ function renderKeyReady(k) {
     runKeyCheck(k).catch(showError);
     return;
   }
-  $("key-dialog-title").textContent = `Store ${v.withArticle(o.title)} key`;
+  $("key-dialog-title").textContent = o.mcp_oauth
+    ? `Store ${mcpOAuthHost(o)} OAuth`
+    : `Store ${v.withArticle(o.title)} key`;
   const wide = widenings(o);
   const knownAgents = [...new Set(tokens.map((t) => t.agent_id))].sort();
   const missing = setCredentialsOn() && knownAgents.length
@@ -8631,11 +8688,18 @@ function renderKeyReady(k) {
     : null;
   const store = h("button", { type: "button", id: "key-store", disabled: true, onclick: run(() => storeKey(k)) }, storeLabel([...k.picked]));
   fill($("key-main"),
-    o.sealed ? h("p", null, `Pasted on this page, ${o.length} characters.`) : [
-      h("p", null, `From ${senderName(o)} at ${clock(o.sent_at)}, ${o.length} characters.`),
-      h("p", null, "Code ", h("span", { class: "offer-code mono", translate: "no", id: "key-code" }, o.code), ". Store it only if your terminal shows the same.")],
+    o.sealed ? h("p", null, `Pasted on this page, ${o.length} characters.`)
+      : o.mcp_oauth ? h("p", null, `From ${senderName(o)} at ${clock(o.sent_at)}.`) : [
+        h("p", null, `From ${senderName(o)} at ${clock(o.sent_at)}, ${o.length} characters.`),
+        h("p", null, "Code ", h("span", { class: "offer-code mono", translate: "no", id: "key-code" }, o.code), ". Store it only if your terminal shows the same.")],
     h("div", { id: "key-check", role: "status" }),
     googleRootPreset(k.preset) ? factList(googleOfferFacts(o)) : null,
+    o.mcp_oauth && o.mcp_oauth.cross_site_token_endpoint
+      ? h("p", { class: "banner warn", id: "key-oauth-cross-site", role: "alert" },
+          h("strong", null, "Cross-site token endpoint. "),
+          "This MCP server's token endpoint is on a different domain than the resource origin. Confirm you trust it before storing.")
+      : null,
+    o.mcp_oauth ? factList(mcpOAuthOfferFacts(o)) : null,
     o.preset !== CUSTOM_PRESET && (o.env || []).length
       ? factList([["Placeholder names", h("ul", { class: "plain danger", id: "key-env" }, o.env.map((n) => h("li", null, mono(n))))]]) : null,
     warningBlock(actionMintWarnings(presetCache, keyAction(k)), "key-warn"),
@@ -8750,11 +8814,13 @@ const ADD_KEY_VIEWS = {
     }
     const env = keyAction(k).env;
     const next = k.choice === "allow" ? storeChoiceNext(k.preset.gate, id) : null;
+    const oauthReturn = safeOAuthReturnHref(k.res && k.res.redirect_url);
     fill($("key-main"), h("div", { id: "key-done", tabindex: "-1" },
       h("p", null, h("strong", null, `Stored as ${id}.`)),
       h("p", null, k.res.tokens.length ? pickUp(k.res.tokens, env) : "No machine uses it yet."),
       next ? h("p", null, "Default asks stay in force until you sign the policy on scro (one more passkey tap).") : null,
       h("div", { class: "row" },
+        oauthReturn ? h("a", { class: "button", id: "key-oauth-return", href: oauthReturn, rel: "noreferrer" }, "Return to app") : null,
         next,
         k.res.tokens.length ? null : h("button", { type: "button", class: "secondary", onclick: () => {
           closeKeyView({ dismiss: false });
@@ -8762,6 +8828,11 @@ const ADD_KEY_VIEWS = {
         } }, "Let a machine use it"),
         h("button", { type: "button", "data-close": "" }, "Done"))));
     $("key-done").focus();
+    if (oauthReturn && !next && typeof window !== "undefined" && window.location && typeof window.location.assign === "function") {
+      try {
+        window.location.assign(oauthReturn);
+      } catch {}
+    }
   },
   failed: (k) => {
     showKeyBusy(k, true, "");
@@ -12812,6 +12883,7 @@ function providerIdName(c) {
   const hosts = c.inject.map((i) => i.host);
   if (schemes.includes("sigv4")) return "AWS access key";
   if (schemes.includes("google_oauth")) return "Service account";
+  if (schemes.includes("mcp_oauth")) return "OAuth 2.1";
   if (hosts.includes("api.github.com")) return "GitHub login";
   if (hosts.includes("api.cloudflare.com")) return "Cloudflare token id";
   return "Provider id";

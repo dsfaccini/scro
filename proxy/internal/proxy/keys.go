@@ -61,6 +61,7 @@ const (
 	requestsPath      = "/v1/credential-requests"
 	requestResultPath = "/v1/credential-requests/result"
 	releasesPath      = "/v1/credential-releases"
+	enrollIntentPath  = "/v1/mcp/enroll-intent"
 )
 
 type keyRoute struct {
@@ -79,6 +80,7 @@ var keyRoutes = map[string]keyRoute{
 	requestsPath:      {http.MethodPost, 4 << 10},
 	requestResultPath: {http.MethodPost, 1 << 10},
 	releasesPath:      {http.MethodPost, 4 << 10},
+	enrollIntentPath:  {http.MethodPost, 4 << 10},
 }
 
 // isKeyPath reports whether a request-target is a key route, query or not.
@@ -96,7 +98,7 @@ func isProxyRoute(target string) bool {
 
 var (
 	keysQuery      = intakeRefusal{http.StatusBadRequest, "bad_request", "the key routes take no query string; send the ids in the body"}
-	keysMethod     = intakeRefusal{http.StatusMethodNotAllowed, "method_not_allowed", "GET /v1/seal-key, /v1/setup-lines, /v1/token and /v1/agents; POST /v1/credential-offers, /v1/credential-offers/check, /v1/credential-offers/result, /v1/credential-requests, /v1/credential-requests/result and /v1/credential-releases"}
+	keysMethod     = intakeRefusal{http.StatusMethodNotAllowed, "method_not_allowed", "GET /v1/seal-key, /v1/setup-lines, /v1/token and /v1/agents; POST /v1/credential-offers, /v1/credential-offers/check, /v1/credential-offers/result, /v1/credential-requests, /v1/credential-requests/result, /v1/credential-releases and /v1/mcp/enroll-intent"}
 	keysNone       = intakeRefusal{http.StatusNotFound, "not_found", "this proxy process serves no credential offers or requests"}
 	keysBadBody    = intakeRefusal{http.StatusBadRequest, "bad_request", "the body must be strict JSON with exactly this route's members (docs/design/key-onboarding.md §4)"}
 	keysTooLarge   = intakeRefusal{http.StatusRequestEntityTooLarge, "too_large", "the body is over this route's bound; a sealed key is at most 8 KiB"}
@@ -436,6 +438,8 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 		}{nonNil(agents), p.cfg.VaultOrigin})
 	case releasesPath:
 		return p.serveRelease(body, tok, sender, answer, refuse, fail)
+	case enrollIntentPath:
+		return p.serveMCPEnrollIntent(body, tok, answer, refuse)
 	case offersPath:
 		var rep replaceOfferBody
 		if err := intake.DecodeStrict(body, &rep); err == nil {
