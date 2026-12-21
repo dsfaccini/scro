@@ -1,6 +1,13 @@
 import { GrantAudience } from "@scro/core"
 import { Option, Schema } from "effect"
-import { type ApprovalDetail, type ApprovalOptions, type ApprovalSummary, StopAskingReach, type StopAskingReply } from "../lib/approval-api"
+import {
+  type ApprovalDetail,
+  type ApprovalOptions,
+  type ApprovalSummary,
+  StopAskingMachineReach,
+  StopAskingReach,
+  type StopAskingReply,
+} from "../lib/approval-api"
 import { noReads, onReturn, type Reads, type Transition, uiFlow, watchSince } from "./flow"
 
 // The approval page, `/approvals/$id` (docs/design/ui-states.md §4.2). The
@@ -29,16 +36,17 @@ import { noReads, onReturn, type Reads, type Transition, uiFlow, watchSince } fr
 /** The option of the approval question the person picked, with what they chose under it. */
 export type ApprovalPick =
   | { readonly _tag: "Once" }
-  /** A grant: the offer's choice `key`, its minutes, whether the optional exclusion is let through, and optional audience. */
+  /** A grant: the offer's choice `key`, its minutes, optional choosable `uses`, whether the optional exclusion is let through, and optional audience. */
   | {
       readonly _tag: "ForAWhile"
       readonly key: string
       readonly minutes: number
+      readonly uses?: number | undefined
       readonly letThrough: boolean
       readonly audience?: GrantAudience | undefined
       readonly prefix?: string | undefined
     }
-  | { readonly _tag: "StopAsking"; readonly reach: StopAskingReach["reach"] }
+  | { readonly _tag: "StopAsking"; readonly reach: StopAskingReach["reach"]; readonly machine?: StopAskingMachineReach | undefined }
 
 export const pickOnce: ApprovalPick = { _tag: "Once" }
 
@@ -68,31 +76,42 @@ export const pickHolds = (options: ApprovalOptions | null, pick: ApprovalPick): 
     case "ForAWhile": {
       const width = options?.forAWhile?.widths.find((w) => w.key === pick.key && (!pick.letThrough || w.letThrough !== null))
       if (width === undefined || options?.forAWhile == null) return false
-      const maxMinutes = capMinutes(width.durations ?? options.forAWhile.durations)
+      const maxMinutes = width.cap?.minutes ?? capMinutes(width.durations ?? options.forAWhile.durations)
+      const maxUses = width.cap?.uses ?? width.uses ?? options.forAWhile.uses
+      const usesOk = pick.uses === undefined || (Number.isInteger(pick.uses) && pick.uses >= 1 && pick.uses <= maxUses)
       return (
         Number.isInteger(pick.minutes) &&
         pick.minutes >= 1 &&
         pick.minutes <= maxMinutes &&
+        usesOk &&
         (pick.audience !== "group" || options.forAWhile.group !== undefined)
       )
     }
-    case "StopAsking":
-      return options?.stopAsking?.reaches.some((r) => r.reach === pick.reach) === true
+    case "StopAsking": {
+      const reach = options?.stopAsking?.reaches.find((r) => r.reach === pick.reach)
+      if (reach === undefined) return false
+      return pick.machine === undefined || reach.machines === undefined || reach.machines.some((m) => m.reach === pick.machine)
+    }
   }
 }
 
-/** A pick as this tab keeps it for one approval across a load of the page: the option and its minutes, width or reach. */
+/** A pick as this tab keeps it for one approval across a load of the page: the option and its minutes, uses, width or reach. */
 const KeptPick = Schema.Union([
   Schema.Struct({ _tag: Schema.Literal("Once") }),
   Schema.Struct({
     _tag: Schema.Literal("ForAWhile"),
     key: Schema.String,
     minutes: Schema.Int,
+    uses: Schema.optionalKey(Schema.Int),
     letThrough: Schema.Boolean,
     audience: Schema.optionalKey(GrantAudience),
     prefix: Schema.optionalKey(Schema.String),
   }),
-  Schema.Struct({ _tag: Schema.Literal("StopAsking"), reach: StopAskingReach.fields.reach }),
+  Schema.Struct({
+    _tag: Schema.Literal("StopAsking"),
+    reach: StopAskingReach.fields.reach,
+    machine: Schema.optionalKey(StopAskingMachineReach),
+  }),
 ])
 const decodeKeptPick = Schema.decodeUnknownOption(Schema.fromJsonString(KeptPick))
 

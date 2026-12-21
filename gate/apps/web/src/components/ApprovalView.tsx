@@ -1,5 +1,5 @@
 import { formatInstanceScope } from "@scro/core"
-import { actionLabel, type Intent, intentTargetLabel, revealInvisible } from "@scro/core/github"
+import { actionLabel, factNeedsAttention, type Intent, intentTargetLabel, revealInvisible } from "@scro/core/github"
 import { Link } from "@tanstack/react-router"
 import { type ReactNode, useEffect, useRef } from "react"
 import type { ApprovalDetail, ApprovalSummary, AskContext } from "../lib/approval-api"
@@ -25,7 +25,7 @@ import {
   UnshownNotice,
 } from "./IntentView"
 import { QueueItem } from "./QueueItem"
-import { Ago, Badge, Button, Card, ErrorBanner } from "./ui"
+import { Ago, Badge, Button, Card, ErrorBanner, Hint } from "./ui"
 
 /**
  * A pending approval, rendered only from the canonical intent the passkey
@@ -89,6 +89,18 @@ export function ApprovalDeciding({
   const displayHint = detail.displayHint ?? null
   const instanceBlockedUntil = detail.instanceBlockedUntil ?? null
   const words = approvalWords(detail)
+  const isCommitDisclosure = (fact: Intent["facts"][number]) => fact.code && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(fact.value)
+  const visibleFacts = facts.summary.filter((fact) => factNeedsAttention(fact) || isCommitDisclosure(fact) || fact.key.startsWith("variable:"))
+  const calmSummaryFacts = facts.summary.filter((fact) => !factNeedsAttention(fact) && !isCommitDisclosure(fact) && !fact.key.startsWith("variable:"))
+  const subtitleParts = [
+    headline?.targets.repo ?? null,
+    headline?.targets.pr !== undefined ? `PR #${headline.targets.pr}` : null,
+    headline?.targets.branch ?? null,
+    headline?.targets.event !== undefined ? headline.targets.event.replaceAll("_", " ") : null,
+  ].filter((part): part is string => part !== null)
+  const compactSubtitle = subtitleParts.length > 0
+    ? subtitleParts.join(" · ")
+    : (headline === undefined ? revealInvisible(intent.request.url) : intentTargetLabel(headline, intent))
 
   return (
     <div className="approval approval-pending">
@@ -125,11 +137,21 @@ export function ApprovalDeciding({
                 {revealInvisible(words)} <code className="approval-action-id">{headline === undefined ? intent.request.method : actionLabel(headline)}</code>
               </span>
             )}
-            <span className="visually-hidden">: </span>
-            <span className="approval-target">
-              <code>{headline === undefined ? revealInvisible(intent.request.url) : intentTargetLabel(headline, intent)}</code>
-            </span>
           </h1>
+          <div className="approval-subtitle-row">
+            <p className="approval-subtitle">{compactSubtitle}</p>
+            {calmSummaryFacts.length > 0 && (
+              <Hint label="Request metadata">
+                <ul className="hint-list">
+                  {calmSummaryFacts.map((fact) => (
+                    <li key={fact.key}>
+                      <strong>{revealInvisible(facts.label(fact))}:</strong> {revealInvisible(fact.value)}
+                    </li>
+                  ))}
+                </ul>
+              </Hint>
+            )}
+          </div>
           {more > 0 && (
             <p className="muted small">
               And {more} more {more === 1 ? "action" : "actions"}, listed under “What the request does”.
@@ -138,7 +160,7 @@ export function ApprovalDeciding({
           {!detail.waiting && (
             <p className="hold-state">The agent stopped waiting. Approving lets one retry through within 15 minutes.</p>
           )}
-          <IntentFacts facts={facts.summary} label={facts.label} />
+          <IntentFacts facts={visibleFacts} label={facts.label} />
           {link !== undefined && (
             <a className="github-link" href={link.url} target="_blank" rel="noopener noreferrer">
               {link.label}
@@ -173,6 +195,7 @@ export function ApprovalDeciding({
       <aside className="approval-aside stack" aria-label="Decision">
         <ApprovalDecision
           approvalId={detail.id}
+          gate={detail.gate}
           noGrant={detail.noGrant}
           agentId={detail.agentId}
           instanceId={instanceId}

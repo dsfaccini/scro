@@ -279,25 +279,35 @@ describe("approval page components", () => {
           onPick={noop}
         />,
       )
-      const [, group = ""] = /<div class="row chips durations" role="group" aria-label="For">([^]*?)<\/div>/.exec(html) ?? []
-      return { html, chips: [...group.matchAll(/<button[^>]*>([^<]*)<\/button>/g)].map((m) => m[1]), pressed: /aria-pressed="true"[^>]*>([^<]*)</.exec(group)?.[1] }
+      const [, group = ""] = /<div class="time-row" role="group" aria-label="For">([^]*?)<\/div>/.exec(html) ?? []
+      return {
+        html,
+        chips: [...group.matchAll(/<button[^>]*>([^]*?)<\/button>/g)].map((m) =>
+          (m[1] ?? "").replace(/<svg[^]*?<\/svg>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(),
+        ),
+        pressed: [...group.matchAll(/aria-pressed="true"[^>]*>([^]*?)<\/button>/g)].map((m) =>
+          (m[1] ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(),
+        )[0],
+      }
     }
 
-    it("offers 15 min, 1 h, 4 h, 8 h and 24 h under the cap, the cap, and Other, even with one duration", () => {
-      assert.deepStrictEqual(row(60, 60).chips, ["15 min", "1 h", "Other"])
-      assert.deepStrictEqual(row(15, 15).chips, ["15 min", "Other"])
-      assert.deepStrictEqual(row(90, 60).chips, ["15 min", "1 h", "90 min", "Other"])
-      assert.deepStrictEqual(row(1440, 240).chips, ["15 min", "1 h", "4 h", "8 h", "24 h", "Other"])
+    it("prints the cap, locks presets over the cap, and shows Other only when the cap reaches past quick presets", () => {
+      assert.deepStrictEqual(row(60, 60).chips, ["Once", "15 min", "1 h", "4 h", "24 h"])
+      assert.deepStrictEqual(row(15, 15).chips, ["Once", "15 min", "1 h", "4 h", "24 h"])
+      assert.deepStrictEqual(row(90, 60).chips, ["Once", "15 min", "1 h", "90 min", "4 h", "24 h", "Other"])
+      assert.deepStrictEqual(row(1440, 240).chips, ["Once", "15 min", "1 h", "4 h", "24 h", "Other"])
       assert.strictEqual(row(60, 15).pressed, "15 min")
+      assert.include(row(60, 60).html, "limit 1 h")
+      assert.include(row(1440, 240).html, "limit 24 h")
+      assert.notInclude(row(60, 60).html, ">Other</button>")
+      assert.notInclude(row(15, 15).html, ">Other</button>")
     })
 
-    it("turns Other into its field in place for a typed time the chips lack, in minutes under a short cap and hours under a long one", () => {
-      const short = row(60, 37)
-      assert.deepStrictEqual(short.chips, ["15 min", "1 h"])
-      assert.isUndefined(short.pressed)
-      assert.match(short.html, /<label class="btn btn-sm btn-primary other-duration"><input inputMode="decimal" autoComplete="off" size="3" aria-label="For how many minutes, at most 1 h" value="37"\/><span class="other-unit">min<\/span><\/label><\/div>/)
+    it("turns Other into its field in place for a typed time the chips lack, supporting unit strings and clock end times", () => {
       const long = row(1440, 90)
-      assert.match(long.html, /aria-label="For how many hours, at most 24 h" value="1.5"\/><span class="other-unit">h<\/span>/)
+      assert.include(long.chips, "Once")
+      assert.isUndefined(long.pressed)
+      assert.match(long.html, /aria-label="For how many hours \(or HH:MM end time\), at most 24 h"[^>]*value="1.5"\/><span class="other-unit">h<\/span>/)
       assert.notInclude(row(1440, 240).html, "<input inputMode")
     })
 
@@ -332,9 +342,10 @@ describe("approval page components", () => {
         vaultUrl={null}
       />,
     )
+    assert.include(merge, "Once only")
     assert.include(
       merge,
-      "Once only: a pr.merge grant pins this commit, so it could only let this same change through again, which approving once does.",
+      "a pr.merge grant pins this commit, so it could only let this same change through again, which approving once does.",
     )
     const capNone = renderToStaticMarkup(
       <ApprovalDecision approvalId="apr_1" noGrant={null} agentId="laptop" busy={false} onApprove={noop} onDeny={noop} vaultUrl={null} />,
@@ -454,10 +465,11 @@ describe("approval page components", () => {
           onDeny={noop}
           vaultUrl={null}
           options={options}
+          pick={{ _tag: "ForAWhile", key: "exact", minutes: 60, letThrough: false }}
           onPick={noop}
         />,
       )
-    assert.match(decision("jwt:ci:repo:acme/web:push"), /Requests like this, until [^<]*, for all of <code>ci<\/code><\/span>/)
+    assert.match(decision("jwt:ci:repo:acme/web:push"), /for all of <code>ci<\/code>/)
     assert.notInclude(decision(null), "for all of")
   })
 
@@ -845,8 +857,8 @@ describe("another gate's approval (C74)", () => {
     assert.strictEqual(html.split(model.view[0]?.title ?? "").length - 1, 1)
     assert.include(html, "Approval <code>apr_1</code>")
     assert.notInclude(html, "not in the intent")
-    assert.include(html, "<legend>Allow</legend>")
-    assert.include(html, "Requests like this, until ")
+    assert.include(html, '<legend class="visually-hidden">Allow</legend>')
+    assert.include(html, "This tap signs")
     assert.include(html, "Review and approve")
   })
 

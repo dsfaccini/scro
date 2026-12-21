@@ -131,6 +131,7 @@ export function GateApprovalDeciding({
       <aside className="approval-aside stack" aria-label="Decision">
         <ApprovalDecision
           approvalId={detail.id}
+          gate={detail.gate}
           noGrant={detail.noGrant}
           agentId={detail.agentId}
           instanceId={instanceId}

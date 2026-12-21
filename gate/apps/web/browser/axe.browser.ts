@@ -519,30 +519,26 @@ describe("axe on every page", () => {
     await linkTo(/octo\/web/).click()
     const question = page.getByRole("group", { name: "Allow" })
     await question.waitFor()
-    const choices = question.getByRole("radio")
-    assert.strictEqual(await choices.count(), 3)
-    assert.isTrue(await choices.first().isChecked())
     await button("Review and approve").waitFor()
-    await choices.nth(1).check()
+    await question.getByRole("group", { name: "For" }).getByRole("button", { name: "4 h", exact: true }).click()
     await button(/^Review: allow until /).waitFor()
-    await page.getByText(/ End it any time on Now\.$/).waitFor()
-    await page.locator("details.still-asks > summary").click()
-    await audit("approval, until a time, what still asks open")
-    await choices.nth(2).check()
+    await page.getByText(/End it any time on Now\.$/).waitFor()
+    await audit("approval, until a time, Pattern A controls")
+    await question.getByRole("group", { name: "For" }).getByRole("button", { name: "From now on", exact: true }).click()
     await button("Review the policy change").waitFor()
-    await page.getByText(/^Changes your policy: every agent, not only /).first().waitFor()
+    await page.getByText(/Changes your policy: every agent, not only /).first().waitFor()
     await audit("approval, from now on")
-    await choices.first().check()
+    await question.getByRole("group", { name: "For" }).getByRole("button", { name: "Once", exact: true }).click()
     await button("Review and approve").waitFor()
     // owner feedback item 28: Deny covers this request; the standing deny is its own choice.
     const deniedPath = new URL(page.url()).pathname
     await page.locator("details.deny-more > summary").click()
     await button("Deny, and don't ask me again for 1 h").click()
     await page.getByRole("group", { name: "Deny, and don't ask again for 1 h?" }).getByRole("button", { name: "Deny" }).click()
-    // C217: the deny moves on to the agent's next request, which opens on This request only.
+    // C217: the deny moves on to the agent's next request, which opens on Once.
     await page.locator(".decided-line", { hasText: /^Last denied: label\.manage octo\/web/ }).waitFor()
     assert.notStrictEqual(new URL(page.url()).pathname, deniedPath)
-    assert.isTrue(await question.getByRole("radio").first().isChecked())
+    assert.strictEqual(await question.getByRole("group", { name: "For" }).getByRole("button", { name: "Once", exact: true }).getAttribute("aria-pressed"), "true")
     await audit("approval, the next request after a deny")
     await goto(deniedPath)
     await page.getByText(/^Denied\. The agent's next tries are denied without asking for an hour/).waitFor()
@@ -580,8 +576,7 @@ describe("axe on every page", () => {
     // Owner addition 2: a push to a fork's branch offers to stop asking for pushes outside the owners; signing it on
     // the vault page settles the waiting push.
     await linkTo(/ada\/web/).click()
-    const outside = page.getByRole("radio", { name: "Pushes outside your owners, from now on" })
-    await outside.check()
+    await page.getByRole("group", { name: "For" }).getByRole("button", { name: "From now on", exact: true }).click()
     await page.getByText(/^Changes your policy: every agent may push to a repo outside your owners, never forced,/).waitFor()
     assert.strictEqual(await page.getByText(/^List ada/).count(), 0)
     const approvalPath = new URL(page.url()).pathname

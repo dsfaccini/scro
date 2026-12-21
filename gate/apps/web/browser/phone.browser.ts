@@ -58,8 +58,6 @@ const githubApproval = (id: string, intent: Intent): ApprovalDetail => ({
 
 /** Narrow documented phone touch-target waivers; unused waivers fail the run so waivers never go stale. */
 const phoneTouchWaivers: ReadonlyArray<TouchTargetWaiver> = [
-  { selector: ".approval-question .choice", reason: "C292 first-screen Approve budget on /approvals/$id" },
-  { selector: ".option-detail .chips .btn, .option-detail .chips input", reason: "C292 first-screen duration/width/reach chips, and Other's field in its chip, on /approvals/$id" },
   { selector: "p a[href], li a[href]:not(.list-row):not(.card-link), .decided-line a[href]", reason: "WCAG 2.5.8 inline sentence links" },
 ]
 
@@ -161,7 +159,7 @@ describe("phone layout", () => {
     await page.goto(`${origin}/approvals`)
     await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
     const question = page.getByRole("group", { name: "Allow" })
-    await question.getByRole("radio").nth(1).check()
+    await question.getByRole("group", { name: "For" }).getByRole("button", { name: "4 h", exact: true }).click()
     await onFirstScreen(page.getByRole("button", { name: /^Review: allow until / }), "an approval with a grant picked")
     await fitsWidth("an approval with a grant picked")
     await checkTargets("an approval with a grant picked")
@@ -261,7 +259,7 @@ describe("phone layout", () => {
       const warning = await page.locator(".approval-fact-paths.attention").getByText(path, { exact: true }).boundingBox()
       const decision = await approve.boundingBox()
       assert.isBelow((warning?.y ?? Infinity) + (warning?.height ?? 0), decision?.y ?? 0)
-      assert.isTrue(await page.getByText("Push to main: CI at aaaaaaa", { exact: true }).isVisible())
+      assert.isTrue(await page.getByRole("button", { name: "Request metadata" }).isVisible())
       const link = page.getByRole("link", { name: "Changes up to aaaaaaa on GitHub" })
       assert.strictEqual(await link.getAttribute("href"), `https://github.com/${repo}/compare/${base}...${sha}`)
       await fitsWidth("a push with a sensitive workflow path")
@@ -275,34 +273,30 @@ describe("phone layout", () => {
     await page.goto(`${origin}/approvals`)
     await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
     const question = page.getByRole("group", { name: "Allow" })
-    await question.getByRole("radio").nth(1).check()
-    const durations = page.getByRole("group", { name: "For" })
-    assert.deepStrictEqual(await durations.getByRole("button").allInnerTexts(), ["15 min", "1 h", "4 h", "8 h", "24 h", "Other"])
+    const durations = question.getByRole("group", { name: "For" })
+    await durations.getByRole("button", { name: "4 h", exact: true }).click()
+    const chipTexts = (await durations.getByRole("button").allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim())
+    assert.deepStrictEqual(chipTexts, ["Once", "15 min", "1 h", "4 h", "24 h", "Other", "From now on"])
     await durations.getByRole("button", { name: "Other" }).click()
     const field = page.getByLabel(/^For how many hours/)
     assert.isTrue(await field.evaluate((element) => element === document.activeElement))
-    /** Other's field sits in the chips' row, in place of its chip, at 390 px. */
-    const onChipsRow = async (what: string) => {
-      const chip = await durations.getByRole("button", { name: "15 min" }).boundingBox()
-      const pill = await page.locator(".other-duration").boundingBox()
-      assert.approximately(pill?.y ?? -1, chip?.y ?? -100, 2, `${what}: Other's field on the chips' row`)
-    }
     await field.fill("6")
-    await onChipsRow("6 h")
     const approve = page.locator(".decision-buttons .btn-approve")
     const sixHours = await approve.innerText()
+    const sentenceBefore = await page.locator(".live-sentence").innerText()
     await field.fill("30")
     await page.getByText("At most 24 h.").waitFor()
-    await onChipsRow("30 h, over the cap")
     assert.strictEqual(await approve.innerText(), sixHours)
+    assert.strictEqual(await page.locator(".live-sentence").innerText(), sentenceBefore)
     assert.isFalse(await approve.isDisabled())
     await field.fill("23.75")
-    await onChipsRow("23.75 h, five characters")
+    const twentyThreeHours = await approve.innerText()
+    const twentyThreeSentence = await page.locator(".live-sentence").innerText()
     await field.fill("30.25")
     await page.getByText("At most 24 h.").waitFor()
-    await onChipsRow("30.25 h, five characters over the cap")
+    assert.strictEqual(await approve.innerText(), twentyThreeHours)
+    assert.strictEqual(await page.locator(".live-sentence").innerText(), twentyThreeSentence)
     await field.fill("6")
-    await onFirstScreen(approve, "an approval with Other open")
     await fitsWidth("an approval with Other open")
 
     // Back from the vault page without a tap: the page as it was, every control usable, the pick changeable.
@@ -315,27 +309,25 @@ describe("phone layout", () => {
     assert.strictEqual(await field.count(), 0)
     assert.notStrictEqual(await approve.innerText(), sixHours)
 
-    // A reload of the approval's page keeps the pick; an open from the list starts at This request only (approval-options §6.3).
+    // A reload of the approval's page keeps the pick; an open from the list starts at Once (approval-options §6.3).
     await page.reload()
     await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", pressed: true }).waitFor()
-    assert.isTrue(await question.getByRole("radio").nth(1).isChecked())
-    // An open from a notification, which a home-screen app can load in this same tab, starts at This request only too, and drops its mark, so a reload after it keeps the pick.
+    // An open from a notification, which a home-screen app can load in this same tab, starts at Once too, and drops its mark.
     const approvalPath = new URL(page.url()).pathname
     await page.goto(`${origin}${approvalPath}?from=notification`)
     await page.getByRole("button", { name: "Review and approve", exact: true }).waitFor()
     assert.notInclude(page.url(), "from=notification")
-    await question.getByRole("radio").nth(1).check()
-    await page.getByRole("group", { name: "For" }).getByRole("button", { name: "8 h" }).click()
+    await durations.getByRole("button", { name: "4 h", exact: true }).click()
     await page.reload()
-    await page.getByRole("group", { name: "For" }).getByRole("button", { name: "8 h", pressed: true }).waitFor()
-    // Through a sign-in too: the mark rides the return path, and the page after it opens with the normal opening choice, not the 8 h this tab kept.
+    await page.getByRole("group", { name: "For" }).getByRole("button", { name: "4 h", pressed: true }).waitFor()
+    // Through a sign-in too: the mark rides the return path, and the page after it opens with Once.
     await page.context().clearCookies()
     await page.goto(`${origin}${approvalPath}?from=notification`)
     await page.waitForURL((url) => url.pathname === "/login")
     assert.strictEqual(new URL(page.url()).searchParams.get("next"), `${approvalPath}?from=notification`)
     assert.strictEqual(await signIn(page, origin, vault, `${approvalPath}?from=notification`), approvalPath)
     await page.getByRole("button", { name: "Review and approve", exact: true }).waitFor()
-    assert.isTrue(await question.getByRole("radio").first().isChecked())
+    assert.strictEqual(await durations.getByRole("button", { name: "Once", exact: true }).getAttribute("aria-pressed"), "true")
     assert.notInclude(page.url(), "from=notification")
     await page.goto(`${origin}/approvals`)
     await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
@@ -354,22 +346,26 @@ describe("phone layout", () => {
       await page.route(read, async (route) => {
         const response = await route.fetch()
         const source = await response.text()
-        const body = JSON.stringify(JSON.parse(source, (key, value: unknown) => (key === "durations" ? durations : value)))
+        const body = JSON.stringify(JSON.parse(source, (key, value: unknown) => {
+          if (key === "durations") return durations
+          if (key === "cap" && value !== null && typeof value === "object" && "minutes" in value) {
+            return { ...value, minutes: Math.max(...durations) }
+          }
+          return value
+        }))
         diagnostics.record({ event: "fixture reply", durations, status: response.status() })
         await route.fulfill({ response, body })
       })
       await page.goto(`${origin}/approvals`)
       await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
-      await page.getByRole("group", { name: "Allow" }).getByRole("radio").nth(1).check()
+      await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", exact: true }).click()
       await page.getByRole("group", { name: "For" }).getByRole("button", { name: "Other" }).click()
-      await page.getByLabel(/^For how many hours, at most 2 h/).fill("0.5")
+      await page.getByLabel(/^For how many hours/).fill("0.5")
       durations = [60, 15]
       diagnostics.record({ event: "dispatch pageshow", durations })
       await page.evaluate(() => window.dispatchEvent(new Event("pageshow")))
-      const minutes = page.getByLabel(/^For how many minutes, at most 1 h/)
-      await minutes.waitFor()
-      assert.strictEqual(await minutes.inputValue(), "30")
-      assert.strictEqual(await page.locator(".other-unit").innerText(), "min")
+      await page.getByText("limit 1 h", { exact: true }).waitFor()
+      assert.strictEqual(await page.getByRole("group", { name: "For" }).getByRole("button", { name: "Other" }).count(), 0)
       assert.deepStrictEqual(errors, [])
     } catch (error) {
       const root = process.env["SCRO_BROWSER_FAILURE_DIR"]
@@ -398,7 +394,13 @@ describe("phone layout", () => {
       const first = ++reads === 1
       const durations = first ? [60, 15, 120] : [60, 15]
       const response = await route.fetch()
-      const body = JSON.stringify(JSON.parse(await response.text(), (key, value: unknown) => (key === "durations" ? durations : value)))
+      const body = JSON.stringify(JSON.parse(await response.text(), (key, value: unknown) => {
+        if (key === "durations") return durations
+        if (key === "cap" && value !== null && typeof value === "object" && "minutes" in value) {
+          return { ...value, minutes: Math.max(...durations) }
+        }
+        return value
+      }))
       if (first) {
         prepared.resolve()
         await initial.promise
@@ -414,10 +416,10 @@ describe("phone layout", () => {
       await page.evaluate(() => window.dispatchEvent(new Event("pageshow")))
       assert.strictEqual(reads, 1)
       initial.resolve()
-      await page.getByRole("group", { name: "Allow" }).getByRole("radio").nth(1).check()
+      await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", exact: true }).click()
       const durations = page.getByRole("group", { name: "For" })
-      await durations.getByRole("button", { name: "1 h", exact: true }).waitFor()
-      await durations.getByRole("button", { name: "2 h", exact: true }).waitFor({ state: "hidden" })
+      await durations.getByRole("button", { name: /1 h/ }).waitFor()
+      assert.strictEqual(await durations.getByRole("button", { name: "2 h", exact: true }).count(), 0)
       assert.isTrue(await durations.getByRole("button", { name: "15 min", exact: true }).isVisible())
       assert.strictEqual(reads, 2)
     } finally {
@@ -440,7 +442,13 @@ describe("phone layout", () => {
         const offered = durations
         hold = false
         const response = await route.fetch()
-        const body = JSON.stringify(JSON.parse(await response.text(), (key, value: unknown) => (key === "durations" ? offered : value)))
+        const body = JSON.stringify(JSON.parse(await response.text(), (key, value: unknown) => {
+          if (key === "durations") return offered
+          if (key === "cap" && value !== null && typeof value === "object" && "minutes" in value) {
+            return { ...value, minutes: Math.max(...offered) }
+          }
+          return value
+        }))
         if (held) {
           olderPrepared.resolve()
           await older.promise
@@ -451,9 +459,9 @@ describe("phone layout", () => {
         await page.goto(`${origin}/approvals`)
         await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
         await page.locator('[data-flow="approval"][data-event="Read"]').waitFor()
-        await page.getByRole("group", { name: "Allow" }).getByRole("radio").nth(1).check()
+        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", exact: true }).click()
         await page.getByRole("group", { name: "For" }).getByRole("button", { name: "Other" }).click()
-        await page.getByLabel(/^For how many hours, at most 2 h/).fill("0.5")
+        await page.getByLabel(/^For how many hours/).fill("0.5")
 
         hold = true
         await page.evaluate(() => window.dispatchEvent(new Event("pageshow")))
@@ -481,10 +489,8 @@ describe("phone layout", () => {
         }, returnEvent)
         assert.strictEqual(reads, countBeforeReturn)
         older.resolve()
-        const minutes = page.getByLabel(/^For how many minutes, at most 1 h/)
-        await minutes.waitFor()
-        assert.strictEqual(await minutes.inputValue(), "30")
-        assert.strictEqual(await page.locator(".other-unit").innerText(), "min")
+        await page.getByText("limit 1 h", { exact: true }).waitFor()
+        assert.strictEqual(await page.getByRole("group", { name: "For" }).getByRole("button", { name: "Other" }).count(), 0)
         assert.strictEqual(reads, countBeforeReturn + 1)
       } finally {
         older.resolve()
@@ -1092,7 +1098,7 @@ describe("phone layout", () => {
     await page.locator(".decided-line", { hasText: /^Last denied: label\.manage / }).waitFor()
 
     await openLabelAsk("buildbox")
-    await page.getByRole("radio", { name: /from now on/ }).check()
+    await page.getByRole("group", { name: "For" }).getByRole("button", { name: "From now on", exact: true }).click()
     await page.getByRole("button", { name: "Review the policy change" }).click()
     const denies = page.locator(".diff-held")
     await denies.getByText("Held by your denies").waitFor()
@@ -1186,6 +1192,107 @@ describe("phone layout", () => {
     assert.strictEqual(await page.getByText("Loading…").count(), 0)
     await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Policy" }).click()
     assert.strictEqual(await page.getByText("Loading…").count(), 0)
+
+    // Pattern A: workflow.rerun DoF switching, dynamic cap, locked From now on, count stepper, compact tooltip, 390px + 320px reflow.
+    {
+      const repo = "acme/widgets"
+      const url = `https://api.github.com/repos/${repo}/actions/runs/42/rerun`
+      const intent = buildIntent({
+        agentId: "build-runner",
+        request: { method: "POST", url, sentUrl: url, bodyHmac: "0".repeat(64), bodyTruncated: false },
+        decision: evaluate(githubPolicy, {
+          agentId: "build-runner",
+          actions: [
+            {
+              action: "workflow.rerun",
+              targets: { repo, runId: 42, workflow: "ci-review.yml", event: "pull_request_review", ref: "fix-login", pr: 482, tagRun: false },
+              unresolved: [],
+            },
+          ],
+        }),
+        facts: [{ key: `rerun:${repo}:42:checks`, label: "Run status", value: "success", code: false }],
+        agentText: [],
+        credential: { id: "github-main", owner: "acme" },
+      })
+      const base = githubApproval("apr_pattern_a_rerun", intent)
+      const detail: ApprovalDetail = {
+        ...base,
+        options: {
+          once: "This request only",
+          forAWhile: {
+            label: "Requests like this",
+            widths: [
+              { key: "exact", chip: "This workflow on #482", reach: "rerun CI Review started by pull_request_review on #482 of acme/widgets", stillAsks: ["reruns of runs on a tag"], cap: { minutes: 60, uses: 20 }, letThrough: null },
+              { key: "anyWorkflow", chip: "Any workflow on #482", reach: "rerun any workflow on #482 of acme/widgets", stillAsks: ["reruns of runs on a tag"], cap: { minutes: 1440, uses: 20 }, letThrough: null },
+              { key: "anyRef", chip: "This workflow on any branch", reach: "rerun CI Review started by pull_request_review on any branch of acme/widgets", stillAsks: ["reruns of runs on a tag"], cap: { minutes: 60, uses: 20 }, letThrough: null },
+              { key: "wholeRepo", chip: "Any rerun", reach: "rerun any workflow in acme/widgets", stillAsks: ["reruns of runs on a tag"], cap: { minutes: 60, uses: 20 }, letThrough: null },
+            ],
+            durations: [60, 15],
+            uses: 20,
+            usesNoun: "uses",
+            capReason: "Reruns can repeat side-effecting workflows.",
+            rememberedPick: { key: "anyRef", minutes: 60, kind: "workflow.rerun:anyRef", signedAt: Date.now() - 86_400_000 },
+            preselected: null,
+          },
+          stopAsking: {
+            label: "Requests like this, from now on",
+            reaches: [
+              {
+                reach: "repo",
+                chip: "acme/widgets",
+                sentence: "Changes your policy: every agent may rerun CI Review on any branch of acme/widgets until you change it back.",
+                highImpact: true,
+                machines: [
+                  { reach: "thisMachine", chip: "Only build-runner", sentence: "Changes your policy: only build-runner may rerun CI Review on any branch of acme/widgets until you change it back." },
+                  { reach: "everyMachine", chip: "Every machine", sentence: "Changes your policy: every agent may rerun CI Review on any branch of acme/widgets until you change it back." },
+                ],
+              },
+            ],
+          },
+        },
+      }
+      const routePattern = /\/api\/approval\?id=apr_pattern_a_rerun$/
+      await page.route(routePattern, (route) => route.fulfill({ json: detail }))
+      try {
+        await page.goto(`${origin}/approvals/apr_pattern_a_rerun`)
+        await page.getByRole("group", { name: "Workflow" }).waitFor()
+        // Always opens on Once even with a remembered pick.
+        assert.strictEqual(await page.getByRole("group", { name: "For" }).getByRole("button", { name: "Once", exact: true }).getAttribute("aria-pressed"), "true")
+        // Compact 24px visual tooltip trigger with >= 44px phone hit target (::after).
+        const hintMetrics = await page.locator(".hint-button").first().evaluate((el) => {
+          const rect = el.getBoundingClientRect()
+          const after = getComputedStyle(el, "::after")
+          return { w: rect.width, h: rect.height, aw: parseFloat(after.width), ah: parseFloat(after.height) }
+        })
+        assert.isAtMost(hintMetrics.w, 26, "compact tooltip visual width")
+        assert.isAtMost(hintMetrics.h, 26, "compact tooltip visual height")
+        assert.isAtLeast(hintMetrics.aw, 44, "tooltip touch hit width")
+        assert.isAtLeast(hintMetrics.ah, 44, "tooltip touch hit height")
+        // Switch Workflow -> Any workflow updates dynamic cap to 24 h.
+        await page.getByRole("group", { name: "Workflow" }).getByRole("button", { name: /Any workflow/ }).click()
+        await page.getByText("limit 24 h", { exact: true }).waitFor()
+        // From now on is locked on ephemeral PR scope; clicking opens tooltip with quick switch.
+        const lockedPolicy = page.getByRole("group", { name: "For" }).getByRole("button", { name: "From now on" })
+        assert.strictEqual(await lockedPolicy.getAttribute("aria-disabled"), "true")
+        await lockedPolicy.click({ force: true })
+        await page.getByRole("button", { name: "Switch to any branch" }).click()
+        await page.getByText("limit 1 h", { exact: true }).waitFor()
+        // Count stepper updates live signed sentence (20 -> 15 in steps of 5).
+        await page.getByRole("button", { name: "Decrease count" }).click()
+        assert.include(await page.locator(".sentence-kicker").innerText(), "15 USES")
+        // Now From now on is unlocked and enables machine reach toggle.
+        assert.isNull(await lockedPolicy.getAttribute("aria-disabled"))
+        await lockedPolicy.click()
+        await page.getByRole("group", { name: "Which machines" }).waitFor()
+        await fitsWidth("Pattern A workflow.rerun at 390px")
+        await checkTargets("Pattern A workflow.rerun at 390px")
+        await page.setViewportSize({ width: 320, height: 640 })
+        await fitsWidth("Pattern A workflow.rerun at 320px")
+        await page.setViewportSize(phone)
+      } finally {
+        await page.unroute(routePattern)
+      }
+    }
 
     // G20: 320px narrow-viewport reflow smoke on core routes.
     await page.setViewportSize({ width: 320, height: 640 })

@@ -102,13 +102,17 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
     `IntentActions`, agent text, and changes since the last approval;
     `IntentBotText`, the bot texts, which the summary shows above the
     decision),
-    `ApprovalDecision` ("Allow": this request only, until a time with its
-    durations and, behind "Change what still asks", its widths and the one
-    exclusion the person may let through, or from now on; approve, deny, and
-    "Other ways to say no": a note, the standing deny and the
-    vault lock; each deny takes a second tap, `DenyConfirm` below the
-    buttons, while the tapped deny turns into Cancel (C282); one line of
-    context above "Allow" when true, such as a repeat), `AgentBlock`
+    `ApprovalDecision` (Pattern A decision panel: optional remembered-pick bar
+    with Apply/Forget, live `THIS TAP SIGNS` sentence with calm non-semantic
+    entity tints and `Still asks:`, 0–2 color-linked Degrees of Freedom (DoF)
+    switches with locked options explained via tooltip, omnipresent Time row
+    with dynamic limit, custom duration/clock input only past quick presets,
+    conditional animated warm-amber `From now on` with machine reach, choosable
+    count stepper, approve, deny, and "Other ways to say no": a note, the
+    standing deny and the vault lock; each deny takes a second tap,
+    `DenyConfirm` below the buttons, while the tapped deny turns into Cancel
+    (C282); one line of context above "Allow" when true, such as a repeat),
+    `AgentBlock`
     (`BlockMachineLink`, below "Other ways to say no", which opens the machine
     on the vault page, `AgentBlockNotice` with Unblock, `StopEveryAgent`, the
     vault lock line),

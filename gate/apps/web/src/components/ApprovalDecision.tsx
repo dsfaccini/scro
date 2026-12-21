@@ -1,14 +1,19 @@
 import { type GrantWidth, grantTargetsFor, type IntentAction, revealInvisible } from "@scro/core/github"
 import { hetznerNameMatchesPrefix, isValidHetznerPrefix } from "@scro/core/hetzner"
 import { type ReactNode, useEffect, useId, useRef, useState } from "react"
-import { type ApprovalOptions, maxDenyReasonLength } from "../lib/approval-api"
-import { type ApprovalPick, capMinutes } from "../ui-flows/approval"
+import { Ok } from "../lib/api"
+import type { ApprovalOptions, ForAWhileWidth, RememberedPickHint } from "../lib/approval-api"
+import { buildDofSwitches, isPairedDeleteWidth, policyEligibility, widthCapOf } from "../lib/approval-dof"
+import { postJson } from "../lib/client"
 import { alwaysAllowHref, type BotCommand } from "../lib/draft"
+import { chipWords, endsAbout, hasCustomDuration, otherUnit, parseDurationInput, spanWords, timeRowPresets } from "../lib/duration"
 import { grantTargetText } from "../lib/grant-words"
-import { clockTime } from "../lib/time"
+import { type ApprovalPick } from "../ui-flows/approval"
 import { BlockMachineLink, StopEveryAgent } from "./AgentBlock"
 import { Icon } from "./icons"
-import { Button, ErrorBanner, Field } from "./ui"
+import { Button, ErrorBanner, Field, Hint } from "./ui"
+
+export { chipWords, endsAbout, otherUnit }
 
 /**
  * A deny: what to tell the agent, empty for nothing, and whether it stands,
@@ -42,123 +47,14 @@ export function DenyConfirm({ question, busy, onConfirm }: { readonly question: 
   )
 }
 
-/** `1 h`, `4 h`, `30 min`: a duration chip. */
-export const chipWords = (minutes: number): string => (minutes % 60 === 0 ? `${minutes / 60} h` : `${minutes} min`)
-
-/** About when a grant of `minutes` from now ends: `18:40`, with the day when it is not today: `27 Nov, 08:40`. */
-export const endsAbout = (minutes: number, now: number = Date.now()): string => clockTime(now + minutes * 60_000, now)
-
-/** The unit "Other" takes a time in: minutes under a grant cap of 1 h or less, hours above. */
-export const otherUnit = (cap: number): { readonly minutes: number; readonly word: "min" | "h"; readonly name: "minutes" | "hours" } =>
-  cap <= 60 ? { minutes: 1, word: "min", name: "minutes" } : { minutes: 60, word: "h", name: "hours" }
-
-/** A time typed under "Other", in `otherUnit(cap)`: its minutes, nothing yet, or why it is refused, which names the cap. */
+/** A time typed under "Other": its minutes, nothing yet, or why it is refused, which names the cap. */
 export const typedMinutes = (
   text: string,
   cap: number,
+  now: number = Date.now(),
 ): { readonly _tag: "Minutes"; readonly minutes: number } | { readonly _tag: "Empty" } | { readonly _tag: "Refused"; readonly error: string } => {
-  const unit = otherUnit(cap)
-  const trimmed = text.trim().replace(",", ".")
-  if (trimmed === "") return { _tag: "Empty" }
-  const exact = Number(trimmed) * unit.minutes
-  const minutes = Math.round(exact)
-  if (!/^\d*\.?\d*$/.test(trimmed) || Number.isNaN(minutes) || minutes < 1) return { _tag: "Refused", error: `Type a number of ${unit.name}, at most ${chipWords(cap)}.` }
-  // The typed time, not its rounded minutes, is held to the cap, so 24.001 h is over a 24 h cap.
-  return exact > cap ? { _tag: "Refused", error: `At most ${chipWords(cap)}.` } : { _tag: "Minutes", minutes }
-}
-
-/**
- * "For": a chip for each offered duration, then "Other", which turns into a
- * field in its place for a time up to the grant cap. A valid time is the pick
- * at once; one over the cap is refused, and the pick stays the last valid one.
- * A typed time that matches a chip turns into that chip when the field is
- * left. Its caller keys it by the cap, so a read that changes the cap starts
- * the field again from the pick, in the cap's unit.
- */
-function ForDuration({ durations, minutes, onMinutes }: { readonly durations: ReadonlyArray<number>; readonly minutes: number; readonly onMinutes: (minutes: number) => void }) {
-  const cap = capMinutes(durations)
-  const unit = otherUnit(cap)
-  const chips = durations.toSorted((a, b) => a - b)
-  // The text in the field while it is open; `null` while a chip is the pick.
-  const [typed, setTyped] = useState<string | null>(chips.includes(minutes) ? null : String(minutes / unit.minutes))
-  const [error, setError] = useState<string | null>(null)
-  const field = useRef<HTMLInputElement>(null)
-  // A tap on Other moves focus into the field it opens; a page that opens with a typed time does not.
-  const tapped = useRef(false)
-  const errorId = useId()
-  const opened = typed !== null
-  useEffect(() => {
-    if (opened && tapped.current) field.current?.focus()
-    tapped.current = false
-  }, [opened])
-  const close = () => {
-    setTyped(null)
-    setError(null)
-  }
-  return (
-    <>
-      <div className="row chips durations" role="group" aria-label="For">
-        {chips.map((m) => (
-          <Button
-            key={m}
-            size="sm"
-            variant={!opened && m === minutes ? "primary" : "ghost"}
-            aria-pressed={!opened && m === minutes}
-            onClick={() => {
-              close()
-              onMinutes(m)
-            }}
-          >
-            {chipWords(m)}
-          </Button>
-        ))}
-        {typed === null ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            aria-pressed={false}
-            onClick={() => {
-              tapped.current = true
-              setTyped(String(minutes / unit.minutes))
-            }}
-          >
-            Other
-          </Button>
-        ) : (
-          // The Other chip turned into its field, in place: the pill keeps the picked chip's look and carries the focus ring.
-          <label className="btn btn-sm btn-primary other-duration">
-            <input
-              ref={field}
-              inputMode="decimal"
-              autoComplete="off"
-              size={Math.min(5, Math.max(3, typed.length))}
-              aria-label={`For how many ${unit.name}, at most ${chipWords(cap)}`}
-              value={typed}
-              {...(error === null ? {} : { "aria-invalid": true, "aria-describedby": errorId })}
-              onChange={(event) => {
-                const text = event.target.value
-                const read = typedMinutes(text, cap)
-                setTyped(text)
-                setError(read._tag === "Refused" ? read.error : null)
-                if (read._tag === "Minutes") onMinutes(read.minutes)
-              }}
-              onBlur={() => {
-                const read = typedMinutes(typed, cap)
-                if (read._tag === "Empty" || (read._tag === "Minutes" && chips.includes(read.minutes))) close()
-              }}
-            />
-            <span className="other-unit">{unit.word}</span>
-          </label>
-        )}
-      </div>
-      {error !== null && (
-        <p className="field-error" id={errorId} role="alert">
-          <Icon name="alert" />
-          <span>{error}</span>
-        </p>
-      )}
-    </>
-  )
+  const parsed = parseDurationInput(text, cap, { allowClock: true, now })
+  return parsed._tag === "Minutes" ? { _tag: "Minutes", minutes: parsed.minutes } : parsed
 }
 
 /** Approve's label, which follows the pick (approval-options §6.1, in-force-now §3.2). */
@@ -173,275 +69,819 @@ export const approveWords = (pick: ApprovalPick): string => {
   }
 }
 
+/** Short date for the remembered-pick bar: e.g. `26 Nov`. */
+const shortDate = (millis: number): string =>
+  new Date(millis).toLocaleDateString(undefined, { day: "numeric", month: "short" })
+
+const prefixErrorOf = (width: ForAWhileWidth | undefined, prefix: string | undefined): string | null => {
+  if (width?.prefixDefault === undefined || prefix === undefined) return null
+  if (!isValidHetznerPrefix(prefix)) return "Use 3 to 59 lowercase letters, digits or hyphens, ending in -."
+  if (width.serverName !== undefined && !hetznerNameMatchesPrefix(width.serverName, prefix)) {
+    return `Must match the approved server name ${width.serverName}.`
+  }
+  return null
+}
+
+interface LockedNote {
+  readonly id: string
+  readonly text: string
+  readonly actions: ReadonlyArray<{ readonly label: string; readonly run: () => void }>
+}
+
 /**
- * "Allow" (in-force-now §3.2, approval-options §6.1): one sentence at three
- * lengths, "This push only", picked on every open, "Pushes to main, until
- * 18:40" and "Pushes to main, from now on". A pick opens its choices in
- * place: durations, and behind a fold the widths and the one exclusion the
- * person may let through, for a time; where, for from now on. The fold reads
- * "Change what it covers" when it holds widths, else "Change what still
- * asks". Who and what still asks are stated under the pick, not chosen. No
- * wider reach is ever preselected. On an instance's approval the for-a-while
- * choice names the agent id: the grant covers every instance of it.
+ * Pattern A Time presets + optional custom duration/clock field + conditional `From now on`.
+ * - Prints the active width's limit in the header (`limit 1 h ⓘ` or `limit 24 h ⓘ`).
+ * - Shows presets above the cap as dashed/locked (`aria-disabled="true"`), never changing the pick on tap.
+ * - Renders the custom input ONLY when `hasCustomDuration(cap)` (dropped when cap equals the largest quick preset).
+ * - Omits timed duration chips completely when `forAWhile === null` (`tag.push`, `workflow.dispatch`, etc.).
  */
-function ApprovalQuestion({
+function TimePresets({
+  options,
+  pick,
+  activeWidth,
+  widthCap,
+  onPickOnce,
+  onSelectMinutes,
+  onPickPolicy,
+  onLockedNote,
+  onSwitchToWidth,
+  noGrant,
+  busy,
+}: {
+  readonly options: ApprovalOptions
+  readonly pick: ApprovalPick
+  readonly activeWidth: ForAWhileWidth | undefined
+  readonly widthCap: { readonly minutes: number; readonly uses: number } | null
+  readonly onPickOnce: () => void
+  readonly onSelectMinutes: (minutes: number) => void
+  readonly onPickPolicy: () => void
+  readonly onLockedNote: (note: LockedNote | null) => void
+  readonly onSwitchToWidth: (widthKey: string) => void
+  readonly noGrant: string | null
+  readonly busy: boolean
+}) {
+  const { forAWhile } = options
+  const cap = widthCap?.minutes ?? 0
+  const unit = otherUnit(cap || 60)
+  const allowCustom = forAWhile !== null && cap > 0 && hasCustomDuration(cap)
+  const offeredDurations = activeWidth?.durations ?? forAWhile?.durations ?? []
+  const presets = forAWhile !== null && cap > 0 ? timeRowPresets(cap, offeredDurations) : []
+  const currentMinutes = pick._tag === "ForAWhile" ? pick.minutes : null
+  const customActive = allowCustom && currentMinutes !== null && !presets.includes(currentMinutes)
+  const [typed, setTyped] = useState<string | null>(
+    customActive && currentMinutes !== null ? String(currentMinutes / unit.minutes) : null,
+  )
+  const [error, setError] = useState<string | null>(null)
+  const field = useRef<HTMLInputElement>(null)
+  const tapped = useRef(false)
+  const errorId = useId()
+  const opened = typed !== null
+
+  useEffect(() => {
+    if (opened && tapped.current) field.current?.focus()
+    tapped.current = false
+  }, [opened])
+
+  const closeOther = () => {
+    setTyped(null)
+    setError(null)
+  }
+
+  const eligibility = policyEligibility(options, activeWidth?.key ?? null)
+  const capReason = forAWhile?.capReason ?? null
+
+  return (
+    <div className="dof-group">
+      <div className="dof-head">
+        <span className="dof-label">
+          <span className={`dof-swatch ${pick._tag === "StopAsking" ? "dof-swatch-p" : "dof-swatch-t"}`} aria-hidden="true" />
+          Time
+        </span>
+        <span className="dof-cap-meta">
+          {forAWhile !== null && cap > 0 ? (
+            <>
+              <span>limit {spanWords(cap)}</span>
+              {capReason !== null && (
+                <Hint label="About this time limit">{capReason}</Hint>
+              )}
+            </>
+          ) : (
+            <>
+              <span>Once only</span>
+              {noGrant !== null && (
+                <Hint label="Why no timed grant is offered">{noGrant}</Hint>
+              )}
+            </>
+          )}
+        </span>
+      </div>
+
+      <div className="time-row" role="group" aria-label="For">
+        <button
+          type="button"
+          className="time-chip"
+          disabled={busy}
+          aria-pressed={pick._tag === "Once"}
+          onClick={() => {
+            closeOther()
+            onLockedNote(null)
+            onPickOnce()
+          }}
+        >
+          Once
+        </button>
+
+        {presets.map((m) => {
+          const over = m > cap
+          const lab = chipWords(m)
+          if (over) {
+            const note: LockedNote = {
+              id: `preset-${m}`,
+              text: `${lab} exceeds the ${spanWords(cap)} limit.${capReason !== null ? ` ${capReason}` : ""} Current pick unchanged.`,
+              actions: [
+                {
+                  label: `Use ${spanWords(cap)}`,
+                  run: () => {
+                    closeOther()
+                    onLockedNote(null)
+                    onSelectMinutes(cap)
+                  },
+                },
+                ...(eligibility.eligible
+                  ? [
+                      {
+                        label: "Switch to From now on",
+                        run: () => {
+                          closeOther()
+                          onLockedNote(null)
+                          onPickPolicy()
+                        },
+                      },
+                    ]
+                  : []),
+              ],
+            }
+            return (
+              <button
+                key={m}
+                type="button"
+                className="time-chip is-locked"
+                aria-disabled="true"
+                onClick={() => onLockedNote(note)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault()
+                    onLockedNote(note)
+                  }
+                }}
+              >
+                <Icon name="lock" />
+                {lab}
+              </button>
+            )
+          }
+          const active = !opened && pick._tag === "ForAWhile" && pick.minutes === m
+          return (
+            <button
+              key={m}
+              type="button"
+              className="time-chip"
+              disabled={busy}
+              aria-pressed={active}
+              onClick={() => {
+                closeOther()
+                onLockedNote(null)
+                onSelectMinutes(m)
+              }}
+            >
+              {lab}
+            </button>
+          )
+        })}
+
+        {allowCustom && (
+          typed === null ? (
+            <button
+              type="button"
+              className="time-chip"
+              disabled={busy}
+              aria-pressed={false}
+              onClick={() => {
+                onLockedNote(null)
+                tapped.current = true
+                const seed = currentMinutes ?? Math.min(cap, offeredDurations[0] ?? cap)
+                setTyped(String(seed / unit.minutes))
+                if (pick._tag !== "ForAWhile") onSelectMinutes(seed)
+              }}
+            >
+              Other
+            </button>
+          ) : (
+            <label className="other-duration">
+              <input
+                ref={field}
+                inputMode="text"
+                autoComplete="off"
+                size={Math.min(8, Math.max(6, typed.length))}
+                aria-label={`For how many ${unit.name} (or HH:MM end time), at most ${chipWords(cap)}`}
+                placeholder={unit.word}
+                value={typed}
+                {...(error === null ? {} : { "aria-invalid": true, "aria-describedby": errorId })}
+                onChange={(event) => {
+                  const text = event.target.value
+                  setTyped(text)
+                  const parsed = parseDurationInput(text, cap, { allowClock: true })
+                  setError(parsed._tag === "Refused" ? parsed.error : null)
+                  if (parsed._tag === "Minutes") {
+                    onSelectMinutes(parsed.minutes)
+                  }
+                }}
+                onBlur={() => {
+                  const parsed = parseDurationInput(typed, cap, { allowClock: true })
+                  if (parsed._tag === "Empty" || (parsed._tag === "Minutes" && presets.includes(parsed.minutes))) {
+                    closeOther()
+                  }
+                }}
+              />
+              <span className="other-unit">{unit.word}</span>
+            </label>
+          )
+        )}
+
+        {options.stopAsking !== null &&
+          (eligibility.eligible ? (
+            <button
+              type="button"
+              className="time-chip policy-chip"
+              disabled={busy}
+              aria-pressed={pick._tag === "StopAsking"}
+              onClick={() => {
+                closeOther()
+                onLockedNote(null)
+                onPickPolicy()
+              }}
+            >
+              From now on
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="time-chip policy-chip is-locked"
+              aria-disabled="true"
+              onClick={() =>
+                onLockedNote({
+                  id: "policy-locked",
+                  text: eligibility.reason,
+                  actions:
+                    eligibility.switchToKey !== undefined && eligibility.switchLabel !== undefined
+                      ? [
+                          {
+                            label: eligibility.switchLabel,
+                            run: () => {
+                              const key = eligibility.switchToKey
+                              if (key === undefined) return
+                              onLockedNote(null)
+                              onSwitchToWidth(key)
+                            },
+                          },
+                        ]
+                      : [],
+                })
+              }
+            >
+              <Icon name="lock" />
+              From now on
+            </button>
+          ))}
+      </div>
+
+      {error !== null && (
+        <p className="field-error" id={errorId} role="alert">
+          <Icon name="alert" />
+          <span>{error}</span>
+        </p>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Pattern A approval decision panel:
+ * 1. Optional remembered-pick bar (`Last (<date>): ... [Apply] [Forget]`). Never preselected.
+ * 2. Live signed sentence card (`THIS TAP SIGNS`) with calm non-semantic entity highlights + `Still asks:`.
+ * 3. 0–2 color-linked DoF segmented switches (locked widths stay visible, dashed, with tooltip reason).
+ *    Hetzner `namePrefix` shows an editable prefix input and warning-tone paired-delete clause.
+ * 4. Omnipresent Time row with dynamic limit, custom duration only past presets, and animated warm-amber `From now on`.
+ * 5. Choosable Count stepper when a timed grant is active.
+ */
+function PatternAQuestion({
+  gate,
   options,
   pick,
   agentId,
   instanceId,
+  noGrant,
   busy,
   onPick,
 }: {
+  readonly gate: string
   readonly options: ApprovalOptions
   readonly pick: ApprovalPick
   readonly agentId: string
   readonly instanceId: string | null
+  readonly noGrant: string | null
   readonly busy: boolean
   readonly onPick: (pick: ApprovalPick) => void
 }) {
-  const name = useId()
   const { forAWhile, stopAsking } = options
-  const firstWidth = forAWhile?.widths[0]
-  const firstMinutes = firstWidth?.durations?.[0] ?? forAWhile?.durations[0]
-  const width = pick._tag === "ForAWhile" ? forAWhile?.widths.find((w) => w.key === pick.key) : undefined
-  const activeDurations = width?.durations ?? forAWhile?.durations ?? []
-  const activeUses = width?.uses ?? forAWhile?.uses ?? 0
-  const activePrefix = pick._tag === "ForAWhile" && width?.prefixDefault !== undefined ? (pick.prefix ?? width.prefixDefault) : undefined
-  const prefixError =
-    width?.prefixDefault !== undefined && activePrefix !== undefined
-      ? !isValidHetznerPrefix(activePrefix)
-        ? "Use 3 to 59 lowercase letters, digits or hyphens, ending in -."
-        : width.serverName !== undefined && !hetznerNameMatchesPrefix(width.serverName, activePrefix)
-          ? `Must match the approved server name ${width.serverName}.`
-          : null
-      : null
-  const reach = pick._tag === "StopAsking" ? stopAsking?.reaches.find((r) => r.reach === pick.reach) : undefined
-  const letThrough = pick._tag === "ForAWhile" && pick.letThrough ? (width?.letThrough ?? null) : null
-  const still = letThrough === null ? (width?.stillAsks ?? []) : letThrough.stillAsks
   const agent = revealInvisible(agentId)
-  const minutes = pick._tag === "ForAWhile" ? pick.minutes : firstMinutes
   const group = forAWhile?.group
-  const audience = pick._tag === "ForAWhile" ? (pick.audience ?? (group !== undefined ? "group" : undefined)) : group !== undefined ? "group" : undefined
-  const pickWidth = (target: NonNullable<typeof forAWhile>["widths"][number]) => {
-    if (pick._tag !== "ForAWhile") return
-    const durs = target.durations ?? forAWhile?.durations ?? []
-    const maxMin = capMinutes(durs)
-    const nextMinutes = maxMin > 0 && pick.minutes > maxMin ? (durs[0] ?? maxMin) : pick.minutes
+  const firstWidth = forAWhile?.widths[0]
+  const [lastWidthKey, setLastWidthKey] = useState<string | null>(null)
+  const activeWidthKey =
+    pick._tag === "ForAWhile"
+      ? pick.key
+      : pick._tag === "StopAsking"
+        ? (lastWidthKey ?? forAWhile?.widths.find((w) => w.key === "anyRef")?.key ?? firstWidth?.key ?? "")
+        : (firstWidth?.key ?? "")
+  const activeWidth = forAWhile?.widths.find((w) => w.key === activeWidthKey) ?? firstWidth
+  const widthCap = forAWhile !== null ? widthCapOf(forAWhile, activeWidth) : null
+  const activeUses = pick._tag === "ForAWhile" ? (pick.uses ?? widthCap?.uses ?? 1) : 1
+  const activePrefix =
+    pick._tag === "ForAWhile" && activeWidth?.prefixDefault !== undefined
+      ? (pick.prefix ?? activeWidth.prefixDefault)
+      : undefined
+  const prefixError = prefixErrorOf(activeWidth, activePrefix)
+  const audience =
+    pick._tag === "ForAWhile"
+      ? (pick.audience ?? (group !== undefined ? "group" : undefined))
+      : group !== undefined
+        ? "group"
+        : undefined
+  const activeLetThrough = pick._tag === "ForAWhile" && pick.letThrough ? (activeWidth?.letThrough ?? null) : null
+  const stillAsks = activeLetThrough === null ? (activeWidth?.stillAsks ?? []) : activeLetThrough.stillAsks
+
+  const activeReach = pick._tag === "StopAsking" ? stopAsking?.reaches.find((r) => r.reach === pick.reach) : undefined
+  const activeMachine =
+    pick._tag !== "StopAsking" || activeReach?.machines === undefined
+      ? undefined
+      : (activeReach.machines.find((m) => m.reach === pick.machine) ?? activeReach.machines[activeReach.machines.length - 1])
+
+  const [lockedNote, setLockedNote] = useState<LockedNote | null>(null)
+  const [forgotten, setForgotten] = useState(false)
+  const [forgetError, setForgetError] = useState<string | null>(null)
+  const [forgetting, setForgetting] = useState(false)
+
+  const switches = forAWhile !== null ? buildDofSwitches(forAWhile, activeWidth?.key ?? "") : []
+  const remembered: RememberedPickHint | null =
+    !forgotten && forAWhile?.rememberedPick != null ? forAWhile.rememberedPick : null
+  const rememberedWidth =
+    remembered === null ? undefined : forAWhile?.widths.find((w) => w.key === remembered.key)
+
+  const selectWidth = (nextKey: string) => {
+    if (forAWhile === null) return
+    const nextWidth = forAWhile.widths.find((w) => w.key === nextKey)
+    if (nextWidth === undefined) return
+    const nextCap = widthCapOf(forAWhile, nextWidth)
+    const nextDurations = nextWidth.durations ?? forAWhile.durations
+    setLastWidthKey(nextWidth.key)
+    const nextMinutes =
+      pick._tag === "ForAWhile"
+        ? Math.min(pick.minutes, nextCap.minutes)
+        : Math.min(nextDurations[0] ?? nextCap.minutes, nextCap.minutes)
+    const nextUses = pick._tag === "ForAWhile" && pick.uses !== undefined ? Math.min(pick.uses, nextCap.uses) : undefined
     onPick({
-      ...pick,
-      key: target.key,
+      _tag: "ForAWhile",
+      key: nextWidth.key,
       minutes: nextMinutes,
+      ...(nextUses === undefined ? {} : { uses: nextUses }),
       letThrough: false,
-      ...(target.prefixDefault === undefined ? { prefix: undefined } : { prefix: target.prefixDefault }),
+      ...(group === undefined ? {} : { audience: audience ?? "group" }),
+      ...(nextWidth.prefixDefault === undefined ? {} : { prefix: nextWidth.prefixDefault }),
     })
   }
+
+  const selectMinutes = (minutes: number) => {
+    if (forAWhile === null || activeWidth === undefined) return
+    const cap = widthCapOf(forAWhile, activeWidth)
+    const clamped = Math.min(Math.max(1, minutes), cap.minutes)
+    const nextUses = pick._tag === "ForAWhile" && pick.uses !== undefined ? Math.min(pick.uses, cap.uses) : undefined
+    onPick({
+      _tag: "ForAWhile",
+      key: activeWidth.key,
+      minutes: clamped,
+      ...(nextUses === undefined ? {} : { uses: nextUses }),
+      letThrough: pick._tag === "ForAWhile" ? pick.letThrough : false,
+      ...(group === undefined ? {} : { audience: audience ?? "group" }),
+      ...(activePrefix === undefined ? {} : { prefix: activePrefix }),
+    })
+  }
+
+  const selectUses = (uses: number) => {
+    if (forAWhile === null || activeWidth === undefined || pick._tag !== "ForAWhile") return
+    const cap = widthCapOf(forAWhile, activeWidth)
+    const clamped = Math.min(Math.max(1, uses), cap.uses)
+    onPick({ ...pick, uses: clamped })
+  }
+
+  const pickPolicy = () => {
+    const firstReach = stopAsking?.reaches[0]
+    if (firstReach === undefined) return
+    if (activeWidth !== undefined) setLastWidthKey(activeWidth.key)
+    const defaultMachine = firstReach.machines?.find((m) => m.reach === "everyMachine")?.reach
+    onPick({
+      _tag: "StopAsking",
+      reach: firstReach.reach,
+      ...(defaultMachine === undefined ? {} : { machine: defaultMachine }),
+    })
+  }
+
+  const forgetRemembered = () => {
+    if (remembered === null || forgetting) return
+    setForgetting(true)
+    setForgetError(null)
+    postJson("/api/remembered-picks/forget", { gate, agentId, kind: remembered.kind }, Ok)
+      .then(() => {
+        setForgotten(true)
+        setForgetting(false)
+      })
+      .catch(() => {
+        setForgetError("Couldn't forget your last pick. Try again.")
+        setForgetting(false)
+      })
+  }
+
+  const isPolicy = pick._tag === "StopAsking"
+  const pairedDelete = pick._tag === "ForAWhile" && isPairedDeleteWidth(activeWidth)
+  const usesLabel = forAWhile?.usesNoun ?? "uses"
+
   return (
-    <fieldset className="choices approval-question" disabled={busy}>
-      <legend>Allow</legend>
-      <label className="check choice">
-        <input type="radio" name={name} checked={pick._tag === "Once"} onChange={() => onPick({ _tag: "Once" })} />
-        <span>{options.once}</span>
-      </label>
-      {forAWhile !== null && firstWidth !== undefined && firstMinutes !== undefined && (
-        <label className="check choice">
-          <input
-            type="radio"
-            name={name}
-            checked={pick._tag === "ForAWhile"}
-            onChange={() =>
-              onPick({
-                _tag: "ForAWhile",
-                key: firstWidth.key,
-                minutes: firstMinutes,
-                letThrough: false,
-                ...(group === undefined ? {} : { audience: "group" }),
-                ...(firstWidth.prefixDefault === undefined ? {} : { prefix: firstWidth.prefixDefault }),
-              })
-            }
-          />
-          <span>
-            {forAWhile.label}, until {endsAbout(minutes ?? firstMinutes)}
-            {group !== undefined ? (
-              audience === "machine" ? (
-                <>
-                  , for all of <code>{agent}</code>
-                </>
-              ) : (
-                <>, for {group.label.toLowerCase()}</>
-              )
-            ) : (
-              instanceId !== null && (
-                <>
-                  , for all of <code>{agent}</code>
-                </>
-              )
-            )}
+    <fieldset className="dof-stack approval-question" disabled={busy}>
+      <legend className="visually-hidden">Allow</legend>
+
+      {remembered !== null && forAWhile !== null && rememberedWidth !== undefined && (
+        <div className="last-pick" role="region" aria-label="Last pick">
+          <span className="last-pick-text">
+            Last ({shortDate(remembered.signedAt)}): <strong>{rememberedWidth.chip}</strong> · {spanWords(remembered.minutes)}
           </span>
-        </label>
-      )}
-      {forAWhile !== null && pick._tag === "ForAWhile" && width !== undefined && (
-        <div className="option-detail" data-option="for-a-while">
-          {forAWhile.widths.length > 1 && width.prefixDefault === undefined && forAWhile.widths.some((w) => w.prefixDefault !== undefined) && (
-            <div className="row chips" role="group" aria-label="Width">
-              {forAWhile.widths.map((w) => (
-                <Button
-                  key={w.key}
-                  size="sm"
-                  variant={w.key === pick.key ? "primary" : "ghost"}
-                  aria-pressed={w.key === pick.key}
-                  onClick={() => pickWidth(w)}
-                >
-                  {w.chip}
-                </Button>
-              ))}
-            </div>
-          )}
-          {forAWhile.widths.length > 1 && width.prefixDefault !== undefined && (
-            <div className="row chips" role="group" aria-label="Width">
-              {forAWhile.widths.map((w) => (
-                <Button
-                  key={w.key}
-                  size="sm"
-                  variant={w.key === pick.key ? "primary" : "ghost"}
-                  aria-pressed={w.key === pick.key}
-                  onClick={() => pickWidth(w)}
-                >
-                  {w.chip}
-                </Button>
-              ))}
-            </div>
-          )}
-          {width.prefixDefault !== undefined && activePrefix !== undefined && (
-            <div className="stack stack-sm prefix-editor">
-              <Field label="Server name prefix" hint="Matches names starting with this prefix (lowercase letters, digits, hyphens; ends with -)." error={prefixError ?? undefined}>
-                {(control) => (
-                  <input
-                    {...control}
-                    className="prefix-input"
-                    type="text"
-                    value={activePrefix}
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    autoComplete="off"
-                    spellCheck={false}
-                    onChange={(event) => onPick({ ...pick, prefix: event.target.value })}
-                  />
-                )}
-              </Field>
-              <p className="option-warning-box small" role="note">
-                <strong>
-                  Creates up to {activeUses} servers matching <code>{revealInvisible(activePrefix)}*</code>
-                  {width.pinnedDetails === undefined ? "" : ` (${width.pinnedDetails})`} until {endsAbout(pick.minutes)}, and deletes only servers this grant created.
-                </strong>{" "}
-                Pre-existing or console-created servers with the same prefix still ask. Renaming a server out of the prefix ends delete cover.
-              </p>
-            </div>
-          )}
-          <ForDuration
-            key={`${width.key}:${capMinutes(activeDurations)}`}
-            durations={activeDurations}
-            minutes={pick.minutes}
-            onMinutes={(m) => onPick({ ...pick, minutes: m })}
-          />
-          {group !== undefined && (
-            <div className="row chips" role="group" aria-label="Scope">
-              <Button
-                size="sm"
-                variant={audience !== "machine" ? "primary" : "ghost"}
-                aria-pressed={audience !== "machine"}
-                onClick={() => onPick({ ...pick, audience: "group" })}
-              >
-                {group.label}
-              </Button>
-              <Button
-                size="sm"
-                variant={audience === "machine" ? "primary" : "ghost"}
-                aria-pressed={audience === "machine"}
-                onClick={() => onPick({ ...pick, audience: "machine" })}
-              >
-                All of {agent}
-              </Button>
-            </div>
-          )}
-          <p className="small option-sentence">
-            {group !== undefined && audience !== "machine" ? (
-              <>
-                Only {group.label.toLowerCase()} on <code>{agent}</code>.
-              </>
-            ) : (
-              <>
-                Only <code>{agent}</code>.
-              </>
-            )}
-            {width.prefixDefault !== undefined && <> Up to {activeUses} creates.</>}
-            {still.length > 0 && <> Still asks: {still.join(", ")}.</>} End it any time on Now.
-          </p>
-          {((forAWhile.widths.length > 1 && !forAWhile.widths.some((w) => w.prefixDefault !== undefined)) || width.letThrough !== null) && (
-            <details className="still-asks">
-              <summary>{forAWhile.widths.length > 1 ? "Change what it covers" : "Change what still asks"}</summary>
-              <div className="stack stack-sm">
-                {forAWhile.widths.length > 1 && (
-                  <div className="row chips" role="group" aria-label="Width">
-                    {forAWhile.widths.map((w) => (
-                      <Button
-                        key={w.key}
-                        size="sm"
-                        variant={w.key === pick.key ? "primary" : "ghost"}
-                        aria-pressed={w.key === pick.key}
-                        onClick={() => pickWidth(w)}
-                      >
-                        {w.chip}
-                      </Button>
-                    ))}
-                  </div>
-                )}
-                <p className="small muted">
-                  <code>{agent}</code> may {width.reach}.
-                </p>
-                {width.letThrough !== null && (
-                  <label className="check">
-                    <input type="checkbox" checked={pick.letThrough} onChange={(event) => onPick({ ...pick, letThrough: event.target.checked })} />
-                    <span>
-                      {width.letThrough.label}
-                      {pick.letThrough && <span className="muted small option-warning">{width.letThrough.warning}</span>}
-                    </span>
-                  </label>
-                )}
-              </div>
-            </details>
+          <span className="last-pick-actions">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => {
+                setLockedNote(null)
+                const cap = widthCapOf(forAWhile, rememberedWidth)
+                onPick({
+                  _tag: "ForAWhile",
+                  key: rememberedWidth.key,
+                  minutes: Math.min(remembered.minutes, cap.minutes),
+                  letThrough: false,
+                  ...(group === undefined ? {} : { audience: "group" }),
+                  ...(rememberedWidth.prefixDefault === undefined ? {} : { prefix: rememberedWidth.prefixDefault }),
+                })
+              }}
+            >
+              Apply
+            </Button>
+            <Button size="sm" variant="ghost" disabled={busy || forgetting} onClick={forgetRemembered}>
+              Forget
+            </Button>
+          </span>
+          {forgetError !== null && (
+            <p className="field-error" role="alert">
+              <Icon name="alert" />
+              <span>{forgetError}</span>
+            </p>
           )}
         </div>
       )}
-      {stopAsking !== null && (
-        <label className="check choice">
+
+      {/* Live signed sentence hero */}
+      <div className={`sentence-panel${isPolicy ? " is-policy" : ""}`} aria-live="polite">
+        <div className="sentence-kicker">
+          <span>{isPolicy ? "Policy change" : "This tap signs"}</span>
+          <span>
+            {isPolicy
+              ? activeMachine?.chip ?? "Every machine"
+              : pick._tag === "Once"
+                ? "1 use"
+                : `up to ${activeUses} ${activeUses === 1 ? "use" : usesLabel}`}
+          </span>
+        </div>
+
+        <p className="live-sentence">
+          {pick._tag === "Once" && (
+            <>
+              <code>{agent}</code> may do{" "}
+              <span className="ent ent-t">
+                {options.once.toLowerCase().replace(/\s+only$/, "")} once
+              </span>
+              .
+            </>
+          )}
+          {pick._tag === "ForAWhile" && activeWidth !== undefined && (
+            <>
+              {group !== undefined && audience !== "machine" ? (
+                <span>{group.label}</span>
+              ) : (
+                <code>{agent}</code>
+              )}{" "}
+              may{" "}
+              {pairedDelete ? (
+                <>
+                  <span className="ent ent-b">
+                    create Hetzner servers matching <code>{activePrefix ?? activeWidth.prefixDefault ?? "prefix-"}*</code>
+                  </span>{" "}
+                  <span className="ent ent-t">until {endsAbout(pick.minutes)}</span>
+                  .{" "}
+                  <span className="ent ent-policy">
+                    Also deletes only servers this grant created (
+                    {activeWidth.pinnedDetails !== undefined ? `${activeWidth.pinnedDetails}, ` : ""}
+                    up to {activeUses} {usesLabel}, until {endsAbout(pick.minutes)}).
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="ent ent-b">{activeWidth.reach}</span>{" "}
+                  <span className="ent ent-t">until {endsAbout(pick.minutes)}</span>
+                  {group !== undefined ? (
+                    audience === "machine" ? (
+                      <>
+                        {" "}
+                        for all of <code>{agent}</code>
+                      </>
+                    ) : null
+                  ) : (
+                    instanceId !== null && (
+                      <>
+                        {" "}
+                        for all of <code>{agent}</code>
+                      </>
+                    )
+                  )}
+                  .
+                </>
+              )}
+            </>
+          )}
+          {pick._tag === "StopAsking" && activeReach !== undefined && (
+            <>
+              <span className="ent ent-policy">{activeMachine?.sentence ?? activeReach.sentence}</span>
+            </>
+          )}
+        </p>
+
+        <p className="still-asks-line">
+          {pick._tag === "Once" && "Every other request asks again."}
+          {pick._tag === "ForAWhile" && (
+            <>
+              {stillAsks.length > 0 ? <>Still asks: {stillAsks.join(", ")}. </> : null}
+              End it any time on Now.
+            </>
+          )}
+          {pick._tag === "StopAsking" &&
+            (activeReach?.highImpact
+              ? "Only you can make this change. You read it next, then sign it with your passkey."
+              : "Permanent policy change until you change it back.")}
+        </p>
+      </div>
+
+      {/* 0–2 Color-linked DoF switches */}
+      {switches.map((sw) => (
+        <div key={sw.id} className="dof-group">
+          <div className="dof-head">
+            <span className="dof-label">
+              <span className={`dof-swatch dof-swatch-${sw.tone}`} aria-hidden="true" />
+              {sw.label}
+            </span>
+          </div>
+          <div
+            className={`seg-group${sw.options.length > 2 ? " seg-wrap" : ""}`}
+            role="group"
+            aria-label={sw.label}
+          >
+            {sw.options.map((opt) => {
+              if (opt.lockedReason !== undefined || opt.widthKey === undefined) {
+                const reason = opt.lockedReason ?? "This option is not offered."
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`seg-btn ent-${sw.tone}-btn is-locked`}
+                    aria-disabled="true"
+                    onClick={() =>
+                      setLockedNote({
+                        id: `${sw.id}-${opt.id}`,
+                        text: reason,
+                        actions: [],
+                      })
+                    }
+                  >
+                    <Icon name="lock" />
+                    <span>{opt.label}</span>
+                  </button>
+                )
+              }
+              const targetKey = opt.widthKey
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`seg-btn ent-${sw.tone}-btn`}
+                  disabled={busy}
+                  aria-pressed={opt.active}
+                  onClick={() => {
+                    setLockedNote(null)
+                    selectWidth(targetKey)
+                  }}
+                >
+                  <span>{opt.label}</span>
+                  {opt.badge !== undefined && <span className="seg-badge">{opt.badge}</span>}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      ))}
+
+      {/* Editable Hetzner server name prefix input */}
+      {pick._tag === "ForAWhile" && activeWidth?.prefixDefault !== undefined && (
+        <div className="prefix-editor">
+          <Field
+            label="Server name prefix"
+            hint={activeWidth.serverName !== undefined ? `Must match ${activeWidth.serverName} and end with -.` : "Ends with -."}
+            error={prefixError ?? undefined}
+          >
+            {(control) => (
+              <input
+                {...control}
+                className="prefix-input"
+                type="text"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={activePrefix ?? activeWidth.prefixDefault}
+                onChange={(event) => onPick({ ...pick, prefix: event.target.value })}
+              />
+            )}
+          </Field>
+        </div>
+      )}
+
+      {/* Optional session/group/run audience when instanceId is group-scoped */}
+      {forAWhile !== null && pick._tag === "ForAWhile" && group !== undefined && (
+        <div className="dof-group">
+          <div className="dof-head">
+            <span className="dof-label">
+              <span className="dof-swatch dof-swatch-b" aria-hidden="true" />
+              Scope
+            </span>
+          </div>
+          <div className="seg-group" role="group" aria-label="Scope">
+            <button
+              type="button"
+              className="seg-btn ent-b-btn"
+              disabled={busy}
+              aria-pressed={audience !== "machine"}
+              onClick={() => onPick({ ...pick, audience: "group" })}
+            >
+              {group.label}
+            </button>
+            <button
+              type="button"
+              className="seg-btn ent-b-btn"
+              disabled={busy}
+              aria-pressed={audience === "machine"}
+              onClick={() => onPick({ ...pick, audience: "machine" })}
+            >
+              All of {agent}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Omnipresent Time row (omits timed presets when forAWhile === null) */}
+      <TimePresets
+        key={`${activeWidth?.key ?? "none"}:${widthCap?.minutes ?? 0}`}
+        options={options}
+        pick={pick}
+        activeWidth={activeWidth}
+        widthCap={widthCap}
+        onPickOnce={() => onPick({ _tag: "Once" })}
+        onSelectMinutes={selectMinutes}
+        onPickPolicy={pickPolicy}
+        onLockedNote={setLockedNote}
+        onSwitchToWidth={selectWidth}
+        noGrant={noGrant}
+        busy={busy}
+      />
+
+      {/* Tooltip / inline reason for locked controls */}
+      {lockedNote !== null && (
+        <div className="locked-note" role="status" aria-live="polite">
+          <p>{lockedNote.text}</p>
+          <div className="locked-note-actions">
+            {lockedNote.actions.map((action) => (
+              <Button key={action.label} size="sm" variant="primary" onClick={action.run}>
+                {action.label}
+              </Button>
+            ))}
+            <Button size="sm" variant="ghost" onClick={() => setLockedNote(null)}>
+              Dismiss
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Optional exclusion let-through checkbox (no loophole warning on approval view) */}
+      {pick._tag === "ForAWhile" && activeWidth?.letThrough != null && (
+        <label className="let-through-row">
           <input
-            type="radio"
-            name={name}
-            checked={pick._tag === "StopAsking"}
-            onChange={() => onPick({ _tag: "StopAsking", reach: stopAsking.reaches[0]?.reach ?? "repo" })}
+            type="checkbox"
+            checked={pick.letThrough}
+            onChange={(event) => onPick({ ...pick, letThrough: event.target.checked })}
           />
-          <span>{stopAsking.label}</span>
+          <span>{activeWidth.letThrough.label}</span>
         </label>
       )}
-      {stopAsking !== null && pick._tag === "StopAsking" && reach !== undefined && (
-        <div className="option-detail" data-option="stop-asking">
+
+      {/* Choosable Count stepper inline when timed grant is active */}
+      {pick._tag === "ForAWhile" && widthCap !== null && widthCap.uses > 1 && (
+        <div className="count-row">
+          <span className="dof-label">
+            <span className="dof-swatch dof-swatch-t" aria-hidden="true" />
+            Count
+          </span>
+          <div className="stepper" role="group" aria-label="Count">
+            <button
+              type="button"
+              aria-label="Decrease count"
+              disabled={busy || activeUses <= 1}
+              onClick={() => selectUses(activeUses - (activeUses > 20 ? 10 : activeUses > 5 ? 5 : 1))}
+            >
+              −
+            </button>
+            <output aria-live="polite">{activeUses}</output>
+            <button
+              type="button"
+              aria-label="Increase count"
+              disabled={busy || activeUses >= widthCap.uses}
+              onClick={() => selectUses(activeUses + (activeUses >= 20 ? 10 : activeUses >= 5 ? 5 : 1))}
+            >
+              +
+            </button>
+          </div>
+          <span className="dof-cap-meta">
+            limit {widthCap.uses} {usesLabel}
+          </span>
+        </div>
+      )}
+
+      {/* Conditional From now on reach & machine reach */}
+      {pick._tag === "StopAsking" && stopAsking !== null && activeReach !== undefined && (
+        <div className="policy-inline" data-option="stop-asking">
           {stopAsking.reaches.length > 1 && (
-            <div className="row chips" role="group" aria-label="Where">
+            <div className="seg-group seg-wrap" role="group" aria-label="Where">
               {stopAsking.reaches.map((r) => (
-                <Button
+                <button
                   key={r.reach}
-                  size="sm"
-                  variant={r.reach === pick.reach ? "primary" : "ghost"}
+                  type="button"
+                  className="seg-btn ent-p-btn"
+                  disabled={busy}
                   aria-pressed={r.reach === pick.reach}
-                  onClick={() => onPick({ _tag: "StopAsking", reach: r.reach })}
+                  onClick={() => {
+                    const nextMachine =
+                      r.machines?.find((m) => m.reach === pick.machine)?.reach ??
+                      r.machines?.find((m) => m.reach === "everyMachine")?.reach
+                    onPick({
+                      _tag: "StopAsking",
+                      reach: r.reach,
+                      ...(nextMachine === undefined ? {} : { machine: nextMachine }),
+                    })
+                  }}
                 >
                   {r.chip}
-                </Button>
+                </button>
               ))}
             </div>
           )}
-          <p className="small option-sentence">{reach.sentence}</p>
-          {reach.highImpact && <p className="muted small">Only you can make this change. You read it next, then sign it with your passkey.</p>}
+          {activeReach.machines !== undefined && activeReach.machines.length > 1 && (
+            <div className="seg-group" role="group" aria-label="Which machines">
+              {activeReach.machines.map((m) => (
+                <button
+                  key={m.reach}
+                  type="button"
+                  className="seg-btn ent-p-btn"
+                  disabled={busy}
+                  aria-pressed={(activeMachine?.reach ?? "everyMachine") === m.reach}
+                  onClick={() => onPick({ _tag: "StopAsking", reach: activeReach.reach, machine: m.reach })}
+                >
+                  {m.chip}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </fieldset>
@@ -468,16 +908,12 @@ export const widthWords = (action: IntentAction, width: GrantWidth): string => {
  * the top of a phone screen. "Review and approve" hands off to the vault
  * page, which shows what the passkey signs and the grant picked here, if
  * any (C3, C287); the only button labelled Approve is the vault page's,
- * which signs (D6). This origin never asks the passkey. Deny
- * stays here: it only narrows access. Approve and deny are the same size.
- * There is no countdown. "Deny all" sits below, behind a confirm step, and
- * the vault lock under it. Back from the vault page, the decision is as the
- * person left it, and the page reads the approval itself
- * (docs/design/ui-states.md §4.2). An error shows here, at the control that
- * failed (R6).
+ * which signs (D6). This origin never asks the passkey. Deny stays here: it
+ * only narrows access. Approve and deny are the same size.
  */
 export function ApprovalDecision({
   approvalId,
+  gate = "github",
   noGrant,
   agentId,
   instanceId = null,
@@ -493,6 +929,8 @@ export function ApprovalDecision({
   onPick,
   context = null,
 }: {
+  /** The gate id owning this approval (`github`, `aws`, `cloudflare`, etc.). */
+  readonly gate?: string
   /** Why the action gets no grant, when it is the action and not the cap. */
   readonly noGrant: string | null
   readonly agentId: string
@@ -529,24 +967,23 @@ export function ApprovalDecision({
   const [reason, setReason] = useState("")
   const [noteError, setNoteError] = useState<string | null>(null)
   const noteRef = useRef<HTMLTextAreaElement>(null)
-  // The deny that waits for its second tap: the buttons', the note's or the hour's.
   const [asking, setAsking] = useState<"buttons" | "note" | "hour" | null>(null)
 
-  const size = pick._tag === "Once" ? large : {}
   const selectedWidth = pick._tag === "ForAWhile" ? options?.forAWhile?.widths.find((w) => w.key === pick.key) : undefined
-  const selectedPrefix = pick._tag === "ForAWhile" && selectedWidth?.prefixDefault !== undefined ? (pick.prefix ?? selectedWidth.prefixDefault) : undefined
-  const invalidPrefix =
-    selectedWidth?.prefixDefault !== undefined &&
-    (selectedPrefix === undefined ||
-      !isValidHetznerPrefix(selectedPrefix) ||
-      (selectedWidth.serverName !== undefined && !hetznerNameMatchesPrefix(selectedWidth.serverName, selectedPrefix)))
+  const activePrefix =
+    pick._tag === "ForAWhile" && selectedWidth?.prefixDefault !== undefined
+      ? (pick.prefix ?? selectedWidth.prefixDefault)
+      : undefined
+  const invalidPrefix = prefixErrorOf(selectedWidth, activePrefix) !== null
+
+  const size = pick._tag === "Once" ? large : {}
   const held = busy || opening
   const deny = (choice: DenyChoice) => {
     setAsking(null)
     onDeny(choice)
   }
-  const cancel = (size: { readonly size?: "sm" | "lg" }) => (
-    <Button {...size} disabled={held} onClick={() => setAsking(null)}>
+  const cancel = (buttonSize: { readonly size?: "sm" | "lg" }) => (
+    <Button {...buttonSize} disabled={held} onClick={() => setAsking(null)}>
       Cancel
     </Button>
   )
@@ -559,7 +996,16 @@ export function ApprovalDecision({
         </h2>
         {context !== null && <p className="decision-context">{context}</p>}
         {options !== null && onPick !== undefined && (
-          <ApprovalQuestion options={options} pick={pick} agentId={agentId} instanceId={instanceId} busy={held} onPick={onPick} />
+          <PatternAQuestion
+            gate={gate}
+            options={options}
+            pick={pick}
+            agentId={agentId}
+            instanceId={instanceId}
+            noGrant={noGrant}
+            busy={held}
+            onPick={onPick}
+          />
         )}
         <div className="decision-buttons">
           <Button variant="approve" {...size} disabled={held || invalidPrefix} aria-busy={opening || undefined} onClick={onApprove}>
@@ -579,7 +1025,12 @@ export function ApprovalDecision({
         <p className="muted small">
           Approval <code>{approvalId}</code>
         </p>
-        {options?.forAWhile == null && noGrant !== null && <p className="muted small">Once only: {noGrant}.</p>}
+        {options === null && noGrant !== null && (
+          <p className="approval-no-grant-row">
+            <span>Once only</span>
+            <Hint label="Why no timed grant is offered">{noGrant}.</Hint>
+          </p>
+        )}
         {alwaysAllow !== undefined && (
           <p className="always-allow">
             <a href={alwaysAllowHref(alwaysAllow)}>
@@ -611,7 +1062,7 @@ export function ApprovalDecision({
                       {...control}
                       ref={noteRef}
                       rows={2}
-                      maxLength={maxDenyReasonLength}
+                      maxLength={500}
                       value={reason}
                       onChange={(event) => {
                         setReason(event.target.value)
