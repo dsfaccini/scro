@@ -9,7 +9,7 @@ import '../styles/marketing.css';
 
 const title = 'Deploy scro — self-host setup and phone approvals';
 const description =
-	'Self-host scro on a Linux VM, Tailscale tailnet, Fly.io, or Railway. Browser and PWA approvals are free; native iPhone app pricing is US $29.99/year.';
+	'Self-host scro free on a Linux VM, Tailscale, Fly.io, or Railway, or use Hosted scro on a dedicated VM. Browser and PWA approvals are free.';
 
 const targets = [
 	{
@@ -229,6 +229,59 @@ const comparisonRows = [
 							</tbody>
 						</table>
 					</div>
+
+					<div class="hosted-option" id="hosted">
+						<div class="hosted-option-head">
+							<h3>Prefer not to run a server?</h3>
+							<p class="section-sub">
+								Run the same open-source gate and proxy on a dedicated VM we manage for you.
+							</p>
+						</div>
+
+						<article class="hosted-card">
+							<div class="hosted-main">
+								<div class="hosted-top">
+									<div class="pricing-title-group">
+										<span class="card-icon"><UiIcon name="server" size={18} /></span>
+										<h4>Hosted scro</h4>
+									</div>
+									<span class="badge badge--cobalt">Plain Solo</span>
+								</div>
+
+								<p class="hosted-summary">
+									Your own gate and proxy, managed end to end — skip VPS setup, TLS upkeep, and upgrades.
+								</p>
+
+								<ul class="check-list">
+									<li>
+										<UiIcon name="check" size={18} class="check-mark check-mark--allow" />
+										<span>Dedicated VM in Newark (<code>ewr</code>), isolated to your account</span>
+									</li>
+									<li>
+										<UiIcon name="check" size={18} class="check-mark check-mark--allow" />
+										<span>Managed TLS, updates, and uptime — pair your phone and start in minutes</span>
+									</li>
+									<li>
+										<UiIcon name="check" size={18} class="check-mark check-mark--allow" />
+										<span>Waitlist opens automatically when slots fill</span>
+									</li>
+								</ul>
+							</div>
+
+							<div class="hosted-aside">
+								<div class="pricing-amount-row">
+									<span class="pricing-figure">$15</span>
+									<span class="pricing-unit">/ mo</span>
+								</div>
+								<p class="hosted-billing">or $43/3mo · $150/yr</p>
+								<a class="btn btn-secondary" href="https://scro.app" target="_blank" rel="noopener">
+									<span>Open scro.app</span>
+									<UiIcon name="arrow-up-right" size={16} />
+								</a>
+								<p class="hosted-note">Same CLI and phone approvals as self-hosted.</p>
+							</div>
+						</article>
+					</div>
 				</div>
 			</section>
 
@@ -407,7 +460,7 @@ const comparisonRows = [
 							</summary>
 							<div class="faq-answer">
 								<p>
-									The gate, proxy, CLI, MCP server, and browser or PWA phone approvals are Apache 2.0 open source and free to self-host. Paid convenience features will live in the upcoming native iPhone app at US $29.99/year after a 1-week free introductory offer for eligible users; pairing and viewing the waiting list stay free.
+									The gate, proxy, CLI, MCP server, and browser or PWA phone approvals are Apache 2.0 open source and free to self-host. Paid options are <a href="https://scro.app" target="_blank" rel="noopener">Hosted scro ↗</a> (Plain Solo on a dedicated VM in Newark at $15/mo, $43/3mo, or $150/yr) and the upcoming native iPhone app at US $29.99/year after a 1-week free introductory offer for eligible users; pairing and viewing the waiting list stay free.
 								</p>
 							</div>
 						</details>
