@@ -7,7 +7,8 @@ import { FrozenBranchSummary } from "./approval-api"
 // encodes and the browser decodes these.
 
 /**
- * Why a yes ended before its time: `person`, End on the Now page; `block`,
+ * Why a yes ended before its time: `person`, End on the Now page; `agent`,
+ * self-revoked by the calling agent via `scro bundle revoke`; `block`,
  * the person blocked the agent; `instance-block`, the person blocked the
  * agent instance that asked; `replaced`, a wider yes of the same agent
  * contains it; `policy`, a policy version allows its request, so the policy
@@ -16,7 +17,7 @@ import { FrozenBranchSummary } from "./approval-api"
  * scro was upgraded to a version whose Fly or AWS review the person had not
  * seen it with.
  */
-export const EndReason = Schema.Literals(["person", "block", "instance-block", "replaced", "policy", "forbidden", "start-over", "upgrade"])
+export const EndReason = Schema.Literals(["person", "agent", "block", "instance-block", "replaced", "policy", "forbidden", "start-over", "upgrade"])
 export type EndReason = typeof EndReason.Type
 
 const Loophole = Schema.Struct({
@@ -71,9 +72,43 @@ export const NowNo = Schema.Union([
 ])
 export type NowNo = typeof NowNo.Type
 
+/** One member row inside an active `NowBundle` card. */
+export const NowBundleMember = Schema.Struct({
+  memberKey: Schema.String,
+  gate: Schema.String,
+  action: Schema.String,
+  reach: Schema.String,
+  until: Schema.Number,
+  used: Schema.NullOr(Schema.Int),
+  uses: Schema.NullOr(Schema.Int),
+  status: Schema.Literals(["active", "ended", "already_allowed"]),
+  endedReason: Schema.optionalKey(Schema.String),
+  onHold: Schema.NullOr(Schema.String),
+})
+export type NowBundleMember = typeof NowBundleMember.Type
+
+/** An active grant bundle activation on the Now page (`docs/design/grant-bundles.md`). */
+export const NowBundle = Schema.Struct({
+  kind: Schema.Literal("bundle"),
+  id: Schema.String,
+  activationId: Schema.String,
+  templateName: Schema.String,
+  templateVersion: Schema.Int,
+  agentId: Schema.String,
+  groupId: Schema.optionalKey(Schema.String),
+  until: Schema.Number,
+  activeCount: Schema.Int,
+  onHold: Schema.NullOr(Schema.String),
+  members: Schema.Array(NowBundleMember),
+})
+export type NowBundle = typeof NowBundle.Type
+
+export const NowAllowed = Schema.Union([NowYes, NowBundle])
+export type NowAllowed = typeof NowAllowed.Type
+
 /** `GET /api/now`. */
 export const NowReply = Schema.Struct({
-  allowed: Schema.Array(NowYes),
+  allowed: Schema.Array(NowAllowed),
   blocked: Schema.Array(NowNo),
   vaultUrl: Schema.NullOr(Schema.String),
   /** Whether the person ever approved a request (the overview's backup passkey ask). */

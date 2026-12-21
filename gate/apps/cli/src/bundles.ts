@@ -1,0 +1,552 @@
+/**
+ * `scro bundle` CLI commands (`docs/design/grant-bundles.md` §10.2–§10.4):
+ *
+ * - `scro bundle propose <name>` (with `--from-logs`, `--audit-file`, `--member`, `--file`, `--replace`, ...)
+ * - `scro bundle propose withdraw <proposal-id>`
+ * - `scro bundle list [--templates|--active|--pending]`
+ * - `scro bundle show <name|bdp_…|bda_…>`
+ * - `scro bundle request <name>`
+ * - `scro bundle revoke <bda_…|name>`
+ */
+import { readFileSync } from "node:fs"
+import {
+  type BundleFloorViolation,
+  type ProposeBundleMemberInput,
+  bundleActivationIdPattern,
+  bundleProposalIdPattern,
+  canonicalJson,
+} from "@scro/core"
+import { agentPaths } from "@scro/core/github"
+import { Clock, Console, Effect, Option, Result, Schema } from "effect"
+import { Argument, Command, Flag } from "effect/cli"
+import { type ClientError, ScroClient } from "./client"
+import { listApprovals, parseDuration, parseTimeBound, UsageError } from "./operations"
+import { escapeTerminal as e } from "./terminal"
+
+const UnknownRecord = Schema.Record(Schema.String, Schema.Unknown)
+const AnyJson = Schema.Unknown
+
+/** A skipped logged action (e.g. Cloudflare `assets.upload` allow-mode with `grantCap = "none"`). */
+export interface SkippedLoggedAction {
+  readonly gate: string
+  readonly action: string
+  readonly reason: string
+}
+
+/** Parses one `--member` specification (`{ gate, scope, ... }` JSON). */
+const parseMemberSpec = (raw: string): Effect.Effect<ProposeBundleMemberInput, UsageError> => {
+  const trimmed = raw.trim()
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    return Effect.fail(
+      new UsageError({
+        message: `Expected JSON object for --member (e.g. '{"gate":"cloudflare","scope":{"action":"worker.deploy","width":"anyOperation","targets":{...}}}'), got: ${trimmed}`,
+      }),
+    )
+  }
+  const decoded = Schema.decodeUnknownResult(
+    Schema.Struct({
+      gate: Schema.NonEmptyString,
+      scope: UnknownRecord,
+      defaultLimit: Schema.optionalKey(Schema.Struct({ minutes: Schema.Int, uses: Schema.Int })),
+      maxLimit: Schema.optionalKey(Schema.Struct({ minutes: Schema.Int, uses: Schema.Int })),
+    }),
+  )(parsed)
+  if (Result.isFailure(decoded)) {
+    return Effect.fail(new UsageError({ message: `Invalid --member spec: ${decoded.failure.message}` }))
+  }
+  return Effect.succeed(decoded.success)
+}
+
+/** Parses a `--member-limit` entry (`m0=15:5`). */
+const parseMemberLimit = (raw: string): Effect.Effect<readonly [string, { readonly minutes: number; readonly uses: number }], UsageError> => {
+  const match = /^(m(?:0|[1-9][0-9]*))=([0-9]+):([0-9]+)$/.exec(raw.trim())
+  if (match === null || match[1] === undefined || match[2] === undefined || match[3] === undefined) {
+    return Effect.fail(new UsageError({ message: `Expected m<index>=<minutes>:<uses> for --member-limit, got ${raw}` }))
+  }
+  const minutes = Number(match[2])
+  const uses = Number(match[3])
+  if (!Number.isSafeInteger(minutes) || minutes < 1 || !Number.isSafeInteger(uses) || uses < 1) {
+    return Effect.fail(new UsageError({ message: `Limit values must be positive integers: ${raw}` }))
+  }
+  return Effect.succeed([match[1], { minutes, uses }] as const)
+}
+
+/** Reads an optional JSONL file produced by `scro audit export --out <path>`. */
+const readAuditJsonl = (path: string): Effect.Effect<ReadonlyArray<{ readonly gate: string; readonly action: string; readonly mode?: string; readonly targets?: Record<string, unknown> }>, UsageError> =>
+  Effect.try({
+    try: () => {
+      const content = readFileSync(path, "utf8")
+      const out: Array<{ readonly gate: string; readonly action: string; readonly mode?: string; readonly targets?: Record<string, unknown> }> = []
+      for (const line of content.split(/\r?\n/)) {
+        if (line.trim() === "") continue
+        const obj: unknown = JSON.parse(line)
+        if (typeof obj !== "object" || obj === null || Array.isArray(obj)) continue
+        const gate = Reflect.get(obj, "gate")
+        const data = Reflect.get(obj, "data")
+        const actions = typeof data === "object" && data !== null ? Reflect.get(data, "actions") : undefined
+        if (typeof gate !== "string" || !Array.isArray(actions)) continue
+        for (const a of actions) {
+          if (typeof a !== "object" || a === null) continue
+          const action = Reflect.get(a, "action")
+          const mode = Reflect.get(a, "mode")
+          const targets = Reflect.get(a, "targets")
+          if (typeof action !== "string") continue
+          out.push({
+            gate,
+            action,
+            ...(typeof mode === "string" ? { mode } : {}),
+            ...(typeof targets === "object" && targets !== null && !Array.isArray(targets)
+              ? { targets: Object.fromEntries(Object.entries(targets)) }
+              : {}),
+          })
+        }
+      }
+      return out
+    },
+    catch: (err) => new UsageError({ message: `Failed to read --audit-file ${path}: ${String(err)}` }),
+  })
+
+const ActionsMetaReply = Schema.Struct({
+  actions: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      grantCap: Schema.Union([Schema.Literal("none"), Schema.Struct({ minutes: Schema.Int, uses: Schema.Int })]),
+    }),
+  ),
+})
+
+/** Classifies logged actions into proposed bundle members, explicit skipped `allow` actions, or floor violations. */
+export const collectMembersFromLogs = (
+  entries: ReadonlyArray<{ readonly gate: string; readonly action: string; readonly mode?: string; readonly targets?: Record<string, unknown> }>,
+  capsByGate: ReadonlyMap<string, ReadonlyMap<string, "none" | { readonly minutes: number; readonly uses: number }>>,
+): {
+  readonly members: ReadonlyArray<ProposeBundleMemberInput>
+  readonly skipped: ReadonlyArray<SkippedLoggedAction>
+  readonly violations: ReadonlyArray<BundleFloorViolation>
+} => {
+  const seen = new Set<string>()
+  const members: Array<ProposeBundleMemberInput> = []
+  const skipped: Array<SkippedLoggedAction> = []
+  const violations: Array<BundleFloorViolation> = []
+  for (const entry of entries) {
+    const cap = capsByGate.get(entry.gate)?.get(entry.action)
+    const key = `${entry.gate}\n${entry.action}\n${Result.getOrElse(canonicalJson(entry.targets ?? {}), () => "{}")}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (cap === "none") {
+      if (entry.mode === "allow") {
+        skipped.push({
+          gate: entry.gate,
+          action: entry.action,
+          reason: "grantCap is none (currently allowed by policy; no grant needed)",
+        })
+      } else {
+        violations.push({
+          gate: entry.gate,
+          action: entry.action,
+          code: "no_grant_cap",
+          message: `${entry.gate} ${entry.action} cannot be bundled: grantCap is none`,
+        })
+      }
+      continue
+    }
+    if (entry.mode === "allow") {
+      skipped.push({
+        gate: entry.gate,
+        action: entry.action,
+        reason: "already allowed by policy; no grant needed",
+      })
+      continue
+    }
+    const scope: Record<string, unknown> = {
+      action: entry.action,
+      ...(entry.targets === undefined ? {} : { targets: entry.targets }),
+    }
+    members.push({ gate: entry.gate, scope })
+  }
+  return { members, skipped, violations }
+}
+
+const fetchGateCaps = (gates: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const capsByGate = new Map<string, Map<string, "none" | { readonly minutes: number; readonly uses: number }>>()
+    for (const gate of gates) {
+      const res = yield* ScroClient.use((c) =>
+        c.call("GET", agentPaths.actions, ActionsMetaReply, { query: gate === "github" ? {} : { gate } }),
+      ).pipe(Effect.option)
+      if (Option.isNone(res)) continue
+      const map = new Map<string, "none" | { readonly minutes: number; readonly uses: number }>()
+      for (const a of res.value.actions) map.set(a.name, a.grantCap)
+      capsByGate.set(gate, map)
+    }
+    return capsByGate
+  })
+
+const printJsonOr = (json: boolean, payload: unknown, lines: ReadonlyArray<string>) =>
+  json ? Console.log(JSON.stringify(payload, null, 2)) : Effect.forEach(lines, (l) => Console.log(l), { discard: true })
+
+const asArray = (v: unknown): ReadonlyArray<unknown> => (Array.isArray(v) ? v : [])
+
+export const makeBundleCommand = <E, R = never>(deps: {
+  readonly failCode: (code: number) => Effect.Effect<never, E>
+  readonly isJson: Effect.Effect<boolean, never, R>
+}) => {
+  const proposeWithdraw = Command.make(
+    "withdraw",
+    {
+      id: Argument.String("proposal-id").pipe(Argument.withDescription("Bundle proposal id (bdp_…)")),
+    },
+    ({ id }) =>
+      Effect.gen(function* () {
+        if (!bundleProposalIdPattern.test(id)) {
+          return yield* new UsageError({ message: `Not a bundle proposal id: ${id}` })
+        }
+        const reply = yield* ScroClient.use((c) =>
+          c.call("POST", `${agentPaths.bundles}/proposals/${id}/withdraw`, AnyJson),
+        )
+        const json = yield* deps.isJson
+        yield* printJsonOr(json, reply, [`withdrawn ${e(id)}`])
+      }),
+  ).pipe(Command.withDescription("Withdraw a pending bundle template proposal"))
+
+  const proposeCommand = Command.make(
+    "propose",
+    {
+      name: Argument.String("name").pipe(Argument.withDescription("Bundle template name (lowercase, [a-z0-9_-])")),
+      fromLogs: Flag.Boolean("from-logs").pipe(Flag.withDescription("Inspect this agent's recent approvals (and optional --audit-file)"), Flag.withDefault(false)),
+      auditFile: Flag.String("audit-file").pipe(Flag.withDescription("JSONL file previously collected from scro audit export --out"), Flag.optional),
+      since: Flag.String("since").pipe(Flag.withDescription("Start time for --from-logs (e.g. 7d, 24h, ISO, unix ms)"), Flag.optional),
+      until: Flag.String("until").pipe(Flag.withDescription("End time for --from-logs"), Flag.optional),
+      gate: Flag.String("gate").pipe(Flag.withDescription("Filter --from-logs to one gate"), Flag.optional),
+      member: Flag.String("member").pipe(Flag.withDescription("Explicit member JSON spec { gate, scope, defaultLimit?, maxLimit? } (repeatable)"), Flag.atLeast(0)),
+      file: Flag.String("file").pipe(Flag.withDescription("JSON file containing an array of member specs"), Flag.optional),
+      minutes: Flag.String("minutes").pipe(Flag.withDescription("Default duration cap in minutes for all members"), Flag.optional),
+      uses: Flag.String("uses").pipe(Flag.withDescription("Default uses cap for all members"), Flag.optional),
+      description: Flag.String("description").pipe(Flag.withDescription("Short human-readable summary"), Flag.optional),
+      allowSensitive: Flag.Boolean("allow-sensitive").pipe(Flag.withDescription("Explicitly opt in to dropping optional sensitive exclusion (marks high-impact)"), Flag.withDefault(false)),
+      replace: Flag.Boolean("replace").pipe(Flag.withDescription("Propose an update replacing the current active template version"), Flag.withDefault(false)),
+      wait: Flag.Boolean("wait").pipe(Flag.withDescription("Wait for the person to sign the template"), Flag.withDefault(false)),
+      timeout: Flag.String("timeout").pipe(Flag.withDescription("How long --wait polls before returning exit code 2"), Flag.withDefault("90s")),
+    },
+    (flags) =>
+      Effect.gen(function* () {
+        const json = yield* deps.isJson
+        const members: Array<ProposeBundleMemberInput> = []
+        const skipped: Array<SkippedLoggedAction> = []
+        if (Option.isSome(flags.file)) {
+          const parsed: unknown = JSON.parse(readFileSync(flags.file.value, "utf8"))
+          if (!Array.isArray(parsed)) return yield* new UsageError({ message: "--file must contain a JSON array of members" })
+          for (const item of parsed) {
+            members.push(yield* parseMemberSpec(JSON.stringify(item)))
+          }
+        }
+        for (const spec of flags.member) {
+          members.push(yield* parseMemberSpec(spec))
+        }
+        if (flags.fromLogs || Option.isSome(flags.auditFile)) {
+          const now = yield* Clock.currentTimeMillis
+          const sinceMs = Option.isSome(flags.since) ? yield* parseTimeBound(flags.since.value, now) : undefined
+          const untilMs = Option.isSome(flags.until) ? yield* parseTimeBound(flags.until.value, now) : undefined
+          const loggedEntries: Array<{ readonly gate: string; readonly action: string; readonly mode?: string; readonly targets?: Record<string, unknown> }> = []
+          if (flags.fromLogs) {
+            const apps = yield* listApprovals({
+              pending: false,
+              gate: Option.getOrUndefined(flags.gate),
+              since: sinceMs,
+              until: untilMs,
+              limit: 200,
+            })
+            for (const a of apps.approvals) {
+              for (const act of a.actions) {
+                loggedEntries.push({ gate: a.gate, action: act.action, mode: act.mode, targets: Object.fromEntries(Object.entries(act.targets)) })
+              }
+            }
+          }
+          if (Option.isSome(flags.auditFile)) {
+            const fromFile = yield* readAuditJsonl(flags.auditFile.value)
+            const gateFilter = Option.getOrUndefined(flags.gate)
+            for (const row of fromFile) {
+              if (gateFilter !== undefined && row.gate !== gateFilter) continue
+              loggedEntries.push(row)
+            }
+          }
+          const distinctGates = [...new Set(loggedEntries.map((x) => x.gate))]
+          const caps = yield* fetchGateCaps(distinctGates)
+          const classified = collectMembersFromLogs(loggedEntries, caps)
+          skipped.push(...classified.skipped)
+          if (classified.violations.length > 0) {
+            if (json) {
+              yield* Console.log(JSON.stringify({ error: "Policy floor violation in logged actions", violations: classified.violations, skipped }, null, 2))
+            } else {
+              for (const v of classified.violations) {
+                yield* Console.error(`refused: ${e(v.gate)} ${e(v.action)} — ${e(v.message)}`)
+              }
+            }
+            return yield* deps.failCode(3)
+          }
+          members.push(...classified.members)
+        }
+        if (members.length === 0) {
+          return yield* new UsageError({ message: "No bundle members specified or discovered. Pass --member, --file, or --from-logs." })
+        }
+        let baseVersion: number | null = null
+        if (flags.replace) {
+          const existing = yield* ScroClient.use((c) =>
+            c.call("GET", `${agentPaths.bundles}/${encodeURIComponent(flags.name)}`, AnyJson),
+          )
+          const tmpl = typeof existing === "object" && existing !== null ? Reflect.get(existing, "template") : undefined
+          const ver = typeof tmpl === "object" && tmpl !== null ? Reflect.get(tmpl, "version") : undefined
+          if (typeof ver !== "number" || !Number.isSafeInteger(ver)) {
+            return yield* new UsageError({ message: `No active template named ${flags.name} found to replace.` })
+          }
+          baseVersion = ver
+        }
+        const limitOverride =
+          Option.isSome(flags.minutes) && Option.isSome(flags.uses)
+            ? { minutes: Number(flags.minutes.value), uses: Number(flags.uses.value) }
+            : undefined
+        const body = {
+          name: flags.name,
+          ...(baseVersion === null ? {} : { baseVersion }),
+          ...(Option.isSome(flags.description) ? { description: flags.description.value } : {}),
+          ...(flags.allowSensitive ? { allowSensitive: true } : {}),
+          members: members.map((m) => ({
+            ...m,
+            ...(limitOverride === undefined ? {} : { defaultLimit: limitOverride, maxLimit: limitOverride }),
+          })),
+        }
+        const result = yield* ScroClient.use((c) =>
+          c.call("POST", `${agentPaths.bundles}/proposals`, AnyJson, { body }),
+        ).pipe(
+          Effect.catchIf(
+            (err: ClientError) => err.status === 409,
+            (err) =>
+              (json ? Console.log(JSON.stringify({ error: err.message, skipped }, null, 2)) : Console.error(`refused: ${e(err.message)}`)).pipe(
+                Effect.andThen(deps.failCode(3)),
+              ),
+          ),
+        )
+        const propObj = typeof result === "object" && result !== null ? Reflect.get(result, "proposal") : undefined
+        const propId = typeof propObj === "object" && propObj !== null ? String(Reflect.get(propObj, "id") ?? "") : ""
+        const propUrl = typeof propObj === "object" && propObj !== null ? String(Reflect.get(propObj, "url") ?? "") : ""
+        for (const s of skipped) {
+          if (!json) yield* Console.error(`skipped: ${e(s.gate)} ${e(s.action)} — ${e(s.reason)}`)
+        }
+        if (flags.wait && bundleProposalIdPattern.test(propId)) {
+          const timeoutMs = yield* parseDuration(flags.timeout)
+          const deadline = (yield* Clock.currentTimeMillis) + timeoutMs
+          while (true) {
+            const poll = yield* ScroClient.use((c) =>
+              c.call("GET", `${agentPaths.bundles}/proposals/${propId}`, AnyJson),
+            )
+            const status = typeof poll === "object" && poll !== null ? String(Reflect.get(poll, "status") ?? "") : ""
+            if (status === "signed") {
+              yield* printJsonOr(json, { proposal: poll, skipped }, [`signed bundle template ${e(flags.name)}`])
+              return
+            }
+            if (status === "rejected" || status === "expired" || status === "withdrawn") {
+              yield* printJsonOr(json, { proposal: poll, skipped }, [`bundle proposal ${e(propId)} ${e(status)}`])
+              return yield* deps.failCode(3)
+            }
+            if ((yield* Clock.currentTimeMillis) >= deadline) {
+              yield* printJsonOr(json, { proposal: poll, skipped }, [`still pending: ${e(propId)}`])
+              return yield* deps.failCode(2)
+            }
+            yield* Effect.sleep("2 seconds")
+          }
+        }
+        yield* printJsonOr(
+          json,
+          { proposal: propObj, skipped },
+          [
+            `proposal: ${e(propId)}`,
+            `review on scro: ${e(propUrl)}`,
+          ],
+        )
+      }),
+  ).pipe(
+    Command.withDescription("Propose a named grant bundle template for the person to review and sign"),
+    Command.withSubcommands([proposeWithdraw]),
+  )
+
+  const listCommand = Command.make(
+    "list",
+    {
+      templates: Flag.Boolean("templates").pipe(Flag.withDescription("Only saved templates"), Flag.withDefault(false)),
+      active: Flag.Boolean("active").pipe(Flag.withDescription("Only active bundle activations"), Flag.withDefault(false)),
+      pending: Flag.Boolean("pending").pipe(Flag.withDescription("Only pending proposals and activations"), Flag.withDefault(false)),
+    },
+    (flags) =>
+      Effect.gen(function* () {
+        const json = yield* deps.isJson
+        const reply = yield* ScroClient.use((c) => c.call("GET", agentPaths.bundles, AnyJson))
+        const obj = typeof reply === "object" && reply !== null ? reply : {}
+        const all = !flags.templates && !flags.active && !flags.pending
+        const templates = asArray(Reflect.get(obj, "templates"))
+        const proposals = asArray(Reflect.get(obj, "proposals"))
+        const activations = asArray(Reflect.get(obj, "activations"))
+        const filtered = {
+          ...(all || flags.templates ? { templates } : {}),
+          ...(all || flags.pending ? { proposals: flags.pending ? proposals.filter((p) => typeof p === "object" && p !== null && Reflect.get(p, "status") === "pending") : proposals } : {}),
+          ...(all || flags.active || flags.pending
+            ? {
+                activations: flags.active
+                  ? activations.filter((a) => typeof a === "object" && a !== null && Reflect.get(a, "status") === "active")
+                  : flags.pending
+                    ? activations.filter((a) => typeof a === "object" && a !== null && Reflect.get(a, "status") === "pending")
+                    : activations,
+              }
+            : {}),
+        }
+        const lines: Array<string> = []
+        if ("templates" in filtered) {
+          lines.push("Templates:")
+          if (templates.length === 0) lines.push("  none")
+          for (const t of templates) {
+            if (typeof t !== "object" || t === null) continue
+            lines.push(`  ${e(String(Reflect.get(t, "name")))} v${String(Reflect.get(t, "version"))}`)
+          }
+        }
+        if ("activations" in filtered && Array.isArray(filtered.activations)) {
+          lines.push("Activations:")
+          if (filtered.activations.length === 0) lines.push("  none")
+          for (const a of filtered.activations) {
+            if (typeof a !== "object" || a === null) continue
+            lines.push(`  ${e(String(Reflect.get(a, "id")))}  ${e(String(Reflect.get(a, "templateName")))}  ${e(String(Reflect.get(a, "status")))}`)
+          }
+        }
+        if ("proposals" in filtered && Array.isArray(filtered.proposals)) {
+          lines.push("Proposals:")
+          if (filtered.proposals.length === 0) lines.push("  none")
+          for (const p of filtered.proposals) {
+            if (typeof p !== "object" || p === null) continue
+            lines.push(`  ${e(String(Reflect.get(p, "id")))}  ${e(String(Reflect.get(p, "name")))}  ${e(String(Reflect.get(p, "status")))}`)
+          }
+        }
+        yield* printJsonOr(json, filtered, lines)
+      }),
+  ).pipe(Command.withDescription("List saved bundle templates, pending proposals, and activations"))
+
+  const showCommand = Command.make(
+    "show",
+    {
+      target: Argument.String("name-or-id").pipe(Argument.withDescription("Bundle template name, proposal id (bdp_…), or activation id (bda_…)")),
+    },
+    ({ target }) =>
+      Effect.gen(function* () {
+        const json = yield* deps.isJson
+        const reply = yield* ScroClient.use((c) =>
+          c.call("GET", `${agentPaths.bundles}/${encodeURIComponent(target)}`, AnyJson),
+        )
+        yield* printJsonOr(json, reply, [JSON.stringify(reply, null, 2)])
+      }),
+  ).pipe(Command.withDescription("Show a bundle template, proposal, or activation in full"))
+
+  const requestCommand = Command.make(
+    "request",
+    {
+      name: Argument.String("name").pipe(Argument.withDescription("Signed bundle template name")),
+      audience: Flag.String("audience").pipe(Flag.withDescription("group or machine"), Flag.optional),
+      minutes: Flag.String("minutes").pipe(Flag.withDescription("Duration override in minutes (<= template maxLimit and cap)"), Flag.optional),
+      uses: Flag.String("uses").pipe(Flag.withDescription("Uses override (<= template maxLimit and cap)"), Flag.optional),
+      memberLimit: Flag.String("member-limit").pipe(Flag.withDescription("Per-member limit override m<index>=<minutes>:<uses>"), Flag.atLeast(0)),
+      wait: Flag.Boolean("wait").pipe(Flag.withDescription("Wait for the person to activate the bundle"), Flag.withDefault(false)),
+      timeout: Flag.String("timeout").pipe(Flag.withDescription("How long --wait polls before returning exit code 2"), Flag.withDefault("90s")),
+    },
+    (flags) =>
+      Effect.gen(function* () {
+        const json = yield* deps.isJson
+        const memberLimits: Record<string, { readonly minutes: number; readonly uses: number }> = {}
+        for (const entry of flags.memberLimit) {
+          const [key, lim] = yield* parseMemberLimit(entry)
+          memberLimits[key] = lim
+        }
+        const body = {
+          ...(Option.isSome(flags.audience) ? { audience: flags.audience.value } : {}),
+          ...(Option.isSome(flags.minutes) ? { minutes: Number(flags.minutes.value) } : {}),
+          ...(Option.isSome(flags.uses) ? { uses: Number(flags.uses.value) } : {}),
+          ...(Object.keys(memberLimits).length === 0 ? {} : { memberLimits }),
+        }
+        const created = yield* ScroClient.use((c) =>
+          c.call("POST", `${agentPaths.bundles}/${encodeURIComponent(flags.name)}/requests`, AnyJson, { body }),
+        ).pipe(
+          Effect.catchIf(
+            (err: ClientError) => err.status === 409,
+            (err) =>
+              (json ? Console.log(JSON.stringify({ error: err.message }, null, 2)) : Console.error(`refused: ${e(err.message)}`)).pipe(
+                Effect.andThen(deps.failCode(3)),
+              ),
+          ),
+        )
+        const actId = typeof created === "object" && created !== null ? String(Reflect.get(created, "id") ?? "") : ""
+        const actUrl = typeof created === "object" && created !== null ? String(Reflect.get(created, "url") ?? "") : ""
+        if (flags.wait && bundleActivationIdPattern.test(actId)) {
+          const timeoutMs = yield* parseDuration(flags.timeout)
+          const deadline = (yield* Clock.currentTimeMillis) + timeoutMs
+          while (true) {
+            const poll = yield* ScroClient.use((c) =>
+              c.call("GET", `${agentPaths.bundles}/activations/${actId}`, AnyJson),
+            )
+            const status = typeof poll === "object" && poll !== null ? String(Reflect.get(poll, "status") ?? "") : ""
+            if (status === "active") {
+              yield* printJsonOr(json, poll, [`active bundle: ${e(actId)}`])
+              return
+            }
+            if (status === "denied" || status === "expired" || status === "withdrawn" || status === "ended") {
+              yield* printJsonOr(json, poll, [`bundle activation ${e(actId)} ${e(status)}`])
+              return yield* deps.failCode(3)
+            }
+            if ((yield* Clock.currentTimeMillis) >= deadline) {
+              yield* printJsonOr(json, poll, [`still pending: ${e(actId)}`])
+              return yield* deps.failCode(2)
+            }
+            yield* Effect.sleep("2 seconds")
+          }
+        }
+        yield* printJsonOr(
+          json,
+          created,
+          [
+            `activation request: ${e(actId)}`,
+            `approve on scro: ${e(actUrl)}`,
+          ],
+        )
+      }),
+  ).pipe(Command.withDescription("Request 1-tap activation of a saved signed bundle template"))
+
+  const revokeCommand = Command.make(
+    "revoke",
+    {
+      target: Argument.String("activation-id-or-name").pipe(Argument.withDescription("Active bundle activation id (bda_…) or template name")),
+    },
+    ({ target }) =>
+      Effect.gen(function* () {
+        const json = yield* deps.isJson
+        let actId = target
+        if (!bundleActivationIdPattern.test(target)) {
+          const listed = yield* ScroClient.use((c) => c.call("GET", agentPaths.bundles, AnyJson))
+          const activations = typeof listed === "object" && listed !== null ? asArray(Reflect.get(listed, "activations")) : []
+          const match = activations.find(
+            (a) => typeof a === "object" && a !== null && Reflect.get(a, "status") === "active" && Reflect.get(a, "templateName") === target,
+          )
+          const foundId = typeof match === "object" && match !== null ? Reflect.get(match, "id") : undefined
+          if (typeof foundId !== "string") {
+            return yield* new UsageError({ message: `No active bundle activation found for ${target}.` })
+          }
+          actId = foundId
+        }
+        const reply = yield* ScroClient.use((c) =>
+          c.call("POST", `${agentPaths.bundles}/activations/${actId}/revoke`, AnyJson),
+        )
+        yield* printJsonOr(json, reply, [`revoked bundle ${e(actId)}`])
+      }),
+  ).pipe(Command.withDescription("Self-revoke an active bundle activation owned by this agent"))
+
+  return Command.make("bundle").pipe(
+    Command.withDescription("Propose, list, inspect, activate, and revoke cross-gate grant bundles"),
+    Command.withSubcommands([proposeCommand, listCommand, showCommand, requestCommand, revokeCommand]),
+  )
+}

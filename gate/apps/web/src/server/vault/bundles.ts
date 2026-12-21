@@ -1,0 +1,735 @@
+/**
+ * `bundle_template.begin` / `bundle_template.finish` and
+ * `bundle_activate.begin` / `bundle_activate.finish`
+ * (`docs/design/grant-bundles.md` §5, §7; `decisions/grant-bundles.md`).
+ *
+ * Security invariants:
+ * - `bundle.template` requires a passkey that unlocks (`verifiedUnlocker`).
+ * - `bundle.activate` verifies any passkey (`verifiedSigner`), recomputes every
+ *   policy floor + `loophole`/`highImpact` against each gate's current policy
+ *   inside `validatePrepareInTx`, binds `templateDigest` + `templateVersion`,
+ *   reads activation members strictly from the stored signed template bytes,
+ *   and commits all minted grants + C243 replacements + settlements atomically
+ *   through `linearizeRelayFinish`.
+ * - Neither ceremony honors `skip_approval_done` / `auto_return`.
+ */
+import {
+  type BundleActivateModel,
+  BundleActivateSignedChange,
+  BundleActivationId,
+  type BundleActivationMember,
+  type BundleTemplateMember,
+  type BundleTemplateModel,
+  BundleTemplateSignedChange,
+  BundleProposalId,
+  bundleActivateView,
+  bundleTemplateView,
+  canonicalJson,
+  contextLine,
+  diffBundleMembers,
+  renderBounds,
+  renderModelVersion,
+  revealInvisible,
+  type ContextLine,
+} from "@scro/core"
+import { Clock, Effect, Option, Result, Schema } from "effect"
+import { containedYeses, replacesLines } from "../approvals/replace"
+import { alsoLetsThrough, settleWaiting, waitingLetThrough } from "../approvals/settle"
+import { ApprovalSignals } from "../approvals/signals"
+import { endApproved } from "../approvals/approvals"
+import { Audit } from "../audit"
+import {
+  revalidateActivationMember,
+  validateTemplateMember,
+} from "../bundles/floor"
+import { GrantBundles } from "../bundles/store"
+import { Ceremonies } from "../ceremonies"
+import { sha256Hex } from "../device-proof"
+import { FenceError, linearizeRelayFinish } from "../fence"
+import { Gates, type AnyGate } from "../gate-registry"
+import { signableChange } from "../signed-change"
+import { readEffectivePolicy, readEffectivePolicyInTx } from "./approval"
+import { ceremonyGone, Id128, VaultAssertion, vaultCall, vaultError } from "./http"
+import { changeChallenge, checkedModel, verifiedSigner, verifiedUnlocker } from "./verify"
+
+const TemplateCeremony = Schema.fromJsonString(
+  Schema.Struct({
+    proposalId: BundleProposalId,
+    name: Schema.String,
+    version: Schema.Int,
+    baseVersion: Schema.NullOr(Schema.Int),
+    change: Schema.String,
+    nonce: Schema.String,
+    highImpact: Schema.Boolean,
+    loosens: Schema.Boolean,
+    members: Schema.Array(Schema.Unknown),
+    allowedAgents: Schema.Array(Schema.String),
+    description: Schema.NullOr(Schema.String),
+  }),
+)
+
+const ActivateCeremony = Schema.fromJsonString(
+  Schema.Struct({
+    activationId: BundleActivationId,
+    templateName: Schema.String,
+    templateVersion: Schema.Int,
+    templateDigest: Schema.String,
+    agentId: Schema.String,
+    groupId: Schema.NullOr(Schema.String),
+    change: Schema.String,
+    nonce: Schema.String,
+    highImpact: Schema.Boolean,
+    policySnapshots: Schema.Array(
+      Schema.Struct({
+        gate: Schema.String,
+        version: Schema.NullOr(Schema.Int),
+        policySha256: Schema.String,
+      }),
+    ),
+  }),
+)
+
+const mapFenceError = (err: FenceError) =>
+  vaultError(
+    err.code === "stale_bundle" ||
+      err.code === "template_stale" ||
+      err.code === "policy_floor_failed" ||
+      err.code === "policy_changed" ||
+      err.code === "standing_deny" ||
+      err.code === "already_allowed"
+      ? err.code
+      : err.status === 400
+        ? "bad_request"
+        : err.status === 401
+          ? "unauthorized"
+          : err.status === 403
+            ? "assertion_refused"
+            : err.status === 409
+              ? "not_pending"
+              : "passkeys_unavailable",
+    err.message,
+  )
+
+const decodeTemplateMembers = (raw: ReadonlyArray<unknown>): ReadonlyArray<BundleTemplateMember> =>
+  Schema.decodeUnknownSync(
+    Schema.Array(BundleTemplateSignedChange.fields.members.value),
+  )(raw)
+
+const safeParseAssertion = (raw: string | null): Record<string, unknown> | null => {
+  if (raw === null) return null
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(parsed)) out[k] = v
+    return out
+  } catch {
+    return null
+  }
+}
+
+export const bundleTemplateBegin = vaultCall(
+  Schema.Struct({ proposal_id: BundleProposalId }),
+  ({ proposal_id }) =>
+    Effect.gen(function* () {
+      const bundles = yield* GrantBundles
+      yield* bundles.expireOverdue
+      const found = yield* bundles.findProposal(proposal_id)
+      if (Option.isNone(found)) return yield* vaultError("not_found", "No such bundle template proposal.")
+      const prop = found.value
+      if (prop.status !== "pending") {
+        return yield* vaultError("not_pending", `This bundle template proposal is already ${prop.status}.`)
+      }
+      const existing = yield* bundles.findActiveTemplate(prop.name)
+      const currentVersion = Option.isSome(existing) ? existing.value.version : null
+      if (currentVersion !== prop.baseVersion) {
+        return yield* vaultError(
+          "stale_bundle",
+          `Bundle template ${prop.name} changed since this proposal was opened.`,
+        )
+      }
+      const gates = yield* Gates
+      const gateById = new Map(gates.map((g) => [g.id, g]))
+      const validatedMembers: Array<BundleTemplateMember> = []
+      for (const m of prop.members) {
+        const g = gateById.get(m.gate)
+        if (g === undefined) {
+          return yield* vaultError("policy_floor_failed", `Gate ${m.gate} is not served by this gate process.`)
+        }
+        const checked = yield* validateTemplateMember({
+          gate: g,
+          scope: m.scope,
+          defaultLimit: m.defaultLimit,
+          maxLimit: m.maxLimit,
+          agentId: prop.allowedAgents[0] ?? prop.agentId,
+          allowSensitive: true, // checked at propose time; highImpact re-computed here
+          phase: "sign",
+        })
+        if (Result.isFailure(checked)) {
+          return yield* vaultError("policy_floor_failed", checked.failure.message)
+        }
+        validatedMembers.push({ ...checked.success, memberKey: m.memberKey })
+      }
+      const nextVersion = prop.baseVersion === null ? 1 : prop.baseVersion + 1
+      const highImpact = validatedMembers.some((m) => m.highImpact)
+      const baseRecord = Option.isSome(existing) ? existing.value : null
+      const diff = diffBundleMembers(
+        baseRecord === null ? null : baseRecord.members,
+        validatedMembers,
+        baseRecord === null ? null : baseRecord.allowedAgents,
+        prop.allowedAgents,
+      )
+      const { change: changeJson, nonce } = yield* signableChange((n) => ({
+        kind: "bundle.template",
+        name: prop.name,
+        version: nextVersion,
+        baseVersion: prop.baseVersion,
+        proposalId: prop.id,
+        description: prop.description,
+        allowedAgents: prop.allowedAgents,
+        members: validatedMembers,
+        highImpact,
+        nonce: n,
+      }))
+      const decoded = Schema.decodeUnknownResult(Schema.fromJsonString(BundleTemplateSignedChange))(changeJson)
+      if (Result.isFailure(decoded)) {
+        return yield* vaultError("bad_request", "Bundle template canonical change is invalid.")
+      }
+      const context: Array<ContextLine> = []
+      if (prop.displayHint !== null) {
+        context.push(contextLine("Session label (untrusted)", revealInvisible(prop.displayHint), "info"))
+      }
+      if (baseRecord === null) {
+        context.push(contextLine("New template", `Signs ${validatedMembers.length} member action(s) for ${prop.allowedAgents.join(", ")}.`, "info"))
+      } else {
+        context.push(
+          contextLine(
+            "Updates template",
+            `v${baseRecord.version} → v${nextVersion}: ${diff.addedCount} added, ${diff.removedCount} removed, ${diff.changedCount} changed.`,
+            diff.loosens ? "warning" : "info",
+          ),
+        )
+      }
+      if (highImpact) {
+        context.push(contextLine("High impact", "Contains high-impact actions. Confirm before signing.", "danger"))
+      }
+      const model: BundleTemplateModel = {
+        v: renderModelVersion,
+        gate: null,
+        ceremony: "bundle.template",
+        signed: { change: changeJson, nonce },
+        view: bundleTemplateView({ members: validatedMembers }),
+        context: context.slice(0, renderBounds.context),
+        summary: {
+          loosens: diff.loosens,
+          high_impact: highImpact,
+          added_count: diff.addedCount,
+          removed_count: diff.removedCount,
+          changed_count: diff.changedCount,
+        },
+        base:
+          baseRecord === null
+            ? null
+            : {
+                version: baseRecord.version,
+                change: baseRecord.change,
+                assertion: safeParseAssertion(baseRecord.signature),
+              },
+      }
+      yield* checkedModel(model)
+      const ceremonyId = yield* (yield* Ceremonies).begin({
+        kind: "bundle-template",
+        schema: TemplateCeremony,
+        data: {
+          proposalId: prop.id,
+          name: prop.name,
+          version: nextVersion,
+          baseVersion: prop.baseVersion,
+          change: changeJson,
+          nonce,
+          highImpact,
+          loosens: diff.loosens,
+          members: validatedMembers,
+          allowedAgents: [...prop.allowedAgents],
+          description: prop.description,
+        },
+      })
+      return { ceremony_id: ceremonyId, model }
+    }),
+)
+
+export const bundleTemplateFinish = vaultCall(
+  Schema.Struct({
+    ceremony_id: Id128,
+    confirm_loosening: Schema.Boolean,
+    confirm_high_impact: Schema.Boolean,
+    assertion: VaultAssertion,
+  }),
+  (body) =>
+    Effect.gen(function* () {
+      const ceremony = yield* (yield* Ceremonies).take({
+        id: body.ceremony_id,
+        kind: "bundle-template",
+        schema: TemplateCeremony,
+      })
+      if (Option.isNone(ceremony)) return yield* ceremonyGone
+      const data = ceremony.value
+      if ((data.baseVersion === null || data.loosens) && !body.confirm_loosening) {
+        return yield* vaultError("loosening_unconfirmed", "Confirm that you reviewed this bundle template before signing.")
+      }
+      if (data.highImpact && !body.confirm_high_impact) {
+        return yield* vaultError("high_impact_unconfirmed", "Confirm the high-impact member action(s) before signing.")
+      }
+      const signer = yield* verifiedUnlocker(body.assertion, changeChallenge(data.change), "Signing a bundle template")
+      const signatureText = JSON.stringify(body.assertion)
+      const templateDigest = sha256Hex(data.change)
+      const members = decodeTemplateMembers(data.members)
+      const now = yield* Clock.currentTimeMillis
+      const bundles = yield* GrantBundles
+
+      const redoPayloadJson = Result.getOrThrow(
+        canonicalJson({
+          change: data.change,
+          name: data.name,
+          nonce: data.nonce,
+          proposal_id: data.proposalId,
+          signature: signatureText,
+          signer: {
+            alg: signer.alg,
+            credential_id: signer.credentialId,
+            kind: signer.kind,
+            public_key: signer.publicKey,
+          },
+          template_digest: templateDigest,
+          version: data.version,
+        }),
+      )
+
+      const applyEffect = bundles
+        .commitSignedTemplate({
+          proposalId: data.proposalId,
+          name: data.name,
+          version: data.version,
+          baseVersion: data.baseVersion,
+          templateDigest,
+          description: data.description,
+          allowedAgents: data.allowedAgents,
+          members,
+          highImpact: data.highImpact,
+          changeJson: data.change,
+          signer,
+          nonce: data.nonce,
+          signature: signatureText,
+          now,
+        })
+        .pipe(
+          Effect.map(() => ({
+            ok: true as const,
+            name: data.name,
+            version: data.version,
+            template_digest: templateDigest,
+          })),
+          Effect.catchTag("BundleConflict", (err) =>
+            Effect.fail(
+              vaultError(err.code === "stale_bundle" ? "stale_bundle" : "not_pending", err.message),
+            ),
+          ),
+        )
+
+      return yield* linearizeRelayFinish({
+        relayName: "bundle_template.finish",
+        ceremonyId: body.ceremony_id,
+        targetScope: `bundle_template:${data.name}`,
+        signerCredentialId: signer.credentialId,
+        payloadJson: redoPayloadJson,
+        payloadSha256: sha256Hex(redoPayloadJson),
+        applyEffect,
+        serializeResult: JSON.stringify,
+        deserializeResult: (raw) =>
+          Schema.decodeUnknownSync(
+            Schema.Struct({
+              ok: Schema.Literal(true),
+              name: Schema.String,
+              version: Schema.Int,
+              template_digest: Schema.String,
+            }),
+          )(JSON.parse(raw)),
+        mapFenceError,
+      })
+    }),
+)
+
+/** Re-evaluates all members of a signed template against live gate policies. */
+type EvaluateActivationFailure = {
+  readonly code: "template_stale" | "policy_floor_failed" | "standing_deny" | "already_allowed"
+  readonly message: string
+}
+
+type EvaluateActivationSuccess = {
+  readonly members: ReadonlyArray<BundleActivationMember>
+  readonly policySnapshots: ReadonlyArray<{ readonly gate: string; readonly version: number | null; readonly policySha256: string }>
+}
+
+const evaluateActivationMembers = (input: {
+  readonly gates: ReadonlyArray<AnyGate>
+  readonly templateMembers: ReadonlyArray<BundleTemplateMember>
+  readonly requestedLimits: ReadonlyMap<string, { readonly minutes: number; readonly uses: number }>
+  readonly agentId: string
+  readonly groupId: string | undefined
+  readonly now: number
+  readonly inTx: boolean
+}): Effect.Effect<Result.Result<EvaluateActivationSuccess, EvaluateActivationFailure>, never, import("../gate-registry").GateServices> =>
+  Effect.gen(function* () {
+    const gateById = new Map(input.gates.map((g) => [g.id, g]))
+    const resolved: Array<BundleActivationMember> = []
+    const policyMap = new Map<string, { readonly version: number | null; readonly policySha256: string }>()
+    for (const member of input.templateMembers) {
+      const g = gateById.get(member.gate)
+      if (g === undefined) {
+        return Result.fail<EvaluateActivationFailure>({
+          code: "policy_floor_failed",
+          message: `Gate ${member.gate} is not served by this gate process.`,
+        })
+      }
+      const limit = input.requestedLimits.get(member.memberKey) ?? member.defaultLimit
+      const checked = yield* g.use((served) =>
+        Effect.gen(function* () {
+          const eff = input.inTx ? yield* readEffectivePolicyInTx(served) : yield* readEffectivePolicy(served)
+          policyMap.set(served.module.id, { version: eff.version, policySha256: eff.policySha256 })
+          return yield* revalidateActivationMember(served, {
+            member,
+            policy: eff.policy,
+            agentId: input.agentId,
+            groupId: input.groupId,
+            limit,
+            now: input.now,
+          })
+        }),
+      )
+      if (Result.isFailure(checked)) {
+        return Result.fail<EvaluateActivationFailure>({
+          code: checked.failure.code,
+          message: checked.failure.violation.message,
+        })
+      }
+      resolved.push(checked.success)
+    }
+    if (!resolved.some((m) => m.disposition === "mint")) {
+      return Result.fail<EvaluateActivationFailure>({
+        code: "already_allowed",
+        message: "Every member of this bundle is already allowed by standing policy; nothing to grant.",
+      })
+    }
+    const snapshots = [...policyMap.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([gate, snap]) => ({ gate, version: snap.version, policySha256: snap.policySha256 }))
+    return Result.succeed<EvaluateActivationSuccess>({ members: resolved, policySnapshots: snapshots })
+  })
+
+export const bundleActivateBegin = vaultCall(
+  Schema.Struct({ activation_id: BundleActivationId }),
+  ({ activation_id }) =>
+    Effect.gen(function* () {
+      const bundles = yield* GrantBundles
+      yield* bundles.expireOverdue
+      const found = yield* bundles.findActivation(activation_id)
+      if (Option.isNone(found)) return yield* vaultError("not_found", "No such bundle activation request.")
+      const act = found.value
+      if (act.status !== "pending") {
+        return yield* vaultError("not_pending", `This bundle activation request is already ${act.status}.`)
+      }
+      // Always read template members strictly from the stored signed template bytes.
+      const tmplOpt = yield* bundles.findActiveTemplate(act.templateName)
+      if (
+        Option.isNone(tmplOpt) ||
+        tmplOpt.value.version !== act.templateVersion ||
+        tmplOpt.value.templateDigest !== act.templateDigest
+      ) {
+        return yield* vaultError(
+          "template_stale",
+          `Bundle template ${act.templateName} v${act.templateVersion} was removed or replaced.`,
+        )
+      }
+      const tmpl = tmplOpt.value
+      if (!tmpl.allowedAgents.includes(act.agentId.toLowerCase())) {
+        return yield* vaultError("policy_floor_failed", `${act.agentId} is not allowed to activate ${tmpl.name}.`)
+      }
+      const requestedLimits = new Map(act.members.map((m) => [m.memberKey, m.limit]))
+      const now = yield* Clock.currentTimeMillis
+      const gates = yield* Gates
+      const evaluated = yield* evaluateActivationMembers({
+        gates,
+        templateMembers: tmpl.members,
+        requestedLimits,
+        agentId: act.agentId,
+        groupId: act.groupId ?? undefined,
+        now,
+        inTx: false,
+      })
+      if (Result.isFailure(evaluated)) {
+        return yield* vaultError(evaluated.failure.code, evaluated.failure.message)
+      }
+      const { members, policySnapshots } = evaluated.success
+      const highImpact = members.some((m) => m.highImpact)
+      const { change: changeJson, nonce } = yield* signableChange((n) => ({
+        kind: "bundle.activate",
+        version: 1,
+        activationId: act.id,
+        templateName: tmpl.name,
+        templateVersion: tmpl.version,
+        templateDigest: tmpl.templateDigest,
+        agentId: act.agentId,
+        groupId: act.groupId,
+        description: tmpl.description,
+        members,
+        highImpact,
+        nonce: n,
+      }))
+      const decoded = Schema.decodeUnknownResult(Schema.fromJsonString(BundleActivateSignedChange))(changeJson)
+      if (Result.isFailure(decoded)) {
+        return yield* vaultError("bad_request", "Bundle activation canonical change is invalid.")
+      }
+      // Build unsigned context (Replaces, Also lets through, displayHint).
+      const context: Array<ContextLine> = []
+      if (act.displayHint !== null) {
+        context.push(contextLine("Session label (untrusted)", revealInvisible(act.displayHint), "info"))
+      }
+      const gateById = new Map(gates.map((g) => [g.id, g]))
+      for (const m of members) {
+        if (m.disposition !== "mint" || m.scope === null || context.length >= renderBounds.context) continue
+        const g = gateById.get(m.gate)
+        if (g === undefined) continue
+        const lines = yield* g.use((served) =>
+          Effect.gen(function* () {
+            const eff = yield* readEffectivePolicy(served)
+            const emptyLines: ReadonlyArray<ContextLine> = []
+            const encoded = canonicalJson(m.scope)
+            if (Result.isFailure(encoded)) return emptyLines
+            const scope = Schema.decodeUnknownOption(served.pages.grantScopeJson)(encoded.success)
+            if (Option.isNone(scope)) return emptyLines
+            const synthetic = { id: "bundle-preview", scope: scope.value, createdAt: now, used: 0 }
+            const waiting = yield* waitingLetThrough(served, { agentId: act.agentId, policy: eff.policy, grants: [synthetic] })
+            const also = alsoLetsThrough(served, waiting, renderBounds.context - context.length)
+            const contained = yield* containedYeses(served, { grant: synthetic, policy: eff.policy, approvalId: "", now })
+            const replaces = replacesLines(served, contained, renderBounds.context - context.length - also.length)
+            return [...also, ...replaces]
+          }),
+        )
+        context.push(...lines)
+      }
+      const model: BundleActivateModel = {
+        v: renderModelVersion,
+        gate: null,
+        ceremony: "bundle.activate",
+        signed: { change: changeJson, nonce },
+        view: bundleActivateView({ groupId: act.groupId, members }),
+        context: context.slice(0, renderBounds.context),
+        high_impact: highImpact,
+      }
+      yield* checkedModel(model)
+      const ceremonyId = yield* (yield* Ceremonies).begin({
+        kind: "bundle-activate",
+        schema: ActivateCeremony,
+        data: {
+          activationId: act.id,
+          templateName: tmpl.name,
+          templateVersion: tmpl.version,
+          templateDigest: tmpl.templateDigest,
+          agentId: act.agentId,
+          groupId: act.groupId,
+          change: changeJson,
+          nonce,
+          highImpact,
+          policySnapshots,
+        },
+      })
+      return { ceremony_id: ceremonyId, model }
+    }),
+)
+
+export const bundleActivateFinish = vaultCall(
+  Schema.Struct({
+    ceremony_id: Id128,
+    confirm_high_impact: Schema.Boolean,
+    assertion: VaultAssertion,
+  }),
+  (body) =>
+    Effect.gen(function* () {
+      const ceremony = yield* (yield* Ceremonies).take({
+        id: body.ceremony_id,
+        kind: "bundle-activate",
+        schema: ActivateCeremony,
+      })
+      if (Option.isNone(ceremony)) return yield* ceremonyGone
+      const data = ceremony.value
+      if (data.highImpact && !body.confirm_high_impact) {
+        return yield* vaultError("high_impact_unconfirmed", "Confirm the high-impact member action(s) before activating.")
+      }
+      const signer = yield* verifiedSigner(body.assertion, changeChallenge(data.change))
+      const signatureText = JSON.stringify(body.assertion)
+      const decodedChange = Schema.decodeUnknownResult(Schema.fromJsonString(BundleActivateSignedChange))(data.change)
+      if (Result.isFailure(decodedChange)) {
+        return yield* vaultError("bad_request", "The signed bundle activation payload is invalid.")
+      }
+      const signedChange = decodedChange.success
+      const now = yield* Clock.currentTimeMillis
+      const bundles = yield* GrantBundles
+      const gates = yield* Gates
+      const gateById = new Map(gates.map((g) => [g.id, g]))
+      const settledToWake: Array<string> = []
+
+      const redoPayloadJson = Result.getOrThrow(
+        canonicalJson({
+          activation_id: data.activationId,
+          change: data.change,
+          nonce: data.nonce,
+          policy_snapshots: data.policySnapshots,
+          signature: signatureText,
+          signer: {
+            alg: signer.alg,
+            credential_id: signer.credentialId,
+            kind: signer.kind,
+            public_key: signer.publicKey,
+          },
+          template_digest: data.templateDigest,
+          template_name: data.templateName,
+          template_version: data.templateVersion,
+        }),
+      )
+
+      const validatePrepareInTx = Effect.gen(function* () {
+        const tmplOpt = yield* bundles.findActiveTemplate(data.templateName)
+        if (
+          Option.isNone(tmplOpt) ||
+          tmplOpt.value.version !== data.templateVersion ||
+          tmplOpt.value.templateDigest !== data.templateDigest
+        ) {
+          return yield* vaultErrorToFence("template_stale", "The signed bundle template changed or was removed before commit.")
+        }
+        const tmpl = tmplOpt.value
+        const reqLimits = new Map(signedChange.members.map((m) => [m.memberKey, m.limit]))
+        const rechecked = yield* evaluateActivationMembers({
+          gates,
+          templateMembers: tmpl.members,
+          requestedLimits: reqLimits,
+          agentId: data.agentId,
+          groupId: data.groupId ?? undefined,
+          now,
+          inTx: true,
+        })
+        if (Result.isFailure(rechecked)) {
+          return yield* vaultErrorToFence(rechecked.failure.code, rechecked.failure.message)
+        }
+        for (const snap of data.policySnapshots) {
+          const live = rechecked.success.policySnapshots.find((s) => s.gate === snap.gate)
+          if (live === undefined || live.version !== snap.version || live.policySha256 !== snap.policySha256) {
+            return yield* vaultErrorToFence("policy_changed", `Gate ${snap.gate} policy changed before activation committed. Open the activation again.`)
+          }
+        }
+      })
+
+      const applyEffect = Effect.gen(function* () {
+        const grantIds = yield* bundles
+          .commitActivation({
+            activationId: data.activationId,
+            members: signedChange.members,
+            signer,
+            nonce: data.nonce,
+            signature: signatureText,
+            now,
+          })
+          .pipe(
+            Effect.catchTag("BundleConflict", (err) =>
+              Effect.fail(vaultError(err.code === "not_pending" ? "not_pending" : "policy_floor_failed", err.message)),
+            ),
+          )
+        // C243 replacement isolation: only same (agentId, groupId) grants/approvals.
+        const audit = yield* Audit
+        for (const [idx, m] of signedChange.members.filter((m) => m.disposition === "mint" && m.scope !== null).entries()) {
+          const grantId = grantIds[idx]
+          const g = gateById.get(m.gate)
+          if (grantId === undefined || g === undefined || m.scope === null) continue
+          yield* g.use((served) =>
+            Effect.gen(function* () {
+              const eff = yield* readEffectivePolicyInTx(served)
+              const encoded = canonicalJson(m.scope)
+              if (Result.isFailure(encoded)) return
+              const scope = Schema.decodeUnknownOption(served.pages.grantScopeJson)(encoded.success)
+              if (Option.isNone(scope)) return
+              const grantObj = { id: grantId, scope: scope.value, createdAt: now, used: 0 }
+              const contained = yield* containedYeses(served, {
+                grant: grantObj,
+                policy: eff.policy,
+                approvalId: "",
+                now,
+              })
+              const grantsStore = yield* served.grants
+              for (const old of contained.grants) {
+                if (old.grant.id === grantId) continue
+                // Strictly same groupId (group grant never replaces machine grant or sibling group).
+                if ((old.grant.scope.groupId ?? null) !== (data.groupId ?? null)) continue
+                if (Option.isSome(yield* grantsStore.revoke(old.grant.id, now, "replaced"))) {
+                  yield* audit.record({
+                    kind: "grant.revoke",
+                    gate: served.module.id,
+                    agentId: data.agentId,
+                    grantId: old.grant.id,
+                    data: { reason: "replaced", replacedByGrantId: grantId },
+                  })
+                }
+              }
+              for (const rec of contained.once) {
+                if (rec.instanceId !== null && data.groupId !== null && !rec.instanceId.startsWith(data.groupId)) continue
+                yield* endApproved(served, rec, "replaced", null)
+              }
+              const settled = yield* settleWaiting(served, {
+                agentId: data.agentId,
+                policy: eff.policy,
+                grants: [grantObj],
+                by: { _tag: "Grant", grantId },
+              })
+              settledToWake.push(...settled)
+            }),
+          )
+        }
+        const alreadyAllowedCount = signedChange.members.filter((m) => m.disposition === "already_allowed").length
+        return {
+          ok: true as const,
+          activation_id: data.activationId,
+          grant_ids: grantIds,
+          already_allowed_count: alreadyAllowedCount,
+        }
+      })
+
+      const result = yield* linearizeRelayFinish({
+        relayName: "bundle_activate.finish",
+        ceremonyId: body.ceremony_id,
+        targetScope: `bundle_activate:${data.activationId}`,
+        signerCredentialId: signer.credentialId,
+        payloadJson: redoPayloadJson,
+        payloadSha256: sha256Hex(redoPayloadJson),
+        validatePrepareInTx,
+        applyEffect,
+        serializeResult: JSON.stringify,
+        deserializeResult: (raw) =>
+          Schema.decodeUnknownSync(
+            Schema.Struct({
+              ok: Schema.Literal(true),
+              activation_id: BundleActivationId,
+              grant_ids: Schema.Array(Schema.String),
+              already_allowed_count: Schema.Int,
+            }),
+          )(JSON.parse(raw)),
+        mapFenceError,
+      })
+
+      if (settledToWake.length > 0) {
+        const signals = yield* ApprovalSignals
+        yield* Effect.forEach(settledToWake, signals.wake, { discard: true })
+      }
+      return result
+    }),
+)
+
+const vaultErrorToFence = (code: string, message: string): FenceError =>
+  new FenceError({ status: 409, code, message })

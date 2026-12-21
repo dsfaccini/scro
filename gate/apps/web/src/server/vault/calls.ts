@@ -9,6 +9,12 @@ import { signInBegin, signInFinish } from "../signin"
 import { approvalBegin, approvalFinish } from "./approval"
 import { approvalsBegin, approvalsFinish } from "./approval-group"
 import { auditExportBegin, auditExportFinish } from "./audit-export"
+import {
+  bundleActivateBegin,
+  bundleActivateFinish,
+  bundleTemplateBegin,
+  bundleTemplateFinish,
+} from "./bundles"
 import { approvalDenyScopedBegin, approvalDenyScopedFinish } from "./deny-scoped"
 import { vaultRoute } from "./http"
 import { unfreezeBegin, unfreezeFinish } from "./lifts"
@@ -31,6 +37,10 @@ export const vault = vaultRoute<Exclude<AppServices, GateFence>>({
   "notice-recovery.finish": noticeRecoveryFinish,
   "audit_export.begin": auditExportBegin,
   "audit_export.finish": auditExportFinish,
+  "bundle_template.begin": bundleTemplateBegin,
+  "bundle_template.finish": bundleTemplateFinish,
+  "bundle_activate.begin": bundleActivateBegin,
+  "bundle_activate.finish": bundleActivateFinish,
   "signin.begin": signInBegin,
   "signin.finish": signInFinish,
   "settings.skip_approval_done": vaultSkipApprovalDone,

@@ -9417,6 +9417,16 @@ const CEREMONY_TEXT = {
     lede: "One-off frozen snapshot, collectible once within 15 minutes.",
     approve: "Approve export with passkey",
   },
+  "bundle.template": {
+    title: "Sign bundle template",
+    lede: "",
+    approve: "Sign template with passkey",
+  },
+  "bundle.activate": {
+    title: "Activate bundle",
+    lede: "",
+    approve: "Activate grants with passkey",
+  },
   "ui.session": {
     title: "Sign in to scro",
     lede: "Signing in lets this browser read and narrow access on scro's UI. Every approval still takes its own tap.",
@@ -9434,6 +9444,8 @@ const AFTER_UNLOCK = {
   "policy.version": "change the policy",
   "branch.unfreeze": "unfreeze",
   "audit.export": "approve this audit export",
+  "bundle.template": "sign this bundle template",
+  "bundle.activate": "activate this bundle",
   "ui.session": "sign in",
 };
 
@@ -9445,6 +9457,11 @@ const DONE_TEXT = {
   policy: (c, res) => `Signed. Version ${res.version} is the policy in force.`,
   unfreeze: () => "Unfrozen.",
   "audit-export": () => "Approved. The requester may collect this snapshot once within 15 minutes.",
+  "bundle-template": (c, res) => `Signed template ${rm.reveal(res.name)} v${res.version}.`,
+  "bundle-activate": (c, res) => {
+    const n = res.grant_ids.length;
+    return `Activated ${n} ${n === 1 ? "grant" : "grants"}.`;
+  },
   signin: () => "Signed in. Going back to scro…",
 };
 
@@ -10285,7 +10302,146 @@ async function ceremonyChecks(c) {
     await approvalChecks(c, c);
   } else if (ceremony === "policy.version") {
     await policyChecks(c);
+  } else if (ceremony === "bundle.template") {
+    await bundleTemplateChecks(c);
   }
+}
+
+async function bundleTemplateChecks(c) {
+  const { model } = c;
+  c.baseVerified = false;
+  c.checksTitle = "Checked by this page";
+  if (model.base === null) {
+    c.checks = [{ what: "New bundle template: there is no prior version", ok: true }];
+  } else if (model.base.assertion === null) {
+    c.checks = [{ what: `Template v${model.base.version} has no verifiable assertion`, ok: false }];
+  } else {
+    const challenge = v.b64u(await v.sha256(new TextEncoder().encode(model.base.change)));
+    let res = null;
+    try {
+      res = await readJSON("POST", "/v1/verify-assertion", { challenge, assertion: model.base.assertion });
+    } catch (err) {
+      if (err instanceof Refusal && err.code === "read_tap_needed") throw err;
+    }
+    c.baseVerified = Boolean(res && res.verified === true);
+    c.checks = [{
+      what: c.baseVerified
+        ? `Prior template v${model.base.version} signature verified`
+        : `Prior template v${model.base.version} signature could not be verified`,
+      ok: c.baseVerified,
+    }];
+  }
+}
+
+function bundleTargetSummary(scope) {
+  if (!scope || typeof scope !== "object") return "";
+  const parts = [];
+  if (scope.repo) parts.push(`repo: ${scope.repo}`);
+  if (scope.width) parts.push(scope.width);
+  if (scope.targets && typeof scope.targets === "object") {
+    for (const [k, val] of Object.entries(scope.targets)) {
+      if (val === undefined || val === null || val === "") continue;
+      parts.push(`${k}: ${val}`);
+    }
+  }
+  if (scope.credential) parts.push(`credential: ${scope.credential}`);
+  if (scope.target) parts.push(`target: ${scope.target}`);
+  if (scope.server) parts.push(`server: ${scope.server}`);
+  if (scope.resource) parts.push(`resource: ${scope.resource}`);
+  return parts.join(" · ");
+}
+
+function renderBundleTemplate(c, unlocked, rows) {
+  const ch = c.v.change;
+  const isNew = ch.baseVersion === null;
+  ceremonyHeading(
+    `Sign bundle template: ${rm.reveal(ch.name)}`,
+    `${isNew ? `New template (v${ch.version})` : `v${ch.baseVersion} → v${ch.version}`} · for ${ch.allowedAgents.map((a) => rm.reveal(a)).join(", ")}`,
+  );
+  c.confirmNeeded = Boolean(isNew || c.model.summary.loosens || !c.baseVerified);
+  c.highImpactNeeded = Boolean(ch.highImpact);
+  const memberItems = ch.members.map((m, i) =>
+    h("li", { class: "group-member bundle-member", id: `bundle-member-${i + 1}` },
+      h("div", { class: "bundle-member-head" },
+        h("strong", null, `${i + 1}. `, h("code", { translate: "no" }, rm.reveal(m.gate)), " · ", h("code", { translate: "no" }, rm.reveal(m.action)))),
+      h("p", { class: "bundle-member-meta", translate: "no" }, rm.reveal(bundleTargetSummary(m.scope))),
+      h("p", { class: "bundle-member-meta" }, `default ${m.defaultLimit.minutes} min · ${m.defaultLimit.uses} uses (max ${m.maxLimit.minutes} min · ${m.maxLimit.uses} uses)`),
+      m.loophole ? h("p", { class: "bundle-loophole" }, `⚠ ${rm.reveal(m.loophole.risk)}${m.loophole.narrower ? ` Narrower: ${rm.reveal(m.loophole.narrower)}` : ""}`) : null,
+      m.highImpact ? h("p", { class: "bundle-high-impact" }, "Only you can make this change") : null),
+  );
+  const hiCount = ch.members.filter((m) => m.highImpact).length;
+  const confirmBox = (c.confirmNeeded || c.highImpactNeeded)
+    ? h("div", { class: "bundle-confirms" },
+        c.highImpactNeeded ? h("label", { class: "check bundle-hi-check" },
+          h("input", { type: "checkbox", id: "bundle-confirm-hi", onchange: () => updateTap(c) }),
+          h("span", null, `I confirm ${hiCount === 1 ? "the high-impact member" : `all ${hiCount} high-impact members`}`)) : null,
+        c.confirmNeeded ? h("label", { class: "check" },
+          h("input", { type: "checkbox", id: "ceremony-confirm", onchange: () => updateTap(c) }),
+          h("span", null, isNew ? "I reviewed this new bundle template" : "I reviewed this bundle template change")) : null)
+    : null;
+  const details = h("details", { class: "signed-fold", id: "ceremony-signed" },
+    h("summary", null, "Everything the passkey signs"),
+    h("div", { class: "signed-box" }, signedRows(rows)));
+  fill($("ceremony-main"),
+    unlocked,
+    c.checks ? checkList(c.checksTitle, c.checks) : null,
+    h("section", { class: "signed-box", "aria-label": "Bundle template members" },
+      ch.description ? h("p", { class: "meta" }, rm.reveal(ch.description)) : null,
+      h("ol", { class: "plain bundle-members" }, memberItems)),
+    gateBox(c.model),
+    confirmBox,
+    details,
+    h("div", { class: "row" },
+      h("button", { type: "button", id: "ceremony-approve", onclick: run(tapCeremony) }, "Sign template with passkey")),
+    h("p", { class: "hint", id: "ceremony-note" }, TAP_NOTE),
+    h("div", { id: "ceremony-error", class: "banner danger", role: "alert", tabindex: "-1", hidden: true }));
+}
+
+function renderBundleActivate(c, unlocked, rows) {
+  const ch = c.v.change;
+  const mintCount = ch.members.filter((m) => m.disposition === "mint").length;
+  const approveLabel = mintCount === 1 ? "Activate 1 grant with passkey" : `Activate ${mintCount} grants with passkey`;
+  ceremonyHeading(
+    `Activate bundle: ${rm.reveal(ch.templateName)} (v${ch.templateVersion})`,
+    `${rm.reveal(ch.agentId)}${ch.groupId ? ` · ${rm.reveal(ch.groupId)}` : ""} · ${ch.members.length} ${ch.members.length === 1 ? "member" : "members"}`,
+  );
+  c.confirmNeeded = false;
+  c.highImpactNeeded = Boolean(ch.highImpact);
+  const memberItems = ch.members.map((m, i) =>
+    h("li", { class: "group-member bundle-member", id: `bundle-member-${i + 1}` },
+      h("div", { class: "bundle-member-head" },
+        h("strong", null, `${i + 1}. `, h("code", { translate: "no" }, rm.reveal(m.gate)), " · ", h("code", { translate: "no" }, rm.reveal(m.action)))),
+      m.disposition === "already_allowed"
+        ? h("p", { class: "bundle-member-meta" }, "already allowed by policy · no grant minted")
+        : h("p", { class: "bundle-member-meta", translate: "no" }, rm.reveal(bundleTargetSummary(m.scope))),
+      m.disposition === "mint"
+        ? h("p", { class: "bundle-member-meta" }, `mint · ${m.limit.minutes} min · ${m.limit.uses} uses`)
+        : null,
+      m.loophole ? h("p", { class: "bundle-loophole" }, `⚠ ${rm.reveal(m.loophole.risk)}`) : null,
+      m.highImpact ? h("p", { class: "bundle-high-impact" }, "Only you can make this change") : null),
+  );
+  const hiCount = ch.members.filter((m) => m.highImpact).length;
+  const confirmBox = c.highImpactNeeded
+    ? h("div", { class: "bundle-confirms" },
+        h("label", { class: "check bundle-hi-check" },
+          h("input", { type: "checkbox", id: "bundle-confirm-hi", onchange: () => updateTap(c) }),
+          h("span", null, `I confirm ${hiCount === 1 ? "the high-impact member" : `all ${hiCount} high-impact members`}`)))
+    : null;
+  const details = h("details", { class: "signed-fold", id: "ceremony-signed" },
+    h("summary", null, "Everything the passkey signs"),
+    h("div", { class: "signed-box" }, signedRows(rows)));
+  fill($("ceremony-main"),
+    unlocked,
+    h("section", { class: "signed-box", "aria-label": "Bundle activation members" },
+      ch.description ? h("p", { class: "meta" }, rm.reveal(ch.description)) : null,
+      h("ol", { class: "plain bundle-members" }, memberItems)),
+    gateBox(c.model),
+    confirmBox,
+    details,
+    h("div", { class: "row" },
+      h("button", { type: "button", id: "ceremony-approve", onclick: run(tapCeremony) }, approveLabel)),
+    h("p", { class: "hint", id: "ceremony-note" }, TAP_NOTE),
+    h("div", { id: "ceremony-error", class: "banner danger", role: "alert", tabindex: "-1", hidden: true }));
 }
 
 // policyChecks verifies the base version's assertion with the proxy process
@@ -10523,6 +10679,10 @@ function renderReady(c) {
     renderPolicy(c, unlocked, rows);
   } else if (kind === "audit.export") {
     renderAuditExport(c, unlocked, rows);
+  } else if (kind === "bundle.template") {
+    renderBundleTemplate(c, unlocked, rows);
+  } else if (kind === "bundle.activate") {
+    renderBundleActivate(c, unlocked, rows);
   } else {
     const signedBox = h("section", { class: "signed-box", "aria-labelledby": "signed-title" },
       h("h2", { id: "signed-title" }, "What the passkey signs"),
@@ -10587,7 +10747,8 @@ function renderGroup(c, notices) {
 // tapReady: the digest is computed and the loosening confirm, if any, ticked.
 function tapReady(c) {
   const confirm = $("ceremony-confirm");
-  return Boolean(c.digest) && !(c.confirmNeeded && !(confirm && confirm.checked));
+  const confirmHi = $("bundle-confirm-hi");
+  return Boolean(c.digest) && !(c.confirmNeeded && !(confirm && confirm.checked)) && !(c.highImpactNeeded && !(confirmHi && confirmHi.checked));
 }
 
 function updateTap(c) {
@@ -10797,17 +10958,18 @@ async function tapCeremony() {
   const live = () => ho === flow && flow.data === c;
   if (!tapReady(c)) return;
   const ho0 = c.handoff;
-  if ((ho0.kind === "policy" || ho0.kind === "unfreeze" || ho0.kind === "audit-export") && !hasReadStatus(status)) {
+  if ((ho0.kind === "policy" || ho0.kind === "unfreeze" || ho0.kind === "audit-export" || ho0.kind === "bundle-template" || ho0.kind === "bundle-activate") && !hasReadStatus(status)) {
     sendHandoff("unread", { ...newCeremony(ho0), signInNotice: expiredSignIn(ho0) });
     return;
   }
   const { digest, grant } = c;
-  const confirmed = Boolean(c.confirmNeeded && $("ceremony-confirm").checked);
+  const confirmed = Boolean(c.confirmNeeded && $("ceremony-confirm") && $("ceremony-confirm").checked);
+  const confirmedHi = Boolean(c.highImpactNeeded && $("bundle-confirm-hi") && $("bundle-confirm-hi").checked);
   c.error = null;
   sendHandoff("tap");
   let cred;
   try {
-    const unlocksFor = { policy: "sign a policy version", unfreeze: "unfreeze a branch", "audit-export": "export audit history" }[ho0.kind];
+    const unlocksFor = { policy: "sign a policy version", unfreeze: "unfreeze a branch", "audit-export": "export audit history", "bundle-template": "sign a bundle template" }[ho0.kind];
     cred = await (unlocksFor ? byUnlocks(unlocksFor, () => getAssertion(digest, unlocksIds())) : getAssertion(digest, passkeyIds()));
   } catch (err) {
     if (!live()) return;
@@ -10820,6 +10982,13 @@ async function tapCeremony() {
   const body = { ceremony_id: c.id, assertion: relayAssertionJSON(cred) };
   if (ho0.kind === "approval") body.grant = grant;
   if (ho0.kind === "policy") body.confirm_loosening = confirmed;
+  if (ho0.kind === "bundle-template") {
+    body.confirm_loosening = confirmed;
+    body.confirm_high_impact = confirmedHi;
+  }
+  if (ho0.kind === "bundle-activate") {
+    body.confirm_high_impact = confirmedHi;
+  }
   if (ho0.kind === "signin" && ho0.gateCeremonyMac) {
     body.gate_ceremony_mac = ho0.gateCeremonyMac;
     if (ho0.expiresAtS !== undefined) body.expires_at_s = ho0.expiresAtS;

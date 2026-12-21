@@ -1,6 +1,6 @@
 # Grant bundles
 
-**Status: Stage 1 design specification (awaiting sign-off before implementation).**
+**Status: Stage 1 design sign-off passed (in Stage 2 implementation).**
 Tracking issue: `https://github.com/dsfaccini/scro/issues/68`.
 Decision: `decisions/grant-bundles.md` (C-grant-bundles).
 Terms: `GLOSSARY.md`. Wire/relay contract to update in Stage 2:
@@ -141,7 +141,9 @@ Each member in a signed template is strictly typed:
 
 ```ts
 interface BundleLoophole {
+  /** Bounded to <= 512 UTF-16 code units. */
   readonly risk: string
+  /** Bounded to <= 512 UTF-16 code units. */
   readonly narrower?: string
 }
 
@@ -199,6 +201,10 @@ are rejected with `400 bad_request`.
    `currentCap` is computed by the gate's cap function (`grantCapForWith`,
    accounting for `widthCaps` when the scope carries a width such as GitHub
    `anyWorkflow`).
+7. `loophole.risk` and `loophole.narrower` (when present) are each bounded to
+   `<= 512` UTF-16 code units, and the serialized canonical `bundle.template`
+   change is checked at **propose time** against the `64 KiB` change bound with
+   a clear refusal before creating a proposal.
 
 ### 4.3 Activation member resolution (`BundleActivationMember`)
 
@@ -210,8 +216,8 @@ interface BundleActivationMember {
   readonly memberKey: string
   readonly gate: string
   readonly action: string
-  /** Exact full grant scope (including agentId, optional groupId, and limit) or null when disposition is "already_allowed". */
-  readonly scope: Record<string, unknown>
+  /** Exact full grant scope (including agentId, optional groupId, and limit), or null when disposition is "already_allowed". */
+  readonly scope: Record<string, unknown> | null
   /** Requested bounded limit (<= template maxLimit AND <= current policy grantCap). */
   readonly limit: { readonly minutes: number; readonly uses: number }
   /** "mint" creates a grant row; "already_allowed" skips minting because standing policy already allows this member. */
@@ -397,9 +403,17 @@ Notes:
   activation with `409 policy_changed` or `409 policy_floor_failed`.
 - **Cross-gate confusion:** Every member carries its explicit `gate` id and is
   decoded and evaluated only against that gate's `ServedGate`.
-- **Untrusted display text:** `description` and `displayHint` are rendered via
-  `reveal()` and `textContent`; `description` is labeled as the bundle summary,
-  never substituting for signed member rows.
+- **Signed-bytes authority:** Activation members are read strictly from the
+  stored signed template bytes, never re-derived from agent input.
+- **No auto-skip (`skip_approval_done`):** Neither `bundle.template` nor
+  `bundle.activate` honors `skip_approval_done` / `auto_return`; both keep
+  their confirmation screen after tapping.
+- **Replacement isolation:** Ending overlapping grants or unused approved
+  approvals on activation scopes strictly to the same `(agentId, groupId)`.
+- **`already_allowed` parity:** Determined using the exact same
+  `evaluateActionWorkWith` semantics as match time.
+- **No `allowPrivatePeer` exemption:** Neither `bundle_template.*` nor
+  `bundle_activate.*` joins the relay `allowPrivatePeer` exemption list.
 
 ---
 
@@ -495,6 +509,23 @@ Both ceremonies extend `RenderModel` (`v: 1`) in
 - **No truncation:** Every member's action, targets, limits, exclusions,
   high-impact flag, and loophole warning renders expanded on first view; no
   `"show N more"` fold hides a member or warning.
+- **Design-system layout (390 px):** Member rows are hairline-separated inside
+  `.signed-box` (no nested bordered boxes; `overflow-wrap: anywhere` on targets
+  and IDs). High-impact notices use soft-tinted inline callouts
+  (`var(--danger-soft)` / `var(--danger-fg)`, no heavy colored card edge). The
+  passkey key icon appears only on `#ceremony-approve`. Checkboxes keep
+  `min-height: max(44px, var(--control))` with zero horizontal overflow at
+  `390px`.
+- **Loophole warning rendering:**
+  - `bundle.template`: renders full inline `loophole.risk` + `loophole.narrower`.
+  - `bundle.activate`: keeps full `loophole` inside canonical signed bytes and
+    `Everything the passkey signs ▾`, and renders a concise 1-line `⚠ <risk>`
+    inline on affected member rows (omitting `narrower` inline during 1-tap
+    activation).
+- **Button label & `already_allowed`:** `bundle.activate` counts only `"mint"`
+  members with exact singular/plural (`Activate 1 grant with passkey` vs
+  `Activate N grants with passkey`). `"already_allowed"` rows display quietly
+  as `already allowed by policy · no grant minted`.
 - **Confirmation gates:**
   - `bundle.template`:
     - `confirm_loosening` required when `base === null`, `base.assertion` is
@@ -661,10 +692,12 @@ and `hetzner_grant_servers.grant_id` references `grants (id)` with
 `PRAGMA foreign_keys = ON` (`gate/apps/web/src/server/db/sqlite.ts`),
 `0052_grant_bundles.ts` must:
 
-1. Temporarily toggle `PRAGMA foreign_keys = OFF` inside the migration
-   transaction (verified by `PRAGMA foreign_key_check` returning 0 rows before
-   re-enabling `PRAGMA foreign_keys = ON` — SQLite requirement for rebuilding a
-   parent table referenced by `hetzner_grant_servers`).
+1. `PRAGMA foreign_keys` is a no-op inside an active SQLite transaction, so
+   migration `0052_grant_bundles.ts` runs `PRAGMA foreign_keys = OFF` **before**
+   starting the rebuild transaction (`BEGIN IMMEDIATE`), rebuilds `grants`,
+   runs `PRAGMA foreign_key_check` (failing if any row is returned), commits,
+   and restores `PRAGMA foreign_keys = ON`.
+   (Note: `hetzner_grant_servers.grant_id` references `grants (id)`.)
 2. Create `grants_next` with:
    - `approval_id TEXT REFERENCES approvals (id)` (nullable)
    - `bundle_activation_id TEXT REFERENCES grant_bundle_activations (id)` (nullable)
@@ -713,10 +746,19 @@ optimistic update on **End**.
 
 Add two `WaitingItem` kinds in `gate/apps/web/src/lib/waiting-api.ts`:
 - `bundle_template` (`waitingId.bundleTemplate(proposalId)`):
-  - Shows: `buildbox · Sign bundle template: publish-site (3 members · cloudflare, github)` + `Review ›` opening `#bundle-template=<proposalId>&return=/approvals`.
+  - Standard two-line `QueueItem` hierarchy: title
+    `Sign bundle template: publish-site`; meta line
+    `buildbox · 3 members · cloudflare, github · asked <ago>`. `Review ›`
+    opens `#bundle-template=<proposalId>&return=/approvals` (no key icon on the
+    hand-off button).
   - Notified under existing `proposal` notice kind (reuses mute settings).
 - `bundle_activate` (`waitingId.bundleActivate(activationId)`):
-  - Shows: `buildbox · Activate bundle: publish-site (3 members · cloudflare, github)` (with boxed untrusted `displayHint` if present) + `Review ›` opening `#bundle-activate=<activationId>&return=/approvals`.
+  - Standard two-line `QueueItem` hierarchy: title
+    `Activate bundle: publish-site`; meta line
+    `buildbox · 3 members · cloudflare, github · asked <ago>` (plus boxed
+    untrusted `displayHint` if present). `Review ›` opens
+    `#bundle-activate=<activationId>&return=/approvals` (no key icon on the
+    hand-off button).
   - Notified under existing `approval` notice kind (reuses mute settings).
 
 ### 9.2 `Now → Allowed`
@@ -740,9 +782,13 @@ union `NowYes | NowBundle`:
     with `revoke_reason = "person"` and sets
     `grant_bundle_activations.status = 'ended', end_reason = 'person'`.
   - Audit rows: `bundle.revoke` + per-member `grant.revoke`.
-- A `NowBundle` card uses an explicit state machine in
-  `gate/apps/web/src/ui-flows/` (`Active` → `Ending` → `Ended` | `Failed`,
-  `data-flow="bundle-end"`, `data-state="..."`).
+- A `NowBundle` card aligns with `endFlow` in
+  `gate/apps/web/src/ui-flows/end.ts` (`Idle` → `Ending` → `Ended` | `Failed`,
+  `data-flow="bundle-end"`). Primary line stays compact:
+  `<agent> · <name>`, frameless `bundle` badge, `N active · until HH:MM`,
+  `onHold` badge if any member is held, `[ End ]` (`>= 44px`), dropping
+  `(bundle v1)` jargon from the primary title; full per-member breakdown sits
+  inside `Details ▾`.
 
 Phone-width (`390px`) wireframe for `Now → Allowed`:
 
@@ -762,10 +808,13 @@ Phone-width (`390px`) wireframe for `Now → Allowed`:
 A minimal read-only `/bundles` page linked from the menu (`Nav.tsx`):
 - Lists active signed templates: name, version, allowed agents, gates, member
   summary, signed-at time, passkey name, and **Remove** button.
-- Clicking **Remove** calls `POST /api/bundles/templates/remove` `{ name, version }`
-  (session-only, no passkey since removing narrows access). Marks the template
-  `removed` and ends any active bundle activations minted from it
-  (`reason: "person"`) — see §11 Q4.
+- Clicking **Remove** shows an inline confirmation row (`Remove template?` or
+  `Remove template and end N active bundle(s)?` with `[Remove]` `[Cancel]`).
+  Confirming calls `POST /api/bundles/templates/remove` `{ name, version }`
+  (session-only, no passkey since removing narrows access). Marks that
+  `(name, version)` template `removed` and ends active bundle activations
+  minted from that `(name, version)` (`reason: "person"`). Older versions'
+  activations remain unaffected.
 - Zero creation, editing, or builder controls on this page.
 
 ---
@@ -822,27 +871,28 @@ Consistent with `gate/apps/cli/src/cli.ts` (`waitExitCodes`, `canExitCodes`):
 
 ---
 
-## 11. Open questions for Stage 1 sign-off
+## 11. Resolved Stage 1 decisions
 
-Focused design choices to confirm before Stage 2 implementation:
+All Stage 1 open questions are resolved:
 
-1. **Read-only template list placement (design):** Dedicated `/bundles` menu
-   route (proposed in §9.3) vs a sub-tab under `Proposals` or `Policy`.
-2. **`bundle.activate` passkey kind (security):** Allow any passkey
-   (`verifiedSigner`) with explicit `confirm_high_impact` checkbox when
-   activating an already-signed template (proposed in §5.1), OR require an
-   `unlocks` passkey whenever any member is `highImpact: true`.
-3. **`allowedAgents` on `bundle.template` (security):** Default and restrict
-   v1 to explicit lowercase machine names (`[proposingAgentId]`, proposed in
-   §4.1), OR allow an explicit `"all"` option behind a warning checkbox.
-4. **Template removal effect on active grants (security, design):** Removing a
-   signed template ends active bundle activations minted from it immediately
-   (proposed in §9.3, fail-closed) vs leaving already-activated timed grants to
-   expire on their own.
-5. **Member count bound (implementation, design):** Cap v1 at
-   `maxBundleMembers = 12` to stay within existing `renderBounds.sections = 16`
-   without touching any shared bound (proposed in §4.1), OR raise
-   `renderBounds.sections`.
+1. **Q1 — Read-only template list placement:** Dedicated `/bundles` route in the
+   hamburger menu (`Nav.tsx`, alongside `History`, `Passkeys`, `Settings`).
+   Read-only list with inline confirmation on **Remove** (`Remove template?` /
+   `Remove template and end N active bundle(s)?` with `[Remove]` `[Cancel]`).
+2. **Q2 — `bundle.activate` passkey kind:** `verifiedSigner` (any passkey);
+   `unlocks` required only at `bundle.template` sign. `templateDigest` +
+   `version` stay bound in signed bytes, `loophole`/`highImpact` are recomputed
+   at activate (`409 template_stale` on drift), `confirm_high_impact` is
+   server-enforced (`409`), and activation never exceeds template `maxLimit` or
+   current policy `grantCap`.
+3. **Q3 — `allowedAgents` on `bundle.template`:** Explicit lowercase machine
+   names only — no `"all"` / `"any"` wildcard in v1.
+4. **Q4 — Template removal effect on active grants:** Fail-closed — removing a
+   saved `(name, version)` template immediately ends active activations minted
+   from that `(name, version)` with `reason: "person"`. Session-only removal
+   (no passkey). Older versions' activations remain unaffected.
+5. **Q5 — Member count bound:** `maxBundleMembers = 12` approved
+   (`1 + 12 = 13 <= renderBounds.sections = 16`, no shared-bound raise).
 
 ---
 

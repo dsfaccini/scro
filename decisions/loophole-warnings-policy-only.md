@@ -1,4 +1,4 @@
-- C-loophole-warnings-policy-only [approvals] Loophole warnings show on policy-change views only, not on approval screens, timed-grant views, or vault page approval ceremonies — keeps approval decisions focused on what the request does and reduces alarm fatigue.
+- C-loophole-warnings-policy-only [approvals] Loophole warnings show on policy-change views and grant-bundle ceremonies only, not on single-request approval screens, single timed-grant views, or single-request vault page approval ceremonies — keeps single-request decisions focused on what the request does and reduces alarm fatigue. (partly superseded by C-grant-bundles)
 
 Partly supersedes C36, C278 and C287:
 - Vault page approval ceremonies (`approval.begin` via `approvalContext`) no longer emit `grantLoopholeContext` lines.

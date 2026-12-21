@@ -3,6 +3,7 @@ import { Argument, CliConfig, Command, Flag, GlobalFlag, Param, Prompt, Terminal
 import { type AgentApproval, conditionTokens, editGuide } from "@scro/core/github"
 import packageJson from "../package.json" with { type: "json" }
 import { type ClientError, isUpdateNotice, outage } from "./client"
+import { makeBundleCommand } from "./bundles"
 import { doctorLines, doctorPlaces, runDoctor, serviceLines } from "./doctor"
 import { checkForwarderService, findForwardedCapabilityTokens, ForwarderSystem, runForwarderInProcess, setupForwarder } from "./forwarder/setup"
 import {
@@ -2248,6 +2249,13 @@ const auditExportCommand = Command.make(
   Command.withSubcommands([auditExportWaitCommand, auditExportWithdrawCommand]),
 )
 
+const bundleCommand = makeBundleCommand({
+  failCode: (code) => Effect.fail(new ExitCode({ code })),
+  isJson: Effect.gen(function* () {
+    return yield* Json
+  }),
+})
+
 const auditCommand = Command.make("audit").pipe(
   Command.withDescription("Request and collect passkey-approved one-off audit history exports"),
   Command.withSubcommands([auditExportCommand]),
@@ -2277,6 +2285,7 @@ export const scro = Command.make("scro").pipe(
     whoamiCommand,
     keyCommand,
     approvalCommand,
+    bundleCommand,
     auditCommand,
     vaultCommand,
     policyCommand,

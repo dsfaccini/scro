@@ -6177,6 +6177,1146 @@
       ]
     },
     {
+      "name": "bundle-template-v1",
+      "note": "New signed grant bundle template (gate: null) with high-impact member and loophole warning.",
+      "verdict": "valid",
+      "model": {
+        "v": 1,
+        "gate": null,
+        "ceremony": "bundle.template",
+        "signed": {
+          "change": "{\"allowedAgents\":[\"laptop-claude\"],\"baseVersion\":null,\"description\":\"Review and merge release PRs\",\"highImpact\":true,\"kind\":\"bundle.template\",\"members\":[{\"action\":\"review.approve\",\"defaultLimit\":{\"minutes\":60,\"uses\":10},\"gate\":\"github\",\"highImpact\":false,\"maxLimit\":{\"minutes\":120,\"uses\":20},\"memberKey\":\"m0\",\"scope\":{\"action\":\"review.approve\",\"repo\":\"octo/hello\",\"targets\":{\"forced\":false,\"repo\":\"octo/hello\",\"sensitive\":false}}},{\"action\":\"pr.merge\",\"defaultLimit\":{\"minutes\":60,\"uses\":5},\"gate\":\"github\",\"highImpact\":true,\"loophole\":{\"narrower\":\"Approve each merge once instead.\",\"risk\":\"Allows merging PRs targeting main.\"},\"maxLimit\":{\"minutes\":120,\"uses\":10},\"memberKey\":\"m1\",\"scope\":{\"action\":\"pr.merge\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false}}}],\"name\":\"release-prep\",\"nonce\":\"9_4FDBMaISgvNj1ES1JZYA\",\"proposalId\":\"bdp_BBBBBBBBBBBBBBBBBBBBBB\",\"version\":1}",
+          "nonce": "9_4FDBMaISgvNj1ES1JZYA"
+        },
+        "view": [
+          {
+            "title": "Bundle template",
+            "items": [
+              {
+                "ref": "/kind",
+                "label": "Change",
+                "style": "code"
+              },
+              {
+                "ref": "/name",
+                "label": "Bundle name",
+                "style": "code"
+              },
+              {
+                "ref": "/version",
+                "label": "Version",
+                "style": "plain"
+              },
+              {
+                "ref": "/baseVersion",
+                "label": "Replaces version",
+                "style": "plain"
+              },
+              {
+                "ref": "/proposalId",
+                "label": "Proposal ID",
+                "style": "code"
+              },
+              {
+                "ref": "/description",
+                "label": "Description",
+                "style": "plain"
+              },
+              {
+                "ref": "/allowedAgents",
+                "label": "Allowed machines",
+                "style": "document"
+              },
+              {
+                "ref": "/highImpact",
+                "label": "High impact",
+                "style": "plain"
+              }
+            ]
+          },
+          {
+            "title": "Member 1: github review.approve",
+            "items": [
+              {
+                "ref": "/members/0/memberKey",
+                "label": "Key",
+                "style": "code"
+              },
+              {
+                "ref": "/members/0/gate",
+                "label": "Gate",
+                "style": "code"
+              },
+              {
+                "ref": "/members/0/action",
+                "label": "Action",
+                "style": "code"
+              },
+              {
+                "ref": "/members/0/scope",
+                "label": "Scope",
+                "style": "document"
+              },
+              {
+                "ref": "/members/0/defaultLimit",
+                "label": "Default limit",
+                "style": "document"
+              },
+              {
+                "ref": "/members/0/maxLimit",
+                "label": "Max limit",
+                "style": "document"
+              },
+              {
+                "ref": "/members/0/highImpact",
+                "label": "High impact",
+                "style": "plain"
+              }
+            ]
+          },
+          {
+            "title": "Member 2: github pr.merge",
+            "items": [
+              {
+                "ref": "/members/1/memberKey",
+                "label": "Key",
+                "style": "code"
+              },
+              {
+                "ref": "/members/1/gate",
+                "label": "Gate",
+                "style": "code"
+              },
+              {
+                "ref": "/members/1/action",
+                "label": "Action",
+                "style": "code"
+              },
+              {
+                "ref": "/members/1/scope",
+                "label": "Scope",
+                "style": "document"
+              },
+              {
+                "ref": "/members/1/defaultLimit",
+                "label": "Default limit",
+                "style": "document"
+              },
+              {
+                "ref": "/members/1/maxLimit",
+                "label": "Max limit",
+                "style": "document"
+              },
+              {
+                "ref": "/members/1/highImpact",
+                "label": "High impact",
+                "style": "plain"
+              },
+              {
+                "ref": "/members/1/loophole/risk",
+                "label": "Loophole risk",
+                "style": "plain"
+              },
+              {
+                "ref": "/members/1/loophole/narrower",
+                "label": "Narrower alternative",
+                "style": "plain"
+              }
+            ]
+          }
+        ],
+        "context": [
+          {
+            "label": "New template",
+            "text": "Signs 2 member action(s) for laptop-claude.",
+            "tone": "info"
+          },
+          {
+            "label": "High impact",
+            "text": "Contains high-impact actions. Confirm before signing.",
+            "tone": "danger"
+          }
+        ],
+        "summary": {
+          "loosens": true,
+          "high_impact": true,
+          "added_count": 2,
+          "removed_count": 0,
+          "changed_count": 0
+        },
+        "base": null
+      },
+      "grant_choice": null,
+      "grant": null,
+      "challenge": "dUWe2glUdWnELybIhjOuL9VzJ9uRonFhlD2d5JTE31U",
+      "rows": [
+        {
+          "doc": "change",
+          "section": "Bundle template",
+          "label": "Change",
+          "ref": "/kind",
+          "style": "code",
+          "value": "bundle.template"
+        },
+        {
+          "doc": "change",
+          "section": "Bundle template",
+          "label": "Bundle name",
+          "ref": "/name",
+          "style": "code",
+          "value": "release-prep"
+        },
+        {
+          "doc": "change",
+          "section": "Bundle template",
+          "label": "Version",
+          "ref": "/version",
+          "style": "plain",
+          "value": "1"
+        },
+        {
+          "doc": "change",
+          "section": "Bundle template",
+          "label": "Replaces version",
+          "ref": "/baseVersion",
+          "style": "plain",
+          "value": "null"
+        },
+        {
+          "doc": "change",
+          "section": "Bundle template",
+          "label": "Proposal ID",
+          "ref": "/proposalId",
+          "style": "code",
+          "value": "bdp_BBBBBBBBBBBBBBBBBBBBBB"
+        },
+        {
+          "doc": "change",
+          "section": "Bundle template",
+          "label": "Description",
+          "ref": "/description",
+          "style": "plain",
+          "value": "Review and merge release PRs"
+        },
+        {
+          "doc": "change",
+          "section": "Bundle template",
+          "label": "Allowed machines",
+          "ref": "/allowedAgents",
+          "style": "document",
+          "value": "[\n  \"laptop-claude\"\n]"
+        },
+        {
+          "doc": "change",
+          "section": "Bundle template",
+          "label": "High impact",
+          "ref": "/highImpact",
+          "style": "plain",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "Key",
+          "ref": "/members/0/memberKey",
+          "style": "code",
+          "value": "m0"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "Gate",
+          "ref": "/members/0/gate",
+          "style": "code",
+          "value": "github"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "Action",
+          "ref": "/members/0/action",
+          "style": "code",
+          "value": "review.approve"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "Scope",
+          "ref": "/members/0/scope",
+          "style": "document",
+          "value": "{\n  \"action\": \"review.approve\",\n  \"repo\": \"octo/hello\",\n  \"targets\": {\n    \"forced\": false,\n    \"repo\": \"octo/hello\",\n    \"sensitive\": false\n  }\n}"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "Default limit",
+          "ref": "/members/0/defaultLimit",
+          "style": "document",
+          "value": "{\n  \"minutes\": 60,\n  \"uses\": 10\n}"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "Max limit",
+          "ref": "/members/0/maxLimit",
+          "style": "document",
+          "value": "{\n  \"minutes\": 120,\n  \"uses\": 20\n}"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "High impact",
+          "ref": "/members/0/highImpact",
+          "style": "plain",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Key",
+          "ref": "/members/1/memberKey",
+          "style": "code",
+          "value": "m1"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Gate",
+          "ref": "/members/1/gate",
+          "style": "code",
+          "value": "github"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Action",
+          "ref": "/members/1/action",
+          "style": "code",
+          "value": "pr.merge"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Scope",
+          "ref": "/members/1/scope",
+          "style": "document",
+          "value": "{\n  \"action\": \"pr.merge\",\n  \"repo\": \"octo/hello\",\n  \"targets\": {\n    \"base\": \"main\",\n    \"fork\": false,\n    \"sensitive\": false\n  }\n}"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Default limit",
+          "ref": "/members/1/defaultLimit",
+          "style": "document",
+          "value": "{\n  \"minutes\": 60,\n  \"uses\": 5\n}"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Max limit",
+          "ref": "/members/1/maxLimit",
+          "style": "document",
+          "value": "{\n  \"minutes\": 120,\n  \"uses\": 10\n}"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "High impact",
+          "ref": "/members/1/highImpact",
+          "style": "plain",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Loophole risk",
+          "ref": "/members/1/loophole/risk",
+          "style": "plain",
+          "value": "Allows merging PRs targeting main."
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Narrower alternative",
+          "ref": "/members/1/loophole/narrower",
+          "style": "plain",
+          "value": "Approve each merge once instead."
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/nonce",
+          "ref": "/nonce",
+          "style": "code",
+          "value": "9_4FDBMaISgvNj1ES1JZYA"
+        }
+      ]
+    },
+    {
+      "name": "bundle-template-v2",
+      "note": "Updated grant bundle template (v1 → v2) over a verifiable base assertion.",
+      "verdict": "valid",
+      "model": {
+        "v": 1,
+        "gate": null,
+        "ceremony": "bundle.template",
+        "signed": {
+          "change": "{\"allowedAgents\":[\"laptop-claude\"],\"baseVersion\":1,\"description\":\"Review and merge release PRs\",\"highImpact\":true,\"kind\":\"bundle.template\",\"members\":[{\"action\":\"review.approve\",\"defaultLimit\":{\"minutes\":60,\"uses\":10},\"gate\":\"github\",\"highImpact\":false,\"maxLimit\":{\"minutes\":120,\"uses\":20},\"memberKey\":\"m0\",\"scope\":{\"action\":\"review.approve\",\"repo\":\"octo/hello\",\"targets\":{\"forced\":false,\"repo\":\"octo/hello\",\"sensitive\":false}}},{\"action\":\"pr.merge\",\"defaultLimit\":{\"minutes\":60,\"uses\":5},\"gate\":\"github\",\"highImpact\":true,\"loophole\":{\"narrower\":\"Approve each merge once instead.\",\"risk\":\"Allows merging PRs targeting main.\"},\"maxLimit\":{\"minutes\":180,\"uses\":15},\"memberKey\":\"m1\",\"scope\":{\"action\":\"pr.merge\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false}}}],\"name\":\"release-prep\",\"nonce\":\"Fh0kKzI5QEdOVVxjanF4fw\",\"proposalId\":\"bdp_CCCCCCCCCCCCCCCCCCCCCC\",\"version\":2}",
+          "nonce": "Fh0kKzI5QEdOVVxjanF4fw"
+        },
+        "view": [
+          {
+            "title": "Bundle template",
+            "items": [
+              {
+                "ref": "/kind",
+                "label": "Change",
+                "style": "code"
+              },
+              {
+                "ref": "/name",
+                "label": "Bundle name",
+                "style": "code"
+              },
+              {
+                "ref": "/version",
+                "label": "Version",
+                "style": "plain"
+              },
+              {
+                "ref": "/baseVersion",
+                "label": "Replaces version",
+                "style": "plain"
+              },
+              {
+                "ref": "/proposalId",
+                "label": "Proposal ID",
+                "style": "code"
+              },
+              {
+                "ref": "/description",
+                "label": "Description",
+                "style": "plain"
+              },
+              {
+                "ref": "/allowedAgents",
+                "label": "Allowed machines",
+                "style": "document"
+              },
+              {
+                "ref": "/highImpact",
+                "label": "High impact",
+                "style": "plain"
+              }
+            ]
+          },
+          {
+            "title": "Member 1: github review.approve",
+            "items": [
+              {
+                "ref": "/members/0/memberKey",
+                "label": "Key",
+                "style": "code"
+              },
+              {
+                "ref": "/members/0/gate",
+                "label": "Gate",
+                "style": "code"
+              },
+              {
+                "ref": "/members/0/action",
+                "label": "Action",
+                "style": "code"
+              },
+              {
+                "ref": "/members/0/scope",
+                "label": "Scope",
+                "style": "document"
+              },
+              {
+                "ref": "/members/0/defaultLimit",
+                "label": "Default limit",
+                "style": "document"
+              },
+              {
+                "ref": "/members/0/maxLimit",
+                "label": "Max limit",
+                "style": "document"
+              },
+              {
+                "ref": "/members/0/highImpact",
+                "label": "High impact",
+                "style": "plain"
+              }
+            ]
+          },
+          {
+            "title": "Member 2: github pr.merge",
+            "items": [
+              {
+                "ref": "/members/1/memberKey",
+                "label": "Key",
+                "style": "code"
+              },
+              {
+                "ref": "/members/1/gate",
+                "label": "Gate",
+                "style": "code"
+              },
+              {
+                "ref": "/members/1/action",
+                "label": "Action",
+                "style": "code"
+              },
+              {
+                "ref": "/members/1/scope",
+                "label": "Scope",
+                "style": "document"
+              },
+              {
+                "ref": "/members/1/defaultLimit",
+                "label": "Default limit",
+                "style": "document"
+              },
+              {
+                "ref": "/members/1/maxLimit",
+                "label": "Max limit",
+                "style": "document"
+              },
+              {
+                "ref": "/members/1/highImpact",
+                "label": "High impact",
+                "style": "plain"
+              },
+              {
+                "ref": "/members/1/loophole/risk",
+                "label": "Loophole risk",
+                "style": "plain"
+              },
+              {
+                "ref": "/members/1/loophole/narrower",
+                "label": "Narrower alternative",
+                "style": "plain"
+              }
+            ]
+          }
+        ],
+        "context": [
+          {
+            "label": "Updates template",
+            "text": "v1 → v2: 0 added, 0 removed, 1 changed.",
+            "tone": "warning"
+          },
+          {
+            "label": "High impact",
+            "text": "Contains high-impact actions. Confirm before signing.",
+            "tone": "danger"
+          }
+        ],
+        "summary": {
+          "loosens": true,
+          "high_impact": true,
+          "added_count": 0,
+          "removed_count": 0,
+          "changed_count": 1
+        },
+        "base": {
+          "version": 1,
+          "change": "{\"allowedAgents\":[\"laptop-claude\"],\"baseVersion\":null,\"description\":\"Review and merge release PRs\",\"highImpact\":true,\"kind\":\"bundle.template\",\"members\":[{\"action\":\"review.approve\",\"defaultLimit\":{\"minutes\":60,\"uses\":10},\"gate\":\"github\",\"highImpact\":false,\"maxLimit\":{\"minutes\":120,\"uses\":20},\"memberKey\":\"m0\",\"scope\":{\"action\":\"review.approve\",\"repo\":\"octo/hello\",\"targets\":{\"forced\":false,\"repo\":\"octo/hello\",\"sensitive\":false}}},{\"action\":\"pr.merge\",\"defaultLimit\":{\"minutes\":60,\"uses\":5},\"gate\":\"github\",\"highImpact\":true,\"loophole\":{\"narrower\":\"Approve each merge once instead.\",\"risk\":\"Allows merging PRs targeting main.\"},\"maxLimit\":{\"minutes\":120,\"uses\":10},\"memberKey\":\"m1\",\"scope\":{\"action\":\"pr.merge\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false}}}],\"name\":\"release-prep\",\"nonce\":\"9_4FDBMaISgvNj1ES1JZYA\",\"proposalId\":\"bdp_BBBBBBBBBBBBBBBBBBBBBB\",\"version\":1}",
+          "assertion": {
+            "id": "Ab3x9QvKc2LmN0pR7sT1uW",
+            "rawId": "Ab3x9QvKc2LmN0pR7sT1uW",
+            "response": {
+              "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoic2hhcGUtb25seSIsIm9yaWdpbiI6Imh0dHBzOi8vdmF1bHQuZXhhbXBsZSJ9",
+              "authenticatorData": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            },
+            "clientExtensionResults": {},
+            "type": "public-key"
+          }
+        }
+      },
+      "grant_choice": null,
+      "grant": null,
+      "challenge": "kv1jDEpah8acqRioVz68-vvmSFW9r2X3EztCQF7F-us",
+      "rows": [
+        {
+          "doc": "change",
+          "section": "Bundle template",
+          "label": "Change",
+          "ref": "/kind",
+          "style": "code",
+          "value": "bundle.template"
+        },
+        {
+          "doc": "change",
+          "section": "Bundle template",
+          "label": "Bundle name",
+          "ref": "/name",
+          "style": "code",
+          "value": "release-prep"
+        },
+        {
+          "doc": "change",
+          "section": "Bundle template",
+          "label": "Version",
+          "ref": "/version",
+          "style": "plain",
+          "value": "2"
+        },
+        {
+          "doc": "change",
+          "section": "Bundle template",
+          "label": "Replaces version",
+          "ref": "/baseVersion",
+          "style": "plain",
+          "value": "1"
+        },
+        {
+          "doc": "change",
+          "section": "Bundle template",
+          "label": "Proposal ID",
+          "ref": "/proposalId",
+          "style": "code",
+          "value": "bdp_CCCCCCCCCCCCCCCCCCCCCC"
+        },
+        {
+          "doc": "change",
+          "section": "Bundle template",
+          "label": "Description",
+          "ref": "/description",
+          "style": "plain",
+          "value": "Review and merge release PRs"
+        },
+        {
+          "doc": "change",
+          "section": "Bundle template",
+          "label": "Allowed machines",
+          "ref": "/allowedAgents",
+          "style": "document",
+          "value": "[\n  \"laptop-claude\"\n]"
+        },
+        {
+          "doc": "change",
+          "section": "Bundle template",
+          "label": "High impact",
+          "ref": "/highImpact",
+          "style": "plain",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "Key",
+          "ref": "/members/0/memberKey",
+          "style": "code",
+          "value": "m0"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "Gate",
+          "ref": "/members/0/gate",
+          "style": "code",
+          "value": "github"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "Action",
+          "ref": "/members/0/action",
+          "style": "code",
+          "value": "review.approve"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "Scope",
+          "ref": "/members/0/scope",
+          "style": "document",
+          "value": "{\n  \"action\": \"review.approve\",\n  \"repo\": \"octo/hello\",\n  \"targets\": {\n    \"forced\": false,\n    \"repo\": \"octo/hello\",\n    \"sensitive\": false\n  }\n}"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "Default limit",
+          "ref": "/members/0/defaultLimit",
+          "style": "document",
+          "value": "{\n  \"minutes\": 60,\n  \"uses\": 10\n}"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "Max limit",
+          "ref": "/members/0/maxLimit",
+          "style": "document",
+          "value": "{\n  \"minutes\": 120,\n  \"uses\": 20\n}"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "High impact",
+          "ref": "/members/0/highImpact",
+          "style": "plain",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Key",
+          "ref": "/members/1/memberKey",
+          "style": "code",
+          "value": "m1"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Gate",
+          "ref": "/members/1/gate",
+          "style": "code",
+          "value": "github"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Action",
+          "ref": "/members/1/action",
+          "style": "code",
+          "value": "pr.merge"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Scope",
+          "ref": "/members/1/scope",
+          "style": "document",
+          "value": "{\n  \"action\": \"pr.merge\",\n  \"repo\": \"octo/hello\",\n  \"targets\": {\n    \"base\": \"main\",\n    \"fork\": false,\n    \"sensitive\": false\n  }\n}"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Default limit",
+          "ref": "/members/1/defaultLimit",
+          "style": "document",
+          "value": "{\n  \"minutes\": 60,\n  \"uses\": 5\n}"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Max limit",
+          "ref": "/members/1/maxLimit",
+          "style": "document",
+          "value": "{\n  \"minutes\": 180,\n  \"uses\": 15\n}"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "High impact",
+          "ref": "/members/1/highImpact",
+          "style": "plain",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Loophole risk",
+          "ref": "/members/1/loophole/risk",
+          "style": "plain",
+          "value": "Allows merging PRs targeting main."
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Narrower alternative",
+          "ref": "/members/1/loophole/narrower",
+          "style": "plain",
+          "value": "Approve each merge once instead."
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/nonce",
+          "ref": "/nonce",
+          "style": "code",
+          "value": "Fh0kKzI5QEdOVVxjanF4fw"
+        }
+      ]
+    },
+    {
+      "name": "bundle-activate",
+      "note": "Group-scoped grant bundle activation with one already_allowed member and one high-impact mint member.",
+      "verdict": "valid",
+      "model": {
+        "v": 1,
+        "gate": null,
+        "ceremony": "bundle.activate",
+        "signed": {
+          "change": "{\"activationId\":\"bda_AAAAAAAAAAAAAAAAAAAAAA\",\"agentId\":\"laptop-claude\",\"description\":\"Review and merge release PRs\",\"groupId\":\"fw:AAECAwQFBgc:g_sess01\",\"highImpact\":true,\"kind\":\"bundle.activate\",\"members\":[{\"action\":\"review.approve\",\"disposition\":\"already_allowed\",\"gate\":\"github\",\"highImpact\":false,\"limit\":{\"minutes\":60,\"uses\":10},\"memberKey\":\"m0\",\"scope\":null},{\"action\":\"pr.merge\",\"disposition\":\"mint\",\"gate\":\"github\",\"highImpact\":true,\"limit\":{\"minutes\":60,\"uses\":5},\"loophole\":{\"narrower\":\"Approve each merge once instead.\",\"risk\":\"Allows merging PRs targeting main.\"},\"memberKey\":\"m1\",\"scope\":{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"groupId\":\"fw:AAECAwQFBgc:g_sess01\",\"limit\":{\"minutes\":60,\"uses\":5},\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false}}}],\"nonce\":\"NTxDSlFYX2ZtdHuCiZCXng\",\"templateDigest\":\"75459eda09547569c42f26c88633ae2fd57327db91a27161943d9de494c4df55\",\"templateName\":\"release-prep\",\"templateVersion\":1,\"version\":1}",
+          "nonce": "NTxDSlFYX2ZtdHuCiZCXng"
+        },
+        "view": [
+          {
+            "title": "Activate bundle",
+            "items": [
+              {
+                "ref": "/kind",
+                "label": "Change",
+                "style": "code"
+              },
+              {
+                "ref": "/templateName",
+                "label": "Bundle name",
+                "style": "code"
+              },
+              {
+                "ref": "/templateVersion",
+                "label": "Template version",
+                "style": "plain"
+              },
+              {
+                "ref": "/templateDigest",
+                "label": "Template digest",
+                "style": "code"
+              },
+              {
+                "ref": "/activationId",
+                "label": "Activation ID",
+                "style": "code"
+              },
+              {
+                "ref": "/agentId",
+                "label": "Machine",
+                "style": "code"
+              },
+              {
+                "ref": "/groupId",
+                "label": "Session group",
+                "style": "code"
+              },
+              {
+                "ref": "/description",
+                "label": "Description",
+                "style": "plain"
+              },
+              {
+                "ref": "/highImpact",
+                "label": "High impact",
+                "style": "plain"
+              }
+            ]
+          },
+          {
+            "title": "Member 1: github review.approve",
+            "items": [
+              {
+                "ref": "/members/0/memberKey",
+                "label": "Key",
+                "style": "code"
+              },
+              {
+                "ref": "/members/0/gate",
+                "label": "Gate",
+                "style": "code"
+              },
+              {
+                "ref": "/members/0/action",
+                "label": "Action",
+                "style": "code"
+              },
+              {
+                "ref": "/members/0/disposition",
+                "label": "Disposition",
+                "style": "plain"
+              },
+              {
+                "ref": "/members/0/scope",
+                "label": "Scope",
+                "style": "document"
+              },
+              {
+                "ref": "/members/0/limit",
+                "label": "Limit",
+                "style": "document"
+              },
+              {
+                "ref": "/members/0/highImpact",
+                "label": "High impact",
+                "style": "plain"
+              }
+            ]
+          },
+          {
+            "title": "Member 2: github pr.merge",
+            "items": [
+              {
+                "ref": "/members/1/memberKey",
+                "label": "Key",
+                "style": "code"
+              },
+              {
+                "ref": "/members/1/gate",
+                "label": "Gate",
+                "style": "code"
+              },
+              {
+                "ref": "/members/1/action",
+                "label": "Action",
+                "style": "code"
+              },
+              {
+                "ref": "/members/1/disposition",
+                "label": "Disposition",
+                "style": "plain"
+              },
+              {
+                "ref": "/members/1/scope",
+                "label": "Scope",
+                "style": "document"
+              },
+              {
+                "ref": "/members/1/limit",
+                "label": "Limit",
+                "style": "document"
+              },
+              {
+                "ref": "/members/1/highImpact",
+                "label": "High impact",
+                "style": "plain"
+              },
+              {
+                "ref": "/members/1/loophole/risk",
+                "label": "Loophole risk",
+                "style": "plain"
+              }
+            ]
+          }
+        ],
+        "context": [],
+        "high_impact": true
+      },
+      "grant_choice": null,
+      "grant": null,
+      "challenge": "ldA1AsjwFtQMy9rX1sTvDwHXTkORp0pjLmhr-B8ernY",
+      "rows": [
+        {
+          "doc": "change",
+          "section": "Activate bundle",
+          "label": "Change",
+          "ref": "/kind",
+          "style": "code",
+          "value": "bundle.activate"
+        },
+        {
+          "doc": "change",
+          "section": "Activate bundle",
+          "label": "Bundle name",
+          "ref": "/templateName",
+          "style": "code",
+          "value": "release-prep"
+        },
+        {
+          "doc": "change",
+          "section": "Activate bundle",
+          "label": "Template version",
+          "ref": "/templateVersion",
+          "style": "plain",
+          "value": "1"
+        },
+        {
+          "doc": "change",
+          "section": "Activate bundle",
+          "label": "Template digest",
+          "ref": "/templateDigest",
+          "style": "code",
+          "value": "75459eda09547569c42f26c88633ae2fd57327db91a27161943d9de494c4df55"
+        },
+        {
+          "doc": "change",
+          "section": "Activate bundle",
+          "label": "Activation ID",
+          "ref": "/activationId",
+          "style": "code",
+          "value": "bda_AAAAAAAAAAAAAAAAAAAAAA"
+        },
+        {
+          "doc": "change",
+          "section": "Activate bundle",
+          "label": "Machine",
+          "ref": "/agentId",
+          "style": "code",
+          "value": "laptop-claude"
+        },
+        {
+          "doc": "change",
+          "section": "Activate bundle",
+          "label": "Session group",
+          "ref": "/groupId",
+          "style": "code",
+          "value": "fw:AAECAwQFBgc:g_sess01"
+        },
+        {
+          "doc": "change",
+          "section": "Activate bundle",
+          "label": "Description",
+          "ref": "/description",
+          "style": "plain",
+          "value": "Review and merge release PRs"
+        },
+        {
+          "doc": "change",
+          "section": "Activate bundle",
+          "label": "High impact",
+          "ref": "/highImpact",
+          "style": "plain",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "Key",
+          "ref": "/members/0/memberKey",
+          "style": "code",
+          "value": "m0"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "Gate",
+          "ref": "/members/0/gate",
+          "style": "code",
+          "value": "github"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "Action",
+          "ref": "/members/0/action",
+          "style": "code",
+          "value": "review.approve"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "Disposition",
+          "ref": "/members/0/disposition",
+          "style": "plain",
+          "value": "already_allowed"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "Scope",
+          "ref": "/members/0/scope",
+          "style": "document",
+          "value": "null"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "Limit",
+          "ref": "/members/0/limit",
+          "style": "document",
+          "value": "{\n  \"minutes\": 60,\n  \"uses\": 10\n}"
+        },
+        {
+          "doc": "change",
+          "section": "Member 1: github review.approve",
+          "label": "High impact",
+          "ref": "/members/0/highImpact",
+          "style": "plain",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Key",
+          "ref": "/members/1/memberKey",
+          "style": "code",
+          "value": "m1"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Gate",
+          "ref": "/members/1/gate",
+          "style": "code",
+          "value": "github"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Action",
+          "ref": "/members/1/action",
+          "style": "code",
+          "value": "pr.merge"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Disposition",
+          "ref": "/members/1/disposition",
+          "style": "plain",
+          "value": "mint"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Scope",
+          "ref": "/members/1/scope",
+          "style": "document",
+          "value": "{\n  \"action\": \"pr.merge\",\n  \"agentId\": \"laptop-claude\",\n  \"groupId\": \"fw:AAECAwQFBgc:g_sess01\",\n  \"limit\": {\n    \"minutes\": 60,\n    \"uses\": 5\n  },\n  \"repo\": \"octo/hello\",\n  \"targets\": {\n    \"base\": \"main\",\n    \"fork\": false,\n    \"sensitive\": false\n  }\n}"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Limit",
+          "ref": "/members/1/limit",
+          "style": "document",
+          "value": "{\n  \"minutes\": 60,\n  \"uses\": 5\n}"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "High impact",
+          "ref": "/members/1/highImpact",
+          "style": "plain",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Member 2: github pr.merge",
+          "label": "Loophole risk",
+          "ref": "/members/1/loophole/risk",
+          "style": "plain",
+          "value": "Allows merging PRs targeting main."
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/members/1/loophole/narrower",
+          "ref": "/members/1/loophole/narrower",
+          "style": "code",
+          "value": "Approve each merge once instead."
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/nonce",
+          "ref": "/nonce",
+          "style": "code",
+          "value": "NTxDSlFYX2ZtdHuCiZCXng"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/version",
+          "ref": "/version",
+          "style": "code",
+          "value": "1"
+        }
+      ]
+    },
+    {
       "name": "markup-is-text",
       "note": "Markup in labels, titles and context is valid and renders as literal text.",
       "verdict": "valid",
@@ -14306,6 +15446,504 @@
             "tone": "info"
           }
         ]
+      }
+    },
+    {
+      "name": "bundle-template-wildcard-agent",
+      "note": "A bundle.template change whose allowedAgents uses forbidden wildcard 'all'.",
+      "verdict": "invalid",
+      "reason": "binding",
+      "model": {
+        "v": 1,
+        "gate": null,
+        "ceremony": "bundle.template",
+        "signed": {
+          "change": "{\"allowedAgents\":[\"all\"],\"baseVersion\":null,\"description\":null,\"highImpact\":true,\"kind\":\"bundle.template\",\"members\":[{\"action\":\"review.approve\",\"defaultLimit\":{\"minutes\":60,\"uses\":10},\"gate\":\"github\",\"highImpact\":false,\"maxLimit\":{\"minutes\":120,\"uses\":20},\"memberKey\":\"m0\",\"scope\":{\"action\":\"review.approve\",\"repo\":\"octo/hello\",\"targets\":{\"forced\":false,\"repo\":\"octo/hello\",\"sensitive\":false}}},{\"action\":\"pr.merge\",\"defaultLimit\":{\"minutes\":60,\"uses\":5},\"gate\":\"github\",\"highImpact\":true,\"loophole\":{\"narrower\":\"Approve each merge once instead.\",\"risk\":\"Allows merging PRs targeting main.\"},\"maxLimit\":{\"minutes\":120,\"uses\":10},\"memberKey\":\"m1\",\"scope\":{\"action\":\"pr.merge\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false}}}],\"name\":\"release-prep\",\"nonce\":\"VFtiaXB3foWMk5qhqK-2vQ\",\"proposalId\":\"bdp_BBBBBBBBBBBBBBBBBBBBBB\",\"version\":1}",
+          "nonce": "VFtiaXB3foWMk5qhqK-2vQ"
+        },
+        "view": [
+          {
+            "title": "Bundle template",
+            "items": [
+              {
+                "ref": "/kind",
+                "label": "Change",
+                "style": "code"
+              },
+              {
+                "ref": "/name",
+                "label": "Bundle name",
+                "style": "code"
+              },
+              {
+                "ref": "/version",
+                "label": "Version",
+                "style": "plain"
+              },
+              {
+                "ref": "/baseVersion",
+                "label": "Replaces version",
+                "style": "plain"
+              },
+              {
+                "ref": "/proposalId",
+                "label": "Proposal ID",
+                "style": "code"
+              },
+              {
+                "ref": "/description",
+                "label": "Description",
+                "style": "plain"
+              },
+              {
+                "ref": "/allowedAgents",
+                "label": "Allowed machines",
+                "style": "document"
+              },
+              {
+                "ref": "/highImpact",
+                "label": "High impact",
+                "style": "plain"
+              }
+            ]
+          },
+          {
+            "title": "Member 1: github review.approve",
+            "items": [
+              {
+                "ref": "/members/0/memberKey",
+                "label": "Key",
+                "style": "code"
+              },
+              {
+                "ref": "/members/0/gate",
+                "label": "Gate",
+                "style": "code"
+              },
+              {
+                "ref": "/members/0/action",
+                "label": "Action",
+                "style": "code"
+              },
+              {
+                "ref": "/members/0/scope",
+                "label": "Scope",
+                "style": "document"
+              },
+              {
+                "ref": "/members/0/defaultLimit",
+                "label": "Default limit",
+                "style": "document"
+              },
+              {
+                "ref": "/members/0/maxLimit",
+                "label": "Max limit",
+                "style": "document"
+              },
+              {
+                "ref": "/members/0/highImpact",
+                "label": "High impact",
+                "style": "plain"
+              }
+            ]
+          },
+          {
+            "title": "Member 2: github pr.merge",
+            "items": [
+              {
+                "ref": "/members/1/memberKey",
+                "label": "Key",
+                "style": "code"
+              },
+              {
+                "ref": "/members/1/gate",
+                "label": "Gate",
+                "style": "code"
+              },
+              {
+                "ref": "/members/1/action",
+                "label": "Action",
+                "style": "code"
+              },
+              {
+                "ref": "/members/1/scope",
+                "label": "Scope",
+                "style": "document"
+              },
+              {
+                "ref": "/members/1/defaultLimit",
+                "label": "Default limit",
+                "style": "document"
+              },
+              {
+                "ref": "/members/1/maxLimit",
+                "label": "Max limit",
+                "style": "document"
+              },
+              {
+                "ref": "/members/1/highImpact",
+                "label": "High impact",
+                "style": "plain"
+              },
+              {
+                "ref": "/members/1/loophole/risk",
+                "label": "Loophole risk",
+                "style": "plain"
+              },
+              {
+                "ref": "/members/1/loophole/narrower",
+                "label": "Narrower alternative",
+                "style": "plain"
+              }
+            ]
+          }
+        ],
+        "context": [
+          {
+            "label": "New template",
+            "text": "Signs 2 member action(s) for laptop-claude.",
+            "tone": "info"
+          },
+          {
+            "label": "High impact",
+            "text": "Contains high-impact actions. Confirm before signing.",
+            "tone": "danger"
+          }
+        ],
+        "summary": {
+          "loosens": true,
+          "high_impact": true,
+          "added_count": 2,
+          "removed_count": 0,
+          "changed_count": 0
+        },
+        "base": null
+      }
+    },
+    {
+      "name": "bundle-template-high-impact-mismatch",
+      "note": "A bundle.template model whose summary.high_impact disagrees with its members.",
+      "verdict": "invalid",
+      "reason": "binding",
+      "model": {
+        "v": 1,
+        "gate": null,
+        "ceremony": "bundle.template",
+        "signed": {
+          "change": "{\"allowedAgents\":[\"laptop-claude\"],\"baseVersion\":null,\"description\":\"Review and merge release PRs\",\"highImpact\":true,\"kind\":\"bundle.template\",\"members\":[{\"action\":\"review.approve\",\"defaultLimit\":{\"minutes\":60,\"uses\":10},\"gate\":\"github\",\"highImpact\":false,\"maxLimit\":{\"minutes\":120,\"uses\":20},\"memberKey\":\"m0\",\"scope\":{\"action\":\"review.approve\",\"repo\":\"octo/hello\",\"targets\":{\"forced\":false,\"repo\":\"octo/hello\",\"sensitive\":false}}},{\"action\":\"pr.merge\",\"defaultLimit\":{\"minutes\":60,\"uses\":5},\"gate\":\"github\",\"highImpact\":true,\"loophole\":{\"narrower\":\"Approve each merge once instead.\",\"risk\":\"Allows merging PRs targeting main.\"},\"maxLimit\":{\"minutes\":120,\"uses\":10},\"memberKey\":\"m1\",\"scope\":{\"action\":\"pr.merge\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false}}}],\"name\":\"release-prep\",\"nonce\":\"9_4FDBMaISgvNj1ES1JZYA\",\"proposalId\":\"bdp_BBBBBBBBBBBBBBBBBBBBBB\",\"version\":1}",
+          "nonce": "9_4FDBMaISgvNj1ES1JZYA"
+        },
+        "view": [
+          {
+            "title": "Bundle template",
+            "items": [
+              {
+                "ref": "/kind",
+                "label": "Change",
+                "style": "code"
+              },
+              {
+                "ref": "/name",
+                "label": "Bundle name",
+                "style": "code"
+              },
+              {
+                "ref": "/version",
+                "label": "Version",
+                "style": "plain"
+              },
+              {
+                "ref": "/baseVersion",
+                "label": "Replaces version",
+                "style": "plain"
+              },
+              {
+                "ref": "/proposalId",
+                "label": "Proposal ID",
+                "style": "code"
+              },
+              {
+                "ref": "/description",
+                "label": "Description",
+                "style": "plain"
+              },
+              {
+                "ref": "/allowedAgents",
+                "label": "Allowed machines",
+                "style": "document"
+              },
+              {
+                "ref": "/highImpact",
+                "label": "High impact",
+                "style": "plain"
+              }
+            ]
+          },
+          {
+            "title": "Member 1: github review.approve",
+            "items": [
+              {
+                "ref": "/members/0/memberKey",
+                "label": "Key",
+                "style": "code"
+              },
+              {
+                "ref": "/members/0/gate",
+                "label": "Gate",
+                "style": "code"
+              },
+              {
+                "ref": "/members/0/action",
+                "label": "Action",
+                "style": "code"
+              },
+              {
+                "ref": "/members/0/scope",
+                "label": "Scope",
+                "style": "document"
+              },
+              {
+                "ref": "/members/0/defaultLimit",
+                "label": "Default limit",
+                "style": "document"
+              },
+              {
+                "ref": "/members/0/maxLimit",
+                "label": "Max limit",
+                "style": "document"
+              },
+              {
+                "ref": "/members/0/highImpact",
+                "label": "High impact",
+                "style": "plain"
+              }
+            ]
+          },
+          {
+            "title": "Member 2: github pr.merge",
+            "items": [
+              {
+                "ref": "/members/1/memberKey",
+                "label": "Key",
+                "style": "code"
+              },
+              {
+                "ref": "/members/1/gate",
+                "label": "Gate",
+                "style": "code"
+              },
+              {
+                "ref": "/members/1/action",
+                "label": "Action",
+                "style": "code"
+              },
+              {
+                "ref": "/members/1/scope",
+                "label": "Scope",
+                "style": "document"
+              },
+              {
+                "ref": "/members/1/defaultLimit",
+                "label": "Default limit",
+                "style": "document"
+              },
+              {
+                "ref": "/members/1/maxLimit",
+                "label": "Max limit",
+                "style": "document"
+              },
+              {
+                "ref": "/members/1/highImpact",
+                "label": "High impact",
+                "style": "plain"
+              },
+              {
+                "ref": "/members/1/loophole/risk",
+                "label": "Loophole risk",
+                "style": "plain"
+              },
+              {
+                "ref": "/members/1/loophole/narrower",
+                "label": "Narrower alternative",
+                "style": "plain"
+              }
+            ]
+          }
+        ],
+        "context": [
+          {
+            "label": "New template",
+            "text": "Signs 2 member action(s) for laptop-claude.",
+            "tone": "info"
+          },
+          {
+            "label": "High impact",
+            "text": "Contains high-impact actions. Confirm before signing.",
+            "tone": "danger"
+          }
+        ],
+        "summary": {
+          "loosens": true,
+          "high_impact": false,
+          "added_count": 2,
+          "removed_count": 0,
+          "changed_count": 0
+        },
+        "base": null
+      }
+    },
+    {
+      "name": "bundle-activate-non-null-already-allowed",
+      "note": "A bundle.activate member marked already_allowed with a non-null scope.",
+      "verdict": "invalid",
+      "reason": "binding",
+      "model": {
+        "v": 1,
+        "gate": null,
+        "ceremony": "bundle.activate",
+        "signed": {
+          "change": "{\"activationId\":\"bda_AAAAAAAAAAAAAAAAAAAAAA\",\"agentId\":\"laptop-claude\",\"description\":\"Review and merge release PRs\",\"groupId\":\"fw:AAECAwQFBgc:g_sess01\",\"highImpact\":true,\"kind\":\"bundle.activate\",\"members\":[{\"action\":\"review.approve\",\"disposition\":\"already_allowed\",\"gate\":\"github\",\"highImpact\":false,\"limit\":{\"minutes\":60,\"uses\":10},\"memberKey\":\"m0\",\"scope\":{\"action\":\"review.approve\"}},{\"action\":\"pr.merge\",\"disposition\":\"mint\",\"gate\":\"github\",\"highImpact\":true,\"limit\":{\"minutes\":60,\"uses\":5},\"loophole\":{\"narrower\":\"Approve each merge once instead.\",\"risk\":\"Allows merging PRs targeting main.\"},\"memberKey\":\"m1\",\"scope\":{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"groupId\":\"fw:AAECAwQFBgc:g_sess01\",\"limit\":{\"minutes\":60,\"uses\":5},\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false}}}],\"nonce\":\"c3qBiI-WnaSrsrnAx87V3A\",\"templateDigest\":\"75459eda09547569c42f26c88633ae2fd57327db91a27161943d9de494c4df55\",\"templateName\":\"release-prep\",\"templateVersion\":1,\"version\":1}",
+          "nonce": "c3qBiI-WnaSrsrnAx87V3A"
+        },
+        "view": [
+          {
+            "title": "Activate bundle",
+            "items": [
+              {
+                "ref": "/kind",
+                "label": "Change",
+                "style": "code"
+              },
+              {
+                "ref": "/templateName",
+                "label": "Bundle name",
+                "style": "code"
+              },
+              {
+                "ref": "/templateVersion",
+                "label": "Template version",
+                "style": "plain"
+              },
+              {
+                "ref": "/templateDigest",
+                "label": "Template digest",
+                "style": "code"
+              },
+              {
+                "ref": "/activationId",
+                "label": "Activation ID",
+                "style": "code"
+              },
+              {
+                "ref": "/agentId",
+                "label": "Machine",
+                "style": "code"
+              },
+              {
+                "ref": "/groupId",
+                "label": "Session group",
+                "style": "code"
+              },
+              {
+                "ref": "/description",
+                "label": "Description",
+                "style": "plain"
+              },
+              {
+                "ref": "/highImpact",
+                "label": "High impact",
+                "style": "plain"
+              }
+            ]
+          },
+          {
+            "title": "Member 1: github review.approve",
+            "items": [
+              {
+                "ref": "/members/0/memberKey",
+                "label": "Key",
+                "style": "code"
+              },
+              {
+                "ref": "/members/0/gate",
+                "label": "Gate",
+                "style": "code"
+              },
+              {
+                "ref": "/members/0/action",
+                "label": "Action",
+                "style": "code"
+              },
+              {
+                "ref": "/members/0/disposition",
+                "label": "Disposition",
+                "style": "plain"
+              },
+              {
+                "ref": "/members/0/scope",
+                "label": "Scope",
+                "style": "document"
+              },
+              {
+                "ref": "/members/0/limit",
+                "label": "Limit",
+                "style": "document"
+              },
+              {
+                "ref": "/members/0/highImpact",
+                "label": "High impact",
+                "style": "plain"
+              }
+            ]
+          },
+          {
+            "title": "Member 2: github pr.merge",
+            "items": [
+              {
+                "ref": "/members/1/memberKey",
+                "label": "Key",
+                "style": "code"
+              },
+              {
+                "ref": "/members/1/gate",
+                "label": "Gate",
+                "style": "code"
+              },
+              {
+                "ref": "/members/1/action",
+                "label": "Action",
+                "style": "code"
+              },
+              {
+                "ref": "/members/1/disposition",
+                "label": "Disposition",
+                "style": "plain"
+              },
+              {
+                "ref": "/members/1/scope",
+                "label": "Scope",
+                "style": "document"
+              },
+              {
+                "ref": "/members/1/limit",
+                "label": "Limit",
+                "style": "document"
+              },
+              {
+                "ref": "/members/1/highImpact",
+                "label": "High impact",
+                "style": "plain"
+              },
+              {
+                "ref": "/members/1/loophole/risk",
+                "label": "Loophole risk",
+                "style": "plain"
+              }
+            ]
+          }
+        ],
+        "context": [],
+        "high_impact": true
       }
     },
     {

@@ -1627,7 +1627,9 @@ const expectedCommitPurposeForOpKind = (
       opKind === "approvals.finish" ||
       opKind === "policy.finish" ||
       opKind === "unfreeze.finish" ||
-      opKind === "audit_export.finish"
+      opKind === "audit_export.finish" ||
+      opKind === "bundle_template.finish" ||
+      opKind === "bundle_activate.finish"
     ) {
       return { relayName: opKind, purpose: `relay.finish:${opKind}`, scopedDeny: false }
     }
@@ -7193,11 +7195,19 @@ export const parseSignedRelayHeader = (
 
 /**
  * Shared §5.3 Class 1 external-witness linearization guard for privileged relay finishes
- * (`approval.finish`, `approvals.finish`, `policy.finish`, `unfreeze.finish`, `audit_export.finish`).
+ * (`approval.finish`, `approvals.finish`, `policy.finish`, `unfreeze.finish`, `audit_export.finish`,
+ * `bundle_template.finish`, `bundle_activate.finish`).
  * In staged mode (`enforcement_generation === 0`) runs `applyEffect` directly.
  */
 export const linearizeRelayFinish = <A, E, R>(input: {
-  readonly relayName: "approval.finish" | "approvals.finish" | "policy.finish" | "unfreeze.finish" | "audit_export.finish"
+  readonly relayName:
+    | "approval.finish"
+    | "approvals.finish"
+    | "policy.finish"
+    | "unfreeze.finish"
+    | "audit_export.finish"
+    | "bundle_template.finish"
+    | "bundle_activate.finish"
   readonly ceremonyId: string
   readonly targetScope: string
   readonly signerCredentialId: string

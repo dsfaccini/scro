@@ -235,7 +235,7 @@ const startFetchListener = (passkeys: ReadonlyArray<ProxyPasskey>, proxy: ProxyF
 
 /** A hand-off fragment's kind, object and return path, `#policy=<draft id>&return=/policy`. */
 export const handoffOf = (fragment: string): { readonly kind: string; readonly id: string; readonly returnPath: string | undefined } => {
-  const m = /^#?([a-z]+)=([^&]*)(?:&return=(.*))?$/.exec(fragment)
+  const m = /^#?([a-z-]+)=([^&]*)(?:&return=(.*))?$/.exec(fragment)
   return { kind: m?.[1] ?? "", id: m?.[2] ?? "", returnPath: m?.[3] }
 }
 
@@ -379,6 +379,12 @@ export class VaultPlayer {
       }
       case "policy":
         await this.#signChange("policy", { draft_id: id }, { confirm_loosening: true })
+        return undefined
+      case "bundle-template":
+        await this.#signChange("bundle_template", { proposal_id: id }, { confirm_loosening: true, confirm_high_impact: true })
+        return undefined
+      case "bundle-activate":
+        await this.#signChange("bundle_activate", { activation_id: id }, { confirm_high_impact: true })
         return undefined
       case "approval":
         await this.#approve(id, options.grant)

@@ -14,7 +14,11 @@ const GrantRow = Schema.Struct({
   used: Schema.Number,
 })
 
-const LiveGrantRow = Schema.Struct({ ...GrantRow.fields, approval_id: Schema.String })
+const LiveGrantRow = Schema.Struct({
+  ...GrantRow.fields,
+  approval_id: Schema.NullOr(Schema.String),
+  bundle_activation_id: Schema.NullOr(Schema.String),
+})
 
 const EndedGrantRow = Schema.Struct({
   ...LiveGrantRow.fields,
@@ -32,10 +36,11 @@ export interface EndedGrantOf<S extends GrantScopeShape> extends LiveGrantOf<S> 
   readonly endedAt: number
 }
 
-/** A grant that still covers requests, with the approval that created it. */
+/** A grant that still covers requests, with the approval or bundle activation that created it. */
 export interface LiveGrantOf<S extends GrantScopeShape> {
   readonly grant: GrantOf<S>
-  readonly approvalId: string
+  readonly approvalId: string | null
+  readonly bundleActivationId?: string | null
 }
 export type LiveGrant = LiveGrantOf<GrantScope>
 
@@ -110,7 +115,7 @@ export const makeGrantStore = <S extends GrantScopeShape>(gate: string, scope: S
       Request: Schema.Number,
       Result: LiveGrantRow,
       execute: (now) =>
-        sql`SELECT id, approval_id, scope, created_at, used FROM grants
+        sql`SELECT id, approval_id, bundle_activation_id, scope, created_at, used FROM grants
             WHERE gate = ${gate} AND expires_at > ${now} AND revoked_at IS NULL
               AND (used < uses OR (gate = 'hetzner' AND EXISTS (
                 SELECT 1 FROM hetzner_grant_servers s WHERE s.grant_id = grants.id AND s.status = 'tracked'
@@ -191,7 +196,7 @@ export const makeGrantStore = <S extends GrantScopeShape>(gate: string, scope: S
       Request: Schema.Struct({ now: Schema.Number, limit: Schema.Number }),
       Result: EndedGrantRow,
       execute: ({ now, limit }) =>
-        sql`SELECT id, approval_id, agent_id, scope, created_at, used, uses, expires_at, revoked_at, revoke_reason FROM grants
+        sql`SELECT id, approval_id, bundle_activation_id, agent_id, scope, created_at, used, uses, expires_at, revoked_at, revoke_reason FROM grants
             WHERE gate = ${gate} AND (
               revoked_at IS NOT NULL
               OR expires_at <= ${now}
@@ -243,7 +248,18 @@ export const makeGrantStore = <S extends GrantScopeShape>(gate: string, scope: S
         liveRows(now).pipe(
           Effect.orDie,
           Effect.flatMap((rows) =>
-            Effect.forEach(rows, (row) => Effect.map(toGrant(row), Option.map((grant): LiveGrantOf<S> => ({ grant, approvalId: row.approval_id })))),
+            Effect.forEach(rows, (row) =>
+              Effect.map(
+                toGrant(row),
+                Option.map(
+                  (grant): LiveGrantOf<S> => ({
+                    grant,
+                    approvalId: row.approval_id,
+                    bundleActivationId: row.bundle_activation_id,
+                  }),
+                ),
+              ),
+            ),
           ),
           Effect.map(Arr.getSomes),
         ),
@@ -283,6 +299,7 @@ export const makeGrantStore = <S extends GrantScopeShape>(gate: string, scope: S
                   (grant): EndedGrantOf<S> => ({
                     grant,
                     approvalId: row.approval_id,
+                    bundleActivationId: row.bundle_activation_id,
                     ended: row.revoked_at !== null ? (row.revoke_reason ?? "person") : row.used >= row.uses ? "used-up" : "ran-out",
                     endedAt: row.revoked_at ?? Math.min(row.expires_at, now),
                   }),
