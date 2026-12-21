@@ -39,10 +39,17 @@ const formatCount = (n: number): string => String(n).replace(/\B(?=(\d{3})+(?!\d
 /** Label for a `request:truncated` fact carrying the exact per-gate bound applied. */
 export const truncatedLabel = (maxChars: number): string => `Truncated (first ${formatCount(maxChars)} chars shown)`
 
+/** Pattern matching `messages (N earlier turn[s])` or `messages (N other turn[s]: ...)` emitted in `summary` mode. */
+export const omittedTurnsPattern =
+  /^messages \((\d+) (?:earlier|other) turns?(?:: \d+ earlier(?:, \d+ after)?|: \d+ after)?\)$/u
+
+/** Pattern matching only `messages (N earlier turn[s])` (when the selected user turn is the final turn). */
+const earlierTurnsOnlyPattern = /^messages \((\d+) earlier turns?\)$/u
+
 const formatMemberNames = (names: ReadonlyArray<string>): string =>
   names
     .map((name) =>
-      /^(?:\d+\. )?[\w.[\]-]+$/u.test(name) || /^messages \(\d+ earlier turns?\)$/u.test(name) ? name : quoteSuppliedText(name),
+      /^(?:\d+\. )?[\w.[\]-]+$/u.test(name) || omittedTurnsPattern.test(name) ? name : quoteSuppliedText(name),
     )
     .join(", ")
 /**
@@ -160,7 +167,7 @@ export const policyRedactedFact = (
   if (policyRedacted.length === 0) return []
   const problem = overflowProblem(policyRedacted, "fields the approval does not show in full")
   if (problem !== undefined) return [{ key: unshownOverflowKey, label, value: problem, code: false }]
-  const hasEarlierTurns = policyRedacted.some((entry) => /^messages \(\d+ earlier turns?\)$/u.test(entry))
+  const hasEarlierTurns = policyRedacted.some((entry) => earlierTurnsOnlyPattern.test(entry))
   return [
     {
       key: policyRedactedKey,

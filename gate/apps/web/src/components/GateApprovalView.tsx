@@ -88,15 +88,32 @@ const llmFactAliases: Readonly<Record<string, string>> = {
   "llm:system": "system",
   "llm:latest-user": "messages",
   "llm:tools": "tools",
+  "llm:turns": "turns",
+  "llm:attachments": "attachments",
 }
 
 const isLlmFact = (key: string | undefined): boolean => key !== undefined && key.startsWith("llm:")
 
-const splitCsv = (value: string): ReadonlyArray<string> =>
-  value
-    .split(",")
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0)
+/** Splits comma-separated caveat entries without splitting inside parenthesized notes like `(1 earlier, 1 after)`. */
+const splitCsv = (value: string): ReadonlyArray<string> => {
+  const parts: Array<string> = []
+  let current = ""
+  let depth = 0
+  for (const ch of value) {
+    if (ch === "(") depth++
+    else if (ch === ")" && depth > 0) depth--
+    if (ch === "," && depth === 0) {
+      const trimmed = current.trim()
+      if (trimmed.length > 0) parts.push(trimmed)
+      current = ""
+    } else {
+      current += ch
+    }
+  }
+  const trimmed = current.trim()
+  if (trimmed.length > 0) parts.push(trimmed)
+  return parts
+}
 
 interface SummaryCaveat {
   readonly text: string
@@ -132,9 +149,12 @@ function buildSummaryCaveat(facts: ReadonlyArray<IntentFact>): SummaryCaveat | n
       parts.push("redacted by policy")
     } else {
       warn = true
-      const turnMatch = /^messages \((\d+) earlier turns?\)$/.exec(policyFact.value)
-      if (turnMatch !== null) {
-        parts.push(`Earlier turns withheld (${turnMatch[1]})`)
+      const earlierMatch = /^messages \((\d+) earlier turns?\)$/.exec(policyFact.value)
+      const otherMatch = /^messages \((\d+) other turns?: ([^)]+)\)$/.exec(policyFact.value)
+      if (earlierMatch !== null) {
+        parts.push(`Earlier turns withheld (${earlierMatch[1]})`)
+      } else if (otherMatch !== null) {
+        parts.push(`Other turns withheld (${otherMatch[1]}: ${otherMatch[2]})`)
       } else {
         parts.push(`Withheld: ${revealInvisible(policyFact.value)}`)
       }
@@ -388,7 +408,7 @@ export function GateApprovalDeciding({
             if (isPayloadSection) {
               const summaryLabel = title ?? "What the request carries"
               return [
-                <Card key={`${i}:${section.title}`} className="payload-disclosure-card">
+                <Card key={`${i}:${section.title}`} className={allAgent ? "payload-disclosure-card is-agent" : "payload-disclosure-card"}>
                   <details className="payload-section-details">
                     <summary className="payload-section-summary">
                       <span className="payload-section-summary-top">
@@ -404,7 +424,7 @@ export function GateApprovalDeciding({
                         </span>
                       )}
                     </summary>
-                    <div className={allAgent ? "payload-section-body agent-section-card" : "payload-section-body"}>
+                    <div className={allAgent ? "payload-section-body is-agent" : "payload-section-body"}>
                       {allAgent && <div className="agent-section-head">{agentHint}</div>}
                       {caveatsInsidePayload && <PayloadCaveatNotices facts={intentFacts} />}
                       <FactList>

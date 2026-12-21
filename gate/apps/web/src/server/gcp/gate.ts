@@ -61,7 +61,7 @@ export const gcpModule: GateModule<GcpGateTypes> = {
   denyAnswer: gcpDenyAnswer,
   chooseCredential: (call) => gcpCredentialChoice(call.credential_ids),
   coveringGrants: coveringGcpGrants,
-  gatherIntent: (call, decision) => gatherGcpIntent(call, decision),
+  gatherIntent: gatherGcpIntent,
   buildIntent: buildGcpIntent,
   intentSubject: gcpIntentSubject,
   intentSummary: gcpIntentSummary,

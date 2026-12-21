@@ -83,6 +83,8 @@ export type GcpFinding =
   | { readonly kind: "no-object-name" }
   /** A policy or ACL that names anyone. */
   | { readonly kind: "public"; readonly where: string }
+  /** High-risk built-in or remote tool declared in a Vertex AI inference request. Categories are gate-computed constants only. */
+  | { readonly kind: "llm-high-risk-tool"; readonly categories: ReadonlyArray<string>; readonly where: string }
 
 export interface GcpClassification extends ClassifiedCall<GcpAction> {
   readonly document: GcpDocumentName

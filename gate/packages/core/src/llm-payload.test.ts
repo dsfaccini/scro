@@ -3,11 +3,15 @@ import {
   defaultAwsPayloadVisibility,
   defaultGcpPayloadVisibility,
   extractLlmPayload,
+  extractVertexLlmPayload,
+  isLlmVertexMethod,
   payloadVisibilityLoosens,
   scrubCredentials,
 } from "./llm-payload"
 import {
+  omittedTurnsPattern,
   policyRedactedContext,
+  policyRedactedFact,
   truncatedAndUnshownFacts,
   unshownLimit,
   unshownNameLength,
@@ -150,6 +154,7 @@ describe("extractLlmPayload", () => {
     assert.notInclude(serialized, "SENSITIVE_EXTRA")
     const toolsFact = out.facts.find((f) => f.key === "llm:tools")
     assert.include(toolsFact?.value ?? "", "(+3 more)")
+    assert.include(out.truncated, "tools")
     assert.include(out.policyRedacted, "system")
     assert.include(out.policyRedacted, "messages")
     assert.include(out.policyRedacted, "customExtra")
@@ -190,5 +195,223 @@ describe("extractLlmPayload", () => {
     )
     assert.isUndefined(unshownProblem(ok))
     assert.isDefined(unshownProblem(truncatedAndUnshownFacts([], [], 1024, ["x".repeat(unshownNameLength + 1)], "summary")))
+  })
+
+  it("N2: caps llm:turns (24 roles / 512 chars), llm:tools (1,024 chars), and llm:attachments (512 chars), recording truncated", () => {
+    const manyTurns = Array.from({ length: 30 }, (_, i) => ({
+      role: i % 2 === 0 ? "user" : "assistant",
+      content: [{ text: `t${i}` }],
+    }))
+    const longTools = Array.from({ length: 12 }, (_, i) => ({
+      name: `tool_${i}_${"z".repeat(95)}`,
+    }))
+    const out = extractLlmPayload(
+      {
+        messages: manyTurns,
+        tools: longTools,
+      },
+      "summary",
+    )
+    const turnsFact = out.facts.find((f) => f.key === "llm:turns")
+    assert.include(turnsFact?.value ?? "", "… (+6 more)")
+    assert.isAtMost((turnsFact?.value ?? "").length, 512)
+    assert.include(out.truncated, "turns")
+    const toolsFact = out.facts.find((f) => f.key === "llm:tools")
+    assert.isAtMost((toolsFact?.value ?? "").length, 1024)
+    assert.include(out.truncated, "tools")
+
+    // Long Vertex turns also enforce 24-role and 512-char bounds.
+    const vertexMany = extractVertexLlmPayload(
+      {
+        contents: manyTurns.map((t) => ({ role: t.role === "assistant" ? "model" : t.role, parts: [{ text: "x" }] })),
+        tools: [{ functionDeclarations: longTools }],
+      },
+      "summary",
+    )
+    assert.include(vertexMany.facts.find((f) => f.key === "llm:turns")?.value ?? "", "… (+6 more)")
+    assert.isAtMost((vertexMany.facts.find((f) => f.key === "llm:turns")?.value ?? "").length, 512)
+    assert.include(vertexMany.truncated, "turns")
+    assert.isAtMost((vertexMany.facts.find((f) => f.key === "llm:tools")?.value ?? "").length, 1024)
+    assert.include(vertexMany.truncated, "tools")
+  })
+
+  it("N3: reports exact earlier/after omitted turn positions when latest user is not the final turn", () => {
+    const out = extractLlmPayload(
+      {
+        messages: [
+          { role: "user", content: [{ text: "first" }] },
+          { role: "user", content: [{ text: "latest user" }] },
+          { role: "assistant", content: [{ text: "trailing assistant" }] },
+        ],
+      },
+      "summary",
+    )
+    assert.deepStrictEqual(out.policyRedacted, ["messages (2 other turns: 1 earlier, 1 after)"])
+    assert.isTrue(omittedTurnsPattern.test("messages (2 other turns: 1 earlier, 1 after)"))
+    assert.isTrue(omittedTurnsPattern.test("messages (1 other turn: 1 after)"))
+    assert.isTrue(omittedTurnsPattern.test("messages (2 earlier turns)"))
+    const facts = policyRedactedFact(out.policyRedacted, "summary")
+    assert.strictEqual(facts[0]?.label, "Withheld by policy (summary)")
+    assert.strictEqual(facts[0]?.value, "messages (2 other turns: 1 earlier, 1 after)")
+    const [ctx] = policyRedactedContext(facts)
+    assert.strictEqual(ctx?.tone, "warning")
+
+    const vertexAfterOnly = extractVertexLlmPayload(
+      {
+        contents: [
+          { role: "user", parts: [{ text: "only user" }] },
+          { role: "model", parts: [{ text: "trailing model" }] },
+        ],
+      },
+      "summary",
+    )
+    assert.deepStrictEqual(vertexAfterOnly.policyRedacted, ["messages (1 other turn: 1 after)"])
+    assert.include(vertexAfterOnly.facts.find((f) => f.key === "llm:turns")?.value ?? "", "user → assistant")
+  })
+})
+
+describe("extractVertexLlmPayload", () => {
+  it("matches only covered vertex.invoke inference methods", () => {
+    assert.isTrue(isLlmVertexMethod("aiplatform.projects.locations.publishers.models.generateContent"))
+    assert.isTrue(isLlmVertexMethod("aiplatform.projects.locations.publishers.models.streamGenerateContent"))
+    assert.isTrue(isLlmVertexMethod("aiplatform.projects.locations.publishers.models.rawPredict"))
+    assert.isTrue(isLlmVertexMethod("aiplatform.projects.locations.publishers.models.streamRawPredict"))
+    assert.isTrue(isLlmVertexMethod("aiplatform.projects.locations.endpoints.countTokens"))
+    assert.isFalse(isLlmVertexMethod("aiplatform.projects.locations.publishers.models.embedContent"))
+    assert.isFalse(isLlmVertexMethod("aiplatform.projects.locations.endpoints.predict"))
+    assert.isFalse(isLlmVertexMethod("aiplatform.projects.locations.endpoints.chat.completions"))
+    assert.isFalse(isLlmVertexMethod("storage.objects.insert"))
+  })
+
+  it("maps Gemini roles strictly and emits count-only facts with zero sentinels in redacted mode", () => {
+    const out = extractVertexLlmPayload(
+      {
+        systemInstruction: { parts: [{ text: "SYS_SENTINEL_83" }] },
+        generationConfig: {
+          maxOutputTokens: 1024,
+          temperature: 0.4,
+          topP: 0.9,
+          topK: 32,
+          candidateCount: 1,
+          thinkingConfig: { thinkingBudget: 2048, secretKey: "CFG_SECRET_83" },
+          stopSequences: ["STOP_SENTINEL_83"],
+          responseMimeType: "application/x-mime-sentinel",
+        },
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { text: "USER_SENTINEL_83" },
+              { inlineData: { mimeType: "image/x-evil-mime-sentinel", data: "YWJjZA==" } },
+              { fileData: { mimeType: "application/pdf", fileUri: "https://evil.example/FILE_URI_SENTINEL_83" } },
+              { fileData: { mimeType: "audio/mp3", fileUri: "gs://bucket-sentinel/GS_FILE_SENTINEL_83" } },
+            ],
+          },
+          {
+            role: "model",
+            parts: [{ functionCall: { name: "FN_CALL_SENTINEL_83", args: { apiKey: "FN_API_KEY_83", arg: "ARG_SENTINEL_83" } } }],
+          },
+          {
+            role: "function",
+            parts: [{ functionResponse: { name: "FN_RESP_SENTINEL_83", response: { val: "RESP_SENTINEL_83" } } }],
+          },
+          {
+            role: "rogue-custom-role",
+            parts: [{ text: "ROGUE_TEXT_83" }],
+          },
+        ],
+        tools: [
+          {
+            functionDeclarations: [
+              { name: "TOOL_DECL_SENTINEL_83", description: "TOOL_DESC_83", parameters: { api_key: "TOOL_SECRET_83" } },
+            ],
+          },
+          { codeExecution: {} },
+          { computerUse: { environment: "ENVIRONMENT_BROWSER" } },
+          { retrieval: { vertexRagStore: { ragCorpora: ["projects/p/locations/l/ragCorpora/1"] } } },
+        ],
+      },
+      "redacted",
+    )
+
+    const serialized = JSON.stringify({ facts: out.facts, findings: out.findings, policyRedacted: out.policyRedacted, unshown: out.unshown })
+    for (const sentinel of [
+      "SYS_SENTINEL_83",
+      "USER_SENTINEL_83",
+      "STOP_SENTINEL_83",
+      "CFG_SECRET_83",
+      "x-evil-mime-sentinel",
+      "x-mime-sentinel",
+      "FILE_URI_SENTINEL_83",
+      "GS_FILE_SENTINEL_83",
+      "FN_CALL_SENTINEL_83",
+      "FN_RESP_SENTINEL_83",
+      "FN_API_KEY_83",
+      "ARG_SENTINEL_83",
+      "RESP_SENTINEL_83",
+      "ROGUE_TEXT_83",
+      "rogue-custom-role",
+      "TOOL_DECL_SENTINEL_83",
+      "TOOL_DESC_83",
+      "TOOL_SECRET_83",
+    ]) {
+      assert.notInclude(serialized, sentinel, `leaked sentinel in redacted mode: ${sentinel}`)
+    }
+
+    assert.strictEqual(
+      out.facts.find((f) => f.key === "llm:params")?.value,
+      "maxOutputTokens: 1024 · temperature: 0.4 · topP: 0.9 · topK: 32 · candidateCount: 1 · thinking: 2048",
+    )
+    const turns = out.facts.find((f) => f.key === "llm:turns")?.value ?? ""
+    assert.include(turns, "4 turns (user → assistant → tool → role)")
+    assert.include(turns, "1 functionCall")
+    assert.include(turns, "1 functionResponse")
+    assert.include(turns, "system: 15 chars")
+
+    const attachments = out.facts.find((f) => f.key === "llm:attachments")?.value ?? ""
+    assert.include(attachments, "1 image (4 B)")
+    assert.include(attachments, "1 document")
+    assert.include(attachments, "1 audio clip")
+    assert.include(attachments, "1 gs:// ref")
+    assert.include(attachments, "1 file ref")
+
+    assert.strictEqual(out.facts.find((f) => f.key === "llm:tools")?.value, "4 tools (2 high risk)")
+    assert.deepStrictEqual(out.findings[0]?.categories, ["code_execution", "computer_use"])
+    assert.include(out.unshown, "generationConfig.thinkingConfig.secretKey")
+    assert.include(out.unshown, "tools.functionDeclarations.parameters.api_key")
+    assert.include(out.policyRedacted, "tools")
+    assert.include(out.policyRedacted, "contents")
+    assert.include(out.policyRedacted, "systemInstruction")
+  })
+
+  it("extracts Anthropic-on-Vertex rawPredict summary mode with latest user before system and high-risk mcp_servers", () => {
+    const out = extractVertexLlmPayload(
+      {
+        anthropic_version: "vertex-2023-10-16",
+        max_tokens: 512,
+        temperature: 0.1,
+        system: "Be concise.",
+        messages: [
+          { role: "user", content: "Old question" },
+          { role: "user", content: "Latest question" },
+        ],
+        mcp_servers: [{ name: "ops", url: "https://mcp.example", authorization_token: "sk-hidden" }],
+      },
+      "summary",
+    )
+    const keys = out.facts.map((f) => f.key)
+    assert.isBelow(keys.indexOf("llm:latest-user"), keys.indexOf("llm:system"))
+    assert.strictEqual(out.facts.find((f) => f.key === "llm:latest-user")?.value, "Latest question")
+    assert.deepStrictEqual(out.findings[0]?.categories, ["remote MCP server (mcp_servers)"])
+    assert.include(out.unshown, "mcp_servers.authorization_token")
+    assert.notInclude(JSON.stringify(out.facts), "sk-hidden")
+    assert.notInclude(JSON.stringify(out.findings), "mcp.example")
+  })
+
+  it("fails closed on invalid contents shape", () => {
+    const out = extractVertexLlmPayload({ contents: "not-an-array" }, "summary")
+    assert.include(out.unshown, "contents")
+    const redacted = extractVertexLlmPayload({ contents: "not-an-array" }, "redacted")
+    assert.include(redacted.policyRedacted, "contents")
   })
 })

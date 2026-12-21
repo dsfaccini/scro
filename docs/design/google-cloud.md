@@ -644,15 +644,16 @@ can reach:
 5. **Overlapping credentials (shared Choice 4 in `docs/design/cloudflare.md`
    §16.4):** allow two credentials to map to the same project in policy so
    different machine tokens can hold different service accounts on one
-   project.
-
-## Payload visibility default (`GcpPolicy`)
-
-`GcpPolicy` accepts optional person-only `payloadVisibility` (`"summary" | "redacted" | "full"`), excluded from `GcpPolicyEdit` and preserved verbatim by `applyGcpEdits`. When absent, GCP defaults to `"redacted"` (`defaultGcpPayloadVisibility`), preserving zero prompt-text persistence on approvals and in History until a person explicitly signs a policy change (`C-llm-payload-visibility`).
    project, and fail closed (`403`) at authorize time when ≥2 offered
    candidates on one token match the target, naming both ids and pointing to
    `scro key names` / `--env` (4A, recommended) vs strict 1-to-1 project
    uniqueness in policy (4B).
+
+## Payload visibility (`GcpPolicy` and Vertex AI inference)
+
+`GcpPolicy` accepts optional person-only `payloadVisibility` (`"summary" | "redacted" | "full"`), excluded from `GcpPolicyEdit` and preserved verbatim by `applyGcpEdits`. `gatherGcpIntent` takes the in-force `GcpPolicy` explicitly from every caller, and `gcpPolicyDiff` treats reduced visibility (`full → summary → redacted`) as loosening. The Google Cloud policy editor exposes the `Summary | Redacted | Full` segmented control and marks **`Redacted`** as the default when absent.
+
+When absent, GCP defaults to `"redacted"` (`defaultGcpPayloadVisibility`). For covered Vertex AI inference methods (`generateContent`, `streamGenerateContent`, `rawPredict`, `streamRawPredict`, `countTokens` under `publishers.models` or `endpoints`, matched strictly by `isLlmVertexMethod`), `"redacted"` mode is count-only for agent-supplied strings: it emits allowlisted numeric/boolean `llm:params`, allowlisted role flow and char/`functionCall`/`functionResponse` counts in `llm:turns` (mapping Gemini `"model"` to `"assistant"` and `"function"` to `"tool"`; unknown roles render as `"role"`), allowlisted media-class attachment counts/bytes (no raw MIME strings or `fileUri`), and tool count (no tool or function names), plus gate-computed high-risk tool findings (`code_execution`, `computer_use`, `remote MCP server (mcp_servers)`) above the fold and `request:policy-redacted` (`Withheld by policy (redacted)`). Once a person explicitly signs `"summary"` or `"full"`, approvals show tool names, `llm:latest-user` before `llm:system`, omitted-turn position caveats in `request:policy-redacted`, truncated fields in `request:truncated`, and credential-scrubbed paths in `request:unshown` (truncation and non-JSON bodies fail closed to `request:unshown: the body`). Uncovered Vertex AI methods and non-inference GCP methods (`storage.*`, `iam.*`, `cloudresourcemanager.*`, `vertex.job_create`) keep the existing `gcp:body-members` path unchanged. `retrieval` tools stay `vertex.data_read` classification only without duplicating a high-risk finding.
 
 ### 11.4 Vault page and CLI copy
 

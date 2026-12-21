@@ -59,9 +59,15 @@ const pretty = (policy: unknown) => JSON.stringify(policy, null, 2)
 export function JsonPolicyPanel<R extends { readonly action: string; readonly mode: Mode }, P extends JsonPolicy<R>>({
   of,
   gatePick,
+  afterRules,
 }: {
   readonly of: JsonPolicyGate<R, P>
   readonly gatePick?: ReactNode
+  readonly afterRules?: (ctx: {
+    readonly policy: P
+    readonly busy: boolean
+    readonly review: (text: string) => void
+  }) => ReactNode
 }) {
   const { gate, name } = of
   const queries = useQueryClient()
@@ -221,6 +227,7 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
               </ul>
             )}
           </Card>
+          {afterRules !== undefined && afterRules({ policy, busy, review: (text) => { void review(text) } })}
           {(!searching || filteredCaps.length > 0) && (
             <Card title="Grant caps" about="Overrides that tighten an action's built-in grant cap.">
               {filteredCaps.length === 0 ? (

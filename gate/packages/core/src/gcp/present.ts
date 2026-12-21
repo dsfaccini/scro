@@ -12,7 +12,7 @@ import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
 import { grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
-import { unshownContext, unshownItem } from "../unshown"
+import { policyRedactedContext, policyRedactedItem, truncatedContext, truncatedItem, unshownContext, unshownItem } from "../unshown"
 import {
   approvalTitle,
   boundText,
@@ -92,7 +92,10 @@ const actionItems = (i: number, action: GcpIntentAction, prefix: string): Readon
   ),
 ]
 
-const keyFromRequest = (key: string) => key === "gcp:quota-project" || key === "gcp:anthropic-beta" || key === "gcp:body-members"
+const keyFromRequest = (key: string) =>
+  key === "gcp:quota-project" || key === "gcp:anthropic-beta" || key === "gcp:body-members" || key.startsWith("llm:") || key.startsWith("member:")
+
+const isCarried = (key: string) => key === "gcp:body-members" || key.startsWith("llm:") || key.startsWith("member:")
 
 const factItems = (intent: GcpIntent, keep: (key: string) => boolean): ReadonlyArray<ViewItem> =>
   intent.facts.flatMap((f, i): ReadonlyArray<ViewItem> =>
@@ -149,6 +152,8 @@ const approval = (intent: GcpIntent): ReadonlyArray<ViewSection> => {
       title: heroAction === undefined ? "Google Cloud request" : approvalTitle(gcpOperationWords(intent.request.methodId), gcpActions[heroAction.action].description),
       items: [
         ...unshownItem(intent.facts),
+        ...policyRedactedItem(intent.facts),
+        ...truncatedItem(intent.facts),
         ...(heroAction === undefined ? [] : actionItems(hero, heroAction, "")),
         { ref: "/request/methodId", label: "Google API method", style: "code" },
         { ref: "/request/document", label: "API and version", style: "code" },
@@ -157,7 +162,7 @@ const approval = (intent: GcpIntent): ReadonlyArray<ViewSection> => {
       ],
     },
     { title: "What scro found in the request", items: factItems(intent, isFinding) },
-    { title: "What the request carries", items: factItems(intent, (key) => key === "gcp:body-members") },
+    { title: "What the request carries", items: factItems(intent, isCarried) },
     { title: "Other actions in this request", items: others },
     {
       title: "Request",
@@ -281,6 +286,8 @@ export const gcpApprovalContext = (policy: GcpPolicy, intent: GcpIntent, offer: 
   const reason = offer === null ? gcpNoGrantReason(policy, intent) : undefined
   return [
     ...unshownContext(intent.facts),
+    ...policyRedactedContext(intent.facts),
+    ...truncatedContext(intent.facts),
     ...findings,
     ...(reason === undefined ? [] : [contextLine("No grant", reason, "info")]),
   ].slice(0, renderBounds.context)

@@ -17,7 +17,17 @@ import {
   checkNoNestedInteractive,
   checkTouchTargets,
 } from "../../../../scripts/browser-a11y-checks.mjs"
-import { awsAsk, awsAuthorizeCall, freePort, mapAwsCredential, signIn, startServer, stopServer, type VaultPlayer } from "./app"
+import {
+  awsAsk,
+  awsAuthorizeCall,
+  freePort,
+  holdAuthorize,
+  mapAwsCredential,
+  signIn,
+  startServer,
+  stopServer,
+  type VaultPlayer,
+} from "./app"
 
 const phone = { width: 390, height: 844 }
 const wcag = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
@@ -41,6 +51,29 @@ const withBody = (call: ReturnType<typeof awsAuthorizeCall>, body: object) => {
     body_b64: bytes.toString("base64url"),
     body_truncated: false,
     body_sha256: createHash("sha256").update(bytes).digest("hex"),
+  }
+}
+
+const gcpAuthorizeCall = (requestId: string, url: string, body: object) => {
+  const bytes = Buffer.from(JSON.stringify(body), "utf8")
+  return {
+    request_id: requestId,
+    gate: "gcp",
+    agent_id: "laptop",
+    agent_addr: "192.0.2.10",
+    credential_ids: ["gcp-main"],
+    credential_stamps: { "gcp-main": "9c".repeat(16) },
+    method: "POST",
+    url,
+    headers: {
+      "content-type": "application/json",
+      "user-agent": "google-genai-sdk/1.0",
+      "x-goog-user-project": "p1",
+    },
+    body_b64: bytes.toString("base64url"),
+    body_truncated: false,
+    body_sha256: createHash("sha256").update(bytes).digest("hex"),
+    signing: null,
   }
 }
 
@@ -153,6 +186,14 @@ describe("LLM payload reader and payloadVisibility on phone (390×844)", () => {
     assert.include(expandedText, "Request payload")
     assert.include(expandedText, "Earlier turns withheld (summary)")
     assert.include(expandedText, "Truncated (first 1,024 chars shown)")
+    // Polish #1: pure-agent "What the request carries" drops repetitive "(supplied text)" suffixes;
+    // mixed Request section keeps "(supplied text)" on User agent.
+    assert.notInclude(expandedText, "(supplied text)")
+    const requestSection = page.getByRole("region", { name: "Request", exact: true })
+    assert.include((await requestSection.textContent()) ?? "", "(supplied text)")
+    // Polish #2: single dashed border on open .payload-disclosure-card.is-agent, zero nested .agent-section-card inside body.
+    assert.strictEqual(await page.locator(".card.payload-disclosure-card.is-agent").count(), 1)
+    assert.strictEqual(await page.locator(".payload-section-body .agent-section-card").count(), 0)
 
     const hintBox = await page.locator(".agent-section-hint-btn").boundingBox()
     assert.isNotNull(hintBox)
@@ -203,5 +244,139 @@ describe("LLM payload reader and payloadVisibility on phone (390×844)", () => {
     assert.notInclude(fullText, "REDACTED_USER_CANARY_78")
     await audit(page, "gate-llm-redacted-390")
     await shot(page, "gate-llm-redacted-390.png")
+  })
+
+  it("renders GCP Vertex AI redacted count-only default, GcpPolicyPanel Summary | Redacted | Full at 390px, and summary collapsed/expanded", async () => {
+    const vertexUrl =
+      "https://us-central1-aiplatform.googleapis.com/v1/projects/p1/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent"
+
+    // 1. Check GcpPolicyPanel at 390px: Redacted is pressed by default (GCP absent default).
+    await page.goto(`${origin}/policy?gate=gcp`)
+    await page.getByRole("heading", { name: "Approval payload visibility" }).waitFor()
+    await page.getByRole("button", { name: "Redacted", pressed: true }).waitFor()
+    const gcpPolicyText = (await page.locator(".visibility-card").textContent()) ?? ""
+    assert.include(gcpPolicyText, "Default on Google Cloud")
+    const gcpTouch = await checkTouchTargets(page, {
+      waivers: [{ selector: "p a[href], li a[href]:not(.list-row):not(.card-link)", reason: "WCAG 2.5.8 inline sentence links" }],
+    })
+    assert.deepStrictEqual(gcpTouch.failures, [], `touch target failures on gcp policy visibility: ${JSON.stringify(gcpTouch.failures)}`)
+    await audit(page, "gcp-policy-visibility-390")
+    await shot(page, "gcp-policy-visibility-390.png")
+
+    // Sign a GCP policy with vertex.invoke -> ask (keeping absent/default redacted visibility).
+    await page.getByRole("button", { name: "Edit the Google Cloud policy" }).click()
+    const jsonBox = page.getByLabel("The Google Cloud policy as JSON")
+    const rawPolicy = Schema.decodeUnknownSync(
+      Schema.fromJsonString(Schema.Struct({ rules: Schema.Array(Schema.Unknown), grantCaps: Schema.Array(Schema.Unknown) })),
+    )(await jsonBox.inputValue())
+    await jsonBox.fill(
+      JSON.stringify(
+        {
+          rules: [...rawPolicy.rules, { action: "vertex.invoke", project: "p1", mode: "ask" }],
+          grantCaps: rawPolicy.grantCaps,
+        },
+        null,
+        2,
+      ),
+    )
+    await page.getByRole("button", { name: "Review changes" }).click()
+    await page.getByRole("button", { name: "Sign on the vault page" }).click()
+    await vault.complete(page, "/policy?gate=gcp")
+    await page.getByRole("button", { name: "Redacted", pressed: true }).waitFor()
+
+    // 2. Send Vertex AI generateContent under default redacted mode (count-only, zero sentinels).
+    let redactedHref: string | null = null
+    const heldRedacted = new AbortController()
+    try {
+      const redactedCall = gcpAuthorizeCall("req_gcpRedacted00000000001", vertexUrl, {
+        systemInstruction: { parts: [{ text: "GCP_REDACTED_SYS_83" }] },
+        generationConfig: { maxOutputTokens: 256, temperature: 0.2 },
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { text: "GCP_REDACTED_USER_83" },
+              { fileData: { mimeType: "image/x-gcp-mime-83", fileUri: "https://files.example/GCP_URI_83" } },
+            ],
+          },
+          {
+            role: "model",
+            parts: [{ functionCall: { name: "GCP_FN_SENTINEL_83", args: {} } }],
+          },
+        ],
+        tools: [{ functionDeclarations: [{ name: "GCP_TOOL_SENTINEL_83" }] }, { codeExecution: {} }],
+      })
+      holdAuthorize(origin, redactedCall, heldRedacted.signal)
+      await page.goto(`${origin}/approvals`)
+      const redactedLink = page.locator("a[href^='/approvals/apr_']", { hasText: /vertex\.invoke/ }).first()
+      await redactedLink.waitFor()
+      redactedHref = await redactedLink.getAttribute("href")
+      await redactedLink.click()
+      await page.getByRole("button", { name: "Approve" }).waitFor()
+      const summaryText = (await page.locator("summary.payload-section-summary").textContent()) ?? ""
+      assert.include(summaryText, "redacted by policy")
+      const bodyText = (await page.locator("body").textContent()) ?? ""
+      for (const sentinel of ["GCP_REDACTED_SYS_83", "GCP_REDACTED_USER_83", "x-gcp-mime-83", "GCP_URI_83", "GCP_FN_SENTINEL_83", "GCP_TOOL_SENTINEL_83"]) {
+        assert.notInclude(bodyText, sentinel, `sentinel leaked in GCP redacted UI: ${sentinel}`)
+      }
+      const findingText = (await page.getByRole("region", { name: "What scro found in the request" }).textContent()) ?? ""
+      assert.include(findingText, "code_execution")
+      await audit(page, "gcp-vertex-redacted-390")
+      await shot(page, "gcp-vertex-redacted-390.png")
+    } finally {
+      heldRedacted.abort()
+    }
+
+    // 3. Explicitly sign Summary visibility on GCP policy.
+    await page.goto(`${origin}/policy?gate=gcp`)
+    await page.getByRole("button", { name: "Summary" }).click()
+    await page.getByRole("heading", { name: "Review the changes" }).waitFor()
+    const gcpDiffText = (await page.locator("body").textContent()) ?? ""
+    assert.include(gcpDiffText, "Approval payload visibility: redacted → summary")
+    await page.getByRole("button", { name: "Sign on the vault page" }).click()
+    await vault.complete(page, "/policy?gate=gcp")
+    await page.getByRole("button", { name: "Summary", pressed: true }).waitFor()
+
+    // 4. Send Vertex AI generateContent under explicit summary mode (collapsed + expanded).
+    const heldSummary = new AbortController()
+    try {
+      const summaryCall = gcpAuthorizeCall("req_gcpSummary000000000002", vertexUrl, {
+        systemInstruction: { parts: [{ text: "Follow Vertex security rules." }] },
+        generationConfig: { maxOutputTokens: 512, temperature: 0.1 },
+        contents: [
+          { role: "user", parts: [{ text: "First earlier turn." }] },
+          { role: "user", parts: [{ text: "Check the latest Vertex staging run." }] },
+          { role: "model", parts: [{ text: "Trailing model response." }] },
+        ],
+        tools: [{ functionDeclarations: [{ name: "query_metrics" }] }, { codeExecution: {} }],
+      })
+      holdAuthorize(origin, summaryCall, heldSummary.signal)
+      await page.goto(`${origin}/approvals`)
+      const summaryLink = page.locator(`a[href^='/approvals/apr_']:not([href='${redactedHref ?? ""}'])`, { hasText: /vertex\.invoke/ }).first()
+      await summaryLink.waitFor()
+      await summaryLink.click()
+      await page.getByRole("button", { name: "Approve" }).waitFor()
+
+      const details = page.locator("details.payload-section-details")
+      assert.strictEqual(await details.getAttribute("open"), null)
+      const summaryText = (await page.locator("summary.payload-section-summary").textContent()) ?? ""
+      assert.include(summaryText, "Other turns withheld (2: 1 earlier, 1 after)")
+      await audit(page, "gcp-vertex-summary-collapsed-390")
+      await shot(page, "gcp-vertex-summary-collapsed-390.png")
+
+      await page.locator("summary.payload-section-summary").click()
+      assert.notStrictEqual(await details.getAttribute("open"), null)
+      const expandedText = (await details.textContent()) ?? ""
+      assert.isBelow(expandedText.indexOf("Latest user prompt"), expandedText.indexOf("System prompt"))
+      assert.include(expandedText, "Check the latest Vertex staging run.")
+      assert.include(expandedText, "query_metrics")
+      assert.notInclude(expandedText, "(supplied text)")
+      assert.strictEqual(await page.locator(".card.payload-disclosure-card.is-agent").count(), 1)
+      assert.strictEqual(await page.locator(".payload-section-body .agent-section-card").count(), 0)
+      await audit(page, "gcp-vertex-summary-expanded-390")
+      await shot(page, "gcp-vertex-summary-expanded-390.png")
+    } finally {
+      heldSummary.abort()
+    }
   })
 })
