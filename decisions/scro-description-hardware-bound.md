@@ -1,0 +1,3 @@
+- C-scro-description-hardware-bound [site] Shared `scroDescription` is now: "scro is a self-hosted credential broker for AI coding agents: they use your keys without holding them, with hardware-bound tokens and passkey approvals." — adds hardware binding under Starlight's 160-character limit (152 chars).
+
+Updates `site/pages.ts` (JSON-LD `Organization.description`, Starlight meta description, `llms.txt`), `README.md`, `gate/apps/cli/packaging/README.md`, `gate/apps/cli/packaging/build.py` (`SUMMARY`), and `gate/deploy/railway/overview.md`. The opening clause stays unchanged for the MCP Registry 100-character limit. Partly supersedes `C539` (titles and single-description rule stand) and reflects `C-hardware-machine-identity`.

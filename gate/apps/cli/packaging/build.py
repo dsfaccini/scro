@@ -48,8 +48,8 @@ COMMAND, NPM, PYPI, MCP = NAMES["command"], NAMES["npm"], NAMES["pypi"], NAMES["
 WHEEL_DISTRIBUTION = re.sub(r"[-_.]+", "_", PYPI).lower()
 GITHUB_ARCHIVE_MEMBERS = (COMMAND, "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES")
 README = string.Template((PACKAGING / "README.md").read_text()).substitute(NAMES)
-# npm's description and PyPI's Summary: scroDescription in site/pages.ts, after the package's role (C539).
-SUMMARY = f"CLI and MCP server for {COMMAND}, a self-hosted credential broker for AI coding agents: they use your keys without holding them, and risky actions wait for a passkey tap on your phone."
+# npm's description and PyPI's Summary: scroDescription in site/pages.ts, after the package's role (C-scro-description-hardware-bound).
+SUMMARY = f"CLI and MCP server for {COMMAND}, a self-hosted credential broker for AI coding agents: they use your keys without holding them, with hardware-bound tokens and passkey approvals."
 SITE = "https://scro.dev"
 
 # Wheel platform tags per bun target. The binaries declare macOS 13.0 as their

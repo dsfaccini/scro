@@ -332,9 +332,9 @@ export const repoTree = `${repoUrl}/tree/main/`;
 
 // The one-sentence description the JSON-LD, llms.txt and the launch posts share.
 // README.md, the CLI's package README and SUMMARY in
-// gate/apps/cli/packaging/build.py open with it too (C539).
+// gate/apps/cli/packaging/build.py open with it too (C-scro-description-hardware-bound).
 export const scroDescription =
-	'scro is a self-hosted credential broker for AI coding agents: they use your keys without holding them, and risky actions wait for a passkey tap on your phone.';
+	'scro is a self-hosted credential broker for AI coding agents: they use your keys without holding them, with hardware-bound tokens and passkey approvals.';
 
 // The JSON-LD nodes for the site and its publisher, on every page. Google
 // takes the site name from the WebSite node on the homepage only.

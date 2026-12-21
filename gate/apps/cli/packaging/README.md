@@ -1,7 +1,8 @@
 # ${command}
 
 ${command} is a self-hosted credential broker for AI coding agents: they use
-your keys without holding them.
+your keys without holding them, with hardware-bound tokens and passkey
+approvals.
 Its proxy process holds the credentials and attaches one only to a request
 that its allowlist and the gate process allow. The gate process classifies
 each request into actions and answers allow, deny, or asks the person to
