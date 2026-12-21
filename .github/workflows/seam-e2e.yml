@@ -68,7 +68,10 @@ on:
       - proxy/docs/testdata/request_hash.json
       - proxy/docs/testdata/r21-known-device-v1.json
       - proxy/internal/blocks/**
+      - proxy/internal/canaries/**
       - proxy/internal/devices/**
+      - gate/apps/web/src/routes/v1/internal/canary-events/**
+      - proxy/docs/testdata/canary_events.json
       - proxy/internal/store/**
       - proxy/cmd/scro-ingress-fence/**
       - proxy/internal/gate/gate.go

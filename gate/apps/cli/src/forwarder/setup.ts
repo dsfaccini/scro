@@ -1175,6 +1175,10 @@ export const setupForwarder = (input: {
   readonly stdin: boolean
   readonly confinement?: ConfinementMode | undefined
   readonly leasePool?: string | undefined
+  readonly canaries?: boolean | undefined
+  readonly canaryPolicy?: string | undefined
+  readonly rotateCanaries?: boolean | undefined
+  readonly disableCanaries?: boolean | undefined
 }) =>
   Effect.gen(function* () {
     const refreshCa = input.refreshCa
@@ -1193,6 +1197,14 @@ export const setupForwarder = (input: {
       const checked = parseLeasePoolRange(input.leasePool)
       if (!checked.ok) return yield* new UsageError({ message: checked.error })
       parsedLeasePool = { start: checked.start, end: checked.end }
+    }
+    if (input.canaryPolicy !== undefined && !["alert", "block_session", "block_machine", "lock_vault"].includes(input.canaryPolicy)) {
+      return yield* new UsageError({
+        message: "--canary-policy must be alert, block_session, block_machine, or lock_vault",
+      })
+    }
+    if (input.rotateCanaries && input.disableCanaries) {
+      return yield* new UsageError({ message: "--rotate-canaries and --disable-canaries are mutually exclusive" })
     }
     const modes = [enroll, input.newSecret, refreshCa !== undefined, input.upgrade, input.remove].filter(Boolean).length
     if (modes > 1) {
@@ -1660,6 +1672,36 @@ export const setupForwarder = (input: {
       }
       const removedLine = `Removed ${owned.map((r) => r.agent_id).join(", ")} for ${input.user} from the token forwarder.`
       const lines: Array<string> = [removedLine]
+      // Protected canary cleanup runs before service teardown: unlinks only
+      // files whose dev/ino and SHA-256 still match the receipt and transitions
+      // HMAC entries to retired tombstones.
+      const { loadForwarderCanaries, saveForwarderCanaries } = yield* Effect.promise(() => import("./canaries"))
+      const emptyCanaries: import("./canaries").ForwarderCanaryFile = { version: 1, entries: [] }
+      for (const rec of owned) {
+        const cFile = yield* Effect.promise(() => loadForwarderCanaries(sys.paths.storeDir, rec.agent_id).catch(() => emptyCanaries))
+        if (cFile.entries.length === 0) continue
+        const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
+        const nextEntries: Array<import("./canaries").ForwarderCanaryEntry> = []
+        for (const entry of cFile.entries) {
+          if (entry.receipt !== undefined) {
+            const res = yield* Effect.result(
+              sys.runUserHome(targetUser, {
+                op: "remove-canary-file",
+                home: targetUser.home,
+                path: entry.receipt.path,
+                dev: entry.receipt.dev,
+                ino: entry.receipt.ino,
+                sha256: entry.receipt.sha256,
+              }),
+            )
+            if (Result.isSuccess(res) && res.success.removed === false) {
+              warnings.push(`Preserved modified or missing canary file at ${entry.receipt.path}`)
+            }
+          }
+          nextEntries.push(entry.state === "retired" ? entry : { ...entry, state: "retired", retired_at: nowIso })
+        }
+        yield* Effect.promise(() => saveForwarderCanaries(sys.paths.storeDir, rec.agent_id, { version: 1, entries: nextEntries }).catch(() => undefined))
+      }
       if (owned.length === all.length) {
         // The store goes last, with its agent records: --remove finds nothing to do without them, so a removal that
         // fails before that can be run again.

@@ -519,3 +519,12 @@ names a token host back onto itself), and sends no CORS headers. It also serves
 automatically posting `POST /v1/mcp/enroll-intent` for unenrolled MCP hosts.
 On a machine using the token forwarder, the gateway loads the env file's
 forwarder line and holds no machine token either.
+
+## Opt-in breach canaries
+
+An administrator can enroll per-machine breach canaries on a forwarded machine
+with `sudo scro setup forwarder --user NAME --canaries` and configure the
+response policy with `--canary-policy <alert|block_session|block_machine|lock_vault>`
+(default `alert`). `--rotate-canaries` rotates decoys and retires older
+tombstones; `--disable-canaries` and `--remove` unlink only unmodified
+receipt-matched files. `scro doctor` exposes no canary manifest or query flag.

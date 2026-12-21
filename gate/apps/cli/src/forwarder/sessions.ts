@@ -77,7 +77,7 @@ export const recordGenerationOf = (record: AgentTokenRecord): string =>
     .update(record.public_key ?? "")
     .digest("hex")
 
-const newSessionSecret = (): string => `${sessionSecretPrefix}${randomBytes(32).toString("base64url")}`
+export const newSessionSecret = (): string => `${sessionSecretPrefix}${randomBytes(32).toString("base64url")}`
 const newGroupId = (): string => `g_${randomBytes(9).toString("base64url")}`
 const newMemberId = (): string => `m_${randomBytes(9).toString("base64url")}`
 

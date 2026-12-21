@@ -1014,3 +1014,14 @@ credential id and encrypted with
 Each entry is written atomically (`tmp` + `fsync` + `rename`) before returning
 any refreshed access token to a caller. All in-memory buffers are zeroed on
 `Vault.OnClose`.
+
+
+## Breach-canary HMAC domains and files
+
+`canary-meta.key` is a 32-byte mode-`0600` random HMAC key sealing
+`security-incidents.json` (`scro/v1/security-incidents-file\x00`) and
+`canaries.json` (`scro/v1/canaries-file\x00`). Disjoint decoy tags use
+`scro/v1/forwarder-canary\x00`, `scro/v1/token-canary\x00`, and
+`scro/v1/placeholder-canary\x00`. Raw decoy values are never persisted.
+`Token.CanaryPolicy` (`canary_policy`, omitted when empty/`"alert"`) is covered
+by `tokenMACDomain`.

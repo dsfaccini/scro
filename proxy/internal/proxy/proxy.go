@@ -131,6 +131,9 @@ type Config struct {
 	Blocks Blocks
 	// Canaries records calibrated CONNECT anomaly alerts and diagnostics.
 	Canaries CanaryRecorder
+	// CanaryDecoys checks enrolled HMAC-indexed proxy/placeholder decoys and
+	// serves machine-key-authenticated /v1/forwarder/canary-* routes.
+	CanaryDecoys CanaryDecoyStore
 	// TLS makes the proxy listener speak TLS with a proxy CA leaf (D12).
 	TLS bool
 	// RequireProxyProtocolV2 requires every incoming TCP connection on the
@@ -1137,7 +1140,18 @@ func (p *Proxy) authenticate(h http.Header, addr netip.Addr) (store.Token, strin
 	}
 	id, secret, err := store.ParseToken(pass)
 	if err != nil {
+		if p.cfg.Canaries != nil {
+			p.cfg.Canaries.IncUnknownToken()
+		}
 		return refuse(tokenRefusal)
+	}
+	if p.cfg.CanaryDecoys != nil {
+		if entry, matched, shouldAlert := p.cfg.CanaryDecoys.MatchTokenDecoy(pass); matched {
+			if shouldAlert {
+				p.cfg.CanaryDecoys.RecordDecoyHit(entry, addr.String(), "", nil)
+			}
+			return refuse(tokenRefusal)
+		}
 	}
 	tok, verified, err := p.cfg.Tokens.Token(id)
 	if err != nil || tok.ID != id || !strings.EqualFold(agentUser, tok.AgentID) || !tok.SecretMatches(secret) {

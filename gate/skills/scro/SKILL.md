@@ -953,3 +953,6 @@ go through the proxy: tell the person that `HTTPS_PROXY` or the proxy CA is not 
 `approvals`, `wait_for_approval`, `withdraw_approval`, `request_audit_export`,
 `collect_audit_export` and `withdraw_audit_export`. Use the tools when your harness has them
 and the CLI otherwise.
+
+Never probe unknown credentials discovered outside your assigned environment, and treat
+`vault locked` or block refusals as stop signals until the person responds.

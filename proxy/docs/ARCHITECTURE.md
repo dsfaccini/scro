@@ -2717,3 +2717,16 @@ The proxy process hosts a two-leg federated OAuth 2.1 broker
   inside proxy RAM through `dialPublic` (the network guard SSRF checks),
   sealing the immutable enrollment root as a `keybox` credential offer and
   persisting rotated tokens to `oauth_sessions.json` before attaching.
+
+
+## Breach canaries and security incidents
+
+`internal/canaries` persists `security-incidents.json` and `canaries.json`
+sealed under `canary-meta.key` (separate from `device-meta.key` and
+`vault_key`), usable while the vault is locked. `Proxy.handleConnect` checks
+enrolled proxy-token decoy HMACs before token lookup (returning exact `407`
+`tokenRefusal`) and records calibrated `anomaly.key_proof` /
+`anomaly.source_cidr` alerts after bearer authentication. `Proxy.serveRequest`
+checks decrypted auth headers for placeholder decoy HMACs before credential
+matching (returning mundane `401 Unauthorized` with zero gate or upstream call)
+and serves root-key-authenticated `POST /v1/forwarder/canary-*` routes.

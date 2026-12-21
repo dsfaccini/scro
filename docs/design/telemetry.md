@@ -170,6 +170,8 @@ are absent in a week whose every counter read found the vault locked.
 | `mcp_oauth_enrollments` | bucket | **New count** in the proxy process: completed two-leg MCP OAuth 2.1 enrollments committed through `credential.add`, in memory since its start, served by the counter read | A count only; never a host, client id, token endpoint or credential id |
 | `mcp_oauth_refreshes` | bucket | **New count** in the proxy process: upstream MCP OAuth 2.1 refresh exchanges persisted to `oauth_sessions.json`, in memory since its start, served by the counter read | A count only; never a host, client id, token or credential id |
 | `mcp_stdio_authorizes` | bucket | **New count** in the gate process: `scro mcp wrap` stdio decisions recorded in `decision` audit rows (`gate = "mcp"`, `data.displayHint` starting with `"stdio:"`), via `POST /v1/authorize` from proxy `serveAgentMcpAuthorize` or direct `POST /v1/agent/mcp/authorize` | A count only; never a server name, tool name, argument or agent id |
+| `machines_with_canaries` | bucket | **New count** in the proxy process: distinct enrolled machines with at least one `active` decoy in `canaries.json`, served by the counter read | A count only; never a machine name, decoy id, path or HMAC tag |
+| `security_incidents_total` | map kind → bucket | **New count** in the proxy process: redacted security incidents recorded in the week by event kind (`anomaly.key_proof`, `anomaly.source_cidr`, `canary.forwarder_token`, `canary.proxy_token`, `canary.placeholder`), served by the counter read | Closed kind enum and bucket count only; never an id, IP, path or token |
 
 Per action, not per action category: the first segment (`pr`, `git`) would
 hide the signal these counters exist for, which `ask` defaults people

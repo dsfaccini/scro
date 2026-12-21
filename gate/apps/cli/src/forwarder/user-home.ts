@@ -11,11 +11,12 @@
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { constants } from "node:fs"
-import { access, lstat, readdir, readFile, readlink, unlink } from "node:fs/promises"
+import { access, lstat, mkdir, open, readdir, readFile, readlink, unlink } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { Effect, Option, Result, Schema } from "effect"
 import { ConfinementModeSchema, writeConfinementConfig, writeConfinementConfigUnlocked } from "../confinement/config"
 import { writeAtomically } from "../intake/rewrite"
+import { isDisqualifiedCanaryPath } from "./canary-paths"
 import { displayPath } from "../intake/source"
 import { ensureCertDir } from "../keys/cert-dir"
 import { envFileText, envLockOwnerPrefix, gitCredentialLines, isForwarderUrl, isSetupLine, proxyAgentId, proxyUrlOf, withEnvPublicationLock, writeEnvFile } from "../keys/env-file"
@@ -94,6 +95,25 @@ export const UserHomeRequestSchema = Schema.Union([
     forwarderLine: Schema.String,
     lockOwner: Schema.optional(Schema.String),
   }),
+  Schema.Struct({
+    op: Schema.Literal("write-canary-file"),
+    home: Schema.String,
+    path: Schema.String,
+    body: Schema.String,
+  }),
+  Schema.Struct({
+    op: Schema.Literal("verify-canary-file"),
+    home: Schema.String,
+    path: Schema.String,
+  }),
+  Schema.Struct({
+    op: Schema.Literal("remove-canary-file"),
+    home: Schema.String,
+    path: Schema.String,
+    dev: Schema.Number,
+    ino: Schema.Number,
+    sha256: Schema.String,
+  }),
 ])
 export type UserHomeRequest = typeof UserHomeRequestSchema.Type
 
@@ -106,6 +126,14 @@ export const UserHomeResponseSchema = Schema.Union([
     forwarderUrlDigest: Schema.optional(Schema.String),
     matchesForwarderUrl: Schema.optional(Schema.Boolean),
     directEndpoints: Schema.optional(Schema.Array(HomeDirectEndpointSchema)),
+    canaryReceipt: Schema.optional(
+      Schema.Struct({
+        dev: Schema.Number,
+        ino: Schema.Number,
+        sha256: Schema.String,
+      }),
+    ),
+    removed: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     ok: Schema.Literal(false),
@@ -563,6 +591,66 @@ export const executeUserHomeOp = async (
           : result.failure.includes(".env-lock")
             ? { ok: false, code: "env-lock", error: result.failure }
             : { ok: false, error: result.failure }
+      }
+      case "write-canary-file": {
+        if (isDisqualifiedCanaryPath(req.path, req.home)) {
+          return { ok: false, error: `refused disqualified canary path: ${req.path}` }
+        }
+        await mkdir(dirname(req.path), { recursive: true, mode: 0o700 })
+        const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW
+        const handle = await open(req.path, flags, 0o600)
+        try {
+          const buf = Buffer.from(req.body, "utf8")
+          await handle.writeFile(buf)
+          await handle.sync()
+          const st = await handle.stat()
+          const sha256 = createHash("sha256").update(buf).digest("hex")
+          return { ok: true, canaryReceipt: { dev: st.dev, ino: st.ino, sha256 } }
+        } finally {
+          await handle.close()
+        }
+      }
+      case "verify-canary-file": {
+        const handle = await open(req.path, constants.O_RDONLY | constants.O_NOFOLLOW)
+        try {
+          const st = await handle.stat()
+          if (!st.isFile()) return { ok: false, error: "canary path is not a regular file" }
+          const data = await handle.readFile()
+          const sha256 = createHash("sha256").update(data).digest("hex")
+          return { ok: true, canaryReceipt: { dev: st.dev, ino: st.ino, sha256 } }
+        } finally {
+          await handle.close()
+        }
+      }
+      case "remove-canary-file": {
+        if (isDisqualifiedCanaryPath(req.path, req.home)) {
+          return { ok: false, error: `refused disqualified canary path: ${req.path}` }
+        }
+        try {
+          const handle = await open(req.path, constants.O_RDONLY | constants.O_NOFOLLOW)
+          let matches = false
+          try {
+            const st = await handle.stat()
+            if (st.isFile() && st.dev === req.dev && st.ino === req.ino) {
+              const data = await handle.readFile()
+              const sha256 = createHash("sha256").update(data).digest("hex")
+              matches = sha256 === req.sha256
+            }
+          } finally {
+            await handle.close()
+          }
+          if (!matches) {
+            // Never delete a user-edited or replaced file.
+            return { ok: true, removed: false }
+          }
+          await unlink(req.path)
+          return { ok: true, removed: true }
+        } catch (err) {
+          if (err instanceof Error && "code" in err && err.code === "ENOENT") {
+            return { ok: true, removed: false }
+          }
+          throw err
+        }
       }
     }
   } catch (error) {

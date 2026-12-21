@@ -1163,3 +1163,14 @@ report `ok`, `r21_device_auth_v1`, `boot_id`, `vault_id`, `mode`,
 `X-Scro-Admission-Ack` under the host-only admission key for
 `scro-ingress-fence`. Canonical test vectors live in
 `proxy/docs/testdata/r21-known-device-v1.json`.
+
+
+## Canary events feed
+
+`GET /v1/canary-events?after_seq=<D0>&limit=<1..100>` on the fetch listener
+(seam bearer auth) returns redacted coalesced outbox events (`event_seq`,
+`event_id`, `incident_id`, `window_seq`, `kind`, `surface`, `agent_id`,
+`token_id`, `first_occurred_at`, `last_occurred_at`, `hit_count`,
+`disposition`, `occurred_at`). Proxy pokes
+`POST {SCRO_PROXY_GATE_URL}/v1/internal/canary-events/wake` with `{}` at most
+once per second. Shared vectors live in `proxy/docs/testdata/canary_events.json`.

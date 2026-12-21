@@ -419,6 +419,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		Vault:                  adapter,
 		Blocks:                 blockList,
 		Canaries:               canaryMgr,
+		CanaryDecoys:           canaryMgr,
 		TLS:                    cfg.ProxyTLS,
 		RequireProxyProtocolV2: cfg.RequireProxyProtocolV2,
 		TrustedRouters:         cfg.TrustedRouters,
