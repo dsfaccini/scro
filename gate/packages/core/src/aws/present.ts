@@ -7,8 +7,7 @@
  *
  * Also the grant offer (§6, "What the vault page shows") and the approval's
  * unsigned context: each finding as a `danger` line, the line that says the
- * agent was not held, why no grant is offered, and the offered action's
- * loophole warning.
+ * agent was not held, and why no grant is offered.
  */
 import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
@@ -21,7 +20,6 @@ import {
   type ContextLine,
   contextLine,
   type GrantOffer,
-  grantLoopholeContext,
   operationWords,
   pointerToken,
   renderBounds,
@@ -30,7 +28,7 @@ import {
   type ViewItem,
   type ViewSection,
 } from "../render-model"
-import { awsActionNames, awsActions } from "./actions"
+import { awsActions } from "./actions"
 import type { AwsTargetKind } from "./classify"
 import type { AwsResolver } from "./lookup"
 import type { AwsPolicyEdit } from "./proposal"
@@ -298,8 +296,8 @@ export const awsNoGrantReason = (policy: AwsPolicy, intent: AwsIntent): string |
 /**
  * The AWS lines of an approval's unsigned context, before the generic ones:
  * each finding as a `danger` line beside its signed fact; that the agent was
- * told to run the request again, since an AWS ask never holds; why no grant
- * is offered, or the loophole warning of the action a grant would allow.
+ * told to run the request again, since an AWS ask never holds; and why no
+ * grant is offered.
  */
 export const awsApprovalContext = (policy: AwsPolicy, intent: AwsIntent, offer: GrantOffer | null): ReadonlyArray<ContextLine> => {
   const findings = intent.facts.flatMap((f) => (f.key.startsWith("finding:") ? [contextLine(f.label, f.value, "danger")] : []))
@@ -309,11 +307,5 @@ export const awsApprovalContext = (policy: AwsPolicy, intent: AwsIntent, offer: 
     ...findings,
     contextLine("Not waiting", "The agent was told to run the request again once you approve it. Approving lets one run through within 15 minutes.", "info"),
     ...(reason === undefined ? [] : [contextLine("No grant", reason, "info")]),
-    ...(offer === null ? [] : grantLoopholeContext(offer.action, offeredLoophole(offer))),
   ].slice(0, renderBounds.context)
-}
-
-const offeredLoophole = (offer: GrantOffer) => {
-  const name = awsActionNames.find((a) => a === offer.action)
-  return name === undefined ? undefined : awsActions[name].loophole
 }

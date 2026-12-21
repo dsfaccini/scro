@@ -2,10 +2,11 @@
 // approval's and a proposal's row link with the router, which a static
 // render has none of, so the browser tests cover those two.
 import { assert, describe, it } from "@effect/vitest"
+import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router"
 import { renderToStaticMarkup } from "react-dom/server"
 import type { FrozenBranchSummary } from "../lib/approval-api"
 import type { WaitingItem } from "../lib/waiting-api"
-import { BlockedSection, WaitingSection } from "./Now"
+import { AllowedSection, BlockedSection, WaitingSection } from "./Now"
 
 const t0 = Date.parse("2026-11-27T17:00:00Z")
 const minute = 60_000
@@ -106,6 +107,58 @@ describe("Now's Waiting for you", () => {
     assert.include(text(html), "Waiting for you 4")
     assert.include(html, "now-row now-seen")
     assert.include(text(html), "· seen")
+  })
+
+  it("shows the credential change count once in Waiting for you", () => {
+    const html = render([
+      {
+        kind: "request",
+        id: "request:R2",
+        agentId: "buildbox",
+        at: t0 - 2 * minute,
+        requestId: "R2",
+        title: "credentials",
+        names: false,
+        change: { add: 2, remove: 1 },
+        expiresAt: t0 + 30 * minute,
+      },
+    ])
+    const page = text(html)
+    assert.strictEqual(page.split("Add 2, remove 1").length - 1, 1)
+    assert.include(page, "Review the credential changes on the vault page.")
+  })
+
+  it("omits loophole warnings from timed grants in Allowed for now (C-loophole-warnings-policy-only)", async () => {
+    const rootRoute = createRootRoute({
+      component: () => (
+        <AllowedSection
+          allowed={[
+            {
+              kind: "until",
+              id: "gr_1",
+              gate: "github",
+              agentId: "buildbox",
+              reach: "push to main of acme/web",
+              until: t0 + hour,
+              approvalId: "apr_1",
+              action: "git.push",
+              stillAsks: [],
+              used: 0,
+              uses: 10,
+              loopholes: [{ action: "git.push", loophole: { risk: "A pushed branch can change a workflow.", narrower: "Name one branch." } }],
+              onHold: null,
+            },
+          ]}
+          count={1}
+          onEnded={noop}
+        />
+      ),
+    })
+    const router = createRouter({ routeTree: rootRoute, history: createMemoryHistory({ initialEntries: ["/"] }) })
+    await router.load()
+    const html = renderToStaticMarkup(<RouterProvider router={router} />)
+    assert.notInclude(html, "Loophole warning")
+    assert.notInclude(html, "A pushed branch can change a workflow.")
   })
 
   it("Blocked for now lists a lock the person made, with Unlock", () => {

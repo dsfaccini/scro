@@ -829,6 +829,21 @@ export const signOnVault = async (draftPath: string, body: unknown): Promise<voi
 /** The vault page's fragment that shows a machine or a cloud job, by its machine name, with `returnPath` as its way back. */
 export const machineFragment = (agentId: string, returnPath?: string) => `machine=${agentId}${returnMember(returnPath)}`
 
+const vaultCredentialId = /^[a-z0-9][a-z0-9._-]{0,63}$/
+
+/**
+ * The vault page's link to one stored credential (`#credential=<id>`), built
+ * strictly from `vaultUrl` (`SCRO_GATE_VAULT_URL`) and a valid credential id;
+ * `null` when either is missing or invalid.
+ */
+export const credentialHref = (vaultUrl: string | null, credentialId: string, returnPath?: string): string | null => {
+  if (vaultUrl === null || !vaultCredentialId.test(credentialId)) return null
+  const url = new URL(vaultUrl)
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null
+  url.hash = `credential=${encodeURIComponent(credentialId)}${returnPath === undefined ? "" : returnMember(returnPath)}`
+  return url.href
+}
+
 /** Shows the machine or the cloud job on the vault page, where its lock icon lifts its block; its way back is this page. */
 export const openMachine = (agentId: string): Promise<void> => handOff(machineFragment(agentId))
 

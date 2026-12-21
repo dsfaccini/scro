@@ -744,9 +744,13 @@ await page.waitForSelector("#ceremony-signed[open]");
 checks.changed.open = await atPhone(null);
 checks.changedRows = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll("#ceremony-signed .signed-section dt")].map((dt) => [dt.textContent, dt.nextElementSibling.textContent])));
 checks.changedLines = await text(".gate-lines dd");
-expect("changed since: the URL scro classified, the same as the URL as sent, says so; a value with line breaks keeps its text",
+expect("changed since: the URL scro classified, the same as the URL as sent, says so inside Technical details; diff details stay folded until opened",
   checks.changedRows["URL as sent"] === advisoryURL && checks.changedRows["URL scro classified"] === "same as URL as sent"
-  && checks.changedLines[1] === "GHSA-ab1e-0bad-1dea → GHSA-0dab-be1e-10ad, under https://api.github.com/repos/pydantic/pydantic-ai/security-advisories/", [checks.changedRows, checks.changedLines]);
+  && checks.changedLines[0] === "You approved the same action on the same target on 2026-11-25 18:04 UTC."
+  && checks.changedLines[1] === "Approving sends the body unseen."
+  && (await page.locator("#ceremony-main .diff-details").count()) === 1
+  && (await page.evaluate(() => document.querySelector("#ceremony-main .diff-details")?.open === false))
+  && (await page.locator("#ceremony-signed .technical-details").count()) === 1, [checks.changedRows, checks.changedLines]);
 await capture("approval-changed-since");
 await page.keyboard.press("Escape");
 await page.waitForSelector("#ceremony-signed:not([open])", { state: "attached" });

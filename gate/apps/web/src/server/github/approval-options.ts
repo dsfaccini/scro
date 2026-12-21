@@ -6,9 +6,7 @@
  * text. Option 2 lists the vault page's grant offer; option 3 the drafts of
  * `stopAskingDrafts`, which the page shows only when they allow the request.
  */
-import { loopholeText } from "@scro/core"
 import {
-  actions as actionMeta,
   agentProposalIssue,
   botAuthorToken,
   type ClassifiedAction,
@@ -91,7 +89,6 @@ const forAWhile = (policy: Policy, action: IntentAction, offer: GrantOffer): App
   const choices = grantChoices(policy, action).filter((c) => offered.has(c.key))
   const scopeAt = (choice: (typeof choices)[number]) =>
     grantScopeOf({ agentId: "", action, limit: offer.cap, width: choice.width, letThrough: choice.letThrough })
-  const loophole = actionMeta[action.action].loophole
   const widths = choices.flatMap((choice): ReadonlyArray<ForAWhileWidth> => {
     const scope = scopeAt(choice)
     if (choice.letThrough.length > 0 || scope === undefined) return []
@@ -110,7 +107,7 @@ const forAWhile = (policy: Policy, action: IntentAction, offer: GrantOffer): App
                 key: wider.key,
                 label: `Let ${wider.letThrough.map((key) => stillAsksWords(action.action, key)).join(" and ")} through too`,
                 stillAsks: grantStillAsks(widerScope),
-                warning: loophole === undefined ? "Sensitive paths change what runs in CI and what gets built." : loopholeText(loophole),
+                warning: "Sensitive paths change what runs in CI and what gets built.",
               },
       },
     ]

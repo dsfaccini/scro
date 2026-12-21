@@ -84,6 +84,7 @@ function PolicyPage() {
   const queries = useQueryClient()
   const policyRead = useQuery(reads.policy)
   const credentialsRead = useQuery(reads.credentials)
+  const vaultUrl = useQuery(reads.session).data?.vaultUrl ?? null
   const inForce = policyRead.data ?? null
   const known = credentialsRead.data ?? emptyKnown
   const [checks, setChecks] = useState<Readonly<Record<string, CheckState>>>({})
@@ -231,7 +232,7 @@ function PolicyPage() {
         {title}
         <div className="stack">
           {gate === "aws" && inForce.gates.includes("aws") ? (
-            <AwsPolicyPanel gatePick={gatePick} />
+            <AwsPolicyPanel gatePick={gatePick} vaultUrl={vaultUrl} />
           ) : gate === "gcp" && inForce.gates.includes("gcp") ? (
             <GcpPolicyPanel gatePick={gatePick} />
           ) : gate === "cloudflare" && inForce.gates.includes("cloudflare") ? (
@@ -418,7 +419,7 @@ function PolicyPage() {
         {viewing && (
           <>
             {tabs}
-            <PolicyView policy={inForce.policy} filter={filter} tab={tab} credentials={known} />
+            <PolicyView policy={inForce.policy} filter={filter} tab={tab} credentials={known} vaultUrl={vaultUrl} />
             {showsDiscovery && <ChatopsDiscovery policy={inForce.policy} onAdd={(finding) => addFinding(inForce.policy, finding)} />}
             <button
               type="button"
@@ -447,6 +448,7 @@ function PolicyPage() {
               credentials={known}
               checks={checks}
               onCheck={check}
+              vaultUrl={vaultUrl}
               flushPendingRef={flushPendingRef}
             />
             {showsDiscovery && <ChatopsDiscovery policy={step.draft} onAdd={(finding) => addFinding(step.draft, finding)} />}

@@ -172,8 +172,8 @@ The page, before the tap:
    from the matching record.
 2. Offers the offer's `chosen` grant when the offer holds its width and its
    minutes fit the cap, else approves once; it offers no other width, since
-   the gate's lines under the sentence and the grant's loophole warning name
-   that grant alone (gate C287). When `grant.group` is present, the person may
+   the gate's lines under the sentence name that grant alone (gate C287,
+   C-loophole-warnings-policy-only). When `grant.group` is present, the person may
    keep the chosen audience (`"group"` or `"machine"`, defaulting to `"group"`
    when `chosen.audience` is omitted); `"group"` adds `"groupId": grant.group.id`
    to the signed grant scope so the grant covers only that session group. The
@@ -569,7 +569,11 @@ The page shows a `code` value with a line break allowed after each `/` and
 equals the value of the row just above it, in the same section and not under
 "Also signed", shows as "same as" and that row's label, such as the URL scro
 classified after an equal URL as sent. The row and its label stay, so every
-leaf is still on the page.
+leaf is still on the page. Inside **Everything the passkey signs**, negative
+`/request/bodyTruncated` and `/bodyTruncated` (`false`), matching body HMAC/SHA
+rows, and duplicate destination URLs equal to `/request/sentUrl` (keeping their
+`"same as …"` text) group under a collapsed **Technical details** disclosure so
+the main signed sections stay concise while every signed leaf remains present.
 
 The approval review leads with the verified source, action and target.
 Material changes, warnings, what the review leaves unseen and the reach

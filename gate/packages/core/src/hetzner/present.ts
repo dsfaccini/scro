@@ -10,14 +10,12 @@ import {
   type ContextLine,
   contextLine,
   type GrantOffer,
-  grantLoopholeContext,
   renderBounds,
   type ViewItem,
   type ViewSection,
 } from "../render-model"
 import { letsThroughWith, policyEndsWith, type RuleDraft, type RuleDraftCandidate, ruleDraftsWith } from "../stop-asking"
 import { unshownContext } from "../unshown"
-import { hetznerActionNames, hetznerActions } from "./actions"
 import {
   coveringHetznerGrants,
   type HetznerGrant,
@@ -143,14 +141,10 @@ export const hetznerApprovalContext = (
       : [],
   )
   const reason = offer === null ? hetznerNoGrantReason(policy, intent) : undefined
-  const offeredAction = offer === null ? undefined : hetznerActionNames.find((a) => a === offer.action)
   return [
     ...selfDanger,
     ...unshownContext(intent.facts),
     ...(reason === undefined ? [] : [contextLine("No grant", reason, "info")]),
-    ...(offer === null || offer.chosen === null || offeredAction === undefined
-      ? []
-      : grantLoopholeContext(offeredAction, hetznerActions[offeredAction].loophole)),
   ].slice(0, renderBounds.context)
 }
 
