@@ -224,7 +224,7 @@ func (p *Proxy) serveUpgrade(ctx context.Context, bw *bufio.Writer, req *http.Re
 	}
 	// The hosts whose credentials carry a gate or that the proxy process
 	// serves itself, git, and the pass routes carry no socket.
-	if s.route != routeCredentialed || s.aws != nil || s.gcp != nil || s.googleToken || s.cloudflare || s.railway || s.fly || s.hetzner ||
+	if s.route != routeCredentialed || s.aws != nil || s.gcp != nil || s.googleToken || s.cloudflare || s.railway || s.fly || s.hetzner || s.mcp ||
 		gatedHosts[s.host] != "" || gitRoute(pathOnly(req.RequestURI)) {
 		return p.reject(bw, req, s, refSocketHost, "", &l)
 	}

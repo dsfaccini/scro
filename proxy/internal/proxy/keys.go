@@ -149,6 +149,7 @@ type replaceOfferBody struct {
 // may name Env alone: the placeholder names that replace its preset's.
 type customFields struct {
 	Hosts  []string          `json:"hosts,omitempty"`
+	Ask    []allowlist.Rule  `json:"ask,omitempty"`
 	Deny   []allowlist.Rule  `json:"deny,omitempty"`
 	Inject []store.Injection `json:"inject,omitempty"`
 	Env    []string          `json:"env,omitempty"`
@@ -202,8 +203,8 @@ func (p *Proxy) storedCredentialByID(id string) (store.Credential, bool) {
 // checkPresetNames checks what a preset's offer names beside the preset's
 // own members: placeholder names alone, by presets.CheckEnv.
 func checkPresetNames(c customFields) string {
-	if len(c.Hosts)+len(c.Deny)+len(c.Inject) > 0 {
-		return "only a custom offer names hosts, deny rules and injections; a preset's come with it"
+	if len(c.Hosts)+len(c.Ask)+len(c.Deny)+len(c.Inject) > 0 {
+		return "only a custom offer names hosts, ask rules, deny rules and injections; a preset's come with it"
 	}
 	if len(c.Env) > 0 {
 		if err := presets.CheckEnv(c.Env); err != nil {
@@ -215,7 +216,7 @@ func checkPresetNames(c customFields) string {
 
 // offer is the keybox offer a Custom offer's fields make, for the check.
 func (c customFields) offer(allow []allowlist.Rule) keybox.Offer {
-	return keybox.Offer{Preset: presets.Custom, Hosts: c.Hosts, Allow: allow, Deny: c.Deny, Inject: c.Inject, Env: c.Env}
+	return keybox.Offer{Preset: presets.Custom, Hosts: c.Hosts, Allow: allow, Ask: c.Ask, Deny: c.Deny, Inject: c.Inject, Env: c.Env}
 }
 
 var (
@@ -524,7 +525,7 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 		}
 		o, err := p.cfg.Keys.Send(keybox.Offer{
 			ID: in.OfferID, Preset: in.Preset, Label: in.Label, Folder: in.Folder, For: agents, Regions: regions,
-			Allow: in.Allow, DropDeny: in.DropDeny, Hosts: in.Hosts, Deny: in.Deny, Inject: in.Inject, Env: in.Env, GoogleRoot: in.GoogleRoot,
+			Allow: in.Allow, Ask: in.Ask, DropDeny: in.DropDeny, Hosts: in.Hosts, Deny: in.Deny, Inject: in.Inject, Env: in.Env, GoogleRoot: in.GoogleRoot,
 			Enc: in.Enc, Ciphertext: in.Ciphertext, SealedSHA256: vault.SealedSHA256(in.Enc, in.Ciphertext), Sender: sender,
 		}, vault.OfferCode)
 		if err != nil {

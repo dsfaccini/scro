@@ -6,6 +6,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/fly"
 	"github.com/dsfaccini/scro/proxy/internal/hetzner"
 	"github.com/dsfaccini/scro/proxy/internal/lifetimecap"
+	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
@@ -842,5 +843,21 @@ func E2B() Preset {
 		Env: []string{"E2B_API_KEY"},
 		// Preserves the e2b_ key prefix expected by older E2B SDKs and server format checks.
 		Placeholder: "e2b_scro",
+	}
+}
+
+// MCP returns the preset marker for remote Streamable HTTP MCP servers gated
+// by Gate: "mcp". MCP credentials name arbitrary user-specified HTTPS hosts
+// (excluding presets.GatedHosts() and the sigv4/google tables) and support
+// bearer, header, basic and token injections. Each call returns fresh slices.
+func MCP() Preset {
+	return Preset{
+		Name:   "mcp",
+		Title:  "MCP server",
+		Gate:   mcp.Gate,
+		Allow:  []allowlist.Rule{},
+		Deny:   []allowlist.Rule{},
+		Inject: []store.Injection{},
+		Env:    []string{"MCP_API_KEY"},
 	}
 }

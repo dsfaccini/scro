@@ -73,6 +73,7 @@ import { Route as ApiWaitingIndexRouteImport } from './routes/api/waiting/index'
 import { Route as ApiWaitingSeenRouteImport } from './routes/api/waiting/seen'
 import { Route as ApprovalsIdNextRouteImport } from './routes/approvals_.$id.next'
 import { Route as OnboardingCloudflareCredentialRouteImport } from './routes/onboarding_.cloudflare.$credential'
+import { Route as OnboardingMcpCredentialIdRouteImport } from './routes/onboarding_.mcp.$credentialId'
 import { Route as V1AgentSplatRouteImport } from './routes/v1/agent/$'
 import { Route as V1HetznerCreateOutcomeRouteImport } from './routes/v1/hetzner/create-outcome'
 import { Route as V1VaultNameRouteImport } from './routes/v1/vault/$name'
@@ -413,6 +414,12 @@ const OnboardingCloudflareCredentialRoute =
     path: '/onboarding/cloudflare/$credential',
     getParentRoute: () => rootRouteImport,
   } as any)
+const OnboardingMcpCredentialIdRoute =
+  OnboardingMcpCredentialIdRouteImport.update({
+    id: '/onboarding_/mcp/$credentialId',
+    path: '/onboarding/mcp/$credentialId',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const V1AgentSplatRoute = V1AgentSplatRouteImport.update({
   id: '/v1/agent/$',
   path: '/v1/agent/$',
@@ -562,6 +569,7 @@ export interface FileRoutesByFullPath {
   '/api/waiting/seen': typeof ApiWaitingSeenRoute
   '/approvals/$id/next': typeof ApprovalsIdNextRoute
   '/onboarding/cloudflare/$credential': typeof OnboardingCloudflareCredentialRoute
+  '/onboarding/mcp/$credentialId': typeof OnboardingMcpCredentialIdRoute
   '/v1/agent/$': typeof V1AgentSplatRoute
   '/v1/hetzner/create-outcome': typeof V1HetznerCreateOutcomeRoute
   '/v1/vault/$name': typeof V1VaultNameRoute
@@ -645,6 +653,7 @@ export interface FileRoutesByTo {
   '/api/waiting/seen': typeof ApiWaitingSeenRoute
   '/approvals/$id/next': typeof ApprovalsIdNextRoute
   '/onboarding/cloudflare/$credential': typeof OnboardingCloudflareCredentialRoute
+  '/onboarding/mcp/$credentialId': typeof OnboardingMcpCredentialIdRoute
   '/v1/agent/$': typeof V1AgentSplatRoute
   '/v1/hetzner/create-outcome': typeof V1HetznerCreateOutcomeRoute
   '/v1/vault/$name': typeof V1VaultNameRoute
@@ -729,6 +738,7 @@ export interface FileRoutesById {
   '/api/waiting/seen': typeof ApiWaitingSeenRoute
   '/approvals_/$id/next': typeof ApprovalsIdNextRoute
   '/onboarding_/cloudflare/$credential': typeof OnboardingCloudflareCredentialRoute
+  '/onboarding_/mcp/$credentialId': typeof OnboardingMcpCredentialIdRoute
   '/v1/agent/$': typeof V1AgentSplatRoute
   '/v1/hetzner/create-outcome': typeof V1HetznerCreateOutcomeRoute
   '/v1/vault/$name': typeof V1VaultNameRoute
@@ -814,6 +824,7 @@ export interface FileRouteTypes {
     | '/api/waiting/seen'
     | '/approvals/$id/next'
     | '/onboarding/cloudflare/$credential'
+    | '/onboarding/mcp/$credentialId'
     | '/v1/agent/$'
     | '/v1/hetzner/create-outcome'
     | '/v1/vault/$name'
@@ -897,6 +908,7 @@ export interface FileRouteTypes {
     | '/api/waiting/seen'
     | '/approvals/$id/next'
     | '/onboarding/cloudflare/$credential'
+    | '/onboarding/mcp/$credentialId'
     | '/v1/agent/$'
     | '/v1/hetzner/create-outcome'
     | '/v1/vault/$name'
@@ -980,6 +992,7 @@ export interface FileRouteTypes {
     | '/api/waiting/seen'
     | '/approvals_/$id/next'
     | '/onboarding_/cloudflare/$credential'
+    | '/onboarding_/mcp/$credentialId'
     | '/v1/agent/$'
     | '/v1/hetzner/create-outcome'
     | '/v1/vault/$name'
@@ -1064,6 +1077,7 @@ export interface RootRouteChildren {
   ApiWaitingSeenRoute: typeof ApiWaitingSeenRoute
   ApprovalsIdNextRoute: typeof ApprovalsIdNextRoute
   OnboardingCloudflareCredentialRoute: typeof OnboardingCloudflareCredentialRoute
+  OnboardingMcpCredentialIdRoute: typeof OnboardingMcpCredentialIdRoute
   V1AgentSplatRoute: typeof V1AgentSplatRoute
   V1HetznerCreateOutcomeRoute: typeof V1HetznerCreateOutcomeRoute
   V1VaultNameRoute: typeof V1VaultNameRoute
@@ -1540,6 +1554,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OnboardingCloudflareCredentialRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/onboarding_/mcp/$credentialId': {
+      id: '/onboarding_/mcp/$credentialId'
+      path: '/onboarding/mcp/$credentialId'
+      fullPath: '/onboarding/mcp/$credentialId'
+      preLoaderRoute: typeof OnboardingMcpCredentialIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/v1/agent/$': {
       id: '/v1/agent/$'
       path: '/v1/agent/$'
@@ -1720,6 +1741,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiWaitingSeenRoute: ApiWaitingSeenRoute,
   ApprovalsIdNextRoute: ApprovalsIdNextRoute,
   OnboardingCloudflareCredentialRoute: OnboardingCloudflareCredentialRoute,
+  OnboardingMcpCredentialIdRoute: OnboardingMcpCredentialIdRoute,
   V1AgentSplatRoute: V1AgentSplatRoute,
   V1HetznerCreateOutcomeRoute: V1HetznerCreateOutcomeRoute,
   V1VaultNameRoute: V1VaultNameRoute,

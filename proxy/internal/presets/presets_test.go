@@ -184,7 +184,7 @@ func TestGates(t *testing.T) {
 		if err := store.ValidateGate(p.Gate); err != nil {
 			t.Errorf("%s gate %q: %v", p.Name, p.Gate, err)
 		}
-		want := map[string]string{"github": "github", "aws": "aws", "gcp": "gcp", "cloudflare": "cloudflare", "railway": "railway", "railway-project": "railway", "fly": "fly", "hetzner-cloud": "hetzner"}[p.Name]
+		want := map[string]string{"github": "github", "aws": "aws", "gcp": "gcp", "cloudflare": "cloudflare", "railway": "railway", "railway-project": "railway", "fly": "fly", "hetzner-cloud": "hetzner", "mcp": "mcp"}[p.Name]
 		if p.Gate != want {
 			t.Errorf("%s gate = %q, want %q", p.Name, p.Gate, want)
 		}
@@ -195,8 +195,8 @@ func TestGates(t *testing.T) {
 			gateOf[h] = p.Gate
 		}
 	}
-	if got := Gates(); strings.Join(got, ",") != "aws,cloudflare,fly,gcp,github,hetzner,railway" {
-		t.Errorf("Gates() = %v, want [aws cloudflare fly gcp github hetzner railway]", got)
+	if got := Gates(); strings.Join(got, ",") != "aws,cloudflare,fly,gcp,github,hetzner,mcp,railway" {
+		t.Errorf("Gates() = %v, want [aws cloudflare fly gcp github hetzner mcp railway]", got)
 	}
 	// A host template is not a host: the preset aws adds its two global
 	// hosts, and the sigv4 host table gives every other AWS host its gate;
@@ -269,6 +269,7 @@ func TestPresetEnv(t *testing.T) {
 		"fly":   "FLY_ACCESS_TOKEN FLY_API_TOKEN",
 		"vultr": "VULTR_API_KEY",
 		"e2b":   "E2B_API_KEY",
+		"mcp":   "MCP_API_KEY",
 
 		"pydantic-ai-gateway": "PYDANTIC_AI_GATEWAY_API_KEY",
 		"refuseless":          "REFUSELESS_API_KEY",
@@ -457,18 +458,22 @@ func TestEveryDenyRuleBites(t *testing.T) {
 func TestPresetsReturnFreshSlices(t *testing.T) {
 	a := All()
 	for _, p := range a {
-		p.Allow[0].Methods[0] = "GET"
+		if len(p.Allow) > 0 {
+			p.Allow[0].Methods[0] = "GET"
+		}
 		if len(p.Deny) > 0 {
 			p.Deny[0].Path = "/x"
 		}
-		p.Inject[0].Host = "x"
+		if len(p.Inject) > 0 {
+			p.Inject[0].Host = "x"
+		}
 		p.Env[0] = "X"
 		if p.HostParams != nil {
 			p.HostParams[RegionParam] = "x"
 		}
 	}
 	for _, p := range All() {
-		if p.Allow[0].Methods[0] == "GET" || len(p.Deny) > 0 && p.Deny[0].Path == "/x" || p.Inject[0].Host == "x" || p.Env[0] == "X" || p.HostParams[RegionParam] == "x" {
+		if len(p.Allow) > 0 && p.Allow[0].Methods[0] == "GET" || len(p.Deny) > 0 && p.Deny[0].Path == "/x" || len(p.Inject) > 0 && p.Inject[0].Host == "x" || p.Env[0] == "X" || p.HostParams[RegionParam] == "x" {
 			t.Fatalf("%s shares state between calls", p.Name)
 		}
 	}

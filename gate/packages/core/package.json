@@ -12,6 +12,7 @@
     "./railway": "./src/railway/index.ts",
     "./fly": "./src/fly/index.ts",
     "./hetzner": "./src/hetzner/index.ts",
+    "./mcp": "./src/mcp/index.ts",
     "./route": "./src/route/index.ts"
   },
   "scripts": {

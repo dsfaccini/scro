@@ -23,6 +23,7 @@ import {
   type ClassifiedAction,
 } from "@scro/core/github"
 import { hetznerActionNames, hetznerActions } from "@scro/core/hetzner"
+import { mcpActionNames, mcpActions } from "@scro/core/mcp"
 import { railwayActionNames, railwayActions } from "@scro/core/railway"
 import { Clock, Effect, Fiber, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
@@ -117,7 +118,7 @@ const signedIn = Effect.gen(function* () {
   return { browser, phone }
 })
 
-describe("capReason completeness across all 7 gates", () => {
+describe("capReason completeness across all 8 gates", () => {
   it("defines a non-empty capReason on every action with a grant cap", () => {
     const tables: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, { readonly grantCap: unknown; readonly capReason?: string }]>]> = [
       ["github", githubActionNames.map((n) => [n, githubActions[n]])],
@@ -126,6 +127,7 @@ describe("capReason completeness across all 7 gates", () => {
       ["fly", flyActionNames.map((n) => [n, flyActions[n]])],
       ["gcp", gcpActionNames.map((n) => [n, gcpActions[n]])],
       ["hetzner", hetznerActionNames.map((n) => [n, hetznerActions[n]])],
+      ["mcp", mcpActionNames.map((n) => [n, mcpActions[n]])],
       ["railway", railwayActionNames.map((n) => [n, railwayActions[n]])],
     ]
     for (const [gate, entries] of tables) {

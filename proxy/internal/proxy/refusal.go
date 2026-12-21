@@ -15,6 +15,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/hetzner"
 	"github.com/dsfaccini/scro/proxy/internal/lifetimecap"
+	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
@@ -470,6 +471,10 @@ func writeRefusal(bw *bufio.Writer, req *http.Request, kind refusal, msg string,
 	}
 	if s.hetzner {
 		code, body := hetzner.RefusalBody(status, msg)
+		return writeSimple(bw, req, code, "application/json", body, true)
+	}
+	if s.mcp {
+		code, body := mcp.RefusalBody(status, msg)
 		return writeSimple(bw, req, code, "application/json", body, true)
 	}
 	if s.railway {

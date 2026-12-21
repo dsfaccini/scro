@@ -120,6 +120,7 @@ type Offer struct {
 	// DropDeny the preset's deny rules it proposes to leave out: each widens
 	// access, and the vault page names it in red before the tap.
 	Allow    []allowlist.Rule
+	Ask      []allowlist.Rule
 	DropDeny []allowlist.Rule
 	// Hosts, Deny, Inject and Env are a Custom offer's (presets.Custom): the
 	// hosts it reaches, its deny rules, how the key is sent and its
@@ -280,7 +281,7 @@ func copyOffer(o *Offer) Offer {
 	c.ID, c.Answers = bytes.Clone(o.ID), bytes.Clone(o.Answers)
 	c.Enc, c.Ciphertext = bytes.Clone(o.Enc), bytes.Clone(o.Ciphertext)
 	c.For, c.Regions = slices.Clone(o.For), slices.Clone(o.Regions)
-	c.Allow, c.DropDeny = slices.Clone(o.Allow), slices.Clone(o.DropDeny)
+	c.Allow, c.Ask, c.DropDeny = slices.Clone(o.Allow), slices.Clone(o.Ask), slices.Clone(o.DropDeny)
 	c.Hosts, c.Deny, c.Inject, c.Env = slices.Clone(o.Hosts), slices.Clone(o.Deny), slices.Clone(o.Inject), slices.Clone(o.Env)
 	if o.GoogleRoot != nil {
 		r := *o.GoogleRoot

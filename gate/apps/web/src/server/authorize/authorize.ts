@@ -60,6 +60,9 @@ const wellFormed = (call: AuthorizeRequest) =>
     const body = authorizeRequestBody(call)
     if (call.body_streamed === true) return body.length === 0
     const limit = bodyPreviewLimitOf(call.gate)
+    if (call.gate === "mcp" && call.mcp_trimmed_fields !== undefined && call.mcp_trimmed_fields.length > 0) {
+      return call.body_truncated && body.length <= limit
+    }
     if (call.body_truncated) return body.length === limit
     return body.length <= limit && Hex.encode(yield* sha256(body)) === call.body_sha256
   })

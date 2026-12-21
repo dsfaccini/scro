@@ -106,7 +106,17 @@ Content-Type: application/json
   `x-goog-request-params`, `x-goog-user-project`,
   `x-upload-content-length` and `x-upload-content-type`
   (`proxy/internal/gcp` `DeclaredNames`); its `signing` is `null`, and it
-  classifies by host and path. The gate `cloudflare` declares the names of
+  classifies by host and path. The gate `mcp` declares `last-event-id`,
+  `mcp-protocol-version` and `mcp-session-id` (`proxy/internal/mcp`
+  `DeclaredNames`, `proxy/docs/testdata/mcp_headers.json`); `mcp-session-id`
+  is redacted in request records (§5). On `gate: "mcp"` calls, two optional
+  fields are excluded from `request_hash`: `mcp_schema_sha256` (passively
+  observed canonical `inputSchema` SHA-256 from `tools/list` on the same
+  `(credential_id, stamp, toolName)`) and `mcp_trimmed_fields`
+  (`[{ path, bytes, sha256 }]`, sorted RFC 6901 pointers, at most 256, when
+  Go's `mcp.PreparePreview` structurally trimmed oversized string leaves out
+  of a `POST` body over `64 KiB` while keeping `body_sha256` over the exact
+  raw upstream bytes). The gate `cloudflare` declares the names of
   `proxy/docs/testdata/cloudflare_headers.json` (`proxy/internal/cloudflare`
   `DeclaredNames`), which a credential with no gate on `api.cloudflare.com`
   sends too; its `signing` is `null`. One of them,
@@ -327,6 +337,31 @@ Response, `200 OK` always, at most 1 MiB:
   `{"error":{"code":"scro_denied"|"scro_approval_pending","message":"scro: …"}}`
   with a message that follows the AWS rules above and starts `scro: `. Any
   other deny for such a call fails closed with 503.
+- A deny for a call of the gate `mcp` (`proxy/internal/gate/mcpdeny.go`,
+  `proxy/docs/testdata/mcp_denies.json`) takes `content_type`
+  `application/json`, at most 64 KiB of valid UTF-8 with no key twice, and
+  either: HTTP `200` strict JSON-RPC 2.0 `CallToolResult`
+  (`{"jsonrpc":"2.0","id":…,"result":{"isError":true,"content":[{"type":"text","text":"scro: …"}]}}`)
+  on JSON-RPC requests, or HTTP `400` to `499` (except `429`) JSON-RPC 2.0
+  error object (`{"jsonrpc":"2.0","id":null,"error":{"code":…,"message":"scro: …"}}`)
+  on malformed or transport refusals. Every message follows the AWS rules
+  above and starts `scro: `. Any other deny fails closed with 503.
+- For the gate `mcp`, `body_b64` stays within the uniform `64 KiB`
+  `BodyPreviewLimit` / `bodyPreviewLimit`. On `POST` bodies larger than
+  `64 KiB` (up to `64 MiB`), the proxy validates the entire body strictly as a
+  single JSON-RPC 2.0 object (rejecting batch arrays, duplicate keys at any
+  depth, trailing bytes, depth `> 64`, or missing `jsonrpc`/`method` with
+  `403`) and structurally trims oversized string leaves outside `/jsonrpc`,
+  `/id`, `/method`, `/params/name`, and `/params/uri` to `""` largest-first
+  (`proxy/internal/mcp/preview.go`). It sets `body_truncated: true` and lists
+  each trimmed leaf in optional `mcp_trimmed_fields`
+  (`[{ path, bytes, sha256 }]`, sorted by RFC 6901 pointer, at most 256,
+  excluded from `request_hash` because `body_sha256` commits to the exact raw
+  bytes). Declared headers are `last-event-id`, `mcp-protocol-version` and
+  `mcp-session-id` (`proxy/docs/testdata/mcp_headers.json`), and
+  `mcp_schema_sha256` is optional: the passively observed canonical
+  `inputSchema` SHA-256 from `tools/list` on the same
+  `(credential_id, stamp, toolName)`, excluded from `request_hash`.
 - The gate may hold the call. The proxy process waits up to
   `SCRO_PROXY_GATE_TIMEOUT` (default 120 s, must exceed the gate's hold of
   90 s).
@@ -707,7 +742,8 @@ facts against them (`gate/docs/design/vault-page-rendering.md` §2).
   went out and whether it is still held: held from the moment the
   call goes out until it returns, with an answer or an error. A declared
   header that carries a session's token, `cf-preview-upload-config-token`
-  (`proxy/internal/cloudflare` `CredentialNames`), keeps its name with the
+  (`proxy/internal/cloudflare` `CredentialNames`) or `mcp-session-id`
+  (`proxy/internal/mcp` `CredentialNames`), keeps its name with the
   value `[scro:redacted]`, since the vault page shows the record's headers
   (C344). `url` is kept byte for byte as sent
   upstream, so the page can compare it with intent version 3's

@@ -33,6 +33,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/gate"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/hetzner"
+	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -197,7 +198,10 @@ type Proxy struct {
 	// google gets and holds Google access tokens; DropGoogleTokens clears
 	// it when the vault's window closes (docs/design/google-cloud.md §2.2).
 	google *gcp.Exchanger
-	srv    *http.Server
+	// mcpSchemas passively caches tools/list inputSchema hashes for Gate: "mcp";
+	// DropMCPSchemas clears it when the vault's window closes.
+	mcpSchemas *mcp.SchemaCache
+	srv        *http.Server
 	// bodies is the body budget (C303).
 	bodies *bodyBudget
 	// exchangeLimits bounds unauthenticated POST /v1/oidc/exchange calls per IP.
@@ -379,6 +383,7 @@ func New(cfg Config) (*Proxy, error) {
 	}
 	p.upstream = &http.Client{Transport: transport, CheckRedirect: noRedirect}
 	p.google = gcp.NewExchanger(p.upstream, cfg.Now)
+	p.mcpSchemas = mcp.NewSchemaCache(mcp.DefaultMaxSchemaEntries)
 	s3 := transport.Clone()
 	s3.DisableCompression = true
 	p.s3Upstream = &http.Client{Transport: s3, CheckRedirect: noRedirect}
@@ -644,6 +649,9 @@ type session struct {
 	// hetzner marks a credentialed api.hetzner.cloud, where every refusal
 	// takes Hetzner Cloud's error envelope (hetzner.RefusalBody).
 	hetzner bool
+	// mcp marks a credentialed host carrying a Gate: "mcp" credential, where
+	// refusals take JSON-RPC 2.0 error envelopes and upgrades are refused.
+	mcp bool
 	// watch is set on a terminated connection.
 	watch *clientWatch
 	// window is the one the request being served started in.
@@ -1198,6 +1206,7 @@ func (p *Proxy) newSession(authority string, tok store.Token) (*session, error) 
 		s.railway = s.urlHost == railway.Host
 		s.fly = fly.IsHost(s.urlHost)
 		s.hetzner = hetzner.IsHost(s.urlHost)
+		s.mcp = slices.ContainsFunc(p.namingHost(canonical), func(c store.Credential) bool { return c.Gate == mcp.Gate })
 	}
 	return s, nil
 }
@@ -1206,8 +1215,12 @@ func (p *Proxy) newSession(authority string, tok store.Token) (*session, error) 
 // process holds. The server calls it when the vault's window closes.
 func (p *Proxy) DropGoogleTokens() { p.google.Clear() }
 
-// tokenReaches reports whether tok may use a credential whose allow rules
-// name host.
+// DropMCPSchemas clears all passively observed MCP tools/list inputSchema
+// hashes. The server calls it when the vault's window closes.
+func (p *Proxy) DropMCPSchemas() { p.mcpSchemas.Clear() }
+
+// tokenReaches reports whether tok may use a credential whose allow or ask
+// rules name host.
 func (p *Proxy) tokenReaches(tok store.Token, host string) bool {
 	return slices.ContainsFunc(p.namingHost(host), func(c store.Credential) bool { return tok.MayUse(c.ID) })
 }
@@ -1234,14 +1247,15 @@ func (p *Proxy) hostGatesRequests(host string) bool {
 // generic gate decides.
 func gatesRequests(c store.Credential) bool { return c.Gate != "" || len(c.Ask) > 0 }
 
-// namingHost returns the stored credentials whose allow rules name host.
+// namingHost returns the stored credentials whose allow or ask rules name host.
 func (p *Proxy) namingHost(host string) []store.Credential {
 	var out []store.Credential
 	for _, c := range p.cfg.Credentials.Credentials() {
-		if slices.ContainsFunc(c.Allow, func(r allowlist.Rule) bool {
+		matches := func(r allowlist.Rule) bool {
 			h, err := allowlist.CanonicalHost(r.Host)
 			return err == nil && h == host
-		}) {
+		}
+		if slices.ContainsFunc(c.Allow, matches) || slices.ContainsFunc(c.Ask, matches) {
 			out = append(out, c)
 		}
 	}

@@ -1,0 +1,11 @@
+{
+  "description": "The headers the proxy process forwards on Gate: \"mcp\" connections besides the forwarded set (docs/seam.md §1, §5). names are the declared headers: forwarded, sent on the authorize call and covered by the request hash. credential_names are the declared headers that carry a session token: the request record keeps their names with the values redacted.",
+  "names": [
+    "last-event-id",
+    "mcp-protocol-version",
+    "mcp-session-id"
+  ],
+  "credential_names": [
+    "mcp-session-id"
+  ]
+}

@@ -2621,6 +2621,13 @@ function storeChoiceField(gate, name, onPick) {
   if (!STORE_CHOICE_GATES.has(gate) || !status || !status.ui_origin) return null;
   const option = (value, text) => h("label", { class: "check choice" },
     h("input", { type: "radio", name, value, checked: value === "ask", onchange: () => onPick && onPick(value) }), h("span", null, text));
+  if (gate === "mcp") {
+    return h("fieldset", { class: "choices" }, h("legend", null, "What agents may do"),
+      option("ask", "Ask me before tool calls"),
+      h("div", { class: "choice-about" }, option("allow", "Allow all tools on this MCP server"), aboutHint("About what agents may do",
+        h("p", null, "Allow all tools on this MCP server: once the key is stored, scro opens the policy version that allows every MCP tool call on this server credential without pinning tool inputSchemas, and you sign it there with one more tap."),
+        h("p", null, "Warning: new or modified tools run without asking. To keep schema drift checks, leave Ask me before tool calls selected and use Stop asking per tool."))));
+  }
   return h("fieldset", { class: "choices" }, h("legend", null, "What agents may do"),
     option("ask", "Ask me before changes"),
     h("div", { class: "choice-about" }, option("allow", "Let agents do what this token allows"), aboutHint("About what agents may do",

@@ -26,6 +26,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/gate"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/lifetimecap"
+	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/passroute"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
@@ -951,12 +952,44 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	ctx = s.watch.start(ctx)
 	requestID := newRequestID()
 	hetznerCreate := s.hetzner && effectiveGate != "" && req.Method == http.MethodPost && u.Path == "/v1/servers"
+	var (
+		bodyPreview      []byte
+		mcpTrimmedFields []mcp.TrimmedField
+		mcpSchemaSHA256  string
+		mcpObserve       bool
+	)
 	if effectiveGate != "" {
+		if effectiveGate == mcp.Gate {
+			var toolName string
+			if req.Method == http.MethodPost && len(body) > gate.BodyPreviewLimit {
+				prep, err := mcp.PreparePreview(body, gate.BodyPreviewLimit)
+				if err != nil {
+					status, respBody := mcp.RefusalBody(http.StatusForbidden, "scro: "+err.Error())
+					p.logRequest(l, "deny", status, "mcp preview refused")
+					_ = writeSimple(bw, req, status, "application/json", respBody, true)
+					return false
+				}
+				if len(prep.Trimmed) > 0 {
+					bodyPreview = prep.Preview
+					mcpTrimmedFields = prep.Trimmed
+				}
+				toolName = prep.ToolName
+				mcpObserve = prep.Method == "tools/list"
+			} else if req.Method == http.MethodPost {
+				toolName, _ = mcp.ExtractToolCallName(body)
+				mcpObserve = mcp.IsToolsListRequest(body)
+			} else if req.Method == http.MethodGet {
+				mcpObserve = true
+			}
+			if len(candidates) == 1 && toolName != "" {
+				mcpSchemaSHA256 = p.mcpSchemas.Lookup(cred.ID, cred.Stamp(), toolName)
+			}
+		}
 		// The gate spends no approval on a call that was cancelled.
 		gateCtx, cancelGate := p.stopContext(ctx, s.window.closed)
 		d, err := p.gate.Authorize(gateCtx, gate.Request{
 			RequestID: requestID, Gate: effectiveGate, AgentID: tok.CanonicalAgentID(), InstanceID: s.instanceID, DisplayHint: s.displayHint, AgentAddr: s.agentAddr(), CredentialIDs: ids,
-			CredentialStamps: stamps, Method: req.Method, URL: urlStr, Headers: fwd, Body: body, BodyStreamed: streamed, SigV4: s.aws, AskRule: askRule,
+			CredentialStamps: stamps, Method: req.Method, URL: urlStr, Headers: fwd, Body: body, BodyPreview: bodyPreview, BodyStreamed: streamed, SigV4: s.aws, AskRule: askRule, MCPSchemaSHA256: mcpSchemaSHA256, MCPTrimmedFields: mcpTrimmedFields,
 		})
 		cancelGate()
 		// D120: an allow that arrives for a client that left is never forwarded.
@@ -1159,6 +1192,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		p.logRequest(l, spec.logAs, spec.status, "github token missing permission")
 		writeRefusal(bw, req, refGitHubTokenPermission, msg, s)
 		return false
+	}
+	if effectiveGate == mcp.Gate && mcpObserve && resp.StatusCode == http.StatusOK && len(candidates) == 1 {
+		resp.Body = mcp.NewObserver(resp.Body, p.mcpSchemas, cred.ID, cred.Stamp(), resp.Header.Get("Content-Type"))
 	}
 	p.logRequest(l, "allow", resp.StatusCode, "")
 	if writeUpstream(bw, req, resp, forms...) != nil || !keep || p.isStopping() {

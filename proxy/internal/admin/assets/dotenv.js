@@ -1122,11 +1122,9 @@ export function presetSocketUpdate(presets, c) {
   return null;
 }
 
-// STORE_CHOICE_GATES are the gates whose key's store screen offers "Let agents
-// do what this token allows" beside "Ask me before changes" (C365): only
-// Cloudflare's, whose rules name the token's account. Another gate joins once
-// its design names the scope of the rules.
-export const STORE_CHOICE_GATES = new Set(["cloudflare"]);
+// STORE_CHOICE_GATES are the gates whose key's store screen offers a
+// store-time policy choice beside the default ask mode (C365).
+export const STORE_CHOICE_GATES = new Set(["cloudflare", "mcp"]);
 
 // storeChoicePath is the gate app's page where the person signs "Let agents do
 // what this token allows" for the credential id just stored with gate, as a

@@ -1,0 +1,103 @@
+{
+  "comment": "Deny shapes for Gate: \"mcp\" (docs/seam.md §1). accepted: denies the proxy process passes to the agent (HTTP 200 CallToolResult with isError: true on JSON-RPC requests, or HTTP 400..499 except 429 JSON-RPC error object on malformed/transport refusals). refused: denies the proxy process fails closed on with 503.",
+  "accepted": [
+    {
+      "name": "CallToolResult ask refusal (integer id)",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"scro: approval needed for mcp.tool_call (approval apr_0123456789abcdef). Run `scro approval wait apr_0123456789abcdef`, then call the exact same tool and arguments again.\"}]}}"
+    },
+    {
+      "name": "CallToolResult policy deny (string id)",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":\"req-abc\",\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"scro: denied mcp.tool_call on delete_db: the policy denies it\"}]}}"
+    },
+    {
+      "name": "CallToolResult null id",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":null,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"scro: denied mcp.resource_read: the policy denies it\"}]}}"
+    },
+    {
+      "name": "HTTP 400 malformed JSON-RPC refusal",
+      "status": 400,
+      "content_type": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"scro: JSON-RPC batch arrays are refused\"}}"
+    },
+    {
+      "name": "HTTP 403 transport refusal",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32001,\"message\":\"scro: denied: method is not allowed\"}}"
+    },
+    {
+      "name": "HTTP 415 non-JSON POST refusal",
+      "status": 415,
+      "content_type": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"scro: POST requests to MCP must use application/json\"}}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "HTTP 429 retryable status refused",
+      "status": 429,
+      "content_type": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32001,\"message\":\"scro: denied\"}}"
+    },
+    {
+      "name": "HTTP 503 status refused",
+      "status": 503,
+      "content_type": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32001,\"message\":\"scro: unavailable\"}}"
+    },
+    {
+      "name": "HTTP 200 wrong content_type",
+      "status": 200,
+      "content_type": "text/plain",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"scro: denied\"}]}}"
+    },
+    {
+      "name": "HTTP 200 isError false",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"isError\":false,\"content\":[{\"type\":\"text\",\"text\":\"scro: denied\"}]}}"
+    },
+    {
+      "name": "HTTP 200 missing scro prefix",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"denied without prefix\"}]}}"
+    },
+    {
+      "name": "HTTP 200 extra top-level key",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"scro: denied\"}]},\"extra\":1}"
+    },
+    {
+      "name": "HTTP 200 duplicate key",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"id\":2,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"scro: denied\"}]}}"
+    },
+    {
+      "name": "HTTP 403 non-null id",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32001,\"message\":\"scro: denied\"}}"
+    },
+    {
+      "name": "HTTP 403 invalid error code",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":123,\"message\":\"scro: denied\"}}"
+    },
+    {
+      "name": "HTTP 403 missing scro prefix",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32001,\"message\":\"forbidden\"}}"
+    }
+  ]
+}

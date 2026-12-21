@@ -31,6 +31,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/fly"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/hetzner"
+	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
@@ -89,6 +90,9 @@ type Request struct {
 	Headers map[string]string
 	// Body is the full buffered request body; nil on a stream route.
 	Body []byte
+	// BodyPreview replaces the leading-byte preview when non-nil (used by
+	// Gate: "mcp" for structurally trimmed JSON-RPC previews <= BodyPreviewLimit).
+	BodyPreview []byte
 	// BodyStreamed marks a call on a stream route (internal/streamroute): the
 	// proxy process asks before it reads the body and streams it upstream on
 	// allow, so the call carries no body and no body SHA-256, and the
@@ -101,6 +105,12 @@ type Request struct {
 	// AskRule is the formatted ask rule that matched when Gate is "route";
 	// empty for every other call.
 	AskRule string
+	// MCPSchemaSHA256 is the passively observed canonical inputSchema SHA-256
+	// for a tools/call on Gate: "mcp"; excluded from request_hash.
+	MCPSchemaSHA256 string
+	// MCPTrimmedFields lists the string leaves trimmed out of BodyPreview on
+	// Gate: "mcp"; excluded from request_hash (body_sha256 commits to raw Body).
+	MCPTrimmedFields []mcp.TrimmedField
 }
 
 // Decision is the gate's answer. An allow names the candidate to attach;
@@ -186,6 +196,10 @@ type wireRequest struct {
 	Signing *sigv4.Signing `json:"signing"`
 	// AskRule is omitted unless set by a credential's ask rule.
 	AskRule string `json:"ask_rule,omitempty"`
+	// MCPSchemaSHA256 is omitted unless observed for a tools/call on Gate: "mcp".
+	MCPSchemaSHA256 string `json:"mcp_schema_sha256,omitempty"`
+	// MCPTrimmedFields is omitted unless string leaves were trimmed on Gate: "mcp".
+	MCPTrimmedFields []mcp.TrimmedField `json:"mcp_trimmed_fields,omitempty"`
 }
 
 type wireResponse struct {
@@ -211,8 +225,9 @@ type wireResponse struct {
 // (checkCloudflareDeny), for a call of the gate railway, a deny outside the
 // shape the Railway CLI prints on its route (checkRailwayDeny), for a call of
 // the gate fly, a deny outside the shape flyctl prints on its route
-// (checkFlyDeny), and for a call of the gate hetzner, a deny outside Hetzner
-// Cloud's v1 error envelope (checkHetznerDeny).
+// (checkFlyDeny), for a call of the gate hetzner, a deny outside Hetzner
+// Cloud's v1 error envelope (checkHetznerDeny), and for a call of the gate mcp,
+// a deny outside the JSON-RPC 2.0 shapes (checkMCPDeny).
 func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err error) {
 	if r.Gate == "" {
 		return Decision{}, errors.New("authorize call: no gate")
@@ -231,11 +246,21 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 	}
 	bodySHA := BodySHA256(r.Body)
 	limit := PreviewLimit(r.Gate)
-	preview := r.Body
-	if len(preview) > limit {
-		preview = preview[:limit]
+	var preview []byte
+	var truncated bool
+	if r.BodyPreview != nil {
+		if len(r.BodyPreview) > limit {
+			return Decision{}, errors.New("authorize call: body preview exceeds limit")
+		}
+		preview = r.BodyPreview
+		truncated = len(r.MCPTrimmedFields) > 0
+	} else {
+		preview = r.Body
+		if len(preview) > limit {
+			preview = preview[:limit]
+		}
+		truncated = len(r.Body) > limit
 	}
-	truncated := len(r.Body) > limit
 	// hashedSHA is what request_hash and the body HMAC take for the body.
 	wireSHA, hashedSHA := bodySHA, bodySHA
 	if r.BodyStreamed {
@@ -264,6 +289,8 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		BodyStreamed:     r.BodyStreamed,
 		Signing:          signing,
 		AskRule:          r.AskRule,
+		MCPSchemaSHA256:  r.MCPSchemaSHA256,
+		MCPTrimmedFields: r.MCPTrimmedFields,
 	})
 	if err != nil {
 		return Decision{}, err
@@ -378,6 +405,12 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 			}
 			return deny, nil
 		}
+		if r.Gate == mcp.Gate {
+			if err := checkMCPDeny(deny); err != nil {
+				return Decision{}, fmt.Errorf("authorize call: %w", err)
+			}
+			return deny, nil
+		}
 		if w.Status == http.StatusOK {
 			if err := checkDeny200(r, deny.ContentType, deny.Body); err != nil {
 				return Decision{}, fmt.Errorf("authorize call: %w", err)
@@ -446,11 +479,17 @@ func (c *Client) ReportHetznerCreateOutcome(ctx context.Context, o HetznerCreate
 const redacted = "[scro:redacted]"
 
 // recordHeaders is h as the request record keeps it: a declared header that
-// carries a credential (cloudflare.CredentialNames) keeps its name, and its
-// value is redacted, so the vault page never shows it (docs/seam.md §5).
+// carries a credential (cloudflare.CredentialNames, mcp.CredentialNames) keeps
+// its name, and its value is redacted, so the vault page never shows it
+// (docs/seam.md §5).
 func recordHeaders(h map[string]string) map[string]string {
 	out := maps.Clone(h)
 	for _, name := range cloudflare.CredentialNames {
+		if _, ok := out[name]; ok {
+			out[name] = redacted
+		}
+	}
+	for _, name := range mcp.CredentialNames {
 		if _, ok := out[name]; ok {
 			out[name] = redacted
 		}
