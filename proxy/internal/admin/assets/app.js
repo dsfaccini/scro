@@ -8667,9 +8667,10 @@ function renderKeyReady(k) {
     : null;
   const store = h("button", { type: "button", id: "key-store", disabled: true, onclick: run(() => storeKey(k)) }, storeLabel([...k.picked]));
   fill($("key-main"),
-    o.sealed ? h("p", null, `Pasted on this page, ${o.length} characters.`) : [
-      h("p", null, `From ${senderName(o)} at ${clock(o.sent_at)}, ${o.length} characters.`),
-      h("p", null, "Code ", h("span", { class: "offer-code mono", translate: "no", id: "key-code" }, o.code), ". Store it only if your terminal shows the same.")],
+    o.sealed ? h("p", null, `Pasted on this page, ${o.length} characters.`)
+      : o.mcp_oauth ? h("p", null, `From ${senderName(o)} at ${clock(o.sent_at)}.`) : [
+        h("p", null, `From ${senderName(o)} at ${clock(o.sent_at)}, ${o.length} characters.`),
+        h("p", null, "Code ", h("span", { class: "offer-code mono", translate: "no", id: "key-code" }, o.code), ". Store it only if your terminal shows the same.")],
     h("div", { id: "key-check", role: "status" }),
     googleRootPreset(k.preset) ? factList(googleOfferFacts(o)) : null,
     o.mcp_oauth && o.mcp_oauth.cross_site_token_endpoint
@@ -8806,6 +8807,11 @@ const ADD_KEY_VIEWS = {
         } }, "Let a machine use it"),
         h("button", { type: "button", "data-close": "" }, "Done"))));
     $("key-done").focus();
+    if (oauthReturn && !next && typeof window !== "undefined" && window.location && typeof window.location.assign === "function") {
+      try {
+        window.location.assign(oauthReturn);
+      } catch {}
+    }
   },
   failed: (k) => {
     showKeyBusy(k, true, "");

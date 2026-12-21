@@ -157,6 +157,11 @@ type authCodeEntry struct {
 	expiresAt      time.Time
 }
 
+type completedEntry struct {
+	redirectURL string
+	expiresAt   time.Time
+}
+
 type registeredClient struct {
 	id           string
 	redirectURIs []string
@@ -183,12 +188,13 @@ type Broker struct {
 	Deps     OfferDeps
 	Intents  *EnrollIntents
 
-	mu      sync.Mutex
-	clients map[string]*registeredClient
-	cOrder  []string
-	flows   map[string]*pendingFlow // keyed by stateP
-	byOffer map[string]*pendingFlow // keyed by base64url(offerID)
-	codes   map[string]*authCodeEntry
+	mu        sync.Mutex
+	clients   map[string]*registeredClient
+	cOrder    []string
+	flows     map[string]*pendingFlow // keyed by stateP
+	byOffer   map[string]*pendingFlow // keyed by base64url(offerID)
+	codes     map[string]*authCodeEntry
+	completed map[string]*completedEntry // keyed by base64url(offerID)
 }
 
 // NewBroker constructs a Broker using upstream (which MUST carry the network guard dialer).
@@ -197,14 +203,15 @@ func NewBroker(upstream *http.Client, now func() time.Time, deps OfferDeps) *Bro
 		now = time.Now
 	}
 	return &Broker{
-		Upstream: upstream,
-		Now:      now,
-		Deps:     deps,
-		Intents:  NewEnrollIntents(now),
-		clients:  map[string]*registeredClient{},
-		flows:    map[string]*pendingFlow{},
-		byOffer:  map[string]*pendingFlow{},
-		codes:    map[string]*authCodeEntry{},
+		Upstream:  upstream,
+		Now:       now,
+		Deps:      deps,
+		Intents:   NewEnrollIntents(now),
+		clients:   map[string]*registeredClient{},
+		flows:     map[string]*pendingFlow{},
+		byOffer:   map[string]*pendingFlow{},
+		codes:     map[string]*authCodeEntry{},
+		completed: map[string]*completedEntry{},
 	}
 }
 
@@ -222,6 +229,7 @@ func (b *Broker) Clear() {
 	b.flows = map[string]*pendingFlow{}
 	b.byOffer = map[string]*pendingFlow{}
 	b.codes = map[string]*authCodeEntry{}
+	b.completed = map[string]*completedEntry{}
 	b.mu.Unlock()
 	b.Intents.Clear()
 	if b.Deps.Cache != nil {
@@ -245,6 +253,11 @@ func (b *Broker) sweepLocked(now time.Time) {
 	for k, c := range b.codes {
 		if !now.Before(c.expiresAt) {
 			delete(b.codes, k)
+		}
+	}
+	for k, c := range b.completed {
+		if !now.Before(c.expiresAt) {
+			delete(b.completed, k)
 		}
 	}
 }
@@ -640,7 +653,34 @@ func (b *Broker) OnOfferStored(offerID []byte, credID, credStamp string) (string
 		q.Set("iss", flow.leg1Issuer)
 	}
 	cb.RawQuery = q.Encode()
-	return cb.String(), nil
+	redirectURL := cb.String()
+
+	b.mu.Lock()
+	b.sweepLocked(now)
+	b.completed[key] = &completedEntry{
+		redirectURL: redirectURL,
+		expiresAt:   now.Add(authCodeTTL),
+	}
+	b.mu.Unlock()
+
+	return redirectURL, nil
+}
+
+// CompletedRedirect returns the retained harness callback redirect URL for a
+// stored offer id (base64url) while within authCodeTTL.
+func (b *Broker) CompletedRedirect(offerIDB64 string) (string, bool) {
+	if offerIDB64 == "" {
+		return "", false
+	}
+	now := b.Now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked(now)
+	entry, ok := b.completed[offerIDB64]
+	if !ok {
+		return "", false
+	}
+	return entry.redirectURL, true
 }
 
 // HandleToken serves Leg 1 POST /token. While the vault is locked it returns

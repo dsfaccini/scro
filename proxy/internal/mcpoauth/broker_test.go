@@ -197,10 +197,18 @@ func TestFullTwoLegBrokerFlowAndLocked503(t *testing.T) {
 		t.Fatalf("missing MCPOAuth offer metadata: %+v", savedOffer.MCPOAuth)
 	}
 
-	// 4. Passkey tap stores credential -> mints synthetic CODE_SCRO.
+	// 4. Passkey tap stores credential -> mints synthetic CODE_SCRO and retains /oauth/complete redirect.
 	cbURL, err := b.OnOfferStored(offer.ID, "mcp-acme", "stamp-1")
 	if err != nil {
 		t.Fatalf("OnOfferStored: %v", err)
+	}
+	vu, _ := url.Parse(vaultURL)
+	offerIDB64, _ := url.ParseQuery(vu.Fragment)
+	if got, ok := b.CompletedRedirect(offerIDB64.Get("offer")); !ok || got != cbURL {
+		t.Fatalf("CompletedRedirect = (%q, %v), want (%q, true)", got, ok, cbURL)
+	}
+	if _, ok := b.CompletedRedirect("unknown-offer"); ok {
+		t.Fatal("CompletedRedirect unexpectedly succeeded for unknown offer")
 	}
 	cbu, _ := url.Parse(cbURL)
 	codeScro := cbu.Query().Get("code")

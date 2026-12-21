@@ -257,6 +257,11 @@ describe("two-leg federated MCP OAuth 2.1 custody", () => {
     expect(codeScro.length).toBeGreaterThan(0)
     expect(cbParsed.searchParams.get("state")).toBe("h-state-1")
 
+    // Verify GET /oauth/complete?offer=<id> redirects to the same validated harness callback URL.
+    const completeRes = await proxyCurl({ url: `https://${mcpOAuthHost}/oauth/complete?offer=${encodeURIComponent(offerId)}` })
+    expect(completeRes.status).toBe(302)
+    expect(completeRes.headers["location"]).toBe(added.redirect_url)
+
     // 8. Leg 1 /token verifies PKCE S256 and returns placeholder scro-mcp-<cred_id>
     const tokRes = await proxyCurl({
       method: "POST",

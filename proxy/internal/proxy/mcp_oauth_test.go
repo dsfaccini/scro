@@ -2,7 +2,10 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +58,46 @@ func TestMCPOAuthEnrollIntentLocked503AndSSRFBlock(t *testing.T) {
 			_ = conn.Close()
 			t.Fatalf("dialPublic unexpectedly allowed %s", target)
 		}
+	}
+
+	// /oauth/complete returns 400 when offer query param is missing and 404 when not stored.
+	tc2, br2 := h.terminated("mcp.enroll.example:443")
+	defer tc2.Close()
+	for _, tcCase := range []struct {
+		path       string
+		wantStatus int
+	}{
+		{"/oauth/complete", http.StatusBadRequest},
+		{"/oauth/complete?offer=missing", http.StatusNotFound},
+	} {
+		cReq, err := http.NewRequest(http.MethodGet, "https://mcp.enroll.example"+tcCase.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cReq.Host = "mcp.enroll.example"
+		if err := cReq.Write(tc2); err != nil {
+			t.Fatal(err)
+		}
+		cResp, err := http.ReadResponse(br2, cReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.ReadAll(cResp.Body)
+		_ = cResp.Body.Close()
+		if cResp.StatusCode != tcCase.wantStatus {
+			t.Fatalf("GET %s status = %d, want %d", tcCase.path, cResp.StatusCode, tcCase.wantStatus)
+		}
+	}
+
+	// writeOAuthJSONError encodes control characters into valid JSON.
+	rec := httptest.NewRecorder()
+	writeOAuthJSONError(rec, http.StatusBadRequest, "invalid_request", "bad\x00line\n\"quote\"")
+	var decoded map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &decoded); err != nil {
+		t.Fatalf("writeOAuthJSONError produced invalid JSON %q: %v", rec.Body.String(), err)
+	}
+	if decoded["error_description"] != "bad\x00line\n\"quote\"" {
+		t.Fatalf("unexpected decoded description: %q", decoded["error_description"])
 	}
 
 	// DropMCPOAuth clears enroll intents on vault close.

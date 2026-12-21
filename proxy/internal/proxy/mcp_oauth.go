@@ -4,11 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"time"
 
@@ -91,9 +91,7 @@ func (p *Proxy) serveMCPOAuth(ctx context.Context, bw *bufio.Writer, req *http.R
 				status = http.StatusForbidden
 				code = "access_denied"
 			}
-			rec.Header().Set("Content-Type", "application/json")
-			rec.WriteHeader(status)
-			_, _ = rec.Write([]byte(`{"error":"` + code + `","error_description":"` + escapeJSONStr(err.Error()) + `"}`))
+			writeOAuthJSONError(rec, status, code, err.Error())
 			break
 		}
 		http.Redirect(rec, req, authURL, http.StatusFound)
@@ -110,12 +108,22 @@ func (p *Proxy) serveMCPOAuth(ctx context.Context, bw *bufio.Writer, req *http.R
 			if errors.Is(err, errRefused) {
 				status = http.StatusForbidden
 			}
-			rec.Header().Set("Content-Type", "application/json")
-			rec.WriteHeader(status)
-			_, _ = rec.Write([]byte(`{"error":"invalid_grant","error_description":"` + escapeJSONStr(err.Error()) + `"}`))
+			writeOAuthJSONError(rec, status, "invalid_grant", err.Error())
 			break
 		}
 		http.Redirect(rec, req, vaultURL, http.StatusFound)
+	case path == mcpCompletePath:
+		offerID := req.URL.Query().Get("offer")
+		if offerID == "" {
+			writeOAuthJSONError(rec, http.StatusBadRequest, "invalid_request", "missing offer parameter")
+			break
+		}
+		redirectURL, ok := p.oauth.CompletedRedirect(offerID)
+		if !ok {
+			writeOAuthJSONError(rec, http.StatusNotFound, "not_found", "oauth offer not stored or expired")
+			break
+		}
+		http.Redirect(rec, req, redirectURL, http.StatusFound)
 	case path == mcpTokenPath:
 		p.oauth.HandleToken(rec, req, func(credID string) bool {
 			return tok.MayUse(credID)
@@ -124,9 +132,7 @@ func (p *Proxy) serveMCPOAuth(ctx context.Context, bw *bufio.Writer, req *http.R
 		// Unauthenticated initial probe on an enroll-intent host: point the
 		// harness at our Leg 1 Protected Resource Metadata (RFC 9728).
 		rec.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+issuer+mcpPRMPath+`"`)
-		rec.Header().Set("Content-Type", "application/json")
-		rec.WriteHeader(http.StatusUnauthorized)
-		_, _ = rec.Write([]byte(`{"error":"unauthorized","error_description":"scro: authorize this MCP server via OAuth"}`))
+		writeOAuthJSONError(rec, http.StatusUnauthorized, "unauthorized", "scro: authorize this MCP server via OAuth")
 	}
 	res := rec.Result()
 	defer res.Body.Close()
@@ -211,13 +217,16 @@ func (p *Proxy) currentCredStamp(credID, credStamp string) bool {
 	return false
 }
 
-func escapeJSONStr(s string) string {
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	s = strings.ReplaceAll(s, `"`, `\"`)
-	s = strings.ReplaceAll(s, "\n", " ")
-	s = strings.ReplaceAll(s, "\r", " ")
-	return s
+func writeOAuthJSONError(w http.ResponseWriter, status int, code, desc string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	body, err := json.Marshal(struct {
+		Error            string `json:"error"`
+		ErrorDescription string `json:"error_description"`
+	}{Error: code, ErrorDescription: desc})
+	if err != nil {
+		body = []byte(`{"error":"server_error","error_description":"internal error"}`)
+	}
+	_, _ = w.Write(body)
 }
-
-// Ensure url import is used only if needed.
-var _ = url.Values{}
