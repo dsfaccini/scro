@@ -286,7 +286,7 @@ describe("mcp core", () => {
 
   it.effect("preserves 64-bit integers losslessly, rejects lone surrogates/deep nesting/unknown keys/content-encoding, and tracks prompt policy diffs", () =>
     Effect.gen(function* () {
-      // Security F1: 1000000000000000001 and 1000000000000000064 collide in JS double, must NOT collide here.
+      // 1000000000000000001 and 1000000000000000064 collide in JS double and must not collide here.
       const int1 = callOf({
         rawBody: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"transfer","arguments":{"account_id":1000000000000000001}}}',
       })
@@ -332,7 +332,7 @@ describe("mcp core", () => {
       assert.isTrue(gBig.facts.some((f) => f.key === "unshown:args_truncated"))
       assert.isTrue(gBig.facts.some((f) => f.key === "mcp:args_sha256"))
 
-      // Neon H3: prompt-scoped policy diffs must report loosening and tightening.
+      // Prompt-scoped policy diffs must report loosening and tightening.
       const { mcpPolicyDiff, mcpDiffLoosens, mcpEditsWithoutEffect } = yield* Effect.promise(() => import("./policy"))
       const askPromptPolicy = {
         ...mcpDefaultPolicy,

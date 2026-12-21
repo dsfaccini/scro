@@ -375,7 +375,7 @@ describe("remote Streamable HTTP MCP through proxy + gate mcp", () => {
     abortReplay.abort()
     await replayHeld
 
-    // 6b. Security F1: 64-bit integer mutation in same IEEE-754 double bucket must NOT reuse approval.
+    // 6b. 64-bit integer mutation in the same IEEE-754 double bucket must not reuse an approval.
     const intBody = (rpcId: number, accountIdRaw: string) =>
       `{"jsonrpc":"2.0","id":${rpcId},"method":"tools/call","params":{"name":"transfer","arguments":{"account_id":${accountIdRaw}}}}`
     const seenInt = await pendingIds()
