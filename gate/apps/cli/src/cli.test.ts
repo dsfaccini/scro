@@ -996,6 +996,8 @@ describe("scro --json", () => {
       // run hands --json to the command it runs, mcp speaks MCP's JSON-RPC, and the rest print text.
       const noReply = [
         "add-key",
+        "audit export wait",
+        "audit export withdraw",
         "forwarder",
         "gateway",
         "import",

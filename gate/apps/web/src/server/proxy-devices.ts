@@ -963,7 +963,13 @@ export const expectedCommitPurposeForOpKind = (
     if (opKind === "approval.deny_scoped") {
       return { relayName: "approval.deny_scoped", purpose: "relay.finish:approval.deny_scoped", scopedDeny: true }
     }
-    if (opKind === "approval.finish" || opKind === "approvals.finish" || opKind === "policy.finish" || opKind === "unfreeze.finish") {
+    if (
+      opKind === "approval.finish" ||
+      opKind === "approvals.finish" ||
+      opKind === "policy.finish" ||
+      opKind === "unfreeze.finish" ||
+      opKind === "audit_export.finish"
+    ) {
       return { relayName: opKind, purpose: `relay.finish:${opKind}`, scopedDeny: false }
     }
     return undefined

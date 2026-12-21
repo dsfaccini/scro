@@ -13,6 +13,7 @@
  * presenter (`gate-module.ts` `GatePresenter`).
  */
 import { Result, Schema } from "effect"
+import { auditExportIdPattern, auditExportKinds } from "./audit-export"
 import { gateIdPattern } from "./gate-module"
 import { GrantAudience, groupOf } from "./grant"
 import { utf8 } from "./digest"
@@ -21,7 +22,7 @@ import type { Loophole } from "./policy"
 
 export const renderModelVersion = 1
 
-export const ceremonies = ["approval", "policy.version", "branch.unfreeze", "ui.session", "notice.recover"] as const
+export const ceremonies = ["approval", "policy.version", "branch.unfreeze", "ui.session", "notice.recover", "audit.export"] as const
 export type Ceremony = (typeof ceremonies)[number]
 
 export const viewStyles = ["plain", "code", "agent", "time", "document"] as const
@@ -39,6 +40,7 @@ export const renderBounds = {
     "branch.unfreeze": 4096,
     "ui.session": 4096,
     "notice.recover": 4096,
+    "audit.export": 8192,
   },
   grantScope: 4096,
   baseChange: 64 * 1024,
@@ -59,6 +61,8 @@ export const renderBounds = {
 
 /** The largest time a `time` item may name: `new Date(n)` is valid up to it. */
 export const maxTime = 8_640_000_000_000_000
+
+const auditExportKindSet: ReadonlySet<string> = new Set(auditExportKinds)
 
 const reservedTitles: ReadonlyArray<string> = ["also signed", "from the gate, not signed"]
 
@@ -273,13 +277,15 @@ const PolicyShape = Schema.Struct({
 const UnfreezeShape = Schema.Struct({ ...common, gate: GateId, ceremony: Schema.Literal("branch.unfreeze") })
 const SignInShape = Schema.Struct({ ...common, gate: Schema.Null, ceremony: Schema.Literal("ui.session") })
 const NoticeRecoverShape = Schema.Struct({ ...common, gate: Schema.Null, ceremony: Schema.Literal("notice.recover") })
+const AuditExportShape = Schema.Struct({ ...common, gate: Schema.Null, ceremony: Schema.Literal("audit.export") })
 
 export type ApprovalModel = typeof ApprovalShape.Type
 export type PolicyModel = typeof PolicyShape.Type
 export type UnfreezeModel = typeof UnfreezeShape.Type
 export type SignInModel = typeof SignInShape.Type
 export type NoticeRecoverModel = typeof NoticeRecoverShape.Type
-export type AnyRenderModel = ApprovalModel | PolicyModel | UnfreezeModel | SignInModel | NoticeRecoverModel
+export type AuditExportModel = typeof AuditExportShape.Type
+export type AnyRenderModel = ApprovalModel | PolicyModel | UnfreezeModel | SignInModel | NoticeRecoverModel | AuditExportModel
 
 // ---------------------------------------------------------------- the rules of section 5.4
 
@@ -457,6 +463,61 @@ const ruleProblem = (model: AnyRenderModel): string | undefined => {
                 }
                 return undefined
               },
+              () => {
+                if (model.ceremony !== "audit.export") return undefined
+                if (change.version !== 1) return "audit.export version must be 1"
+                if (typeof change.exportId !== "string" || !auditExportIdPattern.test(change.exportId)) {
+                  return "audit.export exportId is invalid"
+                }
+                if (typeof change.requestingAgentId !== "string" || change.requestingAgentId.length === 0) {
+                  return "audit.export requestingAgentId is invalid"
+                }
+                if (
+                  change.requestingInstanceId !== null &&
+                  (typeof change.requestingInstanceId !== "string" || change.requestingInstanceId.length === 0)
+                ) {
+                  return "audit.export requestingInstanceId is invalid"
+                }
+                if (
+                  change.agents !== "all" &&
+                  (change.agents === undefined ||
+                    !isArray(change.agents) ||
+                    change.agents.length === 0 ||
+                    !change.agents.every((a) => typeof a === "string" && a.length > 0))
+                ) {
+                  return "audit.export agents is invalid"
+                }
+                if (
+                  change.gates !== "all" &&
+                  (change.gates === undefined ||
+                    !isArray(change.gates) ||
+                    change.gates.length === 0 ||
+                    !change.gates.every((g) => typeof g === "string" && g.length > 0))
+                ) {
+                  return "audit.export gates is invalid"
+                }
+                if (
+                  change.kinds === undefined ||
+                  !isArray(change.kinds) ||
+                  change.kinds.length === 0 ||
+                  !change.kinds.every((k) => typeof k === "string" && auditExportKindSet.has(k))
+                ) {
+                  return "audit.export kinds contains an invalid or excluded kind"
+                }
+                if (change.since !== null && (typeof change.since !== "number" || !Number.isSafeInteger(change.since) || change.since < 0)) {
+                  return "audit.export since is invalid"
+                }
+                if (typeof change.until !== "number" || !Number.isSafeInteger(change.until) || change.until < 0) {
+                  return "audit.export until is invalid"
+                }
+                if (typeof change.includeDenyReasons !== "boolean") {
+                  return "audit.export includeDenyReasons must be boolean"
+                }
+                if (typeof change.snapshotAuditId !== "number" || !Number.isSafeInteger(change.snapshotAuditId) || change.snapshotAuditId < 0) {
+                  return "audit.export snapshotAuditId is invalid"
+                }
+                return undefined
+              },
             ])
       if (bound !== undefined) return bound
       for (const section of model.view) {
@@ -474,7 +535,7 @@ const ruleProblem = (model: AnyRenderModel): string | undefined => {
  * A render model, version 1. Decode it with `onExcessProperty: "error"`
  * (`decodeRenderModel`): a model has exactly the members of its ceremony.
  */
-export const RenderModel = Schema.Union([ApprovalShape, PolicyShape, UnfreezeShape, SignInShape, NoticeRecoverShape]).check(
+export const RenderModel = Schema.Union([ApprovalShape, PolicyShape, UnfreezeShape, SignInShape, NoticeRecoverShape, AuditExportShape]).check(
   Schema.makeFilter(ruleProblem),
 )
 

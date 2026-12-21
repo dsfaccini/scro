@@ -7,6 +7,8 @@ import { AgentBlocks } from "./approvals/agent-blocks"
 import { GrantStore } from "./approvals/grant-store"
 import { ApprovalSignals } from "./approvals/signals"
 import { ApprovalStore } from "./approvals/store"
+import { AuditExportSignals } from "./audit-exports/signals"
+import { AuditExports } from "./audit-exports/store"
 import { Audit } from "./audit"
 import { FrozenBranches } from "./github/frozen-branches"
 import { SignCounts } from "./assertion"
@@ -148,6 +150,7 @@ export const appLayer = <E, R>(config: Layer.Layer<WebConfig, E, R>, edges: AppE
 
   const outside = Layer.mergeAll(
     ApprovalSignals.layer,
+    AuditExportSignals.layer,
     Layer.provide(edges.readThrough ?? ReadThrough.layer, proxyCredentials),
     proxyCredentials,
     outbound,
@@ -176,6 +179,7 @@ export const appLayer = <E, R>(config: Layer.Layer<WebConfig, E, R>, edges: AppE
     Layer.provideMerge(Layer.merge(ApprovalNotices.layer, ProposalNotices.layer)),
     Layer.provideMerge(Notifier.layer),
     Layer.provideMerge(Layer.merge(ProxyReads.layer, fenceAndNotifySeam)),
+    Layer.provideMerge(AuditExports.layer),
     Layer.provideMerge(Layer.merge(stores, outside)),
     Layer.provideMerge(database),
     Layer.provideMerge(config),

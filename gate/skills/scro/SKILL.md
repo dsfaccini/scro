@@ -890,7 +890,10 @@ names and seals what they keep with their passkey.
 | `scro key add PRESET --label LABEL --for AGENT` | For the person, at a terminal on a computer where they watch the agents, never on an agent factory, whose processes can read the keystrokes: reads a key at a hidden prompt and sends it, sealed, to the vault page, where they store it with one tap. `--label` is required: it tells several keys of one service apart. `--env NAME` gives a preset's key its own placeholder names in place of the preset's, so a second key of one service gets names of its own, such as `scro key add gemini --label early-access --env EAP_GOOGLE_API_KEY`; the phone shows them in red. For a service with no preset: `scro key add custom --label LABEL --host HOST --allow 'GET HOST/path/**' --inject bearer --env NAME --for AGENT`; the phone shows each host, rule and name in red. For Google Cloud: `scro key add gcp FILE --label LABEL --for AGENT [--location LOCATION]`, with a Google login file (`gcloud auth application-default login` or a service account key); after storing it, scro offers to remove `FILE` from that machine. On an agent factory, run `scro key request` instead (except when `scro doctor` finds a real Google login file already on disk to store and remove). |
 | `scro key replace CREDENTIAL_ID [--stdin]` | For the person, at a terminal on a computer where they watch the agents, never on an agent factory: rotates a stored credential's secret in place with one tap on the vault page, keeping its id, rules, placeholder names, tokens and policies. `--stdin` reads the replacement from stdin (for `aws`, `ACCESS_KEY_ID:SECRET_ACCESS_KEY`; required for `gcp` to read the Google root JSON file). |
 | `scro key import --code CODE --yes` | Moves this machine's keys into the vault, with the code the person gives you: see "Move this machine's keys with scro key import". |
-| `scro approval list [--pending]` | Your approvals on every gated service and what to do next for each. |
+| `scro approval list [--pending] [--gate G] [--since T] [--until T] [--before CURSOR] [--limit N]` | Your own approvals on every gated service (strictly scoped to this agent and session) and what to do next for each. |
+| `scro audit export [--since T] [--until T] [--after-approval ID] [--gate G] [--kinds K] [--all-machines] [--label HINT] --reason WHY [--out FILE] [--timeout 90s]` | Request a passkey-approved, one-off, frozen-snapshot audit export. Prints the approval URL and `exp_…` to stderr and streams JSONL to stdout (or writes atomically mode 0600 to `--out`). `session.*`, `push.*`, `recovery.*`, `passkey.*`, `vault.*`, and `audit_export.*` logs are permanently excluded. Exit 0 collected, 2 pending (`scro audit export wait ID`), 3 denied/expired/withdrawn. |
+| `scro audit export wait ID [--out FILE] [--timeout 90s]` | Wait for an audit export request you opened and collect its snapshot once (creator-bound). |
+| `scro audit export withdraw ID` | Withdraw a pending or uncollected audit export request you opened. |
 | `scro approval wait <approval-id> [--timeout 90s]` | Wait for the person's decision on a pending approval, through a restart of scro. |
 | `scro approval withdraw <approval-id>` | Withdraw a pending approval request, or an approved one not yet sent, when you rerouted or no longer need it. |
 | `scro vault wait [--timeout 90s]` | Wait until scro answers again and the vault is unlocked. |
@@ -921,5 +924,6 @@ go through the proxy: tell the person that `HTTPS_PROXY` or the proxy CA is not 
 
 `scro mcp` serves the same operations as MCP tools: `whoami`, `actions`,
 `policy`, `can`, `can_request`, `propose_policy_change`, `proposals`,
-`approvals`, `wait_for_approval` and `withdraw_approval`. Use the tools when your harness has them
+`approvals`, `wait_for_approval`, `withdraw_approval`, `request_audit_export`,
+`collect_audit_export` and `withdraw_audit_export`. Use the tools when your harness has them
 and the CLI otherwise.

@@ -54,6 +54,11 @@ export type AuditKind =
   | "session.end_all"
   | "push.stop"
   | "vault.start_over_authorize"
+  | "audit_export.request"
+  | "audit_export.approve"
+  | "audit_export.deny"
+  | "audit_export.withdraw"
+  | "audit_export.collect"
 
 export interface AuditEntry {
   readonly kind: AuditKind

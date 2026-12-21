@@ -266,12 +266,20 @@ export const waitingSummary = Effect.gen(function* () {
   const freezes = (yield* (yield* FrozenBranches).all).flatMap((f): ReadonlyArray<Entry> =>
     f.unfreezeAsked === undefined ? [] : [{ kind: "unfreeze", id: waitingId.unfreeze(f), agentId: f.unfreezeAsked.by, at: f.frozenAt }],
   )
+  const pendingExports = (yield* SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: ApprovalRow,
+    execute: () => sql`SELECT id, agent_id, created_at FROM audit_exports WHERE status = 'pending' AND deadline > ${now} ORDER BY created_at, id`,
+  })().pipe(Effect.orDie)).map(
+    (e): Entry => ({ kind: "audit_export", id: waitingId.auditExport(e.id), agentId: e.agent_id, at: e.created_at }),
+  )
   const entries = orderWaiting<Entry>(
     [
       ...proxy.items,
       ...approvals.map((row): Entry => ({ kind: "approval", id: waitingId.approval(row.id), agentId: row.agent_id, at: row.created_at })),
       ...(yield* openProposals).map(proposalItem),
       ...freezes,
+      ...pendingExports,
     ],
     yield* seenIds,
   )

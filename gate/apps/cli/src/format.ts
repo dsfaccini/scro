@@ -363,19 +363,25 @@ export const formatProposalsTable = (reply: AgentProposals): ReadonlyArray<strin
         reply.proposals.map((p) => [p.id, p.gate, proposalState(p), p.reason]),
       )
 
-export const formatApprovalsTable = (reply: AgentApprovals): ReadonlyArray<string> =>
-  reply.approvals.length === 0
-    ? ["no approvals"]
-    : formatTable(
-        ["ID", "STATUS", "SUMMARY", "URL"],
-        reply.approvals.map((a) => [a.id, a.status, a.summary, a.status === "pending" ? a.url : "-"]),
-      )
+export const formatApprovalsTable = (reply: AgentApprovals): ReadonlyArray<string> => {
+  const rows =
+    reply.approvals.length === 0
+      ? ["no approvals"]
+      : formatTable(
+          ["ID", "STATUS", "SUMMARY", "URL"],
+          reply.approvals.map((a) => [a.id, a.status, a.summary, a.status === "pending" ? a.url : "-"]),
+        )
+  return reply.next ? [...rows, `more available: --before ${e(reply.next)}`] : rows
+}
 
 /** Each approval on one line, and under it the next step, as `scro approval wait` prints it (persona-03 §8). */
-export const formatApprovals = (reply: AgentApprovals): ReadonlyArray<string> =>
-  reply.approvals.length === 0
-    ? ["no approvals"]
-    : reply.approvals.flatMap((a) => [
-        [e(a.id), a.status, e(a.summary), ...(a.status === "pending" ? [e(a.url)] : [])].join("  "),
-        ...escapeLines(a.message).map((line) => `  ${line}`),
-      ])
+export const formatApprovals = (reply: AgentApprovals): ReadonlyArray<string> => {
+  const rows =
+    reply.approvals.length === 0
+      ? ["no approvals"]
+      : reply.approvals.flatMap((a) => [
+          [e(a.id), a.status, e(a.summary), ...(a.status === "pending" ? [e(a.url)] : [])].join("  "),
+          ...escapeLines(a.message).map((line) => `  ${line}`),
+        ])
+  return reply.next ? [...rows, `more available: scro approval list --before ${e(reply.next)}`] : rows
+}

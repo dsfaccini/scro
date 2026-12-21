@@ -13,7 +13,13 @@ import {
   PolicyReply,
   ProposalCreated,
 } from "@scro/core/github"
-import { GateActionsReply, GatePolicyReply } from "@scro/core"
+import {
+  AuditExportKind,
+  AuditExportPage,
+  AuditExportStatusReply,
+  GateActionsReply,
+  GatePolicyReply,
+} from "@scro/core"
 import { Effect, Layer, Logger, Schema } from "effect"
 import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai"
 import packageJson from "../package.json" with { type: "json" }
@@ -21,6 +27,7 @@ import { ScroClient, type ClientError } from "./client"
 import {
   canAction,
   canRequest,
+  collectAuditExportPage,
   getGatePolicy,
   getPolicy,
   isGitHubGate,
@@ -30,11 +37,14 @@ import {
   listProposals,
   propose,
   proposeToGate,
+  requestAuditExport,
   type UsageError,
   waitForApproval,
+  waitForAuditExport,
   WhoamiOutput,
   whoamiWithToken,
   withdrawApproval,
+  withdrawAuditExport,
 } from "./operations"
 import { skillText } from "./setup/skill"
 
@@ -171,9 +181,18 @@ const proposalsTool = Tool.make("proposals", {
 
 const approvalsTool = Tool.make("approvals", {
   description:
-    "Your approvals: requests scro held for the person. Each says its status (pending, approved, denied, expired, withdrawn, consumed) and what to do next. Use pending: true to see what the person still has to decide.",
+    "Your own approvals: requests scro held for the person, strictly scoped to this agent and session. Each says its status (pending, approved, denied, expired, withdrawn, consumed) and what to do next. Use pending: true to see what the person still has to decide. Paginate older rows with before set to the previous reply's next cursor.",
   parameters: Schema.Struct({
     pending: Schema.optionalKey(Schema.Boolean.annotate({ description: "Only approvals still waiting for the person" })),
+    gate: Schema.optionalKey(Schema.String.annotate({ description: "Only approvals from this gate (e.g. github, aws)" })),
+    since: Schema.optionalKey(Schema.Int.annotate({ description: "Only approvals created at or after this unix ms timestamp" })),
+    until: Schema.optionalKey(Schema.Int.annotate({ description: "Only approvals created at or before this unix ms timestamp" })),
+    before: Schema.optionalKey(Schema.String.annotate({ description: "Pagination cursor (<createdAt>:<id>) from the previous reply" })),
+    limit: Schema.optionalKey(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 200 })).annotate({
+        description: "Maximum approvals to return (1..200, default 50)",
+      }),
+    ),
   }),
   success: AgentApprovals,
   failure: ToolFailure,
@@ -204,6 +223,55 @@ const withdrawTool = Tool.make("withdraw_approval", {
   failure: ToolFailure,
 })
 
+const requestAuditExportTool = Tool.make("request_audit_export", {
+  description:
+    "Request a passkey-approved, one-off, frozen-snapshot audit export. Returns the export id, approval URL, and current status. Session, push, recovery, and passkey logs are permanently excluded. Once approved, call collect_audit_export to read bounded pages.",
+  parameters: Schema.Struct({
+    reason: Schema.String.annotate({ description: "Why you need this audit export" }),
+    since: Schema.optionalKey(Schema.Int.annotate({ description: "Start time in unix ms" })),
+    until: Schema.optionalKey(Schema.Int.annotate({ description: "End time in unix ms" })),
+    after_approval_id: Schema.optionalKey(Schema.String.annotate({ description: "Start at one of your own approvals (apr_…)" })),
+    gates: Schema.optionalKey(Schema.Array(Schema.String).annotate({ description: "Gate ids to include (omit for all)" })),
+    kinds: Schema.optionalKey(
+      Schema.Array(AuditExportKind).annotate({ description: "Record kinds: decisions, approvals, grants, blocks, policy" }),
+    ),
+    all_machines: Schema.optionalKey(Schema.Boolean.annotate({ description: "Request all machines (person still decides on vault)" })),
+    display_hint: Schema.optionalKey(Schema.String.annotate({ description: "Optional display-only session hint (untrusted)" })),
+    timeout_seconds: Schema.optionalKey(
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 600 })).annotate({
+        description: "How long to wait for the person's decision, 0 to 600 seconds; default 0 (return immediately)",
+      }),
+    ),
+  }),
+  success: AuditExportStatusReply,
+  failure: ToolFailure,
+})
+
+const collectAuditExportTool = Tool.make("collect_audit_export", {
+  description:
+    "Collect one bounded page of an approved audit export snapshot (default 100, max 200 rows per call). Pass cursor from the previous reply's next field until collected is true.",
+  parameters: Schema.Struct({
+    export_id: Schema.String.annotate({ description: "Audit export id (exp_…)" }),
+    cursor: Schema.optionalKey(Schema.String.annotate({ description: "Pagination cursor from the previous reply's next field" })),
+    limit: Schema.optionalKey(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 200 })).annotate({
+        description: "Maximum rows in this page (default 100, max 200)",
+      }),
+    ),
+  }),
+  success: AuditExportPage,
+  failure: ToolFailure,
+}).annotate(Tool.Readonly, true)
+
+const withdrawAuditExportTool = Tool.make("withdraw_audit_export", {
+  description: "Withdraw a pending or uncollected audit export request you opened.",
+  parameters: Schema.Struct({
+    export_id: Schema.String.annotate({ description: "Audit export id (exp_…)" }),
+  }),
+  success: AuditExportStatusReply,
+  failure: ToolFailure,
+})
+
 export const ScroToolkit = Toolkit.make(
   whoamiTool,
   actionsTool,
@@ -215,6 +283,9 @@ export const ScroToolkit = Toolkit.make(
   approvalsTool,
   waitTool,
   withdrawTool,
+  requestAuditExportTool,
+  collectAuditExportTool,
+  withdrawAuditExportTool,
 )
 
 const encoder = new TextEncoder()
@@ -254,13 +325,35 @@ export const toolHandlers = ScroToolkit.toLayer(
         return run(other === undefined ? propose(edits, reason) : proposeToGate(other, edits, reason))
       },
       proposals: () => run(listProposals),
-      approvals: ({ pending }) =>
-        run(listApprovals(pending ?? false)).pipe(
-          Effect.map((reply) => ({ approvals: reply.approvals.map(approvalInToolWords) })),
+      approvals: ({ pending, gate, since, until, before, limit }) =>
+        run(listApprovals({ pending: pending ?? false, gate, since, until, before, limit })).pipe(
+          Effect.map((reply) => ({
+            approvals: reply.approvals.map(approvalInToolWords),
+            ...(reply.next === undefined ? {} : { next: reply.next }),
+          })),
         ),
       wait_for_approval: ({ id, timeout_seconds }) =>
         run(waitForApproval(id, (timeout_seconds ?? 50) * 1000)).pipe(Effect.map(approvalInToolWords)),
       withdraw_approval: ({ id }) => run(withdrawApproval(id)).pipe(Effect.map(approvalInToolWords)),
+      request_audit_export: ({ reason, since, until, after_approval_id, gates, kinds, all_machines, display_hint, timeout_seconds }) =>
+        run(
+          Effect.gen(function* () {
+            const created = yield* requestAuditExport({
+              reason,
+              since,
+              until,
+              afterApprovalId: after_approval_id,
+              gates: gates !== undefined && gates.length > 0 ? gates : undefined,
+              kinds,
+              allMachines: all_machines,
+              displayHint: display_hint,
+            })
+            return yield* waitForAuditExport(created.id, (timeout_seconds ?? 0) * 1000)
+          }),
+        ),
+      collect_audit_export: ({ export_id, cursor, limit }) =>
+        run(collectAuditExportPage({ id: export_id, cursor, limit: limit ?? 100 })),
+      withdraw_audit_export: ({ export_id }) => run(withdrawAuditExport(export_id)),
     })
   }),
 )

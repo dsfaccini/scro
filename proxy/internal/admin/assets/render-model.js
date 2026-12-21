@@ -11,7 +11,7 @@ const utf8Size = (s) => utf8.encode(s).length;
 
 export const BOUNDS = {
   model: 262144,
-  change: { approval: 196608, "policy.version": 65536, "branch.unfreeze": 4096, "ui.session": 4096, "notice.recover": 4096 },
+  change: { approval: 196608, "policy.version": 65536, "branch.unfreeze": 4096, "ui.session": 4096, "notice.recover": 4096, "audit.export": 8192 },
   grantScope: 4096,
   baseChange: 65536,
   assertion: 16384,
@@ -29,7 +29,9 @@ export const BOUNDS = {
   choiceItems: 64,
 };
 
-export const CEREMONIES = ["approval", "policy.version", "branch.unfreeze", "ui.session", "notice.recover"];
+export const CEREMONIES = ["approval", "policy.version", "branch.unfreeze", "ui.session", "notice.recover", "audit.export"];
+const AUDIT_EXPORT_ID = /^exp_[A-Za-z0-9_-]{22}$/;
+const AUDIT_EXPORT_KINDS = new Set(["decisions", "approvals", "grants", "blocks", "policy"]);
 const STYLES = ["plain", "code", "agent", "time", "document"];
 const TONES = ["info", "warning", "danger"];
 // The page's own boxes; a gate title may not pass for one.
@@ -277,9 +279,9 @@ export function validateModel(raw, { skipSize = false } = {}) {
   if (raw.v !== 1) fail("version", "this vault page knows render model version 1 only");
   wellFormed(raw, "");
   const ceremony = oneOf(raw.ceremony, "/ceremony", CEREMONIES);
-  const extra = { approval: ["request_id", "grant"], "policy.version": ["summary", "base"], "branch.unfreeze": [], "ui.session": [], "notice.recover": [] };
+  const extra = { approval: ["request_id", "grant"], "policy.version": ["summary", "base"], "branch.unfreeze": [], "ui.session": [], "notice.recover": [], "audit.export": [] };
   const m = obj(raw, "", ["v", "gate", "ceremony", "signed", "view", "context", ...extra[ceremony]]);
-  if (ceremony === "ui.session" || ceremony === "notice.recover") {
+  if (ceremony === "ui.session" || ceremony === "notice.recover" || ceremony === "audit.export") {
     if (m.gate !== null) fail("shape", `/gate is not null for ${ceremony}`);
   } else if (!GATE_ID.test(str(m.gate, "/gate"))) fail("shape", "/gate is not a gate id");
   const signed = obj(m.signed, "/signed", ["change", "nonce"]);
@@ -378,6 +380,32 @@ export function validateModel(raw, { skipSize = false } = {}) {
       if (!/^[1-9][0-9]*$/.test(str(succ.epoch, "/successor/epoch"))) fail("binding", "notice.recover successor epoch invalid");
       if (!/^[A-Za-z0-9_-]{43}$/.test(str(succ.key_id, "/successor/key_id"))) fail("binding", "notice.recover successor key_id invalid");
       if (!/^[A-Za-z0-9_-]{130}$/.test(str(succ.public_key, "/successor/public_key"))) fail("binding", "notice.recover successor public_key invalid");
+    }
+    if (ceremony === "audit.export") {
+      if (resolve(change, "/version") !== 1) fail("binding", "audit.export version must be 1");
+      if (!AUDIT_EXPORT_ID.test(str(resolve(change, "/exportId"), "/exportId"))) fail("binding", "audit.export exportId invalid");
+      if (str(resolve(change, "/requestingAgentId"), "/requestingAgentId").length === 0) fail("binding", "audit.export requestingAgentId invalid");
+      const reqInst = resolve(change, "/requestingInstanceId");
+      if (reqInst !== null && (typeof reqInst !== "string" || reqInst.length === 0)) fail("binding", "audit.export requestingInstanceId invalid");
+      const agents = resolve(change, "/agents");
+      if (agents !== "all" && (!isArray(agents) || agents.length === 0 || !agents.every((a) => typeof a === "string" && a.length > 0))) {
+        fail("binding", "audit.export agents invalid");
+      }
+      const gates = resolve(change, "/gates");
+      if (gates !== "all" && (!isArray(gates) || gates.length === 0 || !gates.every((g) => typeof g === "string" && g.length > 0))) {
+        fail("binding", "audit.export gates invalid");
+      }
+      const kinds = resolve(change, "/kinds");
+      if (!isArray(kinds) || kinds.length === 0 || !kinds.every((k) => typeof k === "string" && AUDIT_EXPORT_KINDS.has(k))) {
+        fail("binding", "audit.export kinds invalid or excluded");
+      }
+      const since = resolve(change, "/since");
+      if (since !== null && (typeof since !== "number" || !Number.isSafeInteger(since) || since < 0)) fail("binding", "audit.export since invalid");
+      const until = resolve(change, "/until");
+      if (typeof until !== "number" || !Number.isSafeInteger(until) || until < 0) fail("binding", "audit.export until invalid");
+      if (typeof resolve(change, "/includeDenyReasons") !== "boolean") fail("binding", "audit.export includeDenyReasons must be boolean");
+      const snap = resolve(change, "/snapshotAuditId");
+      if (typeof snap !== "number" || !Number.isSafeInteger(snap) || snap < 0) fail("binding", "audit.export snapshotAuditId invalid");
     }
   }
 
@@ -512,7 +540,7 @@ const RETURNS = new Set(["policy", "unfreeze"]);
 // unfreeze may name its return path in &return=; one that is not a return path
 // makes the whole hand-off invalid.
 export function parseHandoff(hash) {
-  const m = /^#(approvals|approval|policy|unfreeze|notice-recovery|signin|unlock)=(.*)$/s.exec(hash || "");
+  const m = /^#(approvals|approval|policy|unfreeze|notice-recovery|audit-export|signin|unlock)=(.*)$/s.exec(hash || "");
   if (!m) return null;
   const [, kind] = m;
   let value = m[2];
@@ -538,6 +566,10 @@ export function parseHandoff(hash) {
       return ID_16.test(value) ? handoff("policy.version", { draft_id: value }) : { kind, invalid: true };
     case "notice-recovery":
       return ID_16.test(value) ? handoff("notice.recover", { recovery_id: value }) : { kind, invalid: true };
+    case "audit-export":
+      return AUDIT_EXPORT_ID.test(value)
+        ? { kind, ceremony: "audit.export", begin: "audit_export.begin", finish: "audit_export.finish", body: { export_id: value } }
+        : { kind, invalid: true };
     case "unfreeze": {
       const u = /^([a-z0-9_.-]+\/[a-z0-9_.-]+)\/([0-9]+)\/([0-9]+)$/.exec(value);
       if (!u || !SAFE(u[2]) || !SAFE(u[3])) return { kind, invalid: true };
@@ -559,6 +591,9 @@ export function handoffMismatch(handoff, change, ceremony) {
   }
   if (ceremony === "notice.recover" && change.recovery_id !== b.recovery_id) {
     return "the signed change names another recovery than the hand-off";
+  }
+  if (ceremony === "audit.export" && change.exportId !== b.export_id) {
+    return "the signed change names another audit export than the hand-off";
   }
   return null;
 }
@@ -585,9 +620,11 @@ export function returnHref(uiOrigin, returnPath) {
 
 const exactly = (v, keys) => isObject(v) && Object.keys(v).length === keys.length && keys.every((k) => has(v, k));
 
-// beginAnswer checks a begin answer: exactly {ceremony_id, model}.
+// beginAnswer checks a begin answer: {ceremony_id, model} or, for audit_export.begin, {ceremony_id, model, export_meta}.
 export function beginAnswer(data) {
-  if (!exactly(data, ["ceremony_id", "model"]) || typeof data.ceremony_id !== "string" || !ID_16.test(data.ceremony_id)) {
+  const plain = exactly(data, ["ceremony_id", "model"]);
+  const withMeta = exactly(data, ["ceremony_id", "model", "export_meta"]) && isObject(data.export_meta);
+  if ((!plain && !withMeta) || typeof data.ceremony_id !== "string" || !ID_16.test(data.ceremony_id)) {
     throw new Invalid("shape", "the begin answer is not {ceremony_id, model}");
   }
   return data;
@@ -610,7 +647,9 @@ export function finishAnswer(kind, data) {
     ? exactly(data, ["code"]) && typeof data.code === "string" && ID_16.test(data.code)
     : kind === "policy"
       ? exactly(data, ["ok", "version"]) && data.ok === true && Number.isSafeInteger(data.version) && data.version >= 1
-      : exactly(data, ["ok"]) && data.ok === true;
+      : kind === "audit-export"
+        ? exactly(data, ["ok", "export_id"]) && data.ok === true && typeof data.export_id === "string" && AUDIT_EXPORT_ID.test(data.export_id)
+        : exactly(data, ["ok"]) && data.ok === true;
   if (!ok) throw new Invalid("shape", "the finish answer has the wrong members");
   return data;
 }

@@ -9395,6 +9395,11 @@ const CEREMONY_TEXT = {
     lede: "Unfreeze only if nothing will merge what the branch holds.",
     approve: "Unfreeze with passkey",
   },
+  "audit.export": {
+    title: "Export audit history",
+    lede: "One-off frozen snapshot, collectible once within 15 minutes.",
+    approve: "Approve export with passkey",
+  },
   "ui.session": {
     title: "Sign in to scro",
     lede: "Signing in lets this browser read and narrow access on scro's UI. Every approval still takes its own tap.",
@@ -9411,6 +9416,7 @@ const AFTER_UNLOCK = {
   "approval.group": "approve them",
   "policy.version": "change the policy",
   "branch.unfreeze": "unfreeze",
+  "audit.export": "approve this audit export",
   "ui.session": "sign in",
 };
 
@@ -9421,6 +9427,7 @@ const DONE_TEXT = {
   approvals: (c) => `Approved ${c.members.length} requests. Each can go through once.`,
   policy: (c, res) => `Signed. Version ${res.version} is the policy in force.`,
   unfreeze: () => "Unfrozen.",
+  "audit-export": () => "Approved. The requester may collect this snapshot once within 15 minutes.",
   signin: () => "Signed in. Going back to scro…",
 };
 
@@ -9975,6 +9982,7 @@ async function beginHandoff(flow) {
     if (!live()) return;
     c.id = begun.ceremony_id;
     c.model = begun.model;
+    if (begun.export_meta) c.exportMeta = begun.export_meta;
     try {
       c.v = rm.validateModel(begun.model);
     } catch (err) {
@@ -10359,6 +10367,8 @@ function renderReady(c) {
       foot);
   } else if (kind === "policy.version") {
     renderPolicy(c, unlocked, rows);
+  } else if (kind === "audit.export") {
+    renderAuditExport(c, unlocked, rows);
   } else {
     const signedBox = h("section", { class: "signed-box", "aria-labelledby": "signed-title" },
       h("h2", { id: "signed-title" }, "What the passkey signs"),
@@ -10460,13 +10470,180 @@ function refusalText(err) {
 
 // tapCeremony asks for the assertion over the digest this page computed,
 // from the click itself, then finishes through the relay.
+async function renderAuditExport(c, unlocked, rows) {
+  const meta = c.exportMeta || {};
+  const ch = c.v.change;
+  const reqAgent = ch.requestingAgentId;
+  const allKinds = ["decisions", "approvals", "grants", "blocks", "policy"];
+  const denyHref = status && status.ui_origin && meta.id
+    ? rm.returnHref(status.ui_origin, `/audit-exports/${encodeURIComponent(meta.id)}`)
+    : null;
+  const currentScope = {
+    agents: ch.agents === "all" ? "all" : [...ch.agents],
+    gates: ch.gates === "all" ? "all" : [...ch.gates],
+    kinds: [...ch.kinds],
+    since: ch.since,
+    until: ch.until,
+    includeDenyReasons: Boolean(ch.includeDenyReasons),
+  };
+  let updating = false;
+  const warnBox = h("div", { class: "banner warn", id: "audit-export-warn", role: "status", hidden: true });
+  const summaryLine = h("p", { class: "audit-export-summary", id: "audit-export-summary" });
+  const updatingLine = h("p", { class: "hint", role: "status", hidden: true }, "Updating signed scope…");
+
+  const isWidened = (scope) => scope.agents === "all" || scope.agents.some((a) => a !== reqAgent);
+  const describeScope = (scope) => {
+    const machines = scope.agents === "all" ? "all machines" : scope.agents.join(", ");
+    const gates = scope.gates === "all" ? "all gates" : scope.gates.join(", ");
+    const kinds = scope.kinds.join(", ");
+    const from = scope.since === null ? "start of history" : new Date(scope.since).toISOString();
+    const to = new Date(scope.until).toISOString();
+    const notes = scope.includeDenyReasons ? "including free-text deny notes" : "without deny notes";
+    return `Signs a one-off snapshot (15 min collection window) for ${machines}; gates: ${gates}; kinds: ${kinds}; ${from} to ${to}; ${notes}.`;
+  };
+  const syncStatus = (scope) => {
+    const warnings = [];
+    if (isWidened(scope)) warnings.push("Widened beyond the requesting machine: exposes other machines' history and action previews.");
+    if (scope.includeDenyReasons) warnings.push("Includes your deny notes: deny notes are free text and may contain anything you pasted.");
+    warnBox.hidden = warnings.length === 0;
+    warnBox.textContent = warnings.join(" ");
+    summaryLine.textContent = describeScope(scope);
+  };
+  syncStatus(currentScope);
+
+  const rebegin = async (nextScope) => {
+    if (!nextScope.kinds.length) return;
+    updating = true;
+    updatingLine.hidden = false;
+    const btn = $("ceremony-approve");
+    if (btn) btn.disabled = true;
+    try {
+      const begun = rm.beginAnswer(await relayCall("audit_export.begin", { export_id: ch.exportId, scope: nextScope }));
+      const vModel = rm.validateModel(begun.model);
+      const mismatch = rm.handoffMismatch(c.handoff, vModel.change, vModel.ceremony);
+      if (mismatch) throw new Error(mismatch);
+      c.id = begun.ceremony_id;
+      c.model = begun.model;
+      c.v = vModel;
+      c.digest = await rm.digest(c.model, null);
+      if (begun.export_meta) c.exportMeta = begun.export_meta;
+      syncStatus(nextScope);
+    } catch (err) {
+      c.error = refusalText(err);
+      showStepError(c, "ceremony-error");
+    } finally {
+      updating = false;
+      updatingLine.hidden = true;
+      if (btn && tapReady(c)) btn.disabled = false;
+    }
+  };
+
+  // 1. Who asked (verified identity beside boxed untrusted prose).
+  const whoItems = [
+    h("p", null, "Machine: ", h("code", { translate: "no" }, rm.reveal(reqAgent))),
+    ch.requestingInstanceId
+      ? h("p", null, "Session: ", h("code", { translate: "no" }, rm.reveal(ch.requestingInstanceId)))
+      : null,
+    meta.display_hint ? uncheckedText(rm.reveal(meta.display_hint), "Session label (untrusted text scro did not check)") : null,
+    meta.reason ? uncheckedText(rm.reveal(meta.reason), "Reason given (untrusted text scro did not check)") : null,
+  ].filter(Boolean);
+  const whoBox = h("section", { class: "lead-box", "aria-label": "Requester" },
+    h("h2", null, "Who asked"),
+    ...whoItems);
+
+  // 2. Editable scope controls (narrowest safe defaults).
+  const knownAgents = Array.isArray(meta.known_agents) && meta.known_agents.length ? meta.known_agents : [reqAgent];
+  const machineSelect = h("select", { id: "audit-export-machines", class: "audit-export-select" },
+    h("option", { value: "self" }, `Only ${reqAgent}`),
+    h("option", { value: "all" }, "All machines"));
+  machineSelect.value = currentScope.agents === "all" ? "all" : "self";
+  machineSelect.addEventListener("change", () => {
+    currentScope.agents = machineSelect.value === "all" ? "all" : [reqAgent];
+    syncStatus(currentScope);
+    rebegin(currentScope);
+  });
+
+  const gatesInput = h("input", {
+    type: "text",
+    id: "audit-export-gates",
+    class: "audit-export-input",
+    value: currentScope.gates === "all" ? "all" : currentScope.gates.join(","),
+    placeholder: "all (or github,aws)",
+  });
+  gatesInput.addEventListener("change", () => {
+    const raw = gatesInput.value.trim().toLowerCase();
+    currentScope.gates = !raw || raw === "all" ? "all" : raw.split(",").map((s) => s.trim()).filter(Boolean);
+    syncStatus(currentScope);
+    rebegin(currentScope);
+  });
+
+  const kindChecks = allKinds.map((k) => {
+    const cb = h("input", { type: "checkbox", value: k, checked: currentScope.kinds.includes(k) });
+    cb.addEventListener("change", () => {
+      const picked = kindChecks.filter((el) => el.input.checked).map((el) => el.kind);
+      if (!picked.length) {
+        cb.checked = true;
+        return;
+      }
+      currentScope.kinds = picked;
+      syncStatus(currentScope);
+      rebegin(currentScope);
+    });
+    return { kind: k, input: cb, label: h("label", { class: "audit-export-check" }, cb, ` ${k}`) };
+  });
+
+  const denyNotesCb = h("input", {
+    type: "checkbox",
+    id: "audit-export-deny-notes",
+    checked: currentScope.includeDenyReasons,
+  });
+  denyNotesCb.addEventListener("change", () => {
+    currentScope.includeDenyReasons = denyNotesCb.checked;
+    syncStatus(currentScope);
+    rebegin(currentScope);
+  });
+
+  const scopeBox = h("section", { class: "signed-box audit-export-controls", "aria-label": "Export scope" },
+    h("h2", null, "Scope"),
+    h("label", { class: "audit-export-field", for: "audit-export-machines" },
+      h("span", null, "Machines"),
+      machineSelect),
+    knownAgents.length > 1 && meta.requested_all_machines
+      ? h("p", { class: "hint" }, "The requester asked for all machines; this defaults to the requesting machine only.")
+      : null,
+    h("label", { class: "audit-export-field", for: "audit-export-gates" },
+      h("span", null, "Gates (all, or comma-separated)"),
+      gatesInput),
+    h("fieldset", { class: "audit-export-fieldset" },
+      h("legend", null, "Record kinds (session, push, recovery, and passkey logs are permanently excluded)"),
+      h("div", { class: "audit-export-kind-grid" }, ...kindChecks.map((k) => k.label))),
+    h("label", { class: "audit-export-check", for: "audit-export-deny-notes" },
+      denyNotesCb,
+      " Include your deny notes (free text; may contain anything you pasted)"),
+    updatingLine);
+
+  // 3. Amber warning, 4. Signed summary directly above CTA, 5. Passkey CTA + Deny escape link.
+  fill($("ceremony-main"),
+    unlocked,
+    whoBox,
+    scopeBox,
+    warnBox,
+    h("details", { class: "fold" },
+      h("summary", null, "Everything the passkey signs"),
+      signedRows(rows)),
+    summaryLine,
+    tapFoot(c, { denyHref }));
+  const btn = $("ceremony-approve");
+  if (btn && updating) btn.disabled = true;
+}
+
 async function tapCeremony() {
   const flow = ho;
   const c = flow.data;
   const live = () => ho === flow && flow.data === c;
   if (!tapReady(c)) return;
   const ho0 = c.handoff;
-  if ((ho0.kind === "policy" || ho0.kind === "unfreeze") && !hasReadStatus(status)) {
+  if ((ho0.kind === "policy" || ho0.kind === "unfreeze" || ho0.kind === "audit-export") && !hasReadStatus(status)) {
     sendHandoff("unread", { ...newCeremony(ho0), signInNotice: expiredSignIn(ho0) });
     return;
   }
@@ -10476,7 +10653,7 @@ async function tapCeremony() {
   sendHandoff("tap");
   let cred;
   try {
-    const unlocksFor = { policy: "sign a policy version", unfreeze: "unfreeze a branch" }[ho0.kind];
+    const unlocksFor = { policy: "sign a policy version", unfreeze: "unfreeze a branch", "audit-export": "export audit history" }[ho0.kind];
     cred = await (unlocksFor ? byUnlocks(unlocksFor, () => getAssertion(digest, unlocksIds())) : getAssertion(digest, passkeyIds()));
   } catch (err) {
     if (!live()) return;

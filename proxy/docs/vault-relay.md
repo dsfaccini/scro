@@ -36,6 +36,7 @@ name list:
 | `policy.begin`, `policy.finish` | policy version: first, re-sign, next | `#policy=<draft id>[&return=<return path>]` |
 | `unfreeze.begin`, `unfreeze.finish` | frozen-branch lift | `#unfreeze=<pr repo>/<pr>/<frozen at>[&return=<return path>]`, e.g. `#unfreeze=octo/hello/12/1793533320000&return=/approvals` |
 | `notice-recovery.begin`, `notice-recovery.finish` | signed iOS notice signing-key recovery | `#notice-recovery=<recovery id>` |
+| `audit_export.begin`, `audit_export.finish` | passkey-approved one-off frozen-snapshot audit export | `#audit-export=<export id>` |
 | `signin.begin`, `signin.finish` | UI sign-in | `#signin=<sign-in nonce>` |
 
 `&return=` names the UI origin page that sent the person, where the page's
@@ -77,7 +78,8 @@ is WebAuthn options.
   the relay carries none. It lives 5 min (`ceremonyTtlMillis`), a policy
   ceremony 30 min (`policyCeremonyTtlMillis`), and is taken once: every
   finish consumes it, so a failed finish needs a new begin.
-- A begin response is the model, at most 256 KiB, and its ceremony id; an
+- A begin response is the model, at most 256 KiB, and its ceremony id (plus
+  `export_meta` for `audit_export.begin`); an
   `approvals.begin` response holds a model per member, at most 960 KiB in
   all. A finish response is at most 4 KiB. All sit under the relay's 1 MiB.
 - `approval.finish` and `approvals.finish` may wait up to 15 s for the held
@@ -96,7 +98,7 @@ relay's own refusals (`404`, `413`, `502`, `503`) use the same shape
 | 401 | `unauthorized` | the bearer is not the seam secret |
 | 401 | `read_tap_needed` | the vault listener requires a read tap |
 | 403 | `assertion_refused` | the assertion fails a check: type, challenge, origin, RP ID hash, UP, UV, a credential not on the proxy process's list, a sign count that went down |
-| 403 | `unlocks_required` | `policy.finish` or `unfreeze.finish` signed by a passkey whose kind is `approves only` instead of `unlocks`; the vault page offers only passkeys that unlock for these |
+| 403 | `unlocks_required` | `policy.finish`, `unfreeze.finish` or `audit_export.finish` signed by a passkey whose kind is `approves only` instead of `unlocks`; the vault page offers only passkeys that unlock for these |
 | 404 | `not_found` | the gate serves no such name, or the object id names nothing: for `signin.begin`, a sign-in nonce that is unknown, used or older than 5 min |
 | 409 | `not_pending` | the approval was decided, consumed or expired; or an `approvals.finish` stopped partway because a member was decided or changed (section 3) |
 | 409 | `intent_version` | the approval's intent is not version 3 (section 4) |
@@ -335,6 +337,30 @@ The head SHA, the cause and the agent are unsigned context. The page computes
 requires `signer.kind === "unlocks"` (`403 unlocks_required`) and lifts that
 freeze (`409 not_frozen`).
 
+### Audit export
+
+**`audit_export.begin`** `{"export_id": "exp_…", "scope"?: {agents, gates, kinds, since, until, includeDenyReasons}}` →
+`200 {"ceremony_id": "…", "model": <render model, ceremony "audit.export">, "export_meta": {…}}`.
+
+The gate checks that the export exists (`404`) and is pending (`409 not_pending`),
+reads the provisional `snapshotAuditId` (`MAX(audit.id)`) and `snapshotAt`
+gate-side (never client- or agent-supplied), validates the closed `kinds` enum
+(`decisions`, `approvals`, `grants`, `blocks`, `policy`; `session.*`, `push.*`,
+`recovery.*`, `passkey.*`, `vault.*`, and `audit_export.*` are permanently excluded), and returns the render
+model with narrowest safe defaults (`agents: [requestingAgentId]`,
+`includeDenyReasons: false`) when `scope` is omitted. When the person changes a
+scope control on the vault page, the page calls `audit_export.begin` again with
+the updated `scope` before invoking WebAuthn.
+
+**`audit_export.finish`** `{"ceremony_id": "…", "assertion": {…}}` →
+`200 {"ok": true, "export_id": "exp_…"}`.
+
+The gate takes the ceremony (`410`), re-checks the closed `kinds` enum, verifies
+the assertion over `SHA-256(change)` (`403`), requires `signer.kind === "unlocks"`
+(`403 unlocks_required`), and commits `approved_scope`, `snapshot_audit_id`,
+`snapshot_at`, `status = 'approved'`, and the 15-minute collection deadline
+through `linearizeRelayFinish`. A failed finish writes no snapshot.
+
 ### UI sign-in
 
 The UI origin starts a sign-in with a session-free call of its own to the
@@ -447,8 +473,8 @@ A model has exactly the members of its ceremony.
 | Member | Ceremonies | Type and bound |
 |---|---|---|
 | `v` | all | `1`. Any other value refuses the model, whatever else it holds. |
-| `gate` | all | a gate id, `^[a-z][a-z0-9]{0,31}$`; `null` for `ui.session`, which the core owns |
-| `ceremony` | all | `"approval"`, `"policy.version"`, `"branch.unfreeze"` or `"ui.session"` |
+| `gate` | all | a gate id, `^[a-z][a-z0-9]{0,31}$`; `null` for `ui.session`, `notice.recover` and `audit.export`, which the core owns |
+| `ceremony` | all | `"approval"`, `"policy.version"`, `"branch.unfreeze"`, `"ui.session"`, `"notice.recover"` or `"audit.export"` |
 | `signed` | all | `{"change": <signed text>, "nonce": <string>}` |
 | `view` | all | 1 to 16 sections, 1 to 1024 items in all |
 | `context` | all | 0 to 32 context lines |
@@ -458,7 +484,7 @@ A model has exactly the members of its ceremony.
 | `base` | policy.version | a policy base or `null` |
 
 - `signed.change` bound: approval 192 KiB; policy.version 64 KiB;
-  branch.unfreeze and ui.session 4 KiB.
+  branch.unfreeze, ui.session and notice.recover 4 KiB; audit.export 8 KiB.
 - `signed.nonce`: approval `^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$`, base64url
   of 32 bytes; otherwise `^[A-Za-z0-9_-]{21}[AQgw]$`, of 16 bytes.
 - **Section**: `{"title": <text ≤ 80>, "items": [<item>, …]}`, at least one item.
@@ -514,6 +540,14 @@ refuses it.
   - other ceremonies: `/kind` is the ceremony and `/nonce` equals
     `signed.nonce`.
   - ui.session: `/origin` is a string.
+  - audit.export: `/version` is `1`, `/exportId` matches `^exp_[A-Za-z0-9_-]{22}$`,
+    `/requestingAgentId` is a non-empty string, `/requestingInstanceId` is `null`
+    or a non-empty string, `/agents` is `"all"` or a non-empty array of
+    non-empty strings, `/gates` is `"all"` or a non-empty array of non-empty
+    strings, `/kinds` is a non-empty subset of
+    `["decisions", "approvals", "grants", "blocks", "policy"]`, `/since` is
+    `null` or a non-negative safe integer, `/until` and `/snapshotAuditId` are
+    non-negative safe integers, and `/includeDenyReasons` is a boolean.
   - policy.version: `/base` is `null` exactly when `base` is null, and
     otherwise equals `base.version`. `base.change` has `/kind`
     `"policy.version"`, and its own `/base` is `null` with `base.version` 1,

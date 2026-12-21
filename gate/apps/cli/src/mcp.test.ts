@@ -142,12 +142,15 @@ describe("scro mcp", () => {
           "approvals",
           "can",
           "can_request",
+          "collect_audit_export",
           "policy",
           "proposals",
           "propose_policy_change",
+          "request_audit_export",
           "wait_for_approval",
           "whoami",
           "withdraw_approval",
+          "withdraw_audit_export",
         ],
       )
       for (const tool of listed.tools) assert.isAbove(tool.description.length, 40, tool.name)

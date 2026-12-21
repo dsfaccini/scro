@@ -19,7 +19,7 @@ import { ApprovalSignals } from "../approvals/signals"
 import { statusOf } from "../approvals/store"
 import type { ApprovalRecordOf, ServedGate } from "../authorize/served-gate"
 import { WebConfig } from "../config"
-import { everyGate, type GateServices } from "../gate-registry"
+import { everyGate, Gates, type GateServices } from "../gate-registry"
 import { ApiError } from "../http"
 import { agentJson } from "./handlers"
 import type { AgentCall } from "./signature"
@@ -121,7 +121,45 @@ export const agentApprovalView = <T extends GateTypes>(
 const openedBy = (call: Pick<AgentCall, "agentId" | "instanceId">, record: { readonly agentId: string; readonly instanceId: string | null }) =>
   record.agentId === call.agentId && record.instanceId === (call.instanceId ?? null)
 
-/** GET /v1/agent/approvals[?status=pending]: the calling agent's approvals, newest first. */
+const defaultApprovalListLimit = 50
+const maxApprovalListLimit = 200
+
+const parseApprovalLimit = (raw: string | null): Effect.Effect<number, ApiError> => {
+  if (raw === null || raw === "") return Effect.succeed(defaultApprovalListLimit)
+  if (!/^-?\d+$/.test(raw)) return Effect.fail(new ApiError({ status: 400, message: "limit must be an integer between 1 and 200" }))
+  const parsed = Number(raw)
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > maxApprovalListLimit) {
+    return Effect.fail(new ApiError({ status: 400, message: "limit must be an integer between 1 and 200" }))
+  }
+  return Effect.succeed(parsed)
+}
+
+const parseMillisParam = (raw: string | null, name: string): Effect.Effect<number | undefined, ApiError> => {
+  if (raw === null || raw === "") return Effect.succeed(undefined)
+  if (!/^\d+$/.test(raw)) return Effect.fail(new ApiError({ status: 400, message: `${name} must be unix milliseconds` }))
+  const parsed = Number(raw)
+  if (!Number.isSafeInteger(parsed)) return Effect.fail(new ApiError({ status: 400, message: `${name} must be unix milliseconds` }))
+  return Effect.succeed(parsed)
+}
+
+const parseBeforeCursor = (raw: string | null): Effect.Effect<{ readonly at: number; readonly id: string } | undefined, ApiError> => {
+  if (raw === null || raw === "") return Effect.succeed(undefined)
+  const sep = raw.indexOf(":")
+  if (sep <= 0 || sep === raw.length - 1) return Effect.fail(new ApiError({ status: 400, message: "before must be <createdAt>:<id>" }))
+  const atRaw = raw.slice(0, sep)
+  const id = raw.slice(sep + 1)
+  if (!/^\d+$/.test(atRaw) || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+    return Effect.fail(new ApiError({ status: 400, message: "before must be <createdAt>:<id>" }))
+  }
+  const at = Number(atRaw)
+  if (!Number.isSafeInteger(at)) return Effect.fail(new ApiError({ status: 400, message: "before must be <createdAt>:<id>" }))
+  return Effect.succeed({ at, id })
+}
+
+/**
+ * GET /v1/agent/approvals[?status=pending&gate=…&since=…&until=…&before=<createdAt>:<id>&limit=50]:
+ * the calling agent's own approvals (strictly isolated by `agent_id` AND `instance_id`), newest first.
+ */
 export const listApprovals = (call: AgentCall) =>
   Effect.gen(function* () {
     const param = call.url.searchParams.get("status")
@@ -134,17 +172,46 @@ export const listApprovals = (call: AgentCall) =>
                 new ApiError({ status: 400, message: "status is one of pending, approved, denied, expired, withdrawn, consumed" }),
             ),
           )
+    const gateParam = call.url.searchParams.get("gate")
+    if (gateParam !== null && gateParam !== "") {
+      const registered = yield* Gates
+      if (!registered.some((g) => g.id === gateParam)) {
+        return yield* new ApiError({ status: 400, message: `Unknown gate: ${gateParam}` })
+      }
+    }
+    const since = yield* parseMillisParam(call.url.searchParams.get("since"), "since")
+    const until = yield* parseMillisParam(call.url.searchParams.get("until"), "until")
+    if (since !== undefined && until !== undefined && since > until) {
+      return yield* new ApiError({ status: 400, message: "since must be at or before until" })
+    }
+    const before = yield* parseBeforeCursor(call.url.searchParams.get("before"))
+    const limit = yield* parseApprovalLimit(call.url.searchParams.get("limit"))
+    const targetGate = gateParam === null || gateParam === "" ? undefined : gateParam
     yield* expireOverdue
     const { origin } = yield* WebConfig
     const now = yield* Clock.currentTimeMillis
+    const filter = {
+      ...(since === undefined ? {} : { since }),
+      ...(until === undefined ? {} : { until }),
+      ...(before === undefined ? {} : { before }),
+      limit: limit + 1,
+    }
     const perGate = yield* everyGate((gate) =>
-      Effect.map(
-        Effect.flatMap(gate.approvals, (store) => store.listByAgent(call.agentId, status, call.instanceId ?? null)),
-        (records) => records.map((r) => agentApprovalView(gate, origin, r, now)),
-      ),
+      targetGate !== undefined && gate.module.id !== targetGate
+        ? Effect.succeed<ReadonlyArray<AgentApproval>>([])
+        : Effect.map(
+            Effect.flatMap(gate.approvals, (store) => store.listByAgent(call.agentId, status, call.instanceId ?? null, filter)),
+            (records) => records.map((r) => agentApprovalView(gate, origin, r, now)),
+          ),
     )
-    const approvals = perGate.flat().toSorted((a, b) => b.createdAt - a.createdAt).slice(0, 100)
-    return agentJson({ approvals } satisfies AgentApprovals)
+    const merged = perGate
+      .flat()
+      .toSorted((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+    const hasMore = merged.length > limit
+    const approvals = hasMore ? merged.slice(0, limit) : merged
+    const last = approvals.at(-1)
+    const next = hasMore && last !== undefined ? `${last.createdAt}:${last.id}` : null
+    return agentJson({ approvals, next } satisfies AgentApprovals)
   })
 
 /** The approval as the agent reads it, and whether it is pending; `404` unless the calling agent opened it. */

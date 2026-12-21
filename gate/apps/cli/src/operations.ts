@@ -22,7 +22,19 @@ import {
   UnfreezeRequested,
   Whoami,
 } from "@scro/core/github"
-import { GateActionsReply, GatePolicyReply, githubBodyPreviewLimit } from "@scro/core"
+import {
+  AuditExportCreated,
+  auditExportIdPattern,
+  type AuditExportKind,
+  auditExportKinds,
+  auditExportMaxWaitSeconds,
+  AuditExportPage,
+  type AuditExportRow,
+  AuditExportStatusReply,
+  GateActionsReply,
+  GatePolicyReply,
+  githubBodyPreviewLimit,
+} from "@scro/core"
 import { Clock, Effect, Option, Result, Schema } from "effect"
 import { Base64Url, Hex } from "effect/encoding"
 import { type ClientError, isUpdateNotice, outage, ScroClient } from "./client"
@@ -231,11 +243,49 @@ export const propose = (edits: unknown, reason: string) =>
     )
   })
 
-/** The calling agent's approvals, newest first; only pending ones with `pending`. */
-export const listApprovals = (pending: boolean) =>
-  ScroClient.use((c) =>
-    c.call("GET", agentPaths.approvals, AgentApprovals, pending ? { query: { status: "pending" } } : {}),
+export interface ListApprovalsOptions {
+  readonly pending?: boolean | undefined
+  readonly gate?: string | undefined
+  readonly since?: number | undefined
+  readonly until?: number | undefined
+  readonly before?: string | undefined
+  readonly limit?: number | undefined
+}
+
+/**
+ * Parses a time bound for CLI flags: relative duration (`7d`, `24h`, `90m`, `30s`,
+ * interpreted as `now - duration`), unix milliseconds, or ISO-8601 timestamp.
+ */
+export const parseTimeBound = (text: string, now: number): Effect.Effect<number, UsageError> => {
+  const trimmed = text.trim()
+  const rel = /^([0-9]{1,6})(s|m|h|d)$/.exec(trimmed)
+  if (rel !== null) {
+    const unit = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[rel[2] ?? "s"] ?? 1000
+    return Effect.succeed(now - Number(rel[1]) * unit)
+  }
+  if (/^\d{10,16}$/.test(trimmed)) {
+    const ms = Number(trimmed)
+    if (Number.isSafeInteger(ms)) return Effect.succeed(ms)
+  }
+  const iso = Date.parse(trimmed)
+  if (Number.isFinite(iso)) return Effect.succeed(iso)
+  return Effect.fail(new UsageError({ message: `Expected a duration (e.g. 7d, 24h), ISO timestamp, or unix millis, got ${text}` }))
+}
+
+/** The calling agent's own approvals, newest first, strictly isolated by agent and instance. */
+export const listApprovals = (options: boolean | ListApprovalsOptions) => {
+  const opts: ListApprovalsOptions = typeof options === "boolean" ? { pending: options } : options
+  const query: Record<string, string> = {}
+  if (opts.pending) query.status = "pending"
+  if (opts.gate !== undefined && opts.gate !== "") query.gate = opts.gate
+  if (opts.since !== undefined) query.since = String(opts.since)
+  if (opts.until !== undefined) query.until = String(opts.until)
+  if (opts.before !== undefined && opts.before !== "") query.before = opts.before
+  if (opts.limit !== undefined) query.limit = String(opts.limit)
+  return ScroClient.use((c) =>
+    c.call("GET", agentPaths.approvals, AgentApprovals, Object.keys(query).length > 0 ? { query } : {}),
   )
+}
 
 const approvalId = /^[A-Za-z0-9_-]{1,64}$/
 
@@ -352,6 +402,128 @@ export const parseDuration = (text: string): Effect.Effect<number, UsageError> =
 }
 
 export type OperationError = ClientError | UsageError
+
+export interface RequestAuditExportInput {
+  readonly since?: number | undefined
+  readonly until?: number | undefined
+  readonly afterApprovalId?: string | undefined
+  readonly gates?: ReadonlyArray<string> | "all" | undefined
+  readonly kinds?: ReadonlyArray<AuditExportKind> | undefined
+  readonly allMachines?: boolean | undefined
+  readonly displayHint?: string | undefined
+  readonly reason: string
+}
+
+const auditExportKindSet: ReadonlySet<string> = new Set(auditExportKinds)
+
+export const parseExportKinds = (raw: string): Effect.Effect<ReadonlyArray<AuditExportKind>, UsageError> => {
+  const parts = raw.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)
+  if (parts.length === 0) {
+    return Effect.fail(new UsageError({ message: `--kinds must list one or more of: ${auditExportKinds.join(", ")}` }))
+  }
+  const out: Array<AuditExportKind> = []
+  for (const part of parts) {
+    const decoded = Schema.decodeUnknownOption(Schema.Literals(auditExportKinds))(part)
+    if (Option.isNone(decoded) || !auditExportKindSet.has(part)) {
+      return Effect.fail(
+        new UsageError({
+          message: `Unknown or excluded record kind '${part}'. Allowed kinds: ${auditExportKinds.join(", ")}.`,
+        }),
+      )
+    }
+    out.push(decoded.value)
+  }
+  return Effect.succeed(out)
+}
+
+/** `POST /v1/agent/audit-exports`: requests a passkey-approved one-off snapshot export. */
+export const requestAuditExport = (input: RequestAuditExportInput) =>
+  ScroClient.use((c) =>
+    c.call("POST", agentPaths.auditExports, AuditExportCreated, {
+      body: {
+        ...(input.since === undefined ? {} : { since: input.since }),
+        ...(input.until === undefined ? {} : { until: input.until }),
+        ...(input.afterApprovalId === undefined ? {} : { afterApprovalId: input.afterApprovalId }),
+        ...(input.gates === undefined ? {} : { gates: input.gates }),
+        ...(input.kinds === undefined ? {} : { kinds: input.kinds }),
+        ...(input.allMachines === undefined ? {} : { allMachines: input.allMachines }),
+        ...(input.displayHint === undefined ? {} : { displayHint: input.displayHint }),
+        reason: input.reason,
+      },
+    }),
+  )
+
+/** `GET /v1/agent/audit-exports/:id?wait=N`. */
+const readAuditExportStatus = (id: string, waitSeconds: number) =>
+  ScroClient.use((c) =>
+    c.call("GET", `${agentPaths.auditExports}/${id}`, AuditExportStatusReply, {
+      query: { wait: String(waitSeconds) },
+      timeoutMillis: (waitSeconds + 30) * 1000,
+    }),
+  )
+
+/** Waits until an audit export is no longer pending, or `timeoutMillis` passes. */
+export const waitForAuditExport = (id: string, timeoutMillis: number, say: Say = noSay) =>
+  Effect.gen(function* () {
+    if (!auditExportIdPattern.test(id)) return yield* new UsageError({ message: `Not an audit export id: ${id}` })
+    const deadline = (yield* Clock.currentTimeMillis) + Math.min(timeoutMillis, maxWaitMillis)
+    const report = reportOutage(say)
+    const read = Effect.gen(function* () {
+      const started = yield* Clock.currentTimeMillis
+      const seconds = Math.min(Math.max(0, Math.ceil((deadline - started) / 1000)), auditExportMaxWaitSeconds)
+      const status = yield* readAuditExportStatus(id, seconds)
+      return { status, early: (yield* Clock.currentTimeMillis) - started < seconds * 1000 }
+    })
+    while (true) {
+      const { status, early } = yield* throughOutages(deadline, report, read)
+      const left = deadline - (yield* Clock.currentTimeMillis)
+      if (status.status !== "pending" || left <= 0) return status
+      if (early) yield* Effect.sleep(Math.min(outagePollMillis, left))
+    }
+  })
+
+/** `GET /v1/agent/audit-exports/:id/data`: collects one bounded page. */
+export const collectAuditExportPage = (input: {
+  readonly id: string
+  readonly cursor?: string | undefined
+  readonly limit?: number | undefined
+}) =>
+  Effect.gen(function* () {
+    if (!auditExportIdPattern.test(input.id)) {
+      return yield* new UsageError({ message: `Not an audit export id: ${input.id}` })
+    }
+    const query: Record<string, string> = {}
+    if (input.cursor !== undefined && input.cursor !== "") query.cursor = input.cursor
+    if (input.limit !== undefined) query.limit = String(input.limit)
+    return yield* ScroClient.use((c) =>
+      c.call("GET", `${agentPaths.auditExports}/${input.id}/data`, AuditExportPage, Object.keys(query).length > 0 ? { query } : {}),
+    )
+  })
+
+/** Collects every page of an approved export snapshot, invoking `onRow` for each record. */
+export const collectAllAuditExportPages = (id: string, onRow: (row: AuditExportRow) => Effect.Effect<void, UsageError>) =>
+  Effect.gen(function* () {
+    let cursor: string | undefined
+    let count = 0
+    while (true) {
+      const page = yield* collectAuditExportPage({ id, cursor, limit: 500 })
+      for (const row of page.rows) {
+        yield* onRow(row)
+        count++
+      }
+      if (page.next === null || page.collected) return count
+      cursor = page.next
+    }
+  })
+
+/** `POST /v1/agent/audit-exports/:id/withdraw`. */
+export const withdrawAuditExport = (id: string) =>
+  Effect.gen(function* () {
+    if (!auditExportIdPattern.test(id)) return yield* new UsageError({ message: `Not an audit export id: ${id}` })
+    return yield* ScroClient.use((c) =>
+      c.call("POST", `${agentPaths.auditExports}/${id}/withdraw`, AuditExportStatusReply),
+    )
+  })
 
 /**
  * Asks the person to unfreeze the head branch of the PR `owner/repo#12`

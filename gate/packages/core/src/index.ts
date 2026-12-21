@@ -5,6 +5,36 @@
  * module has its own entry point, `@scro/core/{gate id}`.
  */
 export { agentTime, personSaid } from "./agent-words"
+export {
+  AuditExportAgents,
+  AuditExportCreated,
+  AuditExportEditableScope,
+  AuditExportGates,
+  AuditExportId,
+  AuditExportKind,
+  AuditExportKinds,
+  AuditExportPage,
+  AuditExportRequestedScope,
+  AuditExportRow,
+  AuditExportSignedChange,
+  AuditExportStatus,
+  AuditExportStatusReply,
+  AuditExportUntrusted,
+  auditExportCollectTtlMs,
+  auditExportIdPattern,
+  auditExportKinds,
+  auditExportMaxBytesPerPage,
+  auditExportMaxReasonLength,
+  auditExportMaxRowsPerPage,
+  auditExportMaxWaitSeconds,
+  auditExportPendingCap,
+  auditExportPendingTtlMs,
+  auditKindPrefixes,
+  CreateAuditExportRequest,
+  excludedAuditPrefixes,
+  normalizeExportKinds,
+  normalizeStringSet,
+} from "./audit-export"
 export { approvalGroupKey, type GroupMember, approvalGroupChallenge, approvalGroupChange, maxGroupSize } from "./approval-group"
 export { withArticle } from "./article"
 export {
@@ -80,6 +110,7 @@ export {
 export {
   type AnyRenderModel,
   type ApprovalModel,
+  type AuditExportModel,
   approvalTitle,
   asJson,
   boundText,

@@ -145,7 +145,17 @@ export interface ApprovalStoreOf<I, G> {
    * With `instanceId`, only that instance's, or with `null` only those
    * without an instance id; without it, every instance's.
    */
-  listByAgent(agentId: string, status: ApprovalStatus | null, instanceId?: string | null): Effect.Effect<ReadonlyArray<ApprovalRecordOf<I, G>>>
+  listByAgent(
+    agentId: string,
+    status: ApprovalStatus | null,
+    instanceId?: string | null,
+    filter?: {
+      readonly since?: number
+      readonly until?: number
+      readonly before?: { readonly at: number; readonly id: string }
+      readonly limit?: number
+    },
+  ): Effect.Effect<ReadonlyArray<ApprovalRecordOf<I, G>>>
   /** The most recently approved approval with this agent and subject, other than `excludeId`. */
   lastApproved(agentId: string, subject: string, excludeId: string): Effect.Effect<Option.Option<ApprovalRecordOf<I, G>>>
   /** Whether the agent opened an approval on any gate before `before`. */
@@ -403,11 +413,14 @@ export const makeApprovalStore = <I, G>(gate: string, codecs: ApprovalCodecs<I, 
         many(sql`SELECT ${sql.literal(columns)} FROM approvals WHERE gate = ${gate}
                  ORDER BY created_at DESC, rowid DESC LIMIT ${limit}`),
 
-      listByAgent: (agentId, status, instanceId) =>
+      listByAgent: (agentId, status, instanceId, filter) =>
         many(sql`SELECT ${sql.literal(columns)} FROM approvals
                  WHERE gate = ${gate} AND agent_id = ${agentId.toLowerCase()} AND (${status} IS NULL OR status = ${status})
                    AND (${instanceId === undefined ? 1 : 0} = 1 OR instance_id IS ${instanceId ?? null})
-                 ORDER BY created_at DESC, rowid DESC LIMIT 100`),
+                   AND (${filter?.since ?? null} IS NULL OR created_at >= ${filter?.since ?? null})
+                   AND (${filter?.until ?? null} IS NULL OR created_at <= ${filter?.until ?? null})
+                   AND (${filter?.before === undefined ? 1 : 0} = 1 OR created_at < ${filter?.before?.at ?? 0} OR (created_at = ${filter?.before?.at ?? 0} AND id < ${filter?.before?.id ?? ""}))
+                 ORDER BY created_at DESC, id DESC LIMIT ${filter?.limit ?? 100}`),
 
       lastApproved: (agentId, subject, excludeId) =>
         one(sql`SELECT ${sql.literal(columns)} FROM approvals
