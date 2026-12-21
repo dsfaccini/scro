@@ -497,30 +497,26 @@ const presets = [
 								<span class="card-icon"><UiIcon name="clock" size={18} /></span>
 							</div>
 							<p>Pick how long an approval lasts and how wide it reaches — from once, to a timed grant, to a lasting rule.</p>
-							<div class="boundary-stage boundary-picker" data-ui aria-label="Approval duration and reach picker preview">
-								<div class="boundary-row">
-									<span class="boundary-label">For</span>
-									<div class="boundary-chips">
-										<span class="ui-chip">15 min</span>
-										<span class="ui-chip">1 h</span>
-										<span class="ui-chip ui-chip--active">4 h</span>
-										<span class="ui-chip">8 h</span>
-										<span class="ui-chip">24 h</span>
-										<span class="ui-chip">Other</span>
-									</div>
+							<div class="boundary-stage boundary-picker" data-ui aria-label="Approval reach and timed grant picker preview">
+								<div class="boundary-sentence">
+									Rerun <span class="boundary-pill boundary-pill--a">CI Review</span> on <span class="boundary-pill boundary-pill--b">#482</span> for <span class="boundary-pill">1 h</span>
 								</div>
 								<div class="boundary-row">
-									<span class="boundary-label">Covers</span>
+									<span class="boundary-label">Scope</span>
 									<div class="boundary-chips">
-										<span class="ui-chip ui-chip--active">This branch</span>
+										<span class="ui-chip ui-chip--active">CI Review</span>
+										<span class="ui-chip">Any workflow</span>
+										<span class="ui-chip ui-chip--teal">#482</span>
 										<span class="ui-chip">Any branch</span>
 									</div>
 								</div>
 								<div class="boundary-row">
-									<span class="boundary-label">Where</span>
+									<span class="boundary-label">Time</span>
 									<div class="boundary-chips">
-										<span class="ui-chip ui-chip--active">acme/web</span>
-										<span class="ui-chip">all of acme</span>
+										<span class="ui-chip">Once</span>
+										<span class="ui-chip">15 min</span>
+										<span class="ui-chip ui-chip--active">1 h</span>
+										<span class="ui-chip ui-chip--locked">4 h · cap</span>
 									</div>
 								</div>
 							</div>
