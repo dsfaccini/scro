@@ -13,7 +13,14 @@
  */
 import { Schema } from "effect"
 import { revealInvisible } from "../intent-schema"
-import { letsThroughWith, policyEndsWith, type RuleDraft, type RuleDraftCandidate, ruleDraftsWith } from "../stop-asking"
+import {
+  letsThroughWith,
+  policyEndsWith,
+  type RuleDraft,
+  type RuleDraftCandidate,
+  ruleDraftsWith,
+  type StopAskingMachineReach,
+} from "../stop-asking"
 import { type CloudflareGrant, coveringCloudflareGrants } from "./grant"
 import { type CloudflareIntent, cloudflareIntentActions } from "./intent"
 import {
@@ -42,7 +49,11 @@ const one = (values: ReadonlyArray<string>): string | undefined => {
 }
 
 /** The "from now on" drafts for the intent's one asked action, the resource first, then the account. */
-export const cloudflareStopAskingDrafts = (policy: CloudflarePolicy, intent: CloudflareIntent): ReadonlyArray<CloudflareStopAskingDraft> => {
+export const cloudflareStopAskingDrafts = (
+  policy: CloudflarePolicy,
+  intent: CloudflareIntent,
+  machine?: StopAskingMachineReach,
+): ReadonlyArray<CloudflareStopAskingDraft> => {
   const action = cloudflareAskedAction(intent)
   if (action === undefined) return []
   const facts = ruleFacts(action)
@@ -87,7 +98,7 @@ export const cloudflareStopAskingDrafts = (policy: CloudflarePolicy, intent: Clo
       : []),
     { reach: "account", rule: { action: pattern, account, ...conditions, mode: "allow" }, anyOf },
   ]
-  return ruleDraftsWith(cloudflarePolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy })
+  return ruleDraftsWith(cloudflarePolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy, machine })
 }
 
 /** What a draft's rule lets every agent do, after "may": `do d1.query on d1/x in account 1a2b`. */

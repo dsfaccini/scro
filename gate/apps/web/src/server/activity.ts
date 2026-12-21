@@ -22,6 +22,7 @@ import {
 } from "../lib/activity-api"
 import { EndReason } from "../lib/now-api"
 import { expireOverdue } from "./approvals/approvals"
+import { forgetGrantRememberedPicksInTx } from "./approvals/remembered-picks"
 import { ApprovalSignals } from "./approvals/signals"
 import type { ApprovalRecordOf, ServedGate } from "./authorize/served-gate"
 import { type AnyGate, everyGate, Gates, type GateServices } from "./gate-registry"
@@ -512,6 +513,7 @@ export const revokeGrant = (request: Request) =>
         )
         const match = Option.firstSomeOf(revokedBy)
         if (Option.isNone(match)) return false
+        yield* forgetGrantRememberedPicksInTx(body.grantId)
         yield* (yield* Audit).record({
           kind: "grant.revoke",
           gate: match.value.gate,

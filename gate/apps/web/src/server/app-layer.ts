@@ -5,6 +5,7 @@ import { AgentRateLimits } from "./agent/rate-limit"
 import { AgentSignatures } from "./agent/signature"
 import { AgentBlocks } from "./approvals/agent-blocks"
 import { GrantStore } from "./approvals/grant-store"
+import { RememberedPicks } from "./approvals/remembered-picks"
 import { ApprovalSignals } from "./approvals/signals"
 import { ApprovalStore } from "./approvals/store"
 import { Audit } from "./audit"
@@ -119,6 +120,7 @@ export const appLayer = <E, R>(config: Layer.Layer<WebConfig, E, R>, edges: AppE
     ProposalStore.layer,
     ApprovalStore.layer,
     GrantStore.layer,
+    RememberedPicks.layer,
     AgentBlocks.layer,
     FrozenBranches.layer,
     Audit.layer,

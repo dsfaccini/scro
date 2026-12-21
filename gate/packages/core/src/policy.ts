@@ -39,7 +39,7 @@
  * actions is `deny`.
  */
 import { Schema } from "effect"
-import { capWithin, type GrantCap, tighterCap } from "./grant"
+import { capWithin, type GrantCap } from "./grant"
 import { loosestMode, type Mode, strictestMode } from "./mode"
 import { globMatches, globRank } from "./pattern"
 
@@ -61,6 +61,10 @@ export interface ActionMeta<K extends string = string> {
   readonly defaultMode: Mode
   /** The largest grant an approval may create; `none` means every request needs its own approval. */
   readonly grantCap: GrantCap
+  /** Optional per-width built-in grant caps (e.g. `anyWorkflow` on `workflow.rerun`). */
+  readonly widthCaps?: Readonly<Record<string, GrantCap>>
+  /** One-sentence reason recorded beside `grantCap`. Required when `grantCap !== "none"`. */
+  readonly capReason?: string
   /** `deny` in every policy: no rule, grant or proposal loosens it. */
   readonly locked: boolean
   /** The conditions a rule may name for this action. */
@@ -178,7 +182,23 @@ export const lockedRuleIssue = <A extends string>(
     : undefined
 }
 
-/** Why a policy's grant cap overrides are not valid: an action named twice, or a cap loosened. */
+/** Hard ceiling for a person-signed grant cap override on a timed action (24 h, at least 250 uses). */
+export const maxGrantCapMinutes = 24 * 60
+export const minGrantCapUsesCeiling = 250
+
+export const grantCapCeiling = (meta: ActionMeta): GrantCap =>
+  meta.locked || meta.grantCap === "none"
+    ? "none"
+    : {
+        minutes: Math.max(meta.grantCap.minutes, maxGrantCapMinutes),
+        uses: Math.max(meta.grantCap.uses, minGrantCapUsesCeiling),
+      }
+
+/**
+ * Why a policy's grant cap overrides are not valid: an action named twice,
+ * raising a locked action or an action with cap `none`, or exceeding the
+ * action's hard ceiling (24 h).
+ */
 export const grantCapsIssue = <A extends string>(
   meta: (action: A) => ActionMeta,
   grantCaps: ReadonlyArray<{ readonly action: A; readonly cap: GrantCap }>,
@@ -187,8 +207,36 @@ export const grantCapsIssue = <A extends string>(
   for (const { action, cap } of grantCaps) {
     if (seen.has(action)) return `two grant cap overrides for ${action}`
     seen.add(action)
-    if (!capWithin(cap, meta(action).grantCap)) {
-      return `grant cap override for ${action} exceeds its built-in cap; overrides only tighten`
+    const builtIn = meta(action)
+    if (builtIn.locked || builtIn.grantCap === "none") {
+      if (cap !== "none") return `grant cap override for ${action} cannot be raised; its built-in cap is none`
+      continue
+    }
+    const ceiling = grantCapCeiling(builtIn)
+    if (!capWithin(cap, ceiling)) {
+      return `grant cap override for ${action} exceeds its hard ceiling (${ceiling === "none" ? "none" : `${ceiling.minutes} min, ${ceiling.uses} uses`})`
+    }
+  }
+  return undefined
+}
+
+/**
+ * Why an agent proposal may not change grant caps: only the owner may raise a
+ * grant cap above its built-in limit on the policy page.
+ */
+export const raisedGrantCapIssue = <A extends string>(
+  actionNames: ReadonlyArray<A>,
+  meta: (action: A) => ActionMeta,
+  inForce: { readonly grantCaps: ReadonlyArray<{ readonly action: A; readonly cap: GrantCap }> },
+  proposed: { readonly grantCaps: ReadonlyArray<{ readonly action: A; readonly cap: GrantCap }> },
+): string | undefined => {
+  for (const action of actionNames) {
+    const before = grantCapForWith(meta, inForce, action)
+    const after = grantCapForWith(meta, proposed, action)
+    if (capWithin(after, before)) continue
+    const builtIn = meta(action).grantCap
+    if (!capWithin(after, builtIn)) {
+      return `grant cap for ${action} cannot be raised above its built-in limit by an agent proposal; only the owner can raise it on the policy page`
     }
   }
   return undefined
@@ -321,16 +369,31 @@ export const evaluateWith = <C extends ClassifiedShape<K>, R extends RuleShape, 
   return { mode, actions: decisions }
 }
 
-/** The grant cap in force for an action: the built-in cap, tightened by the policy; `none` for a locked action. */
+/**
+ * The grant cap in force for an action (and optional width): the built-in cap
+ * (or per-width cap when no override tightens below the built-in cap), or the
+ * owner's policy override (within the hard ceiling); `none` for a locked action.
+ */
 export const grantCapForWith = <A extends string>(
   meta: (action: A) => ActionMeta,
   policy: { readonly grantCaps: ReadonlyArray<{ readonly action: A; readonly cap: GrantCap }> },
   action: A,
+  width?: string,
 ): GrantCap => {
   const builtIn = meta(action)
   if (builtIn.locked) return "none"
   const override = policy.grantCaps.find((o) => o.action === action)
-  return override === undefined ? builtIn.grantCap : tighterCap(builtIn.grantCap, override.cap)
+  const widthCap = width === undefined ? undefined : builtIn.widthCaps?.[width]
+  if (override === undefined) return widthCap ?? builtIn.grantCap
+  if (override.cap === "none" || builtIn.grantCap === "none") return "none"
+  // Tightening below built-in lowers every width; raising applies above built-in without shrinking a wider per-width cap.
+  if (widthCap !== undefined && widthCap !== "none" && !capWithin(override.cap, builtIn.grantCap)) {
+    return {
+      minutes: Math.max(override.cap.minutes, widthCap.minutes),
+      uses: Math.max(override.cap.uses, widthCap.uses),
+    }
+  }
+  return override.cap
 }
 
 /** The actions no policy can make anything but `deny`. */

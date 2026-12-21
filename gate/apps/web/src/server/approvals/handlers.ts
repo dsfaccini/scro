@@ -31,6 +31,7 @@ import { ApiError, respond } from "../http"
 import { PersonSettings } from "../person-settings"
 import { protectedRead, readAuthenticatedJson } from "../sessions"
 import { AgentBlocks } from "./agent-blocks"
+import { RememberedPicks } from "./remembered-picks"
 import { standingDeniesAgainst } from "./standing-denies"
 import { ApprovalIdRequest } from "../../lib/now-api"
 import { askAgain, denyApproval, endApproved, expireOverdue, findApprovalOn } from "./approvals"
@@ -244,6 +245,45 @@ const detailOf = <T extends GateTypes>(
               onNone: () => "you allowed it for now, with another request",
               onSome: (g) => `you allowed it for now: ${record.agentId} may ${gate.pages.grantReach(g.grant.scope)}`,
             })
+    const rawOptions = record.state._tag === "Pending" ? gate.pages.options(policy, record.intent) : null
+    // Attach remembered pick hint to option 2 without ever preselecting option 2 (approval-scopes Q3, Q4 = No).
+    const options = yield* Effect.gen(function* () {
+      if (rawOptions === null || rawOptions.forAWhile === null || gate.pages.rememberedKind === undefined) return rawOptions
+      const rp = yield* RememberedPicks
+      const active = yield* rp.activeForAgent(gate.module.id, record.agentId, now)
+      if (active.length === 0) return rawOptions
+      const byKind = new Map(active.map((row) => [row.kind, row]))
+      const candidates: Array<{ readonly key: string; readonly minutes: number; readonly kind: string; readonly signedAt: number }> = []
+      for (const choice of offer?.choices ?? []) {
+        const parsed = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))(choice.scope).pipe(Effect.option)
+        if (Option.isNone(parsed)) continue
+        const scopeWithLimit = { ...parsed.value, limit: { minutes: 1, uses: 1 } }
+        const decoded = yield* Schema.decodeUnknownEffect(gate.pages.grantScopeJson)(JSON.stringify(scopeWithLimit)).pipe(Effect.option)
+        if (Option.isNone(decoded)) continue
+        const kind = gate.pages.rememberedKind(decoded.value)
+        if (kind === null) continue
+        const hit = byKind.get(kind)
+        if (hit === undefined) continue
+        const rememberedScope = yield* Schema.decodeEffect(gate.pages.grantScopeJson)(hit.scope).pipe(Effect.option)
+        if (Option.isNone(rememberedScope)) continue
+        // Exclusions the person let through are never remembered: match the base width key only.
+        const baseKey = choice.width.endsWith("AndSensitive") ? choice.width.slice(0, -"AndSensitive".length) : choice.width
+        const offeredWidth = rawOptions.forAWhile.widths.find((w) => w.key === baseKey)
+        if (offeredWidth === undefined) continue
+        const maxMinutes = offeredWidth.cap?.minutes ?? offer?.cap.minutes ?? rememberedScope.value.limit.minutes
+        candidates.push({
+          key: baseKey,
+          minutes: Math.min(rememberedScope.value.limit.minutes, maxMinutes),
+          kind: hit.kind,
+          signedAt: hit.signed_at,
+        })
+      }
+      if (candidates.length === 0) return rawOptions
+      candidates.sort((a, b) => b.signedAt - a.signedAt)
+      const [newest] = candidates
+      if (newest === undefined) return rawOptions
+      return { ...rawOptions, forAWhile: { ...rawOptions.forAWhile, rememberedPick: newest } }
+    })
     return {
       id: record.id,
       gate: gate.module.id,
@@ -265,7 +305,7 @@ const detailOf = <T extends GateTypes>(
       grantCap: offer?.cap ?? null,
       grantWidths: offer?.choices.map((choice) => choice.width) ?? [],
       noGrant: gate.pages.noGrantReason(policy, record.intent),
-      options: record.state._tag === "Pending" ? gate.pages.options(policy, record.intent) : null,
+      options,
       grant:
         created === undefined
           ? null
@@ -356,13 +396,22 @@ export const chooseRoute = (request: Request) =>
           if (chosen !== null) {
             const prefixError = gate.pages.validChosenPrefix?.(record.intent, chosen.width, chosen.prefix)
             if (prefixError !== undefined) return yield* new ApiError({ status: 400, message: prefixError })
-            const offer = gate.pages.grantOffer(yield* gate.policy, record.intent, chosen)
+            const policy = yield* gate.policy
+            const offer = gate.pages.grantOffer(policy, record.intent, chosen)
+            const opts = gate.pages.options(policy, record.intent)
+            const baseWidth = chosen.width.endsWith("AndSensitive") ? chosen.width.slice(0, -"AndSensitive".length) : chosen.width
+            const widthCap = opts?.forAWhile?.widths.find((w) => w.key === chosen.width || w.key === baseWidth)?.cap ?? offer?.cap
             const audienceOk = chosen.audience !== "group" || offer?.group !== undefined
+            const usesOk =
+              chosen.uses === undefined ||
+              (widthCap !== undefined && chosen.uses >= 1 && chosen.uses <= widthCap.uses)
             const fits =
               offer !== null &&
+              widthCap !== undefined &&
               offer.choices.some((c) => c.width === chosen.width) &&
               chosen.minutes >= 1 &&
-              chosen.minutes <= offer.cap.minutes &&
+              chosen.minutes <= widthCap.minutes &&
+              usesOk &&
               audienceOk
             if (!fits) return yield* new ApiError({ status: 409, message: "The policy in force no longer offers this grant. Read the approval again." })
           }
@@ -389,7 +438,7 @@ export const stopAskingRoute = (request: Request) =>
         Effect.gen(function* () {
           if (record.state._tag !== "Pending") return yield* notPending
           const inForce = yield* (yield* gate.policies).current
-          const policy = gate.pages.stopAsking(inForce.policy, record.intent, body.reach)
+          const policy = gate.pages.stopAsking(inForce.policy, record.intent, body.reach, body.machine)
           if (policy === undefined) return yield* new ApiError({ status: 409, message: "This change no longer stops the asking. Read the approval again." })
           const highImpact = gate.policyPages.comparer().agentIssue(inForce.policy, policy)?._tag === "HighImpact"
           const review = policyReview(gate, inForce, policy, false)

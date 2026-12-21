@@ -809,7 +809,8 @@ export const handOff = async (fragment: string): Promise<void> => {
 export const unlockOnVault = (returnPath: string): Promise<void> => handOff(`unlock=${returnPath}`)
 
 /** Approve, once or with a grant, on the vault page. */
-export const approveOnVault = (approvalId: string): Promise<void> => handOff(`approval=${approvalId}`)
+export const approveOnVault = (approvalId: string, uses?: number): Promise<void> =>
+  handOff(uses === undefined ? `approval=${approvalId}` : `approval=${approvalId}&uses=${uses}`)
 
 /** Approve each of an approval group once, with one tap on the vault page (C487). */
 export const approveGroupOnVault = (approvalIds: ReadonlyArray<string>): Promise<void> => handOff(`approvals=${approvalIds.join(",")}`)

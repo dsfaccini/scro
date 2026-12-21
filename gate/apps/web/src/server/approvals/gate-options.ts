@@ -7,8 +7,8 @@
  * classified action, never from the agent's text. GitHub's are
  * `../github/approval-options.ts`.
  */
-import { type GrantOffer, revealInvisible } from "@scro/core"
-import type { ApprovalOptions, StopAskingReach } from "../../lib/approval-api"
+import { canScopeRuleToAgent, type GrantOffer, revealInvisible } from "@scro/core"
+import type { ApprovalOptions, StopAskingMachineOption, StopAskingReach } from "../../lib/approval-api"
 
 /**
  * 15 min, 1 h, 4 h, 8 h and 24 h, those under the cap, and the cap itself
@@ -45,6 +45,7 @@ export const gateApprovalOptions = (input: {
   readonly agentId: string
   readonly offer: GrantOffer | null
   readonly grantLabel?: string
+  readonly capReason?: string | undefined
   readonly width: (width: string) => { readonly chip: string; readonly reach: string } | undefined
   readonly preselected: string | undefined
   readonly drafts: ReadonlyArray<GateReachWords>
@@ -66,21 +67,54 @@ export const gateApprovalOptions = (input: {
           durations: durationsUnder(offer.cap.minutes),
           uses: offer.cap.uses,
           usesNoun: "uses",
+          ...(input.capReason === undefined ? {} : { capReason: input.capReason }),
           ...(offer.group === undefined ? {} : { group: offer.group }),
           preselected: widths.some((w) => w.key === input.preselected) && input.preselected !== undefined ? { key: input.preselected, minutes: offer.cap.minutes } : null,
         }
-  const reaches = input.drafts.map((draft) => ({
-    reach: draft.reach,
-    chip: draft.chip,
-    sentence: `Changes your policy: every agent, not only ${revealInvisible(input.agentId)}, may ${draft.may} until you change it back.${
-      draft.anyOf.length === 0 ? "" : ` It reaches any ${draft.anyOf.join(", any ")}: scro could not read ${draft.anyOf.length === 1 ? "it" : "them"}.`
-    }`,
-    highImpact: draft.highImpact,
-  }))
+  const shownAgent = revealInvisible(input.agentId)
+  const reaches = input.drafts.map((draft) => {
+    const anyText =
+      draft.anyOf.length === 0
+        ? ""
+        : ` It reaches any ${draft.anyOf.join(", any ")}: scro could not read ${draft.anyOf.length === 1 ? "it" : "them"}.`
+    const everySentence = `Changes your policy: every agent, not only ${shownAgent}, may ${draft.may} until you change it back.${anyText}`
+    const machines: ReadonlyArray<StopAskingMachineOption> = [
+      ...(canScopeRuleToAgent(input.agentId)
+        ? [
+            {
+              reach: "thisMachine" as const,
+              chip: `Only ${shownAgent}`,
+              sentence: `Changes your policy: only ${shownAgent} may ${draft.may} until you change it back.${anyText}`,
+            },
+          ]
+        : []),
+      {
+        reach: "everyMachine" as const,
+        chip: "Every machine",
+        sentence: everySentence,
+      },
+    ]
+    return {
+      reach: draft.reach,
+      chip: draft.chip,
+      sentence: everySentence,
+      highImpact: draft.highImpact,
+      machines,
+    }
+  })
   if (forAWhile === null && reaches.length === 0) return null
   return {
     once: "This request only",
     forAWhile,
-    stopAsking: reaches.length === 0 ? null : { label: "Requests like this, from now on", reaches },
+    stopAsking:
+      reaches.length === 0
+        ? null
+        : {
+            label: "Requests like this, from now on",
+            summary: canScopeRuleToAgent(input.agentId)
+              ? `Only ${shownAgent} or every machine, until you change it back.`
+              : `Every machine, until you change it back.`,
+            reaches,
+          },
   }
 }

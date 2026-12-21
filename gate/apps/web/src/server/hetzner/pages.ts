@@ -4,6 +4,7 @@
  */
 import { approvalSchemas, type GrantError, intentRequestBodyHmac } from "@scro/core"
 import {
+  hetznerActions,
   applyHetznerEdits,
   checkedHetznerGrant,
   hetznerAgentProposalIssue,
@@ -122,6 +123,7 @@ const widthWords = (
     return {
       chip: `Prefix (${scope.prefix}*)`,
       reach: grantReach(scope),
+      cap: widthCap,
       durations: durationsUnder(widthCap.minutes),
       uses: widthCap.uses,
       tone: "warning" as const,
@@ -134,6 +136,7 @@ const widthWords = (
   return {
     chip,
     reach: grantReach(scope),
+    cap: widthCap,
     durations: durationsUnder(widthCap.minutes),
     uses: widthCap.uses,
   }
@@ -148,6 +151,7 @@ const hetznerOptions = (policy: HetznerPolicy, intent: HetznerIntent) => {
   const base = gateApprovalOptions({
     agentId: intent.agentId,
     offer,
+    capReason: hetznerActions[action.action].capReason,
     ...(action.action === "server.create" ? { grantLabel: "Create servers" } : {}),
     width: (width) => widthWords(policy, intent.agentId, action, width, bodyHmac, bodyNoNameHmac),
     preselected: undefined,
@@ -165,6 +169,7 @@ const hetznerOptions = (policy: HetznerPolicy, intent: HetznerIntent) => {
     if (extra === undefined) return w
     return {
       ...w,
+      cap: extra.cap,
       durations: extra.durations,
       uses: extra.uses,
       ...(extra.tone === undefined ? {} : { tone: extra.tone }),
@@ -239,7 +244,7 @@ export const hetznerApprovalPages: ApprovalPages<HetznerGateTypes, GateServices>
   policyEnds: hetznerPolicyEnds,
   notCoveredBy: () => null,
   options: hetznerOptions,
-  stopAsking: (policy, intent, reach) => hetznerStopAskingDrafts(policy, intent).find((d) => d.reach === reach)?.policy,
+  stopAsking: (policy, intent, reach, machine) => hetznerStopAskingDrafts(policy, intent, machine).find((d) => d.reach === reach)?.policy,
 }
 
 export const hetznerPolicyPages: PolicyPages<HetznerGateTypes> = {

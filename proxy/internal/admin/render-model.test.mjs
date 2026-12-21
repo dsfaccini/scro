@@ -81,6 +81,10 @@ test("the grant limit stays within the cap", () => {
 
 test("hand-offs", () => {
   assert.deepEqual(rm.parseHandoff("#approval=apr_AbCdEfGhIjKlMnOp"), { kind: "approval", ceremony: "approval", begin: "approval.begin", finish: "approval.finish", body: { approval_id: "apr_AbCdEfGhIjKlMnOp" } });
+  assert.deepEqual(rm.parseHandoff("#approval=apr_AbCdEfGhIjKlMnOp&uses=5"), { kind: "approval", ceremony: "approval", begin: "approval.begin", finish: "approval.finish", body: { approval_id: "apr_AbCdEfGhIjKlMnOp" }, uses: 5 });
+  for (const bad of ["#approval=apr_AbCdEfGhIjKlMnOp&uses=0", "#approval=apr_AbCdEfGhIjKlMnOp&uses=-1", "#approval=apr_AbCdEfGhIjKlMnOp&uses=abc"]) {
+    assert.equal(rm.parseHandoff(bad).invalid, true, bad);
+  }
   assert.deepEqual(rm.parseHandoff("#policy=m6KpsLe-xczT2uHo7_b9BA").body, { draft_id: "m6KpsLe-xczT2uHo7_b9BA" });
   assert.deepEqual(rm.parseHandoff("#unfreeze=octo/hello/12/1793533320000").body, { pr_repo: "octo/hello", pr: 12, frozen_at: 1793533320000 });
   assert.deepEqual(rm.parseHandoff("#signin=XWRrcnmAh46VnKOqsbi_xg").body, { nonce: "XWRrcnmAh46VnKOqsbi_xg" });

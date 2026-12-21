@@ -12,7 +12,14 @@
  */
 import { Schema } from "effect"
 import { revealInvisible } from "../intent-schema"
-import { letsThroughWith, policyEndsWith, type RuleDraft, type RuleDraftCandidate, ruleDraftsWith } from "../stop-asking"
+import {
+  letsThroughWith,
+  policyEndsWith,
+  type RuleDraft,
+  type RuleDraftCandidate,
+  ruleDraftsWith,
+  type StopAskingMachineReach,
+} from "../stop-asking"
 import { awsConditionKeys } from "./actions"
 import { type AwsGrant, coveringAwsGrants } from "./grant"
 import { type AwsIntent, awsIntentCallAction } from "./intent"
@@ -29,7 +36,11 @@ const isPolicy = Schema.is(AwsPolicy)
 const s3Arn = "arn:aws:s3:::"
 
 /** The "from now on" drafts for the intent's one asked action, the resource first, then the account. */
-export const awsStopAskingDrafts = (policy: AwsPolicy, intent: AwsIntent): ReadonlyArray<AwsStopAskingDraft> => {
+export const awsStopAskingDrafts = (
+  policy: AwsPolicy,
+  intent: AwsIntent,
+  machine?: StopAskingMachineReach,
+): ReadonlyArray<AwsStopAskingDraft> => {
   const action = awsAskedAction(intent)
   if (action === undefined) return []
   const facts = ruleFacts(action)
@@ -63,7 +74,7 @@ export const awsStopAskingDrafts = (policy: AwsPolicy, intent: AwsIntent): Reado
         ]),
     { reach: "account", rule: { action: pattern, account, mode: "allow" }, anyOf: [] },
   ]
-  return ruleDraftsWith(awsPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy })
+  return ruleDraftsWith(awsPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy, machine })
 }
 
 const whenParts = (rule: AwsRule): ReadonlyArray<string> =>

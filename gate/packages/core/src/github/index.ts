@@ -214,6 +214,7 @@ export {
   grantExclusions,
   grantExpiresAt,
   grantLoophole,
+  grantOverlaps,
   GrantScope,
   grantScopeFor,
   grantScopeOf,

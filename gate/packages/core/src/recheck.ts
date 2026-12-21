@@ -33,11 +33,17 @@ export interface RecheckRules<K extends string, S extends SignedShape<K>> {
   readonly cannotRecheck: (described: string, keys: ReadonlyArray<K>) => string
   /** The action as a standing deny compares it: targets a rewording changes left out. */
   readonly standingDenyForm: (action: S) => S
+  /** Targets that are context for this action only (never re-checked or matched by standing denies). */
+  readonly isContextTarget?: (action: S, key: K) => boolean
 }
+
+const isCheckedTarget = <K extends string, S extends SignedShape<K>>(rules: RecheckRules<K, S>, action: S, key: K): boolean =>
+  rules.isContextTarget === undefined || !rules.isContextTarget(action, key)
 
 const comparable = <K extends string, S extends SignedShape<K>>(rules: RecheckRules<K, S>, action: S): string => {
   const targets: Record<string, string | number | boolean> = {}
   for (const key of rules.recheckedTargets) {
+    if (!isCheckedTarget(rules, action, key)) continue
     const value = action.targets[key]
     if (value !== undefined) targets[key] = value
   }
@@ -74,6 +80,7 @@ export const recheckDifferenceWith = <K extends string, S extends SignedShape<K>
       const a = after[i]
       if (a === undefined || a.key === b.key) continue
       for (const key of rules.recheckedTargets) {
+        if (!isCheckedTarget(rules, b.action, key)) continue
         const was = b.action.targets[key]
         const now = a.action.targets[key]
         if (was === now) continue
