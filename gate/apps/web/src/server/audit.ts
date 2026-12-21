@@ -63,6 +63,16 @@ export type AuditKind =
   | "audit_export.deny"
   | "audit_export.withdraw"
   | "audit_export.collect"
+  | "bundle.propose"
+  | "bundle.proposal_withdraw"
+  | "bundle.proposal_reject"
+  | "bundle.template_sign"
+  | "bundle.template_remove"
+  | "bundle.request"
+  | "bundle.activation_withdraw"
+  | "bundle.activation_deny"
+  | "bundle.activate"
+  | "bundle.revoke"
 
 export interface AuditEntry {
   readonly kind: AuditKind

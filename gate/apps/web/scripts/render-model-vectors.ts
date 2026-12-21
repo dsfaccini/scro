@@ -12,7 +12,13 @@
 // Imported, it writes nothing and exports the text it would write.
 import { createHash, createHmac } from "node:crypto"
 import { writeFileSync } from "node:fs"
-import { AuthorizeRequest, evaluateWith, groupOf } from "@scro/core"
+import {
+  AuthorizeRequest,
+  bundleActivateView,
+  bundleTemplateView,
+  evaluateWith,
+  groupOf,
+} from "@scro/core"
 import {
   type AwsIntent,
   type AwsPolicy,
@@ -95,7 +101,16 @@ const utf8Length = (text: string): number => new TextEncoder().encode(text).leng
 
 const bounds = {
   model: 262_144,
-  change: { approval: 196_608, "policy.version": 65_536, "branch.unfreeze": 4096, "ui.session": 4096, "notice.recover": 4096, "audit.export": 8192 },
+  change: {
+    approval: 196_608,
+    "policy.version": 65_536,
+    "branch.unfreeze": 4096,
+    "ui.session": 4096,
+    "notice.recover": 4096,
+    "audit.export": 8192,
+    "bundle.template": 65_536,
+    "bundle.activate": 65_536,
+  },
   grantScope: 4096,
   baseChange: 65_536,
   assertion: 16_384,
@@ -113,9 +128,23 @@ const bounds = {
   choiceItems: 64,
 } as const
 
-const ceremonies = ["approval", "policy.version", "branch.unfreeze", "ui.session", "notice.recover", "audit.export"] as const
+const ceremonies = [
+  "approval",
+  "policy.version",
+  "branch.unfreeze",
+  "ui.session",
+  "notice.recover",
+  "audit.export",
+  "bundle.template",
+  "bundle.activate",
+] as const
 const auditExportKinds = new Set(["decisions", "approvals", "grants", "blocks", "policy"])
 const auditExportIdRe = /^exp_[A-Za-z0-9_-]{22}$/
+const bundleNameRe = /^[a-z0-9][a-z0-9_-]{0,47}$/
+const bundleProposalIdRe = /^bdp_[A-Za-z0-9_-]{22}$/
+const bundleActivationIdRe = /^bda_[A-Za-z0-9_-]{22}$/
+const bundleAgentIdRe = /^[a-z0-9][a-z0-9._-]{0,63}$/
+const gateIdRe = /^[a-z][a-z0-9]{0,31}$/
 type Ceremony = (typeof ceremonies)[number]
 const styles = ["plain", "code", "agent", "time", "document"] as const
 const tones = ["info", "warning", "danger"] as const
@@ -342,9 +371,17 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
     "ui.session": [],
     "notice.recover": [],
     "audit.export": [],
+    "bundle.template": ["summary", "base"],
+    "bundle.activate": ["high_impact"],
   }
   const m = obj(raw, "", ["v", "gate", "ceremony", "signed", "view", "context", ...extra[ceremony]])
-  if (ceremony === "ui.session" || ceremony === "notice.recover" || ceremony === "audit.export") {
+  if (
+    ceremony === "ui.session" ||
+    ceremony === "notice.recover" ||
+    ceremony === "audit.export" ||
+    ceremony === "bundle.template" ||
+    ceremony === "bundle.activate"
+  ) {
     if (m.gate !== null) fail("shape", `/gate is not null for ${ceremony}`)
   } else if (!/^[a-z][a-z0-9]{0,31}$/.test(str(m.gate, "/gate"))) fail("shape", "/gate is not a gate id")
   const signed = obj(m.signed, "/signed", ["change", "nonce"])
@@ -472,6 +509,124 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
       if (typeof resolve(change, "/includeDenyReasons") !== "boolean") fail("binding", "audit.export includeDenyReasons must be boolean")
       const snap = resolve(change, "/snapshotAuditId")
       if (typeof snap !== "number" || !Number.isSafeInteger(snap) || snap < 0) fail("binding", "audit.export snapshotAuditId invalid")
+    }
+    if (ceremony === "bundle.template") {
+      if (!bundleNameRe.test(str(resolve(change, "/name"), "/name"))) fail("binding", "bundle.template name invalid")
+      const ver = resolve(change, "/version")
+      if (typeof ver !== "number" || !Number.isSafeInteger(ver) || ver < 1) fail("binding", "bundle.template version invalid")
+      if (!bundleProposalIdRe.test(str(resolve(change, "/proposalId"), "/proposalId"))) fail("binding", "bundle.template proposalId invalid")
+      const desc = resolve(change, "/description")
+      if (desc !== null && (typeof desc !== "string" || desc.length === 0 || desc.length > 200 || reservedTitles.includes(desc.trim().toLowerCase()))) {
+        fail("binding", "bundle.template description invalid")
+      }
+      const agents = resolve(change, "/allowedAgents")
+      if (agents === undefined || !isArray(agents) || agents.length === 0 || agents.length > 32) {
+        return fail("binding", "bundle.template allowedAgents invalid")
+      }
+      for (let i = 0; i < agents.length; i++) {
+        const a = agents[i]
+        if (typeof a !== "string" || !bundleAgentIdRe.test(a) || a === "all" || a === "any") {
+          return fail("binding", "bundle.template allowedAgents entry invalid")
+        }
+        const prev = agents[i - 1]
+        if (i > 0 && typeof prev === "string" && a <= prev) {
+          fail("binding", "bundle.template allowedAgents must be sorted and unique")
+        }
+      }
+      const members = resolve(change, "/members")
+      if (members === undefined || !isArray(members) || members.length === 0 || members.length > 12) {
+        return fail("binding", "bundle.template members invalid")
+      }
+      let anyHi = false
+      for (let i = 0; i < members.length; i++) {
+        const mem = members[i]
+        if (mem === undefined || !isObject(mem)) return fail("binding", `bundle.template member ${i} must be an object`)
+        if (mem.memberKey !== `m${i}`) fail("binding", `bundle.template member ${i} memberKey invalid`)
+        if (typeof mem.gate !== "string" || !gateIdRe.test(mem.gate)) fail("binding", `bundle.template member ${i} gate invalid`)
+        if (typeof mem.action !== "string" || mem.action.length === 0) fail("binding", `bundle.template member ${i} action invalid`)
+        if (mem.scope === undefined || !isObject(mem.scope)) fail("binding", `bundle.template member ${i} scope must be an object`)
+        const dl = obj(mem.defaultLimit, `/members/${i}/defaultLimit`, ["minutes", "uses"])
+        const ml = obj(mem.maxLimit, `/members/${i}/maxLimit`, ["minutes", "uses"])
+        if (int(dl.minutes, `/members/${i}/defaultLimit/minutes`, 1) > int(ml.minutes, `/members/${i}/maxLimit/minutes`, 1)) {
+          fail("binding", `bundle.template member ${i} defaultLimit.minutes exceeds maxLimit.minutes`)
+        }
+        if (int(dl.uses, `/members/${i}/defaultLimit/uses`, 1) > int(ml.uses, `/members/${i}/maxLimit/uses`, 1)) {
+          fail("binding", `bundle.template member ${i} defaultLimit.uses exceeds maxLimit.uses`)
+        }
+        if (typeof mem.highImpact !== "boolean") fail("binding", `bundle.template member ${i} highImpact must be boolean`)
+        if (mem.highImpact) anyHi = true
+      }
+      if (resolve(change, "/highImpact") !== anyHi) fail("binding", "bundle.template highImpact mismatch")
+      const s = obj(m.summary, "/summary", ["loosens", "high_impact", "added_count", "removed_count", "changed_count"])
+      bool(s.loosens, "/summary/loosens")
+      bool(s.high_impact, "/summary/high_impact")
+      int(s.added_count, "/summary/added_count", 0)
+      int(s.removed_count, "/summary/removed_count", 0)
+      int(s.changed_count, "/summary/changed_count", 0)
+      if (s.high_impact !== anyHi) fail("binding", "bundle.template summary.high_impact mismatch")
+    }
+    if (ceremony === "bundle.activate") {
+      if (resolve(change, "/version") !== 1) fail("binding", "bundle.activate version must be 1")
+      if (!bundleActivationIdRe.test(str(resolve(change, "/activationId"), "/activationId"))) fail("binding", "bundle.activate activationId invalid")
+      if (!bundleNameRe.test(str(resolve(change, "/templateName"), "/templateName"))) fail("binding", "bundle.activate templateName invalid")
+      const tver = resolve(change, "/templateVersion")
+      if (typeof tver !== "number" || !Number.isSafeInteger(tver) || tver < 1) fail("binding", "bundle.activate templateVersion invalid")
+      if (!/^[0-9a-f]{64}$/.test(str(resolve(change, "/templateDigest"), "/templateDigest"))) fail("binding", "bundle.activate templateDigest invalid")
+      if (!bundleAgentIdRe.test(str(resolve(change, "/agentId"), "/agentId"))) fail("binding", "bundle.activate agentId invalid")
+      const gid = resolve(change, "/groupId")
+      if (gid !== null && (typeof gid !== "string" || gid.length === 0 || gid.length > bounds.label)) fail("binding", "bundle.activate groupId invalid")
+      const desc = resolve(change, "/description")
+      if (desc !== null && (typeof desc !== "string" || desc.length === 0 || desc.length > 200 || reservedTitles.includes(desc.trim().toLowerCase()))) {
+        fail("binding", "bundle.activate description invalid")
+      }
+      const members = resolve(change, "/members")
+      if (members === undefined || !isArray(members) || members.length === 0 || members.length > 12) {
+        return fail("binding", "bundle.activate members invalid")
+      }
+      let anyHi = false
+      for (let i = 0; i < members.length; i++) {
+        const mem = members[i]
+        if (mem === undefined || !isObject(mem)) return fail("binding", `bundle.activate member ${i} must be an object`)
+        if (mem.memberKey !== `m${i}`) fail("binding", `bundle.activate member ${i} memberKey invalid`)
+        if (typeof mem.gate !== "string" || !gateIdRe.test(mem.gate)) fail("binding", `bundle.activate member ${i} gate invalid`)
+        if (typeof mem.action !== "string" || mem.action.length === 0) fail("binding", `bundle.activate member ${i} action invalid`)
+        if (mem.disposition !== "mint" && mem.disposition !== "already_allowed") fail("binding", `bundle.activate member ${i} disposition invalid`)
+        if (mem.disposition === "mint" && (mem.scope === undefined || !isObject(mem.scope))) {
+          fail("binding", `bundle.activate member ${i} scope must be an object`)
+        }
+        if (mem.disposition === "already_allowed" && mem.scope !== null) {
+          fail("binding", `bundle.activate member ${i} scope must be null when already_allowed`)
+        }
+        const lim = obj(mem.limit, `/members/${i}/limit`, ["minutes", "uses"])
+        int(lim.minutes, `/members/${i}/limit/minutes`, 1)
+        int(lim.uses, `/members/${i}/limit/uses`, 1)
+        if (typeof mem.highImpact !== "boolean") fail("binding", `bundle.activate member ${i} highImpact must be boolean`)
+        if (mem.highImpact) anyHi = true
+      }
+      if (resolve(change, "/highImpact") !== anyHi || m.high_impact !== anyHi) {
+        fail("binding", "bundle.activate highImpact mismatch")
+      }
+    }
+  }
+
+  if (ceremony === "bundle.template") {
+    const signedBase = resolve(change, "/baseVersion")
+    const ver = resolve(change, "/version")
+    if (m.base === null) {
+      if (signedBase !== null || ver !== 1) fail("binding", "bundle.template baseVersion mismatch")
+    } else {
+      const b = obj(m.base, "/base", ["version", "change", "assertion"])
+      const version = int(b.version, "/base/version", 1)
+      if (signedBase !== version || ver !== version + 1) fail("binding", "bundle.template baseVersion mismatch")
+      const baseChange = signedDoc(str(b.change, "/base/change"), "/base/change", bounds.baseChange)
+      if (resolve(baseChange, "/kind") !== "bundle.template") fail("binding", "/base/change is not a bundle.template change")
+      if (resolve(baseChange, "/name") !== resolve(change, "/name") || resolve(baseChange, "/version") !== version) {
+        fail("binding", "/base/change does not match bundle name or base version")
+      }
+      if (b.assertion !== null) {
+        if (b.assertion === undefined || !isObject(b.assertion)) fail("shape", "/base/assertion is not an object or null")
+        if (utf8Length(JSON.stringify(b.assertion)) > bounds.assertion) fail("bound", "/base/assertion is over 16 KiB")
+      }
     }
   }
 
@@ -973,6 +1128,144 @@ const auditExportModel = {
   ],
 }
 
+const bundleProposalId = `bdp_${"B".repeat(22)}`
+const bundleActivationId = `bda_${"A".repeat(22)}`
+const bundleTemplateV1Nonce = nonceOf(16, 41)
+const bundleTemplateV1Members = [
+  {
+    memberKey: "m0",
+    gate: "github",
+    action: "review.approve",
+    scope: { action: "review.approve", repo: "octo/hello", targets: { repo: "octo/hello", forced: false, sensitive: false } },
+    defaultLimit: { minutes: 60, uses: 10 },
+    maxLimit: { minutes: 120, uses: 20 },
+    highImpact: false,
+  },
+  {
+    memberKey: "m1",
+    gate: "github",
+    action: "pr.merge",
+    scope: { action: "pr.merge", repo: "octo/hello", targets: { base: "main", fork: false, sensitive: false } },
+    defaultLimit: { minutes: 60, uses: 5 },
+    maxLimit: { minutes: 120, uses: 10 },
+    highImpact: true,
+    loophole: { risk: "Allows merging PRs targeting main.", narrower: "Approve each merge once instead." },
+  },
+] as const
+const bundleTemplateV1Change = canonical({
+  kind: "bundle.template",
+  name: "release-prep",
+  version: 1,
+  baseVersion: null,
+  proposalId: bundleProposalId,
+  description: "Review and merge release PRs",
+  allowedAgents: ["laptop-claude"],
+  members: bundleTemplateV1Members,
+  highImpact: true,
+  nonce: bundleTemplateV1Nonce,
+})
+const bundleTemplateV1Digest = createHash("sha256").update(bundleTemplateV1Change).digest("hex")
+const bundleTemplateV1Model: Model = {
+  v: 1,
+  gate: null,
+  ceremony: "bundle.template",
+  signed: { change: bundleTemplateV1Change, nonce: bundleTemplateV1Nonce },
+  view: bundleTemplateView({ members: bundleTemplateV1Members }),
+  context: [
+    { label: "New template", text: "Signs 2 member action(s) for laptop-claude.", tone: "info" },
+    { label: "High impact", text: "Contains high-impact actions. Confirm before signing.", tone: "danger" },
+  ],
+  summary: { loosens: true, high_impact: true, added_count: 2, removed_count: 0, changed_count: 0 },
+  base: null,
+}
+
+const bundleTemplateV2Nonce = nonceOf(16, 42)
+const bundleTemplateV2Members = [
+  bundleTemplateV1Members[0],
+  {
+    ...bundleTemplateV1Members[1],
+    maxLimit: { minutes: 180, uses: 15 },
+  },
+] as const
+const bundleTemplateV2Change = canonical({
+  kind: "bundle.template",
+  name: "release-prep",
+  version: 2,
+  baseVersion: 1,
+  proposalId: `bdp_${"C".repeat(22)}`,
+  description: "Review and merge release PRs",
+  allowedAgents: ["laptop-claude"],
+  members: bundleTemplateV2Members,
+  highImpact: true,
+  nonce: bundleTemplateV2Nonce,
+})
+const bundleTemplateV2Model: Model = {
+  v: 1,
+  gate: null,
+  ceremony: "bundle.template",
+  signed: { change: bundleTemplateV2Change, nonce: bundleTemplateV2Nonce },
+  view: bundleTemplateView({ members: bundleTemplateV2Members }),
+  context: [
+    { label: "Updates template", text: "v1 → v2: 0 added, 0 removed, 1 changed.", tone: "warning" },
+    { label: "High impact", text: "Contains high-impact actions. Confirm before signing.", tone: "danger" },
+  ],
+  summary: { loosens: true, high_impact: true, added_count: 0, removed_count: 0, changed_count: 1 },
+  base: { version: 1, change: bundleTemplateV1Change, assertion: fakeAssertion },
+}
+
+const bundleActivateNonce = nonceOf(16, 43)
+const bundleActivateMembers = [
+  {
+    memberKey: "m0",
+    gate: "github",
+    action: "review.approve",
+    disposition: "already_allowed" as const,
+    scope: null,
+    limit: { minutes: 60, uses: 10 },
+    highImpact: false,
+  },
+  {
+    memberKey: "m1",
+    gate: "github",
+    action: "pr.merge",
+    disposition: "mint" as const,
+    scope: {
+      action: "pr.merge",
+      agentId: "laptop-claude",
+      groupId: "fw:AAECAwQFBgc:g_sess01",
+      limit: { minutes: 60, uses: 5 },
+      repo: "octo/hello",
+      targets: { base: "main", fork: false, sensitive: false },
+    },
+    limit: { minutes: 60, uses: 5 },
+    highImpact: true,
+    loophole: { risk: "Allows merging PRs targeting main.", narrower: "Approve each merge once instead." },
+  },
+] as const
+const bundleActivateChange = canonical({
+  kind: "bundle.activate",
+  version: 1,
+  activationId: bundleActivationId,
+  templateName: "release-prep",
+  templateVersion: 1,
+  templateDigest: bundleTemplateV1Digest,
+  agentId: "laptop-claude",
+  groupId: "fw:AAECAwQFBgc:g_sess01",
+  description: "Review and merge release PRs",
+  members: bundleActivateMembers,
+  highImpact: true,
+  nonce: bundleActivateNonce,
+})
+const bundleActivateModel: Model = {
+  v: 1,
+  gate: null,
+  ceremony: "bundle.activate",
+  signed: { change: bundleActivateChange, nonce: bundleActivateNonce },
+  view: bundleActivateView({ groupId: "fw:AAECAwQFBgc:g_sess01", members: bundleActivateMembers }),
+  context: [],
+  high_impact: true,
+}
+
 const proposalId = "Qm9yZ2V0LW1lLW5vdC1wcm9w"
 const policyFirst = policyModel({ base: null, inForce: policy0, next: policy0, nonce: nonceOf(16, 3), baseAssertion: null })
 const policyResign = policyModel({ base: 3, inForce: policyN(3), next: policyN(3), nonce: nonceOf(16, 4), baseAssertion: null })
@@ -1164,6 +1457,9 @@ const cases = [
   await valid("signin", "A UI sign-in: the signed change names the UI origin the session is set on, which the page checks against its own.", signinModel),
   await valid("notice-recover", "Signed iOS notice signing-key recovery: replaces the gate namespace signing key (gate: null) with the proposed P-384 successor.", noticeRecoverModel),
   await valid("audit-export", "Passkey-approved one-off frozen-snapshot audit export (gate: null) with closed kinds allowlist and opt-in deny notes.", auditExportModel),
+  await valid("bundle-template-v1", "New signed grant bundle template (gate: null) with high-impact member and loophole warning.", bundleTemplateV1Model),
+  await valid("bundle-template-v2", "Updated grant bundle template (v1 → v2) over a verifiable base assertion.", bundleTemplateV2Model),
+  await valid("bundle-activate", "Group-scoped grant bundle activation with one already_allowed member and one high-impact mint member.", bundleActivateModel),
   await valid("markup-is-text", "Markup in labels, titles and context is valid and renders as literal text.", markupModel),
   await valid("aws-approval-policy-document", "An AWS bucket policy shared with another account: the policy as a document, its findings, and the loophole warning they trigger, signed; each finding also a danger context line. No grant.", awsPolicyModel),
   await valid("aws-approval-media", "An AWS upload shows its request metadata and the warning about the omitted body.", awsMediaModel),
@@ -1236,6 +1532,53 @@ const cases = [
     return withSigned(signinModel, Effect.runSync(canonicalChange({ kind: "ui.session", nonce: n })), n)
   })()),
   invalid("signin-gate", "shape", "A ui.session model that names a gate; the core owns sign-in.", { ...signinModel, gate: "github" }),
+  invalid("bundle-template-wildcard-agent", "binding", "A bundle.template change whose allowedAgents uses forbidden wildcard 'all'.", (() => {
+    const n = nonceOf(16, 44)
+    return withSigned(
+      bundleTemplateV1Model,
+      canonical({
+        kind: "bundle.template",
+        name: "release-prep",
+        version: 1,
+        baseVersion: null,
+        proposalId: bundleProposalId,
+        description: null,
+        allowedAgents: ["all"],
+        members: bundleTemplateV1Members,
+        highImpact: true,
+        nonce: n,
+      }),
+      n,
+    )
+  })()),
+  invalid("bundle-template-high-impact-mismatch", "binding", "A bundle.template model whose summary.high_impact disagrees with its members.", {
+    ...bundleTemplateV1Model,
+    summary: { loosens: true, high_impact: false, added_count: 2, removed_count: 0, changed_count: 0 },
+  }),
+  invalid("bundle-activate-non-null-already-allowed", "binding", "A bundle.activate member marked already_allowed with a non-null scope.", (() => {
+    const n = nonceOf(16, 45)
+    return withSigned(
+      bundleActivateModel,
+      canonical({
+        kind: "bundle.activate",
+        version: 1,
+        activationId: bundleActivationId,
+        templateName: "release-prep",
+        templateVersion: 1,
+        templateDigest: bundleTemplateV1Digest,
+        agentId: "laptop-claude",
+        groupId: "fw:AAECAwQFBgc:g_sess01",
+        description: "Review and merge release PRs",
+        members: [
+          { ...bundleActivateMembers[0], scope: { action: "review.approve" } },
+          bundleActivateMembers[1],
+        ],
+        highImpact: true,
+        nonce: n,
+      }),
+      n,
+    )
+  })()),
   oversize("oversize", "Every field is in bounds, but the whole model, expanded by pad, is over 256 KiB.", unfreezeModel, oversizePad),
 ]
 

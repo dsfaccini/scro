@@ -1,0 +1,396 @@
+/**
+ * Agent API handlers for grant bundles (`docs/design/grant-bundles.md` §10.1):
+ *
+ * - `POST /v1/agent/bundles/proposals` — propose a new/updated template
+ * - `GET /v1/agent/bundles/proposals/{id}[?wait=N]` — read/wait own proposal
+ * - `POST /v1/agent/bundles/proposals/{id}/withdraw` — withdraw own proposal
+ * - `GET /v1/agent/bundles` — list templates visible to caller + own proposals/activations
+ * - `GET /v1/agent/bundles/{nameOrId}` — show template, own proposal, or own activation
+ * - `POST /v1/agent/bundles/{name}/requests` — request 1-tap activation
+ * - `GET /v1/agent/bundles/activations/{id}[?wait=N]` — read/wait own activation
+ * - `POST /v1/agent/bundles/activations/{id}/withdraw` — withdraw own pending activation
+ * - `POST /v1/agent/bundles/activations/{id}/revoke` — self-revoke own active bundle
+ */
+import {
+  type BundleFloorViolation,
+  type BundleTemplateMember,
+  bundleActivationIdPattern,
+  bundleNamePattern,
+  bundleProposalIdPattern,
+  CreateBundleProposalRequest,
+  RequestBundleActivationBody,
+  canonicalizeBundleMembers,
+  groupOf,
+  maxPendingBundleActivationsPerAgent,
+  maxPendingBundleProposalsPerAgent,
+  normalizeAllowedAgents,
+} from "@scro/core"
+import { Clock, Effect, Option, Result } from "effect"
+import { checkTemplateChangeSize, revalidateActivationMember, validateTemplateMember } from "../bundles/floor"
+import {
+  type BundleActivationRecord,
+  type BundleProposalRecord,
+  type BundleTemplateRecord,
+  GrantBundles,
+} from "../bundles/store"
+import { WebConfig } from "../config"
+import { Gates } from "../gate-registry"
+import { ApiError } from "../http"
+import { readEffectivePolicy } from "../vault/approval"
+import { agentJson, readBody } from "./handlers"
+import type { AgentCall } from "./signature"
+
+const floorResponse = (status: number, message: string, violations: ReadonlyArray<BundleFloorViolation>) =>
+  Response.json({ error: message, violations }, { status })
+
+const sameOwner = (
+  call: Pick<AgentCall, "agentId" | "instanceId">,
+  rec: { readonly agentId: string; readonly instanceId: string | null },
+) => rec.agentId === call.agentId.toLowerCase() && rec.instanceId === (call.instanceId ?? null)
+
+const templateView = (t: BundleTemplateRecord) => ({
+  name: t.name,
+  version: t.version,
+  baseVersion: t.baseVersion,
+  templateDigest: t.templateDigest,
+  description: t.description,
+  allowedAgents: t.allowedAgents,
+  highImpact: t.highImpact,
+  status: t.status,
+  members: t.members,
+  createdAt: t.createdAt,
+})
+
+const proposalView = (p: BundleProposalRecord, origin: string) => ({
+  id: p.id,
+  name: p.name,
+  baseVersion: p.baseVersion,
+  description: p.description,
+  allowedAgents: p.allowedAgents,
+  highImpact: p.highImpact,
+  status: p.status,
+  members: p.members,
+  createdAt: p.createdAt,
+  deadline: p.deadline,
+  decidedAt: p.decidedAt,
+  resultVersion: p.resultVersion,
+  resultDigest: p.resultDigest,
+  url: `${origin}/approvals`,
+})
+
+const activationView = (a: BundleActivationRecord, origin: string) => ({
+  id: a.id,
+  templateName: a.templateName,
+  templateVersion: a.templateVersion,
+  templateDigest: a.templateDigest,
+  agentId: a.agentId,
+  groupId: a.groupId,
+  highImpact: a.highImpact,
+  status: a.status,
+  members: a.members,
+  createdAt: a.createdAt,
+  deadline: a.deadline,
+  decidedAt: a.decidedAt,
+  endedAt: a.endedAt,
+  endReason: a.endReason,
+  url: `${origin}/approvals`,
+})
+
+/** `POST /v1/agent/bundles/proposals`. */
+export const createBundleProposal = (call: AgentCall) =>
+  Effect.gen(function* () {
+    const body = yield* readBody(CreateBundleProposalRequest, call)
+    const bundles = yield* GrantBundles
+    yield* bundles.expireOverdue
+    const pendingCount = yield* bundles.countPendingProposals(call.agentId)
+    if (pendingCount >= maxPendingBundleProposalsPerAgent) {
+      return yield* new ApiError({
+        status: 429,
+        message: `This machine already has ${maxPendingBundleProposalsPerAgent} pending bundle proposals.`,
+      })
+    }
+    const existing = yield* bundles.findActiveTemplate(body.name)
+    const currentVersion = Option.isSome(existing) ? existing.value.version : null
+    const baseVersion = body.baseVersion ?? null
+    if (currentVersion !== baseVersion) {
+      return yield* new ApiError({
+        status: 409,
+        message:
+          currentVersion === null
+            ? `Bundle template ${body.name} does not exist; omit baseVersion to create v1.`
+            : `Bundle template ${body.name} already exists at v${currentVersion}; pass --replace (baseVersion=${currentVersion}) to propose an update.`,
+      })
+    }
+    const allowedRaw = body.allowedAgents ?? [call.agentId]
+    const normalizedAgents = normalizeAllowedAgents(allowedRaw)
+    if (Result.isFailure(normalizedAgents)) {
+      return yield* new ApiError({ status: 400, message: normalizedAgents.failure })
+    }
+    const gates = yield* Gates
+    const gateById = new Map(gates.map((g) => [g.id, g]))
+    const validated: Array<Omit<BundleTemplateMember, "memberKey">> = []
+    const violations: Array<BundleFloorViolation> = []
+    for (const raw of body.members) {
+      const g = gateById.get(raw.gate)
+      if (g === undefined) {
+        violations.push({
+          gate: raw.gate,
+          action: typeof raw.scope.action === "string" ? raw.scope.action : "(missing)",
+          code: "unknown_gate",
+          message: `Gate ${raw.gate} is not served by this gate process.`,
+        })
+        continue
+      }
+      const checked = yield* validateTemplateMember({
+        gate: g,
+        scope: raw.scope,
+        defaultLimit: raw.defaultLimit,
+        maxLimit: raw.maxLimit,
+        agentId: normalizedAgents.success[0] ?? call.agentId,
+        allowSensitive: body.allowSensitive === true,
+        phase: "propose",
+      })
+      if (Result.isFailure(checked)) violations.push(checked.failure)
+      else validated.push(checked.success)
+    }
+    if (violations.length > 0) {
+      return floorResponse(
+        409,
+        violations.map((v) => `${v.gate} ${v.action}: ${v.message}`).join("; "),
+        violations,
+      )
+    }
+    const canonical = canonicalizeBundleMembers(validated)
+    if (Result.isFailure(canonical)) {
+      return yield* new ApiError({ status: 400, message: canonical.failure })
+    }
+    const members: ReadonlyArray<BundleTemplateMember> = canonical.success
+    const highImpact = members.some((m) => m.highImpact)
+    const nextVersion = baseVersion === null ? 1 : baseVersion + 1
+    const sizeCheck = checkTemplateChangeSize({
+      name: body.name,
+      version: nextVersion,
+      baseVersion,
+      proposalId: `bdp_${"A".repeat(22)}`,
+      description: body.description ?? null,
+      allowedAgents: normalizedAgents.success,
+      members,
+      highImpact,
+    })
+    if (Result.isFailure(sizeCheck)) {
+      return yield* new ApiError({ status: 400, message: sizeCheck.failure })
+    }
+    const prop = yield* bundles.createProposal({
+      name: body.name,
+      baseVersion,
+      agentId: call.agentId,
+      instanceId: call.instanceId ?? null,
+      displayHint: body.displayHint ?? null,
+      description: body.description ?? null,
+      allowedAgents: normalizedAgents.success,
+      members,
+      highImpact,
+    })
+    const { origin } = yield* WebConfig
+    return agentJson({ proposal: proposalView(prop, origin), skipped: [] }, { status: 201 })
+  })
+
+/** `GET /v1/agent/bundles/proposals/{id}`. */
+export const getBundleProposal = (call: AgentCall, id: string) =>
+  Effect.gen(function* () {
+    const bundles = yield* GrantBundles
+    yield* bundles.expireOverdue
+    const found = yield* bundles.findProposal(id)
+    if (Option.isNone(found) || !sameOwner(call, found.value)) {
+      return yield* new ApiError({ status: 404, message: "No such bundle proposal for this agent." })
+    }
+    const { origin } = yield* WebConfig
+    return agentJson(proposalView(found.value, origin))
+  })
+
+/** `POST /v1/agent/bundles/proposals/{id}/withdraw`. */
+export const withdrawBundleProposal = (call: AgentCall, id: string) =>
+  Effect.gen(function* () {
+    const bundles = yield* GrantBundles
+    yield* bundles.expireOverdue
+    const res = yield* bundles.withdrawProposal(id, call.agentId, call.instanceId ?? null)
+    if (Option.isNone(res)) {
+      return yield* new ApiError({ status: 404, message: "No such bundle proposal for this agent." })
+    }
+    const { origin } = yield* WebConfig
+    return agentJson(proposalView(res.value, origin))
+  })
+
+/** `GET /v1/agent/bundles`. */
+export const listBundles = (call: AgentCall) =>
+  Effect.gen(function* () {
+    const bundles = yield* GrantBundles
+    yield* bundles.expireOverdue
+    const { origin } = yield* WebConfig
+    const templates = (yield* bundles.listTemplatesForAgent(call.agentId)).map(templateView)
+    const proposals = (yield* bundles.listProposalsByAgent(call.agentId, call.instanceId ?? null)).map((p) =>
+      proposalView(p, origin),
+    )
+    const activations = (yield* bundles.listActivationsByAgent(call.agentId, call.instanceId ?? null)).map((a) =>
+      activationView(a, origin),
+    )
+    return agentJson({ templates, proposals, activations })
+  })
+
+/** `GET /v1/agent/bundles/{nameOrId}`. */
+export const getBundle = (call: AgentCall, nameOrId: string) =>
+  Effect.gen(function* () {
+    const bundles = yield* GrantBundles
+    yield* bundles.expireOverdue
+    const { origin } = yield* WebConfig
+    if (bundleProposalIdPattern.test(nameOrId)) {
+      const p = yield* bundles.findProposal(nameOrId)
+      if (Option.isNone(p) || !sameOwner(call, p.value)) {
+        return yield* new ApiError({ status: 404, message: "No such bundle proposal for this agent." })
+      }
+      return agentJson({ kind: "proposal", proposal: proposalView(p.value, origin) })
+    }
+    if (bundleActivationIdPattern.test(nameOrId)) {
+      const a = yield* bundles.findActivation(nameOrId)
+      if (Option.isNone(a) || !sameOwner(call, a.value)) {
+        return yield* new ApiError({ status: 404, message: "No such bundle activation for this agent." })
+      }
+      const memberGrants = yield* bundles.memberGrantsFor(a.value.id)
+      return agentJson({ kind: "activation", activation: activationView(a.value, origin), memberGrants })
+    }
+    if (bundleNamePattern.test(nameOrId.toLowerCase())) {
+      const t = yield* bundles.findActiveTemplate(nameOrId)
+      if (Option.isNone(t) || !t.value.allowedAgents.includes(call.agentId.toLowerCase())) {
+        return yield* new ApiError({ status: 404, message: `No bundle template named ${nameOrId} for this machine.` })
+      }
+      return agentJson({ kind: "template", template: templateView(t.value) })
+    }
+    return yield* new ApiError({ status: 404, message: "No such bundle." })
+  })
+
+/** `POST /v1/agent/bundles/{name}/requests`. */
+export const requestBundleActivation = (call: AgentCall, name: string) =>
+  Effect.gen(function* () {
+    const body = yield* readBody(RequestBundleActivationBody, call)
+    const bundles = yield* GrantBundles
+    yield* bundles.expireOverdue
+    const tmplOpt = yield* bundles.findActiveTemplate(name)
+    if (Option.isNone(tmplOpt) || !tmplOpt.value.allowedAgents.includes(call.agentId.toLowerCase())) {
+      return yield* new ApiError({ status: 404, message: `No bundle template named ${name} for this machine.` })
+    }
+    const tmpl = tmplOpt.value
+    const pendingCount = yield* bundles.countPendingActivations(call.agentId)
+    if (pendingCount >= maxPendingBundleActivationsPerAgent) {
+      return yield* new ApiError({
+        status: 429,
+        message: `This machine already has ${maxPendingBundleActivationsPerAgent} pending bundle activation requests.`,
+      })
+    }
+    const groupId = body.audience === "group" ? (groupOf(call.instanceId) ?? null) : null
+    if (body.audience === "group" && groupId === null) {
+      return yield* new ApiError({ status: 400, message: "Group audience requires a verified session or run instance." })
+    }
+    const gates = yield* Gates
+    const gateById = new Map(gates.map((g) => [g.id, g]))
+    const now = yield* Clock.currentTimeMillis
+    const members = []
+    const violations: Array<BundleFloorViolation> = []
+    for (const m of tmpl.members) {
+      const g = gateById.get(m.gate)
+      if (g === undefined) {
+        violations.push({ gate: m.gate, action: m.action, code: "unknown_gate", message: `Gate ${m.gate} is not served.` })
+        continue
+      }
+      const override = body.memberLimits?.[m.memberKey]
+      const limit = override ?? {
+        minutes: body.minutes ?? m.defaultLimit.minutes,
+        uses: body.uses ?? m.defaultLimit.uses,
+      }
+      const checked = yield* g.use((served) =>
+        Effect.gen(function* () {
+          const eff = yield* readEffectivePolicy(served)
+          return yield* revalidateActivationMember(served, {
+            member: m,
+            policy: eff.policy,
+            agentId: call.agentId,
+            groupId: groupId ?? undefined,
+            limit,
+            now,
+          })
+        }),
+      )
+      if (Result.isFailure(checked)) {
+        violations.push(checked.failure.violation)
+      } else {
+        members.push(checked.success)
+      }
+    }
+    if (violations.length > 0) {
+      return floorResponse(
+        409,
+        violations.map((v) => `${v.gate} ${v.action}: ${v.message}`).join("; "),
+        violations,
+      )
+    }
+    if (!members.some((m) => m.disposition === "mint")) {
+      return floorResponse(409, "Every member of this bundle is already allowed by standing policy; nothing to grant.", [])
+    }
+    const highImpact = members.some((m) => m.highImpact)
+    const activation = yield* bundles.createActivation({
+      templateName: tmpl.name,
+      templateVersion: tmpl.version,
+      templateDigest: tmpl.templateDigest,
+      agentId: call.agentId,
+      instanceId: call.instanceId ?? null,
+      groupId,
+      displayHint: body.displayHint ?? null,
+      members,
+      highImpact,
+    })
+    const { origin } = yield* WebConfig
+    return agentJson(activationView(activation, origin), { status: 201 })
+  })
+
+/** `GET /v1/agent/bundles/activations/{id}`. */
+export const getBundleActivation = (call: AgentCall, id: string) =>
+  Effect.gen(function* () {
+    const bundles = yield* GrantBundles
+    yield* bundles.expireOverdue
+    const found = yield* bundles.findActivation(id)
+    if (Option.isNone(found) || !sameOwner(call, found.value)) {
+      return yield* new ApiError({ status: 404, message: "No such bundle activation for this agent." })
+    }
+    const { origin } = yield* WebConfig
+    return agentJson(activationView(found.value, origin))
+  })
+
+/** `POST /v1/agent/bundles/activations/{id}/withdraw`. */
+export const withdrawBundleActivation = (call: AgentCall, id: string) =>
+  Effect.gen(function* () {
+    const bundles = yield* GrantBundles
+    yield* bundles.expireOverdue
+    const res = yield* bundles.withdrawActivation(id, call.agentId, call.instanceId ?? null)
+    if (Option.isNone(res)) {
+      return yield* new ApiError({ status: 404, message: "No such bundle activation for this agent." })
+    }
+    const { origin } = yield* WebConfig
+    return agentJson(activationView(res.value, origin))
+  })
+
+/** `POST /v1/agent/bundles/activations/{id}/revoke`. */
+export const revokeBundleActivation = (call: AgentCall, id: string) =>
+  Effect.gen(function* () {
+    const bundles = yield* GrantBundles
+    yield* bundles.expireOverdue
+    const res = yield* bundles.revokeActivation({
+      activationId: id,
+      reason: "agent",
+      now: yield* Clock.currentTimeMillis,
+      expectedAgentId: call.agentId,
+      expectedInstanceId: call.instanceId ?? null,
+    })
+    if (!res.found) {
+      return yield* new ApiError({ status: 404, message: "No such bundle activation for this agent." })
+    }
+    return agentJson({ ok: true, activationId: id, revokedGrants: res.revokedGrantIds })
+  })

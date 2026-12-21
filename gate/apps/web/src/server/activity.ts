@@ -130,7 +130,8 @@ const CrossGateApprovalRow = Schema.Struct({
 const CrossGateEndedRow = Schema.Struct({
   id: Schema.String,
   gate: Schema.String,
-  approval_id: Schema.String,
+  approval_id: Schema.NullOr(Schema.String),
+  bundle_activation_id: Schema.NullOr(Schema.String),
   agent_id: Schema.String,
   group_id: Schema.NullOr(Schema.String),
   scope: Schema.String,
@@ -334,6 +335,7 @@ const decodeEndedRow = (gateById: ReadonlyMap<string, AnyGate>, row: typeof Cros
             id: row.id,
             gate: gate.module.id,
             approvalId: row.approval_id,
+            ...(row.bundle_activation_id === null ? {} : { bundleActivationId: row.bundle_activation_id }),
             agentId: scope.agentId.toLowerCase(),
             groupId: row.group_id,
             reach: gate.pages.grantReach(scope),
@@ -367,7 +369,8 @@ const queryEnded = (query: EndedQuery, now: number) =>
       query.qPattern === undefined
         ? sql`1`
         : sql`(lower(id) LIKE ${query.qPattern} ESCAPE '\\'
-            OR lower(approval_id) LIKE ${query.qPattern} ESCAPE '\\'
+            OR lower(coalesce(approval_id, '')) LIKE ${query.qPattern} ESCAPE '\\'
+            OR lower(coalesce(bundle_activation_id, '')) LIKE ${query.qPattern} ESCAPE '\\'
             OR lower(agent_id) LIKE ${query.qPattern} ESCAPE '\\'
             OR lower(scope) LIKE ${query.qPattern} ESCAPE '\\')`
     const cursorFilter =
@@ -375,7 +378,7 @@ const queryEnded = (query: EndedQuery, now: number) =>
         ? sql`1`
         : sql`(${endedExpr} < ${query.before.at} OR (${endedExpr} = ${query.before.at} AND id < ${query.before.id}))`
     const rawRows = yield* sql`
-      SELECT id, gate, approval_id, agent_id, group_id, scope, used, uses, expires_at, revoked_at, revoke_reason, ${endedExpr} AS ended_at
+      SELECT id, gate, approval_id, bundle_activation_id, agent_id, group_id, scope, used, uses, expires_at, revoked_at, revoke_reason, ${endedExpr} AS ended_at
       FROM grants
       WHERE (revoked_at IS NOT NULL OR expires_at <= ${now} OR used >= uses)
         AND ${reasonFilter}

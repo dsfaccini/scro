@@ -37,6 +37,8 @@ name list:
 | `unfreeze.begin`, `unfreeze.finish` | frozen-branch lift | `#unfreeze=<pr repo>/<pr>/<frozen at>[&return=<return path>]`, e.g. `#unfreeze=octo/hello/12/1793533320000&return=/approvals` |
 | `notice-recovery.begin`, `notice-recovery.finish` | signed iOS notice signing-key recovery | `#notice-recovery=<recovery id>` |
 | `audit_export.begin`, `audit_export.finish` | passkey-approved one-off frozen-snapshot audit export | `#audit-export=<export id>` |
+| `bundle_template.begin`, `bundle_template.finish` | sign a new or updated grant bundle template | `#bundle-template=<proposal id>[&return=<return path>]` |
+| `bundle_activate.begin`, `bundle_activate.finish` | activate a signed grant bundle template | `#bundle-activate=<activation id>[&return=<return path>]` |
 | `signin.begin`, `signin.finish` | UI sign-in | `#signin=<sign-in nonce>` |
 | `settings.skip_approval_done` | save whether approval signings skip the confirmation screen | — |
 
@@ -99,7 +101,7 @@ relay's own refusals (`404`, `413`, `502`, `503`) use the same shape
 | 401 | `unauthorized` | the bearer is not the seam secret |
 | 401 | `read_tap_needed` | the vault listener requires a read tap |
 | 403 | `assertion_refused` | the assertion fails a check: type, challenge, origin, RP ID hash, UP, UV, a credential not on the proxy process's list, a sign count that went down |
-| 403 | `unlocks_required` | `policy.finish`, `unfreeze.finish` or `audit_export.finish` signed by a passkey whose kind is `approves only` instead of `unlocks`; the vault page offers only passkeys that unlock for these |
+| 403 | `unlocks_required` | `policy.finish`, `unfreeze.finish`, `audit_export.finish` or `bundle_template.finish` signed by a passkey whose kind is `approves only` instead of `unlocks`; the vault page offers only passkeys that unlock for these |
 | 404 | `not_found` | the gate serves no such name, or the object id names nothing: for `signin.begin`, a sign-in nonce that is unknown, used or older than 5 min |
 | 409 | `not_pending` | the approval was decided, consumed or expired; or an `approvals.finish` stopped partway because a member was decided or changed (section 3) |
 | 409 | `intent_version` | the approval's intent is not version 3 (section 4) |
@@ -110,7 +112,13 @@ relay's own refusals (`404`, `413`, `502`, `503`) use the same shape
 | 409 | `standing_deny` | the version would allow a request the person denied for an hour, and that deny still stands (C273) |
 | 409 | `stale_proposal` | a newer version is in force than the proposal's base |
 | 409 | `closed_proposal` | the proposal was applied or rejected |
-| 409 | `loosening_unconfirmed` | the version needs the loosening confirm and `confirm_loosening` is false |
+| 409 | `loosening_unconfirmed` | the version or bundle template needs the review confirm and `confirm_loosening` is false |
+| 409 | `high_impact_unconfirmed` | the bundle template or activation contains high-impact member action(s) and `confirm_high_impact` is false |
+| 409 | `stale_bundle` | the bundle template changed since the proposal was opened |
+| 409 | `template_stale` | the signed bundle template was removed/replaced or a member's loophole warning or high-impact flag drifted since signing |
+| 409 | `policy_floor_failed` | a bundle member violates a current policy floor (`locked`, `grantCap = none`, limit over cap/maxLimit, missing exclusion, standing deny policy mode) |
+| 409 | `policy_changed` | a served gate's policy changed between `bundle_activate.begin` and `bundle_activate.finish` |
+| 409 | `already_allowed` | every member of the bundle activation is already allowed by standing policy |
 | 409 | `not_frozen` | the freeze ended or changed |
 | 410 | `ceremony_gone` | the ceremony id is unknown, used or older than 5 min, or the gate cannot read the ceremony, as one another version of scro began |
 | 503 | `passkeys_unavailable` | the vault has yet to verify its passkeys or the gate cannot read `GET /v1/passkeys`. Before the first unlock since a start the page shows its unlock step (C178) |
@@ -366,6 +374,45 @@ the assertion over `SHA-256(change)` (`403`), requires `signer.kind === "unlocks
 `snapshot_at`, `status = 'approved'`, and the 15-minute collection deadline
 through `linearizeRelayFinish`. A failed finish writes no snapshot.
 
+### Grant bundles
+
+**`bundle_template.begin`** `{"proposal_id": "bdp_…"}` →
+`200 {"ceremony_id": "…", "model": <render model, ceremony "bundle.template">}`.
+
+The gate validates the proposal's members against each served gate's current
+policy floors (`locked`, `grantCap !== "none"`, `fitsCap`, exclusions, not
+denied), checks `baseVersion` matches the active template version, builds the
+canonical `bundle.template` signed change (at most 64 KiB, with `loophole`
+warnings embedded where defined), and stores a 30-minute pending ceremony.
+
+**`bundle_template.finish`** `{"ceremony_id": "…", "confirm_loosening": <bool>, "confirm_high_impact": <bool>, "assertion": {…}}` →
+`200 {"ok": true, "name": "…", "version": <int>, "template_digest": "<hex64>"}`.
+
+Requires a passkey whose kind is `unlocks` (`403 unlocks_required`), verifies
+`confirm_loosening` when creating or loosening, verifies `confirm_high_impact`
+when any member is high-impact, and commits through `linearizeRelayFinish`.
+
+**`bundle_activate.begin`** `{"activation_id": "bda_…"}` →
+`200 {"ceremony_id": "…", "model": <render model, ceremony "bundle.activate">}`.
+
+Loads the member definitions strictly from the stored signed template bytes
+(never from the activation row), verifies `templateVersion` and
+`templateDigest` still match the active template (`409 template_stale`),
+re-validates every policy floor and recomputes `loophole` / `highImpact` drift
+(`409 template_stale` / `409 policy_floor_failed` / `409 standing_deny`),
+computes `mint` vs `already_allowed` dispositions (`409 already_allowed` when
+none mint), and returns the render model bound to `templateDigest`.
+
+**`bundle_activate.finish`** `{"ceremony_id": "…", "confirm_high_impact": <bool>, "assertion": {…}}` →
+`200 {"ok": true, "activation_id": "bda_…", "grant_ids": […], "already_allowed_count": <int>}`.
+
+Accepts any listed passkey (`verifiedSigner`), enforces `confirm_high_impact`
+server-side, re-verifies each gate's `policySha256` and template digest inside
+`validatePrepareInTx` (`409 policy_changed` / `409 template_stale`), and
+atomically commits minted grants, same-`(agentId, groupId)` replacements, and
+waiting settlements through `linearizeRelayFinish`. Neither bundle ceremony
+honors `skip_approval_done` / `auto_return`.
+
 ### UI sign-in
 
 The UI origin starts a sign-in with a session-free call of its own to the
@@ -478,18 +525,21 @@ A model has exactly the members of its ceremony.
 | Member | Ceremonies | Type and bound |
 |---|---|---|
 | `v` | all | `1`. Any other value refuses the model, whatever else it holds. |
-| `gate` | all | a gate id, `^[a-z][a-z0-9]{0,31}$`; `null` for `ui.session`, `notice.recover` and `audit.export`, which the core owns |
-| `ceremony` | all | `"approval"`, `"policy.version"`, `"branch.unfreeze"`, `"ui.session"`, `"notice.recover"` or `"audit.export"` |
+| `gate` | all | a gate id, `^[a-z][a-z0-9]{0,31}$`; `null` for `ui.session`, `notice.recover`, `audit.export`, `bundle.template` and `bundle.activate`, which the core owns |
+| `ceremony` | all | `"approval"`, `"policy.version"`, `"branch.unfreeze"`, `"ui.session"`, `"notice.recover"`, `"audit.export"`, `"bundle.template"` or `"bundle.activate"` |
 | `signed` | all | `{"change": <signed text>, "nonce": <string>}` |
 | `view` | all | 1 to 16 sections, 1 to 1024 items in all |
 | `context` | all | 0 to 32 context lines |
 | `request_id` | approval | `^req_[A-Za-z0-9_-]{22}$` |
 | `grant` | approval | a grant offer or `null` |
 | `summary` | policy.version | a policy summary |
-| `base` | policy.version | a policy base or `null` |
+| `summary` | bundle.template | `{"loosens": <bool>, "high_impact": <bool>, "added_count": <int>, "removed_count": <int>, "changed_count": <int>}` |
+| `base` | policy.version, bundle.template | a base change object or `null` |
+| `high_impact` | bundle.activate | boolean |
 
-- `signed.change` bound: approval 192 KiB; policy.version 64 KiB;
-  branch.unfreeze, ui.session and notice.recover 4 KiB; audit.export 8 KiB.
+- `signed.change` bound: approval 192 KiB; policy.version, bundle.template and
+  bundle.activate 64 KiB; branch.unfreeze, ui.session and notice.recover 4 KiB;
+  audit.export 8 KiB.
 - `signed.nonce`: approval `^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$`, base64url
   of 32 bytes; otherwise `^[A-Za-z0-9_-]{21}[AQgw]$`, of 16 bytes.
 - **Section**: `{"title": <text ≤ 80>, "items": [<item>, …]}`, at least one item.

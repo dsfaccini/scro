@@ -154,3 +154,30 @@ test("audit log pagination: Show older calls before= without refreshAfter and up
   assert.ok(app.includes("End of audit log"));
   assert.ok(style.includes("#audit-more") && style.includes("min-height: var(--control)"));
 });
+
+test("grant bundles vault UI: formats object-valued scope.targets and uses --destructive-text", () => {
+  const style = readFileSync(new URL("./assets/style.css", import.meta.url), "utf8");
+  assert.ok(!style.includes("var(--danger-fg)"), "style.css must not reference undefined --danger-fg");
+  assert.match(style, /\.bundle-high-impact\s*\{[^}]*color:\s*var\(--destructive-text\)/);
+  assert.match(style, /\.bundle-hi-check\s*\{[^}]*color:\s*var\(--destructive-text\)/);
+
+  const fnMatch = /function bundleTargetSummary\(scope\)\s*\{[\s\S]*?\n\}/.exec(app);
+  assert.ok(fnMatch, "bundleTargetSummary must exist in app.js");
+  const bundleTargetSummary = new Function(`${fnMatch[0]}\nreturn bundleTargetSummary;`)();
+  assert.equal(
+    bundleTargetSummary({
+      targets: {
+        bucket: { name: "my-bucket", account: "123456789012", region: "us-east-1" },
+        secret: { arn: "arn:aws:secretsmanager:us-west-2:123456789012:secret:db" },
+        volume: { id: "vol_123" },
+        extra: { key: "val" },
+        empty: "",
+        missing: null,
+        base: "main",
+        fork: false,
+      },
+    }),
+    'bucket: my-bucket (us-east-1) · secret: arn:aws:secretsmanager:us-west-2:123456789012:secret:db · volume: vol_123 · extra: {"key":"val"} · base: main · fork: false',
+  );
+  assert.ok(!bundleTargetSummary({ targets: { bucket: { name: "b", region: "eu-central-1" } } }).includes("[object Object]"));
+});

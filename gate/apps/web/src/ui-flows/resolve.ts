@@ -8,7 +8,10 @@ import { noReads, type Reads, type Transition, uiFlow, watchSince } from "./flow
 // lift does (`lift.ts`, docs/design/ui-states.md R3).
 
 /** An item the vault page resolves. */
-export type ResolveTarget = Extract<WaitingItem, { readonly kind: "offer" | "request" | "passkey_offer" | "machine_offer" | "token" | "locked" | "window" }>
+export type ResolveTarget = Extract<
+  WaitingItem,
+  { readonly kind: "offer" | "request" | "passkey_offer" | "machine_offer" | "token" | "locked" | "window" | "bundle_template" | "bundle_activate" }
+>
 
 export type ResolvePage =
   /** Nothing handed off; `error` is a hand-off that failed. */
@@ -74,5 +77,9 @@ export const resolveFragment = (target: ResolveTarget): string => {
       return "unlock=/approvals"
     case "window":
       return "vault"
+    case "bundle_template":
+      return `bundle-template=${target.proposalId}&return=/approvals`
+    case "bundle_activate":
+      return `bundle-activate=${target.activationId}&return=/approvals`
   }
 }

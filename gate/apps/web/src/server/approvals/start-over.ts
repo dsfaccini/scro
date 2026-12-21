@@ -15,6 +15,7 @@ import { groupBlockTarget, groupOf } from "@scro/core"
 import { Clock, Context, Effect, Option, Result, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { Audit } from "../audit"
+import { GrantBundles } from "../bundles/store"
 import { commitChainGenesis, isD0, isDPlus, isHex64 } from "../device-proof"
 import {
   bumpDurableAuthorityGen,
@@ -629,6 +630,15 @@ const endBlockedInTx = (block: Block, now: number, createdBefore?: number) =>
     const denied = perGate.flatMap((g) => g.denied)
     const ended = perGate.flatMap((g) => g.ended)
     const revoked = perGate.flatMap((g) => g.revoked)
+    const bundles = yield* Effect.serviceOption(GrantBundles)
+    if (Option.isSome(bundles)) {
+      yield* bundles.value.revokeForBlockInTx({
+        agentId,
+        instanceId,
+        groupId: targetGroup ?? null,
+        now,
+      })
+    }
     yield* (yield* Audit).record(
       instanceId === null
         ? { kind: "agent.block", agentId, data: { until, denied, ended, revoked } }
@@ -1694,6 +1704,10 @@ export const endForStartOverInTx = (
       return emptyStartOverEnded()
     }
     const checkReservations = localMeta.enforcementGeneration >= 1 && localMeta.vaultId !== null
+    const bundles = yield* Effect.serviceOption(GrantBundles)
+    if (Option.isSome(bundles)) {
+      yield* bundles.value.expireForStartOverInTx(now)
+    }
     const perGate = yield* everyGate((gate) =>
       Effect.gen(function* () {
         const grants = yield* gate.grants

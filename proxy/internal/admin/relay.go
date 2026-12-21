@@ -39,6 +39,8 @@ var RelayNames = []string{
 	"unfreeze.begin", "unfreeze.finish",
 	"notice-recovery.begin", "notice-recovery.finish",
 	"audit_export.begin", "audit_export.finish",
+	"bundle_template.begin", "bundle_template.finish",
+	"bundle_activate.begin", "bundle_activate.finish",
 	"signin.begin", "signin.finish",
 	"settings.skip_approval_done",
 }

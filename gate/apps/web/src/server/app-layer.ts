@@ -10,6 +10,7 @@ import { ApprovalSignals } from "./approvals/signals"
 import { ApprovalStore } from "./approvals/store"
 import { AuditExportSignals } from "./audit-exports/signals"
 import { AuditExports } from "./audit-exports/store"
+import { GrantBundles } from "./bundles/store"
 import { Audit } from "./audit"
 import { FrozenBranches } from "./github/frozen-branches"
 import { SignCounts } from "./assertion"
@@ -182,6 +183,7 @@ export const appLayer = <E, R>(config: Layer.Layer<WebConfig, E, R>, edges: AppE
     Layer.provideMerge(Notifier.layer),
     Layer.provideMerge(Layer.merge(ProxyReads.layer, fenceAndNotifySeam)),
     Layer.provideMerge(AuditExports.layer),
+    Layer.provideMerge(GrantBundles.layer),
     Layer.provideMerge(Layer.merge(stores, outside)),
     Layer.provideMerge(database),
     Layer.provideMerge(config),

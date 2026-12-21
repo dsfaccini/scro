@@ -10,14 +10,15 @@
  *   frozen branch GitHub does not show over that no agent asked to unfreeze,
  *   and a lock the person made.
  */
-import { approvalDeadline, grantExpiresAt, loopholesOf } from "@scro/core"
+import { approvalDeadline, canonicalJson, grantExpiresAt, loopholesOf } from "@scro/core"
 import { GrantScope, grantLoophole, revealInvisible } from "@scro/core/github"
 import { Clock, Effect, Option, Result, Schema } from "effect"
 import type { FrozenBranchSummary } from "../lib/approval-api"
 import { grantStillAsks } from "../lib/grant-words"
-import type { NowNo, NowYes } from "../lib/now-api"
+import type { NowAllowed, NowBundle, NowBundleMember, NowNo, NowYes } from "../lib/now-api"
 import { AgentBlocks } from "./approvals/agent-blocks"
 import { expireOverdue } from "./approvals/approvals"
+import { GrantBundles } from "./bundles/store"
 import { frozenSummaries } from "./approvals/handlers"
 import { requestReachOf } from "./approvals/replace"
 import { syncVaultStartOver } from "./approvals/start-over"
@@ -63,10 +64,15 @@ export const getNow = (request: Request) =>
       const now = yield* Clock.currentTimeMillis
       const blocks = yield* AgentBlocks
 
+      const bundlesOpt = yield* Effect.serviceOption(GrantBundles)
+      if (Option.isSome(bundlesOpt)) yield* bundlesOpt.value.expireOverdue
       const frozen = yield* frozenSummaries
       const perGate = yield* everyGate((gate) =>
         Effect.gen(function* () {
-          const grants = (yield* (yield* gate.grants).live(now)).map(({ grant, approvalId }): NowYes => {
+          // Bundle-minted grants are grouped under their NowBundle card, never emitted as duplicate NowYes rows.
+          const grants = (yield* (yield* gate.grants).live(now))
+            .filter(({ bundleActivationId }) => bundleActivationId === null || bundleActivationId === undefined)
+            .map(({ grant, approvalId }): NowYes => {
             const github = gate.module.id === "github" ? githubScope(grant.scope) : Option.none()
             return {
               kind: "until",
@@ -76,7 +82,7 @@ export const getNow = (request: Request) =>
               ...(grant.scope.groupId === undefined ? {} : { groupId: grant.scope.groupId }),
               reach: gate.pages.grantReach(grant.scope),
               until: grantExpiresAt(grant),
-              approvalId,
+              approvalId: approvalId ?? grant.id,
               action: grant.scope.action,
               stillAsks: Option.match(github, { onNone: () => [], onSome: grantStillAsks }),
               used: grant.used,
@@ -122,7 +128,86 @@ export const getNow = (request: Request) =>
       )
       const byAgentThenEnd = <A extends { readonly agentId: string; readonly until: number }>(a: A, b: A) =>
         a.agentId === b.agentId ? a.until - b.until : a.agentId < b.agentId ? -1 : 1
-      const allowed = perGate.flatMap((g) => g.allowed).toSorted(byAgentThenEnd)
+      const bundleCards: Array<NowBundle> = []
+      if (Option.isSome(bundlesOpt)) {
+        const activeActs = yield* bundlesOpt.value.listActiveActivations(now)
+        for (const act of activeActs) {
+          const grantRows = yield* bundlesOpt.value.memberGrantsFor(act.id)
+          const grantByGateAction = new Map<string, (typeof grantRows)[number]>()
+          for (const g of grantRows) {
+            grantByGateAction.set(`${g.gate}\n${g.scope}`, g)
+          }
+          const usedGrantIds = new Set<string>()
+          const members: Array<NowBundleMember> = []
+          let maxUntil = 0
+          let activeCount = 0
+          let anyHold: string | null = null
+          for (const m of act.members) {
+            if (m.disposition === "already_allowed") {
+              members.push({
+                memberKey: m.memberKey,
+                gate: m.gate,
+                action: m.action,
+                reach: `${m.gate} ${m.action} (already allowed)`,
+                until: act.decidedAt ?? act.createdAt,
+                used: null,
+                uses: null,
+                status: "already_allowed",
+                onHold: null,
+              })
+              continue
+            }
+            const encodedScope = m.scope === null ? Result.fail(new Error("null scope")) : canonicalJson(m.scope)
+            const g =
+              Result.isSuccess(encodedScope)
+                ? grantRows.find(
+                    (row) => !usedGrantIds.has(row.id) && row.gate === m.gate && row.scope === encodedScope.success,
+                  )
+                : grantRows.find(
+                    (row) => !usedGrantIds.has(row.id) && row.gate === m.gate && row.scope.includes(`"action":"${m.action}"`),
+                  )
+            if (g !== undefined) usedGrantIds.add(g.id)
+            const live = g !== undefined && g.revoked_at === null && g.expires_at > now && g.used < g.uses
+            const ghScope = g !== undefined && g.gate === "github" ? githubScope(JSON.parse(g.scope)) : Option.none()
+            const onHold = holdOf(ghScope, frozen)
+            if (live && g !== undefined) {
+              activeCount += 1
+              if (g.expires_at > maxUntil) maxUntil = g.expires_at
+              if (anyHold === null && onHold !== null) anyHold = onHold
+            }
+            members.push({
+              memberKey: m.memberKey,
+              gate: m.gate,
+              action: m.action,
+              reach: `${m.gate} ${m.action}`,
+              until: g?.expires_at ?? act.decidedAt ?? now,
+              used: g?.used ?? null,
+              uses: g?.uses ?? m.limit.uses,
+              status: live ? "active" : "ended",
+              ...(live || g === undefined
+                ? {}
+                : { endedReason: g.revoke_reason ?? (g.used >= g.uses ? "used-up" : "ran-out") }),
+              onHold,
+            })
+          }
+          if (activeCount > 0) {
+            bundleCards.push({
+              kind: "bundle",
+              id: act.id,
+              activationId: act.id,
+              templateName: act.templateName,
+              templateVersion: act.templateVersion,
+              agentId: act.agentId.toLowerCase(),
+              ...(act.groupId === null ? {} : { groupId: act.groupId }),
+              until: maxUntil,
+              activeCount,
+              onHold: anyHold,
+              members,
+            })
+          }
+        }
+      }
+      const allowed: ReadonlyArray<NowAllowed> = [...perGate.flatMap((g) => g.allowed), ...bundleCards].toSorted(byAgentThenEnd)
       const blocked: Array<NowNo> = [
         ...(yield* blocks.active(now)).map((b): NowNo => ({ kind: "block", agentId: b.agentId, until: b.until })),
         ...(yield* blocks.activeInstances(now)).map(

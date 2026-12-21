@@ -134,7 +134,7 @@ describe("two gates", () => {
       assert.strictEqual(decision(yield* decideAws(yield* awsCall(GetSecret))), "allow")
       const activity = yield* browser.get(getActivity, "/api/activity").pipe(Effect.flatMap(decode(ActivityReply)))
       assert.deepStrictEqual(
-        (yield* nowRead(browser)).allowed.filter((g) => g.kind === "until").map((g) => [g.kind, g.gate, g.action, g.used, g.uses]),
+        (yield* nowRead(browser)).allowed.flatMap((g) => (g.kind === "until" ? [[g.kind, g.gate, g.action, g.used, g.uses]] : [])),
         [["until", "aws", "secret.read", 1, 5]],
       )
       assert.deepStrictEqual(

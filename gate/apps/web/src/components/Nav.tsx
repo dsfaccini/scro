@@ -113,6 +113,12 @@ export function Menu() {
                 </Link>
               </li>
               <li className="side-nav-group">
+                <Link to="/bundles" onClick={pick}>
+                  <Icon name="policy" />
+                  Bundles
+                </Link>
+              </li>
+              <li>
                 <Link to="/history" onClick={pick}>
                   <Icon name="history" />
                   History

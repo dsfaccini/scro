@@ -4,7 +4,7 @@ import { type ReactNode, useCallback, useEffect, useId, useRef } from "react"
 import type { FrozenBranchSummary } from "../lib/approval-api"
 import { errorMessage, postJson } from "../lib/client"
 import { Ok } from "../lib/api"
-import type { NowNo, NowYes } from "../lib/now-api"
+import type { NowAllowed, NowBundle, NowNo, NowYes } from "../lib/now-api"
 import { clockTime } from "../lib/time"
 import { viewedKinds, type WaitingItem } from "../lib/waiting-api"
 import type { ResolveTarget } from "../ui-flows/resolve"
@@ -94,6 +94,7 @@ export function EndingRow({
   body,
   endedWords,
   onEnded,
+  flow = endFlow,
 }: {
   readonly sentence: ReactNode
   readonly details: ReactNode
@@ -105,8 +106,9 @@ export function EndingRow({
   readonly body: object
   readonly endedWords: ReactNode
   readonly onEnded: () => void
+  readonly flow?: typeof endFlow
 }) {
-  const { state, send, root } = useUiFlow(endFlow, endStart)
+  const { state, send, root } = useUiFlow(flow, endStart)
   const end = () => {
     send({ _tag: "End" })
     postJson(path, body, Ok).then(
@@ -458,6 +460,36 @@ export function WaitingSection({
           meta: `since ${clockTime(item.since)} · check it on its VM`,
           button: null,
         }
+      case "bundle_template":
+        return {
+          sentence: <>Sign bundle template: <code>{revealInvisible(item.name)}</code></>,
+          details: (
+            <>
+              <p>
+                {item.baseVersion === null ? "New template" : `Updates v${item.baseVersion}`} · {item.memberCount} {item.memberCount === 1 ? "member" : "members"} · {item.gates.join(", ")}.
+              </p>
+              {item.displayHint !== null && <p>Session label (untrusted): {revealInvisible(item.displayHint)}</p>}
+              {item.highImpact && <p>Contains high-impact member actions.</p>}
+            </>
+          ),
+          meta: `${item.memberCount} ${item.memberCount === 1 ? "member" : "members"} · ${item.gates.join(", ")} · filed ${clockTime(item.at)}`,
+          button: resolveButton(item, "Review", `Review bundle template ${revealInvisible(item.name)}`),
+        }
+      case "bundle_activate":
+        return {
+          sentence: <>Activate bundle: <code>{revealInvisible(item.templateName)}</code></>,
+          details: (
+            <>
+              <p>
+                Template v{item.templateVersion} · {item.memberCount} {item.memberCount === 1 ? "member" : "members"} · {item.gates.join(", ")}.
+              </p>
+              {item.displayHint !== null && <p>Session label (untrusted): {revealInvisible(item.displayHint)}</p>}
+              {item.highImpact && <p>Contains high-impact member actions.</p>}
+            </>
+          ),
+          meta: `${item.memberCount} ${item.memberCount === 1 ? "member" : "members"} · ${item.gates.join(", ")} · asked ${clockTime(item.at)}`,
+          button: resolveButton(item, "Review", `Review bundle activation ${revealInvisible(item.templateName)}`),
+        }
     }
   }
 
@@ -545,19 +577,41 @@ const yesDetails = (yes: NowYes) => {
   )
 }
 
+const bundleEndFlow = { ...endFlow, name: "bundle-end" }
+
+const bundleDetails = (bundle: NowBundle) => (
+  <>
+    <p>
+      Template <code>{revealInvisible(bundle.templateName)}</code> v{bundle.templateVersion}.
+    </p>
+    <ul className="plain">
+      {bundle.members.map((m) => (
+        <li key={m.memberKey}>
+          <code>{revealInvisible(m.gate)}</code> · <code>{revealInvisible(m.action)}</code> —{" "}
+          {m.status === "already_allowed"
+            ? "already allowed by policy · no grant minted"
+            : m.status === "ended"
+              ? `ended (${m.endedReason ?? "ended"})`
+              : `${m.used ?? 0}/${m.uses ?? 0} used · until ${clockTime(m.until)}${m.onHold ? ` · ${m.onHold}` : ""}`}
+        </li>
+      ))}
+    </ul>
+  </>
+)
+
 /**
- * Allowed for now: each yes that holds until a time, as one sentence, with
- * End (in-force-now §3.1, Q4, Q11). End needs only the session: it narrows.
+ * Allowed for now: each yes or active bundle that holds until a time, as one
+ * sentence, with End (in-force-now §3.1, Q4, Q11). End needs only the session: it narrows.
  */
 export function AllowedSection({
   allowed,
   count,
   onEnded,
 }: {
-  readonly allowed: ReadonlyArray<NowYes>
+  readonly allowed: ReadonlyArray<NowAllowed>
   /** How many are still in force: a row the person ended stays until the page is left. */
   readonly count: number
-  readonly onEnded: (yes: NowYes) => void
+  readonly onEnded: (yes: NowAllowed) => void
 }) {
   return (
     <NowSection title={counted("Allowed for now", count)}>
@@ -565,7 +619,36 @@ export function AllowedSection({
         <p className="muted">Nothing beyond your policy is allowed.</p>
       ) : (
         <ul className="list">
-          {allowed.map((yes) => {
+          {allowed.map((item) => {
+            if (item.kind === "bundle") {
+              const scope = item.groupId === undefined ? undefined : formatInstanceScope(item.groupId)
+              const scopeNote = scope === undefined ? "" : `${scope.kind} ${revealInvisible(scope.short)} · `
+              const meta =
+                item.onHold !== null
+                  ? `${item.onHold} · ${item.activeCount} active · until ${clockTime(item.until)}`
+                  : `${scopeNote}${item.activeCount} active · until ${clockTime(item.until)}`
+              return (
+                <EndingRow
+                  key={item.id}
+                  flow={bundleEndFlow}
+                  sentence={
+                    <>
+                      {agent(item.agentId)} · {revealInvisible(item.templateName)}{" "}
+                      <span className="meta">bundle</span>
+                    </>
+                  }
+                  details={bundleDetails(item)}
+                  meta={meta}
+                  label="End"
+                  name={`End bundle ${revealInvisible(item.templateName)} for ${revealInvisible(item.agentId)}`}
+                  path="/api/bundles/revoke"
+                  body={{ activationId: item.activationId }}
+                  endedWords={<>Ended. Remaining grants in {revealInvisible(item.templateName)} were revoked.</>}
+                  onEnded={() => onEnded(item)}
+                />
+              )
+            }
+            const yes = item
             const once = yes.kind === "once"
             const scope = yes.groupId === undefined ? undefined : formatInstanceScope(yes.groupId)
             const scopeNote = scope === undefined ? "" : `${scope.kind} ${revealInvisible(scope.short)} · `

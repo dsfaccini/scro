@@ -66,6 +66,8 @@ export const endedWords = (yes: EndedYes): string => {
       return `${yes.uses} used`
     case "person":
       return "Ended by you"
+    case "agent":
+      return "Ended by agent"
     case "block":
       return "Ended when you blocked the agent"
     case "instance-block":
@@ -382,9 +384,13 @@ export function EndedList({
                       </>
                     )}{" "}
                     ·{" "}
-                    <Link to="/approvals/$id" params={{ id: yes.approvalId }}>
-                      approval
-                    </Link>
+                    {yes.approvalId !== null ? (
+                      <Link to="/approvals/$id" params={{ id: yes.approvalId }}>
+                        approval
+                      </Link>
+                    ) : (
+                      "bundle"
+                    )}
                   </span>
                 </span>
               </li>

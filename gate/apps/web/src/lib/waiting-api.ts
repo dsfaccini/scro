@@ -65,6 +65,30 @@ export const WaitingItem = Schema.Union([
     allMachines: Schema.Boolean,
     expiresAt: Schema.Number,
   }),
+  /** A pending grant bundle template proposal (`docs/design/grant-bundles.md`). */
+  Schema.Struct({
+    kind: Schema.Literal("bundle_template"),
+    ...item,
+    proposalId: Schema.String,
+    name: Schema.String,
+    baseVersion: Schema.NullOr(Schema.Int),
+    memberCount: Schema.Int,
+    gates: Schema.Array(Schema.String),
+    highImpact: Schema.Boolean,
+    displayHint: Schema.NullOr(Schema.String),
+  }),
+  /** A pending grant bundle activation request (`docs/design/grant-bundles.md`). */
+  Schema.Struct({
+    kind: Schema.Literal("bundle_activate"),
+    ...item,
+    activationId: Schema.String,
+    templateName: Schema.String,
+    templateVersion: Schema.Int,
+    memberCount: Schema.Int,
+    gates: Schema.Array(Schema.String),
+    highImpact: Schema.Boolean,
+    displayHint: Schema.NullOr(Schema.String),
+  }),
   /** A capability token at an expiry alert, or expired. `label` is `""` for none. */
   Schema.Struct({
     kind: Schema.Literal("token"),
@@ -162,6 +186,8 @@ export const waitingId = {
   request: (id: string) => `request:${id}`,
   unfreeze: (f: { readonly prRepo: string; readonly pr: number; readonly frozenAt: number }) => `unfreeze:${f.prRepo}#${f.pr}@${f.frozenAt}`,
   auditExport: (id: string) => `audit-export:${id}`,
+  bundleTemplate: (id: string) => `bundle-template:${id}`,
+  bundleActivate: (id: string) => `bundle-activate:${id}`,
   token: (token: { readonly id: string; readonly expires_at: string }, stage: TokenStage) => `token:${token.id}@${token.expires_at}:${stage}`,
   locked: (since: string) => `vault:locked@${since}`,
   window: (endsAt: string) => `vault:window@${endsAt}`,
