@@ -50,6 +50,7 @@ concurrency:
 
 jobs:
   web-image:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -164,6 +165,7 @@ jobs:
           ' caddy.json
 
   base-compose:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     env:
       COMPOSE_PROJECT_NAME: scro-base-compose-ci
@@ -205,6 +207,7 @@ jobs:
           done
 
   host-kit:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
