@@ -1,4 +1,4 @@
-import { formatInstanceScope, IntentFact, type Json, parseSignedText, renderBounds, resolvePointer, revealInvisible, type ViewItem } from "@scro/core"
+import { formatInstanceScope, IntentFact, type Json, parseSignedText, renderBounds, resolvePointer, revealInvisible, truncatedKey, type ViewItem } from "@scro/core"
 import { Option, Result, Schema } from "effect"
 import type { ApprovalDetail } from "../lib/approval-api"
 import { type ApprovalPick, pickOnce } from "../ui-flows/approval"
@@ -8,6 +8,7 @@ import { AgentBlockNotice, DisplayHint, InstanceBlockNotice } from "./AgentBlock
 import { ApprovalDecision, type DenyChoice } from "./ApprovalDecision"
 import { ApprovalWords, askContextLine } from "./ApprovalView"
 import { CredentialIdLink } from "./CredentialLink"
+import { Icon } from "./icons"
 import { AgentWaitIndicator, FirstTime, IntentChanges, SameAddressNotice, UnshownNotice } from "./IntentView"
 import { Ago, Badge, Card, ErrorBanner, Fact, FactList } from "./ui"
 
@@ -16,8 +17,65 @@ const factsOf = Schema.decodeUnknownOption(Schema.Array(IntentFact))
 /** The text of a JSON value, as the vault page shows a leaf: a string itself, anything else its JSON. */
 const valueText = (value: Json): string => (typeof value === "string" ? value : JSON.stringify(value, null, 2))
 
+const AGENT_COLLAPSE_THRESHOLD = 140
+const AGENT_PREVIEW_LIMIT = 110
+
+const formatCharCount = (n: number): string => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
+
+interface AgentPayloadSummary {
+  readonly meta: string
+  readonly truncated: boolean
+  readonly preview: string
+  readonly expanded: string
+}
+
+/**
+ * Classifies a long or multiline untrusted (`style: "agent"`) payload for a
+ * `<details>` disclosure: shape + char count + revealed 1-line preview in the
+ * summary, pretty-printed JSON (when valid) or revealed raw text on expand.
+ */
+function formatAgentPayload(rawText: string, markedTruncated: boolean): AgentPayloadSummary | null {
+  if (rawText.length <= AGENT_COLLAPSE_THRESHOLD && !rawText.includes("\n")) return null
+  const trimmed = rawText.trim()
+  let meta = `Text · ${formatCharCount(rawText.length)} chars`
+  let expanded = revealInvisible(rawText)
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    meta = `JSON · ${formatCharCount(rawText.length)} chars`
+    try {
+      const parsed: unknown = JSON.parse(trimmed)
+      if (Array.isArray(parsed)) {
+        meta = `JSON array · ${parsed.length} ${parsed.length === 1 ? "item" : "items"} · ${formatCharCount(rawText.length)} chars`
+        expanded = revealInvisible(JSON.stringify(parsed, null, 2))
+      } else if (typeof parsed === "object" && parsed !== null) {
+        const count = Object.keys(parsed).length
+        meta = `JSON object · ${count} ${count === 1 ? "key" : "keys"} · ${formatCharCount(rawText.length)} chars`
+        expanded = revealInvisible(JSON.stringify(parsed, null, 2))
+      }
+    } catch {
+      // Truncated or non-JSON starting with { or [ keeps revealed raw text.
+    }
+  }
+  const singleLine = revealInvisible(rawText).replace(/\s+/g, " ").trim()
+  const chars = [...singleLine]
+  const preview = chars.length > AGENT_PREVIEW_LIMIT ? `${chars.slice(0, AGENT_PREVIEW_LIMIT).join("")}…` : singleLine
+  const truncated = markedTruncated || (rawText.endsWith("…") && rawText.length >= AGENT_COLLAPSE_THRESHOLD)
+  return { meta, truncated, preview, expanded }
+}
+
 /** One presenter item over the intent, in the style the gate names. */
-function ItemValue({ item, value, vaultUrl = null }: { readonly item: ViewItem; readonly value: Json; readonly vaultUrl?: string | null }) {
+function ItemValue({
+  item,
+  value,
+  vaultUrl = null,
+  inAgentSection = false,
+  truncatedNames,
+}: {
+  readonly item: ViewItem
+  readonly value: Json
+  readonly vaultUrl?: string | null
+  readonly inAgentSection?: boolean
+  readonly truncatedNames?: ReadonlySet<string>
+}) {
   if (item.ref === "/credential/id" && typeof value === "string") {
     return <CredentialIdLink id={value} vaultUrl={vaultUrl} />
   }
@@ -26,8 +84,37 @@ function ItemValue({ item, value, vaultUrl = null }: { readonly item: ViewItem; 
       return <>{typeof value === "number" ? formatTime(value) : revealInvisible(valueText(value))}</>
     case "document":
       return <pre>{revealInvisible(valueText(value))}</pre>
-    case "agent":
-      return <span className="agent-text-inline">{revealInvisible(valueText(value))}</span>
+    case "agent": {
+      const raw = valueText(value)
+      const collapsed = formatAgentPayload(raw, truncatedNames?.has(item.label) ?? false)
+      if (collapsed !== null) {
+        const disclosure = (
+          <details className="agent-payload">
+            <summary className="agent-payload-summary">
+              <span className="agent-payload-meta">
+                <span>{collapsed.meta}</span>
+                {collapsed.truncated && <span className="agent-payload-tag">truncated</span>}
+              </span>
+              <code className="agent-payload-preview">{collapsed.preview}</code>
+            </summary>
+            <pre className="agent-payload-pre" tabIndex={0}>{collapsed.expanded}</pre>
+          </details>
+        )
+        return inAgentSection ? (
+          disclosure
+        ) : (
+          <div className="agent-text-inline">
+            <p className="agent-text-inline-note">Text scro did not check</p>
+            {disclosure}
+          </div>
+        )
+      }
+      return inAgentSection ? (
+        <span className="agent-section-value">{revealInvisible(raw)}</span>
+      ) : (
+        <span className="agent-text-inline">{revealInvisible(raw)}</span>
+      )
+    }
     case "code":
       return <code>{revealInvisible(valueText(value))}</code>
     case "plain":
@@ -76,6 +163,13 @@ export function GateApprovalDeciding({
   const displayHint = detail.displayHint ?? null
   const instanceBlockedUntil = detail.instanceBlockedUntil ?? null
   const intent = parseSignedText(detail.intent, renderBounds.change.approval)
+  const intentFacts = Result.isSuccess(intent) ? Option.getOrElse(factsOf(resolvePointer(intent.success, "/facts")), () => []) : []
+  const truncatedNames = new Set(
+    (intentFacts.find((f) => f.key === truncatedKey)?.value ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0),
+  )
   return (
     <div className="approval approval-pending">
       <div className="approval-summary stack">
@@ -114,7 +208,7 @@ export function GateApprovalDeciding({
             <p className="hold-state">Stopped waiting · approves one retry for 15 min.</p>
           )}
         </header>
-        {Result.isSuccess(intent) && <UnshownNotice facts={Option.getOrElse(factsOf(resolvePointer(intent.success, "/facts")), () => [])} />}
+        {Result.isSuccess(intent) && <UnshownNotice facts={intentFacts} />}
         <SameAddressNotice match={detail.sameAddressAsAgent} desktop={desktop} />
         {blockedUntil !== null && (
           <AgentBlockNotice agentId={detail.agentId} until={blockedUntil} busy={busy || opening} onLift={() => onLiftBlock(blockedUntil)} />
@@ -160,14 +254,27 @@ export function GateApprovalDeciding({
               return value === undefined ? [] : [{ item, value }]
             })
             if (resolved.length === 0) return []
+            const allAgent = resolved.length > 0 && resolved.every(({ item }) => item.style === "agent")
             // Do not repeat the first section title already shown in the page heading.
             const title = i === 0 && section.title === detail.view[0]?.title ? undefined : revealInvisible(section.title)
             return [
               <Card key={`${i}:${section.title}`} title={title}>
+                {allAgent && (
+                  <p className="agent-section-note">
+                    <Icon name="agent" />
+                    <span>Text scro did not check — values below came from the request.</span>
+                  </p>
+                )}
                 <FactList>
                   {resolved.map(({ item, value }) => (
                     <Fact key={item.ref} label={revealInvisible(item.label)}>
-                      <ItemValue item={item} value={value} vaultUrl={detail.vaultUrl} />
+                      <ItemValue
+                        item={item}
+                        value={value}
+                        vaultUrl={detail.vaultUrl}
+                        inAgentSection={allAgent}
+                        truncatedNames={truncatedNames}
+                      />
                     </Fact>
                   ))}
                 </FactList>

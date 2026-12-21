@@ -13,7 +13,7 @@ import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
 import { grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
-import { unshownContext, unshownItem } from "../unshown"
+import { truncatedContext, truncatedItem, unshownContext, unshownItem } from "../unshown"
 import {
   approvalTitle,
   boundText,
@@ -171,6 +171,7 @@ const approval = (intent: AwsIntent): ReadonlyArray<ViewSection> => {
       title: heroAction === undefined ? "AWS request" : approvalTitle(operationWords(intent.request.operation), awsActions[heroAction.action].description),
       items: [
         ...unshownItem(intent.facts),
+        ...truncatedItem(intent.facts),
         ...(heroAction === undefined ? [] : actionItems(hero, heroAction, "")),
         { ref: "/request/operation", label: "SDK operation", style: "code" },
         ...factItems(intent, (key) => key === "aws:iam-actions"),
@@ -304,6 +305,7 @@ export const awsApprovalContext = (policy: AwsPolicy, intent: AwsIntent, offer: 
   const reason = offer === null ? awsNoGrantReason(policy, intent) : undefined
   return [
     ...unshownContext(intent.facts),
+    ...truncatedContext(intent.facts),
     ...findings,
     contextLine("Not waiting", "The agent was told to run the request again once you approve it. Approving lets one run through within 15 minutes.", "info"),
     ...(reason === undefined ? [] : [contextLine("No grant", reason, "info")]),

@@ -89,7 +89,7 @@ describe("approval page components", () => {
     assert.strictEqual(notice("no", true), "")
   })
 
-  it("UnshownNotice renders a compact amber strip naming unseen fields in code style, with full warning in Hint", () => {
+  it("UnshownNotice renders unseen and truncated fields as distinct compact amber strips using the fact's own bound", () => {
     const withNames = renderToStaticMarkup(
       <UnshownNotice facts={[{ key: "request:unshown", label: "Not shown here", value: "manifest", code: true }]} />,
     )
@@ -102,6 +102,24 @@ describe("approval page components", () => {
     assert.include(wholeBody, "banner-warning banner-compact")
     assert.include(wholeBody, "Body sent unseen")
     assert.include(wholeBody, "Approving sends the body unseen.")
+    const both = renderToStaticMarkup(
+      <UnshownNotice
+        facts={[
+          { key: "request:unshown", label: "Not shown here", value: "SecretString", code: true },
+          { key: "request:truncated", label: "Truncated (first 4,096 chars shown)", value: "system", code: true },
+        ]}
+      />,
+    )
+    assert.include(both, "Sent unseen: <code>SecretString</code>")
+    assert.include(both, "Truncated (first 4,096 chars shown): <code>system</code>")
+    assert.include(both, "Only the first 4,096 characters of these fields are shown below. Approving sends the rest unseen.")
+    const customBound = renderToStaticMarkup(
+      <UnshownNotice
+        facts={[{ key: "request:truncated", label: "Truncated (first 1,024 chars shown)", value: "prompt", code: true }]}
+      />,
+    )
+    assert.include(customBound, "Truncated (first 1,024 chars shown): <code>prompt</code>")
+    assert.include(customBound, "Only the first 1,024 characters of these fields are shown below.")
   })
 
   it("flag a repo never approved on and an agent that never asked", () => {
@@ -1087,5 +1105,147 @@ describe("DecidedLine and AfterDecisionSetting", () => {
     assert.include(html, "Skip the confirmation screen after approving")
     assert.include(html, 'type="checkbox"')
     assert.include(html, "checked")
+  })
+})
+
+describe("GateApprovalDeciding provider payload UX (#70)", () => {
+  const longMessages = JSON.stringify([
+    {
+      role: "user",
+      content: [{ text: "Summarize the latest migration\u202e diff and list every breaking change in detail for review across all modules." }],
+    },
+  ])
+  const truncatedSystem = `[{"text":"${"You are a careful assistant. ".repeat(15)}…`
+  const shortConfig = '{"maxTokens":4096,"temperature":0.2}'
+
+  const makeDetail = (view: ApprovalDetail["view"], facts: ReadonlyArray<{ key: string; label: string; value: string; code: boolean }>): ApprovalDetail => ({
+    id: "apr_aws_70",
+    gate: "aws",
+    agentId: "laptop",
+    status: "pending",
+    waiting: false,
+    createdAt: Date.UTC(2026, 11, 21, 15, 0),
+    deniedUntil: null,
+    denyReason: null,
+    expiredBy: null,
+    intent: JSON.stringify({
+      actions: [{ action: "bedrock.invoke", facts: {}, mode: "ask", targets: { model: { name: "global.amazon.ergo-1.0", region: "us-east-1" } } }],
+      agentId: "laptop",
+      agentText: [],
+      credential: { account: "111122223333", id: "aws-main" },
+      documents: [],
+      facts: facts.map(({ code, key, label, value }) => ({ code, key, label, value })),
+      request: { method: "POST", operation: "Converse", userAgent: "Botocore/1.44.15" },
+      version: 3,
+    }),
+    summary: "bedrock.invoke on global.amazon.ergo-1.0",
+    view,
+    grantAction: null,
+    grantCap: null,
+    grantWidths: [],
+    noGrant: null,
+    options: null,
+    grant: null,
+    settledBy: null,
+    agentPending: [],
+    group: [],
+    repeatOf: null,
+    askContext: null,
+    next: null,
+    afterDecision: "next",
+    firstTime: { repos: [], agent: false },
+    sameAddressAsAgent: "no",
+    blockedUntil: null,
+    previous: null,
+    vaultUrl: null,
+  })
+
+  it("uses one section-level untrusted notice for an all-agent section, collapses long JSON with revealed preview, and places truncated strip outside details", () => {
+    const facts = [
+      { key: "member:messages", label: "messages", value: longMessages, code: true },
+      { key: "member:system", label: "system", value: truncatedSystem, code: true },
+      { key: "member:inferenceConfig", label: "inferenceConfig", value: shortConfig, code: true },
+      { key: "request:truncated", label: "Truncated (first 4,096 chars shown)", value: "system", code: true },
+    ]
+    const view: ApprovalDetail["view"] = [
+      { title: "Converse", items: [{ ref: "/facts/3/value", label: "Truncated (first 4,096 chars shown)", style: "code" }] },
+      {
+        title: "What the request carries",
+        items: [
+          { ref: "/facts/0/value", label: "messages", style: "agent" },
+          { ref: "/facts/1/value", label: "system", style: "agent" },
+          { ref: "/facts/2/value", label: "inferenceConfig", style: "agent" },
+        ],
+      },
+      // Mixed section keeps per-row untrusted styling and never emits a section-level banner.
+      {
+        title: "Request",
+        items: [
+          { ref: "/agentId", label: "Machine name", style: "code" },
+          { ref: "/request/userAgent", label: "User agent", style: "agent" },
+        ],
+      },
+      // Empty resolved section emits nothing (no orphan section notice).
+      {
+        title: "Empty",
+        items: [{ ref: "/facts/99/value", label: "missing", style: "agent" }],
+      },
+    ]
+    const html = renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={makeDetail(view, facts)}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+      />,
+    )
+    // Truncated strip is outside/above any <details> and before the decision.
+    const stripIdx = html.indexOf("Truncated (first 4,096 chars shown): <code>system</code>")
+    assert.isAtLeast(stripIdx, 0)
+    assert.isBelow(stripIdx, html.indexOf("agent-payload"))
+    // Exactly ONE section-level untrusted notice (only for the all-agent section, not mixed or empty).
+    assert.strictEqual(html.split('class="agent-section-note"').length - 1, 1)
+    assert.notInclude(html, ">Empty<")
+    // Long JSON array collapses with shape + char count + revealed invisible char in preview AND expanded pretty JSON.
+    assert.include(html, "JSON array · 1 item ·")
+    assert.include(html, "⟨U+202E⟩")
+    assert.notInclude(html, "\u202e")
+    // Truncated field carries the truncated tag on its disclosure summary.
+    assert.include(html, '<span class="agent-payload-tag">truncated</span>')
+    // Short single-line agent field stays inline inside the all-agent section (no nested box).
+    assert.include(html, `class="agent-section-value">${shortConfig.replace(/"/g, "&quot;")}</span>`)
+    // Mixed Request section keeps per-row agent-text-inline for User agent.
+    assert.include(html, 'class="agent-text-inline">Botocore/1.44.15</span>')
+  })
+
+  it("keeps per-row untrusted label in a mixed section containing both trusted and long untrusted fields", () => {
+    const facts = [
+      { key: "member:messages", label: "messages", value: longMessages, code: true },
+      { key: "secret:SecretString", label: "Secret member SecretString", value: "25 bytes, not shown", code: false },
+    ]
+    const view: ApprovalDetail["view"] = [
+      {
+        title: "What the request carries",
+        items: [
+          { ref: "/facts/0/value", label: "messages", style: "agent" },
+          { ref: "/facts/1/value", label: "Secret member SecretString", style: "plain" },
+        ],
+      },
+    ]
+    const html = renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={makeDetail(view, facts)}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+      />,
+    )
+    assert.notInclude(html, 'class="agent-section-note"')
+    assert.include(html, 'class="agent-text-inline-note">Text scro did not check</p>')
+    assert.include(html, "25 bytes, not shown")
   })
 })

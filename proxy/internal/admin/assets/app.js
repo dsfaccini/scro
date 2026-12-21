@@ -9549,19 +9549,72 @@ function relayAssertionJSON(cred) {
 // adds no text, so the element's textContent stays the value.
 const breakable = (text) => String(text).split(/(?<=[/-])/).flatMap((part, i) => (i ? [h("wbr"), part] : [part]));
 
+const AGENT_COLLAPSE_THRESHOLD = 140;
+const AGENT_PREVIEW_LIMIT = 110;
+const formatCharCount = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+
+// formatAgentPayload collapses long or multiline untrusted (`style: "agent"`)
+// values behind a <details> disclosure with shape, char count, and a revealed
+// 1-line preview, expanding to pretty-printed JSON when valid or revealed text.
+function formatAgentPayload(rawText) {
+  const revealed = rm.reveal(String(rawText));
+  if (revealed.length <= AGENT_COLLAPSE_THRESHOLD && !revealed.includes("\n")) return null;
+  const trimmed = revealed.trim();
+  let meta = `Text · ${formatCharCount(revealed.length)} chars`;
+  let expanded = revealed;
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    meta = `JSON · ${formatCharCount(revealed.length)} chars`;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        meta = `JSON array · ${parsed.length} ${parsed.length === 1 ? "item" : "items"} · ${formatCharCount(revealed.length)} chars`;
+        expanded = rm.reveal(JSON.stringify(parsed, null, 2));
+      } else if (parsed !== null && typeof parsed === "object") {
+        const keys = Object.keys(parsed).length;
+        meta = `JSON object · ${keys} ${keys === 1 ? "key" : "keys"} · ${formatCharCount(revealed.length)} chars`;
+        expanded = rm.reveal(JSON.stringify(parsed, null, 2));
+      }
+    } catch {
+      // Truncated or non-JSON keeps revealed text.
+    }
+  }
+  const singleLine = rm.reveal(revealed).replace(/\s+/g, " ").trim();
+  const chars = [...singleLine];
+  const preview = chars.length > AGENT_PREVIEW_LIMIT ? `${chars.slice(0, AGENT_PREVIEW_LIMIT).join("")}…` : singleLine;
+  const truncated = revealed.endsWith("…") && revealed.length >= AGENT_COLLAPSE_THRESHOLD;
+  return { meta, truncated, preview, expanded };
+}
+
 // uncheckedText shows revealed text that scro did not write or check, such as
 // an agent's, so the person never reads it as scro's own words.
 const uncheckedText = (text, note = "Text scro did not check") => h("div", { class: "agent-text" },
   h("p", { class: "agent-text-note" }, note),
   h("p", { class: "agent-text-body" }, text));
 
+function agentRowValue(text, { withNote = true } = {}) {
+  const collapsed = formatAgentPayload(text);
+  if (collapsed !== null) {
+    const disclosure = h("details", { class: "agent-payload" },
+      h("summary", { class: "agent-payload-summary" },
+        h("span", { class: "agent-payload-meta" },
+          h("span", null, collapsed.meta),
+          collapsed.truncated ? h("span", { class: "agent-payload-tag" }, "truncated") : null),
+        h("code", { class: "agent-payload-preview", translate: "no" }, collapsed.preview)),
+      h("pre", { class: "agent-payload-pre", translate: "no", tabindex: 0 }, collapsed.expanded));
+    return withNote
+      ? h("div", { class: "agent-text" }, h("p", { class: "agent-text-note" }, "Text scro did not check"), disclosure)
+      : disclosure;
+  }
+  return withNote ? uncheckedText(text) : h("span", { class: "agent-text-value" }, text);
+}
+
 // rowValue shows one row's value in its style; the value is already revealed.
-function rowValue(row, documentsOpen) {
+function rowValue(row, documentsOpen, { withAgentNote = true } = {}) {
   switch (row.style) {
     case "code":
       return h("code", { translate: "no" }, breakable(row.value));
     case "agent":
-      return uncheckedText(row.value);
+      return agentRowValue(row.value, { withNote: withAgentNote });
     case "time":
       return h("time", { datetime: row.value }, row.value);
     case "document":
@@ -9591,14 +9644,15 @@ function isFoldedTechnical(row, above, same, sentUrlValue) {
   return false;
 }
 
-function renderSignedFact(row, above, also, documentsOpen) {
+function renderSignedFact(row, above, also, documentsOpen, withAgentNote = true) {
   const same = !also && Boolean(above) && above.style === "code" && row.style === "code" && row.value.length > SAME_AS_MIN && above.value === row.value;
   const wide = row.style === "document"
+    || (row.style === "agent" && (row.value.length > AGENT_COLLAPSE_THRESHOLD || row.value.includes("\n")))
     || (row.style === "code" && row.value.length > 16)
     || (typeof row.label === "string" && row.label.length > 28);
   return h("div", { class: wide ? "fact wide" : "fact" },
     h("dt", { class: also ? "mono" : null, translate: also ? "no" : null }, rm.reveal(row.label)),
-    h("dd", { class: same ? "style-code same-as" : `style-${row.style}` }, same ? ["same as ", rm.reveal(above.label)] : rowValue(row, documentsOpen)));
+    h("dd", { class: same ? "style-code same-as" : `style-${row.style}` }, same ? ["same as ", rm.reveal(above.label)] : rowValue(row, documentsOpen, { withAgentNote })));
 }
 
 function signedRows(rows, documentsOpen = true, level = "h3") {
@@ -9613,7 +9667,7 @@ function signedRows(rows, documentsOpen = true, level = "h3") {
     else groups.push({ title: row.section, also, rows: [row] });
   }
   const sections = groups.flatMap((g) => {
-    const visible = [];
+    const visibleEntries = [];
     for (let i = 0; i < g.rows.length; i++) {
       const row = g.rows[i];
       const above = g.also ? null : g.rows[i - 1];
@@ -9621,12 +9675,15 @@ function signedRows(rows, documentsOpen = true, level = "h3") {
       if (!g.also && isFoldedTechnical(row, above, same, sentUrlValue)) {
         technical.push({ row, above, also: false });
       } else {
-        visible.push(renderSignedFact(row, above, g.also, documentsOpen));
+        visibleEntries.push({ row, above });
       }
     }
-    if (!visible.length) return [];
+    if (!visibleEntries.length) return [];
+    const allAgent = !g.also && visibleEntries.every(({ row }) => row.style === "agent");
+    const visible = visibleEntries.map(({ row, above }) => renderSignedFact(row, above, g.also, documentsOpen, !allAgent));
     return [h(g.also ? "details" : "section", { class: g.also ? "signed-section also-signed" : "signed-section" },
       g.also ? h("summary", null, rm.ALSO_SIGNED) : h(level, null, rm.reveal(g.title)),
+      allAgent ? h("p", { class: "agent-section-note" }, "Text scro did not check — values below came from the request.") : null,
       h("dl", { class: "facts-dl" }, visible))];
   });
   if (technical.length) {
@@ -10403,12 +10460,35 @@ const requestAction = (action) => action ? h("code", { class: "meta", translate:
 const requestFactSources = new Map([["GitHub lookups", "from GitHub"], ["From the request", "from the request"]]);
 
 function requestFacts(rows) {
-  return rows.length ? h("dl", { class: "review-facts" }, rows.map((row) => {
+  if (!rows.length) return null;
+  const firstSection = typeof rows[0]?.section === "string" ? rows[0].section : null;
+  const sectionCounts = new Map();
+  const sectionAllAgent = new Map();
+  for (const row of rows) {
+    if (typeof row.section !== "string") continue;
+    sectionCounts.set(row.section, (sectionCounts.get(row.section) ?? 0) + 1);
+    sectionAllAgent.set(row.section, (sectionAllAgent.get(row.section) ?? true) && row.style === "agent");
+  }
+  const renderRow = (row, withAgentNote) => {
     const shortHead = (row.label === "Head commit" || /^PR #\d+ head commit$/.test(row.label)) && /^[a-f0-9]{40,64}$/i.test(row.value);
     const source = requestFactSources.get(row.section);
     return h("div", { class: "fact" }, h("dt", null, rm.reveal(row.label), source === undefined ? null : ` (${source})`),
-      h("dd", null, rowValue(shortHead ? { ...row, value: row.value.slice(0, 12) } : row, false)));
-  })) : null;
+      h("dd", null, rowValue(shortHead ? { ...row, value: row.value.slice(0, 12) } : row, false, { withAgentNote })));
+  };
+  const nodes = [];
+  for (let i = 0; i < rows.length; ) {
+    const sec = rows[i].section;
+    if (typeof sec === "string" && sec !== firstSection && sectionAllAgent.get(sec) === true && (sectionCounts.get(sec) ?? 0) >= 2) {
+      const run = [];
+      while (i < rows.length && rows[i].section === sec) run.push(rows[i++]);
+      nodes.push(h("div", { class: "agent-review-group" },
+        h("p", { class: "agent-section-note" }, "Text scro did not check — fields below came from the request."),
+        ...run.map((row) => renderRow(row, false))));
+    } else {
+      nodes.push(renderRow(rows[i++], true));
+    }
+  }
+  return h("dl", { class: "review-facts" }, nodes);
 }
 
 function requestReviewNotes(review, of = "") {

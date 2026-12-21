@@ -151,6 +151,12 @@ export {
 } from "./render-model"
 export {
   type Unshown,
+  truncatedAndUnshownFacts,
+  truncatedContext,
+  truncatedFact,
+  truncatedItem,
+  truncatedKey,
+  truncatedLabel,
   unshownContext,
   unshownFact,
   unshownItem,

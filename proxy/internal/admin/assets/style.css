@@ -1962,6 +1962,22 @@ ul.loosening li { color: var(--destructive-text); }
 .agent-text { padding: var(--space-2) var(--space-3); background: var(--warn-soft); border: 1px solid var(--warn-border); border-radius: var(--radius-lg); }
 .agent-text-note { font-size: var(--text-xs); font-weight: 600; color: var(--warn-fg); }
 .agent-text-body { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: var(--space-1); }
+.agent-text-value { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--text-sm); }
+.agent-section-note { margin: var(--space-2) 0; padding: var(--space-2) var(--space-3); background: var(--warn-soft); border: 1px dashed var(--warn-border); border-radius: var(--radius-lg); font-size: var(--text-xs); font-weight: 600; color: var(--warn-fg); }
+.agent-review-group { display: grid; gap: var(--space-2); margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--border); }
+.agent-review-group > .agent-section-note { margin: 0; }
+.agent-review-group > .fact { display: grid; gap: var(--space-1); }
+.agent-payload { margin-top: var(--space-1); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--muted); overflow: hidden; }
+.agent-text > .agent-payload { margin-top: var(--space-2); }
+.agent-payload-summary { display: flex; flex-direction: column; gap: var(--space-1); min-height: 44px; padding: var(--space-2) var(--space-3); cursor: pointer; list-style: none; }
+.agent-payload-summary::-webkit-details-marker { display: none; }
+.agent-payload-meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); font-size: var(--text-xs); font-weight: 600; color: var(--muted-foreground); }
+.agent-payload-meta::before { content: "▸"; display: inline-block; font-size: var(--text-xs); }
+.agent-payload[open] .agent-payload-meta::before { content: "▾"; }
+.agent-payload-tag { padding: 1px 6px; border-radius: 999px; background: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn-fg); font-size: var(--text-xs); font-weight: 600; }
+.agent-payload-preview { display: block; font-size: var(--text-xs); color: var(--foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent-payload[open] .agent-payload-preview { display: none; }
+.agent-payload-pre { margin: 0; padding: var(--space-3); border-top: 1px solid var(--border); background: var(--card); max-height: 24rem; overflow: auto; overscroll-behavior: contain; font-size: var(--text-xs); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* A waiting passkey change's parts, and the name it adds as a box of its own on the warn banner. */
 .security-change > * + * { margin-top: var(--space-2); }
 .banner .agent-text { background: var(--card); }
