@@ -248,6 +248,34 @@ removal when a certificate's fingerprint matches `~/.config/scro/ca.pem`.
 On Linux, doctor checks the trust bundles before suggesting removal from a
 trust store. On macOS, it reads only Keychain item attributes. Verify reported
 password items in Keychain Access and look there for older session labels.
+
+## Connect MCP servers
+
+Remote Streamable HTTP / OAuth MCP servers and local `stdio` MCP servers work
+both inside `scro run` and outside it:
+
+1. Start the loopback gateway (`scro setup gateway`, adding `--watch-mcp` to
+   opt in to automatic adoption of newly added user-scope MCP entries).
+2. Run `scro mcp adopt` in each project directory to route Antigravity, Claude
+   Code, Codex, and Pax MCP entries through `scro gateway` (remote HTTP/OAuth)
+   and `scro mcp wrap --name SERVER -- CMD ...` (local `stdio`).
+   - Inline plaintext API keys found in headers or `env` blocks are sealed to
+     the proxy seal key as one-tap credential offers; only the 8-digit
+     verification code is printed.
+   - Git-tracked repository files (`.mcp.json`, `.codex/config.toml`,
+     `.pax/mcp_servers.json`, `.agents/mcp_config.json`) are left untouched
+     unless `--in-place` is passed; overrides go to local/user scope instead.
+   - Run `scro mcp adopt --remove` to restore the exact pre-adopt entries.
+3. For a single local `stdio` MCP server, wrap it directly with
+   `scro mcp wrap --name SERVER [--agent ID] -- CMD [ARGS...]`. It loads the
+   machine's env file (including `HTTPS_PROXY`, `SSL_CERT_FILE`,
+   `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `NODE_USE_ENV_PROXY=1`, and
+   placeholders) into the child process and gates `tools/call`,
+   `resources/read`, and `prompts/get` inline through
+   `POST https://scro.agent/v1/agent/mcp/authorize`.
+4. Under `scro run`, unrewritten remote `https://` MCP server hosts in readable
+   configs are registered best-effort via `POST /v1/mcp/enroll-intent` before
+   the target command starts.
 Check the credential helper's
 own store, local gateways, claude.ai connectors and other harnesses' MCP
 configs separately. Once the agents can reach the services through scro,

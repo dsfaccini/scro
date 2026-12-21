@@ -14,17 +14,21 @@
  * (`proxyFromEnvFile`).
  */
 import { spawn } from "node:child_process"
-import { readdir, stat } from "node:fs/promises"
+import { readdir, readFile, stat } from "node:fs/promises"
 import { constants } from "node:os"
 import { basename, join } from "node:path"
 import { Console, Context, Effect, Layer, Option, Result } from "effect"
+import packageJson from "../package.json" with { type: "json" }
 import {
   isForwarderSessionUrl,
   mintForwarderSession,
   parseCredentialRestriction,
   parseForwarderProxyUrl,
 } from "./forwarder/session-client"
+import { postEnrollIntentOverSocket } from "./gateway/mcp-routes"
+import { openProxyTunnel } from "./gateway/server"
 import { AgentMachine, displayPath } from "./intake/source"
+import { scanUnrewrittenMcpHosts } from "./mcp-adopt/adopt"
 import { agentIdOf, holdsOtherAgent, openEnvSource, proxyAgentId, proxyUrlOf, readEnvFile, storedAgentIdShape } from "./keys/env-file"
 import { setupTrustMessage, trustEnvFile, trustSetup } from "./keys/setup-trust"
 import { escapeTerminal } from "./terminal"
@@ -365,6 +369,35 @@ export const runWithEnvFile = (
       })
       for (const line of refresh.stderr.split("\n").filter((l) => l !== "")) yield* Console.error(escapeTerminal(line))
     }
+    // Best-effort: register any unrewritten remote https:// MCP server hosts from
+    // readable harness configs so Mode A sessions capture OAuth/MCP traffic.
+    yield* Effect.promise(async () => {
+      try {
+        const hosts = await scanUnrewrittenMcpHosts(machine.home, process.cwd(), machine.env["CODEX_HOME"])
+        if (hosts.length === 0) return
+        const envText = await Effect.runPromise(readEnvFile(path))
+        const rawProxy =
+          sessionProxyOverride ??
+          (envText === undefined ? undefined : proxyUrlOf(envText)) ??
+          machine.env["HTTPS_PROXY"] ??
+          machine.env["https_proxy"]
+        if (rawProxy === undefined || rawProxy === "") return
+        const proxyUrl = URL.parse(rawProxy)
+        if (proxyUrl === null) return
+        const caPath = machine.env["NODE_EXTRA_CA_CERTS"] ?? join(machine.home, ".config", "scro", "ca.pem")
+        const caPem = await readFile(caPath, "utf8").catch(() => undefined)
+        if (caPem === undefined) return
+        await Promise.allSettled(
+          hosts.slice(0, 16).map(async (host) => {
+            const tunnel = await openProxyTunnel(proxyUrl, "scro.agent", 443, caPem)
+            if (tunnel._tag !== "Connected") return
+            await postEnrollIntentOverSocket(tunnel.socket, host, `scro-cli/${packageJson.version}`, 2_000)
+          }),
+        )
+      } catch {
+        // Best-effort only: never block or fail `scro run`.
+      }
+    })
     const baseChildEnv = effectiveLabel === undefined ? machine.env : { ...machine.env, SCRO_SESSION_LABEL: effectiveLabel }
     const childEnv =
       sessionProxyOverride === undefined

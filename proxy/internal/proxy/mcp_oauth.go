@@ -4,20 +4,24 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
-
+	"github.com/dsfaccini/scro/proxy/internal/gate"
 	"github.com/dsfaccini/scro/proxy/internal/intake"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
+	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/mcpoauth"
 	"github.com/dsfaccini/scro/proxy/internal/oauthcache"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -268,4 +272,179 @@ func writeOAuthJSONError(w http.ResponseWriter, status int, code, desc string) {
 		body = []byte(`{"error":"server_error","error_description":"internal error"}`)
 	}
 	_, _ = w.Write(body)
+}
+
+const agentMcpAuthorizePath = "/v1/agent/mcp/authorize"
+
+var (
+	stdioSlugNonAlnum  = regexp.MustCompile(`[^a-z0-9._-]+`)
+	stdioSlugTrimEdges = regexp.MustCompile(`^[-._]+|[-._]+$`)
+	approvalIDRegexp   = regexp.MustCompile(`\b(apr_[A-Za-z0-9_-]{4,64})\b`)
+	credIDRegexp       = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+)
+
+// stdioCredentialID matches gate/apps/web/src/server/agent/mcp-authorize.ts so
+// stdio approvals and rules use the exact same valid CredentialId on both sides.
+func stdioCredentialID(serverName string) string {
+	lower := strings.ToLower(strings.TrimSpace(serverName))
+	slug := stdioSlugTrimEdges.ReplaceAllString(stdioSlugNonAlnum.ReplaceAllString(lower, "-"), "")
+	if slug != "" && slug == lower && len(slug) <= 58 {
+		return "stdio-" + slug
+	}
+	sum := sha256.Sum256([]byte(serverName))
+	head := slug
+	if head == "" {
+		head = "server"
+	}
+	if len(head) > 49 {
+		head = head[:49]
+	}
+	head = strings.TrimRight(head, "-._")
+	return "stdio-" + head + "-" + hex.EncodeToString(sum[:])[:8]
+}
+
+// serveAgentMcpAuthorize handles POST /v1/agent/mcp/authorize directly through
+// p.gate.Authorize so the proxy records the real request record in its table
+// and the vault page's GET /v1/requests/{id} verifies stdio approvals identically
+// to remote HTTPS MCP requests.
+func (p *Proxy) serveAgentMcpAuthorize(ctx context.Context, bw *bufio.Writer, req *http.Request, s *session, tok store.Token, body []byte, l requestLog, keep bool) bool {
+	writeJSON := func(status int, payload any) bool {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			raw = []byte(`{"error":"internal error"}`)
+			status = http.StatusInternalServerError
+		}
+		h := http.Header{}
+		h.Set("Content-Type", "application/json")
+		h.Set("Cache-Control", "no-store")
+		out := &http.Response{
+			StatusCode:    status,
+			ProtoMajor:    1,
+			ProtoMinor:    1,
+			Header:        h,
+			Request:       req,
+			Body:          io.NopCloser(bytes.NewReader(raw)),
+			ContentLength: int64(len(raw)),
+			Close:         !keep,
+		}
+		p.logRequest(l, "agent", status, "")
+		return out.Write(bw) == nil && keep
+	}
+
+	var in struct {
+		ServerName     string  `json:"serverName"`
+		CredentialID   *string `json:"credentialId,omitempty"`
+		RawJsonRpcBody string  `json:"rawJsonRpcBody"`
+		SchemaSHA256   *string `json:"schemaSha256,omitempty"`
+	}
+	if err := intake.DecodeStrict(body, &in); err != nil {
+		return writeJSON(http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+	}
+	serverName := strings.TrimSpace(in.ServerName)
+	if serverName == "" || len(serverName) > 128 {
+		return writeJSON(http.StatusBadRequest, map[string]string{"error": "serverName must be 1..128 bytes"})
+	}
+	rawBytes := []byte(in.RawJsonRpcBody)
+	if len(rawBytes) > gate.BodyPreviewLimit {
+		errResp, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      nil,
+			"error":   map[string]any{"code": -32600, "message": "scro: stdio MCP JSON-RPC frame exceeds 64 KiB limit"},
+		})
+		return writeJSON(http.StatusOK, map[string]any{
+			"decision":        "deny",
+			"jsonRpcResponse": string(errResp),
+		})
+	}
+
+	resolvedCredID := stdioCredentialID(serverName)
+	if in.CredentialID != nil && *in.CredentialID != "" {
+		credID := *in.CredentialID
+		if !credIDRegexp.MatchString(credID) {
+			return writeJSON(http.StatusBadRequest, map[string]string{"error": "invalid credentialId"})
+		}
+		isStdioScoped := credID == resolvedCredID
+		heldByToken := p.tokenHoldsMCPCredential(tok, credID)
+		if !isStdioScoped && !heldByToken {
+			return writeJSON(http.StatusForbidden, map[string]string{"error": "token does not hold MCP credential " + credID})
+		}
+		resolvedCredID = credID
+	} else if p.tokenHoldsMCPCredential(tok, resolvedCredID) {
+		sum := sha256.Sum256([]byte("stdio:" + serverName))
+		if len(resolvedCredID) > 55 {
+			resolvedCredID = resolvedCredID[:55]
+		}
+		resolvedCredID = resolvedCredID + "-" + hex.EncodeToString(sum[:])[:8]
+	}
+
+	schemaSHA := ""
+	if in.SchemaSHA256 != nil {
+		schemaSHA = *in.SchemaSHA256
+	}
+
+	agentID := tok.CanonicalAgentID()
+	stampSum := sha256.Sum256([]byte("scro/v1/stdio-stamp:" + strings.ToLower(agentID) + ":" + resolvedCredID))
+	stamp := hex.EncodeToString(stampSum[:])[:32]
+	displayHint := "stdio:" + serverName
+	if len(displayHint) > 80 {
+		displayHint = displayHint[:80]
+	}
+
+	var closed <-chan struct{}
+	if s.window != nil {
+		closed = s.window.closed
+	}
+	gateCtx, cancelGate := p.stopContext(ctx, closed)
+	d, err := p.gate.Authorize(gateCtx, gate.Request{
+		RequestID:        "req_" + randomID(),
+		Gate:             mcp.Gate,
+		AgentID:          agentID,
+		InstanceID:       s.instanceID,
+		DisplayHint:      displayHint,
+		AgentAddr:        s.agentAddr(),
+		CredentialIDs:    []string{resolvedCredID},
+		CredentialStamps: map[string]string{resolvedCredID: stamp},
+		Method:           http.MethodPost,
+		URL:              "https://stdio.scro.local/" + url.PathEscape(serverName) + "/mcp",
+		Headers:          map[string]string{"content-type": "application/json"},
+		Body:             rawBytes,
+		MCPSchemaSHA256:  schemaSHA,
+	})
+	cancelGate()
+	if clientGone(ctx) {
+		p.logRequest(l, "abandoned", 0, errClientGone.Error())
+		return false
+	}
+	if err != nil {
+		if p.isStopping() {
+			return p.reject(bw, req, s, refRestarting, "", &l)
+		}
+		return p.reject(bw, req, s, refGateUnavailable, err.Error(), &l)
+	}
+	if d.Allow {
+		return writeJSON(http.StatusOK, map[string]any{"decision": "allow"})
+	}
+	reply := map[string]any{
+		"decision":        "deny",
+		"jsonRpcResponse": string(d.Body),
+	}
+	if d.PendingApproval {
+		reply["pendingApproval"] = true
+		if m := approvalIDRegexp.FindSubmatch(d.Body); len(m) == 2 {
+			reply["approvalId"] = string(m[1])
+		}
+	}
+	return writeJSON(http.StatusOK, reply)
+}
+
+func (p *Proxy) tokenHoldsMCPCredential(tok store.Token, credID string) bool {
+	if !tok.MayUse(credID) || p.cfg.Credentials == nil {
+		return false
+	}
+	for _, c := range p.cfg.Credentials.Credentials() {
+		if c.ID == credID && c.Gate == mcp.Gate {
+			return true
+		}
+	}
+	return false
 }

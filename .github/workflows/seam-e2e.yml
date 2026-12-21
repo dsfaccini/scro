@@ -149,6 +149,9 @@ on:
       - gate/apps/cli/src/operations.ts
       - gate/apps/cli/src/cli.ts
       - gate/apps/cli/src/forwarder/**
+      - gate/apps/cli/src/gateway/**
+      - gate/apps/cli/src/mcp-wrap/**
+      - gate/apps/cli/src/mcp-adopt/**
       - proxy/internal/server/server.go
       - proxy/internal/vault/vault.go
       - gate/apps/cli/src/intake/**

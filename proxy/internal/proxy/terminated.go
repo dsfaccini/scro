@@ -1626,6 +1626,9 @@ func (p *Proxy) serveAgent(ctx context.Context, bw *bufio.Writer, req *http.Requ
 	}
 	keep := !req.Close && req.ProtoAtLeast(1, 1)
 	ctx = s.watch.start(ctx)
+	if req.Method == http.MethodPost && pathOnly(req.RequestURI) == agentMcpAuthorizePath && p.gate != nil {
+		return p.serveAgentMcpAuthorize(ctx, bw, req, s, tok, body, l, keep)
+	}
 	gateCtx, cancelGate := p.stopContext(ctx, nil)
 	// Do returns with the headers. Keep the Gate request alive through the body relay.
 	defer cancelGate()

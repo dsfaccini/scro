@@ -20,6 +20,7 @@ export interface McpGateTypes extends GateTypes {
 
 export * from "./actions"
 export * from "./classify"
+export * from "./extensions"
 export * from "./grant"
 export * from "./intent"
 export * from "./json"

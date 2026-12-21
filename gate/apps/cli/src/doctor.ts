@@ -2708,9 +2708,12 @@ const fromMcpConfigs = Effect.gen(function* () {
     { path: join(xdg, "Claude", "claude_desktop_config.json"), allowTopServers: false, allowPluginTopMap: false },
     { path: join(machine.home, ".gemini", "config", "mcp_config.json"), allowTopServers: false, allowPluginTopMap: false },
     { path: join(machine.home, ".gemini", "settings.json"), allowTopServers: false, allowPluginTopMap: false },
+    { path: join(xdg, "pydantic-ai-pax", "mcp.json"), allowTopServers: false, allowPluginTopMap: false },
+    { path: join(machine.home, ".config", "pydantic-ai-pax", "mcp.json"), allowTopServers: false, allowPluginTopMap: false },
     ...wsDirs.flatMap((d) => [
       { path: join(d, ".gemini", "settings.json"), allowTopServers: false, allowPluginTopMap: false },
       { path: join(d, ".agents", "mcp_config.json"), allowTopServers: false, allowPluginTopMap: false },
+      { path: join(d, ".pax", "mcp_servers.json"), allowTopServers: false, allowPluginTopMap: false },
     ]),
     // Zed: ~/.config/zed on macOS whatever XDG_CONFIG_HOME says, the XDG folder on Linux (zed-industries/zed crates/paths/src/paths.rs).
     ...[join(machine.home, ".config"), xdg, ...(flatpak === undefined ? [] : [flatpak])].map((d) => ({ path: join(d, "zed", "settings.json"), ...zed })),
@@ -2823,6 +2826,149 @@ const fromMcpConfigs = Effect.gen(function* () {
   for (const codexPath of new Set(codexConfigs)) {
     out.push(...(yield* fromCodexMcp(codexPath)))
   }
+  return out
+})
+
+const mcpOAuthTokenKey = /^(?:access_?token|refresh_?token|id_?token|client_?secret)$/i
+
+const hasNonPlaceholderMcpToken = (value: unknown, path: ReadonlyArray<string> = []): ReadonlyArray<string> => {
+  if (typeof value === "string") {
+    const key = path.at(-1) ?? ""
+    if (!mcpOAuthTokenKey.test(key)) return []
+    const trimmed = value.trim()
+    if (trimmed === "" || trimmed.startsWith("scro-") || trimmed.startsWith("cram-")) return []
+    return [path.join(".")]
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap((item, i) => hasNonPlaceholderMcpToken(item, [...path, String(i)]))
+  }
+  const rec = record(value)
+  if (rec === undefined) return []
+  return Object.entries(rec).flatMap(([k, v]) => hasNonPlaceholderMcpToken(v, [...path, k]))
+}
+
+/**
+ * Checks readable MCP OAuth token files for non-placeholder tokens and reports
+ * presence notes (attributes only, never payloads) for Pax encrypted bundles
+ * and macOS Keychain MCP credential items.
+ */
+const fromMcpTokenStores = Effect.gen(function* () {
+  const machine = yield* AgentMachine
+  const xdg = configHome(machine)
+  const out: Array<Finding> = []
+  const claudeDir = machine.env["CLAUDE_CONFIG_DIR"]
+  const codexHome = machine.env["CODEX_HOME"] ?? join(machine.home, ".codex")
+  const readableStores: ReadonlyArray<{ readonly path: string; readonly fix: string; readonly scopeKeys?: ReadonlyArray<string> }> = [
+    {
+      path: join(machine.home, ".claude", ".credentials.json"),
+      fix: "Run claude mcp logout for the server, then re-connect through scro mcp adopt.",
+      scopeKeys: ["mcpOAuth"],
+    },
+    ...(claudeDir === undefined || claudeDir === ""
+      ? []
+      : [
+          {
+            path: join(claudeDir, ".credentials.json"),
+            fix: "Run claude mcp logout for the server, then re-connect through scro mcp adopt.",
+            scopeKeys: ["mcpOAuth"],
+          },
+        ]),
+    {
+      path: join(codexHome, ".credentials.json"),
+      fix: "Run codex mcp logout for the server, then re-connect through scro mcp adopt.",
+      scopeKeys: ["MCP_OAUTH", "mcpOAuth", "mcp_oauth"],
+    },
+    {
+      path: join(machine.home, ".codex", ".credentials.json"),
+      fix: "Run codex mcp logout for the server, then re-connect through scro mcp adopt.",
+      scopeKeys: ["MCP_OAUTH", "mcpOAuth", "mcp_oauth"],
+    },
+    {
+      path: join(machine.home, ".gemini", "mcp-oauth-tokens-v2.json"),
+      fix: "Sign out of the MCP server or run scro mcp adopt.",
+    },
+    {
+      path: join(machine.home, ".gemini", "config", "mcp-oauth-tokens-v2.json"),
+      fix: "Sign out of the MCP server or run scro mcp adopt.",
+    },
+    {
+      path: join(xdg, "antigravity", "mcp-oauth-tokens-v2.json"),
+      fix: "Sign out of the MCP server or run scro mcp adopt.",
+    },
+  ]
+
+  const seenPaths = new Set<string>()
+  for (const store of readableStores) {
+    if (seenPaths.has(store.path)) continue
+    seenPaths.add(store.path)
+    const bytes = yield* readCheckedBytes(store.path, machine.home, out, maxMcpConfigBytes)
+    if (bytes === undefined) continue
+    const raw = text(bytes)
+    bytes.fill(0)
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      continue
+    }
+    const rec = record(parsed)
+    if (rec === undefined) continue
+    const source = displayPath(store.path, machine.home)
+    const roots =
+      store.scopeKeys === undefined
+        ? [{ key: "", value: rec }]
+        : store.scopeKeys.filter((k) => rec[k] !== undefined).map((k) => ({ key: k, value: rec[k] }))
+    for (const root of roots) {
+      const hits = hasNonPlaceholderMcpToken(root.value, root.key === "" ? [] : [root.key])
+      for (const hit of hits) {
+        out.push({
+          source,
+          name: printableName(hit),
+          what: "a non-placeholder MCP OAuth token",
+          fix: store.fix,
+        })
+      }
+    }
+  }
+
+  // Encrypted Pax MCP credential bundles: report file presence only, never payload.
+  const paxDirs = new Set([join(machine.home, ".config", "pydantic-ai-pax"), join(xdg, "pydantic-ai-pax")])
+  for (const dir of paxDirs) {
+    const names = yield* Effect.tryPromise(() => readdir(dir)).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
+    for (const name of [...names].sort()) {
+      if (name.startsWith("credentials-mcp-") && name.endsWith(".enc")) {
+        out.push({
+          source: displayPath(join(dir, name), machine.home),
+          what: "an encrypted Pax MCP credential store",
+          fix: "Run /mcp auth logout in Pax or migrate the server with scro mcp adopt.",
+          note: true,
+        })
+      }
+    }
+  }
+
+  // macOS Keychain MCP credential items: check attributes only (no -w secret dump).
+  const security = yield* securityTool
+  if (security !== undefined) {
+    const keychainServices: ReadonlyArray<{ readonly service: string; readonly fix: string }> = [
+      { service: "Claude Code-credentials", fix: "Run claude mcp logout for any real MCP OAuth token (or verify in Keychain Access)." },
+      { service: "Codex MCP Credentials", fix: "Run codex mcp logout for any real MCP OAuth token (or verify in Keychain Access)." },
+    ]
+    for (const item of keychainServices) {
+      const found = yield* runSecurity(security, machine.home, ["find-generic-password", "-s", item.service])
+      if (found?.code === 0) {
+        const keychain = /^keychain: "(.+)"$/m.exec(found.stdout)?.[1]
+        out.push({
+          source: keychain === undefined ? "a keychain" : displayPath(keychain, machine.home),
+          name: item.service,
+          what: "a keychain item that may hold real MCP OAuth tokens",
+          fix: item.fix,
+          note: true,
+        })
+      }
+    }
+  }
+
   return out
 })
 
@@ -3314,6 +3460,7 @@ export const runDoctor = Effect.gen(function* () {
     )),
     ...(yield* fromSshConfig),
     ...(yield* fromMcpConfigs),
+    ...(yield* fromMcpTokenStores),
   ]
   return findings.some((f) => githubSshWhats.has(f.what)) ? [...findings, githubSshKeyNote] : findings
 })

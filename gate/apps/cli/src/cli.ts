@@ -49,6 +49,8 @@ import { setupEnvInProcess } from "./keys/setup-env"
 import { connectFromPrompt, setupDoneLines } from "./keys/setup-proxy"
 import { type Injection, parseInjection, parseRule } from "./keys/wire"
 import { mcpServer } from "./mcp"
+import { mcpAdoptCommandEffect } from "./mcp-adopt/adopt"
+import { mcpWrap } from "./mcp-wrap/wrap"
 import { setupAwsConfig } from "./setup/aws-config"
 import { preflightAwsShimDir, scopeAwsShimLines, scopeAwsShimRefusal, setupAwsShim } from "./shims/aws"
 import { setupCloudflareShim } from "./shims/cloudflare"
@@ -873,11 +875,15 @@ const setupGatewayCommand = Command.make(
       Flag.withDescription("Stop and delete the gateway service and remove the gateway file"),
       Flag.withDefault(false),
     ),
+    watchMcp: Flag.Boolean("watch-mcp").pipe(
+      Flag.withDescription("Opt in to watching user-scope MCP configs and auto-adopting newly added servers"),
+      Flag.withDefault(false),
+    ),
   },
-  ({ agent, newSecret, remove }) =>
+  ({ agent, newSecret, remove, watchMcp }) =>
     reported(
       Effect.gen(function* () {
-        const result = yield* setupGateway({ agent: Option.getOrUndefined(agent), newSecret, remove })
+        const result = yield* setupGateway({ agent: Option.getOrUndefined(agent), newSecret, remove, watchMcp })
         yield* output(result, (r) => r.lines.map(escapeTerminal))
       }),
     ),
@@ -2076,14 +2082,18 @@ const gatewayCommand = Command.make(
       Flag.withDescription("The machine name whose env file and gateway file to serve; without it, the machine's default env file"),
       Flag.optional,
     ),
+    watchMcp: Flag.Boolean("watch-mcp").pipe(
+      Flag.withDescription("Opt in to watching user-scope MCP configs and auto-adopting newly added servers"),
+      Flag.withDefault(false),
+    ),
   },
-  ({ agent }) =>
+  ({ agent, watchMcp }) =>
     reported(
       exited(
         // Run directly in-process (no shell re-exec) so PID stays intact for systemd
         // LISTEN_PID and macOS launch_activate_socket; runGatewayInProcess reads the
         // env file and proxy CA directly.
-        runGatewayInProcess(Option.getOrUndefined(agent)),
+        runGatewayInProcess(Option.getOrUndefined(agent), { watchMcp }),
       ),
     ),
 ).pipe(
@@ -2262,8 +2272,73 @@ const skillCommand = Command.make("skill", {}, () => Console.log(skillBody.trimE
   ),
 )
 
+const mcpWrapCommand = Command.make(
+  "wrap",
+  {
+    name: Flag.String("name").pipe(Flag.withDescription("Logical name of the wrapped stdio MCP server")),
+    agent: Flag.String("agent").pipe(
+      Flag.withDescription("The machine name whose env file to load"),
+      Flag.optional,
+    ),
+    credential: Flag.String("credential").pipe(
+      Flag.withDescription("Optional MCP credential id to scope approvals and grants to"),
+      Flag.optional,
+    ),
+    command: Argument.String("command").pipe(Argument.variadic(), Argument.withDescription("The command and arguments to run after --")),
+  },
+  ({ name, agent, credential, command }) =>
+    reported(
+      exited(
+        mcpWrap({
+          serverName: name,
+          ...(Option.isSome(agent) ? { agent: agent.value } : {}),
+          ...(Option.isSome(credential) ? { credentialId: credential.value } : {}),
+          command,
+        }),
+      ),
+    ),
+).pipe(
+  Command.withDescription("Wrap a local stdio MCP server with scro's env file, CA bundle, and inline JSON-RPC tool-call gating"),
+)
+
+const mcpAdoptCommand = Command.make(
+  "adopt",
+  {
+    remove: Flag.Boolean("remove").pipe(
+      Flag.withDescription("Restore previously adopted MCP configurations from ~/.config/scro/mcp-adopt-state.json"),
+      Flag.withDefault(false),
+    ),
+    inPlace: Flag.Boolean("in-place").pipe(
+      Flag.withDescription("Allow modifying git-tracked repository MCP config files in place"),
+      Flag.withDefault(false),
+    ),
+    dryRun: Flag.Boolean("dry-run").pipe(
+      Flag.withDescription("Show planned changes without writing configs or sealing inline secrets"),
+      Flag.withDefault(false),
+    ),
+    agent: Flag.String("agent").pipe(
+      Flag.withDescription("The machine name whose gateway file and credential offers to use"),
+      Flag.optional,
+    ),
+  },
+  ({ remove, inPlace, dryRun, agent }) =>
+    reported(
+      exited(
+        mcpAdoptCommandEffect({
+          remove,
+          inPlace,
+          dryRun,
+          ...(Option.isSome(agent) ? { agent: agent.value } : {}),
+        }),
+      ),
+    ),
+).pipe(
+  Command.withDescription("Adopt Antigravity, Claude Code, Codex, and Pax MCP configs onto scro gateway and scro mcp wrap"),
+)
+
 const mcpCommand = Command.make("mcp", {}, () => mcpServer).pipe(
   Command.withDescription("Serve the same operations as MCP tools over stdio, and the agent skill as the resource skill://scro/SKILL.md"),
+  Command.withSubcommands([mcpWrapCommand, mcpAdoptCommand]),
 )
 
 export const scro = Command.make("scro").pipe(

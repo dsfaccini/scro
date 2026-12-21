@@ -13,6 +13,7 @@ import type { AppServices } from "../runtime"
 import { getApproval, listApprovals, withdrawApproval } from "./approvals"
 import { createAuditExport, getAuditExport, getAuditExportData, withdrawAuditExport } from "./audit-exports"
 import { can, getPolicy, listActions, listProposals, propose, whoami } from "./handlers"
+import { authorizeStdioMcp } from "./mcp-authorize"
 import { AgentRateLimits } from "./rate-limit"
 import { type AgentCall, AgentSignatures } from "./signature"
 import { requestUnfreeze } from "./unfreeze-requests"
@@ -28,6 +29,7 @@ const routes: ReadonlyMap<string, { readonly GET?: AgentHandler; readonly POST?:
   [agentPaths.approvals, { GET: listApprovals }],
   [agentPaths.unfreezeRequests, { POST: requestUnfreeze }],
   [agentPaths.auditExports, { POST: createAuditExport }],
+  [agentPaths.mcpAuthorize, { POST: authorizeStdioMcp }],
 ])
 
 /** `/v1/agent/approvals/{id}`: one approval. */

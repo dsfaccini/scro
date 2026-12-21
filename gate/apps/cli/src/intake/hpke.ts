@@ -189,6 +189,9 @@ export const encapsulateMlkem768X25519 = async (recipient: Bytes, ephemeral?: Ml
   const pkM = await crypto.subtle.importKey("raw-public", ekM, { name: "ML-KEM-768" }, false, ["encapsulateBits"])
   const pkX = await crypto.subtle.importKey("raw", ekX, { name: "X25519" }, true, [])
   const ephX = ephemeral?.x25519 ?? (await crypto.subtle.generateKey({ name: "X25519" }, false, ["deriveBits"]))
+  if (!("privateKey" in ephX) || !("publicKey" in ephX)) {
+    throw new Error("expected X25519 key pair")
+  }
   const ssX = new Uint8Array(await crypto.subtle.deriveBits({ name: "X25519", public: pkX }, ephX.privateKey, hashLength * 8))
   if (ssX.every((b) => b === 0)) {
     throw new Error("X25519 shared secret is all zero")

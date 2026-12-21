@@ -1,0 +1,138 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, describe, expect, it } from "vitest"
+import { formatGatewayBaseUrl, gatewayFilePath, newGatewaySecret } from "../gateway/config"
+import { adoptMcpConfigs, scanUnrewrittenMcpHosts } from "./adopt"
+
+const dirs: Array<string> = []
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
+})
+
+const setupFixture = () => {
+  const home = mkdtempSync(join(tmpdir(), "scro-adopt-home-"))
+  const cwd = mkdtempSync(join(tmpdir(), "scro-adopt-repo-"))
+  const codexHome = join(home, ".codex")
+  dirs.push(home, cwd)
+  const secret = newGatewaySecret()
+  const port = 49999
+  mkdirSync(join(home, ".config", "scro"), { recursive: true })
+  writeFileSync(
+    gatewayFilePath(home),
+    JSON.stringify({ agent: "box1", base_url: formatGatewayBaseUrl(port, secret) }),
+  )
+  return { home, cwd, codexHome, secret, port }
+}
+
+describe("scro mcp adopt", () => {
+  it("adopts all four harnesses, seals inline secrets without printing them, skips re-adopt, and restores cleanly with --remove", async () => {
+    const { home, cwd, codexHome, secret, port } = setupFixture()
+    const rawKey = "sk_live_never_print_this_value_123456"
+
+    // 1. Antigravity
+    const agyPath = join(home, ".gemini", "config", "mcp_config.json")
+    mkdirSync(join(home, ".gemini", "config"), { recursive: true })
+    const agyOrig = {
+      mcpServers: {
+        linear: {
+          serverUrl: "https://mcp.linear.app/mcp",
+          headers: { Authorization: `Bearer ${rawKey}` },
+        },
+        fs: { command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"] },
+      },
+    }
+    writeFileSync(agyPath, JSON.stringify(agyOrig, null, 2))
+
+    // 2. Claude Code
+    const claudePath = join(home, ".claude.json")
+    writeFileSync(
+      claudePath,
+      JSON.stringify({ mcpServers: { docs: { url: "https://docs.mcp.example/mcp" } } }, null, 2),
+    )
+
+    // 3. Codex
+    mkdirSync(codexHome, { recursive: true })
+    const codexPath = join(codexHome, "config.toml")
+    writeFileSync(
+      codexPath,
+      `[mcp_servers.search]\nurl = "https://search.example/mcp"\n\n[mcp_servers.local]\ncommand = "node"\nargs = ["server.js"]\n\n[mcp_servers.local.env]\nTAVILY_API_KEY = "${rawKey}"\n`,
+    )
+
+    // 4. Pax
+    const paxPath = join(home, ".config", "pydantic-ai-pax", "mcp.json")
+    mkdirSync(join(home, ".config", "pydantic-ai-pax"), { recursive: true })
+    writeFileSync(paxPath, JSON.stringify({ mcpServers: { paxdocs: { url: "https://pax.mcp.example/mcp" } } }, null, 2))
+
+    const hostsBefore = await scanUnrewrittenMcpHosts(home, cwd, codexHome)
+    expect(hostsBefore).toEqual(["docs.mcp.example", "mcp.linear.app", "pax.mcp.example", "search.example"])
+
+    const sealedCalls: Array<string> = []
+    const res = await adoptMcpConfigs({
+      home,
+      cwd,
+      codexHome,
+      agent: "box1",
+      sealSecret: async (input) => {
+        sealedCalls.push(`${input.serverName}:${input.fieldName}`)
+        return { placeholder: "scro-mcp-offer123", code: "1234 5678", offerId: "offer123" }
+      },
+    })
+
+    expect(sealedCalls.sort()).toEqual(["linear:Authorization", "local:TAVILY_API_KEY"])
+    expect(res.verificationCodes.map((c) => c.code)).toEqual(["1234 5678", "1234 5678"])
+    expect(JSON.stringify(res)).not.toContain(rawKey)
+
+    const agyAfter = JSON.parse(readFileSync(agyPath, "utf8"))
+    expect(agyAfter.mcpServers.linear.serverUrl).toBe(`http://127.0.0.1:${port}/${secret}/mcp/mcp.linear.app/mcp`)
+    expect(agyAfter.mcpServers.linear.headers.Authorization).toBe("Bearer scro-mcp-offer123")
+    expect(agyAfter.mcpServers.fs.command).toBe("scro")
+    expect(agyAfter.mcpServers.fs.args).toEqual(["mcp", "wrap", "--name", "fs", "--agent", "box1", "--", "npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"])
+
+    const codexAfter = readFileSync(codexPath, "utf8")
+    expect(codexAfter).toContain(`http://127.0.0.1:${port}/${secret}/mcp/search.example/mcp`)
+    expect(codexAfter).toContain('TAVILY_API_KEY = "scro-mcp-offer123"')
+    expect(codexAfter).not.toContain(rawKey)
+
+    // Idempotent second run skips every already-adopted entry.
+    const second = await adoptMcpConfigs({ home, cwd, codexHome, agent: "box1" })
+    expect(second.changes.every((c) => c.kind === "skip_adopted")).toBe(true)
+
+    // --remove restores exact pre-adopt entries cleanly.
+    const removed = await adoptMcpConfigs({ home, cwd, codexHome, remove: true })
+    expect(removed.changes.every((c) => c.kind === "restore")).toBe(true)
+    expect(JSON.parse(readFileSync(agyPath, "utf8"))).toEqual(agyOrig)
+    expect(JSON.parse(readFileSync(claudePath, "utf8")).mcpServers.docs.url).toBe("https://docs.mcp.example/mcp")
+    expect(JSON.parse(readFileSync(paxPath, "utf8")).mcpServers.paxdocs.url).toBe("https://pax.mcp.example/mcp")
+    expect(readFileSync(codexPath, "utf8")).toContain('url = "https://search.example/mcp"')
+  })
+
+  it("never modifies git-tracked repo .mcp.json without --in-place and writes local Claude override instead", async () => {
+    const { home, cwd, codexHome, secret, port } = setupFixture()
+    const repoMcp = join(cwd, ".mcp.json")
+    const originalRepo = JSON.stringify({ mcpServers: { shared: { url: "https://team.mcp.example/mcp" } } }, null, 2)
+    writeFileSync(repoMcp, originalRepo)
+
+    await adoptMcpConfigs({
+      home,
+      cwd,
+      codexHome,
+      isGitTracked: () => true,
+    })
+
+    // Tracked repo file is untouched!
+    expect(readFileSync(repoMcp, "utf8")).toBe(originalRepo)
+
+    // Local override lives in ~/.claude.json projects[cwd].mcpServers.
+    const claude = JSON.parse(readFileSync(join(home, ".claude.json"), "utf8"))
+    expect(claude.projects[cwd].mcpServers.shared.url).toBe(
+      `http://127.0.0.1:${port}/${secret}/mcp/team.mcp.example/mcp`,
+    )
+
+    // --remove removes the created local override without touching .mcp.json.
+    await adoptMcpConfigs({ home, cwd, codexHome, remove: true })
+    const claudeRestored = JSON.parse(readFileSync(join(home, ".claude.json"), "utf8"))
+    expect(claudeRestored.projects[cwd].mcpServers.shared).toBeUndefined()
+    expect(readFileSync(repoMcp, "utf8")).toBe(originalRepo)
+  })
+})
