@@ -19,7 +19,8 @@ import {
   awsPolicyRules,
   evaluateAws,
 } from "./policy"
-import { awsAgentProposalIssue, awsPolicyChange, awsPolicyDiff, awsRuleWarnings, diffAwsModes } from "./policy-diff"
+import { awsAgentProposalIssue, awsChangeLines, awsPolicyChange, awsPolicyDiff, awsRuleWarnings, diffAwsModes } from "./policy-diff"
+import { awsPayloadVisibilityOf } from "./policy"
 import type { ReadableCall } from "./read"
 import { captured, withBody } from "./read/test-call"
 import { awsRecheckDifference, awsSignedAction, awsStandingDenyKey } from "./recheck"
@@ -320,5 +321,32 @@ describe("the AWS re-check and standing deny key", () => {
     assert.strictEqual(awsStandingDenyKey("laptop", two), awsStandingDenyKey("laptop", [...two].reverse()))
     assert.notStrictEqual(awsStandingDenyKey("laptop", two), awsStandingDenyKey("laptop", two.slice(0, 1)))
     assert.notStrictEqual(awsStandingDenyKey("laptop", two), awsStandingDenyKey("desktop", two))
+  })
+})
+
+describe("AWS payloadVisibility absent default and policy diff", () => {
+  it("defaults absent payloadVisibility to summary, marks reduced visibility loosening, and reports increased visibility prominently", () => {
+    assert.strictEqual(awsPayloadVisibilityOf(awsDefaultPolicy), "summary")
+    const full: AwsPolicy = { ...awsDefaultPolicy, payloadVisibility: "full" }
+    const summary: AwsPolicy = { ...awsDefaultPolicy, payloadVisibility: "summary" }
+    const redacted: AwsPolicy = { ...awsDefaultPolicy, payloadVisibility: "redacted" }
+
+    for (const [before, after] of [
+      [full, summary],
+      [full, redacted],
+      [summary, redacted],
+    ] as const) {
+      const diff = awsPolicyDiff(before, after)
+      assert.strictEqual(diff.payloadVisibility?.loosens, true)
+      assert.isTrue(awsPolicyChange(before, after).summary.loosens)
+    }
+
+    const raised = awsPolicyDiff(redacted, summary)
+    assert.strictEqual(raised.payloadVisibility?.loosens, false)
+    assert.isFalse(awsPolicyChange(redacted, summary).summary.loosens)
+    assert.include(
+      awsChangeLines(raised)[0]?.text ?? "",
+      "Approval payload visibility: redacted → summary — prompt text previews will appear on approvals and in History",
+    )
   })
 })

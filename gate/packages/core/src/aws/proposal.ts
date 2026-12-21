@@ -83,6 +83,7 @@ export const applyAwsEdits = (policy: AwsPolicy, edits: ReadonlyArray<AwsPolicyE
     Schema.decodeUnknownResult(AwsPolicy)({
       ...draft,
       ...(policy.credentials === undefined ? {} : { credentials: policy.credentials }),
+      ...(policy.payloadVisibility === undefined ? {} : { payloadVisibility: policy.payloadVisibility }),
     }),
     (error) => new EditConflict({ edit: null, message: error.message }),
   )

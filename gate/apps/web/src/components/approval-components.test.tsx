@@ -1160,15 +1160,22 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
     vaultUrl: null,
   })
 
-  it("uses one section-level untrusted notice for an all-agent section, collapses long JSON with revealed preview, and places truncated strip outside details", () => {
+  it("collapses What the request carries by default with amber named summary caveats, keeps Request payload hint outside summary, and collapses long JSON", () => {
     const facts = [
       { key: "member:messages", label: "messages", value: longMessages, code: true },
       { key: "member:system", label: "system", value: truncatedSystem, code: true },
       { key: "member:inferenceConfig", label: "inferenceConfig", value: shortConfig, code: true },
       { key: "request:truncated", label: "Truncated (first 4,096 chars shown)", value: "system", code: true },
+      { key: "request:policy-redacted", label: "Earlier turns withheld (summary)", value: "messages (2 earlier turns)", code: true },
     ]
     const view: ApprovalDetail["view"] = [
-      { title: "Converse", items: [{ ref: "/facts/3/value", label: "Truncated (first 4,096 chars shown)", style: "code" }] },
+      {
+        title: "Converse",
+        items: [
+          { ref: "/facts/4/value", label: "Earlier turns withheld (summary)", style: "code" },
+          { ref: "/facts/3/value", label: "Truncated (first 4,096 chars shown)", style: "code" },
+        ],
+      },
       {
         title: "What the request carries",
         items: [
@@ -1201,10 +1208,20 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
         onLiftBlock={noop}
       />,
     )
-    // Truncated strip is outside/above any <details> and before the decision.
+    // "What the request carries" is wrapped in a default-collapsed <details>.
+    assert.include(html, '<details class="payload-section-details">')
+    assert.notInclude(html, '<details class="payload-section-details" open')
+    // Summary row carries visible amber warning with named category + count (NOT bare count).
+    assert.include(html, 'class="payload-summary-caveat is-warn">⚠ Earlier turns withheld (2) · truncated: system</span>')
+    // A11y invariant: zero <button> nested inside <summary>.
+    const summaryBlock = /<summary class="payload-section-summary">[\s\S]*?<\/summary>/.exec(html)?.[0] ?? ""
+    assert.notInclude(summaryBlock, "<button")
+    // Caveat strips sit inside the collapsible "What the request carries" section (after its <summary>).
+    const summaryEnd = html.indexOf("</summary>", html.indexOf("payload-section-summary"))
     const stripIdx = html.indexOf("Truncated (first 4,096 chars shown): <code>system</code>")
-    assert.isAtLeast(stripIdx, 0)
-    assert.isBelow(stripIdx, html.indexOf("agent-payload"))
+    const redactedIdx = html.indexOf("Earlier turns withheld (summary): <code>messages (2 earlier turns)</code>")
+    assert.isAbove(stripIdx, summaryEnd)
+    assert.isAbove(redactedIdx, summaryEnd)
     // Exactly ONE dashed untrusted section card + always-visible 'Request payload' Hint trigger (only for the all-agent section, not mixed or empty).
     assert.strictEqual(html.split("agent-section-card").length - 1, 1)
     assert.strictEqual(html.split("agent-section-hint-btn").length - 1, 1)
@@ -1221,6 +1238,29 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
     assert.include(html, `class="agent-section-value">${shortConfig.replace(/"/g, "&quot;")}</span>`)
     // Mixed Request section keeps per-row agent-text-inline for User agent.
     assert.include(html, 'class="agent-text-inline">Botocore/1.44.15</span>')
+  })
+
+  it("renders calm redacted by policy pill in explicit redacted mode and keeps llm prose in body sans", () => {
+    const facts = [
+      { key: "llm:params", label: "Inference settings", value: "maxTokens: 512", code: false },
+      { key: "request:policy-redacted", label: "Withheld by policy (redacted)", value: "messages, system", code: true },
+    ]
+    const view: ApprovalDetail["view"] = [
+      { title: "InvokeModel", items: [{ ref: "/facts/1/value", label: "Withheld by policy (redacted)", style: "code" }] },
+      { title: "What the request carries", items: [{ ref: "/facts/0/value", label: "Inference settings", style: "agent" }] },
+    ]
+    const html = renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={makeDetail(view, facts)}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+      />,
+    )
+    assert.include(html, 'class="payload-summary-caveat is-calm">redacted by policy</span>')
+    assert.include(html, 'class="llm-prose-inline">maxTokens: 512</span>')
   })
 
   it("keeps raw revealed text when JSON contains integers over 2^53 to avoid rounding", () => {

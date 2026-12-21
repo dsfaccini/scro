@@ -13,7 +13,7 @@ import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
 import { grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
-import { truncatedContext, truncatedItem, unshownContext, unshownItem } from "../unshown"
+import { policyRedactedContext, policyRedactedItem, truncatedContext, truncatedItem, unshownContext, unshownItem } from "../unshown"
 import {
   approvalTitle,
   boundText,
@@ -143,7 +143,15 @@ const actionItems = (i: number, action: AwsIntentAction, prefix: string): Readon
 
 const factItems = (intent: AwsIntent, keep: (key: string) => boolean): ReadonlyArray<ViewItem> =>
   intent.facts.flatMap((f, i): ReadonlyArray<ViewItem> =>
-    keep(f.key) ? [{ ref: `/facts/${i}/value`, label: label(f.label), style: f.key.startsWith("member:") || f.key.startsWith("document:") ? "agent" : f.code ? "code" : "plain" }] : [],
+    keep(f.key)
+      ? [
+          {
+            ref: `/facts/${i}/value`,
+            label: label(f.label),
+            style: f.key.startsWith("llm:") || f.key.startsWith("member:") || f.key.startsWith("document:") ? "agent" : f.code ? "code" : "plain",
+          },
+        ]
+      : [],
   )
 
 /** Keeps sections within the item bound, in order: what does not fit shows under "Also signed". */
@@ -159,7 +167,8 @@ const withinBounds = (sections: ReadonlyArray<ViewSection>): ReadonlyArray<ViewS
 }
 
 const isFinding = (key: string) => key.startsWith("finding:") || key.startsWith("loophole:")
-const isCarried = (key: string) => key.startsWith("member:") || key.startsWith("document:") || key.startsWith("secret:")
+const isCarried = (key: string) =>
+  key.startsWith("llm:") || key.startsWith("member:") || key.startsWith("document:") || key.startsWith("secret:")
 
 /**
  * The approval's view (§4), titled with the SDK operation in operation words:
@@ -182,6 +191,7 @@ const approval = (intent: AwsIntent): ReadonlyArray<ViewSection> => {
       title: heroAction === undefined ? "AWS request" : approvalTitle(operationWords(intent.request.operation), awsActions[heroAction.action].description),
       items: [
         ...unshownItem(intent.facts),
+        ...policyRedactedItem(intent.facts),
         ...truncatedItem(intent.facts),
         ...(heroAction === undefined ? [] : actionItems(hero, heroAction, "")),
         { ref: "/request/operation", label: "SDK operation", style: "code" },
@@ -363,6 +373,7 @@ export const awsApprovalContext = (policy: AwsPolicy, intent: AwsIntent, offer: 
   const reason = offer === null ? awsNoGrantReason(policy, intent) : undefined
   return [
     ...unshownContext(intent.facts),
+    ...policyRedactedContext(intent.facts),
     ...truncatedContext(intent.facts),
     ...findings,
     contextLine("Not waiting", "The agent was told to run the request again once you approve it. Approving lets one run through within 15 minutes.", "info"),

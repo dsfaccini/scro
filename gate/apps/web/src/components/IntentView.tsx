@@ -12,7 +12,7 @@ import {
   targetLabel,
   targetLabels,
 } from "@scro/core/github"
-import { truncatedContext, truncatedKey, unshownContext, unshownKey } from "@scro/core"
+import { policyRedactedContext, policyRedactedKey, truncatedContext, truncatedKey, unshownContext, unshownKey } from "@scro/core"
 import { mergeSameChanges, sharedPath } from "../lib/change-words"
 import { factSource, factSourceLabels, type FactSource } from "../lib/github-fact-source"
 import { formatTime } from "../lib/time"
@@ -204,7 +204,7 @@ export function approvalFacts(
   const summary: Array<IntentFact> = []
   const details: Array<IntentFact> = []
   for (const fact of facts) {
-    if (fact.key === unshownKey || fact.key === truncatedKey || fact.key === diffKey) continue
+    if (fact.key === unshownKey || fact.key === truncatedKey || fact.key === policyRedactedKey || fact.key === diffKey) continue
     const targets = byLabel.get(fact.label) ?? new Set<string>()
     targets.add(factTarget(fact.key))
     byLabel.set(fact.label, targets)
@@ -342,19 +342,68 @@ export function AgentWaitIndicator({ waiting }: { readonly waiting: boolean }) {
 }
 
 /**
+ * Payload caveats for `request:policy-redacted` and `request:truncated`.
+ * Default `summary` mode omits earlier turns with amber warning treatment;
+ * explicit `redacted` mode renders a calm strip on Gate.
+ */
+export function PayloadCaveatNotices({ facts }: { readonly facts: ReadonlyArray<IntentFact> }) {
+  const [policyLine] = policyRedactedContext(facts)
+  const [truncatedLine] = truncatedContext(facts)
+  if (policyLine === undefined && truncatedLine === undefined) return null
+  const rawPolicy = facts.find((f) => f.key === policyRedactedKey)
+  const rawTruncated = facts.find((f) => f.key === truncatedKey)
+  const isRedactedCalm = policyLine !== undefined && policyLine.tone === "info"
+  return (
+    <>
+      {policyLine !== undefined && rawPolicy !== undefined && (
+        <div
+          className={
+            isRedactedCalm
+              ? "banner banner-compact policy-redacted-notice is-calm"
+              : "banner banner-warning banner-compact policy-redacted-notice"
+          }
+        >
+          {!isRedactedCalm && <Icon name="alert" />}
+          <p className="banner-compact-text">
+            {revealInvisible(rawPolicy.label)}:{" "}
+            {rawPolicy.code ? <code>{revealInvisible(rawPolicy.value)}</code> : revealInvisible(rawPolicy.value)}
+          </p>
+          <Hint label="About policy-redacted request fields">{revealInvisible(policyLine.text)}</Hint>
+        </div>
+      )}
+      {truncatedLine !== undefined && rawTruncated !== undefined && (
+        <div className="banner banner-warning banner-compact truncated-notice">
+          <Icon name="alert" />
+          <p className="banner-compact-text">
+            {revealInvisible(rawTruncated.label)}:{" "}
+            {rawTruncated.code ? <code>{revealInvisible(rawTruncated.value)}</code> : revealInvisible(rawTruncated.value)}
+          </p>
+          <Hint label="About truncated request fields">{revealInvisible(truncatedLine.text)}</Hint>
+        </div>
+      )}
+    </>
+  )
+}
+
+/**
  * What the request sends that the approval does not show in full, above the
  * decision, as always-visible compact amber strips with code-styled member
  * names (the agent chose them) and the full note in a Hint. Unseen fields
- * (`request:unshown`) and truncated fields (`request:truncated`, carrying the
- * exact per-gate character bound in their label) stay distinct so a rendered
- * truncated field is never labeled "Not shown here".
+ * (`request:unshown`) always stay above the decision; `includePayloadCaveats`
+ * lets `GateApprovalDeciding` place `request:policy-redacted` and
+ * `request:truncated` inside the collapsible `"What the request carries"`
+ * section when present.
  */
-export function UnshownNotice({ facts }: { readonly facts: ReadonlyArray<IntentFact> }) {
+export function UnshownNotice({
+  facts,
+  includePayloadCaveats = true,
+}: {
+  readonly facts: ReadonlyArray<IntentFact>
+  readonly includePayloadCaveats?: boolean
+}) {
   const [unshownLine] = unshownContext(facts)
-  const [truncatedLine] = truncatedContext(facts)
-  if (unshownLine === undefined && truncatedLine === undefined) return null
   const rawUnshown = facts.find((f) => f.key === unshownKey)
-  const rawTruncated = facts.find((f) => f.key === truncatedKey)
+  if (unshownLine === undefined && !includePayloadCaveats) return null
   return (
     <>
       {unshownLine !== undefined && (
@@ -374,16 +423,7 @@ export function UnshownNotice({ facts }: { readonly facts: ReadonlyArray<IntentF
           <Hint label="About unseen request fields">{revealInvisible(unshownLine.text)}</Hint>
         </div>
       )}
-      {truncatedLine !== undefined && rawTruncated !== undefined && (
-        <div className="banner banner-warning banner-compact truncated-notice">
-          <Icon name="alert" />
-          <p className="banner-compact-text">
-            {revealInvisible(rawTruncated.label)}:{" "}
-            {rawTruncated.code ? <code>{revealInvisible(rawTruncated.value)}</code> : revealInvisible(rawTruncated.value)}
-          </p>
-          <Hint label="About truncated request fields">{revealInvisible(truncatedLine.text)}</Hint>
-        </div>
-      )}
+      {includePayloadCaveats && <PayloadCaveatNotices facts={facts} />}
     </>
   )
 }

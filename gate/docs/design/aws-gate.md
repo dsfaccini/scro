@@ -817,6 +817,24 @@ left a gap:
   its byte length, and a value past 4096 characters is cut. One rule for every
   action rather than a member list per row, so a row the table above names
   and `write.other` show what the request carries.
+- **LLM inference payloads (`C-llm-payload-visibility`):** for `bedrock-runtime`
+  `Converse`, `ConverseStream`, `InvokeModel`, and `InvokeModelWithResponseStream`,
+  `packages/core/src/llm-payload.ts` extracts structural `llm:*` facts (zero
+  model catalogs) inside `"What the request carries"` as `style: "agent"`.
+  Strict JSON-object `InvokeModel` / `InvokeModelWithResponseStream` blob bodies
+  are parsed via `parseStrictJson`; truncated, invalid, or non-object bodies
+  fail closed to `"N bytes"` and `request:unshown`. Tool/connector keys
+  matching `/(authorization|api[-_]?key|apikey|token|secret|password|credential|headers)/i`
+  are scrubbed and named in `request:unshown`. High-risk built-in or remote
+  tools (`computer_use`, `bash`/`shell`, `text_editor`, `code_execution`, remote
+  `mcp_servers` / `type: "mcp"`) emit gate-computed category findings
+  (`finding:llm-high-risk-tool`) above the decision without echoing raw names or
+  URLs. `payloadVisibility` (`"summary" | "redacted" | "full"`, absent default
+  `"summary"` on AWS) is person-only (excluded from `AwsPolicyEdit` and
+  preserved verbatim by `applyAwsEdits`); reducing visibility sets `loosens: true`.
+  Omitted earlier turns in `summary` mode and omitted prompts in `redacted` mode
+  go into `request:policy-redacted`, sharing the `<= 16`-name / `<= 64`-char
+  overflow guard with `request:unshown` and `request:truncated`.
 - **Each action** signs its targets as a grant keeps them (name, ARN, account,
   region; the account absent when unknown) and the classifier's facts
   (`createsOnly`, `unplacedRole`, `bypassesGovernance` and the rest of

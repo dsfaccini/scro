@@ -34,6 +34,7 @@ import {
   type RuleMatchOf,
   specificityWith,
 } from "../policy"
+import { defaultGcpPayloadVisibility, PayloadVisibility } from "../llm-payload"
 import { type GcpActionName, gcpActionNames, gcpActions, type GcpConditionKey, gcpConditionKeys } from "./actions"
 import type { GcpAction, GcpTargetKind } from "./classify"
 
@@ -75,6 +76,8 @@ export const GcpPolicy = Schema.Struct({
   rules: Schema.Array(GcpRule),
   /** Per-action grant caps. An override can only tighten the cap in `gcpActions`. */
   grantCaps: Schema.Array(GcpGrantCapOverride),
+  /** How much LLM request payload text appears on approvals and in History. Absent: `"redacted"`. */
+  payloadVisibility: Schema.optionalKey(PayloadVisibility),
 }).check(Schema.makeFilter((policy) => grantCapsIssue(meta, policy.grantCaps)))
 export type GcpPolicy = typeof GcpPolicy.Type
 
@@ -204,6 +207,10 @@ export const evaluateGcp = (policy: GcpPolicy, request: { readonly agentId: stri
   evaluateWith(gcpPolicyRules, policy, request)
 
 export const gcpGrantCapFor = (policy: Pick<GcpPolicy, "grantCaps">, action: GcpActionName) => grantCapForWith(meta, policy, action)
+
+/** The effective payload visibility for a GCP policy: absent defaults to `"redacted"`. */
+export const gcpPayloadVisibilityOf = (policy: Pick<GcpPolicy, "payloadVisibility">): PayloadVisibility =>
+  policy.payloadVisibility ?? defaultGcpPayloadVisibility
 
 /** The policy before the first signed version: each unlocked action's default mode, on any scope. */
 export const gcpDefaultPolicy: GcpPolicy = {

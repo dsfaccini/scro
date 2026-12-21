@@ -30,8 +30,14 @@ import { Base64 } from "effect/encoding"
 import { type AuthorizeRequest, Signing } from "../authorize-request"
 import { utf8 } from "../digest"
 import type { GatheredIntent, RetryRequest } from "../gate-module"
-import { isJsonObject, type JsonValue, parseStrictJsonText } from "../github/classify/json"
+import { isJsonObject, type JsonValue, parseStrictJson, parseStrictJsonText } from "../github/classify/json"
 import { canonicalJson } from "../intent"
+import {
+  extractLlmPayload,
+  isLlmBedrockOperation,
+  type PayloadVisibility,
+  payloadVisibilityMaxChars,
+} from "../llm-payload"
 import {
   actionLabel,
   AgentText,
@@ -65,6 +71,7 @@ import {
   AwsActionNameSchema,
   type AwsCallAction,
   type AwsDecision,
+  awsPayloadVisibilityOf,
   type AwsPolicy,
   awsTargetKinds,
   callAccount,
@@ -215,6 +222,11 @@ export const findingText = (finding: AwsFinding): { readonly label: string; read
       }
     case "may-replace-object":
       return { label: "May replace an object", text: `the put has no If-None-Match: *, so it replaces any object at ${quoteSuppliedText(`s3://${finding.bucket}/${finding.key}`)}` }
+    case "llm-high-risk-tool":
+      return {
+        label: "High-risk model tools",
+        text: `Request declares high-risk model tools: ${finding.categories.join(", ")}`,
+      }
   }
 }
 
@@ -339,6 +351,96 @@ interface Carried {
   readonly documents: ReadonlyArray<IntentDocument>
   readonly unshown: Unshown
   readonly truncated: ReadonlyArray<string>
+  readonly policyRedacted: ReadonlyArray<string>
+  readonly llmFindings: ReadonlyArray<AwsFinding>
+  readonly truncatedBound: number
+}
+
+const awsValueToJson = (value: AwsValue): JsonValue => {
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value
+  if (value instanceof Uint8Array) return Base64.encode(value)
+  if (value instanceof AwsDocument) return value.value
+  if (Array.isArray(value)) return value.map(awsValueToJson)
+  const out: Record<string, JsonValue> = Object.create(null)
+  for (const [k, v] of Object.entries(value)) out[k] = awsValueToJson(v)
+  return out
+}
+
+const carriedLlm = (
+  read: AwsReadCall,
+  classification: AwsClassification,
+  visibility: PayloadVisibility,
+): Carried | undefined => {
+  if (!isLlmBedrockOperation(read.serviceModel, read.operation.name)) return undefined
+  const model = modelOf(read.serviceModel)
+  if (model === undefined) return undefined
+  const secret = secretMembers[read.serviceModel][read.operation.name]?.input ?? []
+  const targetMembers = new Set(classification.actions.flatMap((a) => Object.values(a.targets).flatMap((t) => (t === undefined ? [] : [t.where]))))
+  const isInvoke = read.operation.name === "InvokeModel" || read.operation.name === "InvokeModelWithResponseStream"
+  const maxChars = visibility === "full" ? maxMemberText : payloadVisibilityMaxChars.summary
+
+  if (isInvoke) {
+    if (read.bodyTruncated) return undefined
+    const body = read.members["body"]
+    if (!(body instanceof Uint8Array)) return undefined
+    const parsed = parseStrictJson(body)
+    if (Result.isFailure(parsed) || !isJsonObject(parsed.success)) return undefined
+    const extracted = extractLlmPayload(parsed.success, visibility, { where: "body", maxFullChars: maxMemberText })
+    const facts = [...extracted.facts]
+    const unshown = [...extracted.unshown]
+    const truncated = [...extracted.truncated]
+    const policyRedacted = [...extracted.policyRedacted]
+    for (const [name, ref] of inputMemberRefs(model, read)) {
+      const value = read.members[name]
+      if (name === "body" || value === undefined || ref.idempotencyToken === true || targetMembers.has(name)) continue
+      if (covers(secret, name)) {
+        unshown.push(name)
+        continue
+      }
+      if (visibility === "redacted") {
+        policyRedacted.push(name)
+        continue
+      }
+      const shown = shownJson(model, ref.shape, value, name, secret)
+      const text = typeof shown === "string" ? shown : shown === undefined ? undefined : Result.getOrUndefined(canonicalJson(shown))
+      const bounded = text === undefined ? undefined : boundText(text, maxChars)
+      if (bounded !== undefined) facts.push({ key: `member:${name}`, label: name, value: bounded, code: false })
+      if (text === undefined || !showsMember(value, shown)) unshown.push(name)
+      else if (text.length > maxChars) truncated.push(name)
+    }
+    return {
+      facts,
+      documents: [],
+      unshown: [...new Set(unshown)].sort(),
+      truncated: [...new Set(truncated)].sort(),
+      policyRedacted: [...new Set(policyRedacted)].sort(),
+      llmFindings: extracted.findings,
+      truncatedBound: maxChars,
+    }
+  }
+
+  // Converse / ConverseStream structured input members
+  const source: Record<string, JsonValue> = Object.create(null)
+  const extraUnshown: Array<string> = []
+  for (const [name, ref] of inputMemberRefs(model, read)) {
+    const value = read.members[name]
+    if (value === undefined || ref.idempotencyToken === true || targetMembers.has(name)) continue
+    if (covers(secret, name)) {
+      extraUnshown.push(name)
+      continue
+    }
+    source[name] = awsValueToJson(value)
+  }
+  const extracted = extractLlmPayload(source, visibility, { where: "body", maxFullChars: maxMemberText })
+  return {
+    facts: extracted.facts,
+    documents: [],
+    unshown: read.bodyTruncated ? wholeBody : [...new Set([...extraUnshown, ...extracted.unshown])].sort(),
+    truncated: read.bodyTruncated ? [] : extracted.truncated,
+    policyRedacted: extracted.policyRedacted,
+    llmFindings: extracted.findings,
+    truncatedBound: maxChars,
+  }
 }
 
 /**
@@ -347,9 +449,13 @@ interface Carried {
  * top-level member as a fact, less its idempotency tokens, secret members
  * and body digests.
  */
-const carried = (read: AwsReadCall, classification: AwsClassification): Carried => {
+const carried = (read: AwsReadCall, classification: AwsClassification, visibility: PayloadVisibility): Carried => {
+  const llm = carriedLlm(read, classification, visibility)
+  if (llm !== undefined) return llm
   const model = modelOf(read.serviceModel)
-  if (model === undefined) return { facts: [], documents: [], unshown: wholeBody, truncated: [] }
+  if (model === undefined) {
+    return { facts: [], documents: [], unshown: wholeBody, truncated: [], policyRedacted: [], llmFindings: [], truncatedBound: maxMemberText }
+  }
   const secret = secretMembers[read.serviceModel][read.operation.name]?.input ?? []
   const targetMembers = new Set(classification.actions.flatMap((a) => Object.values(a.targets).flatMap((t) => (t === undefined ? [] : [t.where]))))
   const facts: Array<IntentFact> = []
@@ -381,8 +487,8 @@ const carried = (read: AwsReadCall, classification: AwsClassification): Carried 
     else if (text.length > maxMemberText) truncated.push(name)
   }
   return read.bodyTruncated
-    ? { facts, documents, unshown: wholeBody, truncated: [] }
-    : { facts, documents, unshown: unshown.sort(), truncated: truncated.sort() }
+    ? { facts, documents, unshown: wholeBody, truncated: [], policyRedacted: [], llmFindings: [], truncatedBound: maxMemberText }
+    : { facts, documents, unshown: unshown.sort(), truncated: truncated.sort(), policyRedacted: [], llmFindings: [], truncatedBound: maxMemberText }
 }
 
 // ---------------------------------------------------------------- gather and build
@@ -410,12 +516,14 @@ export const gatherAwsIntent = (call: AuthorizeRequest, decision: AwsDecision, p
     const classified = classifyAwsRead(read.success, { url: call.url, region: call.signing?.region ?? "" }, account === undefined ? {} : { credentialAccount: account })
     if (Result.isFailure(classified)) return unreviewable(`scro: could not classify the request again: ${classified.failure.message}`)
     const classification = classified.success
-    const { facts: members, documents, unshown, truncated } = carried(read.success, classification)
+    const visibility = awsPayloadVisibilityOf(policy)
+    const { facts: members, documents, unshown, truncated, policyRedacted, llmFindings, truncatedBound } = carried(read.success, classification, visibility)
     const hidesBody = call.body_streamed === true || read.success.opaqueBody === true
+    const allFindings = [...classification.findings, ...llmFindings]
     const omitted = hidesBody && unshown !== wholeBody ? (unshown.length === 0 ? wholeBody : ["Body", ...unshown]) : unshown
     const loopholes = triggeredLoopholes(
       decision.actions.map((d) => d.action.action),
-      classification.findings,
+      allFindings,
     )
     const facts: ReadonlyArray<IntentFact> = [
       {
@@ -424,7 +532,7 @@ export const gatherAwsIntent = (call: AuthorizeRequest, decision: AwsDecision, p
         value: classification.iamActions.length === 0 ? "none listed" : classification.iamActions.join(", "),
         code: true,
       },
-      ...classification.findings.map((finding, i): IntentFact => {
+      ...allFindings.map((finding, i): IntentFact => {
         const { label, text } = findingText(finding)
         return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
       }),
@@ -433,7 +541,7 @@ export const gatherAwsIntent = (call: AuthorizeRequest, decision: AwsDecision, p
         return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
       }),
       ...members,
-      ...truncatedAndUnshownFacts(omitted, truncated, maxMemberText),
+      ...truncatedAndUnshownFacts(omitted, truncated, truncatedBound, policyRedacted, visibility),
       ...classification.secretMembers.map(
         (s): IntentFact => ({ key: `secret:${s.where}`, label: `Secret member ${s.where}`, value: `${s.bytes} bytes, not shown`, code: false }),
       ),

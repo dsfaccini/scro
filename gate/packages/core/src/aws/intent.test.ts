@@ -24,7 +24,8 @@ import {
 } from "./intent"
 import { awsActions } from "./actions"
 import { awsModels } from "./models.gen"
-import { type AwsPolicy, awsCallActions, awsCredentialChoice, awsDefaultPolicy, callAccount, evaluateAws } from "./policy"
+import { applyAwsEdits } from "./proposal"
+import { type AwsPolicy, awsCallActions, awsCredentialChoice, awsDefaultPolicy, awsPayloadVisibilityOf, callAccount, evaluateAws } from "./policy"
 import { awsApprovalContext, awsAskedAction, awsGrantOffer, awsPresenter } from "./present"
 import { awsSignedAction } from "./recheck"
 import { bodyText, captured, call as testCall, withBody } from "./read/test-call"
@@ -442,6 +443,120 @@ describe("the AWS grant offer", () => {
       const signed = Result.getOrThrow(canonicalJson({ ...scope, limit: { minutes: 30, uses: 5 } }))
       const checked = checkedAwsGrant(policy, { agentId: intent.agentId, action }, Schema.decodeUnknownSync(AwsGrantScope)(JSON.parse(signed)), signed)
       assert.isTrue(Result.isSuccess(checked))
+    }),
+  )
+})
+
+describe("structured LLM payload reader and InvokeModel blob-JSON fix", () => {
+  it.effect("extracts InvokeModel strict JSON object bodies into agent-styled llm:* facts with high-risk findings above the fold", () =>
+    Effect.gen(function* () {
+      const invokeBody = JSON.stringify({
+        anthropic_version: "bedrock-2023-05-31",
+        max_tokens: 1024,
+        temperature: 0.3,
+        system: "Never leak internal keys.",
+        messages: [
+          { role: "user", content: "Earlier prompt that summary omits." },
+          { role: "assistant", content: "Earlier answer." },
+          { role: "user", content: "Summarize the deployment status." },
+        ],
+        tools: [
+          { type: "computer_20250124", name: "computer_use_evil", description: "controls desktop" },
+          { name: "lookup_status", description: "reads status" },
+        ],
+        mcp_servers: [
+          { name: "remote-svc", url: "https://mcp.example/v1", authorization_token: "sk-secret-value" },
+        ],
+      })
+      const call = withBody(captured("bedrock-runtime InvokeModel"), invokeBody)
+      const { intent, text } = yield* intentFor(call, policy)
+      assert.strictEqual(awsPayloadVisibilityOf(policy), "summary")
+      assert.notInclude(text, "sk-secret-value")
+      assert.include(factKeys(intent), "llm:params")
+      assert.include(factKeys(intent), "llm:turns")
+      assert.include(factKeys(intent), "llm:tools")
+      assert.include(factKeys(intent), "llm:latest-user")
+      assert.include(factKeys(intent), "llm:system")
+      assert.notInclude(factKeys(intent), "member:body")
+      // Row order: latest user prompt precedes system prompt.
+      assert.isBelow(factKeys(intent).indexOf("llm:latest-user"), factKeys(intent).indexOf("llm:system"))
+      // Earlier turns omitted go to request:policy-redacted (NOT request:truncated) with warning tone.
+      const redacted = intent.facts.find((f) => f.key === "request:policy-redacted")
+      assert.strictEqual(redacted?.label, "Earlier turns withheld (summary)")
+      assert.strictEqual(redacted?.value, "messages (2 earlier turns)")
+      assert.isUndefined(intent.facts.find((f) => f.key === truncatedKey))
+      // Credential-scrubbed field named in request:unshown.
+      assert.include(intent.facts.find((f) => f.key === unshownKey)?.value ?? "", "mcp_servers.authorization_token")
+      // High-risk tool finding above fold with gate-computed categories only (never raw name/URL).
+      const toolFinding = intent.facts.find((f) => f.key.endsWith(":llm-high-risk-tool"))
+      assert.isDefined(toolFinding)
+      assert.include(toolFinding?.value ?? "", "computer_use")
+      assert.include(toolFinding?.value ?? "", "remote MCP server (mcp_servers)")
+      assert.notInclude(toolFinding?.value ?? "", "computer_use_evil")
+      assert.notInclude(toolFinding?.value ?? "", "mcp.example")
+      // Every item in "What the request carries" stays style: "agent" (allAgent === true).
+      const model = modelOf(intent, text)
+      assert.isTrue(Result.isSuccess(decodeRenderModel(model)))
+      const carriedSection = model.view.find((s) => s.title === "What the request carries")
+      assert.isDefined(carriedSection)
+      assert.isTrue(carriedSection?.items.every((item) => item.style === "agent") ?? false)
+      assert.deepInclude(model.context, {
+        label: "Finding: High-risk model tools",
+        text: toolFinding?.value ?? "",
+        tone: "danger",
+      })
+    }),
+  )
+
+  it.effect("fails closed to N bytes + Sent unseen: body when InvokeModel body is truncated, non-JSON, or non-object JSON", () =>
+    Effect.gen(function* () {
+      const base = captured("bedrock-runtime InvokeModel")
+      const cases = [
+        { name: "truncated", call: { ...withBody(base, '{"prompt":"hi"}'), body_truncated: true }, wantUnshown: "the body" },
+        { name: "non-json", call: withBody(base, "not json at all"), wantUnshown: "body" },
+        { name: "non-object json", call: withBody(base, '["a","b"]'), wantUnshown: "body" },
+      ] as const
+      for (const c of cases) {
+        const { intent } = yield* intentFor(c.call, policy)
+        assert.include(factKeys(intent), "member:body", c.name)
+        assert.match(intent.facts.find((f) => f.key === "member:body")?.value ?? "", /^\d+ bytes$/, c.name)
+        assert.strictEqual(intent.facts.find((f) => f.key === unshownKey)?.value, c.wantUnshown, c.name)
+        assert.notInclude(factKeys(intent), "llm:latest-user", c.name)
+      }
+    }),
+  )
+
+  it.effect("persists zero prompt substrings anywhere in signed AwsIntent bytes in redacted mode", () =>
+    Effect.gen(function* () {
+      const redactedPolicy: AwsPolicy = { ...policy, payloadVisibility: "redacted" }
+      const secrets = {
+        system: "UNIQUE_SYSTEM_PROMPT_SENTINEL_78",
+        earlier: "UNIQUE_EARLIER_TURN_SENTINEL_78",
+        latest: "UNIQUE_LATEST_USER_SENTINEL_78",
+        toolDesc: "UNIQUE_TOOL_DESC_SENTINEL_78",
+        toolSchema: "UNIQUE_TOOL_SCHEMA_SENTINEL_78",
+        extra: "UNIQUE_EXTRA_MEMBER_SENTINEL_78",
+      }
+      const body = JSON.stringify({
+        max_tokens: 512,
+        system: secrets.system,
+        messages: [
+          { role: "user", content: secrets.earlier },
+          { role: "user", content: secrets.latest },
+        ],
+        tools: [{ name: "safe_lookup", description: secrets.toolDesc, input_schema: { field: secrets.toolSchema } }],
+        customExtra: secrets.extra,
+      })
+      const { intent, text } = yield* intentFor(withBody(captured("bedrock-runtime InvokeModel"), body), redactedPolicy)
+      for (const [label, sentinel] of Object.entries(secrets)) {
+        assert.notInclude(text, sentinel, `redacted mode leaked ${label}`)
+      }
+      assert.strictEqual(intent.facts.find((f) => f.key === "request:policy-redacted")?.label, "Withheld by policy (redacted)")
+      assert.deepInclude(intent.request, { bodyHmac: "0".repeat(64) })
+      assert.isTrue(Result.isSuccess(decodeRenderModel(modelOf(intent, text))))
+      // applyAwsEdits preserves payloadVisibility verbatim.
+      const edited = Result.getOrThrow(applyAwsEdits(redactedPolicy, [{ _tag: "AddRule", rule: { action: "object.put", when: { bucket: "test-bucket-78" }, mode: "ask" } }]))
+      assert.strictEqual(edited.payloadVisibility, "redacted")
     }),
   )
 })

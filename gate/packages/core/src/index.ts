@@ -200,7 +200,25 @@ export {
   type ViewStyle,
 } from "./render-model"
 export {
+  type LlmExtractedPayload,
+  type LlmHighRiskToolFinding,
+  PayloadVisibility,
+  credentialKeyPattern,
+  defaultAwsPayloadVisibility,
+  defaultGcpPayloadVisibility,
+  extractLlmPayload,
+  isLlmBedrockOperation,
+  payloadVisibilityLoosens,
+  payloadVisibilityMaxChars,
+  scrubCredentials,
+} from "./llm-payload"
+export {
   type Unshown,
+  policyRedactedContext,
+  policyRedactedFact,
+  policyRedactedItem,
+  policyRedactedKey,
+  policyRedactedLabel,
   truncatedAndUnshownFacts,
   truncatedContext,
   truncatedFact,

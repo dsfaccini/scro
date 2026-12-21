@@ -73,7 +73,13 @@ export const applyGcpEdits = (policy: GcpPolicy, edits: ReadonlyArray<GcpPolicyE
     const message = applyEdit(draft, edit)
     if (message !== undefined) return Result.fail(new EditConflict({ edit: index, message }))
   }
-  return Result.mapError(Schema.decodeUnknownResult(GcpPolicy)(draft), (error) => new EditConflict({ edit: null, message: error.message }))
+  return Result.mapError(
+    Schema.decodeUnknownResult(GcpPolicy)({
+      ...draft,
+      ...(policy.payloadVisibility === undefined ? {} : { payloadVisibility: policy.payloadVisibility }),
+    }),
+    (error) => new EditConflict({ edit: null, message: error.message }),
+  )
 }
 
 const scopeText = (rule: GcpRule): string => {

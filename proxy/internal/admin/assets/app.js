@@ -9687,7 +9687,19 @@ const uncheckedText = (text, note = "Text scro did not check") => h("div", { cla
   h("p", { class: "agent-text-note" }, note),
   h("p", { class: "agent-text-body" }, text));
 
-function agentRowValue(text, { withNote = true } = {}) {
+const LLM_PROSE_LABELS = new Set([
+  "Inference settings",
+  "Conversation",
+  "Attachments & URIs",
+  "Declared tools",
+  "Latest user prompt",
+  "System prompt",
+  "Conversation messages",
+]);
+const isLlmLabel = (label) => typeof label === "string" && (LLM_PROSE_LABELS.has(label) || label.startsWith("Latest turn ("));
+
+function agentRowValue(text, { withNote = true, label = "" } = {}) {
+  const proseLlm = isLlmLabel(label) && !String(text).trim().startsWith("{") && !String(text).trim().startsWith("[");
   const collapsed = formatAgentPayload(text);
   if (collapsed !== null) {
     const disclosure = h("details", { class: "agent-payload" },
@@ -9695,12 +9707,13 @@ function agentRowValue(text, { withNote = true } = {}) {
         h("span", { class: "agent-payload-meta" },
           h("span", null, collapsed.meta),
           collapsed.truncated ? h("span", { class: "agent-payload-tag" }, "truncated") : null),
-        h("code", { class: "agent-payload-preview", translate: "no" }, collapsed.preview)),
-      h("pre", { class: "agent-payload-pre", translate: "no", tabindex: 0 }, collapsed.expanded));
+        h(proseLlm ? "span" : "code", { class: proseLlm ? "agent-payload-preview llm-prose-preview" : "agent-payload-preview", translate: proseLlm ? null : "no" }, collapsed.preview)),
+      h("pre", { class: proseLlm ? "agent-payload-pre llm-prose-pre" : "agent-payload-pre", translate: "no", tabindex: 0 }, collapsed.expanded));
     return withNote
       ? h("div", { class: "agent-text" }, h("p", { class: "agent-text-note" }, "Text scro did not check"), disclosure)
       : disclosure;
   }
+  if (proseLlm && !withNote) return h("span", { class: "llm-prose-inline" }, text);
   return withNote ? uncheckedText(text) : h("span", { class: "agent-text-value" }, text);
 }
 
@@ -9710,7 +9723,7 @@ function rowValue(row, documentsOpen, { withAgentNote = true } = {}) {
     case "code":
       return h("code", { translate: "no" }, breakable(row.value));
     case "agent":
-      return agentRowValue(row.value, { withNote: withAgentNote });
+      return agentRowValue(row.value, { withNote: withAgentNote, label: row.label });
     case "time":
       return h("time", { datetime: row.value }, row.value);
     case "document":
@@ -9799,9 +9812,14 @@ function signedRows(rows, documentsOpen = true, level = "h3") {
 // grant alone.
 const isGrantLine = (c) => c.label === "Replaces" || c.label === "Stays denied" || c.label.startsWith("Stays denied until ");
 
+const isPolicyRedactedLine = (c) => /^Earlier turns withheld\b|^Withheld by policy\b/.test(c.label);
+const isTruncatedLine = (c) => /^Truncated \(first [\d,]+ chars shown\)/.test(c.label);
+
 // gateLines is an approval's first-screen part of gateBox: the gate's lines
-// that warn, such as a first time; null when none does (D1).
-const approvalWarnings = (model) => model.context.filter((c) => c.tone === "warning" || c.tone === "danger");
+// that warn (plus policy-redacted payload caveats so they always stay above
+// the passkey tap on Vault); null when none does (D1).
+const approvalWarnings = (model) =>
+  model.context.filter((c) => c.tone === "warning" || c.tone === "danger" || isPolicyRedactedLine(c));
 
 // rewriteRawBodyHmac hides raw 64-hex Body HMAC diffs in unsigned context
 // lines while keeping the exact signed HMAC under Technical details.
@@ -9820,10 +9838,15 @@ function gateLines(lines, of = "") {
   const rest = changedSince && changedDetails.length
     ? cleaned.filter((c) => !c.label.startsWith("Changed: "))
     : cleaned;
+  const formatLineText = (c) => {
+    const text = rm.reveal(c.text);
+    if ((isPolicyRedactedLine(c) || isTruncatedLine(c)) && !text.startsWith("⚠")) return `⚠ ${text}`;
+    return text;
+  };
   // Named apart from the whole box in the fold, which carries the same title, and from another request's: two regions need two names.
-  return h("section", { class: "gate-box gate-lines", "aria-label": `Warnings ${rm.FROM_THE_GATE.toLowerCase()}${of}` },
+  return h("section", { class: "gate-box gate-lines", role: "alert", "aria-label": `Warnings ${rm.FROM_THE_GATE.toLowerCase()}${of}` },
     h("p", { class: "meta" }, rm.FROM_THE_GATE),
-    h("dl", { class: "facts-dl" }, rest.map((c) => h("div", { class: "fact" }, h("dt", null, rm.reveal(c.label)), h("dd", { class: `tone-${c.tone}` }, breakable(rm.reveal(c.text)))))),
+    h("dl", { class: "facts-dl" }, rest.map((c) => h("div", { class: "fact" }, h("dt", null, rm.reveal(c.label)), h("dd", { class: `tone-${c.tone}` }, breakable(formatLineText(c)))))),
     changedSince && changedDetails.length
       ? h("details", { class: "diff-details" },
         h("summary", null, "Diff details"),
