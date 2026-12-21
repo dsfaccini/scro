@@ -20,7 +20,7 @@ import { wordDiff } from "../lib/word-diff"
 import { AgentText, type TextSource } from "./AgentText"
 import { CredentialIdLink } from "./CredentialLink"
 import { Icon } from "./icons"
-import { Banner, Card, Fact, FactList, ModeBadge } from "./ui"
+import { Card, Fact, FactList, Hint, ModeBadge } from "./ui"
 
 /**
  * Two values as one inline word diff (C488): the words only the earlier has
@@ -322,23 +322,50 @@ export function IntentFactDetails({ facts, label }: ApprovalFactsProps) {
 }
 
 /**
+ * Compact top-right waiting indicator for the approval card. Distinct icon
+ * and color for waiting vs stopped-waiting, with the full explanation in a
+ * Hint popover on hover or tap.
+ */
+export function AgentWaitIndicator({ waiting }: { readonly waiting: boolean }) {
+  return (
+    <Hint
+      label={waiting ? "Agent waiting now" : "Agent stopped waiting"}
+      icon={waiting ? "wait-live" : "wait-stopped"}
+      className="wait-hint"
+      buttonClass={waiting ? "wait-hint-live" : "wait-hint-stopped"}
+    >
+      {waiting
+        ? "Agent waiting now — approving lets the held request go through right away."
+        : "The agent stopped waiting. Approving lets one retry through within 15 minutes."}
+    </Hint>
+  )
+}
+
+/**
  * What the request sends that the approval does not show, above the
- * decision, in the words the vault page shows before the tap, with the
- * member names in code style: the agent chose them.
+ * decision, as an always-visible compact amber strip with code-styled
+ * member names (the agent chose them) and the full note in a Hint.
  */
 export function UnshownNotice({ facts }: { readonly facts: ReadonlyArray<IntentFact> }) {
   const [line] = unshownContext(facts)
   if (line === undefined) return null
-  const names = facts.find((f) => f.key === unshownKey && f.code)
+  const raw = facts.find((f) => f.key === unshownKey)
   return (
-    <Banner tone="warning" title={line.label}>
-      <p>{revealInvisible(line.text)}</p>
-      {names === undefined ? null : (
-        <p>
-          <code>{revealInvisible(names.value)}</code>
-        </p>
-      )}
-    </Banner>
+    <div className="banner banner-warning banner-compact unshown-notice">
+      <Icon name="alert" />
+      <p className="banner-compact-text">
+        {raw === undefined || (!raw.code && raw.value === "the body") ? (
+          <>Body sent unseen</>
+        ) : raw.code ? (
+          <>
+            Sent unseen: <code>{revealInvisible(raw.value)}</code>
+          </>
+        ) : (
+          <>Sent unseen: {revealInvisible(raw.value)}</>
+        )}
+      </p>
+      <Hint label="About unseen request fields">{revealInvisible(line.text)}</Hint>
+    </div>
   )
 }
 
@@ -361,22 +388,33 @@ export function SameAddressNotice({
   if (match === "no") return null
   if (match === "network" && !desktop) {
     return (
-      <p className="muted small same-address">
-        <Icon name="info" /> This page came from the same public address as the agent's requests, as it does when this
-        phone and the agent's machine share a home network. Approve here only if you started this prompt and this
-        machine is not an agent factory.
-      </p>
+      <div className="same-address-strip">
+        <p className="banner-compact-text">Same public network as agent — only if you started this prompt.</p>
+        <Hint label="About approving from the same network">
+          This page came from the same public address as the agent's requests, as it does when this phone and the
+          agent's machine share a home network. Approve here only if you started this prompt and this machine is not an
+          agent factory.
+        </Hint>
+      </div>
     )
   }
+  const shortLine =
+    match === "host"
+      ? "Approving from agent's machine — only if this is your own machine."
+      : "Same network as agent — only if you started this prompt."
+  const detailLine =
+    match === "host"
+      ? "This page was requested from the address the agent's requests come from, an address only one machine has."
+      : "This page was requested from the address the agent's requests come from, in a desktop browser."
   return (
-    <Banner tone="warning" alert title="You are approving from the machine (or network) the agent runs on.">
-      <p>
-        {match === "host"
-          ? "This page was requested from the address the agent's requests come from, an address only one machine has."
-          : "This page was requested from the address the agent's requests come from, in a desktop browser."}{" "}
-        Approve here only if this is your own machine, you started this prompt, and this is not an agent factory.
-      </p>
-    </Banner>
+    <div className="banner banner-warning banner-compact same-address-notice" role="alert">
+      <Icon name="alert" />
+      <p className="banner-compact-text">{shortLine}</p>
+      <Hint label="About approving from this machine or network">
+        {detailLine} Approve here only if this is your own machine, you started this prompt, and this is not an agent
+        factory.
+      </Hint>
+    </div>
   )
 }
 

@@ -632,19 +632,17 @@ function PatternAQuestion({
           )}
         </p>
 
-        <p className="still-asks-line">
-          {pick._tag === "Once" && "Every other request asks again."}
-          {pick._tag === "ForAWhile" && (
-            <>
-              {stillAsks.length > 0 ? <>Still asks: {stillAsks.join(", ")}. </> : null}
-              End it any time on Now.
-            </>
-          )}
-          {pick._tag === "StopAsking" &&
-            (activeReach?.highImpact
+        {pick._tag === "Once" && <p className="still-asks-line">Every other request asks again.</p>}
+        {pick._tag === "ForAWhile" && stillAsks.length > 0 && (
+          <p className="still-asks-line">Still asks: {stillAsks.join(", ")}.</p>
+        )}
+        {pick._tag === "StopAsking" && (
+          <p className="still-asks-line">
+            {activeReach?.highImpact
               ? "Only you can make this change. You read it next, then sign it with your passkey."
-              : "Permanent policy change until you change it back.")}
-        </p>
+              : "Permanent policy change until you change it back."}
+          </p>
+        )}
       </div>
 
       {/* 0–2 Color-linked DoF switches */}

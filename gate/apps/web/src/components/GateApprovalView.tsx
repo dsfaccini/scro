@@ -8,7 +8,7 @@ import { AgentBlockNotice, DisplayHint, InstanceBlockNotice } from "./AgentBlock
 import { ApprovalDecision, type DenyChoice } from "./ApprovalDecision"
 import { ApprovalWords, askContextLine } from "./ApprovalView"
 import { CredentialIdLink } from "./CredentialLink"
-import { FirstTime, IntentChanges, SameAddressNotice, UnshownNotice } from "./IntentView"
+import { AgentWaitIndicator, FirstTime, IntentChanges, SameAddressNotice, UnshownNotice } from "./IntentView"
 import { Ago, Badge, Card, ErrorBanner, Fact, FactList } from "./ui"
 
 const factsOf = Schema.decodeUnknownOption(Schema.Array(IntentFact))
@@ -80,11 +80,13 @@ export function GateApprovalDeciding({
     <div className="approval approval-pending">
       <div className="approval-summary stack">
         <header className="card approval-hero stack stack-sm">
-          <p className="row">
-            <Badge tone={status.tone}>{status.badge}</Badge>
-            <span className="small">{detail.gate}</span>
-            {detail.waiting && <span className="small hold-live">agent waiting now</span>}
-          </p>
+          <div className="approval-hero-top">
+            <div className="row">
+              <Badge tone={status.tone}>{status.badge}</Badge>
+              <span className="small">{detail.gate}</span>
+            </div>
+            <AgentWaitIndicator waiting={detail.waiting} />
+          </div>
           <p className="muted small">
             from <code translate="no">{revealInvisible(detail.agentId)}</code>
             {instanceId !== null && (() => {
@@ -109,7 +111,7 @@ export function GateApprovalDeciding({
             <code translate="no">{revealInvisible(detail.summary)}</code>
           </h1>
           {!detail.waiting && (
-            <p className="hold-state">The agent stopped waiting. Approving lets one retry through within 15 minutes.</p>
+            <p className="hold-state">Stopped waiting · approves one retry for 15 min.</p>
           )}
         </header>
         {Result.isSuccess(intent) && <UnshownNotice facts={Option.getOrElse(factsOf(resolvePointer(intent.success, "/facts")), () => [])} />}

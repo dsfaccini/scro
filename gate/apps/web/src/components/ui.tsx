@@ -275,7 +275,19 @@ export const nextHint = (state: HintState, event: HintEvent): HintState => {
  * Never put a warning the person must read before signing in a hint. Not a
  * `Field`'s `hint`, the line always shown under its control.
  */
-export function Hint({ label, children }: { readonly label: string; readonly children: ReactNode }) {
+export function Hint({
+  label,
+  icon = "info",
+  className,
+  buttonClass,
+  children,
+}: {
+  readonly label: string
+  readonly icon?: IconName
+  readonly className?: string
+  readonly buttonClass?: string
+  readonly children: ReactNode
+}) {
   const id = useId()
   const root = useRef<HTMLSpanElement>(null)
   const leaving = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -307,7 +319,7 @@ export function Hint({ label, children }: { readonly label: string; readonly chi
   return (
     <span
       ref={root}
-      className="hint"
+      className={cx("hint", className)}
       onPointerEnter={(event) => {
         if (event.pointerType !== "mouse") return
         clearTimeout(leaving.current)
@@ -327,14 +339,14 @@ export function Hint({ label, children }: { readonly label: string; readonly chi
     >
       <button
         type="button"
-        className="hint-button"
+        className={cx("hint-button", buttonClass)}
         aria-label={label}
         aria-expanded={state !== "closed"}
         aria-controls={id}
         onFocus={() => send("focus")}
         onClick={() => send("tap")}
       >
-        <Icon name="info" />
+        <Icon name={icon} />
       </button>
       <span id={id} className="hint-body" hidden={state === "closed"}>
         {children}

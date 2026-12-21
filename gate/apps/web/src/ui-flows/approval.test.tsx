@@ -398,7 +398,8 @@ describe("the approval page's screens (ui-states §5.3, R5, R6)", () => {
     assert.include(html, ">From now on</button>")
     const granted = screen({ ...states.Deciding, pick: forAWhile })
     assert.match(granted, />Review: allow until ([^<]*, )?\d\d?:\d\d( [AP]M)?<\/button>/)
-    assert.include(granted, "Still asks: PRs that change CI, build or dependency files, PRs from forks. End it any time on Now.")
+    assert.include(granted, "Still asks: PRs that change CI, build or dependency files, PRs from forks.")
+    assert.notInclude(granted, "End it any time on Now.")
     assert.include(granted, "merge any PR into main of octo/hello")
     assert.include(granted, "limit 100 merges")
     // With more than one width, Pattern A renders a color-linked Scope switch directly below the sentence.

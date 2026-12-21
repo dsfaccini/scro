@@ -13,7 +13,7 @@ import { ApprovalDecision, endsAbout, typedMinutes, widthWords } from "./Approva
 import { durationsUnder } from "../server/approvals/gate-options"
 import { ApprovalDecided, ApprovalDeciding, askContextLine } from "./ApprovalView"
 import { GateApprovalDeciding } from "./GateApprovalView"
-import { approvalFacts, FirstTime, IntentActions, IntentAgentText, IntentChanges, IntentFactDetails, IntentFacts, IntentTitles, SameAddressNotice } from "./IntentView"
+import { approvalFacts, FirstTime, IntentActions, IntentAgentText, IntentChanges, IntentFactDetails, IntentFacts, IntentTitles, SameAddressNotice, UnshownNotice } from "./IntentView"
 import { pickOnce } from "../ui-flows/approval"
 
 const sha = "a".repeat(40)
@@ -63,22 +63,41 @@ describe("approval page components", () => {
     assert.notInclude(renderToStaticMarkup(<IntentActions intent={{ ...rest, request, version: 1 }} />), "GitHub token")
   })
 
-  it("persona-02 §3: warn in red only on strong evidence of the agent's own machine, else say so quietly", () => {
-    const red = "You are approving from the machine (or network) the agent runs on."
+  it("persona-02 §3: warn in amber with role=alert only on strong evidence of the agent's own machine, else say so quietly", () => {
     const notice = (match: "no" | "network" | "host", desktop: boolean) =>
       renderToStaticMarkup(<SameAddressNotice match={match} desktop={desktop} />)
-    for (const html of [notice("host", false), notice("host", true), notice("network", true)]) {
-      assert.include(html, red)
+    for (const html of [notice("host", false), notice("host", true)]) {
+      assert.include(html, "Approving from agent&#x27;s machine — only if this is your own machine.")
       assert.include(html, `role="alert"`)
       assert.include(html, "not an agent factory")
       assert.notInclude(html, "Approve from another device")
     }
+    const desktopNet = notice("network", true)
+    assert.include(desktopNet, "Same network as agent — only if you started this prompt.")
+    assert.include(desktopNet, `role="alert"`)
+    assert.include(desktopNet, "not an agent factory")
+    assert.notInclude(desktopNet, "Approve from another device")
     const quiet = notice("network", false)
-    assert.notInclude(quiet, red)
+    assert.include(quiet, "Same public network as agent — only if you started this prompt.")
     assert.notInclude(quiet, "role=")
     assert.include(quiet, "as it does when this phone and the agent&#x27;s machine share a home network")
     assert.include(quiet, "not an agent factory")
     assert.strictEqual(notice("no", true), "")
+  })
+
+  it("UnshownNotice renders a compact amber strip naming unseen fields in code style, with full warning in Hint", () => {
+    const withNames = renderToStaticMarkup(
+      <UnshownNotice facts={[{ key: "request:unshown", label: "Not shown here", value: "manifest", code: true }]} />,
+    )
+    assert.include(withNames, "banner-warning banner-compact")
+    assert.include(withNames, "Sent unseen: <code>manifest</code>")
+    assert.include(withNames, "Approving sends these fields unseen.")
+    const wholeBody = renderToStaticMarkup(
+      <UnshownNotice facts={[{ key: "request:unshown", label: "Not shown here", value: "the body", code: false }]} />,
+    )
+    assert.include(wholeBody, "banner-warning banner-compact")
+    assert.include(wholeBody, "Body sent unseen")
+    assert.include(wholeBody, "Approving sends the body unseen.")
   })
 
   it("flag a repo never approved on and an agent that never asked", () => {
@@ -575,7 +594,7 @@ describe("approval page components", () => {
         return index
       }
       const order = [
-        at(`<span class="small hold-live">agent waiting now</span>`),
+        at(`aria-label="Agent waiting now"`),
         at("pr.merge</code>"),
         at('<section class="approval-facts"'),
         at(`href="https://github.com/octo/hello/compare/main%E2%80%AE...${sha}"`),
@@ -717,7 +736,7 @@ describe("approval page components", () => {
     })
 
     it("warns, before the decision, an approver on the agent's own address", () => {
-      const banner = "You are approving from the machine (or network) the agent runs on."
+      const banner = "Approving from agent&#x27;s machine — only if this is your own machine."
       assert.notInclude(page(detail()), banner)
       const html = page(detail({ sameAddressAsAgent: "host" }))
       assert.isBelow(html.indexOf(banner), html.indexOf("Your decision"))
@@ -726,8 +745,10 @@ describe("approval page components", () => {
 
     it("says when the agent stopped waiting, and what approving then does", () => {
       const html = page(detail({ waiting: false }))
+      assert.include(html, `aria-label="Agent stopped waiting"`)
+      assert.include(html, "Stopped waiting · approves one retry for 15 min.")
       assert.include(html, "The agent stopped waiting. Approving lets one retry through within 15 minutes.")
-      assert.notInclude(html, "waiting now")
+      assert.notInclude(html, `aria-label="Agent waiting now"`)
     })
 
     const decided = (shown: ApprovalDetail, next: ApprovalDetail["agentPending"][number] | null = null) =>

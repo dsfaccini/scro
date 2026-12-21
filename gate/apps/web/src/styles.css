@@ -1057,6 +1057,42 @@ strong {
   color: var(--deny-fg);
 }
 
+.banner-compact {
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-sm);
+  line-height: 1.35;
+}
+
+.banner-compact > .icon {
+  margin-top: 0;
+  flex-shrink: 0;
+}
+
+.banner-compact-text {
+  margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.banner-compact > .hint,
+.same-address-strip > .hint {
+  margin-inline-start: 0;
+  flex-shrink: 0;
+}
+
+.same-address-strip {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-inline: var(--space-1);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.35;
+}
+
 /* Fact list: label above value on a phone, side by side on a laptop. */
 
 .facts {
@@ -2449,6 +2485,38 @@ a.list-row:active .list-title {
 }
 
 /* Whether the agent's request waits on this approval now. */
+.approval-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.wait-hint {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+}
+
+.wait-hint-live {
+  color: var(--allow-fg);
+  background: var(--allow-soft);
+}
+
+.wait-hint-stopped {
+  color: var(--muted);
+  background: var(--surface-sunken);
+}
+
+@media (hover: hover) {
+  .wait-hint-live:hover {
+    background: color-mix(in srgb, var(--allow-fg) 16%, var(--allow-soft));
+  }
+
+  .wait-hint-stopped:hover {
+    background: var(--border);
+  }
+}
+
 .hold-state {
   font-size: var(--text-sm);
   color: var(--muted);

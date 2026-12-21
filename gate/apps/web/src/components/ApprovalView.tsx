@@ -12,6 +12,7 @@ import type { ApprovalPick } from "../ui-flows/approval"
 import { ApprovalDecision, type DenyChoice } from "./ApprovalDecision"
 import { Icon } from "./icons"
 import {
+  AgentWaitIndicator,
   approvalFacts,
   FirstTime,
   IntentActions,
@@ -106,10 +107,12 @@ export function ApprovalDeciding({
     <div className="approval approval-pending">
       <div className="approval-summary stack">
         <header className="card approval-hero stack stack-sm">
-          <p className="row">
-            <Badge tone={status.tone}>{status.badge}</Badge>
-            {detail.waiting && <span className="small hold-live">agent waiting now</span>}
-          </p>
+          <div className="approval-hero-top">
+            <div className="row">
+              <Badge tone={status.tone}>{status.badge}</Badge>
+            </div>
+            <AgentWaitIndicator waiting={detail.waiting} />
+          </div>
           <p className="muted small">
             from <code>{agent}</code>
             {instanceId !== null && (() => {
@@ -158,7 +161,7 @@ export function ApprovalDeciding({
             </p>
           )}
           {!detail.waiting && (
-            <p className="hold-state">The agent stopped waiting. Approving lets one retry through within 15 minutes.</p>
+            <p className="hold-state">Stopped waiting · approves one retry for 15 min.</p>
           )}
           <IntentFacts facts={visibleFacts} label={facts.label} />
           {link !== undefined && (
