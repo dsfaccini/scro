@@ -20,6 +20,10 @@
  * only when it allows the request, and when each case its sentence says
  * still asks, such as the same push forced, does not become `allow`.
  */
+import {
+  canScopeRuleToAgent,
+  type StopAskingMachineReach,
+} from "../stop-asking"
 import { Schema } from "effect"
 import { globMatches } from "../pattern"
 import { actions, type ExclusionKey, highImpactPushBranches, isLocked } from "./actions"
@@ -259,9 +263,11 @@ export const stopAskingDrafts = (
   agentId: string,
   action: ClassifiedAction,
   credential: { readonly id: string } | undefined,
+  machine?: StopAskingMachineReach,
 ): ReadonlyArray<StopAskingDraft> => {
   const decision = evaluateAction(policy, agentId, action)
   if (decision.mode !== "ask" || decision.because._tag !== "Rules" || offersNoRule(action)) return []
+  if (machine === "thisMachine" && !canScopeRuleToAgent(agentId)) return []
   if (
     (action.action === "label.add" || action.action === "label.remove" || action.action === "label.manage") &&
     isGateLabel(policy, action.targets.label ?? "")
@@ -273,15 +279,17 @@ export const stopAskingDrafts = (
   if (owner === undefined || repo === undefined) return []
   const deciding = decision.because.rules
   const exclusions = ruleExclusions(action)
-  const fixed: Conditions = Object.fromEntries(exclusions.map((key) => [key, false]))
+  const agentWhen: Conditions = machine === "thisMachine" ? { agent: agentId.toLowerCase() } : {}
+  const fixed: Conditions = { ...Object.fromEntries(exclusions.map((key) => [key, false])), ...agentWhen }
 
   if (!policy.owners.includes(owner)) {
     if (action.action === "git.push") {
-      const rule: Rule = { action: "git.push", repo: "*", when: { ownerListed: false, forced: false }, mode: "allow" }
+      const rule: Rule = { action: "git.push", repo: "*", when: { ownerListed: false, forced: false, ...agentWhen }, mode: "allow" }
       const { policy: next, rule: added } = placed(policy, deciding, rule)
       const draft = checked(agentId, action, { reach: "outsideOwners", policy: next, rule: added, stillAsks: ["forced", "defaultBranch"] })
       return draft === undefined ? [] : [draft]
     }
+    if (machine === "thisMachine") return []
     // With a credential map, a write on an owner no credential covers is denied (D182): the request's credential gets the owner, if it is free.
     const map = policy.credentials
     const covered = map === undefined || map.some((c) => c.owner === owner)
@@ -297,7 +305,9 @@ export const stopAskingDrafts = (
 
   const when: Conditions = { ...requestConditions(action), ...fixed }
   const hasWhen = Object.keys(when).length > 0
-  return (["repo", "owner"] as const).flatMap((reach) => {
+  // N3: a workflow file name belongs to one repo, so reruns never offer owner/* ("all of org").
+  const reaches = action.action === "workflow.rerun" ? (["repo"] as const) : (["repo", "owner"] as const)
+  return reaches.flatMap((reach) => {
     const rule: Rule = { action: action.action, repo: reach === "repo" ? repo : `${owner}/*`, ...(hasWhen ? { when } : {}), mode: "allow" }
     const { policy: next, rule: added } = placed(policy, deciding, rule)
     const guarded = companionGuards(policy, next, agentId, action, added)

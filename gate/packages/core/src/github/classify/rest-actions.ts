@@ -658,7 +658,7 @@ const rerunWorkflow: Handler = (ctx) =>
     const targets = { ...ctx.targets, runId }
     const run = yield* Effect.result((yield* Resolver).workflowRun(repo, runId))
     if (Result.isFailure(run)) return one(act("workflow.rerun", targets, ["event"]))
-    const { event, path, ref } = run.success
+    const { event, path, ref, pr } = run.success
     // A branch run leaves `tagRun` to `askFacts`, which looks for a tag of the same name.
     return one(
       act("workflow.rerun", {
@@ -667,6 +667,7 @@ const rerunWorkflow: Handler = (ctx) =>
         workflow: path.slice(path.lastIndexOf("/") + 1),
         ...(ref === undefined ? {} : { ref: ref.name }),
         ...(ref?.tag === true ? { tagRun: true } : {}),
+        ...(pr === undefined ? {} : { pr }),
       }),
     )
   })

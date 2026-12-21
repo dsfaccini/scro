@@ -15,6 +15,7 @@ import { everyGate, Gates, type GateServices } from "../gate-registry"
 import { ProxyVaultState, type VaultState } from "../proxy-vault-state"
 import { readLocalMeta } from "../sessions"
 import { AgentBlocks } from "./agent-blocks"
+import { rememberedPickMaxAgeMs } from "./remembered-picks"
 import { containedYeses } from "./replace"
 import { settleWaiting } from "./settle"
 import { ApprovalSignals } from "./signals"
@@ -287,6 +288,25 @@ export const denyApproval = <T extends GateTypes, R>(
       }
       const r = yield* store.apply(id, { _tag: "Deny", at })
       yield* store.recordDenial(id, until, reason)
+      // Forget any remembered pick of this agent whose width would have covered the denied request (approval-scopes §5.3).
+      if (gate.pages.rememberedCovers !== undefined) {
+        const policy = yield* gate.policy
+        const cutoff = at - rememberedPickMaxAgeMs
+        const lower = r.agentId.toLowerCase()
+        yield* sql`DELETE FROM remembered_picks WHERE gate = ${gate.module.id} AND agent_id = ${lower} AND signed_at <= ${cutoff}`.pipe(Effect.orDie)
+        const rows = yield* Schema.decodeUnknownEffect(
+          Schema.Array(Schema.Struct({ kind: Schema.String, scope: Schema.String })),
+        )(
+          yield* sql`SELECT rp.kind, g.scope FROM remembered_picks rp JOIN grants g ON g.id = rp.grant_id
+                     WHERE rp.gate = ${gate.module.id} AND rp.agent_id = ${lower}`.pipe(Effect.orDie),
+        ).pipe(Effect.orDie)
+        for (const row of rows) {
+          const decoded = yield* Schema.decodeEffect(gate.pages.grantScopeJson)(row.scope).pipe(Effect.option)
+          if (Option.isSome(decoded) && gate.pages.rememberedCovers(policy, decoded.value, r.intent, at)) {
+            yield* sql`DELETE FROM remembered_picks WHERE gate = ${gate.module.id} AND agent_id = ${lower} AND kind = ${row.kind}`.pipe(Effect.orDie)
+          }
+        }
+      }
       yield* audit.record({
         kind: "approval.deny",
         gate: gate.module.id,
@@ -576,6 +596,16 @@ export const approveApproval = <T extends GateTypes, R>(
       if (grant === null || grantRevoked || grantExpiresAt(grant) <= wallNow) {
         const emptySettled: Array<string> = []
         return { approved: finalApproved, settled: emptySettled }
+      }
+      // Remember the newest signed grant per kind (approval-scopes §5.2).
+      const rememberedKind = gate.pages.rememberedKind?.(grant.scope) ?? null
+      if (rememberedKind !== null) {
+        yield* sql`INSERT INTO remembered_picks (gate, agent_id, kind, grant_id, signed_at)
+                   VALUES (${gate.module.id}, ${approved.agentId.toLowerCase()}, ${rememberedKind}, ${grant.id}, ${at})
+                   ON CONFLICT (gate, agent_id, kind) DO UPDATE SET
+                     grant_id = excluded.grant_id,
+                     signed_at = excluded.signed_at
+                   WHERE excluded.signed_at >= remembered_picks.signed_at`.pipe(Effect.orDie)
       }
       // The agent's other waiting requests the grant covers go through by it (approval-options §6.7).
       const settled = yield* settleWaiting(gate, {

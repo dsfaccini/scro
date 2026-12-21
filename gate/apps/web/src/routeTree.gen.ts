@@ -65,6 +65,8 @@ import { Route as ApiPushKeyRouteImport } from './routes/api/push/key'
 import { Route as ApiPushMutedRouteImport } from './routes/api/push/muted'
 import { Route as ApiPushSubscribeRouteImport } from './routes/api/push/subscribe'
 import { Route as ApiPushUnsubscribeRouteImport } from './routes/api/push/unsubscribe'
+import { Route as ApiRememberedPicksIndexRouteImport } from './routes/api/remembered-picks/index'
+import { Route as ApiRememberedPicksForgetRouteImport } from './routes/api/remembered-picks/forget'
 import { Route as ApiSigninFinishRouteImport } from './routes/api/signin/finish'
 import { Route as ApiSigninStartRouteImport } from './routes/api/signin/start'
 import { Route as ApiWaitingIndexRouteImport } from './routes/api/waiting/index'
@@ -72,6 +74,7 @@ import { Route as ApiWaitingSeenRouteImport } from './routes/api/waiting/seen'
 import { Route as ApprovalsIdNextRouteImport } from './routes/approvals_.$id.next'
 import { Route as OnboardingCloudflareCredentialRouteImport } from './routes/onboarding_.cloudflare.$credential'
 import { Route as V1AgentSplatRouteImport } from './routes/v1/agent/$'
+import { Route as V1HetznerCreateOutcomeRouteImport } from './routes/v1/hetzner/create-outcome'
 import { Route as V1VaultNameRouteImport } from './routes/v1/vault/$name'
 import { Route as ApiPushApnsIndexRouteImport } from './routes/api/push/apns/index'
 import { Route as ApiPushApnsMutedRouteImport } from './routes/api/push/apns/muted'
@@ -368,6 +371,17 @@ const ApiPushUnsubscribeRoute = ApiPushUnsubscribeRouteImport.update({
   path: '/api/push/unsubscribe',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiRememberedPicksIndexRoute = ApiRememberedPicksIndexRouteImport.update({
+  id: '/api/remembered-picks/',
+  path: '/api/remembered-picks/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiRememberedPicksForgetRoute =
+  ApiRememberedPicksForgetRouteImport.update({
+    id: '/api/remembered-picks/forget',
+    path: '/api/remembered-picks/forget',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiSigninFinishRoute = ApiSigninFinishRouteImport.update({
   id: '/api/signin/finish',
   path: '/api/signin/finish',
@@ -402,6 +416,11 @@ const OnboardingCloudflareCredentialRoute =
 const V1AgentSplatRoute = V1AgentSplatRouteImport.update({
   id: '/v1/agent/$',
   path: '/v1/agent/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const V1HetznerCreateOutcomeRoute = V1HetznerCreateOutcomeRouteImport.update({
+  id: '/v1/hetzner/create-outcome',
+  path: '/v1/hetzner/create-outcome',
   getParentRoute: () => rootRouteImport,
 } as any)
 const V1VaultNameRoute = V1VaultNameRouteImport.update({
@@ -537,18 +556,21 @@ export interface FileRoutesByFullPath {
   '/api/push/muted': typeof ApiPushMutedRoute
   '/api/push/subscribe': typeof ApiPushSubscribeRoute
   '/api/push/unsubscribe': typeof ApiPushUnsubscribeRoute
+  '/api/remembered-picks/forget': typeof ApiRememberedPicksForgetRoute
   '/api/signin/finish': typeof ApiSigninFinishRoute
   '/api/signin/start': typeof ApiSigninStartRoute
   '/api/waiting/seen': typeof ApiWaitingSeenRoute
   '/approvals/$id/next': typeof ApprovalsIdNextRoute
   '/onboarding/cloudflare/$credential': typeof OnboardingCloudflareCredentialRoute
   '/v1/agent/$': typeof V1AgentSplatRoute
+  '/v1/hetzner/create-outcome': typeof V1HetznerCreateOutcomeRoute
   '/v1/vault/$name': typeof V1VaultNameRoute
   '/api/approvals/': typeof ApiApprovalsIndexRoute
   '/api/credentials/': typeof ApiCredentialsIndexRoute
   '/api/passkeys/': typeof ApiPasskeysIndexRoute
   '/api/policy/': typeof ApiPolicyIndexRoute
   '/api/proposals/': typeof ApiProposalsIndexRoute
+  '/api/remembered-picks/': typeof ApiRememberedPicksIndexRoute
   '/api/waiting/': typeof ApiWaitingIndexRoute
   '/api/push/apns/muted': typeof ApiPushApnsMutedRoute
   '/api/push/apns/unregister': typeof ApiPushApnsUnregisterRoute
@@ -617,18 +639,21 @@ export interface FileRoutesByTo {
   '/api/push/muted': typeof ApiPushMutedRoute
   '/api/push/subscribe': typeof ApiPushSubscribeRoute
   '/api/push/unsubscribe': typeof ApiPushUnsubscribeRoute
+  '/api/remembered-picks/forget': typeof ApiRememberedPicksForgetRoute
   '/api/signin/finish': typeof ApiSigninFinishRoute
   '/api/signin/start': typeof ApiSigninStartRoute
   '/api/waiting/seen': typeof ApiWaitingSeenRoute
   '/approvals/$id/next': typeof ApprovalsIdNextRoute
   '/onboarding/cloudflare/$credential': typeof OnboardingCloudflareCredentialRoute
   '/v1/agent/$': typeof V1AgentSplatRoute
+  '/v1/hetzner/create-outcome': typeof V1HetznerCreateOutcomeRoute
   '/v1/vault/$name': typeof V1VaultNameRoute
   '/api/approvals': typeof ApiApprovalsIndexRoute
   '/api/credentials': typeof ApiCredentialsIndexRoute
   '/api/passkeys': typeof ApiPasskeysIndexRoute
   '/api/policy': typeof ApiPolicyIndexRoute
   '/api/proposals': typeof ApiProposalsIndexRoute
+  '/api/remembered-picks': typeof ApiRememberedPicksIndexRoute
   '/api/waiting': typeof ApiWaitingIndexRoute
   '/api/push/apns/muted': typeof ApiPushApnsMutedRoute
   '/api/push/apns/unregister': typeof ApiPushApnsUnregisterRoute
@@ -698,18 +723,21 @@ export interface FileRoutesById {
   '/api/push/muted': typeof ApiPushMutedRoute
   '/api/push/subscribe': typeof ApiPushSubscribeRoute
   '/api/push/unsubscribe': typeof ApiPushUnsubscribeRoute
+  '/api/remembered-picks/forget': typeof ApiRememberedPicksForgetRoute
   '/api/signin/finish': typeof ApiSigninFinishRoute
   '/api/signin/start': typeof ApiSigninStartRoute
   '/api/waiting/seen': typeof ApiWaitingSeenRoute
   '/approvals_/$id/next': typeof ApprovalsIdNextRoute
   '/onboarding_/cloudflare/$credential': typeof OnboardingCloudflareCredentialRoute
   '/v1/agent/$': typeof V1AgentSplatRoute
+  '/v1/hetzner/create-outcome': typeof V1HetznerCreateOutcomeRoute
   '/v1/vault/$name': typeof V1VaultNameRoute
   '/api/approvals/': typeof ApiApprovalsIndexRoute
   '/api/credentials/': typeof ApiCredentialsIndexRoute
   '/api/passkeys/': typeof ApiPasskeysIndexRoute
   '/api/policy/': typeof ApiPolicyIndexRoute
   '/api/proposals/': typeof ApiProposalsIndexRoute
+  '/api/remembered-picks/': typeof ApiRememberedPicksIndexRoute
   '/api/waiting/': typeof ApiWaitingIndexRoute
   '/api/push/apns/muted': typeof ApiPushApnsMutedRoute
   '/api/push/apns/unregister': typeof ApiPushApnsUnregisterRoute
@@ -780,18 +808,21 @@ export interface FileRouteTypes {
     | '/api/push/muted'
     | '/api/push/subscribe'
     | '/api/push/unsubscribe'
+    | '/api/remembered-picks/forget'
     | '/api/signin/finish'
     | '/api/signin/start'
     | '/api/waiting/seen'
     | '/approvals/$id/next'
     | '/onboarding/cloudflare/$credential'
     | '/v1/agent/$'
+    | '/v1/hetzner/create-outcome'
     | '/v1/vault/$name'
     | '/api/approvals/'
     | '/api/credentials/'
     | '/api/passkeys/'
     | '/api/policy/'
     | '/api/proposals/'
+    | '/api/remembered-picks/'
     | '/api/waiting/'
     | '/api/push/apns/muted'
     | '/api/push/apns/unregister'
@@ -860,18 +891,21 @@ export interface FileRouteTypes {
     | '/api/push/muted'
     | '/api/push/subscribe'
     | '/api/push/unsubscribe'
+    | '/api/remembered-picks/forget'
     | '/api/signin/finish'
     | '/api/signin/start'
     | '/api/waiting/seen'
     | '/approvals/$id/next'
     | '/onboarding/cloudflare/$credential'
     | '/v1/agent/$'
+    | '/v1/hetzner/create-outcome'
     | '/v1/vault/$name'
     | '/api/approvals'
     | '/api/credentials'
     | '/api/passkeys'
     | '/api/policy'
     | '/api/proposals'
+    | '/api/remembered-picks'
     | '/api/waiting'
     | '/api/push/apns/muted'
     | '/api/push/apns/unregister'
@@ -940,18 +974,21 @@ export interface FileRouteTypes {
     | '/api/push/muted'
     | '/api/push/subscribe'
     | '/api/push/unsubscribe'
+    | '/api/remembered-picks/forget'
     | '/api/signin/finish'
     | '/api/signin/start'
     | '/api/waiting/seen'
     | '/approvals_/$id/next'
     | '/onboarding_/cloudflare/$credential'
     | '/v1/agent/$'
+    | '/v1/hetzner/create-outcome'
     | '/v1/vault/$name'
     | '/api/approvals/'
     | '/api/credentials/'
     | '/api/passkeys/'
     | '/api/policy/'
     | '/api/proposals/'
+    | '/api/remembered-picks/'
     | '/api/waiting/'
     | '/api/push/apns/muted'
     | '/api/push/apns/unregister'
@@ -1021,18 +1058,21 @@ export interface RootRouteChildren {
   ApiPushMutedRoute: typeof ApiPushMutedRoute
   ApiPushSubscribeRoute: typeof ApiPushSubscribeRoute
   ApiPushUnsubscribeRoute: typeof ApiPushUnsubscribeRoute
+  ApiRememberedPicksForgetRoute: typeof ApiRememberedPicksForgetRoute
   ApiSigninFinishRoute: typeof ApiSigninFinishRoute
   ApiSigninStartRoute: typeof ApiSigninStartRoute
   ApiWaitingSeenRoute: typeof ApiWaitingSeenRoute
   ApprovalsIdNextRoute: typeof ApprovalsIdNextRoute
   OnboardingCloudflareCredentialRoute: typeof OnboardingCloudflareCredentialRoute
   V1AgentSplatRoute: typeof V1AgentSplatRoute
+  V1HetznerCreateOutcomeRoute: typeof V1HetznerCreateOutcomeRoute
   V1VaultNameRoute: typeof V1VaultNameRoute
   ApiApprovalsIndexRoute: typeof ApiApprovalsIndexRoute
   ApiCredentialsIndexRoute: typeof ApiCredentialsIndexRoute
   ApiPasskeysIndexRoute: typeof ApiPasskeysIndexRoute
   ApiPolicyIndexRoute: typeof ApiPolicyIndexRoute
   ApiProposalsIndexRoute: typeof ApiProposalsIndexRoute
+  ApiRememberedPicksIndexRoute: typeof ApiRememberedPicksIndexRoute
   ApiWaitingIndexRoute: typeof ApiWaitingIndexRoute
   ApiPushApnsMutedRoute: typeof ApiPushApnsMutedRoute
   ApiPushApnsUnregisterRoute: typeof ApiPushApnsUnregisterRoute
@@ -1444,6 +1484,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPushUnsubscribeRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/remembered-picks/': {
+      id: '/api/remembered-picks/'
+      path: '/api/remembered-picks'
+      fullPath: '/api/remembered-picks/'
+      preLoaderRoute: typeof ApiRememberedPicksIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/remembered-picks/forget': {
+      id: '/api/remembered-picks/forget'
+      path: '/api/remembered-picks/forget'
+      fullPath: '/api/remembered-picks/forget'
+      preLoaderRoute: typeof ApiRememberedPicksForgetRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/signin/finish': {
       id: '/api/signin/finish'
       path: '/api/signin/finish'
@@ -1491,6 +1545,13 @@ declare module '@tanstack/react-router' {
       path: '/v1/agent/$'
       fullPath: '/v1/agent/$'
       preLoaderRoute: typeof V1AgentSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/v1/hetzner/create-outcome': {
+      id: '/v1/hetzner/create-outcome'
+      path: '/v1/hetzner/create-outcome'
+      fullPath: '/v1/hetzner/create-outcome'
+      preLoaderRoute: typeof V1HetznerCreateOutcomeRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/v1/vault/$name': {
@@ -1653,18 +1714,21 @@ const rootRouteChildren: RootRouteChildren = {
   ApiPushMutedRoute: ApiPushMutedRoute,
   ApiPushSubscribeRoute: ApiPushSubscribeRoute,
   ApiPushUnsubscribeRoute: ApiPushUnsubscribeRoute,
+  ApiRememberedPicksForgetRoute: ApiRememberedPicksForgetRoute,
   ApiSigninFinishRoute: ApiSigninFinishRoute,
   ApiSigninStartRoute: ApiSigninStartRoute,
   ApiWaitingSeenRoute: ApiWaitingSeenRoute,
   ApprovalsIdNextRoute: ApprovalsIdNextRoute,
   OnboardingCloudflareCredentialRoute: OnboardingCloudflareCredentialRoute,
   V1AgentSplatRoute: V1AgentSplatRoute,
+  V1HetznerCreateOutcomeRoute: V1HetznerCreateOutcomeRoute,
   V1VaultNameRoute: V1VaultNameRoute,
   ApiApprovalsIndexRoute: ApiApprovalsIndexRoute,
   ApiCredentialsIndexRoute: ApiCredentialsIndexRoute,
   ApiPasskeysIndexRoute: ApiPasskeysIndexRoute,
   ApiPolicyIndexRoute: ApiPolicyIndexRoute,
   ApiProposalsIndexRoute: ApiProposalsIndexRoute,
+  ApiRememberedPicksIndexRoute: ApiRememberedPicksIndexRoute,
   ApiWaitingIndexRoute: ApiWaitingIndexRoute,
   ApiPushApnsMutedRoute: ApiPushApnsMutedRoute,
   ApiPushApnsUnregisterRoute: ApiPushApnsUnregisterRoute,

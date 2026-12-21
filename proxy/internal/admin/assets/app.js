@@ -22,7 +22,7 @@ import {
 // history until replaced. LINKED_VIEW names the view a link leaves in its
 // place; a refused one and a setup link leave none.
 let linked = v.parseLinkFragment(location.hash);
-const LINKED_VIEW = { mint: "#tokens", renew: "#tokens", machine: "#tokens", "machine-offer": "#tokens", offer: "#credentials", request: "#credentials" };
+const LINKED_VIEW = { mint: "#tokens", renew: "#tokens", machine: "#tokens", "machine-offer": "#tokens", offer: "#credentials", request: "#credentials", credential: "#credentials" };
 if (linked) history.replaceState(null, "", !linked.refused && LINKED_VIEW[linked.kind] ? LINKED_VIEW[linked.kind] : `${location.pathname}${location.search}`);
 
 const $ = (id) => document.getElementById(id);
@@ -5573,7 +5573,7 @@ function openLinked() {
   if (!status.setup_needed && !hasReadStatus(status) && !["offer", "request"].includes(l.kind)) return;
   if (l.refused) {
     linked = null;
-    const what = { setup: "this link's setup code", mint: "this link's request", renew: "this link's token id", offer: "this link's key", request: "this link's request", machine: "this link's machine", "machine-offer": "this link's machine offer" }[l.kind];
+    const what = { setup: "this link's setup code", mint: "this link's request", renew: "this link's token id", offer: "this link's key", request: "this link's request", machine: "this link's machine", "machine-offer": "this link's machine offer", credential: "this link's credential id" }[l.kind];
     showError(new PageError("link_refused", `${what} was refused, and nothing was filled: ${l.refused}`));
   } else if (l.kind === "machine-offer") {
     if (status.vault !== "unlocked" && !status.setup_needed) {
@@ -5600,6 +5600,13 @@ function openLinked() {
     keepNotice();
   } else if (l.kind === "renew") {
     openRenewLink();
+  } else if (l.kind === "credential" && status.vault !== "unlocked" && !status.setup_needed) {
+    history.replaceState(null, "", "#vault");
+    showView();
+    notice("Unlock the vault, and the credential opens.");
+    keepNotice();
+  } else if (l.kind === "credential") {
+    openCredentialLink();
   } else if (l.kind === "offer") {
     // An offer lives in the window it was sent in: while locked it reads as gone.
     linked = null;
@@ -9562,29 +9569,62 @@ function rowValue(row, documentsOpen) {
 const SAME_AS_MIN = 20;
 
 // signedRows groups rows by section, in order: the gate's sections, then the
-// page's own "Also signed". level is the sections' heading.
+// page's own "Also signed", folding unchanged technical values (negative
+// bodyTruncated, matching Body HMAC/SHA, duplicate URLs) under one technical
+// details disclosure while keeping every signed leaf intact.
+function isFoldedTechnical(row, above, same, sentUrlValue) {
+  if (row.ref === "/request/bodyTruncated" && row.value === "false") return true;
+  if (row.ref === "/bodyTruncated" && row.value === "false") return true;
+  if (row.ref === "/request/bodyHmac" || row.ref === "/bodyHmac" || row.ref === "/request/bodySha256") return true;
+  if (row.ref === "/request/url" && sentUrlValue !== null && row.value === sentUrlValue) return true;
+  if (same && Boolean(above) && isDestinationRow(row) && isDestinationRow(above)) return true;
+  return false;
+}
+
+function renderSignedFact(row, above, also, documentsOpen) {
+  const same = !also && Boolean(above) && above.style === "code" && row.style === "code" && row.value.length > SAME_AS_MIN && above.value === row.value;
+  const wide = row.style === "document"
+    || (row.style === "code" && row.value.length > 16)
+    || (typeof row.label === "string" && row.label.length > 28);
+  return h("div", { class: wide ? "fact wide" : "fact" },
+    h("dt", { class: also ? "mono" : null, translate: also ? "no" : null }, rm.reveal(row.label)),
+    h("dd", { class: same ? "style-code same-as" : `style-${row.style}` }, same ? ["same as ", rm.reveal(above.label)] : rowValue(row, documentsOpen)));
+}
+
 function signedRows(rows, documentsOpen = true, level = "h3") {
+  const sentUrlRow = rows.find((r) => r.ref === "/request/sentUrl");
+  const sentUrlValue = sentUrlRow ? sentUrlRow.value : null;
   const groups = [];
+  const technical = [];
   for (const row of rows) {
+    const also = row.section === rm.ALSO_SIGNED && row.label === row.ref;
     const last = groups[groups.length - 1];
-    if (last && last.title === row.section && last.also === (row.section === rm.ALSO_SIGNED && row.label === row.ref)) last.rows.push(row);
-    else groups.push({ title: row.section, also: row.section === rm.ALSO_SIGNED && row.label === row.ref, rows: [row] });
+    if (last && last.title === row.section && last.also === also) last.rows.push(row);
+    else groups.push({ title: row.section, also, rows: [row] });
   }
-  return groups.map((g) => h(g.also ? "details" : "section", { class: g.also ? "signed-section also-signed" : "signed-section" },
-    g.also ? h("summary", null, rm.ALSO_SIGNED) : h(level, null, rm.reveal(g.title)),
-    h("dl", { class: "facts-dl" }, g.rows.flatMap((row, i) => {
-      // A long code value equal to the row above it in a gate's section, such
-      // as the URL scro classified after the URL as sent, says so instead of
-      // repeating it (vault-relay.md §5.5); the row and its label stay.
+  const sections = groups.flatMap((g) => {
+    const visible = [];
+    for (let i = 0; i < g.rows.length; i++) {
+      const row = g.rows[i];
       const above = g.also ? null : g.rows[i - 1];
-      const same = Boolean(above) && above.style === "code" && row.style === "code" && row.value.length > SAME_AS_MIN && above.value === row.value;
-      const wide = row.style === "document"
-        || (row.style === "code" && row.value.length > 16)
-        || (typeof row.label === "string" && row.label.length > 28);
-      return h("div", { class: wide ? "fact wide" : "fact" },
-        h("dt", { class: g.also ? "mono" : null, translate: g.also ? "no" : null }, rm.reveal(row.label)),
-        h("dd", { class: same ? "style-code same-as" : `style-${row.style}` }, same ? ["same as ", rm.reveal(above.label)] : rowValue(row, documentsOpen)));
-    }))));
+      const same = !g.also && Boolean(above) && above.style === "code" && row.style === "code" && row.value.length > SAME_AS_MIN && above.value === row.value;
+      if (!g.also && isFoldedTechnical(row, above, same, sentUrlValue)) {
+        technical.push({ row, above, also: false });
+      } else {
+        visible.push(renderSignedFact(row, above, g.also, documentsOpen));
+      }
+    }
+    if (!visible.length) return [];
+    return [h(g.also ? "details" : "section", { class: g.also ? "signed-section also-signed" : "signed-section" },
+      g.also ? h("summary", null, rm.ALSO_SIGNED) : h(level, null, rm.reveal(g.title)),
+      h("dl", { class: "facts-dl" }, visible))];
+  });
+  if (technical.length) {
+    sections.push(h("details", { class: "signed-section technical-details" },
+      h("summary", null, "Technical details"),
+      h("dl", { class: "facts-dl" }, technical.map(({ row, above, also }) => renderSignedFact(row, above, also, documentsOpen)))));
+  }
+  return sections;
 }
 
 // isGrantLine tells the gate lines that the grant control shows under its
@@ -9597,12 +9637,32 @@ const isGrantLine = (c) => c.label === "Replaces" || c.label === "Stays denied" 
 // that warn, such as a first time; null when none does (D1).
 const approvalWarnings = (model) => model.context.filter((c) => c.tone === "warning" || c.tone === "danger");
 
+// rewriteRawBodyHmac hides raw 64-hex Body HMAC diffs in unsigned context
+// lines while keeping the exact signed HMAC under Technical details.
+function sanitizeContextLine(c) {
+  if (/^Changed:.*Body HMAC$/i.test(c.label) || (/^[0-9a-f]{64}\s*→\s*[0-9a-f]{64}$/i.test(c.text.trim()) && /body hmac/i.test(c.label))) {
+    return { label: "Request body", text: "Request body changed", tone: c.tone };
+  }
+  return c;
+}
+
 function gateLines(lines, of = "") {
   if (!lines.length) return null;
+  const cleaned = lines.map(sanitizeContextLine);
+  const changedSince = cleaned.find((c) => c.label === "Changed since your last approval");
+  const changedDetails = cleaned.filter((c) => c.label.startsWith("Changed: "));
+  const rest = changedSince && changedDetails.length
+    ? cleaned.filter((c) => !c.label.startsWith("Changed: "))
+    : cleaned;
   // Named apart from the whole box in the fold, which carries the same title, and from another request's: two regions need two names.
   return h("section", { class: "gate-box gate-lines", "aria-label": `Warnings ${rm.FROM_THE_GATE.toLowerCase()}${of}` },
     h("p", { class: "meta" }, rm.FROM_THE_GATE),
-    h("dl", { class: "facts-dl" }, lines.map((c) => h("div", { class: "fact" }, h("dt", null, rm.reveal(c.label)), h("dd", { class: `tone-${c.tone}` }, breakable(rm.reveal(c.text)))))));
+    h("dl", { class: "facts-dl" }, rest.map((c) => h("div", { class: "fact" }, h("dt", null, rm.reveal(c.label)), h("dd", { class: `tone-${c.tone}` }, breakable(rm.reveal(c.text)))))),
+    changedSince && changedDetails.length
+      ? h("details", { class: "diff-details" },
+        h("summary", null, "Diff details"),
+        h("dl", { class: "facts-dl" }, changedDetails.map((c) => h("div", { class: "fact" }, h("dt", null, rm.reveal(c.label)), h("dd", { class: `tone-${c.tone}` }, breakable(rm.reveal(c.text)))))))
+      : null);
 }
 
 // gateBox holds what the gate process says outside the signed bytes, but
@@ -9700,7 +9760,10 @@ function chosenGrant(c) {
   if (!offer || !offer.chosen) return null;
   const choice = c.v.choices.find((x) => x.width === offer.chosen.width);
   const audience = offer.chosen.audience || (offer.group ? "group" : undefined);
-  return choice && offer.chosen.minutes <= offer.cap.minutes ? { choice, minutes: offer.chosen.minutes, audience } : null;
+  const prefillUses = c.handoff && Number.isSafeInteger(c.handoff.uses) && c.handoff.uses >= 1
+    ? Math.min(c.handoff.uses, offer.cap.uses)
+    : offer.cap.uses;
+  return choice && offer.chosen.minutes <= offer.cap.minutes ? { choice, minutes: offer.chosen.minutes, uses: prefillUses, audience } : null;
 }
 
 // grantControl shows the chosen grant: on the first screen one sentence of
@@ -9737,17 +9800,18 @@ function grantControl(c, chosen) {
       : agent;
     fill(reach, [h("span", { class: "grant-scope" }, "Approves this request once and creates this grant."),
       h("strong", null, rm.reveal(chosen.choice.label)),
-      h("span", { class: "grant-scope" }, `${who} · ${fmtMinutes(minutes)} · up to ${count(offer.cap.uses, "use")} · ends ${clock(end)}`)]);
+      h("span", { class: "grant-scope" }, `${who} · ${fmtMinutes(minutes)} · up to ${count(chosen.uses, "use")} · ends ${clock(end)}`)]);
     const button = $("ceremony-approve");
     if (button) button.textContent = `Allow until ${clock(end)} with passkey`;
-    pickGrant(c, chosen.choice, minutes, offer.cap.uses, rows, targets, chosen.audience);
+    pickGrant(c, chosen.choice, minutes, chosen.uses, rows, targets, chosen.audience);
   };
   limit.addEventListener("change", () => {
     sendHandoff("choose");
     update();
   });
   c.updateGrant = update;
-  return [h("details", { class: "grant-change", id: "grant-change" }, h("summary", null, reach, " ", h("span", { class: "link" }, "Change duration")), limit), targets, below];
+  const detailsClass = chosen.choice.tone === "warning" ? "grant-change grant-warning" : "grant-change";
+  return [h("details", { class: detailsClass, id: "grant-change" }, h("summary", null, reach, " ", h("span", { class: "link" }, "Change duration")), limit), targets, below];
 }
 
 // pickGrant builds the grant the person picked and its digest. A limit out
@@ -10204,7 +10268,7 @@ function checksFold(c) {
 }
 
 const requestTechnicalFields = new Set(["/agentId", "/request/method", "/request/sentUrl", "/request/url",
-  "/request/bodyHmac", "/request/bodyTruncated", "/request/userAgent"]);
+  "/request/bodyHmac", "/bodyHmac", "/request/bodySha256", "/request/bodyTruncated", "/bodyTruncated", "/request/userAgent"]);
 const isDestinationRow = (row) => row.ref === "/request/sentUrl" || row.ref === "/request/url";
 
 function includeRequestDestination(facts, change) {
@@ -11829,6 +11893,39 @@ const agentsOf = (c) => [
 
 const credentialFilter = { timer: 0, hadQuery: false };
 
+function credentialInfo(c) {
+  openInfo(c.id,
+    factList([
+      ["Service", serviceOf(c)],
+      ["Machines that use it", list(agentsOf(c))],
+      c.label ? ["Label", c.label] : null,
+      ...keyHintFacts(c),
+      c.folder ? ["Folder", c.folder] : null,
+      c.group ? ["Group", c.group] : null,
+      ["Gate", c.gate ? h("span", { translate: "no" }, c.gate) : "none"],
+      ["Placeholder", (c.env || []).length ? [mono(placeholderOf(c)), " for ", mono(c.env.join(", "))] : "no placeholder names"],
+      ["Rules", `${count(c.allow.length, "allow rule")}${c.ask && c.ask.length ? `, ${count(c.ask.length, "ask rule")}` : ""}, ${count(c.deny.length, "deny rule")}, ${count(c.inject.length, "injection")}`],
+      ["Updated", fmtTime(c.updated_at)],
+    ].filter(Boolean)),
+    h("h3", null, "Allow"), list(c.allow.map(ruleText)),
+    c.ask && c.ask.length ? [h("h3", null, "Ask"), list(c.ask.map(ruleText))] : null,
+    h("h3", null, "Deny"), list(c.deny.map(ruleText)),
+    h("h3", null, "Injections"), list(c.inject.map(injectText)));
+}
+
+function openCredentialLink() {
+  const id = linked.credentialId;
+  linked = null;
+  history.replaceState(null, "", "#credentials");
+  showView();
+  const found = credentials.find((c) => c.id === id);
+  if (!found) {
+    showError(new PageError("not_found", `credential ${id} was not found in the vault`));
+    return;
+  }
+  credentialInfo(found);
+}
+
 function renderCredentialList({ announce = false } = {}) {
   const locked = status.vault !== "unlocked";
   const input = $("credential-filter");
@@ -11858,23 +11955,6 @@ function renderCredentialList({ announce = false } = {}) {
     presetAskUpdatePrompt(c),
     presetSocketUpdatePrompt(c),
   );
-  const credentialInfo = (c) => openInfo(c.id,
-    factList([
-      ["Service", serviceOf(c)],
-      ["Machines that use it", list(agentsOf(c))],
-      c.label ? ["Label", c.label] : null,
-      ...keyHintFacts(c),
-      c.folder ? ["Folder", c.folder] : null,
-      c.group ? ["Group", c.group] : null,
-      ["Gate", c.gate ? h("span", { translate: "no" }, c.gate) : "none"],
-      ["Placeholder", (c.env || []).length ? [mono(placeholderOf(c)), " for ", mono(c.env.join(", "))] : "no placeholder names"],
-      ["Rules", `${count(c.allow.length, "allow rule")}${c.ask && c.ask.length ? `, ${count(c.ask.length, "ask rule")}` : ""}, ${count(c.deny.length, "deny rule")}, ${count(c.inject.length, "injection")}`],
-      ["Updated", fmtTime(c.updated_at)],
-    ].filter(Boolean)),
-    h("h3", null, "Allow"), list(c.allow.map(ruleText)),
-    c.ask && c.ask.length ? [h("h3", null, "Ask"), list(c.ask.map(ruleText))] : null,
-    h("h3", null, "Deny"), list(c.deny.map(ruleText)),
-    h("h3", null, "Injections"), list(c.inject.map(injectText)));
   // Credentials sit under their folder, collapsed (or expanded while filtering), and loose ones come last.
   const { folders, loose } = byFolder(shown);
   fill($("credential-list"), ...(shown.length ? [

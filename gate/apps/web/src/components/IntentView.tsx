@@ -18,6 +18,7 @@ import { factSource, factSourceLabels, type FactSource } from "../lib/github-fac
 import { formatTime } from "../lib/time"
 import { wordDiff } from "../lib/word-diff"
 import { AgentText, type TextSource } from "./AgentText"
+import { CredentialIdLink } from "./CredentialLink"
 import { Icon } from "./icons"
 import { Banner, Card, Fact, FactList, ModeBadge } from "./ui"
 
@@ -411,10 +412,10 @@ export function FirstTime({
 }
 
 /** The GitHub token the request goes out with (D186): an approval is for that token only. */
-function IntentCredentialLine({ credential }: { readonly credential: IntentCredential }) {
+function IntentCredentialLine({ credential, vaultUrl = null }: { readonly credential: IntentCredential; readonly vaultUrl?: string | null }) {
   return (
     <p className="intent-credential">
-      Goes out with the GitHub token <code>{revealInvisible(credential.id)}</code>
+      Goes out with the GitHub token <CredentialIdLink id={credential.id} vaultUrl={vaultUrl} />
       {credential.owner === undefined ? (
         ", which the policy maps to no owner."
       ) : (
@@ -431,7 +432,7 @@ function IntentCredentialLine({ credential }: { readonly credential: IntentCrede
  * out with, and the request itself, rendered only from the intent the passkey
  * signs.
  */
-export function IntentActions({ intent }: { readonly intent: Intent }) {
+export function IntentActions({ intent, vaultUrl = null }: { readonly intent: Intent; readonly vaultUrl?: string | null }) {
   return (
     <Card title="What the request does">
       <div className="stack">
@@ -444,7 +445,7 @@ export function IntentActions({ intent }: { readonly intent: Intent }) {
             </li>
           ))}
         </ul>
-        {intent.version !== 1 && <IntentCredentialLine credential={intent.credential} />}
+        {intent.version !== 1 && <IntentCredentialLine credential={intent.credential} vaultUrl={vaultUrl} />}
         <details>
           <summary>Every target and the request as sent</summary>
           <div className="stack">

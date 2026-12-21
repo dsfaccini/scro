@@ -118,9 +118,11 @@ export type GrantTargetKey = (typeof grantTargetKeys)[number]
 /**
  * How far a grant reaches, narrowest first: `exact`, the approved action's
  * targets; `anyCommit`, the same without the pinned commit; `anyPr`, the same
- * without the issue or PR it was on; `wholeRepo`, any target in the repo.
+ * without the issue or PR it was on; `anyWorkflow`, any workflow's run on this
+ * open same-repo PR (for reruns); `anyRef`, the same workflow and trigger on
+ * any branch (for reruns); `wholeRepo`, any target in the repo.
  */
-export const GrantWidth = Schema.Literals(["exact", "anyCommit", "anyPr", "wholeRepo"])
+export const GrantWidth = Schema.Literals(["exact", "anyCommit", "anyPr", "anyWorkflow", "anyRef", "wholeRepo"])
 export type GrantWidth = typeof GrantWidth.Type
 
 /** The pins a width drops: an `anyCommit` grant's commit, an `anyPr` grant's issue or PR and its head. */
@@ -158,11 +160,25 @@ export const GrantScope = Schema.Struct({
    * commit never covers a request that pins one.
    */
   anyCommit: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * For `workflow.rerun`: the grant covers any workflow and trigger on the
+   * same open same-repo PR (`anyWorkflow`).
+   */
+  anyWorkflow: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * For `workflow.rerun`: the grant covers the same workflow and trigger on
+   * any branch (`anyRef`).
+   */
+  anyRef: Schema.optionalKey(Schema.Literal(true)),
   targets: GrantTargets,
   limit: GrantLimit,
 }).check(
   Schema.makeFilter((scope) =>
-    scope.wholeRepo && (Object.keys(scope.targets).some((key) => !isExclusionKey(key)) || scope.anyCommit === true)
+    scope.wholeRepo &&
+    (Object.keys(scope.targets).some((key) => !isExclusionKey(key)) ||
+      scope.anyCommit === true ||
+      scope.anyWorkflow === true ||
+      scope.anyRef === true)
       ? "a whole-repo grant names no targets but its exclusions"
       : undefined,
   ),
@@ -291,6 +307,23 @@ export const grantWidthIssue = (
   if (action.action === "workflow.rerun" && action.targets.ref === undefined) {
     return "GitHub names no branch for the run this reruns, as for a fork PR's run, so scro cannot tell whether it ran on a tag; approve each rerun"
   }
+  if (width === "anyWorkflow") {
+    if (action.action !== "workflow.rerun") return `a ${action.action} grant has no width for any workflow`
+    if (action.targets.pr === undefined) {
+      return "this workflow run matches no open pull request in the repo, so scro cannot offer a grant for this PR"
+    }
+    return undefined
+  }
+  if (width === "anyRef") {
+    if (action.action !== "workflow.rerun") return `a ${action.action} grant has no width for any branch`
+    if (action.targets.workflow === undefined || action.targets.event === undefined) {
+      return "a rerun grant for any branch needs both the workflow and the triggering event"
+    }
+    return undefined
+  }
+  if (width === "anyPr" && action.action === "workflow.rerun") {
+    return "a rerun grant cannot drop the pull request while keeping its branch"
+  }
   if ((action.action === "label.add" || action.action === "label.remove") && label !== undefined && isGateLabel(policy, label)) {
     return gateLabelIssue(action, label, width)
   }
@@ -339,6 +372,15 @@ export const grantTargetsFor = (action: GrantableAction, width: GrantWidth): Gra
     const { sha: _sha, headSha: _headSha, ...rest } = exact
     return rest
   }
+  if (width === "anyWorkflow") {
+    return exact.pr === undefined ? {} : { pr: exact.pr }
+  }
+  if (width === "anyRef") {
+    return {
+      ...(exact.workflow === undefined ? {} : { workflow: exact.workflow }),
+      ...(exact.event === undefined ? {} : { event: exact.event }),
+    }
+  }
   const { pr: _pr, headSha: _headSha, ...rest } = exact
   return rest
 }
@@ -365,18 +407,27 @@ export const offeredGrantWidths = (
   policy: Pick<Policy, "gateLabels">,
   action: GrantableAction,
 ): ReadonlyArray<GrantWidth> => {
-  const offered: Array<GrantWidth> = []
-  let narrower: number | undefined
+  const offered: Array<{ readonly width: GrantWidth; readonly scope: GrantScope }> = []
+  const anyLimit: GrantLimit = { minutes: 1, uses: 1 }
   for (const width of GrantWidth.literals) {
     if (grantWidthIssue(policy, action, width) !== undefined) continue
     const targets = grantTargetsFor(action, width)
     if (targets.sha !== undefined || targets.headSha !== undefined) continue
-    const kept = Object.keys(targets).length
-    if (kept === narrower) continue
-    offered.push(width)
-    narrower = kept
+    const scope: GrantScope = {
+      agentId: "probe",
+      action: action.action,
+      repo: action.targets.repo ?? "o/r",
+      wholeRepo: width === "wholeRepo",
+      ...(width === "anyCommit" ? { anyCommit: true } : {}),
+      ...(width === "anyWorkflow" ? { anyWorkflow: true } : {}),
+      ...(width === "anyRef" ? { anyRef: true } : {}),
+      targets,
+      limit: anyLimit,
+    }
+    if (offered.some((prev) => grantContains(prev.scope, scope) && grantContains(scope, prev.scope))) continue
+    offered.push({ width, scope })
   }
-  return offered
+  return offered.map((entry) => entry.width)
 }
 
 /**
@@ -417,6 +468,8 @@ export const grantScopeOf = (options: {
     repo: action.targets.repo,
     wholeRepo: width === "wholeRepo",
     ...(width === "anyCommit" ? { anyCommit: true } : {}),
+    ...(width === "anyWorkflow" ? { anyWorkflow: true } : {}),
+    ...(width === "anyRef" ? { anyRef: true } : {}),
     targets: { ...grantTargetsFor(action, width), ...exclusionTargets(action, options.letThrough ?? []) },
     limit,
   }
@@ -439,7 +492,7 @@ export const grantScopeFor = (
   },
 ): Result.Result<GrantScope, GrantError> => {
   const { action, limit, width } = options
-  const cap = grantCapFor(policy, action.action)
+  const cap = grantCapFor(policy, action.action, width)
   if (cap === "none") {
     return Result.fail(
       new GrantError({ reason: "not-grantable", message: `${action.action} cannot be granted` }),
@@ -466,12 +519,15 @@ export const grantScopeFor = (
 }
 
 /**
- * The width a grant has for one action: whole-repo, any commit, `anyPr` when
- * it keeps no issue or PR and the action names one, else exact.
+ * The width a grant has for one action: whole-repo, any commit, any workflow,
+ * any ref, `anyPr` when it keeps no issue or PR and the action names one, else
+ * exact.
  */
 const widthFor = (scope: GrantScope, action: GrantableAction): GrantWidth => {
   if (scope.wholeRepo) return "wholeRepo"
   if (scope.anyCommit === true) return "anyCommit"
+  if (scope.anyWorkflow === true) return "anyWorkflow"
+  if (scope.anyRef === true) return "anyRef"
   return action.targets.pr !== undefined && scope.targets.pr === undefined ? "anyPr" : "exact"
 }
 
@@ -494,7 +550,7 @@ export const grantCovers = (
   const width = widthFor(scope, action)
   return (
     grantStatus(grant, request.now) === "active" &&
-    fitsCap(scope.limit, grantCapFor(policy, scope.action)) &&
+    fitsCap(scope.limit, grantCapFor(policy, scope.action, width)) &&
     scope.agentId.toLowerCase() === request.agentId.toLowerCase() &&
     grantGroupMatches(scope.groupId, request.instanceId) &&
     scope.action === action.action &&
@@ -528,6 +584,8 @@ const pinsOf = (scope: GrantScope): ReadonlyArray<GrantTargetKey> =>
 const widthAmong = (scope: GrantScope, pins: ReadonlyArray<GrantTargetKey>): GrantWidth => {
   if (scope.wholeRepo) return "wholeRepo"
   if (scope.anyCommit === true) return "anyCommit"
+  if (scope.anyWorkflow === true) return "anyWorkflow"
+  if (scope.anyRef === true) return "anyRef"
   return pins.includes("pr") && scope.targets.pr === undefined ? "anyPr" : "exact"
 }
 
@@ -551,6 +609,35 @@ export const grantContains = (outer: GrantScope, inner: GrantScope): boolean => 
     grantTargetKeys.every((key) => outer.targets[key] === undefined || outer.targets[key] === inner.targets[key]) &&
     pins.every((key) => outer.targets[key] !== undefined || droppedPins(widthAmong(outer, pins)).includes(key)) &&
     exclusionKeys.every((key) => outer.targets[key] !== false || inner.targets[key] === false)
+  )
+}
+
+/**
+ * Whether there is any request both `a` and `b` would cover (approval-scopes
+ * §6.5, Q7): same agent (with compatible groups), action and repo; no target
+ * named by both with different values; for pushes, both or neither are
+ * default-branch grants; and every pin required by either is named or dropped
+ * by both.
+ */
+export const grantOverlaps = (a: GrantScope, b: GrantScope): boolean => {
+  if (a.agentId.toLowerCase() !== b.agentId.toLowerCase()) return false
+  if (!grantGroupContains(a.groupId, b.groupId) && !grantGroupContains(b.groupId, a.groupId)) return false
+  if (a.action !== b.action || a.repo !== b.repo) return false
+  if (grantTargetKeys.some((key) => a.targets[key] !== undefined && b.targets[key] !== undefined && a.targets[key] !== b.targets[key])) {
+    return false
+  }
+  if (a.action === "git.push") {
+    const aDefault = a.anyCommit === true || a.targets.sha !== undefined
+    const bDefault = b.anyCommit === true || b.targets.sha !== undefined
+    if (aDefault !== bDefault) return false
+  }
+  const pins = [...new Set([...pinsOf(a), ...pinsOf(b)])]
+  const aWidth = widthAmong(a, pins)
+  const bWidth = widthAmong(b, pins)
+  return pins.every(
+    (key) =>
+      (a.targets[key] !== undefined || droppedPins(aWidth).includes(key)) &&
+      (b.targets[key] !== undefined || droppedPins(bWidth).includes(key)),
   )
 }
 

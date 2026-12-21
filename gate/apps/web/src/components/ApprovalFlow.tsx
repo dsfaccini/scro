@@ -188,6 +188,7 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
               width: pick.letThrough && width.letThrough !== null ? width.letThrough.key : width.key,
               minutes: pick.minutes,
               ...(pick.audience === undefined ? {} : { audience: pick.audience }),
+              ...(pick.prefix === undefined ? {} : { prefix: pick.prefix }),
             }
           : null
       await postJson("/api/approvals/choose", { approvalId: id, chosen }, Ok)

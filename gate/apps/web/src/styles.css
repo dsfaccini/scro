@@ -2640,6 +2640,98 @@ a.list-row:active .list-title {
   display: block;
 }
 
+.option-warning-box {
+  padding: var(--space-2) var(--space-3);
+  background: var(--ask-soft);
+  border: 1px solid var(--ask-border);
+  border-radius: var(--radius);
+  color: var(--ask-fg);
+}
+
+.prefix-editor .prefix-input {
+  min-height: 44px;
+  font-size: max(16px, 1rem);
+  font-family: var(--font-mono);
+  border: 1px solid var(--border-input);
+}
+
+/* Hetzner rule form editor (design-system.md: >= 44px phone targets, >= 16px inputs, >= 3:1 borders). */
+.hz-rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.hz-rule-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.hz-rule-card.hz-rule-removed {
+  background: var(--surface-sunken);
+  border-style: dashed;
+  border-color: var(--border-input);
+}
+
+.hz-rule-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: var(--space-3);
+}
+
+.hz-rule-fields :is(input, select) {
+  min-height: 44px;
+  font-size: max(16px, 1rem);
+  border: 1px solid var(--border-input);
+}
+
+.hz-rule-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.hz-rule-actions .btn,
+.hz-rule-add .btn {
+  min-height: 44px;
+}
+
+.hz-rule-row-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.hz-rule-row-actions .btn {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+.policy-json-fold {
+  margin-top: var(--space-2);
+}
+
+.policy-json-fold > summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.policy-json-fold > .field {
+  margin-top: var(--space-2);
+}
+
 .decision-more {
   padding-top: var(--space-3);
   border-top: 1px solid var(--border);

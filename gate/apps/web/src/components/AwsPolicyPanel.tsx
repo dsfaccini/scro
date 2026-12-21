@@ -12,6 +12,7 @@ import { useUnsavedGuard } from "../lib/unsaved"
 import { onReturn, useReads, useUiFlow } from "../ui-flows/flow"
 import { useHandOff } from "../ui-flows/opening"
 import { policySignFlow, policySignReads, signedPast } from "../ui-flows/policy-sign"
+import { CredentialIdLink } from "./CredentialLink"
 import { Icon } from "./icons"
 import { LoopholeWarnings } from "./LoopholeWarnings"
 import { DraftBarFailure, type DraftFailure, draftFailure } from "./DraftBarFailure"
@@ -57,7 +58,7 @@ const readDraft = (text: string): Result.Result<AwsPolicy, string> =>
  * policy's JSON, which scro reviews against the version in force and the
  * vault page signs. Nothing changes until the passkey signs.
  */
-export function AwsPolicyPanel({ gatePick }: { readonly gatePick?: ReactNode }) {
+export function AwsPolicyPanel({ gatePick, vaultUrl = null }: { readonly gatePick?: ReactNode; readonly vaultUrl?: string | null }) {
   const queries = useQueryClient()
   const read = useQuery(awsPolicyRead)
   const inForce = read.data ?? null
@@ -217,7 +218,7 @@ export function AwsPolicyPanel({ gatePick }: { readonly gatePick?: ReactNode }) 
                 <ul className="list">
                   {filteredCredentials.map((c) => (
                     <li key={c.credential} className="list-row">
-                      <code translate="no">{revealInvisible(c.credential)}</code> → <code translate="no">{c.account}</code>
+                      <CredentialIdLink id={c.credential} vaultUrl={vaultUrl} /> → <code translate="no">{c.account}</code>
                     </li>
                   ))}
                 </ul>

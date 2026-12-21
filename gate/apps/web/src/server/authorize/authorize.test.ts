@@ -1769,10 +1769,12 @@ describe("authorize: what the vault page shows of a release publish before the t
       const first = yield* approvedLate(browser, phone, publish)
       const held = yield* Effect.forkChild(brokerCall(replaced))
       const second = (yield* pendingApprovals(browser)).find((id) => id !== first) ?? ""
-      const changed = (yield* beginModel(second)).context.filter((line) => line.label.startsWith("Changed: Release"))
-      assert.deepStrictEqual(changed.map((line) => [line.label, line.text]), [
-        ["Changed: Release v2.0.0: notes (from GitHub → from the request)", "Widgets 1.0: sizes and the count fix. → Widgets 1.0: new notes."],
-      ])
+      const changed = (yield* beginModel(second)).context.filter((line) => line.label.startsWith("Changed"))
+      assert.lengthOf(changed, 1)
+      assert.strictEqual(changed[0]?.label, "Changed since your last approval")
+      assert.match(changed[0]?.text ?? "", /^Differs from your last approval \(.+\): .*Release v2\.0\.0: notes \(from GitHub → from the request\)/)
+      assert.notInclude(changed[0]?.text ?? "", "Body HMAC")
+      assert.include(changed[0]?.text ?? "", "request body")
       yield* runOutHold()
       yield* Fiber.join(held)
     }).pipe(Effect.provide(worldLayer(world)))

@@ -49,17 +49,19 @@ export const grantOfferWith = <W extends string, S extends { readonly limit: Gra
     : { action: input.action, cap, choices, chosen: null, ...(input.group === undefined ? {} : { group: input.group }) }
 }
 
-/** A grant option the person picked on the approval page (approval-options §6.9): a choice of the offer, its minutes, and optional audience. */
+/** A grant option the person picked on the approval page (approval-options §6.9): a choice of the offer, its minutes, optional uses, and optional audience. */
 export interface ChosenGrant {
   readonly width: string
   readonly minutes: number
+  readonly uses?: number | undefined
   readonly audience?: GrantAudience | undefined
 }
 
 /**
  * The offer with the person's choice, which the vault page preselects: kept
  * only when the offer still holds that choice and its minutes fit the cap,
- * else approve once.
+ * else approve once. Strictly omits `uses` so `v: 1` `RenderModel` keeps its
+ * closed `/grant/chosen` schema (`{width, minutes, audience?}`).
  */
 export const withChosen = (offer: GrantOffer | null, chosen: ChosenGrant | null): GrantOffer | null => {
   if (offer === null || chosen === null) return offer

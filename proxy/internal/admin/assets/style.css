@@ -1935,7 +1935,17 @@ mark.token-slot { color: var(--warn-fg); background: var(--warn-soft); border: 1
 .signed-section { padding-top: var(--space-3); border-top: 1px solid var(--border); }
 .signed-section > * + * { margin-top: var(--space-2); }
 .signed-section h3 { font-size: var(--text-base); }
-.signed-section.also-signed h3, .signed-section.also-signed > summary { color: var(--muted-foreground); }
+.signed-section.also-signed h3, .signed-section.also-signed > summary,
+.signed-section.technical-details > summary { color: var(--muted-foreground); }
+.signed-section.technical-details > summary,
+.diff-details > summary {
+  padding-block: max(9px, calc((var(--control) - 1lh) / 2));
+  cursor: pointer;
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.diff-details { margin-top: var(--space-1); }
+.diff-details > .facts-dl { margin-top: var(--space-1); }
 .signed-section dd.style-code code, .signed-section dd.style-time time { overflow-wrap: break-word; }
 
 /* Unsigned gate boxes: >= 3:1 dashed security boundary (V10). */
@@ -1982,6 +1992,14 @@ ul.edits .edit-removed .edit-sign { color: var(--destructive-text); font-weight:
 .grant-limit { padding-top: var(--space-2); }
 .grant-change > summary { overflow-wrap: anywhere; }
 .grant-change > summary .link { text-decoration: underline; white-space: nowrap; }
+.grant-change.grant-warning {
+  padding: var(--space-2) var(--space-3);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius-lg);
+  color: var(--warn-fg);
+}
+.grant-change.grant-warning strong { color: var(--warn-fg); }
 #grant-rows > * + * { margin-top: var(--space-3); }
 .grant-targets:empty { display: none; }
 

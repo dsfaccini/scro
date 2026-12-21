@@ -53,6 +53,9 @@ import type { ClassifiedAction, Targets } from "./classified-action"
 import { fold } from "../fold"
 import type { Mode } from "../mode"
 import {
+  raisedGrantCapIssue,
+} from "../policy"
+import {
   actionPatternMatches,
   capWithin,
   type ChatopsMatch,
@@ -1110,7 +1113,7 @@ const changeText = (change: ModeChange): string => {
  * proposed on its own (one edit per proposal) and requires the person's red
  * confirmation on the proposal review before signing.
  */
-export type GithubHighImpactKind = "allow" | "gate-label" | "merge-label" | "chatops"
+export type GithubHighImpactKind = "allow" | "gate-label" | "merge-label" | "chatops" | "grant-cap"
 
 /** A high-impact change in `proposed` over `inForce`, or a comparison past its budget. */
 export type AgentProposalIssue =
@@ -1146,6 +1149,10 @@ export const agentProposalIssue = (
   proposed: Policy,
   budget: DiffBudget = diffBudget(),
 ): AgentProposalIssue | undefined => {
+  const raisedCap = raisedGrantCapIssue(actionNames, (name) => actions[name], inForce, proposed)
+  if (raisedCap !== undefined) {
+    return { _tag: "HighImpact", kind: "grant-cap", change: raisedCap }
+  }
   const gates = inForce.gateLabels
   const droppedGate = gates.find((gate) => !proposed.gateLabels.some((label) => fold(label) === fold(gate)))
   if (droppedGate !== undefined) {

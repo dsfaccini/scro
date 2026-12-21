@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/dsfaccini/scro/proxy/internal/ca"
+	"github.com/dsfaccini/scro/proxy/internal/config"
 	"github.com/dsfaccini/scro/proxy/internal/hetzner"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -123,4 +124,134 @@ func TestHetznerGateRouting(t *testing.T) {
 	if status != 403 || !strings.Contains(body, `"code":"scro_denied"`) || len(gateCalls) != 1 {
 		t.Fatalf("deny rule = %d %s gateCalls=%d", status, body, len(gateCalls))
 	}
+}
+
+// TestHetznerCreateOutcomeReporting verifies the proxy peeks POST /v1/servers
+// responses, reports server_id/name/type/location (or ambiguous=true on
+// non-JSON 201) to /v1/hetzner/create-outcome, and returns the exact upstream
+// body unchanged to the client.
+func TestHetznerCreateOutcomeReporting(t *testing.T) {
+	upCA, err := ca.LoadOrCreate(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var upMu sync.Mutex
+	upStatus := http.StatusCreated
+	upBody := `{"server":{"id":512,"name":"bltest-7f3a","server_type":{"name":"cx23"},"location":{"name":"fsn1"}}}`
+	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upMu.Lock()
+		st, b := upStatus, upBody
+		upMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(st)
+		_, _ = io.WriteString(w, b)
+	}))
+	up.TLS = &tls.Config{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) { return upCA.Leaf(hello.ServerName) }}
+	up.StartTLS()
+	defer up.Close()
+	upAddr := up.Listener.Addr().String()
+
+	var mu sync.Mutex
+	var outcomes []map[string]any
+	gateSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch r.URL.Path {
+		case "/v1/authorize":
+			ids := body["credential_ids"].([]any)
+			credID := ids[0].(string)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"decision": "allow", "credential_id": credID,
+				"request_hash": expectedHash(credID, body),
+			})
+		case "/v1/hetzner/create-outcome":
+			mu.Lock()
+			outcomes = append(outcomes, body)
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"ok":true}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer gateSrv.Close()
+
+	cfg, err := config.Parse([]string{
+		"SCRO_PROXY_VAULT_ORIGIN=https://vault.example.com",
+		"SCRO_PROXY_GATE_URL=" + gateSrv.URL,
+		"SCRO_PROXY_SEAM_SECRET=" + strings.Repeat("s", 32),
+		"SCRO_PROXY_AGENT_HOST=" + agentHostName,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, func(c *Config) {
+		c.UpstreamRoots.AddCert(upCA.Certificate())
+		c.Resolver = fakeResolver{hetzner.APIHost: netip.MustParseAddr("127.0.0.1")}
+		var d net.Dialer
+		c.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+			if _, port, _ := net.SplitHostPort(address); port == "443" {
+				address = upAddr
+			}
+			return d.DialContext(ctx, network, address)
+		}
+		c.GateProcess = cfg.GateProcess
+	})
+	hz := presets.HetznerCloud()
+	h.state.mu.Lock()
+	h.state.creds = append(h.state.creds, store.Credential{
+		ID: "hetzner-main", Gate: hz.Gate, Allow: hz.Allow, Deny: hz.Deny, Inject: hz.Inject,
+	})
+	h.state.secrets["hetzner-main"] = []byte("hcloud-secret-token")
+	tok := h.state.tokens[h.tokenID]
+	tok.Credentials = append(tok.Credentials, "hetzner-main")
+	h.state.tokens[h.tokenID] = tok
+	h.state.mu.Unlock()
+
+	postCreate := func(reqBody string) (int, string) {
+		t.Helper()
+		tc, br := h.terminated(hetzner.APIHost + ":443")
+		defer tc.Close()
+		_, err := io.WriteString(tc, "POST /v1/servers HTTP/1.1\r\nHost: "+hetzner.APIHost+"\r\nContent-Type: application/json\r\nContent-Length: "+strings.TrimSpace(jsonInt(len(reqBody)))+"\r\nConnection: close\r\n\r\n"+reqBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(br, &http.Request{Method: "POST"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+
+	// 1. Valid 201 JSON reports tracked metadata and returns exact upstream bytes.
+	status, body := postCreate(`{"name":"bltest-7f3a","server_type":"cx23","location":"fsn1"}`)
+	if status != 201 || body != upBody {
+		t.Fatalf("create = %d %q", status, body)
+	}
+	mu.Lock()
+	if len(outcomes) != 1 || outcomes[0]["server_id"] != "512" || outcomes[0]["server_name"] != "bltest-7f3a" || outcomes[0]["server_type"] != "cx23" || outcomes[0]["location"] != "fsn1" {
+		t.Fatalf("outcomes[0] = %+v", outcomes)
+	}
+	mu.Unlock()
+
+	// 2. Ambiguous non-JSON 201 reports ambiguous=true and still preserves upstream body.
+	upMu.Lock()
+	upBody = `not-json`
+	upMu.Unlock()
+	status, body = postCreate(`{"name":"bltest-bad","server_type":"cx23","location":"fsn1"}`)
+	if status != 201 || body != "not-json" {
+		t.Fatalf("ambiguous create = %d %q", status, body)
+	}
+	mu.Lock()
+	if len(outcomes) != 2 || outcomes[1]["ambiguous"] != true {
+		t.Fatalf("outcomes[1] = %+v", outcomes)
+	}
+	mu.Unlock()
+}
+
+func jsonInt(n int) string {
+	b, _ := json.Marshal(n)
+	return string(b)
 }

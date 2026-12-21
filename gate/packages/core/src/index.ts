@@ -235,6 +235,7 @@ export {
   evaluateActionWorkWith,
   evaluateWith,
   fromBoolean,
+  grantCapCeiling,
   grantCapForWith,
   grantCapsIssue,
   indeterminate,
@@ -246,10 +247,13 @@ export {
   matchAtLeast,
   matchExactly,
   matchRuleWith,
+  maxGrantCapMinutes,
+  minGrantCapUsesCeiling,
   moreSpecific,
   noMatch,
   type PolicyRules,
   type PolicyShape,
+  raisedGrantCapIssue,
   type RuleMatchOf,
   type RuleShape,
   specificityWith,
@@ -271,4 +275,14 @@ export {
   StaleProposal,
 } from "./proposal"
 export { type RecheckRules, recheckDifferenceWith, type SignedShape, standingDenyKeyWith } from "./recheck"
-export { letsThroughWith, policyEndsWith, type RuleDraft, type RuleDraftCandidate, ruleDraftsWith } from "./stop-asking"
+export {
+  canScopeRuleToAgent,
+  letsThroughWith,
+  policyEndsWith,
+  type RuleDraft,
+  type RuleDraftCandidate,
+  ruleDraftsWith,
+  ruleWithMachine,
+  type StopAskingMachineReach,
+  withMachineReach,
+} from "./stop-asking"

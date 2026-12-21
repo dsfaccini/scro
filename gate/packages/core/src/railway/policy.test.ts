@@ -91,7 +91,9 @@ describe("locked actions", () => {
 
   it("cannot be loosened by a rule or an override", () => {
     assert.isFalse(Schema.is(RailwayPolicy)({ rules: [{ action: "credential.mint", mode: "allow" }], grantCaps: [] }))
-    assert.isFalse(Schema.is(RailwayPolicy)({ rules: [], grantCaps: [{ action: "service.deploy", cap: { minutes: 60, uses: 5 } }] }))
+    assert.isFalse(Schema.is(RailwayPolicy)({ rules: [], grantCaps: [{ action: "credential.mint", cap: { minutes: 60, uses: 5 } }] }))
+    assert.isTrue(Schema.is(RailwayPolicy)({ rules: [], grantCaps: [{ action: "service.deploy", cap: { minutes: 60, uses: 5 } }] }))
+    assert.isFalse(Schema.is(RailwayPolicy)({ rules: [], grantCaps: [{ action: "service.deploy", cap: { minutes: 1441, uses: 5 } }] }))
     assert.isTrue(Schema.is(RailwayPolicy)({ rules: [], grantCaps: [{ action: "service.deploy", cap: { minutes: 5, uses: 1 } }] }))
   })
 })
@@ -272,10 +274,9 @@ describe("the intent and the approval view", () => {
       assert.deepStrictEqual(railwayApprovalContext(railwayDefaultPolicy, intent, offer), [
         { label: "Not shown here", text: "Approving sends the body unseen.", tone: "warning" },
       ])
-      assert.deepInclude(railwayApprovalContext(railwayDefaultPolicy, intent, { ...offer, chosen: { width: "exact", minutes: 15 } })[1] ?? {}, {
-        label: "Loophole warning: a grant of service.deploy",
-        tone: "danger",
-      })
+      assert.deepStrictEqual(railwayApprovalContext(railwayDefaultPolicy, intent, { ...offer, chosen: { width: "exact", minutes: 15 } }), [
+        { label: "Not shown here", text: "Approving sends the body unseen.", tone: "warning" },
+      ])
     }),
   )
 

@@ -16,8 +16,10 @@ export const GateActionView = Schema.Struct({
   highImpact: Schema.Boolean,
   /** The cap in force: the built-in cap, tightened by the policy. */
   grantCap: GrantCap,
-  /** The cap a `SetGrantCap` edit may not exceed. */
+  /** The cap a `SetGrantCap` edit may not exceed (owner may raise up to 24 h ceiling on policy page). */
   builtInGrantCap: GrantCap,
+  /** One-sentence reason recorded beside `grantCap`. */
+  capReason: Schema.optionalKey(Schema.String),
   /** The conditions a rule's `when` may name for it, besides `agent`. */
   conditions: Schema.Array(Schema.String),
 })

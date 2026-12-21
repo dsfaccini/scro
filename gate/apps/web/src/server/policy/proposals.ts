@@ -51,6 +51,9 @@ const refusalForIssue = (issue: AgentProposalIssueOf, editCount: number): string
   if (issue._tag === "TooLarge") {
     return "scro could not compare this proposal within its work budget. Propose fewer edits at a time."
   }
+  if (issue.kind === "grant-cap") {
+    return `scro refused the proposal: ${issue.change}.`
+  }
   if (editCount > 1) {
     return `scro refused the proposal: ${issue.change}. A proposal with a high-impact change may carry only that one edit; propose it on its own.`
   }

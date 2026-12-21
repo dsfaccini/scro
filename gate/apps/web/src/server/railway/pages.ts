@@ -6,6 +6,7 @@
  */
 import { approvalSchemas, type GrantError } from "@scro/core"
 import {
+  railwayActions,
   applyRailwayEdits,
   checkedRailwayGrant,
   isRailwayHighImpact,
@@ -97,6 +98,7 @@ const railwayOptions = (policy: RailwayPolicy, intent: RailwayIntent) => {
   return gateApprovalOptions({
     agentId: intent.agentId,
     offer: railwayGrantOffer(policy, intent),
+    capReason: railwayActions[action.action].capReason,
     width: (width) => widthWords(intent.agentId, action, width),
     preselected: railwayPreselectedWidth(action),
     drafts: railwayStopAskingDrafts(policy, intent).map((draft) => ({
@@ -146,7 +148,7 @@ export const railwayApprovalPages: ApprovalPages<RailwayGateTypes, GateServices>
   // A Railway grant keeps nothing out but what its width leaves: no exclusion names why it does not cover.
   notCoveredBy: () => null,
   options: railwayOptions,
-  stopAsking: (policy, intent, reach) => railwayStopAskingDrafts(policy, intent).find((d) => d.reach === reach)?.policy,
+  stopAsking: (policy, intent, reach, machine) => railwayStopAskingDrafts(policy, intent, machine).find((d) => d.reach === reach)?.policy,
 }
 
 export const railwayPolicyPages: PolicyPages<RailwayGateTypes> = {

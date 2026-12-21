@@ -6,6 +6,7 @@
  */
 import { approvalSchemas, type GrantError } from "@scro/core"
 import {
+  flyActions,
   applyFlyEdits,
   checkedFlyGrant,
   flyAgentProposalIssue,
@@ -98,6 +99,7 @@ const flyOptions = (policy: FlyPolicy, intent: FlyIntent) => {
   return gateApprovalOptions({
     agentId: intent.agentId,
     offer: flyGrantOffer(policy, intent),
+    capReason: flyActions[action.action].capReason,
     width: (width) => widthWords(intent.agentId, action, width),
     preselected: flyPreselectedWidth(action),
     drafts: flyStopAskingDrafts(policy, intent).map((draft) => ({
@@ -147,7 +149,7 @@ export const flyApprovalPages: ApprovalPages<FlyGateTypes, GateServices> = {
   // A Fly grant keeps nothing out but what its width leaves: no exclusion names why it does not cover.
   notCoveredBy: () => null,
   options: flyOptions,
-  stopAsking: (policy, intent, reach) => flyStopAskingDrafts(policy, intent).find((d) => d.reach === reach)?.policy,
+  stopAsking: (policy, intent, reach, machine) => flyStopAskingDrafts(policy, intent, machine).find((d) => d.reach === reach)?.policy,
 }
 
 export const flyPolicyPages: PolicyPages<FlyGateTypes> = {

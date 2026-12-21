@@ -57,7 +57,10 @@ const meta = (description: string, defaultMode: Mode, grantCap: GrantCap = "none
   conditions: gcpConditionKeys,
 })
 const allow = (description: string): GcpActionMeta => meta(description, "allow")
-const ask = (description: string, grantCap: GrantCap = "none"): GcpActionMeta => meta(description, "ask", grantCap)
+const ask = (description: string, grantCap: GrantCap = "none", capReason?: string): GcpActionMeta => ({
+  ...meta(description, "ask", grantCap),
+  ...(capReason === undefined ? {} : { capReason }),
+})
 const deny = (description: string): GcpActionMeta => meta(description, "deny")
 const locked = (description: string): GcpActionMeta => ({ ...meta(description, "deny"), locked: true })
 const loophole = (m: GcpActionMeta, risk: string, narrower: string): GcpActionMeta => ({ ...m, loophole: { risk, narrower } })
@@ -70,8 +73,13 @@ export const gcpActions: Readonly<Record<GcpActionName, GcpActionMeta>> = {
   "vertex.data_read": ask(
     "Read the data a Vertex AI store holds: a RAG corpus or Vertex AI Search data store a model call retrieves from, memories, examples, feature values or index datapoints",
     hour20,
+    "Reading stored AI data exposes private corpus contents outside scro, so grants stay capped at 1 h and 20 uses.",
   ),
-  "vertex.cache_write": ask("Create, change or delete a Vertex AI context cache, which can hold gs:// content", hour20),
+  "vertex.cache_write": ask(
+    "Create, change or delete a Vertex AI context cache, which can hold gs:// content",
+    hour20,
+    "Context caches can hold private bucket data and incur storage cost, so grants stay capped at 1 h and 20 uses.",
+  ),
   "vertex.job_create": loophole(
     ask("Create a Vertex AI job that runs on Google's compute and reads or writes buckets"),
     "A job runs code on Google's compute as its service account, and that code can read the account's token, which then works without scro.",
@@ -84,9 +92,17 @@ export const gcpActions: Readonly<Record<GcpActionName, GcpActionMeta>> = {
     publicRisk,
     "Name the exact principals, and keep allUsers and allAuthenticatedUsers out of the policy.",
   ),
-  "object.read": ask("Read an object's data: a Storage download, a copy source, a gs:// URI a Vertex AI call reads", hour20),
+  "object.read": ask(
+    "Read an object's data: a Storage download, a copy source, a gs:// URI a Vertex AI call reads",
+    hour20,
+    "Downloading objects exposes stored data outside scro, so grants stay capped at 1 h and 20 uses.",
+  ),
   "object.write": loophole(
-    ask("Write an object: an upload, a copy destination, a gs:// URI a Vertex AI call writes", hour20),
+    ask(
+      "Write an object: an upload, a copy destination, a gs:// URI a Vertex AI call writes",
+      hour20,
+      "Object writes can overwrite data or create resumable upload URIs usable outside scro, so grants stay capped at 1 h and 20 uses.",
+    ),
     "A resumable upload's session URI lets anyone who holds it upload to that object for a week, without scro.",
     "Scope the rule to the bucket and object prefix the agent writes to.",
   ),

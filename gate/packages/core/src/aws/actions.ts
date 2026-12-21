@@ -82,7 +82,10 @@ const meta = (description: string, defaultMode: Mode, grantCap: GrantCap = "none
   conditions: awsConditionKeys,
 })
 const allow = (description: string): AwsActionMeta => meta(description, "allow")
-const ask = (description: string, grantCap: GrantCap = "none"): AwsActionMeta => meta(description, "ask", grantCap)
+const ask = (description: string, grantCap: GrantCap = "none", capReason?: string): AwsActionMeta => ({
+  ...meta(description, "ask", grantCap),
+  ...(capReason === undefined ? {} : { capReason }),
+})
 const deny = (description: string): AwsActionMeta => meta(description, "deny")
 const locked = (description: string): AwsActionMeta => ({ ...meta(description, "deny"), locked: true })
 const loophole = (m: AwsActionMeta, risk: string, narrower: string): AwsActionMeta => ({ ...m, loophole: { risk, narrower } })
@@ -101,20 +104,36 @@ const resourcePolicyNarrower = "Name the exact accounts and actions, or share th
  */
 export const awsActions: Readonly<Record<AwsActionName, AwsActionMeta>> = {
   read: allow("List, describe or get metadata: every List or Read operation no other row names"),
-  "object.read": ask("Read an S3 object: GetObject, a copy source, an object a Bedrock call reads", hour20),
+  "object.read": ask(
+    "Read an S3 object: GetObject, a copy source, an object a Bedrock call reads",
+    hour20,
+    "Reading S3 objects exposes stored data outside scro, so grants stay capped at 1 h and 20 uses.",
+  ),
   "secret.read": loophole(
-    ask("Read a Secrets Manager secret value", hour20),
+    ask(
+      "Read a Secrets Manager secret value",
+      hour20,
+      "Secret values can work outside scro, so grants stay capped at 1 h and 20 uses.",
+    ),
     valueRisk,
     "Scope the rule to named secrets that hold no credential, and store a credential in the vault, so the agent uses it through scro.",
   ),
   "parameter.read": loophole(
-    ask("Read an SSM parameter value", hour20),
+    ask(
+      "Read an SSM parameter value",
+      hour20,
+      "Parameter values can hold credentials usable outside scro, so grants stay capped at 1 h and 20 uses.",
+    ),
     valueRisk,
     "Scope the rule to named parameters that hold no credential, and store a credential in the vault, so the agent uses it through scro.",
   ),
   "ssm.data_read": ask("Read SSM command output, a document, or the parameters a command or task runs with"),
   "bedrock.invoke": allow("Run inference on a Bedrock model"),
-  "bedrock.async_invoke": ask("Start an asynchronous Bedrock invocation that writes to an S3 URI", hour20),
+  "bedrock.async_invoke": ask(
+    "Start an asynchronous Bedrock invocation that writes to an S3 URI",
+    hour20,
+    "Async Bedrock invocations incur spend and write output to S3, so grants stay capped at 1 h and 20 uses.",
+  ),
   "bedrock.job_create": ask("Create a Bedrock customization, invocation, import, copy or evaluation job"),
   "bedrock.spend_commit": ask("Commit spend or terms: provisioned throughput, a model agreement, a marketplace endpoint, or a trusted access program's enrollment or application"),
   "bedrock.logging_write": ask("Change where Bedrock logs or keeps prompts and responses: logging, a model provider's data retention storage, or a project's data retention"),
@@ -180,8 +199,16 @@ export const awsActions: Readonly<Record<AwsActionName, AwsActionMeta>> = {
   ),
   "bucket.export_write": ask("Copy, list, log or announce a bucket's objects to a destination"),
   "bucket.lifecycle_write": ask("Put lifecycle rules, which can expire a bucket's objects"),
-  "object.put": ask("Put, copy or upload an S3 object, which replaces any object at its key", hour50),
-  "object.delete": ask("Delete an S3 object, or set its retention or legal hold", hour20),
+  "object.put": ask(
+    "Put, copy or upload an S3 object, which replaces any object at its key",
+    hour50,
+    "S3 writes can overwrite existing objects, so grants stay capped at 1 h and 50 uses.",
+  ),
+  "object.delete": ask(
+    "Delete an S3 object, or set its retention or legal hold",
+    hour20,
+    "Deleting S3 objects or changing retention can lose data, so grants stay capped at 1 h and 20 uses.",
+  ),
   "write.other": ask("Any other write the service models name, keyed by its operation"),
 }
 

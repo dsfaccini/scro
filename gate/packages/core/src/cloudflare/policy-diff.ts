@@ -19,6 +19,7 @@
  * lacks can match. The comparison stops at `maxCloudflareDiffWork`; a diff
  * that would take more is `tooLargeToCompare` and counts as loosening.
  */
+import { raisedGrantCapIssue } from "../policy"
 import { capWithin, type GrantCap } from "../grant"
 import type { PolicyChangePresentation } from "../gate-module"
 import { revealInvisible } from "../intent-schema"
@@ -369,17 +370,22 @@ export const cloudflarePolicyChange = (baseline: CloudflarePolicy, next: Cloudfl
   }
 }
 
-export type CloudflareAgentProposalIssue = { readonly _tag: "HighImpact"; readonly kind: "allow"; readonly change: string } | { readonly _tag: "TooLarge" }
+export type CloudflareAgentProposalIssue =
+  | { readonly _tag: "HighImpact"; readonly kind: "allow" | "grant-cap"; readonly change: string }
+  | { readonly _tag: "TooLarge" }
 
 /**
- * Flags a high-impact action (§8.5, H), a `deny` row or a locked one becoming
- * `allow` from `inForce` to `proposed`, or `TooLarge` past the diff budget.
+ * Flags a raised grant cap (`grant-cap`, owner-only), a high-impact action
+ * (§8.5, H), a `deny` row or a locked one becoming `allow` from `inForce` to
+ * `proposed`, or `TooLarge` past the diff budget.
  */
 export const cloudflareAgentProposalIssue = (
   inForce: CloudflarePolicy,
   proposed: CloudflarePolicy,
   work: number = maxCloudflareDiffWork,
 ): CloudflareAgentProposalIssue | undefined => {
+  const raisedCap = raisedGrantCapIssue(cloudflareActionNames, (name) => cloudflareActions[name], inForce, proposed)
+  if (raisedCap !== undefined) return { _tag: "HighImpact", kind: "grant-cap", change: raisedCap }
   const modes = diffCloudflareModes(inForce, proposed, work)
   if (modes === undefined) return { _tag: "TooLarge" }
   const name = (label: string): CloudflareActionName | undefined => cloudflareActionNames.find((n) => n === label || label.startsWith(`${n}:`))

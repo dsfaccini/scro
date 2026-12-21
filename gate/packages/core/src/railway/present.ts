@@ -9,8 +9,7 @@
  * write shows the names it sets through its patch members, never a value.
  *
  * Also the grant offer and the approval's unsigned context: each finding as
- * a `danger` line, why no grant is offered, and the offered action's
- * loophole warning of the grant the person picked. The upload's approval
+ * a `danger` line and why no grant is offered. The upload's approval
  * page opens with `exact` picked at the row's cap (15 min, 5 uses), since
  * its rerun's tarball may differ, so a late approval lets the rerun
  * through (§8.7, R§12).
@@ -27,14 +26,13 @@ import {
   contextLine,
   type GrantChoice,
   type GrantOffer,
-  grantLoopholeContext,
   operationWords,
   renderBounds,
   requestBodyItem,
   type ViewItem,
   type ViewSection,
 } from "../render-model"
-import { railwayActionNames, railwayActions } from "./actions"
+import { railwayActions } from "./actions"
 import { type RailwayGrant, railwayGrantIssue, type RailwayGrantScope, railwayGrantScopeOf, type RailwayGrantWidth, railwayGrantWidthsFor } from "./grant"
 import { type RailwayIntent, type RailwayIntentAction, railwayIntentAction } from "./intent"
 import type { RailwayCallAction, RailwayResolver } from "./lookup"
@@ -229,12 +227,9 @@ export const railwayNoGrantReason = (policy: RailwayPolicy, intent: RailwayInten
 export const railwayApprovalContext = (policy: RailwayPolicy, intent: RailwayIntent, offer: GrantOffer | null): ReadonlyArray<ContextLine> => {
   const findings = intent.facts.flatMap((f) => (f.key.startsWith("finding:") ? [contextLine(f.label, f.value, "danger")] : []))
   const reason = offer === null ? railwayNoGrantReason(policy, intent) : undefined
-  const offered = offer === null ? undefined : railwayActionNames.find((a) => a === offer.action)
   return [
     ...unshownContext(intent.facts),
     ...findings,
     ...(reason === undefined ? [] : [contextLine("No grant", reason, "info")]),
-    // The loophole warning of the grant the person picked; none for approve once, which grants nothing (C287).
-    ...(offer === null || offer.chosen === null || offered === undefined ? [] : grantLoopholeContext(offer.action, railwayActions[offered].loophole)),
   ].slice(0, renderBounds.context)
 }

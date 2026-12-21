@@ -10,10 +10,12 @@
 // - a failed lookup denies as unreviewable without opening an approval or
 //   grant;
 // - self-address match flags a danger context line, and GET /api/policy?gate=hetzner works.
-import { type AuthorizeRequest, AuthorizeRequest as AuthorizeRequestSchema, intentBodyHmac, unshownLimit } from "@scro/core"
-import { hetznerGateId, type HetznerGateTypes, HetznerLookupFailed, HetznerResolver } from "@scro/core/hetzner"
+import { type AuthorizeRequest, AuthorizeRequest as AuthorizeRequestSchema, decodeRenderModel, intentBodyHmac, unshownLimit } from "@scro/core"
+import { hetznerGateId, type HetznerGateTypes, HetznerLookupFailed, type HetznerPolicy, HetznerResolver } from "@scro/core/hetzner"
 import { assert, describe, it } from "@effect/vitest"
-import { Clock, Effect, Fiber, Layer, Schema } from "effect"
+import { Clock, Effect, Fiber, Layer, Redacted, Schema } from "effect"
+import { SqlClient } from "effect/sql"
+import { TestClock } from "effect/testing"
 import { utf8 } from "../../../../../packages/core/src/digest"
 import {
   approvalDetail,
@@ -28,15 +30,20 @@ import {
   signDraft,
   TestBrowser,
   TestWorld,
+  vaultCall,
   worldLayer,
 } from "../../../test/harness"
-import { stopAskingRoute } from "../approvals/handlers"
+import { revokeGrant } from "../activity"
+import { chooseRoute, stopAskingRoute } from "../approvals/handlers"
+import { AgentBlocks } from "../approvals/agent-blocks"
 import type { ServedGate } from "../authorize/served-gate"
 import { handlerFor } from "../authorize/flow"
 import { anyGate, Gates, type GateServices } from "../gate-registry"
 import { servedGates } from "../gates"
-import { getPolicy } from "../policy/handlers"
+import { createPolicyDraft, getPolicy } from "../policy/handlers"
 import { hetznerGate } from "./gate"
+import { makeHetznerBodyNoNameHmac } from "./read-through"
+import { recordHetznerCreateOutcome } from "./tracked-servers"
 
 const stamp = "bb".repeat(16)
 const credId = "hetzner-cloud-k3n9x2ab"
@@ -288,8 +295,8 @@ describe("the Hetzner Cloud gate", () => {
 
       const detail = yield* approvalDetail(browser, id)
       assert.strictEqual(detail.view[0]?.title, "Create a Hetzner server")
-      assert.strictEqual(detail.options?.forAWhile?.label, "This exact create")
-      assert.strictEqual(detail.options?.forAWhile?.widths[0]?.chip, "This exact create of bltest-vm")
+      assert.strictEqual(detail.options?.forAWhile?.label, "Create servers")
+      assert.strictEqual(detail.options?.forAWhile?.widths[0]?.chip, "Exact (bltest-vm)")
       assert.strictEqual(detail.options?.stopAsking?.reaches.length, 1)
       assert.strictEqual(detail.options?.stopAsking?.reaches[0]?.chip, "bltest-vm")
       assert.include(detail.options?.stopAsking?.reaches[0]?.sentence ?? "", "create Hetzner server bltest-vm with any request body")
@@ -337,4 +344,264 @@ describe("the Hetzner Cloud gate", () => {
       assert.strictEqual((yield* decide(testGate, create({ ...fields, user_data: "setup C" }))).decision, "allow")
     }).pipe(Effect.provide(layerWith(testGate)))
   })
+
+  it.effect("enforces all 8 namePrefix tracked-ID paired delete security invariants", () => {
+    const serverState = new Map<string, { name: string; serverType: string; location: string; created: string }>()
+    let failLookup = false
+    const testHmac = makeHetznerBodyNoNameHmac(Redacted.make("test-seam-secret-that-is-at-least-32-chars"))
+    const resolver = HetznerResolver.of({
+      fetch: (_cred, url) => {
+        if (failLookup) return Effect.fail(new HetznerLookupFailed({ detail: "boom" }))
+        const match = /\/v1\/servers\/(\d+)$/.exec(url)
+        const idStr = match?.[1]
+        const srv = idStr === undefined ? undefined : serverState.get(idStr)
+        if (idStr === undefined || srv === undefined) return Effect.fail(new HetznerLookupFailed({ detail: `missing ${url}` }))
+        return Effect.succeed({
+          status: 200,
+          body: utf8(
+            JSON.stringify({
+              server: {
+                id: Number(idStr),
+                name: srv.name,
+                status: "running",
+                created: srv.created,
+                server_type: { name: srv.serverType },
+                location: { name: srv.location },
+                public_net: { ipv4: { ip: "198.51.100.10" }, ipv6: null },
+              },
+            }),
+          ),
+        })
+      },
+      selfAddresses: Effect.succeed([]),
+      hmacBodyWithoutName: testHmac,
+    })
+    const testGate = makeTestHetznerGate(resolver)
+    const customCall = (
+      method: string,
+      url: string,
+      body = "",
+      opts: { agentId?: string; instanceId?: string } = {},
+    ): AuthorizeRequest =>
+      Schema.decodeUnknownSync(AuthorizeRequestSchema)({
+        ...callFor({ method, url, body, candidates: [credId], agentId: opts.agentId ?? "zeppelin-claude" }),
+        gate: hetznerGateId,
+        credential_stamps: { [credId]: stamp },
+        ...(opts.instanceId === undefined ? {} : { instance_id: opts.instanceId }),
+      })
+
+    const baseBody = (name: string, extra: Record<string, unknown> = {}) =>
+      JSON.stringify({ name, server_type: "cx23", image: "ubuntu-24.04", location: "fsn1", ssh_keys: ["mac"], ...extra })
+
+    const approveWithPrefix = (browser: TestBrowser, phone: ReturnType<typeof newAuthenticator>, id: string, prefix: string, minutes = 60, uses = 2) =>
+      Effect.gen(function* () {
+        const chosen = yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId: id, chosen: { width: "namePrefix", minutes, prefix } })
+        assert.strictEqual(chosen.status, 200)
+        const rawReply = yield* vaultCall("approval.begin", { approval_id: id })
+        assert.strictEqual(rawReply.status, 200)
+        const rawBody: unknown = rawReply.body
+        const rawModel = typeof rawBody === "object" && rawBody !== null && "model" in rawBody ? rawBody.model : undefined
+        const decodedModel = decodeRenderModel(rawModel)
+        assert.isTrue(decodedModel._tag === "Success", decodedModel._tag === "Failure" ? decodedModel.failure : "")
+        if (decodedModel._tag !== "Success" || decodedModel.success.ceremony !== "approval") return assert.fail("expected approval render model")
+        assert.strictEqual(decodedModel.success.grant?.chosen?.width, "namePrefix")
+        assert.deepStrictEqual(Object.keys(decodedModel.success.grant?.chosen ?? {}).sort(), ["minutes", "width"])
+        const choice = decodedModel.success.grant?.choices.find((c) => c.width === "namePrefix")
+        assert.isDefined(choice)
+        assert.strictEqual(choice?.tone, "warning")
+        assert.include(choice?.label ?? "", "only servers this grant created")
+        assert.include(choice?.label ?? "", prefix)
+        assert.include(choice?.label ?? "", "cx23")
+        assert.include(choice?.label ?? "", "fsn1")
+        const approved = yield* approve(browser, phone, id, { minutes, uses, width: "namePrefix" })
+        assert.strictEqual(approved.status, 200)
+      })
+
+    return Effect.gen(function* () {
+      const { browser, phone } = yield* signedIn
+      const now = yield* Clock.currentTimeMillis
+      const isoNow = new Date(now + 1000).toISOString()
+
+      // 1. Open approval for bltest-run-1, verify invalid prefixes are refused and valid edited prefix succeeds.
+      const create1 = customCall("POST", "https://api.hetzner.cloud/v1/servers", baseBody("bltest-run-1"))
+      const aborted = new AbortController()
+      aborted.abort()
+      const firstDeny = yield* decide(testGate, create1, aborted.signal)
+      assert.strictEqual(firstDeny.decision, "deny")
+      const [id = ""] = yield* pendingApprovals(browser)
+
+      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId: id, chosen: { width: "namePrefix", minutes: 60, prefix: "a-" } })).status, 400)
+      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId: id, chosen: { width: "namePrefix", minutes: 60, prefix: "other-" } })).status, 400)
+      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId: id, chosen: { width: "namePrefix", minutes: 60, prefix: "BLTEST-" } })).status, 400)
+
+      yield* approveWithPrefix(browser, phone, id, "bltest-", 60, 2)
+
+      // Consume the initial approved create (bltest-run-1) and report outcome with server id 101.
+      assert.strictEqual((yield* decide(testGate, create1)).decision, "allow")
+      serverState.set("101", { name: "bltest-run-1", serverType: "cx23", location: "fsn1", created: isoNow })
+      const tracked1 = yield* recordHetznerCreateOutcome({
+        request_id: create1.request_id,
+        status: 201,
+        server_id: "101",
+        server_name: "bltest-run-1",
+        server_type: "cx23",
+        location: "fsn1",
+      }).pipe(Effect.provideService(HetznerResolver, resolver))
+      assert.strictEqual(tracked1.state, "tracked")
+
+      // 2. Grant covers a second create with different name but identical body (uses: 1 of 2).
+      const create2 = customCall("POST", "https://api.hetzner.cloud/v1/servers", baseBody("bltest-2"))
+      assert.strictEqual((yield* decide(testGate, create2)).decision, "allow")
+      serverState.set("102", { name: "bltest-2", serverType: "cx23", location: "fsn1", created: isoNow })
+      const tracked2 = yield* recordHetznerCreateOutcome({
+        request_id: create2.request_id,
+        status: 201,
+        server_id: "102",
+        server_name: "bltest-2",
+        server_type: "cx23",
+        location: "fsn1",
+      }).pipe(Effect.provideService(HetznerResolver, resolver))
+      assert.strictEqual(tracked2.state, "tracked")
+
+      // 3. Different body (user_data / server_type / location) STILL ASKS.
+      for (const body of [
+        baseBody("bltest-badbody", { user_data: "evil" }),
+        baseBody("bltest-badtype", { server_type: "cx33" }),
+        baseBody("bltest-badloc", { location: "nbg1" }),
+      ]) {
+        const diff = yield* decide(testGate, customCall("POST", "https://api.hetzner.cloud/v1/servers", body), aborted.signal)
+        assert.strictEqual(diff.decision, "deny")
+        if (diff.decision === "deny") assert.isTrue(diff.pending_approval)
+      }
+
+      // 4. Create 3 under grant (uses: 2 of 2) -> succeeds, tracked as 103.
+      const create3 = customCall("POST", "https://api.hetzner.cloud/v1/servers", baseBody("bltest-3"))
+      assert.strictEqual((yield* decide(testGate, create3)).decision, "allow")
+      serverState.set("103", { name: "bltest-3", serverType: "cx23", location: "fsn1", created: isoNow })
+      assert.strictEqual(
+        (yield* recordHetznerCreateOutcome({ request_id: create3.request_id, status: 201, server_id: "103", server_name: "bltest-3" }).pipe(Effect.provideService(HetznerResolver, resolver))).state,
+        "tracked",
+      )
+
+      // 5. Create 4 exceeds create uses (used === 2) -> STILL ASKS.
+      const create4 = yield* decide(testGate, customCall("POST", "https://api.hetzner.cloud/v1/servers", baseBody("bltest-4")), aborted.signal)
+      assert.strictEqual(create4.decision, "deny")
+      if (create4.decision === "deny") assert.isTrue(create4.pending_approval)
+
+      // 6. Foreign / pre-existing bltest-* server (id 999) STILL ASKS!
+      serverState.set("999", { name: "bltest-console", serverType: "cx23", location: "fsn1", created: isoNow })
+      const delForeign = yield* decide(testGate, customCall("DELETE", "https://api.hetzner.cloud/v1/servers/999"), aborted.signal)
+      assert.strictEqual(delForeign.decision, "deny")
+      if (delForeign.decision === "deny") assert.isTrue(delForeign.pending_approval)
+
+      // 7. Another machine trying to delete tracked server 101 STILL ASKS!
+      const delOtherAgent = yield* decide(testGate, customCall("DELETE", "https://api.hetzner.cloud/v1/servers/101", "", { agentId: "other-mac" }), aborted.signal)
+      assert.strictEqual(delOtherAgent.decision, "deny")
+      if (delOtherAgent.decision === "deny") assert.isTrue(delOtherAgent.pending_approval)
+
+      // 8. Rename-out voids delete cover on 101; rename-in gains nothing on 888.
+      serverState.set("101", { name: "prod-renamed", serverType: "cx23", location: "fsn1", created: isoNow })
+      const delRenamedOut = yield* decide(testGate, customCall("DELETE", "https://api.hetzner.cloud/v1/servers/101"), aborted.signal)
+      assert.strictEqual(delRenamedOut.decision, "deny")
+      if (delRenamedOut.decision === "deny") assert.isTrue(delRenamedOut.pending_approval)
+      serverState.set("101", { name: "bltest-run-1", serverType: "cx23", location: "fsn1", created: isoNow })
+
+      serverState.set("888", { name: "bltest-renamed-in", serverType: "cx23", location: "fsn1", created: isoNow })
+      const delRenamedIn = yield* decide(testGate, customCall("DELETE", "https://api.hetzner.cloud/v1/servers/888"), aborted.signal)
+      assert.strictEqual(delRenamedIn.decision, "deny")
+      if (delRenamedIn.decision === "deny") assert.isTrue(delRenamedIn.pending_approval)
+
+      // 9. Tracked delete succeeds even AFTER create uses hit limit (used === 2)!
+      // Run two concurrent deletes for the same ID: exactly one allows and the other asks (atomic spend).
+      const d1 = yield* Effect.forkChild(decide(testGate, customCall("DELETE", "https://api.hetzner.cloud/v1/servers/101")))
+      const d2 = yield* Effect.forkChild(decide(testGate, customCall("DELETE", "https://api.hetzner.cloud/v1/servers/101")))
+      yield* runOutHold()
+      const [del1a, del1b] = yield* Effect.all([Fiber.join(d1), Fiber.join(d2)])
+      const allowedCount = [del1a, del1b].filter((d) => d.decision === "allow").length
+      const askCount = [del1a, del1b].filter((d) => d.decision === "deny" && d.pending_approval).length
+      assert.strictEqual(allowedCount, 1)
+      assert.strictEqual(askCount, 1)
+
+      // 11. End on Now (revokeGrant) kills delete cover on remaining tracked server 102 even when used === uses!
+      const liveGrants = yield* (yield* testGate.grants).live(now)
+      const activeGrant = liveGrants.find((g) => g.grant.scope.width === "namePrefix")
+      if (activeGrant === undefined) return assert.fail("expected active namePrefix grant")
+      assert.strictEqual((yield* browser.post(revokeGrant, "/api/grants/revoke", { grantId: activeGrant.grant.id })).status, 200)
+      const delAfterEnd = yield* decide(testGate, customCall("DELETE", "https://api.hetzner.cloud/v1/servers/102"), aborted.signal)
+      assert.strictEqual(delAfterEnd.decision, "deny")
+      if (delAfterEnd.decision === "deny") assert.isTrue(delAfterEnd.pending_approval)
+
+      // 12. Audit join persists after deletion!
+      const sql = yield* SqlClient.SqlClient
+      const rows = yield* sql<{ readonly status: string; readonly delete_request_id: string | null }>`
+        SELECT status, delete_request_id FROM hetzner_grant_servers WHERE server_id = '101'
+      `
+      assert.strictEqual(rows[0]?.status, "deleted")
+      assert.isNotNull(rows[0]?.delete_request_id)
+
+      // 13. Fail closed on ambiguous outcome / lookup failure / pre-existing created timestamp.
+      const ambiguousCreate = customCall("POST", "https://api.hetzner.cloud/v1/servers", baseBody("bltest-ambig"))
+      const ambigDeny = yield* decide(testGate, ambiguousCreate, aborted.signal)
+      assert.strictEqual(ambigDeny.decision, "deny")
+      const ambigIds = yield* pendingApprovals(browser)
+      let ambigId = ""
+      for (const candidate of ambigIds) {
+        if ((yield* approvalDetail(browser, candidate)).summary === "create Hetzner server bltest-ambig") {
+          ambigId = candidate
+          break
+        }
+      }
+      assert.isTrue(ambigId !== "", "expected pending approval for bltest-ambig")
+      yield* approveWithPrefix(browser, phone, ambigId, "bltest-", 60, 1)
+      assert.strictEqual((yield* decide(testGate, ambiguousCreate)).decision, "allow")
+      const ambigOutcome = yield* recordHetznerCreateOutcome({
+        request_id: ambiguousCreate.request_id,
+        status: 201,
+        server_id: "701",
+        ambiguous: true,
+      }).pipe(Effect.provideService(HetznerResolver, resolver))
+      assert.strictEqual(ambigOutcome.state, "ambiguous")
+      serverState.set("701", { name: "bltest-ambig", serverType: "cx23", location: "fsn1", created: isoNow })
+      const delAmbig = yield* decide(testGate, customCall("DELETE", "https://api.hetzner.cloud/v1/servers/701"), aborted.signal)
+      assert.strictEqual(delAmbig.decision, "deny")
+      if (delAmbig.decision === "deny") assert.isTrue(delAmbig.pending_approval)
+
+      // 14. Policy deny kills delete cover; block kills delete cover; zero-grace expiry kills delete cover.
+      failLookup = false
+      const pDeny: HetznerPolicy = {
+        rules: [{ action: "server.delete", server: "bltest-*", mode: "deny" }],
+        grantCaps: [],
+      }
+      const denyDraft = yield* browser.post(createPolicyDraft, "/api/policy/drafts", { gate: "hetzner", base: null, policy: pDeny })
+      assert.strictEqual(denyDraft.status, 200)
+      assert.strictEqual((yield* signDraft(phone, denyDraft, true)).status, 200)
+      const delPolicyDenied = yield* decide(testGate, customCall("DELETE", "https://api.hetzner.cloud/v1/servers/103"))
+      assert.strictEqual(delPolicyDenied.decision, "deny")
+      if (delPolicyDenied.decision === "deny") assert.isFalse(delPolicyDenied.pending_approval)
+
+      // Verify AgentBlocks check also blocks paired delete, and zero-grace expiry kills cover.
+      const blocks = yield* AgentBlocks
+      yield* blocks.replace([{ agentId: "zeppelin-claude", instanceId: null, until: now + 60 * 60_000 }], now)
+      const pAsk: HetznerPolicy = {
+        rules: [
+          { action: "server.create", mode: "ask" },
+          { action: "server.delete", mode: "ask" },
+          { action: "server.rename", mode: "ask" },
+          { action: "api.call", mode: "allow" },
+        ],
+        grantCaps: [],
+      }
+      const askDraft = yield* browser.post(createPolicyDraft, "/api/policy/drafts", { gate: "hetzner", base: 1, policy: pAsk })
+      assert.strictEqual(askDraft.status, 200)
+      assert.strictEqual((yield* signDraft(phone, askDraft, true)).status, 200)
+      const delBlocked = yield* decide(testGate, customCall("DELETE", "https://api.hetzner.cloud/v1/servers/103"), aborted.signal)
+      assert.strictEqual(delBlocked.decision, "deny")
+      if (delBlocked.decision === "deny") assert.isTrue(delBlocked.pending_approval)
+
+      yield* TestClock.adjust("61 minutes")
+      const delExpired = yield* decide(testGate, customCall("DELETE", "https://api.hetzner.cloud/v1/servers/103"), aborted.signal)
+      assert.strictEqual(delExpired.decision, "deny")
+      if (delExpired.decision === "deny") assert.isTrue(delExpired.pending_approval)
+    }).pipe(Effect.provide(layerWith(testGate)))
+  }, 15_000)
 })

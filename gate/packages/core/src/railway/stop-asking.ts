@@ -13,7 +13,14 @@
  */
 import { Schema } from "effect"
 import { revealInvisible } from "../intent-schema"
-import { letsThroughWith, policyEndsWith, type RuleDraft, type RuleDraftCandidate, ruleDraftsWith } from "../stop-asking"
+import {
+  letsThroughWith,
+  policyEndsWith,
+  type RuleDraft,
+  type RuleDraftCandidate,
+  ruleDraftsWith,
+  type StopAskingMachineReach,
+} from "../stop-asking"
 import { coveringRailwayGrants, type RailwayGrant } from "./grant"
 import { type RailwayIntent, railwayIntentActions } from "./intent"
 import { evaluateRailway, railwayOtherAction, RailwayPolicy, railwayPolicyRules, type RailwayRule, ruleFacts } from "./policy"
@@ -30,7 +37,11 @@ const isPolicy = Schema.is(RailwayPolicy)
 const id = (value: string | undefined): string | undefined => (value !== undefined && value !== "" && value !== "*" && !value.includes("*") ? value : undefined)
 
 /** The "from now on" drafts for the intent's one asked action, narrowest first. */
-export const railwayStopAskingDrafts = (policy: RailwayPolicy, intent: RailwayIntent): ReadonlyArray<RailwayStopAskingDraft> => {
+export const railwayStopAskingDrafts = (
+  policy: RailwayPolicy,
+  intent: RailwayIntent,
+  machine?: StopAskingMachineReach,
+): ReadonlyArray<RailwayStopAskingDraft> => {
   const action = railwayAskedAction(intent)
   if (action === undefined) return []
   const facts = ruleFacts(action)
@@ -49,7 +60,7 @@ export const railwayStopAskingDrafts = (policy: RailwayPolicy, intent: RailwayIn
     ...(environment === undefined ? [] : [draft("environment", { project, environment })]),
     draft("project", { project }),
   ]
-  return ruleDraftsWith(railwayPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy })
+  return ruleDraftsWith(railwayPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy, machine })
 }
 
 /** What a draft's rule lets every agent do, after "may": `do service.deploy on service 0b1c… in environment 0b1c… of project 0b1c…`. */

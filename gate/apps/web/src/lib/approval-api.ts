@@ -97,12 +97,38 @@ export const ForAWhileWidth = Schema.Struct({
   reach: Schema.String,
   /** What still asks, one phrase each: `force pushes`. */
   stillAsks: Schema.Array(Schema.String),
+  /** Optional per-width cap (e.g. `anyWorkflow` on `workflow.rerun` allows 24 h / 20 uses while other widths keep 1 h / 20). */
+  cap: Schema.optionalKey(GrantLimit),
+  /** Optional per-width duration choices when a width has its own cap (e.g. Hetzner `namePrefix`). */
+  durations: Schema.optionalKey(Schema.Array(Schema.Int)),
+  /** Optional per-width use limit when a width has its own cap. */
+  uses: Schema.optionalKey(Schema.Int),
+  /** Optional tone hint for warning-toned widths (e.g. Hetzner `namePrefix` paired delete). */
+  tone: Schema.optionalKey(Schema.Literals(["info", "warning", "danger"])),
+  /** Proposed prefix (approved server name cut at last `-`) when this width lets the person edit a prefix. */
+  prefixDefault: Schema.optionalKey(Schema.String),
+  /** Approved server name that any edited prefix must match. */
+  serverName: Schema.optionalKey(Schema.String),
+  /** Pinned server details (e.g. `cx23, fsn1`) shown beside the warning-tone sentence. */
+  pinnedDetails: Schema.optionalKey(Schema.String),
   /** The same width with the optional exclusion let through, a checkbox with its warning; `null` when it has none. */
   letThrough: Schema.NullOr(
     Schema.Struct({ key: Schema.String, label: Schema.String, warning: Schema.String, stillAsks: Schema.Array(Schema.String) }),
   ),
 })
 export type ForAWhileWidth = typeof ForAWhileWidth.Type
+
+/** Whether a "From now on" rule covers only the asking machine or every machine. */
+export const StopAskingMachineReach = Schema.Literals(["thisMachine", "everyMachine"])
+export type StopAskingMachineReach = typeof StopAskingMachineReach.Type
+
+/** One machine-reach choice under "From now on", narrowest first (`Only <machine>`, then `Every machine`). */
+export const StopAskingMachineOption = Schema.Struct({
+  reach: StopAskingMachineReach,
+  chip: Schema.String,
+  sentence: Schema.String,
+})
+export type StopAskingMachineOption = typeof StopAskingMachineOption.Type
 
 /** One reach option 3 offers: a policy change the gate builds from the classified action (approval-options §6.4, §7). */
 export const StopAskingReach = Schema.Struct({
@@ -120,8 +146,19 @@ export const StopAskingReach = Schema.Struct({
   sentence: Schema.String,
   /** Only the person may make it (D177): the page shows the change before the vault page (§6.6). */
   highImpact: Schema.Boolean,
+  /** Machine reach choices (`thisMachine` before `everyMachine`); omitted for policy edits that name no rule (e.g. `listOwner`). */
+  machines: Schema.optionalKey(Schema.Array(StopAskingMachineOption)),
 })
 export type StopAskingReach = typeof StopAskingReach.Type
+
+/** The newest signed grant of the same kind, kept for 7 days (approval-scopes §5). Never preselects option 2. */
+export const RememberedPickHint = Schema.Struct({
+  key: Schema.String,
+  minutes: Schema.Int,
+  kind: Schema.String,
+  signedAt: Schema.Number,
+})
+export type RememberedPickHint = typeof RememberedPickHint.Type
 
 /**
  * The approval page's three options under "Allow" (approval-options §6.1,
@@ -142,6 +179,10 @@ export const ApprovalOptions = Schema.Struct({
       uses: Schema.Int,
       /** What the uses count: `pushes`. */
       usesNoun: Schema.String,
+      /** One-sentence reason recorded beside the action's grant cap. */
+      capReason: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      /** The newest remembered grant of the same kind (7 days), if any. Never preselects option 2 (Q4 = No). */
+      rememberedPick: Schema.optionalKey(Schema.NullOr(RememberedPickHint)),
       /**
        * Optional session/group/run audience when the approval carries a
        * proxy-verified `instanceId`. Orthogonal to width.
@@ -156,7 +197,14 @@ export const ApprovalOptions = Schema.Struct({
     }),
   ),
   /** Option 3, from now on: `Pushes to main, from now on`, and its reaches, narrowest first; `null` when no change would stop the asking. */
-  stopAsking: Schema.NullOr(Schema.Struct({ label: Schema.String, reaches: Schema.Array(StopAskingReach) })),
+  stopAsking: Schema.NullOr(
+    Schema.Struct({
+      label: Schema.String,
+      /** One-line summary of who and what the unpicked option covers. */
+      summary: Schema.optionalKey(Schema.String),
+      reaches: Schema.Array(StopAskingReach),
+    }),
+  ),
 })
 export type ApprovalOptions = typeof ApprovalOptions.Type
 
@@ -167,13 +215,37 @@ export const ChooseRequest = Schema.Struct({
     Schema.Struct({
       width: Schema.String,
       minutes: Schema.Int,
+      uses: Schema.optionalKey(Schema.Int),
       audience: Schema.optionalKey(GrantAudience),
+      prefix: Schema.optionalKey(Schema.String),
     }),
   ),
 })
 
 /** `POST /api/approvals/stop-asking`: the draft of option 3 at one reach. */
-export const StopAskingRequest = Schema.Struct({ approvalId: Schema.String, reach: StopAskingReach.fields.reach })
+export const StopAskingRequest = Schema.Struct({
+  approvalId: Schema.String,
+  reach: StopAskingReach.fields.reach,
+  machine: Schema.optionalKey(StopAskingMachineReach),
+})
+
+/** `POST /api/remembered-picks/forget`: forgets one remembered pick (session-only). */
+export const ForgetRememberedPickRequest = Schema.Union([
+  Schema.Struct({ grantId: Schema.String }),
+  Schema.Struct({ gate: Schema.String, agentId: Schema.String, kind: Schema.String }),
+])
+
+/** One active remembered pick as listed on Settings (`GET /api/remembered-picks`). */
+export const RememberedPickSummary = Schema.Struct({
+  gate: Schema.String,
+  agentId: Schema.String,
+  kind: Schema.String,
+  grantId: Schema.String,
+  signedAt: Schema.Number,
+  minutes: Schema.Int,
+  reach: Schema.String,
+})
+export type RememberedPickSummary = typeof RememberedPickSummary.Type
 
 /** The draft option 3 saved, and, for a high-impact change, what the page shows before the vault page. */
 export const StopAskingReply = Schema.Struct({

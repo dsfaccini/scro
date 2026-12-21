@@ -6,8 +6,7 @@
  * Cloud code (C15).
  *
  * Also the grant offer and the approval's unsigned context: each finding as
- * a `danger` line, why no grant is offered, and the offered action's
- * loophole warning.
+ * a `danger` line and why no grant is offered.
  */
 import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
@@ -20,7 +19,6 @@ import {
   type ContextLine,
   contextLine,
   type GrantOffer,
-  grantLoopholeContext,
   operationWords,
   pointerToken,
   renderBounds,
@@ -28,7 +26,7 @@ import {
   type ViewItem,
   type ViewSection,
 } from "../render-model"
-import { gcpActionNames, gcpActions } from "./actions"
+import { gcpActions } from "./actions"
 import { type GcpAction, type GcpTargetKind, gcpTargetKinds } from "./classify"
 import { type GcpGrant, gcpGrantIssue, type GcpGrantScope, gcpGrantScopeOf } from "./grant"
 import { type GcpIntent, type GcpIntentAction, gcpIntentAction } from "./intent"
@@ -224,11 +222,9 @@ export const gcpNoGrantReason = (policy: GcpPolicy, intent: GcpIntent): string |
 export const gcpApprovalContext = (policy: GcpPolicy, intent: GcpIntent, offer: GrantOffer | null): ReadonlyArray<ContextLine> => {
   const findings = intent.facts.flatMap((f) => (f.key.startsWith("finding:") ? [contextLine(f.label, f.value, "danger")] : []))
   const reason = offer === null ? gcpNoGrantReason(policy, intent) : undefined
-  const offered = offer === null ? undefined : gcpActionNames.find((a) => a === offer.action)
   return [
     ...unshownContext(intent.facts),
     ...findings,
     ...(reason === undefined ? [] : [contextLine("No grant", reason, "info")]),
-    ...(offer === null || offered === undefined ? [] : grantLoopholeContext(offer.action, gcpActions[offered].loophole)),
   ].slice(0, renderBounds.context)
 }

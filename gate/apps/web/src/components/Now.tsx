@@ -12,7 +12,6 @@ import { endFlow, endStart } from "../ui-flows/end"
 import { type FlowRoot, useUiFlow } from "../ui-flows/flow"
 import { DisplayHint } from "./AgentBlock"
 import { Icon } from "./icons"
-import { LoopholeWarnings } from "./LoopholeWarnings"
 import { QueueItem } from "./QueueItem"
 import { Button, ErrorBanner } from "./ui"
 
@@ -350,7 +349,7 @@ export function WaitingSection({
           const summary = parts.join(", ") || "Change credentials"
           return {
             sentence: <>Asks to change its credentials</>,
-            details: <p>{summary} on the vault page.</p>,
+            details: <p>Review the credential changes on the vault page.</p>,
             meta: `${summary} · open until ${clockTime(item.expiresAt)}`,
             button: resolveButton(item, "Review", `Review credential change for ${revealInvisible(item.agentId ?? "")}`),
           }
@@ -542,7 +541,6 @@ const yesDetails = (yes: NowYes) => {
         the approval it came from
       </Link>
     </p>
-    <LoopholeWarnings loopholes={yes.loopholes} />
     </>
   )
 }

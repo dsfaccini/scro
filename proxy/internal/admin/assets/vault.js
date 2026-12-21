@@ -314,13 +314,16 @@ export function keyTierLabel(tier) {
 //   { kind: "request", requestId }, each id the 16-byte id as base64url;
 //   #machine=<machine name>[&return=<return path>], the gate app's link to a
 //   machine or a cloud job: { kind: "machine", agentId, returnPath }, with
-//   returnPath null when left out.
+//   returnPath null when left out;
+//   #credential=<credential id>[&return=<return path>], the gate app's link to
+//   a credential on the vault page: { kind: "credential", credentialId,
+//   returnPath }, with returnPath null when left out.
 // Whoever can make the person open a link writes it, an agent among them, so
 // each value must keep its rule; one that breaks a rule, or anything else in
 // the fragment, makes the whole link { kind, refused: reason }, and the page
 // fills nothing from it.
 export function parseLinkFragment(hash) {
-  const m = /^#(setup|mint|renew|offer|request|machine-offer|machine)=/.exec(typeof hash === "string" ? hash : "");
+  const m = /^#(setup|mint|renew|offer|request|machine-offer|machine|credential)=/.exec(typeof hash === "string" ? hash : "");
   if (!m) return null;
   const kind = m[1];
   const refused = (reason) => ({ kind, refused: reason });
@@ -350,6 +353,14 @@ export function parseLinkFragment(hash) {
     const returnPath = params.get("return");
     if (returnPath !== null && !RETURN_PATH.test(returnPath)) return refused("the page it goes back to is not one of scro's");
     return { kind, agentId, returnPath };
+  }
+  if (kind === "credential") {
+    if (keys.length > 2 || (keys.length === 2 && keys[1] !== "return")) return refused("a credential link carries a credential id and a page to go back to, and nothing else");
+    const credentialId = params.get("credential");
+    if (!CREDENTIAL_ID.test(credentialId)) return refused("its credential id is not 1 to 64 of a-z, 0-9, '.', '_', '-', starting with a lowercase letter or digit");
+    const returnPath = params.get("return");
+    if (returnPath !== null && !RETURN_PATH.test(returnPath)) return refused("the page it goes back to is not one of scro's");
+    return { kind, credentialId, returnPath };
   }
   if (new Set(keys).size !== keys.length || keys.some((k) => !MINT_REQUEST_KEYS.includes(k))) {
     return refused("a mint request carries a machine name, a source CIDR and a proxy host, each at most once, and nothing else");

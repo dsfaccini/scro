@@ -148,8 +148,9 @@ describe("grant caps", () => {
     )
   }
 
-  it("refuse an override that loosens a cap", () => {
-    assert.isTrue(Result.isFailure(Schema.decodeUnknownResult(CloudflarePolicy)({ rules: [], grantCaps: [{ action: "worker.deploy", cap: { minutes: 60, uses: 5 } }] })))
+  it("allows owner to raise a timed cap up to 24 h and refuses above ceiling or on cap none", () => {
+    assert.isTrue(Result.isSuccess(Schema.decodeUnknownResult(CloudflarePolicy)({ rules: [], grantCaps: [{ action: "worker.deploy", cap: { minutes: 60, uses: 5 } }] })))
+    assert.isTrue(Result.isFailure(Schema.decodeUnknownResult(CloudflarePolicy)({ rules: [], grantCaps: [{ action: "worker.deploy", cap: { minutes: 1441, uses: 5 } }] })))
     assert.isTrue(Result.isFailure(Schema.decodeUnknownResult(CloudflarePolicy)({ rules: [], grantCaps: [{ action: "r2.public_write", cap: { minutes: 1, uses: 1 } }] })))
   })
 })

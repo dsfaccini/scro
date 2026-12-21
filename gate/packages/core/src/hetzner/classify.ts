@@ -18,6 +18,7 @@
 import { Context, Effect, Result, Schema } from "effect"
 import { type AuthorizeRequest, authorizeRequestBody } from "../authorize-request"
 import { plainPath, readPath } from "../aws/read/url"
+import { type CanonicalJsonError, canonicalJson } from "../intent"
 import type { HetznerActionName } from "./actions"
 
 export const hetznerGateId = "hetzner"
@@ -40,6 +41,12 @@ export class HetznerResolver extends Context.Service<
   {
     readonly fetch: (credentialId: string, url: string) => Effect.Effect<HetznerFetched, HetznerLookupFailed>
     readonly selfAddresses: Effect.Effect<ReadonlyArray<string>>
+    /**
+     * Keyed HMAC-SHA256 over the SHA-256 of the canonical `POST /v1/servers`
+     * JSON body with only the top-level `name` key excluded. Absent in tests
+     * that do not wire a seam secret; `namePrefix` grants fail closed when absent.
+     */
+    readonly hmacBodyWithoutName?: (canonicalWithoutName: string) => Effect.Effect<string>
   }
 >()("@scro/core/hetzner/HetznerResolver") {}
 
@@ -54,6 +61,9 @@ export interface HetznerServerInfo {
   readonly status?: string
   readonly serverType?: string
   readonly location?: string
+  readonly datacenter?: string
+  /** Unix milliseconds parsed from Hetzner's `server.created` ISO timestamp when present. */
+  readonly createdAt?: number
   readonly addresses: ReadonlyArray<string>
   readonly isSelf: boolean
 }
@@ -63,7 +73,10 @@ export interface HetznerServerCreateInfo {
   readonly serverType?: string
   readonly image?: string
   readonly location?: string
+  readonly locationKind?: "location" | "datacenter"
   readonly sshKeys: ReadonlyArray<string>
+  /** Keyed HMAC of the canonical create body with only top-level `name` excluded. */
+  readonly bodyNoNameHmac?: string
   /** The body members whose values the fields above hold. */
   readonly shown: ReadonlyArray<string>
 }
@@ -124,6 +137,7 @@ const HetznerServerResponse = Schema.Struct({
     id: Schema.Number,
     name: Schema.String,
     status: Schema.optionalKey(Schema.String),
+    created: Schema.optionalKey(Schema.String),
     public_net: Schema.optionalKey(
       Schema.Struct({
         ipv4: Schema.optionalKey(Schema.NullOr(Schema.Struct({ ip: Schema.String }))),
@@ -141,8 +155,133 @@ const HetznerServerResponse = Schema.Struct({
   }),
 })
 
+/**
+ * Checks whether a valid JSON text contains any duplicate object key at any
+ * nesting depth. Rejects parser-differential payloads such as duplicate
+ * `name` or `server_type` keys before computing body pins.
+ */
+export const hasDuplicateJsonKeys = (text: string): boolean => {
+  let i = 0
+  const n = text.length
+  const skipWs = () => {
+    while (i < n) {
+      const c = text.charCodeAt(i)
+      if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) i++
+      else break
+    }
+  }
+  const readString = (): string | undefined => {
+    if (text.charCodeAt(i) !== 0x22) return undefined
+    const start = i
+    i++
+    while (i < n) {
+      const c = text.charCodeAt(i)
+      if (c === 0x5c) {
+        i += 2
+        continue
+      }
+      if (c === 0x22) {
+        i++
+        try {
+          const parsed: unknown = JSON.parse(text.slice(start, i))
+          return typeof parsed === "string" ? parsed : undefined
+        } catch {
+          return undefined
+        }
+      }
+      i++
+    }
+    return undefined
+  }
+  const scanValue = (): boolean => {
+    skipWs()
+    if (i >= n) return false
+    const c = text.charCodeAt(i)
+    if (c === 0x7b) {
+      i++
+      skipWs()
+      if (i < n && text.charCodeAt(i) === 0x7d) {
+        i++
+        return false
+      }
+      const seen = new Set<string>()
+      while (i < n) {
+        skipWs()
+        const key = readString()
+        if (key === undefined) return true
+        if (seen.has(key)) return true
+        seen.add(key)
+        skipWs()
+        if (text.charCodeAt(i) !== 0x3a) return true
+        i++
+        if (scanValue()) return true
+        skipWs()
+        if (text.charCodeAt(i) === 0x2c) {
+          i++
+          continue
+        }
+        if (text.charCodeAt(i) === 0x7d) {
+          i++
+          return false
+        }
+        return true
+      }
+      return true
+    }
+    if (c === 0x5b) {
+      i++
+      skipWs()
+      if (i < n && text.charCodeAt(i) === 0x5d) {
+        i++
+        return false
+      }
+      while (i < n) {
+        if (scanValue()) return true
+        skipWs()
+        if (text.charCodeAt(i) === 0x2c) {
+          i++
+          continue
+        }
+        if (text.charCodeAt(i) === 0x5d) {
+          i++
+          return false
+        }
+        return true
+      }
+      return true
+    }
+    if (c === 0x22) return readString() === undefined
+    while (i < n) {
+      const ch = text.charCodeAt(i)
+      if (ch === 0x2c || ch === 0x7d || ch === 0x5d || ch === 0x20 || ch === 0x09 || ch === 0x0a || ch === 0x0d) break
+      i++
+    }
+    return false
+  }
+  return scanValue()
+}
+
+/**
+ * Canonical RFC 8785 form of a `POST /v1/servers` JSON object with only the
+ * top-level `name` member excluded. Nested `name` fields are preserved.
+ */
+export const canonicalBodyWithoutName = (body: Readonly<Record<string, unknown>>): Result.Result<string, CanonicalJsonError> => {
+  const rest: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(body)) {
+    if (key === "name") continue
+    rest[key] = value
+  }
+  return canonicalJson(rest)
+}
+
 // PUT /v1/servers/{id} accepts {"name"?: string, "labels"?: object}.
 const ServerUpdateBody = Schema.Record(Schema.String, Schema.Unknown)
+
+const parseCreatedAt = (raw: string | undefined): number | undefined => {
+  if (raw === undefined || raw === "") return undefined
+  const ms = Date.parse(raw)
+  return Number.isSafeInteger(ms) && ms > 0 ? ms : undefined
+}
 
 const lookupServer = (credentialId: string, serverId: string) =>
   Effect.gen(function* () {
@@ -163,12 +302,16 @@ const lookupServer = (credentialId: string, serverId: string) =>
     const addresses = [srv.public_net?.ipv4?.ip, srv.public_net?.ipv6?.ip].filter((ip): ip is string => typeof ip === "string" && ip !== "")
     const self = yield* resolver.selfAddresses
     const location = srv.location?.name ?? srv.datacenter?.location?.name ?? srv.datacenter?.name
+    const datacenter = srv.datacenter?.name
+    const createdAt = parseCreatedAt(srv.created)
     const info: HetznerServerInfo = {
       id: String(srv.id),
       name: srv.name,
       ...(srv.status === undefined ? {} : { status: srv.status }),
       ...(srv.server_type === undefined ? {} : { serverType: srv.server_type.name }),
       ...(location === undefined ? {} : { location }),
+      ...(datacenter === undefined ? {} : { datacenter }),
+      ...(createdAt === undefined ? {} : { createdAt }),
       addresses,
       isSelf: matchesSelf(addresses, self),
     }
@@ -243,6 +386,12 @@ export const classifyHetznerWithLookups = (
           message: "POST /v1/servers body must be a JSON object",
         })
       }
+      if (hasDuplicateJsonKeys(raw)) {
+        return yield* Effect.fail<HetznerUnclassified>({
+          code: "bad_body",
+          message: "POST /v1/servers body must not contain duplicate JSON keys",
+        })
+      }
       const body = decoded.success
       const name = body["name"]
       if (typeof name !== "string" || name.trim() === "") {
@@ -264,12 +413,19 @@ export const classifyHetznerWithLookups = (
       const locationShown = typeof rawLocation === "string" && rawLocation !== ""
       const datacenterShown = !locationShown && typeof rawDatacenter === "string" && rawDatacenter !== ""
       const location = locationShown ? rawLocation : datacenterShown ? rawDatacenter : undefined
+      const locationKind: "location" | "datacenter" | undefined = locationShown ? "location" : datacenterShown ? "datacenter" : undefined
       const rawSshKeys = body["ssh_keys"]
       const sshKeys = Array.isArray(rawSshKeys)
         ? rawSshKeys.flatMap((k) =>
             typeof k === "string" && k !== "" ? [k] : typeof k === "number" && Number.isFinite(k) ? [String(k)] : [],
           )
         : []
+      const resolver = yield* HetznerResolver
+      const withoutName = canonicalBodyWithoutName(body)
+      const bodyNoNameHmac =
+        Result.isSuccess(withoutName) && resolver.hmacBodyWithoutName !== undefined
+          ? yield* resolver.hmacBodyWithoutName(withoutName.success)
+          : undefined
       return {
         url,
         actions: [
@@ -283,6 +439,8 @@ export const classifyHetznerWithLookups = (
               ...(serverType === undefined ? {} : { serverType }),
               ...(image === undefined ? {} : { image }),
               ...(location === undefined ? {} : { location }),
+              ...(locationKind === undefined ? {} : { locationKind }),
+              ...(bodyNoNameHmac === undefined ? {} : { bodyNoNameHmac }),
               sshKeys,
               shown: [
                 "name",

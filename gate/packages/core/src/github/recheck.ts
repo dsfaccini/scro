@@ -66,6 +66,8 @@ export const githubRecheckRules: RecheckRules<TargetKey, SignedAction> = {
   cannotRecheck: (described, keys) =>
     `scro cannot re-check ${described}: it could not look up its ${keys.join(", ")} on GitHub\n${lookupFailedNextStep}`,
   standingDenyForm: withoutBotCommand,
+  // A rerun's PR is looked up context (`approval-scopes.md` §6.9): if it closes between ask and tap, approve-once still goes through; a grant that keeps `pr` still requires it.
+  isContextTarget: (action, key) => action.action === "workflow.rerun" && key === "pr",
 }
 
 /**

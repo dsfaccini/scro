@@ -7,6 +7,7 @@ import { formatTime } from "../lib/time"
 import { AgentBlockNotice, DisplayHint, InstanceBlockNotice } from "./AgentBlock"
 import { ApprovalDecision, type DenyChoice } from "./ApprovalDecision"
 import { ApprovalWords, askContextLine } from "./ApprovalView"
+import { CredentialIdLink } from "./CredentialLink"
 import { FirstTime, IntentChanges, SameAddressNotice, UnshownNotice } from "./IntentView"
 import { Ago, Badge, Card, ErrorBanner, Fact, FactList } from "./ui"
 
@@ -16,8 +17,10 @@ const factsOf = Schema.decodeUnknownOption(Schema.Array(IntentFact))
 const valueText = (value: Json): string => (typeof value === "string" ? value : JSON.stringify(value, null, 2))
 
 /** One presenter item over the intent, in the style the gate names. */
-function ItemValue({ item, value }: { readonly item: ViewItem; readonly value: Json | undefined }) {
-  if (value === undefined) return <span className="muted">not in the intent</span>
+function ItemValue({ item, value, vaultUrl = null }: { readonly item: ViewItem; readonly value: Json; readonly vaultUrl?: string | null }) {
+  if (item.ref === "/credential/id" && typeof value === "string") {
+    return <CredentialIdLink id={value} vaultUrl={vaultUrl} />
+  }
   switch (item.style) {
     case "time":
       return <>{typeof value === "number" ? formatTime(value) : revealInvisible(valueText(value))}</>
@@ -148,17 +151,26 @@ export function GateApprovalDeciding({
         {Result.isFailure(intent) ? (
           <ErrorBanner>This page cannot read the approval's intent. The vault page shows what you would sign.</ErrorBanner>
         ) : (
-          detail.view.map((section, i) => (
-            <Card key={`${i}:${section.title}`} title={revealInvisible(section.title)}>
-              <FactList>
-                {section.items.map((item) => (
-                  <Fact key={item.ref} label={revealInvisible(item.label)}>
-                    <ItemValue item={item} value={resolvePointer(intent.success, item.ref)} />
-                  </Fact>
-                ))}
-              </FactList>
-            </Card>
-          ))
+          detail.view.flatMap((section, i) => {
+            const resolved = section.items.flatMap((item) => {
+              const value = resolvePointer(intent.success, item.ref)
+              return value === undefined ? [] : [{ item, value }]
+            })
+            if (resolved.length === 0) return []
+            // Do not repeat the first section title already shown in the page heading.
+            const title = i === 0 && section.title === detail.view[0]?.title ? undefined : revealInvisible(section.title)
+            return [
+              <Card key={`${i}:${section.title}`} title={title}>
+                <FactList>
+                  {resolved.map(({ item, value }) => (
+                    <Fact key={item.ref} label={revealInvisible(item.label)}>
+                      <ItemValue item={item} value={value} vaultUrl={detail.vaultUrl} />
+                    </Fact>
+                  ))}
+                </FactList>
+              </Card>,
+            ]
+          })
         )}
         {detail.previous !== null && <IntentChanges approvedAt={detail.previous.approvedAt} changes={detail.previous.changes} />}
       </div>

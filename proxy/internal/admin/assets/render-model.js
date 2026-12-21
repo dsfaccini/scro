@@ -545,13 +545,31 @@ export function parseHandoff(hash) {
   const [, kind] = m;
   let value = m[2];
   let returnPath;
+  let uses;
   const at = RETURNS.has(kind) ? value.indexOf("&return=") : -1;
   if (at !== -1) {
     returnPath = value.slice(at + "&return=".length);
     value = value.slice(0, at);
     if (!RETURN_PATH.test(returnPath)) return { kind, invalid: true };
   }
-  const handoff = (ceremony, body) => ({ kind, ceremony, begin: `${kind}.begin`, finish: `${kind}.finish`, body, ...(returnPath === undefined ? {} : { returnPath }) });
+  if (kind === "approval") {
+    const usesAt = value.indexOf("&uses=");
+    if (usesAt !== -1) {
+      const rawUses = value.slice(usesAt + "&uses=".length);
+      value = value.slice(0, usesAt);
+      if (!SAFE(rawUses)) return { kind, invalid: true };
+      uses = Number(rawUses);
+    }
+  }
+  const handoff = (ceremony, body) => ({
+    kind,
+    ceremony,
+    begin: `${kind}.begin`,
+    finish: `${kind}.finish`,
+    body,
+    ...(returnPath === undefined ? {} : { returnPath }),
+    ...(uses === undefined ? {} : { uses }),
+  });
   switch (kind) {
     case "unlock":
       return RETURN_PATH.test(value) ? { kind, ceremony: "vault.unlock", returnPath: value } : { kind, ceremony: "vault.unlock", invalid: true };

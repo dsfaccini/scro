@@ -11,7 +11,14 @@
  */
 import { Schema } from "effect"
 import { revealInvisible } from "../intent-schema"
-import { letsThroughWith, policyEndsWith, type RuleDraft, type RuleDraftCandidate, ruleDraftsWith } from "../stop-asking"
+import {
+  letsThroughWith,
+  policyEndsWith,
+  type RuleDraft,
+  type RuleDraftCandidate,
+  ruleDraftsWith,
+  type StopAskingMachineReach,
+} from "../stop-asking"
 import { coveringFlyGrants, type FlyGrant } from "./grant"
 import { type FlyIntent, flyIntentActions } from "./intent"
 import { evaluateFly, type FlyFactKey, flyOtherAction, FlyPolicy, flyPolicyRules, type FlyRule, ruleFacts } from "./policy"
@@ -31,7 +38,11 @@ const one = (values: ReadonlyArray<string>): string | undefined => {
 }
 
 /** The "from now on" drafts for the intent's one asked action, the resource first, then the app, then the org. */
-export const flyStopAskingDrafts = (policy: FlyPolicy, intent: FlyIntent): ReadonlyArray<FlyStopAskingDraft> => {
+export const flyStopAskingDrafts = (
+  policy: FlyPolicy,
+  intent: FlyIntent,
+  machine?: StopAskingMachineReach,
+): ReadonlyArray<FlyStopAskingDraft> => {
   const action = flyAskedAction(intent)
   if (action === undefined) return []
   const facts = ruleFacts(action)
@@ -52,7 +63,7 @@ export const flyStopAskingDrafts = (policy: FlyPolicy, intent: FlyIntent): Reado
     ...ordered,
     { reach: "org", rule: { action: pattern, org, mode: "allow" }, anyOf: [] },
   ]
-  return ruleDraftsWith(flyPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy })
+  return ruleDraftsWith(flyPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy, machine })
 }
 
 /** What a draft's rule lets every agent do, after "may": `do machine.write on app you-proxy in org personal`. */

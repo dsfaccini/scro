@@ -63,7 +63,7 @@ const cases: ReadonlyArray<{ readonly what: string; readonly action: ActionName;
   { what: "a push to a contributor fork's branch", action: "git.push", targets: push("ada/hello", "fix-typo"), widths: ["exact", "wholeRepo"] },
   { what: "a merge", action: "pr.merge", targets: merge, widths: ["anyPr", "anyPrAndSensitive"] },
   { what: "an auto-merge", action: "pr.auto_merge", targets: merge, widths: ["anyCommit", "anyCommitAndSensitive", "anyPr", "anyPrAndSensitive"] },
-  { what: "a rerun of a branch run", action: "workflow.rerun", targets: rerun, widths: ["exact", "wholeRepo"] },
+  { what: "a rerun of a branch run", action: "workflow.rerun", targets: rerun, widths: ["exact", "anyRef", "wholeRepo"] },
 ]
 
 describe("the vault page's grant passes checkedGrant", () => {
@@ -94,24 +94,18 @@ describe("the vault page's grant passes checkedGrant", () => {
     assert.strictEqual(Result.getOrUndefined(Result.flip(checkedGrant(policy, intent, tagRunLeftOut))), "The policy in force does not allow this grant.")
   })
 
-  it("warns of a rerun grant's loophole only as far as the chosen grant leaves it open (C278)", () => {
-    const { loophole } = actions["workflow.rerun"]
-    if (loophole === undefined) return assert.fail("no loophole for workflow.rerun")
-    const full = `${loophole.risk} Narrower: ${loophole.narrower}`
+  it("omits loophole warning lines from Vault approval context (C-loophole-warnings-policy-only)", () => {
     const warning = (under: Policy, intent: ReturnType<typeof intentOf>, offer: GrantOffer) =>
-      approvalContext(under, intent, offer).find((line) => line.label === "Loophole warning: a grant of workflow.rerun")?.text
+      approvalContext(under, intent, offer).find((line) => line.label.startsWith("Loophole warning"))
     const pushRun = intentOf("workflow.rerun", rerun)
     const offer = grantOffer(policy, pushRun)
     if (offer === null) return assert.fail("no offer")
-    assert.isUndefined(warning(policy, pushRun, offer), "approve once: the vault page offers no grant (C287)")
-    assert.strictEqual(warning(policy, pushRun, { ...offer, chosen: { width: "wholeRepo", minutes: 60 } }), full)
-    assert.strictEqual(warning(policy, pushRun, { ...offer, chosen: { width: "exact", minutes: 60 } }), loophole.risk)
-    const asksPrReruns: Policy = { ...policy, rules: [...policy.rules, { action: "workflow.rerun", repo: "octo/hello", when: { event: "pull_request" }, mode: "ask" }] }
-    const prRun = intentOf("workflow.rerun", { ...rerun, event: "pull_request" }, asksPrReruns)
-    const prOffer = grantOffer(asksPrReruns, prRun)
-    if (prOffer === null) return assert.fail("no offer for a pull_request run")
-    assert.isUndefined(warning(asksPrReruns, prRun, { ...prOffer, chosen: { width: "exact", minutes: 60 } }))
-    assert.strictEqual(warning(asksPrReruns, prRun, { ...prOffer, chosen: { width: "wholeRepo", minutes: 60 } }), full)
+    assert.isUndefined(warning(policy, pushRun, offer))
+    assert.isUndefined(warning(policy, pushRun, { ...offer, chosen: { width: "wholeRepo", minutes: 60 } }))
+    assert.isUndefined(warning(policy, pushRun, { ...offer, chosen: { width: "exact", minutes: 60 } }))
+    // Pure grantLoophole helper remains available for non-approval callers (C278).
+    const { loophole } = actions["workflow.rerun"]
+    assert.isDefined(loophole)
   })
 
   it("refuses a whole-repo push grant that names a branch, or one that leaves out a fixed exclusion", () => {

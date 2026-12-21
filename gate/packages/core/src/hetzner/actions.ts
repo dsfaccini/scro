@@ -18,6 +18,9 @@ export type HetznerActionMeta = ActionMeta<HetznerConditionKey>
 
 const limit = (minutes: number, uses: number): GrantLimit => ({ minutes, uses })
 
+/** Built-in grant cap for the Hetzner `namePrefix` create + tracked-ID paired delete width. */
+export const hetznerNamePrefixCap: GrantLimit = limit(24 * 60, 100)
+
 const meta = (description: string, defaultMode: Mode, grantCap: GrantCap = "none"): HetznerActionMeta => ({
   description,
   defaultMode,
@@ -31,16 +34,24 @@ const loophole = (m: HetznerActionMeta, risk: string, narrower?: string): Hetzne
   loophole: narrower === undefined ? { risk } : { risk, narrower },
 })
 
+const capReason = (m: HetznerActionMeta, reason: string): HetznerActionMeta => ({ ...m, capReason: reason })
+
 export const hetznerActions: Readonly<Record<HetznerActionName, HetznerActionMeta>> = {
-  "server.create": loophole(
-    meta("Create a Hetzner Cloud server", "ask", limit(60, 20)),
-    "Creating a server spends money and can boot from an existing snapshot or backup or return a root password when no SSH key is named.",
-    "Scope the rule to one server by name, or to a test prefix such as bltest-*.",
+  "server.create": capReason(
+    loophole(
+      meta("Create a Hetzner Cloud server", "ask", limit(60, 20)),
+      "Creating a server spends money and can boot from an existing snapshot or backup or return a root password when no SSH key is named.",
+      "Scope the rule to one server by name, or to a test prefix such as bltest-*.",
+    ),
+    "Creating servers incurs ongoing spend and may return a root password, so timed grants stay capped at 1 h and 20 uses.",
   ),
-  "server.delete": loophole(
-    meta("Delete a Hetzner Cloud server", "ask", limit(60, 20)),
-    "Deleting a server permanently destroys it and its local disks.",
-    "Scope the rule to one server by name, or to a test prefix such as bltest-*.",
+  "server.delete": capReason(
+    loophole(
+      meta("Delete a Hetzner Cloud server", "ask", limit(60, 20)),
+      "Deleting a server permanently destroys it and its local disks.",
+      "Scope the rule to one server by name, or to a test prefix such as bltest-*.",
+    ),
+    "Deleting servers permanently destroys local disks, so timed grants stay capped at 1 h and 20 uses.",
   ),
   "server.rename": loophole(
     meta("Rename a Hetzner Cloud server", "ask", "none"),

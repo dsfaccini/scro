@@ -31,16 +31,35 @@ const intentOf = (targets: Targets) => {
 describe("the options of a rerun", () => {
   it("the exact width's chip says it covers the workflow on the branch, not one run (approval-scopes G4)", () => {
     const forAWhile = approvalOptions(policy, intentOf(rerun))?.forAWhile
-    assert.deepStrictEqual(forAWhile?.widths.map((w) => w.chip), ["This workflow and branch", "Anything in the repo"])
+    assert.deepStrictEqual(forAWhile?.widths.map((w) => w.chip), ["This workflow and branch", "This workflow on any branch", "Any rerun"])
   })
 
-  it("Stop asking names the workflow and the event its rule keeps (approval-scopes G3)", () => {
+  it("Stop asking names the workflow and the event its rule keeps, and drops owner/* (approval-scopes G3, N3)", () => {
     const reaches = approvalOptions(policy, intentOf(rerun))?.stopAsking?.reaches ?? []
     assert.deepStrictEqual(
       reaches.map((r) => r.sentence),
       [
         "Changes your policy: every agent, not only buildbox, may rerun runs of pydantic-ai-pr-review.lock.yml started by pull_request_review, on any branch of pydantic/pydantic-ai until you change it back. Still asks: reruns of runs on a tag.",
-        "Changes your policy: every agent, not only buildbox, may rerun runs of pydantic-ai-pr-review.lock.yml started by pull_request_review, on any branch of every pydantic repo until you change it back. Still asks: reruns of runs on a tag.",
+      ],
+    )
+    assert.deepStrictEqual(
+      reaches[0]?.machines?.map((m) => [m.reach, m.chip]),
+      [
+        ["thisMachine", "Only buildbox"],
+        ["everyMachine", "Every machine"],
+      ],
+    )
+  })
+
+  it("offers anyWorkflow with 24 h / 20 uses cap when rerun matches an open same-repo PR", () => {
+    const withPr = approvalOptions(policy, intentOf({ ...rerun, pr: 14887 }))?.forAWhile
+    assert.deepStrictEqual(
+      withPr?.widths.map((w) => [w.key, w.cap]),
+      [
+        ["exact", { minutes: 60, uses: 20 }],
+        ["anyWorkflow", { minutes: 1440, uses: 20 }],
+        ["anyRef", { minutes: 60, uses: 20 }],
+        ["wholeRepo", { minutes: 60, uses: 20 }],
       ],
     )
   })

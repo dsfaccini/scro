@@ -30,6 +30,7 @@ import {
   setRuleMode,
   unmapCredential,
 } from "../lib/draft"
+import { CredentialIdLink } from "./CredentialLink"
 import { Icon } from "./icons"
 import { LoopholeWarnings } from "./LoopholeWarnings"
 import { Badge, Button, Card, Hint, ModeBadge } from "./ui"
@@ -1043,12 +1044,14 @@ function Credentials({
   credentials,
   checks,
   onCheck,
+  vaultUrl = null,
 }: {
   readonly policy: Policy
   readonly edit: Edit | undefined
   readonly credentials?: KnownCredentials | undefined
   readonly checks?: Readonly<Record<string, CheckState>> | undefined
   readonly onCheck?: ((credential: string) => void) | undefined
+  readonly vaultUrl?: string | null | undefined
 }) {
   const [credential, setCredential] = useState("")
   const [owner, setOwner] = useState("")
@@ -1091,7 +1094,7 @@ function Credentials({
               <code>{c.owner}</code>
               <span aria-hidden="true">→</span>
               <span className="visually-hidden">goes out with</span>
-              <code>{c.credential}</code>
+              <CredentialIdLink id={c.credential} vaultUrl={vaultUrl} />
               {labels[c.credential] !== undefined && <span className="muted small">({labels[c.credential]})</span>}
               {notInVault(c.credential) && <span className="danger-text">Not in the vault</span>}
               {edit !== undefined && (
@@ -1233,7 +1236,7 @@ function Credentials({
           <p className="muted">None.</p>
         ) : (
           <p>
-            <code>{policy.readCredential}</code>
+            <CredentialIdLink id={policy.readCredential} vaultUrl={vaultUrl} />
             {labels[policy.readCredential] !== undefined && (
               <>
                 {" "}
@@ -1456,6 +1459,7 @@ export function PolicyView({
   credentials,
   checks,
   onCheck,
+  vaultUrl = null,
   flushPendingRef,
 }: {
   readonly policy: Policy
@@ -1468,6 +1472,7 @@ export function PolicyView({
   readonly credentials?: KnownCredentials
   readonly checks?: Readonly<Record<string, CheckState>>
   readonly onCheck?: (credential: string) => void
+  readonly vaultUrl?: string | null
   /** Flushes any timed inline rule removals before reviewing the draft. */
   readonly flushPendingRef?: { current: (() => Policy) | null }
 }) {
@@ -1616,7 +1621,7 @@ export function PolicyView({
           about="Each owner and the credential whose fine-grained token covers it. When the proxy process offers several, a request goes out with the one that covers the owner of every repo it acts on, or is denied."
         >
           <Fold editing={editing && tab === undefined} filter={filter} summary={`Show the ${(policy.credentials ?? []).length} mapped tokens and the read credential`}>
-            <Credentials policy={policy} edit={edit} credentials={credentials} checks={checks} onCheck={onCheck} />
+            <Credentials policy={policy} edit={edit} credentials={credentials} checks={checks} onCheck={onCheck} vaultUrl={vaultUrl} />
           </Fold>
         </Card>
       )}

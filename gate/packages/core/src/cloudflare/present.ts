@@ -6,8 +6,7 @@
  * signed", so the vault page needs no Cloudflare code (C15).
  *
  * Also the grant offer and the approval's unsigned context: each finding as
- * a `danger` line, why no grant is offered, and the offered action's
- * loophole warning of the grant the person picked. A deploy's approval
+ * a `danger` line and why no grant is offered. A deploy's approval
  * page opens with `anyOperation` on that one Worker picked at the row's cap,
  * and a D1 export's or import's with `exact`, since their reruns and polls
  * differ in a body a retry never matches (§8.7).
@@ -24,14 +23,13 @@ import {
   contextLine,
   type GrantChoice,
   type GrantOffer,
-  grantLoopholeContext,
   operationWords,
   renderBounds,
   requestBodyItem,
   type ViewItem,
   type ViewSection,
 } from "../render-model"
-import { cloudflareActionNames, cloudflareActions } from "./actions"
+import { cloudflareActions } from "./actions"
 import { type CloudflareGrant, cloudflareGrantIssue, type CloudflareGrantScope, cloudflareGrantScopeOf, type CloudflareGrantWidth, cloudflareGrantWidthsFor } from "./grant"
 import { type CloudflareIntent, type CloudflareIntentAction, cloudflareIntentAction } from "./intent"
 import type { CloudflareCallAction, CloudflareResolver } from "./lookup"
@@ -241,12 +239,9 @@ export const cloudflareNoGrantReason = (policy: CloudflarePolicy, intent: Cloudf
 export const cloudflareApprovalContext = (policy: CloudflarePolicy, intent: CloudflareIntent, offer: GrantOffer | null): ReadonlyArray<ContextLine> => {
   const findings = intent.facts.flatMap((f) => (f.key.startsWith("finding:") ? [contextLine(f.label, f.value, "danger")] : []))
   const reason = offer === null ? cloudflareNoGrantReason(policy, intent) : undefined
-  const offered = offer === null ? undefined : cloudflareActionNames.find((a) => a === offer.action)
   return [
     ...unshownContext(intent.facts),
     ...findings,
     ...(reason === undefined ? [] : [contextLine("No grant", reason, "info")]),
-    // The loophole warning of the grant the person picked; none for approve once, which grants nothing (C287).
-    ...(offer === null || offer.chosen === null || offered === undefined ? [] : grantLoopholeContext(offer.action, cloudflareActions[offered].loophole)),
   ].slice(0, renderBounds.context)
 }
