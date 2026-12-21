@@ -6642,6 +6642,7 @@ function initRenewDial() {
     if (dial.open) placeRenewDial();
   });
   renewField = durationField($("renew-ttl"), { choices: TTL_CHOICES, label: "Lifetime", ends: expiresAbout });
+  $("renew-ttl").before(renewField.limit);
   $("renew-ttl").after(renewField.custom, renewField.ends);
   $("renew-form").addEventListener("submit", run(async () => {
     const ttlS = renewField.checked();
@@ -6655,8 +6656,10 @@ function initRenewDial() {
 function openRenewDialog(t, start) {
   $("renew-dialog-title").textContent = `Renew ${machineName(t)}`;
   renewField.setCap(status.max_token_ttl_s);
-  $("renew-ttl").value = CUSTOM;
-  renewField.input.value = typedDuration(start);
+  if (renewField.allowCustom) {
+    $("renew-ttl").value = CUSTOM;
+    renewField.input.value = typedDuration(start);
+  }
   renewField.update();
   showDialog($("renew-dialog"));
   focusOnFine(renewField.input);
@@ -7652,7 +7655,7 @@ function windowChips(select) {
           select.value = o.value;
           select.dispatchEvent(new Event("change", { bubbles: true }));
         } }),
-        h("span", null, o.textContent.replace(/ \(maximum\)$/, "")))));
+        h("span", null, o.textContent))));
     }
     for (const r of group.querySelectorAll("input")) r.checked = r.value === select.value;
   };
@@ -9772,15 +9775,44 @@ function chosenGrant(c) {
 // yeses it ends and the denies it leaves (in-force-now §4.2, §4.3). The
 // grant's signed rows go in the fold under the button with the rest of what
 // the passkey signs (D1).
+const GRANT_QUICK_PRESETS = [15, 60, 240];
 function grantControl(c, chosen) {
   const offer = c.model.grant;
-  const durations = grantDurations(offer.cap.minutes);
+  const cap = offer.cap.minutes;
+  const durations = grantDurations(cap);
   if (!durations.includes(chosen.minutes)) durations.push(chosen.minutes);
   durations.sort((a, b) => a - b);
+  const allowCustom = durationAllowsCustom(GRANT_QUICK_PRESETS, cap);
+  let activeMinutes = chosen.minutes;
+  const customInput = allowCustom
+    ? h("input", {
+        id: "grant-minutes-custom",
+        type: "text",
+        class: "mono",
+        autocomplete: "off",
+        autocapitalize: "none",
+        spellcheck: "false",
+        enterkeyhint: "done",
+        placeholder: "90m, 2h30m, or 18:40",
+        "aria-label": `Custom duration or end time, at most ${fmtMinutes(cap)}`,
+        "aria-describedby": "grant-minutes-error",
+      })
+    : null;
+  const customError = allowCustom
+    ? h("p", { class: "field-error", id: "grant-minutes-error", "aria-live": "polite", hidden: true })
+    : null;
+  const customWrap = allowCustom
+    ? h("div", { class: "custom-duration" },
+        h("label", { for: customInput.id }, `Custom (e.g. 90m, 2h30m, or 18:40; limit ${fmtMinutes(cap)})`),
+        customInput,
+        customError)
+    : null;
   const limit = h("fieldset", { class: "choices grant-limit" },
-    h("legend", null, "For"),
+    h("legend", null, `For · limit ${fmtMinutes(cap)}`),
     h("div", { class: "row chips" }, durations.map((m) => h("label", { class: "chip" },
-      h("input", { type: "radio", name: "grant-minutes", value: m, checked: m === chosen.minutes }), h("span", null, fmtMinutes(m))))));
+      h("input", { type: "radio", name: "grant-minutes", value: m, checked: m === chosen.minutes }),
+      h("span", null, m === cap ? `${fmtMinutes(m)} (maximum)` : fmtMinutes(m))))),
+    customWrap);
   const reach = h("span", { id: "grant-reach", "aria-live": "polite" });
   const lines = c.model.context.filter(isGrantLine);
   const below = lines.length
@@ -9791,7 +9823,7 @@ function grantControl(c, chosen) {
   const targets = h("div", { class: "grant-targets" });
   c.grantRows = rows;
   const update = () => {
-    const minutes = Number(limit.querySelector("input[name=grant-minutes]:checked").value);
+    const minutes = activeMinutes;
     const end = Date.now() + minutes * 60_000;
     c.picked = { choice: chosen.choice, minutes, until: end };
     const agent = rm.reveal(String(c.v.change.agentId));
@@ -9805,10 +9837,61 @@ function grantControl(c, chosen) {
     if (button) button.textContent = `Allow until ${clock(end)} with passkey`;
     pickGrant(c, chosen.choice, minutes, chosen.uses, rows, targets, chosen.audience);
   };
-  limit.addEventListener("change", () => {
-    sendHandoff("choose");
-    update();
+  limit.addEventListener("change", (ev) => {
+    if (ev.target && ev.target.name === "grant-minutes") {
+      activeMinutes = Number(ev.target.value);
+      if (customInput) {
+        customInput.value = "";
+        customInput.setAttribute("aria-invalid", "false");
+        customError.textContent = "";
+        customError.hidden = true;
+      }
+      sendHandoff("choose");
+      update();
+    }
   });
+  if (customInput) {
+    const applyCustom = (strict) => {
+      const raw = customInput.value.trim();
+      if (!raw) {
+        customInput.setAttribute("aria-invalid", "false");
+        customError.textContent = "";
+        customError.hidden = true;
+        return;
+      }
+      const s = parseDurationSpec(raw, { allowClock: true });
+      if (s === null) {
+        if (strict || /^\d{1,2}:\d{2}$/.test(raw)) {
+          customInput.setAttribute("aria-invalid", "true");
+          customError.textContent = `Write a duration like 90m or 2h30m, or a clock time like 18:40 (at most ${fmtMinutes(cap)}).`;
+          customError.hidden = false;
+        }
+        return;
+      }
+      const mins = Math.round(s / 60);
+      if (mins < 1) {
+        customInput.setAttribute("aria-invalid", "true");
+        customError.textContent = "The shortest is 1 min.";
+        customError.hidden = false;
+        return;
+      }
+      if (s > cap * 60) {
+        customInput.setAttribute("aria-invalid", "true");
+        customError.textContent = `At most ${fmtMinutes(cap)}. Current pick unchanged.`;
+        customError.hidden = false;
+        return;
+      }
+      customInput.setAttribute("aria-invalid", "false");
+      customError.textContent = "";
+      customError.hidden = true;
+      activeMinutes = mins;
+      for (const r of limit.querySelectorAll("input[name=grant-minutes]")) r.checked = Number(r.value) === mins;
+      sendHandoff("choose");
+      update();
+    };
+    customInput.addEventListener("input", () => applyCustom(false));
+    customInput.addEventListener("change", () => applyCustom(true));
+  }
   c.updateGrant = update;
   const detailsClass = chosen.choice.tone === "warning" ? "grant-change grant-warning" : "grant-change";
   return [h("details", { class: detailsClass, id: "grant-change" }, h("summary", null, reach, " ", h("span", { class: "link" }, "Change duration")), limit), targets, below];
@@ -10891,6 +10974,7 @@ function renderUnlockStep(c) {
     start: WINDOW_START_S,
     label: "Custom window",
     ends: windowEnds,
+    allowClock: true,
     onUpdate: (s) => {
       button.textContent = s ? `Unlock for ${fmtDuration(s)}` : "Unlock";
       chips?.sync();
@@ -10905,7 +10989,7 @@ function renderUnlockStep(c) {
     h("h2", { id: "ceremony-unlock-title" }, gate ? "First, unlock the vault" : "The vault is locked"),
     reason ? h("p", { class: reason.warn ? "banner warn" : "hint", role: reason.warn ? "alert" : null }, reason.text) : null,
     h("p", null, why),
-    h("div", { class: "field" }, h("label", { for: select.id }, "Window"), select, field.custom, field.ends),
+    h("div", { class: "field" }, h("label", { for: select.id }, "Window"), field.limit, select, field.custom, field.ends),
     h("p", { class: "hint" }, gate
       ? `Then you ${AFTER_UNLOCK[ho0.ceremony]} here: two taps in all.`
       : ""),
@@ -11076,6 +11160,33 @@ function parseDuration(text) {
   return t ? total : null;
 }
 
+// parseDurationSpec accepts unit durations ("90m", "2h30m", "1d 4h") and,
+// when allowClock is true, 24-hour wall-clock end times ("18:40").
+function parseDurationSpec(text, { allowClock = false, now = Date.now() } = {}) {
+  const t = text.trim();
+  if (!t) return null;
+  if (allowClock) {
+    const cm = /^(\d{1,2}):(\d{2})$/.exec(t);
+    if (cm) {
+      const hh = Number(cm[1]);
+      const mm = Number(cm[2]);
+      if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+      const target = new Date(now);
+      target.setHours(hh, mm, 0, 0);
+      if (target.getTime() <= now) target.setDate(target.getDate() + 1);
+      return Math.max(MIN_DURATION_S, Math.round((target.getTime() - now) / 1000));
+    }
+  }
+  return parseDuration(t);
+}
+
+// Unified cap-visibility rule: offer custom input only when max reaches past
+// the largest preset at or below max.
+function durationAllowsCustom(choices, max) {
+  const largestPreset = Math.max(0, ...choices.filter((c) => c <= max));
+  return max > largestPreset;
+}
+
 // typedDuration writes s as the custom field reads it, e.g. "1d 4h".
 const typedDuration = (s) => fmtDuration(s).replace(/ (d|h)\b/g, "$1").replace(/ min\b/, "m");
 
@@ -11091,25 +11202,34 @@ function durationChoices(choices, max, extra) {
 // onUpdate(s) runs after every change, with null while Custom holds no valid
 // duration. name, when given, is the text field's accessible name; start is
 // the choice picked first, or the cap when it lies above it.
-function durationField(select, { choices, label, name, ends, start = 3600, onUpdate = () => {} }) {
+function durationField(select, { choices, label, name, ends, start = 3600, allowClock = false, onUpdate = () => {} }) {
   const id = select.id;
   const input = h("input", { id: `${id}-custom`, type: "text", class: "mono", autocomplete: "off", autocapitalize: "none", spellcheck: "false", enterkeyhint: "done", "aria-label": name, "aria-describedby": `${id}-error ${id}-grammar ${id}-ends` });
   const error = h("p", { class: "field-error", id: `${id}-error`, "aria-live": "polite" });
   const grammar = h("p", { class: "hint", id: `${id}-grammar` });
+  const limitLine = h("p", { class: "hint duration-limit", id: `${id}-limit`, hidden: true });
   const custom = h("div", { class: "custom-duration", hidden: true }, h("label", { for: input.id }, label), input, error, grammar);
   const endsLine = h("p", { class: "hint", id: `${id}-ends` });
   let max = 0;
   let extra = 0;
   let lastChoice = 0;
+  let allowCustom = true;
+  const parse = (value) => parseDurationSpec(value, { allowClock });
   const f = {
     input,
     custom,
+    limit: limitLine,
     ends: endsLine,
+    get allowCustom() { return allowCustom; },
     problem() {
       if (select.value !== CUSTOM) return null;
-      if (!input.value.trim()) return "Enter a duration, such as 2h30m.";
-      const s = parseDuration(input.value);
-      if (s === null) return "Write whole numbers with d, h or m, such as 90m, 2h30m or 1d 4h.";
+      if (!input.value.trim()) return allowClock ? "Enter a duration (such as 2h30m) or end time (such as 18:40)." : "Enter a duration, such as 2h30m.";
+      const s = parse(input.value);
+      if (s === null) {
+        return allowClock
+          ? "Write whole numbers with d, h or m (such as 90m or 2h30m) or a clock time (18:40)."
+          : "Write whole numbers with d, h or m, such as 90m, 2h30m or 1d 4h.";
+      }
       if (s < MIN_DURATION_S) return "The shortest is 1 min.";
       if (s > max) return `The proxy process allows at most ${fmtDuration(max)}.`;
       return null;
@@ -11117,7 +11237,7 @@ function durationField(select, { choices, label, name, ends, start = 3600, onUpd
     // seconds is the chosen duration, or null while Custom holds no valid one.
     seconds() {
       if (select.value !== CUSTOM) return Number(select.value) || null;
-      return f.problem() ? null : parseDuration(input.value);
+      return f.problem() ? null : parse(input.value);
     },
     pick(s) {
       if (![...select.options].some((o) => o.value === String(s))) return false;
@@ -11134,23 +11254,28 @@ function durationField(select, { choices, label, name, ends, start = 3600, onUpd
         return;
       }
       [max, extra] = [newMax, newExtra];
+      allowCustom = durationAllowsCustom(choices, max);
       const prev = select.value;
       const values = durationChoices(choices, max, extra);
       fill(select,
         ...values.map((s) => h("option", { value: s }, s === max ? `${fmtDuration(s)} (maximum)` : fmtDuration(s))),
-        h("option", { value: CUSTOM }, "Custom…"));
-      grammar.textContent = `Whole numbers with d, h or m, such as 90m, 2h30m or 1d 4h. From 1 min to ${fmtDuration(max)}.`;
+        ...(allowCustom ? [h("option", { value: CUSTOM }, "Custom…")] : []));
+      limitLine.textContent = `limit ${fmtDuration(max)}`;
+      limitLine.hidden = false;
+      grammar.textContent = allowClock
+        ? `Whole numbers with d, h or m (90m, 2h30m, 1d 4h) or clock time (18:40). From 1 min to ${fmtDuration(max)}.`
+        : `Whole numbers with d, h or m, such as 90m, 2h30m or 1d 4h. From 1 min to ${fmtDuration(max)}.`;
       if (!f.pick(prev) && !f.pick(Math.min(start, max))) f.update();
     },
     // update shows the custom field, its problem and the end time. Text that
     // does not parse yet is flagged once the person leaves the field or
     // submits; a duration out of range, at once.
     update(check = false) {
-      const isCustom = select.value === CUSTOM;
+      const isCustom = allowCustom && select.value === CUSTOM;
       if (!isCustom) lastChoice = Number(select.value);
       custom.hidden = !isCustom;
       const problem = f.problem();
-      const show = Boolean(problem) && (check || input.getAttribute("aria-invalid") === "true" || parseDuration(input.value) !== null);
+      const show = Boolean(problem) && (check || input.getAttribute("aria-invalid") === "true" || parse(input.value) !== null);
       error.textContent = show ? problem : "";
       input.setAttribute("aria-invalid", String(show));
       const s = f.seconds();
@@ -14247,11 +14372,13 @@ function init() {
     start: WINDOW_START_S,
     label: "Custom window",
     ends: windowEnds,
+    allowClock: true,
     onUpdate: (s) => {
       $("unlock-button").textContent = s ? `Unlock for ${fmtDuration(s)}` : "Unlock";
       unlockChips?.sync();
     },
   });
+  $("unlock-duration").before(unlockField.limit);
   $("unlock-duration").after(unlockField.custom, unlockField.ends);
   unlockChips = windowChips($("unlock-duration"));
   $("unlock-duration").after(unlockChips.group);
@@ -14260,10 +14387,12 @@ function init() {
     start: WINDOW_START_S,
     label: "Custom window",
     ends: windowEnds,
+    allowClock: true,
     onUpdate: () => {
       extendChips?.sync();
     },
   });
+  $("extend-duration").before(extendField.limit);
   $("extend-duration").after(extendField.custom, extendField.ends);
   extendChips = windowChips($("extend-duration"));
   $("extend-duration").after(extendChips.group);
@@ -14277,6 +14406,7 @@ function init() {
       updateMintAlerts();
     },
   });
+  $("token-ttl").before(mintField.limit);
   $("token-ttl").after(mintField.custom, mintField.ends);
   initRenewDial();
   $("block-form").addEventListener("submit", run(submitBlock));

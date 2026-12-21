@@ -67,10 +67,11 @@ describe("a Cloudflare approval's options", () => {
       const html = renderToStaticMarkup(
         <GateApprovalDeciding detail={detail} busy={false} error={null} onApprove={noop} onDeny={noop} onLiftBlock={noop} onPick={noop} />,
       )
-      assert.include(html, "<legend>Allow</legend>")
-      assert.include(html, "This request only")
-      assert.include(html, "Requests like this, until ")
-      assert.include(html, "Requests like this, from now on")
+      assert.include(html, '<legend class="visually-hidden">Allow</legend>')
+      assert.include(html, "This tap signs")
+      assert.match(html, /this request once/)
+      assert.match(html, /class="time-chip" aria-pressed="true">Once<\/button>/)
+      assert.include(html, ">From now on</button>")
       assert.notInclude(html, "allow later")
     }).pipe(Effect.provide(layer())),
   )

@@ -389,19 +389,19 @@ describe("the approval page's screens (ui-states §5.3, R5, R6)", () => {
     assert.notMatch(html, approveButton)
   })
 
-  it("Deciding: Allow with This merge only picked, one sentence at three lengths; Approve follows the pick", () => {
+  it("Deciding: Pattern A Allow with Once picked, live signed sentence, DoF switches, and conditional From now on; Approve follows the pick", () => {
     const html = screen(states.Deciding)
-    assert.include(html, "<legend>Allow</legend>")
-    assert.match(html, /checked=""\/><span>This merge only<\/span>/)
-    assert.match(html, /Merges into main, until ([^<]*, )?\d\d?:\d\d( [AP]M)?</)
-    assert.include(html, "Merges into main, from now on")
+    assert.include(html, '<legend class="visually-hidden">Allow</legend>')
+    assert.include(html, "This tap signs")
+    assert.match(html, /this merge once/)
+    assert.match(html, /class="time-chip" aria-pressed="true">Once<\/button>/)
+    assert.include(html, ">From now on</button>")
     const granted = screen({ ...states.Deciding, pick: forAWhile })
     assert.match(granted, />Review: allow until ([^<]*, )?\d\d?:\d\d( [AP]M)?<\/button>/)
-    assert.include(granted, "Only <code>laptop</code>. Still asks: PRs that change CI, build or dependency files, PRs from forks. End it any time on Now.")
-    assert.include(granted, "<summary>Change what still asks</summary>")
-    assert.include(granted, "may merge any PR into main of octo/hello.")
-    assert.notInclude(granted, "100 merges")
-    // With more than one width, the fold changes what the grant covers, not only what still asks (approval-scopes G4).
+    assert.include(granted, "Still asks: PRs that change CI, build or dependency files, PRs from forks. End it any time on Now.")
+    assert.include(granted, "merge any PR into main of octo/hello")
+    assert.include(granted, "limit 100 merges")
+    // With more than one width, Pattern A renders a color-linked Scope switch directly below the sentence.
     const widened: ApprovalOptions =
       options.forAWhile === null
         ? options
@@ -413,10 +413,11 @@ describe("the approval page's screens (ui-states §5.3, R5, R6)", () => {
             },
           }
     const wide = screen({ _tag: "Deciding", detail: detail({ options: widened }), error: null, pick: forAWhile, handedOffAt: null })
-    assert.include(wide, "<summary>Change what it covers</summary>")
+    assert.include(wide, 'aria-label="Scope"')
+    assert.include(wide, "Anything in the repo")
     const letThrough = screen({ ...states.Deciding, pick: { ...forAWhile, letThrough: true } })
     assert.include(letThrough, "Still asks: PRs from forks.")
-    assert.include(letThrough, "A merge runs what the PR changed.")
+    assert.notInclude(letThrough, "A merge runs what the PR changed.")
     const stop = screen({ ...states.Deciding, pick: { _tag: "StopAsking", reach: "owner" } })
     assert.include(stop, ">Review the policy change</button>")
     assert.include(stop, "every octo repo until you change it back.")
@@ -450,7 +451,7 @@ describe("the approval page's screens (ui-states §5.3, R5, R6)", () => {
     assert.strictEqual(screen(handedOff), before)
     assert.notInclude(before, "Open the vault page again")
     assert.notInclude(before, "This page updates itself.")
-    assert.match(before, /<fieldset class="choices approval-question">/)
+    assert.match(before, /<fieldset class="dof-stack approval-question">/)
     const denying = screen(states.Denying)
     assert.match(denying, /disabled=""><svg[^]*?<\/svg>Denying…<\/button>/)
   })

@@ -1989,7 +1989,8 @@ ul.edits li + li { margin-top: var(--space-1); }
 ul.edits .edit-added .edit-sign { color: var(--ok-fg); font-weight: 700; }
 ul.edits .edit-removed .edit-sign { color: var(--destructive-text); font-weight: 700; }
 
-.grant-limit { padding-top: var(--space-2); }
+.grant-limit { padding-top: var(--space-2); display: grid; gap: var(--space-2); }
+.duration-limit { font-variant-numeric: tabular-nums; margin-top: 0; }
 .grant-change > summary { overflow-wrap: anywhere; }
 .grant-change > summary .link { text-decoration: underline; white-space: nowrap; }
 .grant-change.grant-warning {

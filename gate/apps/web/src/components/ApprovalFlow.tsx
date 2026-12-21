@@ -173,7 +173,11 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
     const { pick, detail } = page
     handOff(async () => {
       if (pick._tag === "StopAsking") {
-        const review = await postJson("/api/approvals/stop-asking", { approvalId: id, reach: pick.reach }, StopAskingReply)
+        const review = await postJson(
+          "/api/approvals/stop-asking",
+          { approvalId: id, reach: pick.reach, ...(pick.machine === undefined ? {} : { machine: pick.machine }) },
+          StopAskingReply,
+        )
         if (review.highImpact || review.standingDenies.length > 0) {
           send({ _tag: "Review", review })
           return false
@@ -187,12 +191,13 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
           ? {
               width: pick.letThrough && width.letThrough !== null ? width.letThrough.key : width.key,
               minutes: pick.minutes,
+              ...(pick.uses === undefined ? {} : { uses: pick.uses }),
               ...(pick.audience === undefined ? {} : { audience: pick.audience }),
               ...(pick.prefix === undefined ? {} : { prefix: pick.prefix }),
             }
           : null
       await postJson("/api/approvals/choose", { approvalId: id, chosen }, Ok)
-      await approveOnVault(id)
+      await approveOnVault(id, pick._tag === "ForAWhile" ? pick.uses : undefined)
       return true
     })
   }
