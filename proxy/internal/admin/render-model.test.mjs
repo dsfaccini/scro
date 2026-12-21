@@ -46,7 +46,7 @@ for (const c of file.cases) {
     if (c.grant_choice) {
       const choice = v.choices.find((x) => x.width === c.grant_choice.width);
       assert.ok(choice, "the picked width is offered");
-      grant = rm.grantText(model, choice, c.grant_choice.limit);
+      grant = rm.grantText(model, choice, c.grant_choice.limit, c.grant_choice.audience);
       rows.push(...rm.rowsOf(JSON.parse(grant), "grant", [{ title: choice.label, items: choice.view }]));
     }
     assert.equal(grant, c.grant);

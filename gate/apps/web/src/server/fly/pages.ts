@@ -126,7 +126,10 @@ export const flyApprovalPages: ApprovalPages<FlyGateTypes, GateServices> = {
       scope: FlyGrantScope,
       widthsOf: (scope) => [scope],
       expected: (scope) =>
-        Result.mapError(checkedFlyGrant(policy, { agentId: intent.agentId, action }, scope, text), (error: GrantError) => error.message),
+        Result.mapError(
+          checkedFlyGrant(policy, { agentId: intent.agentId, instanceId: intent.instanceId, action }, scope, text),
+          (error: GrantError) => error.message,
+        ),
     })
   },
   approvalContext: flyApprovalContext,

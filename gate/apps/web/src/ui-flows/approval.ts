@@ -1,3 +1,4 @@
+import { GrantAudience } from "@scro/core"
 import { Option, Schema } from "effect"
 import { type ApprovalDetail, type ApprovalOptions, type ApprovalSummary, StopAskingReach, type StopAskingReply } from "../lib/approval-api"
 import { noReads, onReturn, type Reads, type Transition, uiFlow, watchSince } from "./flow"
@@ -28,8 +29,14 @@ import { noReads, onReturn, type Reads, type Transition, uiFlow, watchSince } fr
 /** The option of the approval question the person picked, with what they chose under it. */
 export type ApprovalPick =
   | { readonly _tag: "Once" }
-  /** A grant: the offer's choice `key`, its minutes, and whether the optional exclusion is let through. */
-  | { readonly _tag: "ForAWhile"; readonly key: string; readonly minutes: number; readonly letThrough: boolean }
+  /** A grant: the offer's choice `key`, its minutes, whether the optional exclusion is let through, and optional audience. */
+  | {
+      readonly _tag: "ForAWhile"
+      readonly key: string
+      readonly minutes: number
+      readonly letThrough: boolean
+      readonly audience?: GrantAudience | undefined
+    }
   | { readonly _tag: "StopAsking"; readonly reach: StopAskingReach["reach"] }
 
 export const pickOnce: ApprovalPick = { _tag: "Once" }
@@ -37,9 +44,16 @@ export const pickOnce: ApprovalPick = { _tag: "Once" }
 /** The pick the page opens with: "This request only", or the width the gate preselects at the cap. */
 export const openingPick = (options: ApprovalOptions | null): ApprovalPick => {
   const preselected = options?.forAWhile?.preselected
+  const audience: GrantAudience | undefined = options?.forAWhile?.group !== undefined ? "group" : undefined
   return preselected === undefined || preselected === null
     ? pickOnce
-    : { _tag: "ForAWhile", key: preselected.key, minutes: preselected.minutes, letThrough: false }
+    : {
+        _tag: "ForAWhile",
+        key: preselected.key,
+        minutes: preselected.minutes,
+        letThrough: false,
+        ...(audience === undefined ? {} : { audience }),
+      }
 }
 
 /** The longest grant the person may pick, in minutes: the grant cap, which ends the offered durations (`durationsUnder`). */
@@ -51,8 +65,13 @@ export const pickHolds = (options: ApprovalOptions | null, pick: ApprovalPick): 
     case "Once":
       return true
     case "ForAWhile":
-      return options?.forAWhile?.widths.some((w) => w.key === pick.key && (!pick.letThrough || w.letThrough !== null)) === true
-        && Number.isInteger(pick.minutes) && pick.minutes >= 1 && pick.minutes <= capMinutes(options.forAWhile.durations)
+      return (
+        options?.forAWhile?.widths.some((w) => w.key === pick.key && (!pick.letThrough || w.letThrough !== null)) === true &&
+        Number.isInteger(pick.minutes) &&
+        pick.minutes >= 1 &&
+        pick.minutes <= capMinutes(options.forAWhile.durations) &&
+        (pick.audience !== "group" || options.forAWhile.group !== undefined)
+      )
     case "StopAsking":
       return options?.stopAsking?.reaches.some((r) => r.reach === pick.reach) === true
   }
@@ -61,7 +80,13 @@ export const pickHolds = (options: ApprovalOptions | null, pick: ApprovalPick): 
 /** A pick as this tab keeps it for one approval across a load of the page: the option and its minutes, width or reach. */
 const KeptPick = Schema.Union([
   Schema.Struct({ _tag: Schema.Literal("Once") }),
-  Schema.Struct({ _tag: Schema.Literal("ForAWhile"), key: Schema.String, minutes: Schema.Int, letThrough: Schema.Boolean }),
+  Schema.Struct({
+    _tag: Schema.Literal("ForAWhile"),
+    key: Schema.String,
+    minutes: Schema.Int,
+    letThrough: Schema.Boolean,
+    audience: Schema.optionalKey(GrantAudience),
+  }),
   Schema.Struct({ _tag: Schema.Literal("StopAsking"), reach: StopAskingReach.fields.reach }),
 ])
 const decodeKeptPick = Schema.decodeUnknownOption(Schema.fromJsonString(KeptPick))

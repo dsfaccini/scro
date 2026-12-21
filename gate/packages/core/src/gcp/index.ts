@@ -17,6 +17,7 @@ export {
   checkedGcpGrant,
   coveringGcpGrants,
   GcpGrant,
+  gcpGrantContains,
   gcpGrantCovers,
   gcpGrantIssue,
   GcpGrantScope,

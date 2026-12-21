@@ -124,7 +124,11 @@ export const railwayApprovalPages: ApprovalPages<RailwayGateTypes, GateServices>
       text,
       scope: RailwayGrantScope,
       widthsOf: (scope) => [scope],
-      expected: (scope) => Result.mapError(checkedRailwayGrant(policy, { agentId: intent.agentId, action }, scope, text), (error: GrantError) => error.message),
+      expected: (scope) =>
+        Result.mapError(
+          checkedRailwayGrant(policy, { agentId: intent.agentId, instanceId: intent.instanceId, action }, scope, text),
+          (error: GrantError) => error.message,
+        ),
     })
   },
   approvalContext: railwayApprovalContext,

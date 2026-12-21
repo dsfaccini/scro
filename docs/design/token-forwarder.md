@@ -1,16 +1,20 @@
 # Token forwarder
 
 Status: built (`gate/apps/cli/src/forwarder/`, `scro forwarder`, `scro setup forwarder`,
-and the vault page's **Token forwarder** variant). The owner answered Q2 to Q6
-on 2026-12-07 (C494) and Q1 (`proxy/PRODUCT.md` amendment) on 2026-12-09
-before the build (§12). Terms are in `GLOSSARY.md`.
-Builds on proxy D126, the hardware forwarder.
+and the vault page's **Token forwarder** variant — now the default setup path
+with hardware-bound machine keys and local session groups,
+`docs/design/hardware-machine-identity.md`, C-hardware-machine-identity).
+The owner answered Q2 to Q6 on 2026-12-07 (C494) and Q1 (`proxy/PRODUCT.md`
+amendment) on 2026-12-09 before the initial build (§12). Terms are in
+`GLOSSARY.md`.
 
-How a machine keeps the machine token from its agents. A process
-under an OS user of its own holds the token and adds it to each `CONNECT` it
-passes to the proxy listener. Agents reach it on loopback with a secret that
-works only there. An agent can still do everything the policy allows; it can
-no longer read, print or copy the token. Opt-in, at setup.
+How a machine keeps the machine token and machine key from its agents. A
+process under an OS user of its own holds the token and its P-256 machine key,
+signs each TLS 1.3 `CONNECT` with `Scro-Key-Proof`, and mints narrowed local
+session secrets for agent groups. Agents reach it on loopback with a secret
+that works only there. An agent can still do everything the policy allows; it
+can no longer read, print or copy the token or the machine key. Default at
+machine setup; direct env-file setup stays available as a fallback.
 
 ## 1. The problem
 
@@ -53,23 +57,33 @@ tokens"):
 - **The policy and its approvals,** which hold for a copy as for the
   original.
 
-`proxy/PRODUCT.md` asks for more ("Machine token"): "A copy of the token
-does not authenticate from another host. v1 does not meet this yet (D126)."
-D126 names the route: a hardware forwarder that `HTTPS_PROXY` names.
+`proxy/PRODUCT.md` states the requirement ("Machine token"): "The token is
+bound to a hardware key on the machine when enrolled through the token
+forwarder ... A copy of the token does not authenticate from another host."
+Hardware binding and local session groups now live on top of the token
+forwarder (`docs/design/hardware-machine-identity.md`,
+C-hardware-machine-identity).
 
 ## 2. What the design keeps
 
 - **Agents keep every request the policy allows.** The forwarder adds the
   token and parses nothing inside the tunnel.
-- **The proxy listener is unchanged:** `CONNECT`, `Proxy-Authorization:
-  Basic`, TLS. The first use binds the token to the machine's address, as
-  today; the proxy process sees the forwarder's connection from it.
+- **The proxy listener verifies `Scro-Key-Proof` on key-bound tokens:**
+  `CONNECT`, `Proxy-Authorization: Basic`, TLS 1.3 (HTTP/1.1 or HTTP/2
+  multiplexed streams). For a token enrolled with a machine key, the forwarder
+  attaches `Scro-Key-Proof` bound to the TLS 1.3 RFC 8446 §7.5 EKM
+  (`EXPORTER-scro-connect-v1`) and omits IP source CIDRs. For an older bearer
+  token without a machine key, the proxy listener keeps IP-bound `CONNECT`
+  behavior unchanged.
 - **The env file keeps the CA lines and the placeholders.** Neither is a
   secret, and agents still need the proxy CA: their TLS ends at the proxy
   process's leaf, through the tunnel.
 - **Renewing needs nothing on the machine.** `token.renew` keeps the
-  token's secret ("Machine tokens").
-- **Opt-in.** Without it, the env file holds the token as today.
+  token's secret and enrolled machine key ("Machine tokens").
+- **Default at setup.** The token forwarder with `--enroll` is the default on
+  macOS and Linux when an admin can install the service; direct env-file setup
+  (`scro setup env --connect`) stays available as a fallback when no forwarder
+  can be installed.
 
 ## 3. Summary
 
@@ -97,14 +111,28 @@ agent ──HTTPS_PROXY=http://AGENT:scrofw_…@localhost:PORT──▶ token fo
   /usr/sbin/nologin scro`). No login, no sudo.
 - **The token store.** A directory the forwarder user owns, mode 700, with
   one file per machine name, mode 600: the proxy URL without its token, the
-  machine token, the proxy CA, the SHA-256 of the forwarder secret, and
-  the OS user whose env file holds that secret.
-- **The binary.** A copy of the CLI's own binary, run as `scro forwarder`.
+  machine token, the proxy CA, the SHA-256 of the forwarder secret, the OS user
+  whose env file holds that secret, and for an enrolled key-bound token its
+  `key_tier` (`secure_enclave`, `tpm2`, or `forwarder`), `key_file`,
+  `public_key`, and `token_id`.
+- **The binary.** A copy of the CLI's own binary, run as `scro forwarder`,
+  with `libscro_se.dylib` copied root-owned beside it on macOS when present.
   The binary and every directory above it belong to root, and no group or
   other user may write them; setup checks this, and so does the forwarder
   at each start. Otherwise the agents' user replaces the binary and reads
   the token at its next start. A `/usr/local/bin` that a package manager
   gave the person's account fails the check.
+- **TPM access on Linux.** When `/dev/tpmrm0` and group `tss` exist at setup,
+  the systemd `.service` unit adds `SupplementaryGroups=tss` and
+  `DeviceAllow=/dev/tpmrm0 rw` so the forwarder can sign with the TPM without
+  broadening device access on hosts without one.
+- **Local sessions and peer UID check.** The forwarder keeps an in-memory
+  `SessionRegistry` (preserving systemd `ProtectSystem=strict`) exposed only to
+  loopback control requests carrying `X-Scro-Forwarder-Control: 1` under
+  `/_scro/v1/sessions*` (all other non-`CONNECT` requests still get `405`). On
+  Linux, the forwarder also verifies the loopback peer's UID against
+  `/proc/net/tcp` and `/proc/net/tcp6` before serving control or session
+  requests.
 - **The service and socket activation.** On macOS a launch daemon in
   `/Library/LaunchDaemons/dev.scro.forwarder.plist` with `UserName`
   (launchd.plist(5): honoured only in the system domain), `RunAtLoad`,
@@ -225,10 +253,22 @@ file is readable only by its owner.
 ### 4.4 Setup: `scro setup forwarder`
 
 ```
+sudo scro setup forwarder --enroll --user NAME (--vault URL | --proxy HOST:PORT --ca-sha256 SHA256) [--agent ID] [--replace TOKEN_ID]
 sudo scro setup forwarder --user NAME [--agent ID] [--new-secret | --refresh-ca SHA256 | --upgrade | --remove] [--stdin]
 ```
 
-An admin runs it as root, from a terminal that is not one of the agents' (an
+With `--enroll`, setup runs local preflight checks first (staging root-owned
+`libscro_se.dylib` on macOS before key creation), generates a P-256 machine key
+on the strongest available custody tier (`secure_enclave`, `tpm2`, or
+`forwarder`), opens a `machine_offer` on the vault listener (or over the proxy
+listener `:8080` via `--proxy HOST:PORT --ca-sha256 SHA256` on hosts that
+cannot reach `:443`) with a proof of possession, prints an 8-digit confirmation
+code (plus `#machine-offer=<id>` URL and QR code when `--vault` is given),
+waits for the person's one-tap `token.mint`/`token.replace` on the vault page,
+then writes the store and `NAME`'s env file
+(`docs/design/hardware-machine-identity.md` §3).
+
+Without `--enroll`, an admin runs it as root, from a terminal that is not one of the agents' (an
 SSH session as the admin, or the person's own terminal):
 
 1. Refuses unless it runs as root. Checks NAME's sudo rights (§5, Q4).
@@ -450,14 +490,13 @@ waiting for a start in the log (`service-log.test.ts`).
   `HTTPS_PROXY` directly from the env file and pins the proxy CA file on disk,
   so it sends through the forwarder unchanged.
 
-## 9. Toward the hardware forwarder
+## 9. Hardware binding
 
-The token forwarder is proxy D126's hardware forwarder without the hardware
-key: the same process, OS user, service and forwarder line. The hardware
-step adds a non-exportable key, enrolled on the vault page, and mTLS on the
-proxy listener, so the token no longer works without that key. Agents see
-no change then. Q2 b is that enrollment's software form: the forwarder makes
-the token's secret, and only its hash leaves the machine.
+Hardware-bound machine keys, TLS 1.3 EKM `Scro-Key-Proof` verification,
+one-tap `machine_offer` enrollment, and forwarder-minted local session groups
+are now built on top of the token forwarder: see
+`docs/design/hardware-machine-identity.md` (C-hardware-machine-identity,
+superseding proxy D126).
 
 ## 10. Rejected
 
@@ -481,10 +520,10 @@ New in `GLOSSARY.md` at build:
 
 | Term | Meaning |
 |---|---|
-| token forwarder | `scro forwarder`: a local proxy on the machine, under an OS user of its own (`_scro`, `scro`), that holds machine tokens and adds the machine's token to each `CONNECT` it passes to the proxy listener. Agents reach it on loopback with a forwarder secret. Opt-in at setup. The hardware forwarder without its key (proxy D126). |
+| token forwarder | `scro forwarder`: a local proxy on the machine, under an OS user of its own (`_scro`, `scro`), that holds machine tokens and their machine keys, signs each TLS 1.3 `CONNECT` with `Scro-Key-Proof`, and mints local session secrets for agent groups. Agents reach it on loopback with a forwarder secret. Default at machine setup (`docs/design/hardware-machine-identity.md`). |
 | forwarder secret | `scrofw_…`: the password of a forwarder line, one per env file. Works only at that machine's token forwarder. |
 | forwarder line | An env file's `HTTPS_PROXY` line that names the token forwarder: `http://AGENT:scrofw_…@localhost:PORT`. |
-| token store | The token forwarder's directory, readable only by its OS user: per machine name, the proxy host and port, the machine token, the proxy CA and the forwarder secret's SHA-256. |
+| token store | The token forwarder's directory, readable only by its OS user: per machine name, the proxy host and port, the machine token, the proxy CA, the forwarder secret's SHA-256, and for an enrolled key-bound token its machine key file and metadata (`key_tier`, `key_file`, `public_key`, `token_id`). |
 
 ## 12. Questions for the owner
 

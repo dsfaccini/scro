@@ -299,6 +299,13 @@ type tokenMintAction struct {
 	// Alerts are the token's expiry alerts, absent for none, so the
 	// canonical action of a mint without them stays (C179).
 	Alerts []int64 `json:"alerts_s,omitempty"`
+	// Offer, PublicKey, KeyTier and SecretSHA256 enroll a key-bound machine
+	// token (1-tap machine offer). Absent for plain tokens so their canonical
+	// actions and test vectors stay unchanged.
+	Offer        webauthn.Base64URL `json:"offer,omitempty"`
+	PublicKey    webauthn.Base64URL `json:"public_key,omitempty"`
+	KeyTier      string             `json:"key_tier,omitempty"`
+	SecretSHA256 webauthn.Base64URL `json:"secret_sha256,omitempty"`
 }
 
 type tokenRevokeAction struct {
@@ -1090,6 +1097,33 @@ func (a *tokenMintAction) check(l limits) error {
 	if err := checkAlerts(a.Alerts, l); err != nil {
 		return err
 	}
+	keyBound := len(a.PublicKey) > 0 || a.KeyTier != "" || len(a.Offer) > 0 || len(a.SecretSHA256) > 0
+	if keyBound {
+		if err := store.ValidateMachinePublicKey(a.PublicKey); err != nil {
+			return err
+		}
+		if a.KeyTier == "" || store.ValidateKeyTier(a.KeyTier) != nil {
+			return errors.New("key_tier must be secure_enclave, tpm2, or forwarder")
+		}
+		if len(a.Offer) > 0 {
+			if len(a.Offer) != MachineOfferIDSize {
+				return errors.New("offer must be a 16-byte machine offer id")
+			}
+			if len(a.SecretSHA256) != 32 {
+				return errors.New("secret_sha256 must be 32 bytes when enrolling a machine offer")
+			}
+		} else if len(a.SecretSHA256) > 0 && len(a.SecretSHA256) != 32 {
+			return errors.New("secret_sha256 must be 32 bytes")
+		}
+		if a.BindFirstUse {
+			return errors.New("key-bound machine tokens do not use bind_first_use")
+		}
+		if a.SourceCIDRs == nil {
+			return errors.New("source_cidrs must be a list, [] for any address")
+		}
+		_, err := parseCIDRs(a.SourceCIDRs)
+		return err
+	}
 	_, err := checkCIDRs(a.SourceCIDRs, a.BindFirstUse)
 	return err
 }
@@ -1297,7 +1331,16 @@ func (a *tokenSetCIDRsAction) check(limits) error {
 	if !tokenIDPattern.MatchString(a.ID) {
 		return errors.New("id is not a token id")
 	}
-	_, err := checkCIDRs(a.SourceCIDRs, a.BindFirstUse)
+	if a.SourceCIDRs == nil {
+		return errors.New("source_cidrs must be a list")
+	}
+	if a.BindFirstUse {
+		if len(a.SourceCIDRs) != 0 {
+			return errors.New("source_cidrs must be [] with bind_first_use: the first use binds the token")
+		}
+		return nil
+	}
+	_, err := parseCIDRs(a.SourceCIDRs)
 	return err
 }
 

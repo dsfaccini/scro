@@ -116,7 +116,10 @@ export const cloudflareApprovalPages: ApprovalPages<CloudflareGateTypes, GateSer
       scope: CloudflareGrantScope,
       widthsOf: (scope) => [scope],
       expected: (scope) =>
-        Result.mapError(checkedCloudflareGrant(policy, { agentId: intent.agentId, action }, scope, text), (error: GrantError) => error.message),
+        Result.mapError(
+          checkedCloudflareGrant(policy, { agentId: intent.agentId, instanceId: intent.instanceId, action }, scope, text),
+          (error: GrantError) => error.message,
+        ),
     })
   },
   approvalContext: cloudflareApprovalContext,

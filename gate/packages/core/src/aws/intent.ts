@@ -111,6 +111,7 @@ export const AwsIntentRequestBodySha256 = Schema.Struct({ ...IntentRequestV3Body
 export const AwsIntent = Schema.Struct({
   version: Schema.Literal(intentVersion),
   agentId: Schema.NonEmptyString,
+  instanceId: Schema.optionalKey(Schema.NonEmptyString),
   credential: AwsIntentCredential,
   request: Schema.Union([AwsIntentRequest, AwsIntentRequestBodySha256]),
   actions: Schema.Array(AwsIntentAction),
@@ -465,6 +466,7 @@ export const buildAwsIntent = (input: {
   return {
     version: intentVersion,
     agentId: call.agent_id,
+    ...(call.instance_id === undefined ? {} : { instanceId: call.instance_id }),
     credential: input.credential,
     request: {
       method: call.method.toUpperCase(),

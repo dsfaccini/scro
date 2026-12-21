@@ -18,6 +18,7 @@ import {
   gcpEditsWithoutEffect,
   gcpEditText,
   type GcpGateTypes,
+  gcpGrantContains,
   gcpGrantOffer,
   GcpGrantScope,
   gcpGrantScopeOf,
@@ -101,7 +102,10 @@ export const gcpApprovalPages: ApprovalPages<GcpGateTypes, GateServices> = {
       scope: GcpGrantScope,
       widthsOf: (scope) => [scope],
       expected: (scope) =>
-        Result.mapError(checkedGcpGrant(policy, { agentId: intent.agentId, action }, scope, text), (error: GrantError) => error.message),
+        Result.mapError(
+          checkedGcpGrant(policy, { agentId: intent.agentId, instanceId: intent.instanceId, action }, scope, text),
+          (error: GrantError) => error.message,
+        ),
     })
   },
   approvalContext: gcpApprovalContext,
@@ -111,8 +115,7 @@ export const gcpApprovalPages: ApprovalPages<GcpGateTypes, GateServices> = {
   // The "First time" lines name GitHub repos; Google Cloud targets get none yet.
   firstTargets: () => Effect.succeed([]),
   grantText: gcpGrantText,
-  // Google Cloud grants have one width: none contains another.
-  grantContains: () => false,
+  grantContains: gcpGrantContains,
   grantReach: (scope) => `do ${gcpGrantText(scope)}`,
   requestReach: (intent) => `do ${gcpIntentSummary(intent)}`,
   letsThrough: gcpLetsThrough,

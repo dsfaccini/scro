@@ -7,7 +7,7 @@ import { execFile } from "node:child_process"
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { createServer as createHttpsServer } from "node:https"
 import { connect, createServer as createTcpServer, Socket } from "node:net"
-import { tmpdir } from "node:os"
+import { tmpdir, userInfo } from "node:os"
 import { dirname, join } from "node:path"
 import { createServer as createTlsServer } from "node:tls"
 import { assert, describe, it } from "@effect/vitest"
@@ -215,6 +215,7 @@ describe("token forwarder server", () => {
     const storeDir = mkdtempSync(join(tmpdir(), "scro-fw-store-"))
     const secretA = newForwarderSecret()
     const secretB = newForwarderSecret()
+    const currentUser = userInfo().username
     writeFileSync(
       join(storeDir, "usera-claude.json"),
       JSON.stringify({
@@ -224,7 +225,7 @@ describe("token forwarder server", () => {
         token: tokenA,
         ca_pem: ca.pem,
         secret_sha256: hashForwarderSecret(secretA),
-        user: "usera",
+        user: currentUser,
       }),
       { mode: 0o600 },
     )
@@ -237,7 +238,7 @@ describe("token forwarder server", () => {
         token: tokenB,
         ca_pem: ca.pem,
         secret_sha256: hashForwarderSecret(secretB),
-        user: "userb",
+        user: currentUser,
       }),
       { mode: 0o600 },
     )
@@ -415,7 +416,7 @@ describe("token forwarder server", () => {
         token: tokenA,
         ca_pem: ca.pem,
         secret_sha256: hashForwarderSecret(secretA),
-        user: "agent",
+        user: userInfo().username,
       }),
       { mode: 0o600 },
     )
@@ -512,7 +513,7 @@ describe("token forwarder server", () => {
           token: tokenA,
           ca_pem: ca.pem,
           secret_sha256: hashForwarderSecret(secret),
-          user: "agent",
+          user: userInfo().username,
         },
         0o600,
       ),
@@ -1225,7 +1226,14 @@ describe("scro setup forwarder and scro doctor forwarder checks", () => {
         ...fixture.record, proxy_port: proxyPort, ca_pem: ca.pem, secret_sha256: hashForwarderSecret(fixture.secret),
       }))
       const forwarder = yield* Effect.acquireRelease(
-        Effect.promise(() => startForwarderServer({ port: 0, storeDir: fixture.paths.storeDir, ipv4Only: true })),
+        Effect.promise(() =>
+          startForwarderServer({
+            port: 0,
+            storeDir: fixture.paths.storeDir,
+            ipv4Only: true,
+            resolveUserUid: async () => process.getuid?.(),
+          }),
+        ),
         (fw) => Effect.promise(fw.close),
       )
       writeFileSync(forwarderConfigPath(fixture.paths.storeDir), JSON.stringify({ port: forwarder.port }))
@@ -2616,7 +2624,14 @@ describe("scro setup forwarder and scro doctor forwarder checks", () => {
 
           const secretA = newForwarderSecret()
           const secretOther = newForwarderSecret()
-          const startedFw = yield* Effect.promise(() => startForwarderServer({ port: 0, storeDir: sys.paths.storeDir, ipv4Only: true }))
+          const startedFw = yield* Effect.promise(() =>
+            startForwarderServer({
+              port: 0,
+              storeDir: sys.paths.storeDir,
+              ipv4Only: true,
+              resolveUserUid: async () => process.getuid?.(),
+            }),
+          )
           fw = startedFw
 
           const configBytes = `${JSON.stringify({ port: startedFw.port }, null, 2)}\n`

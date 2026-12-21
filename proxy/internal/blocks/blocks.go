@@ -33,8 +33,16 @@ const (
 	// RevFileName stores the crash-consistent monotonic revision linked by
 	// SHA-256 to FileName without modifying FileName's v0.10.0 schema.
 	RevFileName = "blocks-rev.json"
+	// RecentFileName stores recent block episodes (including lifted ones) in
+	// its own optional sidecar so blocks.json and blocks-rev.json keep their
+	// exact schemas across upgrades and rollbacks.
+	RecentFileName = "blocks-recent.json"
 	// Duration is how long a block lasts.
 	Duration = time.Hour
+	// RecentRetention keeps recent block episodes (including lifted ones) so
+	// the gate process still revokes pre-block grants even when a block is
+	// lifted before the next /v1/vault-state poll.
+	RecentRetention = 2 * time.Hour
 )
 
 var (
@@ -83,12 +91,14 @@ func (b Block) is(agentID, instanceID string) bool {
 
 // List holds the blocks. It is safe for concurrent use.
 type List struct {
-	now     func() time.Time
-	path    string
-	revPath string
+	now        func() time.Time
+	path       string
+	revPath    string
+	recentPath string
 
 	mu           sync.Mutex
 	blocks       []Block
+	recent       []Block
 	enforced     []Block
 	rev          uint64
 	blocksSHA256 string
@@ -207,15 +217,50 @@ func Open(dir string, now func() time.Time) (*List, error) {
 	return OpenWithOptions(dir, now, OpenOptions{})
 }
 
+type recentFile struct {
+	Recent []Block `json:"recent"`
+}
+
+func loadRecentFile(path string) ([]Block, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var rf recentFile
+	if err := dec.Decode(&rf); err != nil {
+		return nil, fmt.Errorf("%s: %w: %w", RecentFileName, ErrInvalidFile, err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, fmt.Errorf("%s: %w: trailing data", RecentFileName, ErrInvalidFile)
+	}
+	for _, b := range rf.Recent {
+		if b.AgentID == "" || b.StartedAt.IsZero() || b.EndsAt.IsZero() {
+			return nil, fmt.Errorf("%s: %w: a recent block without agent_id, started_at or ends_at", RecentFileName, ErrInvalidFile)
+		}
+	}
+	return rf.Recent, nil
+}
+
 // OpenWithOptions loads dir/blocks.json and dir/blocks-rev.json according to
 // opts. Corrupt files, missing sidecars on established volumes, and
 // unauthorized checksum mismatches fail closed with ErrInvalidFile.
 func OpenWithOptions(dir string, now func() time.Time, opts OpenOptions) (*List, error) {
 	l := &List{
-		now:     now,
-		path:    filepath.Join(dir, FileName),
-		revPath: filepath.Join(dir, RevFileName),
+		now:        now,
+		path:       filepath.Join(dir, FileName),
+		revPath:    filepath.Join(dir, RevFileName),
+		recentPath: filepath.Join(dir, RecentFileName),
 	}
+	recent, err := loadRecentFile(l.recentPath)
+	if err != nil {
+		return nil, err
+	}
+	l.recent = recent
 
 	var blocksExist bool
 	var diskHash string
@@ -350,21 +395,82 @@ func (l *List) Start(agentID, instanceID string) (Block, error) {
 	if err := l.write(append(l.withoutAt(now, agentID, instanceID), b)); err != nil {
 		return Block{}, err
 	}
+	nextRecent := append(l.recentInWindow(now), b)
+	l.saveRecent(nextRecent)
 	return b, nil
 }
 
 // Lift ends the block Start made, if it is in force, and reports whether it was.
+// The lifted block's start episode stays in recent for RecentRetention so the
+// gate still revokes grants created before the block started.
 func (l *List) Lift(agentID, instanceID string) (bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.uncertain {
 		return false, ErrUncertain
 	}
-	now := l.now()
-	if !slices.ContainsFunc(l.inForceAt(now), func(b Block) bool { return b.is(agentID, instanceID) }) {
+	now := l.now().UTC().Truncate(time.Second)
+	active := l.inForceAt(now)
+	idx := slices.IndexFunc(active, func(b Block) bool { return b.is(agentID, instanceID) })
+	if idx < 0 {
 		return false, nil
 	}
-	return true, l.write(l.withoutAt(now, agentID, instanceID))
+	lifted := active[idx]
+	if err := l.write(l.withoutAt(now, agentID, instanceID)); err != nil {
+		return false, err
+	}
+	nextRecent := l.recentInWindow(now)
+	if !slices.ContainsFunc(nextRecent, func(r Block) bool {
+		return r.is(lifted.AgentID, lifted.InstanceID) && r.StartedAt.Equal(lifted.StartedAt)
+	}) {
+		nextRecent = append(nextRecent, lifted)
+	}
+	l.saveRecent(nextRecent)
+	return true, nil
+}
+
+func (l *List) saveRecent(next []Block) {
+	slices.SortFunc(next, func(a, b Block) int {
+		if a.StartedAt.Before(b.StartedAt) {
+			return -1
+		}
+		if b.StartedAt.Before(a.StartedAt) {
+			return 1
+		}
+		return cmp.Or(strings.Compare(a.AgentID, b.AgentID), strings.Compare(a.InstanceID, b.InstanceID))
+	})
+	l.recent = next
+	if data, err := json.MarshalIndent(recentFile{Recent: next}, "", "  "); err == nil {
+		_ = store.WriteAtomic(l.recentPath, append(data, '\n'))
+	}
+}
+
+// Recent lists recent block episodes started within RecentRetention (including
+// blocks that were already lifted), sorted by started_at, agent_id, instance_id.
+func (l *List) Recent() []Block {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.recentInWindow(l.now())
+}
+
+func (l *List) recentInWindow(now time.Time) []Block {
+	cutoff := now.Add(-RecentRetention)
+	out := make([]Block, 0, len(l.recent))
+	for _, b := range l.recent {
+		if b.StartedAt.After(cutoff) {
+			out = append(out, b)
+		}
+	}
+	slices.SortFunc(out, func(a, b Block) int {
+		if a.StartedAt.Before(b.StartedAt) {
+			return -1
+		}
+		if b.StartedAt.Before(a.StartedAt) {
+			return 1
+		}
+		return cmp.Or(strings.Compare(a.AgentID, b.AgentID), strings.Compare(a.InstanceID, b.InstanceID))
+	})
+	return out
 }
 
 // Err reports ErrUncertain while a prior block-file write's durability is unknown.
@@ -377,12 +483,18 @@ func (l *List) Err() error {
 	return nil
 }
 
-// Until is when agentID's block ends, or the one of the run instanceID, the
-// later of both; ok is false while neither is in force. While a write outcome
-// is uncertain, Until evaluates the conservative union of prior committed and
-// pending blocks so an ambiguous Start blocks immediately and an ambiguous Lift
-// never widens admission.
+// Until is when agentID's block ends, or the block of instanceID's group
+// (fw:<tok>:g_<group>/*) or exact instance, the latest of all matching blocks;
+// ok is false while none is in force. While a write outcome is uncertain, Until
+// evaluates the conservative union of prior committed and pending blocks so an
+// ambiguous Start blocks immediately and an ambiguous Lift never widens admission.
 func (l *List) Until(agentID, instanceID string) (until time.Time, ok bool) {
+	return l.UntilAny(agentID, instanceID)
+}
+
+// UntilAny checks agentID against one or more instanceIDs (e.g. a session's own
+// instance_id plus any ancestor instances) and returns the latest matching end.
+func (l *List) UntilAny(agentID string, instanceIDs ...string) (until time.Time, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	src := l.blocks
@@ -390,7 +502,28 @@ func (l *List) Until(agentID, instanceID string) (until time.Time, ok bool) {
 		src = l.enforced
 	}
 	for _, b := range inForceFrom(src, l.now()) {
-		if (b.is(agentID, "") || b.is(agentID, instanceID)) && b.EndsAt.After(until) {
+		if b.AgentID != agentID {
+			continue
+		}
+		matched := b.InstanceID == ""
+		if !matched {
+			groupSelectorTarget := store.GroupOfBlockSelector(b.InstanceID)
+			for _, id := range instanceIDs {
+				if id == "" {
+					continue
+				}
+				if groupSelectorTarget != "" {
+					if grp := store.GroupOfInstance(id); grp != "" && grp == groupSelectorTarget {
+						matched = true
+						break
+					}
+				} else if b.InstanceID == id {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched && b.EndsAt.After(until) {
 			until, ok = b.EndsAt, true
 		}
 	}

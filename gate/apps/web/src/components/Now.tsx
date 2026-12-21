@@ -1,4 +1,4 @@
-import { revealInvisible, withArticle } from "@scro/core"
+import { formatInstanceScope, revealInvisible, withArticle } from "@scro/core"
 import { Link } from "@tanstack/react-router"
 import { type ReactNode, useCallback, useEffect, useId, useRef } from "react"
 import type { FrozenBranchSummary } from "../lib/approval-api"
@@ -334,6 +334,13 @@ export function WaitingSection({
           meta: `code ${item.code} · waits until ${clockTime(item.expiresAt)}`,
           button: resolveButton(item, "Review", "Review the passkey offer"),
         }
+      case "machine_offer":
+        return {
+          sentence: <>A machine enrollment waits</>,
+          details: <p>Check that the code is the one scro setup printed on that machine.</p>,
+          meta: `code ${item.code} · waits until ${clockTime(item.expiresAt)}`,
+          button: resolveButton(item, "Review", "Review the machine enrollment offer"),
+        }
       case "request":
         if (item.change !== undefined) {
           const parts: Array<string> = []
@@ -477,8 +484,15 @@ export function WaitingSection({
   )
 }
 
-const yesDetails = (yes: NowYes) => (
-  <>
+const yesDetails = (yes: NowYes) => {
+  const scope = yes.groupId === undefined ? undefined : formatInstanceScope(yes.groupId)
+  return (
+    <>
+      {scope !== undefined && yes.groupId !== undefined && (
+        <p>
+          Scope: {scope.kind} (<code>{revealInvisible(yes.groupId)}</code>).
+        </p>
+      )}
     {yes.stillAsks.length > 0 && <p>Still asks: {yes.stillAsks.join(", ")}.</p>}
     {yes.uses !== null && yes.used !== null && (
       <p>
@@ -492,8 +506,9 @@ const yesDetails = (yes: NowYes) => (
       </Link>
     </p>
     <LoopholeWarnings loopholes={yes.loopholes} />
-  </>
-)
+    </>
+  )
+}
 
 /**
  * Allowed for now: each yes that holds until a time, as one sentence, with
@@ -517,7 +532,9 @@ export function AllowedSection({
         <ul className="list">
           {allowed.map((yes) => {
             const once = yes.kind === "once"
-            const meta = yes.onHold ?? (once ? `not sent yet · until ${clockTime(yes.until)}` : `until ${clockTime(yes.until)}`)
+            const scope = yes.groupId === undefined ? undefined : formatInstanceScope(yes.groupId)
+            const scopeNote = scope === undefined ? "" : `${scope.kind} ${revealInvisible(scope.short)} · `
+            const meta = yes.onHold ?? (once ? `not sent yet · until ${clockTime(yes.until)}` : `${scopeNote}until ${clockTime(yes.until)}`)
             return (
               <EndingRow
                 key={yes.id}
@@ -604,22 +621,23 @@ export function BlockedSection({
                     }
                   />
                 )
-              case "instance-block":
+              case "instance-block": {
+                const scope = formatInstanceScope(no.instanceId)
                 return (
                   <Row
                     key={`instance-block:${no.agentId}:${no.instanceId}`}
                     sentence={
                       <>
-                        {agent(no.agentId)} instance <code translate="no">{revealInvisible(no.instanceId)}</code>: every request is denied
+                        {agent(no.agentId)} {scope.kind} <code translate="no">{revealInvisible(scope.short)}</code>: every request is denied
                       </>
                     }
-                    details={<p>Other instances of {agent(no.agentId)} keep running. Unblocking early takes a passkey that unlocks.</p>}
+                    details={<p>Other sessions and runs of {agent(no.agentId)} keep running. Unblocking early takes a passkey that unlocks.</p>}
                     meta={`until ${clockTime(no.until)}`}
                     button={
                       <Button
                         size="sm"
                         disabled={busy}
-                        aria-label={`Unblock instance ${revealInvisible(no.instanceId)}`}
+                        aria-label={`Unblock ${scope.kind} ${revealInvisible(scope.short)}`}
                         onClick={() => onLift(no)}
                       >
                         Unblock
@@ -627,6 +645,7 @@ export function BlockedSection({
                     }
                   />
                 )
+              }
               case "deny":
                 return (
                   <EndingRow

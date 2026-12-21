@@ -532,7 +532,7 @@ Each refusal names one next step:
 
 | When | Text |
 |---|---|
-| no env file (without `--for`, or all `--for` skipped) | `This computer has no machine token. Pair it once: scro token request --agent NAME --vault-host HOST, and add it with no credentials. Then run scro key add again.` (With `--for NAME`, C543 offers the inline mint-request flow at a terminal or `--new-agent` non-interactively.) |
+| no env file (without `--for`, or all `--for` skipped) | `This computer has no machine token. Enroll it with sudo scro setup forwarder --enroll --user NAME --vault HOST (recommended), or pair it once with scro token request --agent NAME --vault-host HOST. Then run scro key add again.` (With `--for NAME`, C543 offers the inline mint-request flow at a terminal or `--new-agent` non-interactively.) |
 | vault locked | `The vault is locked. Unlock it on your phone by 12:14; scro add-key sends the key then.` |
 | unknown preset | the proxy's message: `scro has no preset deepseekk. Presets: anthropic, aws, …` |
 | 8 offers wait | `8 keys already wait on the vault page. Store or dismiss them there, then run this again.` |

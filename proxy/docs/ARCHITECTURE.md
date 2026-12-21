@@ -2168,14 +2168,22 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
 ## Machine tokens
 
 - A token is `scro_{id}_{secret}`. The store keeps `SHA-256(secret)`, never the
-  secret. The admin API shows the token once, at mint.
-- A token carries a machine name, the credential ids it may use, an expiry, and
-  optional source CIDRs, or `bind_first_use` (C159).
+  secret. For a bearer mint the admin API shows the token once; for a
+  key-bound `machine_offer` enrollment, the machine generates `secret` locally
+  and sends only `secret_sha256` and its P-256 `public_key` (`key_tier` in
+  `secure_enclave`, `tpm2`, or `forwarder`), so the secret never crosses the
+  wire (`docs/design/hardware-machine-identity.md`).
+- A token carries a machine name, the credential ids it may use, an expiry,
+  optional hardware key binding (`public_key`, `key_tier`), and optional source
+  CIDRs or `bind_first_use` (C159; key-bound tokens allow `source_cidrs: []`
+  and refuse `bind_first_use`).
 - Minting, renewing and revoking a token are access changes. All need an
   unlocked vault: minting and renewing compute a record MAC, and while locked no
   signer can be verified (D76).
-- `source_cidrs` is required at mint; `0.0.0.0/0` must be explicit. `ttl_s` is
-  capped by `SCRO_PROXY_MAX_TOKEN_TTL` (default 30 days), at mint and at renewal.
+- `source_cidrs` is required at mint for bearer tokens (`0.0.0.0/0` must be
+  explicit); key-bound tokens require a verified TLS 1.3 EKM `Scro-Key-Proof`
+  on every `CONNECT` and allow `source_cidrs: []`. `ttl_s` is capped by
+  `SCRO_PROXY_MAX_TOKEN_TTL` (default 30 days), at mint and at renewal.
 - First use (C159): `token.mint` and `token.set_cidrs` with
   `"bind_first_use": true` and `"source_cidrs": []` store a token that waits
   for its first use. The first CONNECT on the proxy listener whose
@@ -2193,8 +2201,11 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
 - `token.replace` is a `token.mint` that also names `revokes`, a stored
   token's id: one commit stores the new token and removes that one, under
   one audit record, and a `revokes` that names no stored token refuses the
-  whole change with `404` before the record (C176). The new token need not
-  share the old one's machine name or anything else.
+  whole change with `404` before the record (C176). For a direct bearer
+  replacement, the new token need not share the old one's machine name; for a
+  machine-offer replacement (`offer` set), `agent_id` must match the revoked
+  token's machine name (`400` otherwise) and `revokes` must match the offer's
+  `replace_token_id` when set.
 - `token.renew` sets a stored token's expiry to now + `ttl_s` and changes
   nothing else, so the machine keeps its token. An expired token may be
   renewed; a revoked token is no longer stored, so renewing it → `404` (D122).
@@ -2241,16 +2252,19 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
 
 ## Blocks
 
-A block stops a machine or a cloud job, or one run of a cloud job, for an hour
-(C-machine-block). `internal/blocks` keeps them.
+A block stops a machine, a cloud job, one session group
+(`fw:<token_id>:g_<group>/*`), one forwarder session member, or one cloud-job
+run for an hour (C-machine-block, C-hardware-machine-identity).
+`internal/blocks` keeps them.
 
 - The proxy process refuses each request that would use a credential under
-  the blocked machine name, or for a run under its instance id, with the `403` of
-  "Refusals". It checks at the start of a request and again right before it
-  attaches the credential, so a request that waited for an approval is refused
-  too. An open socket of the blocked machine closes within 30 s. The refusal
-  names the block's end in UTC, rounded up to the minute, so an agent that
-  retries at that time is past it.
+  the blocked machine name, group, member, signed ancestor suffix, or run with
+  the `403` of "Refusals". It checks at the start of a request and again right
+  before it attaches the credential, so a request that waited for an approval
+  is refused too. An open socket of the blocked machine/session closes within
+  30 s (or when its session expiry passes). The refusal names the block's end
+  in UTC, rounded up to the minute, so an agent that retries at that time is
+  past it.
 - The agent host still answers a blocked agent, so it can read why. Requests
   that use no credential are not scro's to stop, as under a vault lock.
 - `POST /v1/blocks` on the vault listener starts one, locked or not. It takes
@@ -2260,14 +2274,18 @@ A block stops a machine or a cloud job, or one run of a cloud job, for an hour
   after a preflight, which nothing answers.
 - A block ends by itself after an hour; starting it again starts a new hour.
   The action `block.lift` ends one early, with a passkey that unlocks, while
-  the vault is unlocked: a token can do more again.
-- `blocks.json` in the data directory holds them, through a restart too. A
-  file that does not parse stops startup. It is not part of `state.json`: a
-  block starts with no passkey, so nothing vouches for it, and an earlier
-  build still opens `state.json` (C492).
-- The vault state read lists them (`docs/seam.md` §7). Within a minute of a
-  block's start the gate process denies the pending approvals under it and
-  ends what it is allowed for now (C226).
+  the vault is unlocked: a token can do more again. A lifted block's start
+  episode stays in `recent` for 2 hours and is served in `recent_blocks` on
+  `/v1/vault-state` so a rapid block-and-lift between polls still revokes
+  pre-block grants.
+- `blocks.json` in the data directory holds active and recent blocks, through a
+  restart too. A file that does not parse stops startup. It is not part of
+  `state.json`: a block starts with no passkey, so nothing vouches for it, and
+  an earlier build still opens `state.json` (C492).
+- The vault state read lists active `blocks` and `recent_blocks`
+  (`docs/seam.md` §7). Within a minute of a block's start the gate process
+  denies the pending approvals under it and ends what it is allowed for now
+  (C226).
 
 ## Proxy listener transport
 

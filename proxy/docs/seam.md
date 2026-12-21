@@ -82,11 +82,14 @@ Content-Type: application/json
   holding the matched rule formatted as `METHODS HOST/path`. It is not part of
   `request_hash`.
 - `instance_id` is optional: present when the proxy process verified an
-  immutable instance identity under `agent_id` (`fleet_id`), such as
-  `jwt:<trust_id>:<key>`, where the key is one run or the JWT's `sub`, from a
-  `jwt_trust` exchange (`docs/design/jwt-trust.md` §3). The gate persists it on
-  approvals and audit records, and matches a block of one run with it (§7). It
-  is not part of `request_hash`.
+  immutable instance identity under `agent_id` (`fleet_id`), either
+  `jwt:<trust_id>:<key>` from a `jwt_trust` exchange (`docs/design/jwt-trust.md`
+  §3) or `fw:<token_id>:g_<group>` / `fw:<token_id>:g_<group>/m_<member>` from
+  a verified `Scro-Key-Proof` on a key-bound forwarder connection
+  (`docs/design/hardware-machine-identity.md`). The gate persists it on
+  approvals and audit records, uses its group prefix (`fw:<token_id>:g_<group>`)
+  for group grants, and matches exact or group blocks with it (§7). It is not
+  part of `request_hash`.
 - `display_hint` is optional: sanitized, untrusted display text (a WAG
   `nickname`, `sandbox_name`, or local session label from `scro run --label` /
   `SCRO_SESSION_LABEL`), at most 80 Unicode code points with no control or
@@ -531,12 +534,22 @@ host (`SCRO_PROXY_AGENT_HOST`, e.g. `scro.agent`). The agent API belongs to the
 gate process, not to one gate. The proxy process forwards only `/v1/agent/`
 paths to `SCRO_PROXY_GATE_URL`, drops client `X-Scro-*` headers, and adds
 `X-Scro-Agent-Id`, `X-Scro-Agent-Addr`, `X-Scro-Agent-Credentials`,
-for an ephemeral token `X-Scro-Instance-Id`, `X-Scro-Timestamp` and
-`X-Scro-Signature`. It serves the intake routes under
+for an ephemeral token or forwarder session `X-Scro-Instance-Id`,
+`X-Scro-Timestamp` and `X-Scro-Signature`. It serves the intake routes under
 `/v1/intake/` itself, for `scro key import` (`docs/intake.md` §3), and forwards
 nothing under that prefix: the gate process never sees an intake's code, key or
-upload. Any other path gets `403`. `proxy/docs/formats.md` ("Agent signature")
-defines the HMAC; its key derives from the seam secret:
+upload. Forwarder sessions (any connection carrying `instance_suffix` or an
+explicit `allowed_credential_ids` subset in `Scro-Key-Proof`) are refused
+`403 subsession_forbidden` on `/v1/intake/*` and non-GET `/v1/credential-*`,
+and their `X-Scro-Agent-Credentials` carries only the intersection with
+`allowed_credential_ids`. Any other path on an authenticated agent-host
+connection gets `403`. On `CONNECT scro.agent:443` with
+`Proxy-Authorization: Basic enroll:offer`, the proxy listener exposes only the
+three unauthenticated `/v1/machine-offers/{challenge,status}` and
+`POST /v1/machine-offers` endpoints (bounded, rate-limited; other paths get
+`404`, wrong methods `405`, query strings `400`) for hosts that can reach only
+`:8080`. `proxy/docs/formats.md`
+("Agent signature") defines the HMAC; its key derives from the seam secret:
 
 ```
 key = HMAC-SHA256(seam secret, "egress-broker/v1/agent-key")
@@ -545,10 +558,10 @@ msg = "egress-broker/v3/agent" ‖ LF ‖ machine name ‖ LF ‖ agent addr ‖
       path-and-query ‖ LF ‖ hex(SHA-256(body))
 ```
 
-An ephemeral token's call signs its instance id too, under the label
-`scro/v1/agent-instance` with the same key, the instance id after the machine
-name (`proxy/docs/formats.md`, "Agent signature"; `docs/design/jwt-trust.md`
-§3).
+An ephemeral token's or forwarder session's call signs its instance id too,
+under the label `scro/v1/agent-instance` with the same key, the instance id
+after the machine name (`proxy/docs/formats.md`, "Agent signature";
+`docs/design/jwt-trust.md` §3; `docs/design/hardware-machine-identity.md`).
 
 `X-Scro-Agent-Credentials` carries the calling token's stored credentials that
 carry a gate, as sorted, unique `gate:id` pairs joined by `,`, or empty when
@@ -723,9 +736,11 @@ facts against them (`gate/docs/design/vault-page-rendering.md` §2).
     → 200 {"request_id": "req_…", "gate": "github", "agent_id": "…", "agent_addr": "203.0.113.7",
            "credential_ids": ["…"], "method": "PUT", "url": "https://…", "headers": {"accept": "…"},
            "body_hmac": "…", "body_truncated": false, "signing": {…} | null,
+           "instance_id": "fw:AAECAwQFBgc:g_team/m_1", "display_hint": "reviewer",
            "arrived_at": "2026-11-01T12:00:00Z", "held": true, "viewer_addr": "198.51.100.4" | null}
     ```
 
+    `instance_id` and `display_hint` are optional (omitted when empty).
     `arrived_at` is RFC 3339 in UTC. `held` is `false` once the call
     returned, so an AWS ask's record, which no hold keeps, reads "not
     waiting". `viewer_addr` is the address the vault listener sees for this
@@ -837,13 +852,23 @@ Authorization: Bearer {seam secret}
   locked the list is unverified, as `GET /v1/status` is: a writer of
   `state.json` can make the gate process send a notice, no more.
 - `blocks` lists the blocks in force (C-machine-block), `[]` for none: each
-  one's `agent_id`, `instance_id`, `""` for a whole machine or cloud job, and
-  `started_at` and `ends_at` in the form of `since`. The proxy process refuses
-  the requests; the gate process shows the blocks, and at one it has not seen
-  denies the pending approvals under it and ends its unsent approved
-  requests and, for a whole machine or cloud job, its grants (C226). On a
-  read without the member, from an earlier proxy process, the gate process
-  keeps its copy unchanged.
+  one's `agent_id`, `instance_id` (`""` for a whole machine or cloud job,
+  `fw:<token_id>:g_<group>/*` for an explicit session group block, or an exact
+  run/member `instance_id`), and `started_at` and `ends_at` in the form of
+  `since`. The proxy process refuses the requests; the gate process shows the
+  blocks, and at one it has not seen denies the pending approvals under it and
+  ends its unsent approved requests and, for a whole machine or cloud job, all
+  of its grants (C226), or for an explicit group block
+  (`fw:<token_id>:g_<group>/*`), only that group's grants
+  (C-hardware-machine-identity). Blocking a single member or run leaves sibling
+  grants intact. On a read without the member, from an earlier proxy process,
+  the gate process keeps its copy unchanged.
+- `recent_blocks` (omitted when empty) lists recent block start episodes —
+  including blocks lifted within the last 2 hours — in the same shape as
+  `blocks`. The gate process records processed `(agent_id, instance_id,
+  started_at)` episodes so a rapid block-and-lift between `/v1/vault-state`
+  polls still revokes pre-block grants without touching grants created after
+  the lift.
 - When `SCRO_PROXY_FENCE_PATH` is configured, the object also carries four
   optional known-device witness fields: `enforcement_mode`,
   `enforcement_generation`, `global_signout_epoch`, and `fence_seq`.
@@ -941,19 +966,25 @@ GET {fetch listener}/v1/notices
 Authorization: Bearer {seam secret}
 → 200 {"notices": [
     {"kind": "passkey_offer", "id": "BAQEBAQEBAQEBAQEBAQEBA", "code": "0584 9215", "expires_at": "2026-11-26T12:14:00Z"},
+    {"kind": "machine_offer", "id": "CAkKCwwNDg8QERITFBUWFw", "code": "7310 4829", "key_tier": "secure_enclave", "expires_at": "2026-11-26T12:14:00Z"},
     {"kind": "credential_offer", "id": "AAECAwQFBgcICQoLDA0ODw", "preset": "deepseek", "title": "DeepSeek", "agent_id": "zeppelin-claude", "token_label": "Mac", "code": "4821 9930", "expires_at": "2026-11-26T12:14:00Z"},
     {"kind": "credential_request", "id": "EBESExQVFhcYGRobHB0eHw", "preset": "deepseek", "title": "DeepSeek", "agent_id": "buildbox", "token_label": "", "expires_at": "2026-11-26T13:03:00Z"}
   ]}
 ```
 
-- `kind` is `credential_offer` or `credential_request`; `id` the offer's or
-  request's 16-byte id, base64url, which the vault page's `#offer=` or
-  `#request=` opens; `preset` and `title` the preset's name and title;
+- `kind` is `passkey_offer`, `machine_offer`, `credential_offer` or
+  `credential_request`; `id` the offer's or
+  request's 16-byte id, base64url, which the vault page's `#machine-offer=`,
+  `#offer=` or `#request=` opens; `preset` and `title` the preset's name and title;
   `agent_id` and `token_label` the sender's token's, the label `""` for
   none; `code` an offer's code ("Seal key", `docs/formats.md`), absent for a
   request; `expires_at` when it closes, RFC 3339 UTC whole seconds. The list
   holds each offer that waits and each open request that no credential of
-  the asking token answers yet, offers first. A names request, an
+  the asking token answers yet, offers first. A `machine_offer` carries only
+  `kind`, `id`, `code` (the 8-digit confirmation code shown by the CLI and
+  vault page), `key_tier` (`secure_enclave`, `tpm2`, or `forwarder`), and
+  `expires_at` — omitting `agent_id` and `replace_token_id` so notifications
+  never surface unconfirmed caller-chosen text (C-offer-code-first). A names request, an
   agent's ask for new placeholder names of a credential its token uses,
   is a `credential_request` with `"names": true`, absent otherwise, whose
   `preset` and `title` are its credential's preset's. A credential change

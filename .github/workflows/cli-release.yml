@@ -27,6 +27,7 @@ on:
     paths:
       - .github/workflows/cli-release.yml
       - gate/apps/cli/packaging/**
+      - gate/apps/cli/native/**
       - gate/apps/cli/package.json
       - gate/bun.lock
       - gate/skills/scro/SKILL.md
@@ -44,7 +45,28 @@ concurrency:
   group: cli-release-${{ github.ref }}
 
 jobs:
+  build-macos-se:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build macOS Secure Enclave helper dylibs
+        run: |
+          mkdir -p se-libs/darwin-arm64 se-libs/darwin-x64
+          swiftc -O -emit-library -target arm64-apple-macos13.0 \
+            -o se-libs/darwin-arm64/libscro_se.dylib gate/apps/cli/native/scro-se/scro_se.swift
+          swiftc -O -emit-library -target x86_64-apple-macos13.0 \
+            -o se-libs/darwin-x64/libscro_se.dylib gate/apps/cli/native/scro-se/scro_se.swift
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-se-libs
+          path: se-libs
+          retention-days: 1
+
   build:
+    needs: build-macos-se
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -95,7 +117,13 @@ jobs:
             echo "install=$(jq -c '{include: .}' <<<"$ALL")" >> "$GITHUB_OUTPUT"
           fi
       - run: python3 -B -m unittest discover -s apps/cli/packaging -p test_scan_release.py
-      - run: python3 apps/cli/packaging/build.py apps/cli/dist/release "$GITHUB_REF_TYPE"
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-se-libs
+          path: gate/apps/cli/dist/se-libs
+      - env:
+          SCRO_SE_LIBS_DIR: ${{ github.workspace }}/gate/apps/cli/dist/se-libs
+        run: python3 apps/cli/packaging/build.py apps/cli/dist/release "$GITHUB_REF_TYPE"
       - name: Scan release artifacts before upload
         env:
           SCRO_RELEASE_GUARD_PATTERNS: ${{ secrets.SCRO_RELEASE_GUARD_PATTERNS }}
@@ -167,6 +195,20 @@ jobs:
           }
           check "$RUNNER_TEMP/npm/bin/$COMMAND"
           check "$(uv tool dir --bin)/$COMMAND"
+      - name: macOS installs include a loadable libscro_se.dylib beside the binary
+        if: startsWith(matrix.platform, 'darwin-')
+        env:
+          NPM_CONFIG_PREFIX: ${{ runner.temp }}/npm
+          NPM_PACKAGE: ${{ needs.build.outputs.npm }}-${{ matrix.platform }}
+        run: |
+          npm_lib="$NPM_CONFIG_PREFIX/lib/node_modules/$NPM_PACKAGE/libscro_se.dylib"
+          uv_lib="$(uv tool dir --bin)/libscro_se.dylib"
+          for lib in "$npm_lib" "$uv_lib"; do
+            test -f "$lib"
+            file "$lib"
+            nm -gU "$lib" | grep -q '_scro_se_available'
+            python3 -c 'import ctypes, sys; lib = ctypes.CDLL(sys.argv[1]); lib.scro_se_available()' "$lib"
+          done
 
   npm:
     needs: [build, install]

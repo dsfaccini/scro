@@ -51,6 +51,7 @@ import {
   decodeRenderModel,
   evaluateWith,
   type GateTypes,
+  groupOf,
   personSaid,
   renderBounds,
   renderModelVersion,
@@ -321,7 +322,12 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
       const agentId = call.agent_id
       const grants = yield* gate.grants
       const now = yield* Clock.currentTimeMillis
-      const uses = module.coveringGrants(policy, decision, yield* grants.active(agentId, now), { agentId, now, bodyHmac: hmac })
+      const uses = module.coveringGrants(policy, decision, yield* grants.active(agentId, now, groupOf(call.instance_id)), {
+        agentId,
+        instanceId: call.instance_id,
+        now,
+        bodyHmac: hmac,
+      })
       if (uses === undefined) return Option.none<Outcome>()
       const changed = yield* recheck(call, policy, decision.actions.map((d) => d.action))
       if (Option.isSome(changed)) return Option.some(deny(409, "changed", changed.value))

@@ -47,6 +47,10 @@ type VaultState struct {
 	SecurityChanges []store.SecurityChangeView
 	// Blocks are the blocks in force, which the gate keeps a copy of.
 	Blocks []blocks.Block
+	// RecentBlocks are recent block episodes (including blocks lifted within
+	// RecentRetention) so the gate still revokes pre-block grants after a rapid
+	// block+lift between polls.
+	RecentBlocks []blocks.Block
 	// BlocksRev is the producer's monotonic uint64 decimal block-list revision
 	// ("0" for a Fence-backed R21 producer with no block mutations; "" when
 	// omitted by an older or no-Fence producer).
@@ -81,6 +85,7 @@ type vaultStateView struct {
 	VaultID               *string              `json:"vault_id"`
 	SecurityChanges       []securityChangeView `json:"security_changes"`
 	Blocks                []blockView          `json:"blocks"`
+	RecentBlocks          []blockView          `json:"recent_blocks,omitempty"`
 	BlocksRev             string               `json:"blocks_rev,omitempty"`
 	EnforcementMode       string               `json:"enforcement_mode,omitempty"`
 	EnforcementGeneration string               `json:"enforcement_generation,omitempty"`
@@ -133,6 +138,9 @@ func (h *Handler) serveVaultState(w http.ResponseWriter, r *http.Request) {
 	view := vaultStateView{Vault: s.Vault, Since: utcSeconds(s.Since), StateSeq: s.StateSeq, AuditRecords: s.AuditRecords, SecurityChanges: []securityChangeView{}, Blocks: []blockView{}}
 	for _, b := range s.Blocks {
 		view.Blocks = append(view.Blocks, blockView{b.AgentID, b.InstanceID, utcSeconds(b.StartedAt), utcSeconds(b.EndsAt)})
+	}
+	for _, b := range s.RecentBlocks {
+		view.RecentBlocks = append(view.RecentBlocks, blockView{b.AgentID, b.InstanceID, utcSeconds(b.StartedAt), utcSeconds(b.EndsAt)})
 	}
 	for _, c := range s.SecurityChanges {
 		view.SecurityChanges = append(view.SecurityChanges, securityChangeView{c.ID, c.Kind, c.TargetName, c.SignerName, utcSeconds(c.StartedAt), utcSeconds(c.EarliestFinishAt)})

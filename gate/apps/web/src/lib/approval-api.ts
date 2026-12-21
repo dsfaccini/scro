@@ -1,4 +1,4 @@
-import { ExpireReason, GrantLimit, ViewSection } from "@scro/core"
+import { ExpireReason, GrantAudience, GrantLimit, ViewSection } from "@scro/core"
 import { Schema } from "effect"
 import { StandingDeny } from "./api"
 
@@ -143,6 +143,11 @@ export const ApprovalOptions = Schema.Struct({
       /** What the uses count: `pushes`. */
       usesNoun: Schema.String,
       /**
+       * Optional session/group/run audience when the approval carries a
+       * proxy-verified `instanceId`. Orthogonal to width.
+       */
+      group: Schema.optionalKey(Schema.Struct({ id: Schema.String, label: Schema.String })),
+      /**
        * The width the page opens with picked, at the cap: a Cloudflare
        * deploy's, tail's or D1 export's, whose later steps need the grant
        * (C351, C379); `null` for "This request only", as everywhere else.
@@ -158,7 +163,13 @@ export type ApprovalOptions = typeof ApprovalOptions.Type
 /** `POST /api/approvals/choose`: the grant option the person picked, which the vault page preselects; `null` for approve once. */
 export const ChooseRequest = Schema.Struct({
   approvalId: Schema.String,
-  chosen: Schema.NullOr(Schema.Struct({ width: Schema.String, minutes: Schema.Int })),
+  chosen: Schema.NullOr(
+    Schema.Struct({
+      width: Schema.String,
+      minutes: Schema.Int,
+      audience: Schema.optionalKey(GrantAudience),
+    }),
+  ),
 })
 
 /** `POST /api/approvals/stop-asking`: the draft of option 3 at one reach. */

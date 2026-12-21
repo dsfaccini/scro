@@ -14,6 +14,7 @@
  */
 import { Result, Schema } from "effect"
 import { gateIdPattern } from "./gate-module"
+import { GrantAudience, groupOf } from "./grant"
 import { utf8 } from "./digest"
 import { parseCanonicalJson } from "./intent"
 import type { Loophole } from "./policy"
@@ -205,12 +206,24 @@ export const GrantOffer = Schema.Struct({
   cap: Schema.Struct({ minutes: SafeInt(1), uses: SafeInt(1) }),
   choices: Schema.Array(GrantChoice).check(Schema.isMinLength(1), Schema.isMaxLength(renderBounds.choices)),
   /**
+   * Optional session/group/run scope available when the intent carries a
+   * verified `instanceId`. Orthogonal to `choices` so widths are never
+   * duplicated past `renderBounds.choices`.
+   */
+  group: Schema.optionalKey(Schema.Struct({ id: text(renderBounds.label), label: text(renderBounds.label) })),
+  /**
    * The choice the person picked on the approval page and its minutes, which
    * the vault page preselects when the offer holds it and the minutes fit
    * the cap (approval-options §6.9); `null` for approve once. Gate text, as
    * the offer is.
    */
-  chosen: Schema.NullOr(Schema.Struct({ width: ChoiceKey, minutes: SafeInt(1) })),
+  chosen: Schema.NullOr(
+    Schema.Struct({
+      width: ChoiceKey,
+      minutes: SafeInt(1),
+      audience: Schema.optionalKey(GrantAudience),
+    }),
+  ),
 })
 export type GrantOffer = typeof GrantOffer.Type
 
@@ -303,11 +316,20 @@ const approvalProblem = (model: ApprovalModel, change: JsonObject): string | und
   if (resolvePointer(change, "/version") !== 3) return "the intent is not version 3"
   const agentId = resolvePointer(change, "/agentId")
   if (typeof agentId !== "string") return "the intent has no agentId"
+  const instanceId = Object.hasOwn(change, "instanceId") ? resolvePointer(change, "/instanceId") : undefined
+  if (instanceId !== undefined && (typeof instanceId !== "string" || instanceId === "")) {
+    return "the intent has an invalid instanceId"
+  }
   if (typeof resolvePointer(change, "/request/sentUrl") !== "string") return "the intent has no request.sentUrl"
   const actions = resolvePointer(change, "/actions")
   if (actions === undefined || !isArray(actions)) return "the intent has no actions"
   const offer = model.grant
   if (offer === null) return undefined
+  if (offer.group !== undefined) {
+    if (typeof instanceId !== "string" || offer.group.id !== groupOf(instanceId)) {
+      return "grant.group.id does not match the intent's session or run"
+    }
+  }
   const asked = actions.filter((a) => isObject(a) && a.mode === "ask")
   const only = asked[0]
   if (asked.length !== 1 || only === undefined || !isObject(only) || only.action !== offer.action) {
@@ -323,6 +345,12 @@ const approvalProblem = (model: ApprovalModel, change: JsonObject): string | und
     if (Object.hasOwn(scope.success, "limit")) return "a grant scope already has a limit"
     if (scope.success.agentId !== agentId) return "a grant scope names another machine"
     if (scope.success.action !== offer.action) return "a grant scope names another action"
+    if (Object.hasOwn(scope.success, "groupId")) {
+      const gid = scope.success.groupId
+      if (typeof gid !== "string" || typeof instanceId !== "string" || gid !== groupOf(instanceId)) {
+        return "a grant scope names another session or group"
+      }
+    }
     const withLimit: JsonObject = { ...scope.success, limit: { minutes: 1, uses: 1 } }
     for (const item of choice.view) {
       const p = refProblem(withLimit, item)
@@ -330,8 +358,13 @@ const approvalProblem = (model: ApprovalModel, change: JsonObject): string | und
     }
   }
   const { chosen } = offer
-  if (chosen !== null && (!widths.has(chosen.width) || chosen.minutes > offer.cap.minutes)) {
-    return "grant.chosen is not one of the offer's choices within its cap"
+  if (chosen !== null) {
+    if (!widths.has(chosen.width) || chosen.minutes > offer.cap.minutes) {
+      return "grant.chosen is not one of the offer's choices within its cap"
+    }
+    if (chosen.audience === "group" && offer.group === undefined) {
+      return "grant.chosen.audience is group without grant.group"
+    }
   }
   return undefined
 }

@@ -28,6 +28,7 @@ import type {
   GateEditGuideOf,
   GateModule,
   GateTypes,
+  GrantAudience,
   GrantOf,
   GrantOffer,
   Loophole,
@@ -78,7 +79,7 @@ export interface ApprovalRecordOf<I, G> {
   /** What the person told the agent when they denied it; `null` when they gave no reason. */
   readonly denyReason: string | null
   /** The grant option the person picked on the approval page, which the vault page preselects; `null` for approve once. */
-  readonly chosen: { readonly width: string; readonly minutes: number } | null
+  readonly chosen: { readonly width: string; readonly minutes: number; readonly audience?: GrantAudience | undefined } | null
   /** Why an approved approval ended before the agent sent its request (C226); `null` otherwise. */
   readonly endedBy: EndReason | null
 }

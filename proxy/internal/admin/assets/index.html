@@ -210,6 +210,11 @@
     </div>
     <div class="sub" data-sub="tokens">
     <div id="window-notice-tokens" class="banner warn" role="status" hidden></div>
+    <!-- Machines enrolling with scro setup forwarder --enroll: 1-tap hardware-bound tokens. -->
+    <section id="machine-offers" class="offers" aria-labelledby="machine-offers-title" hidden>
+      <h2 id="machine-offers-title">Waiting machines</h2>
+      <ul id="machine-offer-list" class="rows card"></ul>
+    </section>
     <div id="token-drafts" class="drafts" hidden></div>
     <p id="set-credentials-off" class="note" hidden>Edit credentials is off here (<code>SCRO_PROXY_TOKEN_SET_CREDENTIALS=off</code>). To give a machine other credentials, add it again and revoke the old one.</p>
     <div id="minted" class="minted" hidden></div>
@@ -602,6 +607,15 @@
       <p class="note" id="token-again-note" hidden></p>
       <!-- A mint request from a link (C150): what it proposes. -->
       <div class="note" id="token-request-note" hidden></div>
+      <!-- A hardware-bound machine offer (#machine-offer=…): code-first enrollment. -->
+      <div class="note" id="token-offer-note" hidden></div>
+      <!-- Default hardware-bound forwarder setup help (hidden when enrolling an offer or replacing). -->
+      <details class="help" id="token-forwarder-hint">
+        <summary>Enroll with hardware key (recommended)</summary>
+        <div class="help-body">
+          <p>On macOS and Linux with admin, run <code translate="no" id="token-enroll-cmd">sudo scro setup forwarder --enroll --user NAME --vault …</code> on the machine for one-tap hardware-bound setup with no pasted secret. Use the form below for containers or machines without admin.</p>
+        </div>
+      </details>
       <div class="field">
         <label for="token-agent">Machine name</label>
         <input id="token-agent" name="agent" class="mono" required placeholder="e.g. laptop" spellcheck="false" autocapitalize="none" autocorrect="off" list="token-agent-ids" aria-describedby="token-agent-hint token-agent-error">

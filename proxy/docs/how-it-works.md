@@ -153,25 +153,32 @@ Deeper: [`ARCHITECTURE.md`](ARCHITECTURE.md), "Request path" and "Refusals".
    key and seal each secret, the second signs the change. Once a computer
    where you watch the agents holds a machine token, `scro key add` there
    adds a key without typing it on the phone ("Day to day", "A new key").
-5. **Add the machine** under Machines: its name, the credentials it may use, a lifetime (it starts at the maximum,
-   30 days by default, `SCRO_PROXY_MAX_TOKEN_TTL`; renewing keeps the secret,
-   so a shorter one replaces nothing), where it may connect from (the address
-   of its first use, or source CIDRs you name), and the host of the proxy URL
-   ("Proxy host" on the page). One tap. The page shows the token once, inside
-   the setup line, and keeps no copy.
-6. **Set up the machine.** Install the scro CLI there and run
-   `env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN gh auth logout --no-revoke`, so no GitHub token is left
-   there. Without `--no-revoke`, gh 2.106.0 and later also revoke the token
-   at GitHub, a copy in the vault included. Unset all four gh token
-   variables: gh refuses the logout while `GH_TOKEN` or `GITHUB_TOKEN`
-   is set for github.com, or the enterprise pair
-   (`GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`) is set for a
-   GitHub Enterprise Server host. `--no-revoke` leaves gh's refresh
-   token valid at GitHub (6 months in gh 2.108); if an agent may have
-   read gh's credentials, revoke the GitHub CLI grant at GitHub too.
-   Then run `scro setup env --connect`
-   (add `--every-shell` for **Every shell**) and paste the page's setup line at
-   the hidden prompt. It reads the proxy CA
+5. **Connect and enroll the machine (default: token forwarder).** On macOS or
+   Linux with admin access, install the scro CLI on the machine, run
+   `env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN gh auth logout --no-revoke`, and run
+   `sudo scro setup forwarder --enroll --user NAME --vault https://vault.example.com`
+   (or `--proxy HOST:PORT --ca-sha256 <sha256>` on a tailnet host that reaches
+   only `:8080`). The machine generates a P-256 key (`secure_enclave`, `tpm2`,
+   or OS-isolated `forwarder`) and its own token secret locally, prints an
+   8-digit code and QR code, and waits while you pick its credentials and
+   lifetime under **Waiting machines** on the vault page and approve with one
+   passkey tap. No secret leaves the machine and no source CIDR is needed.
+   Unset all four gh token variables: gh refuses the logout while `GH_TOKEN`
+   or `GITHUB_TOKEN` is set for github.com, or the enterprise pair
+   (`GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`) is set for a GitHub
+   Enterprise Server host. `--no-revoke` leaves gh's refresh token valid at
+   GitHub (6 months in gh 2.108); if an agent may have read gh's credentials,
+   revoke the GitHub CLI grant at GitHub too.
+6. **Direct env-file fallback (without the token forwarder).** Under **Machines**,
+   add the machine: its name, the credentials it may use, a lifetime (starts at
+   the maximum, 30 days by default, `SCRO_PROXY_MAX_TOKEN_TTL`; renewing keeps
+   the secret, so a shorter one replaces nothing), where it may connect from
+   (the address of its first use, or source CIDRs you name), and the host of
+   the proxy URL ("Proxy host" on the page). One tap. The page shows the token
+   once, inside the setup line, and keeps no copy. On the machine, clear gh's
+   own login (`env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN gh auth logout --no-revoke`),
+   then run `scro setup env --connect` (add `--every-shell` for **Every shell**)
+   and paste the setup line at the hidden prompt. It reads the proxy CA
    from the proxy listener and keeps it only when its SHA-256 is the one in
    the line; the setup command under it does the same without the CLI, the
    CA in it. It writes the proxy CA to `~/.config/scro/ca.pem`, a copy
@@ -228,12 +235,12 @@ Deeper: [`ARCHITECTURE.md`](ARCHITECTURE.md), "Request path" and "Refusals".
   that opens its Renew. A token made for 3 days or more starts with one a
   day before; pick others when you add the machine, or with **Edit alerts** under its pencil
   (one tap).
-- **New token like this** under a machine's pencil opens the form filled from
-  that token, its lifetime at the maximum unless you last used another for
-  the same credentials. At the end of the form, pick what happens to the old
-  token: **Revoke it with the same tap** makes the new token and revokes the old
-  one at once, **Keep it** leaves both working until you revoke the old one
-  from its row.
+- **New token like this** under a machine's pencil: on a key-bound forwarded
+  machine, shows the exact `sudo scro setup forwarder --enroll --user NAME --vault … --replace TOKEN_ID`
+  re-enrollment command so replacement keeps hardware/forwarder key binding
+  (with an explicit fallback to mint a direct bearer token). On a direct token,
+  opens the form filled from that token, with **Revoke it with the same tap**
+  (`token.replace`) or **Keep it** (`token.mint`).
 - **A new key** made on your computer: `scro key add <preset> --label
   <label> --for <machine name>` reads it at a hidden prompt, seals it for the
   vault and sends it through the proxy listener; your phone gets a notice,

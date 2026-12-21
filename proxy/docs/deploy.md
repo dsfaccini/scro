@@ -173,11 +173,12 @@ body.
   proxy CA changed**): run **Copy the CA command** on direct machines, or
   **Copy the forwarder CA command**
   (`sudo scro setup forwarder --user NAME --refresh-ca <sha256>`, with
-  `--agent ID` if `NAME` has several) as root on forwarded ones (reloads
-  without a restart). Restart long-running clients (`gh-gateway`, MCP servers,
-  Pax); new `gh`, `git` and `scro` calls via `scro run` (or after reloading the
-  env file) use the new CA, and the loopback gateway watches `ca.pem` and exits
-  to reload.
+  `--agent ID` if `NAME` has several) as root on forwarded ones (keeps the
+  machine token, enrolled machine key, active local sessions, forwarder secret
+  and env file; reloads without a restart). Restart long-running clients
+  (`gh-gateway`, MCP servers, Pax); new `gh`, `git` and `scro` calls via
+  `scro run` (or after reloading the env file) use the new CA, and the loopback
+  gateway watches `ca.pem` and exits to reload.
 - Back up `/data` without `ca.key` and `ca.pem`, the proxy CA. The
   credentials in `/data` are ciphertext, and the vault key is never on disk,
   but `ca.key` is not encrypted: whoever holds it and sits on a
@@ -220,15 +221,18 @@ locks it (D5, D124, C55). The design behind this section is
 
 ### Bind each server's token
 
-- Add one machine per OS user or container that runs agents. By default its token binds to the
-  address of its first use, the server's address as the proxy listener sees
-  it, e.g. `198.51.100.20/32` (C159); or name that address under "These
-  source CIDRs". A copy of the token used from any other address gets `407`.
-  A server keeps its address, so this costs nothing later.
+- Add one machine per OS user or container that runs agents. With the token
+  forwarder (`sudo scro setup forwarder --enroll`), the token binds to the
+  machine's P-256 key (`secure_enclave`, `tpm2`, or OS-isolated `forwarder`),
+  so agents never read the token or key and a copy fails from any other host
+  (C-hardware-machine-identity). Without the forwarder, a direct bearer token
+  binds by default to the address of its first use, e.g. `198.51.100.20/32`
+  (C159), or to source CIDRs you name.
 - Run each agent as its own OS user or container, with its own token in its
-  own `HTTPS_PROXY`. Processes of one OS user can read each other's token, so
-  agents under one user share one identity (`gate/docs/design/scro.md` §7).
-- Neither stops an attacker on the server itself (D126).
+  own `HTTPS_PROXY`, or split sessions under one forwarded user with
+  `scro session` / `scro run --session`. Processes of one OS user can read
+  each other's env file, so agents sharing one env file share that identity
+  (`gate/docs/design/scro.md` §7).
 
 ### Watch the vault from outside
 

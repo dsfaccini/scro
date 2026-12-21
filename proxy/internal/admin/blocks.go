@@ -38,7 +38,7 @@ func checkBlockIDs(agentID, instanceID string) error {
 	if agentID == "" || len(agentID) > maxBlockIDLen {
 		return errors.New("agent_id is not a machine name")
 	}
-	if instanceID != "" && (len(instanceID) > maxBlockIDLen || !strings.HasPrefix(instanceID, store.InstanceIDPrefix)) {
+	if instanceID != "" && (len(instanceID) > maxBlockIDLen || !store.IsBlockableInstanceID(instanceID)) {
 		return errors.New("instance_id is not an instance id")
 	}
 	return nil
@@ -140,9 +140,18 @@ func (h *Handler) startBlock(w http.ResponseWriter, r *http.Request) (blocks.Blo
 }
 
 // blockable reports whether a stored token or a cloud job has agentID, and,
-// for a run, whether the cloud job is the run's.
+// for a session/group/run, whether it belongs to that token or cloud job.
 func blockable(st store.State, agentID, instanceID string) bool {
-	if instanceID == "" && slices.ContainsFunc(st.Tokens, func(t store.Token) bool { return t.CanonicalAgentID() == agentID }) {
+	if slices.ContainsFunc(st.Tokens, func(t store.Token) bool {
+		if t.CanonicalAgentID() != agentID {
+			return false
+		}
+		if instanceID == "" {
+			return true
+		}
+		suffix, ok := strings.CutPrefix(instanceID, store.ForwarderInstancePrefix+t.ID+":")
+		return ok && store.ValidForwarderBlockSuffix(suffix)
+	}) {
 		return true
 	}
 	return slices.ContainsFunc(st.JWTTrusts, func(t store.JWTTrust) bool {

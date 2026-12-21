@@ -8,6 +8,7 @@
  */
 import {
   canonicalJson,
+  type GrantAudience,
   type GrantCap,
   type GrantChoice,
   type GrantLimit,
@@ -28,6 +29,7 @@ export const grantOfferWith = <W extends string, S extends { readonly limit: Gra
   readonly action: string
   readonly cap: GrantCap
   readonly widths: ReadonlyArray<W>
+  readonly group?: { readonly id: string; readonly label: string } | undefined
   readonly scopeAt: (width: W, limit: GrantLimit) => S | undefined
   readonly present: (width: W, scope: S) => GrantPresentation
 }): GrantOffer | null => {
@@ -42,13 +44,16 @@ export const grantOfferWith = <W extends string, S extends { readonly limit: Gra
     const shown = input.present(width, scope)
     return [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
   })
-  return choices.length === 0 ? null : { action: input.action, cap, choices, chosen: null }
+  return choices.length === 0
+    ? null
+    : { action: input.action, cap, choices, chosen: null, ...(input.group === undefined ? {} : { group: input.group }) }
 }
 
-/** A grant option the person picked on the approval page (approval-options §6.9): a choice of the offer and its minutes. */
+/** A grant option the person picked on the approval page (approval-options §6.9): a choice of the offer, its minutes, and optional audience. */
 export interface ChosenGrant {
   readonly width: string
   readonly minutes: number
+  readonly audience?: GrantAudience | undefined
 }
 
 /**
@@ -58,8 +63,19 @@ export interface ChosenGrant {
  */
 export const withChosen = (offer: GrantOffer | null, chosen: ChosenGrant | null): GrantOffer | null => {
   if (offer === null || chosen === null) return offer
-  const fits = offer.choices.some((c) => c.width === chosen.width) && chosen.minutes <= offer.cap.minutes
-  return fits ? { ...offer, chosen: { width: chosen.width, minutes: chosen.minutes } } : offer
+  const audience: GrantAudience | undefined = chosen.audience ?? (offer.group !== undefined ? "group" : undefined)
+  const audienceOk = audience !== "group" || offer.group !== undefined
+  const fits = offer.choices.some((c) => c.width === chosen.width) && chosen.minutes <= offer.cap.minutes && audienceOk
+  return fits
+    ? {
+        ...offer,
+        chosen: {
+          width: chosen.width,
+          minutes: chosen.minutes,
+          ...(audience === undefined ? {} : { audience }),
+        },
+      }
+    : offer
 }
 
 /**

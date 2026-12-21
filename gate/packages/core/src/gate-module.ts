@@ -255,7 +255,7 @@ export interface GateModule<T extends GateTypes> {
     policy: T["policy"],
     decision: DecisionOf<T["classified"], T["targetKey"]>,
     grants: ReadonlyArray<T["grant"]>,
-    request: { readonly agentId: string; readonly now: number; readonly bodyHmac?: string | undefined },
+    request: { readonly agentId: string; readonly instanceId?: string | undefined; readonly now: number; readonly bodyHmac?: string | undefined },
   ) => ReadonlyArray<GrantUse> | undefined
 
   /** The facts and agent text an approval shows, looked up for the decision's actions. */

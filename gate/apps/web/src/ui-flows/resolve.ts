@@ -8,7 +8,7 @@ import { noReads, type Reads, type Transition, uiFlow, watchSince } from "./flow
 // lift does (`lift.ts`, docs/design/ui-states.md R3).
 
 /** An item the vault page resolves. */
-export type ResolveTarget = Extract<WaitingItem, { readonly kind: "offer" | "request" | "passkey_offer" | "token" | "locked" | "window" }>
+export type ResolveTarget = Extract<WaitingItem, { readonly kind: "offer" | "request" | "passkey_offer" | "machine_offer" | "token" | "locked" | "window" }>
 
 export type ResolvePage =
   /** Nothing handed off; `error` is a hand-off that failed. */
@@ -66,6 +66,8 @@ export const resolveFragment = (target: ResolveTarget): string => {
       return `request=${target.requestId}`
     case "passkey_offer":
       return "passkeys"
+    case "machine_offer":
+      return `machine-offer=${target.offerId}`
     case "token":
       return `renew=${target.tokenId}`
     case "locked":

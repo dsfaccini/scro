@@ -73,6 +73,7 @@ export const getNow = (request: Request) =>
               id: grant.id,
               gate: gate.module.id,
               agentId: grant.scope.agentId.toLowerCase(),
+              ...(grant.scope.groupId === undefined ? {} : { groupId: grant.scope.groupId }),
               reach: gate.pages.grantReach(grant.scope),
               until: grantExpiresAt(grant),
               approvalId,

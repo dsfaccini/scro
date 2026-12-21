@@ -21,32 +21,27 @@ on:
   pull_request:
     paths: &paths
       - .github/workflows/seam-e2e.yml
-      - gate/packages/core/src/authorize-request.ts
+      - gate/packages/core/src/**
       - gate/apps/web/src/server.ts
       - gate/apps/web/src/routes/v1/authorize.ts
       - gate/apps/web/src/server/authorize/authorize.ts
       - gate/apps/web/src/server/authorize/flow.ts
       - gate/apps/web/src/server/gates.ts
-      - gate/apps/web/src/server/github/gate.ts
-      - gate/apps/web/src/server/github/answers.ts
-      - gate/apps/web/src/server/github/read-through/broker-fetch.ts
+      - gate/apps/web/src/server/approvals/**
+      - gate/apps/web/src/server/notify/**
+      - gate/apps/web/src/server/db/migrations/**
+      - gate/apps/web/src/server/github/**
       - gate/apps/web/src/server/aws/**
-      - gate/packages/core/src/aws/**
       - gate/apps/web/src/server/gcp/**
-      - gate/packages/core/src/gcp/**
       - gate/apps/web/src/server/cloudflare/**
-      - gate/packages/core/src/cloudflare/**
       - gate/apps/web/src/server/railway/**
-      - gate/packages/core/src/railway/**
       - gate/packages/core/vendor/railway/**
       - gate/apps/web/src/server/fly/**
-      - gate/packages/core/src/fly/**
       - gate/packages/core/vendor/fly/**
+      - gate/apps/web/src/server/hetzner/**
       - gate/deploy/proxy-gate.env.example
       - gate/apps/web/src/routes/v1/agent/$.ts
-      - gate/apps/web/src/server/agent/api.ts
-      - gate/apps/web/src/server/agent/approvals.ts
-      - gate/apps/web/src/server/agent/signature.ts
+      - gate/apps/web/src/server/agent/**
       - gate/apps/web/src/routes/v1/vault/$name.ts
       - gate/apps/web/src/server/vault/**
       - gate/apps/web/src/server/assertion.ts
@@ -58,9 +53,7 @@ on:
       - gate/apps/web/src/server/proxy-credentials.ts
       - gate/apps/web/src/server/proxy-token-expiries.ts
       - gate/apps/web/src/server/proxy-request-records.ts
-      - gate/apps/web/src/server/approvals/restart-check.ts
       - gate/apps/web/src/server/runtime.ts
-      - gate/apps/web/src/server/github/read-through/fallback.ts
       - gate/apps/web/src/server/signin.ts
       - gate/deploy/run-local.sh
       - gate/e2e/**
@@ -69,7 +62,9 @@ on:
       - gate/.node-version
       - proxy/docs/testdata/request_hash.json
       - proxy/docs/testdata/r21-known-device-v1.json
+      - proxy/internal/blocks/**
       - proxy/internal/devices/**
+      - proxy/internal/store/**
       - proxy/cmd/scro-ingress-fence/**
       - proxy/internal/gate/gate.go
       - proxy/internal/gate/deny.go
@@ -79,6 +74,11 @@ on:
       - proxy/internal/gate/railwaydeny.go
       - proxy/internal/gate/flydeny.go
       - proxy/internal/gate/relay.go
+      - proxy/internal/admin/actions.go
+      - proxy/internal/admin/admin.go
+      - proxy/internal/admin/blocks.go
+      - proxy/internal/admin/machine_offers.go
+      - proxy/internal/admin/mutate.go
       - proxy/internal/admin/relay.go
       - proxy/internal/admin/devices.go
       - proxy/internal/admin/health.go
@@ -87,11 +87,14 @@ on:
       - proxy/internal/admin/offers.go
       - proxy/internal/admin/offer_status.go
       - proxy/internal/admin/verifyassertion.go
+      - proxy/internal/proxy/enroll.go
+      - proxy/internal/proxy/keyproof.go
       - proxy/internal/webauthn/offer.go
       - proxy/internal/testing/brokeradmin/brokeradmin.go
       - proxy/internal/requests/requests.go
       - proxy/internal/fetch/fetch.go
       - proxy/internal/fetch/devices.go
+      - proxy/internal/fetch/notices.go
       - proxy/internal/fetch/security_events.go
       - proxy/internal/fetch/passkeys.go
       - proxy/internal/fetch/reviewdemo_off.go
@@ -105,7 +108,6 @@ on:
       - proxy/internal/config/config.go
       - proxy/internal/server/testclock_on.go
       - proxy/internal/server/testupstream_on.go
-      - proxy/internal/store/offer_status.go
       - proxy/internal/sigv4/**
       - proxy/internal/gcp/**
       - proxy/internal/cloudflare/**
@@ -142,6 +144,7 @@ on:
       - gate/apps/cli/src/client.ts
       - gate/apps/cli/src/operations.ts
       - gate/apps/cli/src/cli.ts
+      - gate/apps/cli/src/forwarder/**
       - proxy/internal/server/server.go
       - proxy/internal/vault/vault.go
       - gate/apps/cli/src/intake/**

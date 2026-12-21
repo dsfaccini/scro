@@ -12,6 +12,7 @@
  */
 import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
+import { grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { unshownContext, unshownItem } from "../unshown"
 import {
@@ -282,7 +283,8 @@ export const awsGrantOffer = (policy: AwsPolicy, intent: AwsIntent): GrantOffer 
     return [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
   })
   // The AWS gate offers no approval options yet (approval-options §7): the person picks on the vault page.
-  return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null }
+  const group = grantOfferGroup(intent.instanceId)
+  return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null, ...(group === undefined ? {} : { group }) }
 }
 
 /** Why the policy offers no grant for the intent's one `ask` action; `undefined` when it does, or no single action asks. */

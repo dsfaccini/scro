@@ -18,7 +18,7 @@
  * the bindings scro could not read.
  */
 import { Result, Schema } from "effect"
-import { coveringGrantsWith, fitsCap, GrantError, GrantLimit, grantSchema, grantStatus, type GrantUse } from "../grant"
+import { coveringGrantsWith, fitsCap, GrantError, grantGroupContains, grantGroupMatches, GrantLimit, grantSchema, grantStatus, type GrantUse, groupOf } from "../grant"
 import { canonicalJson } from "../intent"
 import type { CloudflareCallAction } from "./lookup"
 import { CloudflareActionNameSchema, type CloudflareDecision, cloudflareGrantCapFor, type CloudflarePolicy } from "./policy"
@@ -46,6 +46,7 @@ export type CloudflareTargets = typeof CloudflareTargetsSchema.Type
 
 export const CloudflareGrantScope = Schema.Struct({
   agentId: Schema.NonEmptyString,
+  groupId: Schema.optionalKey(Schema.NonEmptyString),
   action: CloudflareActionNameSchema,
   width: CloudflareGrantWidth,
   /** The operation id, for `exact`. */
@@ -95,14 +96,16 @@ const targetsAt = (action: CloudflareCallAction, width: CloudflareGrantWidth): C
 /** The scope the approval page offers at `width`, with no policy check; `undefined` when the action gets no grant there. */
 export const cloudflareGrantScopeOf = (options: {
   readonly agentId: string
+  readonly groupId?: string | undefined
   readonly action: CloudflareCallAction
   readonly width: CloudflareGrantWidth
   readonly limit: GrantLimit
 }): CloudflareGrantScope | undefined => {
-  const { agentId, action, width, limit } = options
+  const { agentId, groupId, action, width, limit } = options
   if (!cloudflareGrantWidthsFor(action).includes(width)) return undefined
   return {
     agentId,
+    ...(groupId === undefined ? {} : { groupId }),
     action: action.action,
     width,
     ...(width === "exact" ? { operationId: action.operationId } : {}),
@@ -114,7 +117,7 @@ export const cloudflareGrantScopeOf = (options: {
 /** A grant scope for an approved action at `width`, checked against the policy: a cap, a limit under it, and an action that gets a grant there. */
 export const cloudflareGrantScopeFor = (
   policy: Pick<CloudflarePolicy, "grantCaps">,
-  options: { readonly agentId: string; readonly action: CloudflareCallAction; readonly width: CloudflareGrantWidth; readonly limit: GrantLimit },
+  options: { readonly agentId: string; readonly groupId?: string | undefined; readonly action: CloudflareCallAction; readonly width: CloudflareGrantWidth; readonly limit: GrantLimit },
 ): Result.Result<CloudflareGrantScope, GrantError> => {
   const { action, limit } = options
   const cap = cloudflareGrantCapFor(policy, action.action)
@@ -133,15 +136,19 @@ export const cloudflareGrantScopeFor = (
 /** The grant the person signed: a scope whose canonical text equals what `cloudflareGrantScopeFor` builds for its width and limit. */
 export const checkedCloudflareGrant = (
   policy: Pick<CloudflarePolicy, "grantCaps">,
-  options: { readonly agentId: string; readonly action: CloudflareCallAction },
+  options: { readonly agentId: string; readonly instanceId?: string | undefined; readonly action: CloudflareCallAction },
   scope: CloudflareGrantScope,
   signedText: string,
-): Result.Result<CloudflareGrantScope, GrantError> =>
-  Result.flatMap(cloudflareGrantScopeFor(policy, { ...options, width: scope.width, limit: scope.limit }), (expected) =>
+): Result.Result<CloudflareGrantScope, GrantError> => {
+  if (scope.groupId !== undefined && scope.groupId !== groupOf(options.instanceId)) {
+    return Result.fail(new GrantError({ reason: "scope-mismatch", message: "the grant names another session or group" }))
+  }
+  return Result.flatMap(cloudflareGrantScopeFor(policy, { ...options, groupId: scope.groupId, width: scope.width, limit: scope.limit }), (expected) =>
     Result.getOrUndefined(canonicalJson(expected)) === signedText
       ? Result.succeed(expected)
       : Result.fail(new GrantError({ reason: "scope-mismatch", message: "the grant is not one the policy in force offers for this approval" })),
   )
+}
 
 const sameTargets = (a: CloudflareTargets, b: CloudflareTargets): boolean => cloudflareSignedKeys.every((k) => a[k] === b[k])
 
@@ -149,7 +156,7 @@ const sameTargets = (a: CloudflareTargets, b: CloudflareTargets): boolean => clo
 export const cloudflareGrantCovers = (
   policy: Pick<CloudflarePolicy, "grantCaps">,
   grant: CloudflareGrant,
-  request: { readonly agentId: string; readonly action: CloudflareCallAction; readonly now: number },
+  request: { readonly agentId: string; readonly instanceId?: string | undefined; readonly action: CloudflareCallAction; readonly now: number },
 ): boolean => {
   const { scope } = grant
   const { action } = request
@@ -157,6 +164,7 @@ export const cloudflareGrantCovers = (
     grantStatus(grant, request.now) === "active" &&
     fitsCap(scope.limit, cloudflareGrantCapFor(policy, scope.action)) &&
     scope.agentId.toLowerCase() === request.agentId.toLowerCase() &&
+    grantGroupMatches(scope.groupId, request.instanceId) &&
     scope.action === action.action &&
     cloudflareGrantWidthsFor(action).includes(scope.width) &&
     (scope.width === "anyOperation" || scope.operationId === action.operationId) &&
@@ -168,13 +176,14 @@ export const coveringCloudflareGrants = (
   policy: Pick<CloudflarePolicy, "grantCaps">,
   decision: CloudflareDecision,
   grants: ReadonlyArray<CloudflareGrant>,
-  request: { readonly agentId: string; readonly now: number },
+  request: { readonly agentId: string; readonly instanceId?: string | undefined; readonly now: number },
 ): ReadonlyArray<GrantUse> | undefined =>
   coveringGrantsWith((grant: CloudflareGrant, action: CloudflareCallAction) => cloudflareGrantCovers(policy, grant, { ...request, action }), decision, grants)
 
 /** Whether `outer` covers every request `inner` covers, for the same agent: the same action, and `anyOperation` over the same targets it keeps. */
 export const cloudflareGrantContains = (outer: CloudflareGrantScope, inner: CloudflareGrantScope): boolean =>
   outer.agentId.toLowerCase() === inner.agentId.toLowerCase() &&
+  grantGroupContains(outer.groupId, inner.groupId) &&
   outer.action === inner.action &&
   (outer.width === "anyOperation"
     ? anyOperationKeys.every((k) => outer.targets[k] === inner.targets[k])

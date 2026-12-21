@@ -5,7 +5,7 @@
 import { createServer as createHttpServer, request as httpRequest } from "node:http"
 import { createServer as createTcpServer, Socket } from "node:net"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { tmpdir, userInfo } from "node:os"
 import { join } from "node:path"
 import { createServer as createTlsServer, TLSSocket } from "node:tls"
 import { assert, describe, it } from "@effect/vitest"
@@ -598,7 +598,7 @@ describe("loopback gateway server", () => {
         token: capToken,
         ca_pem: ca.pem,
         secret_sha256: hashForwarderSecret(fwSecret),
-        user: "agent",
+        user: userInfo().username,
       }),
       { mode: 0o600 },
     )

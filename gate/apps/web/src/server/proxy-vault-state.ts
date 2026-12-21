@@ -84,6 +84,7 @@ const witness = {
   build: Schema.optionalKey(Schema.String),
   started_at: Schema.optionalKey(UtcSeconds),
   blocks: Schema.optionalKey(Schema.Array(VaultBlock)),
+  recent_blocks: Schema.optionalKey(Schema.Array(VaultBlock)),
   blocks_rev: Schema.optionalKey(Uint64Decimal),
   enforcement_mode: Schema.optionalKey(Schema.Literals(["uninitialized", "staged", "enforced", "reset_pending", "fenced"])),
   enforcement_generation: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^(0|[1-9][0-9]*)$/))),

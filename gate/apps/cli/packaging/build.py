@@ -24,6 +24,7 @@ import base64
 import gzip
 import hashlib
 import json
+import os
 import re
 import shutil
 import string
@@ -134,7 +135,7 @@ def wheel_filename(version: str, tags: list[str]) -> str:
     return f"{WHEEL_DISTRIBUTION}-{version}-py3-none-{'.'.join(tags)}.whl"
 
 
-def wheel(out: Path, version: str, tags: list[str], binary: Path, notices: Path, repo: str) -> None:
+def wheel(out: Path, version: str, tags: list[str], binary: Path, notices: Path, repo: str, extra_scripts: dict[str, Path] | None = None) -> None:
     distribution = WHEEL_DISTRIBUTION
     dist_info = f"{distribution}-{version}.dist-info"
     metadata = (
@@ -160,6 +161,8 @@ def wheel(out: Path, version: str, tags: list[str], binary: Path, notices: Path,
     # Installers put .data/scripts/ files in the environment's bin directory.
     scripts = f"{distribution}-{version}.data/scripts"
     entries = [(f"{scripts}/{COMMAND}", binary.read_bytes(), 0o755)]
+    for extra_name, extra_path in sorted((extra_scripts or {}).items()):
+        entries.append((f"{scripts}/{extra_name}", extra_path.read_bytes(), 0o755))
     if PYPI != COMMAND:
         # Runs the binary beside it: a second copy would double the wheel.
         alias = f'#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/{COMMAND}" "$@"\n'
@@ -204,7 +207,10 @@ def build_github_assets(out: Path, version: str) -> None:
             gzip.GzipFile(filename="", fileobj=asset, mode="wb", compresslevel=6) as compressed,
             tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as archive,
         ):
-            for name in GITHUB_ARCHIVE_MEMBERS:
+            members = list(GITHUB_ARCHIVE_MEMBERS)
+            if platform.startswith("darwin-") and "package/libscro_se.dylib" in npm.getnames():
+                members.append("libscro_se.dylib")
+            for name in members:
                 original = npm.getmember(f"package/{name}")
                 if original.type != tarfile.REGTYPE:
                     raise ValueError("Invalid member in npm platform package")
@@ -259,8 +265,16 @@ def main(out: Path, ref_type: str) -> None:
         if system == "linux":
             manifest["libc"] = ["glibc"]
         files = {COMMAND: binary, "LICENSE": LICENSE, "NOTICE": NOTICE, "THIRD_PARTY_NOTICES": notices}
+        extra_scripts: dict[str, Path] = {}
+        se_libs_dir = os.environ.get("SCRO_SE_LIBS_DIR", "").strip()
+        if se_libs_dir and system == "darwin":
+            se_lib = Path(se_libs_dir) / platform / "libscro_se.dylib"
+            if not se_lib.is_file():
+                sys.exit(f"build.py: SCRO_SE_LIBS_DIR is set, but {se_lib} is missing")
+            files["libscro_se.dylib"] = se_lib
+            extra_scripts["libscro_se.dylib"] = se_lib
         npm_pack(out, platform, manifest, files)
-        wheel(out / "pypi", version, tags, binary, notices, repo)
+        wheel(out / "pypi", version, tags, binary, notices, repo, extra_scripts)
     manifest = {
         "name": NPM,
         **common,

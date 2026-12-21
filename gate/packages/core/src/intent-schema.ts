@@ -134,6 +134,7 @@ export const intentSchemas = <IA extends Schema.Top, Cred extends Schema.Top>(ac
   const IntentV3 = Schema.Struct({
     version: Schema.Literal(intentVersion),
     ...fields,
+    instanceId: Schema.optionalKey(Schema.NonEmptyString),
     request: Schema.Union([IntentRequestV3, IntentRequestV3BodySha256]),
     credential,
   })
@@ -176,6 +177,7 @@ export interface IntentActionInput<A extends string, T> {
 export interface IntentV3Of<A extends string, T, Cred> {
   readonly version: typeof intentVersion
   readonly agentId: string
+  readonly instanceId?: string
   readonly credential: Cred
   readonly request: IntentRequestV3
   readonly actions: ReadonlyArray<{
@@ -190,6 +192,7 @@ export interface IntentV3Of<A extends string, T, Cred> {
 
 export const buildIntentWith = <A extends string, T, C extends IntentActionInput<A, T>, K, Cred>(input: {
   readonly agentId: string
+  readonly instanceId?: string | undefined
   readonly request: IntentRequestV3
   readonly decision: DecisionOf<C, K>
   readonly facts: ReadonlyArray<IntentFact>
@@ -198,6 +201,7 @@ export const buildIntentWith = <A extends string, T, C extends IntentActionInput
 }): IntentV3Of<A, T, Cred> => ({
   version: intentVersion,
   agentId: input.agentId,
+  ...(input.instanceId === undefined ? {} : { instanceId: input.instanceId }),
   credential: input.credential,
   request: { ...input.request, method: input.request.method.toUpperCase() },
   actions: input.decision.actions.map(({ action, mode }) => ({

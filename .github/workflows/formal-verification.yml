@@ -11,11 +11,32 @@ on:
       - gate/**/package.json
       - gate/bunfig.toml
       - gate/packages/**
+      - gate/apps/cli/src/forwarder/**
       - gate/apps/web/src/server/approvals/**
       - gate/apps/web/src/server/authorize/**
+      - gate/apps/web/src/server/vault/**
+      - gate/apps/web/src/server/notify/**
+      - gate/apps/web/src/server/agent/**
+      - gate/apps/web/src/server/github/**
+      - gate/apps/web/src/server/aws/**
+      - gate/apps/web/src/server/gcp/**
+      - gate/apps/web/src/server/cloudflare/**
+      - gate/apps/web/src/server/railway/**
+      - gate/apps/web/src/server/fly/**
+      - gate/apps/web/src/server/hetzner/**
+      - gate/apps/web/src/server/db/migrations/**
       - gate/apps/web/src/server/ceremonies.ts
       - gate/apps/web/src/server/proxy-request-records.ts
       - gate/e2e/**
+      - proxy/internal/blocks/**
+      - proxy/internal/admin/actions.go
+      - proxy/internal/admin/admin.go
+      - proxy/internal/admin/blocks.go
+      - proxy/internal/admin/mutate.go
+      - proxy/internal/admin/machine_offers.go
+      - proxy/internal/admin/requests.go
+      - proxy/internal/fetch/notices.go
+      - proxy/internal/fetch/vaultstate.go
       - proxy/internal/gate/**
       - proxy/internal/proxy/**
       - proxy/internal/store/**
@@ -77,9 +98,11 @@ jobs:
               echo 'proposed=true' >> "$GITHUB_OUTPUT"
             fi
             for replay in \
+              gate/apps/web/src/server/approvals/group-grants.test.ts \
               gate/apps/web/src/server/approvals/restart-check.test.ts \
               gate/apps/web/src/server/authorize/ask-refusal.test.ts \
               gate/apps/web/src/server/authorize/authorize.test.ts \
+              proxy/internal/proxy/keyproof_test.go \
               proxy/internal/proxy/proxy_test.go \
               proxy/internal/proxy/recheck_test.go
             do

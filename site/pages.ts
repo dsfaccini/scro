@@ -144,7 +144,7 @@ export const groups: Group[] = [
 				slug: 'connect/agent-machine',
 				label: 'Checklist',
 				description:
-					'Checklist to connect a machine: install the CLI and skill, add it on the vault page, log gh out, apply the setup line, set timeouts, and retire old tokens.',
+					'Checklist to connect a machine: install the CLI and skill, enroll with the token forwarder, log gh out, set timeouts, and retire old tokens.',
 				omitFromSmall: ['Managed CLI shims', 'E2B', 'Apps that ignore HTTPS_PROXY'],
 			},
 			{

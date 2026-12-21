@@ -103,6 +103,8 @@ type Config struct {
 	Notices Notices
 	// PasskeyOffers adds the passkey offer to GET /v1/notices; nil adds none.
 	PasskeyOffers PasskeyOffers
+	// MachineOffers adds waiting machine enrollment offers to GET /v1/notices; nil adds none.
+	MachineOffers MachineOffers
 	Vault         Vault
 	// Passkeys serves GET /v1/passkeys.
 	Passkeys Passkeys

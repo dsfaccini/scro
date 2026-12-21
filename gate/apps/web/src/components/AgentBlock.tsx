@@ -1,4 +1,4 @@
-import { revealInvisible } from "@scro/core"
+import { formatInstanceScope, revealInvisible } from "@scro/core"
 import { machineFragment, vaultHref } from "../lib/client"
 import { formatTime } from "../lib/time"
 import { Banner, Button } from "./ui"
@@ -80,13 +80,15 @@ export function InstanceBlockNotice({
   readonly busy: boolean
   readonly onLift: () => void
 }) {
+  const scope = formatInstanceScope(instanceId)
+  const label = scope.kind.charAt(0).toUpperCase() + scope.kind.slice(1)
   return (
     <Banner
       tone="warning"
       icon="lock"
       title={
         <>
-          Run <code>{revealInvisible(instanceId)}</code> is blocked until {formatTime(until)}.
+          {label} <code>{revealInvisible(scope.short)}</code> is blocked until {formatTime(until)}.
         </>
       }
     >

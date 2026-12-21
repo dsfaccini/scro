@@ -8,6 +8,7 @@ package proxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -162,6 +163,9 @@ type Config struct {
 	Keys Keys
 	// JWTExchanger serves POST /v1/oidc/exchange and ephemeral token lookups.
 	JWTExchanger JWTExchanger
+	// EnrollHandler serves unauthenticated machine-offer enrollment routes over
+	// the agent host (:8080) for machines without vault listener (:443) access.
+	EnrollHandler EnrollHandler
 	// Agents lists the stored tokens' agent ids, sorted and unique, for
 	// GET /v1/agents; nil returns none.
 	Agents func() []string
@@ -198,6 +202,9 @@ type Proxy struct {
 	bodies *bodyBudget
 	// exchangeLimits bounds unauthenticated POST /v1/oidc/exchange calls per IP.
 	exchangeLimits *exchangeRateLimiter
+	// sessions tracks recently active forwarder sessions per agent for the vault
+	// page's Block modal.
+	sessions *sessionTracker
 
 	// retries serves connections kept open after a 407 (D128).
 	retries *retryListener
@@ -341,6 +348,7 @@ func New(cfg Config) (*Proxy, error) {
 		retries:        &retryListener{conns: make(chan net.Conn), done: make(chan struct{})},
 		bodies:         newBodyBudget(cfg.BodyBudgetBytes),
 		exchangeLimits: newExchangeRateLimiter(cfg.Now),
+		sessions:       newSessionTracker(),
 		socketTick:     socketRecheck,
 		bodyIdle:       bodyIdle,
 		streamRecheck:  streamRecheck,
@@ -382,14 +390,22 @@ func New(cfg Config) (*Proxy, error) {
 	}
 	p.agentHTTP.CheckRedirect = noRedirect
 	p.agentHTTP.Timeout = cfg.GateTimeout
+	var protos http.Protocols
+	protos.SetHTTP1(true)
+	protos.SetHTTP2(true)
 	p.srv = &http.Server{
 		Handler:           http.HandlerFunc(p.handleConnect),
+		Protocols:         &protos,
 		ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		ErrorLog:          slog.NewLogLogger(cfg.Logger.Handler(), slog.LevelDebug),
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
-			if _, ok := c.(*retryConn); ok {
-				return context.WithValue(ctx, retryKey{}, true)
+			if rc, ok := c.(*retryConn); ok {
+				ctx = context.WithValue(ctx, retryKey{}, true)
+				if rc.tlsState != nil {
+					ctx = context.WithValue(ctx, tlsStateKey{}, rc.tlsState)
+				}
+				return ctx
 			}
 			return ctx
 		},
@@ -397,10 +413,17 @@ func New(cfg Config) (*Proxy, error) {
 	return p, nil
 }
 
+// ActiveSessions returns recently seen forwarder sessions for agentID.
+func (p *Proxy) ActiveSessions(agentID string) []ActiveSession {
+	return p.sessions.List(strings.ToLower(agentID), p.cfg.Now())
+}
+
 // Serve accepts CONNECT requests on l until Close. With
 // Config.RequireProxyProtocolV2 it enforces trusted router peers and
 // mandatory PROXY protocol v2 headers before TLS or HTTP handling. With
-// Config.TLS the listener speaks TLS with a proxy CA leaf.
+// Config.TLS the listener speaks TLS with a proxy CA leaf, preferring HTTP/1.1
+// for standard HTTPS_PROXY clients (such as Go net/http) while accepting
+// HTTP/2 CONNECT when a client offers h2 alone.
 func (p *Proxy) Serve(l net.Listener) error {
 	if p.cfg.RequireProxyProtocolV2 {
 		ppL, err := newProxyProtoListener(l, p.cfg.TrustedRouters, proxyV2ReadTimeout, p.log)
@@ -413,7 +436,7 @@ func (p *Proxy) Serve(l net.Listener) error {
 		l = tls.NewListener(l, &tls.Config{
 			GetCertificate: p.cfg.CA.GetCertificate,
 			MinVersion:     tls.VersionTLS12,
-			NextProtos:     []string{"http/1.1"},
+			NextProtos:     []string{"http/1.1", "h2"},
 		})
 	}
 	go p.srv.Serve(p.retries)
@@ -552,6 +575,7 @@ const (
 	routeCredentialed
 	routeAgent
 	routeExchange
+	routeEnroll
 )
 
 func (r route) String() string {
@@ -562,19 +586,27 @@ func (r route) String() string {
 		return "agent"
 	case routeExchange:
 		return "exchange"
+	case routeEnroll:
+		return "enroll"
 	}
 	return "tunnel"
 }
 
 // caller is who opened a CONNECT.
 type caller struct {
-	tokenID     string
-	secret      []byte
-	addr        netip.Addr
-	agentID     string
-	instanceID  string
-	displayHint string
-	ephemeral   bool
+	tokenID           string
+	secret            []byte
+	addr              netip.Addr
+	agentID           string
+	instanceID        string
+	ancestorInstances []string
+	displayHint       string
+	ephemeral         bool
+	isSubsession      bool
+	keyProofVerified  bool
+	keyProofPubKey    []byte
+	allowedCredIDs    *[]string
+	sessionExpiresAt  time.Time
 }
 
 // session is one accepted CONNECT.
@@ -686,11 +718,72 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		p.serveTerminated(client, s)
 		return
 	}
+	if parseEnrollAuth(r.Header) {
+		if !addr.IsValid() || p.agentHost == "" || p.cfg.EnrollHandler == nil {
+			p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusProxyAuthRequired, "reason", "enroll_auth")
+			w.Header().Set("Proxy-Authenticate", proxyAuthenticate)
+			http.Error(w, "scro: machine enrollment over the proxy listener is unavailable", http.StatusProxyAuthRequired)
+			return
+		}
+		target := undotted(r.URL.Host)
+		canonHost, err := allowlist.CanonicalHost(target)
+		if err != nil || canonHost != p.agentHost {
+			p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusProxyAuthRequired, "reason", "enroll_host")
+			w.Header().Set("Proxy-Authenticate", proxyAuthenticate)
+			http.Error(w, "scro: enroll proxy credentials work only for the agent host", http.StatusProxyAuthRequired)
+			return
+		}
+		if !p.exchangeLimits.allow(addr) {
+			p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusTooManyRequests, "reason", "enroll_rate_limit")
+			http.Error(w, "scro: too many machine enrollment attempts; try again shortly", http.StatusTooManyRequests)
+			return
+		}
+		name, port, err := net.SplitHostPort(target)
+		if err != nil || name == "" {
+			http.Error(w, "scro: CONNECT target must be host:port", http.StatusBadRequest)
+			return
+		}
+		name = strings.ToLower(name)
+		urlHost := name
+		if port != "443" {
+			urlHost = net.JoinHostPort(name, port)
+		}
+		s := &session{
+			caller:  caller{addr: addr},
+			host:    canonHost,
+			name:    name,
+			urlHost: urlHost,
+			route:   routeEnroll,
+		}
+		rc := http.NewResponseController(w)
+		conn, brw, err := rc.Hijack()
+		if err != nil {
+			return
+		}
+		client := &bufferedConn{Conn: conn, r: brw.Reader}
+		if !p.track(conn, true) {
+			conn.Close()
+			return
+		}
+		defer p.untrack(conn, true)
+		conn.SetDeadline(time.Time{})
+		if _, err := conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
+			return
+		}
+		p.log.Info("connect", "host", s.host, "route", s.route.String(), "decision", "allow", "status", http.StatusOK)
+		p.serveTerminated(client, s)
+		return
+	}
 	// The peer address goes to the gate as agent_addr (D114); without
 	// one the connection is refused.
 	tok, tokenID, secret, sessionHint, refusal := store.Token{}, "", []byte(nil), "", tokenRefusal
+	var keyClaims KeyProofClaims
+	var keyVerified bool
 	if addr.IsValid() {
 		tok, tokenID, secret, sessionHint, refusal = p.authenticate(r.Header, addr)
+		if refusal == "" {
+			keyClaims, keyVerified, refusal = verifyConnectKeyProof(r, tok, r.URL.Host, p.cfg.Now())
+		}
 	}
 	if refusal != "" {
 		p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusProxyAuthRequired, "reason", refusalReason(refusal))
@@ -701,13 +794,43 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, refusal, http.StatusProxyAuthRequired)
 		return
 	}
-	s, err := p.newSession(r.URL.Host, tok)
+	effTok := effectiveToken(tok, keyClaims.AllowedCredentialIDs)
+	s, err := p.newSession(r.URL.Host, effTok)
 	if err != nil {
 		p.log.Info("connect", "host", r.URL.Host, "agent", tok.CanonicalAgentID(), "decision", "deny", "status", http.StatusBadRequest)
 		http.Error(w, "scro: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 	s.tokenID, s.secret, s.addr, s.agentID, s.displayHint = tokenID, secret, addr, tok.CanonicalAgentID(), sessionHint
+	s.keyProofVerified = keyVerified
+	if keyVerified {
+		s.keyProofPubKey = bytes.Clone(tok.PublicKey)
+		if keyClaims.AllowedCredentialIDs != nil {
+			cloned := slices.Clone(*keyClaims.AllowedCredentialIDs)
+			s.allowedCredIDs = &cloned
+		}
+		if keyClaims.ExpiresAt > 0 {
+			s.sessionExpiresAt = time.Unix(keyClaims.ExpiresAt, 0)
+		}
+		if keyClaims.InstanceSuffix != "" {
+			s.instanceID = store.ForwarderInstancePrefix + tok.ID + ":" + keyClaims.InstanceSuffix
+			s.isSubsession = true
+		} else if keyClaims.AllowedCredentialIDs != nil {
+			s.isSubsession = true
+		}
+		if len(keyClaims.AncestorSuffixes) > 0 {
+			s.ancestorInstances = make([]string, len(keyClaims.AncestorSuffixes))
+			for i, anc := range keyClaims.AncestorSuffixes {
+				s.ancestorInstances[i] = store.ForwarderInstancePrefix + tok.ID + ":" + anc
+			}
+		}
+		if keyClaims.DisplayHint != "" && s.displayHint == "" {
+			s.displayHint = keyClaims.DisplayHint
+		}
+		if s.instanceID != "" {
+			p.sessions.Record(s.agentID, s.instanceID, s.displayHint, p.cfg.Now())
+		}
+	}
 	if p.cfg.JWTExchanger != nil {
 		if et, ok := p.cfg.JWTExchanger.LookupEphemeral(tokenID); ok {
 			s.ephemeral = true
@@ -731,34 +854,55 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	rc := http.NewResponseController(w)
-	conn, brw, err := rc.Hijack()
-	if err != nil {
-		if upstream != nil {
-			upstream.Close()
-		}
-		return
-	}
-	client := &bufferedConn{Conn: conn, r: brw.Reader}
 	terminated := s.route != routeTunnel
-	if !p.track(conn, terminated) {
-		conn.Close()
-		if upstream != nil {
-			upstream.Close()
+	var client *bufferedConn
+	if r.ProtoMajor == 2 {
+		h2c := newH2StreamConn(w, r)
+		if !p.track(h2c, terminated) {
+			h2c.Close()
+			if upstream != nil {
+				upstream.Close()
+			}
+			return
 		}
-		return
-	}
-	defer p.untrack(conn, terminated)
-	conn.SetDeadline(time.Time{})
-	if _, err := conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
-		if upstream != nil {
-			upstream.Close()
+		defer p.untrack(h2c, terminated)
+		w.WriteHeader(http.StatusOK)
+		if err := h2c.rc.Flush(); err != nil {
+			if upstream != nil {
+				upstream.Close()
+			}
+			return
 		}
-		return
+		client = &bufferedConn{Conn: h2c, r: bufio.NewReader(h2c)}
+	} else {
+		rc := http.NewResponseController(w)
+		conn, brw, err := rc.Hijack()
+		if err != nil {
+			if upstream != nil {
+				upstream.Close()
+			}
+			return
+		}
+		if !p.track(conn, terminated) {
+			conn.Close()
+			if upstream != nil {
+				upstream.Close()
+			}
+			return
+		}
+		defer p.untrack(conn, terminated)
+		conn.SetDeadline(time.Time{})
+		if _, err := conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
+			if upstream != nil {
+				upstream.Close()
+			}
+			return
+		}
+		client = &bufferedConn{Conn: conn, r: brw.Reader}
 	}
 	p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "allow", "status", http.StatusOK)
 	if s.route == routeTunnel {
-		if client, s = p.pipe(client, upstream, s, tok); s == nil {
+		if client, s = p.pipe(client, upstream, s, effTok); s == nil {
 			return
 		}
 		p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "reason", "the TLS server name differs from the CONNECT host")
@@ -787,7 +931,7 @@ const (
 // such 407, whose body is refusal; it reports false when the 407 must close
 // the connection.
 func (p *Proxy) refuseKeepingOpen(w http.ResponseWriter, r *http.Request, refusal string) bool {
-	if r.Context().Value(retryKey{}) != nil || r.Close || !r.ProtoAtLeast(1, 1) ||
+	if r.ProtoMajor != 1 || r.Context().Value(retryKey{}) != nil || r.Close || !r.ProtoAtLeast(1, 1) ||
 		r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 		return false
 	}
@@ -805,15 +949,19 @@ func (p *Proxy) refuseKeepingOpen(w http.ResponseWriter, r *http.Request, refusa
 		conn.Close()
 		return true
 	}
-	p.retries.hand(&retryConn{bufferedConn{Conn: conn, r: brw.Reader}})
+	p.retries.hand(&retryConn{bufferedConn: bufferedConn{Conn: conn, r: brw.Reader}, tlsState: requestTLSState(r)})
 	return true
 }
 
 // retryKey marks the context of a connection served by retries.
 type retryKey struct{}
 
-// retryConn is a connection kept open after a 407.
-type retryConn struct{ bufferedConn }
+// retryConn is a connection kept open after a 407, preserving the TLS
+// ConnectionState so TLS 1.3 ExportKeyingMaterial stays available on retry.
+type retryConn struct {
+	bufferedConn
+	tlsState *tls.ConnectionState
+}
 
 // retryListener yields connections kept open after a 407 to the server.
 type retryListener struct {
@@ -859,6 +1007,8 @@ func refusalReason(refusal string) string {
 		return "source_cidrs"
 	case firstUseRefusal:
 		return "first_use_locked"
+	case keyProofRefusal:
+		return "key_proof"
 	}
 	if strings.HasPrefix(refusal, expiredPrefix) {
 		return "expired"
@@ -955,7 +1105,30 @@ func (p *Proxy) sessionToken(s *session, verify bool) (store.Token, error) {
 	if tok.ID != s.tokenID || !tok.Accepts(s.secret, p.cfg.Now(), s.addr) {
 		return store.Token{}, errors.New("machine token expired or revoked")
 	}
-	return tok, nil
+	if len(tok.PublicKey) > 0 && (!s.keyProofVerified || !bytes.Equal(s.keyProofPubKey, tok.PublicKey)) {
+		return store.Token{}, errors.New("machine token requires its enrolled machine key")
+	}
+	if !s.sessionExpiresAt.IsZero() && !p.cfg.Now().Before(s.sessionExpiresAt) {
+		return store.Token{}, tokenExpiredError{s.sessionExpiresAt}
+	}
+	return effectiveToken(tok, s.allowedCredIDs), nil
+}
+
+// sessionBlockedUntil checks whether agentID is blocked on the whole machine,
+// on s.instanceID (or its group), or on any ancestor session s spawned from.
+func (p *Proxy) sessionBlockedUntil(agentID string, s *session) (until time.Time, ok bool) {
+	if p.cfg.Blocks == nil {
+		return time.Time{}, false
+	}
+	if u, blocked := p.cfg.Blocks.Until(agentID, s.instanceID); blocked {
+		until, ok = u, true
+	}
+	for _, anc := range s.ancestorInstances {
+		if u, blocked := p.cfg.Blocks.Until(agentID, anc); blocked && (!ok || u.After(until)) {
+			until, ok = u, true
+		}
+	}
+	return until, ok
 }
 
 // tokenExpiredError is verifiedToken's error for a token that expired after

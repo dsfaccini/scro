@@ -140,7 +140,14 @@ type Token struct {
 	// ExpiresAt the gate process notifies the person, longest first. By
 	// ValidateAlerts; empty means none and is absent from state.json, so a
 	// token minted before alerts keeps its record MAC.
-	Alerts    []int64   `json:"alerts_s,omitempty"`
+	Alerts []int64 `json:"alerts_s,omitempty"`
+	// PublicKey is the enrolled ECDSA P-256 machine key (SPKI DER) whose
+	// possession is proved via Scro-Key-Proof over TLS 1.3 exportKeyingMaterial
+	// on CONNECT. Absent when not key-bound, so older tokens keep their MAC.
+	PublicKey []byte `json:"public_key,omitempty"`
+	// KeyTier names the custody tier of PublicKey ("secure_enclave", "tpm2",
+	// or "forwarder"). Absent when PublicKey is empty.
+	KeyTier   string    `json:"key_tier,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	ExpiresAt time.Time `json:"expires_at"`
 	// MAC is the record MAC (docs/formats.md, "Record MAC").

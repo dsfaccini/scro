@@ -3,8 +3,10 @@
 This page connects one machine to a scro deployment that already runs
 (the [deploy guides](deploy/README.md) set one up). The person can follow it,
 or their agent can follow it with them: an agent may run every command here
-except pasting the setup line at step 6's hidden prompt, which the person runs
-at their terminal so the machine token stays out of chat and transcripts.
+except step 6 (`sudo scro setup forwarder --enroll` from an admin terminal, or
+pasting a direct setup line at `scro setup env --connect`'s hidden prompt),
+which the person runs at their own terminal so root credentials and machine
+tokens stay out of chat and transcripts.
 The person does each passkey tap, on their own device. When a step needs the
 person, the agent gives them the shortest command or link to copy and paste.
 Each step links to the guide with the details.
@@ -37,12 +39,13 @@ The machine cannot tell these for sure, so ask:
    ([Where the passkeys live](deploy/README.md#where-the-passkeys-live)).
 5. **The GitHub owners and repos the agents here work on,** so the person
    ticks the right credentials for this machine.
-6. **Keep the machine token from the agents?** With the opt-in token
-   forwarder, a system service under its own OS user (`_scro` on macOS, `scro`
-   on Linux) holds the machine token and agents hold only a loopback-only
-   forwarder secret. One line of cost: it needs an admin once, to make that OS
-   user and install the system service. Recommended on an agent factory;
-   offered on the person's own machine.
+6. **Can an admin install the token forwarder here?** By default, scro connects
+   a machine through its local token forwarder (`_scro` on macOS, `scro` on
+   Linux) with a hardware-bound machine key (Secure Enclave on macOS, TPM 2.0
+   on Linux, or an OS-isolated software key), keeping both the machine token
+   and key out of the agents' env file and process environment. It needs an
+   admin once to install the system service. Without admin access, use the
+   direct env-file fallback (`scro setup env --connect`).
 
 ## 1. Join the tailnet
 
@@ -58,9 +61,12 @@ npm install -g @scro/cli     # or: uv tool install scro
 Step 3 uses `scro setup skill`, which needs 0.5.0 or later. Steps 4, 8 and 10
 use `scro token request` (alias `mint-request`), `scro run` and `scro doctor`:
 `mint-request`, `run` and `doctor` need 0.2.0 or later, and the noun-verb name
-`scro token request` needs 0.8.0 or later. Step 6 (`scro setup env --connect` with the setup line at a hidden
-prompt), a second token's env file and `scro run --agent` need 0.7.0 or later.
-`scro --version` prints yours.
+`scro token request` needs 0.8.0 or later. Step 6 (`scro setup env --connect`
+with the setup line at a hidden prompt), a second token's env file and
+`scro run --agent` need 0.7.0 or later. Hardware-bound 1-tap enrollment
+(`scro setup forwarder --enroll`) and local forwarder sessions (`scro session`,
+`scro run --session`) need the current CLI release with hardware machine
+identity support. `scro --version` prints yours.
 
 ## 3. Install the agent skill
 
@@ -78,12 +84,17 @@ after each upgrade of the CLI. `scro skill` prints the same skill, for an
 agent whose harness loads none. Other harnesses and the MCP server:
 [Install the agent skill](deploy/vm.md#install-the-agent-skill).
 
-## 4. Add the machine on the vault page
+## 4. Enroll the machine (default: token forwarder)
 
-The person adds the machine on the vault page, once per OS user, and checks
-each field there: [vm.md, step 4](deploy/vm.md#4-set-up-the-proxy-process),
-item 5. Pick a machine name such as `box1`; when agents run under several OS
-users, add the user's name to it, such as `box1-ci`. With the CLI from step 2, this command
+On a machine with admin access, skip straight to step 5 and enroll in one
+command in step 6 (`sudo scro setup forwarder --enroll`): it opens a machine
+offer and lets the person approve with one passkey tap on the vault page.
+
+**Fallback without the token forwarder:** add the machine on the vault page,
+once per OS user, and check each field there:
+[vm.md, step 4](deploy/vm.md#4-set-up-the-proxy-process), item 5. Pick a
+machine name such as `box1`; when agents run under several OS users, add the
+user's name to it, such as `box1-ci`. With the CLI from step 2, this command
 prints a QR code and a URL that open the form filled in; give either to the
 person:
 
@@ -119,9 +130,35 @@ account at a time, and without a terminal it refuses to pick one: add
 A refusal that names `GITHUB_TOKEN` means a real token sits in the
 environment already; step 10 finds where.
 
-## 6. Connect with the setup line
+## 6. Connect the machine
 
-Run `scro setup env --connect` as the OS user the agents run under (add
+**Token forwarder with 1-tap enrollment (default):** run as root from an admin
+terminal (not an agent's terminal):
+
+```sh
+sudo scro setup forwarder --enroll --user NAME --vault https://vault.example.com
+```
+
+On a tailnet host reaching only `:8080`, pass `--proxy HOST:PORT --ca-sha256 SHA256`
+(from **Proxy CA**) instead of `--vault`. Add `--agent ID` to pick a machine
+name or `--replace TOKEN_ID` to replace a token in one tap. Setup checks that
+`NAME` is not root, has no passwordless `sudo`, and is not in a root-equivalent
+group (`docker`, `lxd`, `incus`, `libvirt`, `disk`; warns on passworded `sudo`),
+generates a P-256 key (`secure_enclave`, `tpm2`, or `forwarder`), prints an
+8-digit code (plus `#machine-offer=<id>` URL and QR code with `--vault`), and
+after one passkey tap installs `_scro`/`scro` and writes `NAME`'s env file with
+`http://AGENT:scrofw_…@localhost:PORT`.
+
+With an existing setup line, run `sudo scro setup forwarder --user NAME` and
+paste it at the hidden prompt (or `--stdin`). Use `--new-secret` to rotate a
+leaked forwarder secret (no tap), `--refresh-ca SHA256` after a proxy CA change,
+`--upgrade` after a CLI upgrade, and `--remove` to uninstall (add `--agent ID`
+when `NAME` has several). Start isolated groups or narrowed subsessions with
+`scro session {init,fork,spawn,list,end}` or
+`scro run --session [--only CRED,... | --no-credentials] [--ttl 30m] -- COMMAND`.
+
+**Direct env-file fallback (without the token forwarder):** run
+`scro setup env --connect` as the OS user the agents run under (add
 `--every-shell` for the Every shell variant), and paste the setup line the
 vault page's **Copy setup line** copied at the hidden prompt. The setup line
 holds `https://AGENT:TOKEN@HOST:PORT ca-sha256=<64 hex digits>`, and reading
@@ -149,28 +186,6 @@ has the setup command: one shell command that writes the same, the CA in it.
 Check that the CA in it is the one the proxy listener presents. [The proxy
 reference](../../proxy/README.md#run-it) shows the whole command, and [vm.md,
 step 6](deploy/vm.md#6-connect-a-machine) explains each line.
-
-**Token forwarder variant (opt-in):** to keep the machine token out of the
-agents' env file and process environment, pick **Token forwarder** on the vault
-page once the machine is added, then run as root from an admin terminal (not an agent's
-terminal or multiplexer):
-
-```sh
-sudo scro setup forwarder --user NAME
-```
-
-Paste the setup line at the hidden prompt (or pass `--stdin` without a
-terminal). It checks that `NAME` is not root, has no passwordless `sudo`, and is
-not in a root-equivalent group (`docker`, `lxd`, `incus`, `libvirt`, `disk`;
-warning when `NAME` has password-protected `sudo`), creates `_scro` (macOS) or
-`scro` (Linux), copies the CLI to a root-owned path, installs and starts the
-system service, and writes `NAME`'s env file with a forwarder line
-(`http://AGENT:scrofw_…@localhost:PORT`). To rotate a leaked forwarder secret
-without a new machine token or passkey tap, run
-`sudo scro setup forwarder --user NAME --new-secret` (add `--agent ID` when
-`NAME` has several); after a proxy CA change, run `--refresh-ca SHA256` with
-the vault page's hash; after a CLI upgrade, run `--upgrade`; to remove, run
-`--remove`.
 
 Never print the env file: it holds the machine token or the forwarder secret.
 

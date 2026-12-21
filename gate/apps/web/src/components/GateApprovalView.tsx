@@ -1,4 +1,4 @@
-import { IntentFact, type Json, parseSignedText, renderBounds, resolvePointer, revealInvisible, type ViewItem } from "@scro/core"
+import { formatInstanceScope, IntentFact, type Json, parseSignedText, renderBounds, resolvePointer, revealInvisible, type ViewItem } from "@scro/core"
 import { Option, Result, Schema } from "effect"
 import type { ApprovalDetail } from "../lib/approval-api"
 import { type ApprovalPick, pickOnce } from "../ui-flows/approval"
@@ -84,12 +84,15 @@ export function GateApprovalDeciding({
           </p>
           <p className="muted small">
             from <code translate="no">{revealInvisible(detail.agentId)}</code>
-            {instanceId !== null && (
-              <>
-                {" "}
-                · instance <code translate="no">{revealInvisible(instanceId)}</code>
-              </>
-            )}
+            {instanceId !== null && (() => {
+              const scope = formatInstanceScope(instanceId)
+              return (
+                <>
+                  {" "}
+                  · {scope.kind} <code translate="no">{revealInvisible(scope.short)}</code>
+                </>
+              )
+            })()}
             {displayHint !== null && (
               <>
                 {" "}

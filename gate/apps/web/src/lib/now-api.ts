@@ -36,6 +36,8 @@ export const NowYes = Schema.Struct({
   id: Schema.String,
   gate: Schema.String,
   agentId: Schema.String,
+  /** Optional forwarder/JWT group id when the grant is scoped to one session, group or run. */
+  groupId: Schema.optionalKey(Schema.String),
   reach: Schema.String,
   until: Schema.Number,
   /** The approval the yes came from. */

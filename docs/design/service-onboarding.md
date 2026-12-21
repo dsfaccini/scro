@@ -30,7 +30,7 @@ Every piece of service onboarding exists, but nothing runs the pieces in order. 
 who moves a machine follows `gate/docs/getting-started.md`, "Move a machine
 that already holds tokens", by hand:
 
-1. Mint a machine token.
+1. Enroll the machine with `sudo scro setup forwarder --enroll` (or mint a direct machine token).
 2. Store the key.
 3. Log out of the vendor CLI.
 4. Revoke the old token.

@@ -90,11 +90,18 @@ const flagWords = (flag: CommandSpec.Flag, values: ReadonlyArray<string>) =>
     flag.type._tag === "Boolean" ? [`--${flag.name}`] : value.startsWith("-") ? [`--${flag.name}=${value}`] : [`--${flag.name}`, value],
   )
 
+/** Daemon entrypoints run by launchd/systemd, never interactive wizard targets. */
+const wizardHiddenRootCommands = new Set(["forwarder", "gateway"])
+
 /** The command under `path` that the person picks from the lists of commands: `path` itself when it has none under it. */
 export const pickCommand = (root: Command.Command.Any, path: ReadonlyArray<string>): Asking<ReadonlyArray<string>> =>
   Effect.gen(function* () {
     const spec = CommandSpec.resolve(root, path)
-    const commands = Option.isNone(spec) ? [] : spec.value.subcommands.filter((command) => !command.unlisted)
+    const commands = Option.isNone(spec)
+      ? []
+      : spec.value.subcommands.filter(
+          (command) => !command.unlisted && !(path.length === 1 && wizardHiddenRootCommands.has(command.name)),
+        )
     if (commands.length === 0) return path
     const name = yield* Prompt.run(
       Prompt.Select({

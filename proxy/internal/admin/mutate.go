@@ -808,6 +808,7 @@ func (h *Handler) vaultUnlock(a parsedAction, body *unlockAction, req *actionReq
 	h.closeOffer("vault locked")
 	h.closeIntake("vault locked")
 	h.closeKeys()
+	h.machineOffers.closeWaiting(h.o.Now())
 	if err := h.commit(func(st *store.State) error {
 		st.CloseOpenPasskeyOffers(locked.Since)
 		setSignCount(st, signer)
@@ -865,6 +866,7 @@ func (h *Handler) vaultLock(a parsedAction, req *actionRequest, signer store.Pas
 	}
 	h.closeIntake("vault locked")
 	h.closeKeys()
+	h.machineOffers.closeWaiting(h.o.Now())
 	return err
 }
 
@@ -1440,12 +1442,13 @@ func (h *Handler) credentialSetTokens(a parsedAction, body *credentialSetTokensA
 }
 
 type mintResponse struct {
-	Token     string    `json:"token"`
+	Token     string    `json:"token,omitempty"`
 	ID        string    `json:"id"`
 	AgentID   string    `json:"agent_id"`
 	ExpiresAt time.Time `json:"expires_at"`
 	// Revoked is the token a token.replace revoked, absent for token.mint.
 	Revoked string `json:"revoked,omitempty"`
+	KeyTier string `json:"key_tier,omitempty"`
 }
 
 // tokenMint mints the token body describes. With revokes, a token.replace,
@@ -1455,13 +1458,24 @@ func (h *Handler) tokenMint(a parsedAction, body *tokenMintAction, revokes strin
 	if err := h.requireUnlocked(); err != nil {
 		return nil, err
 	}
+	if len(body.Offer) > 0 {
+		if err := h.checkMachineOffer(body, revokes); err != nil {
+			return nil, err
+		}
+	}
 	st := h.o.Store.Snapshot()
 	wantAgent := strings.ToLower(body.AgentID)
 	if slices.ContainsFunc(st.JWTTrusts, func(t store.JWTTrust) bool { return t.CanonicalAgentID() == wantAgent }) {
 		return nil, conflict("agent_id_conflict", "a cloud job has this name already; choose another name for this machine")
 	}
-	if revokes != "" && !slices.ContainsFunc(st.Tokens, func(t store.Token) bool { return t.ID == revokes }) {
-		return nil, &apiError{http.StatusNotFound, "not_found", "revokes names no stored token"}
+	if revokes != "" {
+		revIdx := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == revokes })
+		if revIdx < 0 {
+			return nil, &apiError{http.StatusNotFound, "not_found", "revokes names no stored token"}
+		}
+		if len(body.Offer) > 0 && st.Tokens[revIdx].CanonicalAgentID() != wantAgent {
+			return nil, badRequest("machine offer replacement must target the same machine name as the revoked token")
+		}
 	}
 	for _, id := range body.Credentials {
 		if !slices.ContainsFunc(st.Credentials, func(c store.Credential) bool { return c.ID == id }) {
@@ -1471,7 +1485,16 @@ func (h *Handler) tokenMint(a parsedAction, body *tokenMintAction, revokes strin
 	if err := checkNamesOnce([]store.Token{{AgentID: body.AgentID, Credentials: body.Credentials}}, st.Credentials, addedCredentials(st, revokes, body.Credentials)...); err != nil {
 		return nil, err
 	}
-	cidrs, err := checkCIDRs(body.SourceCIDRs, body.BindFirstUse)
+	var cidrs []netip.Prefix
+	var err error
+	if len(body.PublicKey) > 0 {
+		if body.BindFirstUse {
+			return nil, badRequest("key-bound machine tokens do not use bind_first_use")
+		}
+		cidrs, err = parseCIDRs(body.SourceCIDRs)
+	} else {
+		cidrs, err = checkCIDRs(body.SourceCIDRs, body.BindFirstUse)
+	}
 	if err != nil {
 		return nil, badRequest(err.Error())
 	}
@@ -1480,16 +1503,25 @@ func (h *Handler) tokenMint(a parsedAction, body *tokenMintAction, revokes strin
 		return nil, err
 	}
 	defer clear(secret)
+	secretHash := store.HashSecret(secret)
+	var rawToken string
+	if len(body.SecretSHA256) > 0 {
+		secretHash = bytes.Clone(body.SecretSHA256)
+	} else {
+		rawToken = store.FormatToken(id, secret)
+	}
 	now := h.o.Now()
 	tok := store.Token{
 		ID:           id,
 		AgentID:      body.AgentID,
-		SecretHash:   store.HashSecret(secret),
+		SecretHash:   secretHash,
 		Credentials:  body.Credentials,
 		SourceCIDRs:  cidrs,
 		BindFirstUse: body.BindFirstUse,
 		Label:        body.Label,
 		Alerts:       body.Alerts,
+		PublicKey:    bytes.Clone(body.PublicKey),
+		KeyTier:      body.KeyTier,
 		CreatedAt:    now,
 		// ttl_s is at most the configured maximum (checked as an integer).
 		ExpiresAt: now.Add(time.Duration(body.TTLS) * time.Second),
@@ -1508,7 +1540,10 @@ func (h *Handler) tokenMint(a parsedAction, body *tokenMintAction, revokes strin
 	if err != nil {
 		return nil, err
 	}
-	return mintResponse{Token: store.FormatToken(id, secret), ID: id, AgentID: tok.AgentID, ExpiresAt: tok.ExpiresAt, Revoked: revokes}, nil
+	if len(body.Offer) > 0 {
+		h.admitMachineOffer(body.Offer, tok)
+	}
+	return mintResponse{Token: rawToken, ID: id, AgentID: tok.AgentID, ExpiresAt: tok.ExpiresAt, Revoked: revokes, KeyTier: tok.KeyTier}, nil
 }
 
 func (h *Handler) tokenRevoke(a parsedAction, body *tokenRevokeAction, req *actionRequest, signer store.Passkey) error {
@@ -1749,7 +1784,18 @@ type setCIDRsResponse struct {
 // every request, so a narrower list applies to the next one. With
 // bind_first_use the token waits for its next first use (C159).
 func (h *Handler) tokenSetCIDRs(a parsedAction, body *tokenSetCIDRsAction, req *actionRequest, signer store.Passkey) (any, error) {
-	cidrs, err := checkCIDRs(body.SourceCIDRs, body.BindFirstUse)
+	st := h.o.Store.Snapshot()
+	idx := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == body.ID })
+	var cidrs []netip.Prefix
+	var err error
+	if idx >= 0 && len(st.Tokens[idx].PublicKey) > 0 {
+		if body.BindFirstUse {
+			return nil, badRequest("key-bound machine tokens do not use bind_first_use")
+		}
+		cidrs, err = parseCIDRs(body.SourceCIDRs)
+	} else {
+		cidrs, err = checkCIDRs(body.SourceCIDRs, body.BindFirstUse)
+	}
 	if err != nil {
 		return nil, badRequest(err.Error())
 	}

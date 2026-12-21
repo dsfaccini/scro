@@ -135,7 +135,12 @@ const chosenGrantLines = <T extends GateTypes>(
     if (offer === null || chosen === null || choice === undefined) return []
     const parsed = parseCanonicalJson(choice.scope)
     if (Result.isFailure(parsed) || typeof parsed.success !== "object" || parsed.success === null || Array.isArray(parsed.success)) return []
-    const text = canonicalJson({ ...parsed.success, limit: { minutes: chosen.minutes, uses: offer.cap.uses } })
+    const groupId = chosen.audience === "group" && offer.group !== undefined ? offer.group.id : undefined
+    const text = canonicalJson({
+      ...parsed.success,
+      ...(groupId === undefined ? {} : { groupId }),
+      limit: { minutes: chosen.minutes, uses: offer.cap.uses },
+    })
     if (Result.isFailure(text)) return []
     const scope = gate.pages.checkedGrant(policy, record.intent, text.success)
     if (Result.isFailure(scope)) return []

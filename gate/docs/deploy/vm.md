@@ -212,12 +212,13 @@ labels in screen order. Every tap that changes the vault asks for a passkey.
    page puts each in the group `github` by itself. Other ways in, `scro key
    import` among them: `docs/getting-started.md`, "Get credentials into the
    vault".
-5. **The machine your agents work on.** The **Machines** tab, **Add
-   machine**. With the scro CLI on the machine (step 6, "Install the
-   scro CLI"), run `scro token request --agent laptop --vault-host
-   vault.example.com` there instead and scan its QR code on the approver
-   device: the form opens with **Machine name** and **Proxy host for the
-   proxy URL** filled in, under the note "Prefilled from a request".
+5. **The machine your agents work on.** With admin access, skip adding a token
+   here and enroll in step 6 with
+   `sudo scro setup forwarder --enroll --user NAME --vault https://vault.example.com`
+   (one passkey tap under **Waiting machines**, no pasted secret or source
+   CIDR). Without the forwarder, open **Machines**, tap **Add machine**, or run
+   `scro token request --agent laptop --vault-host vault.example.com` and scan
+   its QR code (under "Prefilled from a request").
    With public ports it proposes no source CIDR and says so, since the
    machine cannot learn its public address. In "Add a machine":
    - **Machine name**: such as `laptop`. **Label** (optional): such as
@@ -294,7 +295,6 @@ connect:
 
 ```sh
 env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN gh auth logout --no-revoke
-scro setup env --connect
 ```
 
 Without `--no-revoke`, gh 2.106.0 and later also revoke the token at GitHub,
@@ -306,12 +306,23 @@ pair is set for a GitHub Enterprise Server host — and `--no-revoke`
 leaves gh's refresh token valid at GitHub (6 months in gh 2.108);
 revoke the GitHub CLI grant at GitHub too if an agent may have read
 gh's credentials.
-`scro setup env --connect` asks for the setup line at a hidden prompt: paste
-the line that step 4.5's **Copy setup line** copied. Paste it yourself, at
-the machine's terminal, not through an agent: the line holds the
-machine token, and the hidden prompt keeps it out of chat, transcripts,
-the process list and the shell's history. Add `--every-shell` for the
-**Every shell** variant.
+
+**Default (token forwarder, 1-tap enrollment):** from an admin terminal (not an
+agent's terminal):
+
+```sh
+sudo scro setup forwarder --enroll --user NAME --vault https://vault.example.com
+```
+
+Generates a P-256 key (`secure_enclave`, `tpm2`, or `forwarder`), prints an
+8-digit code and QR code, and after one passkey tap on the vault page installs
+`_scro`/`scro` and writes `NAME`'s `~/.config/scro/env` with a loopback
+forwarder line.
+
+**Direct fallback (no forwarder):** as the agent user, run
+`scro setup env --connect` and paste step 4.5's setup line at the hidden prompt
+(add `--every-shell` for **Every shell**). Paste it yourself so the token stays
+out of chat, transcripts, argv and shell history.
 
 The CLI reads the proxy CA from the proxy listener and keeps it only when
 its SHA-256 is the one in the line, so the line need not carry the CA; on a
@@ -631,8 +642,9 @@ overlays included.
   - **Forwarded:** as root from an admin terminal, run **Copy the forwarder CA
     command** (`sudo scro setup forwarder --user NAME --refresh-ca <sha256>`;
     add `--agent ID` if `NAME` has several; run `--upgrade` first on an older
-    helper). Keeps token, forwarder secret and env file; refresh each machine
-    at that endpoint. Forwarder reloads without restart.
+    helper). Keeps the machine token, enrolled machine key, active local
+    sessions, forwarder secret and env file; refresh each machine at that
+    endpoint. Forwarder reloads without restart.
   - **Restart:** restart long-running clients retaining proxy trust
     (`gh-gateway`, MCP servers, Pax). New `gh`, `git` and `scro` calls via
     `scro run` (or after reloading the env file) use the new CA; the loopback

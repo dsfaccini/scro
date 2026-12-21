@@ -1727,6 +1727,1258 @@
       ]
     },
     {
+      "name": "approval-grant-group-scoped",
+      "note": "A forwarder group member's merge with group-scoped audience: the page injects groupId derived from the intent's instanceId into the signed grant scope.",
+      "verdict": "valid",
+      "model": {
+        "v": 1,
+        "gate": "github",
+        "ceremony": "approval",
+        "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
+        "signed": {
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"instanceId\":\"fw:AAECAwQFBgc:g_sess01/m_worker1\",\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
+        },
+        "view": [
+          {
+            "title": "Merge a PR, pinned to its head SHA",
+            "items": [
+              {
+                "ref": "/actions/0/action",
+                "label": "Action",
+                "style": "code"
+              },
+              {
+                "ref": "/request/method",
+                "label": "Method",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/mode",
+                "label": "Mode",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/repo",
+                "label": "Repository",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/pr",
+                "label": "Pull request",
+                "style": "plain"
+              },
+              {
+                "ref": "/actions/0/targets/base",
+                "label": "Base branch",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/headSha",
+                "label": "Head commit",
+                "style": "code"
+              }
+            ]
+          },
+          {
+            "title": "GitHub lookups",
+            "items": [
+              {
+                "ref": "/agentText/0/text",
+                "label": "PR #12 title",
+                "style": "agent"
+              },
+              {
+                "ref": "/facts/0/value",
+                "label": "PR #12 base branch",
+                "style": "code"
+              },
+              {
+                "ref": "/facts/1/value",
+                "label": "PR #12 head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/facts/2/value",
+                "label": "Files changed",
+                "style": "plain"
+              }
+            ]
+          },
+          {
+            "title": "Other facts",
+            "items": [
+              {
+                "ref": "/facts/3/value",
+                "label": "Sensitive paths",
+                "style": "code"
+              }
+            ]
+          },
+          {
+            "title": "Request",
+            "items": [
+              {
+                "ref": "/agentId",
+                "label": "Machine name",
+                "style": "code"
+              },
+              {
+                "ref": "/request/sentUrl",
+                "label": "URL as sent",
+                "style": "code"
+              },
+              {
+                "ref": "/request/url",
+                "label": "URL scro classified",
+                "style": "code"
+              },
+              {
+                "ref": "/request/bodyHmac",
+                "label": "Body HMAC",
+                "style": "code"
+              },
+              {
+                "ref": "/request/bodyTruncated",
+                "label": "Body cut at 1 MiB",
+                "style": "plain"
+              },
+              {
+                "ref": "/credential/id",
+                "label": "GitHub token",
+                "style": "code"
+              },
+              {
+                "ref": "/credential/owner",
+                "label": "Token owner",
+                "style": "code"
+              }
+            ]
+          }
+        ],
+        "context": [
+          {
+            "label": "First time",
+            "text": "laptop-claude has not merged in octo/hello before.",
+            "tone": "warning"
+          }
+        ],
+        "grant": {
+          "action": "pr.merge",
+          "cap": {
+            "minutes": 1440,
+            "uses": 100
+          },
+          "choices": [
+            {
+              "width": "anyPr",
+              "label": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+              "tone": "warning",
+              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false},\"wholeRepo\":false}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/base",
+                  "label": "Base branch",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/sensitive",
+                  "label": "Covers changes to sensitive paths",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/fork",
+                  "label": "Covers PRs from forks",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ]
+            },
+            {
+              "width": "anyPrAndSensitive",
+              "label": "Merge any PR into main of octo/hello, PRs that change CI, build or dependency files included. Still asks: PRs from forks",
+              "tone": "danger",
+              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false},\"wholeRepo\":false}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/base",
+                  "label": "Base branch",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/fork",
+                  "label": "Covers PRs from forks",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ]
+            }
+          ],
+          "chosen": {
+            "width": "anyPr",
+            "minutes": 240,
+            "audience": "group"
+          },
+          "group": {
+            "id": "fw:AAECAwQFBgc:g_sess01",
+            "label": "This session group"
+          }
+        }
+      },
+      "grant_choice": {
+        "width": "anyPr",
+        "limit": {
+          "minutes": 240,
+          "uses": 100
+        },
+        "audience": "group"
+      },
+      "grant": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"groupId\":\"fw:AAECAwQFBgc:g_sess01\",\"limit\":{\"minutes\":240,\"uses\":100},\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false},\"wholeRepo\":false}",
+      "challenge": "APFDy98LW06MwUU6bZih7tQ3jDD86vAcb2MMTu-FWAQ",
+      "rows": [
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Action",
+          "ref": "/actions/0/action",
+          "style": "code",
+          "value": "pr.merge"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Method",
+          "ref": "/request/method",
+          "style": "code",
+          "value": "PUT"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Mode",
+          "ref": "/actions/0/mode",
+          "style": "code",
+          "value": "ask"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Repository",
+          "ref": "/actions/0/targets/repo",
+          "style": "code",
+          "value": "octo/hello"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Pull request",
+          "ref": "/actions/0/targets/pr",
+          "style": "plain",
+          "value": "12"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Base branch",
+          "ref": "/actions/0/targets/base",
+          "style": "code",
+          "value": "main"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Head commit",
+          "ref": "/actions/0/targets/headSha",
+          "style": "code",
+          "value": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807"
+        },
+        {
+          "doc": "change",
+          "section": "GitHub lookups",
+          "label": "PR #12 title",
+          "ref": "/agentText/0/text",
+          "style": "agent",
+          "value": "Fix the release workflow\nand bump actions/checkout"
+        },
+        {
+          "doc": "change",
+          "section": "GitHub lookups",
+          "label": "PR #12 base branch",
+          "ref": "/facts/0/value",
+          "style": "code",
+          "value": "main"
+        },
+        {
+          "doc": "change",
+          "section": "GitHub lookups",
+          "label": "PR #12 head commit",
+          "ref": "/facts/1/value",
+          "style": "code",
+          "value": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807"
+        },
+        {
+          "doc": "change",
+          "section": "GitHub lookups",
+          "label": "Files changed",
+          "ref": "/facts/2/value",
+          "style": "plain",
+          "value": "3 files, +41 −7"
+        },
+        {
+          "doc": "change",
+          "section": "Other facts",
+          "label": "Sensitive paths",
+          "ref": "/facts/3/value",
+          "style": "code",
+          "value": ".github/workflows/ci.yml"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Machine name",
+          "ref": "/agentId",
+          "style": "code",
+          "value": "laptop-claude"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "URL as sent",
+          "ref": "/request/sentUrl",
+          "style": "code",
+          "value": "https://api.github.com/repos/Octo/Hello/pulls/12/merge"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "URL scro classified",
+          "ref": "/request/url",
+          "style": "code",
+          "value": "https://api.github.com/repos/octo/hello/pulls/12/merge"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Body HMAC",
+          "ref": "/request/bodyHmac",
+          "style": "code",
+          "value": "7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Body cut at 1 MiB",
+          "ref": "/request/bodyTruncated",
+          "style": "plain",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "GitHub token",
+          "ref": "/credential/id",
+          "style": "code",
+          "value": "github-octo"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Token owner",
+          "ref": "/credential/owner",
+          "style": "code",
+          "value": "octo"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/agentText/0/key",
+          "ref": "/agentText/0/key",
+          "style": "code",
+          "value": "pr:octo/hello#12:title"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/agentText/0/label",
+          "ref": "/agentText/0/label",
+          "style": "code",
+          "value": "PR #12 title"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/code",
+          "ref": "/facts/0/code",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/key",
+          "ref": "/facts/0/key",
+          "style": "code",
+          "value": "pr:octo/hello#12:base"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/label",
+          "ref": "/facts/0/label",
+          "style": "code",
+          "value": "PR #12 base branch"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/code",
+          "ref": "/facts/1/code",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/key",
+          "ref": "/facts/1/key",
+          "style": "code",
+          "value": "pr:octo/hello#12:head"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/label",
+          "ref": "/facts/1/label",
+          "style": "code",
+          "value": "PR #12 head commit"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/2/code",
+          "ref": "/facts/2/code",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/2/key",
+          "ref": "/facts/2/key",
+          "style": "code",
+          "value": "pr:octo/hello#12:files"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/2/label",
+          "ref": "/facts/2/label",
+          "style": "code",
+          "value": "Files changed"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/3/code",
+          "ref": "/facts/3/code",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/3/key",
+          "ref": "/facts/3/key",
+          "style": "code",
+          "value": "pr:octo/hello#12:sensitive"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/3/label",
+          "ref": "/facts/3/label",
+          "style": "code",
+          "value": "Sensitive paths"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/instanceId",
+          "ref": "/instanceId",
+          "style": "code",
+          "value": "fw:AAECAwQFBgc:g_sess01/m_worker1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/version",
+          "ref": "/version",
+          "style": "code",
+          "value": "3"
+        },
+        {
+          "doc": "grant",
+          "section": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+          "label": "Action",
+          "ref": "/action",
+          "style": "code",
+          "value": "pr.merge"
+        },
+        {
+          "doc": "grant",
+          "section": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+          "label": "Machine name",
+          "ref": "/agentId",
+          "style": "code",
+          "value": "laptop-claude"
+        },
+        {
+          "doc": "grant",
+          "section": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+          "label": "Repository",
+          "ref": "/repo",
+          "style": "code",
+          "value": "octo/hello"
+        },
+        {
+          "doc": "grant",
+          "section": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+          "label": "Any target in the repo",
+          "ref": "/wholeRepo",
+          "style": "plain",
+          "value": "false"
+        },
+        {
+          "doc": "grant",
+          "section": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+          "label": "Base branch",
+          "ref": "/targets/base",
+          "style": "code",
+          "value": "main"
+        },
+        {
+          "doc": "grant",
+          "section": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+          "label": "Covers changes to sensitive paths",
+          "ref": "/targets/sensitive",
+          "style": "plain",
+          "value": "false"
+        },
+        {
+          "doc": "grant",
+          "section": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+          "label": "Covers PRs from forks",
+          "ref": "/targets/fork",
+          "style": "plain",
+          "value": "false"
+        },
+        {
+          "doc": "grant",
+          "section": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+          "label": "Minutes",
+          "ref": "/limit/minutes",
+          "style": "plain",
+          "value": "240"
+        },
+        {
+          "doc": "grant",
+          "section": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+          "label": "Uses",
+          "ref": "/limit/uses",
+          "style": "plain",
+          "value": "100"
+        },
+        {
+          "doc": "grant",
+          "section": "Also signed",
+          "label": "/groupId",
+          "ref": "/groupId",
+          "style": "code",
+          "value": "fw:AAECAwQFBgc:g_sess01"
+        }
+      ]
+    },
+    {
+      "name": "approval-grant-machine-scoped-override",
+      "note": "The same forwarder group member's merge overridden to machine-wide audience: groupId is omitted from the signed grant scope.",
+      "verdict": "valid",
+      "model": {
+        "v": 1,
+        "gate": "github",
+        "ceremony": "approval",
+        "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
+        "signed": {
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"instanceId\":\"fw:AAECAwQFBgc:g_sess01/m_worker1\",\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
+        },
+        "view": [
+          {
+            "title": "Merge a PR, pinned to its head SHA",
+            "items": [
+              {
+                "ref": "/actions/0/action",
+                "label": "Action",
+                "style": "code"
+              },
+              {
+                "ref": "/request/method",
+                "label": "Method",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/mode",
+                "label": "Mode",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/repo",
+                "label": "Repository",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/pr",
+                "label": "Pull request",
+                "style": "plain"
+              },
+              {
+                "ref": "/actions/0/targets/base",
+                "label": "Base branch",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/headSha",
+                "label": "Head commit",
+                "style": "code"
+              }
+            ]
+          },
+          {
+            "title": "GitHub lookups",
+            "items": [
+              {
+                "ref": "/agentText/0/text",
+                "label": "PR #12 title",
+                "style": "agent"
+              },
+              {
+                "ref": "/facts/0/value",
+                "label": "PR #12 base branch",
+                "style": "code"
+              },
+              {
+                "ref": "/facts/1/value",
+                "label": "PR #12 head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/facts/2/value",
+                "label": "Files changed",
+                "style": "plain"
+              }
+            ]
+          },
+          {
+            "title": "Other facts",
+            "items": [
+              {
+                "ref": "/facts/3/value",
+                "label": "Sensitive paths",
+                "style": "code"
+              }
+            ]
+          },
+          {
+            "title": "Request",
+            "items": [
+              {
+                "ref": "/agentId",
+                "label": "Machine name",
+                "style": "code"
+              },
+              {
+                "ref": "/request/sentUrl",
+                "label": "URL as sent",
+                "style": "code"
+              },
+              {
+                "ref": "/request/url",
+                "label": "URL scro classified",
+                "style": "code"
+              },
+              {
+                "ref": "/request/bodyHmac",
+                "label": "Body HMAC",
+                "style": "code"
+              },
+              {
+                "ref": "/request/bodyTruncated",
+                "label": "Body cut at 1 MiB",
+                "style": "plain"
+              },
+              {
+                "ref": "/credential/id",
+                "label": "GitHub token",
+                "style": "code"
+              },
+              {
+                "ref": "/credential/owner",
+                "label": "Token owner",
+                "style": "code"
+              }
+            ]
+          }
+        ],
+        "context": [
+          {
+            "label": "First time",
+            "text": "laptop-claude has not merged in octo/hello before.",
+            "tone": "warning"
+          }
+        ],
+        "grant": {
+          "action": "pr.merge",
+          "cap": {
+            "minutes": 1440,
+            "uses": 100
+          },
+          "choices": [
+            {
+              "width": "anyPr",
+              "label": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+              "tone": "warning",
+              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false},\"wholeRepo\":false}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/base",
+                  "label": "Base branch",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/sensitive",
+                  "label": "Covers changes to sensitive paths",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/fork",
+                  "label": "Covers PRs from forks",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ]
+            },
+            {
+              "width": "anyPrAndSensitive",
+              "label": "Merge any PR into main of octo/hello, PRs that change CI, build or dependency files included. Still asks: PRs from forks",
+              "tone": "danger",
+              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false},\"wholeRepo\":false}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/base",
+                  "label": "Base branch",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/fork",
+                  "label": "Covers PRs from forks",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ]
+            }
+          ],
+          "chosen": {
+            "width": "anyPr",
+            "minutes": 240,
+            "audience": "group"
+          },
+          "group": {
+            "id": "fw:AAECAwQFBgc:g_sess01",
+            "label": "This session group"
+          }
+        }
+      },
+      "grant_choice": {
+        "width": "anyPr",
+        "limit": {
+          "minutes": 240,
+          "uses": 100
+        },
+        "audience": "machine"
+      },
+      "grant": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"limit\":{\"minutes\":240,\"uses\":100},\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false},\"wholeRepo\":false}",
+      "challenge": "S-pS4vmR_EN6905x4B6fw1M3APMI2Q7HWHfFLIe0Y3s",
+      "rows": [
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Action",
+          "ref": "/actions/0/action",
+          "style": "code",
+          "value": "pr.merge"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Method",
+          "ref": "/request/method",
+          "style": "code",
+          "value": "PUT"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Mode",
+          "ref": "/actions/0/mode",
+          "style": "code",
+          "value": "ask"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Repository",
+          "ref": "/actions/0/targets/repo",
+          "style": "code",
+          "value": "octo/hello"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Pull request",
+          "ref": "/actions/0/targets/pr",
+          "style": "plain",
+          "value": "12"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Base branch",
+          "ref": "/actions/0/targets/base",
+          "style": "code",
+          "value": "main"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Head commit",
+          "ref": "/actions/0/targets/headSha",
+          "style": "code",
+          "value": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807"
+        },
+        {
+          "doc": "change",
+          "section": "GitHub lookups",
+          "label": "PR #12 title",
+          "ref": "/agentText/0/text",
+          "style": "agent",
+          "value": "Fix the release workflow\nand bump actions/checkout"
+        },
+        {
+          "doc": "change",
+          "section": "GitHub lookups",
+          "label": "PR #12 base branch",
+          "ref": "/facts/0/value",
+          "style": "code",
+          "value": "main"
+        },
+        {
+          "doc": "change",
+          "section": "GitHub lookups",
+          "label": "PR #12 head commit",
+          "ref": "/facts/1/value",
+          "style": "code",
+          "value": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807"
+        },
+        {
+          "doc": "change",
+          "section": "GitHub lookups",
+          "label": "Files changed",
+          "ref": "/facts/2/value",
+          "style": "plain",
+          "value": "3 files, +41 −7"
+        },
+        {
+          "doc": "change",
+          "section": "Other facts",
+          "label": "Sensitive paths",
+          "ref": "/facts/3/value",
+          "style": "code",
+          "value": ".github/workflows/ci.yml"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Machine name",
+          "ref": "/agentId",
+          "style": "code",
+          "value": "laptop-claude"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "URL as sent",
+          "ref": "/request/sentUrl",
+          "style": "code",
+          "value": "https://api.github.com/repos/Octo/Hello/pulls/12/merge"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "URL scro classified",
+          "ref": "/request/url",
+          "style": "code",
+          "value": "https://api.github.com/repos/octo/hello/pulls/12/merge"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Body HMAC",
+          "ref": "/request/bodyHmac",
+          "style": "code",
+          "value": "7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Body cut at 1 MiB",
+          "ref": "/request/bodyTruncated",
+          "style": "plain",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "GitHub token",
+          "ref": "/credential/id",
+          "style": "code",
+          "value": "github-octo"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Token owner",
+          "ref": "/credential/owner",
+          "style": "code",
+          "value": "octo"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/agentText/0/key",
+          "ref": "/agentText/0/key",
+          "style": "code",
+          "value": "pr:octo/hello#12:title"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/agentText/0/label",
+          "ref": "/agentText/0/label",
+          "style": "code",
+          "value": "PR #12 title"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/code",
+          "ref": "/facts/0/code",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/key",
+          "ref": "/facts/0/key",
+          "style": "code",
+          "value": "pr:octo/hello#12:base"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/label",
+          "ref": "/facts/0/label",
+          "style": "code",
+          "value": "PR #12 base branch"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/code",
+          "ref": "/facts/1/code",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/key",
+          "ref": "/facts/1/key",
+          "style": "code",
+          "value": "pr:octo/hello#12:head"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/label",
+          "ref": "/facts/1/label",
+          "style": "code",
+          "value": "PR #12 head commit"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/2/code",
+          "ref": "/facts/2/code",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/2/key",
+          "ref": "/facts/2/key",
+          "style": "code",
+          "value": "pr:octo/hello#12:files"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/2/label",
+          "ref": "/facts/2/label",
+          "style": "code",
+          "value": "Files changed"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/3/code",
+          "ref": "/facts/3/code",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/3/key",
+          "ref": "/facts/3/key",
+          "style": "code",
+          "value": "pr:octo/hello#12:sensitive"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/3/label",
+          "ref": "/facts/3/label",
+          "style": "code",
+          "value": "Sensitive paths"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/instanceId",
+          "ref": "/instanceId",
+          "style": "code",
+          "value": "fw:AAECAwQFBgc:g_sess01/m_worker1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/version",
+          "ref": "/version",
+          "style": "code",
+          "value": "3"
+        },
+        {
+          "doc": "grant",
+          "section": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+          "label": "Action",
+          "ref": "/action",
+          "style": "code",
+          "value": "pr.merge"
+        },
+        {
+          "doc": "grant",
+          "section": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+          "label": "Machine name",
+          "ref": "/agentId",
+          "style": "code",
+          "value": "laptop-claude"
+        },
+        {
+          "doc": "grant",
+          "section": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+          "label": "Repository",
+          "ref": "/repo",
+          "style": "code",
+          "value": "octo/hello"
+        },
+        {
+          "doc": "grant",
+          "section": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+          "label": "Any target in the repo",
+          "ref": "/wholeRepo",
+          "style": "plain",
+          "value": "false"
+        },
+        {
+          "doc": "grant",
+          "section": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+          "label": "Base branch",
+          "ref": "/targets/base",
+          "style": "code",
+          "value": "main"
+        },
+        {
+          "doc": "grant",
+          "section": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+          "label": "Covers changes to sensitive paths",
+          "ref": "/targets/sensitive",
+          "style": "plain",
+          "value": "false"
+        },
+        {
+          "doc": "grant",
+          "section": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+          "label": "Covers PRs from forks",
+          "ref": "/targets/fork",
+          "style": "plain",
+          "value": "false"
+        },
+        {
+          "doc": "grant",
+          "section": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+          "label": "Minutes",
+          "ref": "/limit/minutes",
+          "style": "plain",
+          "value": "240"
+        },
+        {
+          "doc": "grant",
+          "section": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+          "label": "Uses",
+          "ref": "/limit/uses",
+          "style": "plain",
+          "value": "100"
+        }
+      ]
+    },
+    {
       "name": "approval-grant",
       "note": "Approve with a grant: the page picks the exact width for the one duration under the 1 h cap, at the cap's uses, adds the limit to the choice's scope and signs the result.",
       "verdict": "valid",
@@ -12012,6 +13264,516 @@
           "chosen": {
             "width": "anyPr",
             "minutes": 1441
+          }
+        }
+      }
+    },
+    {
+      "name": "grant-group-mismatch",
+      "note": "grant.group.id does not match the intent's instanceId group.",
+      "verdict": "invalid",
+      "reason": "grant",
+      "model": {
+        "v": 1,
+        "gate": "github",
+        "ceremony": "approval",
+        "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
+        "signed": {
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"instanceId\":\"fw:AAECAwQFBgc:g_sess01/m_worker1\",\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
+        },
+        "view": [
+          {
+            "title": "Merge a PR, pinned to its head SHA",
+            "items": [
+              {
+                "ref": "/actions/0/action",
+                "label": "Action",
+                "style": "code"
+              },
+              {
+                "ref": "/request/method",
+                "label": "Method",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/mode",
+                "label": "Mode",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/repo",
+                "label": "Repository",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/pr",
+                "label": "Pull request",
+                "style": "plain"
+              },
+              {
+                "ref": "/actions/0/targets/base",
+                "label": "Base branch",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/headSha",
+                "label": "Head commit",
+                "style": "code"
+              }
+            ]
+          },
+          {
+            "title": "GitHub lookups",
+            "items": [
+              {
+                "ref": "/agentText/0/text",
+                "label": "PR #12 title",
+                "style": "agent"
+              },
+              {
+                "ref": "/facts/0/value",
+                "label": "PR #12 base branch",
+                "style": "code"
+              },
+              {
+                "ref": "/facts/1/value",
+                "label": "PR #12 head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/facts/2/value",
+                "label": "Files changed",
+                "style": "plain"
+              }
+            ]
+          },
+          {
+            "title": "Other facts",
+            "items": [
+              {
+                "ref": "/facts/3/value",
+                "label": "Sensitive paths",
+                "style": "code"
+              }
+            ]
+          },
+          {
+            "title": "Request",
+            "items": [
+              {
+                "ref": "/agentId",
+                "label": "Machine name",
+                "style": "code"
+              },
+              {
+                "ref": "/request/sentUrl",
+                "label": "URL as sent",
+                "style": "code"
+              },
+              {
+                "ref": "/request/url",
+                "label": "URL scro classified",
+                "style": "code"
+              },
+              {
+                "ref": "/request/bodyHmac",
+                "label": "Body HMAC",
+                "style": "code"
+              },
+              {
+                "ref": "/request/bodyTruncated",
+                "label": "Body cut at 1 MiB",
+                "style": "plain"
+              },
+              {
+                "ref": "/credential/id",
+                "label": "GitHub token",
+                "style": "code"
+              },
+              {
+                "ref": "/credential/owner",
+                "label": "Token owner",
+                "style": "code"
+              }
+            ]
+          }
+        ],
+        "context": [
+          {
+            "label": "First time",
+            "text": "laptop-claude has not merged in octo/hello before.",
+            "tone": "warning"
+          }
+        ],
+        "grant": {
+          "action": "pr.merge",
+          "cap": {
+            "minutes": 1440,
+            "uses": 100
+          },
+          "choices": [
+            {
+              "width": "anyPr",
+              "label": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+              "tone": "warning",
+              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false},\"wholeRepo\":false}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/base",
+                  "label": "Base branch",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/sensitive",
+                  "label": "Covers changes to sensitive paths",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/fork",
+                  "label": "Covers PRs from forks",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ]
+            },
+            {
+              "width": "anyPrAndSensitive",
+              "label": "Merge any PR into main of octo/hello, PRs that change CI, build or dependency files included. Still asks: PRs from forks",
+              "tone": "danger",
+              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false},\"wholeRepo\":false}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/base",
+                  "label": "Base branch",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/fork",
+                  "label": "Covers PRs from forks",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ]
+            }
+          ],
+          "chosen": null,
+          "group": {
+            "id": "fw:AAECAwQFBgc:g_other99",
+            "label": "This group"
+          }
+        }
+      }
+    },
+    {
+      "name": "grant-audience-without-group",
+      "note": "grant.chosen.audience is group on an offer without grant.group.",
+      "verdict": "invalid",
+      "reason": "grant",
+      "model": {
+        "v": 1,
+        "gate": "github",
+        "ceremony": "approval",
+        "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
+        "signed": {
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
+        },
+        "view": [
+          {
+            "title": "Merge a PR, pinned to its head SHA",
+            "items": [
+              {
+                "ref": "/actions/0/action",
+                "label": "Action",
+                "style": "code"
+              },
+              {
+                "ref": "/request/method",
+                "label": "Method",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/mode",
+                "label": "Mode",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/repo",
+                "label": "Repository",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/pr",
+                "label": "Pull request",
+                "style": "plain"
+              },
+              {
+                "ref": "/actions/0/targets/base",
+                "label": "Base branch",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/headSha",
+                "label": "Head commit",
+                "style": "code"
+              }
+            ]
+          },
+          {
+            "title": "GitHub lookups",
+            "items": [
+              {
+                "ref": "/agentText/0/text",
+                "label": "PR #12 title",
+                "style": "agent"
+              },
+              {
+                "ref": "/facts/0/value",
+                "label": "PR #12 base branch",
+                "style": "code"
+              },
+              {
+                "ref": "/facts/1/value",
+                "label": "PR #12 head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/facts/2/value",
+                "label": "Files changed",
+                "style": "plain"
+              }
+            ]
+          },
+          {
+            "title": "Other facts",
+            "items": [
+              {
+                "ref": "/facts/3/value",
+                "label": "Sensitive paths",
+                "style": "code"
+              }
+            ]
+          },
+          {
+            "title": "Request",
+            "items": [
+              {
+                "ref": "/agentId",
+                "label": "Machine name",
+                "style": "code"
+              },
+              {
+                "ref": "/request/sentUrl",
+                "label": "URL as sent",
+                "style": "code"
+              },
+              {
+                "ref": "/request/url",
+                "label": "URL scro classified",
+                "style": "code"
+              },
+              {
+                "ref": "/request/bodyHmac",
+                "label": "Body HMAC",
+                "style": "code"
+              },
+              {
+                "ref": "/request/bodyTruncated",
+                "label": "Body cut at 1 MiB",
+                "style": "plain"
+              },
+              {
+                "ref": "/credential/id",
+                "label": "GitHub token",
+                "style": "code"
+              },
+              {
+                "ref": "/credential/owner",
+                "label": "Token owner",
+                "style": "code"
+              }
+            ]
+          }
+        ],
+        "context": [
+          {
+            "label": "First time",
+            "text": "laptop-claude has not merged in octo/hello before.",
+            "tone": "warning"
+          }
+        ],
+        "grant": {
+          "action": "pr.merge",
+          "cap": {
+            "minutes": 1440,
+            "uses": 100
+          },
+          "choices": [
+            {
+              "width": "anyPr",
+              "label": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
+              "tone": "warning",
+              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false},\"wholeRepo\":false}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/base",
+                  "label": "Base branch",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/sensitive",
+                  "label": "Covers changes to sensitive paths",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/fork",
+                  "label": "Covers PRs from forks",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ]
+            },
+            {
+              "width": "anyPrAndSensitive",
+              "label": "Merge any PR into main of octo/hello, PRs that change CI, build or dependency files included. Still asks: PRs from forks",
+              "tone": "danger",
+              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false},\"wholeRepo\":false}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/base",
+                  "label": "Base branch",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/fork",
+                  "label": "Covers PRs from forks",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ]
+            }
+          ],
+          "chosen": {
+            "width": "anyPr",
+            "minutes": 60,
+            "audience": "group"
           }
         }
       }

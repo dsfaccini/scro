@@ -16,7 +16,7 @@
  * request needs its own approval.
  */
 import { Result, Schema } from "effect"
-import { coveringGrantsWith, fitsCap, GrantError, GrantLimit, grantSchema, grantStatus, type GrantUse } from "../grant"
+import { coveringGrantsWith, fitsCap, GrantError, grantGroupContains, grantGroupMatches, GrantLimit, grantSchema, grantStatus, type GrantUse, groupOf } from "../grant"
 import { canonicalJson } from "../intent"
 import type { FlyCallAction } from "./lookup"
 import { FlyActionNameSchema, type FlyDecision, flyGrantCapFor, type FlyPolicy } from "./policy"
@@ -33,6 +33,7 @@ export type FlyTargets = typeof FlyTargetsSchema.Type
 
 export const FlyGrantScope = Schema.Struct({
   agentId: Schema.NonEmptyString,
+  groupId: Schema.optionalKey(Schema.NonEmptyString),
   action: FlyActionNameSchema,
   width: FlyGrantWidth,
   /** The operation id, for `exact`. */
@@ -83,14 +84,16 @@ const targetsAt = (action: FlyCallAction, width: FlyGrantWidth): FlyTargets => {
 /** The scope the approval page offers at `width`, with no policy check; `undefined` when the action gets no grant there. */
 export const flyGrantScopeOf = (options: {
   readonly agentId: string
+  readonly groupId?: string | undefined
   readonly action: FlyCallAction
   readonly width: FlyGrantWidth
   readonly limit: GrantLimit
 }): FlyGrantScope | undefined => {
-  const { agentId, action, width, limit } = options
+  const { agentId, groupId, action, width, limit } = options
   if (!flyGrantWidthsFor(action).includes(width)) return undefined
   return {
     agentId,
+    ...(groupId === undefined ? {} : { groupId }),
     action: action.action,
     width,
     ...(width === "exact" ? { operationId: action.operationId } : {}),
@@ -102,7 +105,7 @@ export const flyGrantScopeOf = (options: {
 /** A grant scope for an approved action at `width`, checked against the policy. */
 export const flyGrantScopeFor = (
   policy: Pick<FlyPolicy, "grantCaps">,
-  options: { readonly agentId: string; readonly action: FlyCallAction; readonly width: FlyGrantWidth; readonly limit: GrantLimit },
+  options: { readonly agentId: string; readonly groupId?: string | undefined; readonly action: FlyCallAction; readonly width: FlyGrantWidth; readonly limit: GrantLimit },
 ): Result.Result<FlyGrantScope, GrantError> => {
   const { action, limit } = options
   const cap = flyGrantCapFor(policy, action.action)
@@ -121,15 +124,19 @@ export const flyGrantScopeFor = (
 /** The grant the person signed: a scope whose canonical text equals what `flyGrantScopeFor` builds for its width and limit. */
 export const checkedFlyGrant = (
   policy: Pick<FlyPolicy, "grantCaps">,
-  options: { readonly agentId: string; readonly action: FlyCallAction },
+  options: { readonly agentId: string; readonly instanceId?: string | undefined; readonly action: FlyCallAction },
   scope: FlyGrantScope,
   signedText: string,
-): Result.Result<FlyGrantScope, GrantError> =>
-  Result.flatMap(flyGrantScopeFor(policy, { ...options, width: scope.width, limit: scope.limit }), (expected) =>
+): Result.Result<FlyGrantScope, GrantError> => {
+  if (scope.groupId !== undefined && scope.groupId !== groupOf(options.instanceId)) {
+    return Result.fail(new GrantError({ reason: "scope-mismatch", message: "the grant names another session or group" }))
+  }
+  return Result.flatMap(flyGrantScopeFor(policy, { ...options, groupId: scope.groupId, width: scope.width, limit: scope.limit }), (expected) =>
     Result.getOrUndefined(canonicalJson(expected)) === signedText
       ? Result.succeed(expected)
       : Result.fail(new GrantError({ reason: "scope-mismatch", message: "the grant is not one the policy in force offers for this approval" })),
   )
+}
 
 const sameTargets = (a: FlyTargets, b: FlyTargets, keys: ReadonlyArray<FlySignedKey>): boolean => keys.every((k) => a[k] === b[k])
 
@@ -137,7 +144,7 @@ const sameTargets = (a: FlyTargets, b: FlyTargets, keys: ReadonlyArray<FlySigned
 export const flyGrantCovers = (
   policy: Pick<FlyPolicy, "grantCaps">,
   grant: FlyGrant,
-  request: { readonly agentId: string; readonly action: FlyCallAction; readonly now: number },
+  request: { readonly agentId: string; readonly instanceId?: string | undefined; readonly action: FlyCallAction; readonly now: number },
 ): boolean => {
   const { scope } = grant
   const { action } = request
@@ -145,6 +152,7 @@ export const flyGrantCovers = (
     grantStatus(grant, request.now) === "active" &&
     fitsCap(scope.limit, flyGrantCapFor(policy, scope.action)) &&
     scope.agentId.toLowerCase() === request.agentId.toLowerCase() &&
+    grantGroupMatches(scope.groupId, request.instanceId) &&
     scope.action === action.action &&
     flyGrantWidthsFor(action).includes(scope.width) &&
     (scope.width !== "exact" || scope.operationId === action.operationId) &&
@@ -156,12 +164,18 @@ export const coveringFlyGrants = (
   policy: Pick<FlyPolicy, "grantCaps">,
   decision: FlyDecision,
   grants: ReadonlyArray<FlyGrant>,
-  request: { readonly agentId: string; readonly now: number },
+  request: { readonly agentId: string; readonly instanceId?: string | undefined; readonly now: number },
 ): ReadonlyArray<GrantUse> | undefined => coveringGrantsWith((grant: FlyGrant, action: FlyCallAction) => flyGrantCovers(policy, grant, { ...request, action }), decision, grants)
 
 /** Whether `outer` covers every request `inner` covers, for the same agent and action. */
 export const flyGrantContains = (outer: FlyGrantScope, inner: FlyGrantScope): boolean => {
-  if (outer.agentId.toLowerCase() !== inner.agentId.toLowerCase() || outer.action !== inner.action) return false
+  if (
+    outer.agentId.toLowerCase() !== inner.agentId.toLowerCase() ||
+    !grantGroupContains(outer.groupId, inner.groupId) ||
+    outer.action !== inner.action
+  ) {
+    return false
+  }
   if (outer.width === "wholeApp") return sameTargets(outer.targets, inner.targets, widthKeys.wholeApp)
   if (outer.width === "anyOperation") return inner.width !== "wholeApp" && sameTargets(outer.targets, inner.targets, flySignedKeys)
   return inner.width === "exact" && outer.operationId === inner.operationId && sameTargets(outer.targets, inner.targets, flySignedKeys)

@@ -31,6 +31,15 @@ export const WaitingItem = Schema.Union([
   }),
   /** A passkey offer the vault page shows, on a vault with passkey offers on; its name stays on the vault page. */
   Schema.Struct({ kind: Schema.Literal("passkey_offer"), ...item, offerId: Schema.String, code: Schema.String, expiresAt: Schema.Number }),
+  /** A machine enrollment offer from `scro setup forwarder --enroll`; code-first (C-offer-code-first). */
+  Schema.Struct({
+    kind: Schema.Literal("machine_offer"),
+    ...item,
+    offerId: Schema.String,
+    code: Schema.String,
+    keyTier: Schema.Literals(["secure_enclave", "tpm2", "forwarder"]),
+    expiresAt: Schema.Number,
+  }),
   /** A credential request from `scro request-key`. */
   Schema.Struct({
     kind: Schema.Literal("request"),
@@ -112,7 +121,7 @@ export interface Entry {
   readonly at: number
 }
 
-const vaultKinds: ReadonlyArray<WaitingKind> = ["unreachable", "locked", "window", "passkey_offer"]
+const vaultKinds: ReadonlyArray<WaitingKind> = ["unreachable", "locked", "window", "passkey_offer", "machine_offer"]
 
 /**
  * The list's order: the vault's items first, then by agent, the agent of the
@@ -138,6 +147,7 @@ export const waitingId = {
   proposal: (id: string) => `proposal:${id}`,
   offer: (id: string) => `offer:${id}`,
   passkeyOffer: (id: string) => `passkey-offer:${id}`,
+  machineOffer: (id: string) => `machine-offer:${id}`,
   request: (id: string) => `request:${id}`,
   unfreeze: (f: { readonly prRepo: string; readonly pr: number; readonly frozenAt: number }) => `unfreeze:${f.prRepo}#${f.pr}@${f.frozenAt}`,
   token: (token: { readonly id: string; readonly expires_at: string }, stage: TokenStage) => `token:${token.id}@${token.expires_at}:${stage}`,

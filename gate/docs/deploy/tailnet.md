@@ -217,12 +217,24 @@ If an agent set up the VM as root, run the custody transfer now (`README.md`,
    - With Tailnet Lock on, sign the new device from a signing node, as for
      the VM in step 3.
 
-   Then add it on the vault page as in `vm.md` step 4.5. Give the machine's
-   tailnet address as `/32` in source CIDRs, and the vault host as the proxy
-   host, which the proxy listener's certificate names for a client that
-   sends no server name, such as Node's `https` module; another name needs
-   `SCRO_PROXY_PROXY_HOSTS` (`proxy/docs/deploy.md`). This guide needs the
-   scro CLI at 0.9.0 or later. With it on the machine,
+   **Enroll with the token forwarder (recommended):** because `tag:agent` can
+   reach `tag:scro:8080` and not `:443`, enroll over the proxy listener using
+   the proxy CA's SHA-256 from the vault page's **Proxy CA** tab:
+
+   ```sh
+   sudo scro setup forwarder --enroll --user NAME --proxy vault.example.com:8080 --ca-sha256 <64-hex-sha256>
+   ```
+
+   (On your `admin-machine`, which can reach `:443`, `--vault https://vault.example.com`
+   also works and prints a QR code.) Open **Machines** on the vault page, match
+   the 8-digit code under **Waiting machines**, and approve with one passkey
+   tap. The proxy host must match the proxy listener's certificate (`vault.example.com`
+   by default; another name needs `SCRO_PROXY_PROXY_HOSTS`, `proxy/docs/deploy.md`).
+
+   **Fallback without the token forwarder:** add the machine on the vault page
+   as in `vm.md` step 4.5, giving the machine's tailnet address as `/32` in
+   source CIDRs and the vault host as the proxy host. With the scro CLI at
+   0.9.0 or later on the machine,
    `scro token request --agent laptop --vault-host vault.example.com`
    prints a QR code that opens the form with both filled in: it takes
    the machine's address from `tailscale ip -4` when the vault host resolves

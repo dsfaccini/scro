@@ -99,7 +99,7 @@ export const gcpLetsThrough = (policy: GcpPolicy, intent: GcpIntent, grants: Rea
   const actions = storedActions(intent)
   if (actions === undefined) return false
   const decision = evaluateGcp(policy, { agentId: intent.agentId, actions })
-  return letsThroughWith(decision.mode, () => coveringGcpGrants(policy, decision, grants, { agentId: intent.agentId, now }) !== undefined)
+  return letsThroughWith(decision.mode, () => coveringGcpGrants(policy, decision, grants, { agentId: intent.agentId, instanceId: intent.instanceId, now }) !== undefined)
 }
 
 /** What `policy` does to a yes made for the stored request (C246): `grant` is `null` for an approved request; an unreadable one stays. */
@@ -107,5 +107,5 @@ export const gcpPolicyEnds = (policy: GcpPolicy, intent: GcpIntent, grant: GcpGr
   const actions = storedActions(intent)
   if (actions === undefined) return null
   const decision = evaluateGcp(policy, { agentId: intent.agentId, actions })
-  return policyEndsWith(decision.mode, grant === null ? null : () => coveringGcpGrants(policy, decision, [grant], { agentId: intent.agentId, now }) !== undefined)
+  return policyEndsWith(decision.mode, grant === null ? null : () => coveringGcpGrants(policy, decision, [grant], { agentId: intent.agentId, instanceId: intent.instanceId, now }) !== undefined)
 }

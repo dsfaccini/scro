@@ -24,7 +24,7 @@ it("authenticates omitted staged witnesses before polling again", async () => {
     vault_id: vaultId, enforcement_mode: "staged", enforcement_generation: "0", witness_hash: witness,
   }))
   let hits = 0
-  function probe(tamper: boolean): typeof fetch {
+  function probe(tamper: boolean): (url: string, init?: RequestInit) => Promise<Response> {
     return async (_url, init) => {
       const nonce = new Headers(init?.headers).get("X-Scro-Admission-Nonce")
       if (nonce === null) throw new Error("missing staged health nonce")

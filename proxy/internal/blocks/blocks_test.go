@@ -69,6 +69,10 @@ func TestList(t *testing.T) {
 		t.Fatal(lifted, err)
 	}
 	blocked(l, "ci", "jwt:ci:run:1", "13:10:00")
+	// Rapid block+lift still retains the block start episode in Recent() for RecentRetention.
+	if recent := l.Recent(); len(recent) < 3 {
+		t.Fatalf("Recent() after lift = %v, want at least 3 episodes including lifted ci block", recent)
+	}
 
 	// Starting again starts the hour over, and one block stays listed.
 	start(l, "laptop", "")

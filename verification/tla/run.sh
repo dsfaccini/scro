@@ -93,4 +93,20 @@ cp "$(dirname "$0")"/*.tla "$work_dir"
     for predicate in NoMetadataSend NoReplacementRefusal NoRevokedSendRefusal NoMissingReply NoWrongRequestReply NoOutsideCandidateReply; do
         witness Permit 'Fault = "none"' "$predicate"
     done
+
+    check ScopeAuthority ScopeAuthorityGuarded 'Fault = "none"' 0 'Model checking completed. No error has been found.' \
+        NoCrossGroupGrant NoBlockedOrRevokedAllow NoEmptySubsetAllow GroupBlockRevokesGroupGrant
+    witness ScopeAuthority 'Fault = "crossGroup"' NoCrossGroupGrant
+    for fault in staleKey staleBlock staleExpiry dropAncestorBlock; do
+        check ScopeAuthority "ScopeAuthority_$fault" "Fault = \"$fault\"" 12 \
+            'Error: Invariant NoBlockedOrRevokedAllow is violated.' NoBlockedOrRevokedAllow
+    done
+    witness ScopeAuthority 'Fault = "emptyAsAll"' NoEmptySubsetAllow
+    for fault in skipGroupRevoke dropRecentBlock; do
+        check ScopeAuthority "ScopeAuthority_$fault" "Fault = \"$fault\"" 12 \
+            'Error: Invariant GroupBlockRevokesGroupGrant is violated.' GroupBlockRevokesGroupGrant
+    done
+    for predicate in NoSiblingGrantShare NoMemberBlockPreservesSibling NoGroupBlockRefusal NoRapidBlockLiftRevokes NoAncestorBlockStopsChild NoChildIsolatedFromParentGrant NoCrossGroupRefusal NoEmptySubsetRefusal NoKeyReplacedRefusal; do
+        witness ScopeAuthority 'Fault = "none"' "$predicate"
+    done
 )

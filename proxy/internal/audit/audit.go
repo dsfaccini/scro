@@ -1152,9 +1152,9 @@ func checkSetLabel(r record) error {
 }
 
 // checkSetCIDRs accepts a token.set_cidrs record with no duration whose
-// action is exactly kind, a token id and at least one canonical prefix, or
-// bind_first_use and no prefix, which sets the token to wait for its next
-// first use (C159).
+// action is exactly kind, a token id and canonical prefixes ([] is allowed for
+// key-bound tokens), or bind_first_use and no prefix, which sets the token to
+// wait for its next first use (C159).
 func checkSetCIDRs(r record) error {
 	a, err := decodeEdit[struct {
 		Kind         string   `json:"kind"`
@@ -1171,7 +1171,7 @@ func checkSetCIDRs(r record) error {
 		}
 		return nil
 	}
-	if a.ID == "" || len(a.SourceCIDRs) == 0 {
+	if a.ID == "" || a.SourceCIDRs == nil {
 		return errors.New("token.set_cidrs action lacks a token id or source CIDRs")
 	}
 	for _, c := range a.SourceCIDRs {

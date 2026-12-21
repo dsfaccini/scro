@@ -22,7 +22,7 @@ import {
 // history until replaced. LINKED_VIEW names the view a link leaves in its
 // place; a refused one and a setup link leave none.
 let linked = v.parseLinkFragment(location.hash);
-const LINKED_VIEW = { mint: "#tokens", renew: "#tokens", machine: "#tokens", offer: "#credentials", request: "#credentials" };
+const LINKED_VIEW = { mint: "#tokens", renew: "#tokens", machine: "#tokens", "machine-offer": "#tokens", offer: "#credentials", request: "#credentials" };
 if (linked) history.replaceState(null, "", !linked.refused && LINKED_VIEW[linked.kind] ? LINKED_VIEW[linked.kind] : `${location.pathname}${location.search}`);
 
 const $ = (id) => document.getElementById(id);
@@ -734,6 +734,7 @@ const FIRST_USE = "the address of its first use";
 // first use bound them, or that it waits for its first use (C159).
 function whereNodes(t) {
   if (t.bind_first_use) return `${FIRST_USE}, once it connects`;
+  if (t.key_tier && (!t.source_cidrs || !t.source_cidrs.length)) return "any address (machine key)";
   const cidrs = h("span", { translate: "no" }, cidrNodes(t.source_cidrs.length ? t.source_cidrs : ANY_ADDRESS));
   return t.bound_at ? [cidrs, `, bound at its first use ${fmtTime(t.bound_at)}`] : cidrs;
 }
@@ -5126,7 +5127,17 @@ function fillTokenDialog(draft = readDraft("token")) {
 }
 
 function openTokenDialog() {
+  activeMachineOffer = null;
   fillTokenDialog();
+  const offerNote = $("token-offer-note");
+  if (offerNote) offerNote.hidden = true;
+  const fwHint = $("token-forwarder-hint");
+  if (fwHint) {
+    fwHint.hidden = false;
+    const cmd = $("token-enroll-cmd");
+    if (cmd) cmd.textContent = `sudo scro setup forwarder --enroll --user NAME --vault ${location.origin}`;
+  }
+  $("token-where").hidden = false;
   showDialog($("token-dialog"));
   focusOnFine($("token-form").agent);
 }
@@ -5390,15 +5401,16 @@ async function mintToken(ev) {
     form.agent.focus({ preventScroll: true });
     throw new PageError("bad_request", AGENT_ID_RULE);
   }
+  const offer = activeMachineOffer;
   const label = checkLabel(form.label, "token-label-error");
   const host = form.host.value.trim();
   const credentials = [...form.querySelectorAll("input[name=credential]:checked")].map((i) => i.value);
   const ttl = mintField.checked();
   if (ttl === null) throw new Cancelled();
-  const firstUse = cidrMode(form) === "first-use";
+  const firstUse = !offer && cidrMode(form) === "first-use";
   markField(form.cidrs, "token-cidrs-error", "");
   let cidrs = [];
-  if (!firstUse) {
+  if (!offer && !firstUse) {
     try {
       cidrs = cidrLines(form.cidrs.value);
     } catch (err) {
@@ -5406,13 +5418,13 @@ async function mintToken(ev) {
       throw err;
     }
   }
-  if (!firstUse && !cidrs.length) {
+  if (!offer && !firstUse && !cidrs.length) {
     const msg = "name at least one source CIDR, or pick the address of its first use";
     markField(form.cidrs, "token-cidrs-error", msg, true);
     throw new PageError("bad_request", msg);
   }
   markField(form.host, "token-host-error", "");
-  if (!host) {
+  if (!offer && !host) {
     const msg = "fill in the proxy host first";
     markField(form.host, "token-host-error", msg, true);
     throw new PageError("bad_request", msg);
@@ -5420,7 +5432,8 @@ async function mintToken(ev) {
   // "New token like this" asks what happens to the old token before any
   // tap; revoking it makes the one tap a token.replace (C176).
   const old = againToken;
-  const revoke = Boolean(old) && form.again_old.value === "revoke";
+  const revokeId = offer && offer.replace_token_id ? offer.replace_token_id : (Boolean(old) && form.again_old.value === "revoke" ? old.id : "");
+  const revoke = Boolean(revokeId);
   const action = {
     kind: revoke ? "token.replace" : "token.mint",
     agent_id: agentId,
@@ -5435,9 +5448,33 @@ async function mintToken(ev) {
   // Likewise alerts (C179).
   const alerts = tickedAlerts($("token-alert-choices"));
   if (alerts.length) action.alerts_s = alerts;
-  if (revoke) action.revokes = old.id;
-  const res = await signed(action, revoke ? { approveLabel: REPLACE_LABEL, contextRows: [["Old token added", fmtTime(old.created_at)]] } : {});
+  if (revoke) action.revokes = revokeId;
+  if (offer) {
+    action.offer = offer.offer_id;
+    action.public_key = offer.public_key;
+    action.key_tier = offer.key_tier;
+    action.secret_sha256 = offer.secret_sha256;
+  }
+  const tapOpts = offer
+    ? {
+        approveLabel: revoke ? "Enroll and replace old token" : "Enroll machine",
+        contextRows: [
+          ["Verification code", mono(offer.code)],
+          ["Key custody (reported)", v.keyTierLabel(offer.key_tier) || offer.key_tier],
+          ...(offer.replace_token_id ? [["Replaces token", mono(offer.replace_token_id)]] : []),
+          ...(offer.remote_addr ? [["Enrolling from", mono(offer.remote_addr)]] : []),
+        ],
+      }
+    : (revoke ? { approveLabel: REPLACE_LABEL, contextRows: [["Old token added", fmtTime(old.created_at)]] } : {});
+  const res = await signed(action, tapOpts);
   writeLifetime(credentials, action.ttl_s);
+  if (offer) {
+    activeMachineOffer = null;
+    $("token-dialog").close();
+    await loadMachineOffers();
+    notice(`${res.agent_id} enrolled (${v.keyTierLabel(res.key_tier) || res.key_tier}). The machine finishes setup on its own.`);
+    return;
+  }
   // The next mint in this page load starts from the host used here.
   form.host.defaultValue = host;
   clearDraft("token");
@@ -5465,7 +5502,7 @@ let againToken = null;
 // still stored. The lifetime starts as in any mint: the one last used for
 // these credentials, else the maximum (C159, C176). Every field stays
 // editable. The person picks whether the one tap also revokes t (C176).
-function mintAgain(t) {
+function mintAgainDirect(t) {
   openTokenDialog();
   againToken = t;
   const f = $("token-form");
@@ -5500,6 +5537,28 @@ function mintAgain(t) {
   f.agent.focus();
 }
 
+function mintAgain(t) {
+  if (t.key_tier) {
+    const cmd = `sudo scro setup forwarder --enroll --user NAME --vault ${location.origin} --replace ${t.id}`;
+    openSetupDialog(`Replace key-bound token for ${machineName(t)}`, [
+      h("p", null, "This machine uses a key-bound forwarder token (", v.keyTierLabel(t.key_tier) || t.key_tier, "). Run this command on the machine to generate a fresh key and atomically replace ", mono(t.id), " with one passkey tap:"),
+      codeBox("Re-enrollment command", "Copy re-enrollment command", cmd),
+      h("p", { class: "hint" }, "Replace NAME with the agent OS user on that machine. No secret crosses the clipboard."),
+      h("p", { class: "row" },
+        h("button", {
+          type: "button",
+          class: "secondary small",
+          onclick: () => {
+            $("setup-dialog").close();
+            mintAgainDirect(t);
+          },
+        }, "Mint direct bearer token instead")),
+    ], []);
+    return;
+  }
+  mintAgainDirect(t);
+}
+
 // ---- links that fill a form (C150) ----
 
 // openLinked acts on the fragment the page took at load, once the first
@@ -5514,8 +5573,26 @@ function openLinked() {
   if (!status.setup_needed && !hasReadStatus(status) && !["offer", "request"].includes(l.kind)) return;
   if (l.refused) {
     linked = null;
-    const what = { setup: "this link's setup code", mint: "this link's request", renew: "this link's token id", offer: "this link's key", request: "this link's request", machine: "this link's machine" }[l.kind];
+    const what = { setup: "this link's setup code", mint: "this link's request", renew: "this link's token id", offer: "this link's key", request: "this link's request", machine: "this link's machine", "machine-offer": "this link's machine offer" }[l.kind];
     showError(new PageError("link_refused", `${what} was refused, and nothing was filled: ${l.refused}`));
+  } else if (l.kind === "machine-offer") {
+    if (status.vault !== "unlocked" && !status.setup_needed) {
+      history.replaceState(null, "", "#vault");
+      showView();
+      notice("Unlock the vault, and the machine enrollment opens.");
+      keepNotice();
+    } else {
+      const id = l.offerId;
+      linked = null;
+      history.replaceState(null, "", "#tokens");
+      showView();
+      const found = machineOffers.find((o) => o.offer_id === id);
+      if (!found) {
+        showError(new PageError("not_found", "this machine enrollment expired or was already completed"));
+      } else {
+        openMachineOffer(found);
+      }
+    }
   } else if (l.kind === "renew" && status.vault !== "unlocked" && !status.setup_needed) {
     history.replaceState(null, "", "#vault");
     showView();
@@ -5623,6 +5700,23 @@ const sameTarget = (a, b) => a.agent_id === b.agent_id && (a.instance_id || "") 
 // runBlocks are those of single runs of the cloud job trustId.
 const blockOf = (agentId) => blocks.find((b) => b.agent_id === agentId && !b.instance_id && inForce(b));
 const runBlocks = (agentId, trustId) => blocks.filter((b) => b.agent_id === agentId && b.instance_id && b.instance_id.startsWith(`jwt:${trustId}:`) && inForce(b));
+const sessionBlocks = (agentId, tokenId) => blocks.filter((b) => b.agent_id === agentId && b.instance_id && b.instance_id.startsWith(`fw:${tokenId}:`) && inForce(b));
+
+// machineSessions are the active forwarder sessions/groups of a machine token
+// to choose from in the Block modal, plus any already-blocked ones.
+function machineSessions(tok) {
+  const blocked = sessionBlocks(tok.agent_id, tok.id);
+  const byGroup = new Map();
+  for (const s of (tok.sessions || [])) {
+    const groupSel = `${s.group_id || s.instance_id}/*`;
+    if (!byGroup.has(groupSel)) {
+      byGroup.set(groupSel, { id: groupSel, hint: s.display_hint, at: s.last_seen, block: blocked.find((b) => b.instance_id === groupSel) });
+    }
+  }
+  const active = [...byGroup.values()];
+  const gone = blocked.filter((b) => !active.some((r) => r.id === b.instance_id)).map((b) => ({ id: b.instance_id, hint: "", at: null, block: b }));
+  return [...active, ...gone];
+}
 
 // blockLeft says how long a block still holds.
 function blockLeft(b) {
@@ -5638,17 +5732,32 @@ const blockButton = (agentId, trust = null) => iconButton("icon-block", "", "", 
 
 function renderBlocks() {
   for (const badge of document.querySelectorAll(".block-badge")) {
-    const { agent, trust } = badge.dataset;
+    const { agent, trust, tokenId } = badge.dataset;
     const whole = blockOf(agent);
-    const runs = trust ? runBlocks(agent, trust) : [];
+    const runs = trust ? runBlocks(agent, trust) : tokenId ? sessionBlocks(agent, tokenId) : [];
     badge.hidden = !whole && !runs.length;
-    badge.textContent = whole ? `Blocked ${blockLeft(whole)}` : runs.length ? `${count(runs.length, "run")} blocked` : "";
+    if (whole) {
+      badge.textContent = `Blocked ${blockLeft(whole)}`;
+    } else if (runs.length) {
+      if (trust) {
+        badge.textContent = `${count(runs.length, "run")} blocked`;
+      } else {
+        const groups = runs.filter((b) => (b.instance_id || "").endsWith("/*")).length;
+        const sessions = runs.length - groups;
+        if (groups > 0 && sessions === 0) badge.textContent = `${count(groups, "group")} blocked`;
+        else if (sessions > 0 && groups === 0) badge.textContent = `${count(sessions, "session")} blocked`;
+        else badge.textContent = `${count(groups, "group")}, ${count(sessions, "session")} blocked`;
+      }
+    } else {
+      badge.textContent = "";
+    }
   }
   for (const button of document.querySelectorAll(".block-button")) {
-    const { agent, trust } = button.dataset;
+    const { agent, trust, tokenId } = button.dataset;
     const whole = blockOf(agent);
     const label = whole ? `Lift the block on ${agent}` : `Block ${agent} for 1 h`;
-    button.classList.toggle("on", Boolean(whole) || Boolean(trust && runBlocks(agent, trust).length));
+    const scopedBlocked = trust ? runBlocks(agent, trust).length : tokenId ? sessionBlocks(agent, tokenId).length : 0;
+    button.classList.toggle("on", Boolean(whole) || Boolean(scopedBlocked));
     button.setAttribute("aria-label", label);
     button.dataset.tip = label;
   }
@@ -5674,21 +5783,22 @@ function jobRuns(trust) {
 }
 
 // tapBlock lifts the block of a machine or a cloud job; with none it asks
-// before it starts one, and for a cloud job with runs, of which.
-function tapBlock(agentId, trust) {
+// before it starts one, and for a cloud job with runs or a machine with active
+// forwarder sessions, of which.
+function tapBlock(agentId, trust, tok = null) {
   const whole = blockOf(agentId);
-  const runs = trust ? jobRuns(trust) : [];
+  const runs = trust ? jobRuns(trust) : tok ? machineSessions(tok) : [];
   if (whole && !runs.some((r) => r.block)) return run(() => liftBlock(whole))();
-  openBlockDialog(agentId, whole, runs);
+  openBlockDialog(agentId, whole, runs, Boolean(tok));
 }
 
 // blockPick is what the block dialog acts on: the target and its block, if any.
 let blockPick = null;
 
-function openBlockDialog(agentId, whole, runs) {
+function openBlockDialog(agentId, whole, runs, isMachine = false) {
   const choices = [
-    { target: { agent_id: agentId }, block: whole, title: "Every run", hint: "Those running now, and any that starts until then." },
-    ...runs.map((r) => ({ target: { agent_id: agentId, instance_id: r.id }, block: r.block, title: rm.reveal(r.hint || r.id.slice(r.id.indexOf(":", 4) + 1)), hint: r.at ? `Connected ${fmtTime(r.at)}` : "Not connected" })),
+    { target: { agent_id: agentId }, block: whole, title: isMachine ? `All of ${agentId}` : "Every run", hint: isMachine ? "Every session on this machine until then." : "Those running now, and any that starts until then." },
+    ...runs.map((r) => ({ target: { agent_id: agentId, instance_id: r.id }, block: r.block, title: rm.reveal(r.hint || r.id.slice(r.id.indexOf(":", 4) + 1)), hint: r.at ? `${isMachine ? "Active" : "Connected"} ${fmtTime(r.at)}` : "Not connected" })),
   ];
   const pick = (c) => {
     blockPick = c;
@@ -5991,12 +6101,12 @@ const SETUP_VARIANTS = [
   { everyShell: true, title: "Every shell", hint: "Adds a line to your shell's rc file, for the machine's first token only. Once the token expires or you revoke it, HTTPS from every new shell fails, an agent's own model calls included." },
 ];
 
-// MINTED_VARIANTS adds the opt-in Token forwarder beside the two direct variants
-// after a mint (docs/design/token-forwarder.md §4.6).
+// MINTED_VARIANTS leads with Token forwarder as the default primary path and
+// keeps direct env-file / every-shell setup for containers and machines without admin.
 const MINTED_VARIANTS = [
-  { id: "env-file", everyShell: false, forwarder: false, title: SETUP_VARIANTS[0].title, hint: SETUP_VARIANTS[0].hint },
+  { id: "forwarder", everyShell: false, forwarder: true, title: "Token forwarder", hint: "Default on macOS and Linux with admin. Keeps the machine token under its own OS user (_scro or scro) so agents cannot read it." },
+  { id: "env-file", everyShell: false, forwarder: false, title: SETUP_VARIANTS[0].title, hint: `${SETUP_VARIANTS[0].hint} Use for containers or machines without admin.` },
   { id: "every-shell", everyShell: true, forwarder: false, title: SETUP_VARIANTS[1].title, hint: SETUP_VARIANTS[1].hint },
-  { id: "forwarder", everyShell: false, forwarder: true, title: "Token forwarder", hint: "Keeps the machine token under its own OS user (_scro or scro) so agents cannot read it. Run as root from a terminal that is not the agents'." },
 ];
 
 // loadHint says how to start an agent with agentId's env file after the env
@@ -7301,9 +7411,19 @@ function fillCidrsDialog(t) {
   const form = $("cidrs-form");
   form.reset();
   cidrsToken = t;
+  const keyBound = Boolean(t.key_tier);
+  $("cidrs-where").hidden = keyBound;
   const draft = readDraft(cidrsDraftName(t.id));
-  setCidrMode(form, draft ? (str(draft.fields.cidr_mode) === "first-use" ? "first-use" : "cidrs") : t.bind_first_use ? "first-use" : "cidrs");
-  form.cidrs.value = draft ? str(draft.fields.cidrs) : t.bind_first_use ? "" : (t.source_cidrs.length ? t.source_cidrs : ANY_ADDRESS).join("\n");
+  const mode = keyBound ? "cidrs" : (draft ? (str(draft.fields.cidr_mode) === "first-use" ? "first-use" : "cidrs") : t.bind_first_use ? "first-use" : "cidrs");
+  setCidrMode(form, mode);
+  form.cidrs.placeholder = keyBound ? "Leave empty for any address (machine key required)" : "";
+  form.cidrs.value = draft
+    ? str(draft.fields.cidrs)
+    : keyBound
+      ? t.source_cidrs.join("\n")
+      : t.bind_first_use
+        ? ""
+        : (t.source_cidrs.length ? t.source_cidrs : ANY_ADDRESS).join("\n");
   $("cidrs-dialog-title").textContent = `Source CIDRs of ${machineName(t)}`;
   updateCidrWarning(form.cidrs, $("cidrs-warning"));
   markField(form.cidrs, "cidrs-field-error", "");
@@ -7333,9 +7453,11 @@ function openCidrsDialog(t) {
 async function setTokenCidrs() {
   const t = cidrsToken;
   const form = $("cidrs-form");
+  const keyBound = Boolean(t.key_tier);
   // C159: binding again at the next use lets whichever machine uses the token
-  // next bind it, so the tap carries the second confirmation.
-  if (cidrMode(form) === "first-use") {
+  // next bind it, so the tap carries the second confirmation. Key-bound tokens
+  // never use bind_first_use.
+  if (!keyBound && cidrMode(form) === "first-use") {
     if (t.bind_first_use) throw new PageError("no_change", "the token already waits for its first use");
     await signed({ kind: "token.set_cidrs", id: t.id, source_cidrs: [], bind_first_use: true }, {
       contextRows: [["Machine name", t.agent_id], ["Works from now", whereNodes(t)]],
@@ -7355,15 +7477,20 @@ async function setTokenCidrs() {
     markField(form.cidrs, "cidrs-field-error", err.message, true);
     throw err;
   }
-  if (!next.length) {
+  if (!keyBound && !next.length) {
     const msg = "name at least one prefix; any address is 0.0.0.0/0 and ::/0";
     markField(form.cidrs, "cidrs-field-error", msg, true);
     throw new PageError("bad_request", msg);
   }
   // A token that waits for its first use could bind to any address, so naming CIDRs narrows it.
+  // For a key-bound token, empty source_cidrs means any address while requiring the machine key.
   const before = t.source_cidrs.length ? t.source_cidrs : ANY_ADDRESS;
-  if (!t.bind_first_use && next.length === before.length && next.every((c) => before.includes(c))) throw new PageError("no_change", "the token already works from exactly these addresses");
-  const wider = v.widenedCidrs(before, next);
+  const sameAsBefore = keyBound
+    ? next.length === t.source_cidrs.length && next.every((c) => t.source_cidrs.includes(c))
+    : !t.bind_first_use && next.length === before.length && next.every((c) => before.includes(c));
+  if (sameAsBefore) throw new PageError("no_change", "the token already works from exactly these addresses");
+  const effectiveNext = next.length ? next : ANY_ADDRESS;
+  const wider = v.widenedCidrs(before, effectiveNext);
   await signed({ kind: "token.set_cidrs", id: t.id, source_cidrs: next }, {
     contextRows: [["Machine name", t.agent_id], ["Works from now", whereNodes(t)]],
     dangerRows: wider.length ? [["Addresses added", h("ul", { class: "plain danger" }, wider.map((c) => h("li", null, c)))]] : [],
@@ -7371,7 +7498,7 @@ async function setTokenCidrs() {
   });
   clearDraft(cidrsDraftName(t.id));
   $("cidrs-dialog").close();
-  notice(`${machineName(t)} now works from ${next.join(", ")}. Its proxy line stays as it is.`);
+  notice(`${machineName(t)} now works from ${next.length ? next.join(", ") : "any address (machine key required)"}. Its proxy line stays as it is.`);
 }
 
 // ---- moving credentials to a folder (import-and-mint.md §3) ----
@@ -7875,6 +8002,69 @@ function dismissOffer(o) {
   dismissedOffers.add(o.offer_id);
   renderOffers();
   notice(`Offer ${o.code} dismissed on this page. The proxy process keeps it open until about ${fmtTime(o.expires_at)}, or until you lock the vault.`);
+}
+
+// ---- machine offers: 1-tap hardware-bound machine enrollment ----
+let machineOffers = [];
+let activeMachineOffer = null;
+
+async function loadMachineOffers() {
+  if (!hasReadStatus(status) || status.setup_needed) {
+    machineOffers = [];
+  } else {
+    const read = await readList("/v1/machine-offers");
+    const list = read ? (read.offers || []) : [];
+    machineOffers = await Promise.all(list.map(async (o) => ({
+      ...o,
+      code: await v.machineOfferCode(v.fromB64u(o.offer_id), v.fromB64u(o.public_key), v.fromB64u(o.secret_sha256), o.replace_token_id || ""),
+    })));
+  }
+  renderMachineOffers();
+}
+
+function renderMachineOffers() {
+  const sec = $("machine-offers");
+  if (!sec) return;
+  sec.hidden = !machineOffers.length;
+  const unlocked = Boolean(status) && status.vault === "unlocked";
+  fill($("machine-offer-list"), ...machineOffers.map((o) => h("li", { class: "machine-offer-card" },
+    h("div", { class: "item-main" },
+      h("p", { class: "item-title" },
+        h("span", { class: "offer-code mono", translate: "no" }, o.code), " ",
+        h("span", { class: "badge outline" }, v.keyTierLabel(o.key_tier) || o.key_tier)),
+      uncheckedText(rm.reveal(o.agent_id), "Proposed name scro did not check"),
+      h("p", { class: "hint" }, `Enroll only if your terminal shows code ${o.code}. Expires ${fmtTime(o.expires_at)}.`)),
+    h("div", { class: "item-actions" },
+      h("button", { type: "button", class: "small", disabled: !unlocked, onclick: () => openMachineOffer(o) }, "Enroll"),
+      h("button", { type: "button", class: "secondary small", onclick: run(() => dismissMachineOffer(o)) }, "Dismiss")))));
+}
+
+function openMachineOffer(offer) {
+  activeMachineOffer = offer;
+  againToken = null;
+  fillTokenDialog(null);
+  const f = $("token-form");
+  f.agent.value = offer.agent_id;
+  checkAgentId();
+  $("token-forwarder-hint").hidden = true;
+  $("token-where").hidden = true;
+  $("token-cidrs-field").hidden = true;
+  const note = $("token-offer-note");
+  fill(note,
+    h("p", null, h("strong", null, "Code "), h("span", { class: "mono offer-code", translate: "no" }, offer.code), " · Key custody (reported): ", h("span", { class: "badge outline" }, v.keyTierLabel(offer.key_tier) || offer.key_tier)),
+    h("p", null, "Confirm this 8-digit code matches your terminal and verify the proposed machine name below before tapping. No secret leaves the machine."),
+    offer.replace_token_id ? h("p", null, "Replaces existing token ", mono(offer.replace_token_id), ".") : null);
+  note.hidden = false;
+  f.querySelector("button[type=submit]").textContent = offer.replace_token_id ? "Enroll and replace old token" : "Enroll machine";
+  showDialog($("token-dialog"));
+  focusOnFine(f.agent);
+}
+
+async function dismissMachineOffer(o) {
+  await api("DELETE", `/v1/machine-offers/${o.offer_id}`);
+  machineOffers = machineOffers.filter((x) => x.offer_id !== o.offer_id);
+  renderMachineOffers();
+  notice(`Machine offer ${o.code} dismissed.`);
 }
 
 // ---- credential offers: store a key (docs/design/key-onboarding.md §5.3, §6.5) ----
@@ -9502,7 +9692,8 @@ function chosenGrant(c) {
   const offer = c.model.grant;
   if (!offer || !offer.chosen) return null;
   const choice = c.v.choices.find((x) => x.width === offer.chosen.width);
-  return choice && offer.chosen.minutes <= offer.cap.minutes ? { choice, minutes: offer.chosen.minutes } : null;
+  const audience = offer.chosen.audience || (offer.group ? "group" : undefined);
+  return choice && offer.chosen.minutes <= offer.cap.minutes ? { choice, minutes: offer.chosen.minutes, audience } : null;
 }
 
 // grantControl shows the chosen grant: on the first screen one sentence of
@@ -9534,12 +9725,15 @@ function grantControl(c, chosen) {
     const end = Date.now() + minutes * 60_000;
     c.picked = { choice: chosen.choice, minutes, until: end };
     const agent = rm.reveal(String(c.v.change.agentId));
+    const who = offer.group
+      ? (chosen.audience === "group" ? `${rm.reveal(offer.group.label)} on ${agent}` : `All of ${agent}`)
+      : agent;
     fill(reach, [h("span", { class: "grant-scope" }, "Approves this request once and creates this grant."),
       h("strong", null, rm.reveal(chosen.choice.label)),
-      h("span", { class: "grant-scope" }, `${agent} · ${fmtMinutes(minutes)} · up to ${count(offer.cap.uses, "use")} · ends ${clock(end)}`)]);
+      h("span", { class: "grant-scope" }, `${who} · ${fmtMinutes(minutes)} · up to ${count(offer.cap.uses, "use")} · ends ${clock(end)}`)]);
     const button = $("ceremony-approve");
     if (button) button.textContent = `Allow until ${clock(end)} with passkey`;
-    pickGrant(c, chosen.choice, minutes, offer.cap.uses, rows, targets);
+    pickGrant(c, chosen.choice, minutes, offer.cap.uses, rows, targets, chosen.audience);
   };
   limit.addEventListener("change", () => {
     sendHandoff("choose");
@@ -9552,13 +9746,13 @@ function grantControl(c, chosen) {
 // pickGrant builds the grant the person picked and its digest. A limit out
 // of bounds leaves no digest, so the tap stays off.
 let grantSeq = 0;
-function pickGrant(c, choice, minutes, uses, rowsEl, targetsEl) {
+function pickGrant(c, choice, minutes, uses, rowsEl, targetsEl, audience = undefined) {
   const seq = ++grantSeq;
   c.digest = null;
   let grant = null;
   if (choice) {
     try {
-      grant = rm.grantText(c.model, choice, { minutes, uses });
+      grant = rm.grantText(c.model, choice, { minutes, uses }, audience);
     } catch (err) {
       c.error = `${err.message.charAt(0).toUpperCase()}${err.message.slice(1)}.`;
       fill(rowsEl);
@@ -11597,6 +11791,7 @@ const storedIds = (t) => t.credentials.filter((id) => !retiredIds.includes(id));
 // link names (C179).
 const tokenInfo = (t) => openInfo(t.agent_id, factList([
   t.label ? ["Label", t.label] : null,
+  ["Key custody (reported)", t.key_tier ? (v.keyTierLabel(t.key_tier) || t.key_tier) : "Direct token (no hardware key)"],
   [Date.parse(t.expires_at) < Date.now() ? "Expired" : "Until", fmtTime(t.expires_at)],
   ["Added", fmtTime(t.created_at)],
   ["Uses", storedIds(t).length ? h("span", { class: "mono", translate: "no" }, storedIds(t).join(", ")) : NO_CREDENTIALS],
@@ -11616,16 +11811,21 @@ function renderTokens(items) {
     const live = storedIds(t);
     const gone = deletedIds(t);
     const uses = live.length > 2 ? [live.slice(0, 2), ` and ${live.length - 2} more`] : [live, ""];
-    const unbound = !t.bind_first_use && (!t.source_cidrs.length || t.source_cidrs.some((c) => UNBOUND.has(c)));
+    const unbound = !t.key_tier && !t.bind_first_use && (!t.source_cidrs.length || t.source_cidrs.some((c) => UNBOUND.has(c)));
     const twin = items.some((o) => o.id !== t.id && o.agent_id === t.agent_id);
+    const tierBadge = t.key_tier ? h("span", { class: "badge outline key-tier-badge" }, v.keyTierLabel(t.key_tier) || t.key_tier) : null;
     const renewIcon = renewable ? iconButton("icon-renew", `Renew ${t.agent_id}`, "Renew", () => openRenewDial(t), { id: `renew-${t.id}`, disabled: locked, "aria-haspopup": "dialog" }) : null;
+    const mBadge = h("span", { class: "badge warn block-badge", "data-agent": t.agent_id, "data-trust": "", "data-token-id": t.id, hidden: true });
+    const mBlockBtn = iconButton("icon-block", "", "", () => tapBlock(t.agent_id, null, t),
+      { class: "icon-button block-button", "data-agent": t.agent_id, "data-trust": "", "data-token-id": t.id });
     return h("li", { class: cardClass("token-card", t.agent_id) },
       h("button", { type: "button", class: "item-main row-open", onclick: () => tokenInfo(t) },
         h("span", { class: "row-text" },
           h("span", { class: "item-title" }, mono(t.agent_id)),
           // The token label tells tokens apart; the agent id stays the token's identity (C96).
           h("span", { class: "meta" }, h("span", { class: `expiry-badge ${e.expired ? "badge danger" : e.soon ? "badge warn" : "badge"}` }, e.text),
-            blockBadge(t.agent_id),
+            tierBadge,
+            mBadge,
             t.label ? h("span", { class: "label-chip token-label" }, t.label) : null),
           h("span", { class: "meta token-uses" }, live.length ? h("span", null, idNames(uses[0]), uses[1]) : "No credentials"),
           gone.length ? h("span", { class: "meta warn-text" }, mono(gone.join(", ")), " deleted") : null,
@@ -11642,7 +11842,7 @@ function renderTokens(items) {
           ["Edit source CIDRs", () => openCidrsDialog(t)],
           ["Edit alerts", () => openAlertsDialog(t)],
         ].filter(Boolean)),
-        blockButton(t.agent_id),
+        mBlockBtn,
         iconButton("icon-trash", `Revoke ${t.agent_id}`, "Revoke", run(() => revokeToken(t)), { disabled: locked })));
   }) : [h("li", { class: "empty" },
     h("p", null, "No machines yet."),
@@ -11823,6 +12023,7 @@ async function refresh() {
   listsWaiting = false;
   if (!canRead) return;
   await loadOffers();
+  await loadMachineOffers();
   if (isDedicatedR21OrCeremonyView()) {
     listsWaiting = true;
     return;
@@ -14054,7 +14255,7 @@ function init() {
       refresh().then(openLinked).catch(showError);
       return;
     }
-    if (l && (l.kind === "machine" || LINKED_VIEW[l.kind] === "#credentials")) {
+    if (l && (l.kind === "machine" || l.kind === "machine-offer" || LINKED_VIEW[l.kind] === "#credentials")) {
       history.replaceState(null, "", LINKED_VIEW[l.kind]);
       linked = l;
       readHandoff();
@@ -14091,7 +14292,7 @@ function init() {
         listsWaiting = true;
         return;
       }
-      return Promise.all([loadOffers(), loadKeys(), loadBlocks()]);
+      return Promise.all([loadOffers(), loadMachineOffers(), loadKeys(), loadBlocks()]);
     }).catch(showDashboardError);
   }, 15000);
   const onReturnToView = () => {

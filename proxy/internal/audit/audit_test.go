@@ -709,6 +709,8 @@ func TestVerifyEdits(t *testing.T) {
 		set(`{"id":"AAECAwQFBgc","kind":"token.set_label","label":"Laptop · Claude"}`),
 		set(`{"id":"AAECAwQFBgc","kind":"token.set_label","label":""}`),
 		set(`{"id":"AAECAwQFBgc","kind":"token.set_cidrs","source_cidrs":["10.0.0.0/8","fc00::/7"]}`),
+		// Key-bound machine tokens may clear source CIDRs to allow any address.
+		set(`{"id":"AAECAwQFBgc","kind":"token.set_cidrs","source_cidrs":[]}`),
 		// C159: back to waiting for its next first use.
 		set(`{"bind_first_use":true,"id":"AAECAwQFBgc","kind":"token.set_cidrs","source_cidrs":[]}`),
 		// C179.
@@ -726,7 +728,7 @@ func TestVerifyEdits(t *testing.T) {
 		set(`{"id":"openai","kind":"credential.set_tokens","remove":[` + tokA + `]}`),
 		set(`{"add":[` + tokB + `],"id":"openai","kind":"credential.set_tokens","remove":[` + tokA + `]}`),
 	}
-	if n, _, err := Verify(write(append([]Entry{setup}, ok...)...)); err != nil || n != 17 {
+	if n, _, err := Verify(write(append([]Entry{setup}, ok...)...)); err != nil || n != 1+len(ok) {
 		t.Fatalf("Verify = %d, %v", n, err)
 	}
 	withDuration := ok[0]
@@ -743,7 +745,7 @@ func TestVerifyEdits(t *testing.T) {
 		"label no id":       set(`{"kind":"token.set_label","label":"x"}`),
 		"label control":     set(`{"id":"AAECAwQFBgc","kind":"token.set_label","label":"a\u0007"}`),
 		"label too long":    set(`{"id":"AAECAwQFBgc","kind":"token.set_label","label":"` + strings.Repeat("a", 101) + `"}`),
-		"cidrs none":        set(`{"id":"AAECAwQFBgc","kind":"token.set_cidrs","source_cidrs":[]}`),
+		"cidrs missing":     set(`{"id":"AAECAwQFBgc","kind":"token.set_cidrs"}`),
 		"cidrs not canonic": set(`{"id":"AAECAwQFBgc","kind":"token.set_cidrs","source_cidrs":["10.0.0.1/8"]}`),
 		"cidrs extra":       set(`{"id":"AAECAwQFBgc","kind":"token.set_cidrs","source_cidrs":["10.0.0.0/8"],"ttl_s":1}`),
 		"first use false":   set(`{"bind_first_use":false,"id":"AAECAwQFBgc","kind":"token.set_cidrs","source_cidrs":[]}`),

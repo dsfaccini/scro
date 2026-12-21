@@ -29,6 +29,8 @@ type requestRecordView struct {
 	RequestID     string            `json:"request_id"`
 	Gate          string            `json:"gate"`
 	AgentID       string            `json:"agent_id"`
+	InstanceID    string            `json:"instance_id,omitempty"`
+	DisplayHint   string            `json:"display_hint,omitempty"`
 	AgentAddr     string            `json:"agent_addr"`
 	CredentialIDs []string          `json:"credential_ids"`
 	Method        string            `json:"method"`
@@ -61,7 +63,7 @@ func (h *Handler) requestRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := requestRecordView{
-		RequestID: e.RequestID, Gate: e.Gate, AgentID: e.AgentID, AgentAddr: e.AgentAddr,
+		RequestID: e.RequestID, Gate: e.Gate, AgentID: e.AgentID, InstanceID: e.InstanceID, DisplayHint: e.DisplayHint, AgentAddr: e.AgentAddr,
 		CredentialIDs: nonNilStrings(e.CredentialIDs), Method: e.Method, URL: e.URL, Headers: e.Headers,
 		BodyHMAC: e.BodyHMAC, BodyTruncated: e.BodyTruncated, Signing: e.Signing,
 		ArrivedAt: e.ArrivedAt.UTC(), Held: e.State == requests.Held,

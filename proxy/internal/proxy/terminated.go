@@ -80,16 +80,15 @@ func (p *Proxy) serveTerminated(client net.Conn, s *session) {
 		if !p.setIdle(tconn, true) {
 			return
 		}
-		// An exchange connection serves one request, and its JWT is checked only
-		// after the body arrives, so one deadline covers the head and the body.
-		if s.route == routeExchange {
+		// An exchange or enroll connection serves one request under a short deadline.
+		if s.route == routeExchange || s.route == routeEnroll {
 			tconn.SetReadDeadline(time.Now().Add(exchangeReadTimeout))
 		} else {
 			tconn.SetReadDeadline(time.Now().Add(idleTimeout))
 		}
 		head, err := peekHead(br)
 		p.setIdle(tconn, false)
-		if s.route != routeExchange {
+		if s.route != routeExchange && s.route != routeEnroll {
 			tconn.SetReadDeadline(time.Time{})
 		}
 		if errors.Is(err, bufio.ErrBufferFull) {
@@ -106,8 +105,8 @@ func (p *Proxy) serveTerminated(client net.Conn, s *session) {
 		} else if req, err := http.ReadRequest(br); err != nil {
 			p.reject(bw, nil, s, refMalformedRequest, "", nil)
 		} else {
-			// An exchange connection's one deadline also covers its body.
-			if s.route != routeExchange {
+			// An exchange or enroll connection's one deadline also covers its body.
+			if s.route != routeExchange && s.route != routeEnroll {
 				req.Body = idleBody{req.Body, in, p.bodyIdle}
 			}
 			keep = p.serveRequest(ctx, bw, req, s)
@@ -362,6 +361,9 @@ func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Re
 	if s.route == routeExchange {
 		return p.serveExchange(ctx, bw, req, s)
 	}
+	if s.route == routeEnroll {
+		return p.serveEnroll(ctx, bw, req, s)
+	}
 	// A login of the agent machine's own on a host scro does not gate goes
 	// upstream with its own headers, locked or not: it opens no credential.
 	if s.route == routeCredentialed && !isUpgrade(req) && p.carriesOwnLogin(req.Header, s.host) {
@@ -386,17 +388,29 @@ func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Re
 		return p.serveUpgrade(ctx, bw, req, s, tok, l)
 	}
 	if s.route == routeAgent && isIntakePath(req.RequestURI) {
-		if s.ephemeral {
-			p.logRequest(l, "intake", http.StatusForbidden, "ephemeral token refused on intake")
-			writeIntakeJSON(bw, req, http.StatusForbidden, map[string]string{"error": "ephemeral_token_forbidden", "message": "ephemeral tokens cannot use intake routes"}, false)
+		if s.ephemeral || s.isSubsession {
+			p.logRequest(l, "intake", http.StatusForbidden, "scoped session refused on intake")
+			code := "ephemeral_token_forbidden"
+			msg := "ephemeral tokens cannot use intake routes"
+			if s.isSubsession && !s.ephemeral {
+				code = "subsession_forbidden"
+				msg = "scoped forwarder sessions cannot use intake routes"
+			}
+			writeIntakeJSON(bw, req, http.StatusForbidden, map[string]string{"error": code, "message": msg}, false)
 			return false
 		}
 		return p.serveIntake(bw, req, s, tok, l)
 	}
 	if s.route == routeAgent && isKeyPath(req.RequestURI) {
-		if s.ephemeral && req.Method != http.MethodGet {
-			p.logRequest(l, "keys", http.StatusForbidden, "ephemeral token refused on a machine token onboarding route")
-			writeIntakeJSON(bw, req, http.StatusForbidden, map[string]string{"error": "ephemeral_token_forbidden", "message": "ephemeral tokens cannot use key onboarding routes; a machine token from token.mint can"}, false)
+		if (s.ephemeral || s.isSubsession) && req.Method != http.MethodGet {
+			p.logRequest(l, "keys", http.StatusForbidden, "scoped session refused on a machine token onboarding route")
+			code := "ephemeral_token_forbidden"
+			msg := "ephemeral tokens cannot use key onboarding routes; a machine token from token.mint can"
+			if s.isSubsession && !s.ephemeral {
+				code = "subsession_forbidden"
+				msg = "scoped forwarder sessions cannot modify the machine token's credentials or offers"
+			}
+			writeIntakeJSON(bw, req, http.StatusForbidden, map[string]string{"error": code, "message": msg}, false)
 			return false
 		}
 		return p.serveKeys(bw, req, s, tok, l)

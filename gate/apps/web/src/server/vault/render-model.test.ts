@@ -42,7 +42,13 @@ const Case = Schema.Struct({
   verdict: Schema.Literals(["valid", "invalid"]),
   model: Schema.Unknown,
   grant_choice: Schema.optionalKey(
-    Schema.NullOr(Schema.Struct({ width: Schema.String, limit: Schema.Struct({ minutes: Schema.Int, uses: Schema.Int }) })),
+    Schema.NullOr(
+      Schema.Struct({
+        width: Schema.String,
+        limit: Schema.Struct({ minutes: Schema.Int, uses: Schema.Int }),
+        audience: Schema.optionalKey(Schema.Literals(["group", "machine"])),
+      }),
+    ),
   ),
   grant: Schema.optionalKey(Schema.NullOr(Schema.String)),
   challenge: Schema.optionalKey(Schema.String),
@@ -145,7 +151,8 @@ describe("render-model vectors", () => {
           const offered = model.grant?.choices.find((x) => x.width === choice.width)
           if (offered === undefined) return yield* Effect.die(`${c.name}: no choice ${choice.width}`)
           const scope = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(Result.getOrThrow(parseCanonicalJson(offered.scope)))
-          grant = Result.getOrThrow(canonicalJson({ ...scope, limit: choice.limit }))
+          const groupId = choice.audience === "group" && model.grant?.group !== undefined ? model.grant.group.id : undefined
+          grant = Result.getOrThrow(canonicalJson({ ...scope, ...(groupId === undefined ? {} : { groupId }), limit: choice.limit }))
         }
         assert.strictEqual(grant, c.grant ?? null)
         const challenge =

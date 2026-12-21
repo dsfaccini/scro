@@ -20,6 +20,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -120,6 +121,9 @@ type Options struct {
 	// UIOrigin is SCRO_PROXY_UI_ORIGIN, the gate process's UI origin; "" when
 	// unset. GET /v1/status reports it.
 	UIOrigin string
+	// ProxyHost is the primary hostname machines dial for the proxy listener,
+	// returned to enrolled machine offers so setup needs no pasted host.
+	ProxyHost string
 	// ProxyPort is the port agent machines dial: SCRO_PROXY_PROXY_PORT, else
 	// the port of SCRO_PROXY_PROXY_ADDR; GET /v1/status reports it.
 	ProxyPort int
@@ -191,6 +195,8 @@ type Options struct {
 	// Runs lists the runs of a cloud job that hold a live ephemeral token,
 	// newest first; nil lists none.
 	Runs func(trustID string) []jwttrust.Run
+	// Sessions lists recently seen forwarder sessions for a machine name; nil lists none.
+	Sessions func(agentID string) []SessionView
 	// ReadCookieKey MACs the read cookies (LoadOrCreateReadCookieKey).
 	ReadCookieKey []byte
 	// Build is the build id baked into the proxy binary (-X main.build=…);
@@ -235,6 +241,8 @@ type Handler struct {
 	verified verifiedPasskeys
 	// offers holds the one passkey offer, in memory only.
 	offers offerSlot
+	// machineOffers holds waiting 1-tap machine enrollment offers in memory.
+	machineOffers *machineOfferBox
 	// hints sends the key hint's provider reads; nil without a HintClient.
 	hints *hintReader
 	// demo is the review demo's switch: an empty struct in every build but
@@ -314,9 +322,10 @@ func New(o Options) (*Handler, error) {
 			maxWindowS:   int64(o.MaxWindow / time.Second),
 			maxTokenTTLS: int64(o.MaxTokenTTL / time.Second),
 		},
-		gates:      slices.Sorted(slices.Values(o.Gates)),
-		challenges: webauthn.NewChallenges(o.Now),
-		mux:        http.NewServeMux(),
+		gates:         slices.Sorted(slices.Values(o.Gates)),
+		challenges:    webauthn.NewChallenges(o.Now),
+		machineOffers: newMachineOfferBox(o.Now),
+		mux:           http.NewServeMux(),
 	}
 	if o.Fence != nil {
 		dm, err := newDeviceManager(h, o)
@@ -367,6 +376,11 @@ func New(o Options) (*Handler, error) {
 	h.mux.HandleFunc("POST /v1/passkey-offers", h.openOffer)
 	h.mux.HandleFunc("POST /v1/passkey-offers/status", h.readOfferStatus)
 	h.mux.HandleFunc("POST /v1/passkey-offers/{offer_id}/possession", h.possessOffer)
+	h.mux.HandleFunc("GET /v1/machine-offers/challenge", h.machineOfferChallenge)
+	h.mux.HandleFunc("POST /v1/machine-offers", h.machineOfferCreate)
+	h.mux.HandleFunc("POST /v1/machine-offers/status", h.machineOfferStatus)
+	h.mux.HandleFunc("GET /v1/machine-offers", h.readers(h.machineOfferList))
+	h.mux.HandleFunc("DELETE /v1/machine-offers/{offer_id}", h.readers(h.machineOfferDelete))
 	h.mux.HandleFunc("GET /v1/intakes/{intake_id}", h.readers(h.intakeRead))
 	h.mux.HandleFunc("GET /v1/credential-offers", h.readers(h.credentialOfferList))
 	h.mux.HandleFunc("GET /v1/credential-offers/{offer_id}", h.readers(h.credentialOfferRead))
@@ -435,6 +449,7 @@ func (h *Handler) LocalLock() {
 	}
 	h.closeIntake("vault locked")
 	h.closeKeys()
+	h.machineOffers.closeWaiting(h.o.Now())
 	h.o.Logger.Info("local lock: vault locked")
 }
 
@@ -842,6 +857,7 @@ type VaultStateSnapshot struct {
 	VaultID               string
 	SecurityChanges       []store.SecurityChangeView
 	Blocks                []blocks.Block
+	RecentBlocks          []blocks.Block
 	BlocksRev             string
 	BlocksErr             error
 	EnforcementMode       string
@@ -892,6 +908,7 @@ func (h *Handler) VaultStateSnapshot(auditRecords func() int) VaultStateSnapshot
 		recCount = readAudit()
 	}
 	var activeBlocks []blocks.Block
+	var recentBlocks []blocks.Block
 	var blocksRev string
 	var bErr error
 	if h.o.Blocks != nil {
@@ -911,6 +928,11 @@ func (h *Handler) VaultStateSnapshot(auditRecords func() int) VaultStateSnapshot
 		default:
 			activeBlocks, bErr = blocksActiveAtomic(h.o.Blocks)
 		}
+		if bErr == nil {
+			if rb, ok := h.o.Blocks.(interface{ Recent() []blocks.Block }); ok {
+				recentBlocks = rb.Recent()
+			}
+		}
 		// Only Fence-backed R21 producers with an established devices/Fence
 		// state (where server.Run enforces RequireSidecar=true from
 		// devices.json or a non-uninitialized external Fence) publish
@@ -928,6 +950,7 @@ func (h *Handler) VaultStateSnapshot(auditRecords func() int) VaultStateSnapshot
 		VaultID:               st.VaultID(),
 		SecurityChanges:       st.SecurityChangeViews(obsAt),
 		Blocks:                activeBlocks,
+		RecentBlocks:          recentBlocks,
 		BlocksRev:             blocksRev,
 		BlocksErr:             bErr,
 		EnforcementMode:       mode,
@@ -997,6 +1020,14 @@ func nonNilStrings(s []string) []string {
 	return s
 }
 
+// SessionView describes a recently active forwarder session on a machine.
+type SessionView struct {
+	InstanceID  string    `json:"instance_id"`
+	GroupID     string    `json:"group_id"`
+	DisplayHint string    `json:"display_hint,omitempty"`
+	LastSeen    time.Time `json:"last_seen"`
+}
+
 type tokenView struct {
 	ID          string   `json:"id"`
 	AgentID     string   `json:"agent_id"`
@@ -1013,6 +1044,13 @@ type tokenView struct {
 	ExpiresAt time.Time `json:"expires_at"`
 	// Stamp is the token stamp, which credential.set_tokens names the token with.
 	Stamp string `json:"stamp"`
+	// KeyTier is "secure_enclave", "tpm2", or "forwarder" for key-bound tokens,
+	// absent for plain tokens.
+	KeyTier string `json:"key_tier,omitempty"`
+	// PublicKeySHA256 is the hex SHA-256 of the enrolled public key, absent for plain tokens.
+	PublicKeySHA256 string `json:"public_key_sha256,omitempty"`
+	// Sessions are recently active forwarder sessions on this machine.
+	Sessions []SessionView `json:"sessions,omitempty"`
 }
 
 // nonNilAlerts is alerts, or [] for none.
@@ -1035,7 +1073,36 @@ func (h *Handler) tokens(w http.ResponseWriter, _ *http.Request) {
 			h.writeError(w, err)
 			return
 		}
-		out = append(out, tokenView{t.ID, t.CanonicalAgentID(), t.Label, t.Credentials, cidrs, t.BindFirstUse, t.BoundAt, nonNilAlerts(t.Alerts), t.CreatedAt, t.ExpiresAt, stamp})
+		var pkHash string
+		if len(t.PublicKey) > 0 {
+			sum := sha256.Sum256(t.PublicKey)
+			pkHash = hex.EncodeToString(sum[:])
+		}
+		var sessions []SessionView
+		if h.o.Sessions != nil {
+			tokPrefix := store.ForwarderInstancePrefix + t.ID + ":"
+			for _, sv := range h.o.Sessions(t.CanonicalAgentID()) {
+				if strings.HasPrefix(sv.InstanceID, tokPrefix) {
+					sessions = append(sessions, sv)
+				}
+			}
+		}
+		out = append(out, tokenView{
+			ID:              t.ID,
+			AgentID:         t.CanonicalAgentID(),
+			Label:           t.Label,
+			Credentials:     t.Credentials,
+			SourceCIDRs:     cidrs,
+			BindFirstUse:    t.BindFirstUse,
+			BoundAt:         t.BoundAt,
+			Alerts:          nonNilAlerts(t.Alerts),
+			CreatedAt:       t.CreatedAt,
+			ExpiresAt:       t.ExpiresAt,
+			Stamp:           stamp,
+			KeyTier:         t.KeyTier,
+			PublicKeySHA256: pkHash,
+			Sessions:        sessions,
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tokens": out})
 }
@@ -1282,10 +1349,41 @@ func (h *Handler) checkActionAllowed(a parsedAction) error {
 	switch body := a.body.(type) {
 	case *tokenMintAction:
 		listed, agent = body.Credentials, body.AgentID
+		if len(body.Offer) > 0 {
+			if err := h.checkMachineOffer(body, ""); err != nil {
+				return err
+			}
+		}
 	case *tokenReplaceAction:
 		listed, agent, had = body.Credentials, body.AgentID, body.Revokes
+		if len(body.Offer) > 0 {
+			if err := h.checkMachineOffer(&body.tokenMintAction, body.Revokes); err != nil {
+				return err
+			}
+			st := h.o.Store.Snapshot()
+			idx := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == body.Revokes })
+			if idx < 0 {
+				return &apiError{http.StatusNotFound, "not_found", "revokes names no stored token"}
+			}
+			if st.Tokens[idx].CanonicalAgentID() != strings.ToLower(body.AgentID) {
+				return badRequest("machine offer replacement must target the same machine name as the revoked token")
+			}
+		}
 	case *tokenSetCredentialsAction:
 		listed, had = body.Credentials, body.ID
+	case *tokenSetCIDRsAction:
+		st := h.o.Store.Snapshot()
+		if i := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == body.ID }); i >= 0 {
+			if len(st.Tokens[i].PublicKey) > 0 {
+				if body.BindFirstUse {
+					return badRequest("key-bound machine tokens do not use bind_first_use")
+				}
+			} else if _, err := checkCIDRs(body.SourceCIDRs, body.BindFirstUse); err != nil {
+				return badRequest(err.Error())
+			}
+		} else if _, err := checkCIDRs(body.SourceCIDRs, body.BindFirstUse); err != nil {
+			return badRequest(err.Error())
+		}
 	}
 	st := h.o.Store.Snapshot()
 	if err := checkNamesOnce([]store.Token{{AgentID: agent, Credentials: listed}}, st.Credentials, addedCredentials(st, had, listed)...); err != nil {

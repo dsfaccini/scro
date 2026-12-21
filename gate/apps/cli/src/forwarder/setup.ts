@@ -11,10 +11,11 @@ import { constants as fsConstants } from "node:fs"
 import { chmod, chown, link, lstat, mkdir, open, readdir, readFile, rename, rm, rmdir, stat } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { connect as connectTcp } from "node:net"
+import { hostname as osHostname } from "node:os"
 import { dirname, join } from "node:path"
 import { connect as connectTls } from "node:tls"
 import { isDeepStrictEqual } from "node:util"
-import { Context, Effect, Layer, Option, Redacted, Result, Schema } from "effect"
+import { Console, Context, Effect, Layer, Option, Redacted, Result, Schema } from "effect"
 import packageJson from "../../package.json" with { type: "json" }
 import type { Finding } from "../doctor"
 import { pickFreeLoopbackPort } from "../gateway/config"
@@ -48,6 +49,9 @@ import {
   resolveActivatedFds,
   socketActivatedEnv,
 } from "../socket-activation"
+import { terminalQr } from "../terminal-qr"
+import { keyTierDisplayName, makeProxyEnrollFetch, openMachineOffer, waitForMachineOffer } from "./enroll"
+import { createMachineKey, type KeyTier, type StoredKeyFile, writeMachineKeyFile } from "./keys"
 import { startForwarderServer } from "./server"
 import {
   agentRecordPath,
@@ -270,6 +274,8 @@ export const renderForwarderSystemdUnit = (input: {
   readonly group: string
   readonly binaryPath: string
   readonly storeDir: string
+  /** Add `SupplementaryGroups=tss` and `DeviceAllow=/dev/tpmrm0 rw` only when the host has both `/dev/tpmrm0` and group `tss`. */
+  readonly tpm2?: boolean
 }): string =>
   [
     "[Unit]",
@@ -283,6 +289,7 @@ export const renderForwarderSystemdUnit = (input: {
     "NotifyAccess=all",
     `User=${input.user}`,
     `Group=${input.group}`,
+    ...(input.tpm2 === true ? ["SupplementaryGroups=tss", "DeviceAllow=/dev/tpmrm0 rw"] : []),
     `Environment=${socketActivatedEnv}=1`,
     `ExecStart=${systemdQuote(input.binaryPath)} forwarder`,
     "Restart=always",
@@ -848,6 +855,16 @@ const awaitForwarderStart = (port: number, logOffset: number | undefined) =>
  * across restarts and crashes. On macOS after a restart, returns the log's size
  * before it, for `awaitForwarderStart`.
  */
+const linuxHasTpm2Group = async (): Promise<boolean> => {
+  try {
+    await stat("/dev/tpmrm0")
+    const groups = await readFile("/etc/group", "utf8")
+    return /^tss:/m.test(groups)
+  } catch {
+    return false
+  }
+}
+
 const installOrRestartForwarderService = (
   forwarderUser: OsUserInfo,
   options: { readonly port: number; readonly binaryChanged: boolean },
@@ -855,6 +872,7 @@ const installOrRestartForwarderService = (
   Effect.gen(function* () {
     const sys = yield* ForwarderSystem
     const ipv6 = yield* Effect.promise(() => canBindIPv6Loopback())
+    const tpm2 = sys.platform === "linux" ? yield* Effect.promise(linuxHasTpm2Group) : false
     const desired =
       sys.platform === "darwin"
         ? renderForwarderLaunchDaemon({
@@ -870,6 +888,7 @@ const installOrRestartForwarderService = (
             group: forwarderUser.group,
             binaryPath: sys.paths.binaryPath,
             storeDir: sys.paths.storeDir,
+            ...(tpm2 ? { tpm2: true } : {}),
           })
     const existingUnit = yield* Effect.promise(() => readFile(sys.paths.servicePath, "utf8").catch(() => undefined))
     const unitChanged = existingUnit !== desired
@@ -982,7 +1001,11 @@ const writeStatusFile = (port: number, binarySha256?: string, version: string = 
     const sys = yield* ForwarderSystem
     const records = yield* listAgentRecords(sys.paths.storeDir)
     const agents: Record<string, string> = {}
-    for (const r of records) agents[r.agent_id] = r.user
+    const keyTiers: Record<string, KeyTier> = {}
+    for (const r of records) {
+      agents[r.agent_id] = r.user
+      if (r.key_tier !== undefined) keyTiers[r.agent_id] = r.key_tier
+    }
     yield* sys.ensureRootDir(dirname(sys.paths.statusPath)).pipe(
       Effect.mapError((m) => new UsageError({ message: `could not prepare ${dirname(sys.paths.statusPath)}: ${m}` })),
     )
@@ -991,6 +1014,7 @@ const writeStatusFile = (port: number, binarySha256?: string, version: string = 
       port,
       agents,
       ...(binarySha256 !== undefined ? { binary_sha256: binarySha256 } : {}),
+      ...(Object.keys(keyTiers).length > 0 ? { key_tiers: keyTiers } : {}),
     }
     yield* sys.writeStoreJson(sys.paths.statusPath, status, 0o644, { uid: 0, gid: 0 }).pipe(
       Effect.mapError((m) => new UsageError({ message: `${sys.paths.statusPath} could not be written: ${m}` })),
@@ -1077,10 +1101,59 @@ const rotateForwarderRecord = (
     })))
   }).pipe(Effect.uninterruptible)
 
-/** `sudo scro setup forwarder --user NAME [--agent ID] [--new-secret | --refresh-ca SHA256 | --upgrade | --remove] [--stdin]`. */
+const defaultEnrolledAgentId = (): string => {
+  const raw = osHostname().split(".")[0]?.toLowerCase().replace(/[^a-z0-9._-]/g, "-") ?? "machine"
+  const trimmed = raw.replace(/^[^a-z0-9]+/, "").slice(0, 64)
+  return trimmed !== "" && storedAgentIdShape.test(trimmed) ? trimmed : "machine"
+}
+
+const tokenIdShape = /^[A-Za-z0-9_-]{11}$/
+
+/** Parses `HOST:PORT` (or `[IPv6]:PORT`) for `--enroll --proxy`, refusing URLs or credentials in argv. */
+export const parseEnrollProxyHostPort = (raw: string): { readonly host: string; readonly port: number } | string => {
+  const trimmed = raw.trim()
+  if (trimmed === "" || trimmed.includes("://") || trimmed.includes("@") || trimmed.includes("/")) {
+    return "--proxy with --enroll takes HOST:PORT only (no scheme, username, or token)"
+  }
+  const colon = trimmed.lastIndexOf(":")
+  if (colon <= 0) return "--proxy with --enroll must be HOST:PORT, such as vault.example.com:8080"
+  let host = trimmed.slice(0, colon)
+  const portStr = trimmed.slice(colon + 1)
+  if (!/^[1-9]\d{0,4}$/.test(portStr)) return `--proxy port must be 1..65535 (got ${JSON.stringify(portStr)})`
+  const port = Number(portStr)
+  if (port < 1 || port > 65535) return `--proxy port must be 1..65535 (got ${port})`
+  if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1)
+  if (host === "" || /\s/.test(host)) return `--proxy host is invalid: ${JSON.stringify(raw)}`
+  return { host, port }
+}
+
+/** Stages root-owned `libscro_se.dylib` beside `sys.paths.binaryPath` on macOS when present next to the running binary. */
+const stageDarwinSecureEnclaveLib = (targetUser: OsUserInfo) =>
+  Effect.gen(function* () {
+    const sys = yield* ForwarderSystem
+    if (sys.platform !== "darwin") return undefined
+    const srcSeLib = join(dirname(sys.execPath()), "libscro_se.dylib")
+    const dstSeLib = join(dirname(sys.paths.binaryPath), "libscro_se.dylib")
+    const hasSrcSeLib = yield* Effect.promise(() => lstat(srcSeLib).then((s) => s.isFile(), () => false))
+    if (hasSrcSeLib) {
+      const seLibErr = yield* sys.checkSourceBinary(srcSeLib, targetUser)
+      if (seLibErr === undefined) {
+        yield* sys.copyBinary(srcSeLib, dstSeLib, targetUser).pipe(Effect.orElseSucceed(() => false))
+      }
+    }
+    const dstExists = yield* Effect.promise(() => lstat(dstSeLib).then((s) => s.isFile(), () => false))
+    return dstExists ? dstSeLib : undefined
+  })
+
+/** `sudo scro setup forwarder --user NAME [--enroll (--vault URL | --proxy HOST:PORT --ca-sha256 SHA256) [--replace TOKEN_ID]] [--agent ID] [--new-secret | --refresh-ca SHA256 | --upgrade | --remove] [--stdin]`. */
 export const setupForwarder = (input: {
   readonly user: string
   readonly agent?: string | undefined
+  readonly enroll?: boolean | undefined
+  readonly vault?: string | undefined
+  readonly proxy?: string | undefined
+  readonly caSha256?: string | undefined
+  readonly replace?: string | undefined
   readonly newSecret: boolean
   readonly refreshCa?: string | undefined
   readonly upgrade: boolean
@@ -1089,9 +1162,49 @@ export const setupForwarder = (input: {
 }) =>
   Effect.gen(function* () {
     const refreshCa = input.refreshCa
-    const modes = [input.newSecret, refreshCa !== undefined, input.upgrade, input.remove].filter(Boolean).length
+    const enroll = input.enroll === true
+    const modes = [enroll, input.newSecret, refreshCa !== undefined, input.upgrade, input.remove].filter(Boolean).length
     if (modes > 1) {
-      return yield* new UsageError({ message: "--new-secret, --refresh-ca, --upgrade and --remove are mutually exclusive" })
+      return yield* new UsageError({ message: "--enroll, --new-secret, --refresh-ca, --upgrade and --remove are mutually exclusive" })
+    }
+    if (enroll && input.stdin) {
+      return yield* new UsageError({ message: "--enroll cannot be combined with --stdin" })
+    }
+    if (!enroll && (input.proxy !== undefined || input.caSha256 !== undefined)) {
+      return yield* new UsageError({
+        message: "--proxy puts the machine token in the process list and shell history; run sudo scro setup forwarder --user NAME and paste the setup line at the hidden prompt instead",
+      })
+    }
+    const hasVault = input.vault !== undefined && input.vault.trim() !== ""
+    const hasProxyEnroll = input.proxy !== undefined || input.caSha256 !== undefined
+    let enrollProxyEndpoint: { readonly host: string; readonly port: number } | undefined
+    if (enroll) {
+      if (!hasVault && !hasProxyEnroll) {
+        return yield* new UsageError({
+          message: "--enroll requires --vault <vault-url> (such as https://vault.example), or --proxy HOST:PORT --ca-sha256 HEX for hosts that reach only the proxy listener",
+        })
+      }
+      if (hasProxyEnroll) {
+        if (input.proxy === undefined || input.caSha256 === undefined) {
+          return yield* new UsageError({
+            message: "--proxy and --ca-sha256 must be passed together with --enroll",
+          })
+        }
+        if (!sha256HexShape.test(input.caSha256)) {
+          return yield* new UsageError({
+            message: "--ca-sha256 takes a 64-character lowercase hex SHA-256 of the proxy CA",
+          })
+        }
+        const parsedProxy = parseEnrollProxyHostPort(input.proxy)
+        if (typeof parsedProxy === "string") return yield* new UsageError({ message: parsedProxy })
+        enrollProxyEndpoint = parsedProxy
+      }
+    }
+    if (!enroll && (input.vault !== undefined || input.replace !== undefined)) {
+      return yield* new UsageError({ message: "--vault and --replace can only be used with --enroll" })
+    }
+    if (input.replace !== undefined && !tokenIdShape.test(input.replace)) {
+      return yield* new UsageError({ message: "--replace takes an 11-character token id from the vault page" })
     }
     if (refreshCa !== undefined && input.stdin) {
       return yield* new UsageError({ message: "--refresh-ca cannot be combined with --stdin" })
@@ -1417,6 +1530,7 @@ export const setupForwarder = (input: {
       )
       const pathErr = yield* sys.checkRootPath(sys.paths.binaryPath)
       if (pathErr !== undefined) return yield* new UsageError({ message: `refused: ${pathErr}` })
+      yield* stageDarwinSecureEnclaveLib(targetUser)
       const installedSha = yield* fileSha256(sys.paths.binaryPath)
       const runningBinaryChanged = binaryChanged || (installedSha !== undefined && existingStatus?.binary_sha256 !== installedSha)
       const logOffset = yield* installOrRestartForwarderService(forwarderUser, { port: config.port, binaryChanged: runningBinaryChanged })
@@ -1478,10 +1592,14 @@ export const setupForwarder = (input: {
         yield* Effect.promise(() => rm(sys.paths.storeDir, { recursive: true, force: true }))
         yield* Effect.promise(() => rm(sys.paths.statusPath, { force: true }))
         yield* Effect.promise(() => rm(sys.paths.binaryPath, { force: true }))
+        if (sys.platform === "darwin") {
+          yield* Effect.promise(() => rm(join(dirname(sys.paths.binaryPath), "libscro_se.dylib"), { force: true }))
+        }
         lines.push(`Removed the forwarder service, token store, binary copy, and OS user ${sys.paths.user}.`)
       } else {
         for (const r of owned) {
           yield* Effect.promise(() => rm(agentRecordPath(sys.paths.storeDir, r.agent_id), { force: true }))
+          yield* Effect.promise(() => rm(join(sys.paths.storeDir, `${r.agent_id.toLowerCase()}.key`), { force: true }))
         }
         const config = yield* readForwarderConfig(sys.paths.storeDir)
         const existingStatus = yield* readForwarderStatus(sys.paths.statusPath)
@@ -1595,7 +1713,7 @@ export const setupForwarder = (input: {
       } satisfies ForwarderSetupResult
     }
 
-    // Default: verify compiled + safe source binary, read setup line at hidden prompt (or stdin), pin proxy CA, install/update forwarder, write NAME's env file as NAME.
+    // Default (or --enroll): verify compiled + safe source binary BEFORE prompting or opening remote offers.
     if (!sys.isCompiledBinary()) {
       return yield* new UsageError({
         message: "refused: scro setup forwarder requires a compiled standalone scro binary, not a script run under a runtime",
@@ -1604,30 +1722,134 @@ export const setupForwarder = (input: {
     const srcErr = yield* sys.checkSourceBinary(sys.execPath(), targetUser)
     if (srcErr !== undefined) return yield* new UsageError({ message: `refused: ${srcErr}` })
 
-    const keys = yield* KeyInput
-    const raw = yield* Effect.gen(function* () {
-      if (input.stdin) return Redacted.value(yield* keys.line)
-      const typed = yield* Effect.result(keys.hidden("Setup line (hidden, then Enter)"))
-      if (Result.isSuccess(typed)) return Redacted.value(typed.success)
-      if (typed.failure.reason === "no_terminal") return Redacted.value(yield* keys.line)
-      return yield* new UsageError({ message: "stopped: nothing was written" })
-    })
-    const parsed = parseSetupLine(raw)
-    if (typeof parsed === "string") return yield* new UsageError({ message: parsed })
-    const parts = setupProxyUrlPattern.exec(parsed.proxy)
-    if (parts === null) {
-      return yield* new UsageError({
-        message: "Setup line proxy URL must be https://AGENT:TOKEN@HOST:PORT. Copy the setup line again from the vault page",
-      })
-    }
-    const [, rawAgent = "", token = "", host = "", portStr = ""] = parts
-    const agent = rawAgent.toLowerCase()
-    const proxyPort = Number(portStr)
+    let agent: string
+    let token: string
+    let host: string
+    let proxyPort: number
+    let caSha256: string
+    let rawSetupLine: string | undefined
+    let enrolledKey: { readonly file: StoredKeyFile; readonly tier: KeyTier; readonly publicKey: string; readonly tokenId: string } | undefined
 
-    if (input.agent !== undefined && input.agent.toLowerCase() !== agent) {
-      return yield* new UsageError({
-        message: `setup line is for machine ${agent}, not ${input.agent.toLowerCase()} (from --agent); nothing was written`,
+    if (enroll) {
+      // Preflight-first: stage Secure Enclave helper (on macOS) and prepare local key material before opening any remote offer.
+      const proposedAgent = (input.agent ?? defaultEnrolledAgentId()).toLowerCase()
+      const preExisting = yield* readAgentRecord(sys.paths.storeDir, proposedAgent)
+      if (preExisting !== undefined && preExisting.user !== input.user) {
+        return yield* new UsageError({
+          message: `refused: machine ${proposedAgent} is already forwarded for OS user ${preExisting.user}. Remove it first with sudo scro setup forwarder --user ${preExisting.user} --agent ${proposedAgent} --remove`,
+        })
+      }
+      const stagedSeLib = yield* stageDarwinSecureEnclaveLib(targetUser)
+      let enrollFetch: ReturnType<typeof makeProxyEnrollFetch> | undefined
+      if (enrollProxyEndpoint !== undefined && input.caSha256 !== undefined) {
+        const pinnedEnrollCa = yield* pinnedProxyCA({
+          host: enrollProxyEndpoint.host,
+          port: enrollProxyEndpoint.port,
+          sha256: input.caSha256,
+          source: "in --ca-sha256",
+        }).pipe(
+          Effect.mapError(
+            (refused) =>
+              new UsageError({
+                message: `${refused.reason}. Nothing was written. Verify --proxy and --ca-sha256 on the vault page`,
+              }),
+          ),
+        )
+        enrollFetch = makeProxyEnrollFetch({
+          proxyHost: enrollProxyEndpoint.host,
+          proxyPort: enrollProxyEndpoint.port,
+          caPem: pinnedEnrollCa,
+        })
+      }
+      const created = yield* Effect.tryPromise({
+        try: () =>
+          createMachineKey({
+            platform: sys.platform,
+            ...(stagedSeLib === undefined ? {} : { seLibPath: stagedSeLib }),
+          }),
+        catch: (err) => new UsageError({ message: `could not create machine key: ${err instanceof Error ? err.message : String(err)}` }),
       })
+      const offer = yield* Effect.tryPromise({
+        try: () =>
+          openMachineOffer({
+            ...(hasVault && input.vault !== undefined ? { vaultUrl: input.vault } : {}),
+            agentId: proposedAgent,
+            signer: created.signer,
+            ...(input.replace === undefined ? {} : { replaceTokenId: input.replace }),
+            ...(enrollFetch === undefined ? {} : { fetchFn: enrollFetch }),
+          }),
+        catch: (err) => new UsageError({ message: err instanceof Error ? err.message : String(err) }),
+      })
+      yield* Console.error(`Machine key custody: ${keyTierDisplayName(created.signer.keyTier)}`)
+      yield* Console.error(`Verification code:   ${offer.code}`)
+      if (offer.vaultLink !== undefined) {
+        yield* Console.error(`Open on your approver device: ${offer.vaultLink}`)
+        yield* Console.error("")
+        for (const qrLine of terminalQr(offer.vaultLink)) yield* Console.error(qrLine)
+      } else {
+        yield* Console.error(`Open your vault page on your approver device and confirm code ${offer.code} under Waiting machines (offer ${offer.offerId}).`)
+      }
+      yield* Console.error("Waiting for one passkey tap on the vault page...")
+
+      const admitted = yield* Effect.tryPromise({
+        try: () =>
+          waitForMachineOffer({
+            ...(hasVault && input.vault !== undefined ? { vaultUrl: input.vault } : {}),
+            offer,
+            ...(enrollFetch === undefined ? {} : { fetchFn: enrollFetch }),
+          }),
+        catch: (err) => new UsageError({ message: err instanceof Error ? err.message : String(err) }),
+      })
+      const fallbackHost = enrollProxyEndpoint?.host ?? (hasVault && input.vault !== undefined ? new URL(input.vault).hostname : undefined)
+      const resolvedHost = admitted.proxyHost ?? fallbackHost
+      const resolvedPort = admitted.proxyPort ?? enrollProxyEndpoint?.port ?? 8080
+      const resolvedCaSha256 = admitted.caSha256 ?? input.caSha256
+      if (resolvedHost === undefined || resolvedCaSha256 === undefined) {
+        return yield* new UsageError({
+          message: "vault admitted the machine but did not return proxy_host or ca_sha256",
+        })
+      }
+      agent = admitted.agentId.toLowerCase()
+      token = admitted.token
+      host = resolvedHost
+      proxyPort = resolvedPort
+      caSha256 = resolvedCaSha256
+      enrolledKey = {
+        file: created.file,
+        tier: created.signer.keyTier,
+        publicKey: created.signer.publicKeyB64Url,
+        tokenId: admitted.tokenId,
+      }
+    } else {
+      const keys = yield* KeyInput
+      const raw = yield* Effect.gen(function* () {
+        if (input.stdin) return Redacted.value(yield* keys.line)
+        const typed = yield* Effect.result(keys.hidden("Setup line (hidden, then Enter)"))
+        if (Result.isSuccess(typed)) return Redacted.value(typed.success)
+        if (typed.failure.reason === "no_terminal") return Redacted.value(yield* keys.line)
+        return yield* new UsageError({ message: "stopped: nothing was written" })
+      })
+      rawSetupLine = raw
+      const parsed = parseSetupLine(raw)
+      if (typeof parsed === "string") return yield* new UsageError({ message: parsed })
+      const parts = setupProxyUrlPattern.exec(parsed.proxy)
+      if (parts === null) {
+        return yield* new UsageError({
+          message: "Setup line proxy URL must be https://AGENT:TOKEN@HOST:PORT. Copy the setup line again from the vault page",
+        })
+      }
+      const [, rawAgent = "", parsedToken = "", parsedHost = "", portStr = ""] = parts
+      agent = rawAgent.toLowerCase()
+      token = parsedToken
+      host = parsedHost
+      proxyPort = Number(portStr)
+      caSha256 = parsed.caSha256
+
+      if (input.agent !== undefined && input.agent.toLowerCase() !== agent) {
+        return yield* new UsageError({
+          message: `setup line is for machine ${agent}, not ${input.agent.toLowerCase()} (from --agent); nothing was written`,
+        })
+      }
     }
 
     const readOwnedRecord = Effect.gen(function* () {
@@ -1640,7 +1862,7 @@ export const setupForwarder = (input: {
       return record
     })
     yield* readOwnedRecord
-    const caPem = yield* pinnedProxyCA({ host, port: proxyPort, sha256: parsed.caSha256 }).pipe(
+    const caPem = yield* pinnedProxyCA({ host, port: proxyPort, sha256: caSha256 }).pipe(
       Effect.mapError(
         (refused) =>
           new UsageError({
@@ -1655,7 +1877,7 @@ export const setupForwarder = (input: {
     const clipboard = yield* Clipboard
     const held = yield* clipboard.read
     let emptiedClipboard = false
-    if (held !== undefined && held.trim() === raw.trim()) {
+    if (rawSetupLine !== undefined && held !== undefined && held.trim() === rawSetupLine.trim()) {
       emptiedClipboard = yield* clipboard.clear
     }
 
@@ -1673,6 +1895,7 @@ export const setupForwarder = (input: {
     )
     const pathErr = yield* sys.checkRootPath(sys.paths.binaryPath)
     if (pathErr !== undefined) return yield* new UsageError({ message: `refused: ${pathErr}` })
+    yield* stageDarwinSecureEnclaveLib(targetUser)
 
     // Inspect targetUser's existing env file (as targetUser) before writing any token record:
     // refuse reusing a capability token agents already held; warn if replacing a different direct token.
@@ -1728,6 +1951,14 @@ export const setupForwarder = (input: {
     }
 
     const recPath = agentRecordPath(sys.paths.storeDir, agent)
+    let keyFileName: string | undefined
+    if (enrolledKey !== undefined) {
+      keyFileName = `${agent}.key`
+      yield* writeMachineKeyFile(sys.paths.storeDir, agent, enrolledKey.file, {
+        uid: forwarderUser.uid,
+        gid: forwarderUser.gid,
+      }).pipe(Effect.mapError((m) => new UsageError({ message: `machine key file could not be written: ${m}` })))
+    }
     yield* sys
       .writeStoreJson(
         recPath,
@@ -1739,6 +1970,14 @@ export const setupForwarder = (input: {
           ca_pem: caPem,
           secret_sha256: hashForwarderSecret(secret),
           user: input.user,
+          ...(enrolledKey === undefined || keyFileName === undefined
+            ? {}
+            : {
+                key_tier: enrolledKey.tier,
+                key_file: keyFileName,
+                public_key: enrolledKey.publicKey,
+                token_id: enrolledKey.tokenId,
+              }),
         },
         0o600,
         { uid: forwarderUser.uid, gid: forwarderUser.gid },
@@ -1791,6 +2030,7 @@ export const setupForwarder = (input: {
     const shownEnv = displayPath(envPath, targetUser.home)
     const lines: Array<string> = [
       ...(emptiedClipboard ? ["Emptied the clipboard."] : []),
+      ...(enrolledKey === undefined ? [] : [`Machine key custody: ${keyTierDisplayName(enrolledKey.tier)}.`]),
       `Token forwarder listening on localhost:${port} as ${sys.paths.user} for machine ${agent}.`,
       `Wrote ${envPath} (${shownEnv}, owned by ${input.user}, mode 0600).`,
       ...(servedLines === undefined

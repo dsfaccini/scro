@@ -67,11 +67,15 @@ you-gate        ──private network─▶ you-proxy :8082   /v1/fetch
 - **Addresses.** Fly's proxy opens a new connection to the Machine for each
   client: a raw TCP service sees every client come from one private address
   of Fly's, such as `172.16.12.218` (seen on the Caddy app). So the proxy
-  process sees Fly's address for every machine agents work on, and a token bound to
-  the address of its first use binds to Fly's, which every client shares:
-  add each machine with `0.0.0.0/0` (step 3). Fly's `proxy_proto` handler
-  would carry the client's address, but the proxy process does not read
-  PROXY protocol (proxy D50).
+  process sees Fly's address for every machine agents work on. Fly's
+  `proxy_proto` handler would carry the client's address, but the proxy process
+  does not read PROXY protocol (proxy D50).
+  **Use the token forwarder with `--enroll` (recommended):** enrolling with
+  `sudo scro setup forwarder --enroll --user NAME --vault https://vault.example.com`
+  binds the token to the machine's P-256 key (`source_cidrs: []`), so every TLS
+  1.3 `CONNECT` proves possession of the machine key and eliminates unbound
+  `0.0.0.0/0` bearer tokens behind Fly's TCP proxy. Only direct env-file tokens
+  without the forwarder fall back to `0.0.0.0/0` (step 3).
 - **The custodian is Fly.** Every member of the Fly organization, and every
   org token, can read the apps' secret values
   (`GET /v1/apps/{app}/secrets?show_secrets=true`), run a command on a
@@ -153,8 +157,11 @@ Follow `docs/deploy/vm.md` steps 4 and 5, with these differences:
   variable the proxy listener's certificate for a client that sends no
   server name names the vault host, and Node's `https` module fails with
   `ERR_TLS_CERT_ALTNAME_INVALID`.
-- Add each machine under "These source CIDRs" with `0.0.0.0/0` ("What Fly
-  changes", Addresses).
+- **Connect each machine:** enroll with
+  `sudo scro setup forwarder --enroll --user NAME --vault https://vault.example.com`
+  (recommended — key-bound, no `0.0.0.0/0` bearer token). For a direct env-file
+  token without the forwarder, add the machine on the vault page under "These
+  source CIDRs" with `0.0.0.0/0` ("What Fly changes", Addresses).
 
 ## 4. Connect a machine and approve a first request
 

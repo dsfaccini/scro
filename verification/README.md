@@ -64,6 +64,20 @@ removing selected safeguards produces an invariant violation.
   `TestGateFailuresFailClosed` check that unusable replies fail closed.
   `TestAuthorityEndsWhileRequestWaits` in [recheck_test.go](../proxy/internal/proxy/recheck_test.go)
   checks refusal after the credential is replaced while the gate decides.
+- `ScopeAuthority.tla` checks authority boundaries across hardware-bound
+  machine keys, forwarder session credential attenuation (including an explicit
+  empty credential subset), group-scoped vs machine-wide grants, and concurrent
+  member, explicit group (`fw:<tok>:g_<group>/*`), and whole-machine blocks.
+  It proves `NoCrossGroupGrant`, `NoBlockedOrRevokedAllow`, `NoEmptySubsetAllow`,
+  and `GroupBlockRevokesGroupGrant`, with weakened-fault configs showing each
+  guard is load-bearing and witnesses confirming sibling grant sharing and
+  member-block isolation.
+  In [group-grants.test.ts](../gate/apps/web/src/server/approvals/group-grants.test.ts),
+  group grants isolate sibling groups, member blocks preserve sibling grants,
+  and explicit group blocks revoke only that group's grants.
+  In [keyproof_test.go](../proxy/internal/proxy/keyproof_test.go),
+  TLS 1.3 key-proof enforcement, empty credential subset attenuation, session
+  expiry, and group block matching are exercised against the proxy.
 
 For a lost reply after consumption, the gate tests cover concurrent
 consumption and the proxy's `TestGateFailuresFailClosed` covers a truncated

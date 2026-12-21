@@ -18,8 +18,14 @@ import { readdir, stat } from "node:fs/promises"
 import { constants } from "node:os"
 import { basename, join } from "node:path"
 import { Console, Context, Effect, Layer, Option, Result } from "effect"
+import {
+  isForwarderSessionUrl,
+  mintForwarderSession,
+  parseCredentialRestriction,
+  parseForwarderProxyUrl,
+} from "./forwarder/session-client"
 import { AgentMachine, displayPath } from "./intake/source"
-import { agentIdOf, holdsOtherAgent, openEnvSource, proxyAgentId, readEnvFile, storedAgentIdShape } from "./keys/env-file"
+import { agentIdOf, holdsOtherAgent, openEnvSource, proxyAgentId, proxyUrlOf, readEnvFile, storedAgentIdShape } from "./keys/env-file"
 import { setupTrustMessage, trustEnvFile, trustSetup } from "./keys/setup-trust"
 import { escapeTerminal } from "./terminal"
 
@@ -89,7 +95,17 @@ export const sessionLabelShape = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
 /** The source is on fd 3. `$1` retains the env file path, and the rest is the command. */
 const loadEnv = 'env_file=$1; shift; . /dev/fd/3 || exit $?; exec 3<&-'
-const loadAndExec = `${loadEnv}; exec "$@"`
+
+/** Restores `SCRO_SESSION_PROXY_OVERRIDE` after sourcing the env file so attenuated forwarder sessions are never widened back to the root forwarder secret. */
+const applyProxyOverride = [
+  'if [ -n "${SCRO_SESSION_PROXY_OVERRIDE:-}" ]; then',
+  '  HTTPS_PROXY="$SCRO_SESSION_PROXY_OVERRIDE"; export HTTPS_PROXY',
+  '  https_proxy="$SCRO_SESSION_PROXY_OVERRIDE"; export https_proxy',
+  "  unset SCRO_SESSION_PROXY_OVERRIDE",
+  "fi",
+].join("\n")
+
+const loadAndExec = `${loadEnv}\n${applyProxyOverride}\nexec "$@"`
 
 /**
  * Same as `loadAndExec`, but after loading the env file appends `+$SCRO_SESSION_LABEL`
@@ -97,6 +113,7 @@ const loadAndExec = `${loadEnv}; exec "$@"`
  */
 const loadAndExecWithLabel = [
   loadEnv,
+  applyProxyOverride,
   "_scro_label_proxy() {",
   '  _p=$1',
   '  case "$_p" in',
@@ -228,13 +245,32 @@ export const prepareEnvFile = (home: string, select: Effect.Effect<string>) =>
     return { path, exists: path === first ? firstExists : yield* trustEnvFile(home, path) }
   })
 
+export interface RunSessionOptions {
+  readonly session?: boolean
+  readonly isolated?: boolean
+  readonly only?: string | undefined
+  readonly noCredentials?: boolean
+  readonly ttlSeconds?: number | undefined
+}
+
 /**
  * Runs `command` with the env file of `agent` loaded, without one the env file this process
  * uses (`envFileOf`), and waits for it. First it rewrites the env file from the setup lines the
  * proxy process serves (`scro setup env`), so the command gets a credential the person let this
  * token use since; that says nothing unless the file changed.
+ *
+ * When this process already runs under an attenuated forwarder session (`scrofw_s_…`),
+ * nested `scro run` preserves that session URL instead of widening back to the root
+ * forwarder secret. When session flags (`--session`, `--isolated`, `--only`,
+ * `--no-credentials`, `--ttl`) are passed, mints a local session or subsession via the
+ * forwarder first.
  */
-export const runWithEnvFile = (command: ReadonlyArray<string>, agent?: string, label?: string) =>
+export const runWithEnvFile = (
+  command: ReadonlyArray<string>,
+  agent?: string,
+  label?: string,
+  sessionOptions?: RunSessionOptions,
+) =>
   Effect.gen(function* () {
     const machine = yield* AgentMachine
     if (command.length === 0) {
@@ -251,7 +287,27 @@ export const runWithEnvFile = (command: ReadonlyArray<string>, agent?: string, l
         reason: `${label !== undefined ? "--label" : "SCRO_SESSION_LABEL"} takes 1 to 64 of A-Z, a-z, 0-9, '.', '_', '-', starting with a letter or digit`,
       } satisfies RunOutcome
     }
+
+    const restriction = parseCredentialRestriction(sessionOptions?.only, sessionOptions?.noCredentials === true)
+    if (!restriction.ok) {
+      return { _tag: "Refused", reason: restriction.error } satisfies RunOutcome
+    }
+    const wantsNewSession =
+      sessionOptions?.session === true ||
+      sessionOptions?.isolated === true ||
+      restriction.allowedCredentialIds !== undefined ||
+      sessionOptions?.ttlSeconds !== undefined
+
     const lowerAgent = agent?.toLowerCase()
+    const inheritedProxy = [machine.env["HTTPS_PROXY"], machine.env["https_proxy"]].find((v) => v !== undefined && v !== "")
+    const inheritedParsed = parseForwarderProxyUrl(inheritedProxy)
+    const inInheritedSession = inheritedProxy !== undefined && isForwarderSessionUrl(inheritedProxy)
+    if (inInheritedSession && lowerAgent !== undefined && inheritedParsed?.agentId !== lowerAgent) {
+      return {
+        _tag: "Refused",
+        reason: "cannot switch --agent while running inside a scoped forwarder session",
+      } satisfies RunOutcome
+    }
     const named = lowerAgent ?? proxyAgent(machine.env)
     // --agent names its token's file and never falls back to another agent's.
     const setup = yield* Effect.result(prepareEnvFile(machine.home,
@@ -260,19 +316,64 @@ export const runWithEnvFile = (command: ReadonlyArray<string>, agent?: string, l
     if (Result.isFailure(setup)) return { _tag: "Refused", reason: setup.failure } satisfies RunOutcome
     const { path, exists } = setup.success
     if (!exists) return { _tag: "Refused", reason: noEnvFile(path, machine.home, named) } satisfies RunOutcome
+
+    const preserveInheritedSession = inInheritedSession
+
+    let sessionProxyOverride: string | undefined = preserveInheritedSession ? inheritedProxy : undefined
+
+    if (wantsNewSession) {
+      // Mint from inherited forwarder session when preserving attenuation; else from the env file's forwarder URL.
+      let endpoint = preserveInheritedSession ? inheritedParsed : undefined
+      if (endpoint === undefined) {
+        const envText = yield* readEnvFile(path)
+        const fileProxy = envText === undefined ? undefined : proxyUrlOf(envText)
+        endpoint = parseForwarderProxyUrl(fileProxy)
+      }
+      if (endpoint === undefined) {
+        return {
+          _tag: "Refused",
+          reason:
+            "local sessions require a forwarded machine token (scro setup forwarder --enroll); direct env-file tokens cannot mint local sessions",
+        } satisfies RunOutcome
+      }
+      const mode: "init" | "fork" | "spawn" = sessionOptions?.isolated === true ? "spawn" : endpoint.isSession ? "fork" : "init"
+      const minted = yield* Effect.result(
+        Effect.tryPromise({
+          try: () =>
+            mintForwarderSession(endpoint, {
+              mode,
+              ...(effectiveLabel === undefined ? {} : { label: effectiveLabel }),
+              ...(restriction.allowedCredentialIds === undefined ? {} : { allowedCredentialIds: restriction.allowedCredentialIds }),
+              ...(sessionOptions?.ttlSeconds === undefined ? {} : { ttlSeconds: sessionOptions.ttlSeconds }),
+            }),
+          catch: (err) => (err instanceof Error ? err.message : String(err)),
+        }),
+      )
+      if (Result.isFailure(minted)) {
+        return { _tag: "Refused", reason: `could not start local session: ${minted.failure}` } satisfies RunOutcome
+      }
+      sessionProxyOverride = minted.success.proxy_url
+    }
+
     const self = yield* SelfCommand
-    const refresh = yield* runLoaded(machine.home, path, [...self.argv, "setup", "env", "--from-run"], {
-      name: "scro run",
-      env: { ...machine.env, [envFileLoaded]: "1" },
-      quiet: true,
-      killAfterMillis: refreshKillMillis,
-    })
-    for (const line of refresh.stderr.split("\n").filter((l) => l !== "")) yield* Console.error(escapeTerminal(line))
-    const childEnv = effectiveLabel === undefined ? machine.env : { ...machine.env, SCRO_SESSION_LABEL: effectiveLabel }
+    if (!preserveInheritedSession) {
+      const refresh = yield* runLoaded(machine.home, path, [...self.argv, "setup", "env", "--from-run"], {
+        name: "scro run",
+        env: { ...machine.env, [envFileLoaded]: "1" },
+        quiet: true,
+        killAfterMillis: refreshKillMillis,
+      })
+      for (const line of refresh.stderr.split("\n").filter((l) => l !== "")) yield* Console.error(escapeTerminal(line))
+    }
+    const baseChildEnv = effectiveLabel === undefined ? machine.env : { ...machine.env, SCRO_SESSION_LABEL: effectiveLabel }
+    const childEnv =
+      sessionProxyOverride === undefined
+        ? baseChildEnv
+        : { ...baseChildEnv, SCRO_SESSION_PROXY_OVERRIDE: sessionProxyOverride }
     const { code } = yield* runLoaded(machine.home, path, command, {
       name: "scro run",
       env: childEnv,
-      applyLabel: effectiveLabel !== undefined,
+      applyLabel: effectiveLabel !== undefined && !wantsNewSession,
     })
     return { _tag: "Exited", code } satisfies RunOutcome
   })
@@ -332,7 +433,15 @@ export const withEnvFileLoaded = <E, R>(
       return 1
     }
     const self = yield* SelfCommand
-    const { code } = yield* runLoaded(machine.home, file, [...self.argv, ...args], { name: "scro", env: { ...machine.env, [envFileLoaded]: "1" } })
+    const inheritedProxy = [machine.env["HTTPS_PROXY"], machine.env["https_proxy"]].find((v) => v !== undefined && v !== "")
+    const childEnv: Record<string, string> = {
+      ...machine.env,
+      [envFileLoaded]: "1",
+      ...(inheritedProxy !== undefined && isForwarderSessionUrl(inheritedProxy)
+        ? { SCRO_SESSION_PROXY_OVERRIDE: inheritedProxy }
+        : {}),
+    }
+    const { code } = yield* runLoaded(machine.home, file, [...self.argv, ...args], { name: "scro", env: childEnv })
     return code
   })
 
