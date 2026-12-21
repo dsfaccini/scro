@@ -328,12 +328,12 @@ const dismissReview: Handler = (ctx) =>
 
 /** The comment action plus whatever the comment body triggers (D25). */
 const comment =
-  (action: ActionName): Handler =>
+  (action: ActionName, nonPr = false): Handler =>
   (ctx) =>
     Effect.gen(function* () {
       const body = yield* fromResult(objectBody(ctx.body, ["body"]))
       const text = yield* fromResult(optionalString(body, "body"))
-      return [act(action, ctx.targets), ...(yield* chatops(posted("comment", text), ctx.targets))]
+      return [act(action, ctx.targets), ...(yield* chatops(posted("comment", text), ctx.targets, undefined, nonPr))]
     })
 
 // ------------------------------------------------------------- labels (D21)
@@ -428,7 +428,7 @@ const createIssue: Handler = (ctx) =>
     return [
       act("issue.create", ctx.targets),
       ...labelActions("label.add", ctx.targets, labels),
-      ...(yield* chatops(posted("issue body", issueBody), ctx.targets)),
+      ...(yield* chatops(posted("issue body", issueBody), ctx.targets, undefined, true)),
       ...(yield* assignedBots(body, ctx.targets, issue)),
     ]
   })
@@ -928,8 +928,8 @@ const handlers: { readonly [operationId: string]: Handler } = {
   "issues/remove-label": removeLabel,
   "issues/create-comment": comment("comment.create"),
   "issues/update-comment": comment("comment.edit"),
-  "repos/create-commit-comment": comment("comment.create"),
-  "repos/update-commit-comment": comment("comment.edit"),
+  "repos/create-commit-comment": comment("comment.create", true),
+  "repos/update-commit-comment": comment("comment.edit", true),
   "issues/create-label": labelManage,
   "issues/update-label": labelManage,
   "issues/delete-label": labelManage,

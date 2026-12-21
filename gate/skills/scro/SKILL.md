@@ -369,7 +369,7 @@ Do what the message says:
 |---|---|
 | `--match-head-commit` (the merge does not pin the PR head) | Merge with `gh pr merge <number> --match-head-commit <sha>`. Use the head commit you reviewed (`gh pr view <number> --json headRefOid`). |
 | `… is waiting for approval … (approval apr_…)` | Run `scro approval wait apr_…` with the id the message names, then follow "When the person must approve". |
-| `… sits inside the longer word …` | Your text has the command only inside a path, URL or identifier, where a workflow that tests the text with `contains()` still fires. Follow the row above. In your one line to the person, add that the command sits only inside the word the message names. Do not split or reword that word to get around the ask. |
+| `… sits inside the longer word …` | Your text has the command only inside a path, URL or identifier, where a workflow that tests the text with `contains()` still fires. Follow the row above. In your one line to the person, add that the command sits only inside the word the message names, and if the message says approving freezes the PR's head branch, tell them that too. Do not split or reword that word to get around the ask. |
 | `the person denied …` | Stop. Do not send the request again, reworded or not. When the message names a time, scro denies the same request, however it is worded, without asking until then. When the message carries `The person said: …`, do what it says; otherwise tell the person and ask what to do instead. |
 | `scro is not set up yet` | The person has not signed the first policy. Stop GitHub work and tell them the onboarding address the message names. Send the request again once they signed it. |
 | `the action is locked` | No policy allows it. Hand the step to the person. |

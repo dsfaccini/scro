@@ -770,6 +770,46 @@ describe("chatops commands only inside a longer word (C445)", () => {
     ])
     assert.deepStrictEqual(asked([invoke({ longerWord: "noreply@claude" }), invoke({ command: "assign" })]), [])
   })
+
+  it.effect("warn that approving freezes the PR's head branch when a freezing bot command matches only inside a longer word", () =>
+    Effect.gen(function* () {
+      const merge: ClassifiedAction = {
+        action: "pr.merge",
+        targets: { repo: "octo/hello", pr: 12, command: "/merge" },
+        unresolved: [],
+        botTexts: [{ where: "PR body", text: "See refs/pull/123/merge" }],
+        longerWord: "refs/pull/123/merge",
+      }
+      assert.deepStrictEqual(longerWordCommands([{ action: merge, mode: "ask" }]), [
+        { action: "pr.merge", command: "/merge", word: "refs/pull/123/merge", freezesPr: true },
+      ])
+      const gathered = yield* gather([merge])
+      assert.deepStrictEqual(
+        gathered.facts.filter((f) => f.key.endsWith(":longer-word")).map((f) => [f.label, f.value]),
+        [[
+          "/merge in the text",
+          "only inside a longer word, such as a path or a URL; a workflow that tests the text with contains() still fires, so approving freezes the PR's head branch",
+        ]],
+      )
+      assert.isFalse(gathered.facts.some((f) => f.label.includes("refs/pull") || f.value.includes("refs/pull")))
+
+      const issueInvoke: ClassifiedAction = {
+        action: "bot.invoke",
+        targets: { repo: "octo/hello", bot: "/merge" },
+        unresolved: [],
+        botTexts: [{ where: "issue body", text: "See refs/pull/123/merge" }],
+        longerWord: "refs/pull/123/merge",
+      }
+      assert.deepStrictEqual(longerWordCommands([{ action: issueInvoke, mode: "ask" }]), [
+        { action: "bot.invoke", command: "/merge", word: "refs/pull/123/merge" },
+      ])
+      const issueGathered = yield* gather([issueInvoke])
+      assert.notInclude(
+        issueGathered.facts.find((f) => f.key.endsWith(":longer-word"))?.value ?? "",
+        "freezes",
+      )
+    }),
+  )
 })
 
 describe("essential request facts", () => {

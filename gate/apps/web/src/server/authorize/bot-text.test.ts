@@ -167,4 +167,59 @@ describe("C445: a chatops command only inside a longer word", () => {
       assert.isFalse(intent.facts.some((f) => f.key.endsWith(":longer-word")))
     }).pipe(Effect.provide(worldLayer(worldWithPr()))),
   )
+
+  it.effect("issue #61: a PR ref ending in /merge warns of the branch freeze without naming the word", () => {
+    const world = worldWithPr()
+    world.setAutoMerge({ repo: "octo/hello", number: 12, state: "open", autoMerge: false, headRepo: "octo/hello", headBranch: "feature-12" })
+    return Effect.gen(function* () {
+      const browser = yield* signedIn
+      const prHeld = yield* Effect.forkChild(
+        brokerCall({
+          method: "PATCH",
+          url: "https://api.github.com/repos/octo/hello/pulls/12",
+          body: JSON.stringify({ body: "See refs/pull/123/merge" }),
+        }),
+      )
+      const [prId = ""] = yield* pendingApprovals(browser)
+      const prIntent = Result.getOrThrow(parseIntent((yield* approvalDetail(browser, prId)).intent))
+      yield* runOutHold()
+      const prMessage = denyReason(yield* Fiber.join(prHeld))
+      assert.include(
+        prMessage,
+        '/merge sits inside the longer word "refs/pull/123/merge"; scro asks anyway, since a workflow that tests the text with contains() fires on it. Approving freezes the PR\'s head branch until the PR merges or closes, or you unfreeze it.',
+      )
+      assert.deepStrictEqual(
+        prIntent.facts.filter((f) => f.key.endsWith(":longer-word")).map((f) => [f.label, f.value]),
+        [[
+          "/merge in the text",
+          "only inside a longer word, such as a path or a URL; a workflow that tests the text with contains() still fires, so approving freezes the PR's head branch",
+        ]],
+      )
+      assert.isFalse(prIntent.facts.some((f) => `${f.label} ${f.value}`.includes("refs/pull")))
+    }).pipe(Effect.provide(worldLayer(world)))
+  })
+
+  it.effect("issue #61: a new issue with refs/pull/123/merge asks as bot.invoke without a base lookup or freeze warning", () =>
+    Effect.gen(function* () {
+      const browser = yield* signedIn
+      const issueHeld = yield* Effect.forkChild(
+        brokerCall({
+          method: "POST",
+          url: "https://api.github.com/repos/octo/hello/issues",
+          body: JSON.stringify({ title: "Ref", body: "See refs/pull/123/merge" }),
+        }),
+      )
+      const [issueId = ""] = yield* pendingApprovals(browser)
+      const issueIntent = Result.getOrThrow(parseIntent((yield* approvalDetail(browser, issueId)).intent))
+      yield* runOutHold()
+      const issueMessage = denyReason(yield* Fiber.join(issueHeld))
+      assert.include(issueMessage, "scro: bot.invoke octo/hello bot /merge is waiting for approval")
+      assert.notInclude(issueMessage, "freezes the PR's head branch")
+      assert.isFalse(issueIntent.facts.some((f) => f.key.endsWith(":freeze")))
+      assert.strictEqual(
+        issueIntent.facts.find((f) => f.key.endsWith(":longer-word"))?.value,
+        "only inside a longer word, such as a path or a URL; a workflow that tests the text with contains() still fires",
+      )
+    }).pipe(Effect.provide(worldLayer(worldWithPr()))),
+  )
 })

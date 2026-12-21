@@ -5,6 +5,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Result } from "effect"
 import { defaultChatops, defaultPolicy, evaluate } from "../policy"
+import { inMemoryResolver, Resolver, ResolverError } from "../resolver"
 import { ChatopsCommands } from "./chatops"
 import { classify as classifyGraphql, ids, names } from "./graphql-resolver.fixture"
 import { classify } from "./index"
@@ -119,10 +120,112 @@ describe("spar-06 §3: chatops in issue and PR bodies", () => {
     }),
   )
 
-  it.effect("REST: a merge command in a new issue's body names no PR, so it denies", () =>
+  it.effect("REST: a merge command in a new issue's body emits bot.invoke with no base lookup (C-chatops-issue-scope)", () =>
     Effect.gen(function* () {
-      const issue = yield* run("POST", `${r}/issues`, { title: "x", body: "/merge" })
-      assert.deepStrictEqual([issue.names, issue.mode], [["issue.create", "pr.merge"], "deny"])
+      const actions = yield* classify(
+        yield* request("POST", `${r}/issues`, { body: { title: "x", body: "/merge" } }),
+      ).pipe(Effect.provide(resolverLayer), Effect.provideService(ChatopsCommands, defaultChatops))
+      assert.deepStrictEqual(actions[1], {
+        action: "bot.invoke",
+        targets: { repo: "acme/web", bot: "/merge" },
+        unresolved: [],
+        botTexts: [{ where: "issue body", text: "/merge" }],
+      })
+      assert.strictEqual(evaluate(policy, { agentId: "laptop-claude", actions }).mode, "ask")
+    }),
+  )
+
+  it.effect("issue #61: refs/pull/123/merge on confirmed non-PRs emits bot.invoke with longerWord and asks; on unknown/missing repo fails closed", () =>
+    Effect.gen(function* () {
+      const refBody = "See refs/pull/123/merge for details."
+      const created = yield* classify(
+        yield* request("POST", `${r}/issues`, { body: { title: "Ref", body: refBody } }),
+      ).pipe(Effect.provide(resolverLayer), Effect.provideService(ChatopsCommands, defaultChatops))
+      assert.deepStrictEqual(created[1], {
+        action: "bot.invoke",
+        targets: { repo: "acme/web", bot: "/merge" },
+        unresolved: [],
+        botTexts: [{ where: "issue body", text: refBody }],
+        longerWord: "refs/pull/123/merge",
+      })
+      assert.strictEqual(evaluate(policy, { agentId: "laptop-claude", actions: created }).mode, "ask")
+
+      // Dual REST endpoints treat a target as a confirmed issue only on `no such pull request`.
+      const withPullDetail = (detail: string, reason: "not-found" | "unavailable" = "not-found") => {
+        const base = inMemoryResolver({ defaultBranches: [{ repo: "acme/web", branch: "main" }] })
+        return Resolver.of({
+          ...base,
+          pullRequest: (repo, number) =>
+            Effect.fail(new ResolverError({ lookup: "pullRequest", key: `${repo}#${number}`, reason, detail })),
+        })
+      }
+      const editedIssue = yield* classify(
+        yield* request("PATCH", `${r}/issues/3`, { body: { body: refBody } }),
+      ).pipe(Effect.provideService(Resolver, withPullDetail("no such pull request")), Effect.provideService(ChatopsCommands, defaultChatops))
+      assert.deepStrictEqual(editedIssue.map((a) => a.action), ["issue.edit", "bot.invoke"])
+      assert.strictEqual(editedIssue[1]?.longerWord, "refs/pull/123/merge")
+      assert.isUndefined(editedIssue[1]?.targets.command)
+      assert.strictEqual(evaluate(policy, { agentId: "laptop-claude", actions: editedIssue }).mode, "ask")
+
+      const commentedIssue = yield* classify(
+        yield* request("POST", `${r}/issues/3/comments`, { body: { body: refBody } }),
+      ).pipe(Effect.provideService(Resolver, withPullDetail("no such pull request")), Effect.provideService(ChatopsCommands, defaultChatops))
+      assert.deepStrictEqual(commentedIssue.map((a) => a.action), ["comment.create", "bot.invoke"])
+      assert.strictEqual(commentedIssue[1]?.longerWord, "refs/pull/123/merge")
+
+      for (const [reason, detail] of [
+        ["not-found", "no such repo"],
+        ["unavailable", "timeout"],
+      ] as const) {
+        const failed = yield* classify(
+          yield* request("POST", `${r}/issues/3/comments`, { body: { body: refBody } }),
+        ).pipe(Effect.provideService(Resolver, withPullDetail(detail, reason)), Effect.provideService(ChatopsCommands, defaultChatops))
+        assert.deepStrictEqual(failed.map((a) => a.action), ["comment.create", "pr.merge"])
+        assert.deepStrictEqual(failed[1]?.unresolved, ["base"])
+        assert.strictEqual(evaluate(policy, { agentId: "laptop-claude", actions: failed }).mode, "deny")
+      }
+
+      // GraphQL createIssue, updateIssue and addComment on an Issue emit bot.invoke with no base lookup.
+      for (const mutation of [
+        `createIssue(input: {repositoryId: "${ids.repo}", title: "x", body: "${refBody}"})`,
+        `updateIssue(input: {id: "${ids.issue}", body: "${refBody}"})`,
+        `addComment(input: {subjectId: "${ids.issue}", body: "${refBody}"})`,
+      ]) {
+        const res = yield* graphql(mutation)
+        assert.strictEqual(res.names[1], "bot.invoke", mutation)
+        assert.strictEqual(res.actions[1]?.targets.bot, "/merge", mutation)
+        assert.isUndefined(res.actions[1]?.targets.command, mutation)
+        assert.strictEqual(res.actions[1]?.longerWord, "refs/pull/123/merge", mutation)
+        assert.strictEqual(res.mode, "ask", mutation)
+      }
+    }),
+  )
+
+  it.effect("issue #61 & C187: PR bodies/comments keep pr.merge and ask on git refs and adversarial contains() strings", () =>
+    Effect.gen(function* () {
+      const cases: ReadonlyArray<readonly [string, string | undefined]> = [
+        ["See refs/pull/123/merge", "refs/pull/123/merge"],
+        ["foo/mergebar", "foo/mergebar"],
+        ["https://example.com/merge", "com/merge"],
+        ["x\u200b/merge", undefined],
+        ["See refs/pull/123/merge and /merge", undefined],
+        ["/merge", undefined],
+      ]
+      for (const [body, expectedWord] of cases) {
+        const prBody = yield* classify(
+          yield* request("PATCH", `${r}/pulls/12`, { body: { body } }),
+        ).pipe(Effect.provide(resolverLayer), Effect.provideService(ChatopsCommands, defaultChatops))
+        assert.deepStrictEqual(prBody.map((a) => a.action), ["pr.edit", "pr.merge"], body)
+        assert.strictEqual(prBody[1]?.longerWord, expectedWord, body)
+        assert.strictEqual(evaluate(policy, { agentId: "laptop-claude", actions: prBody }).mode, "ask", body)
+
+        const prComment = yield* classify(
+          yield* request("POST", `${r}/issues/12/comments`, { body: { body } }),
+        ).pipe(Effect.provide(resolverLayer), Effect.provideService(ChatopsCommands, defaultChatops))
+        assert.deepStrictEqual(prComment.map((a) => a.action), ["comment.create", "pr.merge"], body)
+        assert.strictEqual(prComment[1]?.longerWord, expectedWord, body)
+        assert.strictEqual(evaluate(policy, { agentId: "laptop-claude", actions: prComment }).mode, "ask", body)
+      }
     }),
   )
 
