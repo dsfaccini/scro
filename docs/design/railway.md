@@ -503,9 +503,9 @@ argument or lookup) is named in its home row and the split's.
 
 | Action | Default | Grant cap | Fields | Targets |
 |---|---|---|---|---|
-| `read` | allow | — | Every query selection §8.6 does not name; `egressGatewayHAMigrationPreview` ("without applying them") | the ids it carries |
-| `telemetry.send` | allow | — | `cliEventTrack`, `cliAuthEventTrack`, `setupAgentEventTrack`: the CLI sends them around every command; ids, event names and error messages, no secret | the ids in `input` |
-| `account.activity` | allow | — | `notificationDeliveriesMarkAsRead`, `projectFavoriteSet` (as GitHub's `account.activity` allows a star) | project |
+| `read` | allow | 1 h, 100 | Every query selection §8.6 does not name; `egressGatewayHAMigrationPreview` ("without applying them") | the ids it carries |
+| `telemetry.send` | allow | 1 h, 100 | `cliEventTrack`, `cliAuthEventTrack`, `setupAgentEventTrack`: the CLI sends them around every command; ids, event names and error messages, no secret | the ids in `input` |
+| `account.activity` | allow | 1 h, 100 | `notificationDeliveriesMarkAsRead`, `projectFavoriteSet` (as GitHub's `account.activity` allows a star) | project |
 | `secret.read` | ask, H | 15 min, 5 | The selections of §8.6; `webhookTest` with `notificationRuleId`; `environmentPreviewChangeSet` until the dogfood shows its `JSON` effects hold no values (R§5); a written value holding a reference `${{…}}`, on the service or shared variables it names (R§2) | project, environment, service |
 | `data.read` | ask | 1 h, 100 | `cloudAgentTaskRecover`; the log, trace, agent output and history selections of §8.6 | environment, service, deployment *lookup* |
 | `variable.write` | ask, H | 1 h, 20 | `variableUpsert`, `variableCollectionUpsert`, `variableDelete`, `sharedVariableConfigure`: a variable can change the code the service runs (`NODE_OPTIONS`, `RAILWAY_DOCKERFILE_PATH`, Railpack's `RAILPACK_START_CMD`), and the write redeploys unless `skipDeploys` (R§2) | project, environment, service |

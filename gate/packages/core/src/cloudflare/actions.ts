@@ -87,7 +87,10 @@ const meta = (description: string, defaultMode: Mode, grantCap: GrantCap = "none
   locked: false,
   conditions,
 })
-const allow = (description: string): CloudflareActionMeta => meta(description, "allow")
+const allow = (description: string, grantCap: GrantCap, capReason?: string): CloudflareActionMeta => ({
+  ...meta(description, "allow", grantCap),
+  ...(capReason === undefined ? {} : { capReason }),
+})
 const ask = (
   description: string,
   grantCap: GrantCap = "none",
@@ -112,10 +115,23 @@ const dnsNarrower = "Scope the rule to one zone, one record name or a name prefi
 
 /** The action table (§8.5), with the grant caps and the loophole warnings (§8.6). */
 export const cloudflareActions: Readonly<Record<CloudflareActionName, CloudflareActionMeta>> = {
-  read: allow("List or get configuration: every GET no other row names, and the POSTs that only read"),
-  "ai.invoke": allow("Run Workers AI inference or Browser Rendering"),
-  "assets.upload": allow("Start an asset upload session, which answers an upload token for content-addressed assets"),
-  "cache.purge": allow("Purge cached files or tags"),
+  read: allow(
+    "List or get configuration: every GET no other row names, and the POSTs that only read",
+    hour100,
+    "Configuration reads do not change state, so grants stay capped at 1 h and 100 uses.",
+  ),
+  "ai.invoke": allow(
+    "Run Workers AI inference or Browser Rendering",
+    hour100,
+    "Workers AI and Browser Rendering calls run per request without modifying resources, so grants stay capped at 1 h and 100 uses.",
+  ),
+  // Returns a session upload token credential, so tightening to ask keeps every request individually approved.
+  "assets.upload": allow("Start an asset upload session, which answers an upload token for content-addressed assets", "none"),
+  "cache.purge": allow(
+    "Purge cached files or tags",
+    hour100,
+    "Targeted cache purges affect only named files or tags, so grants stay capped at 1 h and 100 uses.",
+  ),
   "cache.purge_broad": withCapReason(ask("Purge everything, or whole hosts or prefixes, from a zone's cache", hour20), "Broad cache purges can increase origin load and latency, so grants stay capped at 1 h and 20 uses."),
   "analytics.query": withCapReason(loophole(
     ask("Query analytics: GraphQL, Analytics Engine or SQL analytics", limit(480, 200)),

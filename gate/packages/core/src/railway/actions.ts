@@ -78,7 +78,10 @@ const meta = (description: string, defaultMode: Mode, grantCap: GrantCap = "none
   locked: false,
   conditions: [],
 })
-const allow = (description: string): RailwayActionMeta => meta(description, "allow")
+const allow = (description: string, grantCap: GrantCap, capReason?: string): RailwayActionMeta => ({
+  ...meta(description, "allow", grantCap),
+  ...(capReason === undefined ? {} : { capReason }),
+})
 const ask = (description: string, grantCap: GrantCap = "none"): RailwayActionMeta => meta(description, "ask", grantCap)
 const deny = (description: string): RailwayActionMeta => meta(description, "deny")
 const locked = (description: string): RailwayActionMeta => ({ ...meta(description, "deny"), locked: true })
@@ -93,9 +96,21 @@ const codeRisk = "The new code reads every variable of the service, and what it 
 
 /** The action table (§8.5), with the loophole warnings (§8.6). */
 export const railwayActions: Readonly<Record<RailwayActionName, RailwayActionMeta>> = {
-  read: allow("Read configuration: every query selection that holds no secret"),
-  "telemetry.send": allow("Send the Railway CLI's own usage events"),
-  "account.activity": allow("Mark notifications read or star a project"),
+  read: allow(
+    "Read configuration: every query selection that holds no secret",
+    hour100,
+    "Configuration reads hold no secret values and do not change state, so grants stay capped at 1 h and 100 uses.",
+  ),
+  "telemetry.send": allow(
+    "Send the Railway CLI's own usage events",
+    hour100,
+    "CLI usage telemetry changes no Railway resources, so grants stay capped at 1 h and 100 uses.",
+  ),
+  "account.activity": allow(
+    "Mark notifications read or star a project",
+    hour100,
+    "Notification and favorite updates are low-impact and reversible, so grants stay capped at 1 h and 100 uses.",
+  ),
   "secret.read": withCapReason(loophole(
     ask("Read variable values or another secret Railway answers", quarter5),
     "The values work without scro.",
