@@ -667,7 +667,10 @@ export function finishAnswer(kind, data) {
       ? exactly(data, ["ok", "version"]) && data.ok === true && Number.isSafeInteger(data.version) && data.version >= 1
       : kind === "audit-export"
         ? exactly(data, ["ok", "export_id"]) && data.ok === true && typeof data.export_id === "string" && AUDIT_EXPORT_ID.test(data.export_id)
-        : exactly(data, ["ok"]) && data.ok === true;
+        : kind === "approval" || kind === "approvals"
+          ? (exactly(data, ["ok"]) && data.ok === true)
+            || (exactly(data, ["ok", "auto_return"]) && data.ok === true && data.auto_return === true)
+          : exactly(data, ["ok"]) && data.ok === true;
   if (!ok) throw new Invalid("shape", "the finish answer has the wrong members");
   return data;
 }

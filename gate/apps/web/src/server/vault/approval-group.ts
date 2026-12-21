@@ -22,6 +22,7 @@ import { ApprovalSignals } from "../approvals/signals"
 import { Ceremonies } from "../ceremonies"
 import { sha256Hex } from "../device-proof"
 import { FenceError, linearizeRelayFinish } from "../fence"
+import { PersonSettings } from "../person-settings"
 import { ceremonyGone, Id128, VaultAssertion, vaultCall, VaultError, vaultError } from "./http"
 import {
   approvalModel,
@@ -280,6 +281,7 @@ export const approvalsFinish = vaultCall(
         mapFenceError,
       })
       yield* Effect.forEach(held, (id) => signals.released(id).pipe(Effect.timeoutOption(outcomeWaitMillis)), { concurrency: "unbounded" })
-      return res
+      const skipDone = yield* (yield* PersonSettings).skipApprovalDone
+      return skipDone ? { ...res, auto_return: true as const } : res
     }),
 )

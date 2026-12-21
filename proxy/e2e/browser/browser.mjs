@@ -727,6 +727,33 @@ r = await approve();
 expect("standalone comment edit: the passkey approved the request once", /Approved\./.test(r.done.join())
   && lastFinish()?.ok === true && lastFinish()?.grant === null && /approved once in the browser check/.test(await commentAnswer), r);
 
+// ---- "Skip this screen next time" checkbox + auto_return ----
+expect("approval done: offers Skip this screen next time checkbox", await visible("#skip-approval-done"), await text("#ceremony-done"));
+const saveSkipReq = page.waitForResponse((res) => new URL(res.url()).pathname === "/v1/relay/settings.skip_approval_done" && res.status() === 200, { timeout: 15000 });
+await page.check("#skip-approval-done");
+await saveSkipReq;
+await page.waitForFunction(() => /Saved/.test(document.querySelector(".skip-done-status")?.textContent || ""), null, { timeout: 5000 });
+
+const autoReturnURL = "https://api.github.com/repos/octo/hello/issues/comments/234";
+const autoReturnAnswer = agent("PATCH", autoReturnURL, '{"body":"Auto return check"}');
+await waitAuthorize(autoReturnURL, 0);
+await open("#approval=apr_autoreturn000000");
+await page.click("#ceremony-approve");
+await page.waitForURL("https://scro.example/approvals/apr_autoreturn000000/next", { timeout: 15000 });
+expect("auto_return: approval skips done screen and goes straight to /approvals/<id>/next",
+  lastFinish()?.ok === true && /approved once in the browser check/.test(await autoReturnAnswer), lastFinish());
+
+// Turn skip back off so subsequent done-screen checks in this run see #ceremony-done.
+await open("#approval=apr_commentc00000000");
+await page.evaluate(async () => {
+  const r = await fetch("/v1/relay/settings.skip_approval_done", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ skip_approval_done: false }),
+  });
+  if (!r.ok) throw new Error(`reset skip_approval_done: ${r.status}`);
+});
+
 // ---- gate lines with long URLs: what changed since the last approval ----
 // Measured at 390 × 844 with the fold closed and open.
 const advisoryURL = "https://api.github.com/repos/pydantic/pydantic-ai/security-advisories/GHSA-0dab-be1e-10ad";

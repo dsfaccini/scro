@@ -64,8 +64,18 @@ export type FrozenBranchSummary = typeof FrozenBranchSummary.Type
 export const AfterDecision = Schema.Literals(["next", "list"])
 export type AfterDecision = typeof AfterDecision.Type
 
-/** `POST /api/settings`: the person's settings. */
-export const SettingsRequest = Schema.Struct({ afterDecision: AfterDecision })
+/** `GET /api/settings`: the person's settings. */
+export const SettingsResponse = Schema.Struct({
+  afterDecision: AfterDecision,
+  skipApprovalDone: Schema.Boolean,
+})
+export type SettingsResponse = typeof SettingsResponse.Type
+
+/** `POST /api/settings`: partial or full update of the person's settings. */
+export const SettingsRequest = Schema.Struct({
+  afterDecision: Schema.optional(AfterDecision),
+  skipApprovalDone: Schema.optional(Schema.Boolean),
+})
 
 /** The person's queue: every pending approval, grouped by agent, every agent blocked now, and every frozen branch. */
 export const ApprovalQueue = Schema.Struct({

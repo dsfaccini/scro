@@ -176,9 +176,11 @@ test("relay answers", () => {
   assert.doesNotThrow(() => rm.beginAnswer({ ceremony_id: "XWRrcnmAh46VnKOqsbi_xg", model: {} }));
   for (const d of [null, {}, { ceremony_id: "x", model: {} }, { ceremony_id: "XWRrcnmAh46VnKOqsbi_xg", model: {}, extra: 1 }]) assert.throws(() => rm.beginAnswer(d));
   assert.doesNotThrow(() => rm.finishAnswer("approval", { ok: true }));
+  assert.doesNotThrow(() => rm.finishAnswer("approval", { ok: true, auto_return: true }));
+  assert.doesNotThrow(() => rm.finishAnswer("approvals", { ok: true, auto_return: true }));
   assert.doesNotThrow(() => rm.finishAnswer("policy", { ok: true, version: 5 }));
   assert.doesNotThrow(() => rm.finishAnswer("signin", { code: "XWRrcnmAh46VnKOqsbi_xg" }));
-  for (const [k, d] of [["approval", { ok: false }], ["approval", { ok: true, x: 1 }], ["policy", { ok: true }], ["policy", { ok: true, version: 0 }], ["signin", { code: "../x" }], ["signin", { ok: true }]]) {
+  for (const [k, d] of [["approval", { ok: false }], ["approval", { ok: true, auto_return: false }], ["approval", { ok: true, x: 1 }], ["policy", { ok: true }], ["policy", { ok: true, version: 0 }], ["policy", { ok: true, version: 5, auto_return: true }], ["unfreeze", { ok: true, auto_return: true }], ["signin", { code: "../x" }], ["signin", { ok: true }]]) {
     assert.throws(() => rm.finishAnswer(k, d), undefined, JSON.stringify(d));
   }
   assert.equal(rm.refusalMessage({ error: "not_pending", message: "decided" }), "decided");

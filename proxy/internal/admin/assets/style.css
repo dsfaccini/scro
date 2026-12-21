@@ -2127,6 +2127,10 @@ button.fold-view-btn:hover:not(:disabled) { background: var(--muted); color: var
 .deny-escape:hover { color: var(--foreground); }
 
 #ceremony-done .button, #ceremony-refused .row { margin-top: var(--space-2); }
+.skip-done-wrap { margin-top: var(--space-2); }
+.skip-done-check { color: var(--foreground); font-size: var(--text-sm); font-weight: 400; padding: var(--space-1) 0; align-items: center; }
+.skip-done-status { display: block; color: var(--muted-foreground); font-size: var(--text-xs); font-weight: 400; }
+.skip-done-status:empty { display: none; }
 #ceremony-refused .checks-list { margin-top: var(--space-2); }
 
 /* Key check reserved height to prevent CLS when async check settles (V23). */

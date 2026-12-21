@@ -67,7 +67,13 @@ function NowSettings() {
   return (
     <AfterDecisionSetting
       value={settings.data.afterDecision}
-      onChange={(afterDecision: AfterDecision) => queries.setQueryData(reads.settings.queryKey, { afterDecision })}
+      skipApprovalDone={settings.data.skipApprovalDone}
+      onChange={(afterDecision: AfterDecision) =>
+        queries.setQueryData(reads.settings.queryKey, { ...settings.data, afterDecision })
+      }
+      onSkipChange={(skipApprovalDone: boolean) =>
+        queries.setQueryData(reads.settings.queryKey, { ...settings.data, skipApprovalDone })
+      }
     />
   )
 }

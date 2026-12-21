@@ -3,15 +3,19 @@ import { readFileSync } from "node:fs"
 import { ViewSection } from "@scro/core"
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryHistory, createRouter, RouterContextProvider } from "@tanstack/react-router"
 import { renderToStaticMarkup } from "react-dom/server"
 import { routeTree } from "../routeTree.gen"
 import type { ApprovalDetail, ApprovalOptions } from "../lib/approval-api"
+import { reads } from "../lib/reads"
+import { AfterDecisionSetting } from "./AfterDecisionSetting"
 import { AgentText } from "./AgentText"
 import { AgentBlockNotice, BlockMachineLink, StopEveryAgent } from "./AgentBlock"
 import { ApprovalDecision, endsAbout, typedMinutes, widthWords } from "./ApprovalDecision"
 import { durationsUnder } from "../server/approvals/gate-options"
 import { ApprovalDecided, ApprovalDeciding, askContextLine } from "./ApprovalView"
+import { DecidedLine } from "./DecidedLine"
 import { GateApprovalDeciding } from "./GateApprovalView"
 import { approvalFacts, FirstTime, IntentActions, IntentAgentText, IntentChanges, IntentFactDetails, IntentFacts, IntentTitles, SameAddressNotice, UnshownNotice } from "./IntentView"
 import { pickOnce } from "../ui-flows/approval"
@@ -1012,5 +1016,76 @@ describe("askContextLine (in-force-now §3.2)", () => {
       line({ agentId: "laptop", repeatOf: { id: "ap_1", approvedAt: at }, askContext: { kind: "deniedBefore", deniedAt: at } }),
       /^You approved this same request at/,
     )
+  })
+})
+
+describe("DecidedLine and AfterDecisionSetting", () => {
+  it("DecidedLine includes grant expiry and reach when the approval created a timed grant", () => {
+    const qc = new QueryClient()
+    const base: ApprovalDetail = {
+      id: "apr_decided_1",
+      gate: "github",
+      agentId: "laptop",
+      status: "approved",
+      waiting: false,
+      createdAt: 1,
+      deniedUntil: null,
+      denyReason: null,
+      expiredBy: null,
+      intent: JSON.stringify(intent),
+      summary: "pr.merge octo/hello#12",
+      view: [],
+      grantAction: null,
+      grantCap: null,
+      grantWidths: [],
+      noGrant: null,
+      options: null,
+      grant: { id: "gr_1", text: "pr.merge", reach: "merge any PR into main of octo/hello", expiresAt: Date.UTC(2026, 10, 27, 17, 50) },
+      settledBy: null,
+      agentPending: [],
+      group: [],
+      repeatOf: null,
+      askContext: null,
+      next: null,
+      afterDecision: "next",
+      firstTime: { repos: [], agent: false },
+      sameAddressAsAgent: "no",
+      blockedUntil: null,
+      previous: null,
+      vaultUrl: null,
+    }
+    qc.setQueryData(reads.approval(base.id).queryKey, base)
+    const htmlWithGrant = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <RouterContextProvider router={testRouter}>
+          <DecidedLine id={base.id} />
+        </RouterContextProvider>
+      </QueryClientProvider>,
+    )
+    assert.include(htmlWithGrant, "Last approved:")
+    assert.include(htmlWithGrant, "pr.merge octo/hello#12")
+    assert.include(htmlWithGrant, "allowed until ")
+    assert.include(htmlWithGrant, "(merge any PR into main of octo/hello)")
+
+    qc.setQueryData(reads.approval(base.id).queryKey, { ...base, grant: null })
+    const htmlOnce = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <RouterContextProvider router={testRouter}>
+          <DecidedLine id={base.id} />
+        </RouterContextProvider>
+      </QueryClientProvider>,
+    )
+    assert.include(htmlOnce, "Last approved:")
+    assert.notInclude(htmlOnce, "allowed until")
+  })
+
+  it("AfterDecisionSetting renders both the destination select and the skip-confirmation checkbox", () => {
+    const html = renderToStaticMarkup(
+      <AfterDecisionSetting value="next" skipApprovalDone={true} onChange={noop} onSkipChange={noop} />,
+    )
+    assert.include(html, "After a decision")
+    assert.include(html, "Skip the confirmation screen after approving")
+    assert.include(html, 'type="checkbox"')
+    assert.include(html, "checked")
   })
 })
