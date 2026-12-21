@@ -62,13 +62,33 @@ describe("bwrap mount builder", () => {
     const realScroDir = await realpath(scroDir)
     const args = await buildBwrapArgs({ home, cwd: home, command: ["/usr/bin/true"] })
 
-    expect(idxOfPair(args, "--ro-bind", realHome)).toBeGreaterThan(-1)
+    // On Linux tmpdir() resolves under /tmp/, which --tmpfs /tmp masks, so realHome is re-bound read-only.
+    // On macOS tmpdir() resolves under /private/var/folders/, which --ro-bind / / already covers.
+    if (realHome.startsWith("/tmp/")) {
+      expect(idxOfPair(args, "--ro-bind", realHome)).toBeGreaterThan(-1)
+    } else {
+      expect(idxOfPair(args, "--ro-bind", realHome)).toBe(-1)
+    }
     expect(idxOfPair(args, "--bind", realHome)).toBe(-1)
     const tmpfsScroIdx = args.findIndex((x, i) => x === "--tmpfs" && args[i + 1] === realScroDir)
     expect(tmpfsScroIdx).toBeGreaterThan(idxOfPair(args, "--ro-bind", await realpath(join(home, ".bashrc"))))
     expect(args.slice(tmpfsScroIdx)).toContain(join(realScroDir, "ca.pem"))
     expect(args.slice(tmpfsScroIdx)).toContain(join(realScroDir, "ca-bundle.pem"))
     expect(args.slice(tmpfsScroIdx)).toContain("--symlink")
+
+    // Exercise the /tmp/ HOME read-only re-bind branch deterministically on every OS.
+    const mappedHome = "/tmp/scro-bwrap-synthetic-home"
+    const mappedArgs = await buildBwrapArgs({
+      home: mappedHome,
+      cwd: mappedHome,
+      command: ["/usr/bin/true"],
+      realpathFn: async (p) => p,
+    })
+    const tmpfsTmpIdx = mappedArgs.findIndex((x, i) => x === "--tmpfs" && mappedArgs[i + 1] === "/tmp")
+    const roHomeIdx = idxOfPair(mappedArgs, "--ro-bind", mappedHome)
+    expect(tmpfsTmpIdx).toBeGreaterThan(-1)
+    expect(roHomeIdx).toBeGreaterThan(tmpfsTmpIdx)
+    expect(idxOfPair(mappedArgs, "--bind", mappedHome)).toBe(-1)
   })
 
   it("binds linked git worktree commonGitDir writable while overlaying hooks read-only after writable binds", async () => {

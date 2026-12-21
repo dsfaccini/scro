@@ -21,6 +21,7 @@ export interface BwrapArgsInput {
   readonly home: string
   readonly cwd: string
   readonly command: ReadonlyArray<string>
+  readonly realpathFn?: (path: string) => Promise<string>
 }
 
 const isWithin = (child: string, parent: string): boolean =>
@@ -33,12 +34,16 @@ const canonicalExisting = async (path: string): Promise<string | undefined> => {
   return st === undefined ? undefined : real
 }
 
-const resolveScroDir = async (home: string, realHome: string): Promise<string> => {
+const resolveScroDir = async (
+  home: string,
+  realHome: string,
+  realpathFn: (path: string) => Promise<string>,
+): Promise<string> => {
   const candidate = join(home, ".config", "scro")
-  const direct = await realpath(candidate).catch(() => undefined)
+  const direct = await realpathFn(candidate).catch(() => undefined)
   if (direct !== undefined) return direct
   const configDir = join(realHome, ".config")
-  const realConfig = (await realpath(configDir).catch(() => undefined)) ?? configDir
+  const realConfig = (await realpathFn(configDir).catch(() => undefined)) ?? configDir
   return join(realConfig, "scro")
 }
 
@@ -47,13 +52,14 @@ const resolveScroDir = async (home: string, realHome: string): Promise<string> =
  * Refuses `realCwd === "/"` and any `realCwd` equal to or inside `~/.config/scro`.
  */
 export const buildBwrapArgs = async (input: BwrapArgsInput): Promise<ReadonlyArray<string>> => {
-  const realHome = await realpath(input.home).catch((error: unknown) => {
+  const realpathFn = input.realpathFn ?? realpath
+  const realHome = await realpathFn(input.home).catch((error: unknown) => {
     throw new Error(`scro: cannot resolve HOME (${input.home}): ${error instanceof Error ? error.message : String(error)}`)
   })
-  const realCwd = await realpath(input.cwd).catch((error: unknown) => {
+  const realCwd = await realpathFn(input.cwd).catch((error: unknown) => {
     throw new Error(`scro: cannot resolve working directory (${input.cwd}): ${error instanceof Error ? error.message : String(error)}`)
   })
-  const realScroDir = await resolveScroDir(input.home, realHome)
+  const realScroDir = await resolveScroDir(input.home, realHome, realpathFn)
 
   if (realCwd === "/") {
     throw new Error("scro: refusing to start confined run with working directory '/'")
