@@ -1,4 +1,5 @@
 import { type GrantWidth, grantTargetsFor, type IntentAction, revealInvisible } from "@scro/core/github"
+import { hetznerNameMatchesPrefix, isValidHetznerPrefix } from "@scro/core/hetzner"
 import { type ReactNode, useEffect, useId, useRef, useState } from "react"
 import { type ApprovalOptions, maxDenyReasonLength } from "../lib/approval-api"
 import { type ApprovalPick, capMinutes } from "../ui-flows/approval"
@@ -201,8 +202,19 @@ function ApprovalQuestion({
   const name = useId()
   const { forAWhile, stopAsking } = options
   const firstWidth = forAWhile?.widths[0]
-  const firstMinutes = forAWhile?.durations[0]
+  const firstMinutes = firstWidth?.durations?.[0] ?? forAWhile?.durations[0]
   const width = pick._tag === "ForAWhile" ? forAWhile?.widths.find((w) => w.key === pick.key) : undefined
+  const activeDurations = width?.durations ?? forAWhile?.durations ?? []
+  const activeUses = width?.uses ?? forAWhile?.uses ?? 0
+  const activePrefix = pick._tag === "ForAWhile" && width?.prefixDefault !== undefined ? (pick.prefix ?? width.prefixDefault) : undefined
+  const prefixError =
+    width?.prefixDefault !== undefined && activePrefix !== undefined
+      ? !isValidHetznerPrefix(activePrefix)
+        ? "Use 3 to 59 lowercase letters, digits or hyphens, ending in -."
+        : width.serverName !== undefined && !hetznerNameMatchesPrefix(width.serverName, activePrefix)
+          ? `Must match the approved server name ${width.serverName}.`
+          : null
+      : null
   const reach = pick._tag === "StopAsking" ? stopAsking?.reaches.find((r) => r.reach === pick.reach) : undefined
   const letThrough = pick._tag === "ForAWhile" && pick.letThrough ? (width?.letThrough ?? null) : null
   const still = letThrough === null ? (width?.stillAsks ?? []) : letThrough.stillAsks
@@ -210,6 +222,19 @@ function ApprovalQuestion({
   const minutes = pick._tag === "ForAWhile" ? pick.minutes : firstMinutes
   const group = forAWhile?.group
   const audience = pick._tag === "ForAWhile" ? (pick.audience ?? (group !== undefined ? "group" : undefined)) : group !== undefined ? "group" : undefined
+  const pickWidth = (target: NonNullable<typeof forAWhile>["widths"][number]) => {
+    if (pick._tag !== "ForAWhile") return
+    const durs = target.durations ?? forAWhile?.durations ?? []
+    const maxMin = capMinutes(durs)
+    const nextMinutes = maxMin > 0 && pick.minutes > maxMin ? (durs[0] ?? maxMin) : pick.minutes
+    onPick({
+      ...pick,
+      key: target.key,
+      minutes: nextMinutes,
+      letThrough: false,
+      ...(target.prefixDefault === undefined ? { prefix: undefined } : { prefix: target.prefixDefault }),
+    })
+  }
   return (
     <fieldset className="choices approval-question" disabled={busy}>
       <legend>Allow</legend>
@@ -230,6 +255,7 @@ function ApprovalQuestion({
                 minutes: firstMinutes,
                 letThrough: false,
                 ...(group === undefined ? {} : { audience: "group" }),
+                ...(firstWidth.prefixDefault === undefined ? {} : { prefix: firstWidth.prefixDefault }),
               })
             }
           />
@@ -255,9 +281,65 @@ function ApprovalQuestion({
       )}
       {forAWhile !== null && pick._tag === "ForAWhile" && width !== undefined && (
         <div className="option-detail" data-option="for-a-while">
+          {forAWhile.widths.length > 1 && width.prefixDefault === undefined && forAWhile.widths.some((w) => w.prefixDefault !== undefined) && (
+            <div className="row chips" role="group" aria-label="Width">
+              {forAWhile.widths.map((w) => (
+                <Button
+                  key={w.key}
+                  size="sm"
+                  variant={w.key === pick.key ? "primary" : "ghost"}
+                  aria-pressed={w.key === pick.key}
+                  onClick={() => pickWidth(w)}
+                >
+                  {w.chip}
+                </Button>
+              ))}
+            </div>
+          )}
+          {forAWhile.widths.length > 1 && width.prefixDefault !== undefined && (
+            <div className="row chips" role="group" aria-label="Width">
+              {forAWhile.widths.map((w) => (
+                <Button
+                  key={w.key}
+                  size="sm"
+                  variant={w.key === pick.key ? "primary" : "ghost"}
+                  aria-pressed={w.key === pick.key}
+                  onClick={() => pickWidth(w)}
+                >
+                  {w.chip}
+                </Button>
+              ))}
+            </div>
+          )}
+          {width.prefixDefault !== undefined && activePrefix !== undefined && (
+            <div className="stack stack-sm prefix-editor">
+              <Field label="Server name prefix" hint="Matches names starting with this prefix (lowercase letters, digits, hyphens; ends with -)." error={prefixError ?? undefined}>
+                {(control) => (
+                  <input
+                    {...control}
+                    className="prefix-input"
+                    type="text"
+                    value={activePrefix}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={(event) => onPick({ ...pick, prefix: event.target.value })}
+                  />
+                )}
+              </Field>
+              <p className="option-warning-box small" role="note">
+                <strong>
+                  Creates up to {activeUses} servers matching <code>{revealInvisible(activePrefix)}*</code>
+                  {width.pinnedDetails === undefined ? "" : ` (${width.pinnedDetails})`} until {endsAbout(pick.minutes)}, and deletes only servers this grant created.
+                </strong>{" "}
+                Pre-existing or console-created servers with the same prefix still ask. Renaming a server out of the prefix ends delete cover.
+              </p>
+            </div>
+          )}
           <ForDuration
-            key={capMinutes(forAWhile.durations)}
-            durations={forAWhile.durations}
+            key={`${width.key}:${capMinutes(activeDurations)}`}
+            durations={activeDurations}
             minutes={pick.minutes}
             onMinutes={(m) => onPick({ ...pick, minutes: m })}
           />
@@ -291,9 +373,10 @@ function ApprovalQuestion({
                 Only <code>{agent}</code>.
               </>
             )}
+            {width.prefixDefault !== undefined && <> Up to {activeUses} creates.</>}
             {still.length > 0 && <> Still asks: {still.join(", ")}.</>} End it any time on Now.
           </p>
-          {(forAWhile.widths.length > 1 || width.letThrough !== null) && (
+          {((forAWhile.widths.length > 1 && !forAWhile.widths.some((w) => w.prefixDefault !== undefined)) || width.letThrough !== null) && (
             <details className="still-asks">
               <summary>{forAWhile.widths.length > 1 ? "Change what it covers" : "Change what still asks"}</summary>
               <div className="stack stack-sm">
@@ -305,7 +388,7 @@ function ApprovalQuestion({
                         size="sm"
                         variant={w.key === pick.key ? "primary" : "ghost"}
                         aria-pressed={w.key === pick.key}
-                        onClick={() => onPick({ ...pick, key: w.key, letThrough: false })}
+                        onClick={() => pickWidth(w)}
                       >
                         {w.chip}
                       </Button>
@@ -450,6 +533,13 @@ export function ApprovalDecision({
   const [asking, setAsking] = useState<"buttons" | "note" | "hour" | null>(null)
 
   const size = pick._tag === "Once" ? large : {}
+  const selectedWidth = pick._tag === "ForAWhile" ? options?.forAWhile?.widths.find((w) => w.key === pick.key) : undefined
+  const selectedPrefix = pick._tag === "ForAWhile" && selectedWidth?.prefixDefault !== undefined ? (pick.prefix ?? selectedWidth.prefixDefault) : undefined
+  const invalidPrefix =
+    selectedWidth?.prefixDefault !== undefined &&
+    (selectedPrefix === undefined ||
+      !isValidHetznerPrefix(selectedPrefix) ||
+      (selectedWidth.serverName !== undefined && !hetznerNameMatchesPrefix(selectedWidth.serverName, selectedPrefix)))
   const held = busy || opening
   const deny = (choice: DenyChoice) => {
     setAsking(null)
@@ -472,7 +562,7 @@ export function ApprovalDecision({
           <ApprovalQuestion options={options} pick={pick} agentId={agentId} instanceId={instanceId} busy={held} onPick={onPick} />
         )}
         <div className="decision-buttons">
-          <Button variant="approve" {...size} disabled={held} aria-busy={opening || undefined} onClick={onApprove}>
+          <Button variant="approve" {...size} disabled={held || invalidPrefix} aria-busy={opening || undefined} onClick={onApprove}>
             {approveWords(pick)}
           </Button>
           {asking === "buttons" ? (

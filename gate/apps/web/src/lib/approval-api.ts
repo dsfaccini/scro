@@ -97,6 +97,18 @@ export const ForAWhileWidth = Schema.Struct({
   reach: Schema.String,
   /** What still asks, one phrase each: `force pushes`. */
   stillAsks: Schema.Array(Schema.String),
+  /** Optional per-width duration choices when a width has its own cap (e.g. Hetzner `namePrefix`). */
+  durations: Schema.optionalKey(Schema.Array(Schema.Int)),
+  /** Optional per-width use limit when a width has its own cap. */
+  uses: Schema.optionalKey(Schema.Int),
+  /** Optional tone hint for warning-toned widths (e.g. Hetzner `namePrefix` paired delete). */
+  tone: Schema.optionalKey(Schema.Literals(["info", "warning", "danger"])),
+  /** Proposed prefix (approved server name cut at last `-`) when this width lets the person edit a prefix. */
+  prefixDefault: Schema.optionalKey(Schema.String),
+  /** Approved server name that any edited prefix must match. */
+  serverName: Schema.optionalKey(Schema.String),
+  /** Pinned server details (e.g. `cx23, fsn1`) shown beside the warning-tone sentence. */
+  pinnedDetails: Schema.optionalKey(Schema.String),
   /** The same width with the optional exclusion let through, a checkbox with its warning; `null` when it has none. */
   letThrough: Schema.NullOr(
     Schema.Struct({ key: Schema.String, label: Schema.String, warning: Schema.String, stillAsks: Schema.Array(Schema.String) }),
@@ -168,6 +180,7 @@ export const ChooseRequest = Schema.Struct({
       width: Schema.String,
       minutes: Schema.Int,
       audience: Schema.optionalKey(GrantAudience),
+      prefix: Schema.optionalKey(Schema.String),
     }),
   ),
 })

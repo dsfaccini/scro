@@ -578,6 +578,7 @@ const reasons: Readonly<Record<string, string>> = {
   expired: "its approval expired",
   frozen: "it would move a frozen branch",
   "freeze-lookup": "scro could not look up a branch to freeze",
+  "paired-grant": "allowed by a grant's tracked-ID paired delete",
   unreviewable: "scro could not show it to you well enough to ask",
   changed: "it changed since it was approved",
   malformed: "scro could not read the proxy process's call",
@@ -743,6 +744,14 @@ export const auditText = (record: Pick<AuditRecord, "kind" | "data" | "grant_id"
       return "scro-gate-admin recover printed a recovery code on the server's console"
     case "passkey.recover":
       return `a recovery code registered the passkey ${text(data, "name") ?? "with no name"}`
+    case "hetzner.create_pending":
+      return `authorized Hetzner server create ${quotedField(data, "server") ?? ""} under prefix ${quotedField(data, "prefix") ?? ""} (awaiting server id)`
+    case "hetzner.server_tracked":
+      return `tracked Hetzner server ${text(data, "serverId") ?? ""} (${quotedField(data, "server") ?? ""}) created under ${grant}`
+    case "hetzner.create_untracked":
+      return `did not track Hetzner server create for paired delete: ${text(data, "reason") ?? "ambiguous outcome"}`
+    case "hetzner.paired_delete":
+      return `deleted tracked Hetzner server ${text(data, "serverId") ?? ""} (${quotedField(data, "server") ?? ""}) under ${grant}`
     default:
       return record.kind
   }

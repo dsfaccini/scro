@@ -30,6 +30,7 @@ import { ApprovalNotices } from "../notify/approval-notices"
 import { hetznerActionText, hetznerDenyAnswer, hetznerPolicyDenyMessage, hetznerUnclassifiedMessage } from "./answers"
 import { hetznerApprovalPages, hetznerPolicyPages, hetznerStores } from "./pages"
 import { withHetznerLookups } from "./read-through"
+import { consumeTrackedHetznerDelete, recordPendingHetznerCreate } from "./tracked-servers"
 
 export const hetznerModule: GateModule<HetznerGateTypes> = {
   id: hetznerGateId,
@@ -84,6 +85,38 @@ export const hetznerGate: ServedGate<HetznerGateTypes, GateServices> = {
       })
     }),
   holdBack: () => Effect.succeed(Result.succeed(Effect.void)),
+  onAllow: ({ call, decision, credential, approvalId, grantIds, now, policyVersion }) => {
+    const first = decision.actions[0]?.action
+    if (first === undefined) return Effect.void
+    return recordPendingHetznerCreate({
+      requestId: call.request_id,
+      agentId: call.agent_id,
+      instanceId: call.instance_id,
+      credentialId: credential.id,
+      action: first,
+      approvalId,
+      grantIds,
+      now,
+      policyVersion,
+    })
+  },
+  hasPairedGrantCandidate: (decision) =>
+    decision.actions.length === 1 &&
+    decision.actions[0]?.action.action === "server.delete" &&
+    decision.actions[0]?.action.lookupFailed === undefined &&
+    decision.actions[0]?.action.serverId !== undefined,
+  tryPairedGrant: ({ call, policy, decision, now }) => {
+    const first = decision.actions[0]?.action
+    if (first === undefined) return Effect.succeedNone
+    return consumeTrackedHetznerDelete({
+      policy,
+      agentId: call.agent_id,
+      instanceId: call.instance_id,
+      deleteRequestId: call.request_id,
+      action: first,
+      now,
+    })
+  },
   pages: hetznerApprovalPages,
   policyPages: hetznerPolicyPages,
 }

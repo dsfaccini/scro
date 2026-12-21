@@ -54,6 +54,10 @@ export type AuditKind =
   | "session.end_all"
   | "push.stop"
   | "vault.start_over_authorize"
+  | "hetzner.create_pending"
+  | "hetzner.server_tracked"
+  | "hetzner.create_untracked"
+  | "hetzner.paired_delete"
 
 export interface AuditEntry {
   readonly kind: AuditKind

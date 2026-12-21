@@ -354,7 +354,9 @@ export const chooseRoute = (request: Request) =>
           if (record.state._tag !== "Pending") return yield* notPending
           const { chosen } = body
           if (chosen !== null) {
-            const offer = gate.pages.grantOffer(yield* gate.policy, record.intent)
+            const prefixError = gate.pages.validChosenPrefix?.(record.intent, chosen.width, chosen.prefix)
+            if (prefixError !== undefined) return yield* new ApiError({ status: 400, message: prefixError })
+            const offer = gate.pages.grantOffer(yield* gate.policy, record.intent, chosen)
             const audienceOk = chosen.audience !== "group" || offer?.group !== undefined
             const fits =
               offer !== null &&

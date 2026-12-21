@@ -33,7 +33,7 @@ import type {
   GrantOffer,
   Loophole,
 } from "@scro/core"
-import type { Effect, Result, Schema } from "effect"
+import type { Effect, Option, Result, Schema } from "effect"
 import type { SqlClient } from "effect/sql"
 import type { ApprovalStoreOf } from "../approvals/store"
 import type { ProxyCredentials } from "../proxy-credentials"
@@ -79,7 +79,7 @@ export interface ApprovalRecordOf<I, G> {
   /** What the person told the agent when they denied it; `null` when they gave no reason. */
   readonly denyReason: string | null
   /** The grant option the person picked on the approval page, which the vault page preselects; `null` for approve once. */
-  readonly chosen: { readonly width: string; readonly minutes: number; readonly audience?: GrantAudience | undefined } | null
+  readonly chosen: { readonly width: string; readonly minutes: number; readonly audience?: GrantAudience | undefined; readonly prefix?: string | undefined } | null
   /** Why an approved approval ended before the agent sent its request (C226); `null` otherwise. */
   readonly endedBy: EndReason | null
 }
@@ -143,6 +143,32 @@ export interface ServedGate<T extends GateTypes, R> {
     actions: ReadonlyArray<T["classified"]>,
     agentId: string,
   ) => Effect.Effect<Result.Result<Effect.Effect<void, never, R>, HeldBack>, never, R | T["lookups"]>
+  /**
+   * Optional hook invoked inside the SQLite write transaction when an approval
+   * or grant lets a call through. Hetzner records pending `namePrefix` creates
+   * here so only server IDs created under the grant can be paired-deleted.
+   */
+  readonly onAllow?: (input: {
+    readonly call: AuthorizeRequest
+    readonly decision: DecisionOf<T["classified"], T["targetKey"]>
+    readonly credential: T["credential"]
+    readonly approvalId?: string | undefined
+    readonly grantIds?: ReadonlyArray<string> | undefined
+    readonly now: number
+    readonly policyVersion: number | null
+  }) => Effect.Effect<void, never, R>
+  /**
+   * Optional hook invoked inside the SQLite write transaction after ordinary
+   * grants do not cover an `ask` request and after `recheck` confirms the live
+   * target. Hetzner uses this for tracked-ID paired deletes.
+   */
+  readonly hasPairedGrantCandidate?: (decision: DecisionOf<T["classified"], T["targetKey"]>) => boolean
+  readonly tryPairedGrant?: (input: {
+    readonly call: AuthorizeRequest
+    readonly policy: T["policy"]
+    readonly decision: DecisionOf<T["classified"], T["targetKey"]>
+    readonly now: number
+  }) => Effect.Effect<Option.Option<{ readonly grantId: string; readonly approvalId: string }>, never, R>
   /** What the approval pages, the vault page and the agent API read of the gate's approvals and grants. */
   readonly pages: ApprovalPages<T, R>
   /** What the policy page, the proposals pages, the vault page and the agent API read of the gate's policy. */
@@ -173,7 +199,13 @@ export interface ApprovalPages<T extends GateTypes, R> {
   /** What changed from the last approved intent of the same subject. */
   readonly intentChanges: (before: T["intent"], after: T["intent"]) => ReadonlyArray<IntentChangeLine>
   /** The vault page's grant offer for the intent under `policy`, or `null` when the policy allows no grant. */
-  readonly grantOffer: (policy: T["policy"], intent: T["intent"]) => GrantOffer | null
+  readonly grantOffer: (
+    policy: T["policy"],
+    intent: T["intent"],
+    chosen?: { readonly width: string; readonly minutes: number; readonly audience?: GrantAudience | undefined; readonly prefix?: string | undefined } | null,
+  ) => GrantOffer | null
+  /** Validates an optional person-edited prefix chosen on the approval page; returns an error message or `undefined`. */
+  readonly validChosenPrefix?: (intent: T["intent"], width: string, prefix: string | undefined) => string | undefined
   /**
    * The grant the person signed as `text`, checked against `policy`: a
    * scope equal to what the module builds for its width and limit, or the

@@ -283,6 +283,9 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
           data: { requestId: record.requestId },
         })
         yield* commitFreeze
+        if (gate.onAllow !== undefined) {
+          yield* gate.onAllow({ call, decision, credential, approvalId: record.id, now, policyVersion: capturedVersion })
+        }
         return Option.some(allow("approval", credential, { approvalId: record.id }))
       }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
       if (
@@ -340,6 +343,9 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
         const audit = yield* Audit
         for (const { id, count } of uses) yield* audit.record({ kind: "grant.use", gate: module.id, agentId, grantId: id, data: { count } })
         yield* commitFreeze
+        if (gate.onAllow !== undefined) {
+          yield* gate.onAllow({ call, decision, credential, grantIds: uses.map((u) => u.id), now, policyVersion: capturedVersion })
+        }
         return Option.some(allow("grant", credential, { grantIds: uses.map((u) => u.id) }))
       }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
     })
@@ -587,6 +593,26 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
       }
       const granted = yield* spendGrants(call, policy, capturedVersion, decision, credential, hmac, signal, commitFreeze)
       if (Option.isSome(granted)) return granted.value
+
+      if (
+        gate.tryPairedGrant !== undefined &&
+        (gate.hasPairedGrantCandidate === undefined || gate.hasPairedGrantCandidate(decision))
+      ) {
+        const tryPaired = gate.tryPairedGrant
+        const changed = yield* recheck(call, policy, decision.actions.map((d) => d.action))
+        if (Option.isSome(changed)) return deny(409, "changed", changed.value)
+        const sql = yield* SqlClient.SqlClient
+        const paired = yield* Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          const matched = yield* tryPaired({ call, policy, decision, now })
+          if (Option.isNone(matched)) return Option.none<Outcome>()
+          const refusal = yield* allowRefusal(call, decision, credential, signal, capturedVersion)
+          if (refusal !== undefined) return Option.some(refusal)
+          yield* commitFreeze
+          return Option.some(allow("paired-grant", credential, { grantIds: [matched.value.grantId], approvalId: matched.value.approvalId }))
+        }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
+        if (Option.isSome(paired)) return paired.value
+      }
 
       return yield* Effect.scoped(
         holdOn(call, url, policy, capturedVersion, decision, credential, fingerprint, hmac, denyKey, signal, commitFreeze),

@@ -1982,6 +1982,14 @@ ul.edits .edit-removed .edit-sign { color: var(--destructive-text); font-weight:
 .grant-limit { padding-top: var(--space-2); }
 .grant-change > summary { overflow-wrap: anywhere; }
 .grant-change > summary .link { text-decoration: underline; white-space: nowrap; }
+.grant-change.grant-warning {
+  padding: var(--space-2) var(--space-3);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius-lg);
+  color: var(--warn-fg);
+}
+.grant-change.grant-warning strong { color: var(--warn-fg); }
 #grant-rows > * + * { margin-top: var(--space-3); }
 .grant-targets:empty { display: none; }
 

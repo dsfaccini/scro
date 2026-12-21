@@ -18,6 +18,9 @@ export type HetznerActionMeta = ActionMeta<HetznerConditionKey>
 
 const limit = (minutes: number, uses: number): GrantLimit => ({ minutes, uses })
 
+/** Built-in grant cap for the Hetzner `namePrefix` create + tracked-ID paired delete width. */
+export const hetznerNamePrefixCap: GrantLimit = limit(24 * 60, 100)
+
 const meta = (description: string, defaultMode: Mode, grantCap: GrantCap = "none"): HetznerActionMeta => ({
   description,
   defaultMode,
