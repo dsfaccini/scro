@@ -64,6 +64,8 @@ SETTINGS_ENV=/run/scro-settings.env
 SCRO_USERDATA_PRESENT=0
 VAULT_HOST=vault.scro.invalid
 UI_HOST=app.scro.invalid
+SCRO_PROXY_HOST=""
+SCRO_TENANT_PORT=""
 SCRO_PROXY_HOSTED_CLAIM=off
 SCRO_PROXY_HOSTED_CLAIM_SOCKET=off
 SCRO_PROXY_HOSTED_CLAIM_HASH=""
@@ -199,6 +201,19 @@ $BB chmod 0400 /data/seam-secret
 SEAM=$(cat /data/seam-secret)
 
 run_proxy() {
+  self_addrs=""
+  if [ -n "${ip:-}" ] && [ "$ip" != "none" ]; then
+    self_addrs="$ip"
+  fi
+  if [ "$SCRO_USERDATA_PRESENT" = "1" ] && [ -n "$SCRO_VPC_BIND_ADDR" ]; then
+    if [ -n "$self_addrs" ]; then
+      if [ "$self_addrs" != "$SCRO_VPC_BIND_ADDR" ]; then
+        self_addrs="${self_addrs},${SCRO_VPC_BIND_ADDR}"
+      fi
+    else
+      self_addrs="$SCRO_VPC_BIND_ADDR"
+    fi
+  fi
   set -- \
     PATH="$PATH" GOMEMLIMIT=96MiB \
     SCRO_PROXY_DATA_DIR=/data/proxy \
@@ -208,7 +223,7 @@ run_proxy() {
     SCRO_PROXY_VAULT_PLAINTEXT=private-network \
     SCRO_PROXY_VAULT_TRUSTED_PROXY=127.0.0.1 \
     SCRO_PROXY_FETCH_ADDR=127.0.0.1:8082 \
-    SCRO_PROXY_SELF_ADDRS="$ip" \
+    SCRO_PROXY_SELF_ADDRS="$self_addrs" \
     SCRO_PROXY_GATE_URL=http://127.0.0.1:3000 \
     SCRO_PROXY_SEAM_SECRET="$SEAM" \
     SCRO_PROXY_AGENT_HOST=scro.agent
@@ -219,6 +234,12 @@ run_proxy() {
       SCRO_PROXY_HOSTED_CLAIM_OPERATION="$SCRO_PROXY_HOSTED_CLAIM_OPERATION" \
       SCRO_PROXY_HOSTED_CLAIM_EXPIRES_AT="$SCRO_PROXY_HOSTED_CLAIM_EXPIRES_AT" \
       SCRO_PROXY_HOSTED_CLAIM_SOCKET="$SCRO_PROXY_HOSTED_CLAIM_SOCKET"
+    if [ -n "$SCRO_TENANT_PORT" ]; then
+      set -- "$@" SCRO_PROXY_PROXY_PORT="$SCRO_TENANT_PORT"
+    fi
+    if [ -n "$SCRO_PROXY_HOST" ]; then
+      set -- "$@" SCRO_PROXY_PROXY_HOSTS="$SCRO_PROXY_HOST"
+    fi
   fi
   if [ -n "$SCRO_ROUTER_VPC_ADDRS" ]; then
     set -- "$@" \
