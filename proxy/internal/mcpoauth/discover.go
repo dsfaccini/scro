@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -34,6 +35,8 @@ const (
 var (
 	// ErrInvalidURL indicates a discovered metadata URL violated scheme or shape checks.
 	ErrInvalidURL = errors.New("invalid oauth endpoint URL")
+	// ErrNonPublicIP indicates a discovered metadata URL points to a non-public IP literal.
+	ErrNonPublicIP = errors.New("non-public IP address")
 	// ErrIssuerMismatch indicates RFC 8414 / RFC 9207 issuer validation failed.
 	ErrIssuerMismatch = errors.New("oauth issuer mismatch")
 	// ErrInvalidRedirect indicates a DCR redirect_uri is outside the allowed set.
@@ -68,8 +71,52 @@ type AuthServerMetadata struct {
 	ScopesSupported                   []string `json:"scopes_supported,omitempty"`
 }
 
+// nonPublicPrefixes mirrors proxy.nonPublic for IP literals rejected before dialing.
+var nonPublicPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("161.26.0.0/16"),
+	netip.MustParsePrefix("166.8.0.0/14"),
+	netip.MustParsePrefix("168.63.129.16/32"),
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("100:0:0:1::/64"),
+	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+	netip.MustParsePrefix("5f00::/16"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fec0::/10"),
+}
+
+func isPublicIP(a netip.Addr) bool {
+	a = a.Unmap()
+	if !a.IsValid() || a.Zone() != "" || !a.IsGlobalUnicast() || a.IsPrivate() || a.IsLoopback() ||
+		a.IsLinkLocalUnicast() || a.IsMulticast() || a.IsUnspecified() {
+		return false
+	}
+	for _, p := range nonPublicPrefixes {
+		if p.Contains(a) {
+			return false
+		}
+	}
+	return true
+}
+
 // CheckEndpointURL enforces HTTPS (unless allowHTTP is true in tests), a
-// non-empty host, no userinfo, and no fragment.
+// non-empty host, no userinfo, no fragment, and no non-public IP literal when
+// allowHTTP is false.
 func CheckEndpointURL(raw string, allowHTTP bool) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
@@ -83,6 +130,11 @@ func CheckEndpointURL(raw string, allowHTTP bool) (*url.URL, error) {
 		}
 	default:
 		return nil, fmt.Errorf("%w: unsupported scheme", ErrInvalidURL)
+	}
+	if !allowHTTP {
+		if addr, err := netip.ParseAddr(strings.Trim(u.Hostname(), "[]")); err == nil && !isPublicIP(addr) {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidURL, ErrNonPublicIP)
+		}
 	}
 	return u, nil
 }
@@ -138,19 +190,24 @@ func VerifyPKCES256(verifier, challenge string) bool {
 }
 
 // DiscoverPRM fetches RFC 9728 metadata from explicit prmURL (if non-empty) or
-// from resourceURL's well-known endpoint, validating every discovered URL.
+// from resourceURL's well-known endpoint, falling back to root
+// /.well-known/oauth-protected-resource on 404 per RFC 9728 §3.1, and
+// validating every discovered URL.
 func DiscoverPRM(ctx context.Context, client *http.Client, resourceURL, prmURL string, allowHTTP bool) (ProtectedResourceMetadata, error) {
 	target := prmURL
+	fallback := ""
 	if target == "" {
 		ru, err := CheckEndpointURL(resourceURL, allowHTTP)
 		if err != nil {
 			return ProtectedResourceMetadata{}, err
 		}
+		root := ru.Scheme + "://" + ru.Host + "/.well-known/oauth-protected-resource"
 		path := strings.TrimRight(ru.Path, "/")
 		if path != "" {
-			target = ru.Scheme + "://" + ru.Host + "/.well-known/oauth-protected-resource" + path
+			target = root + path
+			fallback = root
 		} else {
-			target = ru.Scheme + "://" + ru.Host + "/.well-known/oauth-protected-resource"
+			target = root
 		}
 	}
 	if _, err := CheckEndpointURL(target, allowHTTP); err != nil {
@@ -158,7 +215,17 @@ func DiscoverPRM(ctx context.Context, client *http.Client, resourceURL, prmURL s
 	}
 	var prm ProtectedResourceMetadata
 	if err := getJSON(ctx, client, target, &prm); err != nil {
-		return ProtectedResourceMetadata{}, err
+		var statusErr httpStatusError
+		if fallback != "" && errors.As(err, &statusErr) && statusErr.status == http.StatusNotFound {
+			if _, chkErr := CheckEndpointURL(fallback, allowHTTP); chkErr != nil {
+				return ProtectedResourceMetadata{}, chkErr
+			}
+			if fbErr := getJSON(ctx, client, fallback, &prm); fbErr != nil {
+				return ProtectedResourceMetadata{}, fbErr
+			}
+		} else {
+			return ProtectedResourceMetadata{}, err
+		}
 	}
 	if len(prm.AuthorizationServers) == 0 {
 		return ProtectedResourceMetadata{}, fmt.Errorf("%w: no authorization_servers in PRM", ErrInvalidURL)
@@ -384,6 +451,12 @@ func unquoteTokenBytes(raw json.RawMessage) ([]byte, bool) {
 	return bytes.Clone(val), true
 }
 
+type httpStatusError struct{ status int }
+
+func (e httpStatusError) Error() string {
+	return fmt.Sprintf("metadata GET returned status %d", e.status)
+}
+
 func getJSON(ctx context.Context, client *http.Client, target string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
@@ -396,7 +469,7 @@ func getJSON(ctx context.Context, client *http.Client, target string, out any) e
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("metadata GET returned status %d", resp.StatusCode)
+		return httpStatusError{status: resp.StatusCode}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxMetadataBytes+1))
 	if err != nil || len(data) > maxMetadataBytes {

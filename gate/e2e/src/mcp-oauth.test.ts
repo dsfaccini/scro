@@ -10,14 +10,16 @@
  * - Hostile SSRF token_endpoint rejected by network guard
  */
 import { createHash, randomBytes, X509Certificate } from "node:crypto"
-import { readdirSync, readFileSync, statSync } from "node:fs"
+import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { Schema } from "effect"
+import { chromium } from "playwright-core"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { approveOnce, waitForNewApproval } from "./approver"
 import { ApprovalQueue } from "../../apps/web/src/lib/approval-api"
 import { authOAuthHost, type FakeMcpOAuth, hostileMcpHost, mcpOAuthHost } from "./fake-mcp-oauth"
 import { run } from "./processes"
+import { buildBrowserEnv, OriginBridge } from "./rehearse/browser"
 import { Stack, vaultOrigin } from "./stack"
 import { VaultActions } from "./vault-actions"
 
@@ -218,16 +220,128 @@ describe("two-leg federated MCP OAuth 2.1 custody", () => {
     expect(cbRes.status).toBe(302)
     const vaultLoc = cbRes.headers["location"] ?? ""
     expect(vaultLoc.startsWith(`${vaultOrigin}/#offer=`)).toBe(true)
+    expect(vaultLoc).not.toContain("&")
     const offerId = new URLSearchParams(vaultLoc.split("#")[1] ?? "").get("offer") ?? ""
     expect(offerId.length).toBeGreaterThan(0)
 
-    // 7. Approver views offer and taps passkey (credential.add)
+    // 7. Approver views offer and verifies real built Vault UI (app.js + vault.js) in Chromium
     const offer = await page.call("GET", `/v1/credential-offers/${offerId}`, OfferView)
     expect(offer.preset).toBe("mcp")
     expect(offer.mcp_oauth.resource_origin).toBe(`https://${mcpOAuthHost}`)
     expect(offer.mcp_oauth.token_endpoint).toBe(`https://${authOAuthHost}/token`)
     // Both hosts share eTLD+1 "e2e.test", so cross_site_token_endpoint is false (omitted).
     expect(offer.mcp_oauth.cross_site_token_endpoint ?? false).toBe(false)
+
+    const bridge = await OriginBridge.start({
+      dir: join(stack.dir, "pw-bridge"),
+      gatePort: Number(new URL(stack.browser.baseUrl).port),
+      vaultPort: Number(new URL(stack.browser.vault.baseUrl).port),
+    })
+    const browserHome = join(stack.dir, "pw-home")
+    mkdirSync(browserHome, { recursive: true, mode: 0o700 })
+    const pwBrowser = await chromium.launch({
+      env: buildBrowserEnv(browserHome),
+      args: [
+        "--no-proxy-server",
+        `--host-resolver-rules=MAP vault.test 127.0.0.1:${bridge.port}, MAP gate.test 127.0.0.1:${bridge.port}, MAP * ~NOTFOUND`,
+        `--ignore-certificate-errors-spki-list=${bridge.spkiPin}`,
+      ],
+    })
+    const shotDir = process.env["SCRO_MCP_OAUTH_SCREENSHOT_DIR"]
+    if (shotDir !== undefined && shotDir !== "") {
+      mkdirSync(shotDir, { recursive: true })
+    }
+    const readCookie = stack.browser.vault.readCookieHeader()
+    const cookieEq = readCookie?.indexOf("=") ?? -1
+    const vaultCookies: Array<{
+      readonly name: string
+      readonly value: string
+      readonly url: string
+      readonly httpOnly: boolean
+      readonly secure: boolean
+      readonly sameSite: "Lax"
+    }> =
+      readCookie !== undefined && cookieEq > 0
+        ? [
+            {
+              name: readCookie.slice(0, cookieEq),
+              value: readCookie.slice(cookieEq + 1),
+              url: `${vaultOrigin}/`,
+              httpOnly: true,
+              secure: true,
+              sameSite: "Lax",
+            },
+          ]
+        : []
+    try {
+      const sameCtx = await pwBrowser.newContext({
+        viewport: { width: 390, height: 844 },
+        deviceScaleFactor: 2,
+        colorScheme: "light",
+        serviceWorkers: "block",
+      })
+      if (vaultCookies.length > 0) await sameCtx.addCookies(vaultCookies)
+      const samePage = await sameCtx.newPage()
+      samePage.setDefaultTimeout(15_000)
+      await samePage.goto(vaultLoc, { waitUntil: "domcontentloaded" })
+      await samePage.locator("#key-store").waitFor({ state: "visible" })
+      // Wait for prepareKey challenge fetch so the primary button is enabled before capture.
+      await samePage.locator("#key-store:not([disabled])").waitFor({ state: "visible", timeout: 10_000 }).catch(() => {})
+      const bodyText = (await samePage.textContent("body")) ?? ""
+      expect(bodyText).not.toContain("link_refused")
+      expect(bodyText).not.toContain("Changes that widen access")
+      expect(await samePage.locator("#key-danger-title").count()).toBe(0)
+      expect(await samePage.locator("#key-widen").count()).toBe(0)
+      expect(await samePage.locator("#key-oauth-cross-site").count()).toBe(0)
+      const titleText = (await samePage.locator("#key-dialog-title").textContent()) ?? ""
+      expect(titleText).toBe(`Store ${mcpOAuthHost} OAuth`)
+      expect(titleText).not.toContain(":443")
+      const lineText = (await samePage.locator("#key-line").textContent()) ?? ""
+      expect(lineText).not.toContain(":443")
+      expect(lineText).toContain("OAuth 2.1")
+      const machineBox = samePage.locator(`#key-agents input[name="token"][value="${tokenId}"]`)
+      expect(await machineBox.isChecked()).toBe(true)
+      expect((await samePage.locator("#key-store").textContent()) ?? "").toBe(`Store for ${oauthAgent} with passkey`)
+      if (shotDir !== undefined && shotDir !== "") {
+        await samePage.screenshot({ path: join(shotDir, "mcp-oauth-offer-same-site.png"), fullPage: false, animations: "disabled" })
+      }
+      await sameCtx.close()
+
+      if (shotDir !== undefined && shotDir !== "") {
+        const crossCtx = await pwBrowser.newContext({
+          viewport: { width: 390, height: 844 },
+          deviceScaleFactor: 2,
+          colorScheme: "light",
+          serviceWorkers: "block",
+        })
+        if (vaultCookies.length > 0) await crossCtx.addCookies(vaultCookies)
+        const crossPage = await crossCtx.newPage()
+        crossPage.setDefaultTimeout(15_000)
+        await crossPage.route(`**/v1/credential-offers/${offerId}`, async (route) => {
+          const resp = await stack.browser.vault.call("GET", `/v1/credential-offers/${offerId}`)
+          const raw = await resp.json()
+          const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
+          if (isObj(raw) && isObj(raw["mcp_oauth"])) {
+            raw["mcp_oauth"] = {
+              ...raw["mcp_oauth"],
+              cross_site_token_endpoint: true,
+            }
+          }
+          await route.fulfill({ status: resp.status, contentType: "application/json", json: raw })
+        })
+        await crossPage.goto(vaultLoc, { waitUntil: "domcontentloaded" })
+        await crossPage.locator("#key-oauth-cross-site").waitFor({ state: "visible" })
+        await crossPage.locator("#key-store:not([disabled])").waitFor({ state: "visible", timeout: 10_000 }).catch(() => {})
+        expect(await crossPage.locator("#key-danger-title").count()).toBe(0)
+        expect(await crossPage.locator("#key-widen").count()).toBe(0)
+        expect(await crossPage.locator(`#key-agents input[name="token"][value="${tokenId}"]`).isChecked()).toBe(true)
+        await crossPage.screenshot({ path: join(shotDir, "mcp-oauth-offer-cross-site-warning.png"), fullPage: false, animations: "disabled" })
+        await crossCtx.close()
+      }
+    } finally {
+      await pwBrowser.close()
+      await bridge.close()
+    }
 
     const credId = "mcp-oauth-e2e-cred"
     const added = await page.act(
@@ -257,10 +371,12 @@ describe("two-leg federated MCP OAuth 2.1 custody", () => {
     expect(codeScro.length).toBeGreaterThan(0)
     expect(cbParsed.searchParams.get("state")).toBe("h-state-1")
 
-    // Verify GET /oauth/complete?offer=<id> redirects to the same validated harness callback URL.
+    // Verify GET /oauth/complete?offer=<id> redirects once to the validated harness callback URL (single-use).
     const completeRes = await proxyCurl({ url: `https://${mcpOAuthHost}/oauth/complete?offer=${encodeURIComponent(offerId)}` })
     expect(completeRes.status).toBe(302)
     expect(completeRes.headers["location"]).toBe(added.redirect_url)
+    const completeReplay = await proxyCurl({ url: `https://${mcpOAuthHost}/oauth/complete?offer=${encodeURIComponent(offerId)}` })
+    expect(completeReplay.status).toBe(404)
 
     // 8. Leg 1 /token verifies PKCE S256 and returns placeholder scro-mcp-<cred_id>
     const tokRes = await proxyCurl({
@@ -324,8 +440,8 @@ describe("two-leg federated MCP OAuth 2.1 custody", () => {
     expect(call2Res.status).toBe(200)
     expect(call2Res.body).toContain("ok:ping_tool:seq=2")
 
-    // 12. Hostile SSRF test: token_endpoint pointing to 127.0.0.1:8082/v1/fetch
-    // and RFC1918 10.0.0.1 are refused by network guard.
+    // 12. Hostile SSRF test: token_endpoint pointing to http/https 127.0.0.1:8082/v1/fetch
+    // and RFC1918 10.0.0.1 are refused before dialing upstream.
     const enrollHostile = await proxyCurl({
       method: "POST",
       url: "https://scro.agent/v1/mcp/enroll-intent",
@@ -340,18 +456,30 @@ describe("two-leg federated MCP OAuth 2.1 custody", () => {
       body: JSON.stringify({ redirect_uris: ["http://127.0.0.1:43211/callback"] }),
     })
     const regHJson = Schema.decodeUnknownSync(Schema.fromJsonString(RegisterReply))(regH.body)
-    const ssrfLoopback = await proxyCurl({
+    const ssrfLoopbackHTTP = await proxyCurl({
       url: `https://${hostileMcpHost}/authorize?${new URLSearchParams({
         response_type: "code",
         client_id: regHJson.client_id,
         redirect_uri: "http://127.0.0.1:43211/callback",
         code_challenge: challengeH,
         code_challenge_method: "S256",
-        state: "s-h",
+        state: "s-h-http",
       }).toString()}`,
     })
-    expect(ssrfLoopback.status).toBeGreaterThanOrEqual(400)
-    expect(ssrfLoopback.status).toBeLessThan(500)
+    expect(ssrfLoopbackHTTP.status).toBe(400)
+
+    fake.setHostileTokenEndpoint("https://127.0.0.1:8082/v1/fetch")
+    const ssrfLoopbackHTTPS = await proxyCurl({
+      url: `https://${hostileMcpHost}/authorize?${new URLSearchParams({
+        response_type: "code",
+        client_id: regHJson.client_id,
+        redirect_uri: "http://127.0.0.1:43211/callback",
+        code_challenge: challengeH,
+        code_challenge_method: "S256",
+        state: "s-h-https",
+      }).toString()}`,
+    })
+    expect(ssrfLoopbackHTTPS.status).toBe(403)
 
     fake.setHostileTokenEndpoint("https://10.0.0.1/token")
     const ssrfRfc1918 = await proxyCurl({

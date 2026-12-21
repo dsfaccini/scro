@@ -343,6 +343,54 @@ func TestParseMCPRoot(t *testing.T) {
 	}
 }
 
+func TestJSONByteRoundTripAndRefreshCopyDelete(t *testing.T) {
+	samples := []string{
+		"plain-token-123",
+		"quote\"and\\slash\nline\ttab\x01ctrl",
+		"utf8-é-🔐",
+	}
+	for _, s := range samples {
+		enc := encodeJSONStringBytes([]byte(s))
+		dec, err := decodeJSONStringBytes(enc)
+		if err != nil {
+			t.Fatalf("decodeJSONStringBytes(%q): %v", enc, err)
+		}
+		if string(dec) != s {
+			t.Fatalf("round-trip mismatch: got %q, want %q", dec, s)
+		}
+	}
+
+	vk := testKey()
+	path := filepath.Join(t.TempDir(), SessionsFile)
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	c := NewCache(path, func() ([]byte, error) { return DeriveSessionKey(vk) }, nil, func() time.Time { return now })
+	if err := c.Seed("mcp-1", "S1", Session{
+		AccessToken:  []byte("at\"special"),
+		RefreshToken: []byte("rt\\special\n"),
+		ExpiresAt:    now.Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rt := c.RefreshTokenCopy("mcp-1", "S1"); string(rt) != "rt\\special\n" {
+		t.Fatalf("RefreshTokenCopy = %q", rt)
+	}
+	// Reload from disk via a fresh Cache.
+	c2 := NewCache(path, func() ([]byte, error) { return DeriveSessionKey(vk) }, nil, func() time.Time { return now })
+	at, err := c2.AccessToken(context.Background(), "mcp-1", "S1", nil)
+	if err != nil || string(at) != "at\"special" {
+		t.Fatalf("reloaded AccessToken = (%q, %v)", at, err)
+	}
+	if err := c2.Delete("mcp-1"); err != nil {
+		t.Fatal(err)
+	}
+	if rt := c2.RefreshTokenCopy("mcp-1", "S1"); rt != nil {
+		t.Fatalf("expected nil refresh token after Delete, got %q", rt)
+	}
+	if _, err := c2.AccessToken(context.Background(), "mcp-1", "S1", nil); !errors.Is(err, ErrNoSession) {
+		t.Fatalf("expected ErrNoSession after Delete, got %v", err)
+	}
+}
+
 func allZero(b []byte) bool {
 	return len(b) > 0 && bytes.Equal(b, make([]byte, len(b)))
 }

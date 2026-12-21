@@ -9,6 +9,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/mcp"
+	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
 func TestMCPOAuthEnrollIntentLocked503AndSSRFBlock(t *testing.T) {
@@ -24,6 +28,18 @@ func TestMCPOAuthEnrollIntentLocked503AndSSRFBlock(t *testing.T) {
 	}
 	if h.proxy.oauth.Intents.Has("other-token", "mcp.enroll.example:443") {
 		t.Fatal("enroll-intent must not apply to other tokens")
+	}
+
+	// Ephemeral and subsession callers never route through enroll-intent.
+	tok, _, err := h.state.Token(h.tokenID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := h.proxy.newSessionWithScope("mcp.enroll.example:443", tok, true, false); err != nil || s.route != routeTunnel {
+		t.Fatalf("ephemeral newSessionWithScope route = %v, err = %v; want tunnel", s.route, err)
+	}
+	if s, err := h.proxy.newSessionWithScope("mcp.enroll.example:443", tok, false, true); err != nil || s.route != routeTunnel {
+		t.Fatalf("subsession newSessionWithScope route = %v, err = %v; want tunnel", s.route, err)
 	}
 
 	// While vault is locked, Leg 1 /token on an enroll-intent host returns HTTP 503 (never 401).
@@ -105,4 +121,98 @@ func TestMCPOAuthEnrollIntentLocked503AndSSRFBlock(t *testing.T) {
 	if h.proxy.oauth.Intents.Has(h.tokenID, "mcp.enroll.example:443") {
 		t.Fatal("expected enroll-intent cleared on DropMCPOAuth")
 	}
+}
+
+func TestMCPOAuthBlockedTokenRefreshHostCheckAndStaticMCP(t *testing.T) {
+	blk := &testBlocks{}
+	h := newHarness(t, func(c *Config) {
+		c.Blocks = blk
+	})
+
+	const oauthHost = "mcp-oauth.example:443"
+	const otherHost = "other-mcp.example:443"
+	const staticHost = "static-mcp.example:443"
+
+	h.state.mu.Lock()
+	h.state.creds = append(h.state.creds,
+		store.Credential{
+			ID:     "mcp-oauth-cred",
+			Gate:   mcp.Gate,
+			Allow:  []allowlist.Rule{{Host: oauthHost, Methods: []string{"*"}, Path: "/**"}},
+			Inject: []store.Injection{{Host: oauthHost, Scheme: store.SchemeMCPOAuth}},
+			MCPOAuth: &store.MCPOAuth{
+				ResourceOrigin: "https://mcp-oauth.example",
+				TokenEndpoint:  "https://auth.example/token",
+				ClientID:       "client-1",
+			},
+		},
+		store.Credential{
+			ID:     "mcp-static-cred",
+			Gate:   mcp.Gate,
+			Allow:  []allowlist.Rule{{Host: staticHost, Methods: []string{"*"}, Path: "/**"}},
+			Inject: []store.Injection{{Host: staticHost, Scheme: store.SchemeBearer}},
+		},
+	)
+	tok := h.state.tokens[h.tokenID]
+	tok.Credentials = append(tok.Credentials, "mcp-oauth-cred", "mcp-static-cred")
+	h.state.tokens[h.tokenID] = tok
+	h.state.mu.Unlock()
+
+	// Static-key Gate: "mcp" host must NOT set s.mcpOAuth.
+	staticSess, err := h.proxy.newSession(staticHost, tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !staticSess.mcp || staticSess.mcpOAuth {
+		t.Fatalf("static host flags: mcp=%v mcpOAuth=%v, want mcp=true mcpOAuth=false", staticSess.mcp, staticSess.mcpOAuth)
+	}
+
+	// Host check for refresh_token rejects wrong host and static credentials.
+	if !h.proxy.canUseMCPOAuthCredOnHost(tok, "mcp-oauth-cred", oauthHost) {
+		t.Fatal("expected mcp-oauth-cred allowed on its own host")
+	}
+	if h.proxy.canUseMCPOAuthCredOnHost(tok, "mcp-oauth-cred", otherHost) {
+		t.Fatal("expected mcp-oauth-cred denied on other host")
+	}
+	if h.proxy.canUseMCPOAuthCredOnHost(tok, "mcp-static-cred", staticHost) {
+		t.Fatal("expected static credential denied for mcp_oauth refresh_token")
+	}
+
+	// Locked vault returns HTTP 503 on POST /token.
+	h.state.setUnlocked(false)
+	tcLocked, brLocked := h.terminated(oauthHost)
+	reqLocked, _ := http.NewRequest(http.MethodPost, "https://mcp-oauth.example/token", strings.NewReader("grant_type=refresh_token&refresh_token=scro-mcp-mcp-oauth-cred"))
+	reqLocked.Host = "mcp-oauth.example"
+	reqLocked.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	_ = reqLocked.Write(tcLocked)
+	respLocked, err := http.ReadResponse(brLocked, reqLocked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(respLocked.Body)
+	_ = respLocked.Body.Close()
+	_ = tcLocked.Close()
+	if respLocked.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("locked /token status = %d, want 503", respLocked.StatusCode)
+	}
+
+	// While unlocked, an active machine block refuses POST /token.
+	h.state.setUnlocked(true)
+	blk.set(agentID, "", h.clock().Add(time.Hour))
+	tcBlk, brBlk := h.terminated(oauthHost)
+	defer tcBlk.Close()
+	reqBlk, _ := http.NewRequest(http.MethodPost, "https://mcp-oauth.example/token", strings.NewReader("grant_type=refresh_token&refresh_token=scro-mcp-mcp-oauth-cred"))
+	reqBlk.Host = "mcp-oauth.example"
+	reqBlk.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	_ = reqBlk.Write(tcBlk)
+	respBlk, err := http.ReadResponse(brBlk, reqBlk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer respBlk.Body.Close()
+	bodyBlk, _ := io.ReadAll(respBlk.Body)
+	if respBlk.StatusCode != http.StatusForbidden {
+		t.Fatalf("blocked unlocked /token status = %d, body=%q, want 403", respBlk.StatusCode, string(bodyBlk))
+	}
+	blk.set("", "", time.Time{})
 }

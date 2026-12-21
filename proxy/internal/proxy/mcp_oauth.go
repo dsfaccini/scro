@@ -9,8 +9,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 
 	"github.com/dsfaccini/scro/proxy/internal/intake"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
@@ -72,7 +76,12 @@ func (p *Proxy) serveMCPOAuth(ctx context.Context, bw *bufio.Writer, req *http.R
 	issuer := "https://" + s.urlHost
 	resourceURL := "https://" + s.urlHost + "/mcp"
 	callbackURL := issuer + mcpCallbackPath
-	completeURL := issuer + mcpCompletePath
+	sender := keybox.Sender{
+		AgentID:    tok.CanonicalAgentID(),
+		TokenID:    tok.ID,
+		TokenLabel: tok.Label,
+		AgentAddr:  s.agentAddr(),
+	}
 
 	rec := httptest.NewRecorder()
 	switch {
@@ -83,11 +92,11 @@ func (p *Proxy) serveMCPOAuth(ctx context.Context, bw *bufio.Writer, req *http.R
 	case path == mcpRegisterPath:
 		p.oauth.HandleRegister(rec, req)
 	case path == mcpAuthorizePath:
-		authURL, err := p.oauth.StartAuthorize(ctx, req.URL.Query(), issuer, resourceURL, "", callbackURL)
+		authURL, err := p.oauth.StartAuthorize(ctx, req.URL.Query(), sender, issuer, resourceURL, "", callbackURL)
 		if err != nil {
 			status := http.StatusBadRequest
 			code := "invalid_request"
-			if errors.Is(err, errRefused) {
+			if errors.Is(err, errRefused) || errors.Is(err, mcpoauth.ErrNonPublicIP) {
 				status = http.StatusForbidden
 				code = "access_denied"
 			}
@@ -96,13 +105,7 @@ func (p *Proxy) serveMCPOAuth(ctx context.Context, bw *bufio.Writer, req *http.R
 		}
 		http.Redirect(rec, req, authURL, http.StatusFound)
 	case path == mcpCallbackPath:
-		sender := keybox.Sender{
-			AgentID:    tok.CanonicalAgentID(),
-			TokenID:    tok.ID,
-			TokenLabel: tok.Label,
-			AgentAddr:  s.agentAddr(),
-		}
-		vaultURL, _, err := p.oauth.HandleCallback(ctx, req.URL.Query(), sender, completeURL)
+		vaultURL, _, err := p.oauth.HandleCallback(ctx, req.URL.Query(), tok.ID, issuer)
 		if err != nil {
 			status := http.StatusBadRequest
 			if errors.Is(err, errRefused) {
@@ -118,15 +121,15 @@ func (p *Proxy) serveMCPOAuth(ctx context.Context, bw *bufio.Writer, req *http.R
 			writeOAuthJSONError(rec, http.StatusBadRequest, "invalid_request", "missing offer parameter")
 			break
 		}
-		redirectURL, ok := p.oauth.CompletedRedirect(offerID)
+		redirectURL, ok := p.oauth.CompletedRedirect(offerID, tok.ID, issuer)
 		if !ok {
 			writeOAuthJSONError(rec, http.StatusNotFound, "not_found", "oauth offer not stored or expired")
 			break
 		}
 		http.Redirect(rec, req, redirectURL, http.StatusFound)
 	case path == mcpTokenPath:
-		p.oauth.HandleToken(rec, req, func(credID string) bool {
-			return tok.MayUse(credID)
+		p.oauth.HandleToken(rec, req, tok.ID, issuer, func(credID string) bool {
+			return p.canUseMCPOAuthCredOnHost(tok, credID, s.host)
 		})
 	default:
 		// Unauthenticated initial probe on an enroll-intent host: point the
@@ -171,8 +174,10 @@ func (p *Proxy) mcpOAuthToken(ctx context.Context, cred store.Credential, secret
 		)
 	})
 	switch {
-	case errors.Is(err, oauthcache.ErrCleared), errors.Is(err, oauthcache.ErrStampMismatch):
+	case errors.Is(err, oauthcache.ErrCleared):
 		return nil, nil, p.lockedRefusal()
+	case errors.Is(err, oauthcache.ErrStampMismatch):
+		return nil, nil, refCredentialUnavailable
 	case errors.Is(err, mcpoauth.ErrTokenRefused):
 		return nil, nil, refCredentialUnavailable
 	case errors.Is(err, errRefused):
@@ -184,7 +189,41 @@ func (p *Proxy) mcpOAuthToken(ctx context.Context, cred store.Credential, secret
 	if root.ClientSecret != "" {
 		scrub = append(scrub, []byte(root.ClientSecret))
 	}
+	if rt := p.oauthCache.RefreshTokenCopy(cred.ID, cred.Stamp()); len(rt) > 0 {
+		scrub = append(scrub, rt)
+	}
 	return token, scrub, 0
+}
+
+func (p *Proxy) canUseMCPOAuthCredOnHost(tok store.Token, credID, canonHost string) bool {
+	if !tok.MayUse(credID) || p.cfg.Credentials == nil {
+		return false
+	}
+	for _, c := range p.cfg.Credentials.Credentials() {
+		if c.ID != credID || c.MCPOAuth == nil {
+			continue
+		}
+		hasScheme := slices.ContainsFunc(c.Inject, func(in store.Injection) bool {
+			return in.Scheme == store.SchemeMCPOAuth
+		})
+		if !hasScheme {
+			return false
+		}
+		ru, err := url.Parse(c.MCPOAuth.ResourceOrigin)
+		if err != nil {
+			return false
+		}
+		ch, err := allowlist.CanonicalHost(ru.Host)
+		return err == nil && ch == canonHost
+	}
+	return false
+}
+
+// DeleteMCPOAuth purges any cached OAuth session for credID from memory and disk.
+func (p *Proxy) DeleteMCPOAuth(credID string) {
+	if p.oauthCache != nil {
+		_ = p.oauthCache.Delete(credID)
+	}
 }
 
 // DropMCPOAuth clears all in-memory MCP OAuth tokens, pending flows, auth codes,

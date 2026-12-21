@@ -227,10 +227,10 @@ type sealedFile struct {
 }
 
 type sessionWire struct {
-	AccessToken  string    `json:"access_token"`
-	RefreshToken string    `json:"refresh_token"`
-	ExpiresAt    time.Time `json:"expires_at"`
-	RotationSeq  uint64    `json:"rotation_seq"`
+	AccessToken  json.RawMessage `json:"access_token"`
+	RefreshToken json.RawMessage `json:"refresh_token"`
+	ExpiresAt    time.Time       `json:"expires_at"`
+	RotationSeq  uint64          `json:"rotation_seq"`
 }
 
 // Cache holds per-credential singleflight MCP OAuth sessions in memory and
@@ -513,6 +513,28 @@ func (c *Cache) AccessToken(
 	return bytes.Clone(e.access), nil
 }
 
+// RefreshTokenCopy returns a cloned copy of the cached active refresh token
+// for (credID, credStamp), or nil when absent or invalidated. The caller must
+// zero the returned slice.
+func (c *Cache) RefreshTokenCopy(credID, credStamp string) []byte {
+	if !c.stampValid(credID, credStamp) {
+		return nil
+	}
+	c.mu.Lock()
+	e := c.entries[entryKey(credID, credStamp)]
+	epoch := c.epoch
+	c.mu.Unlock()
+	if e == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if c.clearedSince(epoch) || !c.stampValid(credID, credStamp) || len(e.refresh) == 0 {
+		return nil
+	}
+	return bytes.Clone(e.refresh)
+}
+
 // Delete removes credID's entry from memory and oauth_sessions.json.
 func (c *Cache) Delete(credID string) error {
 	c.mu.Lock()
@@ -589,10 +611,17 @@ func (c *Cache) load(credID, credStamp string) (Session, error) {
 	if err := json.Unmarshal(plaintext, &wire); err != nil {
 		return Session{}, ErrStampMismatch
 	}
-	access := []byte(wire.AccessToken)
-	refresh := []byte(wire.RefreshToken)
-	wire.AccessToken = ""
-	wire.RefreshToken = ""
+	defer clear(wire.AccessToken)
+	defer clear(wire.RefreshToken)
+	access, err := decodeJSONStringBytes(wire.AccessToken)
+	if err != nil {
+		return Session{}, ErrStampMismatch
+	}
+	refresh, err := decodeJSONStringBytes(wire.RefreshToken)
+	if err != nil {
+		clear(access)
+		return Session{}, ErrStampMismatch
+	}
 	return Session{
 		AccessToken:  access,
 		RefreshToken: refresh,
@@ -619,15 +648,17 @@ func (c *Cache) persist(credID, credStamp string, s Session, epoch uint64) error
 		return ErrCleared
 	}
 	defer clear(key)
+	accessRaw := encodeJSONStringBytes(s.AccessToken)
+	defer clear(accessRaw)
+	refreshRaw := encodeJSONStringBytes(s.RefreshToken)
+	defer clear(refreshRaw)
 	wire := sessionWire{
-		AccessToken:  string(s.AccessToken),
-		RefreshToken: string(s.RefreshToken),
+		AccessToken:  accessRaw,
+		RefreshToken: refreshRaw,
 		ExpiresAt:    s.ExpiresAt,
 		RotationSeq:  s.RotationSeq,
 	}
 	plaintext, err := json.Marshal(wire)
-	wire.AccessToken = ""
-	wire.RefreshToken = ""
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrPersist, err)
 	}
@@ -760,4 +791,140 @@ func writeSealedFileAtomic(path string, sf sealedFile) error {
 		_ = d.Close()
 	}
 	return nil
+}
+
+func encodeJSONStringBytes(src []byte) []byte {
+	const hexDigits = "0123456789abcdef"
+	out := make([]byte, 0, len(src)+2)
+	out = append(out, '"')
+	for _, b := range src {
+		switch b {
+		case '"', '\\':
+			out = append(out, '\\', b)
+		case '\b':
+			out = append(out, '\\', 'b')
+		case '\f':
+			out = append(out, '\\', 'f')
+		case '\n':
+			out = append(out, '\\', 'n')
+		case '\r':
+			out = append(out, '\\', 'r')
+		case '\t':
+			out = append(out, '\\', 't')
+		default:
+			if b < 0x20 {
+				out = append(out, '\\', 'u', '0', '0', hexDigits[b>>4], hexDigits[b&0x0f])
+			} else {
+				out = append(out, b)
+			}
+		}
+	}
+	out = append(out, '"')
+	return out
+}
+
+func decodeJSONStringBytes(raw json.RawMessage) ([]byte, error) {
+	t := bytes.TrimSpace(raw)
+	if len(t) < 2 || t[0] != '"' || t[len(t)-1] != '"' {
+		return nil, errors.New("expected JSON string")
+	}
+	inner := t[1 : len(t)-1]
+	if bytes.IndexByte(inner, '\\') < 0 {
+		return bytes.Clone(inner), nil
+	}
+	out := make([]byte, 0, len(inner))
+	for i := 0; i < len(inner); i++ {
+		c := inner[i]
+		if c != '\\' {
+			out = append(out, c)
+			continue
+		}
+		i++
+		if i >= len(inner) {
+			clear(out)
+			return nil, errors.New("truncated escape")
+		}
+		switch inner[i] {
+		case '"', '\\', '/':
+			out = append(out, inner[i])
+		case 'b':
+			out = append(out, '\b')
+		case 'f':
+			out = append(out, '\f')
+		case 'n':
+			out = append(out, '\n')
+		case 'r':
+			out = append(out, '\r')
+		case 't':
+			out = append(out, '\t')
+		case 'u':
+			if i+4 >= len(inner) {
+				clear(out)
+				return nil, errors.New("truncated unicode escape")
+			}
+			r, err := parseHex4(inner[i+1 : i+5])
+			if err != nil {
+				clear(out)
+				return nil, err
+			}
+			i += 4
+			if r >= 0xd800 && r <= 0xdbff && i+6 < len(inner) && inner[i+1] == '\\' && inner[i+2] == 'u' {
+				lo, err := parseHex4(inner[i+3 : i+7])
+				if err != nil || lo < 0xdc00 || lo > 0xdfff {
+					clear(out)
+					return nil, errors.New("invalid surrogate pair")
+				}
+				r = 0x10000 + ((r - 0xd800) << 10) + (lo - 0xdc00)
+				i += 6
+			}
+			var buf [4]byte
+			n := encodeRuneUTF8(buf[:], r)
+			out = append(out, buf[:n]...)
+		default:
+			clear(out)
+			return nil, errors.New("invalid escape")
+		}
+	}
+	return out, nil
+}
+
+func parseHex4(b []byte) (rune, error) {
+	var r rune
+	for _, c := range b {
+		r <<= 4
+		switch {
+		case c >= '0' && c <= '9':
+			r |= rune(c - '0')
+		case c >= 'a' && c <= 'f':
+			r |= rune(c - 'a' + 10)
+		case c >= 'A' && c <= 'F':
+			r |= rune(c - 'A' + 10)
+		default:
+			return 0, errors.New("invalid hex digit")
+		}
+	}
+	return r, nil
+}
+
+func encodeRuneUTF8(dst []byte, r rune) int {
+	switch {
+	case r < 0x80:
+		dst[0] = byte(r)
+		return 1
+	case r < 0x800:
+		dst[0] = 0xc0 | byte(r>>6)
+		dst[1] = 0x80 | byte(r&0x3f)
+		return 2
+	case r < 0x10000:
+		dst[0] = 0xe0 | byte(r>>12)
+		dst[1] = 0x80 | byte((r>>6)&0x3f)
+		dst[2] = 0x80 | byte(r&0x3f)
+		return 3
+	default:
+		dst[0] = 0xf0 | byte(r>>18)
+		dst[1] = 0x80 | byte((r>>12)&0x3f)
+		dst[2] = 0x80 | byte((r>>6)&0x3f)
+		dst[3] = 0x80 | byte(r&0x3f)
+		return 4
+	}
 }

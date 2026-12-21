@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"slices"
 	"time"
@@ -618,6 +619,9 @@ func (h *Handler) credentialReplace(a parsedAction, body *credentialReplaceActio
 			h.o.Logger.Warn("credential replaced, but its offer closed before the store; scro key replace reads no result", "err", err)
 		}
 	}
+	if stored.MCPOAuth != nil && h.o.OnMCPOAuthEvict != nil {
+		h.o.OnMCPOAuthEvict(cred.ID)
+	}
 	return resp, nil
 }
 
@@ -676,6 +680,12 @@ func viewCredentialOffer(o keybox.Offer) credentialOfferView {
 	title := o.Preset
 	if p, ok := presets.Named(o.Preset); ok {
 		title = p.Title
+	} else if o.MCPOAuth != nil && len(o.Hosts) > 0 {
+		if h, port, err := net.SplitHostPort(o.Hosts[0]); err == nil && port == "443" {
+			title = h
+		} else {
+			title = o.Hosts[0]
+		}
 	} else if (o.Preset == presets.Custom || o.Preset == mcp.Gate) && len(o.Hosts) > 0 {
 		title = o.Hosts[0]
 	}

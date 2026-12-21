@@ -325,6 +325,12 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 			}
 			return px.OnMCPOAuthOfferStored(offerID, credID, credStamp)
 		},
+		OnMCPOAuthEvict: func(credID string) {
+			if px == nil {
+				return
+			}
+			px.DeleteMCPOAuth(credID)
+		},
 		Blocks: blockList,
 		Runs:   ephemeral.Runs,
 		Sessions: func(agentID string) []admin.SessionView {

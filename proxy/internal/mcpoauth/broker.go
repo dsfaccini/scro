@@ -114,6 +114,8 @@ func (ei *EnrollIntents) Clear() {
 // person's passkey tap (credential.add) committing the offer.
 type pendingFlow struct {
 	stateP         string
+	tokenID        string
+	sender         keybox.Sender
 	clientID       string
 	redirectURI    string
 	codeChallengeH string
@@ -150,6 +152,8 @@ func (f *pendingFlow) zero() {
 
 type authCodeEntry struct {
 	code           string
+	tokenID        string
+	leg1Issuer     string
 	credID         string
 	clientID       string
 	redirectURI    string
@@ -158,6 +162,8 @@ type authCodeEntry struct {
 }
 
 type completedEntry struct {
+	tokenID     string
+	leg1Issuer  string
 	redirectURL string
 	expiresAt   time.Time
 }
@@ -356,8 +362,9 @@ func (b *Broker) HandleRegister(w http.ResponseWriter, r *http.Request) {
 
 // StartAuthorize validates a Leg 1 /authorize request, discovers upstream PRM
 // and AS metadata through the SSRF-guarded HTTP client, registers via CIMD or
-// DCR, stores proxy-held PKCE_P + state_P, and returns the 302 upstream redirect URL.
-func (b *Broker) StartAuthorize(ctx context.Context, q url.Values, leg1Issuer, resourceURL, upstreamPRMURL, upstreamCallbackURL string) (string, error) {
+// DCR, stores proxy-held PKCE_P + state_P bound to (sender.TokenID, leg1Issuer),
+// and returns the 302 upstream redirect URL.
+func (b *Broker) StartAuthorize(ctx context.Context, q url.Values, sender keybox.Sender, leg1Issuer, resourceURL, upstreamPRMURL, upstreamCallbackURL string) (string, error) {
 	if b.Deps.Unlocked != nil && !b.Deps.Unlocked() {
 		return "", vault.ErrLocked
 	}
@@ -415,6 +422,8 @@ func (b *Broker) StartAuthorize(ctx context.Context, q url.Values, leg1Issuer, r
 	now := b.Now()
 	flow := &pendingFlow{
 		stateP:         stateP,
+		tokenID:        sender.TokenID,
+		sender:         sender,
 		clientID:       clientID,
 		redirectURI:    redirectURI,
 		codeChallengeH: challengeH,
@@ -460,10 +469,11 @@ func (b *Broker) StartAuthorize(ctx context.Context, q url.Values, leg1Issuer, r
 }
 
 // HandleCallback processes the Leg 2 upstream callback (?code=CODE_UP&state=state_p&iss=...),
-// exchanges CODE_UP inside proxy RAM, stages a keybox credential offer sealing
-// the immutable enrollment root, and returns the same-tab vault page URL
-// (#offer=<id>&return=...).
-func (b *Broker) HandleCallback(ctx context.Context, q url.Values, sender keybox.Sender, completeURLBase string) (vaultOfferURL string, offer keybox.Offer, err error) {
+// verifies that (tokenID, leg1Issuer) matches the initiating flow, enforces
+// RFC 9207 §2.4 issuer validation, exchanges CODE_UP inside proxy RAM, stages
+// a keybox credential offer sealing the immutable enrollment root, and returns
+// the vault page URL (#offer=<id>).
+func (b *Broker) HandleCallback(ctx context.Context, q url.Values, tokenID, leg1Issuer string) (vaultOfferURL string, offer keybox.Offer, err error) {
 	if b.Deps.Unlocked != nil && !b.Deps.Unlocked() {
 		return "", keybox.Offer{}, vault.ErrLocked
 	}
@@ -477,14 +487,17 @@ func (b *Broker) HandleCallback(ctx context.Context, q url.Values, sender keybox
 	b.mu.Lock()
 	b.sweepLocked(now)
 	flow, ok := b.flows[stateP]
-	if ok {
-		delete(b.flows, stateP)
-	}
-	b.mu.Unlock()
 	if !ok {
+		b.mu.Unlock()
 		return "", keybox.Offer{}, errors.New("unknown or expired oauth state")
 	}
-	if iss != "" && iss != flow.upstreamAS.Issuer {
+	if flow.tokenID != tokenID || flow.leg1Issuer != leg1Issuer {
+		b.mu.Unlock()
+		return "", keybox.Offer{}, errors.New("oauth state does not match caller token or host")
+	}
+	delete(b.flows, stateP)
+	b.mu.Unlock()
+	if (flow.upstreamAS.AuthorizationResponseIssParamSupp && iss == "") || (iss != "" && iss != flow.upstreamAS.Issuer) {
 		flow.zero()
 		return "", keybox.Offer{}, fmt.Errorf("%w: callback iss %q != %q", ErrIssuerMismatch, iss, flow.upstreamAS.Issuer)
 	}
@@ -543,10 +556,15 @@ func (b *Broker) HandleCallback(ctx context.Context, q url.Values, sender keybox
 		return "", keybox.Offer{}, err
 	}
 	crossSite := CrossSiteTokenEndpoint(flow.resourceOrigin, flow.upstreamAS.TokenEndpoint)
+	var forAgents []string
+	if flow.sender.AgentID != "" {
+		forAgents = []string{flow.sender.AgentID}
+	}
 	o := keybox.Offer{
 		ID:     offerID[:],
 		Preset: mcp.Gate,
 		Label:  ru.Hostname(),
+		For:    forAgents,
 		Hosts:  []string{canonHost},
 		Allow: []allowlist.Rule{
 			{Host: canonHost, Methods: []string{"*"}, Path: "/**"},
@@ -564,7 +582,7 @@ func (b *Broker) HandleCallback(ctx context.Context, q url.Values, sender keybox
 		Enc:          enc,
 		Ciphertext:   ct,
 		SealedSHA256: vault.SealedSHA256(enc, ct),
-		Sender:       sender,
+		Sender:       flow.sender,
 	}
 	sent, err := b.Deps.SendOffer(o)
 	if err != nil {
@@ -584,14 +602,7 @@ func (b *Broker) HandleCallback(ctx context.Context, q url.Values, sender keybox
 	b.byOffer[offerIDB64] = flow
 	b.mu.Unlock()
 
-	returnURL := ""
-	if completeURLBase != "" {
-		returnURL = completeURLBase + "?offer=" + url.QueryEscape(offerIDB64)
-	}
 	vaultURL := strings.TrimRight(b.Deps.VaultOrigin, "/") + "/#offer=" + url.QueryEscape(offerIDB64)
-	if returnURL != "" {
-		vaultURL += "&return=" + url.QueryEscape(returnURL)
-	}
 	return vaultURL, sent, nil
 }
 
@@ -632,6 +643,8 @@ func (b *Broker) OnOfferStored(offerID []byte, credID, credStamp string) (string
 	}
 	b.codes[code] = &authCodeEntry{
 		code:           code,
+		tokenID:        flow.tokenID,
+		leg1Issuer:     flow.leg1Issuer,
 		credID:         credID,
 		clientID:       flow.clientID,
 		redirectURI:    flow.redirectURI,
@@ -658,6 +671,8 @@ func (b *Broker) OnOfferStored(offerID []byte, credID, credStamp string) (string
 	b.mu.Lock()
 	b.sweepLocked(now)
 	b.completed[key] = &completedEntry{
+		tokenID:     flow.tokenID,
+		leg1Issuer:  flow.leg1Issuer,
 		redirectURL: redirectURL,
 		expiresAt:   now.Add(authCodeTTL),
 	}
@@ -666,9 +681,10 @@ func (b *Broker) OnOfferStored(offerID []byte, credID, credStamp string) (string
 	return redirectURL, nil
 }
 
-// CompletedRedirect returns the retained harness callback redirect URL for a
-// stored offer id (base64url) while within authCodeTTL.
-func (b *Broker) CompletedRedirect(offerIDB64 string) (string, bool) {
+// CompletedRedirect returns and consumes (single-use) the retained harness
+// callback redirect URL for a stored offer id (base64url) when (tokenID, leg1Issuer)
+// matches the initiating flow and authCodeTTL has not elapsed.
+func (b *Broker) CompletedRedirect(offerIDB64, tokenID, leg1Issuer string) (string, bool) {
 	if offerIDB64 == "" {
 		return "", false
 	}
@@ -677,20 +693,22 @@ func (b *Broker) CompletedRedirect(offerIDB64 string) (string, bool) {
 	defer b.mu.Unlock()
 	b.sweepLocked(now)
 	entry, ok := b.completed[offerIDB64]
-	if !ok {
+	if !ok || entry.tokenID != tokenID || entry.leg1Issuer != leg1Issuer {
 		return "", false
 	}
+	delete(b.completed, offerIDB64)
 	return entry.redirectURL, true
 }
 
-// HandleToken serves Leg 1 POST /token. While the vault is locked it returns
-// HTTP 503 (never 401) so harnesses do not wipe OAuth state or trigger re-login loops.
-func (b *Broker) HandleToken(w http.ResponseWriter, r *http.Request, tokenMayUse func(credID string) bool) {
+// HandleToken serves Leg 1 POST /token. While the vault is locked (or no
+// Unlocked predicate is configured) it returns HTTP 503 (never 401) so
+// harnesses do not wipe OAuth state or trigger re-login loops.
+func (b *Broker) HandleToken(w http.ResponseWriter, r *http.Request, tokenID, leg1Issuer string, tokenMayUse func(credID string) bool) {
 	if r.Method != http.MethodPost {
 		writeOAuthErr(w, http.StatusMethodNotAllowed, "invalid_request", "POST required")
 		return
 	}
-	if b.Deps.Unlocked != nil && !b.Deps.Unlocked() {
+	if b.Deps.Unlocked == nil || !b.Deps.Unlocked() {
 		writeOAuthErr(w, http.StatusServiceUnavailable, "temporarily_unavailable", "scro: vault is locked; unlock the vault to continue")
 		return
 	}
@@ -715,14 +733,15 @@ func (b *Broker) HandleToken(w http.ResponseWriter, r *http.Request, tokenMayUse
 		b.mu.Lock()
 		b.sweepLocked(now)
 		entry, ok := b.codes[code]
-		if ok {
-			delete(b.codes, code)
-		}
-		b.mu.Unlock()
-		if !ok || subtle.ConstantTimeCompare([]byte(entry.clientID), []byte(clientID)) != 1 || entry.redirectURI != redirectURI {
+		if !ok || entry.tokenID != tokenID || entry.leg1Issuer != leg1Issuer ||
+			subtle.ConstantTimeCompare([]byte(entry.clientID), []byte(clientID)) != 1 ||
+			entry.redirectURI != redirectURI {
+			b.mu.Unlock()
 			writeOAuthErr(w, http.StatusBadRequest, "invalid_grant", "invalid or expired authorization code")
 			return
 		}
+		delete(b.codes, code)
+		b.mu.Unlock()
 		if !VerifyPKCES256(verifier, entry.codeChallengeH) {
 			writeOAuthErr(w, http.StatusBadRequest, "invalid_grant", "PKCE code_verifier mismatch")
 			return

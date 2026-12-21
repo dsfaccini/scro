@@ -2665,8 +2665,19 @@ function storeLabel(ids) {
   return `Store for ${names.join(" and ")} with passkey`;
 }
 
+// originHostname extracts the host portion from an origin URL without default :443 port noise.
+function originHostname(raw) {
+  return String(raw || "").replace(/^https?:\/\//i, "").replace(/[/?#].*$/, "").replace(/:443$/, "");
+}
+
 // addIntro is the one line of what a credential.add does.
 function addIntro(action) {
+  if (action.mcp_oauth) {
+    const host = originHostname(action.mcp_oauth.resource_origin)
+      || [...new Set(action.allow.map((r) => r.host.replace(/:443$/, "")))].join(", ") || "no host";
+    const names = agentNames(action.tokens || []);
+    return `Stores this OAuth 2.1 credential for ${names.length ? names.join(", ") : host}. You sign the sealed secret's hash.`;
+  }
   const hosts = [...new Set(action.allow.map((r) => r.host))];
   const names = agentNames(action.tokens || []);
   const reach = names.length ? `lets ${names.join(", ")} use it` : "no machine uses it yet";
@@ -8369,7 +8380,9 @@ function keyAction(k) {
 
 // widenings are the offer's rule changes against its preset, each a row in
 // red; for a Custom offer, every host, rule, injection and placeholder name.
+// MCP OAuth offers carry their own fixed host and scheme shown in offer facts.
 function widenings(o) {
+  if (o.mcp_oauth) return [];
   const red = (items, text) => h("ul", { class: "plain danger" }, items.map((x) => h("li", null, text(x))));
   if (o.preset === CUSTOM_PRESET) {
     return [
@@ -8547,6 +8560,12 @@ const googleOfferFacts = (o) => [
   ["Vertex AI locations", ["global", ...o.regions].join(", ")],
 ];
 
+// mcpOAuthHost extracts the resource hostname without default :443 port noise.
+function mcpOAuthHost(o) {
+  if (o.mcp_oauth && o.mcp_oauth.resource_origin) return originHostname(o.mcp_oauth.resource_origin);
+  return String(o.title || (o.hosts && o.hosts[0]) || "").replace(/:443$/, "");
+}
+
 // mcpOAuthOfferFacts displays the immutable OAuth 2.1 binding shown on the
 // vault store screen before the passkey tap.
 const mcpOAuthOfferFacts = (o) => {
@@ -8596,7 +8615,9 @@ function renderKeyReady(k) {
     runKeyCheck(k).catch(showError);
     return;
   }
-  $("key-dialog-title").textContent = `Store ${v.withArticle(o.title)} key`;
+  $("key-dialog-title").textContent = o.mcp_oauth
+    ? `Store ${mcpOAuthHost(o)} OAuth`
+    : `Store ${v.withArticle(o.title)} key`;
   const wide = widenings(o);
   const knownAgents = [...new Set(tokens.map((t) => t.agent_id))].sort();
   const missing = setCredentialsOn() && knownAgents.length

@@ -690,6 +690,9 @@ type session struct {
 	// mcp marks a credentialed host carrying a Gate: "mcp" credential, where
 	// refusals take JSON-RPC 2.0 error envelopes and upgrades are refused.
 	mcp bool
+	// mcpOAuth marks a host carrying a SchemeMCPOAuth credential (or an active
+	// enroll-intent), where Leg 1 / Leg 2 OAuth 2.1 facade paths are intercepted.
+	mcpOAuth bool
 	// watch is set on a terminated connection.
 	watch *clientWatch
 	// window is the one the request being served started in.
@@ -841,7 +844,17 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	effTok := effectiveToken(tok, keyClaims.AllowedCredentialIDs)
-	s, err := p.newSession(r.URL.Host, effTok)
+	isSubsession := keyVerified && (keyClaims.InstanceSuffix != "" || keyClaims.AllowedCredentialIDs != nil)
+	isEphemeral := false
+	var ephInstanceID, ephDisplayHint string
+	if p.cfg.JWTExchanger != nil {
+		if et, ok := p.cfg.JWTExchanger.LookupEphemeral(tokenID); ok {
+			isEphemeral = true
+			ephInstanceID = et.InstanceID
+			ephDisplayHint = et.DisplayHint
+		}
+	}
+	s, err := p.newSessionWithScope(r.URL.Host, effTok, isEphemeral, isSubsession)
 	if err != nil {
 		p.log.Info("connect", "host", r.URL.Host, "agent", tok.CanonicalAgentID(), "decision", "deny", "status", http.StatusBadRequest)
 		http.Error(w, "scro: "+err.Error(), http.StatusBadRequest)
@@ -860,10 +873,8 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		}
 		if keyClaims.InstanceSuffix != "" {
 			s.instanceID = store.ForwarderInstancePrefix + tok.ID + ":" + keyClaims.InstanceSuffix
-			s.isSubsession = true
-		} else if keyClaims.AllowedCredentialIDs != nil {
-			s.isSubsession = true
 		}
+		s.isSubsession = isSubsession
 		if len(keyClaims.AncestorSuffixes) > 0 {
 			s.ancestorInstances = make([]string, len(keyClaims.AncestorSuffixes))
 			for i, anc := range keyClaims.AncestorSuffixes {
@@ -877,13 +888,11 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 			p.sessions.Record(s.agentID, s.instanceID, s.displayHint, p.cfg.Now())
 		}
 	}
-	if p.cfg.JWTExchanger != nil {
-		if et, ok := p.cfg.JWTExchanger.LookupEphemeral(tokenID); ok {
-			s.ephemeral = true
-			s.instanceID = et.InstanceID
-			if et.DisplayHint != "" {
-				s.displayHint = et.DisplayHint
-			}
+	if isEphemeral {
+		s.ephemeral = true
+		s.instanceID = ephInstanceID
+		if ephDisplayHint != "" {
+			s.displayHint = ephDisplayHint
 		}
 	}
 
@@ -1205,6 +1214,10 @@ func (s *session) agentAddr() string {
 // such a credential was stored
 // (docs/design/google-cloud.md §3).
 func (p *Proxy) newSession(authority string, tok store.Token) (*session, error) {
+	return p.newSessionWithScope(authority, tok, false, false)
+}
+
+func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral, isSubsession bool) (*session, error) {
 	name, port, err := net.SplitHostPort(undotted(authority))
 	if err != nil || name == "" {
 		return nil, errors.New("CONNECT target must be host:port")
@@ -1214,7 +1227,7 @@ func (p *Proxy) newSession(authority string, tok store.Token) (*session, error) 
 		return nil, errors.New("CONNECT port must be a number from 1 to 65535")
 	}
 	name = strings.ToLower(name)
-	s := &session{name: name, host: net.JoinHostPort(name, port), urlHost: name}
+	s := &session{name: name, host: net.JoinHostPort(name, port), urlHost: name, caller: caller{ephemeral: ephemeral, isSubsession: isSubsession}}
 	if port != "443" {
 		s.urlHost = net.JoinHostPort(name, port)
 	}
@@ -1244,12 +1257,19 @@ func (p *Proxy) newSession(authority string, tok store.Token) (*session, error) 
 		s.railway = s.urlHost == railway.Host
 		s.fly = fly.IsHost(s.urlHost)
 		s.hetzner = hetzner.IsHost(s.urlHost)
-		s.mcp = slices.ContainsFunc(p.namingHost(canonical), func(c store.Credential) bool { return c.Gate == mcp.Gate })
+		hostCreds := p.namingHost(canonical)
+		s.mcp = slices.ContainsFunc(hostCreds, func(c store.Credential) bool { return c.Gate == mcp.Gate })
+		s.mcpOAuth = slices.ContainsFunc(hostCreds, func(c store.Credential) bool {
+			return c.Gate == mcp.Gate && slices.ContainsFunc(c.Inject, func(in store.Injection) bool {
+				return in.Scheme == store.SchemeMCPOAuth
+			})
+		})
 		return s, nil
 	}
-	if p.oauth != nil && p.oauth.Intents.Has(tok.ID, canonical) {
+	if !s.ephemeral && !s.isSubsession && p.oauth != nil && p.oauth.Intents.Has(tok.ID, canonical) {
 		s.route = routeMCPEnroll
 		s.mcp = true
+		s.mcpOAuth = true
 	}
 	return s, nil
 }

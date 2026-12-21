@@ -193,6 +193,9 @@ type Options struct {
 	// offer so the proxy seals pending RAM tokens into oauth_sessions.json
 	// and returns the validated harness callback redirect URL.
 	OnMCPOAuthStored func(offerID []byte, credID, credStamp string) (string, error)
+	// OnMCPOAuthEvict is called after credential.delete or credential.replace
+	// commits so any cached OAuth session for credID is purged from memory and disk.
+	OnMCPOAuthEvict func(credID string)
 	// Blocks keeps the blocks (docs/ARCHITECTURE.md, "Blocks"); nil answers
 	// the block routes 404.
 	Blocks Blocks
