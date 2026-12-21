@@ -8,14 +8,14 @@ import { Page } from "../components/Page"
  * version with a loophole warning and no schemaSha256 pin.
  */
 export const Route = createFileRoute("/onboarding_/mcp/$credentialId")({
-  head: () => ({ meta: [{ title: "Allow all tools on this MCP server · scro" }] }),
+  head: () => ({ meta: [{ title: "Allow all tools on this server · scro" }] }),
   component: McpStoreChoicePage,
 })
 
 function McpStoreChoicePage() {
   const { credentialId } = Route.useParams()
   return (
-    <Page title="Allow all tools on this MCP server" about={mcpStoreChoiceAbout}>
+    <Page title="Allow all tools on this server" about={mcpStoreChoiceAbout}>
       <McpStoreChoice key={credentialId} credentialId={credentialId} />
     </Page>
   )

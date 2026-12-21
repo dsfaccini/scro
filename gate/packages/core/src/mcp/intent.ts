@@ -47,18 +47,27 @@ export const gatherMcpIntent = (
     const first = decision.actions.find((d) => d.mode === "ask")?.action ?? decision.actions[0]?.action
     if (first === undefined) return { facts: [], agentText: [], unreviewable: [] }
 
-    const targetLabel =
+    const titleLabel =
       first.action === "mcp.tool_call"
-        ? `Call tool ${first.tool ?? "unknown"}`
+        ? "Call an MCP tool"
         : first.action === "mcp.resource_read"
-          ? `Read resource ${first.uri ?? "unknown"}`
+          ? "Read an MCP resource"
           : first.action === "mcp.prompt_get"
-            ? `Fetch prompt ${first.prompt ?? "unknown"}`
+            ? "Get an MCP prompt"
             : first.method
 
+    const summaryLabel =
+      first.action === "mcp.tool_call"
+        ? `call tool ${first.tool ?? "unknown"} on ${first.credential}`
+        : first.action === "mcp.resource_read"
+          ? `read resource ${first.uri ?? "unknown"} on ${first.credential}`
+          : first.action === "mcp.prompt_get"
+            ? `get prompt ${first.prompt ?? "unknown"} on ${first.credential}`
+            : `${first.method} on ${first.credential}`
+
     const facts: Array<IntentFact> = [
-      fact("mcp:title", "Action", targetLabel),
-      fact("mcp:summary", "Summary", `${targetLabel} on ${first.credential}`),
+      fact("mcp:title", "Action", titleLabel),
+      fact("mcp:summary", "Summary", summaryLabel),
       fact("mcp:server", "Server", first.serverOrigin, true),
     ]
     if (first.tool !== undefined) facts.push(fact("mcp:tool", "Tool", first.tool, true))

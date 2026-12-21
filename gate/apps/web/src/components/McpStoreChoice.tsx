@@ -139,12 +139,7 @@ export function McpStoreChoice({ credentialId }: { readonly credentialId: string
         </Banner>
       )}
       {reviewing !== null && reviewing.review.added > 0 && (
-        <Card title={<>Allow all tools on <code translate="no">{credentialId}</code></>}>
-          <Banner tone="warning" title="No schema pinning">
-            <p>
-              This wildcard rule allows every tool on this server, including new tools or changed inputSchemas, with no approval prompt.
-            </p>
-          </Banner>
+        <Card title={<>On <code translate="no">{credentialId}</code></>}>
           <ChangesAndSign
             lines={gateChangeLines(reviewing.review.review)}
             loosens={reviewing.review.review.loosens}
