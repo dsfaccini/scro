@@ -45,6 +45,7 @@ import { Result } from "effect"
 import type { ClassifiedCall, Unclassified } from "../gate-module"
 import { isJsonObject, type JsonValue, parseStrictJson } from "../github/classify/json"
 import { type CloudflareActionName, cloudflareActions } from "./actions"
+import { isValidCloudflareModel } from "./ai-model"
 import type { HandRow } from "./hand-rows"
 import type { CloudflareMatch } from "./match"
 import type { CloudflareOperation } from "./model"
@@ -1079,6 +1080,32 @@ const isPassRoute = (op: HandRow | CloudflareOperation): boolean =>
 
 const dnsRoute = /^\/zones\/\{zone_id\}\/dns_records(\/|$)/
 
+const aiBodyModelOperations: ReadonlySet<string> = new Set([
+  "workers-ai-post-run-generic",
+  "scro:ai-chat-completions",
+  "scro:ai-embeddings",
+])
+
+/**
+ * Extracts and validates `body.model` for Workers AI routes whose model lives
+ * in the JSON body (`/ai/run`, `/ai/v1/chat/completions`, `/ai/v1/embeddings`).
+ * Fails closed with `resource = undefined` and `unknown: ["resource"]` on cut
+ * bodies, empty/non-object bodies, missing/non-string `model`, or invalid syntax.
+ */
+const aiBodyModel = (b: Builder, base: CloudflareActionName): void => {
+  if (b.request.body._tag === "Cut") {
+    note(b, { kind: "body-not-read" })
+    return add(b, base, { resource: undefined, unknown: ["resource"] })
+  }
+  const body = json(b)
+  if (body === undefined || !isJsonObject(body)) return add(b, base, { resource: undefined, unknown: ["resource"] })
+  const raw = member(body, "model")
+  if (typeof raw !== "string" || !isValidCloudflareModel(raw)) {
+    return add(b, base, { resource: undefined, unknown: ["resource"] })
+  }
+  return add(b, base, { resource: `model/${raw}` })
+}
+
 /** The primary actions: the row, its split, and the targets the body names. */
 const primary = (b: Builder, base: CloudflareActionName, split: CloudflareSplit | undefined): void => {
   const { op } = b
@@ -1118,6 +1145,7 @@ const primary = (b: Builder, base: CloudflareActionName, split: CloudflareSplit 
     return add(b, base, { resource: script === undefined ? "" : `worker/${script}` })
   }
   if (base === "worker.route_write") return accountRoute(b, base)
+  if (aiBodyModelOperations.has(op.id)) return aiBodyModel(b, base)
   if (base === "dns.record_write" || base === "dns.record_delete") {
     // A zone file import, a scan trigger: which records they write the request does not show.
     return add(b, base, dnsRoute.test(op.template) ? { resource: undefined, unknown: ["record"] } : {})

@@ -35,11 +35,12 @@ export interface ComposableSecondaryToggle {
   readonly options: ReadonlyArray<DofOption>
 }
 
-/** Shared descriptor state for multi-axis composable gates (AWS Bedrock, GCP `vertex.invoke`). */
+/** Shared descriptor state for multi-axis composable gates (AWS Bedrock, GCP `vertex.invoke`, Cloudflare `ai.invoke`). */
 export interface ComposableDofState {
-  readonly kind: "bedrock" | "vertex"
+  readonly kind: "bedrock" | "vertex" | "cloudflare"
   readonly action: string
   readonly hasModelAxis: boolean
+  readonly hasWhereAxis: boolean
   readonly hasBaseModel: boolean
   readonly hasAnyModel: boolean
   readonly hasAnyWhere: boolean
@@ -81,6 +82,12 @@ const isBedrockComposableWidths = (widths: ReadonlyArray<ForAWhileWidth>): boole
 const isVertexComposableWidths = (widths: ReadonlyArray<ForAWhileWidth>, scopeAxes: ReadonlyArray<ScopeAxis> | undefined): boolean =>
   widths.some((w) => w.key === "exactAnyLocation" || w.key === "anyModelAnyLocation") ||
   (widths.some((w) => w.key === "exactAnyOp") && (scopeAxes?.some((a) => a.id === "location") ?? false))
+
+const isCloudflareComposableWidths = (widths: ReadonlyArray<ForAWhileWidth>, scopeAxes: ReadonlyArray<ScopeAxis> | undefined): boolean =>
+  widths.some((w) => w.key === "modelFamily" || w.key === "anyModel") &&
+  widths.some((w) => w.key === "anyOperation") &&
+  (scopeAxes?.some((a) => a.id === "model") ?? false) &&
+  !(scopeAxes?.some((a) => a.id === "region" || a.id === "location") ?? false)
 
 const axisById = (scopeAxes: ReadonlyArray<ScopeAxis> | undefined, id: string): ScopeAxis | undefined =>
   scopeAxes?.find((a) => a.id === id)
@@ -165,6 +172,40 @@ export const vertexReachForAxes = (
   return location === "any" ? "exactAnyLocation" : "exact"
 }
 
+export const cloudflareAxesOfKey = (
+  key: string,
+): { readonly model: "exact" | "baseModel" | "any"; readonly where: "exact" | "any"; readonly op: "exact" | "any"; readonly keyPrefix: boolean } => {
+  switch (key) {
+    case "anyOperation":
+      return { model: "exact", where: "exact", op: "any", keyPrefix: false }
+    case "modelFamily":
+      return { model: "baseModel", where: "exact", op: "any", keyPrefix: false }
+    case "anyModel":
+      return { model: "any", where: "exact", op: "any", keyPrefix: false }
+    default:
+      return { model: "exact", where: "exact", op: "exact", keyPrefix: false }
+  }
+}
+
+export const cloudflareKeyForAxes = (
+  model: "exact" | "baseModel" | "any",
+  _where: "exact" | "any",
+  op: "exact" | "any",
+): string => {
+  if (model === "any") return "anyModel"
+  if (model === "baseModel") return "modelFamily"
+  return op === "any" ? "anyOperation" : "exact"
+}
+
+export const cloudflareReachForAxes = (
+  model: "exact" | "baseModel" | "any",
+  _where: "exact" | "any",
+): StopAskingReach["reach"] => {
+  if (model === "any") return "anyModel"
+  if (model === "baseModel") return "modelFamily"
+  return "exact"
+}
+
 const parseBedrockLabels = (widths: ReadonlyArray<ForAWhileWidth>, scopeAxes: ReadonlyArray<ScopeAxis> | undefined) => {
   const exact = widths.find((w) => w.key === "exact")
   const base = widths.find((w) => w.key === "baseModel" || w.key === "baseModelAnyRegion")
@@ -215,10 +256,28 @@ const parseVertexLabels = (widths: ReadonlyArray<ForAWhileWidth>, scopeAxes: Rea
   }
 }
 
+const parseCloudflareLabels = (widths: ReadonlyArray<ForAWhileWidth>, scopeAxes: ReadonlyArray<ScopeAxis> | undefined) => {
+  const exact = widths.find((w) => w.key === "exact")
+  const match = /\bin account\s+(\S+)/.exec(exact?.reach ?? "")
+  const modelAxis = axisById(scopeAxes, "model")
+  const opAxis = axisById(scopeAxes, "operation")
+  return {
+    action: "ai.invoke",
+    exactOp: opAxis?.options.find((o) => o.id === "exact")?.label ?? "op",
+    modelName: modelAxis?.options.find((o) => o.id === "exact")?.label,
+    baseModelName: modelAxis?.options.find((o) => o.id === "modelFamily")?.label,
+    whereName: "",
+    scopeValue: match?.[1] ?? "",
+    bucketText: "",
+    secondaryTargetName: undefined,
+  }
+}
+
 /**
  * Builds Pattern A composable controls from gate-owned `ScopeAxis` descriptors
  * (with zero hardcoded per-gate color maps in `web/`). Supports AWS Bedrock
- * (`bedrock.invoke`, `bedrock.async_invoke`) and GCP (`vertex.invoke`).
+ * (`bedrock.invoke`, `bedrock.async_invoke`), GCP (`vertex.invoke`), and
+ * Cloudflare Workers AI (`ai.invoke`).
  */
 export const buildComposableDofState = (
   options: ApprovalOptions,
@@ -227,31 +286,40 @@ export const buildComposableDofState = (
 ): ComposableDofState | null => {
   const { forAWhile, stopAsking, scopeAxes } = options
   if (forAWhile === null) return null
-  const isVertex = isVertexComposableWidths(forAWhile.widths, scopeAxes)
-  const isBedrock = !isVertex && isBedrockComposableWidths(forAWhile.widths)
-  if (!isVertex && !isBedrock) return null
+  const isCloudflare = isCloudflareComposableWidths(forAWhile.widths, scopeAxes)
+  const isVertex = !isCloudflare && isVertexComposableWidths(forAWhile.widths, scopeAxes)
+  const isBedrock = !isCloudflare && !isVertex && isBedrockComposableWidths(forAWhile.widths)
+  if (!isCloudflare && !isVertex && !isBedrock) return null
 
   const widths = forAWhile.widths
   const byWidth = new Map(widths.map((w) => [w.key, w]))
   const byReach = new Map((stopAsking?.reaches ?? []).map((r) => [r.reach, r]))
 
-  const hasBaseModel = isBedrock && (byWidth.has("baseModel") || byWidth.has("baseModelAnyRegion") || byReach.has("baseModel") || byReach.has("baseModelAnyRegion"))
-  const hasAnyModel = isVertex
-    ? byWidth.has("anyModel") || byWidth.has("anyModelAnyLocation") || byReach.has("anyModel") || byReach.has("anyModelAnyLocation")
-    : byWidth.has("anyModel") || byWidth.has("anyModelAnyRegion") || byReach.has("anyModel") || byReach.has("anyModelAnyRegion")
+  const hasBaseModel = isCloudflare
+    ? byWidth.has("modelFamily") || byReach.has("modelFamily")
+    : isBedrock && (byWidth.has("baseModel") || byWidth.has("baseModelAnyRegion") || byReach.has("baseModel") || byReach.has("baseModelAnyRegion"))
+  const hasAnyModel = isCloudflare
+    ? byWidth.has("anyModel") || byReach.has("anyModel")
+    : isVertex
+      ? byWidth.has("anyModel") || byWidth.has("anyModelAnyLocation") || byReach.has("anyModel") || byReach.has("anyModelAnyLocation")
+      : byWidth.has("anyModel") || byWidth.has("anyModelAnyRegion") || byReach.has("anyModel") || byReach.has("anyModelAnyRegion")
   const hasModelAxis = hasBaseModel || hasAnyModel
-  const hasAnyWhere = isVertex
-    ? byWidth.has("exactAnyLocation") || byWidth.has("anyModelAnyLocation") || byReach.has("exactAnyLocation")
-    : byWidth.has("exactAnyRegion") || byWidth.has("baseModelAnyRegion") || byWidth.has("anyModelAnyRegion") || byReach.has("exactAnyRegion")
+  const hasWhereAxis = !isCloudflare
+  const hasAnyWhere = isCloudflare
+    ? false
+    : isVertex
+      ? byWidth.has("exactAnyLocation") || byWidth.has("anyModelAnyLocation") || byReach.has("exactAnyLocation")
+      : byWidth.has("exactAnyRegion") || byWidth.has("baseModelAnyRegion") || byWidth.has("anyModelAnyRegion") || byReach.has("exactAnyRegion")
 
   if (isPolicy && !hasModelAxis && !byReach.has("exact") && !byReach.has(isVertex ? "exactAnyLocation" : "exactAnyRegion")) {
     return null
   }
 
-  const hasAnyOp = byWidth.has("exactAnyOp")
+  const anyOpWidthKey = isCloudflare ? "anyOperation" : "exactAnyOp"
+  const hasAnyOp = byWidth.has(anyOpWidthKey)
   const hasKeyPrefix = isBedrock && byWidth.has("keyPrefix")
 
-  const parsed = isVertex ? vertexAxesOfKey(activeKey) : bedrockAxesOfKey(activeKey)
+  const parsed = isCloudflare ? cloudflareAxesOfKey(activeKey) : isVertex ? vertexAxesOfKey(activeKey) : bedrockAxesOfKey(activeKey)
   const model: "exact" | "baseModel" | "any" =
     !hasModelAxis
       ? "exact"
@@ -264,7 +332,11 @@ export const buildComposableDofState = (
   const opLocked = isPolicy || model !== "exact" || where !== "exact"
   const op: "exact" | "any" = opLocked ? "any" : parsed.op
 
-  const labels = isVertex ? parseVertexLabels(widths, scopeAxes) : parseBedrockLabels(widths, scopeAxes)
+  const labels = isCloudflare
+    ? parseCloudflareLabels(widths, scopeAxes)
+    : isVertex
+      ? parseVertexLabels(widths, scopeAxes)
+      : parseBedrockLabels(widths, scopeAxes)
   const modelAxis = axisById(scopeAxes, "model") ?? axisById(scopeAxes, isVertex ? "endpoint" : "guardrail")
   const whereAxis = axisById(scopeAxes, isVertex ? "location" : "region")
   const opAxis = axisById(scopeAxes, hasKeyPrefix ? "key" : "operation")
@@ -273,10 +345,12 @@ export const buildComposableDofState = (
   const whereTone: ScopeAxisTone = whereAxis?.tone ?? "b"
   const opTone: ScopeAxisTone = opAxis?.tone ?? "c"
 
-  const widthKeyFor = isVertex
-    ? (m: "exact" | "baseModel" | "any", w: "exact" | "any", o: "exact" | "any") => vertexKeyForAxes(m, w, o)
-    : bedrockKeyForAxes
-  const reachKeyFor = isVertex ? vertexReachForAxes : bedrockReachForAxes
+  const widthKeyFor = isCloudflare
+    ? (m: "exact" | "baseModel" | "any", w: "exact" | "any", o: "exact" | "any") => cloudflareKeyForAxes(m, w, o)
+    : isVertex
+      ? (m: "exact" | "baseModel" | "any", w: "exact" | "any", o: "exact" | "any") => vertexKeyForAxes(m, w, o)
+      : bedrockKeyForAxes
+  const reachKeyFor = isCloudflare ? cloudflareReachForAxes : isVertex ? vertexReachForAxes : bedrockReachForAxes
 
   const linkFor = (
     nextModel: "exact" | "baseModel" | "any",
@@ -298,7 +372,7 @@ export const buildComposableDofState = (
     const modelOptions: Array<DofOption> = [
       { id: "model-exact", label: labels.modelName ?? "This model", active: model === "exact", ...linkFor("exact", where) },
       ...(hasBaseModel
-        ? [{ id: "model-base", label: labels.baseModelName ?? "Base model", active: model === "baseModel", ...linkFor("baseModel", where) }]
+        ? [{ id: isCloudflare ? "model-family" : "model-base", label: labels.baseModelName ?? (isCloudflare ? "Model family" : "Base model"), active: model === "baseModel", ...linkFor("baseModel", where) }]
         : []),
       ...(hasAnyModel ? [{ id: "model-any", label: "Any model", active: model === "any", ...linkFor("any", where) }] : []),
     ]
@@ -328,13 +402,15 @@ export const buildComposableDofState = (
               lockedActiveLabel: anyOpLabel,
               lockedActiveReason: isPolicy
                 ? `Policy rules match ${labels.action} as an action, not an individual ${opNoun}.`
-                : `Widening model or ${isVertex ? "location" : "region"} also covers any ${labels.action} ${opNoun}.`,
+                : isCloudflare
+                  ? `Widening model also covers any ${labels.action} ${opNoun}.`
+                  : `Widening model or ${isVertex ? "location" : "region"} also covers any ${labels.action} ${opNoun}.`,
               options: [],
             }
           : {
               options: [
                 { id: "op-exact", label: labels.exactOp, active: op === "exact", widthKey: "exact" },
-                { id: "op-any", label: anyOpLabel, active: op === "any", widthKey: "exactAnyOp" },
+                { id: "op-any", label: anyOpLabel, active: op === "any", widthKey: anyOpWidthKey },
               ],
             }),
       }
@@ -361,9 +437,10 @@ export const buildComposableDofState = (
       : null
 
   return {
-    kind: isVertex ? "vertex" : "bedrock",
+    kind: isCloudflare ? "cloudflare" : isVertex ? "vertex" : "bedrock",
     action: labels.action,
     hasModelAxis,
+    hasWhereAxis,
     hasBaseModel,
     hasAnyModel,
     hasAnyWhere,

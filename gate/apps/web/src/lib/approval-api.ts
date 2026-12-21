@@ -170,6 +170,7 @@ export const StopAskingReach = Schema.Struct({
     "exactAnyLocation",
     "baseModel",
     "baseModelAnyRegion",
+    "modelFamily",
     "anyModel",
     "anyModelAnyRegion",
     "anyModelAnyLocation",

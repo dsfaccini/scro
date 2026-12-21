@@ -155,14 +155,24 @@ const approval = (intent: CloudflareIntent): ReadonlyArray<ViewSection> => {
 const widthLabels: Readonly<Record<CloudflareGrantWidth, string>> = {
   exact: "This operation on these targets only",
   anyOperation: "Any request of this action on this resource",
+  modelFamily: "Any ai.invoke op on this model family",
+  anyModel: "Any ai.invoke op on any model",
 }
 
 /** One grant choice at `width`. */
 const grant = (_intent: CloudflareIntent, width: string, scope: CloudflareGrantScope): GrantPresentation => {
   const targets = Object.keys(scope.targets).toSorted()
+  const labelText =
+    width === "modelFamily"
+      ? widthLabels.modelFamily
+      : width === "anyModel"
+        ? widthLabels.anyModel
+        : width === "anyOperation"
+          ? widthLabels.anyOperation
+          : widthLabels.exact
   return {
-    label: width === "anyOperation" ? widthLabels.anyOperation : widthLabels.exact,
-    tone: width === "anyOperation" ? "warning" : "info",
+    label: labelText,
+    tone: width === "exact" ? "info" : "warning",
     items: [
       code("/action", "Action"),
       code("/agentId", "Machine name"),
@@ -216,6 +226,7 @@ export const cloudflareGrantOffer = (policy: CloudflarePolicy, intent: Cloudflar
   const cap = cloudflareGrantCapFor(policy, action.action)
   if (cap === "none") return null
   const choices = cloudflareGrantWidthsFor(action).flatMap((width): ReadonlyArray<GrantChoice> => {
+    if (cloudflareGrantCapFor(policy, action.action, width) === "none") return []
     const scope = cloudflareGrantScopeOf({ agentId: intent.agentId, action, width, limit: { minutes: 1, uses: 1 } })
     if (scope === undefined) return []
     const { limit: _limit, ...withoutLimit } = scope

@@ -3,6 +3,7 @@
  * (`docs/design/cloudflare.md` §8).
  */
 export {
+  aiInvokeWidthCaps,
   type CloudflareActionMeta,
   type CloudflareActionName,
   cloudflareActionNames,
@@ -12,6 +13,13 @@ export {
   cloudflareHighImpactActions,
   isCloudflareHighImpact,
 } from "./actions"
+export {
+  cloudflareModelFamily,
+  cloudflareModelMaxLength,
+  cloudflareModelPatternSource,
+  isValidCloudflareModel,
+  stripCloudflareModelPrefix,
+} from "./ai-model"
 export {
   type CloudflareAction,
   type CloudflareBinding,
@@ -38,6 +46,7 @@ export {
   cloudflareGrantWidthsFor,
   CloudflareTargetsSchema,
   coveringCloudflareGrants,
+  isCloudflareModelAction,
 } from "./grant"
 export { type HandRow, handRows } from "./hand-rows"
 export {
@@ -128,9 +137,13 @@ export {
 export { applyCloudflareEdits, cloudflareEditsWithoutEffect, cloudflareEditGuide, cloudflareEditText, CloudflarePolicyEdit, CloudflareProposalChange, cloudflareRuleText } from "./proposal"
 export { cloudflareDeclaredHeaders, cloudflareHost } from "./read"
 export {
+  cloudflareAiModelScopeAxes,
+  cloudflareModelAxis,
+  cloudflareNonModelScopeAxes,
   cloudflareOperationAxis,
   cloudflareResourceAxis,
   cloudflareScopeAxes,
+  cloudflareScopeAxesForAction,
   cloudflareZoneAxis,
 } from "./scope-axes"
 export {

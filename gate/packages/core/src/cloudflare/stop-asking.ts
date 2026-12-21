@@ -4,6 +4,11 @@
  * on", a rule on this resource or on the whole account, and what settles a
  * waiting approval or ends a yes.
  *
+ * For Workers AI model calls (`ai.invoke` with `resource` starting with
+ * `"model/"`), drafts `(this model | model/@<ns>/<vendor>/* | any model)`
+ * within the pinned account (`resource: "model/*"` never matches
+ * `/browser-rendering/*`, `/ai/websearch`, or unknown-model calls).
+ *
  * The rule names the request's account, its zone and resource for the
  * resource reach, and its record type and whether its code can read a
  * secret. A target scro could not read stays out of the rule, so the rule
@@ -21,7 +26,8 @@ import {
   ruleDraftsWith,
   type StopAskingMachineReach,
 } from "../stop-asking"
-import { type CloudflareGrant, coveringCloudflareGrants } from "./grant"
+import { cloudflareModelFamily } from "./ai-model"
+import { type CloudflareGrant, coveringCloudflareGrants, isCloudflareModelAction } from "./grant"
 import { type CloudflareIntent, cloudflareIntentActions } from "./intent"
 import {
   type CloudflareConditions,
@@ -35,8 +41,8 @@ import {
 } from "./policy"
 import { cloudflareAskedAction } from "./present"
 
-/** Where a Cloudflare "from now on" rule reaches: the request's resource, or every resource of its account. */
-export type CloudflareStopAskingReach = "resource" | "account"
+/** Where a Cloudflare "from now on" rule reaches. */
+export type CloudflareStopAskingReach = "resource" | "account" | "exact" | "modelFamily" | "anyModel"
 
 export type CloudflareStopAskingDraft = RuleDraft<CloudflarePolicy, CloudflareRule, CloudflareStopAskingReach>
 
@@ -48,7 +54,7 @@ const one = (values: ReadonlyArray<string>): string | undefined => {
   return values.length === 1 && only !== undefined && !only.includes("*") ? only : undefined
 }
 
-/** The "from now on" drafts for the intent's one asked action, the resource first, then the account. */
+/** The "from now on" drafts for the intent's one asked action, narrowest first. */
 export const cloudflareStopAskingDrafts = (
   policy: CloudflarePolicy,
   intent: CloudflareIntent,
@@ -74,6 +80,29 @@ export const cloudflareStopAskingDrafts = (
     ...(facts.names.includes("secretBindings") && secretBindings === undefined ? ["secret bindings"] : []),
   ]
   const pattern = action.action === cloudflareOtherAction ? `${cloudflareOtherAction}:${action.operation ?? ""}` : action.action
+  if (isCloudflareModelAction(action) && resource !== undefined && !resource.includes("*")) {
+    const family = cloudflareModelFamily(resource)
+    const exactCandidate: RuleDraftCandidate<CloudflareRule, CloudflareStopAskingReach> = {
+      reach: "exact",
+      rule: { action: pattern, account, resource, ...conditions, mode: "allow" },
+      anyOf,
+    }
+    const familyCandidates: ReadonlyArray<RuleDraftCandidate<CloudflareRule, CloudflareStopAskingReach>> =
+      family === undefined
+        ? []
+        : [{ reach: "modelFamily", rule: { action: pattern, account, resource: family, ...conditions, mode: "allow" }, anyOf }]
+    const anyModelCandidate: RuleDraftCandidate<CloudflareRule, CloudflareStopAskingReach> = {
+      reach: "anyModel",
+      rule: { action: pattern, account, resource: "model/*", ...conditions, mode: "allow" },
+      anyOf,
+    }
+    const modelCandidates: ReadonlyArray<RuleDraftCandidate<CloudflareRule, CloudflareStopAskingReach>> = [
+      exactCandidate,
+      ...familyCandidates,
+      anyModelCandidate,
+    ]
+    return ruleDraftsWith(cloudflarePolicyRules, { policy, agentId: intent.agentId, action, candidates: modelCandidates, isPolicy, machine })
+  }
   const isDnsRecord = action.action === "dns.record_write" || action.action === "dns.record_delete"
   // For DNS record writes/deletes with a known zone, scope to zone + recordType (a new record's name is one-off);
   // for zone-level routes without a resource, scope to the zone rather than offering only whole-account.
@@ -105,11 +134,13 @@ export const cloudflareStopAskingDrafts = (
 export const cloudflareRuleReach = (rule: CloudflareRule): string => {
   const account = rule.account ?? "*"
   const where =
-    rule.resource !== undefined
-      ? `${rule.resource}${rule.zone === undefined ? "" : ` (${rule.zone})`} in account ${account}`
-      : rule.zone !== undefined
-        ? `zone ${rule.zone} in account ${account}`
-        : `anything in account ${account}`
+    rule.action === "ai.invoke" && rule.resource === "model/*"
+      ? `any model in account ${account}`
+      : rule.resource !== undefined
+        ? `${rule.resource}${rule.zone === undefined ? "" : ` (${rule.zone})`} in account ${account}`
+        : rule.zone !== undefined
+          ? `zone ${rule.zone} in account ${account}`
+          : `anything in account ${account}`
   const when = [
     ...(rule.when?.recordType === undefined ? [] : [`of type ${rule.when.recordType}`]),
     ...(rule.when?.secretBindings === undefined ? [] : [rule.when.secretBindings ? "whose code can read a secret" : "whose code can read no secret"]),

@@ -732,10 +732,29 @@ A rule is `{action, account, zone, resource, when, mode}`:
   `secretBindings` (`false` matches a deploy whose code can read no secret,
   as far as the body and the lookup show).
 
-Grants scope by action, account, zone and resource, as G§4.4, at one of
-two widths: `exact`, this operation on these targets, and `anyOperation`,
+Grants scope by action, account, zone and resource, as G§4.4, at up to
+four widths: `exact`, this operation on these targets; `anyOperation`,
 any operation of the same action on the same targets, offered only where
-the action names a resource. Built (step 3, `policy.ts`, `grant.ts`).
+the action names a resource; and, for `ai.invoke` model calls with a
+pinned account (`resource` starting with `model/`), `modelFamily`
+(`targets.resource` set to `model/@cf/<vendor>/*` or
+`model/@hf/<vendor>/*`, derived structurally with no static catalog) and
+`anyModel` (`targets.resource` omitted, matching only `model/*` calls
+via `isCloudflareModelAction` — never `/browser-rendering/*`,
+`/ai/websearch`, or unknown-resource calls). `ai.invoke` enforces
+explicit per-width caps (`exact`, `anyOperation`, and `modelFamily` at
+8 h, 50,000 uses; `anyModel` at 4 h, 10,000 uses). On `ai.invoke` model
+widths, `anyOperation`, `modelFamily`, and `anyModel` disclose
+`"any ai.invoke op"` in the grant text (`anyOperation` on non-model
+calls keeps `"any operation"`). `ai.invoke` model Stop-asking drafts
+use `resource: "model/*"` for `anyModel` rules.
+`POST /accounts/{account_id}/ai/run`, `/ai/v1/chat/completions`, and
+`/ai/v1/embeddings` extract `model/<body.model>` under one anchored
+grammar and fail closed with `unknown: ["resource"]` on cut, empty,
+non-object (OpenAI-compat routes), missing, non-string, or invalid
+`body.model` (duplicate and case-variant keys, and non-object `/ai/run`
+bodies, are refused as `Unclassified`). Built (step 3, `policy.ts`,
+`grant.ts`, `ai-model.ts`).
 
 ### 8.5 Action table
 
@@ -747,7 +766,7 @@ the floor denies says so.
 | Action | Default | Grant cap | Operations | Targets |
 |---|---|---|---|---|
 | `read` | allow | 1 h, 100 | Every `GET` no row below names; the reviewed `POST` reads (§8.2) | account, zone, resource |
-| `ai.invoke` | allow | 8 h, 50,000 | `ai/run`, `ai/run/{model_name+}`, the OpenAI-compatible hand rows; Browser Rendering's `browser-rendering/*` `POST`s | model |
+| `ai.invoke` | allow | 8 h, 50,000 (`anyModel`: 4 h, 10,000) | `ai/run`, `ai/run/{model_name+}`, the OpenAI-compatible hand rows; Browser Rendering's `browser-rendering/*` `POST`s | model |
 | `assets.upload` | allow | none | `assets-upload-session` for Workers and Workers for Platforms, Pages `upload-token`: each answers an upload token that writes content-addressed assets and nothing live (the pass routes carry the uploads) | worker, project |
 | `cache.purge` | allow | 1 h, 100 | `purge_cache` naming only `files` or `tags` | zone |
 | `cache.purge_broad` | ask | 1 h, 20 | `purge_cache` with `purge_everything`, `hosts` or `prefixes`: every visitor's next request for them reaches the origin (R§11 e) | zone |

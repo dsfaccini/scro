@@ -401,7 +401,7 @@ const minCap = (a: GrantCap, b: GrantCap): GrantCap =>
 
 /**
  * Grant cap for actions whose per-width caps tighten on widened axes (AWS
- * Bedrock, GCP Vertex AI): `none` always wins (including a built-in
+ * Bedrock, GCP Vertex AI, Cloudflare Workers AI): `none` always wins (including a built-in
  * `widthCap === "none"`), policy overrides tighten any width further via
  * `minCap`, and overrides never raise a width above its built-in `widthCap`.
  */
