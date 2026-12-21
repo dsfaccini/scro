@@ -3070,11 +3070,6 @@ details.deny-reason[open] > summary {
   font-size: var(--text-sm);
 }
 
-/* The quiet same-address line: an icon inline with muted text. */
-.same-address .icon {
-  vertical-align: -0.15em;
-}
-
 /* Folded category cards (C530) and section folds. */
 details.card.category {
   padding: var(--space-3) var(--space-4);
