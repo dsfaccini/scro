@@ -1559,6 +1559,8 @@ kbd {
 }
 
 .boundary-term-body {
+	flex: 1;
+	align-content: center;
 	display: grid;
 	gap: 6px;
 	padding: 10px 11px;

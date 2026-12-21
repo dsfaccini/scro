@@ -512,12 +512,9 @@ const presets = [
 									<span class="boundary-exit-pill">exit 2</span>
 								</div>
 								<div class="boundary-term-body">
-									<p class="boundary-term-warn">2 bypasses on this machine reach their services without scro:</p>
+									<p class="boundary-term-warn">1 bypass on this machine reaches its service without scro:</p>
 									<p class="boundary-term-line">
 										<span class="boundary-term-src">  environment: GH_TOKEN</span><span class="boundary-term-what">: a GitHub token.</span><span class="boundary-term-fix"> Unset it where it is set, and give the tool its placeholder from the vault page instead.</span>
-									</p>
-									<p class="boundary-term-line">
-										<span class="boundary-term-src">  ~/acme/web/.git/config line 4: remote.origin.url</span><span class="boundary-term-what">: a GitHub SSH remote.</span><span class="boundary-term-fix"> Switch it to HTTPS: git remote set-url origin https://github.com/acme/web.git</span>
 									</p>
 									<p class="boundary-term-note">Store each token you need in the vault, then fix or remove each bypass here. <strong>scro doctor prints no value.</strong></p>
 								</div>
