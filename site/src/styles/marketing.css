@@ -891,11 +891,6 @@ kbd {
 	grid-template-columns: minmax(0, 1fr) 40px minmax(0, 1fr) 40px minmax(0, 1.35fr) 40px minmax(0, 0.95fr);
 	align-items: stretch;
 	gap: 0;
-	padding: clamp(18px, 3vw, 28px);
-	border-radius: var(--radius-lg);
-	border: 1px solid var(--border-strong);
-	background: var(--surface);
-	box-shadow: var(--shadow-card);
 }
 
 .pipe-node {
@@ -903,9 +898,10 @@ kbd {
 	flex-direction: column;
 	gap: 10px;
 	padding: 16px;
-	border-radius: var(--radius-md);
-	border: 1px solid var(--border);
+	border-radius: var(--radius-lg);
+	border: 1px solid var(--border-strong);
 	background: var(--surface-elevated);
+	box-shadow: var(--shadow-card);
 	min-width: 0;
 	height: 100%;
 }
@@ -1215,6 +1211,18 @@ kbd {
 	background:
 		linear-gradient(180deg, var(--accent-tint) 0%, transparent 110px),
 		var(--surface-elevated);
+}
+
+.card-head {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 12px;
+}
+
+.card-head > h3 {
+	min-width: 0;
+	align-self: center;
 }
 
 .card-icon {
