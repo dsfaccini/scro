@@ -11,6 +11,16 @@
 	header Strict-Transport-Security "max-age=31536000"
 }
 
+# Reject QUIC 0-RTT early data if a custom global block leaves 0rtt enabled.
+# scro-host also sets `0rtt off` so HTTP/3 waits for a completed handshake.
+# Use handle so Caddyfile sorting keeps this ahead of reverse_proxy.
+(no_early_data) {
+	@early tls early_data
+	handle @early {
+		respond "Too Early" 425
+	}
+}
+
 (restarting) {
 	handle_errors {
 		@down expression `{err.status_code} in [502, 503, 504]`
@@ -22,8 +32,14 @@
 	}
 }
 
+# Rely on Caddy's default addForwardedHeaders to replace X-Forwarded-For from
+# the socket peer (trusted_proxies is unset). Do not add
+# `header_up X-Forwarded-For {http.request.remote.host}`: it runs after
+# addForwardedHeaders and expands to "" during HTTP/3 0-RTT early data,
+# overwriting the valid client IP and causing 400 from scro-ingress-fence.
 {$SCRO_GATE_HOST} {
 	import hsts
+	import no_early_data
 	import restarting
 	@seam path /v1 /v1/*
 	handle @seam {
@@ -32,7 +48,6 @@
 	handle {
 		reverse_proxy unix//run/scro-ingress-fence/gate.sock {
 			header_up Host {http.request.hostport}
-			header_up X-Forwarded-For {http.request.remote.host}
 			transport http {
 				keepalive 2s
 			}
@@ -42,12 +57,14 @@
 
 {$SCRO_VAULT_HOST} {
 	import hsts
+	import no_early_data
 	import restarting
-	reverse_proxy unix//run/scro-ingress-fence/vault.sock {
-		header_up Host {http.request.hostport}
-		header_up X-Forwarded-For {http.request.remote.host}
-		transport http {
-			keepalive 2s
+	handle {
+		reverse_proxy unix//run/scro-ingress-fence/vault.sock {
+			header_up Host {http.request.hostport}
+			transport http {
+				keepalive 2s
+			}
 		}
 	}
 }

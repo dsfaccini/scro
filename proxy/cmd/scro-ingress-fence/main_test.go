@@ -1072,7 +1072,7 @@ func TestShippedSystemdUnitAndRoleKeyBoot(t *testing.T) {
 	}
 	before := upstreamRequests.Load()
 	for _, url := range []string{vaultHealth, gateHealth} {
-		for _, values := range [][]string{nil, {"192.0.2.21:80"}, {"192.0.2.21, 172.30.0.1"}, {"192.0.2.21", "172.30.0.1"}} {
+		for _, values := range [][]string{nil, {""}, {"192.0.2.21:80"}, {"192.0.2.21, 172.30.0.1"}, {"192.0.2.21", "172.30.0.1"}} {
 			resp, err := get(url, values...)
 			if err != nil {
 				t.Fatal(err)
@@ -1858,5 +1858,75 @@ func TestWriteBlockedNavigationGetsReloadingPage(t *testing.T) {
 	writeBlocked(rec, fetch, "fence_admission_blocked", "gate failed enforced external fence check")
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
 		t.Fatalf("fetch-mode navigate: expected HTML content type, got %q", ct)
+	}
+}
+
+// TestHostCaddyfilePreservesCaddyXFFAndDisablesEarlyData prevents regressing
+// HTTP/3 0-RTT handling on host-owned Caddy: overriding X-Forwarded-For with
+// {http.request.remote.host} runs after Caddy's addForwardedHeaders and emits
+// "" while !HandshakeComplete, causing 400 from scro-ingress-fence.
+func TestHostCaddyfilePreservesCaddyXFFAndDisablesEarlyData(t *testing.T) {
+	caddyPath := filepath.Join("..", "..", "..", "gate", "deploy", "admission-fence", "Caddyfile.host")
+	raw, err := os.ReadFile(caddyPath)
+	if err != nil {
+		t.Fatalf("read Caddyfile.host: %v", err)
+	}
+	var activeLines []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		activeLines = append(activeLines, trimmed)
+	}
+	active := strings.Join(activeLines, "\n")
+	lower := strings.ToLower(active)
+	if strings.Contains(lower, "header_up x-forwarded-for") {
+		t.Fatalf("Caddyfile.host must not override X-Forwarded-For via header_up:\n%s", active)
+	}
+	if strings.Contains(lower, "trusted_proxies") {
+		t.Fatalf("Caddyfile.host must leave trusted_proxies unset so Caddy replaces client X-Forwarded-For:\n%s", active)
+	}
+	for _, want := range []string{
+		"(no_early_data) {",
+		"@early tls early_data",
+		"handle @early {",
+		`respond "Too Early" 425`,
+	} {
+		if !strings.Contains(active, want) {
+			t.Fatalf("Caddyfile.host missing %q:\n%s", want, active)
+		}
+	}
+	for _, site := range []string{"{$SCRO_GATE_HOST} {", "{$SCRO_VAULT_HOST} {"} {
+		_, after, ok := strings.Cut(active, site)
+		if !ok {
+			t.Fatalf("Caddyfile.host missing site block %q", site)
+		}
+		earlyIdx := strings.Index(after, "import no_early_data")
+		proxyIdx := strings.Index(after, "reverse_proxy unix//run/scro-ingress-fence/")
+		handleIdx := strings.Index(after, "handle {")
+		if earlyIdx < 0 || proxyIdx < 0 || earlyIdx >= proxyIdx {
+			t.Fatalf("site %q must import no_early_data before reverse_proxy", site)
+		}
+		if handleIdx < 0 || handleIdx >= proxyIdx {
+			t.Fatalf("site %q must wrap reverse_proxy inside handle { ... } so handle @early takes precedence", site)
+		}
+	}
+
+	kitPath := filepath.Join("..", "..", "..", "gate", "deploy", "host", "scro-host")
+	kitRaw, err := os.ReadFile(kitPath)
+	if err != nil {
+		t.Fatalf("read scro-host: %v", err)
+	}
+	_, fnBody, ok := strings.Cut(string(kitRaw), "r21_caddy_config() {")
+	if !ok {
+		t.Fatalf("scro-host missing r21_caddy_config()")
+	}
+	fnBody, _, ok = strings.Cut(fnBody, "\n  cat \"$DEPLOY/admission-fence/Caddyfile.host\"\n}")
+	if !ok {
+		t.Fatalf("scro-host r21_caddy_config() must append Caddyfile.host")
+	}
+	if got := strings.Count(fnBody, "0rtt off"); got != 2 {
+		t.Fatalf("r21_caddy_config() must emit '0rtt off' in both tailnet and non-tailnet blocks, got %d:\n%s", got, fnBody)
 	}
 }

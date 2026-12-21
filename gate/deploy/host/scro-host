@@ -462,7 +462,7 @@ r21_caddy_group_ok() {
 
 r21_caddy_config() {
   if [[ $(network) == tailnet ]]; then
-    printf '{\n\tadmin off\n\tdefault_bind %s\n\tauto_https disable_redirects\n\tacme_dns cloudflare {env.CF_API_TOKEN}\n}\n\n' "$(env_get SCRO_TAILNET_IP)"
+    printf '{\n\tadmin off\n\tdefault_bind %s\n\tauto_https disable_redirects\n\tacme_dns cloudflare {env.CF_API_TOKEN}\n\tservers {\n\t\t0rtt off\n\t}\n}\n\n' "$(env_get SCRO_TAILNET_IP)"
     cat <<'EOF'
 http://{$SCRO_GATE_HOST}, http://{$SCRO_VAULT_HOST} {
 	redir https://{host}{uri} permanent
@@ -470,7 +470,7 @@ http://{$SCRO_GATE_HOST}, http://{$SCRO_VAULT_HOST} {
 
 EOF
   else
-    printf '{\n\tadmin off\n}\n\n'
+    printf '{\n\tadmin off\n\tservers {\n\t\t0rtt off\n\t}\n}\n\n'
   fi
   cat "$DEPLOY/admission-fence/Caddyfile.host"
 }

@@ -29,6 +29,8 @@ on:
       # cmd/scro-ingress-fence/main_test.go reads them.
       - gate/deploy/admission-fence/scro-ingress-fence.service
       - gate/deploy/admission-fence/compose.r21.yml
+      - gate/deploy/admission-fence/Caddyfile.host
+      - gate/deploy/host/scro-host
   push:
     branches: [main]
     paths: *proxy

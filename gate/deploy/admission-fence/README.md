@@ -11,8 +11,13 @@ upgrade to R21, stage with the installed kit, then run
 checks for `/usr/sbin/nft` and installs `nftables` if needed before promoting
 images or swapping trees. The kit stops Compose Caddy and installs
 `Caddyfile.host` at `/etc/caddy/Caddyfile`. The dedicated `caddy` user forwards to
-`/run/scro-ingress-fence/{vault,gate}.sock` and replaces `X-Forwarded-For` with
-the client address from its own connection. Ingress validates that address
+`/run/scro-ingress-fence/{vault,gate}.sock`, leaving `trusted_proxies` unset so
+Caddy's default `X-Forwarded-For` handling replaces any client-supplied value
+with the peer address from its own connection (without overriding it via
+`header_up X-Forwarded-For {http.request.remote.host}`, which expands to empty
+during HTTP/3 0-RTT early data). `scro-host` disables QUIC 0-RTT (`0rtt off`),
+and `Caddyfile.host` answers early-data requests with `425 Too Early` if a
+custom global block leaves 0-RTT enabled. Ingress validates that address
 before forwarding it to Vault or Gate. The directory is `0750` and the
 sockets are `0660`, all owned by `root:caddy`. In the tailnet model Caddy binds
 the tailnet IPv4 and gets certificates by DNS-01.
