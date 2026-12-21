@@ -79,7 +79,20 @@ const quarter5 = limit(15, 5)
 const hour5 = limit(60, 5)
 const hour20 = limit(60, 20)
 const hour100 = limit(60, 100)
+const hours4_10k = limit(240, 10_000)
 const hours8_50k = limit(480, 50_000)
+
+/**
+ * Explicit per-width grant caps for `ai.invoke` (Q5 analogy: `modelFamily`
+ * matches Bedrock `baseModel` narrow tier `480m / 50,000`; `anyModel` matches
+ * Bedrock single-axis widened tier `240m / 10,000`).
+ */
+export const aiInvokeWidthCaps = {
+  exact: hours8_50k,
+  anyOperation: hours8_50k,
+  modelFamily: hours8_50k,
+  anyModel: hours4_10k,
+} as const satisfies Readonly<Record<string, GrantLimit>>
 
 const meta = (description: string, defaultMode: Mode, grantCap: GrantCap = "none", conditions: ReadonlyArray<CloudflareConditionKey> = []): CloudflareActionMeta => ({
   description,
@@ -121,11 +134,14 @@ export const cloudflareActions: Readonly<Record<CloudflareActionName, Cloudflare
     hour100,
     "Configuration reads do not change state, so grants stay capped at 1 h and 100 uses.",
   ),
-  "ai.invoke": allow(
-    "Run Workers AI inference or Browser Rendering",
-    hours8_50k,
-    "Workers AI and Browser Rendering calls run per request without modifying resources, so grants stay capped at 8 h and 50,000 uses.",
-  ),
+  "ai.invoke": {
+    ...allow(
+      "Run Workers AI inference or Browser Rendering",
+      hours8_50k,
+      "Workers AI and Browser Rendering calls run per request without modifying resources, so grants stay capped at 8 h and 50,000 uses (4 h and 10,000 uses across any model).",
+    ),
+    widthCaps: aiInvokeWidthCaps,
+  },
   // Returns a session upload token credential, so tightening to ask keeps every request individually approved.
   "assets.upload": allow("Start an asset upload session, which answers an upload token for content-addressed assets", "none"),
   "cache.purge": allow(

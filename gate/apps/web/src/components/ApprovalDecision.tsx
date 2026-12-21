@@ -641,7 +641,9 @@ function PatternAQuestion({
                       ? composable.model === "any"
                         ? "any model"
                         : composable.model === "baseModel"
-                          ? `${composable.baseModelName ?? ""} (any region prefix)`
+                          ? composable.kind === "cloudflare"
+                            ? (composable.baseModelName ?? "")
+                            : `${composable.baseModelName ?? ""} (any region prefix)`
                           : (composable.modelName ?? "this model")
                       : `${composable.kind === "vertex" ? "endpoint" : "guardrail"} ${composable.secondaryTargetName ?? ""}`}
                   </span>
@@ -650,14 +652,19 @@ function PatternAQuestion({
                       {" "}
                       to <code>{composable.keyPrefix ? activeWidth.reach.split(" to ")[1]?.split(" in ")[0] ?? composable.bucketText : composable.bucketText}</code>
                     </>
-                  )}{" "}
-                  <span className={`ent ent-${composable.whereTone}`}>
-                    {composable.where === "any" ? `in any ${composable.whereKind}` : `in ${composable.whereName}`}
-                  </span>
+                  )}
+                  {composable.hasWhereAxis && (
+                    <>
+                      {" "}
+                      <span className={`ent ent-${composable.whereTone}`}>
+                        {composable.where === "any" ? `in any ${composable.whereKind}` : `in ${composable.whereName}`}
+                      </span>
+                    </>
+                  )}
                   {composable.scopeValue !== "" && (
                     <>
                       {" "}
-                      of {composable.scopeWord} <code>{composable.scopeValue}</code>
+                      {composable.kind === "cloudflare" ? "in" : "of"} {composable.scopeWord} <code>{composable.scopeValue}</code>
                     </>
                   )}{" "}
                   <span className="ent ent-t">until {endsAbout(pick.minutes)}</span>

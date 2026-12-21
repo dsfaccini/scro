@@ -11,6 +11,12 @@
  *   zone and resource, such as every step of one `wrangler deploy` that
  *   deploys the Worker: the script upload, the triggers and the Workflows
  *   `PUT`. Offered only for an action that names a resource.
+ * - `modelFamily`: for `ai.invoke` model calls with a structural
+ *   `@cf/<vendor>/<model>` or `@hf/<vendor>/<model>` prefix, any `ai.invoke`
+ *   op on `model/@<ns>/<vendor>/*` in the pinned account.
+ * - `anyModel`: for `ai.invoke` model calls (`resource.startsWith("model/")`),
+ *   any `ai.invoke` op on any `model/*` in the pinned account. Never covers
+ *   `/browser-rendering/*`, `/ai/websearch`, or unknown-resource calls.
  *
  * An action whose account, zone, resource or record is unknown gets no
  * grant: each such request needs its own approval. Doubt about the secret
@@ -20,11 +26,12 @@
 import { Result, Schema } from "effect"
 import { coveringGrantsWith, fitsCap, GrantError, grantGroupContains, grantGroupMatches, GrantLimit, grantSchema, grantStatus, type GrantUse, groupOf } from "../grant"
 import { canonicalJson } from "../intent"
+import { cloudflareModelFamily } from "./ai-model"
 import type { CloudflareCallAction } from "./lookup"
 import { CloudflareActionNameSchema, type CloudflareDecision, cloudflareGrantCapFor, type CloudflarePolicy } from "./policy"
 import { type CloudflareSignedKey, cloudflareSignedAction, cloudflareSignedKeys } from "./recheck"
 
-export const cloudflareGrantWidths = ["exact", "anyOperation"] as const
+export const cloudflareGrantWidths = ["exact", "anyOperation", "modelFamily", "anyModel"] as const
 export const CloudflareGrantWidth = Schema.Literals(cloudflareGrantWidths)
 export type CloudflareGrantWidth = typeof CloudflareGrantWidth.Type
 
@@ -44,6 +51,16 @@ export const CloudflareTargetsSchema = Schema.Struct({
 })
 export type CloudflareTargets = typeof CloudflareTargetsSchema.Type
 
+/** Whether `action` is a Workers AI model call with a verified `model/` resource target (never Browser Rendering, web search, or unknown). */
+export const isCloudflareModelAction = (action: CloudflareCallAction): boolean =>
+  action.action === "ai.invoke" &&
+  action.resource !== undefined &&
+  action.resource.startsWith("model/") &&
+  !action.unknown.includes("resource")
+
+const hasPinnedAccount = (action: CloudflareCallAction): boolean =>
+  action.account !== undefined && action.account !== "" && !action.unknown.includes("account")
+
 export const CloudflareGrantScope = Schema.Struct({
   agentId: Schema.NonEmptyString,
   groupId: Schema.optionalKey(Schema.NonEmptyString),
@@ -53,7 +70,29 @@ export const CloudflareGrantScope = Schema.Struct({
   operationId: Schema.optionalKey(Schema.NonEmptyString),
   targets: CloudflareTargetsSchema,
   limit: GrantLimit,
-})
+}).check(
+  Schema.makeFilter((scope) => {
+    if (scope.width !== "exact" && scope.operationId !== undefined) {
+      return `a ${scope.width} grant must omit operationId`
+    }
+    if (scope.width === "modelFamily") {
+      if (scope.action !== "ai.invoke") return `${scope.action} gets no modelFamily grant`
+      if (scope.targets.account === undefined) return "a modelFamily grant must pin targets.account"
+      if (scope.targets.resource === undefined || !scope.targets.resource.startsWith("model/") || !scope.targets.resource.endsWith("/*")) {
+        return "a modelFamily grant must scope targets.resource to model/<namespace>/*"
+      }
+      if (cloudflareModelFamily(`${scope.targets.resource.slice(0, -1)}probe`) !== scope.targets.resource) {
+        return "a modelFamily grant must name a valid structural model family prefix"
+      }
+    }
+    if (scope.width === "anyModel") {
+      if (scope.action !== "ai.invoke") return `${scope.action} gets no anyModel grant`
+      if (scope.targets.account === undefined) return "an anyModel grant must pin targets.account"
+      if (scope.targets.resource !== undefined) return "an anyModel grant must omit targets.resource"
+    }
+    return undefined
+  }),
+)
 export type CloudflareGrantScope = typeof CloudflareGrantScope.Type
 
 export const CloudflareGrant = grantSchema(CloudflareGrantScope)
@@ -79,13 +118,40 @@ export const cloudflareGrantIssue = (action: CloudflareCallAction): string | und
       ? `${action.action} needs a lookup that failed, so it gets no grant`
       : undefined
 
-/** The widths offered for `action`: `exact` always, `anyOperation` when it names a resource. */
-export const cloudflareGrantWidthsFor = (action: CloudflareCallAction): ReadonlyArray<CloudflareGrantWidth> =>
-  cloudflareGrantIssue(action) !== undefined ? [] : action.resource === "" ? ["exact"] : ["exact", "anyOperation"]
+/** The widths offered for `action`: `exact` always, `anyOperation` when it names a resource, plus `modelFamily`/`anyModel` on `ai.invoke` model calls with a pinned account. */
+export const cloudflareGrantWidthsFor = (action: CloudflareCallAction): ReadonlyArray<CloudflareGrantWidth> => {
+  if (cloudflareGrantIssue(action) !== undefined) return []
+  if (action.resource === "") return ["exact"]
+  if (isCloudflareModelAction(action) && hasPinnedAccount(action)) {
+    const family = cloudflareModelFamily(action.resource)
+    return family === undefined ? ["exact", "anyOperation", "anyModel"] : ["exact", "anyOperation", "modelFamily", "anyModel"]
+  }
+  return ["exact", "anyOperation"]
+}
 
 const targetsAt = (action: CloudflareCallAction, width: CloudflareGrantWidth): CloudflareTargets => {
   const signed = cloudflareSignedAction(action).targets
   const out: Partial<Record<CloudflareSignedKey, string>> = {}
+  if (width === "modelFamily") {
+    const family = cloudflareModelFamily(action.resource)
+    for (const k of anyOperationKeys) {
+      if (k === "resource") {
+        if (family !== undefined) out.resource = family
+        continue
+      }
+      const v = signed[k]
+      if (v !== undefined && v !== "") out[k] = v
+    }
+    return out
+  }
+  if (width === "anyModel") {
+    for (const k of anyOperationKeys) {
+      if (k === "resource") continue
+      const v = signed[k]
+      if (v !== undefined && v !== "") out[k] = v
+    }
+    return out
+  }
   for (const k of width === "exact" ? cloudflareSignedKeys : anyOperationKeys) {
     const v = signed[k]
     if (v !== undefined && v !== "") out[k] = v
@@ -114,22 +180,22 @@ export const cloudflareGrantScopeOf = (options: {
   }
 }
 
-/** A grant scope for an approved action at `width`, checked against the policy: a cap, a limit under it, and an action that gets a grant there. */
+/** A grant scope for an approved action at `width`, checked against the policy: a per-width cap, a limit under it, and an action that gets a grant there. */
 export const cloudflareGrantScopeFor = (
   policy: Pick<CloudflarePolicy, "grantCaps">,
   options: { readonly agentId: string; readonly groupId?: string | undefined; readonly action: CloudflareCallAction; readonly width: CloudflareGrantWidth; readonly limit: GrantLimit },
 ): Result.Result<CloudflareGrantScope, GrantError> => {
-  const { action, limit } = options
-  const cap = cloudflareGrantCapFor(policy, action.action)
-  if (cap === "none") return Result.fail(new GrantError({ reason: "not-grantable", message: `${action.action} cannot be granted` }))
+  const { action, width, limit } = options
+  const cap = cloudflareGrantCapFor(policy, action.action, width)
+  if (cap === "none") return Result.fail(new GrantError({ reason: "not-grantable", message: `${action.action} cannot be granted at ${width}` }))
   const issue = cloudflareGrantIssue(action)
   if (issue !== undefined) return Result.fail(new GrantError({ reason: "not-grantable", message: issue }))
   if (!fitsCap(limit, cap)) {
-    return Result.fail(new GrantError({ reason: "cap-exceeded", message: `${action.action} grants are capped at ${cap.minutes} min and ${cap.uses} uses` }))
+    return Result.fail(new GrantError({ reason: "cap-exceeded", message: `${action.action} grants at width ${width} are capped at ${cap.minutes} min and ${cap.uses} uses` }))
   }
   const scope = cloudflareGrantScopeOf(options)
   return scope === undefined
-    ? Result.fail(new GrantError({ reason: "not-grantable", message: `${action.action} cannot be granted at ${options.width}` }))
+    ? Result.fail(new GrantError({ reason: "not-grantable", message: `${action.action} cannot be granted at ${width}` }))
     : Result.succeed(scope)
 }
 
@@ -152,7 +218,7 @@ export const checkedCloudflareGrant = (
 
 const sameTargets = (a: CloudflareTargets, b: CloudflareTargets): boolean => cloudflareSignedKeys.every((k) => a[k] === b[k])
 
-/** Whether an active grant covers one action: same agent and action, the operation and targets its width keeps, within the policy's cap. */
+/** Whether an active grant covers one action: same agent and action, the operation and targets its width keeps, within the policy's per-width cap. */
 export const cloudflareGrantCovers = (
   policy: Pick<CloudflarePolicy, "grantCaps">,
   grant: CloudflareGrant,
@@ -160,14 +226,15 @@ export const cloudflareGrantCovers = (
 ): boolean => {
   const { scope } = grant
   const { action } = request
+  if ((scope.width === "modelFamily" || scope.width === "anyModel") && !isCloudflareModelAction(action)) return false
   return (
     grantStatus(grant, request.now) === "active" &&
-    fitsCap(scope.limit, cloudflareGrantCapFor(policy, scope.action)) &&
+    fitsCap(scope.limit, cloudflareGrantCapFor(policy, scope.action, scope.width)) &&
     scope.agentId.toLowerCase() === request.agentId.toLowerCase() &&
     grantGroupMatches(scope.groupId, request.instanceId) &&
     scope.action === action.action &&
     cloudflareGrantWidthsFor(action).includes(scope.width) &&
-    (scope.width === "anyOperation" || scope.operationId === action.operationId) &&
+    (scope.width !== "exact" || scope.operationId === action.operationId) &&
     sameTargets(scope.targets, targetsAt(action, scope.width))
   )
 }
@@ -180,11 +247,33 @@ export const coveringCloudflareGrants = (
 ): ReadonlyArray<GrantUse> | undefined =>
   coveringGrantsWith((grant: CloudflareGrant, action: CloudflareCallAction) => cloudflareGrantCovers(policy, grant, { ...request, action }), decision, grants)
 
-/** Whether `outer` covers every request `inner` covers, for the same agent: the same action, and `anyOperation` over the same targets it keeps. */
-export const cloudflareGrantContains = (outer: CloudflareGrantScope, inner: CloudflareGrantScope): boolean =>
-  outer.agentId.toLowerCase() === inner.agentId.toLowerCase() &&
-  grantGroupContains(outer.groupId, inner.groupId) &&
-  outer.action === inner.action &&
-  (outer.width === "anyOperation"
-    ? anyOperationKeys.every((k) => outer.targets[k] === inner.targets[k])
-    : inner.width === "exact" && outer.operationId === inner.operationId && sameTargets(outer.targets, inner.targets))
+const sameNonResourceKeys = (a: CloudflareTargets, b: CloudflareTargets): boolean =>
+  anyOperationKeys.every((k) => k === "resource" || a[k] === b[k])
+
+/** Whether `outer` covers every request `inner` covers, for the same agent and action. */
+export const cloudflareGrantContains = (outer: CloudflareGrantScope, inner: CloudflareGrantScope): boolean => {
+  if (
+    outer.agentId.toLowerCase() !== inner.agentId.toLowerCase() ||
+    !grantGroupContains(outer.groupId, inner.groupId) ||
+    outer.action !== inner.action
+  ) {
+    return false
+  }
+  if (outer.width === "anyModel") {
+    if (!sameNonResourceKeys(outer.targets, inner.targets)) return false
+    return inner.width === "anyModel" || (inner.targets.resource?.startsWith("model/") ?? false)
+  }
+  if (outer.width === "modelFamily") {
+    if (!sameNonResourceKeys(outer.targets, inner.targets)) return false
+    if (inner.width === "anyModel") return false
+    if (inner.width === "modelFamily") return outer.targets.resource === inner.targets.resource
+    return outer.targets.resource !== undefined && cloudflareModelFamily(inner.targets.resource) === outer.targets.resource
+  }
+  if (outer.width === "anyOperation") {
+    return (
+      (inner.width === "anyOperation" || inner.width === "exact") &&
+      anyOperationKeys.every((k) => outer.targets[k] === inner.targets[k])
+    )
+  }
+  return inner.width === "exact" && outer.operationId === inner.operationId && sameTargets(outer.targets, inner.targets)
+}

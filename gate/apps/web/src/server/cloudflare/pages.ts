@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { approvalSchemas, entityChipsFromAxes, type GrantError, type ScopeAxis } from "@scro/core"
+import { approvalSchemas, entityChipsFromAxes, type GrantError, resolveScopeAxis, type ScopeAxis } from "@scro/core"
 import {
   cloudflareActions,
   applyCloudflareEdits,
@@ -20,6 +20,7 @@ import {
   cloudflareEditsWithoutEffect,
   cloudflareEditText,
   type CloudflareGateTypes,
+  cloudflareGrantCapFor,
   cloudflareGrantContains,
   cloudflareGrantOffer,
   CloudflareGrantScope,
@@ -28,7 +29,10 @@ import {
   type CloudflareIntent,
   cloudflareIntentSummary,
   cloudflareLetsThrough,
+  cloudflareModelAxis,
+  cloudflareModelFamily,
   cloudflareNoGrantReason,
+  cloudflareOperationAxis,
   CloudflarePolicy,
   cloudflarePolicyDiff,
   cloudflarePolicyEnds,
@@ -36,9 +40,12 @@ import {
   CloudflareProposalChange,
   cloudflareRuleReach,
   cloudflareScopeAxes,
+  cloudflareScopeAxesForAction,
   cloudflareStopAskingDrafts,
   isCloudflareHighImpact,
+  isCloudflareModelAction,
   parseCloudflareIntent,
+  stripCloudflareModelPrefix,
 } from "@scro/core/cloudflare"
 import { Effect, Result, Schema } from "effect"
 import { gateApprovalOptions } from "../approvals/gate-options"
@@ -73,6 +80,12 @@ export const cloudflareGrantText = (scope: CloudflareGrantScope): string => {
   const { resource, zone, account } = scope.targets
   const shownZone = isShown(zone) ? zone : undefined
   const shownAccount = isShown(account) ? account : undefined
+  if (scope.action === "ai.invoke" && (scope.width === "modelFamily" || scope.width === "anyModel" || resource?.startsWith("model/") === true)) {
+    const how = scope.width === "exact" ? (scope.operationId ?? "this operation") : "any ai.invoke op"
+    const target = scope.width === "anyModel" ? "any model" : (resource ?? "this model")
+    const inAccount = shownAccount === undefined ? "" : ` in account ${shownAccount}`
+    return `${scope.action} (${how}) on ${target}${inAccount}`
+  }
   const where = isShown(resource)
     ? shownZone === undefined
       ? resource
@@ -89,10 +102,33 @@ export const cloudflareGrantText = (scope: CloudflareGrantScope): string => {
 const isWidth = Schema.is(CloudflareGrantWidth)
 
 /** A width's chip and what its grant lets the agent do, after "may". */
-const widthWords = (agentId: string, action: CloudflareCallAction, width: string) => {
+const widthWords = (policy: CloudflarePolicy, agentId: string, action: CloudflareCallAction, width: string) => {
   if (!isWidth(width)) return undefined
   const scope = cloudflareGrantScopeOf({ agentId, action, width, limit: { minutes: 1, uses: 1 } })
-  return scope === undefined ? undefined : { chip: width === "anyOperation" ? "Any operation" : "This operation", reach: `do ${cloudflareGrantText(scope)}` }
+  if (scope === undefined) return undefined
+  const cap = cloudflareGrantCapFor(policy, action.action, width)
+  const chip =
+    width === "modelFamily"
+      ? stripCloudflareModelPrefix(scope.targets.resource ?? "Model family")
+      : width === "anyModel"
+        ? "Any model"
+        : width === "anyOperation"
+          ? "Any operation"
+          : "This operation"
+  return {
+    chip,
+    reach: `do ${cloudflareGrantText(scope)}`,
+    ...(cap === "none" ? {} : { cap }),
+    ...(width === "modelFamily" || width === "anyModel" ? { tone: "warning" as const } : {}),
+  }
+}
+
+const stopAskingChip = (reach: string, resource: string | undefined, zone: string | undefined): string => {
+  if (reach === "account") return "whole account"
+  if (reach === "anyModel") return "Any model"
+  if (reach === "modelFamily") return resource === undefined ? "Model family" : stripCloudflareModelPrefix(resource)
+  if (reach === "exact") return resource === undefined ? "This model" : stripCloudflareModelPrefix(resource)
+  return resource ?? (zone === undefined ? "" : `zone ${zone}`)
 }
 
 /** The approval page's options: this request, until a time on the vault page's offer, or from now on (`gate-parity.md` G1, G2). */
@@ -103,12 +139,12 @@ const cloudflareOptions = (policy: CloudflarePolicy, intent: CloudflareIntent) =
     agentId: intent.agentId,
     offer: cloudflareGrantOffer(policy, intent),
     capReason: cloudflareActions[action.action].capReason,
-    width: (width) => widthWords(intent.agentId, action, width),
+    width: (width) => widthWords(policy, intent.agentId, action, width),
     preselected: cloudflarePreselectedWidth(action),
-    scopeAxes: cloudflareRuntimeAxes(intent),
+    scopeAxes: cloudflareRuntimeAxes(policy, intent),
     drafts: cloudflareStopAskingDrafts(policy, intent).map((draft) => ({
       reach: draft.reach,
-      chip: draft.reach === "account" ? "whole account" : (draft.rule.resource ?? (draft.rule.zone === undefined ? "" : `zone ${draft.rule.zone}`)),
+      chip: stopAskingChip(draft.reach, draft.rule.resource, draft.rule.zone),
       may: cloudflareRuleReach(draft.rule),
       anyOf: draft.anyOf,
       highImpact: cloudflareAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
@@ -120,6 +156,14 @@ const cloudflareOptions = (policy: CloudflarePolicy, intent: CloudflareIntent) =
 export const cloudflareTargetChips = (intent: CloudflareIntent) => {
   const action = cloudflareAskedAction(intent)
   if (action === undefined) return []
+  if (action.action === "ai.invoke") {
+    const hasModel = isCloudflareModelAction(action)
+    const axes = cloudflareScopeAxesForAction(action.action, { hasModel })
+    return entityChipsFromAxes(axes, {
+      ...(hasModel && action.resource !== undefined ? { model: stripCloudflareModelPrefix(action.resource) } : {}),
+      operation: action.operationId,
+    })
+  }
   return entityChipsFromAxes(cloudflareScopeAxes, {
     resource: action.resource,
     zone: action.zone,
@@ -127,10 +171,39 @@ export const cloudflareTargetChips = (intent: CloudflareIntent) => {
   })
 }
 
-const cloudflareRuntimeAxes = (intent: CloudflareIntent): ReadonlyArray<ScopeAxis> => {
+const cloudflareRuntimeAxes = (policy: CloudflarePolicy, intent: CloudflareIntent): ReadonlyArray<ScopeAxis> => {
   const action = cloudflareAskedAction(intent)
   if (action === undefined) return []
+  if (action.action === "ai.invoke") {
+    if (!isCloudflareModelAction(action) || action.resource === undefined) {
+      return action.operationId === "" ? [] : [cloudflareOperationAxis]
+    }
+    const model = stripCloudflareModelPrefix(action.resource)
+    const family = cloudflareModelFamily(action.resource)
+    const offer = cloudflareGrantOffer(policy, intent)
+    const offered = new Set(offer?.choices.map((c) => c.width) ?? [])
+    return [
+      resolveScopeAxis(cloudflareModelAxis, {
+        options: [
+          { id: "exact", label: model, active: true },
+          ...(family === undefined ? [] : [{ id: "modelFamily", label: stripCloudflareModelPrefix(family), active: false }]),
+          { id: "any", label: "Any model", active: false },
+        ],
+      }),
+      ...(offered.has("anyOperation")
+        ? [
+            resolveScopeAxis(cloudflareOperationAxis, {
+              options: [
+                { id: "exact", label: action.operationId, active: true, widthKey: "exact" },
+                { id: "any", label: "Any ai.invoke op", active: false, widthKey: "anyOperation" },
+              ],
+            }),
+          ]
+        : []),
+    ]
+  }
   return cloudflareScopeAxes.filter((axis) => {
+    if (axis.id === "model") return false
     if (axis.targetSlot === "resource") return isShown(action.resource)
     if (axis.targetSlot === "zone") return isShown(action.zone)
     return action.operationId !== ""

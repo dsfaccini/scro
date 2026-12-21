@@ -7,7 +7,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
 import { awsActions, awsGrantCapFor, awsScopeAxes, AwsGrantWidth } from "./aws"
-import { cloudflareScopeAxes } from "./cloudflare"
+import { cloudflareActions, cloudflareGrantCapFor, CloudflareGrantWidth, cloudflareScopeAxes } from "./cloudflare"
 import { flyScopeAxes } from "./fly"
 import { gcpActions, gcpGrantCapFor, gcpScopeAxes, GcpGrantWidth } from "./gcp"
 import { githubScopeAxes } from "./github"
@@ -82,6 +82,10 @@ describe("widthCaps completeness & none-wins guard (PR #80 follow-ups)", () => {
       if (width === "exact") continue
       assert.isDefined(gcpInvokeCaps[width], `gcp vertex.invoke missing explicit widthCaps[${width}]`)
     }
+    const cfInvokeCaps = cloudflareActions["ai.invoke"].widthCaps ?? {}
+    for (const width of CloudflareGrantWidth.literals) {
+      assert.isDefined(cfInvokeCaps[width], `cloudflare ai.invoke missing explicit widthCaps[${width}]`)
+    }
   })
 
   it("enforces none-wins when a built-in widthCap is none even with a policy override (N1)", () => {
@@ -119,6 +123,14 @@ describe("widthCaps completeness & none-wins guard (PR #80 follow-ups)", () => {
     )
     assert.strictEqual(
       gcpGrantCapFor({ grantCaps: [{ action: "vertex.invoke", cap: "none" }] }, "vertex.invoke", "anyModel"),
+      "none",
+    )
+    assert.strictEqual(
+      cloudflareGrantCapFor({ grantCaps: [{ action: "ai.invoke", cap: "none" }] }, "ai.invoke", "anyModel"),
+      "none",
+    )
+    assert.strictEqual(
+      cloudflareGrantCapFor({ grantCaps: [{ action: "ai.invoke", cap: "none" }] }, "ai.invoke", "modelFamily"),
       "none",
     )
   })

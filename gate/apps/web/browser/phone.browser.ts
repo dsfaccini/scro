@@ -13,7 +13,24 @@ import { type Browser, chromium, type Locator, type Page } from "playwright-core
 import { afterAll, assert, beforeAll, describe, inject, it } from "vitest"
 import { Result, Schema } from "effect"
 import { awsGrantOffer, awsPresenter, awsRuleChip, awsRuleReach, awsScopeAxesForAction, awsStopAskingDrafts, awsAskedAction, bedrockInvokeWidthCaps, type AwsIntent, type AwsPolicy, awsDefaultPolicy, awsIntentSummary } from "@scro/core/aws"
-import { entityChipsFromAxes } from "@scro/core"
+import { entityChipsFromAxes, resolveScopeAxis } from "@scro/core"
+import {
+  aiInvokeWidthCaps,
+  cloudflareAskedAction,
+  cloudflareDefaultPolicy,
+  cloudflareGrantOffer,
+  cloudflareIntentSummary,
+  cloudflareModelAxis,
+  cloudflareModelFamily,
+  cloudflareOperationAxis,
+  cloudflarePresenter,
+  cloudflareRuleReach,
+  cloudflareScopeAxesForAction,
+  cloudflareStopAskingDrafts,
+  type CloudflareIntent,
+  type CloudflarePolicy,
+  stripCloudflareModelPrefix,
+} from "@scro/core/cloudflare"
 import { gcpAskedAction, gcpDefaultPolicy, gcpGrantCapFor, gcpGrantOffer, gcpIntentSummary, gcpPresenter, gcpRuleChip, gcpRuleReach, gcpScopeAxesForAction, gcpStopAskingDrafts, type GcpIntent, type GcpPolicy, vertexInvokeWidthCaps, vertexMethodShort } from "@scro/core/gcp"
 import { buildIntent, canonicalJson, defaultPolicy, evaluate, type Intent, intentSummary } from "@scro/core/github"
 import type { ApprovalDetail } from "../src/lib/approval-api"
@@ -1303,7 +1320,7 @@ describe("phone layout", () => {
     // locked Operation chip when widened, Stop-asking honesty (zero "whole account"), and guardrail-only (no Model axis).
     {
       const account = "123456789012"
-      const shotsDir = process.env["SCRO_BEDROCK_SHOTS_DIR"]
+      const shotsDir = process.env["SCRO_CF_SHOTS_DIR"] ?? process.env["SCRO_BEDROCK_SHOTS_DIR"]
       if (shotsDir !== undefined && shotsDir !== "") mkdirSync(shotsDir, { recursive: true })
       const runAxe = async (label: string) => {
         await page.evaluate(axe.source)
@@ -1649,10 +1666,259 @@ describe("phone layout", () => {
       const guardrailRoute = /\/api\/approval\?id=apr_bedrock_guardrail$/
       const s3Route = /\/api\/approval\?id=apr_aws_s3$/
       const vertexRoute = /\/api\/approval\?id=apr_gcp_vertex$/
+      // Cloudflare Workers AI composable scopes (#84) + non-model /browser-rendering/* omitting Model axis.
+      const cfAccount = "0123456789abcdef0123456789abcdef"
+      const cfModel = "@cf/meta/llama-3.1-8b-instruct"
+      const cfPolicy: CloudflarePolicy = {
+        ...cloudflareDefaultPolicy,
+        rules: [...cloudflareDefaultPolicy.rules, { action: "ai.invoke", account: cfAccount, mode: "ask" }],
+      }
+      const cfAiIntent: CloudflareIntent = {
+        version: 3,
+        agentId: "laptop-claude",
+        credential: { id: "cf-main" },
+        request: {
+          method: "POST",
+          sentUrl: `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/v1/chat/completions`,
+          url: `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/v1/chat/completions`,
+          bodyHmac: "0".repeat(64),
+          bodyTruncated: false,
+          operationId: "scro:ai-chat-completions",
+        },
+        actions: [
+          {
+            action: "ai.invoke",
+            mode: "ask",
+            operationId: "scro:ai-chat-completions",
+            account: cfAccount,
+            resource: `model/${cfModel}`,
+            unknown: [],
+          },
+        ],
+        facts: [],
+        agentText: [],
+      }
+      const cfAiOffer = cloudflareGrantOffer(cfPolicy, cfAiIntent)
+      const cfAiAction = cloudflareAskedAction(cfAiIntent)
+      const cfAiDrafts = cloudflareStopAskingDrafts(cfPolicy, cfAiIntent)
+      const cfFamily = cloudflareModelFamily(`model/${cfModel}`)
+      const cfAiCaps: Readonly<Record<string, { readonly minutes: number; readonly uses: number }>> = aiInvokeWidthCaps
+      const cfAiDetail: ApprovalDetail = {
+        id: "apr_cf_ai",
+        gate: "cloudflare",
+        agentId: cfAiIntent.agentId,
+        status: "pending",
+        createdAt: Date.now(),
+        waiting: false,
+        deniedUntil: null,
+        denyReason: null,
+        expiredBy: null,
+        blockedUntil: null,
+        intent: Result.getOrThrow(canonicalJson(cfAiIntent)),
+        summary: cloudflareIntentSummary(cfAiIntent),
+        targetChips: [
+          ...entityChipsFromAxes(cloudflareScopeAxesForAction("ai.invoke", { hasModel: true }), {
+            model: cfModel,
+            operation: "scro:ai-chat-completions",
+          }),
+        ],
+        view: cloudflarePresenter.approval(cfAiIntent),
+        grantAction: cfAiOffer?.action ?? null,
+        grantCap: cfAiOffer?.cap ?? null,
+        grantWidths: cfAiOffer?.choices.map((c) => c.width) ?? [],
+        noGrant: null,
+        options:
+          cfAiOffer === null || cfAiAction === undefined
+            ? null
+            : {
+                once: "This request only",
+                forAWhile: {
+                  label: "Requests like this",
+                  widths: cfAiOffer.choices.map((c) => ({
+                    key: c.width,
+                    chip:
+                      c.width === "modelFamily" && cfFamily !== undefined
+                        ? stripCloudflareModelPrefix(cfFamily)
+                        : c.width === "anyModel"
+                          ? "Any model"
+                          : c.width === "anyOperation"
+                            ? "Any operation"
+                            : "This operation",
+                    reach:
+                      c.width === "exact"
+                        ? `do ai.invoke (scro:ai-chat-completions) on model/${cfModel} in account ${cfAccount}`
+                        : c.width === "anyOperation"
+                          ? `do ai.invoke (any ai.invoke op) on model/${cfModel} in account ${cfAccount}`
+                          : c.width === "modelFamily"
+                            ? `do ai.invoke (any ai.invoke op) on ${cfFamily ?? `model/${cfModel}`} in account ${cfAccount}`
+                            : `do ai.invoke (any ai.invoke op) on any model in account ${cfAccount}`,
+                    stillAsks: [],
+                    ...(cfAiCaps[c.width] === undefined ? {} : { cap: cfAiCaps[c.width] }),
+                    ...(c.width === "modelFamily" || c.width === "anyModel" ? { tone: "warning" as const } : {}),
+                    letThrough: null,
+                  })),
+                  durations: [240, 15, 60, 480],
+                  uses: cfAiOffer.cap.uses,
+                  usesNoun: "uses",
+                  capReason: "Workers AI inference runs per request, capped at 8 h / 50,000 uses (4 h / 10,000 uses across any model).",
+                  preselected: null,
+                },
+                stopAsking: {
+                  label: "Requests like this, from now on",
+                  reaches: cfAiDrafts.map((d) => ({
+                    reach: d.reach,
+                    chip:
+                      d.reach === "anyModel"
+                        ? "Any model"
+                        : d.rule.resource !== undefined
+                          ? stripCloudflareModelPrefix(d.rule.resource)
+                          : "This model",
+                    sentence: `Changes your policy: every agent may ${cloudflareRuleReach(d.rule)} until you change it back.`,
+                    highImpact: false,
+                    machines: [
+                      {
+                        reach: "thisMachine",
+                        chip: `Only ${cfAiIntent.agentId}`,
+                        sentence: `Changes your policy: only ${cfAiIntent.agentId} may ${cloudflareRuleReach(d.rule)} until you change it back.`,
+                      },
+                      {
+                        reach: "everyMachine",
+                        chip: "Every machine",
+                        sentence: `Changes your policy: every agent may ${cloudflareRuleReach(d.rule)} until you change it back.`,
+                      },
+                    ],
+                  })),
+                },
+                scopeAxes: [
+                  resolveScopeAxis(cloudflareModelAxis, {
+                    options: [
+                      { id: "exact", label: cfModel, active: true },
+                      ...(cfFamily === undefined ? [] : [{ id: "modelFamily", label: stripCloudflareModelPrefix(cfFamily), active: false }]),
+                      { id: "any", label: "Any model", active: false },
+                    ],
+                  }),
+                  resolveScopeAxis(cloudflareOperationAxis, {
+                    options: [
+                      { id: "exact", label: "scro:ai-chat-completions", active: true, widthKey: "exact" },
+                      { id: "any", label: "Any ai.invoke op", active: false, widthKey: "anyOperation" },
+                    ],
+                  }),
+                ],
+              },
+        grant: null,
+        settledBy: null,
+        agentPending: [],
+        group: [],
+        repeatOf: null,
+        askContext: null,
+        next: null,
+        afterDecision: "next",
+        firstTime: { repos: [], agent: false },
+        sameAddressAsAgent: "no",
+        previous: null,
+        vaultUrl: vaultOrigin,
+      }
+      const cfBrowserIntent: CloudflareIntent = {
+        version: 3,
+        agentId: "laptop-claude",
+        credential: { id: "cf-main" },
+        request: {
+          method: "POST",
+          sentUrl: `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/browser-rendering/content`,
+          url: `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/browser-rendering/content`,
+          bodyHmac: "0".repeat(64),
+          bodyTruncated: false,
+          operationId: "brapi-post_Content",
+        },
+        actions: [
+          {
+            action: "ai.invoke",
+            mode: "ask",
+            operationId: "brapi-post_Content",
+            account: cfAccount,
+            resource: "",
+            unknown: [],
+          },
+        ],
+        facts: [],
+        agentText: [],
+      }
+      const cfBrowserOffer = cloudflareGrantOffer(cfPolicy, cfBrowserIntent)
+      const cfBrowserDrafts = cloudflareStopAskingDrafts(cfPolicy, cfBrowserIntent)
+      const cfBrowserDetail: ApprovalDetail = {
+        id: "apr_cf_browser",
+        gate: "cloudflare",
+        agentId: cfBrowserIntent.agentId,
+        status: "pending",
+        createdAt: Date.now(),
+        waiting: false,
+        deniedUntil: null,
+        denyReason: null,
+        expiredBy: null,
+        blockedUntil: null,
+        intent: Result.getOrThrow(canonicalJson(cfBrowserIntent)),
+        summary: cloudflareIntentSummary(cfBrowserIntent),
+        targetChips: [
+          ...entityChipsFromAxes(cloudflareScopeAxesForAction("ai.invoke", { hasModel: false }), {
+            operation: "brapi-post_Content",
+          }),
+        ],
+        view: cloudflarePresenter.approval(cfBrowserIntent),
+        grantAction: cfBrowserOffer?.action ?? null,
+        grantCap: cfBrowserOffer?.cap ?? null,
+        grantWidths: cfBrowserOffer?.choices.map((c) => c.width) ?? [],
+        noGrant: null,
+        options:
+          cfBrowserOffer === null
+            ? null
+            : {
+                once: "This request only",
+                forAWhile: {
+                  label: "Requests like this",
+                  widths: cfBrowserOffer.choices.map((c) => ({
+                    key: c.width,
+                    chip: "This operation",
+                    reach: `do ${c.label}`,
+                    stillAsks: [],
+                    letThrough: null,
+                  })),
+                  durations: [240, 15, 60, 480],
+                  uses: cfBrowserOffer.cap.uses,
+                  usesNoun: "uses",
+                  preselected: null,
+                },
+                stopAsking: {
+                  label: "Requests like this, from now on",
+                  reaches: cfBrowserDrafts.map((d) => ({
+                    reach: d.reach,
+                    chip: "whole account",
+                    sentence: `Changes your policy: every agent may ${cloudflareRuleReach(d.rule)} until you change it back.`,
+                    highImpact: false,
+                  })),
+                },
+                scopeAxes: [cloudflareOperationAxis],
+              },
+        grant: null,
+        settledBy: null,
+        agentPending: [],
+        group: [],
+        repeatOf: null,
+        askContext: null,
+        next: null,
+        afterDecision: "next",
+        firstTime: { repos: [], agent: false },
+        sameAddressAsAgent: "no",
+        previous: null,
+        vaultUrl: vaultOrigin,
+      }
+      const cfAiRoute = /\/api\/approval\?id=apr_cf_ai$/
+      const cfBrowserRoute = /\/api\/approval\?id=apr_cf_browser$/
       await page.route(modelRoute, (route) => route.fulfill({ json: modelDetail }))
       await page.route(guardrailRoute, (route) => route.fulfill({ json: guardrailDetail }))
       await page.route(s3Route, (route) => route.fulfill({ json: s3Detail }))
       await page.route(vertexRoute, (route) => route.fulfill({ json: vertexDetail }))
+      await page.route(cfAiRoute, (route) => route.fulfill({ json: cfAiDetail }))
+      await page.route(cfBrowserRoute, (route) => route.fulfill({ json: cfBrowserDetail }))
       try {
         await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
         await page.setViewportSize(phone)
@@ -1804,11 +2070,64 @@ describe("phone layout", () => {
         await fitsWidth("AWS S3 target chips at 390px")
         await runAxe("AWS S3 target chips light")
         await saveShot("09-aws-s3-target-chips-light-390x844.png")
+
+        // Cloudflare Workers AI composable scopes (#84) at 390x844
+        await page.goto(`${origin}/approvals/apr_cf_ai`)
+        await page.getByRole("group", { name: "Model" }).waitFor()
+        assert.include(await page.locator(".entity-chips").first().innerText(), cfModel)
+        assert.notInclude(await page.locator(".entity-chips").first().innerText(), `model/${cfModel}`)
+        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", exact: true }).click()
+        assert.include(await page.locator(".live-sentence").innerText(), "scro:ai-chat-completions")
+        await fitsWidth("Cloudflare ai.invoke exact at 390px")
+        await checkTargets("Cloudflare ai.invoke exact at 390px")
+        await runAxe("Cloudflare ai.invoke exact light")
+        await saveShot("10-cloudflare-ai-exact-light-390x844.png")
+
+        await page.getByRole("group", { name: "Model" }).getByRole("button", { name: "@cf/meta/*", exact: true }).click()
+        const cfLockedOp = page.getByRole("group", { name: "Operation" }).getByRole("button", { name: /Any ai\.invoke op/ })
+        assert.strictEqual(await cfLockedOp.getAttribute("aria-disabled"), "true")
+        assert.include(await page.locator(".live-sentence").innerText(), "any ai.invoke op")
+        assert.include(await page.locator(".live-sentence").innerText(), "@cf/meta/*")
+        assert.notInclude(await page.locator(".live-sentence").innerText(), "any region prefix")
+        await fitsWidth("Cloudflare ai.invoke modelFamily at 390px")
+        await checkTargets("Cloudflare ai.invoke modelFamily at 390px")
+        await runAxe("Cloudflare ai.invoke modelFamily light")
+        await saveShot("11-cloudflare-ai-family-light-390x844.png")
+
+        await page.getByRole("group", { name: "Model" }).getByRole("button", { name: "Any model", exact: true }).click()
+        assert.strictEqual(await cfLockedOp.getAttribute("aria-disabled"), "true")
+        assert.include(await page.locator(".live-sentence").innerText(), "any ai.invoke op")
+        assert.include(await page.locator(".live-sentence").innerText(), "any model")
+        await fitsWidth("Cloudflare ai.invoke anyModel at 390px")
+        await checkTargets("Cloudflare ai.invoke anyModel at 390px")
+        await runAxe("Cloudflare ai.invoke anyModel light")
+        await saveShot("12-cloudflare-ai-anymodel-light-390x844.png")
+
+        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "From now on", exact: true }).click()
+        await page.getByRole("group", { name: "Which machines" }).waitFor()
+        const cfBody = (await page.locator("main").innerText()).toLowerCase()
+        assert.notInclude(cfBody, "whole account")
+        await fitsWidth("Cloudflare ai.invoke From now on at 390px")
+        await checkTargets("Cloudflare ai.invoke From now on at 390px")
+        await runAxe("Cloudflare ai.invoke From now on light")
+        await saveShot("13-cloudflare-ai-stop-asking-light-390x844.png")
+
+        // Non-model Cloudflare /browser-rendering/* omits Model axis completely at 390x844.
+        await page.goto(`${origin}/approvals/apr_cf_browser`)
+        await page.getByRole("group", { name: "For" }).waitFor()
+        assert.strictEqual(await page.getByRole("group", { name: "Model" }).count(), 0)
+        assert.include(await page.locator(".entity-chips").first().innerText(), "brapi-post_Content")
+        await fitsWidth("Cloudflare browser-rendering at 390px")
+        await checkTargets("Cloudflare browser-rendering at 390px")
+        await runAxe("Cloudflare browser-rendering light")
+        await saveShot("14-cloudflare-browser-no-model-light-390x844.png")
       } finally {
         await page.unroute(modelRoute)
         await page.unroute(guardrailRoute)
         await page.unroute(s3Route)
         await page.unroute(vertexRoute)
+        await page.unroute(cfAiRoute)
+        await page.unroute(cfBrowserRoute)
       }
     }
 

@@ -30,9 +30,9 @@ import { Glob, globMatches, globRank } from "../pattern"
 import {
   type ActionDecisionOf,
   actionPatternSchema,
+  composableGrantCapForWith,
   type DecisionOf,
   evaluateWith,
-  grantCapForWith,
   grantCapsIssue,
   lockedRuleIssue,
   match,
@@ -234,7 +234,16 @@ export const evaluateCloudflare = (
   request: { readonly agentId: string; readonly actions: ReadonlyArray<CloudflareCallAction> },
 ): CloudflareDecision => evaluateWith(cloudflarePolicyRules, policy, request)
 
-export const cloudflareGrantCapFor = (policy: Pick<CloudflarePolicy, "grantCaps">, action: CloudflareActionName) => grantCapForWith(meta, policy, action)
+/**
+ * The grant cap in force for an action (and optional width): explicit
+ * `widthCaps` stay strictly honored (including `none-wins`), and policy
+ * overrides can tighten any width further.
+ */
+export const cloudflareGrantCapFor = (
+  policy: Pick<CloudflarePolicy, "grantCaps">,
+  action: CloudflareActionName,
+  width?: string,
+) => composableGrantCapForWith(meta, policy, action, width)
 
 /** The policy before the first signed version: each unlocked action's default mode, on any scope. */
 export const cloudflareDefaultPolicy: CloudflarePolicy = {

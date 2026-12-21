@@ -670,7 +670,7 @@ An estimate, for sizing; nothing here is built.
 The same three options, built after GitHub (§12 Q11) for every other gate
 (`docs/design/gate-parity.md` G1 to G3): "This request only"; "Requests like
 this, until 18:40" over the gate's grant widths and caps (AWS `exact` and
-`keyPrefix`, Google Cloud `exact`, Cloudflare `exact` and `anyOperation`);
+`keyPrefix`, Google Cloud `exact`, Cloudflare `exact`, `anyOperation`, and on `ai.invoke` model calls `modelFamily` and `anyModel`);
 "Requests like this, from now on" over its rule scope, narrowest reusable
 reach first: on AWS this resource or named target (`{account, region, when}`),
 then the whole account; on Cloudflare this resource or zone (`{account, zone}`,
