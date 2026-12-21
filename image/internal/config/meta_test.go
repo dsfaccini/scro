@@ -94,6 +94,87 @@ func TestExtractMetaExplicitMTUAndNoInterfaces(t *testing.T) {
 	}
 }
 
+func TestExtractMetaStringMTUAndRealisticMultiInterface(t *testing.T) {
+	// Realistic multi-interface v1.json where mtu is a JSON string alongside
+	// ipv4.additional, ipv4.gateway, ipv4.routes, and ipv6.
+	raw := []byte(`{
+		"instanceid": "00000000-0000-4000-8000-000000000001",
+		"hostname": "tenant-vm",
+		"region": {"regioncode": "us-east"},
+		"user-data": "{\"scro_tenant_settings\":1}\n",
+		"interfaces": [
+			{
+				"network-type": "public",
+				"mac": "56:00:01:02:03:04",
+				"mtu": "1500",
+				"ipv4": {
+					"address": "203.0.113.10",
+					"netmask": "255.255.254.0",
+					"gateway": "203.0.113.1",
+					"additional": [{"address": "203.0.113.11", "netmask": "255.255.255.255"}],
+					"routes": [{"network": "198.51.100.0", "netmask": "255.255.255.0", "gateway": "203.0.113.1"}]
+				},
+				"ipv6": {
+					"network": "2001:db8::",
+					"prefix": "64",
+					"additional": []
+				}
+			},
+			{
+				"network-type": "private",
+				"mac": "5a:00:04:ab:cd:ef",
+				"mtu": "1450",
+				"ipv4": {
+					"address": "10.98.0.25",
+					"netmask": "255.255.255.0",
+					"gateway": "",
+					"additional": [],
+					"routes": []
+				},
+				"ipv6": {}
+			},
+			{
+				"network-type": "private",
+				"mac": "5a:00:04:ab:cd:f0",
+				"mtu": null,
+				"ipv4": {
+					"address": "10.98.0.26",
+					"netmask": "255.255.255.0"
+				}
+			},
+			{
+				"network-type": "private",
+				"mac": "5a:00:04:ab:cd:f1",
+				"mtu": 1450,
+				"ipv4": {
+					"address": "10.98.0.27",
+					"netmask": "255.255.255.0"
+				}
+			}
+		]
+	}`)
+	got, err := ExtractMeta(raw)
+	if err != nil {
+		t.Fatalf("ExtractMeta failed: %v", err)
+	}
+	if len(got.PrivateInterfaces) != 3 {
+		t.Fatalf("expected 3 private interfaces, got %d", len(got.PrivateInterfaces))
+	}
+	for i, want := range []struct {
+		addr string
+		mtu  int
+	}{
+		{"10.98.0.25", 1450},
+		{"10.98.0.26", DefaultPrivateMTU},
+		{"10.98.0.27", 1450},
+	} {
+		p := got.PrivateInterfaces[i]
+		if p.Address != want.addr || p.MTU != want.mtu {
+			t.Errorf("PrivateInterfaces[%d] = %+v, want addr=%s mtu=%d", i, p, want.addr, want.mtu)
+		}
+	}
+}
+
 func TestExtractMetaRejectsInvalid(t *testing.T) {
 	cases := []struct {
 		name string
@@ -119,6 +200,18 @@ func TestExtractMetaRejectsInvalid(t *testing.T) {
 		{"mtu too small", []byte(`{"user-data":"{}","interfaces":[{"network-type":"private","mac":"02:00:00:00:00:01","ipv4":{"address":"10.0.0.2","netmask":"255.255.255.0"},"mtu":500}]}`)},
 		{"mtu too large", []byte(`{"user-data":"{}","interfaces":[{"network-type":"private","mac":"02:00:00:00:00:01","ipv4":{"address":"10.0.0.2","netmask":"255.255.255.0"},"mtu":9001}]}`)},
 		{"mtu zero", []byte(`{"user-data":"{}","interfaces":[{"network-type":"private","mac":"02:00:00:00:00:01","ipv4":{"address":"10.0.0.2","netmask":"255.255.255.0"},"mtu":0}]}`)},
+		{"mtu empty string", []byte(`{"user-data":"{}","interfaces":[{"network-type":"private","mac":"02:00:00:00:00:01","ipv4":{"address":"10.0.0.2","netmask":"255.255.255.0"},"mtu":""}]}`)},
+		{"mtu leading space string", []byte(`{"user-data":"{}","interfaces":[{"network-type":"private","mac":"02:00:00:00:00:01","ipv4":{"address":"10.0.0.2","netmask":"255.255.255.0"},"mtu":" 1450"}]}`)},
+		{"mtu decimal string", []byte(`{"user-data":"{}","interfaces":[{"network-type":"private","mac":"02:00:00:00:00:01","ipv4":{"address":"10.0.0.2","netmask":"255.255.255.0"},"mtu":"1450.5"}]}`)},
+		{"mtu negative string", []byte(`{"user-data":"{}","interfaces":[{"network-type":"private","mac":"02:00:00:00:00:01","ipv4":{"address":"10.0.0.2","netmask":"255.255.255.0"},"mtu":"-1"}]}`)},
+		{"mtu suffix string", []byte(`{"user-data":"{}","interfaces":[{"network-type":"private","mac":"02:00:00:00:00:01","ipv4":{"address":"10.0.0.2","netmask":"255.255.255.0"},"mtu":"1450px"}]}`)},
+		{"mtu too large string", []byte(`{"user-data":"{}","interfaces":[{"network-type":"private","mac":"02:00:00:00:00:01","ipv4":{"address":"10.0.0.2","netmask":"255.255.255.0"},"mtu":"99999"}]}`)},
+		{"mtu too small string", []byte(`{"user-data":"{}","interfaces":[{"network-type":"private","mac":"02:00:00:00:00:01","ipv4":{"address":"10.0.0.2","netmask":"255.255.255.0"},"mtu":"100"}]}`)},
+		{"mtu float number", []byte(`{"user-data":"{}","interfaces":[{"network-type":"private","mac":"02:00:00:00:00:01","ipv4":{"address":"10.0.0.2","netmask":"255.255.255.0"},"mtu":1450.5}]}`)},
+		{"mtu scientific notation", []byte(`{"user-data":"{}","interfaces":[{"network-type":"private","mac":"02:00:00:00:00:01","ipv4":{"address":"10.0.0.2","netmask":"255.255.255.0"},"mtu":1.45e3}]}`)},
+		{"mtu bool", []byte(`{"user-data":"{}","interfaces":[{"network-type":"private","mac":"02:00:00:00:00:01","ipv4":{"address":"10.0.0.2","netmask":"255.255.255.0"},"mtu":true}]}`)},
+		{"mtu array", []byte(`{"user-data":"{}","interfaces":[{"network-type":"private","mac":"02:00:00:00:00:01","ipv4":{"address":"10.0.0.2","netmask":"255.255.255.0"},"mtu":[]}]}`)},
+		{"mtu object", []byte(`{"user-data":"{}","interfaces":[{"network-type":"private","mac":"02:00:00:00:00:01","ipv4":{"address":"10.0.0.2","netmask":"255.255.255.0"},"mtu":{}}]}`)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

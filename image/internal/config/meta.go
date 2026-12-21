@@ -10,6 +10,7 @@ import (
 	"math/bits"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -25,7 +26,43 @@ const (
 	MaxMTU = 9000
 )
 
-var macRe = regexp.MustCompile(`^[0-9a-f]{2}(:[0-9a-f]{2}){5}$`)
+var (
+	macRe       = regexp.MustCompile(`^[0-9a-f]{2}(:[0-9a-f]{2}){5}$`)
+	mtuStringRe = regexp.MustCompile(`^[0-9]{1,5}$`)
+)
+
+// FlexMTU unmarshals an interface MTU encoded as either a strict JSON integer
+// or an ASCII decimal digit string (for example 1450 or "1450").
+type FlexMTU int
+
+// UnmarshalJSON implements json.Unmarshaler strictly without floats, signs,
+// whitespace, scientific notation, overflow, or non-digit characters.
+func (m *FlexMTU) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return errors.New("empty mtu value")
+	}
+	var raw string
+	if trimmed[0] == '"' {
+		if err := json.Unmarshal(trimmed, &raw); err != nil {
+			return fmt.Errorf("invalid mtu string: %w", err)
+		}
+		if !mtuStringRe.MatchString(raw) {
+			return fmt.Errorf("invalid mtu string %q: must be 1 to 5 ASCII digits", raw)
+		}
+	} else {
+		raw = string(trimmed)
+		if !mtuStringRe.MatchString(raw) {
+			return fmt.Errorf("invalid mtu %s: must be an integer or decimal digit string", raw)
+		}
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return fmt.Errorf("invalid mtu %q: %w", raw, err)
+	}
+	*m = FlexMTU(n)
+	return nil
+}
 
 // CloudIPv4 models the IPv4 address block of a metadata interface entry.
 type CloudIPv4 struct {
@@ -39,7 +76,7 @@ type CloudInterface struct {
 	Unconfigured bool       `json:"unconfigured"`
 	MAC          string     `json:"mac"`
 	IPv4         *CloudIPv4 `json:"ipv4"`
-	MTU          *int       `json:"mtu"`
+	MTU          *FlexMTU   `json:"mtu"`
 }
 
 // CloudMeta models the subset of cloud metadata v1.json consumed at boot.
@@ -147,10 +184,11 @@ func ExtractMeta(raw []byte) (ExtractedMeta, error) {
 		}
 		mtu := DefaultPrivateMTU
 		if iface.MTU != nil {
-			if *iface.MTU < MinMTU || *iface.MTU > MaxMTU {
-				return ExtractedMeta{}, fmt.Errorf("interfaces[%d]: mtu %d out of range [%d..%d]", i, *iface.MTU, MinMTU, MaxMTU)
+			val := int(*iface.MTU)
+			if val < MinMTU || val > MaxMTU {
+				return ExtractedMeta{}, fmt.Errorf("interfaces[%d]: mtu %d out of range [%d..%d]", i, val, MinMTU, MaxMTU)
 			}
-			mtu = *iface.MTU
+			mtu = val
 		}
 		privs = append(privs, PrivateInterface{
 			MAC:     mac,
