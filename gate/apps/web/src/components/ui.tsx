@@ -278,12 +278,14 @@ export const nextHint = (state: HintState, event: HintEvent): HintState => {
 export function Hint({
   label,
   icon = "info",
+  trigger,
   className,
   buttonClass,
   children,
 }: {
   readonly label: string
   readonly icon?: IconName
+  readonly trigger?: ReactNode
   readonly className?: string
   readonly buttonClass?: string
   readonly children: ReactNode
@@ -339,7 +341,7 @@ export function Hint({
     >
       <button
         type="button"
-        className={cx("hint-button", buttonClass)}
+        className={cx("hint-button", trigger !== undefined && "hint-button-labeled", buttonClass)}
         aria-label={label}
         aria-expanded={state !== "closed"}
         aria-controls={id}
@@ -347,6 +349,7 @@ export function Hint({
         onClick={() => send("tap")}
       >
         <Icon name={icon} />
+        {trigger}
       </button>
       <span id={id} className="hint-body" hidden={state === "closed"}>
         {children}

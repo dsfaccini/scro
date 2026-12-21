@@ -14,12 +14,26 @@ declare const TextDecoder: new (label: "utf-8", options: { readonly fatal: true 
 
 export const unshownKey = "request:unshown"
 /**
+ * Fields that are shown in the approval's facts up to a per-gate character
+ * bound and truncated past it; approving sends the full value unseen past
+ * that cut. Its `label` carries the exact bound applied by the gate.
+ */
+export const truncatedKey = "request:truncated"
+/**
  * The fact that stands in for the list when the vault page cannot name every
- * unshown member; its value says why. The gate denies such a request
- * (`unshownProblem`), so no approval holds it.
+ * unshown or truncated member; its value says why. The gate denies such a
+ * request (`unshownProblem`), so no approval holds it.
  */
 const unshownOverflowKey = "request:unshown-overflow"
 const label = "Not shown here"
+
+const formatCount = (n: number): string => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
+
+/** Label for a `request:truncated` fact carrying the exact per-gate bound applied. */
+export const truncatedLabel = (maxChars: number): string => `Truncated (first ${formatCount(maxChars)} chars shown)`
+
+const formatMemberNames = (names: ReadonlyArray<string>): string =>
+  names.map((name) => (/^(?:\d+\. )?[\w.[\]-]+$/u.test(name) ? name : quoteSuppliedText(name))).join(", ")
 /**
  * The most unshown members an approval names. On a 390 px phone the vault
  * page fits about 43 characters on a line of a long code row, so 16 names of
@@ -81,6 +95,13 @@ export const unshownArguments = (args: JsonObject, shown: (path: string, name: s
       : shown(name, name, value) ? [] : [name],
   ).sort()
 
+const overflowProblem = (names: ReadonlyArray<string>, totalLabel: string): string | undefined =>
+  names.length > unshownLimit
+    ? `it sends ${names.length} ${totalLabel}, more than the ${unshownLimit} the page names`
+    : names.some((name) => [...name].length > unshownNameLength)
+      ? `it sends a field the approval does not show whose name is longer than ${unshownNameLength} characters`
+      : undefined
+
 /**
  * The fact naming what `unshown` holds: every member, in code style, since
  * the agent chose the names; or the whole body. None when it holds nothing.
@@ -90,31 +111,75 @@ export const unshownArguments = (args: JsonObject, shown: (path: string, name: s
 export const unshownFact = (unshown: Unshown): ReadonlyArray<IntentFact> => {
   if (unshown === wholeBody) return [{ key: unshownKey, label, value: wholeBody, code: false }]
   if (unshown.length === 0) return []
-  const problem =
-    unshown.length > unshownLimit
-      ? `it sends ${unshown.length} fields the approval does not show, more than the ${unshownLimit} the page names`
-      : unshown.some((name) => [...name].length > unshownNameLength)
-        ? `it sends a field the approval does not show whose name is longer than ${unshownNameLength} characters`
-        : undefined
+  const problem = overflowProblem(unshown, "fields the approval does not show")
   return problem === undefined
-    ? [{ key: unshownKey, label, value: unshown.map((name) => /^(?:\d+\. )?[\w.[\]-]+$/u.test(name) ? name : quoteSuppliedText(name)).join(", "), code: true }]
+    ? [{ key: unshownKey, label, value: formatMemberNames(unshown), code: true }]
     : [{ key: unshownOverflowKey, label, value: problem, code: false }]
 }
 
-/** Why the vault page cannot show an approval of `facts`: it cannot name every unshown member. None when it can. */
+/**
+ * The fact naming fields that are rendered up to `maxChars` and truncated
+ * past it. Carries the exact per-gate bound in its `label`.
+ */
+export const truncatedFact = (truncated: ReadonlyArray<string>, maxChars: number): ReadonlyArray<IntentFact> => {
+  if (truncated.length === 0) return []
+  const problem = overflowProblem(truncated, "fields the approval does not show in full")
+  return problem === undefined
+    ? [{ key: truncatedKey, label: truncatedLabel(maxChars), value: formatMemberNames(truncated), code: true }]
+    : [{ key: unshownOverflowKey, label, value: problem, code: false }]
+}
+
+/**
+ * Combined facts for omitted (`unshown`) and partially shown (`truncated`)
+ * fields, enforcing the shared `unshownLimit` and `unshownNameLength` bounds
+ * across both lists together so vault screen bounds stay unchanged.
+ */
+export const truncatedAndUnshownFacts = (
+  unshown: Unshown,
+  truncated: ReadonlyArray<string>,
+  maxChars: number,
+): ReadonlyArray<IntentFact> => {
+  if (truncated.length === 0) return unshownFact(unshown)
+  const unshownNames = unshown === wholeBody ? [] : unshown
+  const combined = [...unshownNames, ...truncated]
+  const problem = overflowProblem(combined, "fields the approval does not show in full")
+  if (problem !== undefined) return [{ key: unshownOverflowKey, label, value: problem, code: false }]
+  return [...unshownFact(unshown), ...truncatedFact(truncated, maxChars)]
+}
+
+/** Why the vault page cannot show an approval of `facts`: it cannot name every unshown or truncated member. None when it can. */
 export const unshownProblem = (facts: ReadonlyArray<IntentFact>): string | undefined =>
   facts.find((f) => f.key === unshownOverflowKey)?.value
 
-/** The first section's item for the fact, if `facts` holds it. */
+/** The first section's item for the unshown fact, if `facts` holds it. */
 export const unshownItem = (facts: ReadonlyArray<IntentFact>): ReadonlyArray<ViewItem> => {
   const i = facts.findIndex((f) => f.key === unshownKey)
   const fact = facts[i]
   return fact === undefined ? [] : [{ label, ref: `/facts/${i}/value`, style: fact.code ? "code" : "plain" }]
 }
 
-/** The warning line for the fact, if `facts` holds it. The names stay in the fact's row, in code style. */
+/** The first section's item for the truncated fact, if `facts` holds it. */
+export const truncatedItem = (facts: ReadonlyArray<IntentFact>): ReadonlyArray<ViewItem> => {
+  const i = facts.findIndex((f) => f.key === truncatedKey)
+  const fact = facts[i]
+  return fact === undefined ? [] : [{ label: fact.label, ref: `/facts/${i}/value`, style: fact.code ? "code" : "plain" }]
+}
+
+/** The warning line for the unshown fact, if `facts` holds it. The names stay in the fact's row, in code style. */
 export const unshownContext = (facts: ReadonlyArray<IntentFact>): ReadonlyArray<ContextLine> => {
   const fact = facts.find((f) => f.key === unshownKey)
   if (fact === undefined) return []
   return [contextLine(label, fact.code ? "Approving sends these fields unseen." : `Approving sends ${fact.value} unseen.`, "warning")]
+}
+
+/** The warning line for the truncated fact, if `facts` holds it, carrying the bound from the fact's own label. */
+export const truncatedContext = (facts: ReadonlyArray<IntentFact>): ReadonlyArray<ContextLine> => {
+  const fact = facts.find((f) => f.key === truncatedKey)
+  if (fact === undefined) return []
+  const shown = /\(first ([\d,]+) chars shown\)$/.exec(fact.label)?.[1]
+  const text =
+    shown !== undefined
+      ? `Only the first ${shown} characters of these fields are shown below. Approving sends the rest unseen.`
+      : "Only the start of these fields is shown below. Approving sends the rest unseen."
+  return [contextLine(fact.label, text, "warning")]
 }

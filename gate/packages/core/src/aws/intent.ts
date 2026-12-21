@@ -46,7 +46,7 @@ import {
 } from "../intent-schema"
 import { Mode } from "../mode"
 import { boundText, loopholeText, renderBounds } from "../render-model"
-import { type Unshown, unshownFact, wholeBody } from "../unshown"
+import { type Unshown, truncatedAndUnshownFacts, wholeBody } from "../unshown"
 import { type AwsActionName, awsActions } from "./actions"
 import {
   type AwsClassification,
@@ -338,6 +338,7 @@ interface Carried {
   readonly facts: ReadonlyArray<IntentFact>
   readonly documents: ReadonlyArray<IntentDocument>
   readonly unshown: Unshown
+  readonly truncated: ReadonlyArray<string>
 }
 
 /**
@@ -348,12 +349,13 @@ interface Carried {
  */
 const carried = (read: AwsReadCall, classification: AwsClassification): Carried => {
   const model = modelOf(read.serviceModel)
-  if (model === undefined) return { facts: [], documents: [], unshown: wholeBody }
+  if (model === undefined) return { facts: [], documents: [], unshown: wholeBody, truncated: [] }
   const secret = secretMembers[read.serviceModel][read.operation.name]?.input ?? []
   const targetMembers = new Set(classification.actions.flatMap((a) => Object.values(a.targets).flatMap((t) => (t === undefined ? [] : [t.where]))))
   const facts: Array<IntentFact> = []
   const documents: Array<IntentDocument> = []
   const unshown: Array<string> = []
+  const truncated: Array<string> = []
   for (const [name, ref] of inputMemberRefs(model, read)) {
     const value = read.members[name]
     if (value === undefined || ref.idempotencyToken === true || targetMembers.has(name)) continue
@@ -367,7 +369,7 @@ const carried = (read: AwsReadCall, classification: AwsClassification): Carried 
         documents.push({ key: `document:${name}`, label: `${name}, as the request carries it`, document: parsed.success })
       } else {
         facts.push({ key: `document:${name}`, label: `${name}, as text`, value: boundText(value, maxMemberText), code: true })
-        if (value.length > maxMemberText) unshown.push(name)
+        if (value.length > maxMemberText) truncated.push(name)
       }
       continue
     }
@@ -375,9 +377,12 @@ const carried = (read: AwsReadCall, classification: AwsClassification): Carried 
     const text = typeof shown === "string" ? shown : shown === undefined ? undefined : Result.getOrUndefined(canonicalJson(shown))
     const bounded = text === undefined ? undefined : boundText(text, maxMemberText)
     if (bounded !== undefined) facts.push({ key: `member:${name}`, label: name, value: bounded, code: true })
-    if (text === undefined || text !== bounded || !showsMember(value, shown)) unshown.push(name)
+    if (text === undefined || !showsMember(value, shown)) unshown.push(name)
+    else if (text.length > maxMemberText) truncated.push(name)
   }
-  return { facts, documents, unshown: read.bodyTruncated ? wholeBody : unshown.sort() }
+  return read.bodyTruncated
+    ? { facts, documents, unshown: wholeBody, truncated: [] }
+    : { facts, documents, unshown: unshown.sort(), truncated: truncated.sort() }
 }
 
 // ---------------------------------------------------------------- gather and build
@@ -405,7 +410,7 @@ export const gatherAwsIntent = (call: AuthorizeRequest, decision: AwsDecision, p
     const classified = classifyAwsRead(read.success, { url: call.url, region: call.signing?.region ?? "" }, account === undefined ? {} : { credentialAccount: account })
     if (Result.isFailure(classified)) return unreviewable(`scro: could not classify the request again: ${classified.failure.message}`)
     const classification = classified.success
-    const { facts: members, documents, unshown } = carried(read.success, classification)
+    const { facts: members, documents, unshown, truncated } = carried(read.success, classification)
     const hidesBody = call.body_streamed === true || read.success.opaqueBody === true
     const omitted = hidesBody && unshown !== wholeBody ? (unshown.length === 0 ? wholeBody : ["Body", ...unshown]) : unshown
     const loopholes = triggeredLoopholes(
@@ -428,7 +433,7 @@ export const gatherAwsIntent = (call: AuthorizeRequest, decision: AwsDecision, p
         return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
       }),
       ...members,
-      ...unshownFact(omitted),
+      ...truncatedAndUnshownFacts(omitted, truncated, maxMemberText),
       ...classification.secretMembers.map(
         (s): IntentFact => ({ key: `secret:${s.where}`, label: `Secret member ${s.where}`, value: `${s.bytes} bytes, not shown`, code: false }),
       ),

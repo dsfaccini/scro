@@ -9,6 +9,7 @@ import { sha256, utf8 } from "../digest"
 import { decodeUtf8 } from "../github/classify/json"
 import { canonicalJson } from "../intent"
 import { decodeRenderModel } from "../render-model"
+import { truncatedAndUnshownFacts, truncatedContext, truncatedFact, truncatedKey, unshownKey, unshownLimit, unshownNameLength, unshownProblem } from "../unshown"
 import { classifyAwsCall } from "./classify"
 import { AwsGrantScope, checkedAwsGrant } from "./grant"
 import {
@@ -18,6 +19,7 @@ import {
   buildAwsIntent,
   gatherAwsIntent,
   loopholeFindings,
+  maxMemberText,
   parseAwsIntent,
 } from "./intent"
 import { awsActions } from "./actions"
@@ -273,6 +275,49 @@ describe("the AWS intent", () => {
       for (const action of Object.keys(loopholeFindings)) {
         assert.isDefined(Object.entries(awsActions).find(([name, meta]) => name === action && meta.loophole !== undefined), action)
       }
+    }),
+  )
+
+  it.effect("separates truncated rendered members into request:truncated instead of request:unshown", () =>
+    Effect.gen(function* () {
+      const longValue = "x".repeat(maxMemberText + 250)
+      const put = captured("secretsmanager PutSecretValue")
+      const { intent, text } = yield* intentFor(
+        withBody(put, JSON.stringify({ SecretId: "my/secret", SecretString: "hunter2", VersionStages: [longValue] })),
+      )
+      const truncated = intent.facts.find((f) => f.key === truncatedKey)
+      const unshown = intent.facts.find((f) => f.key === unshownKey)
+      assert.deepStrictEqual(truncated, {
+        key: truncatedKey,
+        label: "Truncated (first 4,096 chars shown)",
+        value: "VersionStages",
+        code: true,
+      })
+      assert.strictEqual(unshown?.value, "SecretString")
+      const rendered = intent.facts.find((f) => f.key === "member:VersionStages")
+      assert.isDefined(rendered)
+      assert.strictEqual(rendered?.value.length, maxMemberText)
+      assert.isTrue(rendered?.value.endsWith("…"))
+      const model = modelOf(intent, text)
+      assert.isTrue(Result.isSuccess(decodeRenderModel(model)))
+      assert.deepInclude(model.context, {
+        label: "Truncated (first 4,096 chars shown)",
+        text: "Only the first 4,096 characters of these fields are shown below. Approving sends the rest unseen.",
+        tone: "warning",
+      })
+      // Dynamic per-gate bound (no hardcoded literal):
+      const custom = truncatedFact(["system"], 2048)
+      assert.strictEqual(custom[0]?.label, "Truncated (first 2,048 chars shown)")
+      assert.strictEqual(
+        truncatedContext(custom)[0]?.text,
+        "Only the first 2,048 characters of these fields are shown below. Approving sends the rest unseen.",
+      )
+      // Combined unshown + truncated overflow guard (<= unshownLimit, <= unshownNameLength):
+      const tenUnshown = Array.from({ length: 10 }, (_, i) => `u${i}`)
+      const sevenTruncated = Array.from({ length: 7 }, (_, i) => `t${i}`)
+      assert.isDefined(unshownProblem(truncatedAndUnshownFacts(tenUnshown, sevenTruncated, maxMemberText)))
+      assert.isUndefined(unshownProblem(truncatedAndUnshownFacts(tenUnshown, sevenTruncated.slice(0, unshownLimit - 10), maxMemberText)))
+      assert.isDefined(unshownProblem(truncatedAndUnshownFacts([], ["a".repeat(unshownNameLength + 1)], maxMemberText)))
     }),
   )
 

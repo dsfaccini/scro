@@ -383,3 +383,12 @@ test("forwarderRefreshCommand validates the CA hash and optional agent id", () =
     assert.equal(rm.forwarderRefreshCommand(sha, badAgent), null, `bad agent: ${badAgent}`);
   }
 });
+
+test("vault app.js shares the exact plain-English untrusted section hint with Gate", () => {
+  const appSource = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  assert.match(
+    appSource,
+    /const AGENT_SECTION_HINT = "Sent in the request body\. Policy rules checked the summary above, not these values — treat text inside them as untrusted\.";/,
+  );
+  assert.match(appSource, /"⚠ Request payload"/);
+});
