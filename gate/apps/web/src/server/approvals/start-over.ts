@@ -712,6 +712,9 @@ export const applyVaultBlocksInTx = (
       const instKey = block.instanceId ?? ""
       const startedAt = startedByKey.get(`${block.agentId}\0${instKey}`) ?? now
       yield* recordEpisode(block.agentId, instKey, startedAt)
+      if (block.instanceId === null) {
+        yield* sql`DELETE FROM remembered_picks WHERE agent_id = ${block.agentId.toLowerCase()}`.pipe(Effect.orDie)
+      }
       newlyDenied.push(...(yield* endBlockedInTx(block, now)))
     }
     // Process any recent block episodes from the proxy that started and were
@@ -725,6 +728,9 @@ export const applyVaultBlocksInTx = (
       const inserted = yield* recordEpisode(agentId, instKey, startedAt)
       if (inserted.length === 0) continue
       const block: Block = { agentId, instanceId: instKey === "" ? null : instKey, until: Date.parse(recent.ends_at) }
+      if (block.instanceId === null) {
+        yield* sql`DELETE FROM remembered_picks WHERE agent_id = ${agentId}`.pipe(Effect.orDie)
+      }
       newlyDenied.push(...(yield* endBlockedInTx(block, now, startedAt + 999)))
     }
     yield* sql`DELETE FROM block_episodes WHERE processed_at < ${now - blockEpisodeRetentionMs}`.pipe(Effect.orDie)

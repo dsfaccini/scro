@@ -218,11 +218,18 @@ export interface WorkflowRunInfo {
    * path GitHub gives it instead, e.g. `github-code-scanning/codeql`.
    */
   readonly path: string
+  /** The workflow's display name on GitHub, e.g. `CI Review`. Absent when unavailable. */
+  readonly workflowName?: string
   /**
    * The branch or tag the run ran on, as its check suite names it: `tag`
    * when the ref is under `refs/tags/`. Absent when GitHub names none.
    */
   readonly ref?: { readonly name: string; readonly tag: boolean }
+  /**
+   * The open same-repo pull request whose head matches the run's check suite
+   * (`CheckSuite.matchingPullRequests`), when uniquely matched.
+   */
+  readonly pr?: number
 }
 
 /** GitHub's combined state of a commit's check runs and commit statuses; `none` when it has neither. */
@@ -504,7 +511,13 @@ export const inMemoryResolver = (data: InMemoryResolverData): Resolver["Service"
       `${repo}/${runId}`,
       run === undefined
         ? undefined
-        : { event: run.event, path: run.path, ...(run.ref === undefined ? {} : { ref: run.ref }) },
+        : {
+            event: run.event,
+            path: run.path,
+            ...(run.workflowName === undefined ? {} : { workflowName: run.workflowName }),
+            ...(run.ref === undefined ? {} : { ref: run.ref }),
+            ...(run.pr === undefined ? {} : { pr: run.pr }),
+          },
     )
   },
   workflowFile: (repo, workflowId) =>

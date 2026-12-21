@@ -147,7 +147,14 @@ const approval = (intent: Intent): ReadonlyArray<ViewSection> => {
 }
 
 /** Each width's tone: the wider, the warmer. A grant that lets sensitive paths through is red too. */
-const widthTones: Record<GrantWidth, Tone> = { exact: "info", anyCommit: "info", anyPr: "warning", wholeRepo: "danger" }
+const widthTones: Record<GrantWidth, Tone> = {
+  exact: "info",
+  anyCommit: "info",
+  anyPr: "warning",
+  anyWorkflow: "warning",
+  anyRef: "warning",
+  wholeRepo: "danger",
+}
 
 /** What an exclusion target of a grant scope reads as, beside its `false`. */
 const exclusionLabels: Record<ExclusionKey, string> = {
@@ -188,6 +195,8 @@ export const githubPresenter: GatePresenter<GithubGateTypes> = {
         { ref: "/repo", label: "Repository", style: "code" },
         { ref: "/wholeRepo", label: "Any target in the repo", style: "plain" },
         ...(scope.anyCommit === true ? [{ ref: "/anyCommit", label: "Any commit", style: "plain" } satisfies ViewItem] : []),
+        ...(scope.anyWorkflow === true ? [{ ref: "/anyWorkflow", label: "Any workflow", style: "plain" } satisfies ViewItem] : []),
+        ...(scope.anyRef === true ? [{ ref: "/anyRef", label: "Any branch", style: "plain" } satisfies ViewItem] : []),
         ...(targets.length === 0 ? [{ ref: "/targets", label: "Targets", style: "plain" } satisfies ViewItem] : targets),
         { ref: "/limit/minutes", label: "Minutes", style: "plain" },
         { ref: "/limit/uses", label: "Uses", style: "plain" },

@@ -166,7 +166,11 @@ const isPolicy = Schema.is(HetznerPolicy)
  * when creating or deleting a resolved server name without `*`. Never offered
  * for renames or failed lookups.
  */
-export const hetznerStopAskingDrafts = (policy: HetznerPolicy, intent: HetznerIntent): ReadonlyArray<HetznerStopAskingDraft> => {
+export const hetznerStopAskingDrafts = (
+  policy: HetznerPolicy,
+  intent: HetznerIntent,
+  machine?: "thisMachine" | "everyMachine",
+): ReadonlyArray<HetznerStopAskingDraft> => {
   const action = hetznerAskedAction(intent)
   if (action === undefined || (action.action !== "server.create" && action.action !== "server.delete")) return []
   const server = action.server
@@ -174,7 +178,7 @@ export const hetznerStopAskingDrafts = (policy: HetznerPolicy, intent: HetznerIn
   const candidates: ReadonlyArray<RuleDraftCandidate<HetznerRule, HetznerStopAskingReach>> = [
     { reach: "resource", rule: { action: action.action, server, mode: "allow" }, anyOf: [] },
   ]
-  return ruleDraftsWith(hetznerPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy })
+  return ruleDraftsWith(hetznerPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy, machine })
 }
 
 const storedDecision = (policy: HetznerPolicy, intent: HetznerIntent) =>

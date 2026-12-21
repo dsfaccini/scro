@@ -231,8 +231,17 @@ export const readThroughQueries = {
       databaseId
       event
       file { path }
-      workflow { resourcePath }
-      checkSuite { branch { name prefix } repository { nameWithOwner } }
+      workflow { name resourcePath }
+      checkSuite {
+        branch { name prefix }
+        repository { nameWithOwner }
+        matchingPullRequests(first: 10) {
+          nodes {
+            number
+            headRepository { nameWithOwner }
+          }
+        }
+      }
     }
   }
 }`,
@@ -270,7 +279,7 @@ export const readThroughHashes: { readonly [Q in ReadThroughQuery]: string } = {
   commitChecks: "e1637f85a0bd8f4fd97933c0afd4a7f048750241db409019a97c60ba940bdd58",
   compare: "824af1f0d2e5674179dab51c264cee7a2de535920ad03cf0539dfb602654295c",
   trees: "9afeae7f62bc5258e347415459e41dff440ff2189b2a0d0606a457f03e168675",
-  workflowRun: "d5091891cca74873195dd681a7091c6815dd64ffc2d2a837d2821cc30a2e8399",
+  workflowRun: "d8ddc667279345cca5cb52f686c2a9e953df6fa81977ff5653b11a408c885890",
   ownerRepos: "21f09e07b905b904c8e2b19e86002509a3feb2cff62e3296e79e6c9aad35a275",
   pullRequestInMergeQueue: "aba2c2da7b68130715767a2876ea575d9df224cb19ee5090aebd733b49cdf94c",
 }

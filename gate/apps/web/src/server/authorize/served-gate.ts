@@ -79,7 +79,7 @@ export interface ApprovalRecordOf<I, G> {
   /** What the person told the agent when they denied it; `null` when they gave no reason. */
   readonly denyReason: string | null
   /** The grant option the person picked on the approval page, which the vault page preselects; `null` for approve once. */
-  readonly chosen: { readonly width: string; readonly minutes: number; readonly audience?: GrantAudience | undefined } | null
+  readonly chosen: { readonly width: string; readonly minutes: number; readonly uses?: number | undefined; readonly audience?: GrantAudience | undefined } | null
   /** Why an approved approval ended before the agent sent its request (C226); `null` otherwise. */
   readonly endedBy: EndReason | null
 }
@@ -202,9 +202,25 @@ export interface ApprovalPages<T extends GateTypes, R> {
   readonly grantText: (scope: T["grantScope"]) => string
   /**
    * Whether `outer` covers every request `inner` covers, for the same agent
-   * (in-force-now §4.2): a new yes then ends the one it contains.
+   * (in-force-now §4.2).
    */
   readonly grantContains: (outer: T["grantScope"], inner: T["grantScope"]) => boolean
+  /**
+   * Whether `a` and `b` overlap on any request both would cover
+   * (`approval-scopes.md` §6.5, Q7). Defaults to `grantContains(a, b)`.
+   */
+  readonly grantOverlaps?: (a: T["grantScope"], b: T["grantScope"]) => boolean
+  /**
+   * Canonical kind string for remembering a signed grant (approval-scopes §5.1):
+   * `(agent, action, repo, width, kept targets excluding PR/commit)`.
+   * Returns `null` when the gate does not remember this grant.
+   */
+  readonly rememberedKind?: (scope: T["grantScope"]) => string | null
+  /**
+   * Whether a remembered grant scope (with its exclusions kept) would cover
+   * `intent`'s request (used to forget on deny, approval-scopes §5.3).
+   */
+  readonly rememberedCovers?: (policy: T["policy"], scope: T["grantScope"], intent: T["intent"], now: number) => boolean
   /** What a grant lets its agent do, after "may", for the Now page: `push to main of acme/web` (C226). */
   readonly grantReach: (scope: T["grantScope"]) => string
   /** What the intent's request does, after "may", for the Now page; `null` when the gate has no words for it. */
@@ -242,11 +258,11 @@ export interface ApprovalPages<T extends GateTypes, R> {
   /** The approval page's three options (approval-options §6.1); `null` for approve once only. */
   readonly options: (policy: T["policy"], intent: T["intent"]) => ApprovalOptions | null
   /** The policy option 3 drafts at `reach`; `undefined` when it offers none there now. */
-  readonly stopAsking: (policy: T["policy"], intent: T["intent"], reach: StopAskingReach["reach"]) => T["policy"] | undefined
+  readonly stopAsking: (policy: T["policy"], intent: T["intent"], reach: StopAskingReach["reach"], machine?: "thisMachine" | "everyMachine") => T["policy"] | undefined
 }
 
 /** Kind of high-impact change flagged by `PolicyComparer.agentIssue`. */
-export type HighImpactKind = "allow" | "gate-label" | "merge-label" | "chatops" | "credential-map"
+export type HighImpactKind = "allow" | "gate-label" | "merge-label" | "chatops" | "credential-map" | "grant-cap"
 
 /**
  * A high-impact change in `next` over `inForce` (requires a single-edit

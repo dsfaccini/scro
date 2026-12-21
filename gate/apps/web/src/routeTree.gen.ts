@@ -62,6 +62,8 @@ import { Route as ApiPushKeyRouteImport } from './routes/api/push/key'
 import { Route as ApiPushMutedRouteImport } from './routes/api/push/muted'
 import { Route as ApiPushSubscribeRouteImport } from './routes/api/push/subscribe'
 import { Route as ApiPushUnsubscribeRouteImport } from './routes/api/push/unsubscribe'
+import { Route as ApiRememberedPicksIndexRouteImport } from './routes/api/remembered-picks/index'
+import { Route as ApiRememberedPicksForgetRouteImport } from './routes/api/remembered-picks/forget'
 import { Route as ApiSigninFinishRouteImport } from './routes/api/signin/finish'
 import { Route as ApiSigninStartRouteImport } from './routes/api/signin/start'
 import { Route as ApiWaitingIndexRouteImport } from './routes/api/waiting/index'
@@ -350,6 +352,17 @@ const ApiPushUnsubscribeRoute = ApiPushUnsubscribeRouteImport.update({
   path: '/api/push/unsubscribe',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiRememberedPicksIndexRoute = ApiRememberedPicksIndexRouteImport.update({
+  id: '/api/remembered-picks/',
+  path: '/api/remembered-picks/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiRememberedPicksForgetRoute =
+  ApiRememberedPicksForgetRouteImport.update({
+    id: '/api/remembered-picks/forget',
+    path: '/api/remembered-picks/forget',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiSigninFinishRoute = ApiSigninFinishRouteImport.update({
   id: '/api/signin/finish',
   path: '/api/signin/finish',
@@ -516,6 +529,7 @@ export interface FileRoutesByFullPath {
   '/api/push/muted': typeof ApiPushMutedRoute
   '/api/push/subscribe': typeof ApiPushSubscribeRoute
   '/api/push/unsubscribe': typeof ApiPushUnsubscribeRoute
+  '/api/remembered-picks/forget': typeof ApiRememberedPicksForgetRoute
   '/api/signin/finish': typeof ApiSigninFinishRoute
   '/api/signin/start': typeof ApiSigninStartRoute
   '/api/waiting/seen': typeof ApiWaitingSeenRoute
@@ -528,6 +542,7 @@ export interface FileRoutesByFullPath {
   '/api/passkeys/': typeof ApiPasskeysIndexRoute
   '/api/policy/': typeof ApiPolicyIndexRoute
   '/api/proposals/': typeof ApiProposalsIndexRoute
+  '/api/remembered-picks/': typeof ApiRememberedPicksIndexRoute
   '/api/waiting/': typeof ApiWaitingIndexRoute
   '/api/push/apns/muted': typeof ApiPushApnsMutedRoute
   '/api/push/apns/unregister': typeof ApiPushApnsUnregisterRoute
@@ -593,6 +608,7 @@ export interface FileRoutesByTo {
   '/api/push/muted': typeof ApiPushMutedRoute
   '/api/push/subscribe': typeof ApiPushSubscribeRoute
   '/api/push/unsubscribe': typeof ApiPushUnsubscribeRoute
+  '/api/remembered-picks/forget': typeof ApiRememberedPicksForgetRoute
   '/api/signin/finish': typeof ApiSigninFinishRoute
   '/api/signin/start': typeof ApiSigninStartRoute
   '/api/waiting/seen': typeof ApiWaitingSeenRoute
@@ -605,6 +621,7 @@ export interface FileRoutesByTo {
   '/api/passkeys': typeof ApiPasskeysIndexRoute
   '/api/policy': typeof ApiPolicyIndexRoute
   '/api/proposals': typeof ApiProposalsIndexRoute
+  '/api/remembered-picks': typeof ApiRememberedPicksIndexRoute
   '/api/waiting': typeof ApiWaitingIndexRoute
   '/api/push/apns/muted': typeof ApiPushApnsMutedRoute
   '/api/push/apns/unregister': typeof ApiPushApnsUnregisterRoute
@@ -671,6 +688,7 @@ export interface FileRoutesById {
   '/api/push/muted': typeof ApiPushMutedRoute
   '/api/push/subscribe': typeof ApiPushSubscribeRoute
   '/api/push/unsubscribe': typeof ApiPushUnsubscribeRoute
+  '/api/remembered-picks/forget': typeof ApiRememberedPicksForgetRoute
   '/api/signin/finish': typeof ApiSigninFinishRoute
   '/api/signin/start': typeof ApiSigninStartRoute
   '/api/waiting/seen': typeof ApiWaitingSeenRoute
@@ -683,6 +701,7 @@ export interface FileRoutesById {
   '/api/passkeys/': typeof ApiPasskeysIndexRoute
   '/api/policy/': typeof ApiPolicyIndexRoute
   '/api/proposals/': typeof ApiProposalsIndexRoute
+  '/api/remembered-picks/': typeof ApiRememberedPicksIndexRoute
   '/api/waiting/': typeof ApiWaitingIndexRoute
   '/api/push/apns/muted': typeof ApiPushApnsMutedRoute
   '/api/push/apns/unregister': typeof ApiPushApnsUnregisterRoute
@@ -750,6 +769,7 @@ export interface FileRouteTypes {
     | '/api/push/muted'
     | '/api/push/subscribe'
     | '/api/push/unsubscribe'
+    | '/api/remembered-picks/forget'
     | '/api/signin/finish'
     | '/api/signin/start'
     | '/api/waiting/seen'
@@ -762,6 +782,7 @@ export interface FileRouteTypes {
     | '/api/passkeys/'
     | '/api/policy/'
     | '/api/proposals/'
+    | '/api/remembered-picks/'
     | '/api/waiting/'
     | '/api/push/apns/muted'
     | '/api/push/apns/unregister'
@@ -827,6 +848,7 @@ export interface FileRouteTypes {
     | '/api/push/muted'
     | '/api/push/subscribe'
     | '/api/push/unsubscribe'
+    | '/api/remembered-picks/forget'
     | '/api/signin/finish'
     | '/api/signin/start'
     | '/api/waiting/seen'
@@ -839,6 +861,7 @@ export interface FileRouteTypes {
     | '/api/passkeys'
     | '/api/policy'
     | '/api/proposals'
+    | '/api/remembered-picks'
     | '/api/waiting'
     | '/api/push/apns/muted'
     | '/api/push/apns/unregister'
@@ -904,6 +927,7 @@ export interface FileRouteTypes {
     | '/api/push/muted'
     | '/api/push/subscribe'
     | '/api/push/unsubscribe'
+    | '/api/remembered-picks/forget'
     | '/api/signin/finish'
     | '/api/signin/start'
     | '/api/waiting/seen'
@@ -916,6 +940,7 @@ export interface FileRouteTypes {
     | '/api/passkeys/'
     | '/api/policy/'
     | '/api/proposals/'
+    | '/api/remembered-picks/'
     | '/api/waiting/'
     | '/api/push/apns/muted'
     | '/api/push/apns/unregister'
@@ -982,6 +1007,7 @@ export interface RootRouteChildren {
   ApiPushMutedRoute: typeof ApiPushMutedRoute
   ApiPushSubscribeRoute: typeof ApiPushSubscribeRoute
   ApiPushUnsubscribeRoute: typeof ApiPushUnsubscribeRoute
+  ApiRememberedPicksForgetRoute: typeof ApiRememberedPicksForgetRoute
   ApiSigninFinishRoute: typeof ApiSigninFinishRoute
   ApiSigninStartRoute: typeof ApiSigninStartRoute
   ApiWaitingSeenRoute: typeof ApiWaitingSeenRoute
@@ -994,6 +1020,7 @@ export interface RootRouteChildren {
   ApiPasskeysIndexRoute: typeof ApiPasskeysIndexRoute
   ApiPolicyIndexRoute: typeof ApiPolicyIndexRoute
   ApiProposalsIndexRoute: typeof ApiProposalsIndexRoute
+  ApiRememberedPicksIndexRoute: typeof ApiRememberedPicksIndexRoute
   ApiWaitingIndexRoute: typeof ApiWaitingIndexRoute
   ApiPushApnsMutedRoute: typeof ApiPushApnsMutedRoute
   ApiPushApnsUnregisterRoute: typeof ApiPushApnsUnregisterRoute
@@ -1384,6 +1411,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPushUnsubscribeRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/remembered-picks/': {
+      id: '/api/remembered-picks/'
+      path: '/api/remembered-picks'
+      fullPath: '/api/remembered-picks/'
+      preLoaderRoute: typeof ApiRememberedPicksIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/remembered-picks/forget': {
+      id: '/api/remembered-picks/forget'
+      path: '/api/remembered-picks/forget'
+      fullPath: '/api/remembered-picks/forget'
+      preLoaderRoute: typeof ApiRememberedPicksForgetRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/signin/finish': {
       id: '/api/signin/finish'
       path: '/api/signin/finish'
@@ -1590,6 +1631,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiPushMutedRoute: ApiPushMutedRoute,
   ApiPushSubscribeRoute: ApiPushSubscribeRoute,
   ApiPushUnsubscribeRoute: ApiPushUnsubscribeRoute,
+  ApiRememberedPicksForgetRoute: ApiRememberedPicksForgetRoute,
   ApiSigninFinishRoute: ApiSigninFinishRoute,
   ApiSigninStartRoute: ApiSigninStartRoute,
   ApiWaitingSeenRoute: ApiWaitingSeenRoute,
@@ -1602,6 +1644,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiPasskeysIndexRoute: ApiPasskeysIndexRoute,
   ApiPolicyIndexRoute: ApiPolicyIndexRoute,
   ApiProposalsIndexRoute: ApiProposalsIndexRoute,
+  ApiRememberedPicksIndexRoute: ApiRememberedPicksIndexRoute,
   ApiWaitingIndexRoute: ApiWaitingIndexRoute,
   ApiPushApnsMutedRoute: ApiPushApnsMutedRoute,
   ApiPushApnsUnregisterRoute: ApiPushApnsUnregisterRoute,

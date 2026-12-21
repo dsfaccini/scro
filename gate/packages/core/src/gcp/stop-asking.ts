@@ -14,7 +14,14 @@
  */
 import { Schema } from "effect"
 import { revealInvisible } from "../intent-schema"
-import { letsThroughWith, policyEndsWith, type RuleDraft, type RuleDraftCandidate, ruleDraftsWith } from "../stop-asking"
+import {
+  letsThroughWith,
+  policyEndsWith,
+  type RuleDraft,
+  type RuleDraftCandidate,
+  ruleDraftsWith,
+  type StopAskingMachineReach,
+} from "../stop-asking"
 import { gcpConditionKeys } from "./actions"
 import type { GcpAction } from "./classify"
 import { coveringGcpGrants, type GcpGrant } from "./grant"
@@ -30,7 +37,11 @@ export type GcpStopAskingDraft = RuleDraft<GcpPolicy, GcpRule, GcpStopAskingReac
 const isPolicy = Schema.is(GcpPolicy)
 
 /** The "from now on" drafts for the intent's one asked action, the resource first, then the project. */
-export const gcpStopAskingDrafts = (policy: GcpPolicy, intent: GcpIntent): ReadonlyArray<GcpStopAskingDraft> => {
+export const gcpStopAskingDrafts = (
+  policy: GcpPolicy,
+  intent: GcpIntent,
+  machine?: StopAskingMachineReach,
+): ReadonlyArray<GcpStopAskingDraft> => {
   const action = gcpAskedAction(intent)
   if (action === undefined) return []
   const facts = ruleFacts(action)
@@ -65,7 +76,7 @@ export const gcpStopAskingDrafts = (policy: GcpPolicy, intent: GcpIntent): Reado
         ]),
     ...(project === undefined ? [] : [{ reach: "project" as const, rule: { action: pattern, project, mode: "allow" as const }, anyOf: [] }]),
   ]
-  return ruleDraftsWith(gcpPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy })
+  return ruleDraftsWith(gcpPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy, machine })
 }
 
 /** What a draft's rule lets every agent do, after "may": `do object.read on any object in bucket logs`. */

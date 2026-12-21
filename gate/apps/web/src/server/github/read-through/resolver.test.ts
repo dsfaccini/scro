@@ -366,7 +366,14 @@ describe("brokerResolver over the proxy process's read-through fetch", () => {
         ...fields,
       })
       const answers: Record<string, object> = {
-        "https://github.com/octo/repo/actions/runs/123": run(123, {}),
+        "https://github.com/octo/repo/actions/runs/123": run(123, {
+          workflow: { name: "Deploy", resourcePath: "/Octo/Repo/actions/workflows/deploy.yml" },
+          checkSuite: {
+            branch: { name: "main", prefix: "refs/heads/" },
+            repository: { nameWithOwner: "Octo/Repo" },
+            matchingPullRequests: { nodes: [{ number: 42, headRepository: { nameWithOwner: "Octo/Repo" } }] },
+          },
+        }),
         "https://github.com/octo/repo/actions/runs/124": run(124, { checkSuite: { branch: null, repository: { nameWithOwner: "octo/repo" } } }),
         "https://github.com/octo/repo/actions/runs/125": run(125, { checkSuite: { branch: null, repository: { nameWithOwner: "octo/moved" } } }),
         "https://github.com/octo/repo/actions/runs/126": run(1, {}),
@@ -380,6 +387,13 @@ describe("brokerResolver over the proxy process's read-through fetch", () => {
           checkSuite: { branch: null, repository: { nameWithOwner: "octo/repo" } },
         }),
         "https://github.com/octo/repo/actions/runs/132": run(132, { file: null, workflow: { resourcePath: "/octo/other/actions/workflows/x" } }),
+        "https://github.com/octo/repo/actions/runs/133": run(133, {
+          checkSuite: {
+            branch: { name: "fork-branch", prefix: "refs/heads/" },
+            repository: { nameWithOwner: "octo/repo" },
+            matchingPullRequests: { nodes: [{ number: 99, headRepository: { nameWithOwner: "someone/repo" } }] },
+          },
+        }),
         "https://github.com/octo/repo/actions/runs/128": { __typename: "CheckRun" },
       }
       const { broker, resolver } = yield* overBroker(
@@ -388,7 +402,15 @@ describe("brokerResolver over the proxy process's read-through fetch", () => {
       assert.deepStrictEqual(yield* resolver.workflowRun("octo/repo", 123), {
         event: "push",
         path: ".github/workflows/deploy.yml",
+        workflowName: "Deploy",
         ref: { name: "main", tag: false },
+        pr: 42,
+      })
+      // Fork PRs are excluded from `pr` (only same-repo open PRs qualify).
+      assert.deepStrictEqual(yield* resolver.workflowRun("octo/repo", 133), {
+        event: "push",
+        path: ".github/workflows/deploy.yml",
+        ref: { name: "fork-branch", tag: false },
       })
       // A tag's run: its check suite names the tag's ref (checked against GitHub on pydantic/pydantic-ai's v2.76.0 run).
       assert.deepStrictEqual(yield* resolver.workflowRun("octo/repo", 130), {

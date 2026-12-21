@@ -9693,7 +9693,10 @@ function chosenGrant(c) {
   if (!offer || !offer.chosen) return null;
   const choice = c.v.choices.find((x) => x.width === offer.chosen.width);
   const audience = offer.chosen.audience || (offer.group ? "group" : undefined);
-  return choice && offer.chosen.minutes <= offer.cap.minutes ? { choice, minutes: offer.chosen.minutes, audience } : null;
+  const prefillUses = c.handoff && Number.isSafeInteger(c.handoff.uses) && c.handoff.uses >= 1
+    ? Math.min(c.handoff.uses, offer.cap.uses)
+    : offer.cap.uses;
+  return choice && offer.chosen.minutes <= offer.cap.minutes ? { choice, minutes: offer.chosen.minutes, uses: prefillUses, audience } : null;
 }
 
 // grantControl shows the chosen grant: on the first screen one sentence of
@@ -9730,10 +9733,10 @@ function grantControl(c, chosen) {
       : agent;
     fill(reach, [h("span", { class: "grant-scope" }, "Approves this request once and creates this grant."),
       h("strong", null, rm.reveal(chosen.choice.label)),
-      h("span", { class: "grant-scope" }, `${who} · ${fmtMinutes(minutes)} · up to ${count(offer.cap.uses, "use")} · ends ${clock(end)}`)]);
+      h("span", { class: "grant-scope" }, `${who} · ${fmtMinutes(minutes)} · up to ${count(chosen.uses, "use")} · ends ${clock(end)}`)]);
     const button = $("ceremony-approve");
     if (button) button.textContent = `Allow until ${clock(end)} with passkey`;
-    pickGrant(c, chosen.choice, minutes, offer.cap.uses, rows, targets, chosen.audience);
+    pickGrant(c, chosen.choice, minutes, chosen.uses, rows, targets, chosen.audience);
   };
   limit.addEventListener("change", () => {
     sendHandoff("choose");

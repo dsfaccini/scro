@@ -63,7 +63,7 @@ const cases: ReadonlyArray<{ readonly what: string; readonly action: ActionName;
   { what: "a push to a contributor fork's branch", action: "git.push", targets: push("ada/hello", "fix-typo"), widths: ["exact", "wholeRepo"] },
   { what: "a merge", action: "pr.merge", targets: merge, widths: ["anyPr", "anyPrAndSensitive"] },
   { what: "an auto-merge", action: "pr.auto_merge", targets: merge, widths: ["anyCommit", "anyCommitAndSensitive", "anyPr", "anyPrAndSensitive"] },
-  { what: "a rerun of a branch run", action: "workflow.rerun", targets: rerun, widths: ["exact", "wholeRepo"] },
+  { what: "a rerun of a branch run", action: "workflow.rerun", targets: rerun, widths: ["exact", "anyRef", "wholeRepo"] },
 ]
 
 describe("the vault page's grant passes checkedGrant", () => {

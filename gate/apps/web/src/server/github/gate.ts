@@ -30,6 +30,8 @@ import {
   type GateTypes,
   type Grant,
   grantContains,
+  grantCovers,
+  grantOverlaps,
   GrantScope,
   gatherIntentFacts,
   githubHosts,
@@ -87,6 +89,7 @@ import {
   policyDenyMessage,
   unclassifiedMessage,
 } from "./answers"
+import { githubRememberedKind } from "../approvals/remembered-picks"
 import { approvalOptions, notCoveredBy, requestReach, stopAskingFor } from "./approval-options"
 import { type FrozenBranches, freeze, freezesFor, frozenDenial } from "./frozen-branches"
 import { approvalContext, checkedGrant, grantOffer, noGrant } from "./grant-offer"
@@ -279,11 +282,20 @@ export const githubGate: ServedGate<GithubGateTypes, GithubGateServices> = {
       }),
     grantText: grantScopeText,
     grantContains,
+    grantOverlaps,
+    rememberedKind: githubRememberedKind,
+    rememberedCovers: (policy, scope, intent, now) => {
+      const asked = intent.actions.filter((a) => a.mode === "ask")
+      if (asked.length !== 1 || asked[0] === undefined) return false
+      const { mode: _mode, ...rest } = asked[0]
+      const action: ClassifiedAction = { ...rest, unresolved: [] }
+      return grantCovers(policy, { id: "remembered", scope, createdAt: now, used: 0 }, { agentId: intent.agentId, action, now })
+    },
     grantReach,
     requestReach,
     options: approvalOptions,
     notCoveredBy,
-    stopAsking: (policy, intent, reach) => stopAskingFor(policy, intent).find((d) => d.reach === reach)?.policy,
+    stopAsking: (policy, intent, reach, machine) => stopAskingFor(policy, intent, machine).find((d) => d.reach === reach)?.policy,
     letsThrough: (policy, intent, grants, now) => {
       const decision = storedDecision(policy, intent)
       const instanceId = "instanceId" in intent ? intent.instanceId : undefined

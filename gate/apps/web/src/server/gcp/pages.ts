@@ -6,6 +6,7 @@
  */
 import { approvalSchemas, type GrantError } from "@scro/core"
 import {
+  gcpActions,
   applyGcpEdits,
   checkedGcpGrant,
   gcpAgentProposalIssue,
@@ -74,6 +75,7 @@ const gcpOptions = (policy: GcpPolicy, intent: GcpIntent) => {
   return gateApprovalOptions({
     agentId: intent.agentId,
     offer: gcpGrantOffer(policy, intent),
+    capReason: gcpActions[action.action].capReason,
     width: (width) => (width !== "exact" || scope === undefined ? undefined : { chip: "This target", reach: `do ${gcpGrantText(scope)}` }),
     preselected: undefined,
     drafts: gcpStopAskingDrafts(policy, intent).map((draft) => ({
@@ -123,7 +125,7 @@ export const gcpApprovalPages: ApprovalPages<GcpGateTypes, GateServices> = {
   // A Google Cloud grant keeps nothing out but what its width leaves: no exclusion names why it does not cover.
   notCoveredBy: () => null,
   options: gcpOptions,
-  stopAsking: (policy, intent, reach) => gcpStopAskingDrafts(policy, intent).find((d) => d.reach === reach)?.policy,
+  stopAsking: (policy, intent, reach, machine) => gcpStopAskingDrafts(policy, intent, machine).find((d) => d.reach === reach)?.policy,
 }
 
 export const gcpPolicyPages: PolicyPages<GcpGateTypes> = {

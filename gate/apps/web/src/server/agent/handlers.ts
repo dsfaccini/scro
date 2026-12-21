@@ -135,6 +135,7 @@ const githubActions =
         highImpact: isHighImpact(name),
         grantCap: grantCapFor(policy, name),
         builtInGrantCap: actions[name].grantCap,
+        ...(actions[name].capReason === undefined ? {} : { capReason: actions[name].capReason }),
         conditions: actions[name].conditions,
         modes: actionModes(policy, name),
       })),
@@ -168,6 +169,7 @@ export const listActions = (call: AgentCall) =>
               highImpact: g.policyPages.agentGuide.highImpact(name),
               grantCap: grantCapForWith(meta, policy, name),
               builtInGrantCap: m.grantCap,
+              ...(m.capReason === undefined ? {} : { capReason: m.capReason }),
               conditions: m.conditions,
             }
           }),

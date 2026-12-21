@@ -20,7 +20,7 @@ export interface Contained<T extends GateTypes> {
   readonly once: ReadonlyArray<ApprovalRecordOf<T["intent"], T["grantScope"]>>
 }
 
-/** The yeses `grant` contains, but the approval it comes from and itself. */
+/** The yeses `grant` overlaps (or contains, on gates without `grantOverlaps`), excluding the approval it comes from and itself. */
 export const containedYeses = <T extends GateTypes, R>(
   gate: ServedGate<T, R>,
   input: {
@@ -32,8 +32,9 @@ export const containedYeses = <T extends GateTypes, R>(
 ) =>
   Effect.gen(function* () {
     const { grant, now } = input
+    const overlaps = gate.pages.grantOverlaps ?? gate.pages.grantContains
     const grants = (yield* (yield* gate.grants).live(now)).filter(
-      (live) => live.grant.id !== grant.id && gate.pages.grantContains(grant.scope, live.grant.scope),
+      (live) => live.grant.id !== grant.id && overlaps(grant.scope, live.grant.scope),
     )
     const once = (yield* (yield* gate.approvals).listApproved(now)).filter(
       (record) =>
