@@ -10335,13 +10335,20 @@ async function bundleTemplateChecks(c) {
 
 function bundleTargetSummary(scope) {
   if (!scope || typeof scope !== "object") return "";
+  const formatVal = (val) => {
+    if (typeof val === "object" && val !== null) {
+      const primary = val.name ?? val.arn ?? val.id ?? JSON.stringify(val);
+      return val.region ? `${primary} (${val.region})` : String(primary);
+    }
+    return String(val);
+  };
   const parts = [];
   if (scope.repo) parts.push(`repo: ${scope.repo}`);
   if (scope.width) parts.push(scope.width);
   if (scope.targets && typeof scope.targets === "object") {
     for (const [k, val] of Object.entries(scope.targets)) {
       if (val === undefined || val === null || val === "") continue;
-      parts.push(`${k}: ${val}`);
+      parts.push(`${k}: ${formatVal(val)}`);
     }
   }
   if (scope.credential) parts.push(`credential: ${scope.credential}`);
