@@ -118,7 +118,7 @@ test("V22: ask rules are preserved across drafts, live summary, Edit-secret repl
   const diffCred = /function credentialDiff\(stored, action\) \{[\s\S]*?\n\}/.exec(app);
   assert.ok(diffCred && /askRemoved/.test(diffCred[0]) && /Ask rules removed/.test(diffCred[0]), "credentialDiff must detect removed ask rules");
 
-  const credInfo = /const credentialInfo = \(c\) => openInfo\([\s\S]*?\);/.exec(app);
+  const credInfo = /function credentialInfo\(c\) \{[\s\S]*?\n\}/.exec(app);
   assert.ok(credInfo && /c\.ask/.test(credInfo[0]) && /"Ask"/.test(credInfo[0]), "credentialInfo must render ask count and Ask section");
 });
 
