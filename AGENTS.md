@@ -198,6 +198,12 @@ scro.
 
 ## Testing
 
+- Choose the lowest test layer that exercises the boundary your change touches, rather than running every layer on every edit:
+  1. Fast unit, lint and typecheck (`bun run check` in `gate/`, `make check` in `proxy/`): run first whenever pure logic, classifiers, evaluators or single-package handlers cover the change.
+  2. Targeted single-process browser checks (`bun run browser` in `gate/`, `make browser` in `proxy/`): run after layout, accessibility, CSP or single-origin UI changes.
+  3. Autonomous rehearsal (`bun run rehearse <scenario>` in `gate/`): run during iteration whenever a change crosses process, origin, browser, relay, cache-header or real-CLI boundaries, or when reproducing a multi-component bug against local test upstreams is faster than mocking.
+  4. Cross-process Vitest seam suite (`bun run e2e` in `gate/`, `make e2e` in `proxy/`): run for full pre-merge seam regression coverage.
+- Before you run or extend autonomous rehearsal, read `gate/agent_docs/rehearse.md`.
 - For each new surface, consider TLA+ before choosing tests. Use a model
   when a property depends on the order of events, such as concurrent
   requests or recovery after a restart. See `verification/README.md`.

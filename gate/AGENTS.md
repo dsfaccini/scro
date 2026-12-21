@@ -26,8 +26,12 @@ there and sign it off before either side changes.
   every commit. A commit with a failing `check` does not merge.
 - `bun run browser` — the phone layout test and axe on every page in headless
   Chromium (`agent_docs/browser.md`). Run it after a change to a page.
-- `bun run e2e` — the real `gh` and `git` through a local proxy process to a
-  fake GitHub. Not part of `check`. `agent_docs/e2e.md` says how to run it.
+- `bun run e2e` — Vitest cross-process suites with a software authenticator and
+  real provider CLIs. Not part of `check`. `agent_docs/e2e.md` says how to run it.
+- `bun run rehearse <scenario>` — Vitest-free autonomous rehearsal driving real
+  Chromium with a CDP virtual passkey across the UI origin and vault origin,
+  strict test upstreams and real CLIs (`--reuse-build` for fast iteration). Read
+  `agent_docs/rehearse.md` before you run or add a scenario.
 
 ## Security invariants
 

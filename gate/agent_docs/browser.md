@@ -1,5 +1,11 @@
 # Headless browser
 
+This file covers single-process UI origin layout, axe and CSP checks with a
+stubbed vault page and fetch listener. For Vitest cross-process suites with a
+software authenticator, read `agent_docs/e2e.md`. For fast Vitest-free
+autonomous rehearsal with headless Chromium, a CDP virtual passkey and both
+origins, read `agent_docs/rehearse.md`.
+
 Drive the web app in headless Chromium to check pages, the CSP and the
 hand-offs to the vault page. Never install system packages; the steps below need no root.
 
