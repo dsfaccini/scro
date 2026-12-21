@@ -187,7 +187,7 @@ describe("local confinement end-to-end", () => {
       'const envVisible = fs.existsSync(envPath)',
       'const ghOut = cp.execFileSync("gh", ["pr", "view", prNum, "-R", repo, "--json", "number"], { encoding: "utf8" })',
       'const nestedOut = cp.execFileSync("bun", [cliBin, "run", "--", "gh", "pr", "view", prNum, "-R", repo, "--json", "number"], { encoding: "utf8" })',
-      'const escapeRes = cp.spawnSync("bun", [cliBin, "run", "--confinement=none", "--", "/bin/true"], { encoding: "utf8" })',
+      'const escapeRes = cp.spawnSync("bun", [cliBin, "run", "--confinement=none", "--", "/usr/bin/true"], { encoding: "utf8" })',
       'fs.writeFileSync(outJson, JSON.stringify({ envVisible, ghOut, nestedOut, escapeStatus: escapeRes.status, escapeErr: escapeRes.stderr }))',
     ].join("\n")
 

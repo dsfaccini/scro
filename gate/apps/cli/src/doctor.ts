@@ -14,16 +14,19 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { Effect, Option, Schema } from "effect"
 import { parse as parseYaml } from "yaml"
 import { readConfinementConfig } from "./confinement/config"
-import { runConfinementPreflight } from "./confinement/preflight"
+import { resolveBwrapBinary } from "./confinement/preflight"
+import { SEATBELT_BINARY } from "./confinement/seatbelt"
+import { parseForwarderProxyUrl } from "./forwarder/session-client"
+import { defaultForwarderPaths, readForwarderStatus } from "./forwarder/store"
 import type { ServiceCheck } from "./gateway/setup"
 import { AgentMachine, type Candidate, type Discovery, displayPath, lineRanges } from "./intake/source"
 import { awsSource } from "./intake/sources/aws"
 import { dotenvSource } from "./intake/sources/dotenv"
 import { ghHostsLogoutFixForEnv, ghLogoutForEnv, ghSource } from "./intake/sources/gh"
 import { isPlaceholder } from "./intake/wire"
-import { gitCredentialLines, proxyUrlOf, storedAgentIdShape } from "./keys/env-file"
+import { gitCredentialLines, proxyUrlOf, readEnvFile, storedAgentIdShape } from "./keys/env-file"
 import { googleSecrets, googleType, jsonObject } from "./keys/google-root"
-import { sessionLabelShape } from "./run"
+import { envFileOf, sessionLabelShape } from "./run"
 import { adcPath, gcloudConfigDir } from "./setup/gcloud-config"
 import { cfLogoutWithheldFix, wranglerLogoutWithheldFix } from "./shims/cloudflare"
 import { gcloudRevokeWithheldFix } from "./shims/gcloud"
@@ -3419,13 +3422,53 @@ const confinementNotes = (machine: { readonly home: string; readonly env: Readon
     try {
       const cfg = await readConfinementConfig(machine.home)
       if (cfg.mode !== "sandbox") return []
-      const preflight = await runConfinementPreflight({ home: machine.home, env: machine.env })
-      if (preflight.ok) return []
+
+      const problems: Array<string> = []
+      const caPath = join(machine.home, ".config", "scro", "ca.pem")
+      const caStat = await stat(caPath).catch(() => undefined)
+      if (caStat === undefined || !caStat.isFile() || caStat.size === 0) {
+        problems.push("~/.config/scro/ca.pem is missing or empty")
+      }
+
+      const envPath = await Effect.runPromise(envFileOf(machine))
+      const envText = await Effect.runPromise(readEnvFile(envPath))
+      const fileProxy = envText === undefined ? undefined : proxyUrlOf(envText)
+      const endpoint = parseForwarderProxyUrl(fileProxy)
+      if (endpoint === undefined) {
+        problems.push(`${displayPath(envPath, machine.home)} does not use a forwarder URL (bearer tokens are not supported)`)
+      } else {
+        const statusPath = defaultForwarderPaths(process.platform).statusPath
+        const status = await Effect.runPromise(readForwarderStatus(statusPath))
+        if (status !== undefined) {
+          const hasKeyTier =
+            status.key_tiers !== undefined &&
+            Object.entries(status.key_tiers).some(
+              ([agent, tier]) => agent.toLowerCase() === endpoint.agentId && tier.length > 0,
+            )
+          if (!hasKeyTier) {
+            problems.push(`forwarder status.json records no key_tiers entry for machine ${endpoint.agentId}`)
+          }
+        }
+      }
+
+      if (process.platform === "darwin") {
+        const ok = await access(SEATBELT_BINARY, constants.X_OK)
+          .then(() => stat(SEATBELT_BINARY).then((s) => s.isFile(), () => false))
+          .catch(() => false)
+        if (!ok) problems.push(`${SEATBELT_BINARY} is missing or not executable`)
+      } else if (process.platform === "linux") {
+        const bwrap = await resolveBwrapBinary(machine.env["PATH"])
+        if (bwrap === undefined) problems.push("bubblewrap (bwrap) was not found on PATH")
+      } else {
+        problems.push(`platform ${process.platform} is not supported for local confinement`)
+      }
+
+      if (problems.length === 0) return []
       return [
         {
           source: "~/.config/scro/confinement.json",
-          what: `saved confinement mode is sandbox, but host preflight failed (${(preflight.reason ?? "unknown error").replace(/^scro:\s*/, "")})`,
-          fix: "Fix the preflight issue above or run scro forwarder confinement set none.",
+          what: `saved confinement mode is sandbox, but passive checks failed (${problems.join("; ")})`,
+          fix: "Run scro forwarder confinement check to verify the host, or scro forwarder confinement set none to disable sandbox mode.",
           note: true,
         },
       ]

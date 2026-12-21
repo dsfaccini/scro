@@ -190,9 +190,31 @@ export const writeJsonAtomically = (
   owner?: FileOwner,
 ): Effect.Effect<void, string> => writeTextAtomically(path, `${JSON.stringify(value, null, 2)}\n`, mode, owner)
 
+/** Validates optional `lease_pool_start`/`lease_pool_end` bounds and rejects partial one-sided configs. */
+export const validateLeasePoolBounds = (
+  start: number | undefined,
+  end: number | undefined,
+): { readonly ok: true; readonly pool?: LeasePool } | { readonly ok: false; readonly error: string } => {
+  if (start === undefined && end === undefined) return { ok: true }
+  if (start === undefined || end === undefined) {
+    return { ok: false, error: "lease_pool_start and lease_pool_end must both be set together" }
+  }
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1024 || end > 65535 || start > end) {
+    return { ok: false, error: `lease pool bounds must satisfy 1024 <= start <= end <= 65535 (got ${start}-${end})` }
+  }
+  if (end - start + 1 > maxLeasePoolSpan) {
+    return { ok: false, error: `lease pool range cannot exceed ${maxLeasePoolSpan} ports (got ${end - start + 1})` }
+  }
+  return { ok: true, pool: { start, end } }
+}
+
 export const readForwarderConfig = (storeDir: string): Effect.Effect<ForwarderConfig | undefined> =>
   Effect.tryPromise(() => readFile(forwarderConfigPath(storeDir), "utf8")).pipe(
-    Effect.map((raw) => Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(ForwarderConfigSchema))(raw))),
+    Effect.map((raw) => {
+      const cfg = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(ForwarderConfigSchema))(raw))
+      if (cfg === undefined) return undefined
+      return validateLeasePoolBounds(cfg.lease_pool_start, cfg.lease_pool_end).ok ? cfg : undefined
+    }),
     Effect.orElseSucceed(() => undefined),
   )
 

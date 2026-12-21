@@ -42,6 +42,7 @@ import {
   defaultLeasePoolEnd,
   defaultLeasePoolStart,
   loadAgentRecordsTolerant,
+  validateLeasePoolBounds,
 } from "./store"
 
 const maxHeadBytes = 16_384
@@ -439,6 +440,10 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
   const nowMs = options.now ?? (() => Date.now())
   const leasePoolStart = options.leasePool?.start ?? defaultLeasePoolStart
   const leasePoolEnd = options.leasePool?.end ?? defaultLeasePoolEnd
+  const poolCheck = validateLeasePoolBounds(leasePoolStart, leasePoolEnd)
+  if (!poolCheck.ok) {
+    throw new Error(`scro: invalid forwarder lease pool configuration: ${poolCheck.error}`)
+  }
   const leaseSweepIntervalMillis = options.leaseSweepIntervalMillis ?? 1_000
   const leasesByPort = new Map<number, LeaseEntry>()
   const leasesBySecretHash = new Map<string, LeaseEntry>()

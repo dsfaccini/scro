@@ -9,7 +9,7 @@ const execFileAsync = promisify(execFile)
 import { afterEach, describe, expect, it } from "vitest"
 import { runDoctor } from "../doctor"
 import { executeUserHomeOp } from "../forwarder/user-home"
-import { parseLeasePoolRange } from "../forwarder/store"
+import { parseLeasePoolRange, readForwarderConfig, validateLeasePoolBounds } from "../forwarder/store"
 import { AgentMachine } from "../intake/source"
 import { confinementConfigPath, readConfinementConfig, writeConfinementConfig } from "./config"
 
@@ -138,12 +138,49 @@ describe("confinement config store", () => {
     expect(envText).toContain("scrofw_abc")
   })
 
-  it("validates --lease-pool START-END ranges strictly", () => {
+  it("validates --lease-pool START-END ranges and rejects partial/out-of-bounds _config.json pools", async () => {
     expect(parseLeasePoolRange("49100-49199")).toEqual({ ok: true, start: 49_100, end: 49_199 })
     expect(parseLeasePoolRange("80-90").ok).toBe(false)
     expect(parseLeasePoolRange("50000-49999").ok).toBe(false)
     expect(parseLeasePoolRange("40000-40256").ok).toBe(false)
     expect(parseLeasePoolRange("bad").ok).toBe(false)
+    expect(validateLeasePoolBounds(49_100, undefined).ok).toBe(false)
+    expect(validateLeasePoolBounds(undefined, 49_199).ok).toBe(false)
+    expect(validateLeasePoolBounds(undefined, undefined)).toEqual({ ok: true })
+
+    const storeDir = await makeTempHome()
+    await writeFile(join(storeDir, "_config.json"), JSON.stringify({ port: 49_000, lease_pool_start: 49_100 }))
+    expect(await Effect.runPromise(readForwarderConfig(storeDir))).toBeUndefined()
+    await writeFile(join(storeDir, "_config.json"), JSON.stringify({ port: 49_000, lease_pool_start: 49_100, lease_pool_end: 49_400 }))
+    expect(await Effect.runPromise(readForwarderConfig(storeDir))).toBeUndefined()
+    await writeFile(join(storeDir, "_config.json"), JSON.stringify({ port: 49_000, lease_pool_start: 49_100, lease_pool_end: 49_120 }))
+    expect(await Effect.runPromise(readForwarderConfig(storeDir))).toEqual({
+      port: 49_000,
+      lease_pool_start: 49_100,
+      lease_pool_end: 49_120,
+    })
+  })
+
+  it("emits passive exit-0 doctor notes for sandbox mode on bearer env file or missing CA without network calls", async () => {
+    const home = await makeTempHome()
+    const scroDir = join(home, ".config", "scro")
+    await mkdir(scroDir, { recursive: true, mode: 0o700 })
+    await writeConfinementConfig(home, "sandbox")
+    await writeFile(
+      join(scroDir, "env"),
+      "export HTTPS_PROXY=https://box1:scro_tok1234567890_secretsecretsecret@proxy.example.invalid:8080\n",
+      { mode: 0o600 },
+    )
+
+    const layer = Layer.succeed(AgentMachine, { home, cwd: home, etc: "/etc", env: { HOME: home, PATH: "/usr/bin:/bin" } })
+    const findings = await Effect.runPromise(runDoctor.pipe(Effect.provide(layer)))
+    const confNotes = findings.filter((f) => f.source === "~/.config/scro/confinement.json")
+    expect(confNotes.length).toBe(1)
+    expect(confNotes[0]?.note).toBe(true)
+    expect(confNotes[0]?.what).toContain("ca.pem is missing or empty")
+    expect(confNotes[0]?.what).toContain("bearer tokens are not supported")
+    expect(confNotes[0]?.fix).toContain("scro forwarder confinement check")
+    expect(confNotes[0]?.fix).toContain("scro forwarder confinement set none")
   })
 
   it("emits exit-0 doctor note (never bypass finding) when confinement.json is malformed", async () => {

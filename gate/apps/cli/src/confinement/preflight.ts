@@ -96,14 +96,27 @@ export const resolveBwrapBinary = async (pathEnv: string = process.env["PATH"] ?
   return undefined
 }
 
-const tryBindLoopback = (host: string, port: number): Promise<boolean> =>
+const tryBindLoopback = (host: string, port: number, allowMissingFamily = false): Promise<boolean> =>
   new Promise((resolve) => {
     const srv = createServer()
-    srv.once("error", () => resolve(false))
+    srv.once("error", (error: unknown) => {
+      const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined
+      if (allowMissingFamily && (code === "EAFNOSUPPORT" || code === "EADDRNOTAVAIL")) {
+        resolve(true)
+        return
+      }
+      resolve(false)
+    })
     srv.listen(port, host, () => {
       srv.close(() => resolve(true))
     })
   })
+
+const tryBindDualStackLoopback = async (port: number): Promise<boolean> => {
+  const v4 = await tryBindLoopback("127.0.0.1", port, false)
+  if (!v4) return false
+  return tryBindLoopback("::1", port, true)
+}
 
 const checkCaReadable = async (home: string): Promise<string | undefined> => {
   const caPath = join(home, ".config", "scro", "ca.pem")
@@ -237,7 +250,7 @@ export const runConfinementPreflight = async (
         forwarderPort: endpoint.port,
       })
     }
-    const checkPort = deps.checkPortAvailable ?? ((p: number) => tryBindLoopback("127.0.0.1", p))
+    const checkPort = deps.checkPortAvailable ?? tryBindDualStackLoopback
     let hasCapacity = false
     for (let p = pool.start; p <= pool.end; p++) {
       if (p === endpoint.port) continue
@@ -293,7 +306,7 @@ export const runConfinementPreflight = async (
     "/proc",
     "--tmpfs",
     "/tmp",
-    "/bin/true",
+    "/usr/bin/true",
   ])
   if (probeRes.code !== 0) {
     return fail(diagnoseLinuxBwrapFailure(probeRes.stderr), {

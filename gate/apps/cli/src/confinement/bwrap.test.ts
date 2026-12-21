@@ -44,8 +44,8 @@ describe("bwrap mount builder", () => {
     const home = await makeTempDir("scro-bwrap-refuse-")
     const scroDir = join(home, ".config", "scro")
     await mkdir(scroDir, { recursive: true })
-    await expect(buildBwrapArgs({ home, cwd: "/", command: ["/bin/true"] })).rejects.toThrow(/working directory '\/'/)
-    await expect(buildBwrapArgs({ home, cwd: scroDir, command: ["/bin/true"] })).rejects.toThrow(/inside ~\/.config\/scro/)
+    await expect(buildBwrapArgs({ home, cwd: "/", command: ["/usr/bin/true"] })).rejects.toThrow(/working directory '\/'/)
+    await expect(buildBwrapArgs({ home, cwd: scroDir, command: ["/usr/bin/true"] })).rejects.toThrow(/inside ~\/.config\/scro/)
   })
 
   it("keeps temp HOME read-only when cwd === HOME and places scro mask + CA re-binds last", async () => {
@@ -60,7 +60,7 @@ describe("bwrap mount builder", () => {
 
     const realHome = await realpath(home)
     const realScroDir = await realpath(scroDir)
-    const args = await buildBwrapArgs({ home, cwd: home, command: ["/bin/true"] })
+    const args = await buildBwrapArgs({ home, cwd: home, command: ["/usr/bin/true"] })
 
     expect(idxOfPair(args, "--ro-bind", realHome)).toBeGreaterThan(-1)
     expect(idxOfPair(args, "--bind", realHome)).toBe(-1)
@@ -90,20 +90,25 @@ describe("bwrap mount builder", () => {
 
     const realWt = await realpath(wtRepo)
     const realCommonGit = await realpath(join(mainRepo, ".git"))
+    const realGitConfig = await realpath(join(mainRepo, ".git", "config"))
     const realHooks = await realpath(join(mainRepo, ".git", "hooks"))
     const realScroDir = await realpath(scroDir)
 
-    const args = await buildBwrapArgs({ home, cwd: wtRepo, command: ["/bin/true"] })
+    const args = await buildBwrapArgs({ home, cwd: wtRepo, command: ["/usr/bin/true"] })
     const bindWtIdx = idxOfPair(args, "--bind", realWt)
     const bindCommonIdx = idxOfPair(args, "--bind", realCommonGit)
+    const roConfigIdx = idxOfPair(args, "--ro-bind", realGitConfig)
     const roHooksIdx = idxOfPair(args, "--ro-bind", realHooks)
     const tmpfsScroIdx = args.findIndex((x, i) => x === "--tmpfs" && args[i + 1] === realScroDir)
 
     expect(bindWtIdx).toBeGreaterThan(-1)
     expect(bindCommonIdx).toBeGreaterThan(-1)
+    expect(roConfigIdx).toBeGreaterThan(bindWtIdx)
+    expect(roConfigIdx).toBeGreaterThan(bindCommonIdx)
     expect(roHooksIdx).toBeGreaterThan(bindWtIdx)
     expect(roHooksIdx).toBeGreaterThan(bindCommonIdx)
     expect(tmpfsScroIdx).toBeGreaterThan(roHooksIdx)
+    expect(tmpfsScroIdx).toBeGreaterThan(roConfigIdx)
   })
 })
 
@@ -137,7 +142,8 @@ describe("env-extract and child env scrubbing", () => {
 
     const child = buildConfinedChildEnv({
       parentEnv: {
-        PATH: "/usr/bin:/bin",
+        PATH: "/opt/scro_tools/bin:/usr/bin:/bin",
+        DB_NAME: "scro_dev",
         HOME: home,
         SSH_AUTH_SOCK: "/tmp/ssh.sock",
         GPG_AGENT_INFO: "/tmp/gpg.sock",
@@ -145,8 +151,9 @@ describe("env-extract and child env scrubbing", () => {
         HERDR_SOCKET: "/tmp/herdr.sock",
         SCRO_ENV_FILE_LOADED: "1",
         SCRO_SESSION_PROXY_OVERRIDE: "http://box1:scrofw_s_old@localhost:49000",
-        LEAKY_TOKEN: "scro_secret_token",
-        LEAKY_FW: "http://box1:scrofw_root@localhost:49000",
+        LEAKY_TOKEN: "scro_abc12345_secretvalue1234567890",
+        LEAKY_FW: "http://box1:scrofw_rootsecretvalue1234@localhost:49000",
+        MIXED_FW: "scrofw_s_sessionvalue1234 scrofw_rootsecretvalue1234",
         PROJECT_VAR: "keep-me",
       },
       extracted,
@@ -157,6 +164,8 @@ describe("env-extract and child env scrubbing", () => {
       isLinuxBwrap: true,
     })
 
+    expect(child["PATH"]).toBe("/opt/scro_tools/bin:/usr/bin:/bin")
+    expect(child["DB_NAME"]).toBe("scro_dev")
     expect(child["PROJECT_VAR"]).toBe("keep-me")
     expect(child["GITHUB_TOKEN"]).toBe("scro-github-1234")
     expect(child["HTTPS_PROXY"]).toBe("http://box1+worker-1:scrofw_s_session@localhost:49100")
@@ -175,6 +184,7 @@ describe("env-extract and child env scrubbing", () => {
     expect(child["SCRO_SESSION_PROXY_OVERRIDE"]).toBeUndefined()
     expect(child["LEAKY_TOKEN"]).toBeUndefined()
     expect(child["LEAKY_FW"]).toBeUndefined()
+    expect(child["MIXED_FW"]).toBeUndefined()
     expect(applyLabelToProxyUrl("http://box1+old:scrofw_s_x@localhost:49100", "new")).toBe(
       "http://box1+new:scrofw_s_x@localhost:49100",
     )
@@ -200,7 +210,7 @@ describe("nested confined session enforcement in run.ts", () => {
 
     // Even without SCRO_CONFINEMENT_ACTIVE, hidden env + readable ca.pem + session URL detects active sandbox.
     const disableRes = await Effect.runPromise(
-      runWithEnvFile(["/bin/true"], undefined, undefined, { confinement: "none" }).pipe(
+      runWithEnvFile(["/usr/bin/true"], undefined, undefined, { confinement: "none" }).pipe(
         Effect.provide(layer),
         Effect.provide(selfLayer),
       ),
@@ -218,7 +228,7 @@ describe("nested confined session enforcement in run.ts", () => {
       { ttlSeconds: 60 },
     ]) {
       const widenRes = await Effect.runPromise(
-        runWithEnvFile(["/bin/true"], undefined, undefined, opts).pipe(
+        runWithEnvFile(["/usr/bin/true"], undefined, undefined, opts).pipe(
           Effect.provide(layer),
           Effect.provide(selfLayer),
         ),
@@ -230,7 +240,7 @@ describe("nested confined session enforcement in run.ts", () => {
     }
 
     const switchAgentRes = await Effect.runPromise(
-      runWithEnvFile(["/bin/true"], "otherbox").pipe(
+      runWithEnvFile(["/usr/bin/true"], "otherbox").pipe(
         Effect.provide(layer),
         Effect.provide(selfLayer),
       ),
@@ -241,7 +251,7 @@ describe("nested confined session enforcement in run.ts", () => {
     })
 
     const passRes = await Effect.runPromise(
-      runWithEnvFile(["/bin/true"], undefined, "nested-label").pipe(
+      runWithEnvFile(["/usr/bin/true"], undefined, "nested-label").pipe(
         Effect.provide(layer),
         Effect.provide(selfLayer),
       ),

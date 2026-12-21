@@ -9,7 +9,9 @@ export interface GitLayout {
   readonly checkoutRoot: string
   readonly gitDir?: string
   readonly commonGitDir?: string
+  readonly defaultHooksDir?: string
   readonly hooksDir?: string
+  readonly configFiles: ReadonlyArray<string>
 }
 
 const isWithin = (child: string, parent: string): boolean =>
@@ -73,6 +75,12 @@ export const resolveGitLayout = async (realCwd: string, realHome: string): Promi
           const candidate = isAbsolute(relCommon) ? relCommon : resolve(gitDir, relCommon)
           commonGitDir = (await safeRealpath(candidate)) ?? candidate
         }
+        const defaultHooksDir = join(commonGitDir, "hooks")
+        const configSet = new Set<string>([join(commonGitDir, "config")])
+        if (gitDir !== commonGitDir) {
+          configSet.add(join(gitDir, "config"))
+        }
+        configSet.add(join(gitDir, "config.worktree"))
         const configText = await readFile(join(commonGitDir, "config"), "utf8").catch(() => undefined)
         const configuredHooks = configText === undefined ? undefined : parseHooksPathFromConfig(configText)
         let hooksDir: string | undefined
@@ -82,15 +90,17 @@ export const resolveGitLayout = async (realCwd: string, realHome: string): Promi
             : isAbsolute(configuredHooks)
               ? configuredHooks
               : resolve(cursor, configuredHooks)
-          hooksDir = (await safeRealpath(expanded)) ?? undefined
+          hooksDir = (await safeRealpath(expanded)) ?? expanded
         } else {
-          hooksDir = await safeRealpath(join(commonGitDir, "hooks"))
+          hooksDir = (await safeRealpath(defaultHooksDir)) ?? defaultHooksDir
         }
         return {
           checkoutRoot: cursor,
           gitDir,
           commonGitDir,
-          ...(hooksDir === undefined ? {} : { hooksDir }),
+          defaultHooksDir,
+          hooksDir,
+          configFiles: [...configSet],
         }
       }
     }
@@ -100,5 +110,5 @@ export const resolveGitLayout = async (realCwd: string, realHome: string): Promi
     if (parent === "/") break
     cursor = parent
   }
-  return { checkoutRoot: realCwd }
+  return { checkoutRoot: realCwd, configFiles: [] }
 }

@@ -418,7 +418,7 @@ describe("ConfinementLease.tla deterministic schedule replays", () => {
     const selfLayer = SelfCommand.layer
 
     const escape = await Effect.runPromise(
-      runWithEnvFile(["/bin/true"], undefined, undefined, { confinement: "none" }).pipe(
+      runWithEnvFile(["/usr/bin/true"], undefined, undefined, { confinement: "none" }).pipe(
         Effect.provide(layer),
         Effect.provide(selfLayer),
       ),
@@ -426,7 +426,7 @@ describe("ConfinementLease.tla deterministic schedule replays", () => {
     expect(escape._tag).toBe("Refused")
 
     const widen = await Effect.runPromise(
-      runWithEnvFile(["/bin/true"], undefined, undefined, { isolated: true }).pipe(
+      runWithEnvFile(["/usr/bin/true"], undefined, undefined, { isolated: true }).pipe(
         Effect.provide(layer),
         Effect.provide(selfLayer),
       ),
@@ -434,7 +434,7 @@ describe("ConfinementLease.tla deterministic schedule replays", () => {
     expect(widen._tag).toBe("Refused")
 
     const reuse = await Effect.runPromise(
-      runWithEnvFile(["/bin/true"]).pipe(Effect.provide(layer), Effect.provide(selfLayer)),
+      runWithEnvFile(["/usr/bin/true"]).pipe(Effect.provide(layer), Effect.provide(selfLayer)),
     )
     expect(reuse).toEqual({ _tag: "Exited", code: 0 })
   })

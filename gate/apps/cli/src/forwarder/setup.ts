@@ -17,8 +17,7 @@ import { connect as connectTls } from "node:tls"
 import { isDeepStrictEqual } from "node:util"
 import { Console, Context, Effect, Layer, Option, Redacted, Result, Schema } from "effect"
 import packageJson from "../../package.json" with { type: "json" }
-import { type ConfinementMode, readConfinementConfig } from "../confinement/config"
-import { runConfinementPreflight } from "../confinement/preflight"
+import { type ConfinementMode } from "../confinement/config"
 import type { Finding } from "../doctor"
 import { pickFreeLoopbackPort } from "../gateway/config"
 import { constantTimeEqual } from "../gateway/server"
@@ -1517,6 +1516,11 @@ export const setupForwarder = (input: {
         })
       }
 
+      if (explicitConfinement === "sandbox" && target.key_tier === undefined) {
+        return yield* new UsageError({
+          message: `refused: --confinement sandbox requires a key-bound machine token; re-enroll ${target.agent_id} with sudo scro setup forwarder --enroll --user ${input.user} --vault URL`,
+        })
+      }
       const caPath = displayPath(join(targetUser.home, ".config", "scro", "ca.pem"), targetUser.home)
       const certsPath = displayPath(join(targetUser.home, ".config", "scro", "certs"), targetUser.home)
       const stalePeers = rechecked.sameEndpointPeers.filter((r) => r.ca_pem !== caPem)
@@ -1726,6 +1730,11 @@ export const setupForwarder = (input: {
             ? `no forwarded machine names found for ${input.user}`
             : `${input.user} has several forwarded machine names (${owned.map((r) => r.agent_id).join(", ")}); pass --agent ID`
         return yield* new UsageError({ message: msg })
+      }
+      if (explicitConfinement === "sandbox" && target.key_tier === undefined) {
+        return yield* new UsageError({
+          message: `refused: --confinement sandbox requires a key-bound machine token; re-enroll ${target.agent_id} with sudo scro setup forwarder --enroll --user ${input.user} --vault URL`,
+        })
       }
       const inspectEnv = (expectedForwarderUrl?: string) => sys.runUserHome(targetUser, {
         op: "preflight-rotation-env",
@@ -1957,6 +1966,11 @@ export const setupForwarder = (input: {
 
     yield* lockForwarderSetup
     const existingRecord = yield* readOwnedRecord
+    if (explicitConfinement === "sandbox" && !enroll && existingRecord?.key_tier === undefined) {
+      return yield* new UsageError({
+        message: `refused: --confinement sandbox requires a key-bound machine token; re-enroll ${agent} with sudo scro setup forwarder --enroll --user ${input.user} --vault URL`,
+      })
+    }
 
     const clipboard = yield* Clipboard
     const held = yield* clipboard.read
@@ -2128,7 +2142,9 @@ export const setupForwarder = (input: {
 
     let savedConfinement: ConfinementMode | undefined = explicitConfinement
     const keysForConfinement = yield* KeyInput
+    const isKeyBound = enrolledKey !== undefined || existingRecord?.key_tier !== undefined
     if (
+      isKeyBound &&
       keysForConfinement.isTTY &&
       !input.newSecret &&
       refreshCa === undefined &&
@@ -2330,35 +2346,6 @@ export const checkForwarderService = Effect.gen(function* () {
       issue: `runs, but this account may not read its log ${logPath}, so scro doctor could not check whether its latest start failed`,
       fix: `Run sudo tail -n 5 ${logPath}: a last line that starts with scro: is a failed start. Do what it says, then run sudo scro setup forwarder --user ${user}.`,
     })
-  }
-  const confinementCfg = yield* Effect.result(
-    Effect.tryPromise({
-      try: () => readConfinementConfig(machine.home),
-      catch: (error) => (error instanceof Error ? error.message : String(error)),
-    }),
-  )
-  if (Result.isFailure(confinementCfg)) {
-    checks.push({
-      kind: "forwarder",
-      path: join(machine.home, ".config", "scro", "confinement.json"),
-      issue: confinementCfg.failure.replace(/^scro:\s*/, ""),
-      fix: "Run scro forwarder confinement set none to reset it.",
-    })
-  } else if (confinementCfg.success.mode === "sandbox") {
-    const preflight = yield* Effect.promise(() =>
-      runConfinementPreflight(
-        { home: machine.home, env: machine.env },
-        { forwarderStatusPath: sys.paths.statusPath },
-      ),
-    )
-    if (!preflight.ok) {
-      checks.push({
-        kind: "forwarder",
-        path: join(machine.home, ".config", "scro", "confinement.json"),
-        issue: `saved confinement mode is sandbox, but host preflight failed: ${(preflight.reason ?? "unknown error").replace(/^scro:\s*/, "")}`,
-        fix: "Fix the preflight issue above, or run scro forwarder confinement set none.",
-      })
-    }
   }
   return checks
 })

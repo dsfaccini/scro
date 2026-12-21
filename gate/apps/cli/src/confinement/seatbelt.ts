@@ -10,7 +10,7 @@
  * - write denials on high-value persistence targets and `<gitHooksDir>`.
  */
 import { lstat, readdir, readFile, realpath } from "node:fs/promises"
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { proxyUrlsOf } from "../keys/env-file"
 import { parseForwarderProxyUrl } from "../forwarder/session-client"
 import { resolveGitLayout } from "./git-layout"
@@ -148,11 +148,42 @@ export const buildSeatbeltProfile = async (input: SeatbeltProfileInput): Promise
   }
 
   const gitLayout = await resolveGitLayout(realCwd, realHome)
+  const deniedHookDirs = new Set<string>()
+  if (gitLayout.defaultHooksDir !== undefined) {
+    const commonReal = gitLayout.commonGitDir === undefined ? undefined : await realpath(gitLayout.commonGitDir).catch(() => undefined)
+    if (commonReal !== undefined) {
+      deniedHookDirs.add(join(commonReal, "hooks"))
+    }
+  }
   if (gitLayout.hooksDir !== undefined) {
     const hooksEntry = await canonicalIfExists(gitLayout.hooksDir)
     if (hooksEntry !== undefined) {
       lines.push(`(deny file-write* (${hooksEntry.isDir ? "subpath" : "literal"} "${escapeSbplString(hooksEntry.path)}"))`)
+      if (hooksEntry.isDir) deniedHookDirs.delete(hooksEntry.path)
+    } else {
+      const parentReal = await realpath(dirname(gitLayout.hooksDir)).catch(() => undefined)
+      if (parentReal !== undefined) {
+        deniedHookDirs.add(join(parentReal, basename(gitLayout.hooksDir)))
+      }
     }
+  }
+  for (const hooksPath of deniedHookDirs) {
+    lines.push(`(deny file-write* (subpath "${escapeSbplString(hooksPath)}"))`)
+  }
+  const deniedConfigFiles = new Set<string>()
+  for (const cfgFile of gitLayout.configFiles) {
+    const entry = await canonicalIfExists(cfgFile)
+    if (entry !== undefined) {
+      deniedConfigFiles.add(entry.path)
+    } else {
+      const parentReal = await realpath(dirname(cfgFile)).catch(() => undefined)
+      if (parentReal !== undefined) {
+        deniedConfigFiles.add(join(parentReal, basename(cfgFile)))
+      }
+    }
+  }
+  for (const cfgPath of deniedConfigFiles) {
+    lines.push(`(deny file-write* (literal "${escapeSbplString(cfgPath)}"))`)
   }
 
   return `${lines.join("\n")}\n`

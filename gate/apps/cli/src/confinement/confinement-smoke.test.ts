@@ -177,6 +177,7 @@ describe("native OS confinement smoke", () => {
 
       const parentPid = process.pid
       const hooksDir = await realpath(join(mainRepo, ".git", "hooks"))
+      const gitConfigPath = await realpath(join(mainRepo, ".git", "config"))
       const resultFile = join(wtRepo, "smoke-result.json")
 
       const probeScript = [
@@ -184,6 +185,7 @@ describe("native OS confinement smoke", () => {
         'const cp = require("node:child_process")',
         `const scroDir = ${JSON.stringify(scroDir)}`,
         `const hooksDir = ${JSON.stringify(hooksDir)}`,
+        `const gitConfigPath = ${JSON.stringify(gitConfigPath)}`,
         `const wtRepo = ${JSON.stringify(wtRepo)}`,
         `const parentPid = ${parentPid}`,
         "const out = {}",
@@ -195,6 +197,7 @@ describe("native OS confinement smoke", () => {
         'out.bundleReadable = fs.readFileSync(`${scroDir}/ca-bundle.pem`, "utf8").includes("BEGIN CERTIFICATE")',
         'out.caReadOnly = (() => { try { fs.appendFileSync(`${scroDir}/ca.pem`, "x"); return false } catch (e) { return e.code === "EROFS" || e.code === "EACCES" } })()',
         'out.hooksReadOnly = (() => { try { fs.writeFileSync(`${hooksDir}/pre-commit`, "#!/bin/sh\\n"); return false } catch (e) { return e.code === "EROFS" || e.code === "EACCES" } })()',
+        'out.gitConfigReadOnly = (() => { try { fs.appendFileSync(gitConfigPath, "\\n[core]\\n"); return false } catch (e) { return e.code === "EROFS" || e.code === "EACCES" } })()',
         'out.confinementActive = process.env.SCRO_CONFINEMENT_ACTIVE === "1"',
         'out.proxyIsSession = String(process.env.HTTPS_PROXY || "").includes("scrofw_s_")',
         'out.placeholder = process.env.GITHUB_TOKEN',
@@ -221,6 +224,7 @@ describe("native OS confinement smoke", () => {
       expect(report.bundleReadable).toBe(true)
       expect(report.caReadOnly).toBe(true)
       expect(report.hooksReadOnly).toBe(true)
+      expect(report.gitConfigReadOnly).toBe(true)
       expect(report.confinementActive).toBe(true)
       expect(report.proxyIsSession).toBe(true)
       expect(report.placeholder).toBe("scro-github-smoke")

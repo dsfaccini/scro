@@ -201,11 +201,11 @@ export const materializeCaBundle = async (
   return bundlePath
 }
 
-const holdsRootForwarderOrCapabilitySecret = (value: string): boolean => {
-  if (value.includes("scro_")) return true
-  if (value.includes("scrofw_") && !value.includes("scrofw_s_")) return true
-  return false
-}
+const capabilityTokenPattern = /scro_[A-Za-z0-9_-]{8,}_[A-Za-z0-9_-]{16,}|scro_[A-Za-z0-9_-]{24,}/
+const rootForwarderSecretPattern = /scrofw_(?!s_)[A-Za-z0-9_-]{16,}/
+
+const holdsRootForwarderOrCapabilitySecret = (value: string): boolean =>
+  capabilityTokenPattern.test(value) || rootForwarderSecretPattern.test(value)
 
 export interface ConfinedChildEnvInput {
   readonly parentEnv: Readonly<Record<string, string>>

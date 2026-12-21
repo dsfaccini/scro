@@ -87,9 +87,29 @@ describe("seatbelt SBPL generator", () => {
     expect(profile).toContain(`(deny file-read* file-write* (subpath "${realTokens}"))`)
     expect(profile).toContain(`(deny file-write* (literal "${realZshrc}"))`)
     expect(profile).toContain(`(deny file-write* (subpath "${realHooks}"))`)
+    const realGitConfig = await realpath(join(repo, ".git"))
+    expect(profile).toContain(`(deny file-write* (literal "${join(realGitConfig, "config")}"))`)
+    expect(profile).toContain(`(deny file-write* (literal "${join(realGitConfig, "config.worktree")}"))`)
 
     const args = buildSeatbeltArgs(profile, ["/usr/bin/true"])
     expect(args).toEqual(["-p", profile, "--", "/usr/bin/true"])
+  })
+
+  it("denies default hooks subpath and git config even when hooks directory does not exist yet", async () => {
+    const home = await makeTempDir("scro-sbpl-nohooks-")
+    const repo = join(home, "repo")
+    await mkdir(join(repo, ".git"), { recursive: true })
+    await writeFile(join(repo, ".git", "config"), "[core]\n")
+    await mkdir(join(home, ".config", "scro"), { recursive: true })
+
+    const profile = await buildSeatbeltProfile({
+      home,
+      cwd: repo,
+      lease: { port: 49_100, pool_start: 49_100, pool_end: 49_100, management_port: 49_050 },
+    })
+    const realGitDir = await realpath(join(repo, ".git"))
+    expect(profile).toContain(`(deny file-write* (subpath "${join(realGitDir, "hooks")}"))`)
+    expect(profile).toContain(`(deny file-write* (literal "${join(realGitDir, "config")}"))`)
   })
 
   it("escapes quotes in canonicalized repo hook paths", async () => {

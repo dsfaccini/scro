@@ -58,4 +58,4 @@ jobs:
         working-directory: gate
         run: |
           bun install --frozen-lockfile
-          bunx vitest run apps/cli/src/confinement/
+          bunx vitest run apps/cli/src/confinement/ apps/cli/src/forwarder/confinement-lease.test.ts

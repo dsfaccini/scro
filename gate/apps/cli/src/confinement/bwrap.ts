@@ -95,23 +95,31 @@ export const buildBwrapArgs = async (input: BwrapArgsInput): Promise<ReadonlyArr
     writableRoots.push(checkoutRoot)
   }
 
-  // External linked-worktree commonGitDir.
-  const commonGitDir = gitLayout.commonGitDir
-  if (
-    commonGitDir !== undefined &&
-    commonGitDir !== "/" &&
-    commonGitDir !== realHome &&
-    !writableRoots.some((root) => isWithin(commonGitDir, root)) &&
-    !isWithin(realScroDir, commonGitDir)
-  ) {
-    args.push("--bind", commonGitDir, commonGitDir)
-    writableRoots.push(commonGitDir)
+  // External linked-worktree commonGitDir and gitDir.
+  for (const extraGitDir of [gitLayout.commonGitDir, gitLayout.gitDir]) {
+    if (
+      extraGitDir !== undefined &&
+      extraGitDir !== "/" &&
+      extraGitDir !== realHome &&
+      !writableRoots.some((root) => isWithin(extraGitDir, root)) &&
+      !isWithin(realScroDir, extraGitDir)
+    ) {
+      args.push("--bind", extraGitDir, extraGitDir)
+      writableRoots.push(extraGitDir)
+    }
   }
 
   // Protective read-only overlays AFTER all writable binds.
   const roOverlays = new Set<string>()
-  if (gitLayout.hooksDir !== undefined) {
-    const hooksReal = await canonicalExisting(gitLayout.hooksDir)
+  for (const cfgFile of gitLayout.configFiles) {
+    const cfgReal = await canonicalExisting(cfgFile)
+    if (cfgReal !== undefined && cfgReal !== "/" && !isWithin(cfgReal, realScroDir)) {
+      roOverlays.add(cfgReal)
+    }
+  }
+  for (const hooksCandidate of [gitLayout.defaultHooksDir, gitLayout.hooksDir]) {
+    if (hooksCandidate === undefined) continue
+    const hooksReal = await canonicalExisting(hooksCandidate)
     if (hooksReal !== undefined && hooksReal !== "/" && !isWithin(realScroDir, hooksReal)) {
       roOverlays.add(hooksReal)
     }

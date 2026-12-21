@@ -434,6 +434,28 @@ export const runWithEnvFile = (
         childEnv["https_proxy"] = labeled
       }
       if (effectiveLabel !== undefined) childEnv["SCRO_SESSION_LABEL"] = effectiveLabel
+      const caBundlePath = join(machine.home, ".config", "scro", "ca-bundle.pem")
+      const caPemPath = join(machine.home, ".config", "scro", "ca.pem")
+      const [hasBundle, hasCa] = yield* Effect.promise(() =>
+        Promise.all([
+          stat(caBundlePath).then((s) => s.isFile(), () => false),
+          stat(caPemPath).then((s) => s.isFile(), () => false),
+        ]),
+      )
+      if (hasBundle) {
+        if (childEnv["SSL_CERT_FILE"] === undefined || childEnv["SSL_CERT_FILE"] === "") {
+          childEnv["SSL_CERT_FILE"] = caBundlePath
+        }
+        if (childEnv["REQUESTS_CA_BUNDLE"] === undefined || childEnv["REQUESTS_CA_BUNDLE"] === "") {
+          childEnv["REQUESTS_CA_BUNDLE"] = childEnv["SSL_CERT_FILE"] ?? caBundlePath
+        }
+      }
+      if (hasCa && (childEnv["NODE_EXTRA_CA_CERTS"] === undefined || childEnv["NODE_EXTRA_CA_CERTS"] === "")) {
+        childEnv["NODE_EXTRA_CA_CERTS"] = caPemPath
+      }
+      if ((hasBundle || hasCa) && (childEnv["NODE_USE_ENV_PROXY"] === undefined || childEnv["NODE_USE_ENV_PROXY"] === "")) {
+        childEnv["NODE_USE_ENV_PROXY"] = "1"
+      }
       const code = yield* spawnInherited(bin, rest, childEnv)
       return { _tag: "Exited", code } satisfies RunOutcome
     }
@@ -471,6 +493,16 @@ export const runWithEnvFile = (
     }
 
     if (effectiveConfinement === "sandbox") {
+      if (!inInheritedSession) {
+        const self = yield* SelfCommand
+        const refresh = yield* runLoaded(machine.home, path, [...self.argv, "setup", "env", "--from-run"], {
+          name: "scro run",
+          env: { ...machine.env, [envFileLoaded]: "1" },
+          quiet: true,
+          killAfterMillis: refreshKillMillis,
+        })
+        for (const line of refresh.stderr.split("\n").filter((l) => l !== "")) yield* Console.error(escapeTerminal(line))
+      }
       const envText = yield* readEnvFile(path)
       if (envText === undefined) {
         return { _tag: "Refused", reason: noEnvFile(path, machine.home, named) } satisfies RunOutcome
