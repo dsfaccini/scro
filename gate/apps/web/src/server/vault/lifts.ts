@@ -119,6 +119,7 @@ export const unfreezeFinish = vaultCall(Schema.Struct({ ceremony_id: Id128, asse
         const f = ended.value
         yield* (yield* Audit).record({
           kind: "branch.unfreeze",
+          gate: "github",
           agentId: f.agentId,
           signer,
           data: { repo: f.repo, branch: f.branch, prRepo, pr, reason: "lifted", change },

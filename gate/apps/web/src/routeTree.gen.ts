@@ -46,6 +46,8 @@ import { Route as ApiCloudflareAccountsRouteImport } from './routes/api/cloudfla
 import { Route as ApiCredentialsIndexRouteImport } from './routes/api/credentials/index'
 import { Route as ApiCredentialsCheckRouteImport } from './routes/api/credentials/check'
 import { Route as ApiGrantsRevokeRouteImport } from './routes/api/grants/revoke'
+import { Route as ApiHistoryEndedRouteImport } from './routes/api/history/ended'
+import { Route as ApiHistoryRequestsRouteImport } from './routes/api/history/requests'
 import { Route as ApiPasskeysIndexRouteImport } from './routes/api/passkeys/index'
 import { Route as ApiPolicyIndexRouteImport } from './routes/api/policy/index'
 import { Route as ApiPolicyDiscoverRouteImport } from './routes/api/policy/discover'
@@ -266,6 +268,16 @@ const ApiCredentialsCheckRoute = ApiCredentialsCheckRouteImport.update({
 const ApiGrantsRevokeRoute = ApiGrantsRevokeRouteImport.update({
   id: '/api/grants/revoke',
   path: '/api/grants/revoke',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiHistoryEndedRoute = ApiHistoryEndedRouteImport.update({
+  id: '/api/history/ended',
+  path: '/api/history/ended',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiHistoryRequestsRoute = ApiHistoryRequestsRouteImport.update({
+  id: '/api/history/requests',
+  path: '/api/history/requests',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiPasskeysIndexRoute = ApiPasskeysIndexRouteImport.update({
@@ -491,6 +503,8 @@ export interface FileRoutesByFullPath {
   '/api/cloudflare/accounts': typeof ApiCloudflareAccountsRoute
   '/api/credentials/check': typeof ApiCredentialsCheckRoute
   '/api/grants/revoke': typeof ApiGrantsRevokeRoute
+  '/api/history/ended': typeof ApiHistoryEndedRoute
+  '/api/history/requests': typeof ApiHistoryRequestsRoute
   '/api/policy/discover': typeof ApiPolicyDiscoverRoute
   '/api/policy/drafts': typeof ApiPolicyDraftsRoute
   '/api/policy/review': typeof ApiPolicyReviewRoute
@@ -566,6 +580,8 @@ export interface FileRoutesByTo {
   '/api/cloudflare/accounts': typeof ApiCloudflareAccountsRoute
   '/api/credentials/check': typeof ApiCredentialsCheckRoute
   '/api/grants/revoke': typeof ApiGrantsRevokeRoute
+  '/api/history/ended': typeof ApiHistoryEndedRoute
+  '/api/history/requests': typeof ApiHistoryRequestsRoute
   '/api/policy/discover': typeof ApiPolicyDiscoverRoute
   '/api/policy/drafts': typeof ApiPolicyDraftsRoute
   '/api/policy/review': typeof ApiPolicyReviewRoute
@@ -642,6 +658,8 @@ export interface FileRoutesById {
   '/api/cloudflare/accounts': typeof ApiCloudflareAccountsRoute
   '/api/credentials/check': typeof ApiCredentialsCheckRoute
   '/api/grants/revoke': typeof ApiGrantsRevokeRoute
+  '/api/history/ended': typeof ApiHistoryEndedRoute
+  '/api/history/requests': typeof ApiHistoryRequestsRoute
   '/api/policy/discover': typeof ApiPolicyDiscoverRoute
   '/api/policy/drafts': typeof ApiPolicyDraftsRoute
   '/api/policy/review': typeof ApiPolicyReviewRoute
@@ -719,6 +737,8 @@ export interface FileRouteTypes {
     | '/api/cloudflare/accounts'
     | '/api/credentials/check'
     | '/api/grants/revoke'
+    | '/api/history/ended'
+    | '/api/history/requests'
     | '/api/policy/discover'
     | '/api/policy/drafts'
     | '/api/policy/review'
@@ -794,6 +814,8 @@ export interface FileRouteTypes {
     | '/api/cloudflare/accounts'
     | '/api/credentials/check'
     | '/api/grants/revoke'
+    | '/api/history/ended'
+    | '/api/history/requests'
     | '/api/policy/discover'
     | '/api/policy/drafts'
     | '/api/policy/review'
@@ -869,6 +891,8 @@ export interface FileRouteTypes {
     | '/api/cloudflare/accounts'
     | '/api/credentials/check'
     | '/api/grants/revoke'
+    | '/api/history/ended'
+    | '/api/history/requests'
     | '/api/policy/discover'
     | '/api/policy/drafts'
     | '/api/policy/review'
@@ -945,6 +969,8 @@ export interface RootRouteChildren {
   ApiCloudflareAccountsRoute: typeof ApiCloudflareAccountsRoute
   ApiCredentialsCheckRoute: typeof ApiCredentialsCheckRoute
   ApiGrantsRevokeRoute: typeof ApiGrantsRevokeRoute
+  ApiHistoryEndedRoute: typeof ApiHistoryEndedRoute
+  ApiHistoryRequestsRoute: typeof ApiHistoryRequestsRoute
   ApiPolicyDiscoverRoute: typeof ApiPolicyDiscoverRoute
   ApiPolicyDraftsRoute: typeof ApiPolicyDraftsRoute
   ApiPolicyReviewRoute: typeof ApiPolicyReviewRoute
@@ -1246,6 +1272,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiGrantsRevokeRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/history/ended': {
+      id: '/api/history/ended'
+      path: '/api/history/ended'
+      fullPath: '/api/history/ended'
+      preLoaderRoute: typeof ApiHistoryEndedRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/history/requests': {
+      id: '/api/history/requests'
+      path: '/api/history/requests'
+      fullPath: '/api/history/requests'
+      preLoaderRoute: typeof ApiHistoryRequestsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/passkeys/': {
       id: '/api/passkeys/'
       path: '/api/passkeys'
@@ -1537,6 +1577,8 @@ const rootRouteChildren: RootRouteChildren = {
   ApiCloudflareAccountsRoute: ApiCloudflareAccountsRoute,
   ApiCredentialsCheckRoute: ApiCredentialsCheckRoute,
   ApiGrantsRevokeRoute: ApiGrantsRevokeRoute,
+  ApiHistoryEndedRoute: ApiHistoryEndedRoute,
+  ApiHistoryRequestsRoute: ApiHistoryRequestsRoute,
   ApiPolicyDiscoverRoute: ApiPolicyDiscoverRoute,
   ApiPolicyDraftsRoute: ApiPolicyDraftsRoute,
   ApiPolicyReviewRoute: ApiPolicyReviewRoute,

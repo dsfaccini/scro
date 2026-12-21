@@ -87,11 +87,11 @@ export const awsGate: ServedGate<AwsGateTypes, GateServices> = {
     return (yield* (yield* awsStores.policies).current).version !== null
   }),
   expireOverdue: Effect.gen(function* () {
-    yield* expireOverdueIn(yield* awsStores.approvals)
+    yield* expireOverdueIn(yield* awsStores.approvals, { gate: "aws" })
   }),
   expireApproval: (record, reason) =>
     Effect.gen(function* () {
-      yield* expireApprovalIn(yield* awsStores.approvals, record, reason)
+      yield* expireApprovalIn(yield* awsStores.approvals, record, reason, "aws")
     }),
   opened: (record) =>
     Effect.gen(function* () {

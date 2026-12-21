@@ -60,6 +60,7 @@ export const requestUnfreeze = (call: AgentCall) =>
     }
     yield* (yield* Audit).record({
       kind: "branch.unfreeze_ask",
+      gate: "github",
       agentId: call.agentId,
       data: { repo: f.repo, branch: f.branch, prRepo: f.prRepo, pr: f.pr },
     })

@@ -1696,6 +1696,7 @@ export const endForStartOverInTx = (
         for (const item of revoked) {
           yield* audit.record({
             kind: "grant.revoke",
+            gate: gate.module.id,
             agentId: item.agentId,
             grantId: item.id,
             data: { reason: "start-over" },
@@ -1708,6 +1709,7 @@ export const endForStartOverInTx = (
           if (Option.isNone(applied)) continue
           yield* audit.record({
             kind: "approval.expire",
+            gate: gate.module.id,
             agentId: record.agentId,
             approvalId: record.id,
             data: { reason: "start-over", requestId: record.requestId },

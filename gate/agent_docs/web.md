@@ -37,7 +37,8 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
   it holds any, an empty one still open; `?section=` picks one, Waiting by
   default, C509),
   `/approvals/$id`, `/history` (sub-tabs Requests, Ended, Workflow scan
-  and Audit log; `/activity` redirects there), and `/settings` (C506: the
+  and Audit log, loaded per tab with a shared filter bar and `Show older`
+  pagination; `/activity` redirects there), and `/settings` (C506: the
   text size on this device, kept in a cookie that `src/server.ts` reads so
   the server renders the page at it, `lib/text-size.ts`; and the Now
   page's "After a decision", read with `GET /api/settings`). A view's sub-tabs are
@@ -126,8 +127,7 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
     left. The buttons that open the vault page are `ui-flows/resolve.ts`
     (`useResolve` and `ResolveStatus` in `Resolve.tsx`), built as a lift;
     Unfreeze and the person's Unlock are lifts.
-  - `Activity`: `HistoryList` (`outcomeWords`), `EndedList` (`endedWords`),
-    `AuditLog`.
+  - `Activity`: `HistoryFilterBar` (compact single-row search, time window select, collapsible `Filters` toggle for `Machine`, `Gate`, and tab-specific select; custom `datetime-local` range inputs stacked on narrow screens), `HistoryList` (`outcomeWords`), `EndedList` (`endedWords`), `AuditLog`. Each list renders separately below the shared filter bar, distinguishes unfiltered vs filtered empty states with `Clear filters`, announces loaded counts politely (`role="status"`), and paginates with `Show older`.
   - `Onboarding`: `CredentialRows` (an id per owner, prefilled by
     `prefilledId` from the ids scro has seen, those ids as suggestions, the
     check's result), `Adoption` (the defaults a first version adopts, by mode and
@@ -201,8 +201,11 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
   - `approvals/`: approvals, grants, the copy of the proxy process's blocks, the hold's wake-ups and
     the approval pages' API. See "Approvals" below.
   - `notify/`: Web Push and ntfy. See "Notifications" below.
-  - `audit.ts`: `Audit.record`, the append-only audit log; `Audit.list`
-    reads it newest first by kind prefix, decision and agent.
+  - `audit.ts`: `Audit.record`, the append-only audit log (tagging optional
+    `gate`); `Audit.list` reads it newest first by kind prefix, decision,
+    agent, gate, time window, escaped `LIKE` search (including
+    `json_extract(data, '$.displayHint')`) and `before`; `Audit.gates` lists
+    distinct recorded gates.
   - `now.ts`: the Now page's read, `GET /api/now` (C226): every gate's live
     grants and approved approvals the agent has not sent (`listApproved`),
     each with its sentence (the gate's `pages.grantReach` and
@@ -227,11 +230,15 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
     the lock alerts count the proxy process out of reach. The pollers read
     through it; a page's waiting list reads each afresh, a push takes the
     latest answer.
-  - `activity.ts`: the History page's API: `GET /api/activity` (the
-    approval history and the grants that ended, `GrantStore.ended`), `GET
-    /api/audit` (one record per line, `auditText`), `POST
-    /api/grants/revoke` (End on a grant: a session, since it narrows
-    access; `revoke_reason` `person`).
+  - `activity.ts`: the History page's API: `GET /api/history/requests` and
+    `GET /api/history/ended` (cross-gate SQL queries with compound cursor
+    `<at>:<id>`, time window, machine, gate, outcome/reason, escaped `LIKE`
+    search, `limit` 1..200), `GET /api/activity` (backwards-compatible wrapper
+    for the newest 100 approvals and 50 ended grants), `GET /api/audit` (one
+    record per line, `auditText`, with `show`, `agent`, `gate`, `since`,
+    `until`, `q`, `limit` and integer `before`), `POST /api/grants/revoke`
+    (End on a grant: a session, since it narrows access; `revoke_reason`
+    `person`).
   - `github/workflow-scan.ts`: `WorkflowScan`, the weekly read of the listed owners'
     workflow files for unguarded secrets (spar-07 H9), one `workflow_scans`
     row per repo, its fetch `GET`s spaced `fetchSpacingMillis` apart.

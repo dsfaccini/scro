@@ -277,6 +277,7 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
         if (Option.isNone(applied)) return Option.none<Outcome>()
         yield* (yield* Audit).record({
           kind: "approval.consume",
+          gate: module.id,
           agentId: record.agentId,
           approvalId: record.id,
           data: { requestId: record.requestId },
@@ -337,7 +338,7 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
         if (refusal !== undefined) return Option.some(refusal)
         if (!(yield* grants.use(uses, now))) return Option.none<Outcome>()
         const audit = yield* Audit
-        for (const { id, count } of uses) yield* audit.record({ kind: "grant.use", agentId, grantId: id, data: { count } })
+        for (const { id, count } of uses) yield* audit.record({ kind: "grant.use", gate: module.id, agentId, grantId: id, data: { count } })
         yield* commitFreeze
         return Option.some(allow("grant", credential, { grantIds: uses.map((u) => u.id) }))
       }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
@@ -465,6 +466,7 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
         })
         yield* (yield* Audit).record({
           kind: "approval.create",
+          gate: module.id,
           agentId: call.agent_id,
           approvalId: record.id,
           data: {
@@ -478,7 +480,7 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
         // is the sign of a fingerprint that still hashes noise, which a retry should have matched.
         const unused = yield* store.unusedApproval(denyKey, record.state.createdAt - repeatWithinMillis, record.state.createdAt, record.id)
         if (Option.isSome(unused)) {
-          yield* (yield* Audit).record({ kind: "approval.repeat", agentId: call.agent_id, approvalId: record.id, data: { of: unused.value.id } })
+          yield* (yield* Audit).record({ kind: "approval.repeat", gate: module.id, agentId: call.agent_id, approvalId: record.id, data: { of: unused.value.id } })
         }
         yield* signals.hold(record.id)
         return { record, created: true }

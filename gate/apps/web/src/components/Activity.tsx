@@ -1,6 +1,16 @@
-import { quoteSuppliedText, revealInvisible } from "@scro/core"
+import { formatInstanceScope, quoteSuppliedText, revealInvisible } from "@scro/core"
 import { Link } from "@tanstack/react-router"
-import type { ApprovalOutcome, AuditFilter, AuditItem, EndedYes, HistoryItem } from "../lib/activity-api"
+import { useEffect, useId, useState } from "react"
+import type {
+  ApprovalOutcome,
+  AuditFilter,
+  AuditItem,
+  EndedReasonFilter,
+  EndedYes,
+  HistoryItem,
+  HistoryOutcomeFilter,
+} from "../lib/activity-api"
+import type { HistoryRangePreset } from "../lib/reads"
 import { clockTime, formatTime } from "../lib/time"
 import { DisplayHint } from "./AgentBlock"
 import { Icon } from "./icons"
@@ -73,33 +83,316 @@ export const endedWords = (yes: EndedYes): string => {
   }
 }
 
-/** The yeses for a while that ended, the most recently ended first, and why. */
-export function EndedList({ ended }: { readonly ended: ReadonlyArray<EndedYes> }) {
+export const historyRangeOptions: ReadonlyArray<{ readonly value: HistoryRangePreset; readonly label: string; readonly short: string }> = [
+  { value: "all", label: "All time", short: "All time" },
+  { value: "1h", label: "Last hour", short: "1h" },
+  { value: "24h", label: "24 hours", short: "24h" },
+  { value: "7d", label: "7 days", short: "7d" },
+  { value: "30d", label: "30 days", short: "30d" },
+  { value: "custom", label: "Custom…", short: "Custom" },
+]
+
+export const historyOutcomeOptions: ReadonlyArray<{ readonly value: HistoryOutcomeFilter; readonly label: string }> = [
+  { value: "all", label: "All outcomes" },
+  { value: "waiting", label: "Waiting" },
+  { value: "approved", label: "Approved" },
+  { value: "denied", label: "Denied" },
+  { value: "expired", label: "Expired" },
+  { value: "settled", label: "Went through" },
+  { value: "withdrawn", label: "Withdrawn" },
+]
+
+export const endedReasonOptions: ReadonlyArray<{ readonly value: EndedReasonFilter; readonly label: string }> = [
+  { value: "all", label: "Any reason" },
+  { value: "ran-out", label: "Ran out" },
+  { value: "used-up", label: "Used up" },
+  { value: "person", label: "Ended by you" },
+  { value: "block", label: "Machine block" },
+  { value: "instance-block", label: "Instance block" },
+  { value: "replaced", label: "Replaced" },
+  { value: "policy", label: "Policy decides" },
+  { value: "forbidden", label: "No longer permitted" },
+  { value: "start-over", label: "Vault started over" },
+  { value: "upgrade", label: "Upgrade" },
+]
+
+const pad2 = (n: number): string => String(n).padStart(2, "0")
+
+const millisToLocalInput = (millis: number | undefined): string => {
+  if (millis === undefined) return ""
+  const d = new Date(millis)
+  if (Number.isNaN(d.getTime())) return ""
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+const localInputToMillis = (raw: string, endOfMinute: boolean): number | undefined => {
+  if (raw === "") return undefined
+  const parsed = Date.parse(raw)
+  if (Number.isNaN(parsed) || parsed < 0) return undefined
+  return endOfMinute ? parsed + 59_999 : parsed
+}
+
+export interface HistoryFilterBarProps {
+  readonly q: string
+  readonly range: HistoryRangePreset
+  readonly since: number | undefined
+  readonly until: number | undefined
+  readonly agent: string
+  readonly gate: string
+  readonly agents: ReadonlyArray<string>
+  readonly gates: ReadonlyArray<string>
+  readonly tabControl: {
+    readonly label: string
+    readonly value: string
+    readonly options: ReadonlyArray<{ readonly value: string; readonly label: string }>
+    readonly defaultValue: string
+    readonly onChange: (value: string) => void
+  }
+  readonly onSearch: (q: string) => void
+  readonly onRange: (range: HistoryRangePreset, since?: number, until?: number) => void
+  readonly onAgent: (agent: string) => void
+  readonly onGate: (gate: string) => void
+}
+
+/**
+ * Compact, phone-first filter bar shared across Requests, Ended, and Audit log:
+ * Row 1 keeps search, time window, and a collapsible Filters toggle on one row;
+ * Row 2 opens by default on desktop (>= 48rem) or when any secondary filter is active.
+ */
+export function HistoryFilterBar({
+  q,
+  range,
+  since,
+  until,
+  agent,
+  gate,
+  agents,
+  gates,
+  tabControl,
+  onSearch,
+  onRange,
+  onAgent,
+  onGate,
+}: HistoryFilterBarProps) {
+  const drawerId = useId()
+  const [draftQ, setDraftQ] = useState(q)
+  const secondaryCount = (agent !== "" ? 1 : 0) + (gate !== "" ? 1 : 0) + (tabControl.value !== tabControl.defaultValue ? 1 : 0)
+  const [open, setOpen] = useState(secondaryCount > 0)
+
+  useEffect(() => {
+    setDraftQ(q)
+  }, [q])
+
+  useEffect(() => {
+    if (draftQ === q) return
+    const timer = window.setTimeout(() => onSearch(draftQ), 250)
+    return () => window.clearTimeout(timer)
+  }, [draftQ, q, onSearch])
+
+  const selectedRange = historyRangeOptions.find((option) => option.value === range) ?? historyRangeOptions[0]
+  const agentOptions = agent !== "" && !agents.includes(agent) ? [agent, ...agents] : agents
+  const gateOptions = gate !== "" && !gates.includes(gate) ? [gate, ...gates] : gates
+
   return (
-    <div className="stack">
+    <div className="history-controls">
+      <div className="history-bar">
+        <label className="history-search">
+          <span className="visually-hidden">Search history</span>
+          <input
+            type="search"
+            value={draftQ}
+            maxLength={128}
+            placeholder="Search id, repo, path…"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            onChange={(event) => setDraftQ(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && draftQ !== "") {
+                setDraftQ("")
+                onSearch("")
+              }
+            }}
+          />
+        </label>
+        <label className="small-select history-range-pick">
+          <span>{selectedRange?.short ?? "All time"}</span>
+          <select
+            aria-label="Time window"
+            value={range}
+            onChange={(event) => {
+              const next = historyRangeOptions.find((option) => option.value === event.target.value)?.value
+              if (next === undefined) return
+              if (next === "custom") onRange("custom", since, until)
+              else onRange(next, undefined, undefined)
+            }}
+          >
+            {historyRangeOptions.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          type="button"
+          className="history-filters-toggle"
+          aria-expanded={open}
+          aria-controls={drawerId}
+          onClick={() => setOpen((current) => !current)}
+        >
+          {secondaryCount > 0 ? `Filters · ${secondaryCount}` : "Filters"}
+        </button>
+      </div>
+      {range === "custom" && (
+        <div className="history-custom-range">
+          <label className="field">
+            <span className="field-label">From</span>
+            <input
+              type="datetime-local"
+              value={millisToLocalInput(since)}
+              onChange={(event) => onRange("custom", localInputToMillis(event.target.value, false), until)}
+            />
+          </label>
+          <label className="field">
+            <span className="field-label">To</span>
+            <input
+              type="datetime-local"
+              value={millisToLocalInput(until)}
+              onChange={(event) => onRange("custom", since, localInputToMillis(event.target.value, true))}
+            />
+          </label>
+        </div>
+      )}
+      <div id={drawerId} className="history-filters-drawer" data-open={open}>
+        <label className="field">
+          <span className="field-label">Machine</span>
+          <select value={agent} onChange={(event) => onAgent(event.target.value)}>
+            <option value="">Every machine</option>
+            {agentOptions.map((a) => (
+              <option key={a} value={a}>
+                {revealInvisible(a)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span className="field-label">Gate</span>
+          <select value={gate} onChange={(event) => onGate(event.target.value)}>
+            <option value="">Every gate</option>
+            {gateOptions.map((g) => (
+              <option key={g} value={g}>
+                {revealInvisible(g)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span className="field-label">{tabControl.label}</span>
+          <select value={tabControl.value} onChange={(event) => tabControl.onChange(event.target.value)}>
+            {tabControl.options.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+    </div>
+  )
+}
+
+function HistoryFooter({
+  count,
+  oldestAt,
+  more,
+  busy,
+  onMore,
+}: {
+  readonly count: number
+  readonly oldestAt: number | undefined
+  readonly more: boolean
+  readonly busy: boolean
+  readonly onMore: (() => void) | undefined
+}) {
+  if (count === 0) return null
+  return (
+    <div className="history-footer">
+      <p className="history-status muted" role="status" aria-live="polite">
+        Showing {count}
+        {oldestAt !== undefined && <> · oldest {formatTime(oldestAt)}</>}
+        {!more && <> · End of history</>}
+      </p>
+      {more && onMore !== undefined && (
+        <Button size="sm" disabled={busy} onClick={onMore}>
+          Show older
+        </Button>
+      )}
+    </div>
+  )
+}
+
+/** The yeses for a while that ended, the most recently ended first, and why. */
+export function EndedList({
+  ended,
+  filtered = false,
+  more = false,
+  busy = false,
+  onMore,
+  onClearFilters,
+}: {
+  readonly ended: ReadonlyArray<EndedYes>
+  readonly filtered?: boolean
+  readonly more?: boolean
+  readonly busy?: boolean
+  readonly onMore?: () => void
+  readonly onClearFilters?: () => void
+}) {
+  const oldestAt = ended.at(-1)?.endedAt
+  return (
+    <div className="stack" aria-busy={busy}>
       {ended.length === 0 ? (
         <Card>
-          <EmptyState icon="history" title="Nothing ended yet" />
+          <EmptyState icon="history" title={filtered ? "Nothing matches these filters." : "Nothing ended yet"}>
+            {filtered && onClearFilters !== undefined && (
+              <Button size="sm" onClick={onClearFilters}>
+                Clear filters
+              </Button>
+            )}
+          </EmptyState>
         </Card>
       ) : (
         <ul className="list card-list">
-          {ended.map((yes) => (
-            <li key={yes.id} className="list-row">
-              <span className="list-main">
-                <span className="list-title">
-                  <code translate="no">{revealInvisible(yes.agentId)}</code> may {yes.reach}
+          {ended.map((yes) => {
+            const scope = yes.groupId == null ? undefined : formatInstanceScope(yes.groupId)
+            return (
+              <li key={yes.id} className="list-row">
+                <span className="list-main">
+                  <span className="list-title">
+                    <code translate="no">{revealInvisible(yes.agentId)}</code> may {yes.reach}
+                  </span>
+                  <span className="list-meta history-meta">
+                    <Badge tone="neutral">{revealInvisible(yes.gate)}</Badge>
+                    {endedWords(yes)} ·{" "}
+                    {scope === undefined ? (
+                      "machine-wide"
+                    ) : (
+                      <>
+                        {scope.kind} <code translate="no">{revealInvisible(scope.short)}</code>
+                      </>
+                    )}{" "}
+                    ·{" "}
+                    <Link to="/approvals/$id" params={{ id: yes.approvalId }}>
+                      approval
+                    </Link>
+                  </span>
                 </span>
-                <span className="list-meta">
-                  {endedWords(yes)} ·{" "}
-                  <Link to="/approvals/$id" params={{ id: yes.approvalId }}>
-                    approval
-                  </Link>
-                </span>
-              </span>
-            </li>
-          ))}
+              </li>
+            )
+          })}
         </ul>
       )}
+      <HistoryFooter count={ended.length} oldestAt={oldestAt} more={more} busy={busy} onMore={onMore} />
       <details className="about-end">
         <summary>About ended</summary>
         <p>What you allowed until a time, and how it ended.</p>
@@ -109,12 +402,33 @@ export function EndedList({ ended }: { readonly ended: ReadonlyArray<EndedYes> }
 }
 
 /** The newest approvals: what was asked, the PR's title, and how each ended. */
-export function HistoryList({ history }: { readonly history: ReadonlyArray<HistoryItem> }) {
+export function HistoryList({
+  history,
+  filtered = false,
+  more = false,
+  busy = false,
+  onMore,
+  onClearFilters,
+}: {
+  readonly history: ReadonlyArray<HistoryItem>
+  readonly filtered?: boolean
+  readonly more?: boolean
+  readonly busy?: boolean
+  readonly onMore?: () => void
+  readonly onClearFilters?: () => void
+}) {
+  const oldestAt = history.at(-1)?.createdAt
   return (
-    <div className="stack">
+    <div className="stack" aria-busy={busy}>
       {history.length === 0 ? (
         <Card>
-          <EmptyState icon="inbox" title="No agent has asked yet" />
+          <EmptyState icon="inbox" title={filtered ? "Nothing matches these filters." : "No agent has asked yet"}>
+            {filtered && onClearFilters !== undefined && (
+              <Button size="sm" onClick={onClearFilters}>
+                Clear filters
+              </Button>
+            )}
+          </EmptyState>
         </Card>
       ) : (
         <ul className="list card-list">
@@ -132,7 +446,8 @@ export function HistoryList({ history }: { readonly history: ReadonlyArray<Histo
                     </span>
                     <ListTitle title={item.title} />
                     <span className="list-meta history-meta">
-                      <Badge tone={words.tone}>{words.badge}</Badge> {words.line}
+                      <Badge tone={words.tone}>{words.badge}</Badge>
+                      <Badge tone="neutral">{revealInvisible(item.gate)}</Badge> {words.line}
                       {item.granted && ", and more like it until a time"} · <code>{revealInvisible(item.agentId)}</code>
                       {item.instanceId != null && (
                         <>
@@ -158,6 +473,7 @@ export function HistoryList({ history }: { readonly history: ReadonlyArray<Histo
           })}
         </ul>
       )}
+      <HistoryFooter count={history.length} oldestAt={oldestAt} more={more} busy={busy} onMore={onMore} />
       <details className="about-end">
         <summary>About requests</summary>
         <p>Every request an agent asked you about, newest first, and how it ended.</p>
@@ -176,93 +492,66 @@ export const auditFilters: ReadonlyArray<{ readonly value: AuditFilter; readonly
   { value: "sessions", label: "Sign-outs, stopped notifications and recovery" },
 ]
 
-/** The audit log, newest first, with a filter by kind and by agent and a button for older records. */
+/** The audit log, newest first, rendered below the shared filter bar. */
 export function AuditLog({
   entries,
-  agents,
-  show,
-  agent,
+  filtered = false,
   more,
   busy,
-  onFilter,
   onMore,
+  onClearFilters,
 }: {
   readonly entries: ReadonlyArray<AuditItem>
-  readonly agents: ReadonlyArray<string>
-  readonly show: AuditFilter
-  readonly agent: string
+  readonly filtered?: boolean
   readonly more: boolean
   readonly busy: boolean
-  readonly onFilter: (show: AuditFilter, agent: string) => void
   readonly onMore: () => void
+  readonly onClearFilters?: () => void
 }) {
+  const oldestAt = entries.at(-1)?.at
   return (
-    <div className="stack">
+    <div className="stack" aria-busy={busy}>
       <Card>
-        <div className="stack">
-          <div className="filters">
-            <label className="field">
-              <span className="field-label">Show</span>
-              <select
-                value={show}
-                onChange={(event) => {
-                  const picked = auditFilters.find((f) => f.value === event.target.value)
-                  if (picked !== undefined) onFilter(picked.value, agent)
-                }}
-              >
-                {auditFilters.map((f) => (
-                  <option key={f.value} value={f.value}>
-                    {f.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              <span className="field-label">Machine</span>
-              <select value={agent} onChange={(event) => onFilter(show, event.target.value)}>
-                <option value="">Every machine</option>
-                {agents.map((a) => (
-                  <option key={a} value={a}>
-                    {revealInvisible(a)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          {entries.length === 0 ? (
-            <p className="muted">Nothing recorded for this filter.</p>
-          ) : (
-            <ul className="list audit">
-              {entries.map((entry) => (
-                <li key={entry.id} className="audit-row">
-                  <span className="list-meta audit-meta">
-                    <time dateTime={new Date(entry.at).toISOString()}>{formatTime(entry.at)}</time>
-                    {entry.agentId !== null && (
-                      <span className="audit-meta-item">
-                        <code>{revealInvisible(entry.agentId)}</code>
-                      </span>
-                    )}
-                    {entry.displayHint !== undefined && <DisplayHint hint={entry.displayHint} />}
-                    {entry.approvalId !== null && (
-                      <span className="audit-meta-item">
-                        <Link to="/approvals/$id" params={{ id: entry.approvalId }}>
-                          approval
-                        </Link>
-                      </span>
-                    )}
-                  </span>
-                  <span className="audit-text">{revealInvisible(entry.text)}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-          {more && (
-            <Button size="sm" disabled={busy} onClick={onMore}>
-              Show older
-            </Button>
-          )}
-        </div>
+        {entries.length === 0 ? (
+          <EmptyState icon="history" title={filtered ? "Nothing matches these filters." : "Nothing recorded yet."}>
+            {filtered && onClearFilters !== undefined && (
+              <Button size="sm" onClick={onClearFilters}>
+                Clear filters
+              </Button>
+            )}
+          </EmptyState>
+        ) : (
+          <ul className="list audit">
+            {entries.map((entry) => (
+              <li key={entry.id} className="audit-row">
+                <span className="list-meta audit-meta">
+                  <time dateTime={new Date(entry.at).toISOString()}>{formatTime(entry.at)}</time>
+                  {entry.gate != null && (
+                    <span className="audit-meta-item">
+                      <Badge tone="neutral">{revealInvisible(entry.gate)}</Badge>
+                    </span>
+                  )}
+                  {entry.agentId !== null && (
+                    <span className="audit-meta-item">
+                      <code>{revealInvisible(entry.agentId)}</code>
+                    </span>
+                  )}
+                  {entry.displayHint !== undefined && <DisplayHint hint={entry.displayHint} />}
+                  {entry.approvalId !== null && (
+                    <span className="audit-meta-item">
+                      <Link to="/approvals/$id" params={{ id: entry.approvalId }}>
+                        approval
+                      </Link>
+                    </span>
+                  )}
+                </span>
+                <span className="audit-text">{revealInvisible(entry.text)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
       </Card>
+      <HistoryFooter count={entries.length} oldestAt={oldestAt} more={more} busy={busy} onMore={onMore} />
       <details className="about-end">
         <summary>About the audit log</summary>
         <p>Everything scro decided and every change you made, newest first. It never stores a request body.</p>

@@ -57,6 +57,8 @@ export type AuditKind =
 
 export interface AuditEntry {
   readonly kind: AuditKind
+  /** The gate id when this record is scoped to one gate. `undefined` for older rows and gate-less events. */
+  readonly gate?: string
   readonly agentId?: string
   readonly approvalId?: string
   readonly grantId?: string
@@ -70,13 +72,20 @@ export interface AuditEntry {
   readonly signature?: string
 }
 
-/** Which records `Audit.list` returns: kinds by prefix (`grant.` for every grant kind), an agent, older than a record. */
+/** Which records `Audit.list` returns: kinds by prefix (`grant.` for every grant kind), an agent, a gate, time window, search, older than a record. */
 export interface AuditQuery {
   /** Kinds equal to one of these, or starting with one that ends in `.`; empty for every kind. */
   readonly kinds: ReadonlyArray<string>
   /** Only `decision` records with this decision. */
   readonly decision?: "allow" | "deny"
   readonly agentId?: string
+  readonly gate?: string
+  /** Only records at or after this unix millisecond timestamp. */
+  readonly since?: number
+  /** Only records at or before this unix millisecond timestamp. */
+  readonly until?: number
+  /** Case-insensitive substring match (already escaped for LIKE with ESCAPE '\') against kind, approval_id, grant_id, agent_id, data. */
+  readonly qPattern?: string
   /** Only records with a smaller id. */
   readonly before?: number
   readonly limit: number
@@ -87,6 +96,7 @@ export const AuditRecord = Schema.Struct({
   id: Schema.Number,
   at: Schema.Number,
   kind: Schema.String,
+  gate: Schema.NullOr(Schema.String),
   agent_id: Schema.NullOr(Schema.String),
   approval_id: Schema.NullOr(Schema.String),
   grant_id: Schema.NullOr(Schema.String),
@@ -103,6 +113,8 @@ export class Audit extends Context.Service<
     list(query: AuditQuery): Effect.Effect<ReadonlyArray<AuditRecord>>
     /** Every agent id the log names, sorted. */
     readonly agents: Effect.Effect<ReadonlyArray<string>>
+    /** Every gate id the log names, sorted. */
+    readonly gates: Effect.Effect<ReadonlyArray<string>>
   }
 >()("@scro/web/server/audit/Audit") {
   static readonly layer = Layer.effect(
@@ -113,6 +125,11 @@ export class Audit extends Context.Service<
         Request: Schema.Void,
         Result: Schema.Struct({ agent_id: Schema.String }),
         execute: () => sql`SELECT DISTINCT agent_id FROM audit WHERE agent_id IS NOT NULL ORDER BY agent_id`,
+      })
+      const gates = SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: Schema.Struct({ gate: Schema.String }),
+        execute: () => sql`SELECT DISTINCT gate FROM audit WHERE gate IS NOT NULL ORDER BY gate`,
       })
       return Audit.of({
         list: (query) =>
@@ -125,11 +142,24 @@ export class Audit extends Context.Service<
                       kind.endsWith(".") ? sql`substr(kind, 1, ${kind.length}) = ${kind}` : sql`kind = ${kind}`,
                     ),
                   )
+            const qFilter =
+              query.qPattern === undefined
+                ? sql`1`
+                : sql`(lower(kind) LIKE ${query.qPattern} ESCAPE '\\'
+                    OR lower(coalesce(approval_id, '')) LIKE ${query.qPattern} ESCAPE '\\'
+                    OR lower(coalesce(grant_id, '')) LIKE ${query.qPattern} ESCAPE '\\'
+                    OR lower(coalesce(agent_id, '')) LIKE ${query.qPattern} ESCAPE '\\'
+                    OR lower(coalesce(json_extract(data, '$.displayHint'), '')) LIKE ${query.qPattern} ESCAPE '\\'
+                    OR lower(data) LIKE ${query.qPattern} ESCAPE '\\')`
             const rows = yield* sql`
-              SELECT id, at, kind, agent_id, approval_id, grant_id, data FROM audit
+              SELECT id, at, kind, gate, agent_id, approval_id, grant_id, data FROM audit
               WHERE ${kinds}
                 AND (${query.decision ?? null} IS NULL OR (kind = 'decision' AND json_extract(data, '$.decision') = ${query.decision ?? null}))
                 AND (${query.agentId?.toLowerCase() ?? null} IS NULL OR agent_id = ${query.agentId?.toLowerCase() ?? null})
+                AND (${query.gate ?? null} IS NULL OR gate = ${query.gate ?? null})
+                AND (${query.since ?? null} IS NULL OR at >= ${query.since ?? null})
+                AND (${query.until ?? null} IS NULL OR at <= ${query.until ?? null})
+                AND ${qFilter}
                 AND (${query.before ?? null} IS NULL OR id < ${query.before ?? null})
               ORDER BY id DESC LIMIT ${query.limit}`
             return yield* Schema.decodeUnknownEffect(Schema.Array(AuditRecord))(rows)
@@ -138,12 +168,17 @@ export class Audit extends Context.Service<
           Effect.map((rows) => rows.map((row) => row.agent_id)),
           Effect.orDie,
         ),
+        gates: gates().pipe(
+          Effect.map((rows) => rows.map((row) => row.gate)),
+          Effect.orDie,
+        ),
         record: (entry) =>
           Effect.gen(function* () {
             const data = yield* Effect.fromResult(canonicalJson(entry.data))
             yield* sql`INSERT INTO audit ${sql.insert({
               at: yield* Clock.currentTimeMillis,
               kind: entry.kind,
+              gate: entry.gate ?? null,
               agent_id: entry.agentId?.toLowerCase() ?? null,
               approval_id: entry.approvalId ?? null,
               grant_id: entry.grantId ?? null,

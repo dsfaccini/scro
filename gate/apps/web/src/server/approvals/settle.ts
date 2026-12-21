@@ -64,6 +64,7 @@ export const settleWaiting = <T extends GateTypes, R>(
       const data = input.by._tag === "Grant" ? { grantId: input.by.grantId } : { version: input.by.version }
       yield* audit.record({
         kind: "approval.settle",
+        gate: gate.module.id,
         agentId: record.agentId,
         approvalId: record.id,
         ...(input.by._tag === "Grant" ? { grantId: input.by.grantId } : {}),

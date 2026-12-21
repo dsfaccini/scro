@@ -266,6 +266,7 @@ export const freeze = (freezes: ReadonlyArray<Freeze>, agentId: string) =>
     for (const f of freezes) {
       yield* audit.record({
         kind: "branch.freeze",
+        gate: "github",
         agentId,
         data: {
           repo: f.repo,
@@ -350,6 +351,7 @@ export const stillFrozen = (f: FrozenBranch, reportQueueFailure = false) =>
     const reason = state !== "open" ? state : f.label !== undefined ? "label-removed" : "auto-merge-off"
     yield* (yield* Audit).record({
       kind: "branch.unfreeze",
+      gate: "github",
       data: { repo: f.repo, branch: f.branch, prRepo: f.prRepo, pr: f.pr, reason },
     })
     return Option.none<FreezeCheck>()

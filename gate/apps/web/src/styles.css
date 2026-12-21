@@ -2663,7 +2663,149 @@ details.deny-reason[open] > summary {
   margin-bottom: var(--space-2);
 }
 
-/* Activity: the audit filters side by side on phones and laptops. */
+/* Activity: compact phone-first shared filter bar above Requests, Ended, and Audit log. */
+.history-controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.history-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.history-search {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.history-search input {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--tap);
+  font-size: max(16px, 1rem);
+  text-overflow: ellipsis;
+}
+
+.history-range-pick {
+  flex: none;
+}
+
+.history-filters-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--tap);
+  min-width: var(--tap);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.history-filters-toggle[aria-expanded="true"] {
+  border-color: var(--accent-solid);
+  color: var(--accent);
+}
+
+.history-custom-range {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-2);
+}
+
+.history-custom-range input[type="datetime-local"] {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--tap);
+  font-size: max(16px, 1rem);
+}
+
+.history-filters-drawer {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+  gap: var(--space-2);
+}
+
+.history-filters-drawer[data-open="false"] {
+  display: none;
+}
+
+.history-filters-drawer .field {
+  min-width: 0;
+}
+
+.history-filters-drawer select {
+  min-width: 0;
+  width: 100%;
+  min-height: var(--tap);
+  font-size: max(16px, 1rem);
+}
+
+@media (width < 22.5rem) {
+  .history-filters-drawer {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (width < 40rem) {
+  .history-bar:has(.history-search input:focus) > :is(.history-range-pick, .history-filters-toggle) {
+    position: absolute;
+    width: 0;
+    height: 0;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    margin: 0;
+    border-width: 0;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+@media (min-width: 40rem) {
+  .history-custom-range {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (min-width: 48rem) {
+  .history-filters-toggle {
+    display: none;
+  }
+
+  .history-filters-drawer,
+  .history-filters-drawer[data-open="false"] {
+    display: grid;
+  }
+}
+
+.history-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.history-status {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
 .filters {
   display: grid;
   grid-template-columns: 1fr 1fr;

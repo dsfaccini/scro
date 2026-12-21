@@ -115,6 +115,7 @@ export const authorize = (request: Request) =>
       const outcome = deny(403, "no-gate", message)
       yield* audit.record({
         kind: "decision",
+        gate: call.value.gate,
         agentId: call.value.agent_id,
         data: { ...describeCall(call.value), decision: "deny", reason: outcome.reason, actions: [], status: 403 },
       })
@@ -126,6 +127,7 @@ export const authorize = (request: Request) =>
       const answer = yield* gate.value.answer(call.value, outcome)
       yield* audit.record({
         kind: "decision",
+        gate: call.value.gate,
         agentId: call.value.agent_id,
         data: { ...describeCall(call.value), decision: answer.decision, reason: outcome.reason, actions: [], status: 503 },
       })
@@ -146,6 +148,7 @@ export const authorize = (request: Request) =>
     const answer = yield* gate.value.answer(call.value, outcome)
     yield* audit.record({
       kind: "decision",
+      gate: call.value.gate,
       agentId: call.value.agent_id,
       ...(outcome._tag === "Deny" && outcome.approvalId !== undefined ? { approvalId: outcome.approvalId } : {}),
       ...(outcome._tag === "Allow" && outcome.approvalId !== undefined ? { approvalId: outcome.approvalId } : {}),

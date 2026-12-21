@@ -79,11 +79,11 @@ export const cloudflareGate: ServedGate<CloudflareGateTypes, GateServices> = {
     return (yield* (yield* cloudflareStores.policies).current).version !== null
   }),
   expireOverdue: Effect.gen(function* () {
-    yield* expireOverdueIn(yield* cloudflareStores.approvals)
+    yield* expireOverdueIn(yield* cloudflareStores.approvals, { gate: "cloudflare" })
   }),
   expireApproval: (record, reason) =>
     Effect.gen(function* () {
-      yield* expireApprovalIn(yield* cloudflareStores.approvals, record, reason)
+      yield* expireApprovalIn(yield* cloudflareStores.approvals, record, reason, "cloudflare")
     }),
   opened: (record) =>
     Effect.gen(function* () {
