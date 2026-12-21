@@ -149,7 +149,7 @@ two names in a zone of their own (`docs/backlog.md` has a narrower token).
 On your machine, clone scro at the release:
 
 ```sh
-SCRO_VERSION=v0.12.0
+SCRO_VERSION=v0.12.1
 git clone --branch "$SCRO_VERSION" https://github.com/dsfaccini/scro ~/scro
 ```
 
@@ -158,7 +158,7 @@ the kit. Set `VM_IP` to the VM's tailnet IPv4, and `GATE_HOST` and `VAULT_HOST`
 to the names from step 4:
 
 ```sh
-SCRO_VERSION=v0.12.0
+SCRO_VERSION=v0.12.1
 VM_IP=100.101.102.103
 GATE_HOST=scro.example.com
 VAULT_HOST=vault.example.com
@@ -262,7 +262,7 @@ If an agent set up the VM as root, run the custody transfer now (`README.md`,
   then apply it when you can tap (`vm.md`, "Operate").
 
   ```sh
-  SCRO_VERSION=v0.12.0
+  SCRO_VERSION=v0.12.1
   VM_IP=100.101.102.103
   H="scroadmin@$VM_IP"
   git -C ~/scro fetch --tags

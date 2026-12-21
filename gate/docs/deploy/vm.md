@@ -106,7 +106,7 @@ records. Caddy gets each certificate once its name resolves.
 On your machine, clone scro at the release:
 
 ```sh
-SCRO_VERSION=v0.12.0
+SCRO_VERSION=v0.12.1
 git clone --branch "$SCRO_VERSION" https://github.com/dsfaccini/scro ~/scro
 ```
 
@@ -115,7 +115,7 @@ Then copy the tag's tree to `/opt/scro` on the VM and run the kit. Set
 names from step 2:
 
 ```sh
-SCRO_VERSION=v0.12.0
+SCRO_VERSION=v0.12.1
 VM_IP=203.0.113.10
 GATE_HOST=scro.example.com
 VAULT_HOST=vault.example.com
@@ -131,7 +131,7 @@ user first, then run the block above. Set `ADMIN_KEY` to the file that holds
 your admin key's public half:
 
 ```sh
-SCRO_VERSION=v0.12.0
+SCRO_VERSION=v0.12.1
 VM_IP=203.0.113.10
 ADMIN_KEY="$HOME/.ssh/id_ed25519_sk.pub"
 git -C ~/scro --no-replace-objects archive --prefix=scro/ "$SCRO_VERSION" | ssh "root@$VM_IP" tar -x -C /opt
@@ -568,7 +568,7 @@ overlays included.
   gate.
 
   ```sh
-  SCRO_VERSION=v0.12.0
+  SCRO_VERSION=v0.12.1
   VM_IP=203.0.113.10
   H="scroadmin@$VM_IP"
   git -C ~/scro fetch --tags
@@ -703,7 +703,7 @@ in place of the clone, with Docker 29.10 and Compose 5.8 from Docker's
 repository.
 
 ```sh
-SCRO_VERSION=v0.12.0
+SCRO_VERSION=v0.12.1
 git clone --branch "$SCRO_VERSION" https://github.com/dsfaccini/scro scro
 cd scro/gate
 cp deploy/.env.example deploy/.env
