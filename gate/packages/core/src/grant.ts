@@ -48,9 +48,90 @@ export class GrantError extends Schema.TaggedError<GrantError>()("GrantError", {
   message: Schema.String,
 }) {}
 
-/** What every gate module's grant scope carries: the agent, the action and the bounds. */
+/**
+ * Namespace-aware group extractor for verified caller `instance_id` values.
+ * Only canonical forwarder caller instance IDs (`fw:<tok>:g_<group>[/m_<member>]`)
+ * are split on `/`; explicit group block selectors (`fw:<tok>:g_<group>/*`) are
+ * NOT caller instance IDs (use `groupBlockTarget` for block selectors).
+ * Cloud-job `jwt:...` instance IDs (which may contain `/` in repo subjects such
+ * as `jwt:ci:repo:octo/hello:pull_request`) are returned whole.
+ */
+const forwarderInstancePattern = /^fw:[A-Za-z0-9_-]{11}:g_[A-Za-z0-9_-]{4,32}(?:\/m_[A-Za-z0-9_-]{1,32})?$/
+const forwarderGroupBlockPattern = /^fw:[A-Za-z0-9_-]{11}:g_[A-Za-z0-9_-]{4,32}\/\*$/
+
+export const groupOf = (instanceId: string | undefined): string | undefined => {
+  if (instanceId === undefined || instanceId === "") return undefined
+  if (forwarderInstancePattern.test(instanceId)) {
+    const slash = instanceId.indexOf("/")
+    return slash === -1 ? instanceId : instanceId.slice(0, slash)
+  }
+  return instanceId
+}
+
+/** Whether `instanceId` is an explicit forwarder group block selector (`fw:<tok>:g_<group>/*`). */
+export const isGroupBlockSelector = (instanceId: string | null | undefined): boolean =>
+  typeof instanceId === "string" && forwarderGroupBlockPattern.test(instanceId)
+
+/** Returns the target group id of a group block selector (`fw:<tok>:g_<group>/*` -> `fw:<tok>:g_<group>`). */
+export const groupBlockTarget = (instanceId: string | null | undefined): string | undefined =>
+  isGroupBlockSelector(instanceId) && typeof instanceId === "string" ? instanceId.slice(0, -2) : undefined
+
+/**
+ * Whether a grant's optional `groupId` covers a request with `requestInstanceId`:
+ * - Machine grant (`scopeGroupId === undefined`): covers every caller of `agentId`.
+ * - Group grant (`scopeGroupId !== undefined`): covers only callers with `groupOf(requestInstanceId) === scopeGroupId`.
+ */
+export const grantGroupMatches = (scopeGroupId: string | undefined, requestInstanceId: string | undefined): boolean =>
+  scopeGroupId === undefined || groupOf(requestInstanceId) === scopeGroupId
+
+/**
+ * Whether an outer grant's `groupId` contains an inner grant's `groupId`:
+ * - Machine grant (`outerGroupId === undefined`): contains both machine and group grants of `agentId`.
+ * - Group grant (`outerGroupId !== undefined`): contains only same-group grants (`innerGroupId === outerGroupId`).
+ */
+export const grantGroupContains = (outerGroupId: string | undefined, innerGroupId: string | undefined): boolean =>
+  outerGroupId === undefined || innerGroupId === outerGroupId
+
+/** Audience choice for a grant when the approval carries a verified `instanceId`. */
+export const GrantAudience = Schema.Literals(["group", "machine"])
+export type GrantAudience = typeof GrantAudience.Type
+
+/** Human-readable label for a group-scoped grant chip, derived from `instanceId`. */
+export const grantAudienceLabel = (instanceId: string): string => {
+  if (instanceId.startsWith("jwt:")) return "This run"
+  if (forwarderInstancePattern.test(instanceId)) return "This session group"
+  return "This session"
+}
+
+/** Non-deictic glossary kind and short identifier for an instance id or group block selector. */
+export const formatInstanceScope = (
+  instanceId: string,
+): { readonly kind: "session group" | "session" | "run"; readonly short: string } => {
+  const target = groupBlockTarget(instanceId)
+  if (target !== undefined) {
+    const colon = target.lastIndexOf(":")
+    return { kind: "session group", short: colon === -1 ? target : target.slice(colon + 1) }
+  }
+  if (forwarderInstancePattern.test(instanceId)) {
+    const colon = instanceId.lastIndexOf(":")
+    const suffix = colon === -1 ? instanceId : instanceId.slice(colon + 1)
+    return { kind: suffix.includes("/") ? "session" : "session group", short: suffix }
+  }
+  return { kind: "run", short: instanceId }
+}
+
+/** Optional `GrantOffer.group` payload derived from an intent's `instanceId`. */
+export const grantOfferGroup = (instanceId: string | undefined): { readonly id: string; readonly label: string } | undefined => {
+  if (instanceId === undefined || isGroupBlockSelector(instanceId)) return undefined
+  const id = groupOf(instanceId)
+  if (id === undefined) return undefined
+  return { id, label: grantAudienceLabel(instanceId) }
+}
+
+/** What every gate module's grant scope carries: the agent, optional group, the action and the bounds. */
 export interface GrantScopeShape {
   readonly agentId: string
+  readonly groupId?: string
   readonly action: string
   readonly limit: GrantLimit
 }

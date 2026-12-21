@@ -67,11 +67,11 @@ const storedDecision = (policy: RailwayPolicy, intent: RailwayIntent) => evaluat
 /** Whether `policy` with `grants` lets the stored request through without asking: what settles its approval (C191). */
 export const railwayLetsThrough = (policy: RailwayPolicy, intent: RailwayIntent, grants: ReadonlyArray<RailwayGrant>, now: number): boolean => {
   const decision = storedDecision(policy, intent)
-  return letsThroughWith(decision.mode, () => coveringRailwayGrants(policy, decision, grants, { agentId: intent.agentId, now }) !== undefined)
+  return letsThroughWith(decision.mode, () => coveringRailwayGrants(policy, decision, grants, { agentId: intent.agentId, instanceId: intent.instanceId, now }) !== undefined)
 }
 
 /** What `policy` does to a yes made for the stored request (C246): `grant` is `null` for an approved request. */
 export const railwayPolicyEnds = (policy: RailwayPolicy, intent: RailwayIntent, grant: RailwayGrant | null, now: number): "policy" | "forbidden" | null => {
   const decision = storedDecision(policy, intent)
-  return policyEndsWith(decision.mode, grant === null ? null : () => coveringRailwayGrants(policy, decision, [grant], { agentId: intent.agentId, now }) !== undefined)
+  return policyEndsWith(decision.mode, grant === null ? null : () => coveringRailwayGrants(policy, decision, [grant], { agentId: intent.agentId, instanceId: intent.instanceId, now }) !== undefined)
 }

@@ -20,7 +20,7 @@ import {
   offeredGrantWidths,
   type Policy,
 } from "@scro/core/github"
-import { type ContextLine, contextLine, grantLoopholeContext, unshownContext } from "@scro/core"
+import { type ContextLine, contextLine, grantLoopholeContext, grantOfferGroup, groupOf, unshownContext } from "@scro/core"
 import { Result } from "effect"
 import { grantChoiceKey } from "../../lib/grant-words"
 import { checkedGrantWith, grantOfferWith } from "../vault/grant-offer"
@@ -62,6 +62,7 @@ export const grantOffer = (policy: Policy, intent: Intent): GrantOffer | null =>
     action: action.action,
     cap: grantCapFor(policy, action.action),
     widths: choices.map((c) => c.key),
+    group: grantOfferGroup("instanceId" in intent ? intent.instanceId : undefined),
     scopeAt: (key, limit) => {
       const choice = choices.find((c) => c.key === key)
       return choice === undefined
@@ -81,18 +82,32 @@ export const checkedGrant = (policy: Policy, intent: Intent, text: string): Resu
   const action = askedAction(intent)
   if (action === undefined) return Result.fail("This approval cannot create a grant.")
   const { optional } = grantExclusions(action)
+  const expectedGroup = groupOf("instanceId" in intent ? intent.instanceId : undefined)
   return checkedGrantWith({
     text,
     scope: GrantScopeSchema,
-    widthsOf: (scope): ReadonlyArray<GrantChoiceOf> => {
+    widthsOf: (scope): ReadonlyArray<GrantChoiceOf & { readonly groupId?: string }> => {
+      if (scope.groupId !== undefined && scope.groupId !== expectedGroup) return []
       const widths: ReadonlyArray<GrantWidth> = scope.wholeRepo ? ["wholeRepo"] : scope.anyCommit === true ? ["anyCommit"] : ["exact", "anyPr"]
       return widths.flatMap((width) =>
-        [[], optional].map((letThrough) => ({ key: grantChoiceKey(width, letThrough), width, letThrough })),
+        [[], optional].map((letThrough) => ({
+          key: grantChoiceKey(width, letThrough),
+          width,
+          letThrough,
+          ...(scope.groupId === undefined ? {} : { groupId: scope.groupId }),
+        })),
       )
     },
     expected: (choice, limit) =>
       Result.mapError(
-        grantScopeFor(policy, { agentId: intent.agentId, action, limit, width: choice.width, letThrough: choice.letThrough }),
+        grantScopeFor(policy, {
+          agentId: intent.agentId,
+          ...(choice.groupId === undefined ? {} : { groupId: choice.groupId }),
+          action,
+          limit,
+          width: choice.width,
+          letThrough: choice.letThrough,
+        }),
         (error) => error.message,
       ),
   })

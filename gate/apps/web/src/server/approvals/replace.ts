@@ -74,8 +74,16 @@ export const staysDenied = <T extends GateTypes, R>(
 ) =>
   Effect.gen(function* () {
     const { grant, now } = input
+    // Standing denies are machine-wide (matched before any grant in flow.ts),
+    // so check them against a machine-wide view of the grant scope.
+    const machineGrant: GrantOf<T["grantScope"]> =
+      grant.scope.groupId === undefined
+        ? grant
+        : { ...grant, scope: { ...grant.scope, groupId: undefined } }
     return (yield* (yield* gate.approvals).listStanding(now)).filter(
-      (record) => record.agentId.toLowerCase() === grant.scope.agentId.toLowerCase() && gate.pages.letsThrough(input.policy, record.intent, [grant], now),
+      (record) =>
+        record.agentId.toLowerCase() === grant.scope.agentId.toLowerCase() &&
+        gate.pages.letsThrough(input.policy, record.intent, [machineGrant], now),
     )
   })
 

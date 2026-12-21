@@ -77,6 +77,7 @@ export const routeDefaultPolicy: RoutePolicy = { rules: [], grantCaps: [] }
 
 export const RouteGrantScope = Schema.Struct({
   agentId: Schema.NonEmptyString,
+  groupId: Schema.optionalKey(Schema.NonEmptyString),
   action: RouteActionName,
   width: Schema.Literal("none"),
   limit: GrantLimit,
@@ -421,6 +422,7 @@ export const buildRouteIntent = (input: {
 }): RouteIntentV3 => ({
   version: intentVersion,
   agentId: input.call.agent_id,
+  ...(input.call.instance_id === undefined ? {} : { instanceId: input.call.instance_id }),
   request: {
     method: input.call.method,
     url: input.url,

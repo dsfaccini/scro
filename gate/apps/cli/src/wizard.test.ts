@@ -242,7 +242,7 @@ describe("scro --wizard", () => {
 
   it.effect("keeps a value like an option a value", () =>
     Effect.gen(function* () {
-      const ran = yield* wizard("gh\n--version\n\n\n-x\n", {}, "run", "--wizard")
+      const ran = yield* wizard("gh\n--version\n\n\n-x\nnn\nn\n", {}, "run", "--wizard")
       assert.strictEqual(ran.line, "scro run '--label=-x' -- gh --version")
       assert.include(ran.r.out.join("\n"), "one word at a time")
     }).pipe(Effect.scoped),

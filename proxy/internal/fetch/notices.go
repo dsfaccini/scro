@@ -30,6 +30,30 @@ type PasskeyOffers interface {
 	ShownPasskeyOffer() (id []byte, code string, expiresAt time.Time, ok bool)
 }
 
+// MachineOfferNotice is one waiting machine enrollment offer for GET /v1/notices.
+type MachineOfferNotice struct {
+	ID        []byte
+	Code      string
+	KeyTier   string
+	ExpiresAt time.Time
+}
+
+// MachineOffers lists waiting machine enrollment offers for GET /v1/notices.
+type MachineOffers interface {
+	ShownMachineOffers() []MachineOfferNotice
+}
+
+// machineOfferNoticeView is a machine offer's notice: its id, its verification
+// code, its key custody tier and when it expires (never the untrusted machine
+// name proposed by the enrolling host, matching C-offer-code-first).
+type machineOfferNoticeView struct {
+	Kind      string             `json:"kind"`
+	ID        webauthn.Base64URL `json:"id"`
+	Code      string             `json:"code"`
+	KeyTier   string             `json:"key_tier"`
+	ExpiresAt string             `json:"expires_at"`
+}
+
 // passkeyOfferView is a passkey offer's notice: its id, its code and when it
 // closes, never its name, which whoever opened the offer wrote.
 type passkeyOfferView struct {
@@ -123,6 +147,11 @@ func (h *Handler) serveNotices(w http.ResponseWriter, r *http.Request) {
 	if h.cfg.PasskeyOffers != nil {
 		if id, code, expiresAt, ok := h.cfg.PasskeyOffers.ShownPasskeyOffer(); ok {
 			add(json.Marshal(passkeyOfferView{"passkey_offer", id, code, utcSeconds(expiresAt)}))
+		}
+	}
+	if h.cfg.MachineOffers != nil {
+		for _, o := range h.cfg.MachineOffers.ShownMachineOffers() {
+			add(json.Marshal(machineOfferNoticeView{"machine_offer", o.ID, o.Code, o.KeyTier, utcSeconds(o.ExpiresAt)}))
 		}
 	}
 	if h.cfg.Notices != nil {

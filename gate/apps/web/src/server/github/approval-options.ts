@@ -122,6 +122,7 @@ const forAWhile = (policy: Policy, action: IntentAction, offer: GrantOffer): App
     durations: durationsUnder(offer.cap.minutes),
     uses: offer.cap.uses,
     usesNoun: usesNoun(action.action),
+    ...(offer.group === undefined ? {} : { group: offer.group }),
     preselected: null,
   }
 }
@@ -268,6 +269,7 @@ export const notCoveredBy = (scope: GrantScope, intent: Intent): string | null =
   if (asked === undefined) return null
   const { mode: _mode, ...rest } = asked
   const action: ClassifiedAction = { ...rest, unresolved: [] }
-  const keys = excludedBy(scope, { agentId: intent.agentId, action })
+  const instanceId = "instanceId" in intent ? intent.instanceId : undefined
+  const keys = excludedBy(scope, { agentId: intent.agentId, ...(instanceId === undefined ? {} : { instanceId }), action })
   return keys.length === 0 ? null : keys.map((key) => exclusionWhy(intent, action, key)).join(", and ")
 }

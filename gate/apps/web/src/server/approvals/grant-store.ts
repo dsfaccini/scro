@@ -42,8 +42,8 @@ export type LiveGrant = LiveGrantOf<GrantScope>
 /** One gate's grants, over its grant scope `S`. */
 export interface GrantStoreOf<S extends GrantScopeShape> {
   create(input: { readonly approvalId: string; readonly scope: S; readonly now: number }): Effect.Effect<GrantOf<S>>
-  /** The agent's grants that have uses left, have not expired at `now` and were not revoked. */
-  active(agentId: string, now: number): Effect.Effect<ReadonlyArray<GrantOf<S>>>
+  /** The agent's grants that have uses left, have not expired at `now` and were not revoked. When `groupId` is given, returns machine-wide grants and grants for that group; when omitted, returns machine-wide grants only. */
+  active(agentId: string, now: number, groupId?: string): Effect.Effect<ReadonlyArray<GrantOf<S>>>
   /** Every agent's grants that are active at `now`, newest first. */
   live(now: number): Effect.Effect<ReadonlyArray<LiveGrantOf<S>>>
   /**
@@ -52,8 +52,10 @@ export interface GrantStoreOf<S extends GrantScopeShape> {
    * needs only a session.
    */
   revoke(id: string, now: number, reason: EndReason): Effect.Effect<Option.Option<string>>
-  /** Ends every active grant of the agent at `now` for `reason`; the ids it ended. */
-  revokeAgent(agentId: string, now: number, reason: EndReason): Effect.Effect<ReadonlyArray<string>>
+  /** Ends every active grant of the agent at `now` for `reason` (optionally only grants created at or before `createdBefore`); the ids it ended. */
+  revokeAgent(agentId: string, now: number, reason: EndReason, createdBefore?: number): Effect.Effect<ReadonlyArray<string>>
+  /** Ends every active grant of one group of the agent at `now` for `reason` (optionally only grants created at or before `createdBefore`); the ids it ended. */
+  revokeGroup(agentId: string, groupId: string, now: number, reason: EndReason, createdBefore?: number): Effect.Effect<ReadonlyArray<string>>
   /** Ends every active grant of every agent on this gate at `now` for `reason`. */
   revokeAll(now: number, reason: EndReason): Effect.Effect<ReadonlyArray<{ readonly id: string; readonly agentId: string }>>
   /** The grants that ended, the most recently ended first, at most `limit`. */
@@ -86,12 +88,21 @@ export const makeGrantStore = <S extends GrantScopeShape>(gate: string, scope: S
         Effect.catch(() => Effect.as(Effect.logWarning(`grant ${row.id} of gate ${gate} is ignored: its scope does not decode`), Option.none<GrantOf<S>>())),
       )
 
-    const activeRows = SqlSchema.findAll({
+    const activeMachineRows = SqlSchema.findAll({
       Request: Schema.Struct({ agentId: Schema.String, now: Schema.Number }),
       Result: GrantRow,
       execute: ({ agentId, now }) =>
         sql`SELECT id, scope, created_at, used FROM grants
-            WHERE gate = ${gate} AND agent_id = ${agentId} AND expires_at > ${now} AND used < uses AND revoked_at IS NULL
+            WHERE gate = ${gate} AND agent_id = ${agentId} AND group_id IS NULL AND expires_at > ${now} AND used < uses AND revoked_at IS NULL
+            ORDER BY created_at, rowid`,
+    })
+
+    const activeGroupRows = SqlSchema.findAll({
+      Request: Schema.Struct({ agentId: Schema.String, groupId: Schema.String, now: Schema.Number }),
+      Result: GrantRow,
+      execute: ({ agentId, groupId, now }) =>
+        sql`SELECT id, scope, created_at, used FROM grants
+            WHERE gate = ${gate} AND agent_id = ${agentId} AND (group_id IS NULL OR group_id = ${groupId}) AND expires_at > ${now} AND used < uses AND revoked_at IS NULL
             ORDER BY created_at, rowid`,
     })
 
@@ -114,12 +125,35 @@ export const makeGrantStore = <S extends GrantScopeShape>(gate: string, scope: S
     })
 
     const revokeAgentRows = SqlSchema.findAll({
-      Request: Schema.Struct({ agentId: Schema.String, now: Schema.Number, reason: Schema.String }),
+      Request: Schema.Struct({ agentId: Schema.String, now: Schema.Number, reason: Schema.String, createdBefore: Schema.NullOr(Schema.Number) }),
       Result: Schema.Struct({ id: Schema.String }),
-      execute: ({ agentId, now, reason }) =>
-        sql`UPDATE grants SET revoked_at = ${now}, revoke_reason = ${reason}
-            WHERE agent_id = ${agentId} AND gate = ${gate} AND expires_at > ${now} AND used < uses AND revoked_at IS NULL
-            RETURNING id`,
+      execute: ({ agentId, now, reason, createdBefore }) =>
+        createdBefore === null
+          ? sql`UPDATE grants SET revoked_at = ${now}, revoke_reason = ${reason}
+                WHERE agent_id = ${agentId} AND gate = ${gate} AND expires_at > ${now} AND used < uses AND revoked_at IS NULL
+                RETURNING id`
+          : sql`UPDATE grants SET revoked_at = ${now}, revoke_reason = ${reason}
+                WHERE agent_id = ${agentId} AND gate = ${gate} AND created_at <= ${createdBefore} AND expires_at > ${now} AND used < uses AND revoked_at IS NULL
+                RETURNING id`,
+    })
+
+    const revokeGroupRows = SqlSchema.findAll({
+      Request: Schema.Struct({
+        agentId: Schema.String,
+        groupId: Schema.String,
+        now: Schema.Number,
+        reason: Schema.String,
+        createdBefore: Schema.NullOr(Schema.Number),
+      }),
+      Result: Schema.Struct({ id: Schema.String }),
+      execute: ({ agentId, groupId, now, reason, createdBefore }) =>
+        createdBefore === null
+          ? sql`UPDATE grants SET revoked_at = ${now}, revoke_reason = ${reason}
+                WHERE agent_id = ${agentId} AND group_id = ${groupId} AND gate = ${gate} AND expires_at > ${now} AND used < uses AND revoked_at IS NULL
+                RETURNING id`
+          : sql`UPDATE grants SET revoked_at = ${now}, revoke_reason = ${reason}
+                WHERE agent_id = ${agentId} AND group_id = ${groupId} AND gate = ${gate} AND created_at <= ${createdBefore} AND expires_at > ${now} AND used < uses AND revoked_at IS NULL
+                RETURNING id`,
     })
 
     const revokeAllRows = SqlSchema.findAll({
@@ -158,6 +192,7 @@ export const makeGrantStore = <S extends GrantScopeShape>(gate: string, scope: S
             gate,
             approval_id: approvalId,
             agent_id: scope.agentId.toLowerCase(),
+            group_id: scope.groupId ?? null,
             scope: yield* Effect.fromResult(canonicalJson(scope)),
             created_at: now,
             expires_at: grantExpiresAt(grant),
@@ -167,8 +202,11 @@ export const makeGrantStore = <S extends GrantScopeShape>(gate: string, scope: S
           return grant
         }).pipe(Effect.orDie),
 
-      active: (agentId, now) =>
-        activeRows({ agentId: agentId.toLowerCase(), now }).pipe(
+      active: (agentId, now, groupId) =>
+        (groupId === undefined
+          ? activeMachineRows({ agentId: agentId.toLowerCase(), now })
+          : activeGroupRows({ agentId: agentId.toLowerCase(), groupId, now })
+        ).pipe(
           Effect.orDie,
           Effect.flatMap((rows) => Effect.forEach(rows, toGrant)),
           Effect.map(Arr.getSomes),
@@ -189,8 +227,14 @@ export const makeGrantStore = <S extends GrantScopeShape>(gate: string, scope: S
           Effect.orDie,
         ),
 
-      revokeAgent: (agentId, now, reason) =>
-        revokeAgentRows({ agentId: agentId.toLowerCase(), now, reason }).pipe(
+      revokeAgent: (agentId, now, reason, createdBefore) =>
+        revokeAgentRows({ agentId: agentId.toLowerCase(), now, reason, createdBefore: createdBefore ?? null }).pipe(
+          Effect.map((rows) => rows.map((row) => row.id)),
+          Effect.orDie,
+        ),
+
+      revokeGroup: (agentId, groupId, now, reason, createdBefore) =>
+        revokeGroupRows({ agentId: agentId.toLowerCase(), groupId, now, reason, createdBefore: createdBefore ?? null }).pipe(
           Effect.map((rows) => rows.map((row) => row.id)),
           Effect.orDie,
         ),

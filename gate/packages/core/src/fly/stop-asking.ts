@@ -73,7 +73,7 @@ const storedDecision = (policy: FlyPolicy, intent: FlyIntent) =>
 /** Whether `policy` with `grants` lets the stored request through without asking: what settles its approval (C191). */
 export const flyLetsThrough = (policy: FlyPolicy, intent: FlyIntent, grants: ReadonlyArray<FlyGrant>, now: number): boolean => {
   const decision = storedDecision(policy, intent)
-  return letsThroughWith(decision.mode, () => coveringFlyGrants(policy, decision, grants, { agentId: intent.agentId, now }) !== undefined)
+  return letsThroughWith(decision.mode, () => coveringFlyGrants(policy, decision, grants, { agentId: intent.agentId, instanceId: intent.instanceId, now }) !== undefined)
 }
 
 /** What `policy` does to a yes made for the stored request (C246): `grant` is `null` for an approved request. */
@@ -86,6 +86,6 @@ export const flyPolicyEnds = (
   const decision = storedDecision(policy, intent)
   return policyEndsWith(
     decision.mode,
-    grant === null ? null : () => coveringFlyGrants(policy, decision, [grant], { agentId: intent.agentId, now }) !== undefined,
+    grant === null ? null : () => coveringFlyGrants(policy, decision, [grant], { agentId: intent.agentId, instanceId: intent.instanceId, now }) !== undefined,
   )
 }

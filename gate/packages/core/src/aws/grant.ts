@@ -27,10 +27,13 @@ import {
   coveringGrantsWith,
   fitsCap,
   GrantError,
+  grantGroupContains,
+  grantGroupMatches,
   GrantLimit,
   grantSchema,
   grantStatus,
   type GrantUse,
+  groupOf,
 } from "../grant"
 import { canonicalJson } from "../intent"
 import type { AwsActionName } from "./actions"
@@ -101,6 +104,7 @@ export type AwsGrantTargets = typeof AwsGrantTargets.Type
 
 export const AwsGrantScope = Schema.Struct({
   agentId: Schema.NonEmptyString,
+  groupId: Schema.optionalKey(Schema.NonEmptyString),
   action: AwsActionNameSchema,
   /** The SDK operation. */
   operation: Schema.NonEmptyString,
@@ -190,16 +194,18 @@ const keptTargets = (action: AwsCallAction, width: AwsGrantWidth): AwsGrantTarge
  */
 export const awsGrantScopeOf = (options: {
   readonly agentId: string
+  readonly groupId?: string | undefined
   readonly action: AwsCallAction
   readonly limit: GrantLimit
   readonly width: AwsGrantWidth
 }): AwsGrantScope | undefined => {
-  const { agentId, action, limit, width } = options
+  const { agentId, groupId, action, limit, width } = options
   const account = action.call.credentialAccount
   if (account === undefined || awsGrantWidthIssue(action, width) !== undefined) return undefined
   const prefix = width === "keyPrefix" ? keyParent(action.targets.key?.name ?? "") : undefined
   return {
     agentId,
+    ...(groupId === undefined ? {} : { groupId }),
     action: action.action,
     operation: action.call.operation,
     account,
@@ -218,7 +224,7 @@ export const offeredAwsGrantWidths = (policy: Pick<AwsPolicy, "grantCaps">, acti
 /** A grant scope for an approved action, checked against the policy: a cap, a limit under it, and a width the action fits. */
 export const awsGrantScopeFor = (
   policy: Pick<AwsPolicy, "grantCaps">,
-  options: { readonly agentId: string; readonly action: AwsCallAction; readonly limit: GrantLimit; readonly width: AwsGrantWidth },
+  options: { readonly agentId: string; readonly groupId?: string | undefined; readonly action: AwsCallAction; readonly limit: GrantLimit; readonly width: AwsGrantWidth },
 ): Result.Result<AwsGrantScope, GrantError> => {
   const { action, limit, width } = options
   const cap = awsGrantCapFor(policy, action.action)
@@ -241,15 +247,19 @@ export const awsGrantScopeFor = (
  */
 export const checkedAwsGrant = (
   policy: Pick<AwsPolicy, "grantCaps">,
-  options: { readonly agentId: string; readonly action: AwsCallAction },
+  options: { readonly agentId: string; readonly instanceId?: string | undefined; readonly action: AwsCallAction },
   scope: AwsGrantScope,
   signedText: string,
-): Result.Result<AwsGrantScope, GrantError> =>
-  Result.flatMap(awsGrantScopeFor(policy, { ...options, limit: scope.limit, width: scope.width }), (expected) =>
+): Result.Result<AwsGrantScope, GrantError> => {
+  if (scope.groupId !== undefined && scope.groupId !== groupOf(options.instanceId)) {
+    return Result.fail(new GrantError({ reason: "scope-mismatch", message: "the grant names another session or group" }))
+  }
+  return Result.flatMap(awsGrantScopeFor(policy, { ...options, groupId: scope.groupId, limit: scope.limit, width: scope.width }), (expected) =>
     Result.getOrUndefined(canonicalJson(expected)) === signedText
       ? Result.succeed(expected)
       : Result.fail(new GrantError({ reason: "scope-mismatch", message: "the grant is not one the policy in force offers for this approval" })),
   )
+}
 
 const sameTarget = (a: AwsGrantTarget | undefined, b: AwsGrantTarget | undefined): boolean =>
   a === undefined || b === undefined
@@ -285,7 +295,7 @@ export const awsFactsCovered = (granted: AwsActionFactsSchema, call: AwsActionFa
 export const awsGrantCovers = (
   policy: Pick<AwsPolicy, "grantCaps">,
   grant: AwsGrant,
-  request: { readonly agentId: string; readonly action: AwsCallAction; readonly now: number },
+  request: { readonly agentId: string; readonly instanceId?: string | undefined; readonly action: AwsCallAction; readonly now: number },
 ): boolean => {
   const { scope } = grant
   const { action } = request
@@ -293,6 +303,7 @@ export const awsGrantCovers = (
     grantStatus(grant, request.now) !== "active" ||
     !fitsCap(scope.limit, awsGrantCapFor(policy, scope.action)) ||
     scope.agentId.toLowerCase() !== request.agentId.toLowerCase() ||
+    !grantGroupMatches(scope.groupId, request.instanceId) ||
     scope.action !== action.action ||
     scope.operation !== action.call.operation ||
     scope.account !== action.call.credentialAccount ||
@@ -312,6 +323,32 @@ export const coveringAwsGrants = (
   policy: Pick<AwsPolicy, "grantCaps">,
   decision: AwsDecision,
   grants: ReadonlyArray<AwsGrant>,
-  request: { readonly agentId: string; readonly now: number },
+  request: { readonly agentId: string; readonly instanceId?: string | undefined; readonly now: number },
 ): ReadonlyArray<GrantUse> | undefined =>
   coveringGrantsWith((grant: AwsGrant, action: AwsCallAction) => awsGrantCovers(policy, grant, { ...request, action }), decision, grants)
+
+/** Whether `outer` covers every request `inner` covers for AWS grants. */
+export const awsGrantContains = (outer: AwsGrantScope, inner: AwsGrantScope): boolean => {
+  if (
+    outer.agentId.toLowerCase() !== inner.agentId.toLowerCase() ||
+    !grantGroupContains(outer.groupId, inner.groupId) ||
+    outer.action !== inner.action ||
+    outer.operation !== inner.operation ||
+    outer.account !== inner.account ||
+    !awsFactsCovered(outer.facts, inner.facts)
+  ) {
+    return false
+  }
+  const all = new Set([...kinds(outer.targets), ...kinds(inner.targets)])
+  if (outer.width === "keyPrefix") {
+    for (const kind of all) {
+      if (kind === "key") continue
+      if (!sameTarget(outer.targets[kind], inner.targets[kind])) return false
+    }
+    if (inner.width === "keyPrefix") {
+      return outer.keyPrefix !== undefined && inner.keyPrefix !== undefined && inner.keyPrefix.startsWith(outer.keyPrefix)
+    }
+    return outer.keyPrefix !== undefined && (inner.targets.key?.name.startsWith(outer.keyPrefix) ?? false)
+  }
+  return inner.width === "exact" && [...all].every((kind) => sameTarget(outer.targets[kind], inner.targets[kind]))
+}

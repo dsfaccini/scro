@@ -307,6 +307,7 @@ const SignedIntent = Schema.Struct({
 export interface GrantPick {
   readonly width: string
   readonly limit: { readonly minutes: number; readonly uses: number }
+  readonly audience?: "group" | "machine"
 }
 
 /** The begin's reply as the page reads it: the model whole, for the page's own validator. */
@@ -343,7 +344,7 @@ export const approveOnce = async (browser: ApproverBrowser, authenticator: Authe
   if (grant !== undefined) {
     const offered = choices.find((c) => c.width === grant.width)
     if (offered === undefined) throw new Error(`the approval offers no grant of width ${grant.width}`)
-    grantText = Schema.decodeUnknownSync(Schema.String)(renderModel.grantText(whole.model, offered, grant.limit))
+    grantText = Schema.decodeUnknownSync(Schema.String)(renderModel.grantText(whole.model, offered, grant.limit, grant.audience))
   }
   const digest = await Effect.runPromise(
     challengeDigest({

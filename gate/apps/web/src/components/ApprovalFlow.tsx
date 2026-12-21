@@ -184,7 +184,11 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
       const width = detail.options?.forAWhile?.widths.find((w) => pick._tag === "ForAWhile" && w.key === pick.key)
       const chosen =
         pick._tag === "ForAWhile" && width !== undefined
-          ? { width: pick.letThrough && width.letThrough !== null ? width.letThrough.key : width.key, minutes: pick.minutes }
+          ? {
+              width: pick.letThrough && width.letThrough !== null ? width.letThrough.key : width.key,
+              minutes: pick.minutes,
+              ...(pick.audience === undefined ? {} : { audience: pick.audience }),
+            }
           : null
       await postJson("/api/approvals/choose", { approvalId: id, chosen }, Ok)
       await approveOnVault(id)

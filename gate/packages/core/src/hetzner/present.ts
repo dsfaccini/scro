@@ -3,6 +3,7 @@
  */
 import { Result, Schema } from "effect"
 import type { GatePresenter } from "../gate-module"
+import { grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { intentRequestBodyHmac, revealInvisible } from "../intent-schema"
 import {
@@ -115,7 +116,8 @@ export const hetznerGrantOffer = (policy: HetznerPolicy, intent: HetznerIntent):
     const shown = grantView(scope)
     return [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
   })
-  return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null }
+  const group = grantOfferGroup("instanceId" in intent ? intent.instanceId : undefined)
+  return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null, ...(group === undefined ? {} : { group }) }
 }
 
 export const hetznerNoGrantReason = (policy: HetznerPolicy, intent: HetznerIntent): string | undefined => {
@@ -185,9 +187,10 @@ export const hetznerLetsThrough = (
   now: number,
 ): boolean => {
   const decision = storedDecision(policy, intent)
+  const instanceId = "instanceId" in intent ? intent.instanceId : undefined
   return letsThroughWith(
     decision.mode,
-    () => coveringHetznerGrants(policy, decision, grants, { agentId: intent.agentId, now, bodyHmac: intentRequestBodyHmac(intent) }) !== undefined,
+    () => coveringHetznerGrants(policy, decision, grants, { agentId: intent.agentId, instanceId, now, bodyHmac: intentRequestBodyHmac(intent) }) !== undefined,
   )
 }
 
@@ -198,10 +201,11 @@ export const hetznerPolicyEnds = (
   now: number,
 ): "policy" | "forbidden" | null => {
   const decision = storedDecision(policy, intent)
+  const instanceId = "instanceId" in intent ? intent.instanceId : undefined
   return policyEndsWith(
     decision.mode,
     grant === null
       ? null
-      : () => coveringHetznerGrants(policy, decision, [grant], { agentId: intent.agentId, now, bodyHmac: intentRequestBodyHmac(intent) }) !== undefined,
+      : () => coveringHetznerGrants(policy, decision, [grant], { agentId: intent.agentId, instanceId, now, bodyHmac: intentRequestBodyHmac(intent) }) !== undefined,
   )
 }

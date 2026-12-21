@@ -172,6 +172,7 @@ export const githubModule: GateModule<GithubGateTypes> = {
   buildIntent: ({ call, url, decision, gathered, credential, bodyHmac }) =>
     buildIntent({
       agentId: call.agent_id,
+      ...(call.instance_id === undefined ? {} : { instanceId: call.instance_id }),
       request: { method: call.method, url, sentUrl: call.url, bodyHmac, bodyTruncated: call.body_truncated },
       decision,
       facts: gathered.facts,
@@ -285,14 +286,16 @@ export const githubGate: ServedGate<GithubGateTypes, GithubGateServices> = {
     stopAsking: (policy, intent, reach) => stopAskingFor(policy, intent).find((d) => d.reach === reach)?.policy,
     letsThrough: (policy, intent, grants, now) => {
       const decision = storedDecision(policy, intent)
+      const instanceId = "instanceId" in intent ? intent.instanceId : undefined
       if (decision.mode === "allow") return true
-      return decision.mode === "ask" && coveringGrants(policy, decision, grants, { agentId: intent.agentId, now }) !== undefined
+      return decision.mode === "ask" && coveringGrants(policy, decision, grants, { agentId: intent.agentId, instanceId, now }) !== undefined
     },
     policyEnds: (policy, intent, grant, now) => {
       const decision = storedDecision(policy, intent)
+      const instanceId = "instanceId" in intent ? intent.instanceId : undefined
       if (decision.mode === "allow") return "policy"
       if (decision.mode === "deny") return "forbidden"
-      return grant === null || coveringGrants(policy, decision, [grant], { agentId: intent.agentId, now }) !== undefined ? null : "forbidden"
+      return grant === null || coveringGrants(policy, decision, [grant], { agentId: intent.agentId, instanceId, now }) !== undefined ? null : "forbidden"
     },
   },
   policyPages: {

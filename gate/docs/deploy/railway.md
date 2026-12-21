@@ -43,9 +43,14 @@ machine, and the template.
 - **Addresses.** Railway's TCP proxy opens a new connection to the service
   and sends no PROXY protocol
   ([Railway staff](https://station.railway.com/questions/client-i-ps-via-tcp-proxy-proxy-protoco-9fbd1fe8)),
-  so the proxy process sees Railway's address for every machine. A token bound to the address of its first use
-  binds to Railway's, which every client shares: add each machine
-  with `0.0.0.0/0`. The vault page's same-address warning never shows.
+  so the proxy process sees Railway's address for every machine. The vault
+  page's same-address warning never shows.
+  **Use the token forwarder with `--enroll` (recommended):** enrolling with
+  `sudo scro setup forwarder --enroll --user NAME --vault https://vault.example.com:PORT`
+  binds the token to the machine's P-256 key (`source_cidrs: []`), so every TLS
+  1.3 `CONNECT` proves possession of the machine key and eliminates unbound
+  `0.0.0.0/0` bearer tokens behind Railway's TCP proxy. Only direct env-file
+  tokens without the forwarder fall back to `0.0.0.0/0`.
 - **The custodian is Railway.** Its staff, and every member of the Railway
   workspace, can read the services' variables, browse the volumes and, with
   `railway ssh`, enter a container that has a shell
@@ -170,9 +175,13 @@ Follow `vm.md` steps 4 to 7, with these differences:
   `vault is not set up` carries `setup_code`; or run
   `railway logs --service proxy | grep setup_code`. The vault page is
   `https://vault.example.com:PORT`.
-- **Add a machine.** Under "Where it works from", pick "These source CIDRs"
-  and enter `0.0.0.0/0`. The proxy host is the proxy service's TCP proxy
-  domain, such as `autorack.proxy.rlwy.net`; the setup lines name its port.
+- **Connect each machine.** Enroll with
+  `sudo scro setup forwarder --enroll --user NAME --vault https://vault.example.com:PORT`
+  (recommended — key-bound, no `0.0.0.0/0` bearer token; the vault returns the
+  proxy service's TCP proxy domain and port automatically). For a direct
+  env-file token without the forwarder, add the machine on the vault page under
+  "Where it works from" → "These source CIDRs" with `0.0.0.0/0`, using the
+  proxy service's TCP proxy domain such as `autorack.proxy.rlwy.net`.
 
 ## Operate
 

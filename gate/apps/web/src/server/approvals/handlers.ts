@@ -6,7 +6,7 @@
  * holds every served gate's approvals (C74); each is read with its gate's
  * module.
  */
-import { approvalGroupKey, type GateTypes, grantExpiresAt, loopholeText, maxGroupSize, stripInvisible } from "@scro/core"
+import { approvalGroupKey, type GateTypes, grantExpiresAt, grantGroupMatches, loopholeText, maxGroupSize, stripInvisible } from "@scro/core"
 import { Clock, Effect, Option, Schema } from "effect"
 import { DraftCreated } from "../../lib/api"
 import {
@@ -169,6 +169,7 @@ const askContextOf = <T extends GateTypes>(
   Effect.gen(function* () {
     for (const { grant } of live) {
       if (grant.scope.agentId.toLowerCase() !== record.agentId.toLowerCase()) continue
+      if (!grantGroupMatches(grant.scope.groupId, record.instanceId ?? undefined)) continue
       const why = gate.pages.notCoveredBy(grant.scope, record.intent)
       if (why !== null) {
         const context: AskContext = { kind: "notCovered", reach: gate.pages.grantReach(grant.scope), until: grantExpiresAt(grant), why }
@@ -354,7 +355,13 @@ export const chooseRoute = (request: Request) =>
           const { chosen } = body
           if (chosen !== null) {
             const offer = gate.pages.grantOffer(yield* gate.policy, record.intent)
-            const fits = offer !== null && offer.choices.some((c) => c.width === chosen.width) && chosen.minutes >= 1 && chosen.minutes <= offer.cap.minutes
+            const audienceOk = chosen.audience !== "group" || offer?.group !== undefined
+            const fits =
+              offer !== null &&
+              offer.choices.some((c) => c.width === chosen.width) &&
+              chosen.minutes >= 1 &&
+              chosen.minutes <= offer.cap.minutes &&
+              audienceOk
             if (!fits) return yield* new ApiError({ status: 409, message: "The policy in force no longer offers this grant. Read the approval again." })
           }
           yield* (yield* gate.approvals).choose(record.id, chosen)

@@ -162,24 +162,30 @@ The page, before the tap:
    `/request/method`, `url` = `/request/sentUrl` byte for byte,
    `body_hmac` = `/request/bodyHmac` (`formats.md`, "Body HMAC"), so an
    intent from before C86 with `/request/bodySha256` alone refuses,
-   `body_truncated` =
-   `/request/bodyTruncated`, and `/credential/id` is one of
-   `credential_ids`. When the record's `signing` is not null or the intent
-   carries `/request/signing`, the two are equal, all three members
-   (`docs/design/aws-proxy.md` §12): an AWS intent carries the call's
-   `signing`. Any mismatch refuses the tap. The review names the machine
+   `body_truncated` = `/request/bodyTruncated`, and `/credential/id` is one of
+   `credential_ids`. When the intent carries `/instanceId`, it must equal the
+   record's `instance_id` (and when a group grant is offered, `grant.group.id`
+   must equal the group prefix of `/instanceId`). When the record's `signing`
+   is not null or the intent carries `/request/signing`, the two are equal, all
+   three members (`docs/design/aws-proxy.md` §12): an AWS intent carries the
+   call's `signing`. Any mismatch refuses the tap. The review names the machine
    from the matching record.
 2. Offers the offer's `chosen` grant when the offer holds its width and its
    minutes fit the cap, else approves once; it offers no other width, since
    the gate's lines under the sentence and the grant's loophole warning name
-   that grant alone (gate C287). The target, actions, duration and use limit
-   appear before the tap. "Change duration" shows a chip for
-   15 min, 1 h, 4 h, 8 h and 24 h under the cap, the cap itself and the
-   chosen minutes, which the approval page may have typed; its uses are the
-   cap's (approval-options §6.3). The button names the pick: "Allow until
-   18:40 with passkey", with the day when the end is not today.
+   that grant alone (gate C287). When `grant.group` is present, the person may
+   keep the chosen audience (`"group"` or `"machine"`, defaulting to `"group"`
+   when `chosen.audience` is omitted); `"group"` adds `"groupId": grant.group.id`
+   to the signed grant scope so the grant covers only that session group. The
+   target, actions, duration and use limit appear before the tap. "Change
+   duration" shows a chip for 15 min, 1 h, 4 h, 8 h and 24 h under the cap, the
+   cap itself and the chosen minutes, which the approval page may have typed;
+   its uses are the cap's (approval-options §6.3). The button names the pick:
+   "Allow until 18:40 with passkey", with the day when the end is not today.
 3. Builds the grant: `null` to approve once; otherwise the chosen choice's
-   `scope`, parsed, with `limit: {minutes, uses}` added, as RFC 8785 text.
+   `scope`, parsed, with `limit: {minutes, uses}` added (and `groupId` added
+   when `grant.group` is present and the audience is `"group"`), as RFC 8785
+   text.
 4. Computes the gate D50 digest over `signed.change`, the grant (the 4 bytes
    `null` to approve once) and the nonce decoded from base64url
    (`gate/packages/core/src/intent.ts` `challengeMessage`).
@@ -376,9 +382,10 @@ a fresh start whose bind hash is the proxy-issued nonce's — binds on commit.
 ## 4. Intent version 3
 
 Version 3 is version 2 (`gate/packages/core/src/intent-schema.ts`) with
-`version` 3 and one more member, `request.sentUrl`: the authorize call's
-`url` exactly as the proxy process sent it (`seam.md` §1,
-`https://{host}{request-target}` as sent upstream), a non-empty string.
+`version` 3, `request.sentUrl` (the authorize call's `url` exactly as the proxy
+process sent it, `seam.md` §1, `https://{host}{request-target}` as sent
+upstream, a non-empty string), and optional `instanceId` (present when the
+authorize call carried a proxy-verified `instance_id`).
 `request.url` stays the classifier's canonical URL. The canonical form is RFC
 8785 of the whole intent, as for version 2, and the D50 challenge does not
 change. From the vectors:
@@ -458,11 +465,17 @@ A model has exactly the members of its ceremony.
 - **Item**: `{"ref": <pointer>, "label": <text ≤ 200>, "style": <style>}`.
 - **Context line**: `{"label": <text ≤ 200>, "text": <text ≤ 500>, "tone": <tone>}`.
 - **Tone**: `"info"`, `"warning"` or `"danger"`.
-- **Grant offer**: `{"action": <text ≤ 200>, "cap": {"minutes": <safe integer ≥ 1>, "uses": <safe integer ≥ 1>}, "choices": [<choice>, …], "chosen": {"width": <key>, "minutes": <safe integer ≥ 1>} | null}`, 1 to 8 choices.
+- **Grant offer**: `{"action": <text ≤ 200>, "cap": {"minutes": <safe integer ≥ 1>, "uses": <safe integer ≥ 1>}, "choices": [<choice>, …], "chosen": {"width": <key>, "minutes": <safe integer ≥ 1>, "audience"?: "group" | "machine"} | null, "group"?: {"id": <group or run id>, "label": <text ≤ 200>}}`, 1 to 8 choices.
   `chosen` is the choice the person picked on the gate's approval page, a
-  width of the offer with minutes within the cap, which the page
-  preselects; `null` for approve once. The gate stores it from the signed-in
-  session only, so a link an agent writes carries none (C192).
+  width of the offer with minutes within the cap (and optional `audience`;
+  `"group"` is valid only when `group` is present, while `"machine"` is
+  accepted with or without `group`), which the page preselects; `null` for
+  approve once. The gate stores it from the signed-in session only, so a link
+  an agent writes carries none (C192). `group` is offered when the approval's
+  verified `/instanceId` names a forwarder session group
+  (`fw:<token_id>:g_<group>` or `fw:<token_id>:g_<group>/m_<member>`, whose
+  `id` is `fw:<token_id>:g_<group>`) or a cloud-job run
+  (`jwt:<trust_id>:<key>`, whose `id` is that run id).
 - **Choice**: `{"width": <key>, "label": <text ≤ 200>, "tone": <tone>, "scope": <signed text ≤ 4 KiB>, "view": [<item>, …]}`,
   1 to 64 items. `width` matches `^[A-Za-z][A-Za-z0-9]{0,31}$` and is
   distinct within the offer; the gate module names its widths.
@@ -514,8 +527,11 @@ refuses it.
   the choice's parsed `scope` with `"limit": {"minutes": 1, "uses": 1}` added.
 - **Grant offer:** the intent has exactly one action whose `mode` is `"ask"`,
   and its `action` equals the offer's `action`. Each choice's `scope` has no
-  `limit` member, its `agentId` equals the intent's `/agentId`, and its
-  `action` equals the offer's `action`.
+  `limit` member, its `agentId` equals the intent's `/agentId`, its `action`
+  equals the offer's `action`, and if it carries `groupId`, that string must
+  equal `groupOf(/instanceId)`. When `grant.group` is present, `grant.group.id`
+  must equal `groupOf(/instanceId)`; `chosen.audience === "group"` is valid
+  only when `grant.group` is present.
 - **Reserved titles:** no section title or choice label, trimmed and
   lower-cased, equals `also signed` or `from the gate, not signed`: those are
   the page's own boxes.
@@ -558,10 +574,11 @@ leaf is still on the page.
 The approval review leads with the verified source, action and target.
 Material changes, warnings, what the review leaves unseen and the reach
 of the chosen tap appear before the action. The full head commit, exact
-signed rows, built grant and record details are available under
-**Everything the passkey signs**. In a group, the shared facts appear once,
-and each request keeps its own summary and Details. A failed record check
-refuses the tap.
+signed rows, built grant and record details (including the signed `instanceId`
+matched against the proxy request record's `instance_id` when present) are
+available under **Everything the passkey signs**. In a group, the shared facts
+appear once, and each request keeps its own summary and Details. A failed
+record check refuses the tap.
 
 Gate text, meaning titles, labels, context lines and summary lines, shows
 through reveal too. A box titled **"From the gate, not signed"** holds

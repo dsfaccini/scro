@@ -33,7 +33,8 @@ prints yours.
 To connect a machine, follow
 https://scro.dev/docs/connect/agent-machine/.
 
-Binaries ship for macOS 13 or later on arm64 and x64, and for Linux with
+Binaries ship for macOS 13 or later on arm64 and x64 (bundled with
+`libscro_se.dylib` for Secure Enclave machine keys), and for Linux with
 glibc 2.17 or later on x64 and arm64.
 
 ## Upgrade
@@ -57,6 +58,7 @@ ${command} whoami                                  # machine name, policy versio
 ${command} policy check pr.merge acme/web#12       # dry run: exit 0 allow, 2 ask, 3 deny
 ${command} approval wait apr_x1y2z3                # wait for the person's decision
 ${command} policy propose edits.json --reason "…"  # nothing changes until the person signs
+${command} session init --label worker-1 --ttl 1h  # start a narrowed local forwarder session
 ${command} skill                                   # the agent skill: what each scro message means
 ${command} mcp                                     # the same operations as MCP tools over stdio
 ```

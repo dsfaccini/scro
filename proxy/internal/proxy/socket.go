@@ -626,7 +626,7 @@ func (p *Proxy) carry(sock *carriedSocket, s *session, req *http.Request, tok st
 	}()
 	tick := time.NewTicker(p.socketTick)
 	defer tick.Stop()
-	expiry, stopExpiry := p.socketTimer(tok.ExpiresAt)
+	expiry, stopExpiry := p.socketTimer(sessionExpiryDeadline(tok.ExpiresAt, s.sessionExpiresAt))
 	defer func() { stopExpiry() }()
 	copyDone, pumpFinished := false, false
 	var pumpResult pumped
@@ -650,7 +650,7 @@ func (p *Proxy) carry(sock *carriedSocket, s *session, req *http.Request, tok st
 			var renewed store.Token
 			if end, renewed = p.recheck(s, req, cred); end.by == "" {
 				stopExpiry()
-				expiry, stopExpiry = p.socketTimer(later(renewed.ExpiresAt, p.cfg.Now().Add(time.Second)))
+				expiry, stopExpiry = p.socketTimer(later(sessionExpiryDeadline(renewed.ExpiresAt, s.sessionExpiresAt), p.cfg.Now().Add(time.Second)))
 			}
 		case <-tick.C:
 			if end, _ = p.recheck(s, req, cred); end.by == "" && p.cfg.Now().Sub(time.Unix(0, lastByte.Load())) >= socketIdle {
@@ -738,6 +738,14 @@ func later(a, b time.Time) time.Time {
 	return b
 }
 
+// sessionExpiryDeadline returns the earlier of tokExp and sessionExp (when set).
+func sessionExpiryDeadline(tokExp, sessionExp time.Time) time.Time {
+	if !sessionExp.IsZero() && sessionExp.Before(tokExp) {
+		return sessionExp
+	}
+	return tokExp
+}
+
 // clockTimer returns a channel that gets a value once cfg.Now reaches at, and
 // a function that stops it: the socketTimer of a running proxy process.
 func (p *Proxy) clockTimer(at time.Time) (<-chan time.Time, func()) {
@@ -821,7 +829,7 @@ func (p *Proxy) recheck(s *session, req *http.Request, cred store.Credential) (s
 		return proxyEnd(causeTokenInvalid), tok
 	}
 	if p.cfg.Blocks != nil {
-		if until, ok := p.cfg.Blocks.Until(tok.CanonicalAgentID(), s.instanceID); ok {
+		if until, ok := p.sessionBlockedUntil(tok.CanonicalAgentID(), s); ok {
 			return socketEnd{by: "proxy", cause: causeBlocked, at: until}, tok
 		}
 	}

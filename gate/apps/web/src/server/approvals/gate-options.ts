@@ -66,6 +66,7 @@ export const gateApprovalOptions = (input: {
           durations: durationsUnder(offer.cap.minutes),
           uses: offer.cap.uses,
           usesNoun: "uses",
+          ...(offer.group === undefined ? {} : { group: offer.group }),
           preselected: widths.some((w) => w.key === input.preselected) && input.preselected !== undefined ? { key: input.preselected, minutes: offer.cap.minutes } : null,
         }
   const reaches = input.drafts.map((draft) => ({

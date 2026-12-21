@@ -133,7 +133,7 @@ export async function waitForStagedWitnessReady(
   fencePath: string,
   vaultId: string,
   key: Uint8Array,
-  probe: typeof fetch = fetch,
+  probe: (url: string, init?: RequestInit) => Promise<Response> = fetch,
 ): Promise<void> {
   const signal = AbortSignal.timeout(12_000)
   let expected = "(unread)"

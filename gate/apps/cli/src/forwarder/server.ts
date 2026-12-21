@@ -8,14 +8,34 @@
  * agent's proxy CA, swaps in the capability token, and returns the proxy
  * listener's answer as it came before piping tunnel bytes on `200`.
  */
+import { execFile } from "node:child_process"
 import { createHash, timingSafeEqual } from "node:crypto"
 import { type FSWatcher, watch } from "node:fs"
-import { stat } from "node:fs/promises"
+import { readFile, stat } from "node:fs/promises"
 import { createServer as createTcpServer, isIP, type Server, type Socket } from "node:net"
-import { connect as connectTls } from "node:tls"
+import { join } from "node:path"
+import { connect as connectTls, type TLSSocket } from "node:tls"
 import { Effect, Result } from "effect"
 import { storedAgentIdShape } from "../keys/env-file"
 import { adoptedListenersProblem, canBindIPv6Loopback, socketAddress } from "../socket-activation"
+import {
+  exportConnectKeyingMaterial,
+  hardenForwarderProcess,
+  KEY_PROOF_HEADER,
+  type KeyCustodyOptions,
+  loadMachineSigner,
+  type MachineKeySigner,
+  signKeyProofHeader,
+  tokenIdFromCapabilityToken,
+} from "./keys"
+import {
+  type ForwarderSession,
+  isSessionSecret,
+  lookupLoopbackPeerUid,
+  recordGenerationOf,
+  sessionKeyProofClaims,
+  SessionRegistry,
+} from "./sessions"
 import { type AgentTokenRecord, loadAgentRecordsTolerant } from "./store"
 
 const maxHeadBytes = 16_384
@@ -342,6 +362,14 @@ export interface ForwarderServerOptions {
   readonly ipv4Only?: boolean
   /** Inherited listening socket fds from systemd or launchd socket activation; when non-empty, the server adopts them and never binds ports itself. */
   readonly listenFds?: ReadonlyArray<number>
+  /** Optional key custody overrides for tests (SE client / TPM transport). */
+  readonly keyCustody?: KeyCustodyOptions
+  /** Optional clock override for session expiry tests. */
+  readonly now?: () => number
+  /** Optional Linux peer UID lookup override for tests; defaults to `/proc/net/tcp*` on Linux. */
+  readonly lookupPeerUid?: (socket: Socket) => Promise<number | undefined>
+  /** Optional OS username -> UID resolver for Linux peer UID enforcement; defaults to `/etc/passwd`. */
+  readonly resolveUserUid?: (username: string) => Promise<number | undefined>
 }
 
 export interface RunningForwarder {
@@ -371,7 +399,54 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
   }
 
   const records = new Map<string, AgentTokenRecord>()
+  const generations = new Map<string, string>()
+  const signers = new Map<string, { readonly generation: string; readonly signer: MachineKeySigner }>()
+  const userUidCache = new Map<string, number>()
+  const sessions = new SessionRegistry(options.now)
   let hasLoadedStore = false
+  let actualPort = options.port
+
+  void hardenForwarderProcess()
+
+  const defaultResolveUserUid = async (username: string): Promise<number | undefined> => {
+    const cached = userUidCache.get(username)
+    if (cached !== undefined) return cached
+    try {
+      const passwd = await readFile("/etc/passwd", "utf8")
+      for (const line of passwd.split("\n")) {
+        const parts = line.split(":")
+        if (parts[0] === username && parts[2] !== undefined) {
+          const uid = Number(parts[2])
+          if (Number.isInteger(uid) && uid >= 0) {
+            userUidCache.set(username, uid)
+            return uid
+          }
+        }
+      }
+    } catch {
+      // Fall through to NSS lookup via `id -u`.
+    }
+    const nssUid = await new Promise<number | undefined>((resolve) => {
+      execFile("id", ["-u", username], { timeout: 2_000 }, (err, stdout) => {
+        if (err !== null) {
+          resolve(undefined)
+          return
+        }
+        const parsed = Number(stdout.trim())
+        resolve(Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined)
+      })
+    })
+    if (nssUid !== undefined) userUidCache.set(username, nssUid)
+    return nssUid
+  }
+  const resolveUserUid = options.resolveUserUid ?? defaultResolveUserUid
+  const lookupPeerUid = async (sock: Socket): Promise<{ readonly checked: boolean; readonly uid?: number }> => {
+    if (options.lookupPeerUid !== undefined) {
+      const uid = await options.lookupPeerUid(sock)
+      return { checked: uid !== undefined, ...(uid === undefined ? {} : { uid }) }
+    }
+    return lookupLoopbackPeerUid(sock.remoteAddress, sock.remotePort, sock.localAddress, sock.localPort)
+  }
   let storeUnavailable = false
   let lastDirMtimeMs = -1
   let lastReloadAt = 0
@@ -401,7 +476,16 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         warnStore(`skipped unreadable or corrupt agent record ${badName}`)
       }
       records.clear()
-      for (const r of loaded) records.set(r.agent_id.toLowerCase(), r)
+      generations.clear()
+      for (const r of loaded) {
+        const key = r.agent_id.toLowerCase()
+        records.set(key, r)
+        generations.set(key, recordGenerationOf(r))
+      }
+      for (const [key, cached] of signers) {
+        if (generations.get(key) !== cached.generation) signers.delete(key)
+      }
+      sessions.sweep(generations)
       hasLoadedStore = true
       storeUnavailable = false
       if (dirStat !== undefined) lastDirMtimeMs = dirStat.mtimeMs
@@ -427,17 +511,222 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     }
   }
 
+  const getMachineSigner = async (record: AgentTokenRecord): Promise<MachineKeySigner | undefined> => {
+    if (record.key_tier === undefined && record.public_key === undefined && record.key_file === undefined) {
+      return undefined
+    }
+    if (record.key_tier === undefined || record.public_key === undefined || record.key_file === undefined) {
+      throw new Error(`agent record ${record.agent_id} has incomplete hardware key metadata; re-enroll this machine`)
+    }
+    const agentKey = record.agent_id.toLowerCase()
+    const gen = generations.get(agentKey) ?? recordGenerationOf(record)
+    const cached = signers.get(agentKey)
+    if (cached !== undefined && cached.generation === gen) return cached.signer
+    const keyPath = record.key_file.startsWith("/") ? record.key_file : join(options.storeDir, record.key_file)
+    const loaded = await loadMachineSigner(
+      keyPath,
+      { keyTier: record.key_tier, publicKeyB64Url: record.public_key },
+      options.keyCustody,
+    )
+    signers.set(agentKey, { generation: gen, signer: loaded })
+    return loaded
+  }
+
   const authenticate = async (
     auth: ForwarderAuth | undefined,
-  ): Promise<{ readonly _tag: "Ok"; readonly record: AgentTokenRecord } | { readonly _tag: "Unavailable" } | { readonly _tag: "Denied" }> => {
+    client: Socket,
+  ): Promise<
+    | { readonly _tag: "Ok"; readonly record: AgentTokenRecord; readonly generation: string; readonly session?: ForwarderSession }
+    | { readonly _tag: "Unavailable" }
+    | { readonly _tag: "PeerMismatch" }
+    | { readonly _tag: "Denied" }
+  > => {
     await maybeRefreshFromDisk()
     if (storeUnavailable) return { _tag: "Unavailable" }
     if (auth === undefined) return { _tag: "Denied" }
     const record = records.get(auth.agent)
-    if (record !== undefined && verifyForwarderSecret(auth.secret, record.secret_sha256)) {
-      return { _tag: "Ok", record }
+    if (record === undefined) return { _tag: "Denied" }
+    const gen = generations.get(auth.agent) ?? recordGenerationOf(record)
+    let matchedSession: ForwarderSession | undefined
+    if (isSessionSecret(auth.secret)) {
+      matchedSession = sessions.lookup(auth.agent, auth.secret, gen)
+      if (matchedSession === undefined) return { _tag: "Denied" }
+    } else if (!verifyForwarderSecret(auth.secret, record.secret_sha256)) {
+      return { _tag: "Denied" }
     }
-    return { _tag: "Denied" }
+    // Enforce Linux loopback peer UID matches record.user when peer UID verification is active (fail closed when checked).
+    const peerLookup = await lookupPeerUid(client)
+    if (peerLookup.checked) {
+      const expectedUid = await resolveUserUid(record.user)
+      if (peerLookup.uid === undefined || expectedUid === undefined || peerLookup.uid !== expectedUid) {
+        return { _tag: "PeerMismatch" }
+      }
+    }
+    return { _tag: "Ok", record, generation: gen, ...(matchedSession === undefined ? {} : { session: matchedSession }) }
+  }
+
+  const readBoundedBody = async (socket: Socket, initial: Buffer, contentLength: number): Promise<Buffer | undefined> => {
+    if (contentLength === 0) return Buffer.alloc(0)
+    if (contentLength < 0 || contentLength > 16_384) return undefined
+    if (initial.length >= contentLength) return initial.subarray(0, contentLength)
+    return new Promise((resolve) => {
+      const chunks: Array<Buffer> = initial.length > 0 ? [initial] : []
+      let total = initial.length
+      let settled = false
+      const done = (res: Buffer | undefined) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        socket.pause()
+        socket.removeListener("data", onData)
+        socket.removeListener("end", onClose)
+        socket.removeListener("close", onClose)
+        socket.removeListener("error", onClose)
+        resolve(res)
+      }
+      const onData = (chunk: Buffer) => {
+        chunks.push(chunk)
+        total += chunk.length
+        if (total >= contentLength) {
+          const joined = Buffer.concat(chunks)
+          done(joined.subarray(0, contentLength))
+        }
+      }
+      const onClose = () => done(undefined)
+      const timer = setTimeout(() => done(undefined), readHeadTimeoutMillis)
+      socket.on("data", onData)
+      socket.once("end", onClose)
+      socket.once("close", onClose)
+      socket.once("error", onClose)
+      socket.resume()
+    })
+  }
+
+  const sendJson = (socket: Socket, statusLine: string, payload: unknown) => {
+    const body = `${JSON.stringify(payload)}\n`
+    if (socket.destroyed || !socket.writable) return
+    const bytes = Buffer.from(body, "utf8")
+    const head = [
+      statusLine,
+      "Content-Type: application/json; charset=utf-8",
+      `Content-Length: ${bytes.length}`,
+      "Connection: close",
+      "Cache-Control: no-store",
+      "",
+      "",
+    ].join("\r\n")
+    endAndDestroySoon(socket, Buffer.concat([Buffer.from(head, "latin1"), bytes]), closeLingerMillis)
+  }
+
+  const handleSessionControl = async (
+    client: Socket,
+    method: string,
+    target: string,
+    headerLines: ReadonlyArray<string>,
+    carry: Buffer,
+  ): Promise<void> => {
+    const auth = parseProxyBasicAuth(headerLines)
+    const authResult = await authenticate(auth, client)
+    if (authResult._tag === "Unavailable") {
+      sendJson(client, "HTTP/1.1 503 Service Unavailable", { error: "token store unavailable" })
+      return
+    }
+    if (authResult._tag === "PeerMismatch") {
+      sendJson(client, "HTTP/1.1 403 Forbidden", { error: "connecting user does not match this machine record" })
+      return
+    }
+    if (authResult._tag === "Denied") {
+      sendJson(client, "HTTP/1.1 407 Proxy Authentication Required", { error: "forwarder secret missing or unknown" })
+      return
+    }
+
+    const { record, generation, session } = authResult
+    if (method === "GET" && target === "/_scro/v1/sessions") {
+      sendJson(client, "HTTP/1.1 200 OK", {
+        agent_id: record.agent_id,
+        key_tier: record.key_tier ?? null,
+        sessions: sessions.list(record.agent_id, generation, session),
+      })
+      return
+    }
+
+    const clLine = headerLines.find((l) => /^content-length:/i.test(l))
+    const clRaw = clLine === undefined ? "0" : clLine.slice(clLine.indexOf(":") + 1).trim()
+    const cl = /^\d{1,5}$/.test(clRaw) ? Number(clRaw) : -1
+    const bodyBuf = await readBoundedBody(client, carry, cl)
+    if (bodyBuf === undefined) {
+      sendJson(client, "HTTP/1.1 400 Bad Request", { error: "invalid or oversized request body" })
+      return
+    }
+    let parsed: unknown = {}
+    if (bodyBuf.length > 0) {
+      try {
+        parsed = JSON.parse(bodyBuf.toString("utf8"))
+      } catch {
+        sendJson(client, "HTTP/1.1 400 Bad Request", { error: "invalid JSON body" })
+        return
+      }
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      sendJson(client, "HTTP/1.1 400 Bad Request", { error: "request body must be a JSON object" })
+      return
+    }
+    const obj: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(parsed)) obj[k] = v
+
+    if (method === "POST" && target === "/_scro/v1/sessions") {
+      if (record.key_tier === undefined || record.public_key === undefined || record.key_file === undefined) {
+        sendJson(client, "HTTP/1.1 409 Conflict", {
+          error: "local sessions require a key-bound machine token; re-enroll with sudo scro setup forwarder --enroll",
+        })
+        return
+      }
+      const modeVal = obj["mode"]
+      const mode = modeVal === "init" || modeVal === "fork" || modeVal === "spawn" ? modeVal : undefined
+      if (mode === undefined) {
+        sendJson(client, "HTTP/1.1 400 Bad Request", { error: "mode must be init, fork, or spawn" })
+        return
+      }
+      const label = typeof obj["label"] === "string" ? obj["label"] : undefined
+      const rawCreds = obj["allowed_credential_ids"]
+      let allowedCreds: ReadonlyArray<string> | undefined
+      if (rawCreds !== undefined) {
+        if (!Array.isArray(rawCreds) || !rawCreds.every((x) => typeof x === "string")) {
+          sendJson(client, "HTTP/1.1 400 Bad Request", { error: "allowed_credential_ids must be a string array" })
+          return
+        }
+        allowedCreds = rawCreds
+      }
+      const ttl = typeof obj["ttl_seconds"] === "number" ? obj["ttl_seconds"] : undefined
+      const minted = sessions.mint(record.agent_id, generation, session, {
+        mode,
+        ...(label === undefined ? {} : { label }),
+        ...(allowedCreds === undefined ? {} : { allowed_credential_ids: allowedCreds }),
+        ...(ttl === undefined ? {} : { ttl_seconds: ttl }),
+      })
+      if (!minted.ok) {
+        sendJson(client, `HTTP/1.1 ${minted.status} Error`, { error: minted.error })
+        return
+      }
+      sendJson(client, "HTTP/1.1 201 Created", {
+        secret: minted.secret,
+        proxy_url: `http://${record.agent_id.toLowerCase()}:${minted.secret}@localhost:${actualPort}`,
+        session: minted.session,
+      })
+      return
+    }
+
+    if (method === "POST" && target === "/_scro/v1/sessions/end") {
+      const ended = sessions.end(record.agent_id, session, {
+        ...(obj["group"] === true ? { group: true } : {}),
+        ...(obj["all"] === true ? { all: true } : {}),
+        ...(typeof obj["instance_suffix"] === "string" ? { instance_suffix: obj["instance_suffix"] } : {}),
+      })
+      sendJson(client, "HTTP/1.1 200 OK", { ended })
+      return
+    }
+
+    sendJson(client, "HTTP/1.1 404 Not Found", { error: "unknown forwarder control route" })
   }
 
   /** Counts `client` among the connections still to send a request head, refusing the oldest such one when full. */
@@ -490,6 +779,17 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         const httpVersion = reqMatch[3] ?? "1.1"
         const headerLines = lines.slice(1)
 
+        // Local loopback session control API: requires explicit X-Scro-Forwarder-Control: 1 header + /_scro/v1/sessions* path.
+        const hasControlHeader = headerLines.some((h) => /^x-scro-forwarder-control:\s*1$/i.test(h.trim()))
+        if (
+          hasControlHeader &&
+          ((method === "GET" && target === "/_scro/v1/sessions") ||
+            (method === "POST" && (target === "/_scro/v1/sessions" || target === "/_scro/v1/sessions/end")))
+        ) {
+          await handleSessionControl(client, method, target, headerLines, carry)
+          return
+        }
+
         // Step 1: take only CONNECT; anything else -> 405 and close.
         if (method !== "CONNECT") {
           sendResponse(client, "HTTP/1.1 405 Method Not Allowed", ["Allow: CONNECT"], "scro: token forwarder accepts CONNECT only\n", true)
@@ -504,15 +804,25 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
           return
         }
 
-        // Step 2: check Proxy-Authorization: Basic against the agent's forwarder secret SHA-256.
+        // Step 2: check Proxy-Authorization: Basic against the agent's forwarder secret SHA-256 (or active session secret).
         const auth = parseProxyBasicAuth(headerLines)
-        const authResult = await authenticate(auth)
+        const authResult = await authenticate(auth, client)
         if (authResult._tag === "Unavailable") {
           sendResponse(
             client,
             "HTTP/1.1 503 Service Unavailable",
             [],
             "scro: token forwarder could not read its token store; check the forwarder service\n",
+            true,
+          )
+          return
+        }
+        if (authResult._tag === "PeerMismatch") {
+          sendResponse(
+            client,
+            "HTTP/1.1 403 Forbidden",
+            [],
+            "scro: connecting user does not match this machine record\n",
             true,
           )
           return
@@ -532,6 +842,7 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         }
 
         const record = authResult.record
+        const activeSession = authResult.session
         releaseUnauth()
         if (client.destroyed) return
 
@@ -563,8 +874,19 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         }
 
         try {
+          // Load machine key signer before dialing upstream so a missing/corrupt enrolled key fails closed immediately.
+          let signer: MachineKeySigner | undefined
+          try {
+            signer = await getMachineSigner(record)
+          } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error)
+            sendResponse(client, "HTTP/1.1 503 Service Unavailable", [], `scro: ${msg}\n`, true)
+            options.onLog?.({ agent: record.agent_id, target, status: 503, bytesIn: 0, bytesOut: 0 })
+            return
+          }
+
           // Step 3: connect to the proxy listener over TLS pinned to that agent's proxy CA alone.
-          const upstream = await new Promise<Socket | Error>((resolve) => {
+          const upstream = await new Promise<TLSSocket | Error>((resolve) => {
             const sock = connectTls({
               host: record.proxy_host,
               port: record.proxy_port,
@@ -572,11 +894,12 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
               ca: [record.ca_pem],
               rejectUnauthorized: true,
               ALPNProtocols: ["http/1.1"],
+              ...(signer !== undefined ? { minVersion: "TLSv1.3" as const } : {}),
             })
             activeUpstreams.add(sock)
             sock.once("close", () => activeUpstreams.delete(sock))
             let done = false
-            const settle = (res: Socket | Error) => {
+            const settle = (res: TLSSocket | Error) => {
               if (done) return
               done = true
               sock.setTimeout(0)
@@ -605,12 +928,42 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
             return
           }
 
+          let keyProofHeaderLine: string | undefined
+          if (signer !== undefined) {
+            const tokenId = record.token_id ?? tokenIdFromCapabilityToken(record.token)
+            if (tokenId === undefined) {
+              upstream.destroy()
+              sendResponse(client, "HTTP/1.1 503 Service Unavailable", [], "scro: enrolled token record lacks a valid token id\n", true)
+              options.onLog?.({ agent: record.agent_id, target, status: 503, bytesIn: 0, bytesOut: 0 })
+              return
+            }
+            try {
+              const ekm = exportConnectKeyingMaterial(upstream)
+              const claims = activeSession !== undefined ? sessionKeyProofClaims(activeSession, auth?.label) : undefined
+              const proofVal = await signKeyProofHeader(signer, {
+                ekm,
+                tokenId,
+                agentId: record.agent_id,
+                target,
+                ...(claims === undefined ? {} : { claims }),
+              })
+              keyProofHeaderLine = `${KEY_PROOF_HEADER}: ${proofVal}`
+            } catch (error) {
+              upstream.destroy()
+              const msg = error instanceof Error ? error.message : String(error)
+              sendResponse(client, "HTTP/1.1 502 Bad Gateway", [], `scro: could not sign machine key proof: ${msg}\n`, true)
+              options.onLog?.({ agent: record.agent_id, target, status: 502, bytesIn: 0, bytesOut: 0 })
+              return
+            }
+          }
+
           // The session label goes on as the agent sent it: the proxy process sanitizes it and shows it as unverified.
           const upstreamAuth = Buffer.from(`${record.agent_id}${auth?.label ?? ""}:${record.token}`, "utf8").toString("base64")
           const connectPayload = [
             `CONNECT ${target} HTTP/1.1`,
             `Host: ${target}`,
             `Proxy-Authorization: Basic ${upstreamAuth}`,
+            ...(keyProofHeaderLine === undefined ? [] : [keyProofHeaderLine]),
             "",
             "",
           ].join("\r\n")
@@ -734,7 +1087,6 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     })
 
   const servers: Array<Server> = []
-  let actualPort = options.port
   if (options.listenFds !== undefined && options.listenFds.length > 0) {
     const handed = await Promise.all(options.listenFds.map(socketAddress))
     const problem = adoptedListenersProblem(handed, options.port, await canBindIPv6Loopback())

@@ -19,6 +19,7 @@ import {
   awsEditsWithoutEffect,
   awsEditText,
   type AwsGateTypes,
+  awsGrantContains,
   awsGrantOffer,
   AwsGrantScope,
   awsGrantScopeOf,
@@ -120,7 +121,10 @@ export const awsApprovalPages: ApprovalPages<AwsGateTypes, GateServices> = {
       scope: AwsGrantScope,
       widthsOf: (scope) => [scope],
       expected: (scope) =>
-        Result.mapError(checkedAwsGrant(policy, { agentId: intent.agentId, action }, scope, text), (error: GrantError) => error.message),
+        Result.mapError(
+          checkedAwsGrant(policy, { agentId: intent.agentId, instanceId: intent.instanceId, action }, scope, text),
+          (error: GrantError) => error.message,
+        ),
     })
   },
   approvalContext: awsApprovalContext,
@@ -129,8 +133,7 @@ export const awsApprovalPages: ApprovalPages<AwsGateTypes, GateServices> = {
   // The "First time" lines name GitHub repos; AWS targets get none yet.
   firstTargets: () => Effect.succeed([]),
   grantText: awsGrantText,
-  // AWS grants come with its approval options, after GitHub's (approval-options §7): none replaces another yet.
-  grantContains: () => false,
+  grantContains: awsGrantContains,
   grantReach: (scope) => `do ${awsGrantText(scope)}`,
   requestReach: () => null,
   letsThrough: awsLetsThrough,

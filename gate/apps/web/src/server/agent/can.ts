@@ -21,6 +21,7 @@
  * token holds, and refuses a token that holds none before it reads anything.
  * The answer says when it skipped a request lookup.
  */
+import { groupOf } from "@scro/core"
 import {
   type ActionDecision,
   askFacts,
@@ -178,12 +179,12 @@ const policyAnswer = (policy: Policy, decision: Decision) =>
   })
 
 /** Turns an `ask` into `allow` when the agent's active grants cover every `ask` action; spends nothing. */
-const withGrants = (policy: Policy, decision: Decision, agentId: string, answer: CanAnswer) =>
+const withGrants = (policy: Policy, decision: Decision, agentId: string, instanceId: string | undefined, answer: CanAnswer) =>
   Effect.gen(function* () {
     if (answer.mode !== "ask") return answer
     const now = yield* Clock.currentTimeMillis
-    const grants = yield* (yield* GrantStore).active(agentId, now)
-    const uses = coveringGrants(policy, decision, grants, { agentId, now })
+    const grants = yield* (yield* GrantStore).active(agentId, now, groupOf(instanceId))
+    const uses = coveringGrants(policy, decision, grants, { agentId, instanceId, now })
     if (uses === undefined) return answer
     const spent = uses.reduce((n, u) => n + u.count, 0)
     return {
@@ -349,7 +350,7 @@ const actionAnswer = (agent: DryRunAgent, candidates: GithubCandidates, policy: 
     const choice = beforeFirstPolicy(rawChoice, yield* (yield* PolicySource).signed, origin)
     const refused = credentialRefusal(choice, decision, byPolicy)
     if (refused !== undefined) return refused
-    return yield* withGrants(policy, decision, agentId, yield* frozenAnswer([action], byPolicy))
+    return yield* withGrants(policy, decision, agentId, agent.instanceId, yield* frozenAnswer([action], byPolicy))
   })
 
 /**
@@ -411,7 +412,7 @@ const requestAnswer = (agent: DryRunAgent, candidates: GithubCandidates, policy:
         message: `allow: approval ${approved.value.id} lets this request through once`,
       } satisfies CanAnswer
     }
-    const granted = yield* withGrants(policy, decision, agentId, answer)
+    const granted = yield* withGrants(policy, decision, agentId, agent.instanceId, answer)
     if (granted.mode !== "ask") return granted
     const pending = yield* store.findPending(fingerprint)
     if (Option.isNone(pending)) return granted

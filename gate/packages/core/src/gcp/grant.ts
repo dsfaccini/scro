@@ -8,7 +8,7 @@
  * wildcard URI), gets no grant: each such request needs its own approval.
  */
 import { Result, Schema } from "effect"
-import { coveringGrantsWith, fitsCap, GrantError, GrantLimit, grantSchema, grantStatus, type GrantUse } from "../grant"
+import { coveringGrantsWith, fitsCap, GrantError, grantGroupContains, grantGroupMatches, GrantLimit, grantSchema, grantStatus, type GrantUse, groupOf } from "../grant"
 import { canonicalJson } from "../intent"
 import type { GcpAction, GcpTargets } from "./classify"
 import { gcpTargetKinds } from "./classify"
@@ -31,6 +31,7 @@ export const GcpTargetsSchema = Schema.Struct({
 
 export const GcpGrantScope = Schema.Struct({
   agentId: Schema.NonEmptyString,
+  groupId: Schema.optionalKey(Schema.NonEmptyString),
   action: GcpActionNameSchema,
   /** The discovery method id. */
   method: Schema.NonEmptyString,
@@ -63,16 +64,16 @@ const keptTargets = (targets: GcpTargets): GcpTargets => {
 }
 
 /** The scope the approval page offers, with no policy check; `undefined` when the action gets no grant. */
-export const gcpGrantScopeOf = (options: { readonly agentId: string; readonly action: GcpAction; readonly limit: GrantLimit }): GcpGrantScope | undefined => {
-  const { agentId, action, limit } = options
+export const gcpGrantScopeOf = (options: { readonly agentId: string; readonly groupId?: string | undefined; readonly action: GcpAction; readonly limit: GrantLimit }): GcpGrantScope | undefined => {
+  const { agentId, groupId, action, limit } = options
   if (gcpGrantIssue(action) !== undefined || action.resource === undefined) return undefined
-  return { agentId, action: action.action, method: action.method, width: "exact", targets: keptTargets(action.targets), resource: action.resource, limit }
+  return { agentId, ...(groupId === undefined ? {} : { groupId }), action: action.action, method: action.method, width: "exact", targets: keptTargets(action.targets), resource: action.resource, limit }
 }
 
 /** A grant scope for an approved action, checked against the policy: a cap, a limit under it, and an action that gets a grant. */
 export const gcpGrantScopeFor = (
   policy: Pick<GcpPolicy, "grantCaps">,
-  options: { readonly agentId: string; readonly action: GcpAction; readonly limit: GrantLimit },
+  options: { readonly agentId: string; readonly groupId?: string | undefined; readonly action: GcpAction; readonly limit: GrantLimit },
 ): Result.Result<GcpGrantScope, GrantError> => {
   const { action, limit } = options
   const cap = gcpGrantCapFor(policy, action.action)
@@ -89,21 +90,25 @@ export const gcpGrantScopeFor = (
 /** The grant the person signed: a scope whose canonical text equals what `gcpGrantScopeFor` builds for its limit. */
 export const checkedGcpGrant = (
   policy: Pick<GcpPolicy, "grantCaps">,
-  options: { readonly agentId: string; readonly action: GcpAction },
+  options: { readonly agentId: string; readonly instanceId?: string | undefined; readonly action: GcpAction },
   scope: GcpGrantScope,
   signedText: string,
-): Result.Result<GcpGrantScope, GrantError> =>
-  Result.flatMap(gcpGrantScopeFor(policy, { ...options, limit: scope.limit }), (expected) =>
+): Result.Result<GcpGrantScope, GrantError> => {
+  if (scope.groupId !== undefined && scope.groupId !== groupOf(options.instanceId)) {
+    return Result.fail(new GrantError({ reason: "scope-mismatch", message: "the grant names another session or group" }))
+  }
+  return Result.flatMap(gcpGrantScopeFor(policy, { ...options, groupId: scope.groupId, limit: scope.limit }), (expected) =>
     Result.getOrUndefined(canonicalJson(expected)) === signedText
       ? Result.succeed(expected)
       : Result.fail(new GrantError({ reason: "scope-mismatch", message: "the grant is not one the policy in force offers for this approval" })),
   )
+}
 
 /** Whether an active grant covers one action: same agent, action, method, targets and resource, within the policy's cap. */
 export const gcpGrantCovers = (
   policy: Pick<GcpPolicy, "grantCaps">,
   grant: GcpGrant,
-  request: { readonly agentId: string; readonly action: GcpAction; readonly now: number },
+  request: { readonly agentId: string; readonly instanceId?: string | undefined; readonly action: GcpAction; readonly now: number },
 ): boolean => {
   const { scope } = grant
   const { action } = request
@@ -111,6 +116,7 @@ export const gcpGrantCovers = (
     grantStatus(grant, request.now) === "active" &&
     fitsCap(scope.limit, gcpGrantCapFor(policy, scope.action)) &&
     scope.agentId.toLowerCase() === request.agentId.toLowerCase() &&
+    grantGroupMatches(scope.groupId, request.instanceId) &&
     scope.action === action.action &&
     scope.method === action.method &&
     gcpGrantIssue(action) === undefined &&
@@ -123,6 +129,14 @@ export const coveringGcpGrants = (
   policy: Pick<GcpPolicy, "grantCaps">,
   decision: GcpDecision,
   grants: ReadonlyArray<GcpGrant>,
-  request: { readonly agentId: string; readonly now: number },
+  request: { readonly agentId: string; readonly instanceId?: string | undefined; readonly now: number },
 ): ReadonlyArray<GrantUse> | undefined =>
   coveringGrantsWith((grant: GcpGrant, action: GcpAction) => gcpGrantCovers(policy, grant, { ...request, action }), decision, grants)
+
+export const gcpGrantContains = (outer: GcpGrantScope, inner: GcpGrantScope): boolean =>
+  outer.agentId.toLowerCase() === inner.agentId.toLowerCase() &&
+  grantGroupContains(outer.groupId, inner.groupId) &&
+  outer.action === inner.action &&
+  outer.method === inner.method &&
+  outer.resource === inner.resource &&
+  sameTargets(outer.targets, inner.targets)

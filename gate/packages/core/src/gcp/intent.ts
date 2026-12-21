@@ -64,6 +64,7 @@ export type GcpIntentRequest = typeof GcpIntentRequest.Type
 export const GcpIntent = Schema.Struct({
   version: Schema.Literal(intentVersion),
   agentId: Schema.NonEmptyString,
+  instanceId: Schema.optionalKey(Schema.NonEmptyString),
   credential: GcpCredential,
   request: GcpIntentRequest,
   actions: Schema.Array(GcpIntentAction),
@@ -183,6 +184,7 @@ export const buildGcpIntent = (input: {
   return {
     version: intentVersion,
     agentId: call.agent_id,
+    ...(call.instance_id === undefined ? {} : { instanceId: call.instance_id }),
     credential: input.credential,
     request: {
       method: call.method.toUpperCase(),

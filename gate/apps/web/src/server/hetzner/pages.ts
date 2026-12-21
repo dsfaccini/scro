@@ -118,7 +118,17 @@ export const hetznerApprovalPages: ApprovalPages<HetznerGateTypes, GateServices>
       widthsOf: (scope) => [scope],
       expected: (scope) =>
         Result.mapError(
-          checkedHetznerGrant(policy, { agentId: intent.agentId, action, bodyHmac: intentRequestBodyHmac(intent) }, scope, text),
+          checkedHetznerGrant(
+            policy,
+            {
+              agentId: intent.agentId,
+              instanceId: "instanceId" in intent ? intent.instanceId : undefined,
+              action,
+              bodyHmac: intentRequestBodyHmac(intent),
+            },
+            scope,
+            text,
+          ),
           (error: GrantError) => error.message,
         ),
     })

@@ -1,3 +1,4 @@
+import { formatInstanceScope } from "@scro/core"
 import { actionLabel, type Intent, intentTargetLabel, revealInvisible } from "@scro/core/github"
 import { Link } from "@tanstack/react-router"
 import { type ReactNode, useEffect, useRef } from "react"
@@ -99,12 +100,15 @@ export function ApprovalDeciding({
           </p>
           <p className="muted small">
             from <code>{agent}</code>
-            {instanceId !== null && (
-              <>
-                {" "}
-                · instance <code translate="no">{revealInvisible(instanceId)}</code>
-              </>
-            )}
+            {instanceId !== null && (() => {
+              const scope = formatInstanceScope(instanceId)
+              return (
+                <>
+                  {" "}
+                  · {scope.kind} <code translate="no">{revealInvisible(scope.short)}</code>
+                </>
+              )
+            })()}
             {displayHint !== null && (
               <>
                 {" "}
@@ -296,12 +300,15 @@ export function ApprovalDecided({
         </p>
         <p className="muted small">
           from <code>{revealInvisible(detail.agentId)}</code>
-          {instanceId !== null && (
-            <>
-              {" "}
-              · instance <code translate="no">{revealInvisible(instanceId)}</code>
-            </>
-          )}
+          {instanceId !== null && (() => {
+            const scope = formatInstanceScope(instanceId)
+            return (
+              <>
+                {" "}
+                · {scope.kind} <code translate="no">{revealInvisible(scope.short)}</code>
+              </>
+            )
+          })()}
           {displayHint !== null && (
             <>
               {" "}

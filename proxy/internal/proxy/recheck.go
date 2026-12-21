@@ -49,12 +49,13 @@ func (p *Proxy) tokenFault(req *http.Request, err error) fault {
 }
 
 // blockFault is the fault of a request under tok while the person blocks its
-// machine, its cloud job or its run; nil while none is blocked.
+// machine, its cloud job, its run, its session group, or any ancestor session
+// it spawned from; nil while none is blocked.
 func (p *Proxy) blockFault(s *session, tok store.Token) *fault {
 	if p.cfg.Blocks == nil {
 		return nil
 	}
-	until, ok := p.cfg.Blocks.Until(tok.CanonicalAgentID(), s.instanceID)
+	until, ok := p.sessionBlockedUntil(tok.CanonicalAgentID(), s)
 	if !ok {
 		return nil
 	}

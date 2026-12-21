@@ -13,7 +13,7 @@
 import { Result, Schema } from "effect"
 import { Sha256Hex } from "../authorize-request"
 import { sameDigest } from "../digest"
-import { coveringGrantsWith, fitsCap, GrantError, GrantLimit, grantSchema, grantStatus, type GrantUse } from "../grant"
+import { coveringGrantsWith, fitsCap, GrantError, grantGroupContains, grantGroupMatches, GrantLimit, grantSchema, grantStatus, type GrantUse, groupOf } from "../grant"
 import { canonicalJson } from "../intent"
 import type { HetznerCallAction } from "./classify"
 import { HetznerActionNameSchema, type HetznerDecision, hetznerGrantCapFor, type HetznerPolicy } from "./policy"
@@ -24,6 +24,7 @@ export type HetznerGrantWidth = typeof HetznerGrantWidth.Type
 
 export const HetznerGrantScope = Schema.Struct({
   agentId: Schema.NonEmptyString,
+  groupId: Schema.optionalKey(Schema.NonEmptyString),
   action: HetznerActionNameSchema,
   width: HetznerGrantWidth,
   /** Server name from the create body or resolved via GET /v1/servers/{id}. */
@@ -41,7 +42,11 @@ const bodyMatches = (scope: HetznerGrantScope, hmac: string | undefined): boolea
   scope.action !== "server.create" || (scope.bodyHmac !== undefined && hmac !== undefined && sameDigest(scope.bodyHmac, hmac))
 
 export const hetznerGrantContains = (a: HetznerGrantScope, b: HetznerGrantScope): boolean =>
-  a.agentId.toLowerCase() === b.agentId.toLowerCase() && a.action === b.action && a.server === b.server && bodyMatches(a, b.bodyHmac)
+  a.agentId.toLowerCase() === b.agentId.toLowerCase() &&
+  grantGroupContains(a.groupId, b.groupId) &&
+  a.action === b.action &&
+  a.server === b.server &&
+  bodyMatches(a, b.bodyHmac)
 
 /** Why `action` gets no grant, or `undefined` when it can. The cap is checked apart. */
 export const hetznerGrantIssue = (action: HetznerCallAction): string | undefined =>
@@ -56,22 +61,25 @@ export const hetznerGrantWidthsFor = (action: HetznerCallAction): ReadonlyArray<
 
 export const hetznerGrantScopeOf = (options: {
   readonly agentId: string
+  readonly groupId?: string | undefined
   readonly action: HetznerCallAction
   readonly width: HetznerGrantWidth
   readonly limit: GrantLimit
   /** The approved request's body HMAC, which a create grant pins; none gets a create no grant. */
   readonly bodyHmac: string | undefined
 }): HetznerGrantScope | undefined => {
-  const { agentId, action, width, limit, bodyHmac } = options
+  const { agentId, groupId, action, width, limit, bodyHmac } = options
   if (!hetznerGrantWidthsFor(action).includes(width) || action.server === undefined || action.server === "") return undefined
-  if (action.action !== "server.create") return { agentId, action: action.action, width, server: action.server, limit }
-  return bodyHmac === undefined ? undefined : { agentId, action: action.action, width, server: action.server, bodyHmac, limit }
+  const groupPart = groupId === undefined ? {} : { groupId }
+  if (action.action !== "server.create") return { agentId, ...groupPart, action: action.action, width, server: action.server, limit }
+  return bodyHmac === undefined ? undefined : { agentId, ...groupPart, action: action.action, width, server: action.server, bodyHmac, limit }
 }
 
 export const hetznerGrantScopeFor = (
   policy: Pick<HetznerPolicy, "grantCaps">,
   options: {
     readonly agentId: string
+    readonly groupId?: string | undefined
     readonly action: HetznerCallAction
     readonly width: HetznerGrantWidth
     readonly limit: GrantLimit
@@ -96,20 +104,24 @@ export const hetznerGrantScopeFor = (
 
 export const checkedHetznerGrant = (
   policy: Pick<HetznerPolicy, "grantCaps">,
-  options: { readonly agentId: string; readonly action: HetznerCallAction; readonly bodyHmac: string | undefined },
+  options: { readonly agentId: string; readonly instanceId?: string | undefined; readonly action: HetznerCallAction; readonly bodyHmac: string | undefined },
   scope: HetznerGrantScope,
   signedText: string,
-): Result.Result<HetznerGrantScope, GrantError> =>
-  Result.flatMap(hetznerGrantScopeFor(policy, { ...options, width: scope.width, limit: scope.limit }), (expected) =>
+): Result.Result<HetznerGrantScope, GrantError> => {
+  if (scope.groupId !== undefined && scope.groupId !== groupOf(options.instanceId)) {
+    return Result.fail(new GrantError({ reason: "scope-mismatch", message: "the grant names another session or group" }))
+  }
+  return Result.flatMap(hetznerGrantScopeFor(policy, { ...options, groupId: scope.groupId, width: scope.width, limit: scope.limit }), (expected) =>
     bodyMatches(expected, scope.bodyHmac) && Result.getOrUndefined(canonicalJson(expected)) === signedText
       ? Result.succeed(expected)
       : Result.fail(new GrantError({ reason: "scope-mismatch", message: "the grant is not one the policy in force offers for this approval" })),
   )
+}
 
 export const hetznerGrantCovers = (
   policy: Pick<HetznerPolicy, "grantCaps">,
   grant: HetznerGrant,
-  request: { readonly agentId: string; readonly action: HetznerCallAction; readonly now: number; readonly bodyHmac?: string | undefined },
+  request: { readonly agentId: string; readonly instanceId?: string | undefined; readonly action: HetznerCallAction; readonly now: number; readonly bodyHmac?: string | undefined },
 ): boolean => {
   const { scope } = grant
   const { action } = request
@@ -117,6 +129,7 @@ export const hetznerGrantCovers = (
     grantStatus(grant, request.now) === "active" &&
     fitsCap(scope.limit, hetznerGrantCapFor(policy, scope.action)) &&
     scope.agentId.toLowerCase() === request.agentId.toLowerCase() &&
+    grantGroupMatches(scope.groupId, request.instanceId) &&
     scope.action === action.action &&
     hetznerGrantWidthsFor(action).includes(scope.width) &&
     scope.server === action.server &&
@@ -128,6 +141,6 @@ export const coveringHetznerGrants = (
   policy: Pick<HetznerPolicy, "grantCaps">,
   decision: HetznerDecision,
   grants: ReadonlyArray<HetznerGrant>,
-  request: { readonly agentId: string; readonly now: number; readonly bodyHmac?: string | undefined },
+  request: { readonly agentId: string; readonly instanceId?: string | undefined; readonly now: number; readonly bodyHmac?: string | undefined },
 ): ReadonlyArray<GrantUse> | undefined =>
   coveringGrantsWith((grant: HetznerGrant, action: HetznerCallAction) => hetznerGrantCovers(policy, grant, { ...request, action }), decision, grants)

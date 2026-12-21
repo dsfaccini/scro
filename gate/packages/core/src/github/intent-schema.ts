@@ -59,6 +59,7 @@ export type Intent = typeof Intent.Type
 
 export const buildIntent = (input: {
   readonly agentId: string
+  readonly instanceId?: string | undefined
   readonly request: IntentRequestV3
   readonly decision: Decision
   readonly facts: ReadonlyArray<IntentFact>

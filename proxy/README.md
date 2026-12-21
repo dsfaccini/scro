@@ -64,8 +64,23 @@ or `GITHUB_TOKEN` is set for github.com, or the enterprise pair
 (`GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`) is set for a GitHub
 Enterprise Server host. `--no-revoke` leaves gh's refresh token valid
 at GitHub (6 months in gh 2.108); if an agent may have read gh's
-credentials, revoke the GitHub CLI grant at GitHub too. Then
-run `scro setup env --connect` (add `--every-shell` for the Every shell
+credentials, revoke the GitHub CLI grant at GitHub too.
+
+**Default (token forwarder with 1-tap enrollment):** on macOS or Linux with
+admin access, enroll directly from an admin terminal (no pre-minted setup line):
+
+```sh
+sudo scro setup forwarder --enroll --user NAME --vault https://vault.example.com
+```
+
+(On a tailnet host that reaches only `:8080`, pass
+`--proxy HOST:PORT --ca-sha256 <sha256>` instead of `--vault`.) Confirm the
+8-digit code on the vault page with one passkey tap; the forwarder keeps the
+machine token and P-256 machine key under `_scro`/`scro` and writes a loopback
+forwarder line to `NAME`'s `~/.config/scro/env`.
+
+**Direct env-file fallback (without the token forwarder):** run
+`scro setup env --connect` (add `--every-shell` for the Every shell
 variant) and paste the setup line (`https://AGENT:TOKEN@HOST:PORT ca-sha256=<64 hex digits>`) at the hidden prompt:
 
 ```sh
@@ -127,8 +142,9 @@ agent with them. The **Every shell** variant instead adds
 `~/.config/scro/env` only; then every
 HTTPS request from every new shell needs the token, and fails once it expires
 or is revoked. Restart an agent that was already running. The **Token
-forwarder** variant keeps the machine token under its own OS user via
-`sudo scro setup forwarder --user NAME`. The bundle
+forwarder** variant keeps the machine token and P-256 machine key under its own
+OS user via `sudo scro setup forwarder --enroll --user NAME --vault …` (or
+`sudo scro setup forwarder --user NAME` with a setup line). The bundle
 is the system roots, Debian's and Ubuntu's or else macOS's, plus the proxy CA,
 so blind tunnels still verify. Every load of the env file writes it again, to
 a file named by the shell's process id that then moves into place, so a

@@ -12,7 +12,7 @@
 // Imported, it writes nothing and exports the text it would write.
 import { createHash, createHmac } from "node:crypto"
 import { writeFileSync } from "node:fs"
-import { AuthorizeRequest, evaluateWith } from "@scro/core"
+import { AuthorizeRequest, evaluateWith, groupOf } from "@scro/core"
 import {
   type AwsIntent,
   type AwsPolicy,
@@ -367,11 +367,27 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
     if (resolve(change, "/version") !== 3) fail("binding", "the intent is not version 3")
     const agentId = resolve(change, "/agentId")
     if (typeof agentId !== "string") return fail("binding", "the intent has no agentId")
+    const instanceId = isObject(change) && Object.hasOwn(change, "instanceId") ? resolve(change, "/instanceId") : undefined
+    if (instanceId !== undefined && (typeof instanceId !== "string" || instanceId === "")) {
+      fail("binding", "the intent has an invalid instanceId")
+    }
     if (typeof resolve(change, "/request/sentUrl") !== "string") fail("binding", "the intent has no request.sentUrl")
     const actions = resolve(change, "/actions")
     if (actions === undefined || !isArray(actions)) return fail("binding", "the intent has no actions")
     if (m.grant !== null) {
-      const g = obj(m.grant, "/grant", ["action", "cap", "choices", "chosen"])
+      if (m.grant === undefined || !isObject(m.grant)) return fail("shape", "/grant is not an object")
+      const grantKeys = ["action", "cap", "choices", "chosen", ...(Object.hasOwn(m.grant, "group") ? ["group"] : [])]
+      const g = obj(m.grant, "/grant", grantKeys)
+      let grantGroup: { readonly id: string; readonly label: string } | undefined
+      if (Object.hasOwn(g, "group")) {
+        const go = obj(g.group, "/grant/group", ["id", "label"])
+        const gid = text(go.id, "/grant/group/id", bounds.label)
+        const glabel = text(go.label, "/grant/group/label", bounds.label)
+        if (typeof instanceId !== "string" || gid !== groupOf(instanceId)) {
+          fail("grant", "/grant/group/id does not match the intent's session or run")
+        }
+        grantGroup = { id: gid, label: glabel }
+      }
       const action = text(g.action, "/grant/action", bounds.label)
       const cap = obj(g.cap, "/grant/cap", ["minutes", "uses"])
       int(cap.minutes, "/grant/cap/minutes", 1)
@@ -396,12 +412,23 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
         if (Object.hasOwn(scope, "limit")) fail("grant", `${where}/scope already has a limit`)
         if (scope.agentId !== agentId) fail("grant", `${where}/scope names another agent`)
         if (scope.action !== action) fail("grant", `${where}/scope names another action`)
+        if (Object.hasOwn(scope, "groupId")) {
+          if (typeof scope.groupId !== "string" || typeof instanceId !== "string" || scope.groupId !== groupOf(instanceId)) {
+            fail("grant", `${where}/scope names another session or group`)
+          }
+        }
         checkRefs({ ...scope, limit: { minutes: 1, uses: 1 } }, items(o.view, `${where}/view`, 1, bounds.choiceItems), `${where}/view`)
       })
       if (g.chosen !== null) {
-        const o = obj(g.chosen, "/grant/chosen", ["width", "minutes"])
+        if (g.chosen === undefined || !isObject(g.chosen)) return fail("shape", "/grant/chosen is not an object")
+        const chosenKeys = ["width", "minutes", ...(Object.hasOwn(g.chosen, "audience") ? ["audience"] : [])]
+        const o = obj(g.chosen, "/grant/chosen", chosenKeys)
         if (!widths.has(str(o.width, "/grant/chosen/width"))) fail("grant", "/grant/chosen/width is not one of the choices")
         if (int(o.minutes, "/grant/chosen/minutes", 1) > int(cap.minutes, "/grant/cap/minutes", 1)) fail("grant", "/grant/chosen/minutes is over the cap")
+        if (Object.hasOwn(o, "audience")) {
+          const aud = oneOf(o.audience, "/grant/chosen/audience", ["group", "machine"])
+          if (aud === "group" && grantGroup === undefined) fail("grant", "/grant/chosen/audience is group without /grant/group")
+        }
       }
     }
   } else {
@@ -907,7 +934,11 @@ const markupModel = {
 }
 
 type Model = Record<string, unknown>
-type GrantChoice = { readonly width: string; readonly limit: { readonly minutes: number; readonly uses: number } }
+type GrantChoice = {
+  readonly width: string
+  readonly limit: { readonly minutes: number; readonly uses: number }
+  readonly audience?: "group" | "machine"
+}
 
 const digestOf = async (model: Model, grant: string | null): Promise<string> => {
   const m = toJson(model)
@@ -933,7 +964,10 @@ const valid = async (name: string, note: string, model: Model, choice: GrantChoi
     if (picked === undefined || !isObject(picked) || typeof picked.scope !== "string" || typeof picked.label !== "string") throw new Error("choice")
     const scope = toJson(Result.getOrThrow(parseCanonicalJson(picked.scope)))
     if (!isObject(scope)) throw new Error("scope")
-    const built = { ...scope, limit: choice.limit }
+    const rawGroup = offer !== undefined && offer !== null && isObject(offer) ? offer.group : undefined
+    const groupObj = rawGroup !== undefined && isObject(rawGroup) ? rawGroup : undefined
+    const groupId = choice.audience === "group" && groupObj !== undefined && typeof groupObj.id === "string" ? groupObj.id : undefined
+    const built = { ...scope, ...(groupId === undefined ? {} : { groupId }), limit: choice.limit }
     grant = canonical(built)
     const view = picked.view
     if (view === undefined || !isArray(view)) throw new Error("view")
@@ -1000,12 +1034,41 @@ const oversize = (name: string, note: string, model: Model, pad: ReadonlyArray<P
   return { ...result, pad, expanded_bytes: utf8Length(JSON.stringify(expanded)) }
 }
 
+const sessionInstanceId = "fw:AAECAwQFBgc:g_sess01/m_worker1"
+if (!("bodyHmac" in mergeIntent.request)) throw new Error("mergeIntent.request lacks bodyHmac")
+const sessionMergeIntent = buildIntent({
+  agentId: "laptop-claude",
+  instanceId: sessionInstanceId,
+  request: mergeIntent.request,
+  decision: evaluate(policy0, { agentId: "laptop-claude", actions: mergeIntent.actions.map(({ mode: _m, ...a }) => ({ ...a, unresolved: [] })) }),
+  facts: mergeIntent.facts,
+  agentText: mergeIntent.agentText,
+  credential: mergeIntent.credential,
+})
+const sessionMergeOffer = grantOffer(policy0, sessionMergeIntent)
+if (sessionMergeOffer === null) throw new Error("sessionMergeOffer")
+const sessionMergeModel = {
+  ...mergeModel,
+  signed: { change: canonical(sessionMergeIntent), nonce: approvalNonce },
+  grant: { ...sessionMergeOffer, chosen: { width: "anyPr", minutes: 240, audience: "group" as const } },
+}
+
 const cases = [
   await valid("approval-once", "Approve once: a merge whose offer holds grants for any PR into its base; the person picks none, so the page signs null as the grant.", mergeModel),
   await valid("approval-text-sources", "A review separates request-authored text from GitHub lookup text.", mixedTextModel),
   await valid("approval-grant-merge-any-pr", "The merge with the any-PR width the person chose on the approval page, preselected: 4 h at the cap's 100 uses. The scope keeps the base and names fork and sensitive as false, so a PR from a fork or one changing a sensitive path still asks.", mergeChosenModel, {
     width: "anyPr",
     limit: { minutes: 240, uses: 100 },
+  }),
+  await valid("approval-grant-group-scoped", "A forwarder group member's merge with group-scoped audience: the page injects groupId derived from the intent's instanceId into the signed grant scope.", sessionMergeModel, {
+    width: "anyPr",
+    limit: { minutes: 240, uses: 100 },
+    audience: "group",
+  }),
+  await valid("approval-grant-machine-scoped-override", "The same forwarder group member's merge overridden to machine-wide audience: groupId is omitted from the signed grant scope.", sessionMergeModel, {
+    width: "anyPr",
+    limit: { minutes: 240, uses: 100 },
+    audience: "machine",
   }),
   await valid("approval-grant", "Approve with a grant: the page picks the exact width for the one duration under the 1 h cap, at the cap's uses, adds the limit to the choice's scope and signs the result.", reviewModel, {
     width: "exact",
@@ -1083,6 +1146,14 @@ const cases = [
   }),
   invalid("grant-chosen-not-offered", "grant", "The chosen grant is not one of the offer's choices.", { ...mergeModel, grant: { ...mergeOffer, chosen: { width: "wholeRepo", minutes: 60 } } }),
   invalid("grant-chosen-over-cap", "grant", "The chosen minutes are over the offer's cap.", { ...mergeModel, grant: { ...mergeOffer, chosen: { width: "anyPr", minutes: 1441 } } }),
+  invalid("grant-group-mismatch", "grant", "grant.group.id does not match the intent's instanceId group.", {
+    ...sessionMergeModel,
+    grant: { ...sessionMergeOffer, group: { id: "fw:AAECAwQFBgc:g_other99", label: "This group" }, chosen: null },
+  }),
+  invalid("grant-audience-without-group", "grant", "grant.chosen.audience is group on an offer without grant.group.", {
+    ...mergeModel,
+    grant: { ...mergeOffer, chosen: { width: "anyPr", minutes: 60, audience: "group" } },
+  }),
   invalid("grant-not-ask-action", "grant", "A grant offer for an action the intent does not ask about.", { ...mergeModel, grant: { ...reviewModel.grant } }),
   invalid("signin-nonce-mismatch", "binding", "signed.nonce differs from the ui.session change's nonce.", withSigned(signinModel, signinChange, nonceOf(16, 13))),
   invalid("signin-no-origin", "binding", "A ui.session change that names no origin.", (() => {

@@ -27,6 +27,7 @@ export {
   AwsGrantTarget,
   AwsGrantTargets,
   AwsGrantWidth,
+  awsGrantContains,
   awsGrantCovers,
   awsGrantScopeFor,
   awsGrantScopeOf,

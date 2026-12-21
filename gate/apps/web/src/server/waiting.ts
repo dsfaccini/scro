@@ -51,7 +51,7 @@ export const isViewedKindId = (id: string) => id.startsWith("token:") || id.star
 export const sourceOfId = (id: string): WaitingSource | null =>
   id.startsWith("vault:")
     ? "vault"
-    : id.startsWith("offer:") || id.startsWith("request:") || id.startsWith("passkey-offer:")
+    : id.startsWith("offer:") || id.startsWith("request:") || id.startsWith("passkey-offer:") || id.startsWith("machine-offer:")
       ? "keys"
       : id.startsWith("token:")
         ? "tokens"
@@ -133,6 +133,17 @@ export const proxyItems = (sources: ProxySources, now: number): ProxyPart => {
           at: expiresAt - passkeyOfferLifetimeMillis,
           offerId: notice.id,
           code: notice.code,
+          expiresAt,
+        })
+      } else if (notice.kind === "machine_offer") {
+        items.push({
+          kind: "machine_offer",
+          id: waitingId.machineOffer(notice.id),
+          agentId: null,
+          at: expiresAt - offerLifetimeMillis,
+          offerId: notice.id,
+          code: notice.code,
+          keyTier: notice.key_tier,
           expiresAt,
         })
       } else if (notice.kind === "credential_offer") {

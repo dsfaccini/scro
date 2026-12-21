@@ -115,6 +115,7 @@ are absent in a week whose every counter read found the vault locked.
 | `credentials_skipping_gate` | map gate id → bucket | Counter read: credentials with no `gate` member whose allow rules name a host of a preset with that gate (`gateRules.gatedHost`, `proxy/internal/admin/actions.go`), but `aws` and `gcp`, whose hosts take no such credential: keys stored before their preset gained the gate, which the vault page asks the person to replace (C315, C358). Tells how many upgrades still skip a gate | Gate ids from the gate registry |
 | `credentials_by_preset` | map preset name or `custom` → bucket | Counter read. The credential record holds no preset member, so the proxy takes the built-in preset (`presets.All()`, `proxy/internal/presets/presets.go`) whose name prefixes the credential id (an id is the preset's name, `-` and a random suffix, C149; the longest match wins, so `zai-coding-plan` beats `zai`); for an older id, the one preset whose hosts all its allow rules name; else `custom` | Names from the public, fixed preset list; never a host. Reveals which vendors an install uses; decided (Q1) |
 | `tokens` | bucket | Counter read: machine tokens | A count |
+| `tokens_by_key_tier` | map `secure_enclave`, `tpm2`, `forwarder`, `bearer` → bucket | Counter read: each machine token's `key_tier`, or `bearer` when unbound (`proxy/internal/store/records.go`) | Closed custody enum; never a public key, machine name or token id |
 | `tokens_wide` | bucket | Counter read: tokens whose source CIDRs reach past one machine, wider than `/32` or `/64` (C159) | A count, never a CIDR |
 | `tokens_with_alerts` | bucket | Counter read: tokens with an expiry alert (C179) | A count |
 | `jwt_trusts` | bucket | Counter read: configured cloud jobs (`proxy/internal/store/jwt_trust.go`) | A count; never an issuer, tenant claim or machine name |
@@ -142,8 +143,10 @@ are absent in a week whose every counter read found the vault locked.
 | `approval_wait` | map wait → bucket | Gate: each ended approval's `created_at` to its end | A duration bucket |
 | `standing_denies` | bucket | Gate: approvals denied with `denied_until` (`0008_denied_until.ts`) | A count |
 | `agent_blocks` | bucket | Gate audit log: `agent.block`, a block of a machine or of every run of a cloud job | A count |
-| `instance_blocks` | bucket | Gate audit log: `instance.block`, a block of one run | A count; never an instance id or display hint |
+| `group_blocks` | bucket | Gate audit log: `instance.block` whose selector ends in `/*` (`fw:<token_id>:g_<group>/*`), a block of one forwarder session group | A count; never a token id, group id or display hint |
+| `instance_blocks` | bucket | Gate audit log: `instance.block`, a block of one run or one session member | A count; never an instance id or display hint |
 | `grants_created` | map grant width → bucket | Gate audit log: `grant.create` | A count per width |
+| `group_grants` | bucket | Gate audit log: `grant.create` carrying a non-empty `groupId`, a grant scoped to one forwarder session group or cloud-job run | A count; never a group id, instance id or machine name |
 | `grant_hours` | map hours → bucket | Gate: the minutes each created grant stores | A chip, or `other` |
 | `grants_revoked` | bucket | Gate audit log: `grant.revoke` | A count |
 | `policy_signed` | map gate id → bucket | Gate: policy versions created in the week | A count |
@@ -157,6 +160,7 @@ are absent in a week whose every counter read found the vault locked.
 | `recovery_roles` | map `started`, `activated`, `cancelled`, `revoked` → bucket | **New count** in the proxy process after each committed recovery role transition. Counts role setup and how often people complete its wait | Counts by fixed outcome |
 | `unlock_windows` | map window → bucket | Counter read: each `vault.unlock`'s `duration_s` | A chip |
 | `credential_requests` | map `plain`, `secret_page`, `named`, `change`, `names` → bucket | **New count** in the proxy process: credential requests opened (`POST /v1/credential-requests` that answered `201`), by kind. `names` counts a names request (`scro key names`), and `change` a change request (`scro key request <id>…`, C486). Of the requests for a preset's key, `secret_page` counts one whose ask carried secret page params, such as Cloudflare's permission groups (C313), and `named` one that named its placeholder names (`scro key request --env`); a request with both counts under each, and `plain` counts one with neither. In memory since its start, served by the counter read | A count per kind; never a preset's params, a permission group, a placeholder name, a credential id or a URL |
+| `machine_offers` | map `accepted`, `dismissed` → bucket | **New count** in the proxy process: machine offers resolved on the vault page, in memory since its start, served by the counter read | Closed outcome enum; never a machine name, public key or offer id |
 | `read_taps` | bucket | **New count** in the proxy process: `vault.read` actions that applied, in memory since its start, served by the counter read. A read tap writes no vault audit record (`proxy/docs/ARCHITECTURE.md`, "Admin API"), so `vault_changes` misses it (C302) | A count |
 | `locks` | map `passkey`, `local`, `window`, `error`, `start` → bucket | Gate: each lock its minute vault state read saw, by `locked_by` (`proxy/docs/seam.md` §7). `start` counts proxy restarts. A lock less than a minute after its unlock goes uncounted | The seam's own enum |
 | `text_sizes` | map `small`, `default`, `large`, `larger` → bucket | **New count** in the gate of the week's signed-in sessions by the `scro-text-size` cookie their requests carried (the last value seen in the week for a session that changed it; any other value counts as `default`, C506) | Closed picker enum |
@@ -174,7 +178,7 @@ fixed public list, so per action reveals no more than per category.
 |---|---|---|---|
 | `deny_reasons` | map gate id → map reason → bucket | Gate: the `reason` code of each deny `decision` record, such as `policy`, `unreviewable`, `credential`, `expired`, `abandoned`, `denied-by-person`, `malformed`, `internal`. The schema lists every code the gate sets; any other counts as `other` | A code. Never `deny_reason`, the text the person wrote to the agent (`0019_deny_reason.ts`) |
 | `ceremony_refusals` | map code → bucket | Gate: refusals by `vaultErrorCodes` key (`gate/apps/web/src/server/vault/http.ts`) | A code, never the message |
-| `proxy_refusals` | map kind → bucket | **New count** in the proxy process, in memory since its start, served by the counter read. Needs a closed list of refusal kinds, such as `vault_locked`, `token_unknown`, `token_expired`, `token_address`, `no_rule`, and the kinds of the WebSocket handshake, the lifetime cap, the SIP call check and the E2B sandbox-create check, such as `socket_route`, `socket_host`, `socket_limit`, `socket_changed`, `lifetime_cap`, `sip_call` and `e2b_sandbox_create` (`proxy/docs/design/websocket.md` §7, C-e2b-preset); today the refusals in `proxy/internal/proxy/` are free text | A kind, never the text |
+| `proxy_refusals` | map kind → bucket | **New count** in the proxy process, in memory since its start, served by the counter read. Needs a closed list of refusal kinds, such as `vault_locked`, `token_unknown`, `token_expired`, `token_address`, `key_proof`, `no_rule`, and the kinds of the WebSocket handshake, the lifetime cap, the SIP call check and the E2B sandbox-create check, such as `socket_route`, `socket_host`, `socket_limit`, `socket_changed`, `lifetime_cap`, `sip_call` and `e2b_sandbox_create` (`proxy/docs/design/websocket.md` §7, C-e2b-preset); today the refusals in `proxy/internal/proxy/` are free text | A kind, never the text |
 | `seam_failures` | map `passkeys`, `vault_state`, `credentials`, `token_expiries`, `counters` → bucket | **New count** in the gate: failed seam reads, per read | Names of fixed reads |
 | `push_relay_failures` | map `unregistered`, `expired`, `rate_limited`, `unreachable`, `other` → bucket | Gate: failed APNs sends by `RelayOutcome` (`gate/apps/web/src/server/notify/push-relay.ts`). `expired` includes sends skipped because the relay token expired | A closed list of outcomes |
 
@@ -201,7 +205,7 @@ lockdowns (`docs/design/recovery.md` §6.4).
 | `deny_reason`, error messages, stack traces | Free text |
 | `agent_user` (C127) | Needs a third deployment variable for one rare deviation |
 | CLI commands that never reach scro (`scro doctor`, `scro run`, `scro cloudflare token-url`, `scro setup gateway`) | The CLI sends nothing (§7) |
-| Loopback gateway and token forwarder requests | Neither adds a marker header or changes the proxy listener, so the proxy process cannot tell a gateway or forwarded request from a direct one |
+| Loopback gateway and bearer-token forwarder requests | Neither adds a marker header; key-bound forwarder enrollment is counted only via `tokens_by_key_tier` and `machine_offers` above, never per request |
 | Page views, clicks | No page sends anything (§7) |
 
 ### 2.8 An example report

@@ -81,6 +81,7 @@ export type RailwayIntentRequest = typeof RailwayIntentRequest.Type
 export const RailwayIntent = Schema.Struct({
   version: Schema.Literal(intentVersion),
   agentId: Schema.NonEmptyString,
+  instanceId: Schema.optionalKey(Schema.NonEmptyString),
   credential: RailwayCredential,
   request: RailwayIntentRequest,
   actions: Schema.Array(RailwayIntentAction),
@@ -217,6 +218,7 @@ export const buildRailwayIntent = (input: {
   return {
     version: intentVersion,
     agentId: call.agent_id,
+    ...(call.instance_id === undefined ? {} : { instanceId: call.instance_id }),
     credential: input.credential,
     request: {
       method: call.method.toUpperCase(),

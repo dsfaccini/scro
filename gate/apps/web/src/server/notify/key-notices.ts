@@ -72,11 +72,14 @@ export const keyNoticeText = (item: ProxyNotice): Pick<Notice, "title" | "body">
         : { title: `${sender(item)} asks for ${withArticle(item.title)} key`, body: "Add it on the vault page." }
     case "passkey_offer":
       return { title: "A passkey offer waits", body: `Code ${item.code}. Add it on the vault page if the offer printed this code.` }
+    case "machine_offer":
+      return { title: "A machine enrollment waits", body: `Code ${item.code}. Review it on the vault page if scro setup printed this code.` }
   }
 }
 
 /** The kind a device mutes it by. */
-export const keyNoticeKind = (item: ProxyNotice): NoticeKind => (item.kind === "passkey_offer" ? "passkey_offer" : "key")
+export const keyNoticeKind = (item: ProxyNotice): NoticeKind =>
+  item.kind === "passkey_offer" ? "passkey_offer" : item.kind === "machine_offer" ? "token" : "key"
 
 const waitsOf = (item: ProxyNotice) => {
   switch (item.kind) {
@@ -86,6 +89,8 @@ const waitsOf = (item: ProxyNotice) => {
       return waitingId.request(item.id)
     case "passkey_offer":
       return waitingId.passkeyOffer(item.id)
+    case "machine_offer":
+      return waitingId.machineOffer(item.id)
   }
 }
 
@@ -106,9 +111,10 @@ export const nextKeyNotices = (memory: KeyNoticeMemory, poll: Option.Option<Read
   for (const item of poll.value) {
     if (announced.has(item.id)) continue
     if (item.kind !== "passkey_offer") {
-      const last = lastSent.get(item.agent_id)
+      const bucket = item.kind === "machine_offer" ? "_machine_offer" : item.agent_id
+      const last = lastSent.get(bucket)
       if (last !== undefined && now - last < noticeWindowMillis) continue
-      lastSent.set(item.agent_id, now)
+      lastSent.set(bucket, now)
     }
     announced.add(item.id)
     notices.push({ ...keyNoticeText(item), waits: [waitsOf(item)], item })
@@ -125,7 +131,9 @@ export const keyNoticeLink = (vaultOrigin: string | undefined, uiOrigin: string,
     ? uiOrigin
     : item.kind === "passkey_offer"
       ? `${vaultOrigin}/#passkeys`
-      : `${vaultOrigin}/#${item.kind === "credential_offer" ? "offer" : "request"}=${item.id}`
+      : item.kind === "machine_offer"
+        ? `${vaultOrigin}/#machine-offer=${item.id}`
+        : `${vaultOrigin}/#${item.kind === "credential_offer" ? "offer" : "request"}=${item.id}`
 
 /**
  * Production only: polls the notice read every 3 s, from the gate's start,

@@ -61,6 +61,7 @@ export type FlyIntentRequest = typeof FlyIntentRequest.Type
 export const FlyIntent = Schema.Struct({
   version: Schema.Literal(intentVersion),
   agentId: Schema.NonEmptyString,
+  instanceId: Schema.optionalKey(Schema.NonEmptyString),
   credential: FlyCredential,
   request: FlyIntentRequest,
   actions: Schema.Array(FlyIntentAction),
@@ -167,6 +168,7 @@ export const buildFlyIntent = (input: {
   return {
     version: intentVersion,
     agentId: call.agent_id,
+    ...(call.instance_id === undefined ? {} : { instanceId: call.instance_id }),
     credential: input.credential,
     request: {
       method: call.method.toUpperCase(),

@@ -208,6 +208,8 @@ function ApprovalQuestion({
   const still = letThrough === null ? (width?.stillAsks ?? []) : letThrough.stillAsks
   const agent = revealInvisible(agentId)
   const minutes = pick._tag === "ForAWhile" ? pick.minutes : firstMinutes
+  const group = forAWhile?.group
+  const audience = pick._tag === "ForAWhile" ? (pick.audience ?? (group !== undefined ? "group" : undefined)) : group !== undefined ? "group" : undefined
   return (
     <fieldset className="choices approval-question" disabled={busy}>
       <legend>Allow</legend>
@@ -221,14 +223,32 @@ function ApprovalQuestion({
             type="radio"
             name={name}
             checked={pick._tag === "ForAWhile"}
-            onChange={() => onPick({ _tag: "ForAWhile", key: firstWidth.key, minutes: firstMinutes, letThrough: false })}
+            onChange={() =>
+              onPick({
+                _tag: "ForAWhile",
+                key: firstWidth.key,
+                minutes: firstMinutes,
+                letThrough: false,
+                ...(group === undefined ? {} : { audience: "group" }),
+              })
+            }
           />
           <span>
             {forAWhile.label}, until {endsAbout(minutes ?? firstMinutes)}
-            {instanceId !== null && (
-              <>
-                , for all of <code>{agent}</code>
-              </>
+            {group !== undefined ? (
+              audience === "machine" ? (
+                <>
+                  , for all of <code>{agent}</code>
+                </>
+              ) : (
+                <>, for {group.label.toLowerCase()}</>
+              )
+            ) : (
+              instanceId !== null && (
+                <>
+                  , for all of <code>{agent}</code>
+                </>
+              )
             )}
           </span>
         </label>
@@ -241,8 +261,37 @@ function ApprovalQuestion({
             minutes={pick.minutes}
             onMinutes={(m) => onPick({ ...pick, minutes: m })}
           />
+          {group !== undefined && (
+            <div className="row chips" role="group" aria-label="Scope">
+              <Button
+                size="sm"
+                variant={audience !== "machine" ? "primary" : "ghost"}
+                aria-pressed={audience !== "machine"}
+                onClick={() => onPick({ ...pick, audience: "group" })}
+              >
+                {group.label}
+              </Button>
+              <Button
+                size="sm"
+                variant={audience === "machine" ? "primary" : "ghost"}
+                aria-pressed={audience === "machine"}
+                onClick={() => onPick({ ...pick, audience: "machine" })}
+              >
+                All of {agent}
+              </Button>
+            </div>
+          )}
           <p className="small option-sentence">
-            Only <code>{agent}</code>.{still.length > 0 && <> Still asks: {still.join(", ")}.</>} End it any time on Now.
+            {group !== undefined && audience !== "machine" ? (
+              <>
+                Only {group.label.toLowerCase()} on <code>{agent}</code>.
+              </>
+            ) : (
+              <>
+                Only <code>{agent}</code>.
+              </>
+            )}
+            {still.length > 0 && <> Still asks: {still.join(", ")}.</>} End it any time on Now.
           </p>
           {(forAWhile.widths.length > 1 || width.letThrough !== null) && (
             <details className="still-asks">

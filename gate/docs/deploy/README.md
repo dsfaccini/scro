@@ -16,8 +16,8 @@ isolation, Compose overlays and cold rollback.
 | Inbound firewall | 22, 80, 443 and 8080 | None |
 | Certificates | Caddy by ACME over 80 and 443 | Caddy by ACME DNS-01: a DNS API token on the scro VM, which can change every record of its zone |
 | On the approver device | A browser | A browser and the Tailscale app, with VPN On Demand so a notification opens the page |
-| On each machine | `scro setup env --connect` with the setup line | The same, and the machine joins the tailnet |
-| A token's source CIDRs | The machine's public address, which can change: bind it again from the machine's row | Its tailnet address, which stays |
+| On each machine | `sudo scro setup forwarder --enroll` (default) or `scro setup env --connect` | The same (using `--proxy HOST:PORT --ca-sha256 HEX` on `tag:agent` hosts), and the machine joins the tailnet |
+| A token's identity | Bound to the machine's P-256 key with the forwarder (`source_cidrs: []`); direct tokens bind to the machine's public address | Bound to the machine's P-256 key with the forwarder, or its tailnet address for direct tokens |
 | Who else is in the path | Nobody | Tailscale's coordination server, which can add a device to the tailnet. That device still needs a passkey for the pages and a machine token for the proxy listener. Tailnet Lock, optional, stops it (https://tailscale.com/kb/1226/tailnet-lock). |
 | Setup steps | Fewer | More: the tailnet policy, an auth key, the DNS token |
 

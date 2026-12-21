@@ -1,0 +1,54 @@
+name: macOS Secure Enclave helper
+
+# Compiles gate/apps/cli/native/scro-se/scro_se.swift for macOS arm64 and x64
+# on PRs and pushes that touch the Swift helper or this workflow.
+on:
+  pull_request:
+    paths: &paths
+      - gate/apps/cli/native/**
+      - gate/apps/cli/src/forwarder/se.ts
+      - gate/apps/cli/packaging/build.py
+      - .github/workflows/macos-se-check.yml
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-se-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: gate/package.json
+      - name: Compile macOS Secure Enclave helper (arm64 + x64)
+        run: |
+          mkdir -p gate/apps/cli/dist/se-check/darwin-arm64 gate/apps/cli/dist/se-check/darwin-x64
+          swiftc -O -emit-library -target arm64-apple-macos13.0 \
+            -o gate/apps/cli/dist/se-check/darwin-arm64/libscro_se.dylib gate/apps/cli/native/scro-se/scro_se.swift
+          swiftc -O -emit-library -target x86_64-apple-macos13.0 \
+            -o gate/apps/cli/dist/se-check/darwin-x64/libscro_se.dylib gate/apps/cli/native/scro-se/scro_se.swift
+      - name: Bun FFI smoke test via se.ts
+        working-directory: gate
+        run: |
+          arch_dir="darwin-arm64"
+          if [ "$(uname -m)" = "x86_64" ]; then arch_dir="darwin-x64"; fi
+          bun -e '
+            import { loadSecureEnclaveClient } from "./apps/cli/src/forwarder/se.ts"
+            const libPath = process.argv[1]
+            const client = await loadSecureEnclaveClient({ libPath, requireRootOwned: false })
+            if (client === null) throw new Error("failed to load compiled libscro_se.dylib via Bun FFI")
+            const avail = client.available()
+            console.log("scro_se_available() =", avail)
+          ' "$PWD/apps/cli/dist/se-check/$arch_dir/libscro_se.dylib"

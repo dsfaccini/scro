@@ -11,6 +11,7 @@
  */
 import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
+import { grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { unshownContext, unshownItem } from "../unshown"
 import {
@@ -208,7 +209,8 @@ export const gcpGrantOffer = (policy: GcpPolicy, intent: GcpIntent): GrantOffer 
   const text = canonicalJson(withoutLimit)
   if (Result.isFailure(text)) return null
   const shown = grant(intent, "exact", scope)
-  return { action: action.action, cap, choices: [{ width: "exact", label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }], chosen: null }
+  const group = grantOfferGroup(intent.instanceId)
+  return { action: action.action, cap, choices: [{ width: "exact", label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }], chosen: null, ...(group === undefined ? {} : { group }) }
 }
 
 export const gcpNoGrantReason = (policy: GcpPolicy, intent: GcpIntent): string | undefined => {

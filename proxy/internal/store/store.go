@@ -560,6 +560,20 @@ func (st State) Validate() error {
 		if !t.BoundAt.IsZero() && len(t.SourceCIDRs) != 1 {
 			return fail("token %q was bound at its first use but holds %d source CIDRs", t.ID, len(t.SourceCIDRs))
 		}
+		if len(t.PublicKey) > 0 || t.KeyTier != "" {
+			if err := ValidateMachinePublicKey(t.PublicKey); err != nil {
+				return fail("token %q: %v", t.ID, err)
+			}
+			if t.KeyTier == "" {
+				return fail("token %q has public_key without key_tier", t.ID)
+			}
+			if err := ValidateKeyTier(t.KeyTier); err != nil {
+				return fail("token %q: %v", t.ID, err)
+			}
+			if t.BindFirstUse {
+				return fail("token %q is key-bound and cannot wait for first-use address binding", t.ID)
+			}
+		}
 	}
 	clear(seen)
 	for _, jt := range st.JWTTrusts {
@@ -713,6 +727,7 @@ func (t Token) clone() Token {
 	t.Credentials = slices.Clone(t.Credentials)
 	t.SourceCIDRs = slices.Clone(t.SourceCIDRs)
 	t.Alerts = slices.Clone(t.Alerts)
+	t.PublicKey = bytes.Clone(t.PublicKey)
 	return t
 }
 

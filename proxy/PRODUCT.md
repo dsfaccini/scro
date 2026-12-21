@@ -43,7 +43,7 @@ A remote proxy that attaches stored credentials only to requests that match that
 - The machine token is what the machine sends so the proxy will attach credentials.
 - The token is short-lived.
 - The token authorizes allowlisted calls only. The token does not authorize reading the vault or editing an allowlist.
-- The token is bound to a hardware key on the machine. A copy of the token does not authenticate from another host. The opt-in token forwarder keeps the token from agents behind a loopback-only secret as the first half of that binding; the hardware key step is not built yet (D126).
+- The token is bound to a hardware key on the machine when enrolled through the token forwarder (`secure_enclave` on macOS, `tpm2` on Linux, or an OS-isolated `forwarder` key when hardware is unavailable). Each TLS 1.3 `CONNECT` proves possession of the enrolled machine key via `Scro-Key-Proof` over the exported keying material, so a copy of the token does not authenticate from another host (C-hardware-machine-identity). Bearer tokens bound by source CIDR stay available as a fallback when no forwarder is installed.
 - An agent on the machine can still use the proxy while the agent is running here.
 
 ## Sequester

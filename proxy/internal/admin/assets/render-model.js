@@ -251,6 +251,19 @@ function namesGate(change, gate, where) {
   if (gate === "github" ? has(change, "gate") : resolve(change, "/gate") !== gate) fail("binding", `${where} is not a change of the ${gate} gate`);
 }
 
+// groupOf returns the group scope of an instanceId: only canonical forwarder
+// instance ids (fw:<tok>:g_<group>[/m_<member>]) are split on '/'; cloud-job
+// jwt:... ids (which may contain '/' in repo subjects) are returned whole.
+const FW_INSTANCE_RE = /^fw:[A-Za-z0-9_-]{11}:g_[A-Za-z0-9_-]{4,32}(?:\/m_[A-Za-z0-9_-]{1,32})?$/;
+export function groupOf(instanceId) {
+  if (typeof instanceId !== "string" || instanceId === "") return "";
+  if (FW_INSTANCE_RE.test(instanceId)) {
+    const slash = instanceId.indexOf("/");
+    return slash === -1 ? instanceId : instanceId.slice(0, slash);
+  }
+  return instanceId;
+}
+
 // withLimit is a grant scope with a limit, the document a choice's items
 // point into.
 const withLimit = (scope, limit) => ({ ...scope, limit });
@@ -293,11 +306,24 @@ export function validateModel(raw, { skipSize = false } = {}) {
     if (resolve(change, "/version") !== 3) fail("binding", "the intent is not version 3");
     const agentId = resolve(change, "/agentId");
     if (typeof agentId !== "string") fail("binding", "the intent has no agentId");
+    const instanceId = has(change, "instanceId") ? resolve(change, "/instanceId") : undefined;
+    if (instanceId !== undefined && (typeof instanceId !== "string" || instanceId === "")) fail("binding", "the intent has an invalid instanceId");
     if (typeof resolve(change, "/request/sentUrl") !== "string") fail("binding", "the intent has no request.sentUrl");
     const actions = resolve(change, "/actions");
     if (!isArray(actions)) fail("binding", "the intent has no actions");
     if (m.grant !== null) {
-      const g = obj(m.grant, "/grant", ["action", "cap", "choices", "chosen"]);
+      const grantKeys = ["action", "cap", "choices", "chosen", ...(has(m.grant, "group") ? ["group"] : [])];
+      const g = obj(m.grant, "/grant", grantKeys);
+      let grantGroup = null;
+      if (has(g, "group")) {
+        const go = obj(g.group, "/grant/group", ["id", "label"]);
+        const gid = text(go.id, "/grant/group/id", BOUNDS.label);
+        const glabel = text(go.label, "/grant/group/label", BOUNDS.label);
+        if (typeof instanceId !== "string" || gid !== groupOf(instanceId)) {
+          fail("grant", "/grant/group/id does not match the intent's session or run");
+        }
+        grantGroup = { id: gid, label: glabel };
+      }
       const action = text(g.action, "/grant/action", BOUNDS.label);
       const cap = obj(g.cap, "/grant/cap", ["minutes", "uses"]);
       int(cap.minutes, "/grant/cap/minutes", 1);
@@ -319,15 +345,25 @@ export function validateModel(raw, { skipSize = false } = {}) {
         if (has(scope, "limit")) fail("grant", `${where}/scope already has a limit`);
         if (scope.agentId !== agentId) fail("grant", `${where}/scope names another machine`);
         if (scope.action !== action) fail("grant", `${where}/scope names another action`);
+        if (has(scope, "groupId")) {
+          if (typeof scope.groupId !== "string" || typeof instanceId !== "string" || scope.groupId !== groupOf(instanceId)) {
+            fail("grant", `${where}/scope names another session or group`);
+          }
+        }
         const view = items(o.view, `${where}/view`, 1, BOUNDS.choiceItems);
         checkRefs(withLimit(scope, { minutes: 1, uses: 1 }), view, `${where}/view`);
         choices.push({ width, label, tone, scope, view });
       });
       // The person's pick on the approval page, which the page preselects (approval-options §6.9).
       if (g.chosen !== null) {
-        const o = obj(g.chosen, "/grant/chosen", ["width", "minutes"]);
+        const chosenKeys = ["width", "minutes", ...(has(g.chosen, "audience") ? ["audience"] : [])];
+        const o = obj(g.chosen, "/grant/chosen", chosenKeys);
         if (!widths.has(str(o.width, "/grant/chosen/width"))) fail("grant", "/grant/chosen/width is not one of the choices");
         if (int(o.minutes, "/grant/chosen/minutes", 1) > cap.minutes) fail("grant", "/grant/chosen/minutes is over the cap");
+        if (has(o, "audience")) {
+          const aud = oneOf(o.audience, "/grant/chosen/audience", ["group", "machine"]);
+          if (aud === "group" && !grantGroup) fail("grant", "/grant/chosen/audience is group without /grant/group");
+        }
       }
     }
   } else {
@@ -384,15 +420,24 @@ export function validateModel(raw, { skipSize = false } = {}) {
 // ---- the grant and the digest ----
 
 // grantText builds the grant the person picked: the choice's scope with
-// limit {minutes, uses} added, as RFC 8785 text. Both are integers from 1 to
-// the offer's cap.
-export function grantText(model, choice, limit) {
+// limit {minutes, uses} (and optional groupId when audience is "group") added,
+// as RFC 8785 text. Both are integers from 1 to the offer's cap.
+/**
+ * @param {unknown} model
+ * @param {{ scope: Record<string, unknown> }} choice
+ * @param {{ minutes: number; uses: number }} limit
+ * @param {"group" | "machine" | undefined} [audience]
+ */
+export function grantText(model, choice, limit, audience) {
   const cap = model.grant.cap;
   for (const k of ["minutes", "uses"]) {
     const n = limit[k];
     if (!Number.isSafeInteger(n) || n < 1 || n > cap[k]) throw new RangeError(`${k} must be a whole number from 1 to ${cap[k]}`);
   }
-  return canonicalize(withLimit(choice.scope, { minutes: limit.minutes, uses: limit.uses }));
+  const base = audience === "group" && model.grant.group
+    ? { ...choice.scope, groupId: model.grant.group.id }
+    : choice.scope;
+  return canonicalize(withLimit(base, { minutes: limit.minutes, uses: limit.uses }));
 }
 
 const u32be = (n) => new Uint8Array([(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff]);
@@ -601,6 +646,11 @@ export function recordChecks(model, intent, record) {
     same("Body cut short", req.bodyTruncated, r.body_truncated),
     { what: "Credential among the request's candidates", ok: typeof credential === "string" && ids.includes(credential), signed: credential, held: ids.join(", ") },
   ];
+  const signedInstance = has(intent, "instanceId") ? intent.instanceId : null;
+  const heldInstance = typeof r.instance_id === "string" && r.instance_id !== "" ? r.instance_id : null;
+  if (signedInstance !== null || heldInstance !== null) {
+    checks.push(same("Session / run instance", signedInstance, heldInstance));
+  }
   const signedSigning = req.signing ?? null;
   const heldSigning = r.signing ?? null;
   if (signedSigning !== null || heldSigning !== null) {

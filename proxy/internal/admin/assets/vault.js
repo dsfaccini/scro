@@ -277,6 +277,31 @@ const MINT_REQUEST_KEYS = ["mint", "cidr", "host"];
 // or escape, so it can name nothing but a page on SCRO_PROXY_UI_ORIGIN.
 export const RETURN_PATH = /^\/(?:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)?$/;
 
+// machineOfferCode derives the 8-digit verification code ("NNNN NNNN") for a
+// machine enrollment offer, matching admin.MachineOfferCode in Go.
+export async function machineOfferCode(offerId, publicKey, secretSha256, replaceTokenId = "") {
+  const sum = await sha256(concat(
+    utf8.encode("scro/v1/machine-offer-code\0"),
+    offerId,
+    publicKey,
+    secretSha256,
+    new Uint8Array([0]),
+    utf8.encode(replaceTokenId || ""),
+  ));
+  const n = new DataView(sum.buffer, sum.byteOffset, 4).getUint32(0) % 100000000;
+  return `${String(Math.floor(n / 10000)).padStart(4, "0")} ${String(n % 10000).padStart(4, "0")}`;
+}
+
+export const KEY_TIER_LABELS = {
+  secure_enclave: "Secure Enclave",
+  tpm2: "TPM 2.0",
+  forwarder: "Forwarder key",
+};
+
+export function keyTierLabel(tier) {
+  return KEY_TIER_LABELS[tier] || "";
+}
+
 // parseLinkFragment reads a URL fragment that carries a value for a form
 // (C150), or returns null for any other fragment:
 //   #setup=<code>, from scro-host setup-code --qr: { kind: "setup", code };
@@ -295,7 +320,7 @@ export const RETURN_PATH = /^\/(?:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)?$/;
 // the fragment, makes the whole link { kind, refused: reason }, and the page
 // fills nothing from it.
 export function parseLinkFragment(hash) {
-  const m = /^#(setup|mint|renew|offer|request|machine)=/.exec(typeof hash === "string" ? hash : "");
+  const m = /^#(setup|mint|renew|offer|request|machine-offer|machine)=/.exec(typeof hash === "string" ? hash : "");
   if (!m) return null;
   const kind = m[1];
   const refused = (reason) => ({ kind, refused: reason });
@@ -307,11 +332,11 @@ export function parseLinkFragment(hash) {
     const code = params.get("setup");
     return SETUP_CODE.test(code) || CLAIM_SECRET.test(code) ? { kind, code } : refused("a setup code is 26 letters and digits 2–7");
   }
-  if (kind === "offer" || kind === "request") {
-    if (keys.length !== 1) return refused(`a${kind === "offer" ? "n offer" : " request"} link carries its id and nothing else`);
+  if (kind === "offer" || kind === "request" || kind === "machine-offer") {
+    if (keys.length !== 1) return refused(`a${kind === "offer" ? "n offer" : kind === "machine-offer" ? " machine offer" : " request"} link carries its id and nothing else`);
     const id = params.get(kind);
     if (!KEY_ID.test(id)) return refused("an id is 22 of A-Z, a-z, 0-9, '_' and '-': 16 bytes");
-    return kind === "offer" ? { kind, offerId: id } : { kind, requestId: id };
+    return kind === "request" ? { kind, requestId: id } : { kind, offerId: id };
   }
   if (kind === "renew") {
     if (keys.length !== 1) return refused("a renew link carries a token id and nothing else");

@@ -75,7 +75,7 @@ An action is a JSON object with a `kind` and the full content of the change.
 | `credential.set_tokens` | `id`; `add` and `remove`, the tokens that gain the credential and those that lose it, each absent for none and at least one present: items of `id` and `stamp`, the token stamp (hex), sorted by `id`, no token twice |
 | `credential.add` | `id`, `sealed_sha256` (hex), `allow`, `deny`, `inject`, `gate`, `group`, `env`; `ask`, `placeholder`, `folder` and `label`, each absent for none; `tokens`, stored token ids, sorted, unique, absent for none; `offer`, a credential offer's id, absent when the page sealed the secret |
 | `credential.replace` | `id`, `sealed_sha256` (hex); `offer`, a credential offer's id, absent when the page sealed the secret |
-| `token.mint` | `agent_id`, `credentials`, `ttl_s`, `source_cidrs`; `label`, absent for none; `bind_first_use`, `true` with `source_cidrs` `[]` for a token its first use binds (C159), else absent; `alerts_s`, the token's expiry alerts, absent for none (C179) |
+| `token.mint` | `agent_id`, `credentials`, `ttl_s`, `source_cidrs`; `label`, absent for none; `bind_first_use`, `true` with `source_cidrs` `[]` for a bearer token its first use binds (C159), else absent; `alerts_s`, the token's expiry alerts, absent for none (C179); for a key-bound token from a machine offer (C-hardware-machine-identity), `offer` (16 bytes, base64url), `public_key` (P-256 SPKI, base64url), `key_tier` (`secure_enclave`, `tpm2`, or `forwarder`), and `secret_sha256` (32 bytes, base64url) with `source_cidrs` `[]` and no `bind_first_use` |
 | `token.revoke` | `id` |
 | `token.replace` | `token.mint`'s members and `revokes`, the id of a stored token: one change mints the token and revokes that one (C176) |
 | `token.renew` | `id`, `ttl_s` |
@@ -91,7 +91,7 @@ An action is a JSON object with a `kind` and the full content of the change.
 | `security.cancel`, `security.finish` | `id` (16 bytes): a pending security change's (C289, "Security changes") |
 | `jwt_trust.put` | `id`, `issuer`, `profile`, `algorithms`, `agent_id`, `credentials`, `ttl_s`; optional `label`, `jwks_uri`, `require_typ`, `require_jti`, `claims`, `sub_prefix`, `control_sub` (`docs/design/jwt-trust.md` §1); requires a passkey that unlocks |
 | `jwt_trust.remove` | `id`: removes a stored cloud job and ends its live ephemeral tokens; requires a passkey that unlocks |
-| `block.lift` | `agent_id`; `instance_id` for one run's block, else absent: ends a block early; requires a passkey that unlocks (C-machine-block) |
+| `block.lift` | `agent_id`; `instance_id` for a run, session member, or explicit session group (`fw:<token_id>:g_<group>/*`) block, else absent: ends a block early; requires a passkey that unlocks (C-machine-block, C-hardware-machine-identity) |
 
 - Canonical action: JSON with object keys sorted, no insignificant whitespace,
   arrays in given order, strings in UTF-8 without escaping beyond what JSON
@@ -248,7 +248,8 @@ An action is a JSON object with a `kind` and the full content of the change.
   MAC again (C463).
   `replaces: false` is not canonical on `credential.put`, so it is refused.
 - `token.set_cidrs` replaces a stored token's `source_cidrs` under
-  `token.mint`'s checks: at least one, each a canonical prefix. Vectors
+  `token.mint`'s checks: at least one canonical prefix (or `[]` on a key-bound
+  token, which refuses `bind_first_use`). Vectors
   `credential.set_folder`, `token.set_label` and `token.set_cidrs` pin their
   canonical actions and challenges.
 - Each of `placeholder`, `folder` and `label` is absent when empty, and
@@ -440,6 +441,61 @@ not verified.
 
 `scro_{id}_{secret}`. `id` is 8 random bytes, `secret` 32 random bytes, both
 base64url. The store keeps `SHA-256(secret)`.
+
+### Machine enrollment offer (`machine_offer`)
+
+A machine enrolling with `scro setup forwarder --enroll` generates its own
+P-256 key and 32-byte token secret locally, proves key possession against a
+single-use 32-byte challenge from `GET /v1/machine-offers/challenge`, and both
+the CLI and the vault page derive the same 8-digit confirmation code:
+
+```
+MachineOfferPossessMessage =
+  "scro/v1/machine-offer-possess\x00"
+  ‖ challenge_32B
+  ‖ lowercase(agent_id) ‖ 0x00
+  ‖ key_tier ‖ 0x00
+  ‖ secret_sha256_32B
+  ‖ status_key_sha256_32B
+  ‖ 0x00 ‖ replace_token_id
+
+MachineOfferCode =
+  let h = SHA-256("scro/v1/machine-offer-code\x00"
+                  ‖ offer_id_16B ‖ public_key_spki ‖ secret_sha256_32B
+                  ‖ 0x00 ‖ replace_token_id)
+  let n = uint32_be(h[0..4]) mod 100_000_000
+  format "%04d %04d", n / 10_000, n % 10_000
+```
+
+`proof` is a 64-byte raw IEEE P1363 ECDSA-P256-SHA256 signature (`r ‖ s`) over
+`MachineOfferPossessMessage`. `replace_token_id` is empty unless replacing an
+existing token of the same machine.
+
+### Per-CONNECT machine key proof (`Scro-Key-Proof`)
+
+On every TLS 1.3 `CONNECT` for a key-bound token, the forwarder exports 32
+bytes of RFC 8446 §7.5 keying material with label `EXPORTER-scro-connect-v1`
+and empty context, and signs:
+
+```
+KeyProofMessage =
+  "scro/v1/connect-key\x00"
+  ‖ raw_32B_ekm
+  ‖ token_id ‖ 0x00
+  ‖ lowercase(agent_id) ‖ 0x00
+  ‖ target ‖ 0x00
+  ‖ instance_suffix ‖ 0x00
+  ‖ cred_scope ‖ 0x00
+  ‖ expires_at_decimal ‖ 0x00
+  ‖ sanitized_display_hint
+  [‖ 0x00 ‖ comma_joined(ancestor_suffixes)]
+```
+
+`cred_scope` is `"*"` when `allowed_credential_ids` is omitted or
+`"set:<sorted,csv>"` when present (including `"set:"` for the empty set). The
+final `0x00 ‖ comma_joined(ancestor_suffixes)` segment is present only when
+`ancestor_suffixes` is non-empty (at most 4 distinct suffixes). Header format:
+`Scro-Key-Proof: v1.<base64url(sig64)>[.<base64url(claimsJSON)>]`.
 
 ## Request hash
 
@@ -727,7 +783,7 @@ On a request to an agent host the proxy adds:
 | `X-Scro-Agent-Id` | the machine token's machine name |
 | `X-Scro-Agent-Addr` | `agent_addr`, the agent connection's peer IP (see below) |
 | `X-Scro-Agent-Credentials` | sorted, unique `gate:id` pairs joined by `,` for the token's stored credentials that carry a gate; empty when none |
-| `X-Scro-Instance-Id` | the ephemeral token's `instance_id` (`docs/design/jwt-trust.md` §3); absent for a machine token from `token.mint` |
+| `X-Scro-Instance-Id` | the ephemeral token's or forwarder session's verified `instance_id` (`docs/design/jwt-trust.md` §3, `docs/design/hardware-machine-identity.md`); absent for an unscoped machine token |
 | `X-Scro-Timestamp` | Unix seconds, decimal |
 | `X-Scro-Signature` | `hex(HMAC-SHA256(key, msg))` |
 
@@ -789,7 +845,7 @@ record's JSON is its `state.json` encoding: bytes are standard base64 with
 padding, times are RFC 3339, and an empty `gate`, `group`, `env`,
 `placeholder`, `folder`, `hint` (C472), injection `name`, `source_cidrs`, a token's `label`,
 a token's `bind_first_use` when false and `bound_at` while unset (C159),
-a token's `alerts_s` (C179), a cloud job's `label`, `jwks_uri`, `require_typ`,
+a token's `alerts_s` (C179), `public_key` and `key_tier` (C-hardware-machine-identity), a cloud job's `label`, `jwks_uri`, `require_typ`,
 `require_jti` (when false), `claims`, `sub_prefix` and `control_sub`,
 `prf_salt`, `unwrap_key` or `wrapped_vault_key` is absent (so a credential stored before
 groups, `env`, placeholders or folders existed keeps its record MAC, and so

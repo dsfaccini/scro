@@ -106,6 +106,7 @@ export type CloudflareIntentRequest = typeof CloudflareIntentRequest.Type
 export const CloudflareIntent = Schema.Struct({
   version: Schema.Literal(intentVersion),
   agentId: Schema.NonEmptyString,
+  instanceId: Schema.optionalKey(Schema.NonEmptyString),
   credential: CloudflareCredential,
   request: CloudflareIntentRequest,
   actions: Schema.Array(CloudflareIntentAction),
@@ -361,6 +362,7 @@ export const buildCloudflareIntent = (input: {
   return {
     version: intentVersion,
     agentId: call.agent_id,
+    ...(call.instance_id === undefined ? {} : { instanceId: call.instance_id }),
     credential: input.credential,
     request: {
       method: call.method.toUpperCase(),

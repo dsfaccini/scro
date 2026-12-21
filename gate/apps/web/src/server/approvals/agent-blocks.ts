@@ -1,3 +1,4 @@
+import { groupOf } from "@scro/core"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 
@@ -58,10 +59,12 @@ export class AgentBlocks extends Context.Service<
         execute: (now) => sql`SELECT agent_id, until FROM agent_blocks WHERE until > ${now} ORDER BY agent_id`,
       })
       const findInstance = SqlSchema.findOneOption({
-        Request: Schema.Struct({ agentId: Schema.String, instanceId: Schema.String, now: Schema.Number }),
-        Result: Schema.Struct({ until: Schema.Number }),
-        execute: ({ agentId, instanceId, now }) =>
-          sql`SELECT until FROM instance_blocks WHERE instance_id = ${instanceId} AND agent_id = ${agentId} AND until > ${now}`,
+        Request: Schema.Struct({ agentId: Schema.String, instanceId: Schema.String, groupSelector: Schema.NullOr(Schema.String), now: Schema.Number }),
+        Result: Schema.Struct({ until: Schema.NullOr(Schema.Number) }),
+        execute: ({ agentId, instanceId, groupSelector, now }) =>
+          groupSelector === null
+            ? sql`SELECT MAX(until) AS until FROM instance_blocks WHERE instance_id = ${instanceId} AND agent_id = ${agentId} AND until > ${now}`
+            : sql`SELECT MAX(until) AS until FROM instance_blocks WHERE (instance_id = ${instanceId} OR instance_id = ${groupSelector}) AND agent_id = ${agentId} AND until > ${now}`,
       })
       const activeInstances = SqlSchema.findAll({
         Request: Schema.Number,
@@ -112,8 +115,14 @@ export class AgentBlocks extends Context.Service<
             Effect.map((rows) => rows.map((row) => ({ agentId: row.agent_id.toLowerCase(), until: row.until }))),
             Effect.orDie,
           ),
-        instanceBlockedUntil: (agentId, instanceId, now) =>
-          findInstance({ agentId: agentId.toLowerCase(), instanceId, now }).pipe(Effect.map(Option.map((row) => row.until)), Effect.orDie),
+        instanceBlockedUntil: (agentId, instanceId, now) => {
+          const group = groupOf(instanceId)
+          const groupSelector = group !== undefined && group.startsWith("fw:") ? `${group}/*` : null
+          return findInstance({ agentId: agentId.toLowerCase(), instanceId, groupSelector, now }).pipe(
+            Effect.map(Option.flatMap((row) => Option.fromNullishOr(row.until))),
+            Effect.orDie,
+          )
+        },
         activeInstances: (now) =>
           activeInstances(now).pipe(
             Effect.map((rows) =>

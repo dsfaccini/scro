@@ -19,7 +19,7 @@
  * the approval showed them.
  */
 import { Result, Schema } from "effect"
-import { coveringGrantsWith, fitsCap, GrantError, GrantLimit, grantSchema, grantStatus, type GrantUse } from "../grant"
+import { coveringGrantsWith, fitsCap, GrantError, grantGroupContains, grantGroupMatches, GrantLimit, grantSchema, grantStatus, type GrantUse, groupOf } from "../grant"
 import { canonicalJson } from "../intent"
 import type { RailwayCallAction } from "./lookup"
 import { RailwayActionNameSchema, type RailwayDecision, railwayGrantCapFor, type RailwayPolicy } from "./policy"
@@ -44,6 +44,7 @@ export type RailwayTargets = typeof RailwayTargetsSchema.Type
 
 export const RailwayGrantScope = Schema.Struct({
   agentId: Schema.NonEmptyString,
+  groupId: Schema.optionalKey(Schema.NonEmptyString),
   action: RailwayActionNameSchema,
   width: RailwayGrantWidth,
   /** The schema coordinate, or `up`, for `exact`. */
@@ -85,14 +86,16 @@ const targetsAt = (action: RailwayCallAction, width: RailwayGrantWidth): Railway
 /** The scope the approval page offers at `width`, with no policy check; `undefined` when the action gets no grant there. */
 export const railwayGrantScopeOf = (options: {
   readonly agentId: string
+  readonly groupId?: string | undefined
   readonly action: RailwayCallAction
   readonly width: RailwayGrantWidth
   readonly limit: GrantLimit
 }): RailwayGrantScope | undefined => {
-  const { agentId, action, width, limit } = options
+  const { agentId, groupId, action, width, limit } = options
   if (!railwayGrantWidthsFor(action).includes(width)) return undefined
   return {
     agentId,
+    ...(groupId === undefined ? {} : { groupId }),
     action: action.action,
     width,
     ...(width === "exact" ? { field: action.field } : {}),
@@ -104,7 +107,7 @@ export const railwayGrantScopeOf = (options: {
 /** A grant scope for an approved action at `width`, checked against the policy: a cap, a limit under it, and an action that gets a grant there. */
 export const railwayGrantScopeFor = (
   policy: Pick<RailwayPolicy, "grantCaps">,
-  options: { readonly agentId: string; readonly action: RailwayCallAction; readonly width: RailwayGrantWidth; readonly limit: GrantLimit },
+  options: { readonly agentId: string; readonly groupId?: string | undefined; readonly action: RailwayCallAction; readonly width: RailwayGrantWidth; readonly limit: GrantLimit },
 ): Result.Result<RailwayGrantScope, GrantError> => {
   const { action, limit } = options
   const cap = railwayGrantCapFor(policy, action.action)
@@ -123,15 +126,19 @@ export const railwayGrantScopeFor = (
 /** The grant the person signed: a scope whose canonical text equals what `railwayGrantScopeFor` builds for its width and limit. */
 export const checkedRailwayGrant = (
   policy: Pick<RailwayPolicy, "grantCaps">,
-  options: { readonly agentId: string; readonly action: RailwayCallAction },
+  options: { readonly agentId: string; readonly instanceId?: string | undefined; readonly action: RailwayCallAction },
   scope: RailwayGrantScope,
   signedText: string,
-): Result.Result<RailwayGrantScope, GrantError> =>
-  Result.flatMap(railwayGrantScopeFor(policy, { ...options, width: scope.width, limit: scope.limit }), (expected) =>
+): Result.Result<RailwayGrantScope, GrantError> => {
+  if (scope.groupId !== undefined && scope.groupId !== groupOf(options.instanceId)) {
+    return Result.fail(new GrantError({ reason: "scope-mismatch", message: "the grant names another session or group" }))
+  }
+  return Result.flatMap(railwayGrantScopeFor(policy, { ...options, groupId: scope.groupId, width: scope.width, limit: scope.limit }), (expected) =>
     Result.getOrUndefined(canonicalJson(expected)) === signedText
       ? Result.succeed(expected)
       : Result.fail(new GrantError({ reason: "scope-mismatch", message: "the grant is not one the policy in force offers for this approval" })),
   )
+}
 
 const sameTargets = (a: RailwayTargets, b: RailwayTargets, keys: ReadonlyArray<RailwaySignedKey>): boolean => keys.every((k) => a[k] === b[k])
 
@@ -139,7 +146,7 @@ const sameTargets = (a: RailwayTargets, b: RailwayTargets, keys: ReadonlyArray<R
 export const railwayGrantCovers = (
   policy: Pick<RailwayPolicy, "grantCaps">,
   grant: RailwayGrant,
-  request: { readonly agentId: string; readonly action: RailwayCallAction; readonly now: number },
+  request: { readonly agentId: string; readonly instanceId?: string | undefined; readonly action: RailwayCallAction; readonly now: number },
 ): boolean => {
   const { scope } = grant
   const { action } = request
@@ -147,6 +154,7 @@ export const railwayGrantCovers = (
     grantStatus(grant, request.now) === "active" &&
     fitsCap(scope.limit, railwayGrantCapFor(policy, scope.action)) &&
     scope.agentId.toLowerCase() === request.agentId.toLowerCase() &&
+    grantGroupMatches(scope.groupId, request.instanceId) &&
     scope.action === action.action &&
     railwayGrantWidthsFor(action).includes(scope.width) &&
     (scope.width === "anyOperation" || scope.field === action.field) &&
@@ -158,13 +166,14 @@ export const coveringRailwayGrants = (
   policy: Pick<RailwayPolicy, "grantCaps">,
   decision: RailwayDecision,
   grants: ReadonlyArray<RailwayGrant>,
-  request: { readonly agentId: string; readonly now: number },
+  request: { readonly agentId: string; readonly instanceId?: string | undefined; readonly now: number },
 ): ReadonlyArray<GrantUse> | undefined =>
   coveringGrantsWith((grant: RailwayGrant, action: RailwayCallAction) => railwayGrantCovers(policy, grant, { ...request, action }), decision, grants)
 
 /** Whether `outer` covers every request `inner` covers, for the same agent: the same action, and `anyOperation` over the same targets it keeps. */
 export const railwayGrantContains = (outer: RailwayGrantScope, inner: RailwayGrantScope): boolean =>
   outer.agentId.toLowerCase() === inner.agentId.toLowerCase() &&
+  grantGroupContains(outer.groupId, inner.groupId) &&
   outer.action === inner.action &&
   (outer.width === "anyOperation"
     ? sameTargets(outer.targets, inner.targets, anyOperationKeys)

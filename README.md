@@ -41,9 +41,10 @@ no telemetry today. The docs site: https://scro.dev/docs/.
 
 ## What happens when your agent pushes
 
-1. Your agent runs `git push`. Its machine holds a machine token and a
-   placeholder, never the GitHub token, and `HTTPS_PROXY` sends the push to
-   the proxy process.
+1. Your agent runs `git push`. Its machine connects through the local token
+   forwarder (holding a hardware-bound or OS-isolated machine key and token
+   under its own OS user) or a direct machine token, plus a placeholder — never
+   the GitHub token — and `HTTPS_PROXY` sends the push to the proxy process.
 2. The proxy process checks the token, refuses while your vault is locked,
    and matches the push against the allow and deny rules of the GitHub
    credential.

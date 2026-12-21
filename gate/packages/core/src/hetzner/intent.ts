@@ -136,6 +136,7 @@ export const buildHetznerIntent = (input: {
 }): HetznerIntentV3 => ({
   version: intentVersion,
   agentId: input.call.agent_id,
+  ...(input.call.instance_id === undefined ? {} : { instanceId: input.call.instance_id }),
   request: {
     method: input.call.method.toUpperCase(),
     url: input.url,

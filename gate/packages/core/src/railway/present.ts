@@ -17,6 +17,7 @@
  */
 import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
+import { grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { unshownContext, unshownItem } from "../unshown"
 import {
@@ -213,7 +214,8 @@ export const railwayGrantOffer = (policy: RailwayPolicy, intent: RailwayIntent):
     const shown = grant(intent, width, scope)
     return [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
   })
-  return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null }
+  const group = grantOfferGroup(intent.instanceId)
+  return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null, ...(group === undefined ? {} : { group }) }
 }
 
 export const railwayNoGrantReason = (policy: RailwayPolicy, intent: RailwayIntent): string | undefined => {

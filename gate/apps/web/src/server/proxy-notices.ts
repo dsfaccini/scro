@@ -63,8 +63,22 @@ export type KeyNotice = typeof KeyNotice.Type
 export const PasskeyOfferNotice = Schema.Struct({ kind: Schema.Literal("passkey_offer"), id: NoticeId, code: OfferCode, expires_at: UtcSeconds })
 export type PasskeyOfferNotice = typeof PasskeyOfferNotice.Type
 
+/**
+ * A machine enrollment offer waiting on the vault page, opened by
+ * `scro setup forwarder --enroll`. Code-first: omits untrusted proposed name
+ * (C-offer-code-first).
+ */
+export const MachineOfferNotice = Schema.Struct({
+  kind: Schema.Literal("machine_offer"),
+  id: NoticeId,
+  code: OfferCode,
+  key_tier: Schema.Literals(["secure_enclave", "tpm2", "forwarder"]),
+  expires_at: UtcSeconds,
+})
+export type MachineOfferNotice = typeof MachineOfferNotice.Type
+
 /** One item of the notice read. */
-export const ProxyNotice = Schema.Union([OfferNotice, RequestNotice, ChangeRequestNotice, PasskeyOfferNotice])
+export const ProxyNotice = Schema.Union([OfferNotice, RequestNotice, ChangeRequestNotice, PasskeyOfferNotice, MachineOfferNotice])
 export type ProxyNotice = typeof ProxyNotice.Type
 
 const NoticeList = Schema.fromJsonString(Schema.Struct({ notices: Schema.Array(ProxyNotice) }))
@@ -125,7 +139,7 @@ export class ProxyNotices extends Context.Service<
           reply.status === 200
             ? Schema.decodeUnknownEffect(NoticeList, strict)(reply.text).pipe(
                 Effect.map((list) =>
-                  list.notices.map((n) => (n.kind === "passkey_offer" ? n : { ...n, agent_id: n.agent_id.toLowerCase() })),
+                  list.notices.map((n) => (n.kind === "passkey_offer" || n.kind === "machine_offer" ? n : { ...n, agent_id: n.agent_id.toLowerCase() })),
                 ),
                 Effect.mapError(() => new NoticesUnavailable({ detail: "the notice list does not decode", locked: false })),
               )

@@ -47,6 +47,8 @@ import {
   fitsCap,
   GrantError,
   grantExpiresAt,
+  grantGroupContains,
+  grantGroupMatches,
   GrantLimit,
   grantSchema,
   grantStatus,
@@ -145,6 +147,7 @@ const isExclusionKey = (key: string): boolean => exclusionKeys.some((exclusion) 
 
 export const GrantScope = Schema.Struct({
   agentId: Schema.NonEmptyString,
+  groupId: Schema.optionalKey(Schema.NonEmptyString),
   action: ActionName,
   repo: RepoName,
   /** The grant covers the action on any target in the repo; `targets` then holds only its exclusions. */
@@ -399,15 +402,17 @@ export const noGrantReason = (policy: Pick<Policy, "gateLabels">, action: Granta
  */
 export const grantScopeOf = (options: {
   readonly agentId: string
+  readonly groupId?: string | undefined
   readonly action: GrantableAction
   readonly limit: GrantLimit
   readonly width: GrantWidth
   readonly letThrough?: ReadonlyArray<ExclusionKey>
 }): GrantScope | undefined => {
-  const { agentId, action, limit, width } = options
+  const { agentId, groupId, action, limit, width } = options
   if (action.targets.repo === undefined) return undefined
   return {
     agentId,
+    ...(groupId === undefined ? {} : { groupId }),
     action: action.action,
     repo: action.targets.repo,
     wholeRepo: width === "wholeRepo",
@@ -426,6 +431,7 @@ export const grantScopeFor = (
   policy: Policy,
   options: {
     readonly agentId: string
+    readonly groupId?: string | undefined
     readonly action: GrantableAction
     readonly limit: GrantLimit
     readonly width: GrantWidth
@@ -481,7 +487,7 @@ const widthFor = (scope: GrantScope, action: GrantableAction): GrantWidth => {
 export const grantCovers = (
   policy: Policy,
   grant: Grant,
-  request: { readonly agentId: string; readonly action: ClassifiedAction; readonly now: number },
+  request: { readonly agentId: string; readonly instanceId?: string | undefined; readonly action: ClassifiedAction; readonly now: number },
 ): boolean => {
   const { scope } = grant
   const { action } = request
@@ -490,6 +496,7 @@ export const grantCovers = (
     grantStatus(grant, request.now) === "active" &&
     fitsCap(scope.limit, grantCapFor(policy, scope.action)) &&
     scope.agentId.toLowerCase() === request.agentId.toLowerCase() &&
+    grantGroupMatches(scope.groupId, request.instanceId) &&
     scope.action === action.action &&
     scope.repo === action.targets.repo &&
     action.unresolved.length === 0 &&
@@ -538,6 +545,7 @@ export const grantContains = (outer: GrantScope, inner: GrantScope): boolean => 
   const pins = pinsOf(inner)
   return (
     outer.agentId.toLowerCase() === inner.agentId.toLowerCase() &&
+    grantGroupContains(outer.groupId, inner.groupId) &&
     outer.action === inner.action &&
     outer.repo === inner.repo &&
     grantTargetKeys.every((key) => outer.targets[key] === undefined || outer.targets[key] === inner.targets[key]) &&
@@ -553,10 +561,11 @@ export const grantContains = (outer: GrantScope, inner: GrantScope): boolean => 
  * needs, but an exclusion it keeps out that the action may have. Empty when
  * the grant covers the action, or misses it for another reason.
  */
-export const excludedBy = (scope: GrantScope, request: { readonly agentId: string; readonly action: ClassifiedAction }): ReadonlyArray<ExclusionKey> => {
+export const excludedBy = (scope: GrantScope, request: { readonly agentId: string; readonly instanceId?: string | undefined; readonly action: ClassifiedAction }): ReadonlyArray<ExclusionKey> => {
   const { action } = request
   const near =
     scope.agentId.toLowerCase() === request.agentId.toLowerCase() &&
+    grantGroupMatches(scope.groupId, request.instanceId) &&
     scope.action === action.action &&
     scope.repo === action.targets.repo &&
     pinnedGrantTargets(action).every((key) => droppedPins(widthFor(scope, action)).includes(key) || scope.targets[key] !== undefined) &&
@@ -572,6 +581,6 @@ export const coveringGrants = (
   policy: Policy,
   decision: Decision,
   grants: ReadonlyArray<Grant>,
-  request: { readonly agentId: string; readonly now: number },
+  request: { readonly agentId: string; readonly instanceId?: string | undefined; readonly now: number },
 ): ReadonlyArray<GrantUse> | undefined =>
   coveringGrantsWith((grant: Grant, action: ClassifiedAction) => grantCovers(policy, grant, { ...request, action }), decision, grants)

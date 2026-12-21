@@ -144,7 +144,7 @@ export const groups: Group[] = [
 				slug: 'connect/agent-machine',
 				label: 'Checklist',
 				description:
-					'Checklist to connect a machine: install the CLI and skill, add it on the vault page, log gh out, apply the setup line, set timeouts, and retire old tokens.',
+					'Checklist to connect a machine: install the CLI and skill, enroll with the token forwarder, log gh out, set timeouts, and retire old tokens.',
 				omitFromSmall: ['Managed CLI shims', 'E2B', 'Apps that ignore HTTPS_PROXY'],
 			},
 			{
@@ -301,8 +301,8 @@ export const designSlugs: string[] = groups
 	.filter((group) => group.label === designGroup)
 	.flatMap((group) => group.pages.map((page) => page.slug));
 
-// Exclusions for the full and abridged LLM bundles (keeps llms-full.txt < 370 KB
-// and llms-small.txt < 260 KB; excluded pages remain linked in llms.txt). The
+// Exclusions for the full and abridged LLM bundles (keeps llms-full.txt < 390 KB
+// and llms-small.txt < 275 KB; excluded pages remain linked in llms.txt). The
 // changelog grows with every release, so neither bundle carries it.
 export const llmsFullExclude: string[] = ['github-actions/planned', 'reference/changelog', 'reference/glossary', ...designSlugs];
 export const llmsSmallExclude: string[] = [

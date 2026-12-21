@@ -11,6 +11,7 @@
  * - fallback for an older proxy without `vault_id`: `locked_by === "setup"`
  *   after a vault whose `state_seq` or `audit_records` was already past 1.
  */
+import { groupBlockTarget, groupOf } from "@scro/core"
 import { Clock, Context, Effect, Option, Result, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { Audit } from "../audit"
@@ -585,12 +586,20 @@ const recordDeferredBlocksInTx = (blocks: ReadonlyArray<Block>, now: number) =>
     )
   })
 
-const endBlockedInTx = (block: Block, now: number) =>
+const blockEpisodeRetentionMs = 4 * 60 * 60 * 1000
+
+const endBlockedInTx = (block: Block, now: number, createdBefore?: number) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     const { agentId, instanceId, until } = block
-    const covers = (record: { readonly agentId: string; readonly instanceId: string | null }) =>
-      record.agentId.toLowerCase() === agentId && (instanceId === null || record.instanceId === instanceId)
+    const targetGroup = groupBlockTarget(instanceId)
+    const covers = (record: { readonly agentId: string; readonly instanceId: string | null; readonly createdAt?: number }) =>
+      record.agentId.toLowerCase() === agentId &&
+      (createdBefore === undefined || record.createdAt === undefined || record.createdAt <= createdBefore) &&
+      (instanceId === null ||
+        (targetGroup !== undefined
+          ? record.instanceId !== null && groupOf(record.instanceId) === targetGroup
+          : record.instanceId === instanceId))
     const reason = instanceId === null ? "block" : "instance-block"
     const perGate = yield* everyGate((gate) =>
       Effect.gen(function* () {
@@ -608,16 +617,22 @@ const endBlockedInTx = (block: Block, now: number) =>
         for (const record of (yield* store.listApproved(now)).filter(covers)) {
           if (yield* endApproved(gate, record, reason, null)) ended.push(record.id)
         }
-        const revoked = instanceId === null ? yield* (yield* gate.grants).revokeAgent(agentId, now, "block") : []
+        const revoked =
+          instanceId === null
+            ? yield* (yield* gate.grants).revokeAgent(agentId, now, "block", createdBefore)
+            : targetGroup !== undefined
+              ? yield* (yield* gate.grants).revokeGroup(agentId, targetGroup, now, "instance-block", createdBefore)
+              : []
         return { denied, ended, revoked }
       }),
     )
     const denied = perGate.flatMap((g) => g.denied)
     const ended = perGate.flatMap((g) => g.ended)
+    const revoked = perGate.flatMap((g) => g.revoked)
     yield* (yield* Audit).record(
       instanceId === null
-        ? { kind: "agent.block", agentId, data: { until, denied, ended, revoked: perGate.flatMap((g) => g.revoked) } }
-        : { kind: "instance.block", agentId, data: { instanceId, until, denied, ended } },
+        ? { kind: "agent.block", agentId, data: { until, denied, ended, revoked } }
+        : { kind: "instance.block", agentId, data: { instanceId, until, denied, ended, ...(revoked.length === 0 ? {} : { revoked }) } },
     )
     return denied
   })
@@ -683,7 +698,36 @@ export const applyVaultBlocksInTx = (
           : { kind: "instance.unblock", agentId, data: { instanceId } },
       )
     }
-    const newlyDenied = (yield* Effect.forEach(started, (block) => endBlockedInTx(block, now))).flat()
+    const startedByKey = new Map<string, number>()
+    for (const b of state.blocks) {
+      startedByKey.set(`${b.agent_id.toLowerCase()}\0${b.instance_id}`, Date.parse(b.started_at))
+    }
+    const sql = yield* SqlClient.SqlClient
+    const recordEpisode = (agentId: string, instanceId: string, startedAt: number) =>
+      sql`INSERT OR IGNORE INTO block_episodes (agent_id, instance_id, started_at, processed_at)
+          VALUES (${agentId}, ${instanceId}, ${startedAt}, ${now})
+          RETURNING started_at`.pipe(Effect.orDie)
+    const newlyDenied: Array<string> = []
+    for (const block of started) {
+      const instKey = block.instanceId ?? ""
+      const startedAt = startedByKey.get(`${block.agentId}\0${instKey}`) ?? now
+      yield* recordEpisode(block.agentId, instKey, startedAt)
+      newlyDenied.push(...(yield* endBlockedInTx(block, now)))
+    }
+    // Process any recent block episodes from the proxy that started and were
+    // lifted between /v1/vault-state polls so pre-block grants are still revoked.
+    // started_at is truncated to whole seconds on /v1/vault-state, so include
+    // the full second (+999 ms) to never miss a grant created earlier in that second.
+    for (const recent of state.recent_blocks ?? []) {
+      const agentId = recent.agent_id.toLowerCase()
+      const instKey = recent.instance_id
+      const startedAt = Date.parse(recent.started_at)
+      const inserted = yield* recordEpisode(agentId, instKey, startedAt)
+      if (inserted.length === 0) continue
+      const block: Block = { agentId, instanceId: instKey === "" ? null : instKey, until: Date.parse(recent.ends_at) }
+      newlyDenied.push(...(yield* endBlockedInTx(block, now, startedAt + 999)))
+    }
+    yield* sql`DELETE FROM block_episodes WHERE processed_at < ${now - blockEpisodeRetentionMs}`.pipe(Effect.orDie)
     yield* recordDeferredBlocksInTx(effectiveListed, now)
     return newlyDenied
   })

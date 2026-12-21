@@ -49,6 +49,7 @@ const doWords: Record<ResolveTarget["kind"], string> = {
   offer: "Store the key",
   request: "Add the key",
   passkey_offer: "Add the passkey",
+  machine_offer: "Enroll the machine",
   token: "Renew the token",
   locked: "Unlock the vault",
   window: "Extend the window",
@@ -77,6 +78,8 @@ const goneWords = (target: ResolveTarget) => {
       )
     case "passkey_offer":
       return <>The passkey offer no longer waits.</>
+    case "machine_offer":
+      return <>The machine enrollment offer no longer waits.</>
     case "token":
       return target.label === "" ? <>{agent(target.agentId)}'s token no longer waits.</> : <>The token “{target.label}” no longer waits.</>
     case "locked":

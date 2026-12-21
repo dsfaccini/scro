@@ -108,7 +108,7 @@ const customMembers = (custom: CustomOffer | undefined) =>
 
 /** What `scro key add` says on a computer with no env file (K9: it pairs once, with a token naming no credentials). */
 export const noTokenText =
-  "This computer has no machine token. Pair it once: scro token request --agent NAME --vault-host HOST, and add it with no credentials. Then run scro key add again."
+  "This computer has no machine token. Enroll it with sudo scro setup forwarder --enroll --user NAME --vault HOST (recommended), or pair it once with scro token request --agent NAME --vault-host HOST. Then run scro key add again."
 
 /** One-line guidance when an older proxy process rejects a newer CLI route or request shape (#10). */
 export const olderProxyMessage = "this proxy process is older than the CLI; upgrade scro on the scro VM."

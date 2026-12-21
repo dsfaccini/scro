@@ -1580,6 +1580,7 @@ ul.facts li > a:focus-visible { outline-offset: -2px; border-radius: 0; }
 /* Separate standalone cards for Credentials, Waiting keys, Tokens, Passkeys (design-system.md). */
 #credential-list.rows.card,
 #keys-waiting-list.rows.card,
+#machine-offer-list.rows.card,
 #token-list.rows.card,
 #jwt-trust-list.rows.card,
 #passkey-list.rows.card,
@@ -1818,13 +1819,14 @@ ul.facts li > a:focus-visible { outline-offset: -2px; border-radius: 0; }
 #jwt-trust-list .meta > .block-badge { min-height: 0; padding-block: 0; border: 0; line-height: inherit; }
 /* On a phone the block's badge takes the place of what stands before it, so the card keeps its height. */
 @media (max-width: 47.99rem) {
-  .meta:has(> .block-badge:not([hidden])) > :is(.job-kind, .expiry-badge:not(.danger)) { display: none; }
+  .meta:has(> .block-badge:not([hidden])) > :is(.job-kind, .expiry-badge:not(.danger), .key-tier-badge) { display: none; }
 }
 #token-list .badge { font-size: var(--text-xs); font-weight: 500; border: 0; border-radius: var(--radius-pill); }
 #window-notice-tokens { background: var(--notice-bg); border-color: var(--border); color: var(--muted-foreground); font-size: var(--text-xs); }
 
 /* Standalone Waiting, Passkey & Passkey Offer cards */
 #keys-waiting-list > li:not(.empty),
+#machine-offer-list > li:not(.empty),
 #passkey-list > li:not(.empty),
 #passkey-offer-list > li:not(.empty) {
   padding: 14px 16px;
@@ -1833,6 +1835,7 @@ ul.facts li > a:focus-visible { outline-offset: -2px; border-radius: 0; }
   background: var(--card);
 }
 #keys-waiting-list > li + li,
+#machine-offer-list > li + li,
 #passkey-list > li + li,
 #passkey-offer-list > li + li { margin-top: 10px; border-top: 1px solid var(--card-edge); }
 

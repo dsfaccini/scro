@@ -103,8 +103,8 @@ def scan_npm(path: Path, required: str, patterns: list[re.Pattern[str]], scan_co
         raise Rejected
 
 
-def scan_github_archive(path: Path, patterns: list[re.Pattern[str]], scan_content: Callable[[bytes], None]) -> None:
-    expected = set(GITHUB_ARCHIVE_MEMBERS)
+def scan_github_archive(path: Path, patterns: list[re.Pattern[str]], scan_content: Callable[[bytes], None], extra_members: set[str] | None = None) -> None:
+    expected = set(GITHUB_ARCHIVE_MEMBERS) | (extra_members or set())
     if scan_tarball(path, expected, patterns, scan_content) != expected:
         raise Rejected
 
@@ -256,11 +256,20 @@ def scan_release(root: Path, version: str, patterns: list[re.Pattern[str]], ref_
             root, f"pypi/{wheel}", f"PyPI {platform}", patterns, lambda path: scan_wheel(path, script, patterns, scan_content)
         ):
             return False
-        if ref_type == "tag" and not scan_artifact(
-            root, f"github/{github_archive_filename(version, platform)}", f"GitHub {platform}", patterns,
-            lambda path: scan_github_archive(path, patterns, scan_content),
-        ):
-            return False
+        if ref_type == "tag":
+            extra_members: set[str] = set()
+            if platform.startswith("darwin-"):
+                try:
+                    with tarfile.open(root / "npm" / f"{platform}.tgz", "r:gz") as npm:
+                        if "package/libscro_se.dylib" in npm.getnames():
+                            extra_members.add("libscro_se.dylib")
+                except (OSError, tarfile.TarError):
+                    pass
+            if not scan_artifact(
+                root, f"github/{github_archive_filename(version, platform)}", f"GitHub {platform}", patterns,
+                lambda path, extra=extra_members: scan_github_archive(path, patterns, scan_content, extra),
+            ):
+                return False
     if ref_type == "tag" and not scan_artifact(
         root, "github/SHA256SUMS", "GitHub checksums", patterns, lambda path: scan_github_manifest(path, version, scan_content)
     ):

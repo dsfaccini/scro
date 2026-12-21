@@ -10,6 +10,9 @@ import { dirname, join, resolve } from "node:path"
 import { Effect, Option, Schema } from "effect"
 import { agentIdShape, storedAgentIdShape } from "../keys/env-file"
 
+export const KeyTierSchema = Schema.Literals(["secure_enclave", "tpm2", "forwarder"])
+export type KeyTier = typeof KeyTierSchema.Type
+
 export const osUserShape = /^[a-z_][a-z0-9._-]{0,31}$/
 const proxyDnsHostPattern = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/
 const maxPrivateRecordBytes = 1024 * 1024
@@ -66,6 +69,10 @@ export const AgentTokenRecordSchema = Schema.Struct({
   ca_pem: Schema.String,
   secret_sha256: Schema.String,
   user: Schema.String,
+  key_tier: Schema.optionalKey(KeyTierSchema),
+  key_file: Schema.optionalKey(Schema.String),
+  public_key: Schema.optionalKey(Schema.String),
+  token_id: Schema.optionalKey(Schema.String),
 })
 export type AgentTokenRecord = typeof AgentTokenRecordSchema.Type
 
@@ -75,6 +82,7 @@ export const ForwarderStatusSchema = Schema.Struct({
   port: Schema.Int,
   agents: Schema.Record(Schema.String, Schema.String),
   binary_sha256: Schema.optionalKey(Schema.String),
+  key_tiers: Schema.optionalKey(Schema.Record(Schema.String, KeyTierSchema)),
 })
 export type ForwarderStatus = typeof ForwarderStatusSchema.Type
 
@@ -545,6 +553,10 @@ const knownAgentRecordKeys: ReadonlySet<string> = new Set([
   "ca_pem",
   "secret_sha256",
   "user",
+  "key_tier",
+  "key_file",
+  "public_key",
+  "token_id",
 ])
 
 /**

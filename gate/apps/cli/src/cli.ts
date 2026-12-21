@@ -5,6 +5,16 @@ import packageJson from "../package.json" with { type: "json" }
 import { type ClientError, isUpdateNotice, outage } from "./client"
 import { doctorLines, doctorPlaces, runDoctor, serviceLines } from "./doctor"
 import { checkForwarderService, findForwardedCapabilityTokens, ForwarderSystem, runForwarderInProcess, setupForwarder } from "./forwarder/setup"
+import {
+  endForwarderSession,
+  listForwarderSessions,
+  mintForwarderSession,
+  parseCredentialRestriction,
+  parseForwarderProxyUrl,
+} from "./forwarder/session-client"
+import { envFileOf, proxyFromEnvFile, runWithEnvFile, withEnvFileLoaded } from "./run"
+import { proxyUrlOf, readEnvFile } from "./keys/env-file"
+import { AgentMachine } from "./intake/source"
 import { checkGatewayServices, runGatewayInProcess, setupGateway } from "./gateway/setup"
 import {
   formatActions,
@@ -39,8 +49,6 @@ import { setupEnvInProcess } from "./keys/setup-env"
 import { connectFromPrompt, setupDoneLines } from "./keys/setup-proxy"
 import { type Injection, parseInjection, parseRule } from "./keys/wire"
 import { mcpServer } from "./mcp"
-import { proxyFromEnvFile, runWithEnvFile, withEnvFileLoaded } from "./run"
-import type { AgentMachine } from "./intake/source"
 import { setupAwsConfig } from "./setup/aws-config"
 import { preflightAwsShimDir, scopeAwsShimLines, scopeAwsShimRefusal, setupAwsShim } from "./shims/aws"
 import { setupCloudflareShim } from "./shims/cloudflare"
@@ -858,38 +866,79 @@ const setupForwarderCommand = Command.make(
         "The OS user whose agents use the forwarder; cannot be root, have passwordless sudo, or be in a root-equivalent group",
       ),
     ),
+    enroll: Flag.Boolean("enroll").pipe(
+      Flag.withDescription("Enroll this machine with a hardware-bound or OS-isolated P-256 key and one passkey tap on the vault page (no copy-pasted setup line)"),
+      Flag.withDefault(false),
+    ),
+    vault: Flag.String("vault").pipe(
+      Flag.withDescription("Vault origin URL for --enroll (e.g. https://vault.example)"),
+      Flag.optional,
+      Param.annotate(Question, { need: (a) => (a["enroll"]?.includes("true") === true ? "optional" : "skip") }),
+    ),
+    proxy: Flag.String("proxy").pipe(
+      Flag.withDescription("With --enroll: proxy listener HOST:PORT (e.g. vault.example.com:8080) when this machine cannot reach the vault's :443 origin directly"),
+      Flag.optional,
+      Param.annotate(Question, { need: (a) => (a["enroll"]?.includes("true") === true ? "optional" : "skip") }),
+    ),
+    caSha256: Flag.String("ca-sha256").pipe(
+      Flag.withDescription("With --enroll --proxy: 64-character lowercase hex SHA-256 of the proxy CA"),
+      Flag.optional,
+      Param.annotate(Question, { need: (a) => (a["enroll"]?.includes("true") === true && (a["proxy"]?.length ?? 0) > 0 ? "required" : "skip") }),
+    ),
+    replace: Flag.String("replace").pipe(
+      Flag.withDescription("11-character token id to atomically replace during --enroll"),
+      Flag.optional,
+      Param.annotate(Question, { need: (a) => (a["enroll"]?.includes("true") === true ? "optional" : "skip") }),
+    ),
     agent: Flag.String("agent").pipe(
-      Flag.withDescription("With --new-secret, --refresh-ca or --remove: the machine name to target when the user has several"),
+      Flag.withDescription("With --enroll: proposed machine name; with --new-secret, --refresh-ca or --remove: the machine name to target when the user has several"),
       Flag.optional,
     ),
     newSecret: Flag.Boolean("new-secret").pipe(
       Flag.withDescription("Rotate the forwarder secret in the store and the user's env file without changing the machine token"),
       Flag.withDefault(false),
+      Param.annotate(Question, { need: (a) => (a["enroll"]?.includes("true") === true ? "skip" : "optional") }),
     ),
     refreshCa: Flag.String("refresh-ca").pipe(
       Flag.withDescription("Re-pin the proxy CA to this 64-character SHA-256 from the vault page and refresh the user's home CA, keeping token and forwarder secret"),
       Flag.optional,
+      Param.annotate(Question, {
+        need: (a) => (a["enroll"]?.includes("true") === true || a["new-secret"]?.includes("true") === true ? "skip" : "optional"),
+      }),
     ),
     upgrade: Flag.Boolean("upgrade").pipe(
       Flag.withDescription("Copy the current CLI binary to the root-owned forwarder path and restart the service"),
       Flag.withDefault(false),
+      Param.annotate(Question, {
+        need: (a) =>
+          a["enroll"]?.includes("true") === true || a["new-secret"]?.includes("true") === true || (a["refresh-ca"]?.length ?? 0) > 0
+            ? "skip"
+            : "optional",
+      }),
     ),
     remove: Flag.Boolean("remove").pipe(
       Flag.withDescription("Remove the user's machine names from the forwarder, and remove the service, store, binary and OS user when none is left"),
       Flag.withDefault(false),
+      Param.annotate(Question, {
+        need: (a) =>
+          a["enroll"]?.includes("true") === true ||
+          a["new-secret"]?.includes("true") === true ||
+          (a["refresh-ca"]?.length ?? 0) > 0 ||
+          a["upgrade"]?.includes("true") === true
+            ? "skip"
+            : "optional",
+      }),
     ),
     stdin: Flag.Boolean("stdin").pipe(
       Flag.withDescription("Read the setup line from one line of stdin instead of a hidden prompt"),
       Flag.withDefault(false),
+      Param.annotate(Question, { need: () => "skip" }),
     ),
-    // Hidden refusals so a setup line is never passed in argv.
-    proxy: Flag.String("proxy").pipe(Flag.optional, Flag.withHidden),
-    caSha256: Flag.String("ca-sha256").pipe(Flag.optional, Flag.withHidden),
   },
-  ({ user, agent, newSecret, refreshCa, upgrade, remove, stdin, proxy, caSha256 }) =>
+  ({ user, agent, enroll, vault, proxy, caSha256, replace, newSecret, refreshCa, upgrade, remove, stdin }) =>
     reported(
       Effect.gen(function* () {
-        if (Option.isSome(proxy) || Option.isSome(caSha256)) {
+        if (!enroll && (Option.isSome(proxy) || Option.isSome(caSha256))) {
           return yield* new UsageError({
             message: "--proxy puts the machine token in the process list and shell history; run sudo scro setup forwarder --user NAME and paste the setup line at the hidden prompt instead",
           })
@@ -897,6 +946,11 @@ const setupForwarderCommand = Command.make(
         const result = yield* setupForwarder({
           user,
           agent: Option.getOrUndefined(agent),
+          enroll,
+          vault: Option.getOrUndefined(vault),
+          proxy: Option.getOrUndefined(proxy),
+          caSha256: Option.getOrUndefined(caSha256),
+          replace: Option.getOrUndefined(replace),
           newSecret,
           refreshCa: Option.getOrUndefined(refreshCa),
           upgrade,
@@ -909,9 +963,11 @@ const setupForwarderCommand = Command.make(
     ),
 ).pipe(
   Command.withDescription(
-    "Run as root from a terminal that is not the agents': installs the token forwarder under its own OS user (_scro on macOS, scro on Linux) so agents cannot read the machine token. Reads the setup line at a hidden prompt (or stdin), never from arguments.",
+    "Run as root from a terminal that is not the agents': installs the token forwarder under its own OS user (_scro on macOS, scro on Linux) so agents cannot read the machine token. Use --enroll --vault URL (or --enroll --proxy HOST:PORT --ca-sha256 HEX on tailnet hosts) for hardware-bound 1-tap enrollment, or paste a setup line at the hidden prompt.",
   ),
   Command.withExamples([
+    { command: "sudo scro setup forwarder --enroll --user agent --vault https://vault.example", description: "Enroll agent with a hardware-bound key and one passkey tap" },
+    { command: "sudo scro setup forwarder --enroll --user agent --proxy vault.example.com:8080 --ca-sha256 <sha256>", description: "Enroll a tailnet agent host that reaches only the proxy listener (:8080)" },
     { command: "sudo scro setup forwarder --user agent", description: "Connect agent's token through the local token forwarder" },
     { command: "sudo scro setup forwarder --user agent --new-secret", description: "Rotate a leaked forwarder secret with no mint or passkey tap" },
     { command: "sudo scro setup forwarder --user agent --refresh-ca <sha256>", description: "Re-pin the proxy CA after a proxy CA replacement without changing token or forwarder secret" },
@@ -1771,6 +1827,136 @@ const tokenCommand = Command.make("token").pipe(
   Command.withSubcommands([tokenRequestCommand]),
 )
 
+const resolveActiveForwarderEndpoint = Effect.gen(function* () {
+  const machine = yield* AgentMachine
+  const envProxy = [machine.env["HTTPS_PROXY"], machine.env["https_proxy"]].find((v) => v !== undefined && v !== "")
+  const fromEnv = parseForwarderProxyUrl(envProxy)
+  if (fromEnv !== undefined) return fromEnv
+  const file = yield* envFileOf(machine)
+  const text = yield* readEnvFile(file)
+  const fromFile = parseForwarderProxyUrl(text === undefined ? undefined : proxyUrlOf(text))
+  if (fromFile !== undefined) return fromFile
+  return yield* new UsageError({
+    message: "scro session requires a forwarded machine token (sudo scro setup forwarder --enroll --user NAME --vault URL)",
+  })
+})
+
+const sessionMintFlags = {
+  label: Flag.String("label").pipe(
+    Flag.withDescription("Optional display-only label shown on approvals (e.g. worker-1)"),
+    Flag.optional,
+  ),
+  only: Flag.String("only").pipe(
+    Flag.withDescription("Comma-separated credential ids this session may use (monotonically narrowed; never widens)"),
+    Flag.optional,
+  ),
+  noCredentials: Flag.Boolean("no-credentials").pipe(
+    Flag.withDescription("Grant this session an empty credential set (no credentials allowed)"),
+    Flag.withDefault(false),
+  ),
+  ttl: Flag.String("ttl").pipe(
+    Flag.withDescription("Session lifetime such as 30m or 2h (cannot exceed parent session expiry)"),
+    Flag.optional,
+  ),
+}
+
+const makeSessionMintCommand = (name: "init" | "fork" | "spawn", description: string) =>
+  Command.make(name, sessionMintFlags, ({ label, only, noCredentials, ttl }) =>
+    reported(
+      Effect.gen(function* () {
+        const endpoint = yield* resolveActiveForwarderEndpoint
+        const restriction = parseCredentialRestriction(Option.getOrUndefined(only), noCredentials)
+        if (!restriction.ok) return yield* new UsageError({ message: restriction.error })
+        const ttlMs = Option.isSome(ttl) ? yield* parseDuration(ttl.value) : undefined
+        const ttlSeconds = ttlMs === undefined ? undefined : Math.max(1, Math.floor(ttlMs / 1000))
+        const minted = yield* Effect.tryPromise({
+          try: () =>
+            mintForwarderSession(endpoint, {
+              mode: name,
+              ...(Option.isSome(label) ? { label: label.value } : {}),
+              ...(restriction.allowedCredentialIds === undefined ? {} : { allowedCredentialIds: restriction.allowedCredentialIds }),
+              ...(ttlSeconds === undefined ? {} : { ttlSeconds }),
+            }),
+          catch: (err) => new UsageError({ message: err instanceof Error ? err.message : String(err) }),
+        })
+        yield* output(minted, (m) => [
+          `export HTTPS_PROXY=${shellArg(m.proxy_url)}`,
+          `export https_proxy=${shellArg(m.proxy_url)}`,
+        ])
+      }),
+    ),
+  ).pipe(Command.withDescription(description))
+
+const sessionInitCommand = makeSessionMintCommand("init", "Start a new forwarder session group and print export lines for eval.")
+const sessionForkCommand = makeSessionMintCommand("fork", "Fork a sibling worker in the current session group (shares group grants and group blocks).")
+const sessionSpawnCommand = makeSessionMintCommand("spawn", "Spawn an isolated session in a fresh group (no shared grants with parent).")
+
+const sessionListCommand = Command.make("list", {}, () =>
+  reported(
+    Effect.gen(function* () {
+      const endpoint = yield* resolveActiveForwarderEndpoint
+      const listed = yield* Effect.tryPromise({
+        try: () => listForwarderSessions(endpoint),
+        catch: (err) => new UsageError({ message: err instanceof Error ? err.message : String(err) }),
+      })
+      yield* output(listed, (l) =>
+        l.sessions.length === 0
+          ? [`No active local sessions for ${l.agent_id}.`]
+          : l.sessions.map((s) => {
+              const creds =
+                s.allowed_credential_ids === undefined
+                  ? "all token credentials"
+                  : s.allowed_credential_ids.length === 0
+                    ? "no credentials"
+                    : `only ${s.allowed_credential_ids.join(",")}`
+              const hint = s.display_hint === undefined ? "" : ` (${s.display_hint})`
+              const exp = s.expires_at > 0 ? ` expires ${new Date(s.expires_at * 1000).toISOString()}` : ""
+              return `${s.instance_suffix}${hint} · ${creds}${exp}`
+            }),
+      )
+    }),
+  ),
+).pipe(Command.withDescription("List active local forwarder sessions for this machine (without secrets)."))
+
+const sessionEndCommand = Command.make(
+  "end",
+  {
+    group: Flag.Boolean("group").pipe(
+      Flag.withDescription("End every session in the current group"),
+      Flag.withDefault(false),
+    ),
+    all: Flag.Boolean("all").pipe(
+      Flag.withDescription("End every local session for this machine (root forwarder secret only)"),
+      Flag.withDefault(false),
+    ),
+    target: Flag.String("target").pipe(
+      Flag.withDescription("Specific group or member suffix (e.g. g_… or g_…/m_…) to end (root forwarder secret only)"),
+      Flag.optional,
+    ),
+  },
+  ({ group, all, target }) =>
+    reported(
+      Effect.gen(function* () {
+        const endpoint = yield* resolveActiveForwarderEndpoint
+        const ended = yield* Effect.tryPromise({
+          try: () =>
+            endForwarderSession(endpoint, {
+              group,
+              all,
+              ...(Option.isSome(target) ? { instanceSuffix: target.value } : {}),
+            }),
+          catch: (err) => new UsageError({ message: err instanceof Error ? err.message : String(err) }),
+        })
+        yield* output({ ended }, (r) => [`Ended ${r.ended} local ${r.ended === 1 ? "session" : "sessions"}.`])
+      }),
+    ),
+).pipe(Command.withDescription("End the current local session, its group, or a named session on the local forwarder."))
+
+const sessionCommand = Command.make("session").pipe(
+  Command.withDescription("Manage local forwarder sessions and attenuated subagent groups (zero-tap, works offline)."),
+  Command.withSubcommands([sessionInitCommand, sessionForkCommand, sessionSpawnCommand, sessionListCommand, sessionEndCommand]),
+)
+
 const runCommand = Command.make(
   "run",
   {
@@ -1782,16 +1968,44 @@ const runCommand = Command.make(
       Flag.withDescription("Session display hint shown on approvals and History (e.g. ios-app-24); also read from SCRO_SESSION_LABEL. Display-only, never matched by policy."),
       Flag.optional,
     ),
+    session: Flag.Boolean("session").pipe(
+      Flag.withDescription("Start or fork a local forwarder session for this command"),
+      Flag.withDefault(false),
+    ),
+    isolated: Flag.Boolean("isolated").pipe(
+      Flag.withDescription("Start an isolated forwarder session in a fresh group (no shared grants with parent)"),
+      Flag.withDefault(false),
+    ),
+    only: Flag.String("only").pipe(
+      Flag.withDescription("Restrict this command's session to comma-separated credential ids (cannot widen parent session)"),
+      Flag.optional,
+    ),
+    noCredentials: Flag.Boolean("no-credentials").pipe(
+      Flag.withDescription("Run this command in a session with zero credentials allowed"),
+      Flag.withDefault(false),
+    ),
+    ttl: Flag.String("ttl").pipe(
+      Flag.withDescription("Hard lifetime for this command's session (e.g. 30m, 2h)"),
+      Flag.optional,
+    ),
     command: Argument.String("command").pipe(
       Argument.withDescription("The command to run and its arguments, after --"),
       Argument.variadic(),
       Param.annotate(Question, { about: "The command to run, one word at a time, such as gh, then pr, then list" }),
     ),
   },
-  ({ agent, label, command }) =>
+  ({ agent, label, session, isolated, only, noCredentials, ttl, command }) =>
     reported(
       Effect.gen(function* () {
-        const outcome = yield* runWithEnvFile(command, Option.getOrUndefined(agent), Option.getOrUndefined(label))
+        const ttlMs = Option.isSome(ttl) ? yield* parseDuration(ttl.value) : undefined
+        const ttlSeconds = ttlMs === undefined ? undefined : Math.max(1, Math.floor(ttlMs / 1000))
+        const outcome = yield* runWithEnvFile(command, Option.getOrUndefined(agent), Option.getOrUndefined(label), {
+          session,
+          isolated,
+          only: Option.getOrUndefined(only),
+          noCredentials,
+          ttlSeconds,
+        })
         if (outcome._tag === "Refused") return yield* new UsageError({ message: outcome.reason })
         // The command's exit code, 0 too: a signal scro got while it waited would make a 0 into 130.
         return yield* new ExitCode({ code: outcome.code })
@@ -1804,13 +2018,16 @@ const runCommand = Command.make(
       "its environment on to, go through the proxy process. No other shell changes.",
       "With --agent ID it loads ID's env file; without, the one of the machine token scro runs under when it has one, else ~/.config/scro/env.",
       "With --label NAME (or SCRO_SESSION_LABEL), attaches a display-only session label to requests for approval and History screens.",
-      "First it rewrites the env file as scro setup env does, and says so on stderr only when the file changed.",
+      "On a key-bound forwarded machine, --session, --isolated, --only, --no-credentials, and --ttl run the command inside a locally minted forwarder session that can only narrow — never widen — credentials or expiry.",
+      "First it rewrites the env file as scro setup env does (skipped inside a scoped session), and says so on stderr only when the file changed.",
       "scro run exits with the command's exit code, or 128 plus the number of the signal that ended it.",
     ].join(" "),
   ),
   Command.withExamples([
     { command: "scro run -- claude", description: "Claude Code" },
     { command: "scro run --label ios-app-24 -- claude", description: "Claude Code with a session label on approvals" },
+    { command: "scro run --session --only github-main --ttl 1h -- claude", description: "Run inside a 1-hour session limited to github-main" },
+    { command: "scro run --isolated --no-credentials -- ./untrusted.sh", description: "Run an isolated zero-credential session" },
     { command: "scro run -- codex", description: "Codex" },
     { command: "scro run -- opencode", description: "opencode" },
     { command: "scro run -- gh pr list", description: "One command" },
@@ -1907,6 +2124,7 @@ export const scro = Command.make("scro").pipe(
     setupCommand,
     githubCommand,
     cloudflareCommand,
+    sessionCommand,
     runCommand,
     gatewayCommand,
     forwarderCommand,

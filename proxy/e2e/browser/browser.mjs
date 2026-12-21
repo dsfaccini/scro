@@ -2139,12 +2139,15 @@ const caCommand = [
   `{ ${hashLine}; } || { printf '%s\\n' '${caCertsFailed}' >&2; exit 1; }`,
 ].join("\n");
 const setupPre = '#minted pre[aria-label="Setup command for the machine"]';
-await page.waitForFunction((sel) => (document.querySelector(sel)?.textContent || "").includes("-----BEGIN CERTIFICATE-----"), setupPre, { timeout: 10000 });
+await page.waitForFunction(() => (document.querySelector('#minted pre[aria-label="Setup line for the machine"]')?.textContent || "").includes("ca-sha256="), { timeout: 10000 });
 const noProxy = (await vaultRead("/v1/status")).no_proxy;
 checks.setupChoice = { legend: (await text("#minted fieldset.segmented legend"))[0],
   choices: await page.evaluate(() => [...document.querySelectorAll("#minted fieldset.segmented label")].map((l) => [l.textContent, l.querySelector("input").checked])) };
-expect("minted: the setup command comes in three variants, the env file only picked", checks.setupChoice.legend === "Where scro applies"
-  && JSON.stringify(checks.setupChoice.choices) === JSON.stringify([["Env file only", true], ["Every shell", false], ["Token forwarder", false]]), checks.setupChoice);
+expect("minted: the setup command comes in three variants, Token forwarder picked by default", checks.setupChoice.legend === "Where scro applies"
+  && JSON.stringify(checks.setupChoice.choices) === JSON.stringify([["Token forwarder", true], ["Env file only", false], ["Every shell", false]]), checks.setupChoice);
+// Switch to Env file only for the fallback without-CLI command assertions below.
+await page.click("#minted fieldset.segmented label:has-text('Env file only') input");
+await page.waitForFunction((sel) => (document.querySelector(sel)?.textContent || "").includes("-----BEGIN CERTIFICATE-----"), setupPre, { timeout: 10000 });
 // One button copies the setup line, which stays folded; the Handoff hint shows on a touch screen only.
 checks.mintedScreen = await page.evaluate(() => ({
   fold: document.querySelector("#minted details.setup-fold").open, summary: document.querySelector("#minted details.setup-fold > summary").textContent,
@@ -3233,6 +3236,7 @@ await page.fill("#token-cidrs", "0.0.0.0/0\n::/0");
 await page.click("#token-form button[type=submit]");
 await page.click("#tap-approve");
 await page.waitForSelector("#minted:not([hidden])", { timeout: 15000 });
+await page.click("#minted fieldset.segmented label:has-text('Env file only') input");
 checks.awsSetup = envBody(await page.evaluate(() => document.querySelector('#minted pre[aria-label="Setup command for the machine"]').textContent)).slice(1 + gitCredentialLines.length);
 expect("AWS preset: the setup lines carry the AWS lines, say why the region lines are left out, and how S3 reaches every bucket", JSON.stringify(checks.awsSetup.slice(9)) === JSON.stringify([
   'export AWS_CA_BUNDLE="$SSL_CERT_FILE"', "export AWS_REQUEST_CHECKSUM_CALCULATION=when_required", "export AWS_STS_REGIONAL_ENDPOINTS=regional",
@@ -4040,6 +4044,7 @@ checks.mintAlerts.tapRow = await page.evaluate(() => [...document.querySelectorA
 checks.noCredentialsTap = await page.evaluate(() => [...document.querySelectorAll("#tap .facts-dl dt")].map((dt) => [dt.textContent, dt.nextElementSibling.textContent]).find(([k]) => k === "Credentials"));
 await page.click("#tap-approve");
 await page.waitForSelector("#minted:not([hidden])", { timeout: 15000 });
+await page.click("#minted fieldset.segmented label:has-text('Env file only') input");
 const importToken = (await vaultRead("/v1/tokens")).tokens.find((t) => t.agent_id === "laptop-import");
 // The token list redraws after the flow, a little later than the minted token shows.
 checks.noCredentialsRow = (await settle(() => page.evaluate(() => [...document.querySelectorAll("#token-list > li")]

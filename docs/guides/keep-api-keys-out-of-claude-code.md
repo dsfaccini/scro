@@ -65,9 +65,7 @@ also rules out a vaulted Anthropic key for the agent's own code.
 
 ## What stays on the machine
 
-- **The machine token,** in the env file. Every agent of the same OS user
-  can read it. A copy works only through your proxy process, under the same
-  policy and approvals, and you revoke it on the vault page.
+- **The forwarder secret** (with the default token forwarder), or **the machine token** (in direct env-file mode), in the env file. With the token forwarder, the machine token and its hardware-bound machine key stay under the forwarder's own OS user, and a copy of the env file's loopback secret works nowhere else. In direct mode, every agent of the same OS user can read the machine token; a copy works only through your proxy process, under the same policy and approvals, and you revoke it on the vault page.
 - **Claude Code's browser login,** as above. Storing a setup token does not
   end it: it still works without scro. Whether `/logout` also ends the setup
   token is not tested yet.

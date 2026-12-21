@@ -283,6 +283,11 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		admissionKey = ak
 	}
 
+	var px *proxy.Proxy
+	primaryProxyHost := ""
+	if len(cfg.ProxyHosts) > 0 {
+		primaryProxyHost = cfg.ProxyHosts[0]
+	}
 	adminHandler, err := admin.New(admin.Options{
 		HostedClaim:          cfg.HostedClaim,
 		Store:                st,
@@ -302,6 +307,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		// SCRO_PROXY_TOKEN_SET_CREDENTIALS=off (D135).
 		TokenSetCredentialsOff: !cfg.TokenSetCredentials,
 		PasskeyOffers:          cfg.PasskeyOffers,
+		ProxyHost:              primaryProxyHost,
 		ProxyPort:              cfg.ProxyPort(),
 		NoProxy:                proxy.NoProxy(),
 		Intakes:                adminIntakes,
@@ -311,19 +317,35 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		OnJWTTrustChanged:      func(trustID string) { ephemeral.RevokeTrust(trustID) },
 		Blocks:                 blockList,
 		Runs:                   ephemeral.Runs,
-		ReadCookieKey:          readCookieKey,
-		HintClient:             hintClient(o),
-		Build:                  o.Build,
-		StartedAt:              startedAt,
-		Now:                    o.Clock.Now,
-		Logger:                 logger,
-		DataDir:                cfg.DataDir,
-		Fence:                  fenceBackend,
-		DeviceMetaKey:          deviceMetaKey,
-		SeamSecret:             seamSecret.Reveal(),
-		AdmissionKey:           admissionKey,
-		VaultOrigin:            cfg.AdminOrigin,
-		VaultRPID:              cfg.RPID,
+		Sessions: func(agentID string) []admin.SessionView {
+			if px == nil {
+				return nil
+			}
+			active := px.ActiveSessions(agentID)
+			out := make([]admin.SessionView, len(active))
+			for i, s := range active {
+				out[i] = admin.SessionView{
+					InstanceID:  s.InstanceID,
+					GroupID:     s.GroupID,
+					DisplayHint: s.DisplayHint,
+					LastSeen:    s.LastSeen,
+				}
+			}
+			return out
+		},
+		ReadCookieKey: readCookieKey,
+		HintClient:    hintClient(o),
+		Build:         o.Build,
+		StartedAt:     startedAt,
+		Now:           o.Clock.Now,
+		Logger:        logger,
+		DataDir:       cfg.DataDir,
+		Fence:         fenceBackend,
+		DeviceMetaKey: deviceMetaKey,
+		SeamSecret:    seamSecret.Reveal(),
+		AdmissionKey:  admissionKey,
+		VaultOrigin:   cfg.AdminOrigin,
+		VaultRPID:     cfg.RPID,
 	})
 	if err != nil {
 		return err
@@ -348,7 +370,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		build:       o.Build,
 		startedAt:   startedAt,
 	}
-	px, err := proxy.New(proxy.Config{
+	px, err = proxy.New(proxy.Config{
 		CA:                     brokerCA,
 		Tokens:                 adapter,
 		Credentials:            adapter,
@@ -363,6 +385,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		Intakes:                intakes,
 		Keys:                   proxyKeys,
 		JWTExchanger:           adapter,
+		EnrollHandler:          adminHandler,
 		Agents:                 adapter.Agents,
 		VaultOrigin:            cfg.AdminOrigin,
 		CAHash:                 caHash,
@@ -388,6 +411,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		Tokens:        adapter,
 		Notices:       notices,
 		PasskeyOffers: adminHandler,
+		MachineOffers: machineOffersAdapter{adminHandler},
 		Vault:         adapter,
 		Passkeys:      adminHandler,
 		VaultStates:   adapter,
@@ -772,6 +796,7 @@ func (a *adapter) VaultState() fetch.VaultState {
 		StateSeq: snap.StateSeq, AuditRecords: snap.AuditRecords,
 		VaultID: snap.VaultID, SecurityChanges: snap.SecurityChanges,
 		Blocks:            snap.Blocks,
+		RecentBlocks:      snap.RecentBlocks,
 		BlocksRev:         snap.BlocksRev,
 		BlocksUnavailable: snap.BlocksErr != nil,
 		EnforcementMode:   snap.EnforcementMode, EnforcementGeneration: snap.EnforcementGeneration,
@@ -971,4 +996,22 @@ func hintClient(o Options) *http.Client {
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+}
+
+type machineOffersAdapter struct {
+	h *admin.Handler
+}
+
+func (a machineOffersAdapter) ShownMachineOffers() []fetch.MachineOfferNotice {
+	offers := a.h.ShownMachineOffers()
+	out := make([]fetch.MachineOfferNotice, len(offers))
+	for i, o := range offers {
+		out[i] = fetch.MachineOfferNotice{
+			ID:        o.ID,
+			Code:      o.Code,
+			KeyTier:   o.KeyTier,
+			ExpiresAt: o.ExpiresAt,
+		}
+	}
+	return out
 }
