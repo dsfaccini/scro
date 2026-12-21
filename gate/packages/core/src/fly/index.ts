@@ -99,6 +99,7 @@ export {
 export { flyApprovalContext, flyAskedAction, type FlyGateTypes, flyGrantOffer, flyNoGrantReason, flyOperationWords, flyPreselectedWidth, flyPresenter } from "./present"
 export { applyFlyEdits, flyEditsWithoutEffect, flyEditGuide, flyEditText, FlyPolicyEdit, FlyProposalChange, flyRuleText } from "./proposal"
 export { flyApiHost, flyDeclaredHeaders, flyHosts, flyMachinesHost, flyRegistryHost, flyWebHost } from "./read"
+export { flyAppAxis, flyOperationAxis, flyResourceAxis, flyScopeAxes } from "./scope-axes"
 export { flyLetsThrough, flyPolicyEnds, flyRuleReach, type FlyStopAskingDraft, flyStopAskingDrafts, type FlyStopAskingReach } from "./stop-asking"
 export {
   flyRecheckDifference,

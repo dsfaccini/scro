@@ -7,7 +7,7 @@
  * classified action, never from the agent's text. GitHub's are
  * `../github/approval-options.ts`.
  */
-import { canScopeRuleToAgent, type GrantLimit, type GrantOffer, revealInvisible } from "@scro/core"
+import { canScopeRuleToAgent, type GrantLimit, type GrantOffer, revealInvisible, type ScopeAxis } from "@scro/core"
 import type { ApprovalOptions, StopAskingMachineOption, StopAskingReach } from "../../lib/approval-api"
 
 /**
@@ -49,6 +49,7 @@ export const gateApprovalOptions = (input: {
   readonly width: (width: string) => { readonly chip: string; readonly reach: string; readonly cap?: GrantLimit; readonly tone?: "info" | "warning" | "danger" } | undefined
   readonly preselected: string | undefined
   readonly drafts: ReadonlyArray<GateReachWords>
+  readonly scopeAxes?: ReadonlyArray<ScopeAxis> | undefined
 }): ApprovalOptions | null => {
   const { offer } = input
   const widths =
@@ -128,5 +129,6 @@ export const gateApprovalOptions = (input: {
               : `Every machine, until you change it back.`,
             reaches,
           },
+    ...(input.scopeAxes === undefined || input.scopeAxes.length === 0 ? {} : { scopeAxes: input.scopeAxes }),
   }
 }

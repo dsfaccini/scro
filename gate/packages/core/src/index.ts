@@ -287,6 +287,7 @@ export {
   actionPatternSchema,
   type BecauseOf,
   type ClassifiedShape,
+  composableGrantCapForWith,
   type DecisionOf,
   evaluateActionWorkWith,
   evaluateWith,
@@ -331,6 +332,17 @@ export {
   StaleProposal,
 } from "./proposal"
 export { type RecheckRules, recheckDifferenceWith, type SignedShape, standingDenyKeyWith } from "./recheck"
+export {
+  EntityChip,
+  entityChipsFromAxes,
+  isValidObservablePattern,
+  resolveScopeAxis,
+  ScopeAxis,
+  ScopeAxisObservable,
+  ScopeAxisOption,
+  ScopeAxisPlacement,
+  ScopeAxisTone,
+} from "./scope-axis"
 export {
   canScopeRuleToAgent,
   letsThroughWith,

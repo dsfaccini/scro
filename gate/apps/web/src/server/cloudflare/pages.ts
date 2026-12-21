@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { approvalSchemas, type GrantError } from "@scro/core"
+import { approvalSchemas, entityChipsFromAxes, type GrantError, type ScopeAxis } from "@scro/core"
 import {
   cloudflareActions,
   applyCloudflareEdits,
@@ -35,6 +35,7 @@ import {
   cloudflarePreselectedWidth,
   CloudflareProposalChange,
   cloudflareRuleReach,
+  cloudflareScopeAxes,
   cloudflareStopAskingDrafts,
   isCloudflareHighImpact,
   parseCloudflareIntent,
@@ -104,6 +105,7 @@ const cloudflareOptions = (policy: CloudflarePolicy, intent: CloudflareIntent) =
     capReason: cloudflareActions[action.action].capReason,
     width: (width) => widthWords(intent.agentId, action, width),
     preselected: cloudflarePreselectedWidth(action),
+    scopeAxes: cloudflareRuntimeAxes(intent),
     drafts: cloudflareStopAskingDrafts(policy, intent).map((draft) => ({
       reach: draft.reach,
       chip: draft.reach === "account" ? "whole account" : (draft.rule.resource ?? (draft.rule.zone === undefined ? "" : `zone ${draft.rule.zone}`)),
@@ -114,7 +116,29 @@ const cloudflareOptions = (policy: CloudflarePolicy, intent: CloudflareIntent) =
   })
 }
 
+/** Scro-verified structured target chips for Cloudflare approvals derived from `cloudflareScopeAxes` (D29). */
+export const cloudflareTargetChips = (intent: CloudflareIntent) => {
+  const action = cloudflareAskedAction(intent)
+  if (action === undefined) return []
+  return entityChipsFromAxes(cloudflareScopeAxes, {
+    resource: action.resource,
+    zone: action.zone,
+    operation: action.operationId,
+  })
+}
+
+const cloudflareRuntimeAxes = (intent: CloudflareIntent): ReadonlyArray<ScopeAxis> => {
+  const action = cloudflareAskedAction(intent)
+  if (action === undefined) return []
+  return cloudflareScopeAxes.filter((axis) => {
+    if (axis.targetSlot === "resource") return isShown(action.resource)
+    if (axis.targetSlot === "zone") return isShown(action.zone)
+    return action.operationId !== ""
+  })
+}
+
 export const cloudflareApprovalPages: ApprovalPages<CloudflareGateTypes, GateServices> = {
+  targetChips: cloudflareTargetChips,
   parseIntent: parseCloudflareIntent,
   stateJson,
   grantScopeJson: Schema.fromJsonString(CloudflareGrantScope),

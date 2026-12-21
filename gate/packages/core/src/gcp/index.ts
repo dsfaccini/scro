@@ -2,7 +2,7 @@
  * The Google Cloud gate module's entry point, `@scro/core/gcp`
  * (`docs/design/google-cloud.md` §4).
  */
-export { type GcpActionMeta, type GcpActionName, gcpActionNames, gcpActions, type GcpConditionKey, gcpConditionKeys } from "./actions"
+export { type GcpActionMeta, type GcpActionName, gcpActionNames, gcpActions, type GcpConditionKey, gcpConditionKeys, vertexInvokeWidthCaps } from "./actions"
 export {
   type GcpAction,
   type GcpCall,
@@ -16,6 +16,7 @@ export {
 export {
   checkedGcpGrant,
   coveringGcpGrants,
+  effectiveGcpMatchers,
   GcpGrant,
   gcpGrantContains,
   gcpGrantCovers,
@@ -24,7 +25,14 @@ export {
   gcpGrantScopeFor,
   gcpGrantScopeOf,
   GcpGrantWidth,
+  gcpGrantWidthIssue,
+  GcpLocationMatch,
+  GcpModelMatch,
+  GcpOperationMatch,
   GcpTargetsSchema,
+  gcpWidthMatchers,
+  isVertexComposableAction,
+  offeredGcpGrantWidths,
 } from "./grant"
 export {
   buildGcpIntent,
@@ -88,7 +96,19 @@ export {
   diffGcpModes,
   maxGcpDiffWork,
 } from "./policy-diff"
-export { gcpApprovalContext, gcpAskedAction, type GcpGateTypes, gcpGrantOffer, gcpNoGrantReason, gcpPresenter, gcpTargetLabels } from "./present"
+export { gcpApprovalContext, gcpAskedAction, type GcpGateTypes, gcpGrantOffer, gcpNoGrantReason, gcpPresenter, gcpTargetLabels, vertexInvokeGrantSentence, vertexMethodShort } from "./present"
+export {
+  gcpBucketAxis,
+  gcpEndpointAxis,
+  gcpLocationAxis,
+  gcpModelAxis,
+  gcpOperationAxis,
+  gcpScopeAxes,
+  gcpScopeAxesForAction,
+  gcpStorageScopeAxes,
+  gcpVertexEndpointScopeAxes,
+  gcpVertexScopeAxes,
+} from "./scope-axes"
 export { applyGcpEdits, gcpEditsWithoutEffect, gcpEditGuide, gcpEditText, GcpPolicyEdit, GcpProposalChange, gcpRuleText } from "./proposal"
 export { type GcpHost, gcpHost, gcpHosts, gcpLocationPattern, readRequestLine, templateProblems } from "./read"
 export {

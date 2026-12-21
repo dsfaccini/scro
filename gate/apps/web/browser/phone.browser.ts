@@ -12,7 +12,9 @@ import axe from "axe-core"
 import { type Browser, chromium, type Locator, type Page } from "playwright-core"
 import { afterAll, assert, beforeAll, describe, inject, it } from "vitest"
 import { Result, Schema } from "effect"
-import { awsGrantOffer, awsPresenter, awsRuleChip, awsRuleReach, awsStopAskingDrafts, awsAskedAction, bedrockInvokeWidthCaps, type AwsIntent, type AwsPolicy, awsDefaultPolicy, awsIntentSummary } from "@scro/core/aws"
+import { awsGrantOffer, awsPresenter, awsRuleChip, awsRuleReach, awsScopeAxesForAction, awsStopAskingDrafts, awsAskedAction, bedrockInvokeWidthCaps, type AwsIntent, type AwsPolicy, awsDefaultPolicy, awsIntentSummary } from "@scro/core/aws"
+import { entityChipsFromAxes } from "@scro/core"
+import { gcpAskedAction, gcpDefaultPolicy, gcpGrantCapFor, gcpGrantOffer, gcpIntentSummary, gcpPresenter, gcpRuleChip, gcpRuleReach, gcpScopeAxesForAction, gcpStopAskingDrafts, type GcpIntent, type GcpPolicy, vertexInvokeWidthCaps, vertexMethodShort } from "@scro/core/gcp"
 import { buildIntent, canonicalJson, defaultPolicy, evaluate, type Intent, intentSummary } from "@scro/core/github"
 import type { ApprovalDetail } from "../src/lib/approval-api"
 import { approvalOptions } from "../src/server/github/approval-options"
@@ -1469,10 +1471,188 @@ describe("phone layout", () => {
 
       const modelDetail = makeBedrockDetail("apr_bedrock_model", makeModelIntent("global.amazon.ergo-1.0"))
       const guardrailDetail = makeBedrockDetail("apr_bedrock_guardrail", makeGuardrailIntent("gr-prod-1"))
+      const s3Intent: AwsIntent = {
+        version: 3,
+        agentId: "laptop-claude",
+        credential: { id: "aws-main", account },
+        request: {
+          method: "PUT",
+          url: "https://my-bucket.s3.us-east-1.amazonaws.com/reports/out.json",
+          sentUrl: "https://my-bucket.s3.us-east-1.amazonaws.com/reports/out.json",
+          bodyHmac: "0".repeat(64),
+          bodyTruncated: false,
+          operation: "PutObject",
+          signing: { service: "s3", region: "us-east-1", service_model: "s3" },
+        },
+        actions: [
+          {
+            action: "object.put",
+            mode: "ask",
+            targets: {
+              bucket: { name: "my-bucket", account, region: "us-east-1" },
+              key: { name: "reports/out.json", account, region: "us-east-1" },
+            },
+            facts: {},
+          },
+        ],
+        facts: [{ key: "aws:iam-actions", label: "IAM actions", value: "s3:PutObject", code: true }],
+        agentText: [],
+        documents: [],
+      }
+      const s3Detail: ApprovalDetail = {
+        ...modelDetail,
+        id: "apr_aws_s3",
+        intent: Result.getOrThrow(canonicalJson(s3Intent)),
+        summary: awsIntentSummary(s3Intent),
+        targetChips: [
+          ...entityChipsFromAxes(awsScopeAxesForAction("object.put"), {
+            bucket: "my-bucket",
+            region: "us-east-1",
+            operation: "PutObject",
+          }),
+        ],
+        view: awsPresenter.approval(s3Intent),
+        options: null,
+        grantAction: "object.put",
+        grantCap: { minutes: 60, uses: 50 },
+        grantWidths: ["exact", "keyPrefix"],
+      }
+      const vPolicy: GcpPolicy = {
+        ...gcpDefaultPolicy,
+        rules: [...gcpDefaultPolicy.rules, { action: "vertex.invoke", project: "p1", mode: "ask" }],
+      }
+      const vertexIntent: GcpIntent = {
+        version: 3,
+        agentId: "laptop-claude",
+        credential: { id: "gcp-main" },
+        request: {
+          method: "POST",
+          url: "https://us-central1-aiplatform.googleapis.com/v1/projects/p1/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent",
+          sentUrl: "https://us-central1-aiplatform.googleapis.com/v1/projects/p1/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent",
+          bodyHmac: "0".repeat(64),
+          bodyTruncated: false,
+          methodId: "aiplatform.projects.locations.publishers.models.generateContent",
+          document: "aiplatform.v1",
+        },
+        actions: [
+          {
+            action: "vertex.invoke",
+            mode: "ask",
+            method: "aiplatform.projects.locations.publishers.models.generateContent",
+            targets: { project: "p1", location: "us-central1", model: "google/gemini-2.5-flash" },
+            resource: "projects/p1/locations/us-central1/publishers/google/models/gemini-2.5-flash",
+            unknown: [],
+          },
+        ],
+        facts: [],
+        agentText: [],
+      }
+      const vertexOffer = gcpGrantOffer(vPolicy, vertexIntent)
+      const vertexAction = gcpAskedAction(vertexIntent)
+      const vertexDrafts = gcpStopAskingDrafts(vPolicy, vertexIntent)
+      const vertexWidthChips: Readonly<Record<string, string>> = {
+        exact: "This target",
+        exactAnyOp: "Any method",
+        exactAnyLocation: "Any location",
+        anyModel: "Any model",
+        anyModelAnyLocation: "Any model, any location",
+      }
+      const vertexCaps: Readonly<Record<string, { readonly minutes: number; readonly uses: number }>> = vertexInvokeWidthCaps
+      const vertexDetail: ApprovalDetail = {
+        id: "apr_gcp_vertex",
+        gate: "gcp",
+        agentId: vertexIntent.agentId,
+        status: "pending",
+        createdAt: Date.now(),
+        waiting: false,
+        deniedUntil: null,
+        denyReason: null,
+        expiredBy: null,
+        blockedUntil: null,
+        intent: Result.getOrThrow(canonicalJson(vertexIntent)),
+        summary: gcpIntentSummary(vertexIntent),
+        targetChips: [
+          ...entityChipsFromAxes(gcpScopeAxesForAction("vertex.invoke", { hasModel: true }), {
+            model: "google/gemini-2.5-flash",
+            location: "us-central1",
+            operation: vertexMethodShort("aiplatform.projects.locations.publishers.models.generateContent"),
+          }),
+        ],
+        view: gcpPresenter.approval(vertexIntent),
+        grantAction: vertexOffer?.action ?? null,
+        grantCap: vertexOffer?.cap ?? null,
+        grantWidths: vertexOffer?.choices.map((c) => c.width) ?? [],
+        noGrant: null,
+        options:
+          vertexOffer === null || vertexAction === undefined
+            ? null
+            : {
+                once: "This request only",
+                forAWhile: {
+                  label: "Requests like this",
+                  widths: vertexOffer.choices.map((c) => ({
+                    key: c.width,
+                    chip: vertexWidthChips[c.width] ?? c.width,
+                    reach: `run ${c.label}`,
+                    stillAsks: [],
+                    ...(vertexCaps[c.width] === undefined ? {} : { cap: vertexCaps[c.width] }),
+                    tone: c.tone,
+                    letThrough: null,
+                  })),
+                  durations: [240, 15, 60, 480],
+                  uses: vertexOffer.cap.uses,
+                  usesNoun: "uses",
+                  capReason: "Vertex AI inference runs per request without modifying resources, so grants stay capped at 8 h and 50,000 uses (tighter when widened across models or locations).",
+                  preselected: null,
+                },
+                stopAsking:
+                  vertexDrafts.length === 0
+                    ? null
+                    : {
+                        label: "Requests like this, from now on",
+                        reaches: vertexDrafts.map((d) => ({
+                          reach: d.reach,
+                          chip: gcpRuleChip(d.rule),
+                          sentence: `Changes your policy: every agent, not only ${vertexIntent.agentId}, may ${gcpRuleReach(d.rule)} until you change it back.`,
+                          highImpact: false,
+                          machines: [
+                            {
+                              reach: "thisMachine" as const,
+                              chip: `Only ${vertexIntent.agentId}`,
+                              sentence: `Changes your policy: only ${vertexIntent.agentId} may ${gcpRuleReach(d.rule)} until you change it back.`,
+                            },
+                            {
+                              reach: "everyMachine" as const,
+                              chip: "Every machine",
+                              sentence: `Changes your policy: every agent, not only ${vertexIntent.agentId}, may ${gcpRuleReach(d.rule)} until you change it back.`,
+                            },
+                          ],
+                        })),
+                      },
+                scopeAxes: [...gcpScopeAxesForAction("vertex.invoke", { hasModel: true })],
+              },
+        grant: null,
+        settledBy: null,
+        agentPending: [],
+        group: [],
+        repeatOf: null,
+        askContext: null,
+        next: null,
+        afterDecision: "next",
+        firstTime: { repos: [], agent: false },
+        sameAddressAsAgent: "no",
+        previous: null,
+        vaultUrl: vaultOrigin,
+      }
+      assert.deepStrictEqual(gcpGrantCapFor(vPolicy, "vertex.invoke", "anyModelAnyLocation"), { minutes: 60, uses: 2_000 })
       const modelRoute = /\/api\/approval\?id=apr_bedrock_model$/
       const guardrailRoute = /\/api\/approval\?id=apr_bedrock_guardrail$/
+      const s3Route = /\/api\/approval\?id=apr_aws_s3$/
+      const vertexRoute = /\/api\/approval\?id=apr_gcp_vertex$/
       await page.route(modelRoute, (route) => route.fulfill({ json: modelDetail }))
       await page.route(guardrailRoute, (route) => route.fulfill({ json: guardrailDetail }))
+      await page.route(s3Route, (route) => route.fulfill({ json: s3Detail }))
+      await page.route(vertexRoute, (route) => route.fulfill({ json: vertexDetail }))
       try {
         await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
         await page.setViewportSize(phone)
@@ -1511,6 +1691,9 @@ describe("phone layout", () => {
         await page.getByRole("group", { name: "Which machines" }).waitFor()
         const bodyText = (await page.locator("main").innerText()).toLowerCase()
         assert.notInclude(bodyText, "whole account")
+        // PR #80 polish: Stop-asking sentence does not repeat "until you change it back." right above the footer.
+        const amberText = await page.locator(".sentence-panel.is-policy").innerText()
+        assert.strictEqual((amberText.match(/until you change it back/gi) ?? []).length, 1, `expected single occurrence in amber card, got: ${amberText}`)
         assert.include(await page.locator(".live-sentence").innerText(), "amazon.ergo-1.0 (any region prefix)")
         assert.include(await page.locator(".live-sentence").innerText(), "in any region")
         assert.strictEqual(
@@ -1571,15 +1754,61 @@ describe("phone layout", () => {
           await page.locator(".entity-chips-compact").first().waitFor()
           await fitsWidth("Now waiting with Bedrock target chips at 390px")
           await runAxe("Now waiting Bedrock target chips light")
+          // PR #80 polish: row title omits repeated target text when primary chips already show it.
+          const firstRowTitle = await page.locator(".list-row").first().locator(".list-title").innerText()
+          assert.notInclude(firstRowTitle, "global.amazon.ergo-1.0", `expected compact row title without duplicate model text, got: ${firstRowTitle}`)
           const chipRowHeight = await page.locator(".entity-chips-compact").first().evaluate((el) => el.getBoundingClientRect().height)
           assert.isAtMost(chipRowHeight, 44, `compact chips must stay within 2 lines (got ${chipRowHeight}px)`)
           await saveShot("05-now-waiting-chips-light-390x844.png")
         } finally {
           await page.unroute(waitingRoute)
         }
+
+        // GCP vertex.invoke composable scopes (#69 Part 2b) at 390x844
+        await page.goto(`${origin}/approvals/apr_gcp_vertex`)
+        await page.getByRole("group", { name: "Model" }).waitFor()
+        await page.getByRole("group", { name: "Location" }).waitFor()
+        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", exact: true }).click()
+        assert.include(await page.locator(".live-sentence").innerText(), "generateContent")
+        await fitsWidth("GCP vertex.invoke exact at 390px")
+        await checkTargets("GCP vertex.invoke exact at 390px")
+        await runAxe("GCP vertex.invoke exact light")
+        await saveShot("06-gcp-vertex-exact-light-390x844.png")
+
+        await page.getByRole("group", { name: "Model" }).getByRole("button", { name: "Any model" }).click()
+        await page.getByRole("group", { name: "Location" }).getByRole("button", { name: "Any location" }).click()
+        const lockedMethod = page.getByRole("group", { name: "Operation" }).getByRole("button", { name: /Any vertex\.invoke method/ })
+        assert.strictEqual(await lockedMethod.getAttribute("aria-disabled"), "true")
+        assert.include(await page.locator(".live-sentence").innerText(), "any vertex.invoke method")
+        assert.include(await page.locator(".live-sentence").innerText(), "any model")
+        assert.include(await page.locator(".live-sentence").innerText(), "in any location")
+        await fitsWidth("GCP vertex.invoke anyModel+anyLocation at 390px")
+        await checkTargets("GCP vertex.invoke anyModel+anyLocation at 390px")
+        await runAxe("GCP vertex.invoke anyModel+anyLocation light")
+        await saveShot("07-gcp-vertex-anymodel-anyloc-light-390x844.png")
+
+        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "From now on", exact: true }).click()
+        await page.getByRole("group", { name: "Which machines" }).waitFor()
+        const gcpBody = (await page.locator("main").innerText()).toLowerCase()
+        assert.notInclude(gcpBody, "whole project")
+        assert.notInclude(gcpBody, "whole account")
+        await fitsWidth("GCP vertex.invoke From now on at 390px")
+        await checkTargets("GCP vertex.invoke From now on at 390px")
+        await runAxe("GCP vertex.invoke From now on light")
+        await saveShot("08-gcp-vertex-stop-asking-light-390x844.png")
+
+        // AWS S3 object.put on shared ScopeAxis target chips at 390x844
+        await page.goto(`${origin}/approvals/apr_aws_s3`)
+        await page.locator(".entity-chips").first().waitFor()
+        assert.include(await page.locator(".entity-chips").first().innerText(), "my-bucket")
+        await fitsWidth("AWS S3 target chips at 390px")
+        await runAxe("AWS S3 target chips light")
+        await saveShot("09-aws-s3-target-chips-light-390x844.png")
       } finally {
         await page.unroute(modelRoute)
         await page.unroute(guardrailRoute)
+        await page.unroute(s3Route)
+        await page.unroute(vertexRoute)
       }
     }
 

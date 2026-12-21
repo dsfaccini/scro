@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { approvalSchemas, type GrantError } from "@scro/core"
+import { approvalSchemas, entityChipsFromAxes, type GrantError, type ScopeAxis } from "@scro/core"
 import {
   railwayActions,
   applyRailwayEdits,
@@ -37,6 +37,7 @@ import {
   railwayPreselectedWidth,
   RailwayProposalChange,
   railwayRuleReach,
+  railwayScopeAxes,
   railwayStopAskingDrafts,
   type RailwayStopAskingReach,
 } from "@scro/core/railway"
@@ -101,6 +102,7 @@ const railwayOptions = (policy: RailwayPolicy, intent: RailwayIntent) => {
     capReason: railwayActions[action.action].capReason,
     width: (width) => widthWords(intent.agentId, action, width),
     preselected: railwayPreselectedWidth(action),
+    scopeAxes: railwayRuntimeAxes(intent),
     drafts: railwayStopAskingDrafts(policy, intent).map((draft) => ({
       reach: draft.reach,
       chip: reachChips[draft.reach],
@@ -111,7 +113,30 @@ const railwayOptions = (policy: RailwayPolicy, intent: RailwayIntent) => {
   })
 }
 
+/** Scro-verified structured target chips for Railway approvals derived from `railwayScopeAxes` (D29). */
+export const railwayTargetChips = (intent: RailwayIntent) => {
+  const action = railwayAskedAction(intent)
+  if (action === undefined) return []
+  return entityChipsFromAxes(railwayScopeAxes, {
+    service: action.service,
+    environment: action.environment,
+    operation: action.field,
+  })
+}
+
+const railwayRuntimeAxes = (intent: RailwayIntent): ReadonlyArray<ScopeAxis> => {
+  const action = railwayAskedAction(intent)
+  if (action === undefined) return []
+  const shown = (v: string | undefined): boolean => v !== undefined && v !== "(none)" && v !== "(unknown)"
+  return railwayScopeAxes.filter((axis) => {
+    if (axis.targetSlot === "service") return shown(action.service)
+    if (axis.targetSlot === "environment") return shown(action.environment)
+    return action.field !== ""
+  })
+}
+
 export const railwayApprovalPages: ApprovalPages<RailwayGateTypes, GateServices> = {
+  targetChips: railwayTargetChips,
   parseIntent: parseRailwayIntent,
   stateJson,
   grantScopeJson: Schema.fromJsonString(RailwayGrantScope),

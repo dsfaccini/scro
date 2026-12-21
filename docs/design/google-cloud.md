@@ -317,9 +317,15 @@ is not built.
 ### 4.3 Action table
 
 Rule scope is project, location and resource name pattern; a Storage
-bucket carries no project, since the gate looks nothing up. Grants are
-exact only: nothing that names a set of objects or an unread target gets
-one. Caps marked 60m/20 allow a grant of 60 minutes or 20 uses.
+bucket carries no project, since the gate looks nothing up. Most actions
+keep exact-only grants, and nothing that names a set of objects or an
+unread target gets one. `vertex.invoke` offers composable multi-axis
+widths (`exact`, `exactAnyOp` at `480m/50,000`; `exactAnyLocation` and
+`anyModel` at `240m/10,000`; `anyModelAnyLocation` at `60m/2,000`) with
+`project` always pinned, endpoint-only calls omitting `anyModel`, and
+honest `(model × location)` Stop-asking drafts (no `"whole project"` or
+`"whole account"` mislabels). Caps marked 60m/20 allow a grant of 60
+minutes or 20 uses.
 
 | Action | Default | Methods |
 |---|---|---|

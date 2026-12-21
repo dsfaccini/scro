@@ -1040,7 +1040,15 @@ on, so approving lets one retry through (glossary: hold). The retry matches it b
     `keyPrefix`, so a grant can allow puts under a prefix while deletes there
     still ask (C31).
   - A grant matches only under the S3 owner rule above, and a policy cap
-    lower than the table's wins (`tighterCap`, `packages/core/src/grant.ts`).
+    lower than the table's wins (`composableGrantCapForWith`,
+    `packages/core/src/policy.ts`, enforcing `none-wins` when any built-in
+    `widthCap` or base cap is `"none"`).
+  - Multi-entity AWS actions (`bedrock.invoke`, `bedrock.async_invoke`,
+    `object.read`, `object.put`, `secret.read`, `parameter.read`) declare
+    gate-owned `ScopeAxis` descriptors (`packages/core/src/aws/scope-axes.ts`)
+    carrying Pattern A color tokens (`a`/`b`/`c`) and `#76` `observable`
+    metadata; hero and compact queue target chips derive strictly from those
+    descriptors over scro-verified structured target fields (D29).
   - **What the vault page shows**: the grant offer of render model version
     1 (`vault-relay.md` §5), with no new page code. Each choice is one width;
     the `keyPrefix` choice's label and view name the bucket, the prefix and

@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { approvalSchemas, type GrantError } from "@scro/core"
+import { approvalSchemas, entityChipsFromAxes, type GrantError, type ScopeAxis } from "@scro/core"
 import {
   flyActions,
   applyFlyEdits,
@@ -35,6 +35,7 @@ import {
   flyPreselectedWidth,
   FlyProposalChange,
   flyRuleReach,
+  flyScopeAxes,
   flyStopAskingDrafts,
   isFlyHighImpact,
   parseFlyIntent,
@@ -106,6 +107,7 @@ const flyOptions = (policy: FlyPolicy, intent: FlyIntent) => {
     capReason: flyActions[action.action].capReason,
     width: (width) => widthWords(intent.agentId, action, width),
     preselected: flyPreselectedWidth(action),
+    scopeAxes: flyRuntimeAxes(intent),
     drafts: flyStopAskingDrafts(policy, intent).map((draft) => ({
       reach: draft.reach,
       chip: draft.reach === "org" ? "whole org" : (draft.rule.resource ?? ""),
@@ -116,7 +118,29 @@ const flyOptions = (policy: FlyPolicy, intent: FlyIntent) => {
   })
 }
 
+/** Scro-verified structured target chips for Fly.io approvals derived from `flyScopeAxes` (D29). */
+export const flyTargetChips = (intent: FlyIntent) => {
+  const action = flyAskedAction(intent)
+  if (action === undefined) return []
+  return entityChipsFromAxes(flyScopeAxes, {
+    resource: action.resource,
+    app: action.app,
+    operation: action.operationId,
+  })
+}
+
+const flyRuntimeAxes = (intent: FlyIntent): ReadonlyArray<ScopeAxis> => {
+  const action = flyAskedAction(intent)
+  if (action === undefined) return []
+  return flyScopeAxes.filter((axis) => {
+    if (axis.targetSlot === "resource") return isShown(action.resource)
+    if (axis.targetSlot === "app") return isShown(action.app)
+    return action.operationId !== ""
+  })
+}
+
 export const flyApprovalPages: ApprovalPages<FlyGateTypes, GateServices> = {
+  targetChips: flyTargetChips,
   parseIntent: parseFlyIntent,
   stateJson,
   grantScopeJson: Schema.fromJsonString(FlyGrantScope),

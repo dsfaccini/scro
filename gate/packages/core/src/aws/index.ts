@@ -195,6 +195,25 @@ export {
   withoutCredentials,
 } from "./account-check"
 export {
+  awsBedrockAsyncScopeAxes,
+  awsBedrockGuardrailScopeAxes,
+  awsBedrockScopeAxes,
+  awsGuardrailAxis,
+  awsKeyAxis,
+  awsModelAxis,
+  awsOperationAxis,
+  awsParameterAxis,
+  awsParameterScopeAxes,
+  awsRegionAxis,
+  awsS3BucketAxis,
+  awsS3KeyAxis,
+  awsS3ScopeAxes,
+  awsScopeAxes,
+  awsScopeAxesForAction,
+  awsSecretAxis,
+  awsSecretScopeAxes,
+} from "./scope-axes"
+export {
   awsLetsThrough,
   awsPolicyEnds,
   awsRuleChip,

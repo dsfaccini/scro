@@ -128,6 +128,12 @@ export {
 export { applyCloudflareEdits, cloudflareEditsWithoutEffect, cloudflareEditGuide, cloudflareEditText, CloudflarePolicyEdit, CloudflareProposalChange, cloudflareRuleText } from "./proposal"
 export { cloudflareDeclaredHeaders, cloudflareHost } from "./read"
 export {
+  cloudflareOperationAxis,
+  cloudflareResourceAxis,
+  cloudflareScopeAxes,
+  cloudflareZoneAxis,
+} from "./scope-axes"
+export {
   cloudflareLetsThrough,
   cloudflarePolicyEnds,
   cloudflareRuleReach,

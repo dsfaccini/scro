@@ -133,6 +133,7 @@ export {
   targetLabels,
 } from "./intent-schema"
 export { askFacts } from "./exclusion-facts"
+export { githubRepoAxis, githubRerunScopeAxes, githubScopeAxes, githubTargetAxis, githubWorkflowAxis } from "./scope-axes"
 export { type StillAsksKey, type StopAskingDraft, type StopAskingReach, stopAskingDrafts } from "./stop-asking"
 export {
   type FactsPolicy,

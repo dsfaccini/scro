@@ -23,12 +23,24 @@ import {
   pointerToken,
   renderBounds,
   requestBodyItem,
+  type Tone,
   type ViewItem,
   type ViewSection,
 } from "../render-model"
 import { gcpActions } from "./actions"
 import { type GcpAction, type GcpTargetKind, gcpTargetKinds } from "./classify"
-import { type GcpGrant, gcpGrantIssue, type GcpGrantScope, gcpGrantScopeOf } from "./grant"
+import {
+  type GcpGrant,
+  gcpGrantIssue,
+  type GcpGrantScope,
+  gcpGrantScopeOf,
+  gcpGrantWidthIssue,
+  type GcpGrantWidth,
+  GcpGrantWidth as GcpGrantWidthSchema,
+  effectiveGcpMatchers,
+  isVertexComposableAction,
+  offeredGcpGrantWidths,
+} from "./grant"
 import { type GcpIntent, type GcpIntentAction, gcpIntentAction } from "./intent"
 import { type GcpCredential, gcpGrantCapFor, type GcpPolicy, type GcpRule, type GcpTargetKey } from "./policy"
 import { gcpPolicyChange } from "./policy-diff"
@@ -164,22 +176,64 @@ const approval = (intent: GcpIntent): ReadonlyArray<ViewSection> => {
   ])
 }
 
-/** The one grant choice: this method on these targets only. */
-const grant = (_intent: GcpIntent, _width: string, scope: GcpGrantScope): GrantPresentation => ({
-  label: "This method on these targets only",
-  tone: "info",
-  items: [
-    { ref: "/action", label: "Action", style: "code" },
-    { ref: "/method", label: "Google API method", style: "code" },
-    { ref: "/agentId", label: "Machine name", style: "code" },
-    { ref: "/width", label: "Width", style: "code" },
-    ...targetItems("/targets", scope.targets, ""),
-    ...(scope.resource === "" ? [] : [{ ref: "/resource", label: "Resource", style: "code" } satisfies ViewItem]),
-    ...(gcpTargetKinds.some((k) => scope.targets[k] !== undefined) ? [] : [{ ref: "/targets", label: "Targets", style: "plain" } satisfies ViewItem]),
-    { ref: "/limit/minutes", label: "Minutes", style: "plain" },
-    { ref: "/limit/uses", label: "Uses", style: "plain" },
-  ],
-})
+const isWidth = (width: string): width is GcpGrantWidth => GcpGrantWidthSchema.literals.some((w) => w === width)
+
+/** Short method name for display in `vertex.invoke` sentences (e.g. `generateContent`). */
+export const vertexMethodShort = (method: string): string => method.split(".").at(-1) ?? method
+
+/** Signed grant sentence for GCP `vertex.invoke` scopes: names method, model/endpoint, location and project verbatim. */
+export const vertexInvokeGrantSentence = (intent: GcpIntent, scope: GcpGrantScope): string => {
+  const m = effectiveGcpMatchers(scope)
+  const opText = m.operationMatch === "anyAction" ? `any ${scope.action} method` : `${vertexMethodShort(scope.method)} (${scope.action})`
+  const asked = intent.actions.find((a) => a.mode === "ask")
+  const modelName = asked?.targets.model ?? scope.targets.model
+  const endpointName = asked?.targets.endpoint ?? scope.targets.endpoint
+  const targetText =
+    m.modelMatch === "any"
+      ? "any model"
+      : modelName !== undefined
+        ? modelName
+        : endpointName !== undefined
+          ? `endpoint ${endpointName}`
+          : "no target"
+  const locationName = asked?.targets.location ?? scope.targets.location ?? ""
+  const locationText = m.locationMatch === "any" ? "in any location" : locationName !== "" ? `in ${locationName}` : "in this location"
+  const project = scope.targets.project ?? asked?.targets.project ?? ""
+  const projectText = project !== "" ? ` of project ${project}` : ""
+  return `${opText} on ${targetText} ${locationText}${projectText}`
+}
+
+/** One grant choice: `exact` keeps this method on these targets; widened `vertex.invoke` widths carry tone `warning` and disclose every widened axis verbatim. */
+const grant = (intent: GcpIntent, width: string, scope: GcpGrantScope): GrantPresentation => {
+  const isVertex = isVertexComposableAction(scope.action) && isWidth(width) && (width !== "exact" || scope.targets.model !== undefined || scope.targets.endpoint !== undefined)
+  const shown: { readonly label: string; readonly tone: Tone } = isVertex
+    ? {
+        label: label(vertexInvokeGrantSentence(intent, scope)),
+        tone: width === "exact" ? "info" : "warning",
+      }
+    : {
+        label: "This method on these targets only",
+        tone: "info",
+      }
+  return {
+    label: shown.label,
+    tone: shown.tone,
+    items: [
+      { ref: "/action", label: "Action", style: "code" },
+      { ref: "/method", label: "Google API method", style: "code" },
+      ...(scope.operationMatch === undefined ? [] : [{ ref: "/operationMatch", label: "Operation match", style: "code" } satisfies ViewItem]),
+      ...(scope.modelMatch === undefined ? [] : [{ ref: "/modelMatch", label: "Model match", style: "code" } satisfies ViewItem]),
+      ...(scope.locationMatch === undefined ? [] : [{ ref: "/locationMatch", label: "Location match", style: "code" } satisfies ViewItem]),
+      { ref: "/agentId", label: "Machine name", style: "code" },
+      { ref: "/width", label: "Width", style: "code" },
+      ...targetItems("/targets", scope.targets, ""),
+      ...(scope.resource === "" ? [] : [{ ref: "/resource", label: "Resource", style: "code" } satisfies ViewItem]),
+      ...(gcpTargetKinds.some((k) => scope.targets[k] !== undefined) ? [] : [{ ref: "/targets", label: "Targets", style: "plain" } satisfies ViewItem]),
+      { ref: "/limit/minutes", label: "Minutes", style: "plain" },
+      { ref: "/limit/uses", label: "Uses", style: "plain" },
+    ],
+  }
+}
 
 export const gcpPresenter: GatePresenter<GcpGateTypes> = {
   approval,
@@ -195,27 +249,30 @@ export const gcpAskedAction = (intent: GcpIntent): GcpAction | undefined => {
   return asked.length === 1 && only !== undefined ? gcpIntentAction(intent, only) : undefined
 }
 
-/** The grant offer of a Google Cloud approval: the `exact` width for the one `ask` action; `null` when the policy allows none. */
+/** The grant offer of a Google Cloud approval: all widths the policy offers for the one `ask` action, `exact` first; `null` when the policy allows none. */
 export const gcpGrantOffer = (policy: GcpPolicy, intent: GcpIntent): GrantOffer | null => {
   const action = gcpAskedAction(intent)
   if (action === undefined) return null
   const cap = gcpGrantCapFor(policy, action.action)
   if (cap === "none") return null
-  const scope = gcpGrantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 } })
-  if (scope === undefined) return null
-  const { limit: _limit, ...withoutLimit } = scope
-  const text = canonicalJson(withoutLimit)
-  if (Result.isFailure(text)) return null
-  const shown = grant(intent, "exact", scope)
+  const choices = offeredGcpGrantWidths(policy, action).flatMap((width) => {
+    const scope = gcpGrantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 }, width })
+    if (scope === undefined) return []
+    const { limit: _limit, ...withoutLimit } = scope
+    const text = canonicalJson(withoutLimit)
+    if (Result.isFailure(text)) return []
+    const shown = grant(intent, width, scope)
+    return [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
+  })
   const group = grantOfferGroup(intent.instanceId)
-  return { action: action.action, cap, choices: [{ width: "exact", label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }], chosen: null, ...(group === undefined ? {} : { group }) }
+  return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null, ...(group === undefined ? {} : { group }) }
 }
 
 export const gcpNoGrantReason = (policy: GcpPolicy, intent: GcpIntent): string | undefined => {
   const action = gcpAskedAction(intent)
   if (action === undefined) return undefined
   if (gcpGrantCapFor(policy, action.action) === "none") return `${action.action} gets no grant: each request needs its own approval`
-  return gcpGrantIssue(action)
+  return gcpGrantWidthIssue(action, "exact") ?? gcpGrantIssue(action)
 }
 
 /** The Google Cloud lines of an approval's unsigned context, before the generic ones. */

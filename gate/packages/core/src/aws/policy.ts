@@ -56,12 +56,13 @@
 import { Schema } from "effect"
 import { CredentialId } from "../credential"
 import { fold } from "../fold"
-import { capWithin, GrantCap } from "../grant"
+import { GrantCap } from "../grant"
 import { Mode } from "../mode"
 import { Glob, globMatches, globMatchesFolded, globRank } from "../pattern"
 import {
   type ActionDecisionOf,
   actionPatternSchema,
+  composableGrantCapForWith,
   type DecisionOf,
   evaluateWith,
   grantCapsIssue,
@@ -583,30 +584,16 @@ export const evaluateAws = (
   request: { readonly agentId: string; readonly actions: ReadonlyArray<AwsCallAction> },
 ): AwsDecision => evaluateWith(awsPolicyRules, policy, request)
 
-const minCap = (a: GrantCap, b: GrantCap): GrantCap =>
-  a === "none" || b === "none" ? "none" : { minutes: Math.min(a.minutes, b.minutes), uses: Math.min(a.uses, b.uses) }
-
 /**
  * The grant cap in force for an action (and optional width): explicit
- * `widthCaps` stay strictly honored (never silently raised above a width's
- * built-in cap), and policy overrides can tighten any width further.
+ * `widthCaps` stay strictly honored (including `none-wins`), and policy
+ * overrides can tighten any width further.
  */
 export const awsGrantCapFor = (
   policy: Pick<AwsPolicy, "grantCaps">,
   action: AwsActionName,
   width?: string,
-): GrantCap => {
-  const builtIn = meta(action)
-  if (builtIn.locked) return "none"
-  const widthCap = width === undefined ? undefined : builtIn.widthCaps?.[width]
-  const override = policy.grantCaps.find((o) => o.action === action)
-  if (override === undefined) return widthCap ?? builtIn.grantCap
-  if (override.cap === "none" || builtIn.grantCap === "none") return "none"
-  if (widthCap !== undefined && widthCap !== "none") {
-    return capWithin(override.cap, builtIn.grantCap) ? minCap(override.cap, widthCap) : widthCap
-  }
-  return override.cap
-}
+): GrantCap => composableGrantCapForWith(meta, policy, action, width)
 
 /** The policy before the first signed version: each unlocked action's default mode, on any scope (§6). */
 export const awsDefaultPolicy: AwsPolicy = {

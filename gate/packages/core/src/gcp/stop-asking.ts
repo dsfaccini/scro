@@ -1,16 +1,16 @@
 /**
  * The approval options of the gate `gcp` beyond a grant (approval-options
- * §7, `docs/design/gate-parity.md` G2, G3): "from now on", a rule on this
- * resource or on the whole project, and what settles a waiting approval or
- * ends a yes.
+ * §7, `docs/design/gate-parity.md` G2, G3): "from now on", and what settles a
+ * waiting approval or ends a yes.
  *
- * The resource reach names the request's project, location, resource and
- * target names; for a Storage object, its bucket, since a rule for one
- * object would stop asking for that object alone. Storage names no project,
- * as a bucket's name is global, so its rules name none and get no project
- * reach. A target scro could not read stays out of the rule, so the rule
- * reaches any. A resource that names a set, such as an output prefix, gets
- * the project reach only.
+ * For `vertex.invoke` with a model target and pinned project, offers composable
+ * `(model × location)` reaches (`exact`, `exactAnyLocation`, `anyModel`,
+ * `anyModelAnyLocation`), combined with `machine` for all 8 honest Stop-asking
+ * drafts — never mislabeling them `"whole project"` or `"whole account"`.
+ *
+ * Other actions (and endpoint-only `vertex.invoke`) keep `resource` and
+ * `project`. Storage names no project, as a bucket's name is global, so its
+ * rules name none and get no project reach.
  */
 import { Schema } from "effect"
 import { revealInvisible } from "../intent-schema"
@@ -24,19 +24,52 @@ import {
 } from "../stop-asking"
 import { gcpConditionKeys } from "./actions"
 import type { GcpAction } from "./classify"
-import { coveringGcpGrants, type GcpGrant } from "./grant"
+import { coveringGcpGrants, type GcpGrant, isVertexComposableAction } from "./grant"
 import { type GcpIntent, gcpIntentAction } from "./intent"
 import { evaluateGcp, type GcpConditions, gcpOtherAction, GcpPolicy, gcpPolicyRules, type GcpRule, ruleFacts } from "./policy"
 import { gcpAskedAction } from "./present"
 
-/** Where a Google Cloud "from now on" rule reaches: the request's resource, or every resource of its project. */
-export type GcpStopAskingReach = "resource" | "project"
+/** Where a Google Cloud "from now on" rule reaches. */
+export type GcpStopAskingReach =
+  | "resource"
+  | "project"
+  | "exact"
+  | "exactAnyLocation"
+  | "anyModel"
+  | "anyModelAnyLocation"
 
 export type GcpStopAskingDraft = RuleDraft<GcpPolicy, GcpRule, GcpStopAskingReach>
 
 const isPolicy = Schema.is(GcpPolicy)
 
-/** The "from now on" drafts for the intent's one asked action, the resource first, then the project. */
+const vertexDraftCandidates = (
+  action: GcpAction,
+  project: string,
+  location: string | undefined,
+): ReadonlyArray<RuleDraftCandidate<GcpRule, GcpStopAskingReach>> => {
+  const model = action.targets.model
+  const hasLocation = location !== undefined && location !== ""
+  const ruleFor = (includeModel: boolean, includeLocation: boolean): GcpRule => ({
+    action: action.action,
+    project,
+    ...(includeLocation && hasLocation ? { location } : {}),
+    ...(includeModel && model !== undefined ? { when: { model } } : {}),
+    mode: "allow",
+  })
+  const exactModel = model !== undefined && !model.includes("*")
+  return [
+    ...(exactModel
+      ? [
+          { reach: "exact" as const, rule: ruleFor(true, true), anyOf: [] },
+          ...(hasLocation ? [{ reach: "exactAnyLocation" as const, rule: ruleFor(true, false), anyOf: [] }] : []),
+        ]
+      : []),
+    { reach: "anyModel" as const, rule: ruleFor(false, true), anyOf: [] },
+    ...(hasLocation ? [{ reach: "anyModelAnyLocation" as const, rule: ruleFor(false, false), anyOf: [] }] : []),
+  ]
+}
+
+/** The "from now on" drafts for the intent's one asked action, narrowest first. */
 export const gcpStopAskingDrafts = (
   policy: GcpPolicy,
   intent: GcpIntent,
@@ -46,6 +79,10 @@ export const gcpStopAskingDrafts = (
   if (action === undefined) return []
   const facts = ruleFacts(action)
   const project = facts.project === undefined || facts.project.includes("*") ? undefined : facts.project
+  if (isVertexComposableAction(action.action) && action.targets.model !== undefined && project !== undefined) {
+    const candidates = vertexDraftCandidates(action, project, facts.location)
+    return ruleDraftsWith(gcpPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy, machine })
+  }
   const pattern = action.action === gcpOtherAction ? `${gcpOtherAction}:${action.operation ?? ""}` : action.action
   const bucket = facts.names.bucket
   const object = bucket !== undefined && action.targets.object !== undefined && facts.resource?.startsWith("gs://") === true
@@ -79,8 +116,14 @@ export const gcpStopAskingDrafts = (
   return ruleDraftsWith(gcpPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy, machine })
 }
 
-/** What a draft's rule lets every agent do, after "may": `do object.read on any object in bucket logs`. */
+/** What a draft's rule lets agents do, after "may". */
 export const gcpRuleReach = (rule: GcpRule): string => {
+  if (isVertexComposableAction(rule.action) && rule.resource === undefined && rule.when?.endpoint === undefined) {
+    const project = rule.project ?? "*"
+    const modelText = rule.when?.model !== undefined ? rule.when.model : "any model"
+    const locationText = rule.location !== undefined ? `in ${rule.location}` : "in any location"
+    return revealInvisible(`do ${rule.action} on ${modelText} ${locationText} of project ${project}`)
+  }
   const inProject = rule.project === undefined ? "" : ` in project ${rule.project}`
   const bucket = rule.when?.bucket
   const where =
@@ -92,8 +135,14 @@ export const gcpRuleReach = (rule: GcpRule): string => {
   return revealInvisible(`do ${rule.action} on ${where}`)
 }
 
-/** A rule's resource in two or three words, for its chip: `bucket logs`, `endpoints/e`. */
+/** A rule's scope in a short chip, naming widened axes honestly (no `"whole project"` mislabel on `vertex.invoke`). */
 export const gcpRuleChip = (rule: GcpRule): string => {
+  if (isVertexComposableAction(rule.action) && rule.resource === undefined && rule.when?.endpoint === undefined) {
+    const locationSuffix = rule.location !== undefined ? ` in ${rule.location}` : ", any location"
+    return rule.when?.model !== undefined
+      ? revealInvisible(`model ${rule.when.model}${locationSuffix}`)
+      : revealInvisible(`any model${locationSuffix}`)
+  }
   const bucket = rule.when?.bucket
   if (bucket !== undefined && rule.resource === `gs://${bucket}/*`) return revealInvisible(`bucket ${bucket}`)
   return revealInvisible(rule.resource?.split("/").slice(-2).join("/") ?? "")
