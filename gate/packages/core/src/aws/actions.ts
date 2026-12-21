@@ -81,7 +81,10 @@ const meta = (description: string, defaultMode: Mode, grantCap: GrantCap = "none
   locked: false,
   conditions: awsConditionKeys,
 })
-const allow = (description: string): AwsActionMeta => meta(description, "allow")
+const allow = (description: string, grantCap: GrantCap, capReason?: string): AwsActionMeta => ({
+  ...meta(description, "allow", grantCap),
+  ...(capReason === undefined ? {} : { capReason }),
+})
 const ask = (description: string, grantCap: GrantCap = "none", capReason?: string): AwsActionMeta => ({
   ...meta(description, "ask", grantCap),
   ...(capReason === undefined ? {} : { capReason }),
@@ -103,7 +106,11 @@ const resourcePolicyNarrower = "Name the exact accounts and actions, or share th
  * rule that allows the action allows that request too.
  */
 export const awsActions: Readonly<Record<AwsActionName, AwsActionMeta>> = {
-  read: allow("List, describe or get metadata: every List or Read operation no other row names"),
+  read: allow(
+    "List, describe or get metadata: every List or Read operation no other row names",
+    hour50,
+    "Metadata reads do not change state, so grants stay capped at 1 h and 50 uses.",
+  ),
   "object.read": ask(
     "Read an S3 object: GetObject, a copy source, an object a Bedrock call reads",
     hour20,
@@ -128,7 +135,11 @@ export const awsActions: Readonly<Record<AwsActionName, AwsActionMeta>> = {
     "Scope the rule to named parameters that hold no credential, and store a credential in the vault, so the agent uses it through scro.",
   ),
   "ssm.data_read": ask("Read SSM command output, a document, or the parameters a command or task runs with"),
-  "bedrock.invoke": allow("Run inference on a Bedrock model"),
+  "bedrock.invoke": allow(
+    "Run inference on a Bedrock model",
+    hour50,
+    "Synchronous Bedrock inference runs per request without modifying resources, so grants stay capped at 1 h and 50 uses.",
+  ),
   "bedrock.async_invoke": ask(
     "Start an asynchronous Bedrock invocation that writes to an S3 URI",
     hour20,

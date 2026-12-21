@@ -56,7 +56,10 @@ const meta = (description: string, defaultMode: Mode, grantCap: GrantCap = "none
   locked: false,
   conditions: gcpConditionKeys,
 })
-const allow = (description: string): GcpActionMeta => meta(description, "allow")
+const allow = (description: string, grantCap: GrantCap, capReason?: string): GcpActionMeta => ({
+  ...meta(description, "allow", grantCap),
+  ...(capReason === undefined ? {} : { capReason }),
+})
 const ask = (description: string, grantCap: GrantCap = "none", capReason?: string): GcpActionMeta => ({
   ...meta(description, "ask", grantCap),
   ...(capReason === undefined ? {} : { capReason }),
@@ -68,8 +71,16 @@ const loophole = (m: GcpActionMeta, risk: string, narrower: string): GcpActionMe
 const publicRisk = "A binding or ACL that names allUsers or allAuthenticatedUsers gives anyone access, and their reads never pass scro."
 
 export const gcpActions: Readonly<Record<GcpActionName, GcpActionMeta>> = {
-  read: allow("List or get metadata: every read method no other row names"),
-  "vertex.invoke": allow("Run inference on a Vertex AI model or endpoint"),
+  read: allow(
+    "List or get metadata: every read method no other row names",
+    hour20,
+    "Metadata reads do not change state, so grants stay capped at 1 h and 20 uses.",
+  ),
+  "vertex.invoke": allow(
+    "Run inference on a Vertex AI model or endpoint",
+    hour20,
+    "Vertex AI inference runs per request without modifying resources, so grants stay capped at 1 h and 20 uses.",
+  ),
   "vertex.data_read": ask(
     "Read the data a Vertex AI store holds: a RAG corpus or Vertex AI Search data store a model call retrieves from, memories, examples, feature values or index datapoints",
     hour20,

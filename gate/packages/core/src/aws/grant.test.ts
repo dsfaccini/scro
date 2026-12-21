@@ -54,6 +54,8 @@ const covers = (grant: AwsGrant, action: AwsCallAction, agentId = "laptop") => a
 
 describe("the grant caps and widths of section 6", () => {
   const table: ReadonlyArray<readonly [AwsActionName, number]> = [
+    ["read", 50],
+    ["bedrock.invoke", 50],
     ["object.put", 50],
     ["object.read", 20],
     ["bedrock.async_invoke", 20],
@@ -62,15 +64,17 @@ describe("the grant caps and widths of section 6", () => {
     ["parameter.read", 20],
   ]
 
-  it("caps the six grantable actions at 60 minutes and gives every other action none", () => {
+  it("caps the eight grantable actions at 60 minutes and gives every other action none", () => {
     for (const name of awsActionNames) {
       const row = table.find(([a]) => a === name)
       assert.deepStrictEqual(awsGrantCapFor(policy, name), row === undefined ? "none" : { minutes: 60, uses: row[1] }, name)
     }
-    for (const [name] of table) assert.strictEqual(awsActions[name].defaultMode, "ask")
+    for (const [name] of table) assert.notStrictEqual(awsActions[name].defaultMode, "deny")
   })
 
-  it("offers exact and keyPrefix for a put, a read and an async invoke, and exact only for a delete or a secret", () => {
+  it("offers exact for bedrock.invoke and read when tightened to ask, and keyPrefix for put/read/async_invoke only", () => {
+    assert.deepStrictEqual(offeredAwsGrantWidths(policy, first(captured("bedrock-runtime Converse"))), ["exact"])
+    assert.deepStrictEqual(offeredAwsGrantWidths(policy, first(captured("s3 ListBuckets"))), ["exact"])
     assert.deepStrictEqual(offeredAwsGrantWidths(policy, put("reports/2026/a.csv")), ["exact", "keyPrefix"])
     assert.deepStrictEqual(offeredAwsGrantWidths(policy, first(owned(atKey(captured("s3 GetObject"), "dir/x")))), ["exact", "keyPrefix"])
     assert.deepStrictEqual(offeredAwsGrantWidths(policy, first(captured("bedrock-runtime StartAsyncInvoke"))), ["exact", "keyPrefix"])

@@ -323,8 +323,8 @@ one. Caps marked 60m/20 allow a grant of 60 minutes or 20 uses.
 
 | Action | Default | Methods |
 |---|---|---|
-| `read` | allow | the verb rule's reads (`get`, `list`, `getIamPolicy`, `testIamPermissions`, `search`, …), Storage `objects.get` without `alt=media` |
-| `vertex.invoke` | allow | 86 methods: `generateContent`, `streamGenerateContent`, `countTokens`, `computeTokens`, `embedContent`, the predict family with `rawPredict` and `streamRawPredict`, `explain`, `predictLongRunning`, `chat.completions`, `openapi.*` |
+| `read` | allow, 60m/20 | the verb rule's reads (`get`, `list`, `getIamPolicy`, `testIamPermissions`, `search`, …), Storage `objects.get` without `alt=media` |
+| `vertex.invoke` | allow, 60m/20 | 86 methods: `generateContent`, `streamGenerateContent`, `countTokens`, `computeTokens`, `embedContent`, the predict family with `rawPredict` and `streamRawPredict`, `explain`, `predictLongRunning`, `chat.completions`, `openapi.*` |
 | `vertex.data_read` | ask, 60m/20 | 33 methods that read what a Vertex store holds: `retrieveContexts`, `asyncRetrieveContexts`, `askContexts`, `augmentPrompt`; memories `retrieve`, `retrieveProfiles`; example store `searchExamples`, `fetchExamples`; feature view `fetchFeatureValues`, `streamingFetchFeatureValues`, `searchNearestEntities`; featurestore `readFeatureValues`, `streamingReadFeatureValues`; index endpoint `findNeighbors`, `readIndexDatapoints`; and beside rule 6 |
 | `vertex.cache_write` | ask, 60m/20 | `cachedContents` create, patch, delete |
 | `vertex.job_create` | ask, loophole warning | job creates, `schedules.create`, `evaluateDataset`, `rebaseTunedModel` |

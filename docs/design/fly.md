@@ -341,7 +341,10 @@ A rule is `{action, org, app, resource, mode}`:
   five minutes by credential and credential stamp: an app name names one app
   for life (inference; Fly app names are global), but `fly apps move` moves
   it to another org. A failed lookup leaves the org unknown, and an ask that
-  needed it is denied as unreviewable.
+  needed it is denied as unreviewable. For `allow`-default rows, `carries`
+  in `gate/packages/core/src/fly/classified.ts` skips that lookup, so an
+  app-scoped call without an `org` in the request keeps `org` unknown even
+  when a rule tightens the action to `ask`.
 - `app`: a name glob, `prefix*` or exact.
 - `resource`: `machine/{id}`, `volume/{id}`, `secret/{name}`,
   `cluster/{id}`, `certificate/{hostname}`, or `""`.
@@ -364,13 +367,13 @@ minutes and uses, as CF§8.5; Q3 of `gate-parity.md` may raise them.
 
 | Action | Default | Grant cap | Operations |
 |---|---|---|---|
-| `read` | allow | — | Machines API `GET`s no row names; GraphQL queries off the sweep; REST reads (`releases`, `organizations`, `builds`, `fly.io` billing reads) |
-| `logs.read` | allow | — | `GET /api/v1/apps/{app}/logs`: the app's output, as GitHub Actions logs are `read` |
+| `read` | allow | 1 h, 100 | Machines API `GET`s no row names; GraphQL queries off the sweep; REST reads (`releases`, `organizations`, `builds`, `fly.io` billing reads). App-scoped calls without `org` skip lookup (`carries`), so only org-scoped or app-less reads can be granted today |
+| `logs.read` | allow | 1 h, 100 | `GET /api/v1/apps/{app}/logs`: the app's output, as GitHub Actions logs are `read`. Its route names `app` without `org`, so `carries` leaves `org` unknown and no grant is offered today |
 | `secret.read` | ask, H | 15 min, 5 | `secrets` and `secrets/{name}` with `show_secrets`; GraphQL selections on the sweep; `secretkeys/*/decrypt` |
 | `app.write` | ask | 1 h, 20 | App create (`Apps_create`, `createApp`), `scaleApp`, `setVmSize`, `setVmCount`, `updateAutoscaleConfig`, pause, resume, restart, lock, unlock |
 | `machine.write` | ask, H | 15 min, 50 | Machine create, update, destroy, start, stop, restart, suspend, signal, cordon, uncordon, memory, metadata writes; releases (`createRelease`, `updateRelease`, `/api/v1/releases`, a release update with any member but `status` and `metadata`); `deployImage`, `launchMachine`, `killMachine`; builds records (`/api/v1/builds`, `builds/finish`); registry manifest `PUT` and `DELETE` (§7): the code and config a Machine runs, which reads every secret of the app |
-| `machine.lease` | allow | — | Lease create and release, `wait`: they only order changes. A release's status update, `PATCH /api/v1/releases/{id}` with only `status` and `metadata`: it records a deploy's progress and names no app (C438) |
-| `image.upload` | allow | — | Registry blob uploads and mounts (§7): content-addressed, serving nothing until a manifest names it |
+| `machine.lease` | allow | 1 h, 100 | Lease create and release, `wait`: they only order changes. A release's status update, `PATCH /api/v1/releases/{id}` with only `status` and `metadata`: it records a deploy's progress and names no app (C438). Calls naming `app` without `org` hit `carries`, so only `scro:release-update` can be granted today |
+| `image.upload` | allow | 1 h, 100 | Registry blob uploads and mounts (§7): content-addressed, serving nothing until a manifest names it. Its routes name `app` without `org`, so `carries` leaves `org` unknown and no grant is offered today |
 | `machine.exec` | ask, H | 15 min, 5 | `…/machines/{id}/exec`: any command, with the app's secrets in its environment |
 | `secret.write` | ask | 1 h, 20 | Secrets set and delete (Machines API, `setSecrets`, `unsetSecrets`); secret keys set, generate, delete |
 | `secretkey.use` | ask | 1 h, 100 | `secretkeys/*/encrypt`, `sign`, `verify` |

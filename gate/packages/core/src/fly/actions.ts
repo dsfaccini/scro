@@ -53,7 +53,10 @@ const meta = (description: string, defaultMode: Mode, grantCap: GrantCap = "none
   locked: false,
   conditions: [],
 })
-const allow = (description: string): FlyActionMeta => meta(description, "allow")
+const allow = (description: string, grantCap: GrantCap, capReason?: string): FlyActionMeta => ({
+  ...meta(description, "allow", grantCap),
+  ...(capReason === undefined ? {} : { capReason }),
+})
 const ask = (description: string, grantCap: GrantCap = "none"): FlyActionMeta => meta(description, "ask", grantCap)
 const deny = (description: string): FlyActionMeta => meta(description, "deny")
 const locked = (description: string): FlyActionMeta => ({ ...meta(description, "deny"), locked: true })
@@ -68,8 +71,16 @@ const appNarrower = "Scope the rule to one app by name, or to a name prefix such
 
 /** The action table (§6.4). */
 export const flyActions: Readonly<Record<FlyActionName, FlyActionMeta>> = {
-  read: allow("List or get configuration: every read no other row names"),
-  "logs.read": allow("Read an app's logs"),
+  read: allow(
+    "List or get configuration: every read no other row names",
+    hour100,
+    "Configuration reads do not change state, so grants stay capped at 1 h and 100 uses.",
+  ),
+  "logs.read": allow(
+    "Read an app's logs",
+    hour100,
+    "App logs are read-only, though output may contain sensitive runtime values, so grants stay capped at 1 h and 100 uses.",
+  ),
   "secret.read": withCapReason(loophole(
     ask("Read a secret's value: app secrets with show_secrets, an add-on's password, a decrypted value", quarter5),
     "The secret in the answer works without scro.",
@@ -81,9 +92,17 @@ export const flyActions: Readonly<Record<FlyActionName, FlyActionMeta>> = {
     codeRisk,
     appNarrower,
   ), "Machine code runs with every app secret outside scro, so grants stay capped at 15 min and 50 uses."),
-  "machine.lease": allow("Take or release a Machine's lease, wait for its state, or record a release's status"),
+  "machine.lease": allow(
+    "Take or release a Machine's lease, wait for its state, or record a release's status",
+    hour100,
+    "Leases, waits, and release status updates only coordinate deploys without changing code, so grants stay capped at 1 h and 100 uses.",
+  ),
   "machine.exec": withCapReason(loophole(ask("Run a command on a Machine", quarter5), codeRisk, appNarrower), "Commands on a Machine can read every app secret outside scro, so grants stay capped at 15 min and 5 uses."),
-  "image.upload": allow("Upload an image layer to an app's repository, which serves nothing until a manifest names it"),
+  "image.upload": allow(
+    "Upload an image layer to an app's repository, which serves nothing until a manifest names it",
+    hour100,
+    "Image layer uploads are content-addressed and serve nothing until a manifest names them, so grants stay capped at 1 h and 100 uses.",
+  ),
   "secret.write": withCapReason(ask("Set or remove an app's secrets or secret keys", hour20), "Secret changes affect live runtime credentials, so grants stay capped at 1 h and 20 uses."),
   "secretkey.use": withCapReason(ask("Encrypt, sign or verify with an app's secret key", hour100), "Secret key operations use stored keys repeatedly without exposing them, capped at 1 h and 100 uses."),
   "volume.write": withCapReason(ask("Create, change, extend, fork or snapshot a volume", hour20), "Volume changes affect persistent storage and spend, so grants stay capped at 1 h and 20 uses."),

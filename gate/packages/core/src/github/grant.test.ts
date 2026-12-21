@@ -112,11 +112,13 @@ describe("grantScopeFor", () => {
       { action: "release.publish", targets: { repo: "acme/web", tag: "v1" }, unresolved: [] },
       { action: "write.other", operation: "x", targets: { repo: "acme/web" }, unresolved: [] },
       { action: "credential.write", targets: {}, unresolved: [] },
-      { action: "pr.create", targets: { repo: "acme/web", base: "main" }, unresolved: [] },
+      { action: "account.activity", targets: {}, unresolved: [] },
     ] satisfies ReadonlyArray<ClassifiedAction>) {
       const r = grantScopeFor(policy, { agentId: "laptop", action, limit: hour, width: "exact" })
       assert.strictEqual(reasonOf(r), "not-grantable", action.action)
     }
+    const prCreate: ClassifiedAction = { action: "pr.create", targets: { repo: "acme/web", base: "main" }, unresolved: [] }
+    assert.strictEqual(reasonOf(grantScopeFor(policy, { agentId: "laptop", action: prCreate, limit: hour, width: "exact" })), "ok")
   })
 
   it("enforces the per-action cap and the policy's tighter override", () => {

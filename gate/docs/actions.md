@@ -12,41 +12,41 @@ resolver lookup through the proxy process's read-through fetch.
 
 | Action | What | Default mode | Grants | Conditions |
 |---|---|---|---|---|
-| `read` | Any GET/HEAD outside the locked category, any GraphQL query | allow | — | repo |
-| `pr.create` | Open a pull request | allow | — | repo, base |
-| `pr.edit` | Title, body, draft state, reviewers requested | allow | — | repo, base |
+| `read` | Any GET/HEAD outside the locked category, any GraphQL query | allow | 24 h, 100 uses | repo |
+| `pr.create` | Open a pull request | allow | 24 h, 100 uses | repo, base |
+| `pr.edit` | Title, body, draft state, reviewers requested | allow | 24 h, 100 uses | repo, base |
 | `pr.retarget` | Change a PR's base branch (D19) | allow; `ask` when the new base is the default branch or `release/*` | 24 h, 100 uses | repo, base |
-| `pr.close` / `pr.reopen` | Close or reopen a PR | allow | — | repo |
-| `pr.update_branch` | Merge the base into the PR head | allow | — | repo |
+| `pr.close` / `pr.reopen` | Close or reopen a PR | allow | 24 h, 100 uses | repo |
+| `pr.update_branch` | Merge the base into the PR head | allow | 24 h, 100 uses | repo |
 | `pr.merge` | Merge a PR (REST or GraphQL, any merge method); a chatops merge command freezes the PR's head branch until the PR closes (spar-08 §2) | ask | 24 h, 100 uses | repo, base, sensitive, fork |
 | `pr.auto_merge` | Enable auto-merge or add to merge queue; freezes the PR's head branch until the PR closes, or auto-merge is off and the PR is out of GitHub's merge queue (D176, C225), or, for a bot's queue, until the PR closes | ask | 24 h, 100 uses | repo, base, sensitive, fork |
-| `review.comment` | Submit a COMMENT review, review comments, replies | allow | — | repo |
-| `review.request_changes` | Submit a REQUEST_CHANGES review | allow | — | repo |
+| `review.comment` | Submit a COMMENT review, review comments, replies | allow | 24 h, 100 uses | repo |
+| `review.request_changes` | Submit a REQUEST_CHANGES review | allow | 24 h, 100 uses | repo |
 | `review.approve` | Submit an APPROVE review; a chatops approve command (`@coderabbitai approve`) freezes the PR's head branch until the PR closes (spar-10 §1c) | ask | 1 h, 20 uses | repo, base |
 | `review.dismiss` | Dismiss a review; the gate looks up the review's author (C231) | ask | 24 h, 100 uses | repo, author |
-| `review.resolve_thread` | Resolve or unresolve a review thread | allow | — | repo |
-| `comment.create` / `comment.edit` | Issue, PR, commit and discussion comments | allow | — | repo |
+| `review.resolve_thread` | Resolve or unresolve a review thread | allow | 24 h, 100 uses | repo |
+| `comment.create` / `comment.edit` | Issue, PR, commit and discussion comments | allow | 24 h, 100 uses | repo |
 | `comment.delete` | Delete a comment | ask | 24 h, 100 uses | repo |
-| `reaction` | Add or remove a reaction | allow | — | repo |
-| `issue.create` / `issue.edit` / `issue.close` | Issues, including reopen | allow | — | repo |
+| `reaction` | Add or remove a reaction | allow | 24 h, 100 uses | repo |
+| `issue.create` / `issue.edit` / `issue.close` | Issues, including reopen | allow | 24 h, 100 uses | repo |
 | `issue.delete` | Delete an issue | ask | none | repo |
 | `label.add` / `label.remove` | Add or remove a label on an issue or PR | allow; `ask` for gate labels | 24 h, 100 uses | repo, label |
 | `label.manage` | Create, rename or delete a repo label | ask | 24 h, 100 uses | repo, label |
 | `git.push` | Create or update a branch: git push, `createRef`, `updateRef`, `createCommitOnBranch` | allow; `ask` on the default branch and `release/*` | 24 h, 250 uses | repo, branch, forced, sensitive |
-| `git.create_object` | Create a blob, tree, commit or tag object in the git database (REST `git/blobs`, `git/trees`, `git/commits`, `git/tags`), or upload Git LFS objects; moves no ref | allow | — | repo |
+| `git.create_object` | Create a blob, tree, commit or tag object in the git database (REST `git/blobs`, `git/trees`, `git/commits`, `git/tags`), or upload Git LFS objects; moves no ref | allow | 24 h, 100 uses | repo |
 | `branch.delete` | Delete a branch | allow; `ask` on the default branch and `release/*` | 24 h, 100 uses | repo, branch |
 | `tag.push` | Create or move a tag | ask | 1 h, 20 uses; a push's grant pins the commit, so none is offered for a push | repo, tag, forced |
 | `tag.delete` | Delete a tag | ask | 1 h, 20 uses | repo, tag |
-| `release.draft` | Create or edit a draft release, upload assets to a draft | allow | — | repo |
+| `release.draft` | Create or edit a draft release, upload assets to a draft | allow | 24 h, 100 uses | repo |
 | `release.publish` | Publish a release, edit or upload assets to a published release | ask | none | repo, tag |
 | `release.delete` | Delete a release or a release asset | ask | none | repo |
-| `advisory.write` | Create or edit a repository security advisory, comment on it, or open its temporary private fork; an update that publishes or names collaborators is also the action below that does that (C223) | allow | — | repo |
+| `advisory.write` | Create or edit a repository security advisory, comment on it, or open its temporary private fork; an update that publishes or names collaborators is also the action below that does that (C223) | allow | 24 h, 100 uses | repo |
 | `advisory.publish` | Publish an advisory (`state: published`) or request a CVE for it; neither can be undone | ask | 1 h, 20 uses | repo |
 | `advisory.collaborators` | Set the users or teams who collaborate on an advisory (`collaborating_users`, `collaborating_teams`); they get its private fork | ask | none | repo |
 | `advisory.report` | Report a vulnerability privately to a repo's maintainers | ask | none | repo |
 | `workflow.dispatch` | Trigger a workflow run; the approval page shows the workflow file, every input and the commit the ref points to, and compares a ref other than the default branch with it | ask on the default branch; `deny` on any other ref unless a rule names it (D178) | 1 h, 20 uses; a grant pins the commit, so none is offered | repo, workflow, ref |
 | `workflow.rerun` | Rerun a workflow run or its jobs; the gate looks up the run's event, workflow and branch or tag (D123, C230) | ask; `allow` when the run's event is `pull_request` | 1 h, 20 uses | repo, workflow, event, tagRun |
-| `workflow.cancel` | Cancel a run | allow | — | repo, workflow |
+| `workflow.cancel` | Cancel a run | allow | 24 h, 100 uses | repo, workflow |
 | `workflow.approve` | Approve a fork PR's workflow run | ask | none | repo, workflow |
 | `workflow.manage` | Enable or disable a workflow | ask | none | repo, workflow |
 | `status.set` | Create a commit status or check run | ask | 1 h, 50 uses; a grant pins the commit, so none is offered | repo, context |

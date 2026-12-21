@@ -746,10 +746,10 @@ the floor denies says so.
 
 | Action | Default | Grant cap | Operations | Targets |
 |---|---|---|---|---|
-| `read` | allow | — | Every `GET` no row below names; the reviewed `POST` reads (§8.2) | account, zone, resource |
-| `ai.invoke` | allow | — | `ai/run`, `ai/run/{model_name+}`, the OpenAI-compatible hand rows; Browser Rendering's `browser-rendering/*` `POST`s | model |
-| `assets.upload` | allow | — | `assets-upload-session` for Workers and Workers for Platforms, Pages `upload-token`: each answers an upload token that writes content-addressed assets and nothing live (the pass routes carry the uploads) | worker, project |
-| `cache.purge` | allow | — | `purge_cache` naming only `files` or `tags` | zone |
+| `read` | allow | 1 h, 100 | Every `GET` no row below names; the reviewed `POST` reads (§8.2) | account, zone, resource |
+| `ai.invoke` | allow | 1 h, 100 | `ai/run`, `ai/run/{model_name+}`, the OpenAI-compatible hand rows; Browser Rendering's `browser-rendering/*` `POST`s | model |
+| `assets.upload` | allow | none | `assets-upload-session` for Workers and Workers for Platforms, Pages `upload-token`: each answers an upload token that writes content-addressed assets and nothing live (the pass routes carry the uploads) | worker, project |
+| `cache.purge` | allow | 1 h, 100 | `purge_cache` naming only `files` or `tags` | zone |
 | `cache.purge_broad` | ask | 1 h, 20 | `purge_cache` with `purge_everything`, `hosts` or `prefixes`: every visitor's next request for them reaches the origin (R§11 e) | zone |
 | `analytics.query` | ask | 8 h, 200 | `POST /graphql` with `query` operations; `analytics_engine/sql`, `analytics/sql`. Loophole warning: answers can hold visitor addresses, paths and user agents (`firewallEventsAdaptive`, verified, R§6) | account, zone |
 | `secret.read` | ask, H | 15 min, 5 | The reads whose answer holds a secret (§8.6): Access apps and identity providers, Turnstile widgets, secondary DNS TSIGs, Stream live inputs and their outputs (`streamKey`), RealtimeKit meetings, recordings and livestreams (`stream_key`), MoQ relay tokens, origin TLS client certificates, Logpush job reads, Workers observability destinations (`headers`) | resource |

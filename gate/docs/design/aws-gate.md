@@ -1011,6 +1011,7 @@ on, so approving lets one retry through (glossary: hold). The retry matches it b
   | Action | Widths | Cap |
   |---|---|---|
   | `object.put` | `exact`, `keyPrefix` | 60 minutes, 50 uses |
+  | `read`, `bedrock.invoke` | `exact` (when tightened to `ask`) | 60 minutes, 50 uses |
   | `object.read` | `exact`, `keyPrefix` | 60 minutes, 20 uses |
   | `bedrock.async_invoke` | `exact`, `keyPrefix` on its output URI, same model | 60 minutes, 20 uses |
   | `object.delete`, `secret.read`, `parameter.read` | `exact` | 60 minutes, 20 uses |

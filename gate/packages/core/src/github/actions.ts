@@ -151,12 +151,18 @@ const day250: GrantLimit = { minutes: 24 * 60, uses: 250 }
 
 const withCapReason = (meta: ActionMeta, capReason: string): ActionMeta => ({ ...meta, capReason })
 
-const allow = (description: string, conditions: ReadonlyArray<ConditionKey>): ActionMeta => ({
+const allow = (
+  description: string,
+  conditions: ReadonlyArray<ConditionKey>,
+  grantCap: GrantCap,
+  capReason?: string,
+): ActionMeta => ({
   description,
   defaultMode: "allow",
-  grantCap: "none",
+  grantCap,
   locked: false,
   conditions,
+  ...(capReason === undefined ? {} : { capReason }),
 })
 
 const ask = (
@@ -184,16 +190,48 @@ const locked = (description: string, conditions: ReadonlyArray<ConditionKey>): A
 })
 
 export const actions: { readonly [A in ActionName]: ActionMeta } = {
-  read: allow("Any GET or HEAD outside the locked category, any GraphQL query", ["repo"]),
-  "pr.create": allow("Open a pull request", ["repo", "base"]),
-  "pr.edit": allow("Edit title, body, draft state or requested reviewers", ["repo", "base"]),
-  "pr.retarget": withCapReason(
-    { ...allow("Change a PR's base branch", ["repo", "base"]), grantCap: day100 },
+  read: allow(
+    "Any GET or HEAD outside the locked category, any GraphQL query",
+    ["repo"],
+    day100,
+    "Repository reads do not change state, so grants allow up to 24 h and 100 uses.",
+  ),
+  "pr.create": allow(
+    "Open a pull request",
+    ["repo", "base"],
+    day100,
+    "Opening pull requests is routine workday workflow, capped at 24 h and 100 uses.",
+  ),
+  "pr.edit": allow(
+    "Edit title, body, draft state or requested reviewers",
+    ["repo", "base"],
+    day100,
+    "Editing pull request metadata is routine workday workflow, capped at 24 h and 100 uses.",
+  ),
+  "pr.retarget": allow(
+    "Change a PR's base branch",
+    ["repo", "base"],
+    day100,
     "Routine PR retargets stay usable across a workday, capped at 24 h and 100 uses.",
   ),
-  "pr.close": allow("Close a PR", ["repo"]),
-  "pr.reopen": allow("Reopen a PR", ["repo"]),
-  "pr.update_branch": allow("Merge the base into the PR head", ["repo"]),
+  "pr.close": allow(
+    "Close a PR",
+    ["repo"],
+    day100,
+    "Closing a pull request is reversible, so grants allow up to 24 h and 100 uses.",
+  ),
+  "pr.reopen": allow(
+    "Reopen a PR",
+    ["repo"],
+    day100,
+    "Reopening a pull request is reversible, so grants allow up to 24 h and 100 uses.",
+  ),
+  "pr.update_branch": allow(
+    "Merge the base into the PR head",
+    ["repo"],
+    day100,
+    "Updating a pull request branch is routine workday workflow, capped at 24 h and 100 uses.",
+  ),
   "pr.merge": withCapReason(
     ask("Merge a PR, pinned to its head SHA", day100, ["repo", "base", "sensitive", "fork"]),
     "Merges into a single base branch exclude forks and sensitive paths, so a workday grant allows up to 24 h and 100 uses.",
@@ -202,8 +240,18 @@ export const actions: { readonly [A in ActionName]: ActionMeta } = {
     ask("Enable auto-merge or add to the merge queue", day100, ["repo", "base", "sensitive", "fork"]),
     "Auto-merges exclude forks and sensitive paths, so a workday grant allows up to 24 h and 100 uses.",
   ),
-  "review.comment": allow("Submit a COMMENT review, review comments, replies", ["repo"]),
-  "review.request_changes": allow("Submit a REQUEST_CHANGES review", ["repo"]),
+  "review.comment": allow(
+    "Submit a COMMENT review, review comments, replies",
+    ["repo"],
+    day100,
+    "Non-approving review comments are routine workday workflow, capped at 24 h and 100 uses.",
+  ),
+  "review.request_changes": allow(
+    "Submit a REQUEST_CHANGES review",
+    ["repo"],
+    day100,
+    "Requesting changes does not approve a merge, so grants allow up to 24 h and 100 uses.",
+  ),
   "review.approve": withCapReason(
     ask("Submit an APPROVE review", hour20, ["repo", "base"]),
     "Approving reviews satisfy branch protection like the owner's own approval, so grants stay capped at 1 h and 20 uses.",
@@ -212,44 +260,89 @@ export const actions: { readonly [A in ActionName]: ActionMeta } = {
     ask("Dismiss a review", day100, ["repo", "author"]),
     "Dismissing reviews does not merge code on its own, so grants allow up to 24 h and 100 uses.",
   ),
-  "review.resolve_thread": allow("Resolve or unresolve a review thread", ["repo"]),
-  "comment.create": allow("Create an issue, PR, commit or discussion comment", ["repo"]),
-  "comment.edit": allow("Edit a comment", ["repo"]),
+  "review.resolve_thread": allow(
+    "Resolve or unresolve a review thread",
+    ["repo"],
+    day100,
+    "Resolving review threads is reversible, so grants allow up to 24 h and 100 uses.",
+  ),
+  "comment.create": allow(
+    "Create an issue, PR, commit or discussion comment",
+    ["repo"],
+    day100,
+    "Routine comments stay usable across a workday, capped at 24 h and 100 uses (chatops commands still ask separately).",
+  ),
+  "comment.edit": allow(
+    "Edit a comment",
+    ["repo"],
+    day100,
+    "Routine comment edits stay usable across a workday, capped at 24 h and 100 uses (chatops commands still ask separately).",
+  ),
   "comment.delete": withCapReason(
     ask("Delete a comment", day100, ["repo"]),
     "Deleting comments is routine cleanup, capped at 24 h and 100 uses.",
   ),
-  reaction: allow("Add or remove a reaction", ["repo"]),
-  "issue.create": allow("Open an issue", ["repo"]),
-  "issue.edit": allow("Edit an issue", ["repo"]),
-  "issue.close": allow("Close or reopen an issue", ["repo"]),
+  reaction: allow(
+    "Add or remove a reaction",
+    ["repo"],
+    day100,
+    "Reactions are low-impact and reversible, so grants allow up to 24 h and 100 uses.",
+  ),
+  "issue.create": allow(
+    "Open an issue",
+    ["repo"],
+    day100,
+    "Opening issues is routine workday workflow, capped at 24 h and 100 uses.",
+  ),
+  "issue.edit": allow(
+    "Edit an issue",
+    ["repo"],
+    day100,
+    "Editing issues is routine workday workflow, capped at 24 h and 100 uses.",
+  ),
+  "issue.close": allow(
+    "Close or reopen an issue",
+    ["repo"],
+    day100,
+    "Closing or reopening issues is reversible, so grants allow up to 24 h and 100 uses.",
+  ),
   "issue.delete": ask("Delete an issue", "none", ["repo"]),
-  "label.add": withCapReason(
-    { ...allow("Add a label to an issue or PR", ["repo", "label"]), grantCap: day100 },
+  "label.add": allow(
+    "Add a label to an issue or PR",
+    ["repo", "label"],
+    day100,
     "Labeling is routine workflow state, capped at 24 h and 100 uses (gate labels stay scoped to one same-repo PR).",
   ),
-  "label.remove": withCapReason(
-    { ...allow("Remove a label from an issue or PR", ["repo", "label"]), grantCap: day100 },
+  "label.remove": allow(
+    "Remove a label from an issue or PR",
+    ["repo", "label"],
+    day100,
     "Removing labels is routine workflow state, capped at 24 h and 100 uses (gate labels stay scoped to one same-repo PR).",
   ),
   "label.manage": withCapReason(
     ask("Create, rename or delete a repo label", day100, ["repo", "label"]),
     "Managing repo labels is routine housekeeping, capped at 24 h and 100 uses.",
   ),
-  "git.push": withCapReason(
-    loophole(
-      { ...allow("Create or move a branch", ["repo", "branch", "forced", "sensitive"]), grantCap: day250 },
-      "A pushed branch can change a workflow that runs on push, and that run gets the repo's secrets and a workflow token, which work outside scro.",
-      "Allow pushes only to named repos and a branch prefix of the agent's own, such as agent/*, and run the workflow scan for the secrets such a push can reach.",
+  "git.push": loophole(
+    allow(
+      "Create or move a branch",
+      ["repo", "branch", "forced", "sensitive"],
+      day250,
+      "Frequent branch pushes exclude force pushes and sensitive paths by default, capped at 24 h and 250 uses.",
     ),
-    "Frequent branch pushes exclude force pushes and sensitive paths by default, capped at 24 h and 250 uses.",
+    "A pushed branch can change a workflow that runs on push, and that run gets the repo's secrets and a workflow token, which work outside scro.",
+    "Allow pushes only to named repos and a branch prefix of the agent's own, such as agent/*, and run the workflow scan for the secrets such a push can reach.",
   ),
   "git.create_object": allow(
     "Create a git blob, tree, commit or tag object, or upload Git LFS objects; moves no ref",
     ["repo"],
+    day100,
+    "Creating git objects moves no ref, so grants allow up to 24 h and 100 uses.",
   ),
-  "branch.delete": withCapReason(
-    { ...allow("Delete a branch", ["repo", "branch"]), grantCap: day100 },
+  "branch.delete": allow(
+    "Delete a branch",
+    ["repo", "branch"],
+    day100,
     "Deleting branches is routine post-merge cleanup, capped at 24 h and 100 uses.",
   ),
   "tag.push": withCapReason(
@@ -264,7 +357,12 @@ export const actions: { readonly [A in ActionName]: ActionMeta } = {
     ask("Delete a tag", hour20, ["repo", "tag"]),
     "Deleting tags can break releases or version references, so grants stay capped at 1 h and 20 uses.",
   ),
-  "release.draft": allow("Create or edit a draft release, upload assets to a draft", ["repo"]),
+  "release.draft": allow(
+    "Create or edit a draft release, upload assets to a draft",
+    ["repo"],
+    day100,
+    "Draft releases are not public until published, so grants allow up to 24 h and 100 uses.",
+  ),
   "release.publish": ask(
     "Publish a release, edit or upload assets to a published release",
     "none",
@@ -274,6 +372,8 @@ export const actions: { readonly [A in ActionName]: ActionMeta } = {
   "advisory.write": allow(
     "Create or edit a repository security advisory, comment on it, or open its temporary private fork",
     ["repo"],
+    day100,
+    "Draft advisory edits stay private until published or collaborators are added, so grants allow up to 24 h and 100 uses.",
   ),
   "advisory.publish": withCapReason(
     ask("Publish a repository security advisory or request a CVE for it", hour20, ["repo"]),
@@ -304,7 +404,12 @@ export const actions: { readonly [A in ActionName]: ActionMeta } = {
     },
     "Reruns receive repository secrets again and stay capped at 1 h and 20 uses; anyWorkflow ends when its pull request closes and allows up to 24 h and 20 uses.",
   ),
-  "workflow.cancel": allow("Cancel a workflow run", ["repo", "workflow"]),
+  "workflow.cancel": allow(
+    "Cancel a workflow run",
+    ["repo", "workflow"],
+    day100,
+    "Canceling a workflow run exposes no secrets, so grants allow up to 24 h and 100 uses.",
+  ),
   "workflow.approve": loophole(
     ask("Approve a fork PR's workflow run", "none", ["repo", "workflow"]),
     "The approved run executes code from someone else's fork with a workflow token and any secret the workflow hands it.",
@@ -352,7 +457,8 @@ export const actions: { readonly [A in ActionName]: ActionMeta } = {
     "repo",
   ]),
   "org.admin": deny("Org settings, members, teams", ["owner"]),
-  "account.activity": allow("Star, watch, mark notifications read", []),
+  // No repo target, so GitHub's grant scope cannot represent account.activity.
+  "account.activity": allow("Star, watch, mark notifications read", [], "none"),
   "account.write": deny("User profile, emails, follows", []),
   "credential.write": locked(
     "Create an SSH, GPG or deploy key, an app, or an app installation or runner token; reset or scope a token; unsuspend an app installation",
