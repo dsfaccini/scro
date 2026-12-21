@@ -106,7 +106,7 @@ const matchRule = (_policy: McpPolicy, rule: McpRule, action: McpCallAction): Ru
   if (rule.when?.schemaSha256 !== undefined) {
     if (action.schemaSha256 !== rule.when.schemaSha256) return noMatch
   }
-  if (action.bodyTruncated && rule.mode === "allow") return noMatch
+  if ((action.bodyTruncated || (action.trimmedFields?.length ?? 0) > 0) && rule.mode === "allow") return noMatch
   return match
 }
 
@@ -149,7 +149,7 @@ export const evaluateMcp = (
 ): McpDecision => {
   const base = evaluateWith(mcpPolicyRules, policy, request)
   const actions = base.actions.map((entry): McpActionDecision => {
-    if (entry.action.bodyTruncated && entry.mode === "allow") {
+    if ((entry.action.bodyTruncated || (entry.action.trimmedFields?.length ?? 0) > 0) && entry.mode === "allow") {
       return {
         ...entry,
         mode: "ask",

@@ -82,10 +82,11 @@ removing selected safeguards produces an invariant violation.
   changing request IDs (`id: 1` -> `id: 2`), `3A` `inputSchema` SHA-256 pinning
   on `Stop asking` rules, and stale restart reconciliation after a retry
   rebinds the approval. It proves `ExactToolAndArgsBind`,
-  `RpcIdIndependentBind`, `SchemaPinDowngradesOnDrift`, and
-  `StaleRestartPreservesReboundRetry`, with weakened-fault configs
-  (`ignoreArgs`, `includeRpcId`, `ignoreSchemaDrift`, `doubleConsume`) exiting
-  12 and witnesses confirming reachability.
+  `RpcIdIndependentBind`, `SchemaPinDowngradesOnDrift`,
+  `StaleRestartPreservesReboundRetry`, and `TrimmedBlobShaBind`, with
+  weakened-fault configs (`ignoreArgs`, `includeRpcId`, `ignoreSchemaDrift`,
+  `doubleConsume`, `ignoreTrimmedSha`) exiting 12 and witnesses confirming
+  reachability.
   Paired with the deterministic schedule replay tests in
   [gate.test.ts](../gate/apps/web/src/server/mcp/gate.test.ts).
 

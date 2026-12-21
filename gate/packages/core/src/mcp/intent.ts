@@ -3,13 +3,13 @@
  * for the MCP gate (`mcp`).
  */
 import { Effect, Schema } from "effect"
-import { type AuthorizeRequest, Sha256Hex } from "../authorize-request"
+import { type AuthorizeRequest, McpTrimmedFields, Sha256Hex } from "../authorize-request"
 import type { GatheredIntent } from "../gate-module"
 import { type IntentFact, intentActionSchema, intentSchemas, intentVersion, parseIntentWith } from "../intent-schema"
 import type { Mode } from "../mode"
 import { renderBounds } from "../render-model"
 import { mcpSchemaDriftFinding, mcpTruncatedWarning } from "./actions"
-import type { McpCallAction } from "./classify"
+import { formatTrimmedBytes, formatTrimmedPath, type McpCallAction } from "./classify"
 import { hasMcpSchemaDrift, McpActionNameSchema, McpCredential, type McpDecision, type McpPolicy } from "./policy"
 
 export const McpTargets = Schema.Struct({
@@ -20,6 +20,7 @@ export const McpTargets = Schema.Struct({
   prompt: Schema.optionalKey(Schema.String),
   schemaSha256: Schema.optionalKey(Sha256Hex),
   bodyTruncated: Schema.optionalKey(Schema.Boolean),
+  trimmedFields: Schema.optionalKey(McpTrimmedFields),
 })
 export type McpTargets = typeof McpTargets.Type
 
@@ -80,8 +81,13 @@ export const gatherMcpIntent = (
       facts.push(fact("finding:schema_drift", "Finding", mcpSchemaDriftFinding))
     }
 
-    if (first.bodyTruncated || call.body_truncated) {
+    const trimmedFields = first.trimmedFields ?? call.mcp_trimmed_fields ?? []
+    const isTrimmed = first.bodyTruncated || call.body_truncated || trimmedFields.length > 0
+    if (isTrimmed) {
       facts.push(fact("unshown:truncated", "Unshown", mcpTruncatedWarning))
+      trimmedFields.forEach((tf, i) => {
+        facts.push(fact(`unshown:trimmed:${i}`, "Unshown", `${formatTrimmedPath(tf.path)}: ${formatTrimmedBytes(tf.bytes)} unseen`))
+      })
     }
 
     for (const arg of first.scalarArgs) {
@@ -89,7 +95,7 @@ export const gatherMcpIntent = (
       facts.push(fact(`mcp:arg:${arg.name}`, arg.name, value, true))
     }
 
-    if (first.omittedArgs.length > 0 && !first.bodyTruncated && !call.body_truncated) {
+    if (first.omittedArgs.length > 0 && !isTrimmed) {
       facts.push(fact("unshown:fields", "Unshown", `Omitted or truncated fields: ${first.omittedArgs.join(", ")}`))
     }
 
@@ -122,6 +128,7 @@ const toIntentAction = (action: McpCallAction, mode: Mode): McpIntentAction => (
     ...(action.prompt === undefined ? {} : { prompt: action.prompt }),
     ...(action.schemaSha256 === undefined ? {} : { schemaSha256: action.schemaSha256 }),
     ...(action.bodyTruncated ? { bodyTruncated: true } : {}),
+    ...(action.trimmedFields === undefined || action.trimmedFields.length === 0 ? {} : { trimmedFields: action.trimmedFields }),
   },
 })
 
@@ -190,6 +197,7 @@ const toCallAction = (a: McpIntentAction): McpCallAction => ({
   ...(a.targets.prompt === undefined ? {} : { prompt: a.targets.prompt }),
   ...(a.targets.schemaSha256 === undefined ? {} : { schemaSha256: a.targets.schemaSha256 }),
   bodyTruncated: a.targets.bodyTruncated === true,
+  ...(a.targets.trimmedFields === undefined || a.targets.trimmedFields.length === 0 ? {} : { trimmedFields: a.targets.trimmedFields }),
   scalarArgs: [],
   omittedArgs: [],
 })
@@ -221,5 +229,16 @@ export const mcpRecheckDifference = (
   if (aPrompt !== b.prompt) return `the prompt changed from ${aPrompt ?? "none"} to ${b.prompt ?? "none"}`
   const aSchema = "mode" in a ? a.targets.schemaSha256 : a.schemaSha256
   if (aSchema !== undefined && aSchema !== b.schemaSha256) return mcpSchemaDriftFinding
+  const aTrimmed = ("mode" in a ? a.targets.trimmedFields : a.trimmedFields) ?? []
+  const bTrimmed = b.trimmedFields ?? []
+  if (
+    aTrimmed.length !== bTrimmed.length ||
+    aTrimmed.some((f, i) => {
+      const other = bTrimmed[i]
+      return other === undefined || f.path !== other.path || f.bytes !== other.bytes || f.sha256 !== other.sha256
+    })
+  ) {
+    return "a trimmed MCP field changed"
+  }
   return undefined
 }

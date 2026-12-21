@@ -336,13 +336,22 @@ Response, `200 OK` always, at most 1 MiB:
   error object (`{"jsonrpc":"2.0","id":null,"error":{"code":…,"message":"scro: …"}}`)
   on malformed or transport refusals. Every message follows the AWS rules
   above and starts `scro: `. Any other deny fails closed with 503.
-- For the gate `mcp`, `body_b64` carries up to `256 KiB`
-  (`McpBodyPreviewLimit` / `mcpBodyPreviewLimit`), declared headers are
-  `last-event-id`, `mcp-protocol-version` and `mcp-session-id`
-  (`proxy/docs/testdata/mcp_headers.json`), and `mcp_schema_sha256` is
-  optional: the passively observed canonical `inputSchema` SHA-256 from
-  `tools/list` on the same `(credential_id, stamp, toolName)`, excluded from
-  `request_hash`.
+- For the gate `mcp`, `body_b64` stays within the uniform `64 KiB`
+  `BodyPreviewLimit` / `bodyPreviewLimit`. On `POST` bodies larger than
+  `64 KiB` (up to `64 MiB`), the proxy validates the entire body strictly as a
+  single JSON-RPC 2.0 object (rejecting batch arrays, duplicate keys at any
+  depth, trailing bytes, depth `> 64`, or missing `jsonrpc`/`method` with
+  `403`) and structurally trims oversized string leaves outside `/jsonrpc`,
+  `/id`, `/method`, `/params/name`, and `/params/uri` to `""` largest-first
+  (`proxy/internal/mcp/preview.go`). It sets `body_truncated: true` and lists
+  each trimmed leaf in optional `mcp_trimmed_fields`
+  (`[{ path, bytes, sha256 }]`, sorted by RFC 6901 pointer, at most 256,
+  excluded from `request_hash` because `body_sha256` commits to the exact raw
+  bytes). Declared headers are `last-event-id`, `mcp-protocol-version` and
+  `mcp-session-id` (`proxy/docs/testdata/mcp_headers.json`), and
+  `mcp_schema_sha256` is optional: the passively observed canonical
+  `inputSchema` SHA-256 from `tools/list` on the same
+  `(credential_id, stamp, toolName)`, excluded from `request_hash`.
 - The gate may hold the call. The proxy process waits up to
   `SCRO_PROXY_GATE_TIMEOUT` (default 120 s, must exceed the gate's hold of
   90 s).

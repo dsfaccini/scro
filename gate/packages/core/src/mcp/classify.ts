@@ -6,7 +6,7 @@
  * bytes, and non-`application/json` `POST` bodies fail-closed.
  */
 import { Effect, Result, Schema } from "effect"
-import { type AuthorizeRequest, authorizeRequestBody } from "../authorize-request"
+import { type AuthorizeRequest, authorizeRequestBody, type McpTrimmedField } from "../authorize-request"
 import { utf8 } from "../digest"
 import type { RetryRequest } from "../gate-module"
 import { canonicalJson } from "../intent"
@@ -44,6 +44,7 @@ export interface McpCallAction {
   readonly rpcId?: McpRpcId
   readonly schemaSha256?: string
   readonly bodyTruncated: boolean
+  readonly trimmedFields?: ReadonlyArray<McpTrimmedField>
   readonly scalarArgs: ReadonlyArray<McpArgPreview>
   readonly omittedArgs: ReadonlyArray<string>
   readonly rawArgsPreview?: string
@@ -105,8 +106,63 @@ const maxScalarArgs = 6
 const maxScalarValueChars = 256
 const maxFoldedArgsBytes = 32 * 1024
 
+const escapeJsonPointer = (seg: string): string => seg.replaceAll("~", "~0").replaceAll("/", "~1")
+
+const resolveJsonPointer = (root: unknown, pointer: string): unknown => {
+  if (!pointer.startsWith("/")) return undefined
+  const parts = pointer.slice(1).split("/")
+  let cur: unknown = root
+  for (const rawSeg of parts) {
+    const seg = rawSeg.replaceAll("~1", "/").replaceAll("~0", "~")
+    if (Array.isArray(cur)) {
+      if (!/^(?:0|[1-9][0-9]*)$/.test(seg)) return undefined
+      const idx = Number(seg)
+      if (!Number.isSafeInteger(idx) || idx < 0 || idx >= cur.length) return undefined
+      cur = cur[idx]
+    } else if (isRecord(cur)) {
+      if (!Object.hasOwn(cur, seg)) return undefined
+      cur = cur[seg]
+    } else {
+      return undefined
+    }
+  }
+  return cur
+}
+
+const validateTrimmedFields = (
+  obj: Record<string, unknown>,
+  fields: ReadonlyArray<McpTrimmedField>,
+): Result.Result<void, McpUnclassified> => {
+  for (const field of fields) {
+    const resolved = resolveJsonPointer(obj, field.path)
+    if (typeof resolved !== "string") {
+      return Result.fail({
+        code: "bad_params",
+        message: `mcp_trimmed_fields path ${field.path} does not resolve to a string leaf`,
+      })
+    }
+  }
+  return Result.succeed(undefined)
+}
+
+export const formatTrimmedBytes = (bytes: number): string => {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`
+  return `${bytes} B`
+}
+
+export const formatTrimmedPath = (pointer: string): string => {
+  const prefix = "/params/arguments/"
+  const raw = pointer.startsWith(prefix) ? pointer.slice(prefix.length) : pointer
+  return raw
+    .split("/")
+    .map((seg) => seg.replaceAll("~1", "/").replaceAll("~0", "~"))
+    .join("/")
+}
+
 const summarizeArgs = (
   args: unknown,
+  trimmedPaths: ReadonlySet<string> = new Set(),
 ): {
   readonly scalarArgs: ReadonlyArray<McpArgPreview>
   readonly omittedArgs: ReadonlyArray<string>
@@ -116,6 +172,11 @@ const summarizeArgs = (
   const scalarArgs: Array<McpArgPreview> = []
   const omittedArgs: Array<string> = []
   for (const [key, value] of Object.entries(args)) {
+    const ptr = `/params/arguments/${escapeJsonPointer(key)}`
+    if (trimmedPaths.has(ptr)) {
+      omittedArgs.push(key)
+      continue
+    }
     const isScalar = typeof value === "string" || typeof value === "number" || typeof value === "boolean" || value === null
     if (isScalar && scalarArgs.length < maxScalarArgs) {
       const rendered = typeof value === "string" ? value : JSON.stringify(value)
@@ -164,51 +225,6 @@ const extractUntrustedAnnotations = (params: Record<string, unknown>): ReadonlyA
 const handshakeMethods = new Set(["initialize", "ping", "server/discover"])
 const listMethods = new Set(["tools/list", "resources/list", "resources/templates/list", "prompts/list"])
 
-/** Best-effort prefix extraction when a POST body exceeded 256 KiB (`body_truncated: true`). */
-const extractTruncatedTarget = (
-  text: string,
-): { readonly method: "tools/call" | "resources/read"; readonly name?: string; readonly uri?: string; readonly rpcId: McpRpcId } | undefined => {
-  const trimmed = text.trimStart()
-  if (!trimmed.startsWith("{")) return undefined
-  if (!/"jsonrpc"\s*:\s*"2\.0"/.test(trimmed)) return undefined
-  const methodMatches = [...trimmed.matchAll(/"method"\s*:\s*"([^"]+)"/g)]
-  if (methodMatches.length !== 1) return undefined
-  const method = methodMatches[0]?.[1]
-  if (method !== "tools/call" && method !== "resources/read") return undefined
-  const idMatch = /"id"\s*:\s*(null|"[^"]*"|-?\d+(?:\.\d+)?)/.exec(trimmed)
-  let rpcId: McpRpcId = null
-  if (idMatch?.[1] !== undefined) {
-    try {
-      const parsed: unknown = JSON.parse(idMatch[1])
-      if (parsed === null || typeof parsed === "string" || (typeof parsed === "number" && Number.isFinite(parsed))) {
-        rpcId = parsed
-      }
-    } catch {
-      rpcId = null
-    }
-  }
-  if (method === "tools/call") {
-    const nameMatch = /"name"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(trimmed)
-    if (nameMatch?.[1] === undefined) return undefined
-    try {
-      const name: unknown = JSON.parse(`"${nameMatch[1]}"`)
-      if (typeof name === "string" && name !== "") return { method, name, rpcId }
-    } catch {
-      return undefined
-    }
-  } else {
-    const uriMatch = /"uri"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(trimmed)
-    if (uriMatch?.[1] === undefined) return undefined
-    try {
-      const uri: unknown = JSON.parse(`"${uriMatch[1]}"`)
-      if (typeof uri === "string" && uri !== "") return { method, uri, rpcId }
-    } catch {
-      return undefined
-    }
-  }
-  return undefined
-}
-
 const stripTransientMeta = (params: Record<string, unknown>): Record<string, unknown> => {
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(params)) {
@@ -229,8 +245,7 @@ export const extractMcpRpcId = (body: Uint8Array): McpRpcId => {
       const parsed = parseRpcId(obj.success["id"])
       return Result.isSuccess(parsed) ? parsed.success : null
     }
-    const trunc = extractTruncatedTarget(text)
-    return trunc?.rpcId ?? null
+    return null
   } catch {
     return null
   }
@@ -239,9 +254,11 @@ export const extractMcpRpcId = (body: Uint8Array): McpRpcId => {
 /**
  * Canonicalizes a retryable MCP `POST` request by stripping top-level JSON-RPC
  * `id`, the `mcp-session-id` header, and transient `_meta` trace fields while
- * preserving `method`, `params.name` / `params.uri`, and canonical
- * `params.arguments`. Returns `body: undefined` when truncated or unparsable so
- * the full `body_sha256` stands (never a wider match).
+ * preserving `method`, `params.name` / `params.uri`, canonical
+ * `params.arguments`, and sorted `mcp_trimmed_fields`. Validates
+ * `mcp_trimmed_fields` against the decoded object before stripping `_meta`.
+ * Returns `body: undefined` when truncated without valid `mcp_trimmed_fields`
+ * or unparsable so the full `body_sha256` stands (never a wider match).
  */
 export const mcpRetryRequest = (call: AuthorizeRequest): RetryRequest | undefined => {
   const headers: Record<string, string> = {}
@@ -250,7 +267,9 @@ export const mcpRetryRequest = (call: AuthorizeRequest): RetryRequest | undefine
     headers[k] = v
   }
   if (call.method.toUpperCase() !== "POST") return { headers, body: undefined }
-  if (call.body_truncated) return { headers, body: undefined }
+  const trimmedFields = call.mcp_trimmed_fields ?? []
+  if (call.body_truncated && trimmedFields.length === 0) return { headers, body: undefined }
+  if (!call.body_truncated && trimmedFields.length > 0) return { headers, body: undefined }
   let text: string
   try {
     text = decoder.decode(authorizeRequestBody(call))
@@ -263,12 +282,16 @@ export const mcpRetryRequest = (call: AuthorizeRequest): RetryRequest | undefine
   if (data["jsonrpc"] !== "2.0" || typeof data["method"] !== "string" || data["method"] === "") {
     return { headers, body: undefined }
   }
+  if (trimmedFields.length > 0 && Result.isFailure(validateTrimmedFields(data, trimmedFields))) {
+    return { headers, body: undefined }
+  }
   const params = data["params"]
   const cleanedParams = isRecord(params) ? stripTransientMeta(params) : params
   const canonical = canonicalJson({
     jsonrpc: "2.0",
     method: data["method"],
     ...(cleanedParams === undefined ? {} : { params: cleanedParams }),
+    ...(trimmedFields.length === 0 ? {} : { mcp_trimmed_fields: trimmedFields }),
   })
   if (Result.isFailure(canonical)) return { headers, body: undefined }
   return { headers, body: utf8(canonical.success) }
@@ -322,61 +345,31 @@ export const classifyMcp = (
       return Result.fail<McpUnclassified>({ code: "bad_json", message: "MCP POST body is not valid UTF-8" })
     }
 
-    if (call.body_truncated) {
-      const trunc = extractTruncatedTarget(text)
-      if (trunc === undefined) {
-        return Result.fail<McpUnclassified>({
-          code: "bad_json",
-          message: "MCP POST body exceeds 256 KiB and could not be classified safely",
-        })
-      }
-      if (trunc.method === "tools/call" && trunc.name !== undefined) {
-        return Result.succeed({
-          url: call.url,
-          actions: [
-            {
-              action: "mcp.tool_call",
-              targets: { credential, tool: trunc.name },
-              unresolved: [],
-              credential,
-              serverOrigin,
-              method: trunc.method,
-              tool: trunc.name,
-              rpcId: trunc.rpcId,
-              ...(call.mcp_schema_sha256 === undefined ? {} : { schemaSha256: call.mcp_schema_sha256 }),
-              bodyTruncated: true,
-              scalarArgs: [],
-              omittedArgs: ["arguments"],
-            },
-          ],
-        })
-      }
-      if (trunc.method === "resources/read" && trunc.uri !== undefined) {
-        return Result.succeed({
-          url: call.url,
-          actions: [
-            {
-              action: "mcp.resource_read",
-              targets: { credential, uri: trunc.uri },
-              unresolved: [],
-              credential,
-              serverOrigin,
-              method: trunc.method,
-              uri: trunc.uri,
-              rpcId: trunc.rpcId,
-              bodyTruncated: true,
-              scalarArgs: [],
-              omittedArgs: ["uri"],
-            },
-          ],
-        })
-      }
-      return Result.fail<McpUnclassified>({ code: "bad_json", message: "Truncated MCP POST body could not be classified" })
+    const trimmedFields = call.mcp_trimmed_fields ?? []
+    if (call.body_truncated && trimmedFields.length === 0) {
+      return Result.fail<McpUnclassified>({
+        code: "bad_json",
+        message: "Truncated MCP POST body is missing mcp_trimmed_fields",
+      })
+    }
+    if (!call.body_truncated && trimmedFields.length > 0) {
+      return Result.fail<McpUnclassified>({
+        code: "bad_json",
+        message: "Unexpected mcp_trimmed_fields on non-truncated MCP POST body",
+      })
     }
 
     const decoded = decodeStrictJsonObject(text)
     if (Result.isFailure(decoded)) return Result.fail(decoded.failure)
     const obj = decoded.success
+    if (trimmedFields.length > 0) {
+      const checked = validateTrimmedFields(obj, trimmedFields)
+      if (Result.isFailure(checked)) return Result.fail(checked.failure)
+    }
+    const isTrimmed = call.body_truncated || trimmedFields.length > 0
+    const trimmedPathSet = new Set(trimmedFields.map((f) => f.path))
+    const trimmedPart = trimmedFields.length === 0 ? {} : { trimmedFields }
+
     if (obj["jsonrpc"] !== "2.0") {
       return Result.fail<McpUnclassified>({ code: "bad_json", message: "JSON-RPC version must be \"2.0\"" })
     }
@@ -402,7 +395,8 @@ export const classifyMcp = (
             serverOrigin,
             method,
             rpcId,
-            bodyTruncated: false,
+            bodyTruncated: isTrimmed,
+            ...trimmedPart,
             scalarArgs: [],
             omittedArgs: [],
           },
@@ -422,7 +416,8 @@ export const classifyMcp = (
             serverOrigin,
             method,
             rpcId,
-            bodyTruncated: false,
+            bodyTruncated: isTrimmed,
+            ...trimmedPart,
             scalarArgs: [],
             omittedArgs: [],
           },
@@ -435,7 +430,7 @@ export const classifyMcp = (
       if (typeof tool !== "string" || tool === "") {
         return Result.fail<McpUnclassified>({ code: "bad_params", message: "tools/call requires a non-empty string params.name" })
       }
-      const argsSummary = summarizeArgs(paramsObj["arguments"])
+      const argsSummary = summarizeArgs(paramsObj["arguments"], trimmedPathSet)
       const annotations = extractUntrustedAnnotations(paramsObj)
       return Result.succeed({
         url: call.url,
@@ -450,7 +445,8 @@ export const classifyMcp = (
             tool,
             rpcId,
             ...(call.mcp_schema_sha256 === undefined ? {} : { schemaSha256: call.mcp_schema_sha256 }),
-            bodyTruncated: false,
+            bodyTruncated: isTrimmed,
+            ...trimmedPart,
             ...argsSummary,
             ...(annotations.length === 0 ? {} : { untrustedAnnotations: annotations }),
           },
@@ -475,7 +471,8 @@ export const classifyMcp = (
             method,
             uri,
             rpcId,
-            bodyTruncated: false,
+            bodyTruncated: isTrimmed,
+            ...trimmedPart,
             scalarArgs: [{ name: "uri", value: [...uri].slice(0, maxScalarValueChars).join(""), truncated: [...uri].length > maxScalarValueChars }],
             omittedArgs: [...uri].length > maxScalarValueChars ? ["uri"] : [],
           },
@@ -500,8 +497,9 @@ export const classifyMcp = (
             method,
             prompt,
             rpcId,
-            bodyTruncated: false,
-            ...summarizeArgs(paramsObj["arguments"]),
+            bodyTruncated: isTrimmed,
+            ...trimmedPart,
+            ...summarizeArgs(paramsObj["arguments"], trimmedPathSet),
           },
         ],
       })

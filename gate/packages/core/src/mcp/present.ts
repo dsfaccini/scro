@@ -135,6 +135,9 @@ export const mcpApprovalContext = (
   if (drift !== undefined) lines.push(contextLine("Finding", drift, "warning"))
   const trunc = factValue(intent, "unshown:truncated")
   if (trunc !== undefined) lines.push(contextLine("Unshown", trunc, "warning"))
+  for (const f of intent.facts) {
+    if (f.key.startsWith("unshown:trimmed:")) lines.push(contextLine("Unshown", f.value, "warning"))
+  }
   const omitted = factValue(intent, "unshown:fields")
   if (omitted !== undefined) lines.push(contextLine("Unshown", omitted, "info"))
   const reason = offer === null ? mcpNoGrantReason(policy, intent) : undefined
@@ -152,7 +155,7 @@ const isPolicy = Schema.is(McpPolicy)
 /**
  * Drafts `Stop asking` rules. For `mcp.tool_call`, embeds `when.schemaSha256`
  * from `action.schemaSha256` (when observed) into the `allow` rule (`3A`).
- * Truncated calls (> 256 KiB) never offer `Stop asking`.
+ * Truncated/trimmed calls never offer `Stop asking`.
  */
 export const mcpStopAskingDrafts = (
   policy: McpPolicy,
@@ -160,7 +163,7 @@ export const mcpStopAskingDrafts = (
   machine?: "thisMachine" | "everyMachine",
 ): ReadonlyArray<McpStopAskingDraft> => {
   const action = mcpAskedAction(intent)
-  if (action === undefined || action.bodyTruncated) return []
+  if (action === undefined || action.bodyTruncated || (action.trimmedFields?.length ?? 0) > 0) return []
   const candidates: Array<RuleDraftCandidate<McpRule, McpStopAskingReach>> = []
   if (action.action === "mcp.tool_call" && action.tool !== undefined && !action.tool.includes("*")) {
     candidates.push({

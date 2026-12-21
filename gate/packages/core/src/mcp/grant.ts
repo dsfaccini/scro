@@ -56,15 +56,17 @@ export const mcpGrantContains = (a: McpGrantScope, b: McpGrantScope): boolean =>
 }
 
 export const mcpGrantIssue = (action: McpCallAction): string | undefined => {
-  if (action.bodyTruncated) return "Approving sends arguments past 256 KiB unseen, so no grant is offered."
+  if (action.bodyTruncated || (action.trimmedFields?.length ?? 0) > 0) {
+    return "Approving sends unseen trimmed argument bytes, so no grant is offered"
+  }
   if (action.action === "mcp.tool_call" && (action.tool === undefined || action.tool === "")) {
-    return "This tool call names no tool, so it gets no grant."
+    return "This tool call names no tool, so it gets no grant"
   }
   if (action.action === "mcp.resource_read" && (action.uri === undefined || action.uri === "")) {
-    return "This resource read names no URI, so it gets no grant."
+    return "This resource read names no URI, so it gets no grant"
   }
   if (action.action === "mcp.prompt_get" && (action.prompt === undefined || action.prompt === "")) {
-    return "This prompt get names no prompt, so it gets no grant."
+    return "This prompt get names no prompt, so it gets no grant"
   }
   return undefined
 }
@@ -171,7 +173,7 @@ export const mcpGrantCovers = (
   if (scope.agentId.toLowerCase() !== request.agentId.toLowerCase()) return false
   if (!grantGroupMatches(scope.groupId, request.instanceId)) return false
   if (scope.action !== action.action || scope.credential !== action.credential) return false
-  if (action.bodyTruncated) return false
+  if (action.bodyTruncated || (action.trimmedFields?.length ?? 0) > 0) return false
   if (scope.schemaSha256 !== undefined && scope.schemaSha256 !== action.schemaSha256) return false
   if (scope.width === "tool") return action.tool === scope.target
   if (scope.width === "uri") return action.uri === scope.target

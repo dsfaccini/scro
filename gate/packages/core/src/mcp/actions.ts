@@ -86,8 +86,8 @@ export const mcpHighImpactActions: ReadonlyArray<McpActionName> = ["mcp.tool_cal
 
 export const isMcpHighImpact = (action: McpActionName): boolean => mcpHighImpactActions.includes(action)
 
-/** Exact signed unshown warning when `body_truncated` is true on `mcp.tool_call` / `mcp.resource_read`. */
-export const mcpTruncatedWarning = "Approving sends arguments past 256 KiB unseen"
+/** Exact signed unshown warning when `body_truncated` is true or fields were trimmed on `mcp.tool_call` / `mcp.resource_read`. */
+export const mcpTruncatedWarning = "Approving sends unseen trimmed argument bytes"
 
 /** Exact finding text when `inputSchema` SHA-256 changed since `Stop asking` was signed. */
 export const mcpSchemaDriftFinding = "Tool inputSchema changed since you signed Stop asking"

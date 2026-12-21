@@ -47,18 +47,11 @@ const BodyPreviewLimit = 64 << 10
 // cut body but on git and release asset uploads.
 const GitHubBodyPreviewLimit = 1 << 20
 
-// McpBodyPreviewLimit is the mcp gate's preview cap (256 KiB): changing this
-// constant adjusts the cap across the proxy process.
-const McpBodyPreviewLimit = 256 << 10
-
 // PreviewLimit is how many leading body bytes the authorize call of gate
 // carries: bodyPreviewLimitOf in gate/packages/core.
 func PreviewLimit(gate string) int {
-	switch gate {
-	case "github":
+	if gate == "github" {
 		return GitHubBodyPreviewLimit
-	case mcp.Gate:
-		return McpBodyPreviewLimit
 	}
 	return BodyPreviewLimit
 }
@@ -97,6 +90,9 @@ type Request struct {
 	Headers map[string]string
 	// Body is the full buffered request body; nil on a stream route.
 	Body []byte
+	// BodyPreview replaces the leading-byte preview when non-nil (used by
+	// Gate: "mcp" for structurally trimmed JSON-RPC previews <= BodyPreviewLimit).
+	BodyPreview []byte
 	// BodyStreamed marks a call on a stream route (internal/streamroute): the
 	// proxy process asks before it reads the body and streams it upstream on
 	// allow, so the call carries no body and no body SHA-256, and the
@@ -112,6 +108,9 @@ type Request struct {
 	// MCPSchemaSHA256 is the passively observed canonical inputSchema SHA-256
 	// for a tools/call on Gate: "mcp"; excluded from request_hash.
 	MCPSchemaSHA256 string
+	// MCPTrimmedFields lists the string leaves trimmed out of BodyPreview on
+	// Gate: "mcp"; excluded from request_hash (body_sha256 commits to raw Body).
+	MCPTrimmedFields []mcp.TrimmedField
 }
 
 // Decision is the gate's answer. An allow names the candidate to attach;
@@ -199,6 +198,8 @@ type wireRequest struct {
 	AskRule string `json:"ask_rule,omitempty"`
 	// MCPSchemaSHA256 is omitted unless observed for a tools/call on Gate: "mcp".
 	MCPSchemaSHA256 string `json:"mcp_schema_sha256,omitempty"`
+	// MCPTrimmedFields is omitted unless string leaves were trimmed on Gate: "mcp".
+	MCPTrimmedFields []mcp.TrimmedField `json:"mcp_trimmed_fields,omitempty"`
 }
 
 type wireResponse struct {
@@ -244,11 +245,21 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 	}
 	bodySHA := BodySHA256(r.Body)
 	limit := PreviewLimit(r.Gate)
-	preview := r.Body
-	if len(preview) > limit {
-		preview = preview[:limit]
+	var preview []byte
+	var truncated bool
+	if r.BodyPreview != nil {
+		if len(r.BodyPreview) > limit {
+			return Decision{}, errors.New("authorize call: body preview exceeds limit")
+		}
+		preview = r.BodyPreview
+		truncated = len(r.MCPTrimmedFields) > 0
+	} else {
+		preview = r.Body
+		if len(preview) > limit {
+			preview = preview[:limit]
+		}
+		truncated = len(r.Body) > limit
 	}
-	truncated := len(r.Body) > limit
 	// hashedSHA is what request_hash and the body HMAC take for the body.
 	wireSHA, hashedSHA := bodySHA, bodySHA
 	if r.BodyStreamed {
@@ -278,6 +289,7 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		Signing:          signing,
 		AskRule:          r.AskRule,
 		MCPSchemaSHA256:  r.MCPSchemaSHA256,
+		MCPTrimmedFields: r.MCPTrimmedFields,
 	})
 	if err != nil {
 		return Decision{}, err

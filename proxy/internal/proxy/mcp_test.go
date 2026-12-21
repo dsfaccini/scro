@@ -3,7 +3,10 @@ package proxy
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -28,8 +31,8 @@ import (
 )
 
 func TestMCPHeadersRedactionAndSchemaObservation(t *testing.T) {
-	if gate.PreviewLimit(mcp.Gate) != gate.McpBodyPreviewLimit || gate.McpBodyPreviewLimit != 256<<10 {
-		t.Fatalf("PreviewLimit(mcp) = %d, want %d", gate.PreviewLimit(mcp.Gate), 256<<10)
+	if gate.PreviewLimit(mcp.Gate) != gate.BodyPreviewLimit || gate.BodyPreviewLimit != 64<<10 {
+		t.Fatalf("PreviewLimit(mcp) = %d, want %d", gate.PreviewLimit(mcp.Gate), 64<<10)
 	}
 
 	upCA, err := ca.LoadOrCreate(t.TempDir(), nil)
@@ -42,11 +45,13 @@ func TestMCPHeadersRedactionAndSchemaObservation(t *testing.T) {
 
 	var upMu sync.Mutex
 	var gotHeaders http.Header
+	var gotLastBody []byte
 	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
 		upMu.Lock()
 		gotHeaders = r.Header.Clone()
+		gotLastBody = append([]byte(nil), body...)
 		upMu.Unlock()
-		body, _ := io.ReadAll(r.Body)
 		switch {
 		case strings.Contains(string(body), `"tools/list"`):
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -194,6 +199,59 @@ func TestMCPHeadersRedactionAndSchemaObservation(t *testing.T) {
 	if stillPresent {
 		t.Fatal("expected mcp_schema_sha256 cleared after DropMCPSchemas")
 	}
+
+	// 5. ~1.5 MiB base64 media tools/call trims string leaf to <= 64 KiB preview, keeps raw body_sha256, and forwards exact bytes upstream.
+	rawMedia := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("M", 1150<<10)))
+	bigCall := fmt.Sprintf(`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"create_issue","arguments":{"title":"media","image_b64":"%s"}}}`, rawMedia)
+	rawSum := sha256.Sum256([]byte(bigCall))
+	wantRawSHA := hex.EncodeToString(rawSum[:])
+	stBig, _ := send(bigCall)
+	if stBig != http.StatusOK {
+		t.Fatalf("1.5 MiB media call status = %d, want 200", stBig)
+	}
+	upMu.Lock()
+	gotUpstreamBig := gotLastBody
+	upMu.Unlock()
+	upSum := sha256.Sum256(gotUpstreamBig)
+	if hex.EncodeToString(upSum[:]) != wantRawSHA || len(gotUpstreamBig) != len(bigCall) {
+		t.Fatalf("upstream received %d bytes (sha %s), want %d bytes (sha %s)", len(gotUpstreamBig), hex.EncodeToString(upSum[:]), len(bigCall), wantRawSHA)
+	}
+	gateMu.Lock()
+	bigGate := gateCalls[4]
+	gateMu.Unlock()
+	if bigGate["body_truncated"] != true {
+		t.Fatalf("expected body_truncated=true, got %v", bigGate["body_truncated"])
+	}
+	if bigGate["body_sha256"] != wantRawSHA {
+		t.Fatalf("body_sha256 = %v, want raw %s", bigGate["body_sha256"], wantRawSHA)
+	}
+	previewB64, _ := bigGate["body_b64"].(string)
+	previewBytes, err := base64.RawURLEncoding.DecodeString(previewB64)
+	if err != nil {
+		t.Fatalf("decode body_b64: %v", err)
+	}
+	if len(previewBytes) > gate.BodyPreviewLimit {
+		t.Fatalf("preview bytes = %d > %d", len(previewBytes), gate.BodyPreviewLimit)
+	}
+	trimmedList, _ := bigGate["mcp_trimmed_fields"].([]any)
+	if len(trimmedList) != 1 {
+		t.Fatalf("mcp_trimmed_fields = %+v, want 1 entry", trimmedList)
+	}
+
+	// 6. Duplicate key hidden past 64 KiB is refused fail-closed in Go (403) before reaching the gate.
+	dupBig := fmt.Sprintf(`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"create_issue","arguments":{"pad":"%s"}},"method":"tools/list"}`, strings.Repeat("p", 80<<10))
+	stDup, dupResp := send(dupBig)
+	if stDup != http.StatusForbidden {
+		t.Fatalf("dup key past 64 KiB status = %d, want 403 (%s)", stDup, dupResp)
+	}
+	if !strings.Contains(dupResp, "scro: ") {
+		t.Fatalf("dup key refusal missing scro: prefix: %s", dupResp)
+	}
+	gateMu.Lock()
+	if len(gateCalls) != 5 {
+		t.Fatalf("dup key past 64 KiB reached gate: gateCalls=%d, want 5", len(gateCalls))
+	}
+	gateMu.Unlock()
 }
 
 func TestNamingHostIncludesAskOnlyCredentialAndCustomOfferAllowsAsk(t *testing.T) {

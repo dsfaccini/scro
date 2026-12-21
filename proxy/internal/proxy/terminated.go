@@ -953,9 +953,30 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	requestID := newRequestID()
 	hetznerCreate := s.hetzner && effectiveGate != "" && req.Method == http.MethodPost && u.Path == "/v1/servers"
 	if effectiveGate != "" {
-		var mcpSchemaSHA256 string
-		if effectiveGate == mcp.Gate && len(candidates) == 1 {
-			if toolName, ok := mcp.ExtractToolCallName(body); ok {
+		var (
+			bodyPreview      []byte
+			mcpTrimmedFields []mcp.TrimmedField
+			mcpSchemaSHA256  string
+		)
+		if effectiveGate == mcp.Gate {
+			var toolName string
+			if req.Method == http.MethodPost && len(body) > gate.BodyPreviewLimit {
+				prep, err := mcp.PreparePreview(body, gate.BodyPreviewLimit)
+				if err != nil {
+					status, respBody := mcp.RefusalBody(http.StatusForbidden, "scro: "+err.Error())
+					p.logRequest(l, "deny", status, "mcp preview refused")
+					_ = writeSimple(bw, req, status, "application/json", respBody, true)
+					return false
+				}
+				if len(prep.Trimmed) > 0 {
+					bodyPreview = prep.Preview
+					mcpTrimmedFields = prep.Trimmed
+				}
+				toolName = prep.ToolName
+			} else {
+				toolName, _ = mcp.ExtractToolCallName(body)
+			}
+			if len(candidates) == 1 && toolName != "" {
 				mcpSchemaSHA256 = p.mcpSchemas.Lookup(cred.ID, cred.Stamp(), toolName)
 			}
 		}
@@ -963,7 +984,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		gateCtx, cancelGate := p.stopContext(ctx, s.window.closed)
 		d, err := p.gate.Authorize(gateCtx, gate.Request{
 			RequestID: requestID, Gate: effectiveGate, AgentID: tok.CanonicalAgentID(), InstanceID: s.instanceID, DisplayHint: s.displayHint, AgentAddr: s.agentAddr(), CredentialIDs: ids,
-			CredentialStamps: stamps, Method: req.Method, URL: urlStr, Headers: fwd, Body: body, BodyStreamed: streamed, SigV4: s.aws, AskRule: askRule, MCPSchemaSHA256: mcpSchemaSHA256,
+			CredentialStamps: stamps, Method: req.Method, URL: urlStr, Headers: fwd, Body: body, BodyPreview: bodyPreview, BodyStreamed: streamed, SigV4: s.aws, AskRule: askRule, MCPSchemaSHA256: mcpSchemaSHA256, MCPTrimmedFields: mcpTrimmedFields,
 		})
 		cancelGate()
 		// D120: an allow that arrives for a client that left is never forwarded.

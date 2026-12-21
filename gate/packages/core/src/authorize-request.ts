@@ -51,12 +51,34 @@ export const bodyPreviewLimit = 64 * 1024
  */
 export const githubBodyPreviewLimit = 1024 * 1024
 
-/** The gate `mcp`'s preview cap (256 KiB): changing this constant adjusts the cap across the gate process. */
-export const mcpBodyPreviewLimit = 256 * 1024
-
 /** How many leading body bytes the proxy process sends a call of `gate`: `PreviewLimit` in `proxy/internal/gate`. */
 export const bodyPreviewLimitOf = (gate: string): number =>
-  gate === "github" ? githubBodyPreviewLimit : gate === "mcp" ? mcpBodyPreviewLimit : bodyPreviewLimit
+  gate === "github" ? githubBodyPreviewLimit : bodyPreviewLimit
+
+/** One string leaf structurally trimmed out of an oversized MCP `body_b64` preview (`proxy/internal/mcp/preview.go`). */
+export const McpTrimmedField = Schema.Struct({
+  path: Schema.String.check(
+    Schema.makeFilter((value: string) =>
+      value.startsWith("/") ? undefined : "expected an RFC 6901 JSON Pointer starting with /",
+    ),
+  ),
+  bytes: Schema.Int.check(
+    Schema.makeFilter((value: number) => (value >= 0 ? undefined : "expected a non-negative integer byte count")),
+  ),
+  sha256: Sha256Hex,
+})
+export type McpTrimmedField = typeof McpTrimmedField.Type
+
+/** Sorted unique RFC 6901 trimmed-field records on `gate: "mcp"` (at most 256). */
+export const McpTrimmedFields = Schema.Array(McpTrimmedField).check(
+  Schema.isMaxLength(256),
+  Schema.makeFilter((fields: ReadonlyArray<McpTrimmedField>) =>
+    fields.every((field, i) => i === 0 || (fields[i - 1]?.path ?? "") < field.path)
+      ? undefined
+      : "expected mcp_trimmed_fields sorted with unique paths",
+  ),
+)
+export type McpTrimmedFields = typeof McpTrimmedFields.Type
 
 /**
  * The candidate credentials: at least one, sorted and distinct. Credential
@@ -144,6 +166,8 @@ export const AuthorizeRequest = Schema.Struct({
   ask_rule: Schema.optionalKey(Schema.String),
   /** Passively observed canonical `inputSchema` SHA-256 for a `tools/call` on `gate: "mcp"`. Not covered by `request_hash`. */
   mcp_schema_sha256: Schema.optionalKey(Sha256Hex),
+  /** Structurally trimmed string leaves omitted from `body_b64` on `gate: "mcp"`. Not covered by `request_hash`. */
+  mcp_trimmed_fields: Schema.optionalKey(McpTrimmedFields),
 }).check(
   Schema.makeFilter((call) => {
     const stamped = Object.keys(call.credential_stamps).sort()

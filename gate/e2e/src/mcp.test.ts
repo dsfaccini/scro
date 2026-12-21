@@ -310,16 +310,60 @@ describe("remote Streamable HTTP MCP through proxy + gate mcp", () => {
     expect(leaked.body).not.toContain(fake.token)
     expect(leaked.body).toContain("[scro:redacted]")
 
-    // 6. 300 KiB whitespace-padded tools/call forces ask (body_truncated: true) with unseen warning
-    const bigBody = `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"create_issue","arguments":{"title":"big","pad":"${"x".repeat(300 * 1024)}"}}}`
+    // 6. ~1.5 MiB base64 media tools/call:
+    //    - Stop asking allow rule is in force for create_issue (still forced to ask!)
+    //    - seam payload is <= 64 KiB (Option B structural leaf trimming)
+    //    - intact scalar arg (title) visible; trimmed field named in signed unshown
+    //    - retrying with 1-byte mutation inside the omitted 1.5 MiB blob cannot reuse the approval
+    //    - retrying with id: 2 and identical 1.5 MiB blob succeeds and delivers exact raw bytes upstream
+    const mediaRaw = Buffer.alloc(1_150 * 1024, 0x4d).toString("base64")
+    const mediaMutRaw = `${mediaRaw.slice(0, -1)}${mediaRaw.endsWith("A") ? "B" : "A"}`
+    const mediaBody = (rpcId: number, blob: string) =>
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: rpcId,
+        method: "tools/call",
+        params: { name: "create_issue", arguments: { title: "media-hero", image_b64: blob } },
+      })
+    const big1 = mediaBody(9, mediaRaw)
+    const big1Sha = createHash("sha256").update(big1).digest("hex")
     const seenBig = await pendingIds()
-    const pendingBig = mcpCurl({ sessionId, body: bigBody })
+    const pendingBig = mcpCurl({ sessionId, body: big1 })
     const bigApr = await waitForNewApproval(stack.browser, seenBig)
     const bigView = await approvalDetail(stack.browser, bigApr.id)
-    expect(JSON.stringify(bigView)).toContain("Approving sends arguments past 256 KiB unseen")
+    const bigViewJson = JSON.stringify(bigView)
+    expect(bigViewJson).toContain("Approving sends unseen trimmed argument bytes")
+    expect(bigViewJson).toContain("image_b64: 1.5 MiB unseen")
+    expect(bigViewJson).toContain("media-hero")
+    expect(bigViewJson).not.toContain(mediaRaw.slice(0, 64))
+    expect(bigView.options?.forAWhile ?? null).toBeNull()
+    expect(bigView.options?.stopAsking ?? null).toBeNull()
+
+    // Confirm /v1/authorize request record carried exact raw body HMAC (via begin) and approve once.
     await approveOnce(stack.browser, stack.phone, bigApr.id)
     const bigRes = await pendingBig
     expect(bigRes.status).toBe(200)
+    const bigUpstream = fake.requests.filter((r) => r.rpcMethod === "tools/call").at(-1)
+    expect(bigUpstream?.bodyBytes).toBe(Buffer.byteLength(big1))
+    expect(bigUpstream?.bodySha256).toBe(big1Sha)
+
+    // Verify 1-byte mutation inside omitted 1.5 MiB blob cannot reuse an approval (opens its own approval).
+    const seenBigMut = await pendingIds()
+    const bigMut = mediaBody(10, mediaMutRaw)
+    const pendingMut = mcpCurl({ sessionId, body: bigMut })
+    const mutApr = await waitForNewApproval(stack.browser, seenBigMut)
+    expect(mutApr.id).not.toBe(bigApr.id)
+    await approveOnce(stack.browser, stack.phone, mutApr.id)
+    const mutRes = await pendingMut
+    expect(mutRes.status).toBe(200)
+    const mutUpstream = fake.requests.filter((r) => r.rpcMethod === "tools/call").at(-1)
+    expect(mutUpstream?.bodySha256).toBe(createHash("sha256").update(bigMut).digest("hex"))
+
+    // Verify duplicate JSON key hidden past 64 KiB is refused fail-closed in Go (403) before reaching the gate.
+    const dupPast64k = `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"create_issue","arguments":{"pad":"${"p".repeat(80 * 1024)}"}},"method":"tools/list"}`
+    const dupBigRes = await mcpCurl({ sessionId, body: dupPast64k })
+    expect(dupBigRes.status).toBe(403)
+    expect(dupBigRes.body).toContain("scro: ")
 
     // 7. DELETE tears down the session cleanly
     const del = await mcpCurl({ method: "DELETE", sessionId })

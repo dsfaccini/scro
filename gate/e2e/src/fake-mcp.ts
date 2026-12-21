@@ -6,7 +6,7 @@
  * supports mutating tool `description` or `inputSchema` mid-session to test
  * `3A` schema pinning.
  */
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync } from "node:fs"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { createServer, type Server } from "node:https"
@@ -22,6 +22,8 @@ export interface McpRequestLog {
   readonly lastEventId: string | undefined
   readonly rpcMethod: string | undefined
   readonly authenticated: boolean
+  readonly bodyBytes: number
+  readonly bodySha256: string
 }
 
 interface ToolDef {
@@ -86,7 +88,9 @@ export class FakeMcp {
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const chunks: Array<Buffer> = []
     for await (const chunk of req) chunks.push(Buffer.from(chunk))
-    const bodyText = Buffer.concat(chunks).toString("utf8")
+    const rawBody = Buffer.concat(chunks)
+    const bodyText = rawBody.toString("utf8")
+    const bodySha256 = createHash("sha256").update(rawBody).digest("hex")
     const authenticated = req.headers.authorization === `Bearer ${this.token}`
     const header = (name: string): string | undefined => {
       const val = req.headers[name]
@@ -120,6 +124,8 @@ export class FakeMcp {
       lastEventId,
       rpcMethod,
       authenticated,
+      bodyBytes: rawBody.length,
+      bodySha256,
     })
 
     if (!authenticated) {

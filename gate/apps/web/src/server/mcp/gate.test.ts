@@ -199,4 +199,57 @@ describe("mcp gate server", () => {
       }
     }).pipe(Effect.provide(worldLayer(world)))
   })
+
+  it.effect("trimmed blob retry binds to mcp_trimmed_fields sha256 across rpcId 1 -> 2 and refuses 1-byte mutation", () => {
+    const world = new TestWorld()
+    return Effect.gen(function* () {
+      const browser = new TestBrowser()
+      const phone = newAuthenticator()
+      yield* setUp(browser, phone)
+
+      const makeTrimmed = (rpcId: number, sha: string, bytes = 1572864): AuthorizeRequest => {
+        const raw = JSON.stringify({
+          jsonrpc: "2.0",
+          id: rpcId,
+          method: "tools/call",
+          params: { name: "upload_media", arguments: { title: "clip", image_b64: "" } },
+        })
+        return Schema.decodeUnknownSync(AuthorizeRequestSchema)({
+          ...callFor({ method: "POST", url: "https://mcp.linear.app/mcp", body: raw, candidates: [credId], agentId: "laptop" }),
+          gate: mcpGateId,
+          credential_stamps: { [credId]: stamp },
+          headers: { "content-type": "application/json" },
+          body_truncated: true,
+          mcp_trimmed_fields: [{ path: "/params/arguments/image_b64", bytes, sha256: sha }],
+        })
+      }
+
+      const c1 = makeTrimmed(1, "a".repeat(64))
+      const held = yield* Effect.forkChild(decide(c1))
+      const [aprId = ""] = yield* pendingApprovals(browser)
+      assert.notStrictEqual(aprId, "")
+      yield* runOutHold()
+      const r1 = yield* Fiber.join(held)
+      const d1 = Schema.decodeUnknownSync(DenyResp)(r1)
+      assert.strictEqual(d1.status, 200)
+      assert.strictEqual(d1.pending_approval, true)
+
+      const approved = yield* approve(browser, phone, aprId)
+      assert.strictEqual(approved.status, 200)
+
+      // 1-byte mutation inside the omitted blob changes sha256 -> cannot reuse aprId.
+      const cMut = makeTrimmed(2, "b".repeat(64))
+      const mutHeld = yield* Effect.forkChild(decide(cMut))
+      const mutIds = yield* pendingApprovals(browser)
+      assert.isTrue(mutIds.length >= 1)
+      yield* runOutHold()
+      const rMut = yield* Fiber.join(mutHeld)
+      assert.strictEqual(Schema.decodeUnknownSync(DenyResp)(rMut).decision, "deny")
+
+      // Identical trimmed sha256 with rpcId=2 consumes aprId cleanly.
+      const c2 = makeTrimmed(2, "a".repeat(64))
+      const r2 = yield* decide(c2)
+      assert.strictEqual(r2.decision, "allow")
+    }).pipe(Effect.provide(worldLayer(world)))
+  })
 })
