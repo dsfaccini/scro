@@ -19,6 +19,7 @@
 import { Clock, Effect, Option, Result, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { type Entry, orderWaiting, type PushWaiting, type TokenStage, type WaitingItem, type WaitingSource, waitingId } from "../lib/waiting-api"
+import { GrantBundles } from "./bundles/store"
 import { FrozenBranches } from "./github/frozen-branches"
 import type { ProxyNotice } from "./proxy-notices"
 import { listedNotices, ProxyReads } from "./proxy-reads"
@@ -273,6 +274,16 @@ export const waitingSummary = Effect.gen(function* () {
   })().pipe(Effect.orDie)).map(
     (e): Entry => ({ kind: "audit_export", id: waitingId.auditExport(e.id), agentId: e.agent_id, at: e.created_at }),
   )
+  const bundlesOpt = yield* Effect.serviceOption(GrantBundles)
+  const bundleWaiting: Array<Entry> = []
+  if (Option.isSome(bundlesOpt)) {
+    for (const p of yield* bundlesOpt.value.listPendingProposals) {
+      if (p.deadline > now) bundleWaiting.push({ kind: "bundle_template", id: waitingId.bundleTemplate(p.id), agentId: p.agentId, at: p.createdAt })
+    }
+    for (const a of yield* bundlesOpt.value.listPendingActivations) {
+      if (a.deadline > now) bundleWaiting.push({ kind: "bundle_activate", id: waitingId.bundleActivate(a.id), agentId: a.agentId, at: a.createdAt })
+    }
+  }
   const entries = orderWaiting<Entry>(
     [
       ...proxy.items,
@@ -280,6 +291,7 @@ export const waitingSummary = Effect.gen(function* () {
       ...(yield* openProposals).map(proposalItem),
       ...freezes,
       ...pendingExports,
+      ...bundleWaiting,
     ],
     yield* seenIds,
   )

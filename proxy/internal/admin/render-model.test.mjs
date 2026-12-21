@@ -170,6 +170,32 @@ test("a model must belong to its hand-off", () => {
   assert.ok(rm.signinMismatch(signin.change, "https://scro.example/"));
   assert.ok(rm.signinMismatch(signin.change, "https://SCRO.example"));
   assert.ok(rm.signinMismatch(signin.change, ""));
+  const bt = rm.validateModel(valid("bundle-template-v1"));
+  const btp = `bdp_${"B".repeat(22)}`;
+  assert.deepEqual(rm.parseHandoff(`#bundle-template=${btp}&return=/approvals`), {
+    kind: "bundle-template",
+    ceremony: "bundle.template",
+    begin: "bundle_template.begin",
+    finish: "bundle_template.finish",
+    body: { proposal_id: btp },
+    returnPath: "/approvals",
+  });
+  assert.equal(rm.handoffMismatch(rm.parseHandoff(`#bundle-template=${btp}&return=/approvals`), bt.change, bt.ceremony), null);
+  assert.match(rm.handoffMismatch(rm.parseHandoff(`#bundle-template=bdp_${"Z".repeat(22)}`), bt.change, bt.ceremony), /another bundle template proposal/);
+  const ba = rm.validateModel(valid("bundle-activate"));
+  const bai = `bda_${"A".repeat(22)}`;
+  assert.deepEqual(rm.parseHandoff(`#bundle-activate=${bai}&return=/approvals`), {
+    kind: "bundle-activate",
+    ceremony: "bundle.activate",
+    begin: "bundle_activate.begin",
+    finish: "bundle_activate.finish",
+    body: { activation_id: bai },
+    returnPath: "/approvals",
+  });
+  assert.equal(rm.handoffMismatch(rm.parseHandoff(`#bundle-activate=${bai}&return=/approvals`), ba.change, ba.ceremony), null);
+  assert.match(rm.handoffMismatch(rm.parseHandoff(`#bundle-activate=bda_${"Z".repeat(22)}`), ba.change, ba.ceremony), /another bundle activation/);
+  assert.equal(rm.parseHandoff("#bundle-template=bad").invalid, true);
+  assert.equal(rm.parseHandoff("#bundle-activate=bad").invalid, true);
 });
 
 test("relay answers", () => {
@@ -179,8 +205,10 @@ test("relay answers", () => {
   assert.doesNotThrow(() => rm.finishAnswer("approval", { ok: true, auto_return: true }));
   assert.doesNotThrow(() => rm.finishAnswer("approvals", { ok: true, auto_return: true }));
   assert.doesNotThrow(() => rm.finishAnswer("policy", { ok: true, version: 5 }));
+  assert.doesNotThrow(() => rm.finishAnswer("bundle-template", { ok: true, name: "release-prep", version: 1, template_digest: "a".repeat(64) }));
+  assert.doesNotThrow(() => rm.finishAnswer("bundle-activate", { ok: true, activation_id: `bda_${"A".repeat(22)}`, grant_ids: ["gr_1"], already_allowed_count: 1 }));
   assert.doesNotThrow(() => rm.finishAnswer("signin", { code: "XWRrcnmAh46VnKOqsbi_xg" }));
-  for (const [k, d] of [["approval", { ok: false }], ["approval", { ok: true, auto_return: false }], ["approval", { ok: true, x: 1 }], ["policy", { ok: true }], ["policy", { ok: true, version: 0 }], ["policy", { ok: true, version: 5, auto_return: true }], ["unfreeze", { ok: true, auto_return: true }], ["signin", { code: "../x" }], ["signin", { ok: true }]]) {
+  for (const [k, d] of [["approval", { ok: false }], ["approval", { ok: true, auto_return: false }], ["approval", { ok: true, x: 1 }], ["policy", { ok: true }], ["policy", { ok: true, version: 0 }], ["policy", { ok: true, version: 5, auto_return: true }], ["unfreeze", { ok: true, auto_return: true }], ["bundle-template", { ok: true, name: "x", version: 1, template_digest: "short" }], ["bundle-activate", { ok: true, activation_id: "bad", grant_ids: [], already_allowed_count: 0 }], ["signin", { code: "../x" }], ["signin", { ok: true }]]) {
     assert.throws(() => rm.finishAnswer(k, d), undefined, JSON.stringify(d));
   }
   assert.equal(rm.refusalMessage({ error: "not_pending", message: "decided" }), "decided");

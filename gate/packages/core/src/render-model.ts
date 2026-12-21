@@ -14,6 +14,16 @@
  */
 import { Result, Schema } from "effect"
 import { auditExportIdPattern, auditExportKinds } from "./audit-export"
+import {
+  bundleActivationIdPattern,
+  bundleAgentIdPattern,
+  bundleNamePattern,
+  bundleProposalIdPattern,
+  maxBundleAllowedAgents,
+  maxBundleDescriptionLength,
+  maxBundleLoopholeLength,
+  maxBundleMembers,
+} from "./grant-bundle"
 import { gateIdPattern } from "./gate-module"
 import { GrantAudience, groupOf } from "./grant"
 import { utf8 } from "./digest"
@@ -22,7 +32,16 @@ import type { Loophole } from "./policy"
 
 export const renderModelVersion = 1
 
-export const ceremonies = ["approval", "policy.version", "branch.unfreeze", "ui.session", "notice.recover", "audit.export"] as const
+export const ceremonies = [
+  "approval",
+  "policy.version",
+  "branch.unfreeze",
+  "ui.session",
+  "notice.recover",
+  "audit.export",
+  "bundle.template",
+  "bundle.activate",
+] as const
 export type Ceremony = (typeof ceremonies)[number]
 
 export const viewStyles = ["plain", "code", "agent", "time", "document"] as const
@@ -41,6 +60,8 @@ export const renderBounds = {
     "ui.session": 4096,
     "notice.recover": 4096,
     "audit.export": 8192,
+    "bundle.template": 64 * 1024,
+    "bundle.activate": 64 * 1024,
   },
   grantScope: 4096,
   baseChange: 64 * 1024,
@@ -277,6 +298,29 @@ const PolicyShape = Schema.Struct({
 const UnfreezeShape = Schema.Struct({ ...common, gate: GateId, ceremony: Schema.Literal("branch.unfreeze") })
 const SignInShape = Schema.Struct({ ...common, gate: Schema.Null, ceremony: Schema.Literal("ui.session") })
 const NoticeRecoverShape = Schema.Struct({ ...common, gate: Schema.Null, ceremony: Schema.Literal("notice.recover") })
+export const BundleTemplateSummary = Schema.Struct({
+  loosens: Schema.Boolean,
+  high_impact: Schema.Boolean,
+  added_count: SafeInt(0),
+  removed_count: SafeInt(0),
+  changed_count: SafeInt(0),
+})
+export type BundleTemplateSummary = typeof BundleTemplateSummary.Type
+
+const BundleTemplateShape = Schema.Struct({
+  ...common,
+  gate: Schema.Null,
+  ceremony: Schema.Literal("bundle.template"),
+  summary: BundleTemplateSummary,
+  base: Schema.NullOr(PolicyBase),
+})
+const BundleActivateShape = Schema.Struct({
+  ...common,
+  gate: Schema.Null,
+  ceremony: Schema.Literal("bundle.activate"),
+  high_impact: Schema.Boolean,
+})
+
 const AuditExportShape = Schema.Struct({ ...common, gate: Schema.Null, ceremony: Schema.Literal("audit.export") })
 
 export type ApprovalModel = typeof ApprovalShape.Type
@@ -285,7 +329,17 @@ export type UnfreezeModel = typeof UnfreezeShape.Type
 export type SignInModel = typeof SignInShape.Type
 export type NoticeRecoverModel = typeof NoticeRecoverShape.Type
 export type AuditExportModel = typeof AuditExportShape.Type
-export type AnyRenderModel = ApprovalModel | PolicyModel | UnfreezeModel | SignInModel | NoticeRecoverModel | AuditExportModel
+export type BundleTemplateModel = typeof BundleTemplateShape.Type
+export type BundleActivateModel = typeof BundleActivateShape.Type
+export type AnyRenderModel =
+  | ApprovalModel
+  | PolicyModel
+  | UnfreezeModel
+  | SignInModel
+  | NoticeRecoverModel
+  | AuditExportModel
+  | BundleTemplateModel
+  | BundleActivateModel
 
 // ---------------------------------------------------------------- the rules of section 5.4
 
@@ -408,6 +462,178 @@ const policyProblem = (model: PolicyModel, change: JsonObject): string | undefin
   return undefined
 }
 
+const isSafePositiveInt = (v: Json | undefined): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 1
+
+const isBundleLimit = (v: Json | undefined): v is { readonly minutes: number; readonly uses: number } =>
+  v !== undefined &&
+  isObject(v) &&
+  Object.keys(v).length === 2 &&
+  isSafePositiveInt(v.minutes) &&
+  isSafePositiveInt(v.uses)
+
+const bundleLoopholeProblem = (v: Json | undefined, where: string): string | undefined => {
+  if (v === undefined) return undefined
+  if (!isObject(v)) return `${where} loophole must be an object`
+  if (typeof v.risk !== "string" || v.risk.length === 0 || v.risk.length > maxBundleLoopholeLength) {
+    return `${where} loophole.risk invalid`
+  }
+  if (Object.hasOwn(v, "narrower") && (typeof v.narrower !== "string" || v.narrower.length === 0 || v.narrower.length > maxBundleLoopholeLength)) {
+    return `${where} loophole.narrower invalid`
+  }
+  for (const key of Object.keys(v)) {
+    if (key !== "risk" && key !== "narrower") return `${where} loophole has unknown key ${key}`
+  }
+  return undefined
+}
+
+const bundleTemplateProblem = (model: BundleTemplateModel, change: JsonObject): string | undefined => {
+  if (typeof change.name !== "string" || !bundleNamePattern.test(change.name)) return "bundle.template name invalid"
+  if (!isSafePositiveInt(change.version)) return "bundle.template version invalid"
+  if (typeof change.proposalId !== "string" || !bundleProposalIdPattern.test(change.proposalId)) {
+    return "bundle.template proposalId invalid"
+  }
+  if (
+    change.description !== null &&
+    (typeof change.description !== "string" ||
+      change.description.length === 0 ||
+      change.description.length > maxBundleDescriptionLength ||
+      reservedTitles.includes(change.description.trim().toLowerCase()))
+  ) {
+    return "bundle.template description invalid"
+  }
+  if (
+    change.allowedAgents === undefined ||
+    !isArray(change.allowedAgents) ||
+    change.allowedAgents.length === 0 ||
+    change.allowedAgents.length > maxBundleAllowedAgents
+  ) {
+    return "bundle.template allowedAgents invalid"
+  }
+  for (let i = 0; i < change.allowedAgents.length; i++) {
+    const a = change.allowedAgents[i]
+    if (typeof a !== "string" || !bundleAgentIdPattern.test(a) || a === "all" || a === "any") {
+      return "bundle.template allowedAgents entry invalid"
+    }
+    if (i > 0) {
+      const prev = change.allowedAgents[i - 1]
+      if (typeof prev === "string" && a <= prev) return "bundle.template allowedAgents must be sorted and unique"
+    }
+  }
+  if (model.base === null) {
+    if (change.baseVersion !== null || change.version !== 1) return "bundle.template baseVersion mismatch"
+  } else {
+    if (change.baseVersion !== model.base.version || change.version !== model.base.version + 1) {
+      return "bundle.template baseVersion mismatch"
+    }
+    const baseChange = parseSignedText(model.base.change, renderBounds.baseChange)
+    if (Result.isFailure(baseChange)) return `base.change ${baseChange.failure}`
+    if (baseChange.success.kind !== "bundle.template") return "base.change is not a bundle.template change"
+    if (baseChange.success.name !== change.name || baseChange.success.version !== model.base.version) {
+      return "base.change does not match bundle name or base version"
+    }
+    if (model.base.assertion !== null && utf8Size(JSON.stringify(model.base.assertion)) > renderBounds.assertion) {
+      return "base.assertion is over 16 KiB"
+    }
+  }
+  if (typeof change.highImpact !== "boolean") return "bundle.template highImpact must be boolean"
+  if (
+    change.members === undefined ||
+    !isArray(change.members) ||
+    change.members.length === 0 ||
+    change.members.length > maxBundleMembers
+  ) {
+    return "bundle.template members invalid"
+  }
+  let anyHighImpact = false
+  for (let i = 0; i < change.members.length; i++) {
+    const m = change.members[i]
+    if (m === undefined || !isObject(m)) return `bundle.template member ${i} must be an object`
+    if (m.memberKey !== `m${i}`) return `bundle.template member ${i} memberKey invalid`
+    if (typeof m.gate !== "string" || !gateIdPattern.test(m.gate)) return `bundle.template member ${i} gate invalid`
+    if (typeof m.action !== "string" || m.action.length === 0) return `bundle.template member ${i} action invalid`
+    if (m.scope === undefined || !isObject(m.scope)) return `bundle.template member ${i} scope must be an object`
+    if (!isBundleLimit(m.defaultLimit) || !isBundleLimit(m.maxLimit)) {
+      return `bundle.template member ${i} limits invalid`
+    }
+    if (m.defaultLimit.minutes > m.maxLimit.minutes || m.defaultLimit.uses > m.maxLimit.uses) {
+      return `bundle.template member ${i} defaultLimit exceeds maxLimit`
+    }
+    if (typeof m.highImpact !== "boolean") return `bundle.template member ${i} highImpact must be boolean`
+    if (m.highImpact) anyHighImpact = true
+    const loopErr = bundleLoopholeProblem(m.loophole, `bundle.template member ${i}`)
+    if (loopErr !== undefined) return loopErr
+  }
+  if (change.highImpact !== anyHighImpact) return "bundle.template highImpact does not match members"
+  if (model.summary.high_impact !== anyHighImpact) return "bundle.template summary.high_impact mismatch"
+  return undefined
+}
+
+const bundleActivateProblem = (model: BundleActivateModel, change: JsonObject): string | undefined => {
+  if (change.version !== 1) return "bundle.activate version must be 1"
+  if (typeof change.activationId !== "string" || !bundleActivationIdPattern.test(change.activationId)) {
+    return "bundle.activate activationId invalid"
+  }
+  if (typeof change.templateName !== "string" || !bundleNamePattern.test(change.templateName)) {
+    return "bundle.activate templateName invalid"
+  }
+  if (!isSafePositiveInt(change.templateVersion)) return "bundle.activate templateVersion invalid"
+  if (typeof change.templateDigest !== "string" || !/^[0-9a-f]{64}$/.test(change.templateDigest)) {
+    return "bundle.activate templateDigest invalid"
+  }
+  if (typeof change.agentId !== "string" || !bundleAgentIdPattern.test(change.agentId)) {
+    return "bundle.activate agentId invalid"
+  }
+  if (
+    change.groupId !== null &&
+    (typeof change.groupId !== "string" || change.groupId.length === 0 || change.groupId.length > renderBounds.label)
+  ) {
+    return "bundle.activate groupId invalid"
+  }
+  if (
+    change.description !== null &&
+    (typeof change.description !== "string" ||
+      change.description.length === 0 ||
+      change.description.length > maxBundleDescriptionLength ||
+      reservedTitles.includes(change.description.trim().toLowerCase()))
+  ) {
+    return "bundle.activate description invalid"
+  }
+  if (typeof change.highImpact !== "boolean") return "bundle.activate highImpact must be boolean"
+  if (
+    change.members === undefined ||
+    !isArray(change.members) ||
+    change.members.length === 0 ||
+    change.members.length > maxBundleMembers
+  ) {
+    return "bundle.activate members invalid"
+  }
+  let anyHighImpact = false
+  for (let i = 0; i < change.members.length; i++) {
+    const m = change.members[i]
+    if (m === undefined || !isObject(m)) return `bundle.activate member ${i} must be an object`
+    if (m.memberKey !== `m${i}`) return `bundle.activate member ${i} memberKey invalid`
+    if (typeof m.gate !== "string" || !gateIdPattern.test(m.gate)) return `bundle.activate member ${i} gate invalid`
+    if (typeof m.action !== "string" || m.action.length === 0) return `bundle.activate member ${i} action invalid`
+    if (m.disposition !== "mint" && m.disposition !== "already_allowed") {
+      return `bundle.activate member ${i} disposition invalid`
+    }
+    if (m.disposition === "mint") {
+      if (m.scope === undefined || !isObject(m.scope)) return `bundle.activate member ${i} scope must be an object`
+    } else if (m.scope !== null) {
+      return `bundle.activate member ${i} scope must be null when already_allowed`
+    }
+    if (!isBundleLimit(m.limit)) return `bundle.activate member ${i} limit invalid`
+    if (typeof m.highImpact !== "boolean") return `bundle.activate member ${i} highImpact must be boolean`
+    if (m.highImpact) anyHighImpact = true
+    const loopErr = bundleLoopholeProblem(m.loophole, `bundle.activate member ${i}`)
+    if (loopErr !== undefined) return loopErr
+  }
+  if (change.highImpact !== anyHighImpact || model.high_impact !== anyHighImpact) {
+    return "bundle.activate highImpact does not match members"
+  }
+  return undefined
+}
+
 /** Why `model` breaks a rule of section 5.4 beyond its shape, or `undefined`. */
 const ruleProblem = (model: AnyRenderModel): string | undefined => {
   const json = asJson(model)
@@ -518,6 +744,8 @@ const ruleProblem = (model: AnyRenderModel): string | undefined => {
                 }
                 return undefined
               },
+              () => (model.ceremony === "bundle.template" ? bundleTemplateProblem(model, change) : undefined),
+              () => (model.ceremony === "bundle.activate" ? bundleActivateProblem(model, change) : undefined),
             ])
       if (bound !== undefined) return bound
       for (const section of model.view) {
@@ -535,7 +763,16 @@ const ruleProblem = (model: AnyRenderModel): string | undefined => {
  * A render model, version 1. Decode it with `onExcessProperty: "error"`
  * (`decodeRenderModel`): a model has exactly the members of its ceremony.
  */
-export const RenderModel = Schema.Union([ApprovalShape, PolicyShape, UnfreezeShape, SignInShape, NoticeRecoverShape, AuditExportShape]).check(
+export const RenderModel = Schema.Union([
+  ApprovalShape,
+  PolicyShape,
+  UnfreezeShape,
+  SignInShape,
+  NoticeRecoverShape,
+  AuditExportShape,
+  BundleTemplateShape,
+  BundleActivateShape,
+]).check(
   Schema.makeFilter(ruleProblem),
 )
 
@@ -554,6 +791,93 @@ export const signInView: ReadonlyArray<ViewSection> = [
       { ref: "/origin", label: "Sign in to scro at", style: "code" },
     ],
   },
+]
+
+/** The view of a `bundle.template` change: header section + one section per member (full loophole inline). */
+export const bundleTemplateView = (change: {
+  readonly members: ReadonlyArray<{
+    readonly gate: string
+    readonly action: string
+    readonly loophole?: { readonly risk: string; readonly narrower?: string }
+  }>
+}): ReadonlyArray<ViewSection> => [
+  {
+    title: "Bundle template",
+    items: [
+      { ref: "/kind", label: "Change", style: "code" },
+      { ref: "/name", label: "Bundle name", style: "code" },
+      { ref: "/version", label: "Version", style: "plain" },
+      { ref: "/baseVersion", label: "Replaces version", style: "plain" },
+      { ref: "/proposalId", label: "Proposal ID", style: "code" },
+      { ref: "/description", label: "Description", style: "plain" },
+      { ref: "/allowedAgents", label: "Allowed machines", style: "document" },
+      { ref: "/highImpact", label: "High impact", style: "plain" },
+    ],
+  },
+  ...change.members.map(
+    (m, i): ViewSection => ({
+      title: boundText(`Member ${i + 1}: ${m.gate} ${m.action}`, renderBounds.title),
+      items: [
+        { ref: `/members/${i}/memberKey`, label: "Key", style: "code" },
+        { ref: `/members/${i}/gate`, label: "Gate", style: "code" },
+        { ref: `/members/${i}/action`, label: "Action", style: "code" },
+        { ref: `/members/${i}/scope`, label: "Scope", style: "document" },
+        { ref: `/members/${i}/defaultLimit`, label: "Default limit", style: "document" },
+        { ref: `/members/${i}/maxLimit`, label: "Max limit", style: "document" },
+        { ref: `/members/${i}/highImpact`, label: "High impact", style: "plain" },
+        ...(m.loophole === undefined
+          ? []
+          : [
+              { ref: `/members/${i}/loophole/risk`, label: "Loophole risk", style: "plain" } satisfies ViewItem,
+              ...(m.loophole.narrower === undefined
+                ? []
+                : [{ ref: `/members/${i}/loophole/narrower`, label: "Narrower alternative", style: "plain" } satisfies ViewItem]),
+            ]),
+      ],
+    }),
+  ),
+]
+
+/** The view of a `bundle.activate` change: header section + one section per member (concise risk inline; narrower in Also signed). */
+export const bundleActivateView = (change: {
+  readonly groupId: string | null
+  readonly members: ReadonlyArray<{
+    readonly gate: string
+    readonly action: string
+    readonly loophole?: { readonly risk: string; readonly narrower?: string }
+  }>
+}): ReadonlyArray<ViewSection> => [
+  {
+    title: "Activate bundle",
+    items: [
+      { ref: "/kind", label: "Change", style: "code" },
+      { ref: "/templateName", label: "Bundle name", style: "code" },
+      { ref: "/templateVersion", label: "Template version", style: "plain" },
+      { ref: "/templateDigest", label: "Template digest", style: "code" },
+      { ref: "/activationId", label: "Activation ID", style: "code" },
+      { ref: "/agentId", label: "Machine", style: "code" },
+      ...(change.groupId === null ? [] : [{ ref: "/groupId", label: "Session group", style: "code" } satisfies ViewItem]),
+      { ref: "/description", label: "Description", style: "plain" },
+      { ref: "/highImpact", label: "High impact", style: "plain" },
+    ],
+  },
+  ...change.members.map(
+    (m, i): ViewSection => ({
+      title: boundText(`Member ${i + 1}: ${m.gate} ${m.action}`, renderBounds.title),
+      items: [
+        { ref: `/members/${i}/memberKey`, label: "Key", style: "code" },
+        { ref: `/members/${i}/gate`, label: "Gate", style: "code" },
+        { ref: `/members/${i}/action`, label: "Action", style: "code" },
+        { ref: `/members/${i}/disposition`, label: "Disposition", style: "plain" },
+        { ref: `/members/${i}/scope`, label: "Scope", style: "document" },
+        { ref: `/members/${i}/limit`, label: "Limit", style: "document" },
+        { ref: `/members/${i}/highImpact`, label: "High impact", style: "plain" },
+        ...(m.loophole === undefined
+          ? []
+          : [{ ref: `/members/${i}/loophole/risk`, label: "Loophole risk", style: "plain" } satisfies ViewItem]),
+      ],
+    }),
+  ),
 ]
 
 /** The view of a `policy.version` change; the module's policy shows whole, as a document. */

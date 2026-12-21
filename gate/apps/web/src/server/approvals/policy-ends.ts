@@ -8,10 +8,11 @@
  * in the transaction that stores the version. A deny that stands for an
  * hour never ends here: it holds the version back (`standing-denies.ts`).
  */
-import { contextLine, type ContextLine, type GateTypes, grantExpiresAt } from "@scro/core"
-import { Effect, Option } from "effect"
+import { canonicalJson, contextLine, type ContextLine, fitsCap, type GateTypes, grantExpiresAt, policyEndsWith } from "@scro/core"
+import { Effect, Option, Result } from "effect"
 import { Audit } from "../audit"
 import type { ApprovalRecordOf, ServedGate } from "../authorize/served-gate"
+import { evaluateScopeMode, memberGrantCap } from "../bundles/floor"
 import { utc } from "../notify/lock-alerts"
 import { endApproved } from "./approvals"
 import type { LiveGrantOf } from "./grant-store"
@@ -32,6 +33,30 @@ export const policyEnds = <T extends GateTypes, R>(gate: ServedGate<T, R>, input
     const approvals = yield* gate.approvals
     const grants: Array<PolicyEnds<T>["grants"][number]> = []
     for (const yes of yield* (yield* gate.grants).live(now)) {
+      if (yes.approvalId === null) {
+        // Bundle-minted grant: evaluate directly against its signed scope using
+        // the exact same policy evaluation and cap check as single grants.
+        const scopeText = canonicalJson(yes.grant.scope)
+        if (Result.isFailure(scopeText)) {
+          grants.push({ yes, reason: "forbidden" })
+          continue
+        }
+        const parsed: unknown = JSON.parse(scopeText.success)
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          grants.push({ yes, reason: "forbidden" })
+          continue
+        }
+        const scopeObj: Record<string, unknown> = {}
+        for (const [k, v] of Object.entries(parsed)) scopeObj[k] = v
+        const cap = memberGrantCap(gate, policy, yes.grant.scope.action, scopeObj)
+        const mode = evaluateScopeMode(gate.module.id, policy, yes.grant.scope.agentId, scopeObj, yes.grant.scope.limit)
+        const reason =
+          mode === null
+            ? "forbidden"
+            : policyEndsWith(mode, () => fitsCap(yes.grant.scope.limit, cap))
+        if (reason !== null) grants.push({ yes, reason })
+        continue
+      }
       const madeFor = yield* approvals.find(yes.approvalId)
       if (Option.isNone(madeFor)) continue
       const reason = gate.pages.policyEnds(policy, madeFor.value.intent, yes.grant, now)

@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ActivityRouteImport } from './routes/activity'
+import { Route as BundlesRouteImport } from './routes/bundles'
 import { Route as HistoryRouteImport } from './routes/history'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as OnboardingRouteImport } from './routes/onboarding'
@@ -45,6 +46,7 @@ import { Route as ApiApprovalsEndRouteImport } from './routes/api/approvals/end'
 import { Route as ApiApprovalsStopAskingRouteImport } from './routes/api/approvals/stop-asking'
 import { Route as ApiAuditExportsIdRouteImport } from './routes/api/audit-exports/$id'
 import { Route as ApiAuditExportsDenyRouteImport } from './routes/api/audit-exports/deny'
+import { Route as ApiBundlesRevokeRouteImport } from './routes/api/bundles/revoke'
 import { Route as ApiCloudflareAccountsRouteImport } from './routes/api/cloudflare/accounts'
 import { Route as ApiCredentialsIndexRouteImport } from './routes/api/credentials/index'
 import { Route as ApiCredentialsCheckRouteImport } from './routes/api/credentials/check'
@@ -77,6 +79,10 @@ import { Route as OnboardingMcpCredentialIdRouteImport } from './routes/onboardi
 import { Route as V1AgentSplatRouteImport } from './routes/v1/agent/$'
 import { Route as V1HetznerCreateOutcomeRouteImport } from './routes/v1/hetzner/create-outcome'
 import { Route as V1VaultNameRouteImport } from './routes/v1/vault/$name'
+import { Route as ApiBundlesActivationsDenyRouteImport } from './routes/api/bundles/activations/deny'
+import { Route as ApiBundlesProposalsRejectRouteImport } from './routes/api/bundles/proposals/reject'
+import { Route as ApiBundlesTemplatesIndexRouteImport } from './routes/api/bundles/templates/index'
+import { Route as ApiBundlesTemplatesRemoveRouteImport } from './routes/api/bundles/templates/remove'
 import { Route as ApiPushApnsIndexRouteImport } from './routes/api/push/apns/index'
 import { Route as ApiPushApnsMutedRouteImport } from './routes/api/push/apns/muted'
 import { Route as ApiPushApnsUnregisterRouteImport } from './routes/api/push/apns/unregister'
@@ -100,6 +106,11 @@ const IndexRoute = IndexRouteImport.update({
 const ActivityRoute = ActivityRouteImport.update({
   id: '/activity',
   path: '/activity',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BundlesRoute = BundlesRouteImport.update({
+  id: '/bundles',
+  path: '/bundles',
   getParentRoute: () => rootRouteImport,
 } as any)
 const HistoryRoute = HistoryRouteImport.update({
@@ -272,6 +283,11 @@ const ApiAuditExportsDenyRoute = ApiAuditExportsDenyRouteImport.update({
   path: '/api/audit-exports/deny',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiBundlesRevokeRoute = ApiBundlesRevokeRouteImport.update({
+  id: '/api/bundles/revoke',
+  path: '/api/bundles/revoke',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiCloudflareAccountsRoute = ApiCloudflareAccountsRouteImport.update({
   id: '/api/cloudflare/accounts',
   path: '/api/cloudflare/accounts',
@@ -435,6 +451,30 @@ const V1VaultNameRoute = V1VaultNameRouteImport.update({
   path: '/v1/vault/$name',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiBundlesActivationsDenyRoute =
+  ApiBundlesActivationsDenyRouteImport.update({
+    id: '/api/bundles/activations/deny',
+    path: '/api/bundles/activations/deny',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiBundlesProposalsRejectRoute =
+  ApiBundlesProposalsRejectRouteImport.update({
+    id: '/api/bundles/proposals/reject',
+    path: '/api/bundles/proposals/reject',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiBundlesTemplatesIndexRoute =
+  ApiBundlesTemplatesIndexRouteImport.update({
+    id: '/api/bundles/templates/',
+    path: '/api/bundles/templates/',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiBundlesTemplatesRemoveRoute =
+  ApiBundlesTemplatesRemoveRouteImport.update({
+    id: '/api/bundles/templates/remove',
+    path: '/api/bundles/templates/remove',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiPushApnsIndexRoute = ApiPushApnsIndexRouteImport.update({
   id: '/api/push/apns/',
   path: '/api/push/apns/',
@@ -514,6 +554,7 @@ const ApiPushApnsV1RecoveryStatusRoute =
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/activity': typeof ActivityRoute
+  '/bundles': typeof BundlesRoute
   '/history': typeof HistoryRoute
   '/login': typeof LoginRoute
   '/onboarding': typeof OnboardingRoute
@@ -547,6 +588,7 @@ export interface FileRoutesByFullPath {
   '/api/approvals/stop-asking': typeof ApiApprovalsStopAskingRoute
   '/api/audit-exports/$id': typeof ApiAuditExportsIdRoute
   '/api/audit-exports/deny': typeof ApiAuditExportsDenyRoute
+  '/api/bundles/revoke': typeof ApiBundlesRevokeRoute
   '/api/cloudflare/accounts': typeof ApiCloudflareAccountsRoute
   '/api/credentials/check': typeof ApiCredentialsCheckRoute
   '/api/grants/revoke': typeof ApiGrantsRevokeRoute
@@ -580,10 +622,14 @@ export interface FileRoutesByFullPath {
   '/api/proposals/': typeof ApiProposalsIndexRoute
   '/api/remembered-picks/': typeof ApiRememberedPicksIndexRoute
   '/api/waiting/': typeof ApiWaitingIndexRoute
+  '/api/bundles/activations/deny': typeof ApiBundlesActivationsDenyRoute
+  '/api/bundles/proposals/reject': typeof ApiBundlesProposalsRejectRoute
+  '/api/bundles/templates/remove': typeof ApiBundlesTemplatesRemoveRoute
   '/api/push/apns/muted': typeof ApiPushApnsMutedRoute
   '/api/push/apns/unregister': typeof ApiPushApnsUnregisterRoute
   '/api/push/devices/stop': typeof ApiPushDevicesStopRoute
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
+  '/api/bundles/templates/': typeof ApiBundlesTemplatesIndexRoute
   '/api/push/apns/': typeof ApiPushApnsIndexRoute
   '/api/push/devices/': typeof ApiPushDevicesIndexRoute
   '/api/push/apns/v1/keys': typeof ApiPushApnsV1KeysRoute
@@ -598,6 +644,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/activity': typeof ActivityRoute
+  '/bundles': typeof BundlesRoute
   '/history': typeof HistoryRoute
   '/login': typeof LoginRoute
   '/onboarding': typeof OnboardingRoute
@@ -631,6 +678,7 @@ export interface FileRoutesByTo {
   '/api/approvals/stop-asking': typeof ApiApprovalsStopAskingRoute
   '/api/audit-exports/$id': typeof ApiAuditExportsIdRoute
   '/api/audit-exports/deny': typeof ApiAuditExportsDenyRoute
+  '/api/bundles/revoke': typeof ApiBundlesRevokeRoute
   '/api/cloudflare/accounts': typeof ApiCloudflareAccountsRoute
   '/api/credentials/check': typeof ApiCredentialsCheckRoute
   '/api/grants/revoke': typeof ApiGrantsRevokeRoute
@@ -664,10 +712,14 @@ export interface FileRoutesByTo {
   '/api/proposals': typeof ApiProposalsIndexRoute
   '/api/remembered-picks': typeof ApiRememberedPicksIndexRoute
   '/api/waiting': typeof ApiWaitingIndexRoute
+  '/api/bundles/activations/deny': typeof ApiBundlesActivationsDenyRoute
+  '/api/bundles/proposals/reject': typeof ApiBundlesProposalsRejectRoute
+  '/api/bundles/templates/remove': typeof ApiBundlesTemplatesRemoveRoute
   '/api/push/apns/muted': typeof ApiPushApnsMutedRoute
   '/api/push/apns/unregister': typeof ApiPushApnsUnregisterRoute
   '/api/push/devices/stop': typeof ApiPushDevicesStopRoute
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
+  '/api/bundles/templates': typeof ApiBundlesTemplatesIndexRoute
   '/api/push/apns': typeof ApiPushApnsIndexRoute
   '/api/push/devices': typeof ApiPushDevicesIndexRoute
   '/api/push/apns/v1/keys': typeof ApiPushApnsV1KeysRoute
@@ -683,6 +735,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/activity': typeof ActivityRoute
+  '/bundles': typeof BundlesRoute
   '/history': typeof HistoryRoute
   '/login': typeof LoginRoute
   '/onboarding': typeof OnboardingRoute
@@ -716,6 +769,7 @@ export interface FileRoutesById {
   '/api/approvals/stop-asking': typeof ApiApprovalsStopAskingRoute
   '/api/audit-exports/$id': typeof ApiAuditExportsIdRoute
   '/api/audit-exports/deny': typeof ApiAuditExportsDenyRoute
+  '/api/bundles/revoke': typeof ApiBundlesRevokeRoute
   '/api/cloudflare/accounts': typeof ApiCloudflareAccountsRoute
   '/api/credentials/check': typeof ApiCredentialsCheckRoute
   '/api/grants/revoke': typeof ApiGrantsRevokeRoute
@@ -749,10 +803,14 @@ export interface FileRoutesById {
   '/api/proposals/': typeof ApiProposalsIndexRoute
   '/api/remembered-picks/': typeof ApiRememberedPicksIndexRoute
   '/api/waiting/': typeof ApiWaitingIndexRoute
+  '/api/bundles/activations/deny': typeof ApiBundlesActivationsDenyRoute
+  '/api/bundles/proposals/reject': typeof ApiBundlesProposalsRejectRoute
+  '/api/bundles/templates/remove': typeof ApiBundlesTemplatesRemoveRoute
   '/api/push/apns/muted': typeof ApiPushApnsMutedRoute
   '/api/push/apns/unregister': typeof ApiPushApnsUnregisterRoute
   '/api/push/devices/stop': typeof ApiPushDevicesStopRoute
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
+  '/api/bundles/templates/': typeof ApiBundlesTemplatesIndexRoute
   '/api/push/apns/': typeof ApiPushApnsIndexRoute
   '/api/push/devices/': typeof ApiPushDevicesIndexRoute
   '/api/push/apns/v1/keys': typeof ApiPushApnsV1KeysRoute
@@ -769,6 +827,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/activity'
+    | '/bundles'
     | '/history'
     | '/login'
     | '/onboarding'
@@ -802,6 +861,7 @@ export interface FileRouteTypes {
     | '/api/approvals/stop-asking'
     | '/api/audit-exports/$id'
     | '/api/audit-exports/deny'
+    | '/api/bundles/revoke'
     | '/api/cloudflare/accounts'
     | '/api/credentials/check'
     | '/api/grants/revoke'
@@ -835,10 +895,14 @@ export interface FileRouteTypes {
     | '/api/proposals/'
     | '/api/remembered-picks/'
     | '/api/waiting/'
+    | '/api/bundles/activations/deny'
+    | '/api/bundles/proposals/reject'
+    | '/api/bundles/templates/remove'
     | '/api/push/apns/muted'
     | '/api/push/apns/unregister'
     | '/api/push/devices/stop'
     | '/v1/internal/security-events/wake'
+    | '/api/bundles/templates/'
     | '/api/push/apns/'
     | '/api/push/devices/'
     | '/api/push/apns/v1/keys'
@@ -853,6 +917,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/activity'
+    | '/bundles'
     | '/history'
     | '/login'
     | '/onboarding'
@@ -886,6 +951,7 @@ export interface FileRouteTypes {
     | '/api/approvals/stop-asking'
     | '/api/audit-exports/$id'
     | '/api/audit-exports/deny'
+    | '/api/bundles/revoke'
     | '/api/cloudflare/accounts'
     | '/api/credentials/check'
     | '/api/grants/revoke'
@@ -919,10 +985,14 @@ export interface FileRouteTypes {
     | '/api/proposals'
     | '/api/remembered-picks'
     | '/api/waiting'
+    | '/api/bundles/activations/deny'
+    | '/api/bundles/proposals/reject'
+    | '/api/bundles/templates/remove'
     | '/api/push/apns/muted'
     | '/api/push/apns/unregister'
     | '/api/push/devices/stop'
     | '/v1/internal/security-events/wake'
+    | '/api/bundles/templates'
     | '/api/push/apns'
     | '/api/push/devices'
     | '/api/push/apns/v1/keys'
@@ -937,6 +1007,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/activity'
+    | '/bundles'
     | '/history'
     | '/login'
     | '/onboarding'
@@ -970,6 +1041,7 @@ export interface FileRouteTypes {
     | '/api/approvals/stop-asking'
     | '/api/audit-exports/$id'
     | '/api/audit-exports/deny'
+    | '/api/bundles/revoke'
     | '/api/cloudflare/accounts'
     | '/api/credentials/check'
     | '/api/grants/revoke'
@@ -1003,10 +1075,14 @@ export interface FileRouteTypes {
     | '/api/proposals/'
     | '/api/remembered-picks/'
     | '/api/waiting/'
+    | '/api/bundles/activations/deny'
+    | '/api/bundles/proposals/reject'
+    | '/api/bundles/templates/remove'
     | '/api/push/apns/muted'
     | '/api/push/apns/unregister'
     | '/api/push/devices/stop'
     | '/v1/internal/security-events/wake'
+    | '/api/bundles/templates/'
     | '/api/push/apns/'
     | '/api/push/devices/'
     | '/api/push/apns/v1/keys'
@@ -1022,6 +1098,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ActivityRoute: typeof ActivityRoute
+  BundlesRoute: typeof BundlesRoute
   HistoryRoute: typeof HistoryRoute
   LoginRoute: typeof LoginRoute
   OnboardingRoute: typeof OnboardingRoute
@@ -1055,6 +1132,7 @@ export interface RootRouteChildren {
   ApiApprovalsStopAskingRoute: typeof ApiApprovalsStopAskingRoute
   ApiAuditExportsIdRoute: typeof ApiAuditExportsIdRoute
   ApiAuditExportsDenyRoute: typeof ApiAuditExportsDenyRoute
+  ApiBundlesRevokeRoute: typeof ApiBundlesRevokeRoute
   ApiCloudflareAccountsRoute: typeof ApiCloudflareAccountsRoute
   ApiCredentialsCheckRoute: typeof ApiCredentialsCheckRoute
   ApiGrantsRevokeRoute: typeof ApiGrantsRevokeRoute
@@ -1088,10 +1166,14 @@ export interface RootRouteChildren {
   ApiProposalsIndexRoute: typeof ApiProposalsIndexRoute
   ApiRememberedPicksIndexRoute: typeof ApiRememberedPicksIndexRoute
   ApiWaitingIndexRoute: typeof ApiWaitingIndexRoute
+  ApiBundlesActivationsDenyRoute: typeof ApiBundlesActivationsDenyRoute
+  ApiBundlesProposalsRejectRoute: typeof ApiBundlesProposalsRejectRoute
+  ApiBundlesTemplatesRemoveRoute: typeof ApiBundlesTemplatesRemoveRoute
   ApiPushApnsMutedRoute: typeof ApiPushApnsMutedRoute
   ApiPushApnsUnregisterRoute: typeof ApiPushApnsUnregisterRoute
   ApiPushDevicesStopRoute: typeof ApiPushDevicesStopRoute
   V1InternalSecurityEventsWakeRoute: typeof V1InternalSecurityEventsWakeRoute
+  ApiBundlesTemplatesIndexRoute: typeof ApiBundlesTemplatesIndexRoute
   ApiPushApnsIndexRoute: typeof ApiPushApnsIndexRoute
   ApiPushDevicesIndexRoute: typeof ApiPushDevicesIndexRoute
   ApiPushApnsV1KeysRoute: typeof ApiPushApnsV1KeysRoute
@@ -1118,6 +1200,13 @@ declare module '@tanstack/react-router' {
       path: '/activity'
       fullPath: '/activity'
       preLoaderRoute: typeof ActivityRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/bundles': {
+      id: '/bundles'
+      path: '/bundles'
+      fullPath: '/bundles'
+      preLoaderRoute: typeof BundlesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/history': {
@@ -1358,6 +1447,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAuditExportsDenyRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/bundles/revoke': {
+      id: '/api/bundles/revoke'
+      path: '/api/bundles/revoke'
+      fullPath: '/api/bundles/revoke'
+      preLoaderRoute: typeof ApiBundlesRevokeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/cloudflare/accounts': {
       id: '/api/cloudflare/accounts'
       path: '/api/cloudflare/accounts'
@@ -1582,6 +1678,34 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof V1VaultNameRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/bundles/activations/deny': {
+      id: '/api/bundles/activations/deny'
+      path: '/api/bundles/activations/deny'
+      fullPath: '/api/bundles/activations/deny'
+      preLoaderRoute: typeof ApiBundlesActivationsDenyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/bundles/proposals/reject': {
+      id: '/api/bundles/proposals/reject'
+      path: '/api/bundles/proposals/reject'
+      fullPath: '/api/bundles/proposals/reject'
+      preLoaderRoute: typeof ApiBundlesProposalsRejectRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/bundles/templates/': {
+      id: '/api/bundles/templates/'
+      path: '/api/bundles/templates'
+      fullPath: '/api/bundles/templates/'
+      preLoaderRoute: typeof ApiBundlesTemplatesIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/bundles/templates/remove': {
+      id: '/api/bundles/templates/remove'
+      path: '/api/bundles/templates/remove'
+      fullPath: '/api/bundles/templates/remove'
+      preLoaderRoute: typeof ApiBundlesTemplatesRemoveRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/push/apns/': {
       id: '/api/push/apns/'
       path: '/api/push/apns'
@@ -1686,6 +1810,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ActivityRoute: ActivityRoute,
+  BundlesRoute: BundlesRoute,
   HistoryRoute: HistoryRoute,
   LoginRoute: LoginRoute,
   OnboardingRoute: OnboardingRoute,
@@ -1719,6 +1844,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiApprovalsStopAskingRoute: ApiApprovalsStopAskingRoute,
   ApiAuditExportsIdRoute: ApiAuditExportsIdRoute,
   ApiAuditExportsDenyRoute: ApiAuditExportsDenyRoute,
+  ApiBundlesRevokeRoute: ApiBundlesRevokeRoute,
   ApiCloudflareAccountsRoute: ApiCloudflareAccountsRoute,
   ApiCredentialsCheckRoute: ApiCredentialsCheckRoute,
   ApiGrantsRevokeRoute: ApiGrantsRevokeRoute,
@@ -1752,10 +1878,14 @@ const rootRouteChildren: RootRouteChildren = {
   ApiProposalsIndexRoute: ApiProposalsIndexRoute,
   ApiRememberedPicksIndexRoute: ApiRememberedPicksIndexRoute,
   ApiWaitingIndexRoute: ApiWaitingIndexRoute,
+  ApiBundlesActivationsDenyRoute: ApiBundlesActivationsDenyRoute,
+  ApiBundlesProposalsRejectRoute: ApiBundlesProposalsRejectRoute,
+  ApiBundlesTemplatesRemoveRoute: ApiBundlesTemplatesRemoveRoute,
   ApiPushApnsMutedRoute: ApiPushApnsMutedRoute,
   ApiPushApnsUnregisterRoute: ApiPushApnsUnregisterRoute,
   ApiPushDevicesStopRoute: ApiPushDevicesStopRoute,
   V1InternalSecurityEventsWakeRoute: V1InternalSecurityEventsWakeRoute,
+  ApiBundlesTemplatesIndexRoute: ApiBundlesTemplatesIndexRoute,
   ApiPushApnsIndexRoute: ApiPushApnsIndexRoute,
   ApiPushDevicesIndexRoute: ApiPushDevicesIndexRoute,
   ApiPushApnsV1KeysRoute: ApiPushApnsV1KeysRoute,

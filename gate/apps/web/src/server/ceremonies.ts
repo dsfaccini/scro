@@ -1,3 +1,4 @@
+import { bundleTemplateCeremonyTtlMs } from "@scro/core"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { randomBase64Url } from "./crypto"
@@ -12,10 +13,24 @@ export const ceremonyTtlMillis = 5 * 60 * 1000
  */
 export const policyCeremonyTtlMillis = 30 * 60 * 1000
 
-const ttlForKind = (kind: CeremonyKind): number => (kind === "policy" ? policyCeremonyTtlMillis : ceremonyTtlMillis)
+const ttlForKind = (kind: CeremonyKind): number =>
+  kind === "policy"
+    ? policyCeremonyTtlMillis
+    : kind === "bundle-template"
+      ? bundleTemplateCeremonyTtlMs
+      : ceremonyTtlMillis
 
 /** The vault ceremonies, one per begin and finish pair of the relay. */
-export type CeremonyKind = "approval" | "approvals" | "policy" | "unfreeze" | "signin" | "notice-recovery" | "audit-export"
+export type CeremonyKind =
+  | "approval"
+  | "approvals"
+  | "policy"
+  | "unfreeze"
+  | "signin"
+  | "notice-recovery"
+  | "audit-export"
+  | "bundle-template"
+  | "bundle-activate"
 
 /**
  * Pending vault ceremonies. Each is bound to the object its begin named and

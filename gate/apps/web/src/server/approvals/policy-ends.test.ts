@@ -137,7 +137,7 @@ describe("in-force-now §4.4: a yes and the policy", () => {
       if (grant === undefined) return assert.fail("no grant in force")
 
       assert.deepStrictEqual(yield* versionLines(browser, mergesAllowed), [
-        ["Ends, because the policy then decides it", `laptop may ${grant.reach} until ${utc(grant.until)}`],
+        ["Ends, because the policy then decides it", `laptop may ${grant.kind === "until" ? grant.reach : ""} until ${utc(grant.until)}`],
       ])
       assert.strictEqual((yield* signPolicy(browser, phone, { base: 1, policy: mergesAllowed, confirmLoosening: true })).status, 200)
       assert.deepStrictEqual(

@@ -12,6 +12,17 @@ import type { GateFence } from "../fence"
 import type { AppServices } from "../runtime"
 import { getApproval, listApprovals, withdrawApproval } from "./approvals"
 import { createAuditExport, getAuditExport, getAuditExportData, withdrawAuditExport } from "./audit-exports"
+import {
+  createBundleProposal,
+  getBundle,
+  getBundleActivation,
+  getBundleProposal,
+  listBundles,
+  requestBundleActivation,
+  revokeBundleActivation,
+  withdrawBundleActivation,
+  withdrawBundleProposal,
+} from "./bundles"
 import { can, getPolicy, listActions, listProposals, propose, whoami } from "./handlers"
 import { AgentRateLimits } from "./rate-limit"
 import { type AgentCall, AgentSignatures } from "./signature"
@@ -28,6 +39,8 @@ const routes: ReadonlyMap<string, { readonly GET?: AgentHandler; readonly POST?:
   [agentPaths.approvals, { GET: listApprovals }],
   [agentPaths.unfreezeRequests, { POST: requestUnfreeze }],
   [agentPaths.auditExports, { POST: createAuditExport }],
+  [agentPaths.bundles, { GET: listBundles }],
+  [`${agentPaths.bundles}/proposals`, { POST: createBundleProposal }],
 ])
 
 /** `/v1/agent/approvals/{id}`: one approval. */
@@ -40,6 +53,13 @@ const auditExportPath = new RegExp(`^${agentPaths.auditExports}/(exp_[A-Za-z0-9_
 const auditExportWithdrawPath = new RegExp(`^${agentPaths.auditExports}/(exp_[A-Za-z0-9_-]{22})/withdraw$`)
 /** `/v1/agent/audit-exports/{id}/data`: collect one page of an approved export snapshot. */
 const auditExportDataPath = new RegExp(`^${agentPaths.auditExports}/(exp_[A-Za-z0-9_-]{22})/data$`)
+const bundleProposalPath = new RegExp(`^${agentPaths.bundles}/proposals/(bdp_[A-Za-z0-9_-]{22})$`)
+const bundleProposalWithdrawPath = new RegExp(`^${agentPaths.bundles}/proposals/(bdp_[A-Za-z0-9_-]{22})/withdraw$`)
+const bundleActivationPath = new RegExp(`^${agentPaths.bundles}/activations/(bda_[A-Za-z0-9_-]{22})$`)
+const bundleActivationWithdrawPath = new RegExp(`^${agentPaths.bundles}/activations/(bda_[A-Za-z0-9_-]{22})/withdraw$`)
+const bundleActivationRevokePath = new RegExp(`^${agentPaths.bundles}/activations/(bda_[A-Za-z0-9_-]{22})/revoke$`)
+const bundleRequestPath = new RegExp(`^${agentPaths.bundles}/([a-z0-9][a-z0-9_-]{0,47})/requests$`)
+const bundleItemPath = new RegExp(`^${agentPaths.bundles}/([A-Za-z0-9_-]{1,64})$`)
 
 const lookup = (pathname: string) => {
   const approval = approvalPath.exec(pathname)?.[1]
@@ -52,7 +72,23 @@ const lookup = (pathname: string) => {
   if (exportWithdraw !== undefined) return { POST: (call: AgentCall) => withdrawAuditExport(call, exportWithdraw) }
   const exportData = auditExportDataPath.exec(pathname)?.[1]
   if (exportData !== undefined) return { GET: (call: AgentCall) => getAuditExportData(call, exportData) }
-  return routes.get(pathname)
+  const bdpId = bundleProposalPath.exec(pathname)?.[1]
+  if (bdpId !== undefined) return { GET: (call: AgentCall) => getBundleProposal(call, bdpId) }
+  const bdpWithdraw = bundleProposalWithdrawPath.exec(pathname)?.[1]
+  if (bdpWithdraw !== undefined) return { POST: (call: AgentCall) => withdrawBundleProposal(call, bdpWithdraw) }
+  const bdaId = bundleActivationPath.exec(pathname)?.[1]
+  if (bdaId !== undefined) return { GET: (call: AgentCall) => getBundleActivation(call, bdaId) }
+  const bdaWithdraw = bundleActivationWithdrawPath.exec(pathname)?.[1]
+  if (bdaWithdraw !== undefined) return { POST: (call: AgentCall) => withdrawBundleActivation(call, bdaWithdraw) }
+  const bdaRevoke = bundleActivationRevokePath.exec(pathname)?.[1]
+  if (bdaRevoke !== undefined) return { POST: (call: AgentCall) => revokeBundleActivation(call, bdaRevoke) }
+  const bundleReqName = bundleRequestPath.exec(pathname)?.[1]
+  if (bundleReqName !== undefined) return { POST: (call: AgentCall) => requestBundleActivation(call, bundleReqName) }
+  const exact = routes.get(pathname)
+  if (exact !== undefined) return exact
+  const bundleNameOrId = bundleItemPath.exec(pathname)?.[1]
+  if (bundleNameOrId !== undefined) return { GET: (call: AgentCall) => getBundle(call, bundleNameOrId) }
+  return undefined
 }
 
 export const agentApi = (request: Request) =>

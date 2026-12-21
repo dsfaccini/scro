@@ -19,9 +19,21 @@ export const sqliteLayer = (filename: string) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
-      yield* sql`PRAGMA foreign_keys = ON`
+      // Disable foreign_keys strictly BEFORE SqliteMigrator starts any
+      // transaction (PRAGMA foreign_keys is a no-op inside an open tx) so
+      // parent-table rebuilds like 0052_grant_bundles preserve child FKs such
+      // as hetzner_grant_servers. Verify zero violations before re-enabling.
+      yield* sql`PRAGMA foreign_keys = OFF`
       const loader = SqliteMigrator.fromGlob(migrationFiles)
       yield* SqliteMigrator.run({ loader })
+      const fkViolations = yield* sql`PRAGMA foreign_key_check`
+      if (fkViolations.length > 0) {
+        return yield* new SqliteMigrator.MigrationError({
+          kind: "BadState",
+          message: `Foreign key check failed after migrations (${fkViolations.length} violation(s)).`,
+        })
+      }
+      yield* sql`PRAGMA foreign_keys = ON`
       const newest = Math.max(0, ...(yield* loader).map(([id]) => id))
       const [held] = yield* Schema.decodeUnknownEffect(MaxMigration)(yield* sql`SELECT max(migration_id) AS id FROM effect_sql_migrations`).pipe(
         Effect.orDie,

@@ -12,7 +12,7 @@ import { sectionSearch, SubTabs } from "../components/SubTabs"
 import { afterSearch } from "../lib/after-decision"
 import { Ok } from "../lib/api"
 import { errorMessage, postJson } from "../lib/client"
-import { type NowNo, type NowYes } from "../lib/now-api"
+import { type NowAllowed, type NowNo } from "../lib/now-api"
 import { reads, withoutWaiting } from "../lib/reads"
 import { orderWaiting, type WaitingItem } from "../lib/waiting-api"
 import { onReturn, useReads } from "../ui-flows/flow"
@@ -38,7 +38,7 @@ export const Route = createFileRoute("/approvals/")({
 /** How many of the requests that wait the page reads before a tap: on a slow link each is a few KB. */
 const prefetchedApprovals = 3
 
-const sameYes = (a: NowYes, b: NowYes) => a.kind === b.kind && a.id === b.id
+const sameYes = (a: NowAllowed, b: NowAllowed) => a.kind === b.kind && a.id === b.id
 const sameNo = (a: NowNo, b: NowNo) =>
   a.kind === "deny" && b.kind === "deny" ? a.approvalId === b.approvalId : a.kind === b.kind && JSON.stringify(a) === JSON.stringify(b)
 
@@ -59,7 +59,7 @@ function Now() {
   const decided = useQuery({ ...reads.approval(after ?? ""), enabled: after !== undefined })
   const now = read.data ?? null
   const waiting = waitingRead.data ?? null
-  const [endedYes, setEndedYes] = useState<ReadonlyArray<NowYes>>([])
+  const [endedYes, setEndedYes] = useState<ReadonlyArray<NowAllowed>>([])
   const [endedNo, setEndedNo] = useState<ReadonlyArray<NowNo>>([])
   /** The rows viewed on this visit, which the list no longer counts. */
   const [viewed, setViewed] = useState<ReadonlyArray<WaitingItem>>([])

@@ -13,7 +13,8 @@ import { EndReason } from "./now-api"
 export const EndedYes = Schema.Struct({
   id: Schema.String,
   gate: Schema.String,
-  approvalId: Schema.String,
+  approvalId: Schema.NullOr(Schema.String),
+  bundleActivationId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   agentId: Schema.String,
   /** Group scope (`grants.group_id`) when group-scoped; `null` for machine-wide grants. */
   groupId: Schema.optionalKey(Schema.NullOr(Schema.String)),

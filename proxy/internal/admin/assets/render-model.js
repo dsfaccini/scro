@@ -11,7 +11,16 @@ const utf8Size = (s) => utf8.encode(s).length;
 
 export const BOUNDS = {
   model: 262144,
-  change: { approval: 196608, "policy.version": 65536, "branch.unfreeze": 4096, "ui.session": 4096, "notice.recover": 4096, "audit.export": 8192 },
+  change: {
+    approval: 196608,
+    "policy.version": 65536,
+    "branch.unfreeze": 4096,
+    "ui.session": 4096,
+    "notice.recover": 4096,
+    "audit.export": 8192,
+    "bundle.template": 65536,
+    "bundle.activate": 65536,
+  },
   grantScope: 4096,
   baseChange: 65536,
   assertion: 16384,
@@ -29,9 +38,17 @@ export const BOUNDS = {
   choiceItems: 64,
 };
 
-export const CEREMONIES = ["approval", "policy.version", "branch.unfreeze", "ui.session", "notice.recover", "audit.export"];
+export const CEREMONIES = ["approval", "policy.version", "branch.unfreeze", "ui.session", "notice.recover", "audit.export", "bundle.template", "bundle.activate"];
 const AUDIT_EXPORT_ID = /^exp_[A-Za-z0-9_-]{22}$/;
 const AUDIT_EXPORT_KINDS = new Set(["decisions", "approvals", "grants", "blocks", "policy"]);
+const BUNDLE_NAME = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+const BUNDLE_PROPOSAL_ID = /^bdp_[A-Za-z0-9_-]{22}$/;
+const BUNDLE_ACTIVATION_ID = /^bda_[A-Za-z0-9_-]{22}$/;
+const BUNDLE_AGENT_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const MAX_BUNDLE_MEMBERS = 12;
+const MAX_BUNDLE_ALLOWED_AGENTS = 32;
+const MAX_BUNDLE_DESCRIPTION = 200;
+const MAX_BUNDLE_LOOPHOLE = 512;
 const STYLES = ["plain", "code", "agent", "time", "document"];
 const TONES = ["info", "warning", "danger"];
 // The page's own boxes; a gate title may not pass for one.
@@ -279,9 +296,18 @@ export function validateModel(raw, { skipSize = false } = {}) {
   if (raw.v !== 1) fail("version", "this vault page knows render model version 1 only");
   wellFormed(raw, "");
   const ceremony = oneOf(raw.ceremony, "/ceremony", CEREMONIES);
-  const extra = { approval: ["request_id", "grant"], "policy.version": ["summary", "base"], "branch.unfreeze": [], "ui.session": [], "notice.recover": [], "audit.export": [] };
+  const extra = {
+    approval: ["request_id", "grant"],
+    "policy.version": ["summary", "base"],
+    "branch.unfreeze": [],
+    "ui.session": [],
+    "notice.recover": [],
+    "audit.export": [],
+    "bundle.template": ["summary", "base"],
+    "bundle.activate": ["high_impact"],
+  };
   const m = obj(raw, "", ["v", "gate", "ceremony", "signed", "view", "context", ...extra[ceremony]]);
-  if (ceremony === "ui.session" || ceremony === "notice.recover" || ceremony === "audit.export") {
+  if (ceremony === "ui.session" || ceremony === "notice.recover" || ceremony === "audit.export" || ceremony === "bundle.template" || ceremony === "bundle.activate") {
     if (m.gate !== null) fail("shape", `/gate is not null for ${ceremony}`);
   } else if (!GATE_ID.test(str(m.gate, "/gate"))) fail("shape", "/gate is not a gate id");
   const signed = obj(m.signed, "/signed", ["change", "nonce"]);
@@ -407,6 +433,112 @@ export function validateModel(raw, { skipSize = false } = {}) {
       const snap = resolve(change, "/snapshotAuditId");
       if (typeof snap !== "number" || !Number.isSafeInteger(snap) || snap < 0) fail("binding", "audit.export snapshotAuditId invalid");
     }
+    if (ceremony === "bundle.template") {
+      if (!BUNDLE_NAME.test(str(resolve(change, "/name"), "/name"))) fail("binding", "bundle.template name invalid");
+      if (!Number.isSafeInteger(resolve(change, "/version")) || resolve(change, "/version") < 1) fail("binding", "bundle.template version invalid");
+      if (!BUNDLE_PROPOSAL_ID.test(str(resolve(change, "/proposalId"), "/proposalId"))) fail("binding", "bundle.template proposalId invalid");
+      const desc = resolve(change, "/description");
+      if (desc !== null && (typeof desc !== "string" || desc.length === 0 || desc.length > MAX_BUNDLE_DESCRIPTION || RESERVED.includes(desc.trim().toLowerCase()))) {
+        fail("binding", "bundle.template description invalid");
+      }
+      const agents = resolve(change, "/allowedAgents");
+      if (!isArray(agents) || agents.length === 0 || agents.length > MAX_BUNDLE_ALLOWED_AGENTS) fail("binding", "bundle.template allowedAgents invalid");
+      for (let i = 0; i < agents.length; i++) {
+        if (typeof agents[i] !== "string" || !BUNDLE_AGENT_ID.test(agents[i]) || agents[i] === "all" || agents[i] === "any") {
+          fail("binding", "bundle.template allowedAgents entry invalid");
+        }
+        if (i > 0 && agents[i] <= agents[i - 1]) fail("binding", "bundle.template allowedAgents must be sorted and unique");
+      }
+      const members = resolve(change, "/members");
+      if (!isArray(members) || members.length === 0 || members.length > MAX_BUNDLE_MEMBERS) fail("binding", "bundle.template members invalid");
+      let anyHi = false;
+      for (let i = 0; i < members.length; i++) {
+        const mem = members[i];
+        if (!isObject(mem)) fail("binding", `bundle.template member ${i} must be an object`);
+        if (mem.memberKey !== `m${i}`) fail("binding", `bundle.template member ${i} memberKey invalid`);
+        if (typeof mem.gate !== "string" || !GATE_ID.test(mem.gate)) fail("binding", `bundle.template member ${i} gate invalid`);
+        if (typeof mem.action !== "string" || mem.action.length === 0) fail("binding", `bundle.template member ${i} action invalid`);
+        if (!isObject(mem.scope)) fail("binding", `bundle.template member ${i} scope must be an object`);
+        if (!isObject(mem.defaultLimit) || !Number.isSafeInteger(mem.defaultLimit.minutes) || mem.defaultLimit.minutes < 1 || !Number.isSafeInteger(mem.defaultLimit.uses) || mem.defaultLimit.uses < 1) {
+          fail("binding", `bundle.template member ${i} defaultLimit invalid`);
+        }
+        if (!isObject(mem.maxLimit) || !Number.isSafeInteger(mem.maxLimit.minutes) || mem.maxLimit.minutes < 1 || !Number.isSafeInteger(mem.maxLimit.uses) || mem.maxLimit.uses < 1) {
+          fail("binding", `bundle.template member ${i} maxLimit invalid`);
+        }
+        if (mem.defaultLimit.minutes > mem.maxLimit.minutes || mem.defaultLimit.uses > mem.maxLimit.uses) {
+          fail("binding", `bundle.template member ${i} defaultLimit exceeds maxLimit`);
+        }
+        if (typeof mem.highImpact !== "boolean") fail("binding", `bundle.template member ${i} highImpact must be boolean`);
+        if (mem.highImpact) anyHi = true;
+        if (has(mem, "loophole")) {
+          if (!isObject(mem.loophole)) fail("binding", `bundle.template member ${i} loophole must be an object`);
+          const lk = Object.keys(mem.loophole);
+          if (lk.some((k) => k !== "risk" && k !== "narrower")) fail("binding", `bundle.template member ${i} loophole has unknown key`);
+          if (typeof mem.loophole.risk !== "string" || mem.loophole.risk.length === 0 || mem.loophole.risk.length > MAX_BUNDLE_LOOPHOLE) {
+            fail("binding", `bundle.template member ${i} loophole.risk invalid`);
+          }
+          if (has(mem.loophole, "narrower") && (typeof mem.loophole.narrower !== "string" || mem.loophole.narrower.length === 0 || mem.loophole.narrower.length > MAX_BUNDLE_LOOPHOLE)) {
+            fail("binding", `bundle.template member ${i} loophole.narrower invalid`);
+          }
+        }
+      }
+      if (typeof resolve(change, "/highImpact") !== "boolean" || resolve(change, "/highImpact") !== anyHi) {
+        fail("binding", "bundle.template highImpact mismatch");
+      }
+      const s = obj(m.summary, "/summary", ["loosens", "high_impact", "added_count", "removed_count", "changed_count"]);
+      bool(s.loosens, "/summary/loosens");
+      bool(s.high_impact, "/summary/high_impact");
+      int(s.added_count, "/summary/added_count", 0);
+      int(s.removed_count, "/summary/removed_count", 0);
+      int(s.changed_count, "/summary/changed_count", 0);
+      if (s.high_impact !== anyHi) fail("binding", "bundle.template summary.high_impact mismatch");
+    }
+    if (ceremony === "bundle.activate") {
+      if (resolve(change, "/version") !== 1) fail("binding", "bundle.activate version must be 1");
+      if (!BUNDLE_ACTIVATION_ID.test(str(resolve(change, "/activationId"), "/activationId"))) fail("binding", "bundle.activate activationId invalid");
+      if (!BUNDLE_NAME.test(str(resolve(change, "/templateName"), "/templateName"))) fail("binding", "bundle.activate templateName invalid");
+      if (!Number.isSafeInteger(resolve(change, "/templateVersion")) || resolve(change, "/templateVersion") < 1) fail("binding", "bundle.activate templateVersion invalid");
+      if (!/^[0-9a-f]{64}$/.test(str(resolve(change, "/templateDigest"), "/templateDigest"))) fail("binding", "bundle.activate templateDigest invalid");
+      if (!BUNDLE_AGENT_ID.test(str(resolve(change, "/agentId"), "/agentId"))) fail("binding", "bundle.activate agentId invalid");
+      const gid = resolve(change, "/groupId");
+      if (gid !== null && (typeof gid !== "string" || gid.length === 0 || gid.length > BOUNDS.label)) fail("binding", "bundle.activate groupId invalid");
+      const desc = resolve(change, "/description");
+      if (desc !== null && (typeof desc !== "string" || desc.length === 0 || desc.length > MAX_BUNDLE_DESCRIPTION || RESERVED.includes(desc.trim().toLowerCase()))) {
+        fail("binding", "bundle.activate description invalid");
+      }
+      const members = resolve(change, "/members");
+      if (!isArray(members) || members.length === 0 || members.length > MAX_BUNDLE_MEMBERS) fail("binding", "bundle.activate members invalid");
+      let anyHi = false;
+      for (let i = 0; i < members.length; i++) {
+        const mem = members[i];
+        if (!isObject(mem)) fail("binding", `bundle.activate member ${i} must be an object`);
+        if (mem.memberKey !== `m${i}`) fail("binding", `bundle.activate member ${i} memberKey invalid`);
+        if (typeof mem.gate !== "string" || !GATE_ID.test(mem.gate)) fail("binding", `bundle.activate member ${i} gate invalid`);
+        if (typeof mem.action !== "string" || mem.action.length === 0) fail("binding", `bundle.activate member ${i} action invalid`);
+        if (mem.disposition !== "mint" && mem.disposition !== "already_allowed") fail("binding", `bundle.activate member ${i} disposition invalid`);
+        if (mem.disposition === "mint" && !isObject(mem.scope)) fail("binding", `bundle.activate member ${i} scope must be an object`);
+        if (mem.disposition === "already_allowed" && mem.scope !== null) fail("binding", `bundle.activate member ${i} scope must be null when already_allowed`);
+        if (!isObject(mem.limit) || !Number.isSafeInteger(mem.limit.minutes) || mem.limit.minutes < 1 || !Number.isSafeInteger(mem.limit.uses) || mem.limit.uses < 1) {
+          fail("binding", `bundle.activate member ${i} limit invalid`);
+        }
+        if (typeof mem.highImpact !== "boolean") fail("binding", `bundle.activate member ${i} highImpact must be boolean`);
+        if (mem.highImpact) anyHi = true;
+        if (has(mem, "loophole")) {
+          if (!isObject(mem.loophole)) fail("binding", `bundle.activate member ${i} loophole must be an object`);
+          const lk = Object.keys(mem.loophole);
+          if (lk.some((k) => k !== "risk" && k !== "narrower")) fail("binding", `bundle.activate member ${i} loophole has unknown key`);
+          if (typeof mem.loophole.risk !== "string" || mem.loophole.risk.length === 0 || mem.loophole.risk.length > MAX_BUNDLE_LOOPHOLE) {
+            fail("binding", `bundle.activate member ${i} loophole.risk invalid`);
+          }
+          if (has(mem.loophole, "narrower") && (typeof mem.loophole.narrower !== "string" || mem.loophole.narrower.length === 0 || mem.loophole.narrower.length > MAX_BUNDLE_LOOPHOLE)) {
+            fail("binding", `bundle.activate member ${i} loophole.narrower invalid`);
+          }
+        }
+      }
+      if (typeof resolve(change, "/highImpact") !== "boolean" || resolve(change, "/highImpact") !== anyHi || m.high_impact !== anyHi) {
+        fail("binding", "bundle.activate highImpact mismatch");
+      }
+    }
   }
 
   let base = null;
@@ -433,6 +565,28 @@ export function validateModel(raw, { skipSize = false } = {}) {
       namesGate(baseChange, m.gate, "/base/change");
       const before = resolve(baseChange, "/base");
       if (!(before === null ? version === 1 : typeof before === "number" && before + 1 === version)) fail("binding", "/base/change does not make /base/version");
+      if (b.assertion !== null) {
+        if (!isObject(b.assertion)) fail("shape", "/base/assertion is not an object or null");
+        if (utf8Size(JSON.stringify(b.assertion)) > BOUNDS.assertion) fail("bound", "/base/assertion is over 16 KiB");
+      }
+      base = { version, change: baseChange };
+    }
+  }
+
+  if (ceremony === "bundle.template") {
+    const signedBase = resolve(change, "/baseVersion");
+    const ver = resolve(change, "/version");
+    if (m.base === null) {
+      if (signedBase !== null || ver !== 1) fail("binding", "bundle.template baseVersion mismatch");
+    } else {
+      const b = obj(m.base, "/base", ["version", "change", "assertion"]);
+      const version = int(b.version, "/base/version", 1);
+      if (signedBase !== version || ver !== version + 1) fail("binding", "bundle.template baseVersion mismatch");
+      const baseChange = signedDoc(str(b.change, "/base/change"), "/base/change", BOUNDS.baseChange);
+      if (resolve(baseChange, "/kind") !== "bundle.template") fail("binding", "/base/change is not a bundle.template change");
+      if (resolve(baseChange, "/name") !== resolve(change, "/name") || resolve(baseChange, "/version") !== version) {
+        fail("binding", "/base/change does not match bundle name or base version");
+      }
       if (b.assertion !== null) {
         if (!isObject(b.assertion)) fail("shape", "/base/assertion is not an object or null");
         if (utf8Size(JSON.stringify(b.assertion)) > BOUNDS.assertion) fail("bound", "/base/assertion is over 16 KiB");
@@ -531,7 +685,7 @@ const SAFE = (s) => /^[1-9][0-9]{0,15}$/.test(s) && Number.isSafeInteger(Number(
 // The hand-offs whose fragment may end in &return=<return path>, the page
 // that sent the person (ui-states R8); an approval goes back to the page
 // after it, /approvals/<id>/next (C217), which no fragment can change.
-const RETURNS = new Set(["policy", "unfreeze"]);
+const RETURNS = new Set(["policy", "unfreeze", "bundle-template", "bundle-activate"]);
 
 // parseHandoff reads the URL fragment of a hand-off into the ceremony it
 // starts and its begin body, or null when the fragment is not one. An
@@ -540,7 +694,7 @@ const RETURNS = new Set(["policy", "unfreeze"]);
 // unfreeze may name its return path in &return=; one that is not a return path
 // makes the whole hand-off invalid.
 export function parseHandoff(hash) {
-  const m = /^#(approvals|approval|policy|unfreeze|notice-recovery|audit-export|signin|unlock)=(.*)$/s.exec(hash || "");
+  const m = /^#(approvals|approval|policy|unfreeze|notice-recovery|audit-export|bundle-template|bundle-activate|signin|unlock)=(.*)$/s.exec(hash || "");
   if (!m) return null;
   const [, kind] = m;
   let value = m[2];
@@ -588,6 +742,14 @@ export function parseHandoff(hash) {
       return AUDIT_EXPORT_ID.test(value)
         ? { kind, ceremony: "audit.export", begin: "audit_export.begin", finish: "audit_export.finish", body: { export_id: value } }
         : { kind, invalid: true };
+    case "bundle-template":
+      return BUNDLE_PROPOSAL_ID.test(value)
+        ? { kind, ceremony: "bundle.template", begin: "bundle_template.begin", finish: "bundle_template.finish", body: { proposal_id: value }, ...(returnPath === undefined ? {} : { returnPath }) }
+        : { kind, invalid: true };
+    case "bundle-activate":
+      return BUNDLE_ACTIVATION_ID.test(value)
+        ? { kind, ceremony: "bundle.activate", begin: "bundle_activate.begin", finish: "bundle_activate.finish", body: { activation_id: value }, ...(returnPath === undefined ? {} : { returnPath }) }
+        : { kind, invalid: true };
     case "unfreeze": {
       const u = /^([a-z0-9_.-]+\/[a-z0-9_.-]+)\/([0-9]+)\/([0-9]+)$/.exec(value);
       if (!u || !SAFE(u[2]) || !SAFE(u[3])) return { kind, invalid: true };
@@ -612,6 +774,12 @@ export function handoffMismatch(handoff, change, ceremony) {
   }
   if (ceremony === "audit.export" && change.exportId !== b.export_id) {
     return "the signed change names another audit export than the hand-off";
+  }
+  if (ceremony === "bundle.template" && change.proposalId !== b.proposal_id) {
+    return "the signed change names another bundle template proposal than the hand-off";
+  }
+  if (ceremony === "bundle.activate" && change.activationId !== b.activation_id) {
+    return "the signed change names another bundle activation than the hand-off";
   }
   return null;
 }
@@ -667,7 +835,11 @@ export function finishAnswer(kind, data) {
       ? exactly(data, ["ok", "version"]) && data.ok === true && Number.isSafeInteger(data.version) && data.version >= 1
       : kind === "audit-export"
         ? exactly(data, ["ok", "export_id"]) && data.ok === true && typeof data.export_id === "string" && AUDIT_EXPORT_ID.test(data.export_id)
-        : kind === "approval" || kind === "approvals"
+        : kind === "bundle-template"
+          ? exactly(data, ["ok", "name", "version", "template_digest"]) && data.ok === true && typeof data.name === "string" && Number.isSafeInteger(data.version) && data.version >= 1 && /^[0-9a-f]{64}$/.test(data.template_digest)
+          : kind === "bundle-activate"
+            ? exactly(data, ["ok", "activation_id", "grant_ids", "already_allowed_count"]) && data.ok === true && BUNDLE_ACTIVATION_ID.test(data.activation_id) && isArray(data.grant_ids) && Number.isSafeInteger(data.already_allowed_count)
+            : kind === "approval" || kind === "approvals"
           ? (exactly(data, ["ok"]) && data.ok === true)
             || (exactly(data, ["ok", "auto_return"]) && data.ok === true && data.auto_return === true)
           : exactly(data, ["ok"]) && data.ok === true;

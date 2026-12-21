@@ -53,6 +53,8 @@ const doWords: Record<ResolveTarget["kind"], string> = {
   token: "Renew the token",
   locked: "Unlock the vault",
   window: "Extend the window",
+  bundle_template: "Sign the bundle template",
+  bundle_activate: "Activate the bundle",
 }
 
 /** `target` once the list no longer holds it, whatever ended it. */
@@ -86,6 +88,10 @@ const goneWords = (target: ResolveTarget) => {
       return <>The vault is unlocked.</>
     case "window":
       return <>The vault's window no longer ends within the hour.</>
+    case "bundle_template":
+      return <>Bundle template <code>{revealInvisible(target.name)}</code> no longer waits.</>
+    case "bundle_activate":
+      return <>Bundle activation <code>{revealInvisible(target.templateName)}</code> no longer waits.</>
   }
 }
 

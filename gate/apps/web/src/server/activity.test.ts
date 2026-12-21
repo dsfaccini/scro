@@ -105,7 +105,7 @@ describe("activity page API", () => {
       assert.strictEqual((yield* brokerCall(label(13, "needs-design"))).decision, "allow")
 
       const [grant] = (yield* nowRead(browser)).allowed
-      if (grant === undefined) return assert.fail("no grant in force")
+      if (grant === undefined || grant.kind === "bundle") return assert.fail("no grant in force")
       assert.deepStrictEqual(
         [grant.kind, grant.approvalId, grant.agentId, grant.action, grant.reach, grant.used, grant.uses, grant.until],
         ["until", id, "laptop", "label.add", "do label.add on anything in octo/hello", 1, 5, start + 15 * 60_000],
@@ -154,7 +154,10 @@ describe("activity page API", () => {
       const lateId = yield* askedAndLeft(merge(14), browser)
       yield* approve(browser, phone, lateId)
       const [once] = (yield* nowRead(browser)).allowed
-      assert.deepStrictEqual([once?.kind, once?.id, once?.reach], ["once", lateId, "merge #14 of octo/hello"])
+      assert.deepStrictEqual(
+        once === undefined || once.kind === "bundle" ? undefined : [once.kind, once.id, once.reach],
+        ["once", lateId, "merge #14 of octo/hello"],
+      )
       assert.strictEqual((yield* browser.post(endApprovalRoute, "/api/approvals/end", { approvalId: lateId })).status, 200)
       assert.strictEqual((yield* browser.post(endApprovalRoute, "/api/approvals/end", { approvalId: lateId })).status, 409)
       assert.deepStrictEqual((yield* nowRead(browser)).allowed, [])

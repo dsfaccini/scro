@@ -539,9 +539,62 @@ describe("sqlite", () => {
         "approvals_gate_created",
         "approvals_agent_created",
         "grants_gate_ended",
+        "grants_bundle_activation",
       ]) {
         assert.include(indexes, name)
       }
     }).pipe(Effect.provide(sqliteLayer(":memory:"))),
   )
+
+  it.effect("0052 rebuilds grants preserving existing rows, hetzner_grant_servers FKs, and XOR check", () => {
+    const dir = mkdtempSync(join(tmpdir(), "scro-0052-"))
+    const file = join(dir, "scro.db")
+    return Effect.gen(function* () {
+      yield* SqliteMigrator.run({ loader: SqliteMigrator.fromGlob(only((id) => id < 52)) }).pipe(
+        Effect.provide(SqliteClient.layer({ filename: file })),
+      )
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`PRAGMA foreign_keys = ON`
+        yield* sql`INSERT INTO approvals (id, gate, agent_id, fingerprint, subject, intent, request_id, status, state, created_at)
+                   VALUES ('ap_pre', 'hetzner', 'mac', 'f', 's', '{}', 'r', 'approved', '{}', 0)`
+        yield* sql`INSERT INTO grants (id, gate, approval_id, agent_id, scope, created_at, expires_at, uses, used)
+                   VALUES ('g_pre', 'hetzner', 'ap_pre', 'mac', '{}', 0, 9999999999, 10, 0)`
+        yield* sql`INSERT INTO hetzner_grant_servers (request_id, grant_id, approval_id, agent_id, credential_id, prefix, requested_name, authorized_at, status)
+                   VALUES ('req_pre', 'g_pre', 'ap_pre', 'mac', 'hz-1', 'srv-', 'srv-1', 0, 'tracked')`
+      }).pipe(Effect.provide(SqliteClient.layer({ filename: file })))
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const fkViolations = yield* sql`PRAGMA foreign_key_check`
+        assert.lengthOf(fkViolations, 0)
+        const grants = Schema.decodeUnknownSync(
+          Schema.Array(
+            Schema.Struct({
+              id: Schema.String,
+              approval_id: Schema.NullOr(Schema.String),
+              bundle_activation_id: Schema.NullOr(Schema.String),
+            }),
+          ),
+        )(yield* sql`SELECT id, approval_id, bundle_activation_id FROM grants`)
+        assert.deepStrictEqual(grants, [{ id: "g_pre", approval_id: "ap_pre", bundle_activation_id: null }])
+        const tracked = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ grant_id: Schema.String })))(
+          yield* sql`SELECT grant_id FROM hetzner_grant_servers`,
+        )
+        assert.deepStrictEqual(tracked, [{ grant_id: "g_pre" }])
+
+        // XOR CHECK: neither set fails; both set fails.
+        const neither = yield* Effect.flip(
+          sql`INSERT INTO grants (id, gate, approval_id, bundle_activation_id, agent_id, scope, created_at, expires_at, uses, used)
+              VALUES ('g_bad1', 'github', NULL, NULL, 'mac', '{}', 0, 1, 1, 0)`,
+        )
+        assert.strictEqual(neither._tag, "SqlError")
+        const both = yield* Effect.flip(
+          sql`INSERT INTO grants (id, gate, approval_id, bundle_activation_id, agent_id, scope, created_at, expires_at, uses, used)
+              VALUES ('g_bad2', 'github', 'ap_pre', 'bda_fake', 'mac', '{}', 0, 1, 1, 0)`,
+        )
+        assert.strictEqual(both._tag, "SqlError")
+      }).pipe(Effect.provide(Layer.fresh(sqliteLayer(file))))
+    }).pipe(Effect.ensuring(Effect.sync(() => rmSync(dir, { recursive: true, force: true }))))
+  })
 })

@@ -3,12 +3,13 @@
  * the list for the pages reads every gate's approvals, which import the
  * gates, and the notifier imports `waiting.ts` for every push.
  */
-import { Clock, Effect, Result } from "effect"
+import { Clock, Effect, Option, Result } from "effect"
 import { SqlClient } from "effect/sql"
 import { orderWaiting, SeenRequest, type WaitingItem, type WaitingReply, waitingId } from "../lib/waiting-api"
 import { expireOverdue } from "./approvals/approvals"
 import { askedFreezeSummaries, pendingSummaries } from "./approvals/handlers"
 import { AuditExports } from "./audit-exports/store"
+import { GrantBundles } from "./bundles/store"
 import { syncVaultStartOver } from "./approvals/start-over"
 import { syncVaultBlocks } from "./approvals/vault-blocks"
 import { respond } from "./http"
@@ -59,7 +60,46 @@ export const waitingReply = Effect.gen(function* () {
       expiresAt: exp.deadline,
     }),
   )
-  const items = orderWaiting([...proxy.items, ...approvals, ...(yield* openProposals).map(proposalItem), ...freezes, ...exports], yield* seenIds)
+  const bundlesOpt = yield* Effect.serviceOption(GrantBundles)
+  const bundleWaiting: Array<WaitingItem> = []
+  if (Option.isSome(bundlesOpt)) {
+    yield* bundlesOpt.value.expireOverdue
+    for (const p of yield* bundlesOpt.value.listPendingProposals) {
+      if (p.deadline > now) {
+        bundleWaiting.push({
+          kind: "bundle_template",
+          id: waitingId.bundleTemplate(p.id),
+          agentId: p.agentId,
+          at: p.createdAt,
+          proposalId: p.id,
+          name: p.name,
+          baseVersion: p.baseVersion,
+          memberCount: p.members.length,
+          gates: [...new Set(p.members.map((m) => m.gate))].toSorted(),
+          highImpact: p.highImpact,
+          displayHint: p.displayHint,
+        })
+      }
+    }
+    for (const a of yield* bundlesOpt.value.listPendingActivations) {
+      if (a.deadline > now) {
+        bundleWaiting.push({
+          kind: "bundle_activate",
+          id: waitingId.bundleActivate(a.id),
+          agentId: a.agentId,
+          at: a.createdAt,
+          activationId: a.id,
+          templateName: a.templateName,
+          templateVersion: a.templateVersion,
+          memberCount: a.members.length,
+          gates: [...new Set(a.members.map((m) => m.gate))].toSorted(),
+          highImpact: a.highImpact,
+          displayHint: a.displayHint,
+        })
+      }
+    }
+  }
+  const items = orderWaiting([...proxy.items, ...approvals, ...(yield* openProposals).map(proposalItem), ...freezes, ...exports, ...bundleWaiting], yield* seenIds)
   const reply: WaitingReply = { count: items.length, items, unread: proxy.unread, holding: proxy.holding }
   return reply
 })

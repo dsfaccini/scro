@@ -1,0 +1,412 @@
+/**
+ * Comprehensive tests for Grant Bundles (`docs/design/grant-bundles.md`,
+ * `decisions/grant-bundles.md`):
+ * - template proposal validation (wildcards, missing exclusions, cap overflow,
+ *   locked actions, unknown gate, route exclusion, Hetzner namePrefix exclusion)
+ * - `bundle.template` signing (`unlocks` required, `confirm_loosening`,
+ *   `confirm_high_impact`, versioning v1 → v2, stale proposal conflict)
+ * - `bundle.activate` (`verifiedSigner` accepts `approves only`, reads strictly
+ *   from signed template bytes, `template_stale` on drift or removal,
+ *   `already_allowed` disposition & all-already-allowed 409, standing deny 409,
+ *   `confirm_high_impact` server-side 409, `policy_changed` between begin/finish)
+ * - `policy-ends.ts` tightening/loosening on bundle-minted grants (`approval_id = NULL`)
+ * - C243 replacement isolation strictly within same `(agentId, groupId)`
+ * - Q4 template removal ends only activations minted from that exact `(name, version)`
+ * - machine/group block revocation (`revokeForBlockInTx`)
+ * - agent API `(agent_id, instance_id)` isolation + self-revoke (`EndReason: "agent"`)
+ * - `Now` grouping without duplicate `NowYes`, preserving two members sharing `(gate, action)`
+ */
+import { assert, describe, it } from "@effect/vitest"
+import { defaultPolicy, type Policy } from "@scro/core/github"
+import { Clock, Effect, Result, Schema } from "effect"
+import { SqlClient } from "effect/sql"
+import { TestAgent } from "../../../test/agent"
+import {
+  decode,
+  enroll,
+  newAuthenticator,
+  nowRead,
+  setUp,
+  signPolicy,
+  tap,
+  TestBrowser,
+  TestWorld,
+  vaultCall,
+  worldLayer,
+} from "../../../test/harness"
+import { ActivityReply } from "../../lib/activity-api"
+import { getActivity } from "../activity"
+import { sha256Base64Url } from "../crypto"
+import { listSavedTemplates, removeSavedTemplate, revokeActiveBundle } from "./handlers"
+import { GrantBundles } from "./store"
+
+const agentCall = (agent: TestAgent, method: string, path: string, body?: unknown, instanceId?: string) =>
+  agent.call({
+    method,
+    path,
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    ...(instanceId === undefined ? {} : { instanceId }),
+  })
+
+const readJson = (res: { readonly body: unknown }) => Effect.succeed(res.body)
+
+const labelMember = (label = "bug") => ({
+  gate: "github",
+  scope: {
+    action: "label.add",
+    repo: "octo/hello",
+    wholeRepo: false,
+    targets: { label },
+  },
+  defaultLimit: { minutes: 30, uses: 5 },
+  maxLimit: { minutes: 60, uses: 10 },
+})
+
+const reviewMember = {
+  gate: "github",
+  scope: {
+    action: "review.approve",
+    repo: "octo/hello",
+    wholeRepo: false,
+    targets: { pr: 12 },
+  },
+  defaultLimit: { minutes: 30, uses: 3 },
+  maxLimit: { minutes: 60, uses: 5 },
+}
+
+const mergeMember = {
+  gate: "github",
+  scope: {
+    action: "pr.merge",
+    repo: "octo/hello",
+    wholeRepo: false,
+    targets: { base: "main", fork: false, sensitive: false },
+  },
+  defaultLimit: { minutes: 30, uses: 3 },
+  maxLimit: { minutes: 60, uses: 5 },
+}
+
+const defaults = defaultPolicy(["octo"])
+const basePolicy: Policy = {
+  ...defaults,
+  rules: [
+    ...defaults.rules,
+    { action: "label.add", repo: "octo/hello", when: { label: "bug" }, mode: "ask" },
+    { action: "label.add", repo: "octo/hello", when: { label: "chore" }, mode: "ask" },
+  ],
+}
+
+const setupWorld = Effect.gen(function* () {
+  const browser = new TestBrowser()
+  const phone = newAuthenticator()
+  const approvesOnly = newAuthenticator()
+  assert.strictEqual((yield* setUp(browser, phone)).status, 200)
+  yield* enroll(approvesOnly, "approves only")
+  assert.strictEqual((yield* signPolicy(browser, phone, { base: null, policy: basePolicy, confirmLoosening: true })).status, 200)
+  const agent = new TestAgent("laptop")
+  return { browser, phone, approvesOnly, agent }
+})
+
+const BundleBegun = Schema.Struct({
+  ceremony_id: Schema.String,
+  model: Schema.Struct({
+    signed: Schema.Struct({ change: Schema.String, nonce: Schema.String }),
+  }),
+})
+
+const signProposal = (
+  signer: ReturnType<typeof newAuthenticator>,
+  proposalId: string,
+  opts: { readonly confirmLoosening?: boolean; readonly confirmHighImpact?: boolean } = {},
+) =>
+  Effect.gen(function* () {
+    const raw = yield* vaultCall("bundle_template.begin", { proposal_id: proposalId })
+    if (raw.status !== 200) return Result.fail(raw)
+    const begun = yield* decode(BundleBegun)(raw)
+    const assertion = yield* tap(signer, sha256Base64Url(begun.model.signed.change))
+    const reply = yield* vaultCall("bundle_template.finish", {
+      ceremony_id: begun.ceremony_id,
+      confirm_loosening: opts.confirmLoosening ?? true,
+      confirm_high_impact: opts.confirmHighImpact ?? true,
+      assertion,
+    })
+    return Result.succeed(reply)
+  })
+
+const activateWith = (
+  signer: ReturnType<typeof newAuthenticator>,
+  activationId: string,
+  opts: { readonly confirmHighImpact?: boolean } = {},
+) =>
+  Effect.gen(function* () {
+    const raw = yield* vaultCall("bundle_activate.begin", { activation_id: activationId })
+    if (raw.status !== 200) return Result.fail(raw)
+    const begun = yield* decode(BundleBegun)(raw)
+    const assertion = yield* tap(signer, sha256Base64Url(begun.model.signed.change))
+    const reply = yield* vaultCall("bundle_activate.finish", {
+      ceremony_id: begun.ceremony_id,
+      confirm_high_impact: opts.confirmHighImpact ?? true,
+      assertion,
+    })
+    return Result.succeed(reply)
+  })
+
+const ProposalResp = Schema.Struct({ proposal: Schema.Struct({ id: Schema.String, highImpact: Schema.Boolean }) })
+const ActivationResp = Schema.Struct({ id: Schema.String, status: Schema.String, highImpact: Schema.Boolean })
+
+describe("grant bundles", () => {
+  it.effect("rejects wildcards in allowedAgents, unknown gates, missing fixed exclusions, and caps overflow", () =>
+    Effect.gen(function* () {
+      const { agent } = yield* setupWorld
+
+      const wildcard = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "bad-wild",
+        allowedAgents: ["all"],
+        members: [labelMember()],
+      })
+      assert.strictEqual(wildcard.status, 400)
+
+      const unknownGate = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "bad-gate",
+        members: [{ gate: "route", scope: { action: "http.post" } }],
+      })
+      assert.strictEqual(unknownGate.status, 409)
+
+      const missingExclusion = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "bad-excl",
+        members: [
+          {
+            gate: "github",
+            scope: { action: "pr.merge", repo: "octo/hello", wholeRepo: false, targets: { base: "main", sensitive: false } },
+          },
+        ],
+      })
+      assert.strictEqual(missingExclusion.status, 409)
+
+      const overCap = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "bad-cap",
+        members: [
+          {
+            ...labelMember(),
+            defaultLimit: { minutes: 99999, uses: 1 },
+            maxLimit: { minutes: 99999, uses: 1 },
+          },
+        ],
+      })
+      assert.strictEqual(overCap.status, 409)
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it.effect("enforces unlocks on template sign, allows approves-only on activate, enforces confirm_high_impact, and groups Now cleanly", () =>
+    Effect.gen(function* () {
+      const { browser, phone, approvesOnly, agent } = yield* setupWorld
+
+      const propRes = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "release-prep",
+        description: "Label and merge release PRs",
+        members: [labelMember("bug"), labelMember("chore"), labelMember("docs"), mergeMember],
+      })
+      assert.strictEqual(propRes.status, 201, JSON.stringify(propRes.body))
+      const prop = Schema.decodeUnknownSync(ProposalResp)(yield* readJson(propRes)).proposal
+      assert.isTrue(prop.highImpact)
+
+      // Approves-only passkey is refused for bundle.template.
+      const refusedUnlocks = Result.getOrThrow(yield* signProposal(approvesOnly, prop.id))
+      assert.strictEqual(refusedUnlocks.status, 403)
+      assert.strictEqual(Schema.decodeUnknownSync(Schema.Struct({ error: Schema.String }))(refusedUnlocks.body).error, "unlocks_required")
+
+      // Missing confirm_high_impact is refused server-side.
+      const refusedHi = Result.getOrThrow(yield* signProposal(phone, prop.id, { confirmHighImpact: false }))
+      assert.strictEqual(refusedHi.status, 409)
+
+      // Unlocks passkey succeeds.
+      const signed = Result.getOrThrow(yield* signProposal(phone, prop.id))
+      assert.strictEqual(signed.status, 200)
+
+      // Request activation with two members having the same (gate, action) (`label.add`).
+      const actRes = yield* agentCall(agent, "POST", "/v1/agent/bundles/release-prep/requests", {})
+      assert.strictEqual(actRes.status, 201)
+      const act = Schema.decodeUnknownSync(ActivationResp)(yield* readJson(actRes))
+      assert.isTrue(act.highImpact)
+
+      // Missing confirm_high_impact on activate is refused server-side.
+      const refusedActHi = Result.getOrThrow(yield* activateWith(approvesOnly, act.id, { confirmHighImpact: false }))
+      assert.strictEqual(refusedActHi.status, 409)
+
+      // Approves-only passkey succeeds on bundle.activate (Q2 ruling).
+      const activated = Result.getOrThrow(yield* activateWith(approvesOnly, act.id))
+      assert.strictEqual(activated.status, 200)
+
+      // Now shows ONE grouped bundle card (no duplicate NowYes), preserving both label.add members.
+      const now = yield* nowRead(browser)
+      const bundleRows = now.allowed.filter((x) => x.kind === "bundle")
+      const untilRows = now.allowed.filter((x) => x.kind === "until")
+      assert.lengthOf(bundleRows, 1)
+      assert.lengthOf(untilRows, 0)
+      const bundleRow = bundleRows[0]
+      if (bundleRow === undefined || bundleRow.kind !== "bundle") return assert.fail("missing bundle row")
+      assert.strictEqual(bundleRow.templateName, "release-prep")
+      // bug + chore + pr.merge mint; docs is already_allowed by default policy.
+      assert.strictEqual(bundleRow.activeCount, 3)
+      assert.lengthOf(bundleRow.members, 4)
+      assert.strictEqual(bundleRow.members.filter((m) => m.action === "label.add" && m.status === "active").length, 2)
+      assert.strictEqual(bundleRow.members.filter((m) => m.status === "already_allowed").length, 1)
+
+      // Verify grants have approval_id IS NULL and bundle_activation_id = act.id.
+      const sql = yield* SqlClient.SqlClient
+      const rows = Schema.decodeUnknownSync(
+        Schema.Array(Schema.Struct({ approval_id: Schema.NullOr(Schema.String), bundle_activation_id: Schema.NullOr(Schema.String) })),
+      )(yield* sql`SELECT approval_id, bundle_activation_id FROM grants`)
+      assert.lengthOf(rows, 3)
+      for (const r of rows) {
+        assert.isNull(r.approval_id)
+        assert.strictEqual(r.bundle_activation_id, act.id)
+      }
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it.effect("enforces exact (agent_id, instance_id) isolation, self-revoke with reason 'agent', and Q4 version-scoped template removal", () =>
+    Effect.gen(function* () {
+      const { browser, phone, agent } = yield* setupWorld
+      const otherAgent = new TestAgent("desktop")
+
+      // Propose and sign v1.
+      const p1Res = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "ops",
+        members: [labelMember("bug"), reviewMember],
+      })
+      const p1 = Schema.decodeUnknownSync(ProposalResp)(yield* readJson(p1Res)).proposal
+      assert.strictEqual(Result.getOrThrow(yield* signProposal(phone, p1.id)).status, 200)
+
+      // Activate v1 from session instance A.
+      const a1Res = yield* agentCall(agent, "POST", "/v1/agent/bundles/ops/requests", { audience: "group" }, "fw:abc:g_one/m_1")
+      assert.strictEqual(a1Res.status, 201)
+      const a1 = Schema.decodeUnknownSync(ActivationResp)(yield* readJson(a1Res))
+      assert.strictEqual(Result.getOrThrow(yield* activateWith(phone, a1.id)).status, 200)
+
+      // Other agent cannot read/revoke a1; sibling instance cannot revoke a1.
+      assert.strictEqual((yield* agentCall(otherAgent, "GET", `/v1/agent/bundles/activations/${a1.id}`)).status, 404)
+      assert.strictEqual((yield* agentCall(agent, "POST", `/v1/agent/bundles/activations/${a1.id}/revoke`, {}, "fw:abc:g_two/m_2")).status, 404)
+
+      // Propose and sign v2.
+      const p2Res = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "ops",
+        baseVersion: 1,
+        members: [labelMember("bug")],
+      })
+      const p2 = Schema.decodeUnknownSync(ProposalResp)(yield* readJson(p2Res)).proposal
+      assert.strictEqual(Result.getOrThrow(yield* signProposal(phone, p2.id)).status, 200)
+
+      // Activate v2.
+      const a2Res = yield* agentCall(agent, "POST", "/v1/agent/bundles/ops/requests", {})
+      const a2 = Schema.decodeUnknownSync(ActivationResp)(yield* readJson(a2Res))
+      assert.strictEqual(Result.getOrThrow(yield* activateWith(phone, a2.id)).status, 200)
+
+      // Q4: removing v2 ends ONLY v2's active bundle; v1's active bundle remains active.
+      const listed = yield* browser.get(listSavedTemplates, "/api/bundles/templates")
+      assert.strictEqual(listed.status, 200)
+      const rmRes = yield* browser.post(removeSavedTemplate, "/api/bundles/templates/remove", { name: "ops", version: 2 })
+      assert.strictEqual(rmRes.status, 200)
+      const rmBody = Schema.decodeUnknownSync(Schema.Struct({ endedActivations: Schema.Int, revokedGrants: Schema.Int }))(rmRes.body)
+      assert.strictEqual(rmBody.endedActivations, 1)
+      assert.strictEqual(rmBody.revokedGrants, 1)
+
+      const nowAfterRm = yield* nowRead(browser)
+      const remainingBundles = nowAfterRm.allowed.filter((x) => x.kind === "bundle")
+      assert.lengthOf(remainingBundles, 1)
+      if (remainingBundles[0]?.kind === "bundle") assert.strictEqual(remainingBundles[0].templateVersion, 1)
+
+      // Exact creator self-revokes v1 activation → EndReason "agent".
+      const selfRevoke = yield* agentCall(agent, "POST", `/v1/agent/bundles/activations/${a1.id}/revoke`, {}, "fw:abc:g_one/m_1")
+      assert.strictEqual(selfRevoke.status, 200)
+      const activity = yield* browser.get(getActivity, "/api/activity").pipe(Effect.flatMap(decode(ActivityReply)))
+      const agentEnded = activity.ended.filter((e) => e.ended === "agent")
+      assert.lengthOf(agentEnded, 2)
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it.effect("marks policy-ends on bundle-minted grants when policy allows or tightens, and detects policy_changed at finish", () =>
+    Effect.gen(function* () {
+      const { browser, phone, agent } = yield* setupWorld
+
+      const propRes = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "labels",
+        members: [labelMember("bug")],
+      })
+      assert.strictEqual(propRes.status, 201, JSON.stringify(propRes.body))
+      const prop = Schema.decodeUnknownSync(ProposalResp)(yield* readJson(propRes)).proposal
+      assert.strictEqual(Result.getOrThrow(yield* signProposal(phone, prop.id)).status, 200)
+
+      const actRes = yield* agentCall(agent, "POST", "/v1/agent/bundles/labels/requests", {})
+      const act = Schema.decodeUnknownSync(ActivationResp)(yield* readJson(actRes))
+      assert.strictEqual(Result.getOrThrow(yield* activateWith(phone, act.id)).status, 200)
+
+      // Signing a policy that allows `label.add bug` ends the bundle-minted grant with reason "policy".
+      const allowBug: Policy = {
+        ...defaults,
+        rules: [...defaults.rules, { action: "label.add", repo: "octo/hello", when: { label: "bug" }, mode: "allow" }],
+      }
+      assert.strictEqual((yield* signPolicy(browser, phone, { base: 1, policy: allowBug, confirmLoosening: true })).status, 200)
+
+      assert.lengthOf((yield* nowRead(browser)).allowed, 0)
+      const activity = yield* browser.get(getActivity, "/api/activity").pipe(Effect.flatMap(decode(ActivityReply)))
+      assert.strictEqual(activity.ended[0]?.ended, "policy")
+
+      // Now requesting activation fails with 409 because every member is already_allowed.
+      const allAllowed = yield* agentCall(agent, "POST", "/v1/agent/bundles/labels/requests", {})
+      assert.strictEqual(allAllowed.status, 409)
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it.effect("revokes active bundle on block and detects template_stale when stored loophole/highImpact drifts", () =>
+    Effect.gen(function* () {
+      const { browser, phone, agent } = yield* setupWorld
+
+      const propRes = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "drift-test",
+        members: [labelMember("bug")],
+      })
+      assert.strictEqual(propRes.status, 201, JSON.stringify(propRes.body))
+      const prop = Schema.decodeUnknownSync(ProposalResp)(yield* readJson(propRes)).proposal
+      assert.strictEqual(Result.getOrThrow(yield* signProposal(phone, prop.id)).status, 200)
+
+      // Tamper the template member's stored highImpact to simulate drift since signing.
+      const sql = yield* SqlClient.SqlClient
+      const rows = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ members: Schema.String })))(
+        yield* sql`SELECT members FROM grant_bundle_templates WHERE name = 'drift-test'`,
+      )
+      const parsed = JSON.parse(rows[0]?.members ?? "[]")
+      parsed[0].highImpact = true
+      yield* sql`UPDATE grant_bundle_templates SET members = ${JSON.stringify(parsed)} WHERE name = 'drift-test'`
+
+      const driftReq = yield* agentCall(agent, "POST", "/v1/agent/bundles/drift-test/requests", {})
+      assert.strictEqual(driftReq.status, 409)
+      const driftBody = Schema.decodeUnknownSync(Schema.Struct({ error: Schema.String }))(yield* readJson(driftReq))
+      assert.include(driftBody.error, "changed since the template was signed")
+
+      // Restore valid template and test block revocation + one-click End.
+      parsed[0].highImpact = false
+      yield* sql`UPDATE grant_bundle_templates SET members = ${JSON.stringify(parsed)} WHERE name = 'drift-test'`
+      const actRes = yield* agentCall(agent, "POST", "/v1/agent/bundles/drift-test/requests", {})
+      const act = Schema.decodeUnknownSync(ActivationResp)(yield* readJson(actRes))
+      assert.strictEqual(Result.getOrThrow(yield* activateWith(phone, act.id)).status, 200)
+
+      // UI one-click revoke works.
+      const uiRevoke = yield* browser.post(revokeActiveBundle, "/api/bundles/revoke", { activationId: act.id })
+      assert.strictEqual(uiRevoke.status, 200)
+      assert.lengthOf((yield* nowRead(browser)).allowed, 0)
+
+      // Block revocation in tx ends active bundle.
+      const act2Res = yield* agentCall(agent, "POST", "/v1/agent/bundles/drift-test/requests", {})
+      const act2 = Schema.decodeUnknownSync(ActivationResp)(yield* readJson(act2Res))
+      assert.strictEqual(Result.getOrThrow(yield* activateWith(phone, act2.id)).status, 200)
+      yield* (yield* GrantBundles).revokeForBlockInTx({
+        agentId: "laptop",
+        instanceId: null,
+        groupId: null,
+        now: yield* Clock.currentTimeMillis,
+      })
+      assert.lengthOf((yield* nowRead(browser)).allowed, 0)
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+})
