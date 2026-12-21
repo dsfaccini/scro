@@ -1,5 +1,5 @@
 ---
-import { base as docsBase, repoUrl, setupRoute } from '../../pages.ts';
+import { base as docsBase, repoBlob, repoUrl, setupRoute } from '../../pages.ts';
 import BrandIcon from '../components/BrandIcon.astro';
 import SiteFooter from '../components/SiteFooter.astro';
 import SiteHead from '../components/SiteHead.astro';
@@ -16,36 +16,44 @@ const gates = [
 		name: 'GitHub',
 		icon: 'github',
 		text: 'Pushes to main, pull request merges, secrets, releases, and workflows.',
+		cmd: 'scro setup gh',
 	},
 	{
 		name: 'AWS',
 		icon: 'aws',
 		text: 'S3 bucket policies, IAM, STS, Secrets Manager, SSM, and Bedrock with live state lookups.',
+		cmd: 'scro setup aws',
 	},
 	{
 		name: 'Google Cloud',
 		icon: 'google-cloud',
 		text: 'Vertex AI, Cloud Storage, IAM, and Resource Manager operations.',
+		cmd: 'scro setup gcloud',
 	},
 	{
 		name: 'Cloudflare',
 		icon: 'cloudflare',
 		text: 'DNS records, Workers deploys, R2 storage, WAF rules, and tunnels.',
+		cmd: 'scro setup cloudflare',
+		note: 'wraps wrangler',
 	},
 	{
 		name: 'Railway',
 		icon: 'railway',
 		text: 'Service deploys, environment variables, and project deletes.',
+		issue: { label: 'Shim tracked in #31', href: `${repoUrl}/issues/31` },
 	},
 	{
 		name: 'Fly.io',
 		icon: 'fly',
 		text: 'App deploys, Machines, volumes, and secrets.',
+		issue: { label: 'Shim tracked in #31', href: `${repoUrl}/issues/31` },
 	},
 	{
 		name: 'Hetzner Cloud',
 		icon: 'hetzner',
 		text: 'Server creates, deletes, and renames, with per-server rules and grants.',
+		cmd: 'scro setup hcloud',
 	},
 ];
 
@@ -333,7 +341,7 @@ const presets = [
 					<div class="section-head">
 						<h2>Seven native gates, plus any API key</h2>
 						<p class="section-sub">
-							Action-level rules for major developer platforms, plus route rules for any HTTPS API. More native gates and presets are on the way.
+							Action-level rules for major developer platforms, plus route rules for any HTTPS API. Run <code>scro setup &lt;cli&gt;</code> to install a shim on <code>PATH</code> so ordinary commands work through scro (prompts by default; add <code>--shim</code> with no prompt).
 						</p>
 					</div>
 
@@ -342,18 +350,30 @@ const presets = [
 							gates.map((gate) => (
 								<article class="gate-card">
 									<BrandIcon name={gate.icon} alt={gate.name} size="md" />
-									<div>
+									<div class="gate-card-body">
 										<h3>{gate.name}</h3>
 										<p>{gate.text}</p>
+										{gate.cmd && (
+											<div class="gate-foot">
+												<code class="gate-cmd">{gate.cmd}</code>
+												{gate.note && <span class="gate-meta">{gate.note}</span>}
+											</div>
+										)}
+										{gate.issue && (
+											<a class="gate-issue-link" href={gate.issue.href} target="_blank" rel="noopener">
+												<span>{gate.issue.label}</span>
+												<UiIcon name="arrow-up-right" size={13} />
+											</a>
+										)}
 									</div>
 								</article>
 							))
 						}
 						<article class="gate-card">
-							<span class="card-icon" style="width: 40px; height: 40px; border-radius: 10px;">
+							<span class="card-icon card-icon--md">
 								<UiIcon name="globe" size={20} />
 							</span>
-							<div>
+							<div class="gate-card-body">
 								<h3>Custom HTTPS APIs</h3>
 								<p>Route-level allow, ask, and deny rules for OpenAI, Anthropic, Tailscale, or any custom API key.</p>
 							</div>
@@ -408,26 +428,136 @@ const presets = [
 						</p>
 					</div>
 
-					<div class="grid-2">
-						<article class="card">
+					<div class="grid-2 boundary-grid">
+						<article class="card boundary-card">
 							<span class="card-icon"><UiIcon name="server" size={18} /></span>
 							<h3>Separate server</h3>
 							<p>Runs on a VM agents cannot log into, never on the agent's own machine.</p>
+							<div class="boundary-stage boundary-isolation" data-ui aria-label="Host isolation diagram: agent host reaches scro VM only through HTTPS_PROXY, with SSH blocked">
+								<div class="boundary-zone">
+									<div class="boundary-zone-head">
+										<UiIcon name="terminal" size={13} />
+										<span>Agent host</span>
+									</div>
+									<code class="boundary-code">GH_TOKEN=scro-…</code>
+									<span class="boundary-zone-note">No raw keys on disk</span>
+								</div>
+
+								<div class="boundary-bridge" aria-hidden="true">
+									<span class="boundary-wall"></span>
+									<div class="boundary-bridge-lanes">
+										<span class="boundary-proto">HTTPS_PROXY</span>
+										<span class="boundary-track">
+											<span class="boundary-packet"></span>
+											<UiIcon name="arrow-right" size={13} class="boundary-arrow" />
+										</span>
+										<span class="boundary-block-pill">
+											<UiIcon name="x" size={11} />
+											<span>no SSH</span>
+										</span>
+									</div>
+								</div>
+
+								<div class="boundary-zone boundary-zone--vault">
+									<div class="boundary-zone-head">
+										<UiIcon name="server" size={13} />
+										<span>scro VM</span>
+									</div>
+									<code class="boundary-code">vault (ciphertext)</code>
+									<span class="boundary-zone-note">Gate + proxy · passkey unlock</span>
+								</div>
+							</div>
 						</article>
-						<article class="card">
+
+						<article class="card boundary-card">
 							<span class="card-icon"><UiIcon name="clock" size={18} /></span>
-							<h3>Short lock windows</h3>
-							<p>While the vault is open, host root could read keys; short timers keep exposure bounded.</p>
+							<h3>Time-gated approvals &amp; reach</h3>
+							<p>Pick how long an approval lasts and how wide it reaches — from once, to a bounded grant, to a lasting rule.</p>
+							<div class="boundary-stage boundary-picker" data-ui aria-label="Approval duration and reach picker preview">
+								<div class="boundary-row">
+									<span class="boundary-label">For</span>
+									<div class="boundary-chips">
+										<span class="ui-chip">15 min</span>
+										<span class="ui-chip">1 h</span>
+										<span class="ui-chip ui-chip--active">4 h</span>
+										<span class="ui-chip">8 h</span>
+										<span class="ui-chip">24 h</span>
+										<span class="ui-chip">Other</span>
+									</div>
+								</div>
+								<div class="boundary-row">
+									<span class="boundary-label">Covers</span>
+									<div class="boundary-chips">
+										<span class="ui-chip ui-chip--active">This branch</span>
+										<span class="ui-chip">Any branch</span>
+									</div>
+								</div>
+								<div class="boundary-row">
+									<span class="boundary-label">Where</span>
+									<div class="boundary-chips">
+										<span class="ui-chip ui-chip--active">acme/web</span>
+										<span class="ui-chip">all of acme</span>
+									</div>
+								</div>
+							</div>
 						</article>
-						<article class="card">
+
+						<article class="card boundary-card">
 							<span class="card-icon"><UiIcon name="shield-check" size={18} /></span>
 							<h3>No silent bypasses</h3>
 							<p>scro doctor flags SSH remotes and raw tokens that would route around the proxy.</p>
+							<div class="boundary-stage boundary-term" data-ui aria-label="scro doctor output preview">
+								<div class="boundary-term-bar">
+									<span class="boundary-term-cmd">$ scro doctor<span class="boundary-cursor" aria-hidden="true"></span></span>
+									<span class="boundary-exit-pill">exit 2</span>
+								</div>
+								<div class="boundary-term-body">
+									<p class="boundary-term-warn">1 bypass on this machine reaches its service without scro:</p>
+									<p class="boundary-term-line">
+										<span class="boundary-term-src">  environment: GH_TOKEN</span><span class="boundary-term-what">: a GitHub token.</span><span class="boundary-term-fix"> Unset it where it is set, and give the tool its placeholder from the vault page instead.</span>
+									</p>
+									<p class="boundary-term-note">Store each token you need in the vault, then fix or remove each bypass here. <strong>scro doctor prints no value.</strong></p>
+								</div>
+							</div>
 						</article>
-						<article class="card">
+
+						<article class="card boundary-card">
 							<span class="card-icon"><UiIcon name="lock" size={18} /></span>
 							<h3>Apache 2.0 with zero telemetry</h3>
 							<p>Full source on GitHub. Sends no telemetry.</p>
+							<dl class="boundary-stage boundary-manifest" data-ui aria-label="License, source, and telemetry details">
+								<div class="boundary-row boundary-row--wide">
+									<dt class="boundary-label">License</dt>
+									<dd class="boundary-val">
+										<a class="boundary-manifest-link" href={`${repoBlob}LICENSE`} target="_blank" rel="noopener">
+											<code>Apache-2.0</code>
+											<UiIcon name="arrow-up-right" size={12} />
+										</a>
+										<span class="boundary-val-muted">· LICENSE &amp; NOTICE</span>
+									</dd>
+								</div>
+								<div class="boundary-row boundary-row--wide">
+									<dt class="boundary-label">Source</dt>
+									<dd class="boundary-val">
+										<a class="boundary-manifest-link" href={repoUrl} target="_blank" rel="noopener">
+											<code>dsfaccini/scro</code>
+											<UiIcon name="arrow-up-right" size={12} />
+										</a>
+										<code class="boundary-lang-tag">gate/ TS</code>
+										<code class="boundary-lang-tag">proxy/ Go</code>
+									</dd>
+								</div>
+								<div class="boundary-row boundary-row--wide">
+									<dt class="boundary-label">Telemetry</dt>
+									<dd class="boundary-val">
+										<span class="boundary-ok-pill">
+											<span class="boundary-ok-dot" aria-hidden="true"></span>
+											<span>None</span>
+										</span>
+										<span class="boundary-val-muted">· No phone-home or analytics</span>
+									</dd>
+								</div>
+							</dl>
 						</article>
 					</div>
 				</div>

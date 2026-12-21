@@ -57,7 +57,14 @@ const targets = [
 		icons: [{ name: 'railway', alt: 'Railway' }],
 		summary: 'Three services in a single Railway project behind Railway TCP proxy with automatic DNS-01 certs.',
 		specs: ['3 services', 'TCP proxy', 'DNS-01 TLS'],
-		links: [{ label: 'Set up on Railway', slug: 'deploy/railway', fragment: '1-deploy', primary: false }],
+		links: [
+			{
+				label: 'Deploy on Railway',
+				href: 'https://railway.com/new/template/scro?utm_medium=integration&utm_source=button&utm_campaign=scro',
+				primary: true,
+			},
+			{ label: 'Railway guide', slug: 'deploy/railway', fragment: '1-deploy', primary: false },
+		],
 	},
 ];
 
@@ -182,7 +189,7 @@ const comparisonRows = [
 										{target.links.map((link) => (
 											<a
 												class:list={['btn btn-sm', link.primary ? 'btn-primary' : 'btn-secondary']}
-												href={`${route(link.slug)}#${link.fragment}`}
+												href={'href' in link ? link.href : `${route(link.slug)}#${link.fragment}`}
 												target="_blank"
 												rel="noopener"
 											>

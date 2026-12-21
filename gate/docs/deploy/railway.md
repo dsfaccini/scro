@@ -22,8 +22,21 @@ Cloudflare zone:
   agreed when run again. The canary never
   runs `workflow.approve`.
 
-Not run: a phone's passkey on the vault page, the setup lines on a real
-machine, and the template.
+On 2026-12-20 the Railway template (`scro`) was published from `release`
+(`v0.11.0`) and checked against `gate/deploy/railway/template.json`. Its
+test project was created before `rootDirectory` was restored in Railway's
+template editor, so the first build failed until `rootDirectory` was set on
+the three services:
+
+- After redeploying with `rootDirectory` set, all three services built and
+  started, Caddy got Let's Encrypt DNS-01 certificates and served HTTP 200
+  on both the gate app and the vault page, and the proxy emitted
+  `setup_code` and answered the gate's private-network call with `503`
+  (vault locked).
+
+Not run: a fresh deploy from the published template after `rootDirectory`
+was restored, a phone's passkey on the vault page, and the setup lines on a
+real machine.
 
 </details>
 
@@ -80,8 +93,11 @@ create, builds from this repo's `release` branch, and asks for your two names an
 Cloudflare token from "What Railway changes". Then link the CLI to the new
 project with `railway link`, and go on at "2. DNS".
 
-With the CLI: from the root of a scro checkout of the release, with the
-Railway CLI logged in:
+<details>
+<summary>Deploy to Railway without the template</summary>
+
+From the root of a scro checkout of the release, with the Railway CLI
+logged in:
 
 ```sh
 SCRO_VERSION=v0.11.0
@@ -159,6 +175,8 @@ address changes on every deploy, and Caddy sees only Railway's address for
 the approver anyway. `SCRO_PROXY_SELF_ADDRS` stays empty too, and `serve`
 warns at start: the proxy's public address is Railway's shared edge, and a
 blind tunnel never reaches a private address.
+
+</details>
 
 ## 2. DNS
 
