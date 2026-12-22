@@ -188,6 +188,80 @@ function longNotesApproval(model, intent) {
   if (f) f.value = longFields;
 }
 
+function pgRetryApproval(model, targetIntent) {
+  const headline = "Retry failed job 742 · production / Acme · attempt 2 → 3 · once";
+  const pgIntent = {
+    version: 3,
+    gate: "pg",
+    agentId: "laptop-claude",
+    credential: { id: "pg-jobs-prod-retry-exec" },
+    request: {
+      method: "POST",
+      url: "https://pg.scro.agent/mcp/jobs-prod",
+      sentUrl: "https://pg.scro.agent/mcp/jobs-prod",
+      bodyHmac: "0".repeat(64),
+      bodyTruncated: false,
+    },
+    actions: [
+      {
+        action: "pg.mutation",
+        targetId: "jobs-prod",
+        targetRevision: 1,
+        operationId: "job.retry",
+        opSha256: "3".repeat(64),
+        sqlRevision: "2026-12-22.1",
+        expectedObjectSha256: "4".repeat(64),
+        contractSha256: "2".repeat(64),
+        tlsCaSha256: "1".repeat(64),
+        tenantId: "acme",
+        requestedRole: "exec",
+        resourceType: "job",
+        resourceId: "742",
+        expectedRevision: "2",
+        idempotencyKeySha256: "5".repeat(64),
+        displayEffect: headline,
+        displayArgsJson: JSON.stringify({ job_id: 742, expected_revision: 2 }, null, 2),
+        actionId: "act_pg_browser_1",
+        requestCommitment: "6".repeat(64),
+      },
+    ],
+    facts: [
+      { key: "pg:target", label: "Target", value: "jobs-prod@rev1", code: true },
+      { key: "pg:operation", label: "Operation", value: "job.retry", code: true },
+      { key: "pg:expected_revision", label: "Expected revision", value: "2", code: true },
+      { key: "pg:sql_revision", label: "SQL revision", value: "2026-12-22.1", code: true },
+      { key: "pg:contract_digest", label: "Contract digest", value: "2".repeat(64), code: true },
+      { key: "pg:op_digest", label: "Operation digest", value: "3".repeat(64), code: true },
+      { key: "pg:tls_ca", label: "TLS CA SHA-256", value: "1".repeat(64), code: true },
+      { key: "pg:idem_digest", label: "Idempotency digest", value: "5".repeat(64), code: true },
+      { key: "pg:args", label: "Arguments", value: JSON.stringify({ job_id: 742, expected_revision: 2 }, null, 2), code: true },
+    ],
+    agentText: [],
+  };
+  for (const k of Object.keys(targetIntent)) delete targetIntent[k];
+  Object.assign(targetIntent, pgIntent);
+  model.gate = "pg";
+  model.grant = null;
+  model.context = [];
+  model.signed.change = jcs(pgIntent);
+  model.view = [
+    {
+      title: headline,
+      items: [
+        { label: "Target", ref: "/facts/0/value", style: "code" },
+        { label: "Operation", ref: "/facts/1/value", style: "code" },
+        { label: "Expected revision", ref: "/facts/2/value", style: "code" },
+        { label: "SQL revision", ref: "/facts/3/value", style: "code" },
+        { label: "Contract digest", ref: "/facts/4/value", style: "code" },
+        { label: "Operation digest", ref: "/facts/5/value", style: "code" },
+        { label: "TLS CA SHA-256", ref: "/facts/6/value", style: "code" },
+        { label: "Idempotency digest", ref: "/facts/7/value", style: "code" },
+        { label: "Arguments", ref: "/facts/8/value", style: "document" },
+      ],
+    },
+  ];
+}
+
 const APPROVALS = {
   apr_once000000000000: { vector: "approval-once", patch: true },
   apr_source0000000000: { vector: "approval-text-sources", patch: false },
@@ -218,6 +292,7 @@ const APPROVALS = {
     request: { method: "POST", url: "https://api.github.com/graphql", sentUrl: "https://api.github.com/graphql" },
     chosen: { width: "anyCommit", minutes: 60 },
   },
+  apr_pgretry000000000: { vector: "approval-once", patch: false, present: pgRetryApproval },
 };
 const DRAFTS = {
   firstAAAAAAAAAAAAAAAAA: { vector: "policy-first" },

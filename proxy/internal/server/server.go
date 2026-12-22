@@ -451,12 +451,30 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		OAuthSealToKey:    v.SealToSealKey,
 		OAuthSendOffer:    func(o keybox.Offer) (keybox.Offer, error) { return box.Send(o, vault.OfferCode) },
 		OAuthAllowHost:    o.TestMappedHost,
-		SelfAddrs:         cfg.SelfAddrs,
-		Now:               o.Clock.Now,
-		Logger:            logger,
-		UpstreamRoots:     o.UpstreamRoots,
-		Resolver:          o.Resolver,
-		Dial:              o.Dial,
+		PGTargetOffer: func(target store.PGTarget) (proxy.PGTargetOfferReply, error) {
+			offer, err := adminHandler.OfferPGTarget(target)
+			if err != nil {
+				if errors.Is(err, vault.ErrLocked) {
+					return proxy.PGTargetOfferReply{}, proxy.ErrVaultLocked
+				}
+				if errors.Is(err, admin.ErrPGBrokerDisabled) {
+					return proxy.PGTargetOfferReply{}, proxy.ErrPGBrokerDisabled
+				}
+				return proxy.PGTargetOfferReply{}, err
+			}
+			return proxy.PGTargetOfferReply{
+				OfferID:        offer.OfferID,
+				Code:           offer.Code,
+				ContractSHA256: offer.ContractSHA256,
+				ExpiresAt:      offer.ExpiresAt,
+			}, nil
+		},
+		SelfAddrs:     cfg.SelfAddrs,
+		Now:           o.Clock.Now,
+		Logger:        logger,
+		UpstreamRoots: o.UpstreamRoots,
+		Resolver:      o.Resolver,
+		Dial:          o.Dial,
 	})
 	if err != nil {
 		return err
@@ -467,8 +485,10 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	v.OnClose(px.DropMCPOAuth)
 	v.OnClose(px.WindowClosed)
 	v.OnClose(ephemeral.ClearAll)
+	v.OnClose(adminHandler.ClearPGTargetOffers)
 	fetchHandler, err := fetch.New(fetch.Config{
 		Credentials:   adapter,
+		PGTargets:     st,
 		Tokens:        adapter,
 		Notices:       notices,
 		PasskeyOffers: adminHandler,

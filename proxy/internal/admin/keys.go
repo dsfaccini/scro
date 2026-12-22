@@ -616,6 +616,9 @@ func (h *Handler) credentialReplace(a parsedAction, body *credentialReplaceActio
 	cred.Hint = hint
 	cred.Azure = identity
 	cred.UpdatedAt = time.Now().UTC()
+	if err := checkPGTargetCreds(st.PGTargets, putCredentials(st.Credentials, cred)); err != nil {
+		return nil, err
+	}
 	if err := h.seal(&cred.MAC, cred.MACMessage); err != nil {
 		return nil, err
 	}

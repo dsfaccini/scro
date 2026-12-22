@@ -6,6 +6,29 @@
  */
 export { agentTime, personSaid } from "./agent-words"
 export {
+  ActionAuthority,
+  type ActionCommitmentFields,
+  ActionIdentity,
+  ActionLimits,
+  ActionOperation,
+  ActionOutcomeReport,
+  ActionOutcomeState,
+  ActionState,
+  ActionV1,
+  ActionV1Decision,
+  actionDigestBytes,
+  actionDigestFromAction,
+  actionPermitHash,
+  actionRequestCommitment,
+  actionV1DecisionSchema,
+  actionV1OutcomeSchema,
+  actionV1Schema,
+  canonicalActionV1Bytes,
+  hasDuplicateJsonKeys,
+  maxCanonicalActionBytes,
+  verifyActionCommitment,
+} from "./action-v1"
+export {
   AuditExportAgents,
   AuditExportCreated,
   AuditExportEditableScope,

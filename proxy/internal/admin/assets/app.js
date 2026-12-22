@@ -23,7 +23,7 @@ import {
 // history until replaced. LINKED_VIEW names the view a link leaves in its
 // place; a refused one and a setup link leave none.
 let linked = v.parseLinkFragment(location.hash);
-const LINKED_VIEW = { mint: "#tokens", renew: "#tokens", machine: "#tokens", "machine-offer": "#tokens", offer: "#credentials", request: "#credentials", credential: "#credentials" };
+const LINKED_VIEW = { mint: "#tokens", renew: "#tokens", machine: "#tokens", "machine-offer": "#tokens", offer: "#credentials", request: "#credentials", credential: "#credentials", "pg-target": "#vault" };
 if (linked) history.replaceState(null, "", !linked.refused && LINKED_VIEW[linked.kind] ? LINKED_VIEW[linked.kind] : `${location.pathname}${location.search}`);
 
 const $ = (id) => document.getElementById(id);
@@ -1745,6 +1745,8 @@ const WIDENING = {
   "credential.set_tokens": "give a credential to a machine",
   "jwt_trust.put": "add or change a cloud job",
   "jwt_trust.remove": "remove a cloud job",
+  "pg_target.put": "add or change a PostgreSQL target",
+  "pg_target.remove": "remove a PostgreSQL target",
   "block.lift": "lift a block",
 };
 
@@ -5721,8 +5723,21 @@ function openLinked() {
   if (!status.setup_needed && !hasReadStatus(status) && !["offer", "request"].includes(l.kind)) return;
   if (l.refused) {
     linked = null;
-    const what = { setup: "this link's setup code", mint: "this link's request", renew: "this link's token id", offer: "this link's key", request: "this link's request", machine: "this link's machine", "machine-offer": "this link's machine offer", credential: "this link's credential id" }[l.kind];
+    const what = { setup: "this link's setup code", mint: "this link's request", renew: "this link's token id", offer: "this link's key", request: "this link's request", machine: "this link's machine", "machine-offer": "this link's machine offer", credential: "this link's credential id", "pg-target": "this link's PostgreSQL target offer" }[l.kind];
     showError(new PageError("link_refused", `${what} was refused, and nothing was filled: ${l.refused}`));
+  } else if (l.kind === "pg-target") {
+    if (status.vault !== "unlocked" && !status.setup_needed) {
+      history.replaceState(null, "", "#vault");
+      showView();
+      notice("Unlock the vault, and the PostgreSQL target enrollment opens.");
+      keepNotice();
+    } else {
+      const id = l.offerId;
+      linked = null;
+      history.replaceState(null, "", "#vault");
+      showView();
+      openPGTargetOffer(id).catch(showError);
+    }
   } else if (l.kind === "machine-offer") {
     if (status.vault !== "unlocked" && !status.setup_needed) {
       history.replaceState(null, "", "#vault");
@@ -8408,6 +8423,81 @@ function openMachineOffer(offer) {
   f.querySelector("button[type=submit]").textContent = offer.replace_token_id ? "Enroll and replace old token" : "Enroll machine";
   showDialog($("token-dialog"));
   focusOnFine(f.agent);
+}
+
+async function openPGTargetOffer(offerId) {
+  const offer = await api("GET", `/v1/pg-target-offers/${encodeURIComponent(offerId)}`);
+  const t = offer.target;
+  const old = $("pg-target-dialog");
+  if (old) old.remove();
+  const fact = (label, value, isMono = false, isHash = false) => h("div", { class: "fact" },
+    h("dt", null, label),
+    h("dd", isMono ? { class: isHash ? "mono hash" : "mono", translate: "no" } : null, rm.reveal(String(value ?? ""))));
+  const privateWarn = t.endpoint && t.endpoint.allow_private_endpoint === true
+    ? h("div", { class: "tier1-alert", role: "alert", id: "pg-target-private-warn" },
+      h("span", { class: "tier1-alert-icon", "aria-hidden": "true" }, "⚠"),
+      h("span", null, h("strong", null, "Private endpoint enabled: "),
+        "This target permits connecting to private or tailnet addresses. Loopback, link-local metadata, multicast, and scro subnets remain blocked."))
+    : null;
+  const opItems = (t.operations || []).map((op) => {
+    const digest = (offer.op_digests && offer.op_digests[op.operation_id]) || "";
+    return h("details", { class: "lead-more-fields pg-op-details" },
+      h("summary", null,
+        h("span", { class: "lead-row-title" }, rm.reveal(op.operation_id)),
+        h("span", { class: "lead-row-count" }, `${rm.reveal(op.kind)} · ${rm.reveal(op.mcp_tool_name)}`)),
+      h("div", { class: "lead-row-body" },
+        h("dl", { class: "facts-dl" },
+          fact("SQL revision", op.sql_revision, true),
+          fact("Operation digest", digest, true, true),
+          fact("SQL template", op.sql_template, true),
+          fact("Object kind", op.target_object && op.target_object.kind),
+          fact("Object", op.target_object ? `${op.target_object.schema}.${op.target_object.name}` : "", true),
+          fact("Expected owner", op.target_object && op.target_object.expected_owner, true),
+          fact("Object SHA-256", op.target_object && op.target_object.expected_object_sha256, true, true),
+          fact("Limits", op.limits ? `rows <= ${op.limits.max_rows}, bytes <= ${op.limits.max_bytes}, timeout ${op.limits.timeout_ms} ms` : ""))));
+  });
+  const tenantRows = Object.entries(t.tenant_by_agent || {}).map(([agent, entry]) =>
+    fact(`Tenant (${agent})`, `${entry.display_name} (${entry.tenant_id})`));
+  const dlg = h("dialog", { id: "pg-target-dialog", class: "form-dialog", "data-presentation": "view", "aria-labelledby": "pg-target-title" },
+    h("header", { class: "dialog-head" },
+      h("h2", { id: "pg-target-title" }, "Enroll PostgreSQL target")),
+    h("div", { class: "dialog-body" },
+      h("p", { class: "meta" }, "Code ", h("strong", { class: "offer-code mono", translate: "no" }, rm.reveal(offer.code)),
+        ` · expires ${fmtTime(offer.expires_at)}`),
+      privateWarn,
+      h("section", { class: "card", "aria-label": "Target details" },
+        h("dl", { class: "facts-dl" },
+          fact("Target ID", t.target_id, true),
+          fact("Target revision", t.target_revision, true),
+          fact("Environment", t.environment),
+          fact("Endpoint", t.endpoint ? `${t.endpoint.host}:${t.endpoint.port}/${t.endpoint.database}` : "", true),
+          fact("TLS mode", t.tls && t.tls.mode, true),
+          fact("TLS server name", t.tls && t.tls.server_name, true),
+          fact("TLS CA SHA-256", t.tls && t.tls.ca_sha256, true, true),
+          fact("Auth", t.auth ? `${t.auth.method} (channel_binding=${t.auth.channel_binding})` : "", true),
+          fact("Read principal", t.principals ? `${t.principals.read_credential_id} (${t.principals.read_db_user})` : "", true),
+          fact("Exec principal", t.principals ? `${t.principals.exec_credential_id} (${t.principals.exec_db_user})` : "", true),
+          fact("Contract digest", offer.contract_sha256, true, true),
+          ...tenantRows)),
+      h("div", { class: "stack" },
+        h("h3", null, `Operations (${(t.operations || []).length})`),
+        ...opItems)),
+    h("footer", { class: "dialog-foot" },
+      h("div", { class: "row" },
+        h("button", { type: "button", class: "secondary", onclick: () => { dlg.close(); dlg.remove(); } }, "Cancel"),
+        h("button", {
+          type: "button",
+          id: "pg-target-enroll-btn",
+          onclick: run(async () => {
+            await signed({ kind: "pg_target.put", offer_id: offer.offer_id, target: t }, { needsUnlocks: true });
+            dlg.close();
+            dlg.remove();
+            await refresh();
+            notice(`Enrolled PostgreSQL target ${t.target_id}.`);
+          }),
+        }, "Enroll with passkey"))));
+  document.body.appendChild(dlg);
+  showDialog(dlg);
 }
 
 async function dismissMachineOffer(o) {
@@ -11166,6 +11256,10 @@ const SECONDARY_LEAD_LABELS = new Set([
   "Update mask",
   "If-Match",
   "If-None-Match",
+  "Contract digest",
+  "Operation digest",
+  "TLS CA SHA-256",
+  "Idempotency digest",
 ]);
 
 const isFindingLeadRow = (row) =>
@@ -16167,7 +16261,7 @@ function init() {
       refresh().then(openLinked).catch(showError);
       return;
     }
-    if (l && (l.kind === "machine" || l.kind === "machine-offer" || LINKED_VIEW[l.kind] === "#credentials")) {
+    if (l && (l.kind === "machine" || l.kind === "machine-offer" || l.kind === "pg-target" || LINKED_VIEW[l.kind] === "#credentials")) {
       history.replaceState(null, "", LINKED_VIEW[l.kind]);
       linked = l;
       readHandoff();

@@ -36,7 +36,9 @@ import { Route as AuditExportsIdRouteImport } from './routes/audit-exports.$id'
 import { Route as ProposalsIndexRouteImport } from './routes/proposals.index'
 import { Route as ProposalsIdRouteImport } from './routes/proposals.$id'
 import { Route as SigninBindRouteImport } from './routes/signin_.bind'
+import { Route as V1ActionOutcomeRouteImport } from './routes/v1/action-outcome'
 import { Route as V1AuthorizeRouteImport } from './routes/v1/authorize'
+import { Route as V1AuthorizeActionRouteImport } from './routes/v1/authorize-action'
 import { Route as V1StatusRouteImport } from './routes/v1/status'
 import { Route as ApiApprovalsIndexRouteImport } from './routes/api/approvals/index'
 import { Route as ApiApprovalsAskAgainRouteImport } from './routes/api/approvals/ask-again'
@@ -52,6 +54,7 @@ import { Route as ApiCredentialsIndexRouteImport } from './routes/api/credential
 import { Route as ApiCredentialsCheckRouteImport } from './routes/api/credentials/check'
 import { Route as ApiGrantsRevokeRouteImport } from './routes/api/grants/revoke'
 import { Route as ApiHistoryEndedRouteImport } from './routes/api/history/ended'
+import { Route as ApiHistoryExecutionsRouteImport } from './routes/api/history/executions'
 import { Route as ApiHistoryRequestsRouteImport } from './routes/api/history/requests'
 import { Route as ApiPasskeysIndexRouteImport } from './routes/api/passkeys/index'
 import { Route as ApiPolicyIndexRouteImport } from './routes/api/policy/index'
@@ -234,9 +237,19 @@ const SigninBindRoute = SigninBindRouteImport.update({
   path: '/signin/bind',
   getParentRoute: () => rootRouteImport,
 } as any)
+const V1ActionOutcomeRoute = V1ActionOutcomeRouteImport.update({
+  id: '/v1/action-outcome',
+  path: '/v1/action-outcome',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const V1AuthorizeRoute = V1AuthorizeRouteImport.update({
   id: '/v1/authorize',
   path: '/v1/authorize',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const V1AuthorizeActionRoute = V1AuthorizeActionRouteImport.update({
+  id: '/v1/authorize-action',
+  path: '/v1/authorize-action',
   getParentRoute: () => rootRouteImport,
 } as any)
 const V1StatusRoute = V1StatusRouteImport.update({
@@ -312,6 +325,11 @@ const ApiGrantsRevokeRoute = ApiGrantsRevokeRouteImport.update({
 const ApiHistoryEndedRoute = ApiHistoryEndedRouteImport.update({
   id: '/api/history/ended',
   path: '/api/history/ended',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiHistoryExecutionsRoute = ApiHistoryExecutionsRouteImport.update({
+  id: '/api/history/executions',
+  path: '/api/history/executions',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiHistoryRequestsRoute = ApiHistoryRequestsRouteImport.update({
@@ -584,7 +602,9 @@ export interface FileRoutesByFullPath {
   '/audit-exports/$id': typeof AuditExportsIdRoute
   '/proposals/$id': typeof ProposalsIdRoute
   '/signin/bind': typeof SigninBindRoute
+  '/v1/action-outcome': typeof V1ActionOutcomeRoute
   '/v1/authorize': typeof V1AuthorizeRoute
+  '/v1/authorize-action': typeof V1AuthorizeActionRoute
   '/v1/status': typeof V1StatusRoute
   '/approvals/': typeof ApprovalsIndexRoute
   '/proposals/': typeof ProposalsIndexRoute
@@ -600,6 +620,7 @@ export interface FileRoutesByFullPath {
   '/api/credentials/check': typeof ApiCredentialsCheckRoute
   '/api/grants/revoke': typeof ApiGrantsRevokeRoute
   '/api/history/ended': typeof ApiHistoryEndedRoute
+  '/api/history/executions': typeof ApiHistoryExecutionsRoute
   '/api/history/requests': typeof ApiHistoryRequestsRoute
   '/api/policy/discover': typeof ApiPolicyDiscoverRoute
   '/api/policy/drafts': typeof ApiPolicyDraftsRoute
@@ -675,7 +696,9 @@ export interface FileRoutesByTo {
   '/audit-exports/$id': typeof AuditExportsIdRoute
   '/proposals/$id': typeof ProposalsIdRoute
   '/signin/bind': typeof SigninBindRoute
+  '/v1/action-outcome': typeof V1ActionOutcomeRoute
   '/v1/authorize': typeof V1AuthorizeRoute
+  '/v1/authorize-action': typeof V1AuthorizeActionRoute
   '/v1/status': typeof V1StatusRoute
   '/approvals': typeof ApprovalsIndexRoute
   '/proposals': typeof ProposalsIndexRoute
@@ -691,6 +714,7 @@ export interface FileRoutesByTo {
   '/api/credentials/check': typeof ApiCredentialsCheckRoute
   '/api/grants/revoke': typeof ApiGrantsRevokeRoute
   '/api/history/ended': typeof ApiHistoryEndedRoute
+  '/api/history/executions': typeof ApiHistoryExecutionsRoute
   '/api/history/requests': typeof ApiHistoryRequestsRoute
   '/api/policy/discover': typeof ApiPolicyDiscoverRoute
   '/api/policy/drafts': typeof ApiPolicyDraftsRoute
@@ -767,7 +791,9 @@ export interface FileRoutesById {
   '/audit-exports/$id': typeof AuditExportsIdRoute
   '/proposals/$id': typeof ProposalsIdRoute
   '/signin_/bind': typeof SigninBindRoute
+  '/v1/action-outcome': typeof V1ActionOutcomeRoute
   '/v1/authorize': typeof V1AuthorizeRoute
+  '/v1/authorize-action': typeof V1AuthorizeActionRoute
   '/v1/status': typeof V1StatusRoute
   '/approvals/': typeof ApprovalsIndexRoute
   '/proposals/': typeof ProposalsIndexRoute
@@ -783,6 +809,7 @@ export interface FileRoutesById {
   '/api/credentials/check': typeof ApiCredentialsCheckRoute
   '/api/grants/revoke': typeof ApiGrantsRevokeRoute
   '/api/history/ended': typeof ApiHistoryEndedRoute
+  '/api/history/executions': typeof ApiHistoryExecutionsRoute
   '/api/history/requests': typeof ApiHistoryRequestsRoute
   '/api/policy/discover': typeof ApiPolicyDiscoverRoute
   '/api/policy/drafts': typeof ApiPolicyDraftsRoute
@@ -860,7 +887,9 @@ export interface FileRouteTypes {
     | '/audit-exports/$id'
     | '/proposals/$id'
     | '/signin/bind'
+    | '/v1/action-outcome'
     | '/v1/authorize'
+    | '/v1/authorize-action'
     | '/v1/status'
     | '/approvals/'
     | '/proposals/'
@@ -876,6 +905,7 @@ export interface FileRouteTypes {
     | '/api/credentials/check'
     | '/api/grants/revoke'
     | '/api/history/ended'
+    | '/api/history/executions'
     | '/api/history/requests'
     | '/api/policy/discover'
     | '/api/policy/drafts'
@@ -951,7 +981,9 @@ export interface FileRouteTypes {
     | '/audit-exports/$id'
     | '/proposals/$id'
     | '/signin/bind'
+    | '/v1/action-outcome'
     | '/v1/authorize'
+    | '/v1/authorize-action'
     | '/v1/status'
     | '/approvals'
     | '/proposals'
@@ -967,6 +999,7 @@ export interface FileRouteTypes {
     | '/api/credentials/check'
     | '/api/grants/revoke'
     | '/api/history/ended'
+    | '/api/history/executions'
     | '/api/history/requests'
     | '/api/policy/discover'
     | '/api/policy/drafts'
@@ -1042,7 +1075,9 @@ export interface FileRouteTypes {
     | '/audit-exports/$id'
     | '/proposals/$id'
     | '/signin_/bind'
+    | '/v1/action-outcome'
     | '/v1/authorize'
+    | '/v1/authorize-action'
     | '/v1/status'
     | '/approvals/'
     | '/proposals/'
@@ -1058,6 +1093,7 @@ export interface FileRouteTypes {
     | '/api/credentials/check'
     | '/api/grants/revoke'
     | '/api/history/ended'
+    | '/api/history/executions'
     | '/api/history/requests'
     | '/api/policy/discover'
     | '/api/policy/drafts'
@@ -1134,7 +1170,9 @@ export interface RootRouteChildren {
   AuditExportsIdRoute: typeof AuditExportsIdRoute
   ProposalsIdRoute: typeof ProposalsIdRoute
   SigninBindRoute: typeof SigninBindRoute
+  V1ActionOutcomeRoute: typeof V1ActionOutcomeRoute
   V1AuthorizeRoute: typeof V1AuthorizeRoute
+  V1AuthorizeActionRoute: typeof V1AuthorizeActionRoute
   V1StatusRoute: typeof V1StatusRoute
   ApprovalsIndexRoute: typeof ApprovalsIndexRoute
   ProposalsIndexRoute: typeof ProposalsIndexRoute
@@ -1150,6 +1188,7 @@ export interface RootRouteChildren {
   ApiCredentialsCheckRoute: typeof ApiCredentialsCheckRoute
   ApiGrantsRevokeRoute: typeof ApiGrantsRevokeRoute
   ApiHistoryEndedRoute: typeof ApiHistoryEndedRoute
+  ApiHistoryExecutionsRoute: typeof ApiHistoryExecutionsRoute
   ApiHistoryRequestsRoute: typeof ApiHistoryRequestsRoute
   ApiPolicyDiscoverRoute: typeof ApiPolicyDiscoverRoute
   ApiPolicyDraftsRoute: typeof ApiPolicyDraftsRoute
@@ -1391,11 +1430,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SigninBindRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/v1/action-outcome': {
+      id: '/v1/action-outcome'
+      path: '/v1/action-outcome'
+      fullPath: '/v1/action-outcome'
+      preLoaderRoute: typeof V1ActionOutcomeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/v1/authorize': {
       id: '/v1/authorize'
       path: '/v1/authorize'
       fullPath: '/v1/authorize'
       preLoaderRoute: typeof V1AuthorizeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/v1/authorize-action': {
+      id: '/v1/authorize-action'
+      path: '/v1/authorize-action'
+      fullPath: '/v1/authorize-action'
+      preLoaderRoute: typeof V1AuthorizeActionRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/v1/status': {
@@ -1501,6 +1554,13 @@ declare module '@tanstack/react-router' {
       path: '/api/history/ended'
       fullPath: '/api/history/ended'
       preLoaderRoute: typeof ApiHistoryEndedRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/history/executions': {
+      id: '/api/history/executions'
+      path: '/api/history/executions'
+      fullPath: '/api/history/executions'
+      preLoaderRoute: typeof ApiHistoryExecutionsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/history/requests': {
@@ -1854,7 +1914,9 @@ const rootRouteChildren: RootRouteChildren = {
   AuditExportsIdRoute: AuditExportsIdRoute,
   ProposalsIdRoute: ProposalsIdRoute,
   SigninBindRoute: SigninBindRoute,
+  V1ActionOutcomeRoute: V1ActionOutcomeRoute,
   V1AuthorizeRoute: V1AuthorizeRoute,
+  V1AuthorizeActionRoute: V1AuthorizeActionRoute,
   V1StatusRoute: V1StatusRoute,
   ApprovalsIndexRoute: ApprovalsIndexRoute,
   ProposalsIndexRoute: ProposalsIndexRoute,
@@ -1870,6 +1932,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiCredentialsCheckRoute: ApiCredentialsCheckRoute,
   ApiGrantsRevokeRoute: ApiGrantsRevokeRoute,
   ApiHistoryEndedRoute: ApiHistoryEndedRoute,
+  ApiHistoryExecutionsRoute: ApiHistoryExecutionsRoute,
   ApiHistoryRequestsRoute: ApiHistoryRequestsRoute,
   ApiPolicyDiscoverRoute: ApiPolicyDiscoverRoute,
   ApiPolicyDraftsRoute: ApiPolicyDraftsRoute,

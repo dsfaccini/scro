@@ -15,14 +15,25 @@ import { Page } from "../components/Page"
 import { sectionSearch, SubTabs } from "../components/SubTabs"
 import { ErrorBanner, Loading } from "../components/ui"
 import { WorkflowSecrets } from "../components/WorkflowSecrets"
-import { type AuditFilter, type EndedReasonFilter, type HistoryOutcomeFilter, WorkflowScanStarted } from "../lib/activity-api"
-import { errorMessage, postJson } from "../lib/client"
+import { ActionExecutionsReply, type AuditFilter, type EndedReasonFilter, type HistoryOutcomeFilter, WorkflowScanStarted } from "../lib/activity-api"
+import { errorMessage, getJson, postJson } from "../lib/client"
 import { type HistoryRangePreset, reads } from "../lib/reads"
 import { onReturn, useReads } from "../ui-flows/flow"
+
+const executionStateLabels: Readonly<Record<string, string>> = {
+  succeeded: "Succeeded",
+  succeeded_reconciled: "Succeeded (reconciled)",
+  conflict: "Conflict",
+  refused_pre_exec: "Refused before execution",
+  failed_safe: "Failed",
+  outcome_unknown: "Outcome unknown",
+  dispatched: "In flight",
+}
 
 /** History's sub-tabs (C239), Requests first. */
 const historyTabs = [
   { id: "requests", name: "Requests" },
+  { id: "executions", name: "Executions" },
   { id: "ended", name: "Ended" },
   { id: "scan", name: "Workflow scan" },
   { id: "audit", name: "Audit log" },
@@ -120,6 +131,11 @@ function History() {
     ...reads.workflowScan,
     enabled: tab === "scan",
   })
+  const executions = useQuery({
+    queryKey: ["history-executions"],
+    queryFn: () => getJson("/api/history/executions", ActionExecutionsReply),
+    enabled: tab === "executions",
+  })
   const audit = useInfiniteQuery({
     ...reads.audit({ show, agent, gate, range, since, until, q }),
     enabled: tab === "audit",
@@ -129,7 +145,8 @@ function History() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const activeRead = tab === "requests" ? requests : tab === "ended" ? ended : tab === "scan" ? scan : audit
+  const activeRead =
+    tab === "requests" ? requests : tab === "executions" ? executions : tab === "ended" ? ended : tab === "scan" ? scan : audit
   const failed = activeRead.data === undefined && activeRead.error !== null ? activeRead.error : null
   const shown = error ?? (failed === null ? null : errorMessage(failed))
 
@@ -190,6 +207,7 @@ function History() {
     () =>
       Promise.all([
         queries.invalidateQueries({ queryKey: ["history-requests"] }),
+        queries.invalidateQueries({ queryKey: ["history-executions"] }),
         queries.invalidateQueries({ queryKey: ["history-ended"] }),
         queries.invalidateQueries({ queryKey: reads.workflowScan.queryKey }),
         queries.invalidateQueries({ queryKey: ["audit"] }),
@@ -289,7 +307,7 @@ function History() {
             })
           }}
         />
-        {tab !== "scan" && (
+        {tab !== "scan" && tab !== "executions" && (
           <HistoryFilterBar
             q={q}
             range={range}
@@ -316,6 +334,33 @@ function History() {
               busy={busy}
               onScan={() => run(() => postJson("/api/workflow-scan", {}, WorkflowScanStarted))}
             />
+          ))}
+        {tab === "executions" &&
+          (executions.data === undefined ? (
+            shown ? null : <Loading />
+          ) : executions.data.items.length === 0 ? (
+            <p className="hint">No action execution receipts recorded yet.</p>
+          ) : (
+            <ul className="list" aria-label="Execution receipts">
+              {executions.data.items.map((item) => (
+                <li key={item.actionId} className="card">
+                  <div className="item-main">
+                    <p className="item-title">
+                      <code translate="no">{item.targetId}/{item.operationId}</code>
+                      {" · "}
+                      <span>{executionStateLabels[item.state] ?? item.state}</span>
+                    </p>
+                    <p className="meta" translate="no">
+                      {item.agentId} · role {item.requestedRole} · {item.resourceRef} · policy v{item.policyVersion}
+                      {` · op ${item.opSha256.slice(0, 12)} · sql ${item.sqlRevision}`}
+                      {item.rowCount !== null ? ` · ${item.rowCount} ${item.rowCount === 1 ? "row" : "rows"}` : ""}
+                      {item.durationMs !== null ? ` · ${item.durationMs} ms` : ""}
+                      {item.refusalReason !== null ? ` · reason ${item.refusalReason}` : ""}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ul>
           ))}
         {tab === "requests" &&
           (requests.data === undefined ? (

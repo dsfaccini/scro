@@ -1,5 +1,6 @@
 import { Duration, Effect, Layer, ManagedRuntime } from "effect"
 import { type AppEdges, appLayer } from "./app-layer"
+import { actionOutcomeSweep } from "./authorize/action-executions"
 import { restartCheckPoller } from "./approvals/restart-check"
 import { WebConfig } from "./config"
 import { type FenceError, GateFence, type ReconcileUnackedHistoric } from "./fence"
@@ -110,6 +111,7 @@ export const buildRuntimeLayer = <E, R>(
     startNoticeLayer,
     lapseNoticePoller,
     restartCheckPoller,
+    actionOutcomeSweep,
   ).pipe(Layer.provideMerge(withFence))
 }
 

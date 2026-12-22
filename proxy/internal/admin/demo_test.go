@@ -126,6 +126,7 @@ func checkPageReads(t *testing.T, reads map[string]any) {
 		// Read only in a flow the demo leaves out.
 		"/v1/intakes/{id}":           true,
 		"/v1/credential-offers/{id}": true,
+		"/v1/pg-target-offers/{id}":  true,
 		"/v1/canaries":               true,
 	}
 	for key := range reads {

@@ -47,6 +47,9 @@ const (
 	// the unlocked vault key. Ciphertext seals the immutable enrollment root
 	// so Credential.Stamp() stays constant across hourly refreshes.
 	SchemeMCPOAuth Scheme = "mcp_oauth"
+	// SchemePGPassword marks a vaulted PostgreSQL password credential opened
+	// only by pgbroker after action.v1 authorization. It never attaches to HTTP.
+	SchemePGPassword Scheme = "pg_password"
 )
 
 // MCPOAuth binds an OAuth 2.1 MCP credential to its immutable enrollment
@@ -142,8 +145,11 @@ type Credential struct {
 	GoogleGrant *GoogleGrant `json:"google_grant,omitempty"`
 	// Azure names a SchemeAzureOAuth credential's service principal. Nil is
 	// absent from state.json so other credentials keep their record MAC.
-	Azure     *AzureIdentity `json:"azure,omitempty"`
-	UpdatedAt time.Time      `json:"updated_at"`
+	Azure *AzureIdentity `json:"azure,omitempty"`
+	// PGPrincipal binds a vaulted pg_password credential to one PostgreSQL user
+	// and role kind ("read" | "exec"). Nil is absent so older records keep their MAC.
+	PGPrincipal *PGPrincipal `json:"pg_principal,omitempty"`
+	UpdatedAt   time.Time    `json:"updated_at"`
 	// MAC is the record MAC (docs/formats.md, "Record MAC").
 	MAC []byte `json:"mac"`
 }

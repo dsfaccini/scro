@@ -73,6 +73,8 @@ export type AuditKind =
   | "bundle.activation_deny"
   | "bundle.activate"
   | "bundle.revoke"
+  | "action.outcome"
+  | "action.outcome_unknown"
 
 export interface AuditEntry {
   readonly kind: AuditKind

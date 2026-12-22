@@ -55,17 +55,18 @@ type Keys interface {
 // nothing under them reaches the gate process. Each has its method and body
 // bound.
 const (
-	sealKeyPath       = "/v1/seal-key"
-	setupLinesPath    = "/v1/setup-lines"
-	tokenPath         = "/v1/token"
-	agentsPath        = "/v1/agents"
-	offersPath        = "/v1/credential-offers"
-	offerCheckPath    = "/v1/credential-offers/check"
-	offerResultPath   = "/v1/credential-offers/result"
-	requestsPath      = "/v1/credential-requests"
-	requestResultPath = "/v1/credential-requests/result"
-	releasesPath      = "/v1/credential-releases"
-	enrollIntentPath  = "/v1/mcp/enroll-intent"
+	sealKeyPath        = "/v1/seal-key"
+	setupLinesPath     = "/v1/setup-lines"
+	tokenPath          = "/v1/token"
+	agentsPath         = "/v1/agents"
+	offersPath         = "/v1/credential-offers"
+	offerCheckPath     = "/v1/credential-offers/check"
+	offerResultPath    = "/v1/credential-offers/result"
+	requestsPath       = "/v1/credential-requests"
+	requestResultPath  = "/v1/credential-requests/result"
+	releasesPath       = "/v1/credential-releases"
+	enrollIntentPath   = "/v1/mcp/enroll-intent"
+	pgTargetOffersPath = "/v1/pg-target-offers"
 )
 
 type keyRoute struct {
@@ -74,17 +75,18 @@ type keyRoute struct {
 }
 
 var keyRoutes = map[string]keyRoute{
-	sealKeyPath:       {http.MethodGet, 0},
-	setupLinesPath:    {http.MethodGet, 0},
-	tokenPath:         {http.MethodGet, 0},
-	agentsPath:        {http.MethodGet, 0},
-	offersPath:        {http.MethodPost, 32 << 10},
-	offerCheckPath:    {http.MethodPost, 16 << 10},
-	offerResultPath:   {http.MethodPost, 1 << 10},
-	requestsPath:      {http.MethodPost, 4 << 10},
-	requestResultPath: {http.MethodPost, 1 << 10},
-	releasesPath:      {http.MethodPost, 4 << 10},
-	enrollIntentPath:  {http.MethodPost, 4 << 10},
+	sealKeyPath:        {http.MethodGet, 0},
+	setupLinesPath:     {http.MethodGet, 0},
+	tokenPath:          {http.MethodGet, 0},
+	agentsPath:         {http.MethodGet, 0},
+	offersPath:         {http.MethodPost, 32 << 10},
+	offerCheckPath:     {http.MethodPost, 16 << 10},
+	offerResultPath:    {http.MethodPost, 1 << 10},
+	requestsPath:       {http.MethodPost, 4 << 10},
+	requestResultPath:  {http.MethodPost, 1 << 10},
+	releasesPath:       {http.MethodPost, 4 << 10},
+	enrollIntentPath:   {http.MethodPost, 4 << 10},
+	pgTargetOffersPath: {http.MethodPost, 128 << 10},
 }
 
 // isKeyPath reports whether a request-target is a key route, query or not.
@@ -485,6 +487,34 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 		return p.serveRelease(body, tok, sender, answer, refuse, fail)
 	case enrollIntentPath:
 		return p.serveMCPEnrollIntent(body, tok, answer, refuse)
+	case pgTargetOffersPath:
+		if s.ephemeral || s.isSubsession {
+			return refuse(intakeRefusal{http.StatusForbidden, "forbidden", "pg target offers require a primary machine token"}, "")
+		}
+		if p.cfg.PGTargetOffer == nil {
+			return refuse(intakeRefusal{http.StatusServiceUnavailable, "pg_broker_disabled", "PostgreSQL broker is disabled (SCRO_PROXY_PG_BROKER=off)"}, "")
+		}
+		var target store.PGTarget
+		if err := intake.DecodeStrict(body, &target); err != nil {
+			return refuse(keysBadBody, err.Error())
+		}
+		if err := store.ValidatePGTarget(target); err != nil {
+			return refuse(keysBadBody, err.Error())
+		}
+		offer, err := p.cfg.PGTargetOffer(target)
+		if err != nil {
+			if errors.Is(err, ErrVaultLocked) {
+				return refuse(keysLocked, "")
+			}
+			if errors.Is(err, ErrPGBrokerDisabled) {
+				return refuse(intakeRefusal{http.StatusServiceUnavailable, "pg_broker_disabled", "PostgreSQL broker is disabled (SCRO_PROXY_PG_BROKER=off)"}, "")
+			}
+			return refuse(intakeRefusal{http.StatusConflict, "pg_target_offer_refused", err.Error()}, "")
+		}
+		if p.cfg.VaultOrigin != "" && offer.ReviewURL == "" {
+			offer.ReviewURL = strings.TrimRight(p.cfg.VaultOrigin, "/") + "/#pg-target=" + offer.OfferID
+		}
+		return answer(http.StatusOK, offer)
 	case offersPath:
 		var rep replaceOfferBody
 		if err := intake.DecodeStrict(body, &rep); err == nil {

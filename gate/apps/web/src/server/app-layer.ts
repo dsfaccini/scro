@@ -40,7 +40,9 @@ import { PolicySource } from "./policy/source"
 import { PolicyStore } from "./policy/store"
 import { ReadThrough } from "./github/read-through/resolver"
 import { ProxyCredentials } from "./proxy-credentials"
+import { ProxyPgTargets } from "./proxy-pg-targets"
 import { ProxyDevices } from "./proxy-devices"
+import { ActionExecutions } from "./authorize/action-executions"
 import { ProxyNotices } from "./proxy-notices"
 import { ProxyPasskeys } from "./proxy-passkeys"
 import { ProxyReads } from "./proxy-reads"
@@ -64,6 +66,8 @@ export interface AppEdges {
   readonly passkeys?: Layer.Layer<ProxyPasskeys>
   /** The proxy process's credentials with a gate. Default: the credential read on its fetch listener. */
   readonly proxyCredentials?: Layer.Layer<ProxyCredentials>
+  /** The proxy process's enrolled pg.target.v1 contracts. */
+  readonly proxyPgTargets?: Layer.Layer<ProxyPgTargets>
   /** The vault's state. Default: the vault state read on its fetch listener. */
   readonly vaultState?: Layer.Layer<ProxyVaultState>
   /** The tokens with expiry alerts. Default: the token expiry read on its fetch listener. */
@@ -137,6 +141,7 @@ export const appLayer = <E, R>(config: Layer.Layer<WebConfig, E, R>, edges: AppE
     PersonSettings.layer,
   )
   const proxyCredentials = edges.proxyCredentials ?? ProxyCredentials.layer
+  const proxyPgTargets = edges.proxyPgTargets ?? ProxyPgTargets.layer
   const outbound = edges.outbound ?? OutboundFetch.layer
   const proxyDevices = edges.proxyDevices ?? ProxyDevices.layer
   const deviceAuthority =
@@ -162,6 +167,7 @@ export const appLayer = <E, R>(config: Layer.Layer<WebConfig, E, R>, edges: AppE
     AuditExportSignals.layer,
     Layer.provide(edges.readThrough ?? ReadThrough.layer, proxyCredentials),
     proxyCredentials,
+    proxyPgTargets,
     outbound,
     edges.passkeys ?? ProxyPasskeys.layer,
     edges.vaultState ?? ProxyVaultState.layer,
@@ -190,6 +196,7 @@ export const appLayer = <E, R>(config: Layer.Layer<WebConfig, E, R>, edges: AppE
     Layer.provideMerge(Notifier.layer),
     Layer.provideMerge(Layer.merge(ProxyReads.layer, fenceAndNotifySeam)),
     Layer.provideMerge(AuditExports.layer),
+    Layer.provideMerge(ActionExecutions.layer),
     Layer.provideMerge(GrantBundles.layer),
     Layer.provideMerge(Layer.merge(stores, outside)),
     Layer.provideMerge(database),

@@ -115,6 +115,20 @@ removing selected safeguards produces an invariant violation.
   `allowNestedEscape`) exiting 12 and four witnesses confirming reachability.
   Paired with the deterministic schedule replay tests in
   [confinement-lease.test.ts](../gate/apps/cli/src/forwarder/confinement-lease.test.ts).
+- `NamedActionCommit.tla` checks named PostgreSQL mutation authorization,
+  pre-hold connection release, atomic single-use approval consumption, policy
+  epoch and revocation rechecks, live `pg_catalog` object/revision drift checks,
+  post-send socket drops, and read-only receipt reconciliation across two
+  sessions (`S1`, `S2`) and two call slots (`C1`, `C2`). Using purely
+  state-derived invariants (no `Fault` predicates inside invariants), it proves
+  `AtMostOneMutationPerApproval`, `TenantAndBindingIsolation`,
+  `NoAuthorityAfterRevokeOrPolicyChange`, `NoDBConnectionDuringHold`, and
+  `TruthfulOutcomeUnderCrash`, with eight negative fault controls
+  (`nonAtomicConsume`, `autoRetryOnDrop`, `callerTenantOverride`,
+  `skipRevisionCheck`, `skipObjectDriftCheck`, `skipDispatchRecheck`,
+  `holdWithOpenConn`, `claimRefusedOnAmbiguousDrop`) exiting 12 and five
+  reachability witnesses. Paired with
+  [action-commit.test.ts](../gate/apps/web/src/server/pg/action-commit.test.ts).
 - `CanaryResponse.tla` checks breach-canary safety and queue isolation across
   two machines (`M1`, `M2`), session groups (`G1`, `G2`, `G3`), token
   generations, decoy states (`prepared`, `active`, `retired`), response

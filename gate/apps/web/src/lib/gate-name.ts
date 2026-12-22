@@ -11,6 +11,7 @@ const names: ReadonlyMap<string, string> = new Map([
   ["slack", "Slack"],
   ["llm", "Direct LLM"],
   ["mcp", "MCP"],
+  ["pg", "PostgreSQL"],
 ])
 
 /** A gate's name as the app shows it, and its id when the app knows no name for it. */

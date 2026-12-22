@@ -28,6 +28,7 @@ on:
       - gate/apps/web/src/server/hetzner/**
       - gate/apps/web/src/server/slack/**
       - gate/apps/web/src/server/mcp/**
+      - gate/apps/web/src/server/pg/**
       - gate/apps/web/src/server/db/migrations/**
       - gate/apps/web/src/server/ceremonies.ts
       - gate/apps/web/src/server/proxy-request-records.ts
@@ -51,6 +52,7 @@ on:
       - proxy/internal/store/**
       - proxy/e2e/**
       - proxy/docs/testdata/request_hash.json
+      - proxy/docs/testdata/action_v1.json
       - proxy/docs/testdata/canary_events.json
       - .github/workflows/seam-e2e.yml
   push:
@@ -113,6 +115,7 @@ jobs:
               gate/apps/web/src/server/approvals/restart-check.test.ts \
               gate/apps/web/src/server/authorize/ask-refusal.test.ts \
               gate/apps/web/src/server/authorize/authorize.test.ts \
+              gate/apps/web/src/server/pg/action-commit.test.ts \
               proxy/internal/oauthcache/exchange_test.go \
               proxy/internal/proxy/keyproof_test.go \
               proxy/internal/proxy/proxy_test.go \

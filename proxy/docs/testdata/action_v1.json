@@ -1,0 +1,70 @@
+{
+  "action": {
+    "authority": {
+      "deadline_at_ms": 1734890060000,
+      "grant_mode": "single_use_only",
+      "issued_at_ms": 1734890000000
+    },
+    "identity": {
+      "adapter_revision": "pgbroker.v1",
+      "agent_addr": "203.0.113.10",
+      "agent_id": "laptop-claude",
+      "dialect_version": "17",
+      "endpoint_host_port_db": "db.internal.example:5432/appdb",
+      "environment": "production",
+      "origin_tool": "mcp.streamable_http",
+      "protocol": "postgresql",
+      "session_generation": 1,
+      "target_id": "sample-prod",
+      "target_revision": 1,
+      "tenant_id": "acme",
+      "tenant_label": "Acme",
+      "token_id": "tok_001"
+    },
+    "operation": {
+      "action_id": "act_001",
+      "arg_types": {
+        "expected_revision": "int64",
+        "job_id": "int64"
+      },
+      "credential_id": "pg-sample-exec",
+      "credential_stamp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "display_args": {
+        "expected_revision": 2,
+        "job_id": 742
+      },
+      "display_effect": "Retry failed job 742 · production / Acme · attempt 2 → 3 · once",
+      "kind": "mutation",
+      "limits": {
+        "max_bytes": 4096,
+        "max_rows": 1,
+        "timeout_ms": 5000
+      },
+      "mcp_tool_name": "item_retry",
+      "operation_id": "item.retry",
+      "output_schema_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+      "request_id": "req_001",
+      "requested_role": "exec",
+      "resource_id": "742",
+      "resource_type": "item",
+      "sequence": 1
+    },
+    "schema": "action.v1",
+    "state": {
+      "connection_epoch": 0,
+      "contract_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "expected_object_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "expected_revision": "2",
+      "idempotency_key_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "op_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "request_commitment": "547ec33150339264bcc6149f135a78b924e29341e5cb9a0201190eb69c9c3a2e",
+      "sql_revision": "2026-12-22.1",
+      "tls_ca_sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+    }
+  },
+  "expected_action_digest": "1e6783cead68876d7ab5b20e78a5a41bc66e0eb9f8f9acb62d3bbe60dc600d31",
+  "expected_permit_hash": "ce270cdbb570f524b14994cac50c9a424fd801b9047a6c7f127780e4fac9665d",
+  "expected_request_commitment": "547ec33150339264bcc6149f135a78b924e29341e5cb9a0201190eb69c9c3a2e",
+  "policy_version": 7,
+  "seam_secret": "0123456789abcdef0123456789abcdef"
+}
