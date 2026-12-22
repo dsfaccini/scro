@@ -123,7 +123,7 @@ Test the production build. In `vite dev`, Vite serves static assets before
 ```sh
 bun run --filter @scro/web build
 cd apps/web && SCRO_GATE_DATABASE=<scratch>/scro.db SCRO_GATE_ORIGIN=http://localhost:3471 \
-  SCRO_GATE_SEAM_SECRET=<32+ characters> PORT=3471 node node_modules/.bin/srvx --prod dist/server/server.js
+  SCRO_GATE_SEAM_SECRET=<32+ characters> HOST=127.0.0.1 PORT=3471 node node_modules/.bin/srvx --prod dist/server/server.js
 ```
 
 - `SCRO_GATE_ORIGIN` must match the port the browser loads, or the
