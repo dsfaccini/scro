@@ -62,8 +62,6 @@ import {
   loadOrCreateLocalCanaryKey,
   newForwarderDecoySecret,
   renderLureFileContents,
-  samplePlaceholderDecoy,
-  sampleProxyTokenDecoy,
 } from "./canaries"
 import { pickInactiveCanaryPaths } from "./canary-paths"
 import { sendForwarderCanaryRequest } from "./canary-report"
@@ -1061,7 +1059,9 @@ export interface ForwarderSetupResult {
 const PrepareCanaryReplySchema = Schema.Struct({
   canary_id: Schema.String,
   state: Schema.String,
+  surface: Schema.optional(Schema.String),
   generation: Schema.Int,
+  decoy_value: Schema.optional(Schema.String),
 })
 const decodePrepareCanaryReply = Schema.decodeUnknownOption(Schema.fromJsonString(PrepareCanaryReplySchema))
 
@@ -1071,17 +1071,18 @@ const canaryPolicyInstructionLine = (agentId: string, policy: string): string =>
 const retireRecordCanaries = (input: {
   readonly sys: Context.Service.Shape<typeof ForwarderSystem>
   readonly targetUser: OsUserInfo
-  readonly forwarderUser: OsUserInfo
+  readonly forwarderUser?: OsUserInfo | undefined
   readonly record: AgentTokenRecord
   readonly warnings: Array<string>
+  readonly bumpGeneration?: boolean
 }) =>
   Effect.gen(function* () {
-    const { sys, targetUser, forwarderUser, record, warnings } = input
+    const { sys, targetUser, forwarderUser, record, warnings, bumpGeneration } = input
     const emptyCanaries: ForwarderCanaryFile = { version: 1, entries: [] }
     const existing = yield* Effect.promise(() =>
       loadForwarderCanaries(sys.paths.storeDir, record.agent_id).catch(() => emptyCanaries),
     )
-    if (existing.entries.length === 0) return { retiredCount: 0, preservedCount: 0 }
+    if (existing.entries.length === 0 && bumpGeneration !== true) return { retiredCount: 0, preservedCount: 0 }
     const signer =
       record.key_tier !== undefined && record.public_key !== undefined && record.key_file !== undefined
         ? yield* Effect.promise(() => {
@@ -1096,6 +1097,7 @@ const retireRecordCanaries = (input: {
         : undefined
     const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
     const nextEntries: Array<ForwarderCanaryEntry> = []
+    const handledPaths = new Set<string>()
     let retiredCount = 0
     let preservedCount = 0
     for (const entry of existing.entries) {
@@ -1103,7 +1105,8 @@ const retireRecordCanaries = (input: {
         nextEntries.push(entry)
         continue
       }
-      if (entry.receipt !== undefined) {
+      if (entry.receipt !== undefined && !handledPaths.has(entry.receipt.path)) {
+        handledPaths.add(entry.receipt.path)
         const res = yield* Effect.result(
           sys.runUserHome(targetUser, {
             op: "remove-canary-file",
@@ -1133,18 +1136,35 @@ const retireRecordCanaries = (input: {
       retiredCount++
       nextEntries.push({ ...entry, state: "retired", retired_at: nowIso })
     }
-    const dir = forwarderCanaryDir(sys.paths.storeDir)
-    yield* Effect.promise(() => mkdir(dir, { recursive: true, mode: 0o700 }).catch(() => undefined))
-    yield* sys.chown(dir, forwarderUser.uid, forwarderUser.gid).pipe(Effect.catch(() => Effect.void))
-    yield* sys.chmod(dir, 0o700).pipe(Effect.catch(() => Effect.void))
-    yield* sys
-      .writeStoreJson(
-        forwarderCanaryFilePath(sys.paths.storeDir, record.agent_id),
-        { version: 1, entries: nextEntries },
-        0o600,
-        { uid: forwarderUser.uid, gid: forwarderUser.gid },
+    if (bumpGeneration === true && signer !== undefined) {
+      yield* Effect.promise(() =>
+        sendForwarderCanaryRequest({
+          record,
+          signer,
+          agentHost: "scro.agent",
+          path: "/v1/forwarder/canary-retire",
+          payload: { canary_id: "", bump_generation: true },
+        }).catch(() => undefined),
       )
-      .pipe(Effect.catch(() => Effect.void))
+    }
+    if (existing.entries.length > 0) {
+      const dir = forwarderCanaryDir(sys.paths.storeDir)
+      const owner: FileOwner =
+        forwarderUser !== undefined ? { uid: forwarderUser.uid, gid: forwarderUser.gid } : { uid: 0, gid: 0 }
+      yield* Effect.promise(() => mkdir(dir, { recursive: true, mode: 0o700 }).catch(() => undefined))
+      if (forwarderUser !== undefined) {
+        yield* sys.chown(dir, forwarderUser.uid, forwarderUser.gid).pipe(Effect.catch(() => Effect.void))
+      }
+      yield* sys.chmod(dir, 0o700).pipe(Effect.catch(() => Effect.void))
+      yield* sys
+        .writeStoreJson(
+          forwarderCanaryFilePath(sys.paths.storeDir, record.agent_id),
+          { version: 1, entries: nextEntries },
+          0o600,
+          owner,
+        )
+        .pipe(Effect.catch(() => Effect.void))
+    }
     return { retiredCount, preservedCount }
   })
 
@@ -1190,7 +1210,6 @@ const enrollRecordCanaries = (input: {
     const existing = yield* Effect.promise(() =>
       loadForwarderCanaries(sys.paths.storeDir, record.agent_id).catch((): ForwarderCanaryFile => ({ version: 1, entries: [] })),
     )
-    const nextGen = existing.entries.reduce((max, e) => (e.generation > max ? e.generation : max), 0) + 1
     const paths = pickInactiveCanaryPaths(targetUser.home, 2)
     if (paths.length < 2) {
       return {
@@ -1228,41 +1247,118 @@ const enrollRecordCanaries = (input: {
       }
     })
 
-    const createdEntries: Array<ForwarderCanaryEntry> = []
-    const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
-    const variants: ReadonlyArray<"relay" | "staging"> = ["relay", "staging"]
-    const usedSecrets = new Set<string>()
-    for (let i = 0; i < variants.length; i++) {
-      const variant = variants[i] ?? "relay"
-      const targetPath = paths[i]
-      if (targetPath === undefined) continue
-      const fwDecoy = newForwarderDecoySecret((c) => usedSecrets.has(c))
-      usedSecrets.add(fwDecoy)
-      const proxyDecoy = sampleProxyTokenDecoy()
-      const placeholderDecoy = samplePlaceholderDecoy()
-      const fwTag = computeForwarderCanaryTag(localKey, record.agent_id, fwDecoy)
-
-      const prepRes = yield* Effect.promise(() =>
-        sendForwarderCanaryRequest({
+    const prepareDecoy = (payload: Record<string, unknown>) =>
+      Effect.promise(async () => {
+        const res = await sendForwarderCanaryRequest({
           record,
           signer,
           agentHost: "scro.agent",
           path: "/v1/forwarder/canary-prepare",
-          payload: { surface: "local_forwarder", hmac_tag: fwTag, generation: nextGen },
-        }).catch(() => undefined),
-      )
-      const prepParsed = prepRes !== undefined && prepRes.status === 200 ? decodePrepareCanaryReply(prepRes.body) : Option.none()
-      if (Option.isNone(prepParsed)) {
-        yield* cleanupAttempt
-        warnings.push(`Could not register breach canary with proxy for ${record.agent_id}; no lure files were left behind.`)
-        return {
-          enrolled: false,
-          count: 0,
-          message: `Deferred breach-canary enrollment for ${record.agent_id} (proxy unavailable or vault locked). Re-run sudo scro setup forwarder --user ${targetUser.name} --canaries when unlocked.`,
+          payload,
+        }).catch(() => undefined)
+        return res !== undefined && res.status === 200 ? decodePrepareCanaryReply(res.body) : Option.none()
+      })
+
+    const createdEntries: Array<ForwarderCanaryEntry> = []
+    const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
+    const variants: ReadonlyArray<"relay" | "staging"> = ["relay", "staging"]
+    const usedSecrets = new Set<string>()
+    let enrolledGeneration = 0
+
+    for (let i = 0; i < variants.length; i++) {
+      const variant = variants[i] ?? "relay"
+      const targetPath = paths[i]
+      if (targetPath === undefined) continue
+
+      let fwDecoy = ""
+      let proxyDecoy = ""
+      let placeholderDecoy = ""
+      const pendingEntries: Array<{
+        readonly canaryId: string
+        readonly surface: "local_forwarder" | "proxy_connect" | "proxy_http_header"
+        readonly generation: number
+        readonly hmacTag: string
+      }> = []
+
+      if (variant === "relay") {
+        fwDecoy = newForwarderDecoySecret((c) => usedSecrets.has(c))
+        usedSecrets.add(fwDecoy)
+        const fwTag = computeForwarderCanaryTag(localKey, record.agent_id, fwDecoy)
+        const fwPrep = yield* prepareDecoy({ surface: "local_forwarder", hmac_tag: fwTag })
+        if (Option.isNone(fwPrep)) {
+          yield* cleanupAttempt
+          warnings.push(`Could not register breach canary with proxy for ${record.agent_id}; no lure files were left behind.`)
+          return {
+            enrolled: false,
+            count: 0,
+            message: `Deferred breach-canary enrollment for ${record.agent_id} (proxy unavailable or vault locked). Re-run sudo scro setup forwarder --user ${targetUser.name} --canaries when unlocked.`,
+          }
         }
+        rollbackPreparedIds.push(fwPrep.value.canary_id)
+        pendingEntries.push({
+          canaryId: fwPrep.value.canary_id,
+          surface: "local_forwarder",
+          generation: fwPrep.value.generation,
+          hmacTag: fwTag,
+        })
+
+        const phPrep = yield* prepareDecoy({ surface: "proxy_http_header" })
+        if (Option.isNone(phPrep) || phPrep.value.decoy_value === undefined || phPrep.value.decoy_value === "") {
+          yield* cleanupAttempt
+          warnings.push(`Could not register breach canary with proxy for ${record.agent_id}; no lure files were left behind.`)
+          return {
+            enrolled: false,
+            count: 0,
+            message: `Deferred breach-canary enrollment for ${record.agent_id} (proxy unavailable or vault locked). Re-run sudo scro setup forwarder --user ${targetUser.name} --canaries when unlocked.`,
+          }
+        }
+        placeholderDecoy = phPrep.value.decoy_value
+        rollbackPreparedIds.push(phPrep.value.canary_id)
+        pendingEntries.push({
+          canaryId: phPrep.value.canary_id,
+          surface: "proxy_http_header",
+          generation: phPrep.value.generation,
+          hmacTag: "",
+        })
+      } else {
+        const proxyPrep = yield* prepareDecoy({ surface: "proxy_connect" })
+        if (Option.isNone(proxyPrep) || proxyPrep.value.decoy_value === undefined || proxyPrep.value.decoy_value === "") {
+          yield* cleanupAttempt
+          warnings.push(`Could not register breach canary with proxy for ${record.agent_id}; no lure files were left behind.`)
+          return {
+            enrolled: false,
+            count: 0,
+            message: `Deferred breach-canary enrollment for ${record.agent_id} (proxy unavailable or vault locked). Re-run sudo scro setup forwarder --user ${targetUser.name} --canaries when unlocked.`,
+          }
+        }
+        proxyDecoy = proxyPrep.value.decoy_value
+        rollbackPreparedIds.push(proxyPrep.value.canary_id)
+        pendingEntries.push({
+          canaryId: proxyPrep.value.canary_id,
+          surface: "proxy_connect",
+          generation: proxyPrep.value.generation,
+          hmacTag: "",
+        })
+
+        const phPrep = yield* prepareDecoy({ surface: "proxy_http_header" })
+        if (Option.isNone(phPrep) || phPrep.value.decoy_value === undefined || phPrep.value.decoy_value === "") {
+          yield* cleanupAttempt
+          warnings.push(`Could not register breach canary with proxy for ${record.agent_id}; no lure files were left behind.`)
+          return {
+            enrolled: false,
+            count: 0,
+            message: `Deferred breach-canary enrollment for ${record.agent_id} (proxy unavailable or vault locked). Re-run sudo scro setup forwarder --user ${targetUser.name} --canaries when unlocked.`,
+          }
+        }
+        placeholderDecoy = phPrep.value.decoy_value
+        rollbackPreparedIds.push(phPrep.value.canary_id)
+        pendingEntries.push({
+          canaryId: phPrep.value.canary_id,
+          surface: "proxy_http_header",
+          generation: phPrep.value.generation,
+          hmacTag: "",
+        })
       }
-      const canaryId = prepParsed.value.canary_id
-      rollbackPreparedIds.push(canaryId)
 
       const body = renderLureFileContents({
         agentId: record.agent_id,
@@ -1315,34 +1411,36 @@ const enrollRecordCanaries = (input: {
         }
       }
 
-      const actRes = yield* Effect.promise(() =>
-        sendForwarderCanaryRequest({
-          record,
-          signer,
-          agentHost: "scro.agent",
-          path: "/v1/forwarder/canary-activate",
-          payload: { canary_id: canaryId, receipt_sha256: verified.sha256 },
-        }).catch(() => undefined),
-      )
-      if (actRes === undefined || actRes.status !== 200) {
-        yield* cleanupAttempt
-        return {
-          enrolled: false,
-          count: 0,
-          message: `Could not activate breach canary for ${record.agent_id}; rolled back partial enrollment`,
+      for (const pending of pendingEntries) {
+        const actRes = yield* Effect.promise(() =>
+          sendForwarderCanaryRequest({
+            record,
+            signer,
+            agentHost: "scro.agent",
+            path: "/v1/forwarder/canary-activate",
+            payload: { canary_id: pending.canaryId, receipt_sha256: verified.sha256 },
+          }).catch(() => undefined),
+        )
+        if (actRes === undefined || actRes.status !== 200) {
+          yield* cleanupAttempt
+          return {
+            enrolled: false,
+            count: 0,
+            message: `Could not activate breach canary for ${record.agent_id}; rolled back partial enrollment`,
+          }
         }
+        enrolledGeneration = pending.generation
+        createdEntries.push({
+          canary_id: pending.canaryId,
+          agent_id: record.agent_id,
+          surface: pending.surface,
+          state: "active",
+          generation: pending.generation,
+          hmac_tag: pending.hmacTag,
+          created_at: nowIso,
+          receipt: { path: targetPath, dev: verified.dev, ino: verified.ino, sha256: verified.sha256, generation: pending.generation },
+        })
       }
-
-      createdEntries.push({
-        canary_id: canaryId,
-        agent_id: record.agent_id,
-        surface: "local_forwarder",
-        state: "active",
-        generation: nextGen,
-        hmac_tag: fwTag,
-        created_at: nowIso,
-        receipt: { path: targetPath, dev: verified.dev, ino: verified.ino, sha256: verified.sha256, generation: nextGen },
-      })
     }
 
     yield* sys
@@ -1357,7 +1455,7 @@ const enrollRecordCanaries = (input: {
     return {
       enrolled: true,
       count: createdEntries.length,
-      message: `Enrolled ${createdEntries.length} breach canaries for ${record.agent_id} (generation ${nextGen}).`,
+      message: `Enrolled ${createdEntries.length} breach canaries for ${record.agent_id} (generation ${enrolledGeneration}).`,
     }
   })
 
@@ -2002,34 +2100,17 @@ export const setupForwarder = (input: {
       const removedLine = `Removed ${owned.map((r) => r.agent_id).join(", ")} for ${input.user} from the token forwarder.`
       const lines: Array<string> = [removedLine]
       // Protected canary cleanup runs before service teardown: unlinks only
-      // files whose dev/ino and SHA-256 still match the receipt and transitions
-      // HMAC entries to retired tombstones.
-      const { loadForwarderCanaries, saveForwarderCanaries } = yield* Effect.promise(() => import("./canaries"))
-      const emptyCanaries: import("./canaries").ForwarderCanaryFile = { version: 1, entries: [] }
+      // files whose dev/ino and SHA-256 still match the receipt, retires decoys
+      // on the proxy when reachable, and preserves forwarder ownership when
+      // sibling agents remain.
       for (const rec of owned) {
-        const cFile = yield* Effect.promise(() => loadForwarderCanaries(sys.paths.storeDir, rec.agent_id).catch(() => emptyCanaries))
-        if (cFile.entries.length === 0) continue
-        const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
-        const nextEntries: Array<import("./canaries").ForwarderCanaryEntry> = []
-        for (const entry of cFile.entries) {
-          if (entry.receipt !== undefined) {
-            const res = yield* Effect.result(
-              sys.runUserHome(targetUser, {
-                op: "remove-canary-file",
-                home: targetUser.home,
-                path: entry.receipt.path,
-                dev: entry.receipt.dev,
-                ino: entry.receipt.ino,
-                sha256: entry.receipt.sha256,
-              }),
-            )
-            if (Result.isSuccess(res) && res.success.removed === false) {
-              warnings.push(`Preserved modified or missing canary file at ${entry.receipt.path}`)
-            }
-          }
-          nextEntries.push(entry.state === "retired" ? entry : { ...entry, state: "retired", retired_at: nowIso })
-        }
-        yield* Effect.promise(() => saveForwarderCanaries(sys.paths.storeDir, rec.agent_id, { version: 1, entries: nextEntries }).catch(() => undefined))
+        yield* retireRecordCanaries({
+          sys,
+          targetUser,
+          forwarderUser: existingForwarderUser,
+          record: rec,
+          warnings,
+        })
       }
       if (owned.length === all.length) {
         // The store goes last, with its agent records: --remove finds nothing to do without them, so a removal that
@@ -2257,6 +2338,7 @@ export const setupForwarder = (input: {
             forwarderUser: existingForwarderUser,
             record: rec,
             warnings,
+            bumpGeneration: true,
           })
           const enrolled = yield* enrollRecordCanaries({
             sys,
@@ -2775,6 +2857,7 @@ export const runForwarderInProcess = asLaunchdJob("forwarder", Effect.gen(functi
       startForwarderServer({
         port: config.port,
         storeDir: sys.paths.storeDir,
+        agentHost: "scro.agent",
         ...(listenFds !== undefined ? { listenFds } : {}),
         ...(leasePool === undefined ? {} : { leasePool }),
         onLog: (entry) => {

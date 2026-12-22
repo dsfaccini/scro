@@ -188,29 +188,38 @@ export const matchForwarderCanary = (
   return undefined
 }
 
+export type CanaryReceiptCheck =
+  | { readonly ok: true; readonly health: CanaryHealth }
+  | { readonly ok: false; readonly unverifiedPermission: true }
+
 /**
  * Checks a decoy file receipt using `O_NOFOLLOW` and compares `dev`, `ino`,
- * and `sha256`. Never reads arbitrary caller-supplied paths.
+ * and `sha256`. Never reads arbitrary caller-supplied paths. Maps `EACCES` /
+ * `EPERM` from cross-UID daemon reads to `unverifiedPermission` so a healthy
+ * receipt is never falsely marked `modified`.
  */
-export const checkCanaryReceiptHealth = async (receipt: CanaryReceipt): Promise<CanaryHealth> => {
+export const checkCanaryReceiptHealth = async (receipt: CanaryReceipt): Promise<CanaryReceiptCheck> => {
   try {
     const handle = await open(receipt.path, constants.O_RDONLY | constants.O_NOFOLLOW)
     try {
       const st = await handle.stat()
       if (!st.isFile() || st.dev !== receipt.dev || st.ino !== receipt.ino) {
-        return "modified"
+        return { ok: true, health: "modified" }
       }
       const data = await handle.readFile()
       const digest = createHash("sha256").update(data).digest("hex")
-      return digest === receipt.sha256 ? "healthy" : "modified"
+      return { ok: true, health: digest === receipt.sha256 ? "healthy" : "modified" }
     } finally {
       await handle.close()
     }
   } catch (err) {
-    if (err instanceof Error && "code" in err && err.code === "ENOENT") {
-      return "missing"
+    if (err instanceof Error && "code" in err) {
+      if (err.code === "ENOENT") return { ok: true, health: "missing" }
+      if (err.code === "EACCES" || err.code === "EPERM") {
+        return { ok: false, unverifiedPermission: true }
+      }
     }
-    return "modified"
+    return { ok: true, health: "modified" }
   }
 }
 

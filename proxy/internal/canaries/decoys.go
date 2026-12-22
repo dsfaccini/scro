@@ -100,9 +100,41 @@ func (m *Manager) SamplePlaceholderDecoy(preset string, exists func(p string) bo
 	return "", errors.New("canaries: could not sample unique placeholder decoy")
 }
 
+// RegisterPreparedSampled samples a proxy_connect or proxy_http_header decoy
+// on the proxy, stores only its canary-meta.key HMAC tag in prepared state
+// bound to the token's current generation, and returns the entry plus the
+// one-time raw decoy value.
+func (m *Manager) RegisterPreparedSampled(tokenID, agentID, surface, preset string, exists func(string) bool) (DecoyEntry, string, error) {
+	var raw string
+	var tag string
+	var err error
+	switch surface {
+	case SurfaceProxyConnect:
+		raw, err = m.SampleProxyTokenDecoy(exists)
+		if err != nil {
+			return DecoyEntry{}, "", err
+		}
+		tag = TokenDecoyTag(m.key, raw)
+	case SurfaceProxyHTTPHeader:
+		raw, err = m.SamplePlaceholderDecoy(preset, exists)
+		if err != nil {
+			return DecoyEntry{}, "", err
+		}
+		tag = PlaceholderDecoyTag(m.key, raw)
+	default:
+		return DecoyEntry{}, "", fmt.Errorf("canaries: server-side sampling unsupported for surface %q", surface)
+	}
+	entry, err := m.RegisterPrepared(tokenID, agentID, surface, tag, 0)
+	if err != nil {
+		return DecoyEntry{}, "", err
+	}
+	return entry, raw, nil
+}
+
 // RegisterPrepared adds a decoy entry in the prepared state (denies on wire,
-// never alerts or enforces until activated).
-func (m *Manager) RegisterPrepared(tokenID, agentID, surface, hmacTag string, generation uint64) (DecoyEntry, error) {
+// never alerts or enforces until activated). Always binds the entry to the
+// token's authoritative current TokenMirror.TokenGeneration (>= 1).
+func (m *Manager) RegisterPrepared(tokenID, agentID, surface, hmacTag string, _ uint64) (DecoyEntry, error) {
 	if !IsValidDecoySurface(surface) {
 		return DecoyEntry{}, fmt.Errorf("canaries: unsupported surface %q", surface)
 	}
@@ -131,12 +163,9 @@ func (m *Manager) RegisterPrepared(tokenID, agentID, surface, hmacTag string, ge
 		m.mu.Unlock()
 		return DecoyEntry{}, errors.New("canaries: per-token decoy limit reached")
 	}
-	if generation == 0 {
-		if tm, ok := m.tokens[tokenID]; ok && tm.TokenGeneration > 0 {
-			generation = tm.TokenGeneration
-		} else {
-			generation = 1
-		}
+	generation := uint64(1)
+	if tm, ok := m.tokens[tokenID]; ok && tm.TokenGeneration > 0 {
+		generation = tm.TokenGeneration
 	}
 	// Ensure token mirror exists.
 	if _, ok := m.tokens[tokenID]; !ok {

@@ -766,21 +766,31 @@ func (m *Manager) SyncTokenMirror(tokenID, agentID, canaryPolicy string) error {
 	return m.Flush()
 }
 
-// BumpTokenGeneration increments a token's generation (on rotation) and
-// returns the new generation number.
+// BumpTokenGeneration increments a token's generation (on rotation), retires
+// all prior non-retired decoys for that token, and returns the new generation.
 func (m *Manager) BumpTokenGeneration(tokenID, agentID, canaryPolicy string) (uint64, error) {
 	eff := store.EffectiveCanaryPolicy(canaryPolicy)
 	if err := store.ValidateCanaryPolicy(eff); err != nil {
 		return 0, err
 	}
+	nowStr := formatUTCSeconds(m.now())
 	m.mu.Lock()
 	cur := m.tokens[tokenID]
+	if cur.TokenGeneration == 0 {
+		cur.TokenGeneration = 1
+	}
 	cur.TokenID = tokenID
 	cur.AgentID = strings.ToLower(agentID)
 	cur.CanaryPolicy = eff
 	cur.TokenGeneration++
 	gen := cur.TokenGeneration
 	m.tokens[tokenID] = cur
+	for i := range m.decoys {
+		if m.decoys[i].TokenID == tokenID && m.decoys[i].State != StateRetired {
+			m.decoys[i].State = StateRetired
+			m.decoys[i].RetiredAt = nowStr
+		}
+	}
 	m.dirtyCanaries = true
 	m.mu.Unlock()
 	if err := m.Flush(); err != nil {

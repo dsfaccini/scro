@@ -6009,6 +6009,12 @@ await page.click('#nav a[href="#vault"]');
   await page.setViewportSize({ width: 390, height: 844 });
   await rowAction("#token-list > li:first-child", "Breach detection");
   await page.waitForSelector("#canary-policy-dialog[open]");
+  const emptyCanaryUi = await page.evaluate(() => ({
+    rotateHidden: document.getElementById("canary-rotate-btn")?.hidden === true,
+    rotateDisabled: document.getElementById("canary-rotate-btn")?.disabled === true,
+    hint: document.querySelector("#canary-decoy-list .canary-cmd")?.textContent ?? "",
+  }));
+  expect("empty decoy state hides retire button and includes --user NAME", emptyCanaryUi.rotateHidden && emptyCanaryUi.rotateDisabled && emptyCanaryUi.hint.includes("--user NAME --canaries"), emptyCanaryUi);
   await page.check("#canary-policy-choices input[value='lock_vault']");
   await page.waitForSelector("#canary-lock-warning:not([hidden])");
   await capture("canary-policy");

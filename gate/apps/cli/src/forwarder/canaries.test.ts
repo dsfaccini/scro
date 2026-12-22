@@ -202,15 +202,23 @@ describe("forwarder breach canaries", () => {
     const sha256 = createHash("sha256").update(body).digest("hex")
     const receipt = { path: target, dev: st.dev, ino: st.ino, sha256, generation: 1 }
 
-    expect(await checkCanaryReceiptHealth(receipt)).toBe("healthy")
+    expect(await checkCanaryReceiptHealth(receipt)).toEqual({ ok: true, health: "healthy" })
     await writeFile(target, "edited\n", { mode: 0o600 })
-    expect(await checkCanaryReceiptHealth(receipt)).toBe("modified")
+    expect(await checkCanaryReceiptHealth(receipt)).toEqual({ ok: true, health: "modified" })
     await rm(target)
-    expect(await checkCanaryReceiptHealth(receipt)).toBe("missing")
+    expect(await checkCanaryReceiptHealth(receipt)).toEqual({ ok: true, health: "missing" })
     const linkTarget = join(dir, "other")
     await writeFile(linkTarget, body, { mode: 0o600 })
     await symlink(linkTarget, target)
-    expect(await checkCanaryReceiptHealth(receipt)).toBe("modified")
+    expect(await checkCanaryReceiptHealth(receipt)).toEqual({ ok: true, health: "modified" })
+    // Cross-UID EACCES returns unverifiedPermission (when running unprivileged).
+    await rm(target)
+    await writeFile(target, body, { mode: 0o000 })
+    if (typeof process.getuid === "function" && process.getuid() !== 0) {
+      expect(await checkCanaryReceiptHealth(receipt)).toEqual({ ok: false, unverifiedPermission: true })
+    }
+    const { chmod } = await import("node:fs/promises")
+    await chmod(target, 0o600)
   })
 
   it("matches shared canary_events.json vector parity", async () => {

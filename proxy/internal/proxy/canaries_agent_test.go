@@ -126,6 +126,20 @@ func TestForwarderCanaryRoutesRequireRootMachineKeyAndInnerSignature(t *testing.
 	if resp := callRaw(rootTok, rootSess, forwarderCanaryStatusPath, unknownStatusBody, priv, "", strings.Repeat("6", 32)); !strings.Contains(resp, "404 Not Found") {
 		t.Fatalf("unknown canary status update must get 404, got: %s", resp)
 	}
+	// Server-side sampling for proxy_connect and proxy_http_header returns decoy_value once.
+	sampleTokResp := callRaw(rootTok, rootSess, forwarderCanaryPreparePath, `{"surface":"proxy_connect"}`, priv, "", strings.Repeat("7", 32))
+	if !strings.Contains(sampleTokResp, "200 OK") || !strings.Contains(sampleTokResp, `"decoy_value":"scro_`) {
+		t.Fatalf("expected server-sampled proxy_connect decoy_value, got: %s", sampleTokResp)
+	}
+	samplePhResp := callRaw(rootTok, rootSess, forwarderCanaryPreparePath, `{"surface":"proxy_http_header","preset":"gemini"}`, priv, "", strings.Repeat("8", 32))
+	if !strings.Contains(samplePhResp, "200 OK") || !strings.Contains(samplePhResp, `"decoy_value":"scro-gemini-`) {
+		t.Fatalf("expected server-sampled proxy_http_header decoy_value, got: %s", samplePhResp)
+	}
+	// bump_generation on canary-retire advances generation and retires prior entries.
+	bumpResp := callRaw(rootTok, rootSess, forwarderCanaryRetirePath, `{"canary_id":"","bump_generation":true}`, priv, "", strings.Repeat("9", 32))
+	if !strings.Contains(bumpResp, "200 OK") || !strings.Contains(bumpResp, `"token_generation":2`) {
+		t.Fatalf("expected token_generation 2 from bump_generation retire, got: %s", bumpResp)
+	}
 }
 
 func TestExtractAuthCandidatesCoversPresetAndCustomHeaders(t *testing.T) {
@@ -141,6 +155,9 @@ func TestExtractAuthCandidatesCoversPresetAndCustomHeaders(t *testing.T) {
 		{"cf-access-client-secret", http.Header{"Cf-Access-Client-Secret": {"scro-cf-abcdefgh"}}, nil, "scro-cf-abcdefgh"},
 		{"configured scheme header", http.Header{"X-Custom-Auth": {"scro-custom-abcdefgh"}}, []string{"X-Custom-Auth"}, "scro-custom-abcdefgh"},
 		{"marker token in arbitrary header", http.Header{"X-Arbitrary-Token": {"scro-arb-abcdefgh"}}, nil, "scro-arb-abcdefgh"},
+		{"bearer prefix on non-auth header", http.Header{"X-Custom-Token": {"Bearer scro-br-abcdefgh"}}, []string{"X-Custom-Token"}, "scro-br-abcdefgh"},
+		{"token prefix on non-auth header", http.Header{"X-Custom-Token": {"Token scro-tk-abcdefgh"}}, []string{"X-Custom-Token"}, "scro-tk-abcdefgh"},
+		{"flyv1 prefix on non-auth header", http.Header{"X-Custom-Token": {"FlyV1 scro-fly-abcdefgh"}}, []string{"X-Custom-Token"}, "scro-fly-abcdefgh"},
 		{"basic username", http.Header{"Authorization": {"Basic " + base64.StdEncoding.EncodeToString([]byte("scro-basic-abcdefgh:ignored"))}}, nil, "scro-basic-abcdefgh"},
 	}
 	for _, tc := range cases {

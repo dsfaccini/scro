@@ -999,7 +999,7 @@ const setupForwarderCommand = Command.make(
       Param.annotate(Question, { need: () => "skip" }),
     ),
     canaryPolicy: Flag.String("canary-policy").pipe(
-      Flag.withDescription("Opt-in breach canary response policy: alert (default), block_session, block_machine, or lock_vault"),
+      Flag.withDescription("Print the Vault page step to set the breach canary response policy (alert, block_session, block_machine, or lock_vault)"),
       Flag.optional,
       Param.annotate(Question, { need: () => "skip" }),
     ),

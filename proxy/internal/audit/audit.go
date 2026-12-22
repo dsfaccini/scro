@@ -813,6 +813,9 @@ func (v *verifier) record(r record) error {
 	case KindTokenSetAlerts:
 		return checkSetAlerts(r)
 	case KindCanaryPolicySet:
+		if !key.Unlocks {
+			return errors.New("a token.set_canary_policy record signed by a passkey that approves only")
+		}
 		return checkSetCanaryPolicy(r)
 	case KindCanaryIncidentAck:
 		return checkAckIncident(r)

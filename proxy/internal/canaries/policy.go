@@ -20,6 +20,7 @@ type Blocker interface {
 
 // VaultLocker is the subset of *vault.Vault required by PolicyExecutor.
 type VaultLocker interface {
+	State() vault.State
 	Lock(e vault.Event) error
 }
 
@@ -66,8 +67,8 @@ func (e *PolicyExecutor) Enforce(in HitInput, incidentID, tokenPolicy string, cu
 	if !isDecoyKind(in.Kind) {
 		return DispositionAlert
 	}
-	// Stale-generation decoy hits never enforce automated responses.
-	if currentTokenGen > 0 && in.Generation != currentTokenGen {
+	// Fail closed to alert-only when the current token generation is unknown.
+	if currentTokenGen == 0 || in.Generation != currentTokenGen {
 		return DispositionAlert
 	}
 
@@ -145,6 +146,9 @@ func (e *PolicyExecutor) Enforce(in HitInput, incidentID, tokenPolicy string, cu
 			mu := e.scopeMutex("", "vault")
 			mu.Lock()
 			defer mu.Unlock()
+			if e.Vault.State() == vault.Locked {
+				return DispositionLockVault
+			}
 			if err := e.Vault.Lock(vault.EventLocalLock); err != nil {
 				log.Warn("canaries: lock_vault failed", "agent", agentID, "incident", incidentID, "err", err)
 				return DispositionAlert

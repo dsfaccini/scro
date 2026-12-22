@@ -787,7 +787,7 @@ const KIND_TITLES = {
   "token.set_alerts": "Change a machine's expiry alerts",
   "token.set_canary_policy": "Change breach detection",
   "canary.ack_incident": "Acknowledge security incident",
-  "canary.rotate_remote": "Rotate breach canaries",
+  "canary.rotate_remote": "Retire enrolled breach canaries",
   "passkey.add": "Add a passkey",
   "passkey.remove": "Remove a passkey",
   "passkey.recovery_enable": "Set up a recovery passkey",
@@ -828,7 +828,7 @@ const KIND_INTROS = {
   "token.set_alerts": "Replaces when your devices get a notice before this machine's token expires. The token works as before.",
   "token.set_canary_policy": "Sets what scro does when a verified active breach canary for this machine is used. Network anomalies always alert only.",
   "canary.ack_incident": "Marks this security incident reviewed while keeping its redacted audit record.",
-  "canary.rotate_remote": "Advances this machine's canary generation so stale decoys stop enforcing or alerting while still denying on the wire.",
+  "canary.rotate_remote": "Retires enrolled breach canaries for this machine and advances its canary generation so older decoys stop enforcing or alerting while still denying on the wire.",
   "passkey.add": "Adds the new passkey as another key that opens the vault and approves changes.",
   "passkey.remove": "This passkey can no longer open the vault or approve changes.",
   "passkey.recovery_enable": "Starts a 24-hour wait to enroll this passkey for recovery.",
@@ -1789,7 +1789,7 @@ const TAP_VERBS = {
   "token.set_alerts": "Change the alerts with passkey",
   "token.set_canary_policy": "Save policy with passkey",
   "canary.ack_incident": "Acknowledge with passkey",
-  "canary.rotate_remote": "Rotate decoys with passkey",
+  "canary.rotate_remote": "Retire decoys with passkey",
   "passkey.remove": "Remove with passkey",
   "security.cancel": "Cancel with passkey",
   "security.finish": "Finish with passkey",
@@ -7213,12 +7213,14 @@ function openCanaryPolicyDialog(t) {
   badge.className = health === "healthy" ? "badge allow" : (health === "missing" || health === "modified") ? "badge warn" : "badge outline";
   const rows = (canaryState.decoys || []).filter((d) => d.token_id === t.id && d.state !== "retired");
   const rotateBtn = $("canary-rotate-btn");
-  rotateBtn.textContent = rows.length > 0 ? "Rotate decoys" : "Mint remote decoys";
+  rotateBtn.hidden = rows.length === 0;
+  rotateBtn.disabled = rows.length === 0;
+  rotateBtn.textContent = "Retire enrolled decoys";
   fill($("canary-decoy-list"), ...(rows.length ? rows.map((d) =>
     h("li", { class: "canary-decoy-item" },
       h("span", { class: "mono" }, `${CANARY_SURFACE_LABELS[d.surface] || d.surface} (gen ${d.generation})`),
       h("span", { class: d.health === "healthy" ? "badge allow" : "badge warn" }, `${d.state} · ${d.health}`))) : [
-    h("li", { class: "hint" }, "No active decoys enrolled. Opt in with ", h("code", { class: "canary-cmd" }, "sudo scro setup forwarder --canaries"), "."),
+    h("li", { class: "hint" }, "No active decoys enrolled. Opt in with ", h("code", { class: "canary-cmd" }, "sudo scro setup forwarder --user NAME --canaries"), "."),
   ]));
   updateCanaryLockWarning();
   showDialog($("canary-policy-dialog"));
@@ -12862,7 +12864,7 @@ const AUDIT_LABELS = {
   "token.set_alerts": "Machine expiry alerts changed",
   "token.set_canary_policy": "Machine breach-detection policy changed",
   "canary.ack_incident": "Security incident acknowledged",
-  "canary.rotate_remote": "Breach canaries rotated",
+  "canary.rotate_remote": "Enrolled breach canaries retired",
   "canary.block_start": "Canary policy started a block",
   "canary.vault_lock": "Canary policy locked the vault",
   "token.bind": "Machine bound at its first use",

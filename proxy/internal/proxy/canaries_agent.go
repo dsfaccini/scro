@@ -177,8 +177,10 @@ type CanaryDecoyStore interface {
 	MatchPlaceholderDecoy(value string) (canaries.DecoyEntry, bool, bool)
 	RecordDecoyHit(entry canaries.DecoyEntry, sourceIP, instanceID string, localPeer *canaries.LocalPeerEvidence)
 	RegisterPrepared(tokenID, agentID, surface, hmacTag string, generation uint64) (canaries.DecoyEntry, error)
+	RegisterPreparedSampled(tokenID, agentID, surface, preset string, exists func(string) bool) (canaries.DecoyEntry, string, error)
 	Activate(tokenID, canaryID, receiptSHA256 string) (canaries.DecoyEntry, error)
 	Retire(tokenID, canaryID string) (canaries.DecoyEntry, error)
+	BumpTokenGeneration(tokenID, agentID, canaryPolicy string) (uint64, error)
 	UpdateHealth(tokenID, canaryID, health string) error
 	RecordForwarderReport(tokenID, agentID, eventID, canaryID string, generation uint64, peer *canaries.LocalPeerEvidence) (bool, error)
 }
@@ -218,6 +220,22 @@ var allCanaryAuthHeaders = func() []string {
 	return out
 }()
 
+// stripAuthSchemePrefix strips common bearer-style scheme prefixes from
+// non-Authorization headers so decoy placeholder tags still match.
+func stripAuthSchemePrefix(v string) (string, bool) {
+	scheme, rest, ok := strings.Cut(v, " ")
+	if !ok {
+		return v, false
+	}
+	if strings.EqualFold(scheme, "bearer") || strings.EqualFold(scheme, "token") || strings.EqualFold(scheme, "flyv1") {
+		trimmed := strings.TrimSpace(rest)
+		if trimmed != "" {
+			return trimmed, true
+		}
+	}
+	return v, false
+}
+
 // extractAuthCandidates pulls candidate credential strings from decrypted
 // auth headers on terminated HTTPS requests for decoy placeholder matching.
 func extractAuthCandidates(h http.Header, extraHeaders ...string) []string {
@@ -226,6 +244,16 @@ func extractAuthCandidates(h http.Header, extraHeaders ...string) []string {
 		trimmed := strings.TrimSpace(v)
 		if trimmed != "" {
 			out = append(out, trimmed)
+		}
+	}
+	addHeaderVal := func(v string) {
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return
+		}
+		out = append(out, trimmed)
+		if stripped, ok := stripAuthSchemePrefix(trimmed); ok {
+			out = append(out, stripped)
 		}
 	}
 	for _, v := range h.Values("Authorization") {
@@ -255,7 +283,7 @@ func extractAuthCandidates(h http.Header, extraHeaders ...string) []string {
 	}
 	for _, name := range allCanaryAuthHeaders {
 		for _, v := range h.Values(name) {
-			add(v)
+			addHeaderVal(v)
 		}
 	}
 	for _, name := range extraHeaders {
@@ -263,7 +291,7 @@ func extractAuthCandidates(h http.Header, extraHeaders ...string) []string {
 			continue
 		}
 		for _, v := range h.Values(name) {
-			add(v)
+			addHeaderVal(v)
 		}
 	}
 	// Also inspect any other header carrying a placeholder marker word.
@@ -273,7 +301,7 @@ func extractAuthCandidates(h http.Header, extraHeaders ...string) []string {
 		}
 		for _, v := range vals {
 			if placeholderWord.MatchString(v) {
-				add(v)
+				addHeaderVal(v)
 			}
 		}
 	}
@@ -385,9 +413,48 @@ func (p *Proxy) serveForwarderCanary(bw *bufio.Writer, req *http.Request, s *ses
 			Surface    string `json:"surface"`
 			HMACTag    string `json:"hmac_tag"`
 			Generation uint64 `json:"generation"`
+			Preset     string `json:"preset,omitempty"`
 		}
 		if err := json.Unmarshal(raw, &body); err != nil {
 			writeIntakeJSON(bw, req, http.StatusBadRequest, map[string]string{"error": "bad_request", "message": "invalid json"}, false)
+			return false
+		}
+		if body.HMACTag == "" && (body.Surface == canaries.SurfaceProxyConnect || body.Surface == canaries.SurfaceProxyHTTPHeader) {
+			var exists func(string) bool
+			if body.Surface == canaries.SurfaceProxyConnect {
+				exists = func(id string) bool {
+					if p.cfg.Tokens == nil {
+						return false
+					}
+					_, _, err := p.cfg.Tokens.Token(id)
+					return err == nil
+				}
+			} else {
+				realPlaceholders := map[string]struct{}{}
+				if p.cfg.Credentials != nil {
+					for _, c := range p.cfg.Credentials.Credentials() {
+						if c.Placeholder != "" {
+							realPlaceholders[c.Placeholder] = struct{}{}
+						}
+					}
+				}
+				exists = func(candidate string) bool {
+					_, ok := realPlaceholders[candidate]
+					return ok
+				}
+			}
+			entry, decoyValue, err := p.cfg.CanaryDecoys.RegisterPreparedSampled(tok.ID, agentID, body.Surface, body.Preset, exists)
+			if err != nil {
+				writeIntakeJSON(bw, req, http.StatusBadRequest, map[string]string{"error": "bad_request", "message": err.Error()}, false)
+				return false
+			}
+			writeIntakeJSON(bw, req, http.StatusOK, map[string]any{
+				"canary_id":   entry.CanaryID,
+				"surface":     entry.Surface,
+				"state":       entry.State,
+				"generation":  entry.Generation,
+				"decoy_value": decoyValue,
+			}, false)
 			return false
 		}
 		entry, err := p.cfg.CanaryDecoys.RegisterPrepared(tok.ID, agentID, body.Surface, body.HMACTag, body.Generation)
@@ -395,7 +462,7 @@ func (p *Proxy) serveForwarderCanary(bw *bufio.Writer, req *http.Request, s *ses
 			writeIntakeJSON(bw, req, http.StatusBadRequest, map[string]string{"error": "bad_request", "message": err.Error()}, false)
 			return false
 		}
-		writeIntakeJSON(bw, req, http.StatusOK, map[string]any{"canary_id": entry.CanaryID, "state": entry.State, "generation": entry.Generation}, false)
+		writeIntakeJSON(bw, req, http.StatusOK, map[string]any{"canary_id": entry.CanaryID, "surface": entry.Surface, "state": entry.State, "generation": entry.Generation}, false)
 		return false
 
 	case forwarderCanaryActivatePath:
@@ -417,10 +484,20 @@ func (p *Proxy) serveForwarderCanary(bw *bufio.Writer, req *http.Request, s *ses
 
 	case forwarderCanaryRetirePath:
 		var body struct {
-			CanaryID string `json:"canary_id"`
+			CanaryID       string `json:"canary_id"`
+			BumpGeneration bool   `json:"bump_generation,omitempty"`
 		}
 		if err := json.Unmarshal(raw, &body); err != nil {
 			writeIntakeJSON(bw, req, http.StatusBadRequest, map[string]string{"error": "bad_request", "message": "invalid json"}, false)
+			return false
+		}
+		if body.CanaryID == "" && body.BumpGeneration {
+			gen, err := p.cfg.CanaryDecoys.BumpTokenGeneration(tok.ID, agentID, tok.CanaryPolicy)
+			if err != nil {
+				writeIntakeJSON(bw, req, http.StatusInternalServerError, map[string]string{"error": "bump_failed", "message": err.Error()}, false)
+				return false
+			}
+			writeIntakeJSON(bw, req, http.StatusOK, map[string]any{"bumped": true, "token_generation": gen}, false)
 			return false
 		}
 		entry, err := p.cfg.CanaryDecoys.Retire(tok.ID, body.CanaryID)
@@ -428,7 +505,16 @@ func (p *Proxy) serveForwarderCanary(bw *bufio.Writer, req *http.Request, s *ses
 			writeIntakeJSON(bw, req, http.StatusNotFound, map[string]string{"error": "not_found", "message": err.Error()}, false)
 			return false
 		}
-		writeIntakeJSON(bw, req, http.StatusOK, map[string]any{"canary_id": entry.CanaryID, "state": entry.State}, false)
+		resp := map[string]any{"canary_id": entry.CanaryID, "state": entry.State}
+		if body.BumpGeneration {
+			gen, err := p.cfg.CanaryDecoys.BumpTokenGeneration(tok.ID, agentID, tok.CanaryPolicy)
+			if err != nil {
+				writeIntakeJSON(bw, req, http.StatusInternalServerError, map[string]string{"error": "bump_failed", "message": err.Error()}, false)
+				return false
+			}
+			resp["token_generation"] = gen
+		}
+		writeIntakeJSON(bw, req, http.StatusOK, resp, false)
 		return false
 
 	case forwarderCanaryReportPath:

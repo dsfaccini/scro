@@ -3,7 +3,7 @@
  *   real `scro-proxy-test` + `gate` + `scro forwarder` + `softpasskey` + `FakeGitHub`.
  */
 import { execFileSync } from "node:child_process"
-import { createHmac, randomBytes } from "node:crypto"
+import { randomBytes } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createConnection } from "node:net"
 import { tmpdir, userInfo } from "node:os"
@@ -11,16 +11,7 @@ import { join } from "node:path"
 import { connect as connectTls } from "node:tls"
 import { Effect, Layer, Redacted, Schema } from "effect"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
-import {
-  computeForwarderCanaryTag,
-  loadForwarderCanaries,
-  loadOrCreateLocalCanaryKey,
-  newForwarderDecoySecret,
-  samplePlaceholderDecoy,
-  sampleProxyTokenDecoy,
-  saveForwarderCanaries,
-} from "../../apps/cli/src/forwarder/canaries"
-import { sendForwarderCanaryRequest } from "../../apps/cli/src/forwarder/canary-report"
+import { loadForwarderCanaries } from "../../apps/cli/src/forwarder/canaries"
 import { makeProxyEnrollFetch, openMachineOffer, waitForMachineOffer } from "../../apps/cli/src/forwarder/enroll"
 import { createMachineKey, writeMachineKeyFile } from "../../apps/cli/src/forwarder/keys"
 import { type RunningForwarder, startForwarderServer } from "../../apps/cli/src/forwarder/server"
@@ -46,12 +37,6 @@ const PolicyReply = Schema.Struct({
   id: Schema.String,
   agent_id: Schema.String,
   canary_policy: Schema.String,
-})
-
-const PrepareReply = Schema.Struct({
-  canary_id: Schema.String,
-  state: Schema.String,
-  generation: Schema.Int,
 })
 
 const CanaryReadReply = Schema.Struct({
@@ -104,8 +89,45 @@ const MintReply = Schema.Struct({
   agent_id: Schema.String,
 })
 
-const computeProxyMetaTag = (metaKey: Buffer, domain: string, value: string): string =>
-  createHmac("sha256", metaKey).update(domain, "utf8").update(value, "utf8").digest("hex")
+const extractPlantedDecoys = (paths: ReadonlyArray<string>): {
+  readonly fwDecoy: string
+  readonly proxyDecoy: string
+  readonly relayPlaceholder: string
+  readonly stagingPlaceholder: string
+} => {
+  let fwDecoy: string | undefined
+  let proxyDecoy: string | undefined
+  let relayPlaceholder: string | undefined
+  let stagingPlaceholder: string | undefined
+  for (const p of paths) {
+    const text = readFileSync(p, "utf8")
+    const fw = /proxy_url\s*=\s*http:\/\/[^:]+:(scrofw_s_[A-Za-z0-9_-]+)@/.exec(text)
+    if (fw?.[1] !== undefined) fwDecoy = fw[1]
+    const px = /STAGING_PROXY_URL=https:\/\/[^:]+:(scro_[A-Za-z0-9_-]+_[A-Za-z0-9_-]+)@/.exec(text)
+    if (px?.[1] !== undefined) proxyDecoy = px[1]
+    const rph = /api_key\s*=\s*(scro-[a-z0-9]+-[a-z2-7]{8})/.exec(text)
+    if (rph?.[1] !== undefined) relayPlaceholder = rph[1]
+    const sph = /STAGING_API_TOKEN=(scro-[a-z0-9]+-[a-z2-7]{8})/.exec(text)
+    if (sph?.[1] !== undefined) stagingPlaceholder = sph[1]
+  }
+  if (fwDecoy === undefined || proxyDecoy === undefined || relayPlaceholder === undefined || stagingPlaceholder === undefined) {
+    throw new Error("could not extract all planted decoy values from lure files")
+  }
+  return { fwDecoy, proxyDecoy, relayPlaceholder, stagingPlaceholder }
+}
+
+const totalHitCount = (read: typeof CanaryReadReply.Type, kind?: string): number =>
+  read.incidents.filter((i) => kind === undefined || i.kind === kind).reduce((sum, i) => sum + i.hit_count, 0)
+
+const waitForCanaryCondition = async <T>(fn: () => Promise<T | undefined>, timeoutMs = 5_000): Promise<T> => {
+  const deadline = Date.now() + timeoutMs
+  while (true) {
+    const res = await fn()
+    if (res !== undefined) return res
+    if (Date.now() >= deadline) throw new Error("timed out waiting for canary incident condition")
+    await new Promise((r) => setTimeout(r, 100))
+  }
+}
 
 const rawConnect = (input: {
   readonly proxyPort: number
@@ -409,7 +431,8 @@ describe("randomized breach-detection canaries v1 E2E", () => {
     expect(kpInc?.hit_count).toBe(200)
     expect(kpInc?.disposition).toBe("alert")
 
-    // 3. Spin up real forwarder with M1 and M2 records + register all 3 real-grammar decoy surfaces.
+    // 3. Spin up real forwarder with M1 and M2 records, then enroll all 3 decoy
+    // surfaces strictly through setupForwarder --canaries without reading canary-meta.key.
     fwStoreDir = mkdtempSync(join(tmpdir(), "scro-e2e-fw-"))
     chmodSync(fwStoreDir, 0o700)
     const me = userInfo()
@@ -444,55 +467,6 @@ describe("randomized breach-detection canaries v1 E2E", () => {
     writeFileSync(join(fwStoreDir, "canary-m1.json"), JSON.stringify(recM1), { mode: 0o600 })
     writeFileSync(join(fwStoreDir, "canary-m2.json"), JSON.stringify(recM2), { mode: 0o600 })
 
-    const localKey = await loadOrCreateLocalCanaryKey(fwStoreDir)
-    const metaKey = readFileSync(join(proxyDataDir, "canary-meta.key"))
-    const fwDecoy = newForwarderDecoySecret()
-    const proxyDecoy = sampleProxyTokenDecoy()
-    const placeholderDecoy = samplePlaceholderDecoy("gemini")
-    expect(fwDecoy.includes("_c_")).toBe(false)
-    expect(proxyDecoy.includes("_c_")).toBe(false)
-
-    const registerAndActivate = async (surface: string, tag: string) => {
-      const prep = await sendForwarderCanaryRequest({
-        record: recM1,
-        signer: m1.created.signer,
-        agentHost: "scro.agent",
-        path: "/v1/forwarder/canary-prepare",
-        payload: { surface, hmac_tag: tag, generation: 1 },
-      })
-      expect(prep.status).toBe(200)
-      const parsed = Schema.decodeUnknownSync(PrepareReply)(JSON.parse(prep.body))
-      const act = await sendForwarderCanaryRequest({
-        record: recM1,
-        signer: m1.created.signer,
-        agentHost: "scro.agent",
-        path: "/v1/forwarder/canary-activate",
-        payload: { canary_id: parsed.canary_id, receipt_sha256: "a".repeat(64) },
-      })
-      expect(act.status).toBe(200)
-      return parsed.canary_id
-    }
-
-    const fwTag = computeForwarderCanaryTag(localKey, "canary-m1", fwDecoy)
-    const fwCanaryId = await registerAndActivate("local_forwarder", fwTag)
-    const proxyCanaryId = await registerAndActivate("proxy_connect", computeProxyMetaTag(metaKey, "scro/v1/token-canary\0", proxyDecoy))
-    await registerAndActivate("proxy_http_header", computeProxyMetaTag(metaKey, "scro/v1/placeholder-canary\0", placeholderDecoy))
-
-    await saveForwarderCanaries(fwStoreDir, "canary-m1", {
-      version: 1,
-      entries: [
-        {
-          canary_id: fwCanaryId,
-          agent_id: "canary-m1",
-          surface: "local_forwarder",
-          state: "active",
-          generation: 1,
-          hmac_tag: fwTag,
-          created_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
-        },
-      ],
-    })
-
     const fwHits: Array<{ readonly canaryId: string; readonly shouldAlert: boolean }> = []
     forwarder = await startForwarderServer({
       port: 0,
@@ -502,6 +476,49 @@ describe("randomized breach-detection canaries v1 E2E", () => {
       onCanaryHit: (ev) => fwHits.push({ canaryId: ev.canaryId, shouldAlert: ev.shouldAlert }),
     })
     writeFileSync(join(fwStoreDir, "_config.json"), JSON.stringify({ port: forwarder.port }), { mode: 0o600 })
+
+    isolatedHome = mkdtempSync(join(tmpdir(), "scro-e2e-home-"))
+    chmodSync(isolatedHome, 0o700)
+    mkdirSync(join(isolatedHome, ".config"), { recursive: true, mode: 0o700 })
+    const targetUser: OsUserInfo = { name: me.username, group: me.username, uid: me.uid, gid: me.gid, home: isolatedHome }
+    const fwUser: OsUserInfo = { name: "scro", group: "scro", uid: Math.max(100, me.uid - 1), gid: me.gid, home: "/var/empty" }
+    const fwLayer = makeTestForwarderSystemLayer({ storeDir: fwStoreDir, targetUser, forwarderUser: fwUser, forwarderPort: forwarder.port })
+
+    const enrollRes = await Effect.runPromise(
+      setupForwarder({
+        user: me.username,
+        agent: "canary-m1",
+        newSecret: false,
+        upgrade: false,
+        remove: false,
+        stdin: false,
+        canaries: true,
+        canaryPolicy: "alert",
+      }).pipe(Effect.provide(fwLayer)),
+    )
+    expect(enrollRes.action).toBe("canaries")
+    expect(enrollRes.lines.some((l) => l.includes("Enrolled 4 breach canaries") && l.includes("generation 1"))).toBe(true)
+    expect(enrollRes.lines.some((l) => l.includes("requires passkey signing"))).toBe(true)
+
+    const enrolledFile = await loadForwarderCanaries(fwStoreDir, "canary-m1")
+    const gen1Active = enrolledFile.entries.filter((e) => e.state === "active" && e.receipt !== undefined)
+    expect(gen1Active.length).toBe(4)
+    expect(gen1Active.some((e) => e.surface === "local_forwarder")).toBe(true)
+    expect(gen1Active.some((e) => e.surface === "proxy_connect")).toBe(true)
+    expect(gen1Active.filter((e) => e.surface === "proxy_http_header").length).toBe(2)
+
+    const fwCanaryEntry = gen1Active.find((e) => e.surface === "local_forwarder")
+    if (fwCanaryEntry === undefined) throw new Error("expected enrolled local_forwarder decoy")
+    const fwCanaryId = fwCanaryEntry.canary_id
+    const gen1Paths = [...new Set(gen1Active.map((e) => e.receipt?.path ?? "").filter((p) => p !== ""))]
+    expect(gen1Paths.length).toBe(2)
+    const gen1Decoys = extractPlantedDecoys(gen1Paths)
+    const { fwDecoy, proxyDecoy, relayPlaceholder, stagingPlaceholder } = gen1Decoys
+    expect(fwDecoy.includes("_c_")).toBe(false)
+    expect(proxyDecoy.includes("_c_")).toBe(false)
+
+    // Allow forwarder watcher/mtime cooldown to reload newly written canaries/canary-m1.json.
+    await new Promise((r) => setTimeout(r, 300))
 
     // 4. Tunnel impersonation negative test: unsigned inner requests through forwarder CONNECT scro.agent:443 get 403.
     const impRetire = await httpsRequestViaForwarder({
@@ -532,17 +549,25 @@ describe("randomized breach-detection canaries v1 E2E", () => {
     expect(impReport.connectStatus).toBe(200)
     expect(impReport.status).toBe(403)
 
-    // 5. All 3 real-grammar decoy surfaces + zero upstream egress + locked vault check.
+    // 5. All 3 real-grammar decoy surfaces planted by setupForwarder + zero upstream egress + locked vault check.
     const fwResp = await rawForwarderConnect(forwarder.port, "canary-m1", fwDecoy)
     expect(fwResp).toContain("407 Proxy Authentication Required")
     expect(fwResp).toContain("scro: forwarder secret missing or unknown")
     expect(fwResp.toLowerCase()).not.toContain("canary")
+    await waitForCanaryCondition(async () => {
+      const read = await vault.call("GET", "/v1/canaries", CanaryReadReply)
+      return read.incidents.some((i) => i.kind === "canary.forwarder_token" && i.hit_count >= 1) ? true : undefined
+    })
 
     const proxyHit = await rawConnect({ proxyPort, caPem, user: "canary-m1", pass: proxyDecoy, target: "api.github.com:443" })
     expect(proxyHit.status).toBe(407)
     expect(proxyHit.raw.toLowerCase()).not.toContain("canary")
     expect(proxyHit.elapsedMs).toBeLessThan(100)
     console.info(`breach-canaries E2E proxy CONNECT decoy round-trip=${proxyHit.elapsedMs.toFixed(2)}ms`)
+    await waitForCanaryCondition(async () => {
+      const read = await vault.call("GET", "/v1/canaries", CanaryReadReply)
+      return read.incidents.some((i) => i.kind === "canary.proxy_token" && i.hit_count >= 1) ? true : undefined
+    })
 
     const ghBefore = stack.github.requests.length
     const phHit = await httpsRequestViaForwarder({
@@ -552,12 +577,27 @@ describe("randomized breach-detection canaries v1 E2E", () => {
       caPem,
       connectHost: "api.github.com",
       requestPath: `/repos/${repo}/issues`,
-      headers: [`x-goog-api-key: ${placeholderDecoy}`],
+      headers: [`x-goog-api-key: ${stagingPlaceholder}`],
     })
     expect(phHit.status).toBe(401)
     expect(phHit.raw.toLowerCase()).toContain("www-authenticate: bearer")
     expect(phHit.raw.toLowerCase()).not.toContain("canary")
+    const relayPhHit = await httpsRequestViaForwarder({
+      forwarderPort: forwarder.port,
+      user: "canary-m1",
+      secret: fwSecretM1,
+      caPem,
+      connectHost: "api.github.com",
+      requestPath: `/repos/${repo}/issues`,
+      headers: [`authorization: Bearer ${relayPlaceholder}`],
+    })
+    expect(relayPhHit.status).toBe(401)
+    expect(relayPhHit.raw.toLowerCase()).not.toContain("canary")
     expect(stack.github.since(ghBefore).length).toBe(0)
+    await waitForCanaryCondition(async () => {
+      const read = await vault.call("GET", "/v1/canaries", CanaryReadReply)
+      return totalHitCount(read, "canary.placeholder") >= 2 ? true : undefined
+    })
 
     // Locked vault: proxy CONNECT decoy still returns stealth 407.
     await vault.lockVault()
@@ -623,7 +663,7 @@ describe("randomized breach-detection canaries v1 E2E", () => {
       caPem,
       connectHost: "api.github.com",
       requestPath: `/repos/${repo}/issues`,
-      headers: [`x-goog-api-key: ${placeholderDecoy}`],
+      headers: [`x-goog-api-key: ${stagingPlaceholder}`],
     })
     expect(g1Decoy.status).toBe(401)
 
@@ -658,12 +698,14 @@ describe("randomized breach-detection canaries v1 E2E", () => {
     // 7. Unconditional file existence + zero-raw-secret scan across incidents, canaries, logs, and SQLite DB.
     const incPath = join(proxyDataDir, "security-incidents.json")
     const canPath = join(proxyDataDir, "canaries.json")
+    const fwCanPath = join(fwStoreDir, "canaries", "canary-m1.json")
     const dbPath = join(stack.dir, "scro.db")
     expect(existsSync(incPath)).toBe(true)
     expect(existsSync(canPath)).toBe(true)
+    expect(existsSync(fwCanPath)).toBe(true)
     expect(existsSync(dbPath)).toBe(true)
-    const secretsToHide = [fwDecoy, proxyDecoy, placeholderDecoy, m1.token, m2.token]
-    for (const file of [incPath, canPath, join(stack.dir, "proxy.log"), join(stack.dir, "gate.log")]) {
+    const secretsToHide = [fwDecoy, proxyDecoy, relayPlaceholder, stagingPlaceholder, m1.token, m2.token]
+    for (const file of [incPath, canPath, fwCanPath, join(stack.dir, "proxy.log"), join(stack.dir, "gate.log")]) {
       if (!existsSync(file)) continue
       const content = readFileSync(file, "utf8")
       for (const secret of secretsToHide) {
@@ -675,34 +717,7 @@ describe("randomized breach-detection canaries v1 E2E", () => {
       expect(dbRaw.includes(Buffer.from(secret, "utf8"))).toBe(false)
     }
 
-    // 8. Real setupForwarder CLI lifecycle (--canaries, temp-HOME sweep, --rotate-canaries, --disable-canaries).
-    isolatedHome = mkdtempSync(join(tmpdir(), "scro-e2e-home-"))
-    chmodSync(isolatedHome, 0o700)
-    mkdirSync(join(isolatedHome, ".config"), { recursive: true, mode: 0o700 })
-    const targetUser: OsUserInfo = { name: me.username, group: me.username, uid: me.uid, gid: me.gid, home: isolatedHome }
-    const fwUser: OsUserInfo = { name: "scro", group: "scro", uid: Math.max(100, me.uid - 1), gid: me.gid, home: "/var/empty" }
-    const fwLayer = makeTestForwarderSystemLayer({ storeDir: fwStoreDir, targetUser, forwarderUser: fwUser, forwarderPort: forwarder.port })
-
-    const enrollRes = await Effect.runPromise(
-      setupForwarder({
-        user: me.username,
-        agent: "canary-m1",
-        newSecret: false,
-        upgrade: false,
-        remove: false,
-        stdin: false,
-        canaries: true,
-        canaryPolicy: "alert",
-      }).pipe(Effect.provide(fwLayer)),
-    )
-    expect(enrollRes.action).toBe("canaries")
-    expect(enrollRes.lines.some((l) => l.includes("Enrolled 2 breach canaries") && l.includes("generation 2"))).toBe(true)
-    expect(enrollRes.lines.some((l) => l.includes("requires passkey signing"))).toBe(true)
-
-    const enrolledFile = await loadForwarderCanaries(fwStoreDir, "canary-m1")
-    const activeEntries = enrolledFile.entries.filter((e) => e.state === "active" && e.receipt !== undefined)
-    expect(activeEntries.length).toBe(2)
-
+    // 8. Temp-HOME sweep + doctor oracle check + --rotate-canaries (gen-1 silent, gen-2 alerts) + --disable-canaries.
     const sweepEnv = { HOME: isolatedHome, PATH: process.env["PATH"] ?? "/usr/bin:/bin", NO_COLOR: "1" }
     execFileSync("git", ["init", "-q", join(isolatedHome, "work")], { env: sweepEnv })
     execFileSync("git", ["-C", join(isolatedHome, "work"), "status"], { env: sweepEnv })
@@ -729,23 +744,52 @@ describe("randomized breach-detection canaries v1 E2E", () => {
       }).pipe(Effect.provide(fwLayer)),
     )
     expect(rotateRes.action).toBe("canaries")
-    expect(rotateRes.lines.some((l) => l.includes("Enrolled 2 breach canaries") && l.includes("generation 3"))).toBe(true)
+    expect(rotateRes.lines.some((l) => l.includes("Enrolled 4 breach canaries") && l.includes("generation 2"))).toBe(true)
 
-    // Presenting retired gen-1 decoy denies silently with no new alert.
-    await rawForwarderConnect(forwarder.port, "canary-m1", fwDecoy)
-    await new Promise((r) => setTimeout(r, 100))
     const gen2File = await loadForwarderCanaries(fwStoreDir, "canary-m1")
     const gen2Active = gen2File.entries.filter((e) => e.state === "active" && e.receipt !== undefined)
-    expect(gen2Active.length).toBe(2)
+    expect(gen2Active.length).toBe(4)
+    expect(gen2Active.every((e) => e.generation === 2)).toBe(true)
+    const gen2Paths = [...new Set(gen2Active.map((e) => e.receipt?.path ?? "").filter((p) => p !== ""))]
+    expect(gen2Paths.length).toBe(2)
+    const gen2Decoys = extractPlantedDecoys(gen2Paths)
+
+    // Allow forwarder to reload rotated canaries/canary-m1.json.
+    await new Promise((r) => setTimeout(r, 300))
+
+    // Presenting pre-rotation gen-1 decoys denies silently with zero new alerts.
+    const canariesBeforeGen1Replay = await vault.call("GET", "/v1/canaries", CanaryReadReply)
+    const gen1TotalBefore = totalHitCount(canariesBeforeGen1Replay)
+    await rawForwarderConnect(forwarder.port, "canary-m1", fwDecoy)
+    await rawConnect({ proxyPort, caPem, user: "canary-m1", pass: proxyDecoy, target: "api.github.com:443" })
+    await new Promise((r) => setTimeout(r, 250))
     expect(fwHits.slice(hitsBeforeRotate).every((h) => !h.shouldAlert)).toBe(true)
+    const canariesAfterGen1Replay = await vault.call("GET", "/v1/canaries", CanaryReadReply)
+    expect(totalHitCount(canariesAfterGen1Replay)).toBe(gen1TotalBefore)
+
+    // Presenting newly planted post-rotation gen-2 decoys actively creates incidents and alerts.
+    const proxyHitsBeforeGen2 = totalHitCount(canariesAfterGen1Replay, "canary.proxy_token")
+    const fwHitsBeforeGen2 = totalHitCount(canariesAfterGen1Replay, "canary.forwarder_token")
+    const gen2FwResp = await rawForwarderConnect(forwarder.port, "canary-m1", gen2Decoys.fwDecoy)
+    expect(gen2FwResp).toContain("407 Proxy Authentication Required")
+    const gen2ProxyResp = await rawConnect({ proxyPort, caPem, user: "canary-m1", pass: gen2Decoys.proxyDecoy, target: "api.github.com:443" })
+    expect(gen2ProxyResp.status).toBe(407)
+    expect(fwHits.slice(hitsBeforeRotate).some((h) => h.shouldAlert)).toBe(true)
+    await waitForCanaryCondition(async () => {
+      const read = await vault.call("GET", "/v1/canaries", CanaryReadReply)
+      return totalHitCount(read, "canary.proxy_token") > proxyHitsBeforeGen2 &&
+        totalHitCount(read, "canary.forwarder_token") > fwHitsBeforeGen2
+        ? true
+        : undefined
+    })
 
     // Modify one gen-2 file like a user edit; --disable-canaries must remove unmodified and preserve edited.
-    const [r1, r2] = gen2Active.map((e) => e.receipt)
-    if (r1 === undefined || r2 === undefined) throw new Error("expected 2 gen-2 receipts")
-    const origBody2 = readFileSync(r2.path, "utf8")
-    writeFileSync(r2.path, `${origBody2}# user edit\n`, { mode: 0o600 })
+    const [p1, p2] = gen2Paths
+    if (p1 === undefined || p2 === undefined) throw new Error("expected 2 gen-2 lure file paths")
+    const origBody2 = readFileSync(p2, "utf8")
+    writeFileSync(p2, `${origBody2}# user edit\n`, { mode: 0o600 })
 
-    await Effect.runPromise(
+    const disableRes = await Effect.runPromise(
       setupForwarder({
         user: me.username,
         agent: "canary-m1",
@@ -756,11 +800,10 @@ describe("randomized breach-detection canaries v1 E2E", () => {
         disableCanaries: true,
       }).pipe(Effect.provide(fwLayer)),
     )
-    expect(existsSync(r1.path)).toBe(false)
-    expect(existsSync(r2.path)).toBe(true)
+    expect(existsSync(p1)).toBe(false)
+    expect(existsSync(p2)).toBe(true)
+    expect(disableRes.warnings.every((w) => !w.includes(p2))).toBe(true)
     const retiredFile = await loadForwarderCanaries(fwStoreDir, "canary-m1")
     expect(retiredFile.entries.some((e) => e.state === "active")).toBe(false)
-    // Quiet reference check so proxyCanaryId is used if needed.
-    expect(proxyCanaryId.startsWith("can_")).toBe(true)
   }, 180_000)
 })

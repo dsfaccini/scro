@@ -10,12 +10,18 @@ import (
 )
 
 type replayVaultLocker struct {
+	state  vault.State
 	locked int
 	events []vault.Event
 }
 
+func (v *replayVaultLocker) State() vault.State {
+	return v.state
+}
+
 func (v *replayVaultLocker) Lock(e vault.Event) error {
 	v.locked++
+	v.state = vault.Locked
 	v.events = append(v.events, e)
 	return nil
 }
@@ -27,7 +33,7 @@ func TestCanaryResponseReplayInvariants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	vl := &replayVaultLocker{}
+	vl := &replayVaultLocker{state: vault.Unlocked}
 	exec := &PolicyExecutor{Blocker: bl, Vault: vl, Now: clock}
 
 	// 1. Default alert policy never blocks or locks vault.
@@ -50,7 +56,7 @@ func TestCanaryResponseReplayInvariants(t *testing.T) {
 		}
 	}
 
-	// 3. Stale-generation decoy hits never enforce.
+	// 3. Stale-generation and zero-generation decoy hits never enforce.
 	d := exec.Enforce(HitInput{
 		Kind:       KindCanaryProxyToken,
 		AgentID:    "m1",
@@ -59,6 +65,15 @@ func TestCanaryResponseReplayInvariants(t *testing.T) {
 	}, "inc_00000000000000000000000000000003", store.CanaryPolicyLockVault, 2)
 	if d != DispositionAlert || vl.locked != 0 {
 		t.Fatalf("stale generation enforced: disp=%s locked=%d", d, vl.locked)
+	}
+	d = exec.Enforce(HitInput{
+		Kind:       KindCanaryProxyToken,
+		AgentID:    "m1",
+		TokenID:    "tokAAAAAAAA",
+		Generation: 0,
+	}, "inc_00000000000000000000000000000003", store.CanaryPolicyLockVault, 0)
+	if d != DispositionAlert || vl.locked != 0 {
+		t.Fatalf("unknown generation (0) enforced: disp=%s locked=%d", d, vl.locked)
 	}
 
 	// 4. Unattributed block_session falls back to alert_only_unattributed_session.
@@ -123,7 +138,7 @@ func TestCanaryResponseReplayInvariants(t *testing.T) {
 		t.Fatal("expected m2 unblocked")
 	}
 
-	// 7. lock_vault uses EventLocalLock.
+	// 7. lock_vault uses EventLocalLock and does not re-lock an already locked vault.
 	d = exec.Enforce(HitInput{
 		Kind:       KindCanaryProxyToken,
 		AgentID:    "m1",
@@ -132,5 +147,14 @@ func TestCanaryResponseReplayInvariants(t *testing.T) {
 	}, "inc_00000000000000000000000000000007", store.CanaryPolicyLockVault, 2)
 	if d != DispositionLockVault || vl.locked != 1 || vl.events[0] != vault.EventLocalLock {
 		t.Fatalf("expected EventLocalLock, got disp=%s locked=%d events=%v", d, vl.locked, vl.events)
+	}
+	d = exec.Enforce(HitInput{
+		Kind:       KindCanaryProxyToken,
+		AgentID:    "m1",
+		TokenID:    "tokAAAAAAAA",
+		Generation: 2,
+	}, "inc_00000000000000000000000000000007", store.CanaryPolicyLockVault, 2)
+	if d != DispositionLockVault || vl.locked != 1 {
+		t.Fatalf("repeat lock_vault called Lock on already locked vault: disp=%s locked=%d", d, vl.locked)
 	}
 }

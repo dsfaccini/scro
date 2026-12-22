@@ -1,6 +1,8 @@
 package canaries
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -102,5 +104,69 @@ func TestDecoySamplersMatchRealGrammarAndLifecycle(t *testing.T) {
 	}
 	if _, err := m.RegisterPrepared("tokAAAAAAAA", "m1", SurfaceProxyConnect, strings.Repeat("3", 64), 1); err == nil {
 		t.Fatal("exceeding MaxDecoysPerToken must fail")
+	}
+}
+
+func TestBumpTokenGenerationRetiresDecoysAndMetaKeyChecksModeAndSymlink(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	m, err := Open(Options{DataDir: dir, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	entry, rawTok, err := m.RegisterPreparedSampled("tokBBBBBBBB", "m2", SurfaceProxyConnect, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.Generation != 1 || entry.State != StatePrepared {
+		t.Fatalf("unexpected sampled entry: %+v", entry)
+	}
+	if _, err := m.Activate("tokBBBBBBBB", entry.CanaryID, strings.Repeat("e", 64)); err != nil {
+		t.Fatal(err)
+	}
+	gen, err := m.BumpTokenGeneration("tokBBBBBBBB", "m2", store.CanaryPolicyAlert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gen != 2 {
+		t.Fatalf("expected generation 2 after bump, got %d", gen)
+	}
+	for _, s := range m.DecoySummaries() {
+		if s.TokenID == "tokBBBBBBBB" && s.State != StateRetired {
+			t.Fatalf("expected prior decoy retired after generation bump, got %+v", s)
+		}
+	}
+	if _, matched, shouldAlert := m.MatchTokenDecoy(rawTok); !matched || shouldAlert {
+		t.Fatalf("rotated decoy must deny silently: matched=%v shouldAlert=%v", matched, shouldAlert)
+	}
+	nextEntry, _, err := m.RegisterPreparedSampled("tokBBBBBBBB", "m2", SurfaceProxyHTTPHeader, "gemini", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nextEntry.Generation != 2 {
+		t.Fatalf("new decoy must bind to current generation 2, got %d", nextEntry.Generation)
+	}
+
+	// LoadOrCreateMetaKey rejects group/world permissions and symlinks.
+	badModeDir := t.TempDir()
+	keyPath := filepath.Join(badModeDir, MetaKeyFile)
+	if err := os.WriteFile(keyPath, make([]byte, 32), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOrCreateMetaKey(badModeDir); err == nil {
+		t.Fatal("expected insecure mode canary-meta.key to be rejected")
+	}
+	symDir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "real.key")
+	if err := os.WriteFile(target, make([]byte, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(symDir, MetaKeyFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOrCreateMetaKey(symDir); err == nil {
+		t.Fatal("expected symlink canary-meta.key to be rejected")
 	}
 }

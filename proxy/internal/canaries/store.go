@@ -15,9 +15,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -108,11 +110,27 @@ var (
 )
 
 // LoadOrCreateMetaKey loads the 32-byte canary-meta.key in dataDir or creates
-// it atomically with mode 0600.
+// it atomically with mode 0600. Existing keys are opened with O_NOFOLLOW and
+// rejected if non-regular or group/world-accessible.
 func LoadOrCreateMetaKey(dataDir string) ([]byte, error) {
 	path := filepath.Join(dataDir, MetaKeyFile)
-	raw, err := os.ReadFile(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err == nil {
+		defer f.Close()
+		info, statErr := f.Stat()
+		if statErr != nil {
+			return nil, statErr
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s must be a regular file", MetaKeyFile)
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			return nil, fmt.Errorf("%s has insecure mode %04o; expected 0600", MetaKeyFile, info.Mode().Perm())
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(f, 33))
+		if readErr != nil {
+			return nil, readErr
+		}
 		if len(raw) != 32 {
 			return nil, fmt.Errorf("invalid %s length %d", MetaKeyFile, len(raw))
 		}

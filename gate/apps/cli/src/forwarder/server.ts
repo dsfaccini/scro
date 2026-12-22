@@ -440,6 +440,7 @@ const verifySecretHash = (secret: string, expectedSha256Hex: string): boolean =>
  * previous in-memory map.
  */
 export const startForwarderServer = async (options: ForwarderServerOptions): Promise<RunningForwarder> => {
+  const agentHost = options.agentHost ?? "scro.agent"
   const maxUnauthenticated = options.maxUnauthenticated ?? defaultMaxUnauthenticated
   const maxTunnelsPerAgent = options.maxTunnelsPerAgent ?? defaultMaxTunnelsPerAgent
   const maxTotalTunnels = options.maxTotalTunnels ?? defaultMaxTotalTunnels
@@ -687,7 +688,6 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
   }
 
   const flushCanaryReports = async (agentId: string): Promise<void> => {
-    if (options.agentHost === undefined) return
     const record = records.get(agentId.toLowerCase())
     if (record === undefined) return
     const signer = await getMachineSigner(record).catch(() => undefined)
@@ -697,7 +697,7 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
       const res = await sendForwarderCanaryRequest({
         record,
         signer,
-        agentHost: options.agentHost,
+        agentHost,
         path: "/v1/forwarder/canary-report",
         payload: {
           event_id: item.event_id,
@@ -737,36 +737,41 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     void flushCanaryReports(auth.agent)
   }
 
-  let healthTimer: ReturnType<typeof setInterval> | undefined
-  if (options.agentHost !== undefined) {
-    healthTimer = setInterval(() => {
-      void (async () => {
-        const host = options.agentHost
-        if (host === undefined) return
-        for (const [agentKey, entries] of canaryEntries) {
-          const record = records.get(agentKey)
-          if (record === undefined) continue
-          const signer = await getMachineSigner(record).catch(() => undefined)
-          if (signer === undefined) continue
-          const items: Array<{ readonly canary_id: string; readonly health: string }> = []
-          for (const entry of entries) {
-            if (entry.state !== "active" || entry.receipt === undefined) continue
-            const health = await checkCanaryReceiptHealth(entry.receipt)
-            items.push({ canary_id: entry.canary_id, health })
-          }
-          if (items.length === 0) continue
-          await sendForwarderCanaryRequest({
-            record,
-            signer,
-            agentHost: host,
-            path: "/v1/forwarder/canary-status",
-            payload: { items },
-          }).catch(() => undefined)
+  const retryTimer = setInterval(() => {
+    const pending = canaryQueue.pending()
+    if (pending.length === 0) return
+    const agents = new Set<string>()
+    for (const item of pending) agents.add(item.agent_id.toLowerCase())
+    for (const id of agents) void flushCanaryReports(id)
+  }, 30_000)
+  retryTimer.unref()
+
+  const healthTimer = setInterval(() => {
+    void (async () => {
+      for (const [agentKey, entries] of canaryEntries) {
+        const record = records.get(agentKey)
+        if (record === undefined) continue
+        const signer = await getMachineSigner(record).catch(() => undefined)
+        if (signer === undefined) continue
+        const items: Array<{ readonly canary_id: string; readonly health: string }> = []
+        for (const entry of entries) {
+          if (entry.state !== "active" || entry.receipt === undefined) continue
+          const check = await checkCanaryReceiptHealth(entry.receipt)
+          if (!check.ok) continue
+          items.push({ canary_id: entry.canary_id, health: check.health })
         }
-      })()
-    }, 15 * 60_000)
-    healthTimer.unref()
-  }
+        if (items.length === 0) continue
+        await sendForwarderCanaryRequest({
+          record,
+          signer,
+          agentHost,
+          path: "/v1/forwarder/canary-status",
+          payload: { items },
+        }).catch(() => undefined)
+      }
+    })()
+  }, 15 * 60_000)
+  healthTimer.unref()
 
   const authenticate = async (
     auth: ForwarderAuth | undefined,
@@ -1457,7 +1462,8 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
           return
         }
         if (authResult._tag === "Denied") {
-          void checkForwarderDecoyOnDenied(auth, client)
+          // Capture peer UID before sendResponse tears down the client socket.
+          await checkForwarderDecoyOnDenied(auth, client)
           authFailures++
           const closeAfter = authFailures >= 2 || httpVersion === "1.0" || hasCloseHeader(headerLines)
           sendResponse(
@@ -1687,7 +1693,8 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
   const close = async (): Promise<void> => {
     closingAll = true
     clearInterval(sweepTimer)
-    if (healthTimer !== undefined) clearInterval(healthTimer)
+    clearInterval(retryTimer)
+    clearInterval(healthTimer)
     watcher?.close()
     await Promise.all([...leasesByPort.values()].map((lease) => closeLease(lease)))
     for (const sock of activeClients) sock.destroy()

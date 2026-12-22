@@ -2729,4 +2729,7 @@ enrolled proxy-token decoy HMACs before token lookup (returning exact `407`
 `anomaly.source_cidr` alerts after bearer authentication. `Proxy.serveRequest`
 checks decrypted auth headers for placeholder decoy HMACs before credential
 matching (returning mundane `401 Unauthorized` with zero gate or upstream call)
-and serves root-key-authenticated `POST /v1/forwarder/canary-*` routes.
+and serves root-key-authenticated `POST /v1/forwarder/canary-*` routes, which
+also require per-request ECDSA P-256 `X-Scro-Forwarder-Timestamp`,
+`X-Scro-Forwarder-Nonce`, and `X-Scro-Forwarder-Signature` headers (±300 s
+skew, bounded replay cache).

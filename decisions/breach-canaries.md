@@ -1,4 +1,4 @@
-- C-breach-canaries [security] Calibrated anomaly alerts and opt-in real-grammar breach canaries alert by default with zero automatic enforcement unless the owner opts in via passkey — detects stolen tokens and decoy replay without false-positive blocks, oracle leaks, or starving approval pushes.
+- C-breach-canaries [security] Calibrated anomaly alerts and opt-in real-grammar breach canaries alert by default with zero automatic enforcement unless the person opts in via passkey — detects stolen tokens and decoy replay without false-positive blocks, oracle leaks, or starving approval pushes.
 
 Calibrated CONNECT anomaly signals (`anomaly.key_proof` and `anomaly.source_cidr`)
 fire only after a current bearer token authenticates and always remain alert-only.

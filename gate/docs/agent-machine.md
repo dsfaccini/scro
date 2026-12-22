@@ -523,8 +523,11 @@ forwarder line and holds no machine token either.
 ## Opt-in breach canaries
 
 An administrator can enroll per-machine breach canaries on a forwarded machine
-with `sudo scro setup forwarder --user NAME --canaries` and configure the
-response policy with `--canary-policy <alert|block_session|block_machine|lock_vault>`
-(default `alert`). `--rotate-canaries` rotates decoys and retires older
-tombstones; `--disable-canaries` and `--remove` unlink only unmodified
-receipt-matched files. `scro doctor` exposes no canary manifest or query flag.
+with `sudo scro setup forwarder --user NAME --canaries`. Changing the response
+policy (`alert`, `block_session`, `block_machine`, or `lock_vault`; default
+`alert`) requires a passkey tap on the Vault page (`Machines` →
+`Breach detection`); `--canary-policy <alert|block_session|block_machine|lock_vault>`
+prints that exact Vault page step after enrollment rather than modifying policy
+from the CLI. `--rotate-canaries` rotates decoys and retires older tombstones;
+`--disable-canaries` and `--remove` unlink only unmodified receipt-matched files.
+`scro doctor` exposes no canary manifest or query flag.
