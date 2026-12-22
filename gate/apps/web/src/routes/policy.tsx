@@ -13,6 +13,7 @@ import { ChatopsDiscovery } from "../components/ChatopsDiscovery"
 import { CloudflarePolicyPanel } from "../components/CloudflarePolicyPanel"
 import { FlyPolicyPanel } from "../components/FlyPolicyPanel"
 import { HetznerPolicyPanel } from "../components/HetznerPolicyPanel"
+import { LlmPolicyPanel } from "../components/LlmPolicyPanel"
 import { McpPolicyPanel } from "../components/McpPolicyPanel"
 import { RailwayPolicyPanel } from "../components/RailwayPolicyPanel"
 import { GcpPolicyPanel } from "../components/GcpPolicyPanel"
@@ -50,9 +51,11 @@ const gateName = (id: string): string =>
               ? "Fly.io"
               : id === "hetzner"
                 ? "Hetzner Cloud"
-                : id === "mcp"
-                  ? "MCP"
-                  : id
+                : id === "llm"
+                  ? "Direct LLM"
+                  : id === "mcp"
+                    ? "MCP"
+                    : id
 
 const policySection = sectionSearch(policyTabs.map((t) => t.id))
 
@@ -246,6 +249,8 @@ function PolicyPage() {
             <FlyPolicyPanel gatePick={gatePick} />
           ) : gate === "hetzner" && inForce.gates.includes("hetzner") ? (
             <HetznerPolicyPanel gatePick={gatePick} />
+          ) : gate === "llm" && inForce.gates.includes("llm") ? (
+            <LlmPolicyPanel gatePick={gatePick} />
           ) : gate === "mcp" && inForce.gates.includes("mcp") ? (
             <McpPolicyPanel gatePick={gatePick} />
           ) : (

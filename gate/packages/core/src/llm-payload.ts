@@ -21,6 +21,9 @@ export const defaultAwsPayloadVisibility: PayloadVisibility = "summary"
 /** GCP absent default preserves zero-prompt-persistence behavior until a person explicitly signs a change. */
 export const defaultGcpPayloadVisibility: PayloadVisibility = "redacted"
 
+/** Direct LLM absent default preserves zero-prompt-persistence behavior until a person explicitly signs a change. */
+export const defaultLlmPayloadVisibility: PayloadVisibility = "redacted"
+
 /** Exposure order: reducing visibility (`full -> summary -> redacted`) loosens because approvers inspect less. */
 const visibilityRank: Readonly<Record<PayloadVisibility, number>> = {
   redacted: 0,
@@ -309,6 +312,7 @@ const highRiskCategoryOf = (toolType: string | undefined, toolName: string | und
   const t = (toolType ?? "").toLowerCase()
   const n = (toolName ?? "").toLowerCase()
   if (t === "mcp") return "remote MCP server (mcp)"
+  if (t === "code_interpreter") return "code_interpreter"
   if (/^computer(?:$|[_-])/.test(t) || /^computer(?:$|[_-])/.test(n)) return "computer_use"
   if (/^(?:bash|shell)(?:$|[_-])/.test(t) || /^(?:bash|shell)(?:$|[_-])/.test(n)) return "bash"
   if (/text_editor/.test(t) || /text_editor/.test(n)) return "text_editor"
@@ -1262,6 +1266,364 @@ export const extractVertexLlmPayload = (
   // 6. Unrecognized top-level body keys: fail closed (never silently dropped).
   for (const [k, v] of Object.entries(source)) {
     if (knownVertexKeys.has(k) || v === undefined) continue
+    if (credentialKeyPattern.test(k)) {
+      unshown.add(k)
+      continue
+    }
+    if (visibility === "redacted") {
+      policyRedacted.add(k)
+      continue
+    }
+    const scrubbed = scrubCredentials(v, k, unshown)
+    const rawText = typeof scrubbed === "string" ? scrubbed : Result.getOrUndefined(canonicalJson(scrubbed))
+    if (rawText === undefined) {
+      unshown.add(k)
+      continue
+    }
+    facts.push({ key: `member:${k}`, label: k, value: boundText(rawText, maxChars), code: false })
+    if (rawText.length > maxChars) truncated.push(k)
+  }
+
+  return {
+    facts,
+    findings,
+    truncated: [...new Set(truncated)].sort(),
+    unshown: [...unshown].sort(),
+    policyRedacted: [...policyRedacted].sort(),
+    earlierTurnsOmitted,
+  }
+}
+
+// ---------------------------------------------------------------- Direct LLM structured extractor
+
+const directLlmNumericParamKeys: ReadonlyArray<readonly [string, string]> = [
+  ...vertexNumericParamKeys,
+  ["max_completion_tokens", "maxTokens"],
+]
+
+const knownDirectLlmKeys = new Set([
+  ...knownVertexKeys,
+  ...knownStructuredKeys,
+  "model",
+  "input",
+  "instructions",
+  "provider",
+  "max_completion_tokens",
+  "max_output_tokens",
+  "response_format",
+  "tool_choice",
+  "parallel_tool_calls",
+  "reasoning",
+  "store",
+  "user",
+])
+
+/**
+ * Extracts structured, D29-safe `llm:*` facts, high-risk tool findings, and
+ * honesty caveats for Tier-1 direct LLM request bodies (OpenAI Chat /
+ * Responses / Completions, Anthropic Messages / `count_tokens`, Gemini
+ * `generateContent` / `countTokens`, and OpenRouter).
+ *
+ * In `redacted` mode (the direct LLM absent default), emits gate-computed
+ * counts and numbers ONLY: zero prompt text, zero tool/function names, zero
+ * raw MIME strings, zero file URIs, and zero credentials.
+ */
+export const extractDirectLlmPayload = (
+  source: JsonObject,
+  visibility: PayloadVisibility,
+  options: { readonly where?: string; readonly maxFullChars?: number } = {},
+): LlmExtractedPayload => {
+  const where = options.where ?? "body"
+  const maxChars = visibility === "full" ? (options.maxFullChars ?? payloadVisibilityMaxChars.full) : payloadVisibilityMaxChars.summary
+  const facts: Array<IntentFact> = []
+  const findings: Array<LlmHighRiskToolFinding> = []
+  const truncated: Array<string> = []
+  const unshown = new Set<string>()
+  const policyRedacted = new Set<string>()
+  let earlierTurnsOmitted = 0
+
+  // 1. Inference settings (allowlisted numeric/boolean params only).
+  const paramParts: Array<string> = []
+  const seenParams = new Set<string>()
+  const scanParams = (obj: JsonObject, prefix: string): void => {
+    const handled = new Set<string>()
+    for (const [rawKey, outKey] of directLlmNumericParamKeys) {
+      const v = obj[rawKey]
+      if (v === undefined) continue
+      handled.add(rawKey)
+      if (seenParams.has(outKey)) continue
+      if (typeof v === "number" && Number.isFinite(v)) {
+        paramParts.push(`${outKey}: ${v}`)
+        seenParams.add(outKey)
+      } else if (typeof v === "string") {
+        const name = prefix === "" ? rawKey : `${prefix}.${rawKey}`
+        if (visibility === "full") unshown.add(name)
+        else policyRedacted.add(name)
+      }
+    }
+    for (const [rawKey, outKey] of booleanParamKeys) {
+      const v = obj[rawKey]
+      if (v === undefined) continue
+      handled.add(rawKey)
+      if (seenParams.has(outKey)) continue
+      if (typeof v === "boolean") {
+        paramParts.push(`${outKey}: ${String(v)}`)
+        seenParams.add(outKey)
+      } else if (typeof v === "string") {
+        const name = prefix === "" ? rawKey : `${prefix}.${rawKey}`
+        if (visibility === "full") unshown.add(name)
+        else policyRedacted.add(name)
+      }
+    }
+    for (const tcKey of ["thinkingConfig", "thinking_config"] as const) {
+      const tc = obj[tcKey]
+      if (tc === undefined) continue
+      handled.add(tcKey)
+      const budget = isJsonObject(tc) ? (tc["thinkingBudget"] ?? tc["thinking_budget"]) : undefined
+      if (typeof budget === "number" && Number.isFinite(budget)) {
+        paramParts.push(`thinking: ${budget}`)
+      } else if (visibility === "full") {
+        unshown.add(prefix === "" ? tcKey : `${prefix}.${tcKey}`)
+      } else {
+        policyRedacted.add(prefix === "" ? tcKey : `${prefix}.${tcKey}`)
+      }
+    }
+    const thinking = obj["thinking"]
+    if (thinking !== undefined) {
+      handled.add("thinking")
+      if (isJsonObject(thinking) && typeof thinking["budget_tokens"] === "number" && Number.isFinite(thinking["budget_tokens"])) {
+        paramParts.push(`thinking: ${thinking["budget_tokens"]}`)
+      } else if (visibility === "full") {
+        unshown.add(prefix === "" ? "thinking" : `${prefix}.thinking`)
+      } else {
+        policyRedacted.add(prefix === "" ? "thinking" : `${prefix}.thinking`)
+      }
+    }
+    for (const stringParam of ["reasoning_effort", "stopSequences", "stop_sequences", "stop"] as const) {
+      if (obj[stringParam] !== undefined) {
+        handled.add(stringParam)
+        const name = prefix === "" ? stringParam : `${prefix}.${stringParam}`
+        if (visibility === "full") unshown.add(name)
+        else policyRedacted.add(name)
+      }
+    }
+    if (prefix !== "") {
+      for (const key of Object.keys(obj)) {
+        if (handled.has(key) || obj[key] === undefined) continue
+        const name = `${prefix}.${key}`
+        if (credentialKeyPattern.test(key) || visibility === "full") unshown.add(name)
+        else policyRedacted.add(name)
+      }
+    }
+  }
+  const genConfig = source["generationConfig"] ?? source["generation_config"]
+  const genConfigKey = source["generationConfig"] !== undefined ? "generationConfig" : "generation_config"
+  if (genConfig !== undefined) {
+    if (isJsonObject(genConfig)) scanParams(genConfig, genConfigKey)
+    else if (visibility === "full") unshown.add(genConfigKey)
+    else policyRedacted.add(genConfigKey)
+  }
+  scanParams(source, "")
+  if (paramParts.length > 0) {
+    facts.push({ key: "llm:params", label: "Inference settings", value: paramParts.join(" · "), code: false })
+  }
+
+  // 2. Parse system / instructions, turns (Gemini contents, Anthropic/OpenAI messages, Responses input, legacy prompt), attachments, and function call counts.
+  const attachments = newVertexAttachmentSummary()
+  const fnCounts = { functionCalls: 0, functionResponses: 0 }
+  const scrubbedInTurns = new Set<string>()
+  const systemText =
+    source["instructions"] !== undefined
+      ? extractTextBlocks(source["instructions"])
+      : extractVertexSystemText(source, attachments, fnCounts, scrubbedInTurns)
+
+  let turns: ReadonlyArray<VertexParsedTurn> = []
+  let invalidBodyShape = false
+  let turnField = "messages"
+
+  if (source["contents"] !== undefined) {
+    turnField = "contents"
+    const parsed = parseVertexTurns(source, attachments, fnCounts, scrubbedInTurns)
+    turns = parsed.turns
+    invalidBodyShape = parsed.invalidBodyShape
+  } else if (source["messages"] !== undefined) {
+    turnField = "messages"
+    const parsed = parseVertexTurns(source, attachments, fnCounts, scrubbedInTurns)
+    turns = parsed.turns
+    invalidBodyShape = parsed.invalidBodyShape
+    // Also capture OpenAI data/image_url/input_audio/file attachments cleanly into allowlisted classes only.
+    if (Array.isArray(source["messages"])) {
+      for (const msg of source["messages"]) {
+        if (!isJsonObject(msg) || !Array.isArray(msg["content"])) continue
+        for (const block of msg["content"]) {
+          if (!isJsonObject(block)) continue
+          if (block["type"] === "image_url") {
+            recordVertexMedia(attachments, "image", 0)
+            const imgUrl = block["image_url"]
+            const url = isJsonObject(imgUrl) ? imgUrl["url"] : undefined
+            if (typeof url === "string" && url.trim() !== "" && !url.startsWith("data:")) attachments.fileRefs++
+          } else if (block["type"] === "input_audio") {
+            recordVertexMedia(attachments, "audio", 0)
+          } else if (block["type"] === "file" || block["type"] === "input_file") {
+            recordVertexMedia(attachments, "document", 0)
+          }
+        }
+      }
+    }
+  } else if (source["input"] !== undefined) {
+    turnField = "input"
+    const rawInput = source["input"]
+    if (typeof rawInput === "string") {
+      turns = [{ role: "user", text: rawInput, fullText: rawInput }]
+    } else if (Array.isArray(rawInput)) {
+      turns = rawInput.flatMap((entry): ReadonlyArray<VertexParsedTurn> => {
+        if (typeof entry === "string") return [{ role: "user", text: entry, fullText: entry }]
+        if (!isJsonObject(entry)) return []
+        const role = safeVertexRole(entry["role"] ?? "user")
+        const text = extractTextBlocks(entry["content"] ?? entry["text"])
+        return [{ role, text, fullText: text }]
+      })
+    } else {
+      invalidBodyShape = true
+    }
+  } else if (typeof source["prompt"] === "string") {
+    turnField = "prompt"
+    turns = [{ role: "user", text: source["prompt"], fullText: source["prompt"] }]
+  }
+
+  for (const s of scrubbedInTurns) {
+    if (visibility !== "redacted" || credentialKeyPattern.test(s)) unshown.add(s)
+  }
+  if (invalidBodyShape) {
+    if (visibility === "redacted") policyRedacted.add(turnField)
+    else unshown.add(turnField)
+  }
+
+  const totalTurnChars = turns.reduce((sum, t) => sum + t.text.length, 0)
+  if (turns.length > 0 || fnCounts.functionCalls > 0 || fnCounts.functionResponses > 0 || (visibility === "redacted" && systemText.length > 0)) {
+    const formatted = formatTurnsFact(
+      turns.map((t) => t.role),
+      totalTurnChars,
+      {
+        ...(visibility === "redacted" ? { systemChars: systemText.length } : {}),
+        functionCalls: fnCounts.functionCalls,
+        functionResponses: fnCounts.functionResponses,
+      },
+    )
+    facts.push({ key: "llm:turns", label: "Conversation", value: formatted.value, code: false })
+    if (formatted.truncated) truncated.push("turns")
+  }
+
+  // 3. Attachments (allowlisted media classes ONLY; zero raw MIME strings or file URIs).
+  const rawAttachmentText = formatVertexAttachments(attachments)
+  if (rawAttachmentText !== undefined) {
+    const bounded = boundText(rawAttachmentText, maxAttachmentsFactChars)
+    facts.push({ key: "llm:attachments", label: "Attachments & URIs", value: bounded, code: false })
+    if (rawAttachmentText.length > maxAttachmentsFactChars) truncated.push("attachments")
+  }
+
+  // 4. Tools & high-risk tool findings.
+  // In direct LLM `redacted` mode, emit gate-computed count ONLY (zero tool or function names).
+  const { tools, riskCategories } = extractVertexTools(source, unshown)
+  if (riskCategories.length > 0) {
+    findings.push({ kind: "llm-high-risk-tool", categories: riskCategories, where })
+  }
+  if (tools.length > 0) {
+    if (visibility === "redacted") {
+      const countText = `${tools.length} ${tools.length === 1 ? "tool" : "tools"}`
+      const riskText = riskCategories.length > 0 ? ` (${riskCategories.length} high risk)` : ""
+      facts.push({ key: "llm:tools", label: "Declared tools", value: `${countText}${riskText}`, code: false })
+      policyRedacted.add("tools")
+    } else if (visibility === "full") {
+      const specs = tools.slice(0, maxDisplayedToolNames).map((t) => ({
+        name: t.name,
+        ...(t.riskCategory === undefined ? {} : { risk: t.riskCategory }),
+        spec: t.scrubbedSpec ?? {},
+      }))
+      const extra = tools.length > maxDisplayedToolNames ? { omitted: tools.length - maxDisplayedToolNames } : {}
+      const rawJson = Result.getOrElse(canonicalJson({ tools: specs, ...extra }), () => "")
+      const bounded = boundText(rawJson, maxChars)
+      facts.push({ key: "llm:tools", label: "Declared tools", value: bounded, code: false })
+      if (rawJson.length > maxChars || tools.length > maxDisplayedToolNames) truncated.push("tools")
+    } else {
+      const shown = tools.slice(0, maxDisplayedToolNames).map((t) => (t.riskCategory !== undefined ? `${t.name} [high risk]` : t.name))
+      const overflow = tools.length - shown.length
+      const rawValue = overflow > 0 ? `${shown.join(", ")} (+${overflow} more)` : shown.join(", ")
+      const bounded = boundText(rawValue, maxToolsSummaryChars)
+      facts.push({ key: "llm:tools", label: "Declared tools", value: bounded, code: false })
+      if (overflow > 0 || rawValue.length > maxToolsSummaryChars) truncated.push("tools")
+    }
+  }
+
+  for (const tcKey of ["toolConfig", "tool_config"] as const) {
+    const tc = source[tcKey]
+    if (tc === undefined) continue
+    if (visibility === "redacted") {
+      scrubCredentials(tc, tcKey, unshown)
+      policyRedacted.add(tcKey)
+    } else {
+      const scrubbed = scrubCredentials(tc, tcKey, unshown)
+      const rawText = Result.getOrUndefined(canonicalJson(scrubbed))
+      if (rawText === undefined) unshown.add(tcKey)
+      else {
+        facts.push({ key: `member:${tcKey}`, label: tcKey, value: boundText(rawText, maxChars), code: false })
+        if (rawText.length > maxChars) truncated.push(tcKey)
+      }
+    }
+  }
+
+  // 5. Latest user prompt BEFORE System prompt.
+  const systemField =
+    source["instructions"] !== undefined
+      ? "instructions"
+      : source["systemInstruction"] !== undefined
+        ? "systemInstruction"
+        : source["system_instruction"] !== undefined
+          ? "system_instruction"
+          : "system"
+  if (visibility === "redacted") {
+    if (turns.length > 0) policyRedacted.add(turnField)
+    if (systemText.length > 0) policyRedacted.add(systemField)
+  } else if (visibility === "summary") {
+    if (turns.length > 0) {
+      let lastUserIdx = -1
+      for (let i = turns.length - 1; i >= 0; i--) {
+        if (turns[i]?.role === "user") {
+          lastUserIdx = i
+          break
+        }
+      }
+      const chosenIdx = lastUserIdx >= 0 ? lastUserIdx : turns.length - 1
+      const chosen = turns[chosenIdx]
+      earlierTurnsOmitted = turns.length - 1
+      const omittedEntry = formatOmittedTurnsEntry(chosenIdx, turns.length)
+      if (omittedEntry !== undefined) policyRedacted.add(omittedEntry)
+      if (chosen !== undefined && chosen.text.length > 0) {
+        const label = chosen.role === "user" ? "Latest user prompt" : `Latest turn (${chosen.role})`
+        facts.push({ key: "llm:latest-user", label, value: boundText(chosen.text, maxChars), code: false })
+        if (chosen.text.length > maxChars) truncated.push(turnField)
+      }
+    }
+    if (systemText.length > 0) {
+      facts.push({ key: "llm:system", label: "System prompt", value: boundText(systemText, maxChars), code: false })
+      if (systemText.length > maxChars) truncated.push(systemField)
+    }
+  } else {
+    if (turns.length > 0) {
+      const rendered = turns.map((t) => `[${t.role}] ${t.fullText}`).join("\n\n")
+      const label = turns.length === 1 && turns[0]?.role === "user" ? "Latest user prompt" : "Conversation messages"
+      facts.push({ key: "llm:latest-user", label, value: boundText(rendered, maxChars), code: false })
+      if (rendered.length > maxChars) truncated.push(turnField)
+    }
+    if (systemText.length > 0) {
+      facts.push({ key: "llm:system", label: "System prompt", value: boundText(systemText, maxChars), code: false })
+      if (systemText.length > maxChars) truncated.push(systemField)
+    }
+  }
+
+  // 6. Unrecognized top-level body keys: fail closed.
+  for (const [k, v] of Object.entries(source)) {
+    if (knownDirectLlmKeys.has(k) || v === undefined) continue
     if (credentialKeyPattern.test(k)) {
       unshown.add(k)
       continue

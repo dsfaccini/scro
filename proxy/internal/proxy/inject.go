@@ -16,6 +16,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
 	"github.com/dsfaccini/scro/proxy/internal/fly"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
+	"github.com/dsfaccini/scro/proxy/internal/llm"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -134,6 +135,8 @@ func extraHeaders(gate string, onCloudflare bool) headerSet {
 		return headerSet{names: fly.DeclaredNames}
 	case gate == mcp.Gate:
 		return headerSet{names: mcp.DeclaredNames}
+	case gate == llm.Gate:
+		return headerSet{names: llm.DeclaredNames}
 	}
 	return headerSet{}
 }

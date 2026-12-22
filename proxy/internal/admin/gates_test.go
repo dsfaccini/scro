@@ -65,7 +65,7 @@ func TestGateRules(t *testing.T) {
 // hosts carry gate fly, and those are the gates. The preset aws's two global hosts are its only hosts that are not
 // templates.
 func TestPresetGates(t *testing.T) {
-	if strings.Join(presetGates.gates, ",") != "aws,cloudflare,fly,gcp,github,hetzner,mcp,railway" || len(presetGates.hosts) != 19 {
+	if strings.Join(presetGates.gates, ",") != "aws,cloudflare,fly,gcp,github,hetzner,llm,mcp,railway" || len(presetGates.hosts) != 19 {
 		t.Fatalf("presetGates = %+v", presetGates)
 	}
 	for h, want := range map[string]string{
@@ -113,6 +113,50 @@ func TestCheckSigV4(t *testing.T) {
 		if tc.err == "" {
 			if err != nil {
 				t.Errorf("%s: %v", name, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.err) {
+			t.Errorf("%s: err %v, want %q", name, err, tc.err)
+		}
+	}
+}
+
+func TestCheckLlmGate(t *testing.T) {
+	allow := func(hosts ...string) []allowlist.Rule {
+		var out []allowlist.Rule
+		for _, h := range hosts {
+			out = append(out, allowlist.Rule{Host: h, Methods: []string{"*"}, Path: "/**"})
+		}
+		return out
+	}
+	inj := func(host string, scheme store.Scheme, name string) []store.Injection {
+		return []store.Injection{{Host: host, Scheme: scheme, Name: name}}
+	}
+	for name, tc := range map[string]struct {
+		allow  []allowlist.Rule
+		ask    []allowlist.Rule
+		inject []store.Injection
+		gate   string
+		err    string
+	}{
+		"openai single host":          {allow: allow("api.openai.com"), inject: inj("api.openai.com", store.SchemeBearer, ""), gate: "llm"},
+		"anthropic single host":       {allow: allow("api.anthropic.com"), inject: inj("api.anthropic.com", store.SchemeHeader, "x-api-key"), gate: "llm"},
+		"gemini single host":          {allow: allow("generativelanguage.googleapis.com"), inject: inj("generativelanguage.googleapis.com", store.SchemeHeader, "x-goog-api-key"), gate: "llm"},
+		"openrouter single host":      {allow: allow("openrouter.ai"), inject: inj("openrouter.ai", store.SchemeBearer, ""), gate: "llm"},
+		"openai explicit port 443":    {allow: allow("api.openai.com:443"), inject: inj("api.openai.com", store.SchemeBearer, ""), gate: "llm"},
+		"non-tier1 host rejected":     {allow: allow("api.groq.com"), inject: inj("api.groq.com", store.SchemeBearer, ""), gate: "llm", err: "Tier-1 hosts only"},
+		"custom host rejected":        {allow: allow("llm.example.com"), inject: inj("llm.example.com", store.SchemeBearer, ""), gate: "llm", err: "Tier-1 hosts only"},
+		"wrong port rejected":         {allow: allow("api.openai.com:8443"), inject: inj("api.openai.com:8443", store.SchemeBearer, ""), gate: "llm", err: "Tier-1 hosts only"},
+		"mixing two tier1 providers":  {allow: allow("api.openai.com", "api.anthropic.com"), inject: []store.Injection{{Host: "api.openai.com", Scheme: store.SchemeBearer}, {Host: "api.anthropic.com", Scheme: store.SchemeHeader, Name: "x-api-key"}}, gate: "llm", err: "single Tier-1 provider"},
+		"mixing tier1 with non-tier1": {allow: allow("api.openai.com", "api.groq.com"), inject: []store.Injection{{Host: "api.openai.com", Scheme: store.SchemeBearer}, {Host: "api.groq.com", Scheme: store.SchemeBearer}}, gate: "llm", err: "Tier-1 hosts only"},
+		"ask rule mixing provider":    {allow: allow("api.openai.com"), ask: allow("openrouter.ai"), inject: []store.Injection{{Host: "api.openai.com", Scheme: store.SchemeBearer}, {Host: "openrouter.ai", Scheme: store.SchemeBearer}}, gate: "llm", err: "single Tier-1 provider"},
+		"ungated openai unchanged":    {allow: allow("api.openai.com"), inject: inj("api.openai.com", store.SchemeBearer, ""), gate: ""},
+	} {
+		err := checkRules(tc.allow, tc.ask, []allowlist.Rule{}, tc.inject, tc.gate)
+		if tc.err == "" {
+			if err != nil {
+				t.Errorf("%s: unexpected err: %v", name, err)
 			}
 			continue
 		}

@@ -2,7 +2,7 @@
 
 Resolves `dsfaccini/scro#79` and reconciles the `bedrock.invoke` per-width caps introduced by `C-composable-scopes`:
 
-- **Base caps (`480 min / 50,000 uses`):** `gate/packages/core/src/aws/actions.ts` (`bedrock.invoke`), `gate/packages/core/src/gcp/actions.ts` (`vertex.invoke`), and `gate/packages/core/src/cloudflare/actions.ts` (`ai.invoke`), matching `mcp.prompt_get`.
+- **Base caps (`480 min / 50,000 uses`):** `gate/packages/core/src/aws/actions.ts` (`bedrock.invoke`), `gate/packages/core/src/gcp/actions.ts` (`vertex.invoke`), `gate/packages/core/src/cloudflare/actions.ts` (`ai.invoke`), and `gate/packages/core/src/llm/actions.ts` (`llm.invoke`), matching `mcp.prompt_get`.
 - **Bedrock `bedrock.invoke` `widthCaps`:** Narrow (`exact`, `exactAnyOp`, `baseModel`) at `480 min / 50,000 uses`; single-axis widened (`exactAnyRegion`, `baseModelAnyRegion`, `anyModel`) at `240 min / 10,000 uses`; double-axis widened (`anyModelAnyRegion`) at `60 min / 2,000 uses`.
 - **Unchanged:** `bedrock.async_invoke` stays at `60 min / 20 uses` (with its existing tighter `widthCaps`) because async invocations write output to S3. All other AWS, GCP, and Cloudflare actions remain unchanged.
 - **Enforcement:** On AWS, GCP, and Cloudflare, `awsGrantCapFor`, `gcpGrantCapFor`, and `cloudflareGrantCapFor` delegate to `composableGrantCapForWith` (`gate/packages/core/src/policy.ts`), which enforces explicit per-width `widthCaps` (`none-wins`), lets a policy override tighten any width, and clamps raised overrides back to each width's built-in `widthCap` (while calling with no `width` returns `override.cap`). Over-cap selections return HTTP 409 with no silent clamping. See `C-cloudflare-ai-parity` for Cloudflare `ai.invoke` `widthCaps`.
