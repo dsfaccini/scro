@@ -263,6 +263,9 @@ const PRESET_BY_ENV = new Map([
   // hcloud reads HCLOUD_TOKEN (internal/state/config/options.go).
   ["HCLOUD_TOKEN", "hetzner-cloud"],
   ["TS_API_KEY", "tailscale"],
+  // @polar-sh/cli reads POLAR_ACCESS_TOKEN in production and the sandbox; an
+  // import takes the gated-by-ask production preset.
+  ["POLAR_ACCESS_TOKEN", "polar"],
   // vultr-cli (cmd/root.go) and terraform-provider-vultr (vultr/provider.go) read VULTR_API_KEY.
   ["VULTR_API_KEY", "vultr"],
   // e2b-dev/E2B connectionConfig.ts, connection_config.py and cli/src/api.ts read E2B_API_KEY.

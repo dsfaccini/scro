@@ -32,6 +32,8 @@ export const presetNames = [
   "openrouter",
   "orcarouter",
   "pinecone",
+  "polar",
+  "polar-sandbox",
   "pydantic-ai-gateway",
   "railway",
   "railway-project",

@@ -342,6 +342,8 @@ var providerKeyPages = map[string]bool{
 	"https://fly.io":                   true,
 	"https://my.vultr.com":             true,
 	"https://e2b.dev":                  true,
+	"https://polar.sh":                 true,
+	"https://sandbox.polar.sh":         true,
 }
 
 // docsOrigin is the one other origin index.html names: the help's link, opened

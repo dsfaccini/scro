@@ -4,7 +4,8 @@
  * credential's ask rules when the credential carries no service gate.
  *
  * It classifies nothing into a policy and offers only "This request only"
- * (no grant, no Stop asking). For known destructive routes it looks up the
+ * (no grant, no Stop asking). For known destructive routes, and the Polar
+ * items the `polar` preset asks about (`polar.ts`), it looks up the
  * target resource through the read-through fetch with the same credential,
  * flagging a `danger` line when an address matches the scro VM's own; a failed
  * lookup makes the ask unreviewable, so the gate denies it.
@@ -16,7 +17,6 @@
 import { Context, Effect, Result, Schema } from "effect"
 import { type AuthorizeRequest, authorizeRequestBody, type DenyShape } from "../authorize-request"
 import { plainPath, readPath } from "../aws/read/url"
-import { fold } from "../fold"
 import type { CredentialChoiceOf, DeniedRequest, GateModule, GatePresenter, GateTypes, GatheredIntent, Unclassified } from "../gate-module"
 import type { GrantOf } from "../grant"
 import { GrantCap, GrantLimit } from "../grant"
@@ -25,6 +25,8 @@ import { Mode } from "../mode"
 import { type ActionMeta, type DecisionOf, noMatch, type PolicyRules } from "../policy"
 import { type ContextLine, contextLine, type ViewItem, type ViewSection } from "../render-model"
 import { unshownContext, unshownFact, wholeBody } from "../unshown"
+import { resourceIn } from "./match"
+import { gatherPolar, type PolarCall, polarCall, polarHost } from "./polar"
 
 export const routeGateId = "route"
 
@@ -150,8 +152,9 @@ interface ParsedRoute {
   readonly method: string
   readonly path: string
   readonly url: string
-  readonly kind: "tailscale.device.delete" | "tailscale.device.expire" | "hetzner.server.delete" | "generic"
+  readonly kind: "tailscale.device.delete" | "tailscale.device.expire" | "hetzner.server.delete" | "polar" | "generic"
   readonly resourceId?: string
+  readonly polar?: PolarCall
 }
 
 const parseHttpsUrl = (raw: string): { readonly host: string; readonly hostname: string; readonly pathname: string } | undefined => {
@@ -164,20 +167,7 @@ const parseHttpsUrl = (raw: string): { readonly host: string; readonly hostname:
   return { host, hostname, pathname }
 }
 
-/** Whether `segment` matches a rule's literal as the allowlist matches an ask rule's: in any case, and before a `.` or `:` suffix. */
-const matchesLiteral = (literal: string, segment: string): boolean => {
-  const folded = fold(segment)
-  return folded === literal || folded.startsWith(`${literal}.`) || folded.startsWith(`${literal}:`)
-}
-
-/** The segment `*` takes in `pattern` when `segments` match it whole. */
-const resourceIn = (pattern: string, segments: ReadonlyArray<string>): string | undefined => {
-  const parts = pattern.split("/")
-  if (parts.length !== segments.length || !parts.every((p, i) => p === "*" || matchesLiteral(p, segments[i] ?? ""))) return undefined
-  return segments[parts.indexOf("*")]
-}
-
-const routeTitles: Readonly<Record<ParsedRoute["kind"], string>> = {
+const routeTitles: Readonly<Record<Exclude<ParsedRoute["kind"], "polar">, string>> = {
   "tailscale.device.delete": "Delete a Tailscale device",
   "tailscale.device.expire": "Expire a Tailscale device's key",
   "hetzner.server.delete": "Delete a Hetzner server",
@@ -207,8 +197,15 @@ const parseRouteCall = (call: Pick<AuthorizeRequest, "method" | "url">): Result.
     const deleted = method === "DELETE" ? resourceIn("v1/servers/*", segments) : undefined
     if (deleted !== undefined) return routeAt(["v1", "servers", deleted], "hetzner.server.delete", deleted)
   }
+  if (host === polarHost) {
+    const asked = polarCall(method, segments)
+    if (asked !== undefined) return Result.map(routeAt(asked.segments, "polar"), (parsed) => ({ ...parsed, polar: asked }))
+  }
   return routeAt(segments, "generic")
 }
+
+const routeTitle = (parsed: ParsedRoute | undefined): string =>
+  parsed?.polar?.route.title ?? routeTitles[parsed === undefined || parsed.kind === "polar" ? "generic" : parsed.kind]
 
 export const classifyRoute = (call: AuthorizeRequest) => {
   const read = parseRouteCall(call)
@@ -335,7 +332,7 @@ const gatherTarget = (call: AuthorizeRequest): Effect.Effect<Pick<GatheredIntent
       const isDelete = parsed.kind === "tailscale.device.delete"
       return {
         facts: [
-          fact("route:title", "Action", routeTitles[parsed.kind]),
+          fact("route:title", "Action", routeTitle(parsed)),
           fact("route:summary", "Summary", isDelete ? `delete Tailscale device ${deviceName}` : `expire Tailscale device ${deviceName}'s key`),
           fact("tailscale:device:name", "Device", deviceName),
           fact("tailscale:device:id", "Device id", dev.nodeId || id, true),
@@ -371,7 +368,7 @@ const gatherTarget = (call: AuthorizeRequest): Effect.Effect<Pick<GatheredIntent
       const loc = srv.location?.name ?? srv.datacenter?.location?.name ?? srv.datacenter?.name
       return {
         facts: [
-          fact("route:title", "Action", routeTitles[parsed.kind]),
+          fact("route:title", "Action", routeTitle(parsed)),
           fact("route:summary", "Summary", `delete Hetzner server ${srv.name}`),
           fact("hetzner:server:name", "Server", srv.name),
           fact("hetzner:server:id", "Server id", String(srv.id), true),
@@ -385,9 +382,29 @@ const gatherTarget = (call: AuthorizeRequest): Effect.Effect<Pick<GatheredIntent
         unreviewable: [],
       }
     }
+    if (parsed.polar !== undefined) {
+      const get = (url: string) =>
+        resolver.fetch(credentialId, url).pipe(
+          Effect.mapError((failed) => failed.detail),
+          Effect.flatMap((fetched) =>
+            fetched.status === 200 ? Effect.succeed(decodeUtf8(fetched.body)) : Effect.fail(`Polar answered ${fetched.status}`),
+          ),
+        )
+      const gathered = yield* Effect.result(gatherPolar(parsed.polar, get))
+      if (Result.isFailure(gathered)) return { facts: [], unreviewable: [gathered.failure] }
+      return {
+        facts: [
+          fact("route:title", "Action", routeTitle(parsed)),
+          fact("route:summary", "Summary", gathered.success.summary),
+          ...gathered.success.facts,
+          ...askRuleFacts(call),
+        ],
+        unreviewable: [],
+      }
+    }
     return {
       facts: [
-        fact("route:title", "Action", routeTitles[parsed.kind]),
+        fact("route:title", "Action", routeTitle(parsed)),
         fact("route:summary", "Summary", `${parsed.method} ${parsed.host}${parsed.path}`),
         fact("route:host", "Host", parsed.host, true),
         fact("route:path", "Path", parsed.path, true),
@@ -493,11 +510,12 @@ export const routeDenyAnswer = (
 
 export const routePresenter: GatePresenter<RouteGateTypes> = {
   approval: (intent): ReadonlyArray<ViewSection> => {
-    const title = routeTitles[Result.getOrUndefined(parseRouteCall(intent.request))?.kind ?? "generic"]
+    const title = routeTitle(Result.getOrUndefined(parseRouteCall(intent.request)))
     const heroItems: Array<ViewItem> = []
     intent.facts.forEach((f, i) => {
       if (f.key === "route:title" || f.key === "route:summary") return
-      const source = f.key === "tailscale:device:name" ? "Tailscale" : f.key === "hetzner:server:name" ? "Hetzner Cloud" : undefined
+      const provider = f.key.startsWith("polar:") && !f.code ? "Polar" : undefined
+      const source = f.key === "tailscale:device:name" ? "Tailscale" : f.key === "hetzner:server:name" ? "Hetzner Cloud" : provider
       heroItems.push({
         label: source === undefined ? f.label : `${f.label} from ${source}`,
         ref: `/facts/${i}/value`,

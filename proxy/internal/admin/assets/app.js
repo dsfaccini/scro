@@ -3424,6 +3424,14 @@ const SECRET_PAGE_COPY = {
     label: "Create a token on Fly.io",
     how: "Create an org token with an expiry, or a deploy token for one app, and paste it above as printed.",
   },
+  polar: {
+    label: "Create an organization access token on Polar",
+    how: "Paste an organization access token (polar_oat_), not a personal or OAuth token. Leave out refunds:write, disputes:write, customer_sessions:write and webhooks:write unless the agent needs them. events:write can raise what customers owe.",
+  },
+  "polar-sandbox": {
+    label: "Create a sandbox organization access token on Polar",
+    how: "Paste an organization access token (polar_oat_) of the sandbox, which has its own accounts and data.",
+  },
   aws: {
     label: "Create an access key in the IAM console",
     how: "Choose Users, then the IAM user scro signs as, and on its Security credentials tab choose Create access key, with Other as the use case. Give scro a user of its own with a narrow policy, never the root user.",
@@ -3888,6 +3896,18 @@ const ROTATION = {
     href: "https://e2b.dev/dashboard?tab=keys",
     label: "E2B API keys",
     how: "create a new API key on the API Keys tab, store it here with Edit secret, then delete the old one.",
+  },
+  // Organization access tokens are made and revoked in the organization's
+  // settings (polar.sh/docs/integrate/oat).
+  polar: {
+    href: "https://polar.sh/to/dashboard/settings/access-tokens",
+    label: "Polar access tokens",
+    how: "create a token with the same scopes, store it here with Edit secret, then revoke the old one.",
+  },
+  "polar-sandbox": {
+    href: "https://sandbox.polar.sh/to/dashboard/settings/access-tokens",
+    label: "Polar sandbox access tokens",
+    how: "create a token with the same scopes, store it here with Edit secret, then revoke the old one.",
   },
 };
 

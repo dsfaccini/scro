@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/dsfaccini/scro/proxy/internal/route"
 	"log/slog"
 	"slices"
 	"strings"
@@ -85,7 +86,7 @@ func TestDefaults(t *testing.T) {
 	if mg, ok := c.Gates["mcp"]; !ok || mg.FetchGetPerMinute != DefaultFetchGetPerMinute {
 		t.Fatalf("mcp gate: %+v", mg)
 	}
-	if rg, ok := c.Gates["route"]; !ok || len(rg.FetchPaths) != 2 || rg.FetchGetPerMinute != DefaultFetchGetPerMinute {
+	if rg, ok := c.Gates["route"]; !ok || !slices.Equal(rg.FetchPaths, route.DefaultFetchPaths) || rg.FetchGetPerMinute != DefaultFetchGetPerMinute {
 		t.Fatalf("route gate: %+v", rg)
 	}
 	if hg, ok := c.Gates["hetzner"]; !ok || len(hg.FetchPaths) != 1 || hg.FetchPaths[0] != "/v1/servers/*" || hg.FetchGetPerMinute != DefaultFetchGetPerMinute {

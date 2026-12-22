@@ -378,6 +378,7 @@ test("presetForEnv maps the phase-3 names", () => {
     TS_API_KEY: "tailscale",
     VULTR_API_KEY: "vultr",
     E2B_API_KEY: "e2b",
+    POLAR_ACCESS_TOKEN: "polar",
   };
   for (const [name, preset] of Object.entries(bulk)) assert.deepEqual(presetForEnv(name), { kind: "bulk", preset }, name);
   assert.deepEqual(presetForEnv("GITHUB_PERSONAL_ACCESS_TOKEN"), { kind: "single", preset: "github" });

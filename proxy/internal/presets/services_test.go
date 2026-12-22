@@ -592,3 +592,86 @@ func TestServicesAskRoutes(t *testing.T) {
 		t.Errorf("HetznerCloud gate=%q ask=%v, want gate=\"hetzner\" ask=[]", hz.Gate, hz.Ask)
 	}
 }
+
+// TestPolarPolicy walks the production policy of issue 105: what runs alone,
+// what asks and what is denied, and that a route neither names is refused.
+func TestPolarPolicy(t *testing.T) {
+	const alone, ask, deny, refused = "alone", "ask", "deny", "refused"
+	p := Polar()
+	for _, tc := range []struct{ method, path, want string }{
+		{"GET", "/v1/orders/", alone}, {"GET", "/v1/customers/c1/state", alone}, {"GET", "/v1/webhooks/deliveries", alone},
+		{"GET", "/v1/config/", alone}, {"GET", "/v1/cli/listen/org1", alone}, {"GET", "/v1/refunds/", alone},
+		{"GET", "/v1/organization-access-tokens/", deny}, {"POST", "/v1/organization-access-tokens/", deny},
+		{"GET", "/v1/personal_access_tokens/", deny}, {"POST", "/v1/oauth2/token", deny}, {"GET", "/v1/oauth2/userinfo", deny},
+		{"POST", "/v1/cli/identity-token", deny},
+		{"POST", "/v1/payouts/", deny}, {"PATCH", "/v1/payout-accounts/a1", deny}, {"GET", "/v1/payouts/", alone},
+		{"PATCH", "/v1/organizations/o1", ask}, {"PATCH", "/v1/organizations/external/x", ask},
+		{"POST", "/v1/organizations/o1/domains/", ask}, {"DELETE", "/v1/organizations/o1/embed-hosts", ask},
+		{"POST", "/v1/merchant-migrations/", ask}, {"POST", "/v1/merchant-migrations/m1/cutover", ask},
+		{"POST", "/v1/organizations/", refused},
+		{"POST", "/v1/products/", alone}, {"POST", "/v1/benefits/", alone}, {"POST", "/v1/meters/", alone},
+		{"POST", "/v1/custom-fields/", alone}, {"PATCH", "/v1/custom-fields/f1", alone},
+		{"PATCH", "/v1/products/p1", ask}, {"DELETE", "/v1/products/p1", ask}, {"POST", "/v1/products/p1/benefits", ask},
+		{"PATCH", "/v1/benefits/b1", ask}, {"DELETE", "/v1/benefits/b1", ask}, {"PATCH", "/v1/meters/m1", ask}, {"DELETE", "/v1/custom-fields/f1", ask},
+		{"POST", "/v1/discounts/", ask}, {"PATCH", "/v1/discounts/d1", ask}, {"DELETE", "/v1/discounts/d1", ask},
+		{"POST", "/v1/checkouts/", alone}, {"POST", "/v1/checkout-links/", alone}, {"PATCH", "/v1/checkouts/c1", alone},
+		{"PATCH", "/v1/checkout-links/l1", ask}, {"DELETE", "/v1/checkout-links/l1", ask},
+		{"POST", "/v1/checkouts/client/s1/confirm", refused},
+		{"POST", "/v1/orders/", alone}, {"PATCH", "/v1/orders/o1", alone}, {"POST", "/v1/orders/o1/invoice", alone},
+		{"POST", "/v1/orders/o1/finalize", ask},
+		{"POST", "/v1/refunds/", deny}, {"POST", "/v1/refunds", deny},
+		{"POST", "/v1/disputes/d1/accept", ask},
+		{"DELETE", "/v1/subscriptions/s1", ask}, {"POST", "/v1/subscriptions/", ask}, {"PATCH", "/v1/subscriptions/s1", deny},
+		{"POST", "/v1/customers/", alone},
+		{"PATCH", "/v1/customers/c1", ask}, {"DELETE", "/v1/customers/c1", ask},
+		{"PATCH", "/v1/customers/external/x", ask}, {"DELETE", "/v1/customers/external/x", ask},
+		{"POST", "/v1/customers/c1/members", ask}, {"DELETE", "/v1/customers/c1/members/m1", ask},
+		{"POST", "/v1/customers/external/x/members", ask}, {"PATCH", "/v1/customers/external/x/members/m1", ask},
+		{"POST", "/v1/customer-sessions/", deny}, {"POST", "/v1/organizations/o1/customer-session", deny},
+		{"POST", "/v1/customer-seats", alone}, {"POST", "/v1/customer-seats/s1/resend", alone},
+		{"DELETE", "/v1/customer-seats/s1", ask}, {"POST", "/v1/customer-seats/claim", refused},
+		{"POST", "/v1/license-keys/validate", alone}, {"POST", "/v1/license-keys/activate", alone}, {"POST", "/v1/license-keys/deactivate", alone},
+		{"PATCH", "/v1/license-keys/k1", ask}, {"POST", "/v1/license-keys/k1/rotate", ask},
+		{"POST", "/v1/benefit-grants/", ask}, {"PATCH", "/v1/benefit-grants/g1", ask}, {"DELETE", "/v1/benefit-grants/g1", ask},
+		{"POST", "/v1/customer-meters/credits", ask}, {"POST", "/v1/customer-meters/credits/c1/reverse", ask},
+		{"POST", "/v1/events/ingest", alone}, {"PATCH", "/v1/event-types/e1", alone},
+		{"POST", "/v1/files/", alone}, {"POST", "/v1/files/f1/uploaded", alone}, {"PATCH", "/v1/files/f1", alone}, {"DELETE", "/v1/files/f1", ask},
+		{"POST", "/v1/webhooks/events/e1/redeliver", alone},
+		{"GET", "/v1/webhooks/endpoints", deny}, {"POST", "/v1/webhooks/endpoints", deny},
+		{"PATCH", "/v1/webhooks/endpoints/w1/secret", deny}, {"GET", "/v1/platforms/webhooks/endpoints", deny},
+		{"POST", "/v1/config/validate", alone}, {"POST", "/v1/config/draft", alone}, {"POST", "/v1/config/prune", alone},
+		{"POST", "/v1/config/init", ask}, {"POST", "/v1/config/disable", ask},
+		{"POST", "/v1/catalogs/c1/publish", ask}, {"POST", "/v1/catalogs/migrations/", ask},
+		{"POST", "/v1/something-new", refused}, {"DELETE", "/v1/orders/o1", refused},
+	} {
+		d := allowlist.MatchWithAsk(allowlist.Request{Method: tc.method, Host: polarAPI, Path: tc.path}, p.Allow, p.Ask, p.Deny)
+		got := refused
+		switch {
+		case d.DenyRule:
+			got = deny
+		case d.AskRule:
+			got = ask
+		case d.Allowed:
+			got = alone
+		}
+		if got != tc.want {
+			t.Errorf("%s %s = %s, want %s (%s)", tc.method, tc.path, got, tc.want, d.Reason)
+		}
+	}
+}
+
+// TestPolarSandboxPolicy: every /v1 route of the sandbox runs, those that
+// production denies too.
+func TestPolarSandboxPolicy(t *testing.T) {
+	p := PolarSandbox()
+	checkCalls(t, p, true, []call{
+		{"POST", polarSandAPI, "/v1/refunds/"},
+		{"PATCH", polarSandAPI, "/v1/subscriptions/s1"},
+		{"POST", polarSandAPI, "/v1/customer-sessions/"},
+		{"GET", polarSandAPI, "/v1/webhooks/endpoints"},
+	})
+	checkCalls(t, p, false, []call{{"POST", polarAPI, "/v1/refunds/"}})
+	if p.Gate != "" || len(p.Ask)+len(p.Deny) != 0 {
+		t.Errorf("polar-sandbox gate=%q ask=%v deny=%v, want none", p.Gate, p.Ask, p.Deny)
+	}
+}

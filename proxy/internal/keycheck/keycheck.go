@@ -137,6 +137,9 @@ type simpleSpec struct {
 	header  string
 	prefix  string
 	headers map[string]string
+	// forbiddenIsValid: the service answers 403 to a valid key that lacks
+	// the check's scope, and 401 to a bad one.
+	forbiddenIsValid bool
 }
 
 var simpleChecks = map[string]simpleSpec{
@@ -161,6 +164,8 @@ var simpleChecks = map[string]simpleSpec{
 	"hetzner-cloud": {title: "Hetzner Cloud", url: "https://api.hetzner.cloud/v1/servers?per_page=1", header: "Authorization", prefix: "Bearer "},
 	"vultr":         {title: "Vultr", url: "https://api.vultr.com/v2/account", header: "Authorization", prefix: "Bearer "},
 	"e2b":           {title: "E2B", url: "https://api.e2b.app/v2/sandboxes?limit=1", header: "X-API-Key"},
+	"polar":         {title: "Polar", url: "https://api.polar.sh/v1/organizations/?limit=1", header: "Authorization", prefix: "Bearer ", forbiddenIsValid: true},
+	"polar-sandbox": {title: "Polar sandbox", url: "https://sandbox-api.polar.sh/v1/organizations/?limit=1", header: "Authorization", prefix: "Bearer ", forbiddenIsValid: true},
 }
 
 func (c *Checker) do(ctx context.Context, method, rawURL string, body []byte, headers map[string]string) (int, []byte, error) {
@@ -197,7 +202,7 @@ func (c *Checker) checkSimple(ctx context.Context, spec simpleSpec, secret []byt
 	if err != nil {
 		return Result{Status: StatusFailed, Summary: fmt.Sprintf("Could not reach %s.", spec.title)}
 	}
-	if status >= 200 && status < 300 {
+	if status >= 200 && status < 300 || status == http.StatusForbidden && spec.forbiddenIsValid {
 		return Result{Status: StatusOK, Summary: fmt.Sprintf("Valid %s key.", spec.title)}
 	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {

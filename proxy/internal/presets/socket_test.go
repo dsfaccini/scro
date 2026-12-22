@@ -85,6 +85,7 @@ func TestSocketRoutes(t *testing.T) {
 // call's; it denies an unbounded note's route with a deny rule.
 func TestMintNotes(t *testing.T) {
 	want := map[string][]string{
+		"polar-sandbox": {"fixed 3600 POST sandbox-api.polar.sh/v1/customer-sessions"},
 		"openai": {
 			"capped 600 POST api.openai.com/v1/realtime/client_secrets",
 			"capped 600 POST api.openai.com/v1/realtime/translations/client_secrets",
@@ -188,6 +189,20 @@ func TestDenyNotes(t *testing.T) {
 		"deepinfra":   {"* api.deepinfra.com/v1/scoped-jwt/**", "* api.deepinfra.com/v1/realtime/token/**"},
 		"xai":         {"* api.x.ai/v1/realtime/calls/**", "* us.api.x.ai/v1/realtime/calls/**"},
 		"elevenlabs":  {"* api.elevenlabs.io/v1/convai/conversation/token"},
+		"polar": {
+			"* api.polar.sh/v1/organization-access-tokens/**",
+			"* api.polar.sh/v1/personal_access_tokens/**",
+			"* api.polar.sh/v1/oauth2/**",
+			"POST api.polar.sh/v1/cli/identity-token",
+			"* api.polar.sh/v1/webhooks/endpoints/**",
+			"* api.polar.sh/v1/platforms/webhooks/endpoints/**",
+			"POST api.polar.sh/v1/customer-sessions/**",
+			"POST api.polar.sh/v1/organizations/*/customer-session",
+			"POST,PUT,PATCH,DELETE api.polar.sh/v1/payouts/**",
+			"POST,PUT,PATCH,DELETE api.polar.sh/v1/payout-accounts/**",
+			"POST api.polar.sh/v1/refunds/**",
+			"PATCH api.polar.sh/v1/subscriptions/*",
+		},
 		"vultr": {
 			"* api.vultr.com/v2/users/**",
 			"* api.vultr.com/v2/apikeys/**",
