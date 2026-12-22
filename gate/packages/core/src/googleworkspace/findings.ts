@@ -68,6 +68,12 @@ export const workspaceFindingText = (finding: WorkspaceFinding): { readonly labe
       }
     case "guests-told":
       return { label: "Guests", text: finding.count === 1 ? "the event has 1 guest" : `the event has ${finding.count} guests` }
+    case "mail-unnamed":
+      return finding.count === 1
+        ? { label: `Which ${finding.what}`, text: `scro cannot tell which ${finding.what} this is: the request gives only its ID` }
+        : { label: "Which messages", text: `scro cannot tell which ${finding.count} messages these are: the request gives only their IDs` }
+    case "access-unnamed":
+      return { label: "Whose access", text: "scro cannot tell whose access this takes away: the request gives only an ID" }
     case "notifies":
       return { label: "Notifies an outside address", text: `Google sends a notice of each change to ${quoteSuppliedText(finding.address)}` }
   }

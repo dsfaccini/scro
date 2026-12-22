@@ -533,7 +533,11 @@ export const buildMailSwitches = (options: ApprovalOptions, key: string): Readon
       }
     }),
   })
-  return [switchOf(recipient, anyone, (isAny) => keyFor(isAny, anyFiles)), switchOf(attachments, anyFiles, (isAny) => keyFor(anyone, isAny))]
+  return [
+    // One option is no choice: the sentence above names the address.
+    ...(recipient.options.length < 2 ? [] : [switchOf(recipient, anyone, (isAny) => keyFor(isAny, anyFiles))]),
+    switchOf(attachments, anyFiles, (isAny) => keyFor(anyone, isAny)),
+  ]
 }
 
 /** The gate's axis whose options name grant widths, which the one switch of a two-width offer is labelled by. */

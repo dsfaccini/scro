@@ -4,8 +4,7 @@
  * standing.
  *
  * The facts hold what the person judges: the message, the file's name, the
- * event, and each value the body and the query carry. A member that can hold
- * a secret, such as an SMTP password, is named and never shown.
+ * event, and each value the body and the query carry (`facts.ts`).
  *
  * Also the gate's `retryRequest`: a client that sends a message again writes
  * a fresh MIME boundary, `Date` and `Message-ID`, so the fingerprint hashes
@@ -16,19 +15,19 @@ import type { AuthorizeRequest, MailPreview } from "../authorize-request"
 import { utf8 } from "../digest"
 import type { GatheredIntent, RetryRequest } from "../gate-module"
 import { queryValue } from "../gcp/query"
-import { isJsonObject, type JsonValue } from "../github/classify/json"
 import { canonicalJson } from "../intent"
 import { actionLabel, AgentText, IntentFact, IntentRequestV3, intentVersion, parseIntentWith, quoteSuppliedText, revealInvisible, stripInvisible } from "../intent-schema"
 import { Mode } from "../mode"
 import { boundText, loopholeText } from "../render-model"
-import { type Unshown, unshownFact, wholeBody } from "../unshown"
+import { unshownFact } from "../unshown"
 import { type WorkspaceActionName, workspaceActions } from "./actions"
-import { type WorkspaceAction, type WorkspaceClassification, type WorkspaceEvent, type WorkspaceFinding, workspaceTargetKinds } from "./classify"
+import { type WorkspaceAction, type WorkspaceClassification, type WorkspaceFinding, workspaceTargetKinds } from "./classify"
+import { workspaceBodyFacts, workspaceFact, workspaceIdFacts, workspaceShown } from "./facts"
 import { workspaceFindingText } from "./findings"
-import { WorkspaceTargetsSchema } from "./grant"
+import { workspaceGrantIssue, WorkspaceTargetsSchema } from "./grant"
 import { classifyWorkspaceCall, lookUpWorkspaceFile, type WorkspaceResolver } from "./lookup"
 import { workspaceDocumentNames } from "./model"
-import { WorkspaceActionNameSchema, WorkspaceCredential, type WorkspaceDecision, type WorkspacePolicy } from "./policy"
+import { WorkspaceActionNameSchema, WorkspaceCredential, type WorkspaceDecision, workspaceGrantCapFor, type WorkspacePolicy } from "./policy"
 import { readWorkspaceLine } from "./read"
 import { type WorkspaceSignedAction, workspaceSignedAction } from "./recheck"
 
@@ -82,8 +81,6 @@ export const parseWorkspaceIntent = parseIntentWith(WorkspaceIntent)
 
 const maxUserAgent = 1024
 const maxValue = 4096
-/** How many body members an approval shows; the rest are named as unshown. */
-const maxMembers = 64
 
 /** The Google Workspace `retryRequest`: every header but `user-agent`; a message by what its recipients see. */
 export const workspaceRetryRequest = (call: Pick<AuthorizeRequest, "headers" | "mail">): RetryRequest => {
@@ -105,8 +102,8 @@ const retryBody = (mail: MailPreview) => ({
 
 // ---------------------------------------------------------------- facts
 
-const fact = (key: string, label: string, value: string, code = false): IntentFact => ({ key, label, value, code })
-const shown = (text: string): string => boundText(revealInvisible(text), maxValue)
+const fact = workspaceFact
+const shown = workspaceShown
 
 /** An address as the approval shows it: the address first, since the sender chooses the name. */
 const addressText = (party: { readonly address: string; readonly name?: string }): string =>
@@ -125,8 +122,9 @@ const mailFacts = (mail: MailPreview, account: string | undefined): { readonly f
       ...(elsewhere ? [fact("mail:from", "From", message.from.map(addressText).join("; "))] : []),
       ...(message.reply_to.length === 0 ? [] : [fact("mail:reply-to", "Replies go to", message.reply_to.map(addressText).join("; "))]),
       ...message.attachments.map((a, i) =>
-        fact(`mail:attachment:${i}`, `Attachment ${i + 1}`, `${a.name === "" ? "(no name)" : quoteSuppliedText(a.name)}, ${quoteSuppliedText(a.type)}, ${formatBytes(a.bytes)}, SHA-256 ${a.sha256}`),
+        fact(`mail:attachment:${i}`, `Attachment ${i + 1}`, `${a.name === "" ? "(no name)" : quoteSuppliedText(a.name)}, ${quoteSuppliedText(a.type)}, ${formatBytes(a.bytes)}`),
       ),
+      ...message.attachments.map((a, i) => fact(`digest:attachment:${i}`, `Attachment ${i + 1} SHA-256`, a.sha256, true)),
       ...(message.link_hosts.length === 0 ? [] : [fact("mail:link-hosts", "Links and remote content", revealInvisible(message.link_hosts.join(", ")))]),
       ...(mail.draft_id === undefined ? [] : [fact("mail:draft", "Draft", shown(mail.draft_id), true)]),
       ...(mail.thread_id === undefined ? [] : [fact("mail:thread", "Thread", shown(mail.thread_id), true)]),
@@ -138,25 +136,6 @@ const mailFacts = (mail: MailPreview, account: string | undefined): { readonly f
         ? []
         : [{ key: "mail:text", label: message.html_text === undefined ? "Message" : "Plain-text part", text: stripInvisible(message.text) }]),
     ],
-  }
-}
-
-/** Body members that can hold a secret: an approval names them and never shows them. */
-const secretMembers: ReadonlySet<string> = new Set(["smtpMsa", "pkcs12", "encryptedKeyPassword", "privateKeyMetadata", "token"])
-
-const valueText = (value: JsonValue): string => (typeof value === "string" ? value : JSON.stringify(value))
-
-/** The members of a JSON body the approval shows, and what it leaves unseen. */
-const bodyFacts = (call: AuthorizeRequest, classification: WorkspaceClassification): { readonly facts: ReadonlyArray<IntentFact>; readonly unshown: Unshown } => {
-  const { body } = classification
-  const upload = /^https:\/\/[^/]+\/(?:resumable\/)?upload\//i.test(call.url)
-  if (body._tag === "Unread" || (body._tag === "Json" && !isJsonObject(body.value))) return { facts: [], unshown: wholeBody }
-  const members = body._tag === "Json" && isJsonObject(body.value) ? Object.entries(body.value) : []
-  const visible = members.filter(([name, value]) => !secretMembers.has(name) && valueText(value).length <= maxValue).slice(0, maxMembers)
-  const names = new Set(visible.map(([name]) => name))
-  return {
-    facts: visible.map(([name, value]) => fact(`member:${name}`, boundText(revealInvisible(name), 200), shown(valueText(value)))),
-    unshown: [...members.flatMap(([name]) => (names.has(name) ? [] : [name])), ...(upload ? ["file content"] : [])],
   }
 }
 
@@ -173,27 +152,46 @@ const queryFacts = (call: AuthorizeRequest): ReadonlyArray<IntentFact> => {
   })
 }
 
-const eventFacts = (event: WorkspaceEvent | undefined): ReadonlyArray<IntentFact> =>
-  event === undefined
-    ? []
-    : [
-        fact("event:summary", "Event on the calendar", event.summary === "" ? "(no title)" : shown(event.summary)),
-        ...(event.start === "" ? [] : [fact("event:start", "Starts", shown(event.start))]),
-      ]
-
 /** The findings that trigger an action's loophole warning; an action with a warning and no entry carries it always. */
 const loopholeFindings: Readonly<Partial<Record<WorkspaceActionName, ReadonlyArray<WorkspaceFinding["kind"]>>>> = {
   "mail.settings_write": ["hides-mail", "alias-reply-to"],
   "calendar.share": ["public"],
 }
 
-/** The loophole warnings that apply: a send, a share or an invitation past the account carries its own. */
-export const triggeredWorkspaceLoopholes = (actions: ReadonlyArray<WorkspaceActionName>, findings: ReadonlyArray<WorkspaceFinding>): ReadonlyArray<WorkspaceActionName> =>
-  [...new Set(actions)].filter((action) => {
+/** The actions whose warning is about an internal recipient, with the risk an approval names; the rest of the policy page's text is a finding here. */
+const internalRisks: Readonly<Partial<Record<WorkspaceActionName, string>>> = {
+  "mail.send": "An internal address can be a group with members outside the organization, or can forward its mail outside it.",
+  "event.invite": "An internal guest can be a group with members outside the organization.",
+}
+
+/** The actions whose narrower alternative is a narrower rule. */
+const narrowerRules: ReadonlySet<WorkspaceActionName> = new Set(["mail.send", "file.write", "file.share", "event.invite"])
+
+/** The loophole warnings that apply: a send's or an invitation's only when it reaches an internal recipient. */
+export const triggeredWorkspaceLoopholes = (
+  actions: ReadonlyArray<Pick<WorkspaceAction, "action" | "party">>,
+  findings: ReadonlyArray<WorkspaceFinding>,
+): ReadonlyArray<WorkspaceActionName> =>
+  [...new Set(actions.map((a) => a.action))].filter((action) => {
     if (workspaceActions[action].loophole === undefined) return false
+    if (internalRisks[action] !== undefined) return actions.some((a) => a.action === action && a.party?.standing === "internal")
     const when = loopholeFindings[action]
     return when === undefined || findings.some((f) => when.includes(f.kind))
   })
+
+/** Whether the approval can offer a rule or a grant: only for one asked action that can get one. */
+const offersScope = (decision: WorkspaceDecision, policy: WorkspacePolicy): boolean => {
+  const [only, ...rest] = decision.actions.filter((d) => d.mode === "ask")
+  return only !== undefined && rest.length === 0 && workspaceGrantCapFor(policy, only.action.action) !== "none" && workspaceGrantIssue(only.action) === undefined
+}
+
+const loopholeFact = (action: WorkspaceActionName, scoped: boolean): ReadonlyArray<IntentFact> => {
+  const { loophole } = workspaceActions[action]
+  if (loophole === undefined) return []
+  const { narrower } = loophole
+  const told = { risk: internalRisks[action] ?? loophole.risk, ...(narrower === undefined || (narrowerRules.has(action) && !scoped) ? {} : { narrower }) }
+  return [fact(`loophole:${action}`, `Loophole warning: ${action}`, loopholeText(told))]
+}
 
 /** The actions whose approval needs the file's name: nobody can judge a share by a file id. */
 const needsFileName: ReadonlySet<WorkspaceActionName> = new Set(["file.share", "file.unshare", "file.share_public", "file.transfer"])
@@ -217,7 +215,7 @@ const fileFacts = (call: AuthorizeRequest, decision: WorkspaceDecision): Effect.
         : {
             facts: [],
             unreviewable: [
-              `scro: denied ${strict.action.action}: scro could not read the file's name, so nobody can see what the request shares (${detail})\nIf the file exists, send the same request again in a minute, and tell the person if it fails again.`,
+              `scro: denied ${strict.action.action}: scro could not read the file's name, so nobody can see which file the request is about (${detail})\nIf the file exists, send the same request again in a minute, and tell the person if it fails again.`,
             ],
           }
     },
@@ -228,25 +226,28 @@ const fileFacts = (call: AuthorizeRequest, decision: WorkspaceDecision): Effect.
 export const workspaceFacts = (
   call: AuthorizeRequest,
   classification: WorkspaceClassification,
-  actions: ReadonlyArray<WorkspaceActionName>,
+  decision: WorkspaceDecision,
+  policy: WorkspacePolicy,
 ): Pick<GatheredIntent, "facts" | "agentText"> => {
-  const mail = call.mail === undefined ? { facts: [], agentText: [] } : mailFacts(call.mail, call.google_account?.toLowerCase())
-  const body = call.mail === undefined ? bodyFacts(call, classification) : { facts: [], unshown: [] }
+  const line = Result.getOrUndefined(readWorkspaceLine(call))
+  const body = call.mail === undefined ? workspaceBodyFacts(call, classification) : { facts: [], agentText: [], unshown: [] }
+  const mail = call.mail === undefined ? { facts: [], agentText: body.agentText } : mailFacts(call.mail, call.google_account?.toLowerCase())
+  const scoped = offersScope(decision, policy)
   return {
     facts: [
       ...mail.facts,
-      ...eventFacts(classification.event),
       ...unshownFact(body.unshown),
       ...body.facts,
+      ...(line === undefined ? [] : workspaceIdFacts(line)),
       ...queryFacts(call),
       ...classification.findings.map((finding, i) => {
         const { label, text } = workspaceFindingText(finding)
         return fact(`finding:${i}:${finding.kind}`, `Finding: ${label}`, boundText(text, maxValue))
       }),
-      ...triggeredWorkspaceLoopholes(actions, classification.findings).flatMap((action) => {
-        const { loophole } = workspaceActions[action]
-        return loophole === undefined ? [] : [fact(`loophole:${action}`, `Loophole warning: ${action}`, loopholeText(loophole))]
-      }),
+      ...triggeredWorkspaceLoopholes(
+        decision.actions.map((d) => d.action),
+        classification.findings,
+      ).flatMap((action) => loopholeFact(action, scoped)),
     ],
     agentText: mail.agentText,
   }
@@ -258,11 +259,7 @@ export const gatherWorkspaceIntent = (call: AuthorizeRequest, decision: Workspac
     if (Result.isFailure(classified)) {
       return { facts: [], agentText: [], unreviewable: [`scro: could not classify the request again: ${classified.failure.message}`] }
     }
-    const own = workspaceFacts(
-      call,
-      classified.success,
-      decision.actions.map((d) => d.action.action),
-    )
+    const own = workspaceFacts(call, classified.success, decision, policy)
     const file = yield* fileFacts(call, decision)
     return { facts: [...file.facts, ...own.facts], agentText: own.agentText, unreviewable: file.unreviewable }
   })
@@ -325,25 +322,77 @@ export const workspaceIntentSubject = (intent: WorkspaceIntent): string =>
     () => "",
   )
 
-/** An action and what it reaches, in a few words: `mail.send to ana@example.com`. */
-export const workspaceActionWhere = (action: Pick<WorkspaceAction, "action" | "operation" | "targets">): string => {
-  const { recipient, audience, file, folder, calendar, event } = action.targets
+/** How an action's audience stands to it: what the approval calls it, and the word before it. */
+export const workspaceAudienceWords = ({ action, targets }: Pick<WorkspaceAction, "action" | "targets">): { readonly label: string; readonly by: string } => {
+  if (action === "watch") return { label: "Notifies", by: "to" }
+  if (action === "mail.forward_write") return { label: "Forwards mail to", by: "to" }
+  if (action === "calendar.destroy") return { label: "New owner", by: "to" }
+  return action === "file.unshare" || targets.role === "none" ? { label: "Removes access of", by: "from" } : { label: "Gives access to", by: "to" }
+}
+
+type Placed = Pick<WorkspaceAction, "action" | "operation" | "targets">
+
+const actionWhere = (action: Placed, named: { readonly file?: string; readonly event?: string } = {}): string => {
+  const { recipient, audience, file, folder, calendar, event, destination } = action.targets
   const parts = [
-    ...(file === undefined ? [] : [`of file ${file}`]),
+    ...(file === undefined ? [] : [`of file ${named.file ?? file}`]),
     ...(folder === undefined ? [] : [`into folder ${folder}`]),
-    ...(event === undefined ? [] : [`of event ${event}`]),
+    ...(event === undefined && named.event === undefined ? [] : [`of event ${named.event ?? event ?? ""}`]),
     ...(calendar === undefined ? [] : [`on calendar ${calendar}`]),
-    ...(recipient === undefined ? (audience === undefined ? [] : [`to ${audience}`]) : [`to ${recipient}`]),
+    ...(destination === undefined ? [] : [`to calendar ${destination}`]),
+    ...(recipient === undefined ? (audience === undefined ? [] : [`${workspaceAudienceWords(action).by} ${audience}`]) : [`to ${recipient}`]),
   ]
   return revealInvisible([actionLabel(action), ...parts].join(" "))
 }
 
-export const workspaceIntentSummary = (intent: WorkspaceIntent): string => {
-  const asked = intent.actions.filter((a) => a.mode === "ask")
-  const [first, ...rest] = asked.length > 0 ? asked : intent.actions
-  if (first === undefined) return `${intent.request.methodId} ${intent.request.url}`
-  const line = workspaceActionWhere(first)
-  return rest.length === 0 ? line : `${line} (+${rest.length} more)`
+/** An action and what it reaches, in a few words, each file and event by its id: `mail.send to ana@example.com`. */
+export const workspaceActionWhere = (action: Placed): string => actionWhere(action)
+
+/** The action an approval leads with, by its index: the first that asks for an external recipient, else the first that asks. */
+export const workspaceLeadAction = (intent: WorkspaceIntent): number => {
+  const external = intent.actions.findIndex((a) => a.mode === "ask" && a.party?.standing === "external")
+  return Math.max(0, external >= 0 ? external : intent.actions.findIndex((a) => a.mode === "ask"))
 }
+
+const maxName = 80
+
+/** A name Google or the request gives, on one line in quotation marks it cannot close. */
+const quoted = (name: string): string => `“${boundText(revealInvisible(name.replace(/[“”]/g, '"').replace(/[\s\u2028\u2029]+/g, " ")), maxName)}”`
+
+/** The file and the event of a request by the names Google gave them, and a new event by the title the request sets. */
+const intentNames = (intent: WorkspaceIntent): { readonly file?: string; readonly event?: string } => {
+  const value = (key: string) => intent.facts.find((f) => f.key === key)?.value
+  const file = value("file:name")
+  const event = value("event:summary") ?? value("open:summary")
+  const start = value("event:start") ?? value("open:start")
+  return { ...(file === undefined ? {} : { file: quoted(file) }), ...(event === undefined ? {} : { event: `${quoted(event)}${start === undefined ? "" : ` (${boundText(start, maxName)})`}` }) }
+}
+
+/** The other actions of a request, counted by whom they reach: ` (+1 external, 2 internal)`. */
+const othersText = (others: ReadonlyArray<WorkspaceIntentAction>): string => {
+  const count = (standing: string | undefined) => others.filter((a) => a.party?.standing === standing).length
+  const parts = [
+    [count("external"), "external"],
+    [count("internal"), "internal"],
+    [count("account"), "to this account"],
+    [count(undefined), "more"],
+  ].flatMap(([n, what]) => (n === 0 ? [] : [`${n} ${what}`]))
+  return parts.length === 0 ? "" : ` (+${parts.join(", ")})`
+}
+
+const summaryWith = (intent: WorkspaceIntent, named: { readonly file?: string; readonly event?: string }): string => {
+  const lead = workspaceLeadAction(intent)
+  const first = intent.actions[lead]
+  if (first === undefined) return `${intent.request.methodId} ${intent.request.url}`
+  const asks = first.mode === "ask"
+  const others = intent.actions.filter((a, i) => i !== lead && (!asks || a.mode === "ask"))
+  return `${actionWhere(first, named)}${first.party?.standing === "external" ? ", external" : ""}${othersText(others)}`
+}
+
+/** The request in one line for the person: an external recipient first, a file and an event by name. */
+export const workspaceIntentSummary = (intent: WorkspaceIntent): string => summaryWith(intent, intentNames(intent))
+
+/** The request in one line for the agent: files and events by id, since the policy may deny it the names scro looked up. */
+export const workspaceAgentSummary = (intent: WorkspaceIntent): string => summaryWith(intent, {})
 
 export const workspaceIntentMatchesCredential = (intent: WorkspaceIntent, credential: WorkspaceCredential): boolean => intent.credential.id === credential.id

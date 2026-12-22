@@ -355,6 +355,20 @@ describe("what scro does not read", () => {
     assert.deepStrictEqual(names({ method: "POST", url: events, body: { summary: "x", extendedProperties: { private: { Status: "1" } } } }), ["event.write"])
   })
 
+  it("says in each refusal what to do next", () => {
+    const refusals: ReadonlyArray<readonly [Sent, string]> = [
+      [{ method: "POST", url: `${G}/messages/m1/modify`, body: { addLabelIds: "SPAM" } }, "Send addLabelIds as a list of strings."],
+      [{ method: "POST", url: `${D}/files/f1/permissions`, body: { type: "user", role: "reader" } }, "Set emailAddress in the body."],
+      [{ method: "POST", url: `${D}/files/f1/permissions`, body: { type: "user", role: "reader", emailAddress: "Ana" } }, "Send emailAddress as one address"],
+      [{ method: "POST", url: events, body: { attendees: "bo@other.example" } }, "Send attendees as a list of objects"],
+      [{ method: "POST", url: `${events}/e1/move` }, "Set destination to the id"],
+      [{ method: "POST", url: "https://www.googleapis.com/resumable/upload/drive/v3/files?uploadType=media", body: {} }, "Set uploadType to resumable."],
+      [{ method: "POST", url: `${G}/messages/send`, body: { raw: "" } }, "Tell the person"],
+      [{ method: "GET", url: "https://www.googleapis.com/drive/v2/files" }, "hand the step to the person"],
+    ]
+    for (const [sent, next] of refusals) assert.include(refusal(sent).message.split("\n")[1] ?? "", next, sent.url)
+  })
+
   it("refuses a body that decides and runs past 64 KiB", () => {
     for (const name of ["file.share", "file.write", "event.invite", "mail.organize", "calendar.share"] as const) {
       assert.strictEqual(refusal({ ...realRequests[name], truncated: true }).code, "body-not-read", name)

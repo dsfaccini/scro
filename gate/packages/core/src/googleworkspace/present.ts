@@ -6,8 +6,9 @@
  *
  * A message shows its recipients first, each marked external unless its
  * domain is one of the policy's internal domains, then the subject and the
- * attachments, then the HTML part's text before the plain-text part, since
- * most recipients see the HTML part.
+ * attachments, then what scro found, then the HTML part's text before the
+ * plain-text part, since most recipients see the HTML part. An invitation, a
+ * comment and a vacation reply show what they send the same way.
  *
  * Also the grant offer and the approval's unsigned context: each finding,
  * how many recipients are external, and why no grant is offered.
@@ -22,7 +23,6 @@ import {
   type ContextLine,
   contextLine,
   type GrantOffer,
-  operationWords,
   pointerToken,
   renderBounds,
   requestBodyItem,
@@ -40,12 +40,13 @@ import {
   workspaceGrantScopeOf,
   WorkspaceGrantWidth,
 } from "./grant"
-import { type WorkspaceIntent, type WorkspaceIntentAction, workspaceIntentActions } from "./intent"
+import { workspaceAudienceWords, type WorkspaceIntent, type WorkspaceIntentAction, workspaceIntentActions, workspaceLeadAction } from "./intent"
 import type { WorkspaceResolver } from "./lookup"
-import { type WorkspaceCredential, workspaceGrantCapFor, workspaceOtherAction, type WorkspacePolicy, type WorkspaceRule } from "./policy"
+import { type WorkspaceCredential, workspaceGrantCapFor, type WorkspacePolicy, type WorkspaceRule } from "./policy"
 import { workspacePolicyChange } from "./policy-diff"
 import type { WorkspacePolicyEdit } from "./proposal"
 import type { WorkspaceSignedAction } from "./recheck"
+import { workspaceTitle } from "./title"
 
 /** The types the Google Workspace gate module is built on. */
 export interface WorkspaceGateTypes extends GateTypes {
@@ -95,18 +96,29 @@ const recipientItems = (i: number, action: WorkspaceIntentAction): ReadonlyArray
 /** The targets the page shows in the item list; the rest stay under "Also signed". */
 const quietTargets: ReadonlySet<WorkspaceTargetKind> = new Set(["recipient", "recipientDomain", "attachments"])
 
-const actionItems = (i: number, action: WorkspaceIntentAction, prefix: string): ReadonlyArray<ViewItem> => [
+const targetLabel = (action: WorkspaceIntentAction, kind: WorkspaceTargetKind): string => (kind === "audience" ? workspaceAudienceWords(action).label : workspaceTargetLabels[kind])
+
+/** The action by its scro name, which the approval's title says in words. */
+const nameItems = (i: number, action: WorkspaceIntentAction, prefix: string): ReadonlyArray<ViewItem> => [
   { ref: `/actions/${i}/action`, label: label(`${prefix}Action`), style: "code" },
   ...(action.operation === undefined ? [] : [{ ref: `/actions/${i}/operation`, label: label(`${prefix}Method`), style: "code" } satisfies ViewItem]),
+]
+
+const reachItems = (i: number, action: WorkspaceIntentAction, prefix: string): ReadonlyArray<ViewItem> => [
   ...workspaceTargetKinds.flatMap((kind): ReadonlyArray<ViewItem> =>
-    quietTargets.has(kind) || action.targets[kind] === undefined
+    // The role of access taken away is "none", which its label already says.
+    quietTargets.has(kind) || action.targets[kind] === undefined || (kind === "role" && action.targets.role === "none")
       ? []
-      : [{ ref: `/actions/${i}/targets/${pointerToken(kind)}`, label: label(`${prefix}${workspaceTargetLabels[kind]}`), style: "agent" }],
+      : [{ ref: `/actions/${i}/targets/${pointerToken(kind)}`, label: label(`${prefix}${targetLabel(action, kind)}`), style: "agent" }],
   ),
   ...action.unknown.map((_, j): ViewItem => ({ ref: `/actions/${i}/unknown/${j}`, label: label(`${prefix}scro cannot tell`), style: "code" })),
 ]
 
-const fromAgent = (key: string) => key.startsWith("mail:") || key.startsWith("member:") || key.startsWith("query:")
+const actionItems = (i: number, action: WorkspaceIntentAction, prefix: string): ReadonlyArray<ViewItem> => [...nameItems(i, action, prefix), ...reachItems(i, action, prefix)]
+
+const prefixed = (...prefixes: ReadonlyArray<string>) => (key: string) => prefixes.some((p) => key.startsWith(p))
+
+const fromAgent = prefixed("mail:", "member:", "open:", "id:", "query:")
 
 const factItems = (intent: WorkspaceIntent, keep: (key: string) => boolean): ReadonlyArray<ViewItem> =>
   intent.facts.flatMap((f, i): ReadonlyArray<ViewItem> =>
@@ -125,39 +137,52 @@ const withinBounds = (sections: ReadonlyArray<ViewSection>): ReadonlyArray<ViewS
   })
 }
 
-const prefixed = (...prefixes: ReadonlyArray<string>) => (key: string) => prefixes.some((p) => key.startsWith(p))
+/** What a send says of the mailbox, not of the message. */
+const mailboxFacts = prefixed("mail:draft", "mail:thread")
+
+/** The text the person reads whole, the HTML part first: a mail's message, or what an invitation, a comment or a reply says. */
+const textSection = (intent: WorkspaceIntent): ViewSection => {
+  const mail = [...textItems(intent, "mail:html"), ...textItems(intent, "mail:text")]
+  if (mail.length > 0) return { title: "Message", items: mail }
+  const [first] = intent.agentText
+  return { title: first === undefined || intent.agentText.length > 1 ? "Text" : first.label, items: intent.agentText.flatMap((t) => textItems(intent, t.key)) }
+}
 
 const approval = (intent: WorkspaceIntent): ReadonlyArray<ViewSection> => {
-  const hero = Math.max(
-    0,
-    intent.actions.findIndex((a) => a.mode === "ask"),
-  )
+  const hero = workspaceLeadAction(intent)
   const heroAction = intent.actions[hero]
   const recipients = intent.actions.flatMap((action, i) => recipientItems(i, action))
   // Each recipient is an action of its own; the hero stands for those that differ only in whom they reach.
   const others = intent.actions.flatMap((action, i) => (i === hero || action.action === heroAction?.action && action.targets.recipient !== undefined ? [] : actionItems(i, action, `${action.action}: `)))
-  const title =
-    heroAction === undefined
-      ? "Google Workspace request"
-      : approvalTitle(heroAction.action === workspaceOtherAction ? operationWords(intent.request.methodId.split(".").slice(-2).toReversed().join(".")) : undefined, workspaceActions[heroAction.action].description)
+  const title = heroAction === undefined ? "Google Workspace request" : approvalTitle(workspaceTitle(intent, heroAction), workspaceActions[heroAction.action].description)
+  const message = textSection(intent)
+  const isMessage = message.items.length > 0
+  const found = { title: "What scro found in the request", items: factItems(intent, prefixed("finding:", "loophole:")) }
+  // A finding can say that the message shows other text than its recipients see, so it comes before the message.
+  const findingFirst = intent.facts.some((f) => f.key.startsWith("finding:"))
+  const heroName = heroAction === undefined ? [] : nameItems(hero, heroAction, "")
   return withinBounds([
     {
       title,
       items: [
         ...unshownItem(intent.facts),
         ...recipients,
-        ...factItems(intent, prefixed("file:", "event:")),
-        ...factItems(intent, prefixed("mail:")),
-        ...(heroAction === undefined ? [] : actionItems(hero, heroAction, "")),
+        ...factItems(intent, prefixed("file:", "event:", "open:")),
+        ...factItems(intent, (key) => key.startsWith("mail:") && !mailboxFacts(key)),
+        ...factItems(intent, prefixed("id:")),
+        ...(isMessage ? [] : heroName),
+        ...(heroAction === undefined ? [] : reachItems(hero, heroAction, "")),
       ],
     },
-    { title: "Message", items: [...textItems(intent, "mail:html"), ...textItems(intent, "mail:text")] },
-    { title: "What scro found in the request", items: factItems(intent, prefixed("finding:", "loophole:")) },
+    ...(findingFirst ? [found, message] : [message, found]),
     { title: "What the request carries", items: factItems(intent, prefixed("member:", "query:")) },
     { title: "Other actions in this request", items: others },
     {
       title: "Request",
       items: [
+        ...(isMessage ? heroName : []),
+        ...factItems(intent, mailboxFacts),
+        ...factItems(intent, prefixed("digest:")),
         ...(intent.request.account === undefined ? [] : [{ ref: "/request/account", label: "Google account", style: "code" } satisfies ViewItem]),
         { ref: "/credential/id", label: "Google Workspace credential", style: "code" },
         { ref: "/agentId", label: "Machine name", style: "code" },
@@ -245,6 +270,9 @@ export const workspaceGrantOffer = (policy: WorkspacePolicy, intent: WorkspaceIn
 export const workspaceNoGrantReason = (policy: WorkspacePolicy, intent: WorkspaceIntent): string | undefined => {
   if (intent.actions.some((a) => a.crowd === true && a.mode === "ask")) return "a request with this many recipients always needs its own approval"
   const asked = intent.actions.filter((a) => a.mode === "ask")
+  if (asked.length > 1 && asked.every((a) => a.action === asked[0]?.action && a.targets.recipient !== undefined)) {
+    return `${asked.length} recipients need your approval, and a grant covers one`
+  }
   if (asked.length > 1) return `the request needs approval for ${asked.length} actions, and a grant covers one`
   const action = workspaceAskedAction(intent)
   if (action === undefined) return undefined
@@ -253,7 +281,7 @@ export const workspaceNoGrantReason = (policy: WorkspacePolicy, intent: Workspac
 }
 
 const dangerous = prefixed("finding:")
-const plainFindings = /^finding:\d+:(?:converts|declines-meetings|guest-emails|guests-told|joins-folder|sharing-setting)$/
+const plainFindings = /^finding:\d+:(?:converts|declines-meetings|guest-emails|guests-told|joins-folder|sharing-setting|mail-unnamed|access-unnamed)$/
 
 /** The Google Workspace lines of an approval's unsigned context, before the generic ones. */
 export const workspaceApprovalContext = (policy: WorkspacePolicy, intent: WorkspaceIntent, offer: GrantOffer | null): ReadonlyArray<ContextLine> => {

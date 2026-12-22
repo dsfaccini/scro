@@ -100,6 +100,20 @@ export const WorkspaceRule = Schema.Struct({
 )
 export type WorkspaceRule = typeof WorkspaceRule.Type
 
+/** Mail providers where anyone can get an address: none of their domains is one organization's. */
+const consumerDomains: ReadonlySet<string> = new Set(
+  (
+    "gmail.com googlemail.com outlook.com outlook.de outlook.es outlook.fr hotmail.com hotmail.co.uk hotmail.de hotmail.es hotmail.fr hotmail.it live.com live.co.uk live.fr live.nl msn.com " +
+    "yahoo.com yahoo.co.uk yahoo.co.in yahoo.co.jp yahoo.ca yahoo.de yahoo.es yahoo.fr yahoo.it yahoo.com.ar yahoo.com.br ymail.com rocketmail.com aol.com icloud.com me.com mac.com " +
+    "proton.me protonmail.com pm.me tuta.com tutanota.com gmx.com gmx.net gmx.de gmx.at gmx.ch web.de t-online.de freenet.de mail.com email.com fastmail.com hey.com zohomail.com " +
+    "yandex.com yandex.ru ya.ru mail.ru bk.ru inbox.ru list.ru qq.com foxmail.com 163.com 126.com yeah.net sina.com naver.com daum.net hanmail.net rediffmail.com " +
+    "orange.fr wanadoo.fr free.fr laposte.net sfr.fr libero.it virgilio.it uol.com.br bol.com.br terra.com.br comcast.net verizon.net att.net sbcglobal.net btinternet.com"
+  ).split(" "),
+)
+
+/** Whether anyone can get an address at `domain`, so "anyone at this domain" is anyone at all. */
+export const workspaceConsumerDomain = (domain: string): boolean => consumerDomains.has(domain)
+
 export const WorkspaceGrantCapOverride = Schema.Struct({ action: WorkspaceActionNameSchema, cap: GrantCap })
 
 /** An `allow` rule on a domain outside the internal domains. */
@@ -116,6 +130,10 @@ export const WorkspacePolicy = Schema.Struct({
   internalDomains: Schema.Array(WorkspaceDomain).check(
     Schema.isMaxLength(100),
     Schema.makeFilter((domains: ReadonlyArray<string>) => (new Set(domains).size === domains.length ? undefined : "expected each internal domain once")),
+    Schema.makeFilter((domains: ReadonlyArray<string>) => {
+      const open = domains.find(workspaceConsumerDomain)
+      return open === undefined ? undefined : `anyone can get an address at ${open}, so it cannot be an internal domain`
+    }),
   ),
 }).check(
   Schema.makeFilter((policy) => grantCapsIssue(meta, policy.grantCaps)),

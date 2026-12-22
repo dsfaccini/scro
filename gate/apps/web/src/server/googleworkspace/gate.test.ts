@@ -138,6 +138,17 @@ describe("the Google Workspace gate", () => {
     }).pipe(Effect.provide(layer())),
   )
 
+  it.effect("tells the agent the id of a file whose name the approval shows", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* signedIn
+      const aborted = new AbortController()
+      aborted.abort()
+      const { message, approval } = denied(yield* decide(workspaceCall(realRequests["file.delete"]), aborted.signal))
+      assert.notInclude(message, "Budget 2027")
+      assert.include((yield* approvalDetail(browser, approval ?? "")).summary, "Budget 2027")
+    }).pipe(Effect.provide(layer())),
+  )
+
   it.effect("refuses a change to an event it cannot read, and asks for the guests the event already has", () =>
     Effect.gen(function* () {
       const { browser } = yield* signedIn
@@ -208,7 +219,7 @@ describe("the Google Workspace gate", () => {
     }).pipe(Effect.provide(layer())),
   )
 
-  it.effect("suggests the account's own domain on the policy page, never a consumer Gmail domain, and reviews the change as a loosening", () =>
+  it.effect("suggests the account's own domain on the policy page, never a consumer mail domain, and reviews the change as a loosening", () =>
     Effect.gen(function* () {
       const { browser } = yield* signedIn
       const policyOf = Effect.map(browser.get(getPolicy, "/api/policy?gate=googleworkspace"), (reply) =>
@@ -219,6 +230,7 @@ describe("the Google Workspace gate", () => {
       aborted.abort()
       yield* decide(workspaceCall(send(), { agentId: "a" }), aborted.signal)
       yield* decide(workspaceCall(send(), { agentId: "b", account: "someone@gmail.com" }), aborted.signal)
+      yield* decide(workspaceCall(send(), { agentId: "c", account: "me@outlook.com" }), aborted.signal)
       assert.deepStrictEqual((yield* policyOf).suggestions, ["example.com"])
       const review = yield* browser.post(reviewPolicy, "/api/policy/review", {
         gate: "googleworkspace",

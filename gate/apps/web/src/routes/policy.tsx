@@ -28,6 +28,7 @@ import { Banner, Button, Card, ErrorBanner, Hint, Loading, OutcomeBanner } from 
 import { CredentialCheck, type KnownCredentials, PolicyReview } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
 import { botCommandFromSearch, botCommandRule, type DraftResult, editDraft } from "../lib/draft"
+import { gateName } from "../lib/gate-name"
 import { ruleLine, ruleNotes } from "../lib/policy-view"
 import { reads } from "../lib/reads"
 import { formatTime } from "../lib/time"
@@ -35,30 +36,6 @@ import { useUnsavedGuard } from "../lib/unsaved"
 import { onReturn, useReads, useUiFlow } from "../ui-flows/flow"
 import { useHandOff, useOpening } from "../ui-flows/opening"
 import { policySignFlow, policySignReads, signedPast } from "../ui-flows/policy-sign"
-
-/** A gate's name, as the gate select shows it. */
-const gateName = (id: string): string =>
-  id === "github"
-    ? "GitHub"
-    : id === "aws"
-      ? "AWS"
-      : id === "gcp"
-        ? "Google Cloud"
-        : id === "cloudflare"
-          ? "Cloudflare"
-          : id === "railway"
-            ? "Railway"
-            : id === "fly"
-              ? "Fly.io"
-              : id === "hetzner"
-                ? "Hetzner Cloud"
-                : id === "llm"
-                  ? "Direct LLM"
-                  : id === "mcp"
-                    ? "MCP"
-                    : id === "googleworkspace"
-                      ? "Google Workspace"
-                      : id
 
 const policySection = sectionSearch(policyTabs.map((t) => t.id))
 

@@ -12,9 +12,11 @@ import { type WorkspaceActionName, workspaceActionNames, workspaceActions } from
 import { workspaceLockedText, workspacePolicyDenyMessage, workspaceUnclassifiedMessage } from "./answers"
 import type { WorkspaceAction } from "./classify"
 import { checkedWorkspaceGrant, coveringWorkspaceGrants, type WorkspaceGrant, workspaceGrantContains, workspaceGrantScopeFor, workspaceGrantScopeOf, type WorkspaceGrantWidth } from "./grant"
-import { buildWorkspaceIntent, gatherWorkspaceIntent, parseWorkspaceIntent, type WorkspaceIntent, workspaceIntentActions, workspaceIntentSummary, workspaceRetryRequest } from "./intent"
+import { buildWorkspaceIntent, gatherWorkspaceIntent, parseWorkspaceIntent, type WorkspaceIntent, workspaceAgentSummary, workspaceIntentActions, workspaceIntentSummary, workspaceRetryRequest } from "./intent"
 import { classifyWorkspaceCall, WorkspaceResolver } from "./lookup"
 import { evaluateWorkspace, workspaceDefaultPolicy, WorkspacePolicy, type WorkspaceRule, workspaceSuggestedDomain } from "./policy"
+import { workspaceTitle } from "./title"
+import { workspaceWhen } from "./when"
 import { workspaceAgentProposalIssue, workspaceChangeLines, workspacePolicyChange, workspacePolicyDiff } from "./policy-diff"
 import { workspaceApprovalContext, workspaceGrantOffer, workspaceNoGrantReason, workspacePresenter } from "./present"
 import { applyWorkspaceEdits, workspaceEditsWithoutEffect } from "./proposal"
@@ -174,6 +176,13 @@ describe("rules", () => {
     assert.strictEqual(mode(writes, { method: "POST", url: `${D}/files/f1/copy`, body: {} }), "allow")
   })
 
+  it("refuses a public mail provider's domain as internal", () => {
+
+    assert.isFalse(Schema.is(WorkspacePolicy)({ rules: [], grantCaps: [], internalDomains: ["gmail.com"] }))
+
+  })
+
+
   it("take only conditions their action has, exact values, and internal domains", () => {
     const valid = (rule: object, internalDomains: ReadonlyArray<string> = []) => Schema.is(WorkspacePolicy)({ rules: [rule], grantCaps: [], internalDomains })
     assert.isTrue(valid({ action: "mail.*", when: { recipient: "ana@example.com" }, mode: "ask" }))
@@ -181,9 +190,9 @@ describe("rules", () => {
     assert.isFalse(valid({ action: "mail.send", when: { recipient: "ana*" }, mode: "ask" }))
     assert.isFalse(valid({ action: "mail.send", when: { recipient: "Ana@example.com" }, mode: "ask" }))
     assert.isFalse(valid({ action: "mail.delegate_write", mode: "ask" }))
-    const domain = { action: "mail.send", when: { recipientDomain: "gmail.com" }, mode: "allow" }
+    const domain = { action: "mail.send", when: { recipientDomain: "example.org" }, mode: "allow" }
     assert.isFalse(valid(domain))
-    assert.isTrue(valid(domain, ["gmail.com"]))
+    assert.isTrue(valid(domain, ["example.org"]))
     assert.isTrue(valid({ ...domain, mode: "deny" }))
     assert.strictEqual(workspaceSuggestedDomain("Me@Example.com"), "example.com")
   })
@@ -299,21 +308,144 @@ describe("the approval", () => {
     ])
     assert.include(lines, "Replies go to: eve@evil.example")
     assert.include(lines, "Links and remote content: evil.example")
-    assert.include(lines, `Attachment 1: "a.pdf", "application/pdf", 1,200 bytes, SHA-256 ${"b".repeat(64)}`)
+    assert.include(lines, `Attachment 1: "a.pdf", "application/pdf", 1,200 bytes`)
+    assert.include(lines, `Attachment 1 SHA-256: ${"b".repeat(64)}`)
     const html = lines.findIndex((l) => l.endsWith("Pay the new account"))
     assert.isTrue(html >= 0 && html < lines.findIndex((l) => l.endsWith("Nothing to see")))
     const context = workspaceApprovalContext(base, intent, null).map((c) => c.text)
     assert.include(context, "1 recipient is outside your internal domains")
-    assert.strictEqual(workspaceIntentSummary(intent), "mail.send to ana@example.com (+1 more)")
+    assert.strictEqual(workspaceIntentSummary(intent), "mail.send to eve@evil.example, external (+1 internal)")
   })
 
   it("names a file and an event as Google does, and never shows a secret", () => {
     assert.include(shown(intentOf(base, realRequests["file.share"])), "File in Drive: Budget 2027")
-    assert.include(shown(intentOf(base, realRequests["event.delete"])), "Event on the calendar: Standup")
+    assert.include(shown(intentOf(base, realRequests["event.delete"])), "Title: Standup")
     assert.include(shown(intentOf(base, realRequests["event.delete"])), "Changes: one event")
     const watch = textOf(intentOf(base, realRequests.watch))
     assert.notInclude(watch, "s3cret")
     assert.include(watch, "request:unshown")
+  })
+
+  it("shows what an invitation sends open: its title, time and place as facts, its description as the message", () => {
+    const body = { summary: "Sync", start: { dateTime: "2026-12-23T09:00:00Z" }, end: { dateTime: "2026-12-23T09:30:00Z" }, location: "Room 2", description: "Bring the plan.", attendees: [{ email: "bo@other.example" }] }
+    const intent = intentOf(base, { method: "POST", url: events, body })
+    const [first, found, text] = workspacePresenter.approval(intent)
+    assert.strictEqual(first?.title, "Invite to a new event")
+    assert.deepStrictEqual(shown(intent).slice(0, 5), ["Guest, external: bo@other.example", "Title: Sync", "Starts: 2026-12-23 09:00 UTC", "Ends: 2026-12-23 09:30 UTC", "Place: Room 2"])
+    assert.deepStrictEqual([found?.title, text?.title, text?.items.map((i) => i.label)], ["What scro found in the request", "Description", ["Description"]])
+    assert.isUndefined(modelProblem(base, intent))
+    assert.strictEqual(workspaceIntentSummary(intent), "event.invite of event “Sync” (2026-12-23 09:00 UTC) on calendar primary to bo@other.example, external")
+  })
+
+  it("shows a changed event as it is now and after, and what an update leaves out as removed", () => {
+    const held = { event: event({ location: "Room 1", description: "Old plan", attendees: [{ email: "bo@other.example" }] }) }
+    const patch = shown(intentOf(base, { method: "PATCH", url: `${events}/e1`, body: { summary: "Payday", description: "New plan" } }, held))
+    assert.includeMembers([...patch], ["Title now: Standup", "Title after: Payday", "Starts: 2026-12-23 09:00 UTC", "Place: Room 1", "Description now: Old plan", "Description after: New plan"])
+    const update = shown(intentOf(base, { method: "PUT", url: `${events}/e1`, body: { summary: "Standup", start: { dateTime: "2026-12-23T09:00:00Z" } } }, held))
+    assert.includeMembers([...update], ["Title: Standup", "Place now: Room 1", "Place after: (removed)", "Description after: (removed)"])
+    assert.isFalse(update.some((l) => l.startsWith("Title now")))
+  })
+
+  it("writes an event's time in words, and any other form as its JSON", () => {
+    assert.strictEqual(workspaceWhen({ dateTime: "2026-12-23T09:00:00+01:00", timeZone: "Europe/Madrid" }, "start"), "2026-12-23 09:00 UTC+01:00 (Europe/Madrid)")
+    assert.strictEqual(workspaceWhen({ date: "2026-12-23" }, "start"), "2026-12-23, all day")
+    assert.strictEqual(workspaceWhen({ date: "2026-12-24" }, "end"), "2026-12-24, not included")
+    for (const odd of [{ date: "2026-12-23", dateTime: "2026-12-24T09:00:00Z" }, { dateTime: "2026-12-23T09:00:07Z" }, { date: "2026-12-23", note: "x" }]) {
+      assert.strictEqual(workspaceWhen(odd, "start"), JSON.stringify(odd))
+    }
+  })
+
+  it("shows a comment's and a vacation reply's text open", () => {
+    const comment = workspacePresenter.approval(intentOf(base, realRequests["file.comment"]))
+    assert.deepStrictEqual([comment[0]?.title, comment.find((s) => s.items[0]?.ref === "/agentText/0/text")?.title], ["Comment on a file", "Comment"])
+    const vacation = intentOf(base, { ...realRequests["mail.settings_write"], body: { enableAutoReply: true, responseSubject: "Away", responseBodyPlainText: "Back Monday" } })
+    assert.includeMembers([...shown(vacation)], ["Subject: Away", "Reply: Back Monday"])
+  })
+
+  it("says that scro cannot tell which message or whose access, with the ids in the first section", () => {
+    const first = (sent: Sent) => {
+      const intent = intentOf(base, sent)
+      const labels = (workspacePresenter.approval(intent)[0]?.items ?? []).map((i) => i.label)
+      return { labels, findings: intent.facts.flatMap((f) => (f.key.startsWith("finding:") ? [f.value] : [])), context: workspaceApprovalContext(base, intent, null).map((c) => c.tone) }
+    }
+    const trash = first(realRequests["mail.trash"])
+    assert.include(trash.labels, "Message ID")
+    assert.deepStrictEqual(trash.findings, ["scro cannot tell which message this is: the request gives only its ID"])
+    assert.include(trash.context, "warning")
+    const deleted = first(realRequests["mail.delete"])
+    assert.include(deleted.labels, "Message IDs")
+    assert.deepStrictEqual(deleted.findings, ["scro cannot tell which 2 messages these are: the request gives only their IDs"])
+    const unshare = first(realRequests["file.unshare"])
+    assert.include(unshare.labels, "Permission ID")
+    assert.deepStrictEqual(unshare.findings, ["scro cannot tell whose access this takes away: the request gives only an ID"])
+    const link = intentOf(base, { method: "DELETE", url: `${D}/files/f1/permissions/anyoneWithLink` })
+    assert.include(shown(link), "Removes access of: anyone")
+  })
+
+  it("titles a request by what it does", () => {
+    const title = (sent: Sent, answers?: Answers) => {
+      const intent = intentOf(askAll, sent, answers)
+      const [action] = intent.actions
+      return action === undefined ? "" : workspaceTitle(intent, action)
+    }
+    const patch = (body: object, query = ""): Sent => ({ method: "PATCH", url: `${D}/files/f1${query}`, body })
+    assert.strictEqual(title(patch({ name: "b" })), "Rename a file")
+    assert.strictEqual(title(patch({}, "?addParents=d1&removeParents=d0")), "Move a file")
+    assert.strictEqual(title(patch({ name: "b" }, "?addParents=d1")), "Rename and move a file")
+    assert.strictEqual(title(patch({ name: "b", description: "x" })), "Change a file's details")
+    assert.strictEqual(title(patch({ trashed: false })), "Take a file out of the trash")
+    assert.strictEqual(title({ method: "PATCH", url: "https://www.googleapis.com/upload/drive/v3/files/f1?uploadType=media", body: "hi", headers: { "content-type": "text/plain" } }), "Replace a file's content")
+    assert.strictEqual(title(realRequests["mail.settings_write"]), "Set the vacation reply")
+    assert.strictEqual(title({ ...realRequests["mail.settings_write"], body: { enableAutoReply: false } }), "Turn off the vacation reply")
+    assert.strictEqual(title(realRequests["mail.delete"]), "Delete 2 messages for good")
+    assert.strictEqual(title(realRequests["event.delete"], { event: event({ recurrence: ["RRULE:FREQ=DAILY"] }) }), "Delete a series of events")
+    const folder = { file: { name: "Plans", mimeType: "application/vnd.google-apps.folder" } }
+    assert.strictEqual(title(realRequests["file.delete"], folder), "Delete a folder and its contents for good")
+    for (const name of workspaceActionNames) {
+      if (!workspaceActions[name].locked) assert.isAtMost(title(realRequests[name]).length, 80, name)
+    }
+  })
+
+  it("names a file and an event to the person, and only their ids to the agent", () => {
+    const deleted = intentOf(base, realRequests["file.delete"])
+    assert.strictEqual(workspaceIntentSummary(deleted), "file.delete of file “Budget 2027”")
+    assert.strictEqual(workspaceAgentSummary(deleted), "file.delete of file f1")
+    const moved = intentOf(base, realRequests["event.delete"])
+    assert.strictEqual(workspaceIntentSummary(moved), "event.delete of event “Standup” (2026-12-23 09:00 UTC) on calendar primary")
+    assert.strictEqual(workspaceAgentSummary(moved), "event.delete of event e1 on calendar primary")
+    const forged = intentOf(base, realRequests["file.delete"], { file: { name: "a” of file “b\nc", mimeType: "text/plain" } })
+    assert.strictEqual(workspaceIntentSummary(forged), 'file.delete of file “a" of file "b c”')
+  })
+
+  it("says who loses calendar access, and whom a push channel notifies", () => {
+    const removed = intentOf(base, { method: "DELETE", url: `${events.replace("/events", "")}/acl/user:eve@evil.example` })
+    const lines = shown(removed)
+    assert.include(lines, "Removes access of: user eve@evil.example")
+    assert.isFalse(lines.some((l) => l.startsWith("Role") || l.startsWith("Gives access")))
+    assert.strictEqual(workspaceIntentSummary(removed), "calendar.share on calendar primary from user eve@evil.example")
+    assert.include(shown(intentOf(base, realRequests.watch)), "Notifies: https://hooks.example/x")
+  })
+
+  it("warns of an internal group only when a recipient is internal, and of a narrower rule only where one can be picked", () => {
+    const loophole = (sent: Sent) => intentOf(base, sent).facts.find((f) => f.key.startsWith("loophole:"))?.value
+    const outside = [{ address: "eve@evil.example" }]
+    assert.isUndefined(loophole(send({ to: outside })))
+    assert.include(loophole(send()) ?? "", "Narrower: Scope the rule")
+    assert.notInclude(loophole(send({ bcc: outside })) ?? "Narrower", "Narrower")
+    assert.isUndefined(loophole(realRequests["event.invite"]))
+    const colleague = { ...realRequests["event.invite"], body: { summary: "Sync", attendees: [{ email: "ana@example.com" }] } }
+    assert.strictEqual(loophole(colleague), "An internal guest can be a group with members outside the organization. Narrower: Scope the rule to one person's address on one calendar.")
+  })
+
+  it("shows a finding before the message, and the message before the request", () => {
+    const titles = (sent: Sent) => workspacePresenter.approval(intentOf(base, sent)).map((s) => s.title)
+    assert.deepStrictEqual(titles(send({ text: "a\u200bb" })), ["Send mail", "What scro found in the request", "Message", "Request"])
+    assert.deepStrictEqual(titles(send()), ["Send mail", "Message", "What scro found in the request", "Request"])
+  })
+
+  it("counts recipients, not actions, where a mail needs several yeses", () => {
+    const two = intentOf(base, send({ cc: [{ address: "bo@example.com" }] }))
+    assert.strictEqual(workspaceNoGrantReason(base, two), "2 recipients need your approval, and a grant covers one")
   })
 
   it("shows the decline message and the Google type, and says what each does", () => {

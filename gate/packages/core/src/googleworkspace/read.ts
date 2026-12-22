@@ -140,10 +140,10 @@ export const readWorkspaceLine = (call: { readonly method: string; readonly url:
     const matches = (index.get(`${host} ${method} ${decoded.length}`) ?? []).flatMap((c) => matchOne(c, decoded) ?? [])
     const best = matches.find((m) => matches.every((o) => o === m || beats(m.compiled, o.compiled)))
     if (best === undefined) {
-      return yield* Result.fail(unclassified("no-method", `no method of the Gmail, Drive or Calendar API that scro reads matches ${method} ${path}`))
+      return yield* Result.fail(unclassified("no-method", `no method of the Gmail, Drive or Calendar API that scro reads matches ${method} ${path}\nCheck the path. If it is right, hand the step to the person.`))
     }
     const { compiled, values } = best
-    if (hasVerbs(compiled.document.name) && /%3a/i.test(path)) return yield* Result.fail(unclassified("bad-encoding", "an encoded : in the path"))
+    if (hasVerbs(compiled.document.name) && /%3a/i.test(path)) return yield* Result.fail(unclassified("bad-encoding", "an encoded : in the path\nSend the : as it is."))
     const version = compiled.segments.findIndex((s) => "literal" in s && versionLiteral.test(s.literal))
     return {
       document: compiled.document.name,

@@ -30,6 +30,7 @@ export {
   type WorkspaceFinding,
   workspaceGuests,
   workspacePartsDiffer,
+  type WorkspaceMailKind,
   type WorkspaceParty,
   type WorkspaceRead,
   type WorkspaceStanding,
@@ -62,6 +63,8 @@ export {
   parseWorkspaceIntent,
   triggeredWorkspaceLoopholes,
   workspaceActionWhere,
+  workspaceAgentSummary,
+  workspaceAudienceWords,
   workspaceFacts,
   WorkspaceIntent,
   WorkspaceIntentAction,
@@ -70,6 +73,7 @@ export {
   workspaceIntentSignedActions,
   workspaceIntentSubject,
   workspaceIntentSummary,
+  workspaceLeadAction,
   workspaceRetryRequest,
 } from "./intent"
 export {
@@ -111,6 +115,7 @@ export {
   type WorkspaceCredentialChoice,
   workspaceCredentialChoice,
   type WorkspaceDecision,
+  workspaceConsumerDomain,
   workspaceDefaultPolicy,
   WorkspaceDomain,
   workspaceGrantCapFor,

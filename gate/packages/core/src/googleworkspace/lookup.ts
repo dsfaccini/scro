@@ -8,6 +8,9 @@
  *   whole series. Nothing decides the change without it.
  * - **A file's name and type,** when an approval opens: a file id tells the
  *   person nothing. No rule reads it.
+ * - **Nothing else.** The read-through fetch covers those two paths only, so
+ *   an approval says that scro cannot tell which message a request trashes,
+ *   or whose access it takes away.
  * - **Fail closed.** A change to an event whose lookup fails is refused, and
  *   so is an approval to share, publish, hand over or unshare a file. For
  *   any other change to a file the approval says what scro could not read.
@@ -22,6 +25,7 @@ import { decodeUtf8, isJsonObject, type JsonValue, parseStrictJsonText } from ".
 import { classifyWorkspaceRead, readWorkspaceCall, type WorkspaceClassification, type WorkspaceEvent, workspaceDeclines, type WorkspaceEventRef, workspaceGuests } from "./classify"
 import type { WorkspacePolicy } from "./policy"
 import { workspaceApisHost } from "./read"
+import { workspaceWhen } from "./when"
 
 /** Google's answer, as the proxy process relays it. */
 export interface WorkspaceLookupAnswer {
@@ -85,11 +89,13 @@ const eventOf = (value: JsonValue, account: string | undefined, calendarId: stri
   const known = [calendarId, ...attendees.guests.map((g) => g.address)].map((address) => address.toLowerCase())
   const organizer = organizers.guests.find((o) => !known.includes(o.address.toLowerCase()))
   const declines = workspaceDeclines(value)
-  const start = member(value, "start")
   const recurrence = member(value, "recurrence")
   return {
     summary: stringMember(value, "summary") ?? "",
-    start: stringMember(start, "dateTime") ?? stringMember(start, "date") ?? "",
+    start: workspaceWhen(member(value, "start"), "start") ?? "",
+    end: workspaceWhen(member(value, "end"), "end") ?? "",
+    location: stringMember(value, "location") ?? "",
+    description: stringMember(value, "description") ?? "",
     extent:
       Array.isArray(recurrence) && recurrence.length > 0 ? "a series of events" : member(value, "recurringEventId") === undefined ? "one event" : "one event of a series",
     guests: attendees.guests,

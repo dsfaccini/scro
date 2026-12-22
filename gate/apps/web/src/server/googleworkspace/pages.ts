@@ -4,7 +4,7 @@
  * the vault page, the policy page, the proposals pages and the agent API
  * serve its records beside the other gates'.
  */
-import { approvalSchemas, type EntityChip, entityChipsFromAxes, type GrantError, resolveScopeAxis, revealInvisible, type ScopeAxis } from "@scro/core"
+import { approvalSchemas, boundText, type EntityChip, type GrantError, resolveScopeAxis, revealInvisible, type ScopeAxis } from "@scro/core"
 import {
   applyWorkspaceEdits,
   checkedWorkspaceGrant,
@@ -16,9 +16,12 @@ import {
   workspaceApprovalContext,
   workspaceAskedAction,
   workspaceAttachmentsAxis,
+  workspaceAudienceWords,
   workspaceChangeLines,
+  workspaceConsumerDomain,
   workspaceDefaultPolicy,
   workspaceDiffLoosens,
+  workspaceDomainOf,
   workspaceEditGuide,
   workspaceEditsWithoutEffect,
   workspaceEditText,
@@ -33,6 +36,7 @@ import {
   type WorkspaceIntent,
   type WorkspaceIntentAction,
   workspaceIntentSummary,
+  workspaceLeadAction,
   workspaceLetsThrough,
   workspaceNoGrantReason,
   WorkspacePolicy,
@@ -43,7 +47,6 @@ import {
   workspaceRoleAxis,
   workspaceRuleChip,
   workspaceRuleReach,
-  workspaceScopeAxesForAction,
   workspaceStopAskingDrafts,
 } from "@scro/core/googleworkspace"
 import { Effect, Result, Schema } from "effect"
@@ -109,23 +112,30 @@ const widthChip = (action: WorkspaceAction, width: WorkspaceGrantWidth): string 
 /**
  * The scope switches of an approval: a send's recipient and attachments, and
  * a share's role. A send's options carry no width key: the page pairs the
- * two, and a choice the policy does not offer says why.
+ * two. The whole domain is a choice only for an internal domain, and a
+ * locked one for the account's own.
  */
-const runtimeAxes = (policy: WorkspacePolicy, action: WorkspaceAction): ReadonlyArray<ScopeAxis> => {
+const runtimeAxes = (policy: WorkspacePolicy, action: WorkspaceAction, account: string | undefined): ReadonlyArray<ScopeAxis> => {
   const { recipient, recipientDomain, attachments, role } = action.targets
   if (action.action === "mail.send" && recipient !== undefined && recipientDomain !== undefined) {
     const internal = policy.internalDomains.includes(recipientDomain)
+    // An outsider's domain is no choice: the account's own is the one a person may still have to list.
+    const own = account !== undefined && workspaceDomainOf(account) === recipientDomain && !workspaceConsumerDomain(recipientDomain)
     const plain = attachments === "none"
     return [
       resolveScopeAxis(workspaceRecipientAxis, {
         options: [
           { id: "exact", label: revealInvisible(recipient), active: true },
-          {
-            id: "any",
-            label: revealInvisible(`Anyone at ${recipientDomain}`),
-            active: false,
-            ...(internal ? {} : { lockedReason: revealInvisible(`${recipientDomain} is not one of your internal domains. Add it on the policy page first.`) }),
-          },
+          ...(internal || own
+            ? [
+                {
+                  id: "any",
+                  label: revealInvisible(`Anyone at ${recipientDomain}`),
+                  active: false,
+                  ...(internal ? {} : { lockedReason: revealInvisible(`${recipientDomain} is your account's domain, but not one of your internal domains. Add it on the policy page first.`) }),
+                },
+              ]
+            : []),
         ],
       }),
       resolveScopeAxis(workspaceAttachmentsAxis, {
@@ -151,6 +161,11 @@ const runtimeAxes = (policy: WorkspacePolicy, action: WorkspaceAction): Readonly
 
 /** How many recipients the approval page names above the decision. */
 const shownRecipients = 4
+/** The longest name or address a chip shows; the details below hold it whole. */
+const maxChipText = 120
+
+const chip = (tone: EntityChip["tone"], label: string, text: string | undefined): ReadonlyArray<EntityChip> =>
+  text === undefined || text === "" ? [] : [{ tone, label, text: boundText(text, maxChipText) }]
 
 const recipientChip = (action: WorkspaceIntentAction): ReadonlyArray<EntityChip> => {
   const { recipient } = action.targets
@@ -164,25 +179,30 @@ const recipientChip = (action: WorkspaceIntentAction): ReadonlyArray<EntityChip>
 /**
  * What the request reaches, above the decision: each recipient with its
  * place on the message and whether it is external, the external ones first,
- * and a shared file by the name Google gave it. Only values scro read from
- * the request's structure or from Google (D29).
+ * a file and an event by the name Google gave them, and who else gains or
+ * loses access. Only values scro read from the request's structure or from
+ * Google (D29).
  */
 export const workspaceTargetChips = (intent: WorkspaceIntent): ReadonlyArray<EntityChip> => {
-  const asked = intent.actions.filter((a) => a.mode === "ask")
-  const [first] = asked
-  if (first === undefined) return []
-  const external = (a: WorkspaceIntentAction) => (a.party?.standing === "external" ? 0 : 1)
-  const recipients = asked.toSorted((a, b) => external(a) - external(b)).flatMap(recipientChip)
-  const more = recipients.length - shownRecipients
-  const { file, calendar, role, attachments } = first.targets
+  const lead = intent.actions[workspaceLeadAction(intent)]
+  if (lead === undefined || lead.mode !== "ask") return []
+  const isExternal = (a: WorkspaceIntentAction) => a.party?.standing === "external"
+  const named = intent.actions.filter((a) => a.mode === "ask" && a.targets.recipient !== undefined)
+  const sorted = [...named.filter(isExternal), ...named.filter((a) => !isExternal(a))]
+  const hidden = sorted.slice(shownRecipients)
+  const hiddenExternal = hidden.filter(isExternal).length
+  const { file, event, calendar, role, attachments, audience, destination } = lead.targets
+  const read = (key: string) => intent.facts.find((f) => f.key === key)?.value
   return [
-    ...recipients.slice(0, shownRecipients),
-    ...(more <= 0 ? [] : [{ tone: "a", label: "Recipients", text: `+${more} more` } satisfies EntityChip]),
-    ...(attachments === "some" ? [{ tone: "c", label: "Attachments", text: "with attachments" } satisfies EntityChip] : []),
-    ...entityChipsFromAxes(
-      workspaceScopeAxesForAction(first.action).filter((axis) => axis.targetSlot === "file" || axis.targetSlot === "calendar" || axis.targetSlot === "role"),
-      { file: intent.facts.find((f) => f.key === "file:name")?.value ?? file, calendar, role },
-    ),
+    ...sorted.slice(0, shownRecipients).flatMap(recipientChip),
+    ...(hidden.length === 0 ? [] : chip("a", "Recipients", `+${hidden.length} more, ${hiddenExternal === 0 ? "none" : hiddenExternal === hidden.length ? "all" : hiddenExternal} external`)),
+    ...(attachments === "some" ? chip("c", "Attachments", "with attachments") : []),
+    ...(file === undefined ? [] : chip("a", "File", read("file:name") ?? file)),
+    ...(event === undefined ? [] : [...chip("a", "Event", read("event:summary") ?? event), ...chip("c", "Starts", read("event:start"))]),
+    ...(audience === undefined ? [] : chip("b", "Who", `${workspaceAudienceWords(lead).label} ${audience}`)),
+    ...chip("a", "Calendar", calendar),
+    ...(destination === undefined ? [] : chip("b", "To calendar", `To ${destination}`)),
+    ...(role === "none" ? [] : chip("c", "Role", role)),
   ]
 }
 
@@ -200,7 +220,7 @@ const workspaceOptions = (policy: WorkspacePolicy, intent: WorkspaceIntent) => {
       return scope === undefined ? undefined : { chip: widthChip(action, width), reach: workspaceGrantReach(scope) }
     },
     preselected: undefined,
-    scopeAxes: runtimeAxes(policy, action),
+    scopeAxes: runtimeAxes(policy, action, intent.request.account),
     drafts: workspaceStopAskingDrafts(policy, intent).map((draft) => ({
       reach: draft.reach,
       chip: workspaceRuleChip(draft.rule) || draft.rule.action,

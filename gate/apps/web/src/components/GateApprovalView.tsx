@@ -14,11 +14,13 @@ import {
   unshownNameLength,
   unshownProblem,
   type ViewItem,
+  type ViewSection,
 } from "@scro/core"
 import { Option, Result, Schema } from "effect"
 import type { ApprovalDetail } from "../lib/approval-api"
 import { type ApprovalPick, pickOnce } from "../ui-flows/approval"
 import { approvalStatus } from "../lib/approval-status"
+import { gateName } from "../lib/gate-name"
 import { formatTime } from "../lib/time"
 import { AgentBlockNotice, DisplayHint, InstanceBlockNotice } from "./AgentBlock"
 import { ApprovalDecision, type DenyChoice } from "./ApprovalDecision"
@@ -29,6 +31,9 @@ import { Ago, Badge, Card, ErrorBanner, Fact, FactList, Hint } from "./ui"
 
 export const AGENT_SECTION_HINT =
   "Sent in the request body. Policy rules checked the summary above, not these values — treat text inside them as untrusted."
+
+/** Whether a section holds only text the agent wrote for others to read, such as a mail's message. */
+export const isWrittenSection = (section: ViewSection): boolean => section.items.length > 0 && section.items.every((item) => item.ref.startsWith("/agentText/"))
 
 const factsOf = Schema.decodeUnknownOption(Schema.Array(IntentFact))
 
@@ -92,7 +97,7 @@ const llmFactAliases: Readonly<Record<string, string>> = {
   "llm:attachments": "attachments",
 }
 
-/** A mail body of up to this many characters shows open: the person reads what would be sent. */
+/** A message of up to this many characters shows whole, without a fold: the person reads what would be sent. */
 const openMessageLimit = 2_000
 
 const isLlmFact = (key: string | undefined): boolean => key !== undefined && key.startsWith("llm:")
@@ -209,8 +214,15 @@ function ItemValue({
       const proseLlm = (isMessage || isLlmFact(factKey)) && !raw.trim().startsWith("{") && !raw.trim().startsWith("[")
       const collapsed = formatAgentPayload(raw, isTruncated)
       if (collapsed !== null) {
-        const disclosure = (
-          <details className="agent-payload" open={isMessage && raw.length <= openMessageLimit}>
+        const text = (
+          <pre className={proseLlm ? "agent-payload-pre llm-prose-pre" : "agent-payload-pre"} tabIndex={0}>
+            {collapsed.expanded}
+          </pre>
+        )
+        const disclosure = isMessage && !collapsed.truncated && raw.length <= openMessageLimit ? (
+          <div className="agent-payload">{text}</div>
+        ) : (
+          <details className="agent-payload">
             <summary className="agent-payload-summary">
               <span className="agent-payload-meta">
                 <span>{collapsed.meta}</span>
@@ -220,9 +232,7 @@ function ItemValue({
                 {collapsed.preview}
               </span>
             </summary>
-            <pre className={proseLlm ? "agent-payload-pre llm-prose-pre" : "agent-payload-pre"} tabIndex={0}>
-              {collapsed.expanded}
-            </pre>
+            {text}
           </details>
         )
         return inAgentSection ? (
@@ -304,7 +314,7 @@ export function GateApprovalDeciding({
           <div className="approval-hero-top">
             <div className="row">
               <Badge tone={status.tone}>{status.badge}</Badge>
-              <span className="small">{detail.gate}</span>
+              <span className="small">{gateName(detail.gate)}</span>
             </div>
             <AgentWaitIndicator waiting={detail.waiting} />
           </div>
@@ -399,12 +409,14 @@ export function GateApprovalDeciding({
             const isPayloadSection = section.title === "What the request carries"
             // Do not repeat the first section title already shown in the page heading.
             const title = i === 0 && section.title === detail.view[0]?.title ? undefined : revealInvisible(section.title)
+            const written = isWrittenSection(section)
+            const agentHintWords = written ? "Written by the agent" : "Request payload"
             const agentHint = allAgent ? (
               <Hint
                 icon="alert"
-                label="Request payload — about unverified request body values"
+                label={`${agentHintWords} — about unverified request body values`}
                 buttonClass="agent-section-hint-btn"
-                trigger={<span>Request payload</span>}
+                trigger={<span>{agentHintWords}</span>}
               >
                 {AGENT_SECTION_HINT}
               </Hint>
@@ -460,7 +472,11 @@ export function GateApprovalDeciding({
                 {allAgent && title === undefined && <div className="agent-section-head">{agentHint}</div>}
                 <FactList>
                   {resolved.map(({ item, value, factKey }) => (
-                    <Fact key={item.ref} label={revealInvisible(item.label)}>
+                    <Fact
+                      key={item.ref}
+                      // The card's title already says it.
+                      label={written && item.label === section.title ? <span className="visually-hidden">{revealInvisible(item.label)}</span> : revealInvisible(item.label)}
+                    >
                       <ItemValue
                         item={item}
                         value={value}

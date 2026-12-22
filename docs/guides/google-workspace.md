@@ -120,9 +120,16 @@ session.get("https://gmail.googleapis.com/gmail/v1/users/me/profile").raise_for_
 - **A sending approval** shows every recipient, Bcc included, the subject, the
   body, and each attachment's name, type and size. It says when a long body is
   cut. scro changes nothing in the message it sends.
+- **An invitation** shows its guests, title, time, place and description. A
+  change to an event shows its title, time, place and description now, and
+  what replaces them.
+- **An approval by ID only.** scro reads the name of a file and the title of
+  an event. It cannot read which message an agent trashes or deletes, or whose
+  access to a file it takes away, and the approval says so.
 - **Internal domains** are a list you sign in the policy. An approval marks an
   address outside them as external, and "anyone at this domain" is offered
-  only for a domain on the list.
+  only for a domain on the list. A policy refuses the domain of a well-known
+  public mail provider, such as `gmail.com`.
 - **A rule for one file** (`file.write`) covers edits to it. Moving or copying
   the file into a folder needs a rule that names the folder, since everyone who
   can open the folder can then open the file. Sharing settings need a rule for

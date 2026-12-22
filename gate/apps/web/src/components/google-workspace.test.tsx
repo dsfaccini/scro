@@ -36,6 +36,7 @@ const intentOf = (request: AuthorizeRequest, policy: WorkspacePolicy = workspace
     return buildWorkspaceIntent({ call: request, url, decision, gathered, credential: { id: "workspace-me" }, bodyHmac: "0".repeat(64) })
   }).pipe(Effect.provideService(WorkspaceResolver, resolver(found)), Effect.orDie)
 
+const noop = () => undefined
 const optionsOf = (policy: WorkspacePolicy, intent: WorkspaceIntent) => workspaceApprovalPages.options(policy, intent) ?? assert.fail("no options")
 
 /** Each option as `label=target`, `*` on the active one and `!` on a locked one. */
@@ -50,6 +51,9 @@ describe("a send's switches", () => {
         ["*ana@example.com=exact", "Anyone at example.com!"],
         ["*None=exact", "Any=anyAttachments"],
       ])
+      // An outsider's domain is never offered, nor is it one to list as internal.
+      const stranger = optionsOf(workspaceDefaultPolicy, yield* intentOf(call(send({ to: [{ address: "eve@evil.example" }] }))))
+      assert.deepStrictEqual(shown(buildMailSwitches(stranger, "exact")), [["*None=exact", "Any=anyAttachments"]])
       const inside = optionsOf(internal, yield* intentOf(call(send()), internal))
       assert.deepStrictEqual(shown(buildMailSwitches(inside, "internalDomain")), [
         ["ana@example.com=exact", "*Anyone at example.com=internalDomain"],
@@ -114,7 +118,6 @@ describe("a send's approval", () => {
     sameAddressAsAgent: "no",
     vaultUrl: null,
   })
-  const noop = () => undefined
   const render = (intent: WorkspaceIntent) =>
     renderToStaticMarkup(
       <GateApprovalDeciding detail={detailOf(intent)} busy={false} error={null} onApprove={noop} onDeny={noop} onLiftBlock={noop} pick={pickOnce} onPick={noop} />,
@@ -124,12 +127,14 @@ describe("a send's approval", () => {
     Effect.gen(function* () {
       const text = "Hi Ana,\n\nthe budget is attached.\n\nBest"
       const html = render(yield* intentOf(call(send({ text, bcc: [{ address: "eve@evil.example" }], attachments: [attachment] }))))
-      assert.include(html, '<details class="agent-payload" open="">')
+      assert.include(html, '<div class="agent-payload"><pre')
+      assert.include(html, "Written by the agent")
+      assert.notInclude(html, "chars</span>")
       assert.include(html, "the budget is attached.")
       assert.isBelow(html.indexOf("Bcc eve@evil.example · external"), html.indexOf("Review and approve"))
       assert.include(html, "budget.pdf")
       const long = render(yield* intentOf(call(send({ text: "word ".repeat(600) }))))
-      assert.notInclude(long, '<details class="agent-payload" open="">')
+      assert.include(long, '<details class="agent-payload">')
     }),
   )
 
@@ -138,7 +143,24 @@ describe("a send's approval", () => {
       const to = ["a", "b", "c", "d", "e", "f"].map((name) => ({ address: `${name}@example.com` }))
       const chips = workspaceTargetChips(yield* intentOf(call(send({ to })))).map((c) => c.text)
       assert.strictEqual(chips.length, 5)
-      assert.strictEqual(chips.at(-1), "+2 more")
+      assert.strictEqual(chips.at(-1), "+2 more, all external")
+      const mixed = workspaceTargetChips(yield* intentOf(call(send({ to, bcc: [{ address: "eve@evil.example" }] })), internal)).map((c) => c.text)
+      assert.deepStrictEqual([mixed[0], mixed.at(-1)], ["Bcc eve@evil.example · external", "+3 more, none external"])
+    }),
+  )
+})
+
+describe("the chips above the decision", () => {
+  const texts = (request: AuthorizeRequest, policy?: WorkspacePolicy) => Effect.map(intentOf(request, policy), (intent) => workspaceTargetChips(intent).map((c) => c.text))
+  it.effect("name the file or the event, and who gains, loses or is told", () =>
+    Effect.gen(function* () {
+      const ask: WorkspacePolicy = { ...workspaceDefaultPolicy, rules: [{ action: "*", mode: "ask" }] }
+      assert.deepStrictEqual(yield* texts(call(realRequests["file.delete"])), ["Budget 2027"])
+      assert.deepStrictEqual(yield* texts(call(realRequests["event.delete"])), ["Standup", "2026-12-23 09:00 UTC", "primary"])
+      assert.deepStrictEqual(yield* texts(call(realRequests["event.move"])), ["Standup", "2026-12-23 09:00 UTC", "primary", "To team@group.calendar.google.com"])
+      assert.deepStrictEqual(yield* texts(call(realRequests["file.share_public"])), ["Budget 2027", "Gives access to anyone", "reader"])
+      assert.deepStrictEqual(yield* texts(call(realRequests["calendar.share"])), ["Gives access to everyone", "primary", "reader"])
+      assert.deepStrictEqual(yield* texts(call(realRequests.watch), ask), ["Budget 2027", "Notifies https://hooks.example/x"])
     }),
   )
 })
@@ -148,14 +170,19 @@ describe("the internal domains", () => {
     assert.deepStrictEqual(domainsToAdd(["example.com"], " @Example.com, team.example  other.example "), { domains: ["team.example", "other.example"] })
     assert.deepStrictEqual(domainsToAdd([], " "), { problem: "Enter a domain first." })
     assert.deepStrictEqual(domainsToAdd([], "ana@example.com"), { problem: "ana@example.com is not a domain. Enter one such as example.com." })
+    for (const domain of ["gmail.com", "outlook.com"]) {
+      assert.deepStrictEqual(domainsToAdd([], `team.example ${domain}`), { problem: `Anyone can get an address at ${domain}, so it cannot be internal.` })
+    }
     assert.deepStrictEqual(domainsToAdd(["example.com"], "example.com"), { problem: "example.com is already listed." })
   })
 
   it("lists each with a remove button, and suggests only a domain not listed", () => {
     const card = (policy: WorkspacePolicy) =>
-      renderToStaticMarkup(<InternalDomainsCard policy={policy} suggested={["example.com"]} busy={false} review={() => undefined} />)
+      renderToStaticMarkup(<InternalDomainsCard policy={policy} suggested={["example.com"]} busy={false} failure="The review did not open." typed="team.example" onTyped={noop} review={noop} />)
     assert.include(card(workspaceDefaultPolicy), "Every recipient is external.")
     assert.include(card(workspaceDefaultPolicy), "Add example.com, your account")
+    assert.include(card(internal), "The review did not open.")
+    assert.include(card(internal), 'value="team.example"')
     assert.include(card(internal), 'aria-label="Remove internal domain example.com"')
     assert.notInclude(card(internal), "your account")
   })

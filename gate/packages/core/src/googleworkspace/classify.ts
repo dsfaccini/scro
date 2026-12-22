@@ -103,11 +103,20 @@ export type WorkspaceFinding =
   | { readonly kind: "guest-emails"; readonly mode: string }
   | { readonly kind: "guests-told"; readonly count: number }
   | { readonly kind: "notifies"; readonly address: string }
+  | { readonly kind: "mail-unnamed"; readonly what: WorkspaceMailKind; readonly count: number }
+  | { readonly kind: "access-unnamed" }
+
+/** What a Gmail method that takes ids acts on. */
+export type WorkspaceMailKind = "message" | "conversation" | "draft" | "label"
 
 /** An event as Calendar holds it, from the lookup. */
 export interface WorkspaceEvent {
   readonly summary: string
+  /** The start and the end in words; empty when the event names none. */
   readonly start: string
+  readonly end: string
+  readonly location: string
+  readonly description: string
   readonly extent: WorkspaceExtent
   readonly guests: ReadonlyArray<MailAddress>
   /** The organizer, when neither the account, the calendar nor one of the guests: a change can answer them. */
@@ -191,7 +200,7 @@ const readBody = (call: WorkspaceCall, line: WorkspaceRequestLine): Result.Resul
     if (line.kind === "upload" && uploadType === "media") return { _tag: "None" }
     if (line.kind === "upload" && uploadType === "multipart") return multipartMetadata(call, bytes, true)
     if (line.kind === "upload" && uploadType !== "resumable") return yield* refuse("upload", "an upload needs uploadType=media, multipart or resumable")
-    if (line.kind === "resumable" && uploadType !== undefined && uploadType !== "resumable") return yield* refuse("upload", `uploadType=${uploadType} on a resumable upload path`)
+    if (line.kind === "resumable" && uploadType !== undefined && uploadType !== "resumable") return yield* refuse("upload", `uploadType=${uploadType} on a resumable upload path\nSet uploadType to resumable.`)
     const types = contentTypes(call)
     if ((bytes.length > 0 || call.body_truncated) && !types.every((t) => jsonType.test(t))) {
       return yield* refuse("content-type", "the body is not sent as JSON\nSend it with Content-Type: application/json.")
@@ -253,15 +262,15 @@ const isSet = (value: JsonValue | string | undefined): boolean =>
 const listMember = (body: JsonValue | undefined, name: string): Result.Result<ReadonlyArray<string>, Unclassified> => {
   const value = member(body, name)
   if (value === undefined || value === null) return Result.succeed([])
-  if (!Array.isArray(value)) return refuse("body-shape", `the body's ${name} is not a list of strings`)
+  if (!Array.isArray(value)) return refuse("body-shape", `the body's ${name} is not a list of strings\nSend ${name} as a list of strings.`)
   const items = value.flatMap((v) => (typeof v === "string" ? [v] : []))
-  return items.length === value.length ? Result.succeed(items) : refuse("body-shape", `the body's ${name} is not a list of strings`)
+  return items.length === value.length ? Result.succeed(items) : refuse("body-shape", `the body's ${name} is not a list of strings\nSend ${name} as a list of strings.`)
 }
 
 /** A string member that decides: refused when absent or of another type. */
 const needed = (body: JsonValue | undefined, name: string, what: string): Result.Result<string, Unclassified> => {
   const value = stringMember(body, name)
-  return value === undefined || value === "" ? refuse("body-shape", `the body names no ${what} (${name})`) : Result.succeed(value)
+  return value === undefined || value === "" ? refuse("body-shape", `the body names no ${what} (${name})\nSet ${name} in the body.`) : Result.succeed(value)
 }
 
 // ---------------------------------------------------------------- reading the call
@@ -280,7 +289,7 @@ export const readWorkspaceCall = (call: WorkspaceCall): Result.Result<WorkspaceR
     if (carriesMessage && line.kind === "resumable") {
       return yield* refuse("upload", "a resumable Gmail upload sends the message after scro decides\nSend it with uploadType=multipart, or as raw in the JSON body.")
     }
-    if (carriesMessage && call.mail === undefined) return yield* refuse("no-preview", "the call carries no preview of the message")
+    if (carriesMessage && call.mail === undefined) return yield* refuse("no-preview", "the call carries no preview of the message, so nobody can see what it would send\nTell the person: the proxy process did not read the message.")
     const read = carriesMessage ? Result.succeed<GoogleBody>({ _tag: "None" }) : readBody(call, line)
     const body = yield* read
     if (bodyDecides.test(id) && (body._tag === "Unread" || (body._tag === "Json" && !isJsonObject(body.value)))) return yield* Result.fail(unreadable(body))
@@ -451,6 +460,15 @@ const aliasActions = (b: Builder, body: JsonValue | undefined): Step => {
   return done
 }
 
+/** The mail a request names by id only, which scro cannot read. */
+const unnamedMail = (method: string, body: JsonValue | undefined): ReadonlyArray<WorkspaceFinding> => {
+  const [, resource = "", verb = ""] = /^gmail\.users\.(messages|threads|drafts|labels)\.(trash|untrash|delete|modify|patch|update|batchDelete|batchModify)$/.exec(method) ?? []
+  if (resource === "") return []
+  const ids = member(body, "ids")
+  const count = verb.startsWith("batch") && Array.isArray(ids) ? ids.length : 1
+  return [{ kind: "mail-unnamed", what: resource === "threads" ? "conversation" : resource === "drafts" ? "draft" : resource === "labels" ? "label" : "message", count }]
+}
+
 // -- Drive
 
 const split = (value: string | undefined): ReadonlyArray<string> => (value ?? "").split(",").flatMap((v) => (v.trim() === "" ? [] : [v.trim()]))
@@ -525,7 +543,7 @@ const shareActions = (b: Builder, body: JsonValue | undefined): Step =>
     }
     if (type !== "user" && type !== "group") return yield* refuse("body-shape", `${type} is not a kind of grantee scro knows\nUse user, group, domain or anyone.`)
     const address = yield* needed(body, "emailAddress", "address")
-    if (!isAddress(address)) return yield* refuse("body-shape", "the body's emailAddress is not one email address")
+    if (!isAddress(address)) return yield* refuse("body-shape", "the body's emailAddress is not one email address\nSend emailAddress as one address, such as ana@example.com.")
     b.addEach(transfers ? "file.transfer" : "file.share", [{ as: type === "user" ? "Person" : "Group", party: { address } }], targets)
   })
 
@@ -610,12 +628,12 @@ const eventActions = (b: Builder, body: JsonValue | undefined, event: WorkspaceE
       const destination = b.method === "calendar.events.move" ? yield* queryValue(line, "destination") : undefined
       if (told > 0) b.findings.push({ kind: "guests-told", count: told }, { kind: "guest-emails", mode: guestEmails ?? "externalOnly" })
       if (b.method === "calendar.events.delete") b.add("event.delete", { ...targets, ...held })
-      else if (destination === undefined || destination === "") return yield* refuse("destination", "the request names no destination calendar")
+      else if (destination === undefined || destination === "") return yield* refuse("destination", "the request names no destination calendar\nSet destination to the id of the calendar to move the event to.")
       else b.add("event.move", { ...targets, ...held, destination: calendarOf(destination, account) })
       return
     }
     const given = workspaceGuests(member(body, "attendees"), account)
-    if (given === undefined) return yield* refuse("body-shape", "the body's attendees is not a list of guests")
+    if (given === undefined) return yield* refuse("body-shape", "the body's attendees is not a list of guests\nSend attendees as a list of objects, each with an email.")
     if (/^cancelled$/i.test(stringMember(body, "status") ?? "")) {
       if (told > 0) b.findings.push({ kind: "guests-told", count: told })
       b.add("event.delete", { ...targets, ...held })
@@ -677,6 +695,7 @@ const actionsOf = (b: Builder, action: WorkspaceActionName, event: WorkspaceEven
   const { read, method } = b
   const body = read.body._tag === "Json" ? read.body.value : undefined
   if (read.mail !== undefined) return mailActions(b, read.mail)
+  b.findings.push(...unnamedMail(method, body))
   if (/^gmail\.users\.(messages|threads)\.(modify|batchModify)$/.test(method)) return labelActions(b, body)
   if (method === "gmail.users.settings.filters.create") return filterActions(b, body)
   if (/^gmail\.users\.settings\.sendAs\.(patch|update)$/.test(method)) return aliasActions(b, body)
@@ -687,6 +706,13 @@ const actionsOf = (b: Builder, action: WorkspaceActionName, event: WorkspaceEven
   if (action === "event.write" || action === "event.invite" || action === "event.delete" || action === "event.move") return eventActions(b, body, event)
   if (action === "calendar.share") return calendarShareActions(b, body)
   const targets = pathTargets(read)
+  if (action === "file.unshare") {
+    // Drive names the permission of a public link `anyoneWithLink`; any other id says nothing of whose it is.
+    const everyone = /^anyone/i.test(read.line.variables.get("permissionId") ?? "")
+    if (!everyone) b.findings.push({ kind: "access-unnamed" })
+    b.add(action, everyone ? { ...targets, audience: "anyone" } : targets)
+    return done
+  }
   if (action === "watch") return watchActions(b, body, targets)
   if (method === "calendar.calendars.transferOwnership") {
     return Result.map(queryValue(read.line, "newDataOwner"), (owner) => b.add(action, { ...targets, ...(owner === undefined ? {} : { audience: owner }) }))
@@ -703,8 +729,8 @@ export const classifyWorkspaceRead = (
 ): Result.Result<WorkspaceClassification, Unclassified> => {
   const { method, document } = read.line
   const action = workspaceMethodAction(method.id)
-  if (action === undefined) return refuse("undecided", `no action covers ${method.id}`)
-  if (read.needs !== undefined && event === undefined) return refuse("lookup", "scro did not read the event the request changes")
+  if (action === undefined) return refuse("undecided", `no action covers ${method.id}\nHand the step to the person.`)
+  if (read.needs !== undefined && event === undefined) return refuse("lookup", "scro did not read the event the request changes\nSend the same request again, and tell the person if it fails again.")
   const b = new Builder(read, internalDomains)
   return Result.map(actionsOf(b, action, event), () => ({
     url: read.url,

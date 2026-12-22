@@ -1,6 +1,6 @@
-import { WorkspaceDomain, type WorkspacePolicy } from "@scro/core/googleworkspace"
+import { workspaceConsumerDomain, WorkspaceDomain, type WorkspacePolicy } from "@scro/core/googleworkspace"
 import { Schema } from "effect"
-import { useRef, useState } from "react"
+import { type ReactNode, useEffect, useRef, useState } from "react"
 import { Icon } from "./icons"
 import { Button, Card } from "./ui"
 
@@ -15,6 +15,8 @@ export const domainsToAdd = (
   if (names.length === 0) return { problem: "Enter a domain first." }
   const invalid = names.find((name) => !isDomain(name))
   if (invalid !== undefined) return { problem: `${invalid} is not a domain. Enter one such as example.com.` }
+  const consumer = names.find(workspaceConsumerDomain)
+  if (consumer !== undefined) return { problem: `Anyone can get an address at ${consumer}, so it cannot be internal.` }
   const added = names.filter((name) => !current.includes(name))
   return added.length === 0 ? { problem: `${names.join(", ")} is already listed.` } : { domains: added }
 }
@@ -28,19 +30,30 @@ export function InternalDomainsCard({
   policy,
   suggested,
   busy,
+  failure,
+  typed,
+  onTyped,
   review,
 }: {
   readonly policy: WorkspacePolicy
   /** Domains of the accounts in use that the policy does not list. */
   readonly suggested: ReadonlyArray<string>
   readonly busy: boolean
+  /** Why the last review did not open. */
+  readonly failure: ReactNode
+  readonly typed: string
+  readonly onTyped: (typed: string) => void
   readonly review: (next: WorkspacePolicy) => void
 }) {
-  const [value, setValue] = useState("")
   const [problem, setProblem] = useState<string | null>(null)
   const input = useRef<HTMLInputElement>(null)
   const { internalDomains } = policy
   const offered = suggested.filter((domain) => !internalDomains.includes(domain))
+  // A domain signed since is no longer something to add.
+  useEffect(() => {
+    if (internalDomains.includes(typed.trim().toLowerCase().replace(/^@/, ""))) onTyped("")
+    // Only a new list clears the field, never the typing.
+  }, [internalDomains])
   const save = (domains: ReadonlyArray<string>) => {
     setProblem(null)
     review({ ...policy, internalDomains: domains })
@@ -77,7 +90,7 @@ export function InternalDomainsCard({
           noValidate
           onSubmit={(event) => {
             event.preventDefault()
-            const added = domainsToAdd(internalDomains, value)
+            const added = domainsToAdd(internalDomains, typed)
             if ("problem" in added) {
               setProblem(added.problem)
               input.current?.focus()
@@ -91,9 +104,9 @@ export function InternalDomainsCard({
             aria-label="New internal domain"
             aria-invalid={problem !== null || undefined}
             aria-describedby={problem === null ? undefined : "internal-domain-problem"}
-            value={value}
+            value={typed}
             onChange={(event) => {
-              setValue(event.target.value)
+              onTyped(event.target.value)
               setProblem(null)
             }}
             placeholder="example.com"
@@ -114,6 +127,7 @@ export function InternalDomainsCard({
             <span>{problem}</span>
           </p>
         )}
+        {failure}
         {offered.map((domain) => (
           <div key={domain}>
             <Button icon="plus" disabled={busy} onClick={() => save([...internalDomains, domain])}>

@@ -114,6 +114,14 @@ const cloudflareAccountsAnswer = (envelope: string): string | undefined => {
   return JSON.stringify({ status: 200, headers: {}, body_b64: Buffer.from(body).toString("base64url"), credential_stamp: "c1".repeat(16) })
 }
 
+/** The Drive file the fake fetch listener knows, with the Google credential `workspace-me`. */
+const workspaceAnswer = (envelope: string): string | undefined => {
+  if (!envelope.includes('"credential_id":"workspace-me","method":"GET"')) return undefined
+  if (!envelope.includes("/drive/v3/files/file-budget")) return undefined
+  const body = JSON.stringify({ name: "Budget 2027", mimeType: "application/vnd.google-apps.spreadsheet" })
+  return JSON.stringify({ status: 200, headers: {}, body_b64: Buffer.from(body).toString("base64url"), credential_stamp: "1".repeat(32) })
+}
+
 /**
  * The proxy process's fetch listener as the gate process reads it here:
  * `GET /v1/passkeys` answers `passkeys` while `proxy` is verified, else 503;
@@ -121,7 +129,8 @@ const cloudflareAccountsAnswer = (envelope: string): string | undefined => {
  * GitHub credential labelled `octo bot` and one Cloudflare credential; a
  * fetch of a GitHub repo its default branch, `main`, variable lookups for
  * the approval fixtures, and of the Cloudflare
- * credential's accounts `cloudflareAccount`; every other read answers 502,
+ * credential's accounts `cloudflareAccount`; of one Drive file its name and
+ * type; every other read answers 502,
  * as when GitHub is out of reach.
  */
 const browserVaultId = "1".repeat(64)
@@ -206,7 +215,7 @@ const startFetchListener = (passkeys: ReadonlyArray<ProxyPasskey>, proxy: ProxyF
           envelope += chunk.toString()
         })
         request.on("end", () => {
-          const answer = callerIdentityAnswer(envelope) ?? repoAnswer(envelope) ?? variableAnswer(envelope) ?? cloudflareAccountsAnswer(envelope)
+          const answer = callerIdentityAnswer(envelope) ?? repoAnswer(envelope) ?? variableAnswer(envelope) ?? cloudflareAccountsAnswer(envelope) ?? workspaceAnswer(envelope)
           response.writeHead(answer === undefined ? 502 : 200, { "content-type": "application/json" })
           response.end(answer ?? "{}")
         })
@@ -652,7 +661,7 @@ export const awsAuthorizeCall = (agentId: string, name: string) => {
  * The proxy process's authorize call for a Gmail send with an attachment, to
  * a colleague and, in Bcc, to an outsider: the message as its preview.
  */
-export const workspaceSendCall = (agentId: string) => ({
+export const workspaceSendCall = (agentId: string, bcc: ReadonlyArray<{ readonly address: string }> = [{ address: "eve@evil.example" }]) => ({
   ...authorizeCall(agentId, "POST", "https://gmail.googleapis.com/gmail/v1/users/me/messages/send", "", "workspace-me"),
   gate: "googleworkspace",
   headers: { "content-type": "application/json", "user-agent": "gws/1.0" },
@@ -664,7 +673,7 @@ export const workspaceSendCall = (agentId: string) => ({
       from: [],
       to: [{ name: "Ana Ruiz", address: "ana@example.com" }],
       cc: [],
-      bcc: [{ address: "eve@evil.example" }],
+      bcc,
       reply_to: [],
       subject: "Budget for 2027",
       text: "Hi Ana,\n\nthe budget for 2027 is attached. Please check the travel line before Friday.\n\nBest,\nMaya",
@@ -675,6 +684,35 @@ export const workspaceSendCall = (agentId: string) => ({
     },
     fingerprint: "a".repeat(64),
   },
+})
+
+/** The proxy process's authorize call for a new event with one guest, as Calendar takes it. */
+export const workspaceInviteCall = (agentId: string) => ({
+  ...authorizeCall(
+    agentId,
+    "POST",
+    "https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=all",
+    JSON.stringify({
+      summary: "Budget review",
+      start: { dateTime: "2027-01-12T09:00:00Z" },
+      end: { dateTime: "2027-01-12T09:30:00Z" },
+      location: "Room 2",
+      description: "We go through the travel line.\nPlease bring your numbers.",
+      attendees: [{ email: "bo@other.example" }],
+    }),
+    "workspace-me",
+  ),
+  gate: "googleworkspace",
+  headers: { "content-type": "application/json", "user-agent": "gws/1.0" },
+  google_account: "me@example.com",
+})
+
+/** The proxy process's authorize call for a permanent delete of the Drive file the fake fetch listener names. */
+export const workspaceDeleteCall = (agentId: string) => ({
+  ...authorizeCall(agentId, "DELETE", "https://www.googleapis.com/drive/v3/files/file-budget", "", "workspace-me"),
+  gate: "googleworkspace",
+  headers: { "user-agent": "gws/1.0" },
+  google_account: "me@example.com",
 })
 
 /**
