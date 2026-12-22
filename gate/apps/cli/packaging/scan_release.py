@@ -14,8 +14,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 from build import (
-    COMMAND, GITHUB_ARCHIVE_MEMBERS, PLATFORMS, WHEEL_DISTRIBUTION,
-    github_archive_filename, github_checksum_manifest, wheel_filename,
+    COMMAND, GITHUB_ARCHIVE_MEMBERS, PLATFORMS, VERSION_RE, WHEEL_DISTRIBUTION,
+    github_archive_filename, github_checksum_manifest, pypi_version, wheel_filename,
 )
 
 POLICY_ENV = "SCRO_RELEASE_GUARD_PATTERNS"
@@ -116,8 +116,23 @@ def scan_github_manifest(path: Path, version: str, scan_content: Callable[[bytes
         raise Rejected
 
 
-def scan_wheel(path: Path, required: str, patterns: list[re.Pattern[str]], scan_content: Callable[[bytes], None]) -> None:
+def check_wheel_metadata(data: bytes, expected_version: str) -> None:
+    header = data.decode("utf-8").replace("\r\n", "\n").split("\n\n", 1)[0]
+    versions = [line.split(":", 1)[1].strip() for line in header.splitlines() if line.startswith("Version:")]
+    if versions != [expected_version]:
+        raise Rejected
+
+
+def scan_wheel(
+    path: Path,
+    required: str,
+    patterns: list[re.Pattern[str]],
+    scan_content: Callable[[bytes], None],
+    expected_version: str | None = None,
+) -> None:
     seen: set[str] = set()
+    metadata_name = f"{WHEEL_DISTRIBUTION}-{expected_version}.dist-info/METADATA" if expected_version is not None else None
+    metadata_seen = False
     with path.open("rb") as stream:
         footer_offset = stream.seek(-ZIP_END.size, os.SEEK_END)
         footer = stream.read(ZIP_END.size)
@@ -177,10 +192,18 @@ def scan_wheel(path: Path, required: str, patterns: list[re.Pattern[str]], scan_
                     raise Rejected
             if len(payload) != size or zlib.crc32(payload) != crc:
                 raise Rejected
+            if expected_version is not None:
+                if ".dist-info/" in name and not name.startswith(f"{WHEEL_DISTRIBUTION}-{expected_version}.dist-info/"):
+                    raise Rejected
+                if ".data/" in name and not name.startswith(f"{WHEEL_DISTRIBUTION}-{expected_version}.data/"):
+                    raise Rejected
+                if name == metadata_name:
+                    check_wheel_metadata(payload, expected_version)
+                    metadata_seen = True
             scan_content(payload)
         if next_local != directory_offset or next_central != footer_offset:
             raise Rejected
-    if required not in seen:
+    if required not in seen or (metadata_name is not None and not metadata_seen):
         raise Rejected
 
 
@@ -224,6 +247,7 @@ def scan_release(root: Path, version: str, patterns: list[re.Pattern[str]], ref_
             check_content(data, patterns)
             scanned.add(digest)
 
+    wheel_ver = pypi_version(version)
     wheels = {platform: wheel_filename(version, tags) for platform, tags in PLATFORMS.items()}
     inventories = {"npm": {"main.tgz", *(f"{platform}.tgz" for platform in PLATFORMS)}, "pypi": set(wheels.values())}
     if ref_type == "tag":
@@ -251,9 +275,10 @@ def scan_release(root: Path, version: str, patterns: list[re.Pattern[str]], ref_
             root, f"npm/{platform}.tgz", f"npm {platform}", patterns, lambda path: scan_npm(path, f"package/{COMMAND}", patterns, scan_content)
         ):
             return False
-        script = f"{WHEEL_DISTRIBUTION}-{version}.data/scripts/{COMMAND}"
+        script = f"{WHEEL_DISTRIBUTION}-{wheel_ver}.data/scripts/{COMMAND}"
         if not scan_artifact(
-            root, f"pypi/{wheel}", f"PyPI {platform}", patterns, lambda path: scan_wheel(path, script, patterns, scan_content)
+            root, f"pypi/{wheel}", f"PyPI {platform}", patterns,
+            lambda path, expected=wheel_ver: scan_wheel(path, script, patterns, scan_content, expected),
         ):
             return False
         if ref_type == "tag":
@@ -281,7 +306,7 @@ def main() -> int:
     ref_type = sys.argv[3] if len(sys.argv) == 4 else "branch"
     if (
         len(sys.argv) not in (3, 4)
-        or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", sys.argv[2])
+        or not VERSION_RE.fullmatch(sys.argv[2])
         or ref_type not in ("branch", "tag")
     ):
         print("Release artifact guard input rejected.", file=sys.stderr)

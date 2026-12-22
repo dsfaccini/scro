@@ -1,15 +1,22 @@
 # Releases the CLI in gate/apps/cli under the names in
-# gate/apps/cli/packaging/names.json. A v<X.Y.Z> tag builds the binaries, the
-# npm packages and the wheels at that version (gate/apps/cli/packaging/build.py),
-# installs them on each platform, then publishes them to npm and PyPI with
-# trusted publishing, and `registry` installs what was published from npm and
-# PyPI on each platform. A dispatch builds and installs at the version in
-# gate/apps/cli/package.json and publishes nothing; with registry_version it
-# also runs `registry` against that published version. A push to main that
-# changes the packaging or the agent skill builds and installs on linux-x64
-# only. Each install runs `scro setup skill` and checks that it writes
-# gate/skills/scro/SKILL.md of the commit built, which bun build embeds.
-# The tag's Linux x64 registry install also runs the first approval and late retry smoke.
+# gate/apps/cli/packaging/names.json. A v<X.Y.Z>-rc.<N> prerelease tag or
+# promoted v<X.Y.Z> stable tag builds the binaries, the npm packages and the
+# wheels at that version (gate/apps/cli/packaging/build.py), installs them on
+# each platform, then publishes them to npm and PyPI with trusted publishing,
+# and `registry` installs what was published from npm and PyPI on each platform.
+# RC tags publish to npm dist-tag `rc`, PyPI PEP 440 `X.Y.ZrcN`, and a GitHub
+# prerelease (`--prerelease --latest=false`). Stable tags fail closed in
+# `verify-rc-gate` unless a matching `v<X.Y.Z>-rc.<N>` tag on the exact same
+# commit SHA has a non-draft prerelease, green push-triggered CLI and Images
+# release runs (including publish jobs), and a bound staging smoke receipt, and
+# then wait for `approve-stable` (`environment: release-stable`). A dispatch
+# builds and installs at the version in gate/apps/cli/package.json and publishes
+# nothing; with registry_version it also runs `registry` against that published
+# version. A push to main that changes the packaging or the agent skill builds
+# and installs on linux-x64 only. Each install runs `scro setup skill` and
+# checks that it writes gate/skills/scro/SKILL.md of the commit built, which
+# bun build embeds. The tag's Linux x64 registry install also runs the first
+# approval and late retry smoke.
 #
 # The registries' trusted publishers name this file and the environments `npm`
 # and `pypi`: renaming either breaks publishing until the publisher changes.
@@ -21,8 +28,11 @@ name: CLI release
 
 on:
   push:
-    # GitHub evaluates no paths for a tag push, so every v<X.Y.Z> tag runs.
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    # GitHub evaluates no paths for a tag push, so every matching tag runs.
+    # verify-rc-gate enforces strict N >= 1 (no leading zeros) on -rc.N tags.
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
     branches: [main]
     paths:
       - .github/workflows/cli-release.yml
@@ -34,7 +44,7 @@ on:
   workflow_dispatch:
     inputs:
       registry_version:
-        description: A published X.Y.Z to install from npm and PyPI on each platform
+        description: A published X.Y.Z or X.Y.Z-rc.N to install from npm and PyPI on each platform
         required: false
         default: ''
 
@@ -45,7 +55,394 @@ concurrency:
   group: cli-release-${{ github.ref }}
 
 jobs:
+  verify-rc-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      statuses: read
+      checks: read
+    outputs:
+      is_rc: ${{ steps.gate.outputs.is_rc }}
+      version: ${{ steps.gate.outputs.version }}
+      pypi_version: ${{ steps.gate.outputs.pypi_version }}
+      target_sha: ${{ steps.gate.outputs.target_sha }}
+      rc_tag: ${{ steps.gate.outputs.rc_tag }}
+    steps:
+      - name: Verify RC-first release gate (API-only, no checkout)
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          RC_STAGING_STATUS_CREATORS: ${{ vars.RC_STAGING_STATUS_CREATORS || 'dsfaccini' }}
+        run: |
+          python3 -B - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          TAG_RE = re.compile(r"^v([0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[1-9][0-9]*)?)$")
+          SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+          LINK_NEXT_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
+
+          REQUIRED_CLI_JOBS = (
+              "npm",
+              "pypi",
+              "github-release",
+              "registry (linux-x64)",
+              "registry (linux-arm64)",
+              "registry (darwin-arm64)",
+              "registry (darwin-x64)",
+          )
+          REQUIRED_IMAGE_JOBS = (
+              "publish (proxy)",
+              "publish (gate)",
+          )
+          STAGING_CHECK_NAME = "rc-staging-smoke"
+          STAGING_STATUS_CONTEXT = "scro/rc-staging-smoke"
+
+
+          def fail(msg: str) -> None:
+              print(f"verify-rc-gate: {msg}", file=sys.stderr)
+              raise SystemExit(1)
+
+
+          def write_outputs(outputs: dict[str, str]) -> None:
+              path = os.environ.get("GITHUB_OUTPUT", "")
+              if not path:
+                  return
+              with open(path, "a", encoding="utf-8") as fh:
+                  for key, value in outputs.items():
+                      if "\n" in value or "\r" in value:
+                          fail(f"invalid newline in output {key}")
+                      fh.write(f"{key}={value}\n")
+
+
+          def api_origin(api_url: str) -> tuple[str, str]:
+              parsed = urllib.parse.urlparse(api_url)
+              return (parsed.scheme, parsed.netloc)
+
+
+          def make_getter(api_url: str, token: str):
+              origin = api_origin(api_url)
+
+              def get_json(path_or_url: str, allow_404: bool = False):
+                  if path_or_url.startswith("http://") or path_or_url.startswith("https://"):
+                      url = path_or_url
+                      if api_origin(url) != origin:
+                          fail(f"refusing cross-origin pagination URL: {url}")
+                  else:
+                      url = f"{api_url.rstrip('/')}{path_or_url}"
+                  req = urllib.request.Request(
+                      url,
+                      headers={
+                          "Authorization": f"Bearer {token}",
+                          "Accept": "application/vnd.github+json",
+                          "X-GitHub-Api-Version": "2022-11-28",
+                          "User-Agent": "scro-verify-rc-gate",
+                      },
+                  )
+                  try:
+                      with urllib.request.urlopen(req, timeout=15) as resp:
+                          data = json.loads(resp.read().decode("utf-8"))
+                          link = resp.headers.get("Link", "")
+                          match = LINK_NEXT_RE.search(link)
+                          return data, (match.group(1) if match else None)
+                  except urllib.error.HTTPError as exc:
+                      if allow_404 and exc.code == 404:
+                          return None, None
+                      body = exc.read().decode("utf-8", errors="replace")[:300]
+                      fail(f"GitHub API HTTP {exc.code} for {url}: {body}")
+                  except urllib.error.URLError as exc:
+                      fail(f"GitHub API request failed for {url}: {exc}")
+
+              return get_json
+
+
+          def get_paginated(get_json, path: str, item_key: str | None = None) -> list[dict]:
+              items: list[dict] = []
+              next_url: str | None = path
+              pages = 0
+              while next_url:
+                  pages += 1
+                  if pages > 20:
+                      fail(f"pagination limit exceeded for {path}")
+                  data, next_url = get_json(next_url)
+                  if item_key is None:
+                      if not isinstance(data, list):
+                          fail(f"expected list response for {path}")
+                      items.extend(data)
+                  else:
+                      chunk = data.get(item_key, [])
+                      if not isinstance(chunk, list):
+                          fail(f"expected list under {item_key!r} for {path}")
+                      items.extend(chunk)
+              return items
+
+
+          def peel_ref_to_commit(get_json, repo: str, ref_obj: dict) -> str:
+              obj = ref_obj
+              for _ in range(5):
+                  kind = obj.get("type")
+                  sha = obj.get("sha", "")
+                  if not isinstance(sha, str) or not SHA_RE.fullmatch(sha):
+                      fail(f"invalid object SHA in git ref: {sha!r}")
+                  if kind == "commit":
+                      return sha
+                  if kind != "tag":
+                      fail(f"unexpected git ref object type: {kind!r}")
+                  tag_data, _ = get_json(f"/repos/{repo}/git/tags/{sha}")
+                  obj = tag_data.get("object", {})
+              fail("annotated tag peeling depth exceeded")
+
+
+          def check_workflow_runs(
+              get_json,
+              repo: str,
+              workflow_file: str,
+              target_sha: str,
+              rc_tag: str,
+              required_jobs: tuple[str, ...],
+          ) -> tuple[bool, str]:
+              q_sha = urllib.parse.quote(target_sha, safe="")
+              runs = get_paginated(
+                  get_json,
+                  f"/repos/{repo}/actions/workflows/{workflow_file}/runs?head_sha={q_sha}&event=push&per_page=100",
+                  item_key="workflow_runs",
+              )
+              candidates = [
+                  r
+                  for r in runs
+                  if r.get("event") == "push"
+                  and r.get("head_sha") == target_sha
+                  and r.get("head_branch") == rc_tag
+                  and r.get("status") == "completed"
+                  and r.get("conclusion") == "success"
+              ]
+              candidates.sort(key=lambda r: int(r.get("id", 0)), reverse=True)
+              if not candidates:
+                  return False, f"no completed/success push run of {workflow_file} for {rc_tag} at {target_sha}"
+              last_reason = ""
+              for run in candidates:
+                  run_id = run["id"]
+                  jobs = get_paginated(
+                      get_json,
+                      f"/repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100",
+                      item_key="jobs",
+                  )
+                  by_name = {
+                      j.get("name"): j
+                      for j in jobs
+                      if isinstance(j, dict) and isinstance(j.get("name"), str)
+                  }
+                  missing = [
+                      name
+                      for name in required_jobs
+                      if name not in by_name
+                      or by_name[name].get("status") != "completed"
+                      or by_name[name].get("conclusion") != "success"
+                  ]
+                  if not missing:
+                      return True, ""
+                  last_reason = f"{workflow_file} run {run_id} missing successful jobs: {', '.join(missing)}"
+              return False, last_reason
+
+
+          def check_staging_receipt(
+              get_json,
+              repo: str,
+              target_sha: str,
+              rc_tag: str,
+              allowed_creators: set[str],
+          ) -> tuple[bool, str]:
+              q_name = urllib.parse.quote(STAGING_CHECK_NAME, safe="")
+              check_runs = get_paginated(
+                  get_json,
+                  f"/repos/{repo}/commits/{target_sha}/check-runs?check_name={q_name}&per_page=100",
+                  item_key="check_runs",
+              )
+              matching_checks = [c for c in check_runs if c.get("name") == STAGING_CHECK_NAME]
+
+              statuses = get_paginated(
+                  get_json,
+                  f"/repos/{repo}/commits/{target_sha}/statuses?per_page=100",
+              )
+              matching_statuses = [s for s in statuses if s.get("context") == STAGING_STATUS_CONTEXT]
+
+              if not matching_checks and not matching_statuses:
+                  return False, f"no {STAGING_CHECK_NAME} check-run or {STAGING_STATUS_CONTEXT} status on {target_sha}"
+
+              if matching_checks:
+                  latest_check = max(
+                      matching_checks,
+                      key=lambda c: (c.get("completed_at") or "", c.get("started_at") or "", int(c.get("id", 0))),
+                  )
+                  if latest_check.get("status") != "completed" or latest_check.get("conclusion") != "success":
+                      return (
+                          False,
+                          f"latest {STAGING_CHECK_NAME} check-run is {latest_check.get('status')}/{latest_check.get('conclusion')}",
+                      )
+
+              if matching_statuses:
+                  latest_status = max(
+                      matching_statuses,
+                      key=lambda s: (s.get("created_at") or "", int(s.get("id", 0))),
+                  )
+                  if latest_status.get("state") != "success":
+                      return False, f"latest {STAGING_STATUS_CONTEXT} status state is {latest_status.get('state')!r}"
+                  creator = latest_status.get("creator") or {}
+                  login = creator.get("login", "") if isinstance(creator, dict) else ""
+                  if login not in allowed_creators:
+                      return False, f"latest {STAGING_STATUS_CONTEXT} creator {login!r} not in allowed creators"
+                  desc = latest_status.get("description") or ""
+                  desc_re = re.compile(rf"^rc={re.escape(rc_tag)} run=\S+ sha256=[0-9a-f]{{64}}$")
+                  if not isinstance(desc, str) or not desc_re.fullmatch(desc):
+                      return False, f"latest {STAGING_STATUS_CONTEXT} description does not bind to {rc_tag}"
+
+              return True, ""
+
+
+          def verify(env: dict[str, str], get_json) -> dict[str, str]:
+              event_name = env.get("GITHUB_EVENT_NAME", "")
+              ref = env.get("GITHUB_REF", "")
+              ref_name = env.get("GITHUB_REF_NAME", "")
+              github_sha = env.get("GITHUB_SHA", "")
+              repo = env.get("GITHUB_REPOSITORY", "")
+              if not ref_name and ref.startswith("refs/tags/"):
+                  ref_name = ref[len("refs/tags/"):]
+
+              if event_name != "push" or not ref.startswith("refs/tags/"):
+                  return {
+                      "is_rc": "false",
+                      "version": "",
+                      "pypi_version": "",
+                      "target_sha": github_sha,
+                      "rc_tag": "",
+                  }
+
+              match = TAG_RE.fullmatch(ref_name)
+              if not match:
+                  fail(f"tag {ref_name!r} does not match vX.Y.Z or vX.Y.Z-rc.N (N >= 1, no leading zeros)")
+              version = match.group(1)
+              is_rc = "-rc." in version
+              pypi_version = version.replace("-rc.", "rc", 1)
+
+              if not repo:
+                  fail("GITHUB_REPOSITORY is empty")
+              q_tag = urllib.parse.quote(ref_name, safe="")
+              ref_data, _ = get_json(f"/repos/{repo}/git/ref/tags/{q_tag}")
+              target_sha = peel_ref_to_commit(get_json, repo, ref_data.get("object", {}))
+              if github_sha and target_sha != github_sha:
+                  fail(f"tag {ref_name} resolves to {target_sha}, not GITHUB_SHA {github_sha}")
+
+              if is_rc:
+                  return {
+                      "is_rc": "true",
+                      "version": version,
+                      "pypi_version": pypi_version,
+                      "target_sha": target_sha,
+                      "rc_tag": "",
+                  }
+
+              raw_creators = env.get("RC_STAGING_STATUS_CREATORS", "dsfaccini")
+              allowed_creators = {c.strip() for c in raw_creators.split(",") if c.strip()}
+              if not allowed_creators:
+                  fail("RC_STAGING_STATUS_CREATORS is empty")
+
+              rc_prefix = f"{ref_name}-rc."
+              q_prefix = urllib.parse.quote(f"tags/{rc_prefix}", safe="/")
+              matching_refs = get_paginated(get_json, f"/repos/{repo}/git/matching-refs/{q_prefix}")
+              rc_re = re.compile(rf"^refs/tags/({re.escape(rc_prefix)}([1-9][0-9]*))$")
+              candidates: list[tuple[int, str]] = []
+              for entry in matching_refs:
+                  entry_ref = entry.get("ref", "")
+                  m = rc_re.fullmatch(entry_ref)
+                  if not m:
+                      continue
+                  peeled = peel_ref_to_commit(get_json, repo, entry.get("object", {}))
+                  if peeled == target_sha:
+                      candidates.append((int(m.group(2)), m.group(1)))
+              candidates.sort(key=lambda pair: pair[0], reverse=True)
+              if not candidates:
+                  fail(f"no RC tag matching {ref_name}-rc.N (N >= 1) points to {target_sha}")
+
+              reasons: list[str] = []
+              for _, rc_tag in candidates:
+                  q_rc = urllib.parse.quote(rc_tag, safe="")
+                  release, _ = get_json(f"/repos/{repo}/releases/tags/{q_rc}", allow_404=True)
+                  if (
+                      not isinstance(release, dict)
+                      or release.get("draft") is not False
+                      or release.get("prerelease") is not True
+                      or release.get("tag_name") != rc_tag
+                  ):
+                      reasons.append(f"{rc_tag}: missing non-draft prerelease GitHub Release")
+                      continue
+
+                  ok, msg = check_workflow_runs(get_json, repo, "cli-release.yml", target_sha, rc_tag, REQUIRED_CLI_JOBS)
+                  if not ok:
+                      reasons.append(f"{rc_tag}: {msg}")
+                      continue
+
+                  ok, msg = check_workflow_runs(get_json, repo, "images-release.yml", target_sha, rc_tag, REQUIRED_IMAGE_JOBS)
+                  if not ok:
+                      reasons.append(f"{rc_tag}: {msg}")
+                      continue
+
+                  ok, msg = check_staging_receipt(get_json, repo, target_sha, rc_tag, allowed_creators)
+                  if not ok:
+                      reasons.append(f"{rc_tag}: {msg}")
+                      continue
+
+                  print(f"verify-rc-gate: verified promotion {ref_name} from {rc_tag} at {target_sha}")
+                  return {
+                      "is_rc": "false",
+                      "version": version,
+                      "pypi_version": pypi_version,
+                      "target_sha": target_sha,
+                      "rc_tag": rc_tag,
+                  }
+
+              fail(f"no RC tag on {target_sha} passed all checks: {'; '.join(reasons)}")
+
+
+          def main() -> None:
+              token = os.environ.get("GH_TOKEN", "")
+              api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+              event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+              ref = os.environ.get("GITHUB_REF", "")
+              if event_name == "push" and ref.startswith("refs/tags/") and not token:
+                  fail("GH_TOKEN is missing")
+              outputs = verify(dict(os.environ), make_getter(api_url, token))
+              write_outputs(outputs)
+
+
+          if __name__ == "__main__":
+              main()
+          PY
+
+  approve-stable:
+    needs: [verify-rc-gate]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && needs.verify-rc-gate.outputs.is_rc != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    environment: release-stable
+    permissions: {}
+    steps:
+      - name: Approved stable promotion
+        env:
+          VERSION: ${{ needs.verify-rc-gate.outputs.version }}
+          RC_TAG: ${{ needs.verify-rc-gate.outputs.rc_tag }}
+          TARGET_SHA: ${{ needs.verify-rc-gate.outputs.target_sha }}
+        run: echo "Stable promotion approved for v${VERSION} (from ${RC_TAG} at ${TARGET_SHA})"
+
   build-macos-se:
+    needs: [verify-rc-gate]
     runs-on: macos-15
     timeout-minutes: 10
     steps:
@@ -66,7 +463,7 @@ jobs:
           retention-days: 1
 
   build:
-    needs: build-macos-se
+    needs: [verify-rc-gate, build-macos-se]
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -116,7 +513,7 @@ jobs:
           else
             echo "install=$(jq -c '{include: .}' <<<"$ALL")" >> "$GITHUB_OUTPUT"
           fi
-      - run: python3 -B -m unittest discover -s apps/cli/packaging -p test_scan_release.py
+      - run: python3 -B -m unittest discover -s apps/cli/packaging -p 'test_*.py'
       - uses: actions/download-artifact@v8
         with:
           name: macos-se-libs
@@ -145,7 +542,7 @@ jobs:
           retention-days: 1
 
   install:
-    needs: build
+    needs: [verify-rc-gate, build]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.build.outputs.install) }}
@@ -211,8 +608,15 @@ jobs:
           done
 
   npm:
-    needs: [build, install]
-    if: github.ref_type == 'tag'
+    needs: [verify-rc-gate, approve-stable, build, install]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' &&
+      github.ref_type == 'tag' &&
+      needs.verify-rc-gate.result == 'success' &&
+      needs.build.result == 'success' &&
+      needs.install.result == 'success' &&
+      (needs.verify-rc-gate.outputs.is_rc == 'true' || needs.approve-stable.result == 'success')
     runs-on: ubuntu-latest
     environment: npm
     permissions:
@@ -235,15 +639,25 @@ jobs:
         env:
           # npm makes provenance only from a public repo, and this one stays private.
           NPM_CONFIG_PROVENANCE: 'false'
+          IS_RC: ${{ needs.verify-rc-gate.outputs.is_rc }}
         run: |
+          tag=latest
+          [ "$IS_RC" = 'true' ] && tag=rc
           for platform in darwin-arm64 darwin-x64 linux-x64 linux-arm64; do
-            npm publish "./npm/$platform.tgz"
+            npm publish --tag "$tag" "./npm/$platform.tgz"
           done
-          npm publish ./npm/main.tgz
+          npm publish --tag "$tag" ./npm/main.tgz
 
   pypi:
-    needs: [build, install]
-    if: github.ref_type == 'tag'
+    needs: [verify-rc-gate, approve-stable, build, install]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' &&
+      github.ref_type == 'tag' &&
+      needs.verify-rc-gate.result == 'success' &&
+      needs.build.result == 'success' &&
+      needs.install.result == 'success' &&
+      (needs.verify-rc-gate.outputs.is_rc == 'true' || needs.approve-stable.result == 'success')
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -263,13 +677,22 @@ jobs:
   # repacked and scanned in build as <command>-<version>-<platform>.tar.gz,
   # SHA256SUMS, and the tag's CHANGELOG.md section as notes. A rerun replaces the assets.
   github-release:
-    needs: [build, npm, pypi]
-    if: github.ref_type == 'tag'
+    needs: [verify-rc-gate, approve-stable, build, npm, pypi]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' &&
+      github.ref_type == 'tag' &&
+      needs.verify-rc-gate.result == 'success' &&
+      needs.build.result == 'success' &&
+      needs.npm.result == 'success' &&
+      needs.pypi.result == 'success' &&
+      (needs.verify-rc-gate.outputs.is_rc == 'true' || needs.approve-stable.result == 'success')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       VERSION: ${{ needs.build.outputs.version }}
+      IS_RC: ${{ needs.verify-rc-gate.outputs.is_rc }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
@@ -287,23 +710,37 @@ jobs:
         run: sha256sum --check --strict SHA256SUMS
       - name: Notes from the tag's CHANGELOG.md section
         run: |
-          awk -v head="## v$VERSION " 'index($0, head) == 1 { on = 1; next } on && /^## / { exit } on' CHANGELOG.md > notes.md
-          [ -s notes.md ] || echo "See CHANGELOG.md." > notes.md
+          extract() {
+            awk -v head="## v$1 " 'index($0, head) == 1 { on = 1; next } on && /^## / { exit } on' CHANGELOG.md
+          }
+          extract "$VERSION" > notes.md
+          if ! grep -q '[^[:space:]]' notes.md && [ "$IS_RC" = 'true' ]; then
+            base="${VERSION%%-rc.*}"
+            extract "$base" > notes.md
+          fi
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "CHANGELOG.md is missing a non-empty ## v$VERSION section" >&2
+            exit 1
+          fi
       - name: Create the release, or replace its assets on a rerun
         run: |
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" release/github/* --clobber
           else
-            gh release create "$GITHUB_REF_NAME" release/github/* --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
+            flags=(--latest)
+            if [ "$IS_RC" = 'true' ]; then
+              flags=(--prerelease --latest=false)
+            fi
+            gh release create "$GITHUB_REF_NAME" release/github/* --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md "${flags[@]}"
           fi
 
   # The published version, from the registries, on each platform: after a tag's
   # publish, or on a dispatch with registry_version.
   registry:
-    needs: [build, npm, pypi]
+    needs: [verify-rc-gate, build, npm, pypi]
     if: >-
-      !cancelled() && needs.build.result == 'success' &&
-      ((github.ref_type == 'tag' && needs.npm.result == 'success' && needs.pypi.result == 'success') ||
+      !cancelled() && needs.verify-rc-gate.result == 'success' && needs.build.result == 'success' &&
+      ((github.event_name == 'push' && github.ref_type == 'tag' && needs.npm.result == 'success' && needs.pypi.result == 'success') ||
       (github.event_name == 'workflow_dispatch' && inputs.registry_version != ''))
     strategy:
       fail-fast: false
@@ -398,11 +835,12 @@ jobs:
             *) echo "No PyPI wheel tag for $PLATFORM" >&2; exit 1 ;;
           esac
           distribution="$(printf '%s' "$PYPI" | tr '[:upper:]' '[:lower:]' | sed -E 's/[-_.]+/_/g')"
-          wheel="$distribution-$VERSION-py3-none-$tag.whl"
+          pypi_version="${VERSION/-rc./rc}"
+          wheel="$distribution-$pypi_version-py3-none-$tag.whl"
           log="$RUNNER_TEMP/pypi-install.log"
           for attempt in $(seq 16); do
             if out="$(uvx --isolated --no-cache --no-build --no-config --default-index https://pypi.org/simple \
-              --color never --verbose --from "$PYPI==$VERSION" "$COMMAND" --version 2>"$log")"; then
+              --color never --verbose --from "$PYPI==$pypi_version" "$COMMAND" --version 2>"$log")"; then
               break
             fi
             cat "$log"
@@ -410,13 +848,13 @@ jobs:
             sleep 30
           done
           downloaded="$(sed -n 's/^DEBUG Sending fresh GET request for: \(.*\.whl\)$/\1/p' "$log" | sort -u)"
-          if ! grep -Fxq "DEBUG Selecting: $PYPI==$VERSION [compatible] ($wheel)" "$log" \
+          if ! grep -Fxq "DEBUG Selecting: $PYPI==$pypi_version [compatible] ($wheel)" "$log" \
             || [[ "$downloaded" == *$'\n'* || "$downloaded" != https://files.pythonhosted.org/packages/*/"$wheel" ]]; then
             cat "$log" >&2
             echo "Expected uvx to select and download $wheel from PyPI on $PLATFORM" >&2
             exit 1
           fi
-          echo "PyPI $PYPI==$VERSION on $PLATFORM: $out ($downloaded)"
+          echo "PyPI $PYPI==$pypi_version on $PLATFORM: $out ($downloaded)"
           [[ "$out" == "$COMMAND v$VERSION" ]]
       # A dispatch's registry_version was built from another commit, whose skill may differ.
       - name: scro setup skill from npm and PyPI writes the skill of the tag
@@ -435,9 +873,10 @@ jobs:
               [[ "$sum" == "$SKILL_SHA256" ]]
             done
           )
+          pypi_version="${VERSION/-rc./rc}"
           check "$NPM_CONFIG_PREFIX/bin/$COMMAND"
           check uvx --isolated --no-cache --no-build --no-config --default-index https://pypi.org/simple \
-            --from "$PYPI==$VERSION" "$COMMAND"
+            --from "$PYPI==$pypi_version" "$COMMAND"
       - uses: actions/checkout@v7
         if: github.ref_type == 'tag' && matrix.platform == 'linux-x64'
         with:
