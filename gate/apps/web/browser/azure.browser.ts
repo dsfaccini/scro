@@ -13,7 +13,7 @@ import axe from "axe-core"
 import { Schema } from "effect"
 import { type Browser, chromium, type Page } from "playwright-core"
 import { afterAll, assert, beforeAll, describe, it } from "vitest"
-import { deploy, type Sent, template } from "../../../packages/core/src/azure/requests.fixture"
+import { armCall, deploy, group, type Sent, template } from "../../../packages/core/src/azure/requests.fixture"
 import { checkNoHorizontalOverflow, checkNoNestedInteractive } from "../../../../scripts/browser-a11y-checks.mjs"
 import { freePort, holdAuthorize, signIn, startServer, stopServer } from "./app"
 
@@ -101,6 +101,43 @@ describe("the Azure gate on a phone", () => {
       const text = (await page.locator("main").textContent()) ?? ""
       for (const shown of ["Deploy template", "Open to any address", "upload-batch", "network.expose", "code.run"]) assert.include(text, shown)
       await check(page, "approval")
+    } finally {
+      held.abort()
+    }
+  })
+})
+
+describe("the Azure gate's network rule on a phone", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "scro-azure-rule-"))
+  let server: ChildProcess | undefined
+  let browser: Browser | undefined
+
+  afterAll(async () => {
+    await browser?.close()
+    if (server !== undefined) await stopServer(server)
+    rmSync(scratch, { recursive: true, force: true })
+  })
+
+  it("shows the rule's terms", async () => {
+    const port = await freePort()
+    const origin = `http://localhost:${port}`
+    const started = await startServer(port, join(scratch, "scro.db"))
+    server = started.server
+    browser = await chromium.launch()
+    const page = await (await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })).newPage()
+    await signIn(page, origin, started.vault, "/approvals")
+    const properties = { access: "Allow", direction: "Inbound", protocol: "Tcp", sourceAddressPrefix: "*", destinationPortRange: "22" }
+    const rule = armCall("PUT", `${group}/providers/Microsoft.Network/networkSecurityGroups/web/securityRules/ssh`, { properties })
+    const held = new AbortController()
+    try {
+      holdAuthorize(origin, authorizeCall("req_azureRule0000000000001", rule), held.signal)
+      await page.goto(`${origin}/approvals`)
+      const link = page.locator("a[href^='/approvals/apr_']", { hasText: /network\.expose/ }).first()
+      await link.waitFor()
+      await link.click()
+      await page.getByRole("button", { name: "Approve" }).waitFor()
+      assert.include((await page.locator("main").textContent()) ?? "", "destinationportrange: 22")
+      await check(page, "network-rule")
     } finally {
       held.abort()
     }

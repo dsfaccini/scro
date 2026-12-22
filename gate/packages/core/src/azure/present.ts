@@ -25,7 +25,7 @@ import {
   type ViewItem,
   type ViewSection,
 } from "../render-model"
-import { unshownContext, unshownItem } from "../unshown"
+import { truncatedContext, truncatedItem, unshownContext, unshownItem } from "../unshown"
 import { azureActions } from "./actions"
 import { type AzureAction, type AzureTargetKind } from "./classify"
 import {
@@ -72,13 +72,22 @@ export const azureTargetLabels: Readonly<Record<AzureTargetKind, string>> = {
 /** The place first, narrowest first, then who gets which role. */
 const shownTargets: ReadonlyArray<AzureTargetKind> = ["vault", "resourceGroup", "subscription", "role", "principal"]
 
-const actionItems = (i: number, action: AzureIntentAction, prefix: string): ReadonlyArray<ViewItem> => [
+/** The looked-up name of the role `action` assigns, right under its id. */
+const roleName = (facts: AzureIntent["facts"], action: AzureIntentAction, prefix: string): ReadonlyArray<ViewItem> => {
+  const i = facts.findIndex((f) => f.key === `azure:role:${action.targets.role ?? ""}`)
+  const fact = facts[i]
+  return fact === undefined ? [] : [{ ref: `/facts/${i}/value`, label: label(`${prefix}${fact.label}`), style: "plain" }]
+}
+
+const actionItems = (i: number, action: AzureIntentAction, prefix: string, facts: AzureIntent["facts"]): ReadonlyArray<ViewItem> => [
   { ref: `/actions/${i}/action`, label: label(`${prefix}Action`), style: "code" },
   ...(action.resource === ""
     ? []
     : [{ ref: `/actions/${i}/resource`, label: label(`${prefix}${action.resourceSet === true ? "Every name under" : "Resource"}`), style: "agent" } satisfies ViewItem]),
   ...shownTargets.flatMap((kind): ReadonlyArray<ViewItem> =>
-    action.targets[kind] === undefined ? [] : [{ ref: `/actions/${i}/targets/${pointerToken(kind)}`, label: label(`${prefix}${azureTargetLabels[kind]}`), style: "agent" }],
+    action.targets[kind] === undefined
+      ? []
+      : [{ ref: `/actions/${i}/targets/${pointerToken(kind)}`, label: label(`${prefix}${azureTargetLabels[kind]}`), style: "agent" }, ...(kind === "role" ? roleName(facts, action, prefix) : [])],
   ),
   { ref: `/actions/${i}/rbacOperation`, label: label(`${prefix}Azure operation`), style: "code" },
   ...(action.operation === undefined ? [] : [{ ref: `/actions/${i}/operation`, label: label(`${prefix}Operation a rule names`), style: "code" } satisfies ViewItem]),
@@ -90,7 +99,9 @@ const isFinding = (key: string) => key.startsWith("finding:") || key.startsWith(
 /** What Azure answered a lookup, or what scro says of one: never the agent's text. */
 const isLookup = (key: string) =>
   key.startsWith("azure:subscription:") || key.startsWith("azure:role:") || key === "azure:principal-note" || key.startsWith("azure:group-")
-const isCarried = (key: string) => key.startsWith("azure:") && !isLookup(key)
+/** What the decision rests on, in a section the page does not fold. */
+const isRun = (key: string) => ["azure:script:", "azure:template-resources", "azure:network", "azure:vault-access"].some((start) => key.startsWith(start))
+const isCarried = (key: string) => key.startsWith("azure:") && !isLookup(key) && !isRun(key)
 
 const factItems = (intent: AzureIntent, keep: (key: string) => boolean): ReadonlyArray<ViewItem> =>
   intent.facts.flatMap((f, i): ReadonlyArray<ViewItem> =>
@@ -135,6 +146,8 @@ export const azureOperationWords = (rbacOperation: string): string => {
 
 /** The hero action's title: a few actions say more than their operation does. */
 const titleOf = (action: AzureIntentAction): string => {
+  const [keyUse] = /\/(sign|verify|encrypt|decrypt|wrap|unwrap)\/action$/i.exec(action.rbacOperation)?.slice(1) ?? []
+  if (action.action === "key.use" && keyUse !== undefined) return `${operationWords(keyUse)} with key`
   switch (action.action) {
     case "template.deploy":
       return "Deploy template"
@@ -153,17 +166,19 @@ const approval = (intent: AzureIntent): ReadonlyArray<ViewSection> => {
     intent.actions.findIndex((a) => a.mode === "ask"),
   )
   const heroAction = intent.actions[hero]
-  const others = intent.actions.flatMap((action, i) => (i === hero ? [] : actionItems(i, action, `${action.action}: `)))
+  const others = intent.actions.flatMap((action, i) => (i === hero ? [] : actionItems(i, action, `${action.action}: `, intent.facts)))
   return withinBounds([
     {
       title: heroAction === undefined ? "Azure request" : titleOf(heroAction),
       items: [
         ...unshownItem(intent.facts),
-        ...(heroAction === undefined ? [] : actionItems(hero, heroAction, "")),
-        ...factItems(intent, isLookup),
+        ...truncatedItem(intent.facts),
+        ...(heroAction === undefined ? [] : actionItems(hero, heroAction, "", intent.facts)),
+        ...factItems(intent, (key) => isLookup(key) && !key.startsWith("azure:role:")),
         { ref: "/credential/id", label: "Azure credential", style: "code" },
       ],
     },
+    { title: "What the request sets and runs", items: factItems(intent, isRun) },
     { title: "What scro found in the request", items: factItems(intent, isFinding) },
     { title: "What the request carries", items: factItems(intent, isCarried) },
     { title: "Other actions in this request", items: others },
@@ -267,6 +282,7 @@ export const azureApprovalContext = (policy: AzurePolicy, intent: AzureIntent, o
   const reason = offer === null ? azureNoGrantReason(policy, intent) : undefined
   return [
     ...unshownContext(intent.facts),
+    ...truncatedContext(intent.facts),
     ...intent.facts.flatMap((f) => (f.key.startsWith("finding:") ? [contextLine(f.label, f.value, "danger")] : [])),
     ...(reason === undefined ? [] : [contextLine("No grant", reason, "info")]),
   ].slice(0, renderBounds.context)

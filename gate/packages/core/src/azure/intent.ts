@@ -15,12 +15,12 @@
 import { Effect, Result, Schema } from "effect"
 import { type AuthorizeRequest, authorizeRequestBody } from "../authorize-request"
 import type { GatheredIntent, RetryRequest } from "../gate-module"
-import { isJsonObject, parseStrictJson } from "../github/classify/json"
+import { isJsonObject, type JsonObject, parseStrictJson } from "../github/classify/json"
 import { canonicalJson } from "../intent"
 import { actionLabel, AgentText, IntentFact, IntentRequestV3, intentVersion, parseIntentWith, revealInvisible } from "../intent-schema"
 import { Mode } from "../mode"
 import { boundText, loopholeText } from "../render-model"
-import { type Unshown, unshownFact, unshownLimit, unshownOfBody } from "../unshown"
+import { truncatedFact, truncatedKey, type Unshown, unshownFact, unshownLimit, unshownOfBody } from "../unshown"
 import { azureActions } from "./actions"
 import { type AzureAction, type AzureFinding, azureTargetKinds } from "./classify"
 import { type AzureClassified, type AzureResolver, classifyAzure, lookUpGroup, lookUpSubscriptionName } from "./lookup"
@@ -111,25 +111,33 @@ const unshownOfAzure = (call: AuthorizeRequest, shown: ReadonlyArray<string>): U
   if (properties === undefined || !isJsonObject(properties)) return top
   const rest = top.filter((name) => name.toLowerCase() !== "properties")
   const lowShown = shown.map((name) => name.toLowerCase())
-  const inner = Object.keys(properties)
-    .map((name) => `properties.${name}`)
-    .filter((name) => !lowShown.includes(name.toLowerCase()))
-    .sort()
+  const unseen = (object: JsonObject, prefix: string): ReadonlyArray<string> =>
+    Object.entries(object).flatMap(([name, value]) => {
+      const path = `${prefix}.${name}`
+      const low = path.toLowerCase()
+      if (lowShown.includes(low)) return []
+      return isJsonObject(value) && lowShown.some((s) => s.startsWith(`${low}.`)) ? unseen(value, path) : [path]
+    })
+  const inner = [...unseen(properties, "properties")].sort()
   return rest.length + inner.length <= unshownLimit ? [...rest, ...inner] : top
 }
 
 const roleFacts = (classified: AzureClassified): ReadonlyArray<IntentFact> => [
   ...[...classified.roles].map(([id, role]): IntentFact => ({ key: `azure:role:${id}`, label: role.custom ? "Role name, a custom role" : "Role name", value: role.name, code: false })),
   ...(classified.actions.some((a) => a.targets.principal !== undefined)
-    ? [{ key: "azure:principal-note", label: "Principal", value: "scro knows it by its object id only. Check the id before you approve.", code: false } satisfies IntentFact]
+    ? [{ key: "azure:principal-note", label: "About the principal", value: "scro knows it by its object id only. Check the id before you approve.", code: false } satisfies IntentFact]
     : []),
 ]
 
 /** The facts an Azure approval signs that need no lookup of their own. */
 export const azureFacts = (call: AuthorizeRequest, classified: AzureClassified): ReadonlyArray<IntentFact> => [
   ...unshownFact(unshownOfAzure(call, classified.shown)),
+  ...truncatedFact(
+    classified.details.filter((d) => d.value.length > maxDetailText).map((d) => d.key.replace(/^azure:/, "").replaceAll(":", ".")),
+    maxDetailText,
+  ),
   ...roleFacts(classified),
-  ...classified.details.map(({ key, label, value, code }) => ({ key, label: value.length > maxDetailText ? `${label}, cut at ${maxDetailText} characters` : label, value: boundText(value, maxDetailText), code })),
+  ...classified.details.map(({ key, label, value, code }) => ({ key, label, value: boundText(value, maxDetailText), code })),
   ...classified.findings.map((finding, i): IntentFact => {
     const { label, text } = azureFindingText(finding)
     return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
@@ -164,7 +172,9 @@ export const gatherAzureIntent = (call: AuthorizeRequest, _decision: AzureDecisi
       const group = yield* Effect.result(lookUpGroup(credentialId, scope))
       if (Result.isFailure(group)) {
         return refused(
-          `scro: denied a delete of everything in ${place}: scro could not list what it holds, so the person cannot judge it: ${group.failure.detail}\nDelete its resources one by one, or send the request again later.`,
+          classified.actions.some((a) => a.action === "template.deploy")
+            ? `scro: denied a Complete mode deployment to ${place}: it deletes what the template leaves out, and scro could not list what the group holds: ${group.failure.detail}\nDeploy in Incremental mode, or send the request again later.`
+            : `scro: denied a delete of everything in ${place}: scro could not list what it holds, so the person cannot judge it: ${group.failure.detail}\nDelete its resources one by one, or send the request again later.`,
         )
       }
       const { resources, more } = group.success
@@ -174,11 +184,17 @@ export const gatherAzureIntent = (call: AuthorizeRequest, _decision: AzureDecisi
         value: `${resources.length}${more ? " or more" : ""}`,
         code: false,
       })
+      if (resources.join("\n").length > maxDetailText) contents.push(...truncatedFact([`group-contents.${place}`], maxDetailText))
       if (resources.length > 0) {
         contents.push({ key: `azure:group-contents:${place}`, label: more ? `The first in ${place}` : `In ${place} now`, value: boundText(resources.join("\n"), maxDetailText), code: true })
       }
     }
-    return { facts: [...names, ...contents, ...azureFacts(call, classified)], agentText: [], unreviewable: [] }
+    // One row names every field that is cut, the group's list among them.
+    const facts = [...names, ...contents, ...azureFacts(call, classified)]
+    const cut = facts.filter((f) => f.key === truncatedKey)
+    const [first] = cut
+    const merged = first === undefined ? facts : [...facts.filter((f) => f.key !== truncatedKey), { ...first, value: cut.map((f) => f.value).join(", ") }]
+    return { facts: merged, agentText: [], unreviewable: [] }
   })
 
 export const buildAzureIntent = (input: {

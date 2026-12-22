@@ -9,7 +9,7 @@
 import { Result } from "effect"
 import { type AuthorizeRequest, authorizeRequestBody } from "../authorize-request"
 import type { Unclassified } from "../gate-module"
-import { type JsonValue, parseStrictJson } from "../github/classify/json"
+import { isJsonObject, type JsonValue, parseStrictJson } from "../github/classify/json"
 import type { AzureActionName } from "./actions"
 import {
   admitsAnyAddress,
@@ -28,7 +28,7 @@ import {
 import { type ArmPath, type AzureRequestLine, type AzureScope, readArmPath, readAzureRequestLine, unclassified } from "./read"
 import { administratorRoles, roleGuid } from "./roles"
 import { type DeploymentMode, readTemplate, type TemplateRead, type TemplateResource } from "./template"
-import { at, isUnknown, lower, member, text, present } from "./values"
+import { at, eachMember, isUnknown, lower, member, present, text } from "./values"
 import { vaultOperation } from "./vault"
 
 export const azureTargetKinds = ["subscription", "resourceGroup", "vault", "role", "principal"] as const
@@ -113,7 +113,7 @@ const refusalOf = (action: AzureActionName, operation: string): string | undefin
         ? "scro cannot see what a shell does\nRun one command with az vm run-command invoke instead."
         : "scro cannot see what a shell does\nRead the output with az container logs instead."
     case "access.grant_broad":
-      return `it changes who can give access\n${portal}`
+      return `it changes who can give access, or lets an outside identity sign in as a managed identity\n${portal}`
     default:
       return undefined
   }
@@ -224,6 +224,7 @@ const scripts: ReadonlyArray<readonly [ReadonlyArray<string>, string]> = [
   [["properties", "publisher"], "Extension publisher"],
   [["properties", "type"], "Extension type"],
   [["commandId"], "Command id"],
+  [["properties", "settings", "fileUris"], "Script files"],
 ]
 
 const runsCode = (out: Collector, body: JsonValue | undefined, suffix: string): void => {
@@ -232,8 +233,49 @@ const runsCode = (out: Collector, body: JsonValue | undefined, suffix: string): 
     const code = Array.isArray(value) ? value.map((line) => (typeof line === "string" ? line : "")).join("\n") : value
     if (typeof code !== "string" || code === "") continue
     out.detail(`script:${path.join(".")}${suffix}`, label, code, true)
-    out.shown.add(path.length === 1 ? (path[0] ?? "") : `properties.${path[1] ?? ""}`)
+    out.shown.add(path.join("."))
   }
+}
+
+const networkMembers: ReadonlySet<string> = new Set(
+  ["access", "direction", "protocol", "priority", "sourceaddressprefix", "sourceaddressprefixes", "sourceportrange", "destinationaddressprefix", "destinationportrange", "destinationportranges", "startipaddress", "endipaddress", "publicnetworkaccess", "allowblobpublicaccess", "defaultaction"],
+)
+
+/** A network rule's terms, which decide who gets in. */
+const networkRule = (out: Collector, body: JsonValue | undefined, suffix: string): void => {
+  const lines: Array<string> = []
+  eachMember(body, (name, value) => {
+    if (!networkMembers.has(name)) return
+    const shown = Array.isArray(value) ? value.filter((v) => typeof v === "string").join(", ") : value
+    if (typeof shown !== "string" && typeof shown !== "number" && typeof shown !== "boolean") return
+    lines.push(`${name}: ${typeof shown === "string" && isUnknown(shown) ? "(scro cannot tell)" : String(shown)}`)
+  })
+  if (lines.length === 0) return
+  // `eachMember` walks last member first.
+  out.detail(`network${suffix}`, "Network rule", lines.reverse().join("\n"), true)
+  const properties = member(body, "properties")
+  if (properties === undefined || !isJsonObject(properties)) return
+  for (const [name, value] of Object.entries(properties)) if (networkMembers.has(name.toLowerCase()) && typeof value !== "object") out.shown.add(`properties.${name}`)
+}
+
+/** Who a vault's access policies let do what. */
+const vaultAccess = (out: Collector, body: JsonValue | undefined, suffix: string): void => {
+  const policies = at(body, "properties", "accessPolicies")
+  if (!Array.isArray(policies) || policies.length === 0) return
+  const lines = policies.map((policy) => {
+    const permissions = member(policy, "permissions")
+    const granted =
+      permissions !== undefined && isJsonObject(permissions)
+        ? Object.entries(permissions)
+            .map(([kind, list]) => `${kind}: ${Array.isArray(list) ? list.filter((v) => typeof v === "string").join(", ") : "(scro cannot tell)"}`)
+            .join("; ")
+        : "(scro cannot tell)"
+    const who = text(member(policy, "objectId")) ?? "(scro cannot tell who)"
+    const application = text(member(policy, "applicationId"))
+    return `${who}${application === undefined ? "" : ` through application ${application}`}: ${granted}`
+  })
+  out.detail(`vault-access${suffix}`, "Vault access", lines.join("\n"), true)
+  out.shown.add("properties.accessPolicies")
 }
 
 const writes = (out: Collector, write: Write, verb = "write"): void => {
@@ -255,6 +297,8 @@ const writes = (out: Collector, write: Write, verb = "write"): void => {
   }
   if (actions.includes("network.expose") && admitsAnyAddress(write.body)) out.find({ kind: "any-address" })
   if (actions.includes("code.run")) runsCode(out, write.body, write.suffix)
+  if (actions.includes("network.expose")) networkRule(out, write.body, write.suffix)
+  if (actions.includes("vault.access_write")) vaultAccess(out, write.body, write.suffix)
   if (setsFirstBoot(write.body)) out.find({ kind: "first-boot" })
   if (setsConfidentialPolicy(write.body)) out.find({ kind: "confidential-policy" })
 }
