@@ -63,8 +63,25 @@ export interface CustomOffer {
   readonly env: ReadonlyArray<string>
 }
 
+/** Tier-1 direct LLM presets eligible for `--gate llm`. */
+export const llmTier1Presets = ["openai", "anthropic", "gemini", "openrouter"] as const
+const llmTier1PresetSet: ReadonlySet<string> = new Set(llmTier1Presets)
+
+/** Validates `--gate` before any network call; returns an error message or `undefined`. */
+export const validateOfferGate = (preset: string, gate: string | undefined): string | undefined => {
+  if (gate === undefined) return undefined
+  if (gate !== "llm") {
+    return `--gate accepts "llm" only (got ${JSON.stringify(gate)})`
+  }
+  if (!llmTier1PresetSet.has(preset)) {
+    return `--gate llm is supported only for Tier-1 LLM presets: ${llmTier1Presets.join(", ")} (got ${JSON.stringify(preset)})`
+  }
+  return undefined
+}
+
 export interface AddKeyInput {
   readonly preset: string
+  readonly gate?: string
   readonly for: ReadonlyArray<string>
   readonly label: string
   readonly folder: string
@@ -331,6 +348,7 @@ const sendAndWait = (
           allow: input.allow,
           drop_deny: input.dropDeny,
           ...customMembers(input.custom),
+          ...(input.gate === undefined ? {} : { gate: input.gate }),
           ...(input.env.length === 0 ? {} : { env: input.env }),
           ...(googleRoot === undefined ? {} : { google_root: googleRoot }),
           enc: base64Url(sealed.enc),
@@ -367,7 +385,7 @@ const checkOffer = (input: AddKeyInput, custom: CustomOffer | undefined) =>
   Effect.gen(function* () {
     const client = yield* ScroClient
     const keys = yield* KeyInput
-    const loud = custom !== undefined || input.env.length > 0
+    const loud = custom !== undefined || input.env.length > 0 || input.gate !== undefined
     if (loud) {
       yield* say(custom === undefined ? "Checking the names with scro. Wait for the key prompt." : "Checking the hosts and rules with scro. Wait for the key prompt.")
     }
@@ -375,8 +393,8 @@ const checkOffer = (input: AddKeyInput, custom: CustomOffer | undefined) =>
       const forField = withFor && input.for.length > 0 ? { for: input.for } : {}
       const body =
         custom === undefined
-          ? { preset: input.preset, allow: [], ...(input.env.length === 0 ? {} : { env: input.env }), ...forField }
-          : { allow: input.allow, ...customMembers(custom), ...forField }
+          ? { preset: input.preset, allow: [], ...(input.gate === undefined ? {} : { gate: input.gate }), ...(input.env.length === 0 ? {} : { env: input.env }), ...forField }
+          : { allow: input.allow, ...customMembers(custom), ...(input.gate === undefined ? {} : { gate: input.gate }), ...forField }
       const check = whileLocked(input.preset)(client.call("POST", keyPaths.offerCheck, Schema.Struct({}), { noNonce: true, body }))
       // With --stdin, what the person types is the key's line: it must stay.
       return Effect.result(input.stdin ? Effect.map(check, (value) => ({ value, typed: false })) : keys.muted(check))
@@ -402,6 +420,10 @@ const checkOffer = (input: AddKeyInput, custom: CustomOffer | undefined) =>
     }
     if (isOlderProxyRoute(answer.failure) || isOlderProxyStrictBody(answer.failure)) {
       if (!loud) return 0
+      if (input.gate !== undefined) {
+        yield* Console.error("scro key add: this proxy process takes no --gate on credential offers yet. Ask the person to upgrade scro before opting in to --gate llm.")
+        return 1
+      }
       if (custom === undefined) {
         yield* Console.error("scro key add: this proxy process takes no --env on a preset's key yet. Ask the person to upgrade scro, or send the key without --env and change its names with Edit placeholders under Credentials.")
         return 1
@@ -960,10 +982,15 @@ export const addKeyWithEnvFile = (
 /** `scro key add` (and hidden alias `scro add-key`) with the env file loaded: its exit code, after it printed why. */
 export const addKey = (input: AddKeyInput) =>
   Effect.gen(function* () {
+    const gateProblem = validateOfferGate(input.preset, input.gate)
+    if (gateProblem !== undefined) {
+      yield* Console.error(`scro key add: ${gateProblem}. Nothing was read or sent.`)
+      return 1
+    }
     const resolvedFor = yield* checkAgents(input)
     if (typeof resolvedFor === "number") return resolvedFor
     const effective = { ...input, for: resolvedFor.agents }
-    if (effective.custom !== undefined || effective.env.length > 0 || effective.for.length > 0) {
+    if (effective.custom !== undefined || effective.env.length > 0 || effective.for.length > 0 || effective.gate !== undefined) {
       const checked = yield* checkOffer(effective, effective.custom)
       if (checked !== 0) return checked
     }

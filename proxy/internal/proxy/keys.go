@@ -14,6 +14,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/intake"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
+	"github.com/dsfaccini/scro/proxy/internal/llm"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
@@ -130,6 +131,9 @@ type offerBody struct {
 	// root, which the vault page shows and credential.add checks the key
 	// against; absent from any other offer.
 	GoogleRoot *keybox.GoogleRoot `json:"google_root,omitempty"`
+	// Gate is an opt-in gate requested by the offer ("llm" for Tier-1 direct
+	// LLM presets); absent keeps the preset's gate.
+	Gate       string             `json:"gate,omitempty"`
 	Enc        webauthn.Base64URL `json:"enc"`
 	Ciphertext webauthn.Base64URL `json:"ciphertext"`
 }
@@ -164,6 +168,7 @@ type customFields struct {
 // before it reads the key.
 type offerCheckBody struct {
 	Preset string           `json:"preset,omitempty"`
+	Gate   string           `json:"gate,omitempty"`
 	Allow  []allowlist.Rule `json:"allow"`
 	For    []string         `json:"for,omitempty"`
 	customFields
@@ -243,6 +248,22 @@ func noPreset() intakeRefusal {
 		names = append(names, p.Name)
 	}
 	return intakeRefusal{http.StatusBadRequest, "bad_request", "no such preset. Presets: " + strings.Join(names, ", ")}
+}
+
+func checkOfferGate(gate string, preset presets.Preset, extraAllow []allowlist.Rule) string {
+	if gate == "" {
+		return ""
+	}
+	if gate != llm.Gate {
+		return "gate accepts llm only, not " + gate
+	}
+	if preset.Name == "" || preset.Name == presets.Custom || preset.Name == mcp.Gate {
+		return "gate llm is supported only for Tier-1 LLM presets: openai, anthropic, gemini, openrouter"
+	}
+	if err := llm.CheckAllow(slices.Concat(preset.Allow, extraAllow)); err != nil {
+		return "gate llm is supported only for Tier-1 LLM presets: openai, anthropic, gemini, openrouter (" + err.Error() + ")"
+	}
+	return ""
 }
 
 // checkOffer checks an offer's proposals against its preset: agent ids,
@@ -503,6 +524,9 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 		switch {
 		case in.Preset == presets.Custom || in.Preset == mcp.Gate:
 			agents, problem = checkCustomOffer(in)
+			if in.Gate != "" {
+				problem = checkOfferGate(in.Gate, presets.Preset{Name: in.Preset}, in.Allow)
+			}
 			if in.GoogleRoot != nil {
 				problem = "only an offer of the preset gcp names a google_root"
 			}
@@ -517,6 +541,9 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 				return refuse(noPreset(), "")
 			}
 			agents, regions, problem = checkOffer(in, preset)
+			if problem == "" {
+				problem = checkOfferGate(in.Gate, preset.ForRegions(regions), in.Allow)
+			}
 			if names := checkPresetNames(in.customFields); names != "" {
 				problem = names
 			}
@@ -535,7 +562,7 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 		}
 		o, err := p.cfg.Keys.Send(keybox.Offer{
 			ID: in.OfferID, Preset: in.Preset, Label: in.Label, Folder: in.Folder, For: agents, Regions: regions,
-			Allow: in.Allow, Ask: in.Ask, DropDeny: in.DropDeny, Hosts: in.Hosts, Deny: in.Deny, Inject: in.Inject, Env: in.Env, GoogleRoot: in.GoogleRoot,
+			Allow: in.Allow, Ask: in.Ask, DropDeny: in.DropDeny, Hosts: in.Hosts, Deny: in.Deny, Inject: in.Inject, Env: in.Env, GoogleRoot: in.GoogleRoot, Gate: in.Gate,
 			Enc: in.Enc, Ciphertext: in.Ciphertext, SealedSHA256: vault.SealedSHA256(in.Enc, in.Ciphertext), Sender: sender,
 		}, vault.OfferCode)
 		if err != nil {
@@ -583,8 +610,12 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 		}
 		forAgents = sortedUnique(forAgents)
 		if in.Preset != "" && in.Preset != presets.Custom && in.Preset != mcp.Gate {
-			if _, ok := presets.Named(in.Preset); !ok {
+			preset, ok := presets.Named(in.Preset)
+			if !ok {
 				return refuse(noPreset(), "")
+			}
+			if problem := checkOfferGate(in.Gate, preset, in.Allow); problem != "" {
+				return refuse(keysBadBody, problem)
 			}
 			if problem := checkPresetNames(in.customFields); problem != "" {
 				return refuse(keysBadNames, problem)
@@ -599,6 +630,9 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 		preset := in.Preset
 		if preset == "" {
 			preset = presets.Custom
+		}
+		if problem := checkOfferGate(in.Gate, presets.Preset{Name: preset}, in.Allow); problem != "" {
+			return refuse(keysBadBody, problem)
 		}
 		if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offerWithPreset(preset, in.Allow)); err != nil {
 			return refuse(keysBadCustom, err.Error())

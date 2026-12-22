@@ -456,6 +456,31 @@
         <p class="hint" id="cred-gate-hint">Set by the preset and signed with the credential.</p>
         <p class="note" id="cred-gate-unconfigured" hidden></p>
       </div>
+      <div class="optin-box" id="cred-llm-optin" hidden>
+        <div class="choice-about optin-head">
+          <label class="check optin-row" for="cred-llm-toggle">
+            <input type="checkbox" id="cred-llm-toggle" name="llm_gate">
+            <span>Gate with <span class="mono" translate="no">llm</span> policy &amp; approvals</span>
+          </label>
+          <details class="about" id="cred-llm-about">
+            <summary aria-label="About the llm gate"><svg class="about-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></summary>
+            <div class="about-body">
+              <p>Off by default (zero gate latency). Proxy URL deny rules, 600 s Realtime cap, and SIP refusal still apply.</p>
+            </div>
+          </details>
+        </div>
+        <div class="optin-disclosure" id="cred-llm-disclosure" hidden>
+          <p><strong>What changes when gated:</strong></p>
+          <ul>
+            <li>Plain inference on known models is <strong>allowed by default</strong>; approvals pause on high-risk tools (remote MCP, code execution, computer use), file writes, batch/fine-tune jobs, ephemeral token mints, unknown/fallback models, and unlisted routes.</li>
+            <li>Payload visibility defaults to <strong>Redacted</strong> (counts and metadata only — zero prompt text stored). Configure visibility or add per-model rules in Gate Policy.</li>
+          </ul>
+          <p class="banner warn optin-ws-warn" id="cred-llm-ws-warn" role="status" hidden></p>
+        </div>
+        <p class="banner warn optin-ws-warn" id="cred-llm-downgrade-warn" role="alert" hidden>
+          <strong>Removing the <span class="mono" translate="no">llm</span> gate:</strong> Storing this replacement sets the gate to none. Requests will bypass model policy, high-risk tool approvals, and payload visibility checks.
+        </p>
+      </div>
       <p class="note" id="gate-refused" hidden></p>
       <details class="help" id="gate-help">
         <summary>What is a gate?</summary>

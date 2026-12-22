@@ -1117,4 +1117,56 @@ describe("scro add-key", () => {
       }).pipe(Effect.scoped),
     )
   })
+
+  describe("--gate llm opt-in parity", () => {
+    it.effect("sends gate: llm in offer check and offer body for Tier-1 presets", () =>
+      Effect.gen(function* () {
+        for (const preset of ["openai", "anthropic", "gemini", "openrouter"] as const) {
+          const { r, world } = yield* addKey(
+            { offerResult: () => storedFor(["buildbox"]) },
+            { typed: ["sk-test-key"] },
+            preset,
+            "--gate",
+            "llm",
+          )
+          assert.strictEqual(r.code, 0, `${preset}: ${printed(r)}`)
+          assert.strictEqual(world.check?.["gate"], "llm", `${preset} check should include gate: llm`)
+          assert.strictEqual(world.offer?.["gate"], "llm", `${preset} offer should include gate: llm`)
+        }
+      }).pipe(Effect.scoped),
+    )
+
+    it.effect("rejects --gate llm on non-Tier-1 presets and unknown --gate values before any network call", () =>
+      Effect.gen(function* () {
+        const nonTier1 = yield* addKey({}, { typed: ["gsk-test"] }, "groq", "--gate", "llm")
+        assert.deepStrictEqual([nonTier1.r.code, nonTier1.world.calls, nonTier1.asked], [1, [], []])
+        const msg = nonTier1.r.err.join("\n")
+        for (const p of ["openai", "anthropic", "gemini", "openrouter"]) {
+          assert.include(msg, p)
+        }
+
+        const unknownGate = yield* addKey({}, { typed: ["sk-test"] }, "openai", "--gate", "strict")
+        assert.deepStrictEqual([unknownGate.r.code, unknownGate.world.calls, unknownGate.asked], [1, [], []])
+        assert.include(unknownGate.r.err.join("\n"), "--gate accepts \"llm\" only")
+      }).pipe(Effect.scoped),
+    )
+
+    it.effect("refuses silently dropping --gate llm on an older proxy process", () =>
+      Effect.gen(function* () {
+        const olderCheck: Answer = {
+          status: 400,
+          body: { error: "bad_request", message: "scro: the body must be strict JSON with exactly this route's members" },
+        }
+        const { r, asked, world } = yield* addKey(
+          { check: olderCheck },
+          { typed: ["sk-test"] },
+          "openai",
+          "--gate",
+          "llm",
+        )
+        assert.deepStrictEqual([r.code, asked, world.offer], [1, [], undefined])
+        assert.include(r.err.join("\n"), "takes no --gate on credential offers yet")
+      }).pipe(Effect.scoped),
+    )
+  })
 })

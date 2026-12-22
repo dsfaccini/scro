@@ -47,7 +47,7 @@ import {
 import { type AskError } from "./intake/ask"
 import { runImport } from "./intake/flow"
 import { sourceIds } from "./intake/sources"
-import { addKeyWithEnvFile, askAgents, type CustomOffer, noTokenText, replaceKey } from "./keys/add-key"
+import { addKeyWithEnvFile, askAgents, type CustomOffer, noTokenText, replaceKey, validateOfferGate } from "./keys/add-key"
 import { addKeyPresets } from "./keys/preset-names"
 import { locationPattern } from "./keys/google-root"
 import { releaseKey } from "./keys/release-key"
@@ -1337,6 +1337,11 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
         ),
       ),
       folder: Flag.String("folder").pipe(Flag.withDescription("The vault page's folder for the credential"), Flag.withDefault(""), notAsked),
+      gate: Flag.String("gate").pipe(
+        Flag.withDescription("Opt in to the shared llm gate for Tier-1 LLM presets (openai, anthropic, gemini, openrouter): pass --gate llm"),
+        Flag.optional,
+        notAsked,
+      ),
       region: Flag.String("region").pipe(
         Flag.withDescription("For the preset aws, which needs one: a region the key signs for, such as us-east-1. Repeat for several."),
         Flag.atLeast(0),
@@ -1404,6 +1409,9 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
           Effect.gen(function* () {
             const label = input.label.trim()
             if (label === "") return yield* new UsageError({ message: "--label is empty: name the key, such as --label work, so the vault page tells it apart from other keys of its service" })
+            const gate = Option.getOrUndefined(input.gate)
+            const gateProblem = validateOfferGate(input.preset, gate)
+            if (gateProblem !== undefined) return yield* new UsageError({ message: gateProblem })
             const allow = yield* rules("--allow", input.allow)
             const dropDeny = yield* rules("--drop-deny", input.dropDeny)
             const custom = yield* customOffer(input)
@@ -1419,6 +1427,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
               "--label",
               label,
               ...(input.folder === "" ? [] : ["--folder", input.folder]),
+              ...(gate === undefined ? [] : ["--gate", gate]),
               ...input.region.flatMap((region) => ["--region", region]),
               ...input.location.flatMap((location) => ["--location", location]),
               ...input.allow.flatMap((rule) => ["--allow", rule]),
@@ -1438,6 +1447,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
             ]
             const offer = {
               preset: input.preset,
+              ...(gate === undefined ? {} : { gate }),
               for: input.for,
               label,
               env: custom === undefined ? [...new Set(input.env)].sort() : [],

@@ -13,6 +13,7 @@ import {
   mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
   presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, SOCKET_METHOD,
   STORE_CHOICE_GATES, storeChoicePath, unknownMethod, upgradeRules, wipe,
+  LLM_GATE, canToggleLlmGate, llmProviderOfAllow, llmWsWarning,
 } from "./dotenv.js";
 
 // A fragment that fills a form, #setup=…, a mint request's #mint=… or an
@@ -2472,7 +2473,7 @@ async function putCredential(ev) {
     }
     throw err;
   }
-  const gateProblem = gateRefusal(rules.allow, gate);
+  const gateProblem = gateRefusal(rules.allow.concat(rules.ask || []), gate);
   if (gateProblem) {
     $("rules-details").open = true;
     markField(form.allow, "cred-allow-error", gateProblem, true);
@@ -2881,6 +2882,13 @@ const gateDecides = (gate) => (gate ? aboutHint("About the deny rules removed", 
 // preset with a gate needs that gate, and one credential holds the hosts of one
 // gate only.
 function gateRefusal(allow, gate) {
+  if (gate === LLM_GATE) {
+    if (!allow.length) return null;
+    if (!llmProviderOfAllow(allow)) {
+      return "gate llm accepts a single Tier-1 provider on port 443 only (api.anthropic.com, api.openai.com, generativelanguage.googleapis.com, openrouter.ai)";
+    }
+    return null;
+  }
   const named = allow.map((r) => r && gatedPreset(r.host) && [pageHost(r.host), gatedPreset(r.host)]).filter(Boolean);
   if (!named.length) return null;
   const [host, p] = named[0];
@@ -3361,6 +3369,7 @@ function saveCredentialDraft() {
     locations: f.locations.value,
     services: credentialTemplate ? pickedServices().join(" ") : "",
     agents: credentialReplacing ? "" : agentsPicked($("cred-agents-list")).join(" "),
+    ...(!$("cred-llm-optin").hidden && f.llm_gate ? { llm_gate: f.llm_gate.checked } : {}),
   });
 }
 
@@ -3447,9 +3456,14 @@ function fillCredentialDialog(c) {
   // A Replace keeps the stored label, which only Edit label changes (C149).
   $("cred-label-field").hidden = Boolean(c);
   // The gate is the stored credential's, or the chosen preset's; a draft
-  // never sets it. A Replace of a credential stored before its preset gained
-  // a gate stores it with that gate (C315).
-  setGate(c ? c.gate || (skippedGate(c) || { gate: "" }).gate : presetGate(credentialChoice));
+  // never sets it except the explicit opt-in llm toggle. A Replace of a
+  // credential stored before its preset gained a gate stores it with that gate (C315).
+  const llmEligible = canToggleLlmGate({ choice: credentialChoice, replacing: c });
+  const llmChecked = llmEligible && (draft && typeof draft.fields.llm_gate === "boolean" ? draft.fields.llm_gate : Boolean(c && c.gate === LLM_GATE));
+  if (form.llm_gate) form.llm_gate.checked = llmChecked;
+  const baseGate = c ? c.gate || (skippedGate(c) || { gate: "" }).gate : presetGate(credentialChoice);
+  setGate(llmEligible ? (llmChecked ? LLM_GATE : (c && c.gate === LLM_GATE ? "" : baseGate)) : baseGate);
+  syncLlmOptin();
   // A credential that fills a preset's host templates shows that preset's
   // fields, from its own hosts.
   const template = c ? templateOf(c.allow) : (presetCache || []).find((p) => p.name === credentialChoice && hasTemplates(p)) || null;
@@ -3549,7 +3563,9 @@ function chooseCredential(p) {
     writeRules(form, !hasTemplates(p) ? p : googleRootPreset(p) ? fillPreset(p, {}) : { allow: [], deny: [], inject: [] });
     form.env.value = (p.env || []).join(" ");
   }
+  if (form.llm_gate) form.llm_gate.checked = false;
   setGate(p ? p.gate || "" : "");
+  syncLlmOptin();
   setChosenText(credentialChoice);
   showAgents(null);
   showStoreChoice(p ? p.gate || "" : "");
@@ -7213,7 +7229,7 @@ async function setCredentialRules() {
     throw err;
   }
   const gate = c.gate ? "" : (rules.allow.map((r) => gatedPreset(r.host)).find(Boolean) || { gate: "" }).gate;
-  const gateProblem = gateRefusal(rules.allow, c.gate || gate);
+  const gateProblem = gateRefusal(rules.allow.concat(rules.ask || []), c.gate || gate);
   if (gateProblem) {
     markField(form.allow, "rules-allow-error", gateProblem, true);
     throw new PageError("gate_required", gateProblem);
@@ -8152,7 +8168,7 @@ function renderKeysWaiting() {
   fill($("keys-waiting-list"), keyOffers.map((o) => h("li", null,
     h("div", { class: "item-main" },
       h("p", { class: "item-title" }, o.replaces ? `Replace ${o.replaces} from ${senderName(o)}` : `${o.title} key from ${senderName(o)}`),
-      h("p", { class: "meta" }, `${clock(o.sent_at)} · code `, h("span", { class: "mono", translate: "no" }, o.code), ` · waits until ${clock(o.expires_at)}`)),
+      h("p", { class: "meta" }, `${clock(o.sent_at)} · code `, h("span", { class: "mono", translate: "no" }, o.code), o.gate === LLM_GATE ? " · gate llm" : "", ` · waits until ${clock(o.expires_at)}`)),
     h("div", { class: "item-actions" },
       h("button", { type: "button", class: "small", onclick: () => openKey({ offerId: o.offer_id }) }, "Review")))),
   keyRequests.map((r) => (r.credentials && r.credentials.length) ? h("li", null,
@@ -8364,7 +8380,7 @@ function keyAction(k) {
     return action;
   }
   const rules = keyRules(k);
-  const gate = k.preset.gate || "";
+  const gate = (k.offer && k.offer.gate) || k.preset.gate || "";
   const mo = k.offer && k.offer.mcp_oauth ? {
     resource_origin: k.offer.mcp_oauth.resource_origin,
     token_endpoint: k.offer.mcp_oauth.token_endpoint,
@@ -8423,7 +8439,7 @@ async function prepareKey(k) {
 function findKeyClash(k) {
   if (k.replaces || !k.picked.size) return null;
   const byId = new Map(credentials.map((c) => [c.id, c]));
-  const gate = k.preset.gate || "";
+  const gate = (k.offer && k.offer.gate) || k.preset.gate || "";
   const env = keyEnv(k);
   const gatePicks = (a, b) => a && a === b && (a === "github" || a === "aws");
   for (const tid of k.picked) {
@@ -8485,7 +8501,7 @@ function updateKeyButton(k) {
   button.textContent = storeLabel([...k.picked]);
   button.disabled = !k.ch || !k.label || (widenings(k.offer).length > 0 && !k.widened) || (k.unresolved && k.unresolved.size > 0);
   fill($("key-line"), addIntro(keyAction(k)).split(". ")[0] + ".");
-  updateSecondGithubWarning($("key-github-warning"), k.preset.gate, k.picked);
+  updateSecondGithubWarning($("key-github-warning"), (k.offer && k.offer.gate) || k.preset.gate, k.picked);
   updateKeyClash(k);
 }
 
@@ -8700,6 +8716,13 @@ function renderKeyReady(k) {
           "This MCP server's token endpoint is on a different domain than the resource origin. Confirm you trust it before storing.")
       : null,
     o.mcp_oauth ? factList(mcpOAuthOfferFacts(o)) : null,
+    o.gate === LLM_GATE ? [
+      factList([["Gate", mono(LLM_GATE)]]),
+      (() => {
+        const ws = llmWsWarning(llmProviderOfAllow(keyRules(k).allow, keyRules(k).ask || []));
+        return ws ? h("p", { class: "banner warn optin-ws-warn", role: "status" }, h("strong", null, "WebSockets disabled while gated: "), `${ws} are refused on gated credentials.`) : null;
+      })(),
+    ] : null,
     o.preset !== CUSTOM_PRESET && o.preset !== "mcp" && (o.env || []).length
       ? factList([["Placeholder names", h("ul", { class: "plain danger", id: "key-env" }, o.env.map((n) => h("li", null, mono(n))))]]) : null,
     warningBlock(actionMintWarnings(presetCache, keyAction(k)), "key-warn"),
@@ -11814,7 +11837,10 @@ function updateRulesSummary() {
 function updateGateRefused() {
   let problem = null;
   try {
-    problem = gateRefusal(parseRuleLines("allow", "Allow rules", $("credential-form").allow.value), credentialGate);
+    const form = $("credential-form");
+    const allow = parseRuleLines("allow", "Allow rules", form.allow.value);
+    const ask = form.ask ? parseRuleLines("ask", "Ask rules", form.ask.value) : [];
+    problem = gateRefusal(allow.concat(ask), credentialGate);
   } catch {
     problem = null;
   }
@@ -11844,6 +11870,63 @@ function setGate(gate) {
   updateGateRefused();
   renderGateHelp();
   showGroup();
+}
+
+// syncLlmOptin keeps the opt-in llm gate checkbox, disclosures, WebSocket
+// warning (OpenAI/Gemini only), and Replace-form downgrade warning in sync.
+function syncLlmOptin() {
+  const box = $("cred-llm-optin");
+  const form = $("credential-form");
+  if (!box || !form || !form.llm_gate) return;
+  const eligible = canToggleLlmGate({ choice: credentialChoice, replacing: credentialReplacing });
+  box.hidden = !eligible;
+  const about = $("cred-llm-about");
+  if (!eligible) {
+    if (about) about.open = false;
+    $("cred-llm-disclosure").hidden = true;
+    $("cred-llm-ws-warn").hidden = true;
+    $("cred-llm-downgrade-warn").hidden = true;
+    return;
+  }
+  const checked = form.llm_gate.checked;
+  const provider = credentialReplacing
+    ? llmProviderOfAllow(credentialReplacing.allow, credentialReplacing.ask || [])
+    : credentialChoice;
+  const ws = checked ? llmWsWarning(provider) : null;
+  $("cred-llm-disclosure").hidden = !checked;
+  const wsEl = $("cred-llm-ws-warn");
+  wsEl.hidden = !ws;
+  if (ws) fill(wsEl, h("strong", null, "WebSockets disabled while gated: "), `${ws} are refused on gated credentials. Keep this key ungated if your tools use WebSocket Realtime.`);
+  $("cred-llm-downgrade-warn").hidden = !(credentialReplacing && credentialReplacing.gate === LLM_GATE && !checked);
+}
+
+// enableLlmGate runs the one-way C366 credential.set_rules ceremony adding
+// gate "llm" to an existing ungated Tier-1 credential without re-entering its secret.
+async function enableLlmGate(c, provider) {
+  const ws = llmWsWarning(provider);
+  const group = credentialGroup(LLM_GATE, c);
+  const action = {
+    kind: "credential.set_rules",
+    id: c.id,
+    allow: c.allow,
+    ...(c.ask && c.ask.length ? { ask: c.ask } : {}),
+    deny: c.deny,
+    inject: c.inject,
+    gate: LLM_GATE,
+    ...(group ? { group } : {}),
+  };
+  const contextRows = [
+    ["Gate added", [mono(LLM_GATE), " (one-way; to return to ungated, store or replace the key)"]],
+    ...(group ? [["Credential group", `none → ${group}`]] : []),
+    ...(ws ? [["WebSockets", h("span", { class: "warn-text" }, `${ws} stop working on this credential; HTTPS streaming continues normally.`)]] : []),
+  ];
+  await signed(action, {
+    intro: `${SET_RULES_GATE_INTRO}${ws ? ` ${ws} stop working on this credential.` : ""}`,
+    contextRows,
+    danger: false,
+  });
+  $("info-dialog").close();
+  notice(`Enabled the llm gate on ${c.label ? `${c.id} (${c.label})` : c.id}. Its secret and machines stay as they were.`);
 }
 
 // credentialGroup is the credential group a credential with gate gets by
@@ -12431,6 +12514,21 @@ const agentsOf = (c) => [
 const credentialFilter = { timer: 0, hadQuery: false };
 
 function credentialInfo(c) {
+  const llmProvider = !c.gate ? llmProviderOfAllow(c.allow, c.ask || []) : null;
+  const wsWarn = llmProvider ? llmWsWarning(llmProvider) : null;
+  const upgradeRow = llmProvider
+    ? h("div", { class: "choice-about optin-upgrade-row" },
+        h("button", {
+          type: "button",
+          class: "secondary small optin-upgrade-btn",
+          id: "cred-enable-llm-gate",
+          disabled: status.vault !== "unlocked",
+          onclick: run(() => enableLlmGate(c, llmProvider)),
+        }, "Enable llm gate"),
+        aboutHint("About enabling the llm gate",
+          h("p", null, "Adds model-level policy, high-risk tool approvals, and Redacted prompt visibility in one passkey tap without re-entering your API key. One-way via rule edits; to return to ungated, store or replace the key."),
+          wsWarn ? h("p", null, h("strong", null, "WebSockets disabled once gated: "), `${wsWarn} stop working on this credential; HTTPS streaming continues normally.`) : null))
+    : null;
   openInfo(c.id,
     factList([
       ["Service", serviceOf(c)],
@@ -12444,6 +12542,7 @@ function credentialInfo(c) {
       ["Rules", `${count(c.allow.length, "allow rule")}${c.ask && c.ask.length ? `, ${count(c.ask.length, "ask rule")}` : ""}, ${count(c.deny.length, "deny rule")}, ${count(c.inject.length, "injection")}`],
       ["Updated", fmtTime(c.updated_at)],
     ].filter(Boolean)),
+    upgradeRow,
     h("h3", null, "Allow"), list(c.allow.map(ruleText)),
     c.ask && c.ask.length ? [h("h3", null, "Ask"), list(c.ask.map(ruleText))] : null,
     h("h3", null, "Deny"), list(c.deny.map(ruleText)),
@@ -14983,7 +15082,16 @@ function init() {
     setTimeout(() => {
       updateRulesSummary();
       checkEnvField();
+      syncLlmOptin();
     }, 0);
+  });
+  $("cred-llm-toggle").addEventListener("change", (ev) => {
+    const checked = ev.target.checked;
+    const baseGate = credentialReplacing
+      ? (credentialReplacing.gate === LLM_GATE ? "" : credentialReplacing.gate || (skippedGate(credentialReplacing) || { gate: "" }).gate)
+      : presetGate(credentialChoice);
+    setGate(checked ? LLM_GATE : baseGate);
+    syncLlmOptin();
   });
   for (const f of ["allow", "ask", "deny", "inject"]) {
     const field = $("credential-form")[f];
