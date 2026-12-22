@@ -5965,6 +5965,83 @@ await page.click('#nav a[href="#vault"]');
   await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId: secondAuthenticatorId });
 }
 
+// ---- mobile overflow, touch-target and axe regression checks (390x844 and 320x640) ----
+{
+  const MOBILE_VIEWS = [["phone", 390, 844], ["phone320", 320, 640]];
+  async function checkMobile(name) {
+    for (const scheme of SCHEMES) {
+      for (const [vname, wd, ht] of MOBILE_VIEWS) {
+        await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+        await page.setViewportSize({ width: wd, height: ht });
+        await page.waitForTimeout(100);
+        const fit = await checkNoHorizontalOverflow(page);
+        expect(`mobile no horizontal scroll ${name} ${vname} ${scheme}`, fit.ok, fit);
+        const nested = await checkNoNestedInteractive(page);
+        expect(`mobile no nested interactive ${name} ${vname} ${scheme}`, nested.length === 0, nested);
+        const smallInputs = await checkInputFontSizes(page, 16);
+        expect(`mobile inputs >= 16px ${name} ${vname} ${scheme}`, smallInputs.length === 0, smallInputs);
+        const tt = await checkTouchTargets(page, { minSize: 43.5, waivers: PHONE_TOUCH_WAIVERS });
+        for (const w of tt.usedWaivers) usedPhoneWaivers.add(w);
+        expect(`mobile touch targets >= 44px ${name} ${vname} ${scheme}`, tt.failures.length === 0, tt.failures);
+        if (!(await page.evaluate(() => Boolean(window.axe)))) {
+          await cdp.send("Page.setBypassCSP", { enabled: true });
+          await page.evaluate(axeSource);
+        }
+        const res = await page.evaluate(() => window.axe.run(document, { runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"] }));
+        for (const v of res.violations) (axeFindings[`mobile ${name} ${vname} ${scheme}`] ||= []).push(`${v.id}: ${v.nodes.map((x) => x.target.join(" ")).join(" | ")}`);
+      }
+    }
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.setViewportSize({ width: 1280, height: 900 });
+  }
+
+  // F1a: Single-row long collapsed agent JSON payload must never blow out CSS Grid tracks on 390px or 320px.
+  await openApprovalFixture("apr_longpayload00000", "approval-text-sources", async () => {
+    await checkMobile("ceremony-long-payload");
+    await page.click('button[data-fold-for="ceremony-signed"]');
+    await page.waitForSelector("#ceremony-signed[open]");
+    await checkMobile("ceremony-long-payload-signed");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#ceremony-signed:not([open])", { state: "attached" });
+  });
+
+  // F1b: Open policy document <pre> inside .review-facts must not overflow 390px or 320px.
+  await openApprovalFixture("apr_policydoc0000000", "aws-approval-policy-document", async () => {
+    await page.click("details.document > summary");
+    await checkMobile("ceremony-aws-policy-doc-open");
+  });
+
+  // F3: Multi-row .agent-review-group must emit valid <dl> markup with zero axe violations.
+  await openApprovalFixture("apr_upload0000000000", "aws-approval-media", async () => {
+    await checkMobile("ceremony-aws-media");
+  });
+
+  // F2: #audit-export select and checkboxes must meet >=44px touch targets and >=16px input size.
+  await open("#audit-export=exp_ydDX3uXs8_oBCA8WHSQrMg");
+  await page.waitForSelector("#audit-export-machines", { timeout: 15000 });
+  await checkMobile("ceremony-audit-export");
+
+  // F5: #bundle-template and #bundle-activate use foldDialog (no zero-padding inline .signed-fold or nested box).
+  await open("#bundle-template=bdp_BBBBBBBBBBBBBBBBBBBBBB");
+  await page.waitForSelector('button[data-fold-for="ceremony-signed"]', { timeout: 15000 });
+  await checkMobile("ceremony-bundle-template");
+  await page.click('button[data-fold-for="ceremony-signed"]');
+  await page.waitForSelector("#ceremony-signed[open]");
+  await checkMobile("ceremony-bundle-template-signed");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#ceremony-signed:not([open])", { state: "attached" });
+
+  await open("#bundle-activate=bda_AAAAAAAAAAAAAAAAAAAAAA");
+  await page.waitForSelector('button[data-fold-for="ceremony-signed"]', { timeout: 15000 });
+  await checkMobile("ceremony-bundle-activate");
+
+  // F4: Tab bar links (incl. Vault) keep >=44px touch target width at 320px when icons hide.
+  await page.goto("about:blank");
+  await page.goto("https://broker.test/#vault");
+  await page.waitForSelector("#vault:not([hidden])", { timeout: 15000 });
+  await checkMobile("vault-tabs-320");
+}
+
 // ---- the relay drops the gate's headers ----
 const cookies = await context.cookies();
 expect("no gate cookie reached the browser, only the vault's read cookie", cookies.every((c) => c.name === "__Host-scro-read"), cookies);
