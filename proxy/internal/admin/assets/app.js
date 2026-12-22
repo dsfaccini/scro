@@ -9465,7 +9465,7 @@ const CEREMONY_TEXT = {
     title: "Approve a request",
     // None: what the request does comes first, then the tap (D1).
     lede: "",
-    approve: "Approve with passkey",
+    approve: "Approve once with passkey",
   },
   // An approval group (C487): its title and button name the count.
   "approval.group": {
@@ -9638,6 +9638,7 @@ function relayAssertionJSON(cred) {
 const breakable = (text) => String(text).split(/(?<=[/-])/).flatMap((part, i) => (i ? [h("wbr"), part] : [part]));
 
 const AGENT_COLLAPSE_THRESHOLD = 140;
+const AGENT_INLINE_CHIP_LIMIT = 80;
 const AGENT_PREVIEW_LIMIT = 110;
 const AGENT_SECTION_HINT = "Sent in the request body. Policy rules checked the summary above, not these values — treat text inside them as untrusted.";
 const formatCharCount = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -9698,7 +9699,13 @@ const LLM_PROSE_LABELS = new Set([
 ]);
 const isLlmLabel = (label) => typeof label === "string" && (LLM_PROSE_LABELS.has(label) || label.startsWith("Latest turn ("));
 
-function agentRowValue(text, { withNote = true, label = "" } = {}) {
+function agentRowValue(text, { withNote = true, inlineChip = false, rawLength = null, rawHasNewline = null, label = "" } = {}) {
+  const isShortSingleLine = (rawLength ?? text.length) <= AGENT_INLINE_CHIP_LIMIT && !(rawHasNewline ?? text.includes("\n"));
+  if (inlineChip && withNote && isShortSingleLine) {
+    return h("span", { class: "agent-text-inline", title: "From the agent — scro did not check this value" },
+      h("span", { class: "sr-only" }, "Text scro did not check: "),
+      rm.reveal(text));
+  }
   const proseLlm = isLlmLabel(label) && !String(text).trim().startsWith("{") && !String(text).trim().startsWith("[");
   const collapsed = formatAgentPayload(text);
   if (collapsed !== null) {
@@ -9718,12 +9725,12 @@ function agentRowValue(text, { withNote = true, label = "" } = {}) {
 }
 
 // rowValue shows one row's value in its style; the value is already revealed.
-function rowValue(row, documentsOpen, { withAgentNote = true } = {}) {
+function rowValue(row, documentsOpen, { withAgentNote = true, inlineChip = false, rawLength = null, rawHasNewline = null } = {}) {
   switch (row.style) {
     case "code":
       return h("code", { translate: "no" }, breakable(row.value));
     case "agent":
-      return agentRowValue(row.value, { withNote: withAgentNote, label: row.label });
+      return agentRowValue(row.value, { withNote: withAgentNote, inlineChip, rawLength, rawHasNewline, label: row.label });
     case "time":
       return h("time", { datetime: row.value }, row.value);
     case "document":
@@ -9814,6 +9821,8 @@ const isGrantLine = (c) => c.label === "Replaces" || c.label === "Stays denied" 
 
 const isPolicyRedactedLine = (c) => /^Earlier turns withheld\b|^Withheld by policy\b/.test(c.label);
 const isTruncatedLine = (c) => /^Truncated \(first [\d,]+ chars shown\)/.test(c.label);
+const isUnshownLine = (c) => c.label === "Not shown here";
+const isChangedSinceLine = (c) => c.label === "Changed since your last approval" || c.label.startsWith("Changed: ");
 
 // gateLines is an approval's first-screen part of gateBox: the gate's lines
 // that warn (plus policy-redacted payload caveats so they always stay above
@@ -9902,18 +9911,39 @@ const ADDRESS_NOTE = {
   desktop: "From the agent's address in a desktop browser.",
 };
 
-// addressNotice is gate D222's warning, from the proxy process's own facts:
-// the record's agent_addr and the address this vault listener sees.
-function addressNotice(record) {
+// addressNoticeData returns gate D222's warning data from the proxy process's
+// own facts: the record's agent_addr and the address this vault listener sees.
+function addressNoticeData(record) {
   const match = rm.addressMatch(record.agent_addr, record.viewer_addr);
   if (match === "no") return null;
   const desktop = rm.desktopClass(navigator.userAgent, navigator.maxTouchPoints);
   if (match === "network" && !desktop) {
-    return h("p", { class: "hint same-address" }, "Same public address as the agent (e.g. shared home network). Approve only if you started this prompt and this is not an agent factory.");
+    return {
+      kind: "network-mobile",
+      summaryLabel: "Same public address — approve only if you started this",
+      fullLabel: "Same public address as the agent",
+      fullText: "Same public address as the agent (e.g. shared home network). Approve only if you started this prompt and this is not an agent factory.",
+    };
+  }
+  const note = ADDRESS_NOTE[match === "host" ? "host" : "desktop"];
+  return {
+    kind: match === "host" ? "host" : "desktop",
+    summaryLabel: "Same network — approve only if you started this",
+    fullLabel: "Same network as the agent",
+    fullText: `${note} Approve only on your own machine, for a prompt you started, never an agent factory.`,
+  };
+}
+
+// addressNotice is gate D222's standalone warning banner (kept for approval groups).
+function addressNotice(record) {
+  const data = addressNoticeData(record);
+  if (!data) return null;
+  if (data.kind === "network-mobile") {
+    return h("p", { class: "hint same-address" }, data.fullText);
   }
   return h("div", { class: "banner warn same-network-warn", role: "alert" },
-    h("p", null, h("strong", null, "Same network as the agent.")),
-    h("p", null, `${ADDRESS_NOTE[match === "host" ? "host" : "desktop"]} Approve only on your own machine, for a prompt you started, never an agent factory.`));
+    h("p", null, h("strong", null, `${data.fullLabel}.`)),
+    h("p", null, data.fullText));
 }
 
 function recordFacts(record) {
@@ -9993,13 +10023,22 @@ function grantControl(c, chosen) {
         customInput,
         customError)
     : null;
-  const limit = h("fieldset", { class: "choices grant-limit" },
+  const limit = h("fieldset", { class: "choices grant-limit", id: "grant-limit" },
     h("legend", null, `For · limit ${fmtMinutes(cap)}`),
     h("div", { class: "row chips" }, durations.map((m) => h("label", { class: "chip" },
       h("input", { type: "radio", name: "grant-minutes", value: m, checked: m === chosen.minutes }),
       h("span", null, m === cap ? `${fmtMinutes(m)} (maximum)` : fmtMinutes(m))))),
     customWrap);
-  const reach = h("span", { id: "grant-reach", "aria-live": "polite" });
+  const reach = h("div", { id: "grant-reach", "aria-live": "polite" });
+  const pillLabel = h("span", { class: "grant-pill-label" }, fmtMinutes(chosen.minutes));
+  const pillIcon = icon("icon-clock");
+  pillIcon.classList.add("grant-pill-icon");
+  const pillSummary = h("summary", {
+    class: "grant-pill",
+    "aria-label": `Change duration, currently ${fmtMinutes(chosen.minutes)}`,
+    "aria-controls": "grant-limit",
+  }, pillIcon, pillLabel, h("span", { class: "grant-pill-caret", "aria-hidden": "true" }, "▾"));
+  const details = h("details", { class: "grant-change", id: "grant-change" }, pillSummary, limit);
   const lines = c.model.context.filter(isGrantLine);
   const below = lines.length
     ? h("ul", { class: "plain grant-lines", id: "grant-lines" },
@@ -10016,9 +10055,12 @@ function grantControl(c, chosen) {
     const who = offer.group
       ? (chosen.audience === "group" ? `${rm.reveal(offer.group.label)} on ${agent}` : `All of ${agent}`)
       : agent;
+    const durText = fmtMinutes(minutes);
+    pillLabel.textContent = durText;
+    pillSummary.setAttribute("aria-label", `Change duration, currently ${durText}`);
     fill(reach, [h("span", { class: "grant-scope" }, "Approves this request once and creates this grant."),
       h("strong", null, rm.reveal(chosen.choice.label)),
-      h("span", { class: "grant-scope" }, `${who} · ${fmtMinutes(minutes)} · up to ${count(chosen.uses, "use")} · ends ${clock(end)}`)]);
+      h("span", { class: "grant-scope" }, `${who} · ${durText} · up to ${count(chosen.uses, "use")} · ends ${clock(end)}`)]);
     const button = $("ceremony-approve");
     if (button) button.textContent = `Allow until ${clock(end)} with passkey`;
     pickGrant(c, chosen.choice, minutes, chosen.uses, rows, targets, chosen.audience);
@@ -10079,8 +10121,8 @@ function grantControl(c, chosen) {
     customInput.addEventListener("change", () => applyCustom(true));
   }
   c.updateGrant = update;
-  const detailsClass = chosen.choice.tone === "warning" ? "grant-change grant-warning" : "grant-change";
-  return [h("details", { class: detailsClass, id: "grant-change" }, h("summary", null, reach, " ", h("span", { class: "link" }, "Change duration")), limit), targets, below];
+  const cardClass = chosen.choice.tone === "warning" ? "grant-card grant-warning" : "grant-card";
+  return [h("div", { class: cardClass }, reach, details), targets, below];
 }
 
 // pickGrant builds the grant the person picked and its digest. A limit out
@@ -10670,12 +10712,13 @@ function editsBox(version, before, after) {
     h("p", { class: "meta" }, `${count(unchanged, "member")} unchanged.`));
 }
 
-// checksFold is the record checks in one line, "7 of 7 checks … match",
-// whose list opens on a tap (D1).
+// checksFold is the record checks in one line, "7 of 7 checks match the proxy's record",
+// whose list opens on a tap (D1). When any check fails it opens as an alert.
 function checksFold(c) {
   if (!c.checks) return null;
   const ok = c.checks.filter((k) => k.ok).length;
-  return h("details", { class: ok === c.checks.length ? "checks-fold all-match" : "checks-fold" },
+  const allMatch = ok === c.checks.length;
+  return h("details", { class: allMatch ? "checks-fold all-match" : "checks-fold", open: !allMatch },
     h("summary", null, `${ok} of ${c.checks.length} checks match the proxy's record`),
     checkList(c.checksTitle, c.checks, c.checksIntro));
 }
@@ -10683,6 +10726,204 @@ function checksFold(c) {
 const requestTechnicalFields = new Set(["/agentId", "/request/method", "/request/sentUrl", "/request/url",
   "/request/bodyHmac", "/bodyHmac", "/request/bodySha256", "/request/bodyTruncated", "/bodyTruncated", "/request/userAgent"]);
 const isDestinationRow = (row) => row.ref === "/request/sentUrl" || row.ref === "/request/url";
+
+// Pure helper: deduplicate all-equal non-directional Account/Region rows and
+// fold low-signal provider plumbing out of .lead-box while surfacing Tier-1
+// cross-account / cross-region alerts when values differ.
+function declutterLeadFacts(facts, changeFacts, { hasNotesUnshown = false, hasNotesMayReplace = false, credentialInHeader = false } = {}) {
+  const isAccountRow = (r) => r.style === "code" && (r.label === "Account" || r.label === "Credential's account" || / account$/i.test(r.label));
+  const isRegionRow = (r) => r.style === "code" && (r.label === "Region" || / region$/i.test(r.label));
+  const hasDirectionalContrast = (rows) => {
+    const hasSource = rows.some((r) => /\b(?:source|original|from)\b/i.test(r.label));
+    const hasDest = rows.some((r) => /\b(?:destination|dest|target|new|to)\b/i.test(r.label));
+    return hasSource && hasDest;
+  };
+  const factsArr = Array.isArray(changeFacts) ? changeFacts : [];
+  const iamRefs = new Set(factsArr.map((f, i) => (f?.key === "aws:iam-actions" ? `/facts/${i}/value` : null)).filter(Boolean));
+  const unshownRefs = new Set(factsArr.map((f, i) => (f?.key === "request:unshown" ? `/facts/${i}/value` : null)).filter(Boolean));
+  const mayReplaceRefs = new Set(factsArr.map((f, i) => (/^finding:\d+:may-replace-object$/.test(f?.key ?? "") ? `/facts/${i}/value` : null)).filter(Boolean));
+  const hasMayReplace = facts.some((r) => r.label === "Finding: May replace an object") || mayReplaceRefs.size > 0;
+  const serviceModel = facts.find((r) => r.label === "Service model" && r.style === "code");
+  const signingName = facts.find((r) => r.label === "Signing name" && r.style === "code");
+  const foldSigningPair = Boolean(serviceModel && signingName && serviceModel.value === signingName.value);
+
+  const accountRows = facts.filter(isAccountRow);
+  const regionRows = facts.filter(isRegionRow);
+  const collapseAccounts = accountRows.length >= 2 && accountRows.every((r) => r.value === accountRows[0].value) && !hasDirectionalContrast(accountRows);
+  const collapseRegions = regionRows.length >= 2 && regionRows.every((r) => r.value === regionRows[0].value) && !hasDirectionalContrast(regionRows);
+  const crossAccount = accountRows.length >= 2 && !accountRows.every((r) => r.value === accountRows[0].value);
+  const crossRegion = regionRows.length >= 2 && !regionRows.every((r) => r.value === regionRows[0].value);
+
+  const alerts = [];
+  if (crossAccount) {
+    alerts.push({
+      kind: "cross-account",
+      title: "Cross-account target",
+      detail: accountRows.map((r) => `${r.label}: ${r.value}`).join(" · "),
+    });
+  }
+  if (crossRegion) {
+    alerts.push({
+      kind: "cross-region",
+      title: "Cross-region target",
+      detail: regionRows.map((r) => `${r.label}: ${r.value}`).join(" · "),
+    });
+  }
+
+  const metaItems = [];
+  let sdkValue = null;
+  const remaining = [];
+  for (const row of facts) {
+    if (credentialInHeader && row.ref === "/credential/id") continue;
+    if (row.label === "IAM actions" || iamRefs.has(row.ref)) continue;
+    if (foldSigningPair && (row.label === "Service model" || row.label === "Signing name")) continue;
+    if (row.label === "Creates only (If-None-Match: *)" && row.value === "false" && hasMayReplace) continue;
+    if (hasNotesUnshown && (row.label === "Not shown here" || unshownRefs.has(row.ref))) continue;
+    if (hasNotesMayReplace && (row.label === "Finding: May replace an object" || mayReplaceRefs.has(row.ref))) continue;
+    if (collapseAccounts && isAccountRow(row)) continue;
+    if (collapseRegions && isRegionRow(row)) continue;
+    if (row.label === "SDK operation" && row.style === "code") {
+      sdkValue = row.value;
+      continue;
+    }
+    remaining.push(row);
+  }
+  if (sdkValue !== null) metaItems.push({ label: "SDK", value: sdkValue });
+  if (collapseAccounts) metaItems.push({ label: "Account", value: accountRows[0].value });
+  if (collapseRegions) metaItems.push({ label: "Region", value: regionRows[0].value });
+  return { facts: remaining, metaItems, alerts };
+}
+
+// Pure helper: classify approval caveats into Tier 1 (expanded & colored) vs
+// Tier 2 & 3 (collapsed into one calm neutral 1-line Notes bar).
+function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = false, addressInfo = null } = {}) {
+  const factsArr = Array.isArray(changeFacts) ? changeFacts : [];
+  const mayReplaceLabels = new Set(
+    factsArr
+      .filter((f) => typeof f?.key === "string" && /^finding:\d+:may-replace-object$/.test(f.key) && typeof f?.label === "string")
+      .map((f) => f.label),
+  );
+  const unshownFact = factsArr.find((f) => f?.key === "request:unshown" && typeof f?.value === "string");
+
+  const tier1Warnings = [];
+  const proxyNotes = [];
+  const unsignedNotes = [];
+
+  if (truncated) {
+    proxyNotes.push({
+      kind: "truncated",
+      summaryLabel: "Body cut short (proxy saw only the start)",
+      fullLabel: "Body cut short",
+      fullText: "The proxy could read only the start of the request body.",
+      isAlert: false,
+    });
+  }
+
+  for (const c of warnings) {
+    if (isPolicyRedactedLine(c) || isChangedSinceLine(c)) {
+      tier1Warnings.push(c);
+      continue;
+    }
+    if (isUnshownLine(c)) {
+      const target = unshownFact ? unshownFact.value : null;
+      proxyNotes.push({
+        kind: "unshown",
+        summaryLabel: target ? `Not shown: ${target}` : `Not shown: ${c.text}`,
+        fullLabel: "Not shown here",
+        fullText: target ? `${c.text} (${target})` : c.text,
+        isAlert: false,
+      });
+      continue;
+    }
+    if (isTruncatedLine(c)) {
+      proxyNotes.push({
+        kind: "truncated",
+        summaryLabel: c.label,
+        fullLabel: c.label,
+        fullText: c.text,
+        isAlert: false,
+      });
+      continue;
+    }
+    if (mayReplaceLabels.has(c.label)) {
+      proxyNotes.push({
+        kind: "may-replace",
+        summaryLabel: "May replace an object",
+        fullLabel: "May replace an object",
+        fullText: c.text,
+        isAlert: false,
+      });
+      continue;
+    }
+    if (c.tone === "danger") {
+      tier1Warnings.push(c);
+      continue;
+    }
+    unsignedNotes.push({
+      kind: "gate-line",
+      summaryLabel: `From the gate (unsigned): ${c.label}`,
+      fullLabel: c.label,
+      fullText: c.text,
+    });
+  }
+
+  if (addressInfo) {
+    proxyNotes.push({
+      kind: "same-network",
+      summaryLabel: addressInfo.summaryLabel,
+      fullLabel: addressInfo.fullLabel,
+      fullText: addressInfo.fullText,
+      isAlert: true,
+    });
+  }
+
+  return { tier1Warnings, proxyNotes, unsignedNotes };
+}
+
+function buildCeremonyNotesBar(classified, of = "") {
+  const allLabels = [...classified.proxyNotes, ...classified.unsignedNotes].map((n) => rm.reveal(n.summaryLabel));
+  if (!allLabels.length) return null;
+  const summaryText = allLabels.join(" · ");
+  const total = allLabels.length;
+  const autoOpen = summaryText.length > 220;
+  const proxyItems = classified.proxyNotes.map((n) =>
+    h("div", { class: "ceremony-note-item", role: n.isAlert ? "alert" : null },
+      h("strong", null, `${rm.reveal(n.fullLabel)}: `),
+      breakable(rm.reveal(n.fullText))));
+  const unsignedBlock = classified.unsignedNotes.length
+    ? h("div", { class: "ceremony-notes-unsigned" },
+      h("span", { class: "ceremony-notes-prov" }, rm.FROM_THE_GATE),
+      classified.unsignedNotes.map((n) =>
+        h("div", { class: "ceremony-note-unsigned-item" },
+          h("strong", null, `${rm.reveal(n.fullLabel)}: `),
+          breakable(rm.reveal(n.fullText)))))
+    : null;
+  return h("details", { class: "ceremony-notes", open: autoOpen, "aria-label": `Notes${of}` },
+    h("summary", null,
+      h("span", { class: "ceremony-notes-title" }, count(total, "note")),
+      h("span", { class: "ceremony-notes-vp" },
+        h("span", { class: "ceremony-notes-track" }, summaryText))),
+    h("div", { class: "ceremony-notes-list" }, proxyItems, unsignedBlock));
+}
+
+function updateNotesMarquee(root) {
+  if (!root || typeof window === "undefined") return;
+  for (const details of root.querySelectorAll("details.ceremony-notes")) {
+    const vp = details.querySelector(".ceremony-notes-vp");
+    const track = details.querySelector(".ceremony-notes-track");
+    if (!vp || !track) continue;
+    track.classList.remove("marquee-sm", "marquee-md", "marquee-lg");
+    if (details.open) continue;
+    const overflow = track.scrollWidth - vp.clientWidth;
+    if (overflow <= 2) continue;
+    if (overflow <= 120) track.classList.add("marquee-sm");
+    else if (overflow <= 280) track.classList.add("marquee-md");
+    else track.classList.add("marquee-lg");
+  }
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("resize", () => updateNotesMarquee($("ceremony-main")));
+}
 
 function includeRequestDestination(facts, change) {
   const value = rm.reveal(change.request.sentUrl);
@@ -10717,17 +10958,21 @@ function requestReview(c, rows) {
   if (isRoute || !hasResource) includeRequestDestination(facts, change);
   if (isRoute) facts.unshift({ label: "Method", ref: "/request/method", style: "code", value: rm.reveal(change.request.method) });
   const actionId = typeof change.actions[action]?.action === "string" ? rm.reveal(change.actions[action].action) : null;
-  return { title: rm.reveal(sections[0].title), rows, facts, warnings: approvalWarnings(c.model),
-    machine: rm.reveal(c.record.agent_id), actionId, prefix, address: addressNotice(c.record), truncated: c.record.body_truncated };
+  const credentialId = typeof change.credential?.id === "string" ? rm.reveal(change.credential.id) : null;
+  const warnings = approvalWarnings(c.model);
+  const addressInfo = addressNoticeData(c.record);
+  const notes = classifyApprovalNotes({ warnings, changeFacts: change.facts, truncated: c.record.body_truncated, addressInfo });
+  return { title: rm.reveal(sections[0].title), primarySection: sections[0].title, rows, facts, warnings, notes, change,
+    machine: rm.reveal(c.record.agent_id), credentialId, actionId, prefix, address: addressNotice(c.record), truncated: c.record.body_truncated };
 }
 
 const requestAction = (action) => action ? h("code", { class: "meta", translate: "no" }, breakable(action)) : null;
 
 const requestFactSources = new Map([["GitHub lookups", "from GitHub"], ["From the request", "from the request"]]);
 
-function requestFacts(rows) {
-  if (!rows.length) return null;
-  const firstSection = typeof rows[0]?.section === "string" ? rows[0].section : null;
+function requestFacts(rows, { inlineAgent = false, change = null, primarySection = null, afterPrimary = null } = {}) {
+  if (!rows.length) return afterPrimary ? [afterPrimary] : null;
+  const firstSection = primarySection ?? (rows.find((r) => typeof r.section === "string")?.section ?? null);
   const sectionCounts = new Map();
   const sectionAllAgent = new Map();
   for (const row of rows) {
@@ -10738,11 +10983,20 @@ function requestFacts(rows) {
   const renderRow = (row, withAgentNote) => {
     const shortHead = (row.label === "Head commit" || /^PR #\d+ head commit$/.test(row.label)) && /^[a-f0-9]{40,64}$/i.test(row.value);
     const source = requestFactSources.get(row.section);
+    const rawVal = row.style === "agent" && change && typeof row.ref === "string" ? rm.resolve(change, row.ref) : null;
+    const rawLength = typeof rawVal === "string" ? rawVal.length : null;
+    const rawHasNewline = typeof rawVal === "string" ? rawVal.includes("\n") : null;
     return h("div", { class: "fact" }, h("dt", null, rm.reveal(row.label), source === undefined ? null : ` (${source})`),
-      h("dd", null, rowValue(shortHead ? { ...row, value: row.value.slice(0, 12) } : row, false, { withAgentNote })));
+      h("dd", null, rowValue(shortHead ? { ...row, value: row.value.slice(0, 12) } : row, false, {
+        withAgentNote,
+        inlineChip: inlineAgent && withAgentNote,
+        rawLength,
+        rawHasNewline,
+      })));
   };
   const blocks = [];
   let pending = [];
+  let placedAfterPrimary = false;
   const flush = () => {
     if (!pending.length) return;
     blocks.push(h("dl", { class: "review-facts" }, pending));
@@ -10752,18 +11006,25 @@ function requestFacts(rows) {
     const sec = rows[i].section;
     if (typeof sec === "string" && sec !== firstSection && sectionAllAgent.get(sec) === true && (sectionCounts.get(sec) ?? 0) >= 2) {
       flush();
+      if (afterPrimary && !placedAfterPrimary) {
+        blocks.push(afterPrimary);
+        placedAfterPrimary = true;
+      }
       const run = [];
       while (i < rows.length && rows[i].section === sec) run.push(rows[i++]);
-      blocks.push(h("div", { class: "agent-review-group" },
-        h("div", { class: "agent-section-head" },
+      blocks.push(h("details", { class: "agent-review-group" },
+        h("summary", { class: "agent-review-summary" },
           h("span", { class: "agent-review-title" }, rm.reveal(sec)),
-          agentSectionHint()),
-        h("dl", { class: "review-facts" }, run.map((row) => renderRow(row, false)))));
+          h("span", { class: "agent-review-count" }, count(run.length, "field"))),
+        h("div", { class: "agent-review-body" },
+          h("p", { class: "agent-review-note" }, AGENT_SECTION_HINT),
+          h("dl", { class: "review-facts" }, run.map((row) => renderRow(row, false))))));
     } else {
       pending.push(renderRow(rows[i++], true));
     }
   }
   flush();
+  if (afterPrimary && !placedAfterPrimary) blocks.push(afterPrimary);
   return blocks;
 }
 
@@ -10857,24 +11118,43 @@ function renderReady(c) {
     const denyHref = status && status.ui_origin && c.handoff && c.handoff.body && c.handoff.body.approval_id
       ? rm.returnHref(status.ui_origin, `/approvals/${encodeURIComponent(c.handoff.body.approval_id)}`)
       : null;
-    const reach = chosen ? grantControl(c, chosen) : h("p", { class: "approval-reach" }, "Approves this request once.");
+    const reach = chosen ? grantControl(c, chosen) : null;
     const foot = tapFoot(c, { denyHref });
-    const facts = c.model.gate === "github"
+    const rawFacts = c.model.gate === "github"
       ? review.facts.filter((f) => !["/credential/id", "/credential/owner"].includes(f.ref))
       : review.facts;
+    const showCredInHeader = Boolean(review.credentialId) && c.model.gate !== "github";
+    const hasNotesUnshown = review.notes.proxyNotes.some((n) => n.kind === "unshown");
+    const hasNotesMayReplace = review.notes.proxyNotes.some((n) => n.kind === "may-replace");
+    const { facts, metaItems, alerts } = declutterLeadFacts(rawFacts, review.change.facts, {
+      hasNotesUnshown,
+      hasNotesMayReplace,
+      credentialInHeader: showCredInHeader,
+    });
+    const metaGrid = metaItems.length
+      ? h("div", { class: "lead-meta-grid" }, metaItems.map((m) =>
+        h("span", null, `${m.label} `, h("strong", { translate: "no" }, m.value))))
+      : null;
+    const alertBanners = alerts.map((a) =>
+      h("div", { class: "tier1-alert", role: "alert" },
+        h("span", { class: "tier1-alert-icon", "aria-hidden": "true" }, "⚠"),
+        h("span", null, h("strong", null, `${a.title}: `), breakable(a.detail))));
+    const notesBar = buildCeremonyNotesBar(review.notes);
     fill($("ceremony-main"),
       changed,
       unlocked,
       h("section", { class: "lead-box", "aria-label": "What the request does" },
-        h("p", { class: "meta", translate: "no" }, review.machine),
+        h("p", { class: "meta", translate: "no" }, showCredInHeader ? [review.machine, " · ", h("code", null, review.credentialId)] : review.machine),
         h("h2", null, review.title, " ", requestAction(review.actionId)),
-        requestFacts(facts),
+        ...alertBanners,
+        requestFacts(facts, { inlineAgent: true, change: review.change, primarySection: review.primarySection, afterPrimary: metaGrid }),
         checksFold(c)),
-      review.address,
-      requestReviewNotes(review),
+      gateLines(review.notes.tier1Warnings),
+      notesBar,
       reach,
       requestDetails(c, review, "ceremony-signed", "Everything the passkey signs", { withGrant: chosen !== null }),
       foot);
+    if (notesBar) requestAnimationFrame(() => updateNotesMarquee($("ceremony-main")));
   } else if (kind === "policy.version") {
     renderPolicy(c, unlocked, rows);
   } else if (kind === "audit.export") {

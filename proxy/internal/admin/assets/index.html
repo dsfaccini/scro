@@ -126,6 +126,7 @@
         <p>While the vault is unlocked, the proxy process attaches credentials to the requests their allowlists allow. Pick the shortest window that covers your work.</p>
         <p>Extending moves the window's end without a lock: the vault key stays in the proxy process. Locking, or the window's end, drops the vault key from the proxy process at once; agents then get <code>vault_locked</code> until you unlock again.</p>
         <p>The proxy process asks a gate before it attaches a credential that carries it.</p>
+        <p>Dashed values came from the agent — scro did not check them.</p>
       </div></details>
     </div>
     <div class="sub" data-sub="vault">
@@ -144,7 +145,7 @@
     <div class="card" id="lock-card">
       <h2>The vault is unlocked</h2>
       <p id="window-left"></p>
-      <div id="window-notice-vault" class="banner warn" role="status" hidden></div>
+      <div id="window-notice-vault" class="warn-inline" role="status" hidden></div>
     </div>
     <ul class="facts" id="overview" aria-label="At a glance"></ul>
     </div>
@@ -238,9 +239,17 @@
       </div>
       <button type="button" id="passkey-add" class="fab" data-tip="Add passkey">Add passkey</button>
     </div>
-    <p id="single-passkey" class="banner warn" hidden><strong>Only one passkey opens this vault.</strong> Add a second.</p>
-    <p id="all-sync" class="banner warn" hidden><strong>Every passkey that opens this vault can sync.</strong> Add one on a security key.</p>
-    <p id="offers-on" class="banner warn" hidden><strong>Passkey offers are on</strong> (<span class="mono" translate="no">SCRO_PROXY_PASSKEY_OFFERS=on</span>): a machine that reaches the vault listener can offer an approve-only passkey. Only a canary box sets it.</p>
+    <div class="passkey-notices">
+      <p id="single-passkey" class="passkey-notice warn" hidden><strong>Only one passkey opens this vault.</strong> Add a second.</p>
+      <p id="all-sync" class="passkey-notice warn" hidden><strong>Every passkey that opens this vault can sync.</strong> Add one on a security key.</p>
+      <div id="offers-on" class="passkey-notice warn" hidden>
+        <span class="passkey-notice-text"><strong>Passkey offers are on</strong></span>
+        <details class="notice-info">
+          <summary aria-label="About passkey offers"><svg class="about-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></summary>
+          <p class="notice-info-body"><span class="mono" translate="no">SCRO_PROXY_PASSKEY_OFFERS=on</span>: a machine that reaches the vault listener can offer an approve-only passkey. Only a canary box sets it.</p>
+        </details>
+      </div>
+    </div>
     <div id="passkey-drafts" class="drafts" hidden></div>
     <ul id="passkey-list" class="rows card"></ul>
     <div class="app-pair">
@@ -1233,6 +1242,7 @@
 <template id="icon-folder"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg></template>
 <template id="icon-trash"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg></template>
 <template id="icon-renew"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M17.5 14.5A7.5 7.5 0 1 1 10 7"/><path d="M10 10.5v4l2.5 1.5"/><path d="M18.5 3v6M15.5 6h6"/></svg></template>
+<template id="icon-clock"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></template>
 <template id="icon-block"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path class="lock-body" d="M9.5 20H5a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2h8.5"/><path d="M6 10V7a4 4 0 0 1 8 0v3"/><circle class="lock-clock" cx="17" cy="17" r="5"/><path class="lock-hands" d="M17 14.5v2.5l1.5 1"/></svg></template>
 <template id="icon-check"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></template>
 <template id="icon-close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg></template>
