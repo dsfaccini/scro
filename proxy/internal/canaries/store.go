@@ -44,15 +44,18 @@ const (
 	PlaceholderDecoyDomain = "scro/v1/placeholder-canary\x00"
 )
 
-// Incident and outbox bounds.
+// Incident, decoy, and outbox bounds.
 const (
 	MaxIncidentsPerAgent      = 32
 	MaxIncidentsTotal         = 256
+	MaxDecoysPerToken         = 32
+	MaxDecoysTotal            = 512
 	IncidentRetention         = 30 * 24 * time.Hour
 	CoalesceWindow            = 10 * time.Minute
 	MaxOutboxEvents           = 512
 	RetiredTombstoneRetention = 30 * 24 * time.Hour
 	MaxOfflineReportsSeen     = 1024
+	MaxExecutablePathBytes    = 512
 )
 
 // Incident kinds.

@@ -3,6 +3,7 @@ package canaries
 import (
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/audit"
@@ -35,6 +36,24 @@ type PolicyExecutor struct {
 	Audit   AuditLogger
 	Now     func() time.Time
 	Logger  *slog.Logger
+
+	locksMu sync.Mutex
+	locks   map[string]*sync.Mutex
+}
+
+func (e *PolicyExecutor) scopeMutex(agentID, selector string) *sync.Mutex {
+	key := agentID + "\x00" + selector
+	e.locksMu.Lock()
+	defer e.locksMu.Unlock()
+	if e.locks == nil {
+		e.locks = map[string]*sync.Mutex{}
+	}
+	mu := e.locks[key]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		e.locks[key] = mu
+	}
+	return mu
 }
 
 // Enforce executes the configured response policy for one hit and returns the
@@ -74,6 +93,9 @@ func (e *PolicyExecutor) Enforce(in HitInput, incidentID, tokenPolicy string, cu
 			return DispositionAlertOnlyUnattributedSession
 		}
 		if e.Blocker != nil {
+			mu := e.scopeMutex(agentID, selector)
+			mu.Lock()
+			defer mu.Unlock()
 			// Check the active block using the caller's instance id (not the
 			// wildcard group selector) because blocks.Until matches selectors
 			// against concrete instance ids.
@@ -97,6 +119,9 @@ func (e *PolicyExecutor) Enforce(in HitInput, incidentID, tokenPolicy string, cu
 
 	case store.CanaryPolicyBlockMachine:
 		if e.Blocker != nil {
+			mu := e.scopeMutex(agentID, "")
+			mu.Lock()
+			defer mu.Unlock()
 			if until, blocked := e.Blocker.Until(agentID, ""); blocked && until.After(now) {
 				// Active machine block already in force; never extend expiry on repeat hits.
 				return DispositionBlockMachine
@@ -117,6 +142,9 @@ func (e *PolicyExecutor) Enforce(in HitInput, incidentID, tokenPolicy string, cu
 
 	case store.CanaryPolicyLockVault:
 		if e.Vault != nil {
+			mu := e.scopeMutex("", "vault")
+			mu.Lock()
+			defer mu.Unlock()
 			if err := e.Vault.Lock(vault.EventLocalLock); err != nil {
 				log.Warn("canaries: lock_vault failed", "agent", agentID, "incident", incidentID, "err", err)
 				return DispositionAlert

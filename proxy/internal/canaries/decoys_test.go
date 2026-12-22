@@ -71,4 +71,36 @@ func TestDecoySamplersMatchRealGrammarAndLifecycle(t *testing.T) {
 	if _, err := m.Activate("tokAAAAAAAA", entry.CanaryID, strings.Repeat("b", 64)); err == nil {
 		t.Fatal("retired -> active transition must fail")
 	}
+
+	// Uppercase / non-hex hmac_tag and receipt_sha256 rejected.
+	if _, err := m.RegisterPrepared("tokAAAAAAAA", "m1", SurfaceProxyConnect, strings.Repeat("A", 64), 1); err == nil {
+		t.Fatal("uppercase hmac_tag must be rejected")
+	}
+	p2, err := m.RegisterPrepared("tokAAAAAAAA", "m1", SurfaceLocalForwarder, strings.Repeat("1", 64), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Activate("tokAAAAAAAA", p2.CanaryID, strings.Repeat("Z", 64)); err == nil {
+		t.Fatal("non-hex receipt_sha256 must be rejected")
+	}
+	if _, err := m.Activate("tokAAAAAAAA", p2.CanaryID, strings.Repeat("c", 64)); err != nil {
+		t.Fatal(err)
+	}
+	// LocalPeer.ExecutablePath control char & length validation.
+	if _, err := m.RecordForwarderReport("tokAAAAAAAA", "m1", "evt_ctrl", p2.CanaryID, 1, &LocalPeerEvidence{ExecutablePath: "/bin/sh\x00evil"}); err == nil {
+		t.Fatal("control char in executable_path must be rejected")
+	}
+	if _, err := m.RecordForwarderReport("tokAAAAAAAA", "m1", "evt_long", p2.CanaryID, 1, &LocalPeerEvidence{ExecutablePath: "/" + strings.Repeat("a", MaxExecutablePathBytes)}); err == nil {
+		t.Fatal("oversized executable_path must be rejected")
+	}
+
+	// Per-token bound MaxDecoysPerToken enforced.
+	for i := len(m.DecoySummaries()); i < MaxDecoysPerToken; i++ {
+		if _, err := m.RegisterPrepared("tokAAAAAAAA", "m1", SurfaceProxyConnect, strings.Repeat("2", 64), 1); err != nil {
+			t.Fatalf("unexpected error registering decoy %d: %v", i, err)
+		}
+	}
+	if _, err := m.RegisterPrepared("tokAAAAAAAA", "m1", SurfaceProxyConnect, strings.Repeat("3", 64), 1); err == nil {
+		t.Fatal("exceeding MaxDecoysPerToken must fail")
+	}
 }

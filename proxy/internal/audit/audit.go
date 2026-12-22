@@ -141,10 +141,11 @@ type JWTTrustExchangeAction struct {
 
 // Breach-canary audit record kinds.
 const (
-	KindCanaryPolicySet   = "token.set_canary_policy"
-	KindCanaryIncidentAck = "canary.ack_incident"
-	KindCanaryBlockStart  = "canary.block_start"
-	KindCanaryVaultLock   = "canary.vault_lock"
+	KindCanaryPolicySet    = "token.set_canary_policy"
+	KindCanaryIncidentAck  = "canary.ack_incident"
+	KindCanaryRotateRemote = "canary.rotate_remote"
+	KindCanaryBlockStart   = "canary.block_start"
+	KindCanaryVaultLock    = "canary.vault_lock"
 )
 
 // BlockStartAction is the action of a block.start record: the blocked
@@ -815,6 +816,11 @@ func (v *verifier) record(r record) error {
 		return checkSetCanaryPolicy(r)
 	case KindCanaryIncidentAck:
 		return checkAckIncident(r)
+	case KindCanaryRotateRemote:
+		if !key.Unlocks {
+			return errors.New("a canary.rotate_remote record signed by a passkey that approves only")
+		}
+		return checkRotateRemote(r)
 	case KindCredentialSetRules:
 		return checkSetRules(r)
 	case KindCredentialSetEnv:
@@ -1290,6 +1296,20 @@ func checkAckIncident(r record) error {
 	}
 	if a.IncidentID == "" {
 		return errors.New("canary.ack_incident action lacks an incident_id")
+	}
+	return nil
+}
+
+func checkRotateRemote(r record) error {
+	a, err := decodeEdit[struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	}](r)
+	if err != nil {
+		return err
+	}
+	if a.ID == "" {
+		return errors.New("canary.rotate_remote action lacks a token id")
 	}
 	return nil
 }

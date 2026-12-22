@@ -87,9 +87,14 @@ export const sampleProxyTokenDecoy = (): string => {
 
 const base32Alphabet = "abcdefghijklmnopqrstuvwxyz234567"
 
+const placeholderPresetShape = /^[a-z0-9]+$/
+
 /** Samples a real-grammar `scro-<preset>-<8-char-base32>` placeholder decoy. */
 export const samplePlaceholderDecoy = (preset = "api"): string => {
   const cleanPreset = preset.trim().toLowerCase() || "api"
+  if (!placeholderPresetShape.test(cleanPreset)) {
+    throw new Error(`invalid placeholder preset ${JSON.stringify(preset)}: expected lowercase alphanumeric characters`)
+  }
   const raw = randomBytes(8)
   let suffix = ""
   for (let i = 0; i < 8; i++) {

@@ -6,11 +6,14 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +22,21 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
-func TestForwarderCanaryRoutesRequireRootMachineKey(t *testing.T) {
+func signTestForwarderRPC(t *testing.T, priv *ecdsa.PrivateKey, method, path, ts, nonceHex string, body []byte) string {
+	t.Helper()
+	msg := ForwarderCanaryRPCMessage(method, path, ts, nonceHex, body)
+	sum := sha256.Sum256(msg)
+	r, s, err := ecdsa.Sign(rand.Reader, priv, sum[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := make([]byte, 64)
+	r.FillBytes(sig[:32])
+	s.FillBytes(sig[32:])
+	return base64.RawURLEncoding.EncodeToString(sig)
+}
+
+func TestForwarderCanaryRoutesRequireRootMachineKeyAndInnerSignature(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	mgr, err := canaries.Open(canaries.Options{DataDir: t.TempDir(), Now: func() time.Time { return now }})
 	if err != nil {
@@ -31,34 +48,106 @@ func TestForwarderCanaryRoutesRequireRootMachineKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	otherPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	spki, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &Proxy{cfg: Config{Now: func() time.Time { return now }, CanaryDecoys: mgr}, log: slog.New(slog.DiscardHandler)}
+	p := &Proxy{
+		cfg: Config{
+			Now:               func() time.Time { return now },
+			CanaryDecoys:      mgr,
+			CanaryReplayCache: newCanaryRPCReplayCache(),
+		},
+		log: slog.New(slog.DiscardHandler),
+	}
 
 	body := `{"surface":"local_forwarder","hmac_tag":"` + strings.Repeat("a", 64) + `","generation":1}`
-	call := func(tok store.Token, s *session) string {
+	callRaw := func(tok store.Token, s *session, path, payload string, signPriv *ecdsa.PrivateKey, tsOverride, nonceOverride string) string {
 		var buf bytes.Buffer
 		bw := bufio.NewWriter(&buf)
-		req := httptest.NewRequest(http.MethodPost, forwarderCanaryPreparePath, strings.NewReader(body))
-		p.serveForwarderCanary(bw, req, s, tok, requestLog{method: http.MethodPost, path: forwarderCanaryPreparePath})
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(payload))
+		if signPriv != nil {
+			ts := tsOverride
+			if ts == "" {
+				ts = strconv.FormatInt(now.Unix(), 10)
+			}
+			nonce := nonceOverride
+			if nonce == "" {
+				nonce = strings.Repeat("1", 32)
+			}
+			req.Header.Set(forwarderTimestampHeader, ts)
+			req.Header.Set(forwarderNonceHeader, nonce)
+			req.Header.Set(forwarderSignatureHeader, signTestForwarderRPC(t, signPriv, http.MethodPost, path, ts, nonce, []byte(payload)))
+		}
+		p.serveForwarderCanary(bw, req, s, tok, requestLog{method: http.MethodPost, path: path})
 		_ = bw.Flush()
 		return buf.String()
 	}
 
+	rootTok := store.Token{ID: "tokAAAAAAAA", AgentID: "m1", PublicKey: spki}
+	rootSess := &session{caller: caller{keyProofVerified: true}}
+
 	// Unbound token rejected 403.
-	if resp := call(store.Token{ID: "tokAAAAAAAA", AgentID: "m1"}, &session{}); !strings.Contains(resp, "403 Forbidden") {
+	if resp := callRaw(store.Token{ID: "tokAAAAAAAA", AgentID: "m1"}, &session{}, forwarderCanaryPreparePath, body, priv, "", strings.Repeat("0", 32)); !strings.Contains(resp, "403 Forbidden") {
 		t.Fatalf("unbound token must get 403, got: %s", resp)
 	}
 	// Subsession token rejected 403.
 	empty := []string{}
-	if resp := call(store.Token{ID: "tokAAAAAAAA", AgentID: "m1", PublicKey: spki}, &session{caller: caller{keyProofVerified: true, isSubsession: true, allowedCredIDs: &empty}}); !strings.Contains(resp, "403 Forbidden") {
+	if resp := callRaw(rootTok, &session{caller: caller{keyProofVerified: true, isSubsession: true, allowedCredIDs: &empty}}, forwarderCanaryPreparePath, body, priv, "", strings.Repeat("2", 32)); !strings.Contains(resp, "403 Forbidden") {
 		t.Fatalf("subsession token must get 403, got: %s", resp)
 	}
-	// Root key-bound token with verified Scro-Key-Proof accepted 200.
-	if resp := call(store.Token{ID: "tokAAAAAAAA", AgentID: "m1", PublicKey: spki}, &session{caller: caller{keyProofVerified: true}}); !strings.Contains(resp, "200 OK") {
-		t.Fatalf("root key-bound token must get 200, got: %s", resp)
+	// Missing inner signature (forwarder CONNECT tunnel impersonation) rejected 403.
+	if resp := callRaw(rootTok, rootSess, forwarderCanaryPreparePath, body, nil, "", ""); !strings.Contains(resp, "403 Forbidden") {
+		t.Fatalf("missing inner signature must get 403, got: %s", resp)
+	}
+	// Wrong inner signing key rejected 403.
+	if resp := callRaw(rootTok, rootSess, forwarderCanaryPreparePath, body, otherPriv, "", strings.Repeat("3", 32)); !strings.Contains(resp, "403 Forbidden") {
+		t.Fatalf("wrong inner signing key must get 403, got: %s", resp)
+	}
+	// Stale timestamp (> 300s) rejected 403.
+	if resp := callRaw(rootTok, rootSess, forwarderCanaryPreparePath, body, priv, strconv.FormatInt(now.Unix()-301, 10), strings.Repeat("4", 32)); !strings.Contains(resp, "403 Forbidden") {
+		t.Fatalf("stale timestamp must get 403, got: %s", resp)
+	}
+	// Valid root key-bound token + valid inner signature accepted 200.
+	validNonce := strings.Repeat("5", 32)
+	if resp := callRaw(rootTok, rootSess, forwarderCanaryPreparePath, body, priv, "", validNonce); !strings.Contains(resp, "200 OK") {
+		t.Fatalf("root key-bound token with valid signature must get 200, got: %s", resp)
+	}
+	// Replayed nonce rejected 403.
+	if resp := callRaw(rootTok, rootSess, forwarderCanaryPreparePath, body, priv, "", validNonce); !strings.Contains(resp, "403 Forbidden") {
+		t.Fatalf("replayed nonce must get 403, got: %s", resp)
+	}
+	// UpdateHealth error propagates as 404 (never silent 200).
+	unknownStatusBody := `{"items":[{"canary_id":"can_missing","health":"healthy"}]}`
+	if resp := callRaw(rootTok, rootSess, forwarderCanaryStatusPath, unknownStatusBody, priv, "", strings.Repeat("6", 32)); !strings.Contains(resp, "404 Not Found") {
+		t.Fatalf("unknown canary status update must get 404, got: %s", resp)
+	}
+}
+
+func TestExtractAuthCandidatesCoversPresetAndCustomHeaders(t *testing.T) {
+	cases := []struct {
+		name  string
+		hdr   http.Header
+		extra []string
+		want  string
+	}{
+		{"gemini x-goog-api-key", http.Header{"X-Goog-Api-Key": {"scro-gemini-abcdefgh"}}, nil, "scro-gemini-abcdefgh"},
+		{"elevenlabs xi-api-key", http.Header{"Xi-Api-Key": {"scro-eleven-abcdefgh"}}, nil, "scro-eleven-abcdefgh"},
+		{"railway project-access-token", http.Header{"Project-Access-Token": {"scro-rw-abcdefgh"}}, nil, "scro-rw-abcdefgh"},
+		{"cf-access-client-secret", http.Header{"Cf-Access-Client-Secret": {"scro-cf-abcdefgh"}}, nil, "scro-cf-abcdefgh"},
+		{"configured scheme header", http.Header{"X-Custom-Auth": {"scro-custom-abcdefgh"}}, []string{"X-Custom-Auth"}, "scro-custom-abcdefgh"},
+		{"marker token in arbitrary header", http.Header{"X-Arbitrary-Token": {"scro-arb-abcdefgh"}}, nil, "scro-arb-abcdefgh"},
+		{"basic username", http.Header{"Authorization": {"Basic " + base64.StdEncoding.EncodeToString([]byte("scro-basic-abcdefgh:ignored"))}}, nil, "scro-basic-abcdefgh"},
+	}
+	for _, tc := range cases {
+		got := extractAuthCandidates(tc.hdr, tc.extra...)
+		if !slices.Contains(got, tc.want) {
+			t.Fatalf("%s: expected candidates to include %q, got %v", tc.name, tc.want, got)
+		}
 	}
 }
 

@@ -98,34 +98,81 @@ export const canaryMachineWindowMillis = 10 * 60_000
 const feedReadTimeoutMillis = 5_000
 
 /**
- * In-memory token-bucket rate limiter dedicated strictly to canary alerts:
- * max 6 push dispatches per 60 s vault-wide and max 2 per 10 min per machine.
+ * Token-bucket rate limiter dedicated strictly to canary alerts:
+ * max 6 notification batches per 60 s vault-wide and max 2 per 10 min per
+ * machine, counted per `(incident_id, window_seq)` batch and hydrated from
+ * SQLite (`canary_alert_budget_sends`) so Gate restarts never reset budgets.
  */
 export class CanaryRateBudget {
   private readonly vaultSends: Array<number> = []
   private readonly machineSends = new Map<string, Array<number>>()
 
-  tryAcquire(agentId: string, nowMs: number): boolean {
+  /** Replaces active in-memory budget windows from persisted SQLite sends. */
+  hydrate(entries: ReadonlyArray<{ readonly agent_id: string; readonly sent_at_ms: number }>, nowMs: number): void {
+    this.vaultSends.length = 0
+    this.machineSends.clear()
+    const vaultCutoff = nowMs - canaryVaultWindowMillis
+    const machineCutoff = nowMs - canaryMachineWindowMillis
+    const sorted = [...entries].sort((a, b) => a.sent_at_ms - b.sent_at_ms)
+    for (const entry of sorted) {
+      if (entry.sent_at_ms > vaultCutoff) {
+        this.vaultSends.push(entry.sent_at_ms)
+      }
+      if (entry.sent_at_ms > machineCutoff) {
+        const key = entry.agent_id.toLowerCase()
+        const arr = this.machineSends.get(key) ?? []
+        arr.push(entry.sent_at_ms)
+        this.machineSends.set(key, arr)
+      }
+    }
+  }
+
+  /**
+   * Returns `undefined` if `agentId` has budget room right now, or the exact
+   * epoch millisecond timestamp when the blocking budget slot expires.
+   */
+  retryAtIfBlocked(agentId: string, nowMs: number): number | undefined {
     const vaultCutoff = nowMs - canaryVaultWindowMillis
     while (this.vaultSends.length > 0 && (this.vaultSends[0] ?? 0) <= vaultCutoff) {
       this.vaultSends.shift()
     }
-    if (this.vaultSends.length >= canaryVaultMaxPerMinute) {
-      return false
-    }
+    const vaultRetryAt =
+      this.vaultSends.length >= canaryVaultMaxPerMinute
+        ? (this.vaultSends[0] ?? nowMs) + canaryVaultWindowMillis
+        : undefined
+
     const key = agentId.toLowerCase()
     const machineCutoff = nowMs - canaryMachineWindowMillis
     const arr = this.machineSends.get(key) ?? []
     while (arr.length > 0 && (arr[0] ?? 0) <= machineCutoff) {
       arr.shift()
     }
-    if (arr.length >= canaryMachineMaxPerWindow) {
-      this.machineSends.set(key, arr)
-      return false
+    this.machineSends.set(key, arr)
+    const machineRetryAt =
+      arr.length >= canaryMachineMaxPerWindow
+        ? (arr[0] ?? nowMs) + canaryMachineWindowMillis
+        : undefined
+
+    if (vaultRetryAt === undefined && machineRetryAt === undefined) return undefined
+    if (vaultRetryAt !== undefined && machineRetryAt !== undefined) {
+      return Math.max(vaultRetryAt, machineRetryAt)
     }
+    return vaultRetryAt ?? machineRetryAt
+  }
+
+  recordBatch(agentId: string, nowMs: number): void {
     this.vaultSends.push(nowMs)
+    const key = agentId.toLowerCase()
+    const arr = this.machineSends.get(key) ?? []
     arr.push(nowMs)
     this.machineSends.set(key, arr)
+  }
+
+  tryAcquire(agentId: string, nowMs: number): boolean {
+    if (this.retryAtIfBlocked(agentId, nowMs) !== undefined) {
+      return false
+    }
+    this.recordBatch(agentId, nowMs)
     return true
   }
 
@@ -283,6 +330,19 @@ export const ensureCanaryAlertTables = Effect.gen(function* () {
   yield* sql`
     CREATE INDEX IF NOT EXISTS idx_canary_alert_deliveries_due
       ON canary_alert_deliveries (state, next_retry_at_ms)
+  `
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS canary_alert_budget_sends (
+      incident_id TEXT NOT NULL,
+      window_seq TEXT NOT NULL,
+      agent_id TEXT NOT NULL,
+      sent_at_ms INTEGER NOT NULL,
+      PRIMARY KEY (incident_id, window_seq)
+    ) STRICT
+  `
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS idx_canary_alert_budget_sends_time
+      ON canary_alert_budget_sends (sent_at_ms)
   `
 }).pipe(Effect.asVoid, Effect.orDie)
 
@@ -443,13 +503,46 @@ const recordOutcome = (row: DeliveryRow, outcome: SecurityDeliveryOutcome, nowMs
     `
   }).pipe(Effect.asVoid, Effect.orDie)
 
-const deferForBudget = (row: DeliveryRow, nowMs: number) =>
+const deferForBudget = (row: DeliveryRow, retryAtMs: number) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     yield* sql`
       UPDATE canary_alert_deliveries
-      SET state = 'retry_wait', next_retry_at_ms = ${nowMs + 15_000}, last_error_code = 'rate_limited'
+      SET state = 'retry_wait', next_retry_at_ms = ${retryAtMs}, last_error_code = 'rate_limited'
       WHERE incident_id = ${row.incident_id} AND window_seq = ${row.window_seq} AND recipient_key = ${row.recipient_key}
+    `
+  }).pipe(Effect.asVoid, Effect.orDie)
+
+const BudgetSendRow = Schema.Struct({
+  incident_id: Schema.String,
+  window_seq: Schema.String,
+  agent_id: Schema.String,
+  sent_at_ms: Schema.Number,
+})
+
+const loadBudgetSends = (nowMs: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const cutoff = nowMs - canaryMachineWindowMillis
+    yield* sql`DELETE FROM canary_alert_budget_sends WHERE sent_at_ms <= ${cutoff}`.pipe(Effect.orDie)
+    return yield* SqlSchema.findAll({
+      Request: Schema.Void,
+      Result: BudgetSendRow,
+      execute: () => sql`
+        SELECT incident_id, window_seq, agent_id, sent_at_ms
+        FROM canary_alert_budget_sends
+        WHERE sent_at_ms > ${cutoff}
+        ORDER BY sent_at_ms ASC
+      `,
+    })(undefined).pipe(Effect.orDie)
+  })
+
+const recordBudgetBatchSend = (incidentId: string, windowSeq: string, agentId: string, nowMs: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      INSERT OR IGNORE INTO canary_alert_budget_sends (incident_id, window_seq, agent_id, sent_at_ms)
+      VALUES (${incidentId}, ${windowSeq}, ${agentId}, ${nowMs})
     `
   }).pipe(Effect.asVoid, Effect.orDie)
 
@@ -457,7 +550,10 @@ const defaultBudget = new CanaryRateBudget()
 
 /**
  * Runs one isolated canary alert poll + bounded-concurrency dispatch cycle.
- * Enforces the dedicated token bucket (`<= 6/60s` vault, `<= 2/10m` per machine).
+ * Enforces the durable SQLite-backed token bucket (`<= 6/60s` vault,
+ * `<= 2/10m` per machine) counted per `(incident_id, window_seq)` batch so
+ * multi-device owners receive every device's push for one incident and Gate
+ * restarts never reset active budgets.
  */
 export const runCanaryAlertsOnce = (budget: CanaryRateBudget = defaultBudget) =>
   Effect.gen(function* () {
@@ -485,12 +581,40 @@ export const runCanaryAlertsOnce = (budget: CanaryRateBudget = defaultBudget) =>
     const recipients = yield* currentRecipients
     const recipientByKey = new Map(recipients.map((recipient) => [securityRecipientKey(recipient), recipient]))
     const nowMs = yield* Clock.currentTimeMillis
-    const toSend: Array<DeliveryRow> = []
+    const persistedSends = yield* loadBudgetSends(nowMs)
+    budget.hydrate(persistedSends, nowMs)
+    const sentBatches = new Set(persistedSends.map((s) => `${s.incident_id}\0${s.window_seq}`))
+
+    const batches = new Map<string, Array<DeliveryRow>>()
     for (const row of due) {
-      if (budget.tryAcquire(row.agent_id, nowMs)) {
-        toSend.push(row)
+      const key = `${row.incident_id}\0${row.window_seq}`
+      const arr = batches.get(key)
+      if (arr !== undefined) {
+        arr.push(row)
       } else {
-        yield* deferForBudget(row, nowMs)
+        batches.set(key, [row])
+      }
+    }
+
+    const toSend: Array<DeliveryRow> = []
+    for (const [batchKey, rows] of batches) {
+      const first = rows[0]
+      if (first === undefined) continue
+      if (sentBatches.has(batchKey)) {
+        // Remaining recipients/retries for an already-budgeted batch send together.
+        for (const r of rows) toSend.push(r)
+        continue
+      }
+      const retryAtMs = budget.retryAtIfBlocked(first.agent_id, nowMs)
+      if (retryAtMs === undefined) {
+        yield* recordBudgetBatchSend(first.incident_id, first.window_seq, first.agent_id, nowMs)
+        budget.recordBatch(first.agent_id, nowMs)
+        sentBatches.add(batchKey)
+        for (const r of rows) toSend.push(r)
+      } else {
+        for (const r of rows) {
+          yield* deferForBudget(r, retryAtMs)
+        }
       }
     }
     if (toSend.length === 0) return

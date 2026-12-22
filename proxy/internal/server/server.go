@@ -296,10 +296,8 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	}
 	defer canaryMgr.Close()
 	for _, tok := range st.Snapshot().Tokens {
-		if _, ok := canaryMgr.TokenMirror(tok.ID); !ok {
-			if err := canaryMgr.SyncTokenMirror(tok.ID, tok.CanonicalAgentID(), tok.CanaryPolicy); err != nil {
-				logger.Warn("canaries: initial token mirror failed", "token", tok.ID, "err", err)
-			}
+		if err := canaryMgr.SyncTokenMirror(tok.ID, tok.CanonicalAgentID(), tok.CanaryPolicy); err != nil {
+			logger.Warn("canaries: initial token mirror failed", "token", tok.ID, "err", err)
 		}
 	}
 	ephemeral := jwttrust.NewEphemeralStore(o.Clock.Now)

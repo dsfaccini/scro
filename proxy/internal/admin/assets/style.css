@@ -2352,8 +2352,18 @@ button.fold-view-btn:hover:not(:disabled) { background: var(--muted); color: var
   margin: 0;
   padding: 0;
   border: 0;
+  background: transparent;
   display: grid;
   gap: var(--space-2);
+}
+.canary-cmd {
+  display: inline-block;
+  max-width: 100%;
+  overflow-x: auto;
+  vertical-align: bottom;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
 }
 .canary-policy-options {
   display: grid;

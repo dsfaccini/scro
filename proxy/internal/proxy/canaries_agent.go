@@ -2,11 +2,20 @@ package proxy
 
 import (
 	"bufio"
+	"crypto/ecdsa"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
+	"math/big"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/canaries"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -19,8 +28,147 @@ const (
 	forwarderCanaryReportPath   = "/v1/forwarder/canary-report"
 	forwarderCanaryStatusPath   = "/v1/forwarder/canary-status"
 
+	forwarderCanaryRPCDomain = "scro/v1/forwarder-canary-rpc\x00"
+	forwarderTimestampHeader = "X-Scro-Forwarder-Timestamp"
+	forwarderNonceHeader     = "X-Scro-Forwarder-Nonce"
+	forwarderSignatureHeader = "X-Scro-Forwarder-Signature"
+
+	forwarderRPCSkewSeconds   = 300
+	forwarderRPCReplayTTL     = 600 * time.Second
+	forwarderRPCReplayMaxSize = 8192
+
 	maxCanaryAgentBodyBytes = 16 << 10
 )
+
+type replayEntry struct {
+	key       string
+	expiresAt time.Time
+}
+
+type canaryRPCReplayCache struct {
+	mu      sync.Mutex
+	seen    map[string]time.Time
+	entries []replayEntry
+}
+
+var defaultCanaryRPCReplayCache = newCanaryRPCReplayCache()
+
+func newCanaryRPCReplayCache() *canaryRPCReplayCache {
+	return &canaryRPCReplayCache{seen: map[string]time.Time{}}
+}
+
+func (c *canaryRPCReplayCache) checkAndAdd(tokenID, nonce string, now time.Time) bool {
+	key := tokenID + "\x00" + nonce
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// Evict expired entries from the head (monotonic insertion order).
+	for len(c.entries) > 0 && !now.Before(c.entries[0].expiresAt) {
+		head := c.entries[0]
+		c.entries = c.entries[1:]
+		if exp, ok := c.seen[head.key]; ok && !now.Before(exp) {
+			delete(c.seen, head.key)
+		}
+	}
+	if exp, ok := c.seen[key]; ok && now.Before(exp) {
+		return false
+	}
+	for len(c.entries) >= forwarderRPCReplayMaxSize {
+		head := c.entries[0]
+		c.entries = c.entries[1:]
+		if exp, ok := c.seen[head.key]; ok && exp.Equal(head.expiresAt) {
+			delete(c.seen, head.key)
+		}
+	}
+	exp := now.Add(forwarderRPCReplayTTL)
+	c.seen[key] = exp
+	c.entries = append(c.entries, replayEntry{key: key, expiresAt: exp})
+	return true
+}
+
+// ForwarderCanaryRPCMessage builds the canonical byte string signed by the
+// machine key for an inner /v1/forwarder/canary-* request.
+func ForwarderCanaryRPCMessage(method, path, timestampSec, nonceHex string, rawBody []byte) []byte {
+	bodySum := sha256.Sum256(rawBody)
+	bodyHex := hex.EncodeToString(bodySum[:])
+	var b strings.Builder
+	b.WriteString(forwarderCanaryRPCDomain)
+	b.WriteString(method)
+	b.WriteByte(0)
+	b.WriteString(path)
+	b.WriteByte(0)
+	b.WriteString(timestampSec)
+	b.WriteByte(0)
+	b.WriteString(nonceHex)
+	b.WriteByte(0)
+	b.WriteString(bodyHex)
+	return []byte(b.String())
+}
+
+func isLowerHexLen(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *Proxy) verifyForwarderCanaryRPCAuth(req *http.Request, tok store.Token, path string, rawBody []byte) error {
+	tsVals := req.Header.Values(forwarderTimestampHeader)
+	nonceVals := req.Header.Values(forwarderNonceHeader)
+	sigVals := req.Header.Values(forwarderSignatureHeader)
+	if len(tsVals) != 1 || len(nonceVals) != 1 || len(sigVals) != 1 {
+		return errors.New("missing or duplicate forwarder RPC signature headers")
+	}
+	tsStr := strings.TrimSpace(tsVals[0])
+	nonceHex := strings.TrimSpace(nonceVals[0])
+	sigB64 := strings.TrimSpace(sigVals[0])
+	tsSec, err := strconv.ParseInt(tsStr, 10, 64)
+	if err != nil {
+		return errors.New("invalid forwarder RPC timestamp")
+	}
+	now := time.Now()
+	if p.cfg.Now != nil {
+		now = p.cfg.Now()
+	}
+	diff := now.Unix() - tsSec
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff > forwarderRPCSkewSeconds {
+		return errors.New("forwarder RPC timestamp outside allowed skew")
+	}
+	if !isLowerHexLen(nonceHex, 32) {
+		return errors.New("invalid forwarder RPC nonce")
+	}
+	sig, err := base64.RawURLEncoding.Strict().DecodeString(sigB64)
+	if err != nil || len(sig) != 64 {
+		return errors.New("invalid forwarder RPC signature encoding")
+	}
+	pub, err := store.ParseMachinePublicKey(tok.PublicKey)
+	if err != nil {
+		return errors.New("invalid enrolled machine public key")
+	}
+	msg := ForwarderCanaryRPCMessage(req.Method, path, tsStr, nonceHex, rawBody)
+	digest := sha256.Sum256(msg)
+	r := new(big.Int).SetBytes(sig[:32])
+	s := new(big.Int).SetBytes(sig[32:])
+	if !ecdsa.Verify(pub, digest[:], r, s) {
+		return errors.New("forwarder RPC signature mismatch")
+	}
+	cache := defaultCanaryRPCReplayCache
+	if p.cfg.CanaryReplayCache != nil {
+		cache = p.cfg.CanaryReplayCache
+	}
+	if !cache.checkAndAdd(tok.ID, nonceHex, now) {
+		return errors.New("replayed forwarder RPC nonce")
+	}
+	return nil
+}
 
 // CanaryDecoyStore is the full canary decoy + incident surface consumed by Proxy.
 // *canaries.Manager implements it.
@@ -44,45 +192,116 @@ func isForwarderCanaryPath(requestURI string) bool {
 	}
 }
 
+var allCanaryAuthHeaders = func() []string {
+	seen := map[string]struct{}{}
+	var out []string
+	add := func(name string) {
+		canon := http.CanonicalHeaderKey(name)
+		if canon == "" || strings.EqualFold(canon, "Authorization") {
+			return
+		}
+		if _, ok := seen[canon]; ok {
+			return
+		}
+		seen[canon] = struct{}{}
+		out = append(out, canon)
+	}
+	for _, headers := range presetKeyHeaders {
+		for _, h := range headers {
+			add(h)
+		}
+	}
+	for _, h := range []string{"X-Api-Key", "Api-Key", "X-Goog-Api-Key", "Xi-Api-Key", "Project-Access-Token", "Cf-Access-Client-Secret"} {
+		add(h)
+	}
+	slices.Sort(out)
+	return out
+}()
+
 // extractAuthCandidates pulls candidate credential strings from decrypted
 // auth headers on terminated HTTPS requests for decoy placeholder matching.
-func extractAuthCandidates(h http.Header) []string {
+func extractAuthCandidates(h http.Header, extraHeaders ...string) []string {
 	var out []string
+	add := func(v string) {
+		trimmed := strings.TrimSpace(v)
+		if trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
 	for _, v := range h.Values("Authorization") {
-		scheme, rest, ok := strings.Cut(strings.TrimSpace(v), " ")
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			continue
+		}
+		scheme, rest, ok := strings.Cut(trimmed, " ")
 		if !ok {
+			add(trimmed)
 			continue
 		}
 		val := strings.TrimSpace(rest)
 		if val == "" {
 			continue
 		}
-		switch strings.ToLower(scheme) {
-		case "bearer", "token", "flyv1":
-			out = append(out, val)
-		case "basic":
-			if decoded, ok := decodeBasicSecret(val); ok && decoded != "" {
-				out = append(out, decoded)
+		if strings.EqualFold(scheme, "basic") {
+			if user, pass, ok := decodeBasicPair(val); ok {
+				add(user)
+				add(pass)
+			} else {
+				add(val)
 			}
+			continue
+		}
+		add(val)
+	}
+	for _, name := range allCanaryAuthHeaders {
+		for _, v := range h.Values(name) {
+			add(v)
 		}
 	}
-	for _, name := range []string{"X-Api-Key", "Api-Key"} {
+	for _, name := range extraHeaders {
+		if name == "" || strings.EqualFold(name, "Authorization") {
+			continue
+		}
 		for _, v := range h.Values(name) {
-			if trimmed := strings.TrimSpace(v); trimmed != "" {
-				out = append(out, trimmed)
+			add(v)
+		}
+	}
+	// Also inspect any other header carrying a placeholder marker word.
+	for name, vals := range h {
+		if strings.EqualFold(name, "Authorization") {
+			continue
+		}
+		for _, v := range vals {
+			if placeholderWord.MatchString(v) {
+				add(v)
 			}
 		}
 	}
 	return out
 }
 
-func decodeBasicSecret(encoded string) (string, bool) {
+func decodeBasicPair(encoded string) (string, string, bool) {
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
-	_, pass, ok := strings.Cut(string(raw), ":")
-	return pass, ok
+	user, pass, ok := strings.Cut(string(raw), ":")
+	return user, pass, ok
+}
+
+func (p *Proxy) configuredSchemeHeaders() []string {
+	if p.cfg.Credentials == nil {
+		return nil
+	}
+	var out []string
+	for _, c := range p.cfg.Credentials.Credentials() {
+		for _, inj := range c.Inject {
+			if inj.Scheme == store.SchemeHeader && inj.Name != "" {
+				out = append(out, inj.Name)
+			}
+		}
+	}
+	return out
 }
 
 // checkPlaceholderDecoy checks decrypted auth headers BEFORE carriesOwnLogin,
@@ -93,7 +312,7 @@ func (p *Proxy) checkPlaceholderDecoy(bw *bufio.Writer, req *http.Request, s *se
 	if p.cfg.CanaryDecoys == nil {
 		return false
 	}
-	for _, candidate := range extractAuthCandidates(req.Header) {
+	for _, candidate := range extractAuthCandidates(req.Header, p.configuredSchemeHeaders()...) {
 		entry, matched, shouldAlert := p.cfg.CanaryDecoys.MatchPlaceholderDecoy(candidate)
 		if !matched {
 			continue
@@ -130,8 +349,9 @@ func writeUnauthorized(bw *bufio.Writer, req *http.Request) {
 // serveForwarderCanary serves machine-key-authenticated POST
 // /v1/forwarder/canary-{prepare,activate,retire,report,status}.
 // Requires a key-bound machine token verified by TLS 1.3 EKM Scro-Key-Proof
-// on this CONNECT scro.agent:443 tunnel, and refuses unbound tokens and
-// subsession credentials with 403.
+// on this CONNECT scro.agent:443 tunnel AND a per-request machine-key signature
+// over the inner HTTP method, path, timestamp, nonce, and body SHA-256.
+// Refuses unbound tokens, subsession credentials, and tunneled callers with 403.
 func (p *Proxy) serveForwarderCanary(bw *bufio.Writer, req *http.Request, s *session, tok store.Token, l requestLog) bool {
 	if req.Method != http.MethodPost {
 		writeIntakeJSON(bw, req, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed", "message": "method not allowed"}, false)
@@ -151,8 +371,13 @@ func (p *Proxy) serveForwarderCanary(bw *bufio.Writer, req *http.Request, s *ses
 		writeIntakeJSON(bw, req, http.StatusBadRequest, map[string]string{"error": "bad_request", "message": "invalid request body"}, false)
 		return false
 	}
-	agentID := tok.CanonicalAgentID()
 	path := pathOnly(req.RequestURI)
+	if err := p.verifyForwarderCanaryRPCAuth(req, tok, path, raw); err != nil {
+		p.logRequest(l, "canary_agent", http.StatusForbidden, err.Error())
+		writeIntakeJSON(bw, req, http.StatusForbidden, map[string]string{"error": "forwarder_signature_required", "message": err.Error()}, false)
+		return false
+	}
+	agentID := tok.CanonicalAgentID()
 
 	switch path {
 	case forwarderCanaryPreparePath:
@@ -237,7 +462,16 @@ func (p *Proxy) serveForwarderCanary(bw *bufio.Writer, req *http.Request, s *ses
 			return false
 		}
 		for _, item := range body.Items {
-			_ = p.cfg.CanaryDecoys.UpdateHealth(tok.ID, item.CanaryID, item.Health)
+			if err := p.cfg.CanaryDecoys.UpdateHealth(tok.ID, item.CanaryID, item.Health); err != nil {
+				status := http.StatusBadRequest
+				code := "bad_request"
+				if errors.Is(err, canaries.ErrNotFound) {
+					status = http.StatusNotFound
+					code = "not_found"
+				}
+				writeIntakeJSON(bw, req, status, map[string]string{"error": code, "message": err.Error()}, false)
+				return false
+			}
 		}
 		writeIntakeJSON(bw, req, http.StatusOK, map[string]any{"ok": true}, false)
 		return false

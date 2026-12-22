@@ -85,7 +85,8 @@ func (h *Handler) tokenSetCanaryPolicy(a parsedAction, body *tokenSetCanaryPolic
 	}
 	if h.o.Canaries != nil {
 		if err := h.o.Canaries.SyncTokenMirror(tok.ID, tok.CanonicalAgentID(), eff); err != nil {
-			h.o.Logger.Warn("canaries: mirror policy update failed", "token", tok.ID, "err", err)
+			h.o.Logger.Error("canaries: mirror policy update failed", "token", tok.ID, "err", err)
+			return nil, &apiError{http.StatusInternalServerError, "canary_mirror_failed", "policy saved, but breach-canary mirror failed to persist"}
 		}
 	}
 	return setCanaryPolicyResponse{ID: tok.ID, AgentID: tok.CanonicalAgentID(), CanaryPolicy: eff}, nil
@@ -95,12 +96,15 @@ func (h *Handler) canaryAckIncident(a parsedAction, body *canaryAckIncidentActio
 	if h.o.Canaries == nil {
 		return nil, &apiError{http.StatusNotFound, "not_found", "canaries not configured"}
 	}
-	inc, err := h.o.Canaries.AckIncident(body.IncidentID)
-	if err != nil {
+	if !slices.ContainsFunc(h.o.Canaries.Incidents(), func(inc canaries.Incident) bool { return inc.IncidentID == body.IncidentID }) {
 		return nil, &apiError{http.StatusNotFound, "not_found", "no incident with this id"}
 	}
 	if err := h.record(a, signer.CredentialID, req, req.Assertion, 0); err != nil {
 		return nil, err
+	}
+	inc, err := h.o.Canaries.AckIncident(body.IncidentID)
+	if err != nil {
+		return nil, &apiError{http.StatusInternalServerError, "canary_ack_failed", err.Error()}
 	}
 	return inc, nil
 }
@@ -118,11 +122,11 @@ func (h *Handler) canaryRotateRemote(a parsedAction, body *canaryRotateRemoteAct
 		return nil, &apiError{http.StatusNotFound, "not_found", "no token with this id"}
 	}
 	tok := st.Tokens[i]
-	gen, err := h.o.Canaries.BumpTokenGeneration(tok.ID, tok.CanonicalAgentID(), tok.CanaryPolicy)
-	if err != nil {
+	if err := h.record(a, signer.CredentialID, req, req.Assertion, 0); err != nil {
 		return nil, err
 	}
-	if err := h.record(a, signer.CredentialID, req, req.Assertion, 0); err != nil {
+	gen, err := h.o.Canaries.BumpTokenGeneration(tok.ID, tok.CanonicalAgentID(), tok.CanaryPolicy)
+	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"id": tok.ID, "agent_id": tok.CanonicalAgentID(), "token_generation": gen}, nil

@@ -38,4 +38,19 @@ export default Effect.gen(function* () {
     CREATE INDEX IF NOT EXISTS idx_canary_alert_deliveries_due
       ON canary_alert_deliveries (state, next_retry_at_ms)
   `
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS canary_alert_budget_sends (
+      incident_id TEXT NOT NULL,
+      window_seq TEXT NOT NULL,
+      agent_id TEXT NOT NULL,
+      sent_at_ms INTEGER NOT NULL,
+      PRIMARY KEY (incident_id, window_seq)
+    ) STRICT
+  `
+
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS idx_canary_alert_budget_sends_time
+      ON canary_alert_budget_sends (sent_at_ms)
+  `
 })

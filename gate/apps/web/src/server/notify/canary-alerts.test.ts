@@ -1,13 +1,16 @@
 import { assert, describe, it } from "@effect/vitest"
 import { SqliteClient } from "@effect/sql-sqlite-node"
-import { Effect, Layer, Option, Redacted } from "effect"
+import { Clock, Effect, Layer, Option, Redacted } from "effect"
+import { SqlClient } from "effect/sql"
 import { WebConfig } from "../config"
 import {
   type CanaryEvent,
   CanaryEventsFeed,
   CanaryRateBudget,
   canaryMachineMaxPerWindow,
+  canaryMachineWindowMillis,
   canaryVaultMaxPerMinute,
+  canaryVaultWindowMillis,
   ensureCanaryAlertTables,
   isPinnedCanaryReviewUrl,
   renderCanaryEventPayload,
@@ -136,6 +139,115 @@ describe("CanaryRateBudget & isolated canary alerts queue", () => {
       yield* runCanaryAlertsOnce(budget)
       assert.isBelow(sent.length, 7)
       assert.strictEqual(sent.length, 6)
+
+      // Deferred rows must carry the actual budget-slot expiry timestamp (>= 60s),
+      // and a fresh CanaryRateBudget (simulating restart) must stay capped at 6/60s.
+      const sql = yield* SqlClient.SqlClient
+      const nowMs = yield* Clock.currentTimeMillis
+      const deferred = yield* sql<{ next_retry_at_ms: number }>`
+        SELECT next_retry_at_ms FROM canary_alert_deliveries WHERE state = 'retry_wait' LIMIT 1
+      `
+      assert.isAbove(deferred.length, 0)
+      const retryAt = deferred[0]?.next_retry_at_ms ?? 0
+      assert.isAtLeast(retryAt, nowMs + canaryVaultWindowMillis - 5_000)
+
+      const restartedBudget = new CanaryRateBudget()
+      yield* runCanaryAlertsOnce(restartedBudget)
+      assert.strictEqual(sent.length, 6)
+    }).pipe(
+      Effect.provide(Layer.mergeAll(sqlLayer, cfgLayer, feedLayer, localSeam, notifierLayer, fetchLayer)),
+    )
+  })
+
+  it.effect("counts rate budget per (incident_id, window_seq) batch across multiple recipient devices", () => {
+    const sent: Array<string> = []
+    const events = [makeEvent(1, "m1"), makeEvent(2, "m1"), makeEvent(3, "m1")]
+    let served = false
+
+    const sqlLayer = SqliteClient.layer({ filename: ":memory:" })
+    const cfgLayer = Layer.effect(
+      WebConfig,
+      WebConfig.make({
+        origin: "http://localhost:3000",
+        databasePath: ":memory:",
+        seamSecret: Redacted.make(fixtureSeamSecret),
+        vaultUrl: testVaultOrigin,
+        ntfyUrl: "https://ntfy.example.test/topic",
+      }),
+    )
+    const feedLayer = Layer.succeed(
+      CanaryEventsFeed,
+      CanaryEventsFeed.of({
+        read: () =>
+          Effect.sync(() => {
+            if (served) return Option.some({ events: [] })
+            served = true
+            return Option.some({ events })
+          }),
+      }),
+    )
+    const localSeam = Layer.succeed(
+      OrdinaryNotifyLocalSeam,
+      OrdinaryNotifyLocalSeam.of({
+        authorityMode: Effect.succeed({ _tag: "Staged" }),
+        listEligibleOrdinary: () => Effect.succeed([]),
+        findEligibleOrdinaryByDevice: () => Effect.succeed(Option.none()),
+        recheckBeforeTransmit: () => Effect.succeed("ok"),
+        deactivateStaleOrdinary: () => Effect.void,
+        removeGoneGuarded: () => Effect.void,
+        listSecurityRecipients: () =>
+          Effect.succeed([
+            {
+              _tag: "WebPush",
+              subscription: { endpoint: "https://push.example/1", keys: { p256dh: "p1", auth: "a1" } },
+              destinationSha256: "1".repeat(64),
+              sessionHash: "a".repeat(64),
+              subscriptionRevision: "rev-1",
+            },
+            {
+              _tag: "WebPush",
+              subscription: { endpoint: "https://push.example/2", keys: { p256dh: "p2", auth: "a2" } },
+              destinationSha256: "2".repeat(64),
+              sessionHash: "b".repeat(64),
+              subscriptionRevision: "rev-2",
+            },
+          ]),
+        removeGoneSecurityWebPush: () => Effect.void,
+      }),
+    )
+    const notifierLayer = Layer.succeed(
+      Notifier,
+      Notifier.of({
+        notify: () => Effect.void,
+        notifyDevice: () => Effect.void,
+        sendSecurityNotice: (_r, payload) =>
+          Effect.sync(() => {
+            sent.push(payload.tag)
+            return "acked"
+          }),
+      }),
+    )
+    const fetchLayer = Layer.succeed(
+      OutboundFetch,
+      OutboundFetch.of({ fetch: () => Promise.reject(new Error("unused")) }),
+    )
+
+    return Effect.gen(function* () {
+      yield* ensureCanaryAlertTables
+      const budget = new CanaryRateBudget()
+      yield* runCanaryAlertsOnce(budget)
+      // 3 recipients (2 WebPush + 1 ntfy) x 2 allowed batches for m1 = 6 sends.
+      // 3rd batch for m1 is deferred for the full 10-minute machine window.
+      assert.strictEqual(sent.length, 6)
+      const sql = yield* SqlClient.SqlClient
+      const nowMs = yield* Clock.currentTimeMillis
+      const deferred = yield* sql<{ next_retry_at_ms: number }>`
+        SELECT next_retry_at_ms FROM canary_alert_deliveries WHERE state = 'retry_wait'
+      `
+      assert.strictEqual(deferred.length, 3)
+      for (const row of deferred) {
+        assert.isAtLeast(row.next_retry_at_ms, nowMs + canaryMachineWindowMillis - 5_000)
+      }
     }).pipe(
       Effect.provide(Layer.mergeAll(sqlLayer, cfgLayer, feedLayer, localSeam, notifierLayer, fetchLayer)),
     )

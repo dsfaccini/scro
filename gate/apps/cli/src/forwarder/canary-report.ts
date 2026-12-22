@@ -5,11 +5,39 @@
  * Caps queued reports at 64 entries with a 15-minute TTL, deduplicated by
  * `event_id`. Never carries raw decoy values, target URLs, or argv.
  */
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { isIP } from "node:net"
 import { connect as connectTls } from "node:tls"
 import { exportConnectKeyingMaterial, KEY_PROOF_HEADER, type MachineKeySigner, signKeyProofHeader, tokenIdFromCapabilityToken } from "./keys"
 import type { AgentTokenRecord } from "./store"
+
+export const forwarderCanaryRpcDomain = "scro/v1/forwarder-canary-rpc\0"
+export const forwarderTimestampHeader = "X-Scro-Forwarder-Timestamp"
+export const forwarderNonceHeader = "X-Scro-Forwarder-Nonce"
+export const forwarderSignatureHeader = "X-Scro-Forwarder-Signature"
+
+/** Canonical message signed by `<agent>.key` on every inner `/v1/forwarder/canary-*` request. */
+export const forwarderCanaryRpcMessage = (input: {
+  readonly method: string
+  readonly path: string
+  readonly timestampSec: string
+  readonly nonceHex: string
+  readonly rawBody: Uint8Array
+}): Buffer => {
+  const bodySha = createHash("sha256").update(input.rawBody).digest("hex")
+  return Buffer.concat([
+    Buffer.from(forwarderCanaryRpcDomain, "utf8"),
+    Buffer.from(input.method, "utf8"),
+    Buffer.from([0]),
+    Buffer.from(input.path, "utf8"),
+    Buffer.from([0]),
+    Buffer.from(input.timestampSec, "utf8"),
+    Buffer.from([0]),
+    Buffer.from(input.nonceHex, "utf8"),
+    Buffer.from([0]),
+    Buffer.from(bodySha, "utf8"),
+  ])
+}
 
 export const maxOfflineCanaryReports = 64
 export const offlineCanaryReportTtlMillis = 15 * 60_000
@@ -176,11 +204,24 @@ export const sendForwarderCanaryRequest = async (input: {
       inner.once("secureConnect", () => resolve())
       inner.once("error", reject)
     })
+    const timestampSec = String(Math.floor(Date.now() / 1000))
+    const nonceHex = randomBytes(16).toString("hex")
+    const rpcMsg = forwarderCanaryRpcMessage({
+      method: "POST",
+      path: input.path,
+      timestampSec,
+      nonceHex,
+      rawBody: jsonBody,
+    })
+    const rpcSig = await input.signer.sign(rpcMsg)
     const reqHead = [
       `POST ${input.path} HTTP/1.1`,
       `Host: ${input.agentHost}`,
       "Content-Type: application/json",
       `Content-Length: ${jsonBody.length}`,
+      `${forwarderTimestampHeader}: ${timestampSec}`,
+      `${forwarderNonceHeader}: ${nonceHex}`,
+      `${forwarderSignatureHeader}: ${rpcSig.toString("base64url")}`,
       "Connection: close",
       "",
       "",

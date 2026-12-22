@@ -133,7 +133,8 @@ type Config struct {
 	Canaries CanaryRecorder
 	// CanaryDecoys checks enrolled HMAC-indexed proxy/placeholder decoys and
 	// serves machine-key-authenticated /v1/forwarder/canary-* routes.
-	CanaryDecoys CanaryDecoyStore
+	CanaryDecoys      CanaryDecoyStore
+	CanaryReplayCache *canaryRPCReplayCache
 	// TLS makes the proxy listener speak TLS with a proxy CA leaf (D12).
 	TLS bool
 	// RequireProxyProtocolV2 requires every incoming TCP connection on the

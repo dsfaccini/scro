@@ -2,15 +2,49 @@ package canaries
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base32"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
+
+func isLowerHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func validateLocalPeer(p *LocalPeerEvidence) error {
+	if p == nil || p.ExecutablePath == "" {
+		return nil
+	}
+	if len(p.ExecutablePath) > MaxExecutablePathBytes {
+		return errors.New("canaries: executable_path exceeds maximum length")
+	}
+	if !utf8.ValidString(p.ExecutablePath) {
+		return errors.New("canaries: executable_path must be valid UTF-8")
+	}
+	for i := 0; i < len(p.ExecutablePath); i++ {
+		b := p.ExecutablePath[i]
+		if b < 0x20 || b == 0x7f {
+			return errors.New("canaries: executable_path must not contain control characters")
+		}
+	}
+	return nil
+}
 
 const placeholderBase32Alphabet = "abcdefghijklmnopqrstuvwxyz234567"
 
@@ -72,7 +106,7 @@ func (m *Manager) RegisterPrepared(tokenID, agentID, surface, hmacTag string, ge
 	if !IsValidDecoySurface(surface) {
 		return DecoyEntry{}, fmt.Errorf("canaries: unsupported surface %q", surface)
 	}
-	if len(hmacTag) != 64 {
+	if !isLowerHex64(hmacTag) {
 		return DecoyEntry{}, errors.New("canaries: hmac_tag must be 64 lowercase hex chars")
 	}
 	if tokenID == "" || agentID == "" {
@@ -83,6 +117,20 @@ func (m *Manager) RegisterPrepared(tokenID, agentID, surface, hmacTag string, ge
 
 	m.mu.Lock()
 	m.pruneRetiredLocked(now)
+	if len(m.decoys) >= MaxDecoysTotal {
+		m.mu.Unlock()
+		return DecoyEntry{}, errors.New("canaries: total decoy limit reached")
+	}
+	tokenCount := 0
+	for _, d := range m.decoys {
+		if d.TokenID == tokenID {
+			tokenCount++
+		}
+	}
+	if tokenCount >= MaxDecoysPerToken {
+		m.mu.Unlock()
+		return DecoyEntry{}, errors.New("canaries: per-token decoy limit reached")
+	}
 	if generation == 0 {
 		if tm, ok := m.tokens[tokenID]; ok && tm.TokenGeneration > 0 {
 			generation = tm.TokenGeneration
@@ -106,7 +154,7 @@ func (m *Manager) RegisterPrepared(tokenID, agentID, surface, hmacTag string, ge
 		Surface:    surface,
 		State:      StatePrepared,
 		Generation: generation,
-		HMACTag:    strings.ToLower(hmacTag),
+		HMACTag:    hmacTag,
 		Health:     HealthUnknown,
 		CreatedAt:  nowStr,
 	}
@@ -121,6 +169,9 @@ func (m *Manager) RegisterPrepared(tokenID, agentID, surface, hmacTag string, ge
 
 // Activate transitions a prepared decoy owned by tokenID into active.
 func (m *Manager) Activate(tokenID, canaryID, receiptSHA256 string) (DecoyEntry, error) {
+	if !isLowerHex64(receiptSHA256) {
+		return DecoyEntry{}, errors.New("canaries: receipt_sha256 must be 64 lowercase hex chars")
+	}
 	m.mu.Lock()
 	idx := slices.IndexFunc(m.decoys, func(d DecoyEntry) bool {
 		return d.CanaryID == canaryID && d.TokenID == tokenID
@@ -135,7 +186,7 @@ func (m *Manager) Activate(tokenID, canaryID, receiptSHA256 string) (DecoyEntry,
 		return DecoyEntry{}, fmt.Errorf("%w: %s -> %s", ErrIllegalTransition, d.State, StateActive)
 	}
 	d.State = StateActive
-	d.ReceiptSHA256 = strings.ToLower(receiptSHA256)
+	d.ReceiptSHA256 = receiptSHA256
 	d.Health = HealthHealthy
 	out := *d
 	m.dirtyCanaries = true
@@ -222,22 +273,27 @@ func (m *Manager) MatchPlaceholderDecoy(value string) (DecoyEntry, bool, bool) {
 }
 
 func (m *Manager) matchByTag(surface, tag string) (DecoyEntry, bool, bool) {
+	tagBytes := []byte(tag)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	var found DecoyEntry
+	matched := false
+	activeMatch := false
 	for _, d := range m.decoys {
 		if d.Surface != surface {
 			continue
 		}
-		if d.HMACTag == tag {
+		if len(d.HMACTag) == len(tagBytes) && subtle.ConstantTimeCompare([]byte(d.HMACTag), tagBytes) == 1 && !matched {
 			currentGen := uint64(0)
 			if tm, ok := m.tokens[d.TokenID]; ok {
 				currentGen = tm.TokenGeneration
 			}
-			activeMatch := d.State == StateActive && (currentGen == 0 || d.Generation == currentGen)
-			return d, true, activeMatch
+			found = d
+			matched = true
+			activeMatch = d.State == StateActive && (currentGen == 0 || d.Generation == currentGen)
 		}
 	}
-	return DecoyEntry{}, false, false
+	return found, matched, activeMatch
 }
 
 // RecordDecoyHit records a matched decoy hit if it is active and matches the
@@ -278,6 +334,9 @@ func (m *Manager) RecordDecoyHit(entry DecoyEntry, sourceIP, instanceID string, 
 func (m *Manager) RecordForwarderReport(tokenID, agentID, eventID, canaryID string, generation uint64, peer *LocalPeerEvidence) (bool, error) {
 	if eventID == "" || canaryID == "" {
 		return false, errors.New("event_id and canary_id are required")
+	}
+	if err := validateLocalPeer(peer); err != nil {
+		return false, err
 	}
 	m.mu.Lock()
 	idx := slices.IndexFunc(m.decoys, func(d DecoyEntry) bool {

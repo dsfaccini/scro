@@ -12,7 +12,7 @@ import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { constants } from "node:fs"
 import { access, lstat, mkdir, open, readdir, readFile, readlink, unlink } from "node:fs/promises"
-import { basename, dirname, join } from "node:path"
+import { basename, dirname, join, relative, resolve, sep } from "node:path"
 import { Effect, Option, Result, Schema } from "effect"
 import { ConfinementModeSchema, writeConfinementConfig, writeConfinementConfigUnlocked } from "../confinement/config"
 import { writeAtomically } from "../intake/rewrite"
@@ -100,11 +100,13 @@ export const UserHomeRequestSchema = Schema.Union([
     home: Schema.String,
     path: Schema.String,
     body: Schema.String,
+    xdgConfigHome: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     op: Schema.Literal("verify-canary-file"),
     home: Schema.String,
     path: Schema.String,
+    xdgConfigHome: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     op: Schema.Literal("remove-canary-file"),
@@ -113,6 +115,7 @@ export const UserHomeRequestSchema = Schema.Union([
     dev: Schema.Number,
     ino: Schema.Number,
     sha256: Schema.String,
+    xdgConfigHome: Schema.optional(Schema.String),
   }),
 ])
 export type UserHomeRequest = typeof UserHomeRequestSchema.Type
@@ -266,6 +269,54 @@ const inspectHomeDirectEndpoints = async (home: string, dir: string): Promise<In
     }
   }
   return { ok: true, directEndpoints }
+}
+
+/**
+ * Walks every ancestor directory from `home` down to `dirname(targetPath)`,
+ * rejecting any symlink or non-directory component before creating, reading,
+ * or unlinking a canary file. When `createMissing` is true, creates missing
+ * segments one at a time with mode `0o700` and re-verifies each with `lstat`.
+ */
+const verifyNoSymlinkAncestors = async (
+  home: string,
+  targetPath: string,
+  createMissing: boolean,
+): Promise<string> => {
+  const absHome = resolve(home)
+  const absTarget = resolve(targetPath)
+  const rel = relative(absHome, absTarget)
+  if (rel === "" || rel.startsWith("..") || rel.startsWith(sep)) {
+    throw new Error(`canary path ${targetPath} is outside home directory`)
+  }
+  const homeInfo = await lstat(absHome)
+  if (homeInfo.isSymbolicLink() || !homeInfo.isDirectory()) {
+    throw new Error("home directory is a symlink or not a directory")
+  }
+  const segments = rel.split(sep).slice(0, -1)
+  let current = absHome
+  for (const segment of segments) {
+    current = join(current, segment)
+    try {
+      const info = await lstat(current)
+      if (info.isSymbolicLink() || !info.isDirectory()) {
+        throw new Error(`refused symlink or non-directory ancestor: ${current}`)
+      }
+    } catch (err) {
+      if (err instanceof Error && "code" in err && err.code === "ENOENT") {
+        if (!createMissing) {
+          throw err
+        }
+        await mkdir(current, { mode: 0o700 })
+        const created = await lstat(current)
+        if (created.isSymbolicLink() || !created.isDirectory()) {
+          throw new Error(`refused symlink or non-directory ancestor: ${current}`)
+        }
+      } else {
+        throw err
+      }
+    }
+  }
+  return absTarget
 }
 
 const lockOwnerShape = /^[0-9a-f]{32}$/
@@ -593,12 +644,13 @@ export const executeUserHomeOp = async (
             : { ok: false, error: result.failure }
       }
       case "write-canary-file": {
-        if (isDisqualifiedCanaryPath(req.path, req.home)) {
+        const xdg = req.xdgConfigHome ?? process.env["XDG_CONFIG_HOME"]
+        if (isDisqualifiedCanaryPath(req.path, req.home, xdg)) {
           return { ok: false, error: `refused disqualified canary path: ${req.path}` }
         }
-        await mkdir(dirname(req.path), { recursive: true, mode: 0o700 })
+        const safePath = await verifyNoSymlinkAncestors(req.home, req.path, true)
         const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW
-        const handle = await open(req.path, flags, 0o600)
+        const handle = await open(safePath, flags, 0o600)
         try {
           const buf = Buffer.from(req.body, "utf8")
           await handle.writeFile(buf)
@@ -611,7 +663,12 @@ export const executeUserHomeOp = async (
         }
       }
       case "verify-canary-file": {
-        const handle = await open(req.path, constants.O_RDONLY | constants.O_NOFOLLOW)
+        const xdg = req.xdgConfigHome ?? process.env["XDG_CONFIG_HOME"]
+        if (isDisqualifiedCanaryPath(req.path, req.home, xdg)) {
+          return { ok: false, error: `refused disqualified canary path: ${req.path}` }
+        }
+        const safePath = await verifyNoSymlinkAncestors(req.home, req.path, false)
+        const handle = await open(safePath, constants.O_RDONLY | constants.O_NOFOLLOW)
         try {
           const st = await handle.stat()
           if (!st.isFile()) return { ok: false, error: "canary path is not a regular file" }
@@ -623,11 +680,13 @@ export const executeUserHomeOp = async (
         }
       }
       case "remove-canary-file": {
-        if (isDisqualifiedCanaryPath(req.path, req.home)) {
+        const xdg = req.xdgConfigHome ?? process.env["XDG_CONFIG_HOME"]
+        if (isDisqualifiedCanaryPath(req.path, req.home, xdg)) {
           return { ok: false, error: `refused disqualified canary path: ${req.path}` }
         }
         try {
-          const handle = await open(req.path, constants.O_RDONLY | constants.O_NOFOLLOW)
+          const safePath = await verifyNoSymlinkAncestors(req.home, req.path, false)
+          const handle = await open(safePath, constants.O_RDONLY | constants.O_NOFOLLOW)
           let matches = false
           try {
             const st = await handle.stat()
@@ -643,7 +702,7 @@ export const executeUserHomeOp = async (
             // Never delete a user-edited or replaced file.
             return { ok: true, removed: false }
           }
-          await unlink(req.path)
+          await unlink(safePath)
           return { ok: true, removed: true }
         } catch (err) {
           if (err instanceof Error && "code" in err && err.code === "ENOENT") {

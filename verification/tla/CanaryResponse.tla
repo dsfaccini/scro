@@ -6,7 +6,7 @@ CONSTANT Fault
 Machines == {"M1", "M2"}
 Groups == {"G1", "G2", "G3"}
 Policies == {"alert", "block_session", "block_machine", "lock_vault"}
-CanaryStates == {"prepared", "active", "retired"}
+Scopes == {"all", "G1", "G2", "G3"}
 RelayCapacity == 30
 SettlementCap == 4
 CanaryBurstCap == 6
@@ -18,27 +18,48 @@ VARIABLES
     canaryState,
     canaryGen,
     blockExpiry,
-    canaryUsed,
+    coalesceOpen,
+    canaryQueue,
+    canaryBucketUsed,
     approvalPending,
     approvalDispatched,
     canaryDispatched,
-    upstreamAuthorized,
+    decoyRoutedUpstream,
+    realCredRouted,
+    siblingAllowed,
     tick,
+    blockExtended,
     lastHitKind,
-    lastAttributed,
-    lastPolicyApplied,
-    lastBlockExtended,
+    lastHitAttributed,
     lastHitActiveMatch,
     lastHitPolicy,
+    lastDisposition,
     everLeftAlert
 
 vars == <<
     vaultState, tokenGen, policy, canaryState, canaryGen, blockExpiry,
-    canaryUsed, approvalPending, approvalDispatched, canaryDispatched,
-    upstreamAuthorized, tick, lastHitKind, lastAttributed,
-    lastPolicyApplied, lastBlockExtended, lastHitActiveMatch, lastHitPolicy,
-    everLeftAlert
+    coalesceOpen, canaryQueue, canaryBucketUsed, approvalPending,
+    approvalDispatched, canaryDispatched, decoyRoutedUpstream, realCredRouted,
+    siblingAllowed, tick, blockExtended, lastHitKind, lastHitAttributed,
+    lastHitActiveMatch, lastHitPolicy, lastDisposition, everLeftAlert
 >>
+
+IsBlocked(m, g, t) ==
+    (blockExpiry[m]["all"] > t) \/ (blockExpiry[m][g] > t)
+
+ActiveDecoyMatch ==
+    (canaryState = "active") /\ (canaryGen = tokenGen["M1"])
+
+CanaryInTable ==
+    canaryState \in {"prepared", "active", "retired"}
+
+StartBlock(m, scope, t) ==
+    LET cur == blockExpiry[m][scope]
+        next == t + 2
+        preserve == (Fault # "extendBlockOnRepeat") /\ (cur > t)
+        val == IF preserve THEN cur ELSE next
+        extended == (cur > t) /\ (val > cur)
+    IN [expiry |-> val, extended |-> extended]
 
 Init ==
     /\ vaultState = "Unlocked"
@@ -46,126 +67,179 @@ Init ==
     /\ policy = [m \in Machines |-> "alert"]
     /\ canaryState = "prepared"
     /\ canaryGen = 1
-    /\ blockExpiry = [m \in Machines |-> [g \in {"all", "G1", "G2", "G3"} |-> 0]]
-    /\ canaryUsed = 0
+    /\ blockExpiry = [m \in Machines |-> [s \in Scopes |-> 0]]
+    /\ coalesceOpen = FALSE
+    /\ canaryQueue = 0
+    /\ canaryBucketUsed = 0
     /\ approvalPending = 1
     /\ approvalDispatched = FALSE
     /\ canaryDispatched = 0
-    /\ upstreamAuthorized = FALSE
+    /\ decoyRoutedUpstream = FALSE
+    /\ realCredRouted = FALSE
+    /\ siblingAllowed = FALSE
     /\ tick = 1
+    /\ blockExtended = FALSE
     /\ lastHitKind = "none"
-    /\ lastAttributed = FALSE
-    /\ lastPolicyApplied = "none"
-    /\ lastBlockExtended = FALSE
+    /\ lastHitAttributed = FALSE
     /\ lastHitActiveMatch = FALSE
     /\ lastHitPolicy = "alert"
+    /\ lastDisposition = "none"
     /\ everLeftAlert = FALSE
 
 PublishActivate ==
     /\ canaryState = "prepared"
     /\ canaryState' = "active"
-    /\ UNCHANGED <<vaultState, tokenGen, policy, canaryGen, blockExpiry, canaryUsed,
-                   approvalPending, approvalDispatched, canaryDispatched, upstreamAuthorized,
-                   tick, lastHitKind, lastAttributed, lastPolicyApplied, lastBlockExtended,
-                   lastHitActiveMatch, lastHitPolicy, everLeftAlert>>
+    /\ UNCHANGED <<vaultState, tokenGen, policy, canaryGen, blockExpiry,
+                   coalesceOpen, canaryQueue, canaryBucketUsed, approvalPending,
+                   approvalDispatched, canaryDispatched, decoyRoutedUpstream,
+                   realCredRouted, siblingAllowed, tick, blockExtended,
+                   lastHitKind, lastHitAttributed, lastHitActiveMatch,
+                   lastHitPolicy, lastDisposition, everLeftAlert>>
 
 RotateRetire ==
     /\ canaryState \in {"prepared", "active"}
     /\ canaryState' = "retired"
     /\ tokenGen' = [tokenGen EXCEPT !["M1"] = IF @ < 2 THEN @ + 1 ELSE @]
-    /\ UNCHANGED <<vaultState, policy, canaryGen, blockExpiry, canaryUsed,
-                   approvalPending, approvalDispatched, canaryDispatched, upstreamAuthorized,
-                   tick, lastHitKind, lastAttributed, lastPolicyApplied, lastBlockExtended,
-                   lastHitActiveMatch, lastHitPolicy, everLeftAlert>>
+    /\ UNCHANGED <<vaultState, policy, canaryGen, blockExpiry, coalesceOpen,
+                   canaryQueue, canaryBucketUsed, approvalPending,
+                   approvalDispatched, canaryDispatched, decoyRoutedUpstream,
+                   realCredRouted, siblingAllowed, tick, blockExtended,
+                   lastHitKind, lastHitAttributed, lastHitActiveMatch,
+                   lastHitPolicy, lastDisposition, everLeftAlert>>
 
 ChangePolicy ==
     /\ \E p \in Policies :
         /\ policy' = [policy EXCEPT !["M1"] = p]
         /\ everLeftAlert' = (everLeftAlert \/ p # "alert")
-    /\ UNCHANGED <<vaultState, tokenGen, canaryState, canaryGen, blockExpiry, canaryUsed,
-                   approvalPending, approvalDispatched, canaryDispatched, upstreamAuthorized,
-                   tick, lastHitKind, lastAttributed, lastPolicyApplied, lastBlockExtended,
-                   lastHitActiveMatch, lastHitPolicy>>
+    /\ UNCHANGED <<vaultState, tokenGen, canaryState, canaryGen, blockExpiry,
+                   coalesceOpen, canaryQueue, canaryBucketUsed, approvalPending,
+                   approvalDispatched, canaryDispatched, decoyRoutedUpstream,
+                   realCredRouted, siblingAllowed, tick, blockExtended,
+                   lastHitKind, lastHitAttributed, lastHitActiveMatch,
+                   lastHitPolicy, lastDisposition>>
 
 AdvanceTick ==
-    /\ tick < 3
+    /\ tick < 2
     /\ tick' = tick + 1
-    /\ UNCHANGED <<vaultState, tokenGen, policy, canaryState, canaryGen, blockExpiry,
-                   canaryUsed, approvalPending, approvalDispatched, canaryDispatched,
-                   upstreamAuthorized, lastHitKind, lastAttributed, lastPolicyApplied,
-                   lastBlockExtended, lastHitActiveMatch, lastHitPolicy, everLeftAlert>>
+    /\ coalesceOpen' = FALSE
+    /\ UNCHANGED <<vaultState, tokenGen, policy, canaryState, canaryGen,
+                   blockExpiry, canaryQueue, canaryBucketUsed, approvalPending,
+                   approvalDispatched, canaryDispatched, decoyRoutedUpstream,
+                   realCredRouted, siblingAllowed, blockExtended, lastHitKind,
+                   lastHitAttributed, lastHitActiveMatch, lastHitPolicy,
+                   lastDisposition, everLeftAlert>>
 
-EnforceFor(m, isDecoy, attributed, curState, curGen) ==
-    LET p == policy[m]
-        activeMatch == (curState = "active" /\ curGen = tokenGen[m])
-        shouldEnforce ==
-            IF ~isDecoy THEN (Fault = "enforceOnAnomaly")
-            ELSE IF ~activeMatch THEN (Fault = "enforceOnPreparedOrRetired")
-            ELSE TRUE
-    IN IF ~shouldEnforce THEN "alert"
-       ELSE IF p = "alert" THEN (IF Fault = "lockOnDefaultAlert" THEN "lock_vault" ELSE "alert")
-       ELSE IF p = "block_session" THEN
-            IF attributed THEN "block_session"
-            ELSE IF Fault = "escalateUnattributedSession" THEN "block_machine"
-            ELSE "alert"
-       ELSE p
+\* Enqueue into coalesced outbox: repeat hits on one source within an open
+\* coalesce window add 0 events; distinct-source anomalies can queue up to 7
+\* (exceeding CanaryBurstCap = 6 to prove unbounded relay starves approvals).
+NextQueue(q, open) ==
+    IF open THEN q ELSE IF q < 7 THEN q + 1 ELSE q
 
+NextFloodQueue(q) ==
+    IF q < 7 THEN q + 1 ELSE q
+
+\* Real credential requests on all three groups: (M1,G1), (M1,G2), (M2,G3).
+RouteRealCredential ==
+    /\ \E pair \in {<<"M1", "G1">>, <<"M1", "G2">>, <<"M2", "G3">>} :
+        LET m == pair[1]
+            g == pair[2]
+            allowed == (vaultState = "Unlocked") /\ ~IsBlocked(m, g, tick)
+            isSibling == (m = "M2") \/ (m = "M1" /\ g = "G2")
+        IN /\ realCredRouted' = (realCredRouted \/ allowed)
+           /\ siblingAllowed' = (siblingAllowed \/ (allowed /\ isSibling))
+           /\ UNCHANGED <<vaultState, tokenGen, policy, canaryState, canaryGen,
+                          blockExpiry, coalesceOpen, canaryQueue,
+                          canaryBucketUsed, approvalPending, approvalDispatched,
+                          canaryDispatched, decoyRoutedUpstream, tick,
+                          blockExtended, lastHitKind, lastHitAttributed,
+                          lastHitActiveMatch, lastHitPolicy, lastDisposition,
+                          everLeftAlert>>
+
+\* Calibrated CONNECT anomaly signal (never enforces beyond alert unless Fault="enforceOnAnomaly").
 AnomalyHit ==
-    /\ LET disp == EnforceFor("M1", FALSE, FALSE, canaryState, canaryGen)
-       IN /\ lastHitKind' = "anomaly"
-          /\ lastAttributed' = FALSE
-          /\ lastPolicyApplied' = disp
-          /\ lastBlockExtended' = FALSE
-          /\ lastHitActiveMatch' = FALSE
-          /\ lastHitPolicy' = policy["M1"]
-          /\ vaultState' = IF disp = "lock_vault" THEN "Locked" ELSE vaultState
-          /\ blockExpiry' =
-              IF disp = "block_machine" THEN
-                  [blockExpiry EXCEPT !["M1"]["all"] = tick + 1]
-              ELSE blockExpiry
-          /\ canaryUsed' = IF canaryUsed < CanaryBurstCap THEN canaryUsed + 1 ELSE canaryUsed
-          /\ UNCHANGED <<tokenGen, policy, canaryState, canaryGen, approvalPending,
-                         approvalDispatched, canaryDispatched, upstreamAuthorized, tick, everLeftAlert>>
+    LET p == policy["M1"]
+        disp == IF Fault = "enforceOnAnomaly" /\ p # "alert" THEN p ELSE "alert"
+        resAll == StartBlock("M1", "all", tick)
+    IN /\ lastHitKind' = "anomaly"
+       /\ lastHitAttributed' = FALSE
+       /\ lastHitActiveMatch' = FALSE
+       /\ lastHitPolicy' = p
+       /\ lastDisposition' = disp
+       /\ blockExtended' = (blockExtended \/ (disp = "block_machine" /\ resAll.extended))
+       /\ vaultState' = IF disp = "lock_vault" THEN "Locked" ELSE vaultState
+       /\ blockExpiry' =
+           IF disp = "block_machine"
+           THEN [blockExpiry EXCEPT !["M1"]["all"] = resAll.expiry]
+           ELSE blockExpiry
+       /\ coalesceOpen' = TRUE
+       /\ canaryQueue' = NextFloodQueue(canaryQueue)
+       /\ UNCHANGED <<tokenGen, policy, canaryState, canaryGen, canaryBucketUsed,
+                      approvalPending, approvalDispatched, canaryDispatched,
+                      decoyRoutedUpstream, realCredRouted, siblingAllowed, tick,
+                      everLeftAlert>>
 
-CanaryHit ==
+\* RouteRequest for a decoy across prepared/active/retired states.
+\* Pre-match decoy table intercepts and denies unless Fault="allowFallbackOnDecoy"
+\* omits the intercept and falls through to single-candidate credential injection.
+RouteDecoyRequest ==
+    /\ CanaryInTable
     /\ \E attributed \in {FALSE, TRUE} :
-        LET disp == EnforceFor("M1", TRUE, attributed, canaryState, canaryGen)
-            curAll == blockExpiry["M1"]["all"]
-            curG1 == blockExpiry["M1"]["G1"]
-            newExpiry == tick + 1
-            extAll == (disp = "block_machine" /\ curAll > tick)
-            extG1 == (disp = "block_session" /\ curG1 > tick)
-            doExtend == (Fault = "extendBlockOnRepeat")
-        IN /\ lastHitKind' = "canary"
-           /\ lastAttributed' = attributed
-           /\ lastPolicyApplied' = disp
-           /\ lastBlockExtended' = (doExtend /\ (extAll \/ extG1))
-           /\ lastHitActiveMatch' = (canaryState = "active" /\ canaryGen = tokenGen["M1"])
-           /\ lastHitPolicy' = policy["M1"]
-           /\ upstreamAuthorized' = (Fault = "allowFallbackOnDecoy")
+        LET p == policy["M1"]
+            active == ActiveDecoyMatch
+            intercepted == (Fault # "allowFallbackOnDecoy")
+            shouldEnforce == active \/ (Fault = "enforceOnPreparedOrRetired")
+            disp ==
+                IF ~shouldEnforce THEN "alert"
+                ELSE IF p = "alert" THEN
+                    (IF Fault = "lockOnDefaultAlert" THEN "lock_vault" ELSE "alert")
+                ELSE IF p = "block_session" THEN
+                    IF attributed THEN "block_session"
+                    ELSE IF Fault = "escalateUnattributedSession" THEN "block_machine"
+                    ELSE "alert"
+                ELSE p
+            resAll == StartBlock("M1", "all", tick)
+            resG1 == StartBlock("M1", "G1", tick)
+        IN /\ decoyRoutedUpstream' = (decoyRoutedUpstream \/ (~intercepted /\ vaultState = "Unlocked"))
+           /\ lastHitKind' = "canary"
+           /\ lastHitAttributed' = attributed
+           /\ lastHitActiveMatch' = active
+           /\ lastHitPolicy' = p
+           /\ lastDisposition' = disp
+           /\ blockExtended' =
+               (blockExtended
+                \/ (disp = "block_machine" /\ resAll.extended)
+                \/ (disp = "block_session" /\ resG1.extended))
            /\ vaultState' = IF disp = "lock_vault" THEN "Locked" ELSE vaultState
            /\ blockExpiry' =
                CASE disp = "block_machine" ->
-                    LET nextM1 == IF curAll <= tick \/ doExtend THEN newExpiry ELSE curAll
-                        nextM2 == IF Fault = "crossMachineBlock" THEN newExpiry ELSE blockExpiry["M2"]["all"]
-                    IN [blockExpiry EXCEPT !["M1"]["all"] = nextM1, !["M2"]["all"] = nextM2]
+                    IF Fault = "crossMachineBlock"
+                    THEN [blockExpiry EXCEPT !["M1"]["all"] = resAll.expiry, !["M2"]["all"] = tick + 2]
+                    ELSE [blockExpiry EXCEPT !["M1"]["all"] = resAll.expiry]
                  [] disp = "block_session" ->
-                    LET nextG1 == IF curG1 <= tick \/ doExtend THEN newExpiry ELSE curG1
-                    IN [blockExpiry EXCEPT !["M1"]["G1"] = nextG1]
+                    [blockExpiry EXCEPT !["M1"]["G1"] = resG1.expiry]
                  [] OTHER -> blockExpiry
-           /\ canaryUsed' = IF canaryUsed < CanaryBurstCap THEN canaryUsed + 1 ELSE canaryUsed
-           /\ UNCHANGED <<tokenGen, policy, canaryState, canaryGen, approvalPending,
-                          approvalDispatched, canaryDispatched, tick, everLeftAlert>>
+           /\ coalesceOpen' = TRUE
+           /\ canaryQueue' = IF active THEN NextQueue(canaryQueue, coalesceOpen) ELSE canaryQueue
+           /\ UNCHANGED <<tokenGen, policy, canaryState, canaryGen,
+                          canaryBucketUsed, approvalPending, approvalDispatched,
+                          canaryDispatched, realCredRouted, siblingAllowed,
+                          tick, everLeftAlert>>
 
+\* Isolated canary alert relay dispatch constrained by CanaryBurstCap = 6.
 DispatchCanaryNotice ==
-    /\ canaryDispatched < 2
-    /\ canaryUsed > 0
-    /\ IF Fault = "unboundedCanaryRelay" THEN TRUE ELSE canaryDispatched < CanaryBurstCap
-    /\ canaryDispatched' = IF Fault = "unboundedCanaryRelay" THEN RelayCapacity ELSE canaryDispatched + 1
-    /\ UNCHANGED <<vaultState, tokenGen, policy, canaryState, canaryGen, blockExpiry,
-                   canaryUsed, approvalPending, approvalDispatched, upstreamAuthorized,
-                   tick, lastHitKind, lastAttributed, lastPolicyApplied, lastBlockExtended,
-                   lastHitActiveMatch, lastHitPolicy, everLeftAlert>>
+    /\ canaryQueue > 0
+    /\ IF Fault = "unboundedCanaryRelay"
+       THEN canaryDispatched < 7
+       ELSE canaryBucketUsed < CanaryBurstCap
+    /\ canaryQueue' = canaryQueue - 1
+    /\ canaryBucketUsed' = IF canaryBucketUsed < CanaryBurstCap THEN canaryBucketUsed + 1 ELSE canaryBucketUsed
+    /\ canaryDispatched' = canaryDispatched + 1
+    /\ UNCHANGED <<vaultState, tokenGen, policy, canaryState, canaryGen,
+                   blockExpiry, coalesceOpen, approvalPending,
+                   approvalDispatched, decoyRoutedUpstream, realCredRouted,
+                   siblingAllowed, tick, blockExtended, lastHitKind,
+                   lastHitAttributed, lastHitActiveMatch, lastHitPolicy,
+                   lastDisposition, everLeftAlert>>
 
 DispatchApprovalNotice ==
     /\ approvalPending > 0
@@ -173,23 +247,27 @@ DispatchApprovalNotice ==
     /\ (RelayCapacity - SettlementCap - canaryDispatched) >= 20
     /\ approvalDispatched' = TRUE
     /\ approvalPending' = 0
-    /\ UNCHANGED <<vaultState, tokenGen, policy, canaryState, canaryGen, blockExpiry,
-                   canaryUsed, canaryDispatched, upstreamAuthorized,
-                   tick, lastHitKind, lastAttributed, lastPolicyApplied, lastBlockExtended,
-                   lastHitActiveMatch, lastHitPolicy, everLeftAlert>>
+    /\ UNCHANGED <<vaultState, tokenGen, policy, canaryState, canaryGen,
+                   blockExpiry, coalesceOpen, canaryQueue, canaryBucketUsed,
+                   canaryDispatched, decoyRoutedUpstream, realCredRouted,
+                   siblingAllowed, tick, blockExtended, lastHitKind,
+                   lastHitAttributed, lastHitActiveMatch, lastHitPolicy,
+                   lastDisposition, everLeftAlert>>
 
 Next ==
     \/ PublishActivate
     \/ RotateRetire
     \/ ChangePolicy
     \/ AdvanceTick
+    \/ RouteRealCredential
     \/ AnomalyHit
-    \/ CanaryHit
+    \/ RouteDecoyRequest
     \/ DispatchCanaryNotice
     \/ DispatchApprovalNotice
 
 \* Safety Invariants
-CanaryNeverAuthorizesUpstream == ~upstreamAuthorized
+CanaryNeverAuthorizesUpstream ==
+    ~decoyRoutedUpstream
 
 DefaultNeverLocksVault ==
     (~everLeftAlert) =>
@@ -199,18 +277,19 @@ CoalescedQueueNeverStarvesApprovals ==
     (RelayCapacity - SettlementCap - canaryDispatched) >= 20
 
 ScopedBlockIsolatesTargetOnly ==
-    /\ blockExpiry["M2"]["all"] = 0
+    /\ ~IsBlocked("M2", "G3", tick)
     /\ blockExpiry["M1"]["G2"] = 0
-    /\ ~lastBlockExtended
-    /\ (lastHitKind = "anomaly" => lastPolicyApplied = "alert")
-    /\ (lastHitKind = "canary" /\ ~lastAttributed /\ lastHitPolicy = "block_session" => lastPolicyApplied = "alert")
+    /\ (blockExpiry["M1"]["all"] <= tick => ~IsBlocked("M1", "G2", tick))
+    /\ ~blockExtended
+    /\ (lastHitKind = "anomaly" => lastDisposition = "alert")
+    /\ (lastHitKind = "canary" /\ ~lastHitAttributed /\ lastHitPolicy = "block_session" => lastDisposition = "alert")
     /\ (lastHitKind = "canary" /\ ~lastHitActiveMatch =>
-        lastPolicyApplied = "alert" \/ lastPolicyApplied = "none")
+        lastDisposition = "alert" \/ lastDisposition = "none")
 
 \* Reachability witnesses (each violated => exit 12)
-NoActiveBlockMachine == ~(lastPolicyApplied = "block_machine" /\ lastHitKind = "canary")
-NoActiveBlockSession == ~(lastPolicyApplied = "block_session" /\ lastHitKind = "canary" /\ lastAttributed)
-NoLockVaultOptIn == ~(lastPolicyApplied = "lock_vault" /\ vaultState = "Locked")
+NoActiveBlockMachine == ~(lastDisposition = "block_machine" /\ lastHitKind = "canary")
+NoActiveBlockSession == ~(lastDisposition = "block_session" /\ lastHitKind = "canary" /\ lastHitAttributed)
+NoLockVaultOptIn == ~(lastDisposition = "lock_vault" /\ vaultState = "Locked")
 NoApprovalDelivered == ~approvalDispatched
 NoRetiredDecoy == canaryState # "retired"
 =============================================================================

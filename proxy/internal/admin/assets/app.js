@@ -7097,6 +7097,22 @@ const CANARY_KIND_LABELS = {
   "canary.placeholder": "Placeholder canary used",
 };
 
+const CANARY_SURFACE_LABELS = {
+  proxy_connect: "Proxy CONNECT",
+  local_forwarder: "Token forwarder",
+  proxy_http_header: "Service placeholder",
+  machine_key: "Machine key proof",
+  source_cidr: "Source address",
+};
+
+const CANARY_DISPOSITION_LABELS = {
+  alert: "Alerted — no block",
+  block_session: "Session group blocked (1 h)",
+  block_machine: "Machine blocked (1 h)",
+  lock_vault: "Vault locked",
+  alert_only_unattributed_session: "Alerted — unattributed session",
+};
+
 function canaryHealthForToken(tokenId) {
   const rows = (canaryState.decoys || []).filter((d) => d.token_id === tokenId && d.state === "active");
   if (!rows.length) return "none";
@@ -7164,11 +7180,11 @@ function renderSecurityIncidents() {
         h("h2", { class: "incident-title" }, `${kindLabel} — ${inc.agent_id}`),
         h("span", { class: acked ? "badge outline" : "badge danger" }, acked ? "Acknowledged" : "Active")),
       h("dl", { class: "incident-facts" },
-        h("dt", null, "Surface"), h("dd", null, inc.surface),
+        h("dt", null, "Surface"), h("dd", null, CANARY_SURFACE_LABELS[inc.surface] || inc.surface),
         h("dt", null, "Hits"), h("dd", null, String(inc.hit_count)),
         h("dt", null, "First seen"), h("dd", null, fmtTime(inc.first_occurred_at)),
         h("dt", null, "Last seen"), h("dd", null, fmtTime(inc.last_occurred_at)),
-        h("dt", null, "Disposition"), h("dd", null, inc.disposition),
+        h("dt", null, "Disposition"), h("dd", null, CANARY_DISPOSITION_LABELS[inc.disposition] || inc.disposition),
         h("dt", null, "Provenance"), h("dd", { class: "mono" }, provenance)),
       h("div", { class: "incident-actions" }, blockBtn, lockBtn, ackBtn));
   }));
@@ -7186,8 +7202,9 @@ function openCanaryPolicyDialog(t) {
   const form = $("canary-policy-form");
   form.reset();
   const current = t.canary_policy || "alert";
-  const radio = form.querySelector(`input[name=canary_policy][value="${current}"]`);
-  if (radio) radio.checked = true;
+  for (const input of form.querySelectorAll("input[name=canary_policy]")) {
+    input.checked = input.value === current;
+  }
   $("canary-policy-dialog-title").textContent = `Breach detection for ${machineName(t)}`;
   $("canary-policy-field-error").textContent = "";
   const health = canaryHealthForToken(t.id);
@@ -7195,11 +7212,13 @@ function openCanaryPolicyDialog(t) {
   badge.textContent = health === "none" ? "None enrolled" : health;
   badge.className = health === "healthy" ? "badge allow" : (health === "missing" || health === "modified") ? "badge warn" : "badge outline";
   const rows = (canaryState.decoys || []).filter((d) => d.token_id === t.id && d.state !== "retired");
+  const rotateBtn = $("canary-rotate-btn");
+  rotateBtn.textContent = rows.length > 0 ? "Rotate decoys" : "Mint remote decoys";
   fill($("canary-decoy-list"), ...(rows.length ? rows.map((d) =>
     h("li", { class: "canary-decoy-item" },
-      h("span", { class: "mono" }, `${d.surface} (gen ${d.generation})`),
+      h("span", { class: "mono" }, `${CANARY_SURFACE_LABELS[d.surface] || d.surface} (gen ${d.generation})`),
       h("span", { class: d.health === "healthy" ? "badge allow" : "badge warn" }, `${d.state} · ${d.health}`))) : [
-    h("li", { class: "hint" }, "No active decoys enrolled. Opt in with scro setup forwarder --canaries."),
+    h("li", { class: "hint" }, "No active decoys enrolled. Opt in with ", h("code", { class: "canary-cmd" }, "sudo scro setup forwarder --canaries"), "."),
   ]));
   updateCanaryLockWarning();
   showDialog($("canary-policy-dialog"));

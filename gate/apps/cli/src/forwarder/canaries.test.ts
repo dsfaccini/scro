@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto"
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
@@ -16,6 +16,7 @@ import {
 } from "./canaries"
 import { isDisqualifiedCanaryPath, pickInactiveCanaryPaths } from "./canary-paths"
 import { CanaryReportQueue, maxOfflineCanaryReports, offlineCanaryReportTtlMillis } from "./canary-report"
+import { executeUserHomeOp } from "./user-home"
 
 const tempDirs: Array<string> = []
 const makeTemp = async (prefix: string) => {
@@ -42,12 +43,41 @@ describe("forwarder breach canaries", () => {
       join(home, ".aws", "credentials"),
       join(home, ".netrc"),
       join(home, ".git-credentials"),
+      join(home, ".docker", "config.json"),
+      join(home, ".pypirc"),
+      join(home, ".cargo", "credentials.toml"),
+      join(home, ".terraform.d", "credentials.tfrc.json"),
+      join(home, ".terraformrc"),
+      join(home, ".ssh", "config"),
+      join(home, ".config", "gcloud", "application_default_credentials.json"),
+      join(home, ".cache", "huggingface", "token"),
+      join(home, ".huggingface", "token"),
+      join(home, ".config", ".wrangler", "config", "default.toml"),
+      join(home, ".cloudflared", "cert.pem"),
+      join(home, ".railway", "config.json"),
+      join(home, ".fly", "config.yml"),
       join(home, ".zshenv"),
       join(home, ".zshrc"),
       join(home, ".bashrc"),
       join(home, ".profile"),
       join(home, ".config", "scro", "env"),
       join(home, ".claude", "mcp.json"),
+      join(home, ".claude.json"),
+      join(home, ".codex", "config.toml"),
+      join(home, ".cursor", "mcp.json"),
+      join(home, ".config", "opencode", "opencode.json"),
+      join(home, ".copilot", "mcp-config.json"),
+      join(home, ".factory", "mcp.json"),
+      join(home, ".pi", "agent", "mcp.json"),
+      join(home, ".codeium", "windsurf", "mcp_config.json"),
+      join(home, ".gemini", "settings.json"),
+      join(home, ".config", "pydantic-ai-pax", "mcp.json"),
+      join(home, ".config", "zed", "settings.json"),
+      join(home, ".cline", "data", "settings", "cline_mcp_settings.json"),
+      join(home, ".roo", "mcp.json"),
+      join(home, ".config", "amp", "settings.json"),
+      join(home, ".continue", "config.yaml"),
+      join(home, ".config", "goose", "config.yaml"),
       join(home, "Desktop", "creds.ini"),
       join(home, "Documents", "creds.ini"),
       join(gitRepo, "sub", "config.ini"),
@@ -56,12 +86,53 @@ describe("forwarder breach canaries", () => {
       expect(isDisqualifiedCanaryPath(path, home)).toBe(true)
     }
 
+    const customXdg = join(home, "custom-xdg")
+    expect(isDisqualifiedCanaryPath(join(customXdg, "gcloud", "adc.json"), home, customXdg)).toBe(true)
+    expect(isDisqualifiedCanaryPath(join(customXdg, "opencode", "opencode.json"), home, customXdg)).toBe(true)
+    expect(isDisqualifiedCanaryPath(join(customXdg, "scro", "env"), home, customXdg)).toBe(true)
+
     const picked = pickInactiveCanaryPaths(home, 2)
     expect(picked.length).toBe(2)
     expect(picked[0]).not.toBe(picked[1])
     for (const p of picked) {
       expect(isDisqualifiedCanaryPath(p, home)).toBe(false)
     }
+  })
+
+  it("rejects ancestor symlinks in user-home canary ops and validates preset chars", async () => {
+    const home = await makeTemp("scro-canary-sym-")
+    const outside = await makeTemp("scro-canary-outside-")
+    await mkdir(join(home, ".config"), { recursive: true, mode: 0o700 })
+    const linkDir = join(home, ".config", "staging-relay")
+    await symlink(outside, linkDir)
+
+    const writeRes = await executeUserHomeOp({
+      op: "write-canary-file",
+      home,
+      path: join(linkDir, "session.conf"),
+      body: "api_key = scro-api-abcdefgh\n",
+    })
+    expect(writeRes.ok).toBe(false)
+
+    const verifyRes = await executeUserHomeOp({
+      op: "verify-canary-file",
+      home,
+      path: join(linkDir, "session.conf"),
+    })
+    expect(verifyRes.ok).toBe(false)
+
+    const removeRes = await executeUserHomeOp({
+      op: "remove-canary-file",
+      home,
+      path: join(linkDir, "session.conf"),
+      dev: 1,
+      ino: 1,
+      sha256: "a".repeat(64),
+    })
+    expect(removeRes.ok).toBe(false)
+
+    expect(() => samplePlaceholderDecoy("bad/preset")).toThrow()
+    expect(() => samplePlaceholderDecoy("bad preset")).toThrow()
   })
 
   it("samples real-grammar decoys with zero _c_ marker and matches HMAC tags without storing raw values", async () => {

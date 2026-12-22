@@ -35,22 +35,124 @@ const forbiddenExactRelative = new Set([
   ".netrc",
   ".git-credentials",
   ".npmrc",
+  ".pypirc",
+  ".terraformrc",
+  ".claude.json",
   ".mcp.json",
   "mcp.json",
+  "opencode.json",
+  "opencode.jsonc",
+  join(".docker", "config.json"),
+  join(".ssh", "config"),
+  join(".railway", "config.json"),
   join(".config", "git", "credentials"),
   join(".config", "git", "config"),
+  join(".config", "gcloud", "application_default_credentials.json"),
+  join(".config", "pydantic-ai-pax", "mcp.json"),
+  join(".config", "opencode", "opencode.json"),
+  join(".config", "opencode", "opencode.jsonc"),
+  join(".config", "zed", "settings.json"),
+  join(".config", "amp", "settings.json"),
+  join(".config", "amp", "settings.jsonc"),
+  join(".config", "goose", "config.yaml"),
+  join(".config", "goose", "secrets.yaml"),
+  join(".config", "antigravity", "mcp-oauth-tokens-v2.json"),
+  join(".config", "Claude", "claude_desktop_config.json"),
+  join(".config", "Code", "User", "mcp.json"),
+  join(".config", "Code - Insiders", "User", "mcp.json"),
+  join("Library", "Application Support", "Claude", "claude_desktop_config.json"),
+  join("Library", "Application Support", "Code", "User", "mcp.json"),
+  join("Library", "Application Support", "Code - Insiders", "User", "mcp.json"),
+  join("Library", "Application Support", "ampcode", "managed-settings.json"),
+  join(".cache", "huggingface", "token"),
   ".gitconfig",
 ])
 
 const forbiddenTopDirs = new Set([
   join(".config", "scro"),
   join(".config", "gh"),
+  join(".config", "gcloud"),
+  join(".config", ".wrangler"),
+  join(".config", "cloudflare"),
+  join(".config", "opencode"),
+  join(".config", "pydantic-ai-pax"),
+  join(".config", "antigravity"),
+  join(".config", "zed"),
+  join(".config", "amp"),
+  join(".config", "goose"),
+  join(".config", "Claude"),
+  join(".config", "Code"),
+  join(".config", "Code - Insiders"),
   ".aws",
+  ".docker",
+  ".cargo",
+  ".terraform.d",
+  ".ssh",
+  ".huggingface",
+  join(".cache", "huggingface"),
+  ".wrangler",
+  ".cloudflared",
+  ".cloudflare-warp",
+  "cloudflare-warp",
+  ".railway",
+  ".fly",
   ".claude",
   ".cursor",
   ".codex",
+  ".vscode",
+  ".copilot",
+  ".factory",
+  ".pi",
+  ".codeium",
+  ".gemini",
+  ".agents",
+  ".pax",
+  ".zed",
+  ".cline",
+  ".roo",
+  ".amp",
+  ".continue",
   join("Library", "Mobile Documents"),
+  join("Library", "Application Support", "Claude"),
+  join("Library", "Application Support", "Code"),
+  join("Library", "Application Support", "Code - Insiders"),
+  join("Library", "Application Support", "ampcode"),
 ])
+
+const forbiddenBasenames = new Set([
+  "mcp.json",
+  ".mcp.json",
+  "mcp-config.json",
+  "mcp_config.json",
+  "mcp_servers.json",
+  "mcp_settings.json",
+  "cline_mcp_settings.json",
+  "claude_desktop_config.json",
+  "opencode.json",
+  "opencode.jsonc",
+  ".claude.json",
+  ".credentials.json",
+  "mcp-oauth-tokens-v2.json",
+  "hosts.yml",
+  "cert.pem",
+])
+
+const forbiddenXdgSubdirs: ReadonlyArray<string> = [
+  "scro",
+  "gh",
+  "gcloud",
+  ".wrangler",
+  "cloudflare",
+  "opencode",
+  "pydantic-ai-pax",
+  "antigravity",
+  "zed",
+  "amp",
+  "goose",
+  "Claude",
+  "Code",
+  "Code - Insiders",
+]
 
 const hasGitAncestor = (absPath: string): boolean => {
   let cur = dirname(absPath)
@@ -81,8 +183,8 @@ export const isDisqualifiedCanaryPath = (
 
   const base = basename(absCandidate)
   if (shellStartupNames.has(base)) return true
+  if (forbiddenBasenames.has(base)) return true
   if (base === "env" || base.startsWith("env.") || base === ".env" || base.startsWith(".env.")) return true
-  if (base === "mcp.json" || base === ".mcp.json") return true
   if (base.endsWith(".bak")) return true
 
   const parts = rel.split(sep)
@@ -97,10 +199,15 @@ export const isDisqualifiedCanaryPath = (
 
   if (xdgConfigHome !== undefined && xdgConfigHome.trim() !== "") {
     const absXdg = resolve(xdgConfigHome)
-    const gitCreds = join(absXdg, "git", "credentials")
-    const scroDir = join(absXdg, "scro")
-    if (absCandidate === gitCreds || absCandidate === scroDir || absCandidate.startsWith(`${scroDir}${sep}`)) {
+    const gitDir = join(absXdg, "git")
+    if (absCandidate === join(gitDir, "credentials") || absCandidate === join(gitDir, "config")) {
       return true
+    }
+    for (const sub of forbiddenXdgSubdirs) {
+      const blockedDir = join(absXdg, sub)
+      if (absCandidate === blockedDir || absCandidate.startsWith(`${blockedDir}${sep}`)) {
+        return true
+      }
     }
   }
 

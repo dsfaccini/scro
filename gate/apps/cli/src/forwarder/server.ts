@@ -519,6 +519,7 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
   }
   let storeUnavailable = false
   let lastDirMtimeMs = -1
+  let lastCanaryDirMtimeMs = -1
   let lastReloadAt = 0
   let watcherActive = false
   let inFlightReload: Promise<void> | undefined
@@ -637,6 +638,8 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         hasLoadedStore = true
         storeUnavailable = false
         if (dirStat !== undefined) lastDirMtimeMs = dirStat.mtimeMs
+        const cStat = await stat(forwarderCanaryDir(options.storeDir)).catch(() => undefined)
+        lastCanaryDirMtimeMs = cStat?.mtimeMs ?? -1
         lastReloadAt = Date.now()
       } while (reloadPending)
     })().finally(() => {
@@ -651,9 +654,11 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     const now = Date.now()
     if (now - lastReloadAt < reloadCooldownMillis) return
     const dirStat = await stat(options.storeDir).catch(() => undefined)
+    const cStat = await stat(forwarderCanaryDir(options.storeDir)).catch(() => undefined)
+    const cMtime = cStat?.mtimeMs ?? -1
     // Reload when mtime changed, when fs.watch is inactive, when store was unavailable, or within 1.5 s (coarse 1 s fs granularity).
     const coarseSameSecond = dirStat !== undefined && Math.abs(dirStat.mtimeMs - lastReloadAt) < 1_500
-    if (storeUnavailable || !watcherActive || dirStat === undefined || dirStat.mtimeMs !== lastDirMtimeMs || coarseSameSecond) {
+    if (storeUnavailable || !watcherActive || dirStat === undefined || dirStat.mtimeMs !== lastDirMtimeMs || cMtime !== lastCanaryDirMtimeMs || coarseSameSecond) {
       await reloadAll()
     } else {
       lastReloadAt = now

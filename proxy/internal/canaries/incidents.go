@@ -408,8 +408,10 @@ func (m *Manager) RecordAnomaly(kind, surface, agentID, tokenID, sourceKey, sour
 }
 
 // RecordHit records a calibrated anomaly or verified active canary hit with
-// 10-minute coalescing and per-agent/total cardinality bounds. Returns the
-// updated incident and whether a duplicate event_id was ignored.
+// 10-minute coalescing and per-agent/total cardinality bounds. Policy
+// enforcement completes before inserting or exposing the incident/outbox event
+// so readers never observe a transient "alert" disposition on an enforced hit.
+// Returns the updated incident and whether a duplicate event_id was ignored.
 func (m *Manager) RecordHit(in HitInput) (Incident, bool) {
 	now := m.now().UTC().Truncate(time.Second)
 	nowStr := formatUTCSeconds(now)
@@ -436,9 +438,34 @@ func (m *Manager) RecordHit(in HitInput) (Incident, bool) {
 	idx := slices.IndexFunc(m.incidents, func(si storedIncident) bool {
 		return si.CoalesceKey == coalesceKey
 	})
+	incidentID := randomPrefixedHex("inc_", 16)
+	needEnforce := true
+	if idx >= 0 {
+		si := m.incidents[idx]
+		incidentID = si.IncidentID
+		ws, ok := parseUTCSeconds(si.WindowStart)
+		inWindow := ok && now.Sub(ws) < CoalesceWindow
+		needEnforce = !inWindow || isDecoyKind(in.Kind)
+	}
+	policy := m.policy
+	m.mu.Unlock()
+
+	// Enforce response policy outside m.mu (serialized per (agentID, selector))
+	// so block/vault callbacks never deadlock and the final disposition is
+	// persisted atomically with the incident and outbox event.
+	disposition := DispositionAlert
+	if policy != nil && needEnforce {
+		if d := policy.Enforce(in, incidentID, tokenPolicy, currentGen); d != "" {
+			disposition = d
+		}
+	}
+
+	m.mu.Lock()
+	idx = slices.IndexFunc(m.incidents, func(si storedIncident) bool {
+		return si.CoalesceKey == coalesceKey
+	})
 	var outInc Incident
 	enqueued := false
-	isNewOrRollover := false
 	if idx >= 0 {
 		si := &m.incidents[idx]
 		ws, ok := parseUTCSeconds(si.WindowStart)
@@ -451,22 +478,28 @@ func (m *Manager) RecordHit(in HitInput) (Incident, bool) {
 		if in.LocalPeer != nil {
 			si.LocalPeer = clonePeer(in.LocalPeer)
 		}
+		if needEnforce && disposition != "" {
+			si.Disposition = disposition
+		}
 		if !inWindow {
 			si.WindowStart = nowStr
 			si.WindowSeq++
 			si.AcknowledgedAt = ""
-			m.appendOutboxLocked(si.Incident, nowStr)
-			enqueued = true
-			isNewOrRollover = true
+			enqueued = m.appendOutboxLocked(si.Incident, nowStr)
 		} else {
 			m.diagDroppedCoalesced.Add(1)
 		}
 		outInc = si.Incident
+		m.dirtyIncidents = true
 	} else {
-		m.evictForInsertLocked(agentID)
+		if !m.evictForInsertLocked(agentID, in.Kind) {
+			m.diagDroppedCoalesced.Add(1)
+			m.mu.Unlock()
+			return Incident{}, false
+		}
 		inc := storedIncident{
 			Incident: Incident{
-				IncidentID:      randomPrefixedHex("inc_", 16),
+				IncidentID:      incidentID,
 				Kind:            in.Kind,
 				Surface:         in.Surface,
 				AgentID:         agentID,
@@ -475,7 +508,7 @@ func (m *Manager) RecordHit(in HitInput) (Incident, bool) {
 				LastOccurredAt:  nowStr,
 				HitCount:        1,
 				WindowSeq:       1,
-				Disposition:     DispositionAlert,
+				Disposition:     disposition,
 				SourceIP:        in.SourceIP,
 				LocalPeer:       clonePeer(in.LocalPeer),
 			},
@@ -483,40 +516,11 @@ func (m *Manager) RecordHit(in HitInput) (Incident, bool) {
 			WindowStart: nowStr,
 		}
 		m.incidents = append(m.incidents, inc)
-		idx = len(m.incidents) - 1
-		m.appendOutboxLocked(inc.Incident, nowStr)
-		enqueued = true
-		isNewOrRollover = true
+		enqueued = m.appendOutboxLocked(inc.Incident, nowStr)
 		outInc = inc.Incident
+		m.dirtyIncidents = true
 	}
-	policy := m.policy
-	m.dirtyIncidents = true
 	m.mu.Unlock()
-
-	// Enforce response policy outside m.mu so block/vault callbacks never deadlock.
-	// Anomaly signals always remain alert-only; decoy hits enforce only when their
-	// generation matches the current token generation (if tracked).
-	if policy != nil && (isNewOrRollover || isDecoyKind(in.Kind)) {
-		disposition := policy.Enforce(in, outInc.IncidentID, tokenPolicy, currentGen)
-		if disposition != "" && disposition != outInc.Disposition {
-			m.mu.Lock()
-			if i := slices.IndexFunc(m.incidents, func(si storedIncident) bool { return si.IncidentID == outInc.IncidentID }); i >= 0 {
-				m.incidents[i].Disposition = disposition
-				outInc = m.incidents[i].Incident
-				if enqueued {
-					winSeq := strconv.Itoa(outInc.WindowSeq)
-					for j := len(m.outbox) - 1; j >= 0; j-- {
-						if m.outbox[j].IncidentID == outInc.IncidentID && m.outbox[j].WindowSeq == winSeq {
-							m.outbox[j].Disposition = disposition
-							break
-						}
-					}
-				}
-				m.dirtyIncidents = true
-			}
-			m.mu.Unlock()
-		}
-	}
 
 	m.scheduleFlush()
 	if enqueued {
@@ -555,7 +559,27 @@ func (m *Manager) rememberEventIDLocked(id string) {
 	}
 }
 
-func (m *Manager) appendOutboxLocked(inc Incident, occurredAt string) {
+func (m *Manager) appendOutboxLocked(inc Incident, occurredAt string) bool {
+	incomingDecoy := isDecoyKind(inc.Kind)
+	if len(m.outbox) >= MaxOutboxEvents {
+		evictIdx := -1
+		// Always prefer evicting the oldest anomaly.* event so anomaly floods
+		// never evict unpolled canary.* outbox events.
+		for i, existing := range m.outbox {
+			if !isDecoyKind(existing.Kind) {
+				evictIdx = i
+				break
+			}
+		}
+		if evictIdx < 0 {
+			if !incomingDecoy {
+				m.diagDroppedCoalesced.Add(1)
+				return false
+			}
+			evictIdx = 0
+		}
+		m.outbox = append(m.outbox[:evictIdx], m.outbox[evictIdx+1:]...)
+	}
 	m.nextSeq++
 	ev := OutboxEvent{
 		EventSeq:        strconv.FormatUint(m.nextSeq, 10),
@@ -573,9 +597,7 @@ func (m *Manager) appendOutboxLocked(inc Incident, occurredAt string) {
 		OccurredAt:      occurredAt,
 	}
 	m.outbox = append(m.outbox, ev)
-	if len(m.outbox) > MaxOutboxEvents {
-		m.outbox = m.outbox[len(m.outbox)-MaxOutboxEvents:]
-	}
+	return true
 }
 
 func (m *Manager) pruneExpiredIncidentsLocked(now time.Time) {
@@ -586,7 +608,7 @@ func (m *Manager) pruneExpiredIncidentsLocked(now time.Time) {
 	})
 }
 
-func (m *Manager) evictForInsertLocked(agentID string) {
+func (m *Manager) evictForInsertLocked(agentID, incomingKind string) bool {
 	agentCount := 0
 	for _, si := range m.incidents {
 		if si.AgentID == agentID {
@@ -594,37 +616,55 @@ func (m *Manager) evictForInsertLocked(agentID string) {
 		}
 	}
 	for agentCount >= MaxIncidentsPerAgent {
-		idx := oldestIncidentIndex(m.incidents, agentID)
+		idx := oldestIncidentIndex(m.incidents, agentID, incomingKind)
 		if idx < 0 {
-			break
+			return false
 		}
 		m.incidents = append(m.incidents[:idx], m.incidents[idx+1:]...)
 		agentCount--
 	}
 	for len(m.incidents) >= MaxIncidentsTotal {
-		idx := oldestIncidentIndex(m.incidents, "")
+		idx := oldestIncidentIndex(m.incidents, "", incomingKind)
 		if idx < 0 {
-			break
+			return false
 		}
 		m.incidents = append(m.incidents[:idx], m.incidents[idx+1:]...)
 	}
+	return true
 }
 
 // oldestIncidentIndex returns the eviction victim index: prefers acknowledged
-// incidents before unacknowledged ones, oldest LastOccurredAt first.
-func oldestIncidentIndex(items []storedIncident, filterAgent string) int {
+// incidents before unacknowledged ones, then anomaly.* before canary.* among
+// unacknowledged incidents, oldest LastOccurredAt first. Never lets an
+// anomaly.* flood evict an unacknowledged canary.* incident.
+func oldestIncidentIndex(items []storedIncident, filterAgent, incomingKind string) int {
+	incomingIsDecoy := isDecoyKind(incomingKind)
 	best := -1
-	var bestAck bool
+	var bestRank int
 	var bestTime time.Time
 	for i, si := range items {
 		if filterAgent != "" && si.AgentID != filterAgent {
 			continue
 		}
 		ack := si.AcknowledgedAt != ""
+		decoy := isDecoyKind(si.Kind)
+		if !incomingIsDecoy && !ack && decoy {
+			// Protect unacknowledged canary.* incidents from anomaly.* floods.
+			continue
+		}
+		// Lower rank is evicted first: 0=acknowledged, 1=unacked anomaly, 2=unacked canary.
+		rank := 0
+		if !ack {
+			if decoy {
+				rank = 2
+			} else {
+				rank = 1
+			}
+		}
 		t, _ := parseUTCSeconds(si.LastOccurredAt)
-		if best < 0 || (ack && !bestAck) || (ack == bestAck && t.Before(bestTime)) {
+		if best < 0 || rank < bestRank || (rank == bestRank && t.Before(bestTime)) {
 			best = i
-			bestAck = ack
+			bestRank = rank
 			bestTime = t
 		}
 	}
