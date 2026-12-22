@@ -799,3 +799,58 @@ func TestReplaceOfferRoute(t *testing.T) {
 		t.Fatalf("recorded replace offer = %+v, %v", o, err)
 	}
 }
+
+func TestLlmOfferGateValidation(t *testing.T) {
+	h, box, pk := newKeysHarness(t)
+	call := func(method, path, body string) result {
+		t.Helper()
+		conn, br := h.terminated(agentHostName + ":443")
+		defer conn.Close()
+		return raw(t, conn, br, fmt.Sprintf("%s %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
+			method, path, agentHostName, len(body), body))
+	}
+
+	// Check route accepts gate "llm" on Tier-1 presets and rejects non-Tier-1 / unknown gates.
+	for _, tc := range []struct {
+		name string
+		body string
+		want int
+	}{
+		{"openai llm ok", `{"preset":"openai","allow":[],"gate":"llm"}`, http.StatusOK},
+		{"anthropic llm ok", `{"preset":"anthropic","allow":[],"gate":"llm"}`, http.StatusOK},
+		{"gemini llm ok", `{"preset":"gemini","allow":[],"gate":"llm"}`, http.StatusOK},
+		{"openrouter llm ok", `{"preset":"openrouter","allow":[],"gate":"llm"}`, http.StatusOK},
+		{"groq llm refused", `{"preset":"groq","allow":[],"gate":"llm"}`, http.StatusBadRequest},
+		{"custom llm refused", `{"preset":"custom","allow":[{"host":"api.openai.com","methods":["POST"],"path":"/v1/chat/completions"}],"hosts":["api.openai.com"],"inject":[{"host":"api.openai.com","scheme":"bearer"}],"gate":"llm"}`, http.StatusBadRequest},
+		{"unknown gate refused", `{"preset":"openai","allow":[],"gate":"bogus"}`, http.StatusBadRequest},
+	} {
+		if r := call("POST", "/v1/credential-offers/check", tc.body); r.status != tc.want {
+			t.Fatalf("%s: status = %d %s, want %d", tc.name, r.status, r.body, tc.want)
+		}
+	}
+
+	// Offer route persists gate "llm" for Tier-1 presets and rejects non-Tier-1 / unknown gates.
+	id := bytes.Repeat([]byte{0x42}, keybox.IDSize)
+	enc, ct, err := vault.SealToKey(pk, vault.OfferInfo(id, "openai"), []byte("sk-live"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := call("POST", "/v1/credential-offers", offerJSON(id, "openai", map[string]any{"gate": "llm"}, enc, ct)); r.status != http.StatusCreated {
+		t.Fatalf("openai llm offer = %d %s, want 201", r.status, r.body)
+	}
+	o, err := box.Offer(id)
+	if err != nil || o.Gate != "llm" {
+		t.Fatalf("stored offer gate = %q, err=%v", o.Gate, err)
+	}
+
+	badID := bytes.Repeat([]byte{0x43}, keybox.IDSize)
+	badEnc, badCT, _ := vault.SealToKey(pk, vault.OfferInfo(badID, "groq"), []byte("gsk-live"))
+	if r := call("POST", "/v1/credential-offers", offerJSON(badID, "groq", map[string]any{"gate": "llm"}, badEnc, badCT)); r.status != http.StatusBadRequest {
+		t.Fatalf("groq llm offer = %d %s, want 400", r.status, r.body)
+	}
+	badGateID := bytes.Repeat([]byte{0x44}, keybox.IDSize)
+	bgEnc, bgCT, _ := vault.SealToKey(pk, vault.OfferInfo(badGateID, "openai"), []byte("sk-live"))
+	if r := call("POST", "/v1/credential-offers", offerJSON(badGateID, "openai", map[string]any{"gate": "unknown"}, bgEnc, bgCT)); r.status != http.StatusBadRequest {
+		t.Fatalf("unknown gate offer = %d %s, want 400", r.status, r.body)
+	}
+}

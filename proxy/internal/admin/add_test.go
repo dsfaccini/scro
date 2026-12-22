@@ -472,3 +472,51 @@ func TestCredentialReplaceOffer(t *testing.T) {
 		t.Fatalf("audit.Verify failed after credential.replace: %v", err)
 	}
 }
+
+// TestCredentialAddLlmOfferGate verifies that a credential offer carrying
+// gate "llm" exposes gate in GET /v1/credential-offers and rejects a
+// credential.add whose gate does not match the offer's gate.
+func TestCredentialAddLlmOfferGate(t *testing.T) {
+	e := newEnv(t)
+	first, _ := e.setUp()
+	e.unlock(first, 3600)
+	box := e.keys
+	oa := presets.OpenAI()
+	offerID := []byte("fedcba9876543210")
+	enc, ct, err := vault.SealToKey(e.sealKey(), vault.OfferInfo(offerID, "openai"), []byte("sk-live-openai"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := vault.SealedSHA256(enc, ct)
+	if _, err := box.Send(keybox.Offer{
+		ID: offerID, Preset: "openai", Label: "work", Gate: "llm",
+		Enc: enc, Ciphertext: ct, SealedSHA256: sum,
+		Sender: keybox.Sender{AgentID: "mac", TokenID: "AAAAAAAAAAA"},
+	}, vault.OfferCode); err != nil {
+		t.Fatal(err)
+	}
+	status, list := e.do("GET", "/v1/credential-offers", nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET /v1/credential-offers = %d %v", status, list)
+	}
+	offers := list["offers"].([]any)
+	if len(offers) != 1 || offers[0].(map[string]any)["gate"] != "llm" {
+		t.Fatalf("offer view missing gate llm: %v", offers)
+	}
+
+	const id = "openai-llm12345"
+	bad := addAction(id, oa, enc, ct, oa.Env)
+	bad["offer"] = webauthn.Base64URL(offerID)
+	bad["gate"] = ""
+	status, resp := e.tryAct(bad, first.cred, nil)
+	wantError(t, "offer gate mismatch", status, resp, http.StatusBadRequest, "bad_request")
+
+	good := addAction(id, oa, enc, ct, oa.Env)
+	good["offer"] = webauthn.Base64URL(offerID)
+	good["gate"], good["group"] = "llm", "llm"
+	e.mustAct(good, first.cred, nil, nil)
+	cred, ok := e.store.Credential(id)
+	if !ok || cred.Gate != "llm" || cred.Group != "llm" {
+		t.Fatalf("stored credential = %+v, ok=%v", cred, ok)
+	}
+}

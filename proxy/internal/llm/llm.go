@@ -2,7 +2,12 @@
 // provider mapping, and declared request headers.
 package llm
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+)
 
 // Gate is the opt-in gate id for Tier-1 direct LLM credentials.
 const Gate = "llm"
@@ -53,4 +58,28 @@ func Tier1HostsList() string {
 		"generativelanguage.googleapis.com",
 		"openrouter.ai",
 	}, ", ")
+}
+
+// CheckAllow validates rules opting into gate "llm": every host must be in the
+// pinned Tier-1 host set on port 443, and all rules of one credential must
+// target a single Tier-1 provider.
+func CheckAllow(allow []allowlist.Rule) error {
+	var provider, firstHost string
+	for i, r := range allow {
+		h, err := allowlist.CanonicalHost(r.Host)
+		if err != nil {
+			return fmt.Errorf("allow %d: %w", i, err)
+		}
+		p := ProviderOf(h)
+		if p == "" {
+			return fmt.Errorf("allow %d: gate %s accepts Tier-1 hosts only (%s), not %s", i, Gate, Tier1HostsList(), h)
+		}
+		if provider == "" {
+			provider = p
+			firstHost = h
+		} else if p != provider {
+			return fmt.Errorf("allow %d: gate %s credentials must target a single Tier-1 provider; cannot mix %s (%s) and %s (%s)", i, Gate, firstHost, provider, h, p)
+		}
+	}
+	return nil
 }

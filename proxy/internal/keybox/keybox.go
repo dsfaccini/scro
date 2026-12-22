@@ -133,6 +133,9 @@ type Offer struct {
 	// GoogleRoot is what an offer of the preset gcp names of its key, nil
 	// for none.
 	GoogleRoot *GoogleRoot
+	// Gate is an opt-in gate requested by the offer (currently "llm" for
+	// Tier-1 direct LLM presets); "" keeps the preset's gate.
+	Gate string
 	// MCPOAuth is non-secret metadata for an MCP OAuth 2.1 enrollment offer,
 	// nil for non-OAuth offers.
 	MCPOAuth *MCPOAuthOffer

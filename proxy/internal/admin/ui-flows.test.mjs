@@ -181,3 +181,48 @@ test("grant bundles vault UI: formats object-valued scope.targets and uses --des
   );
   assert.ok(!bundleTargetSummary({ targets: { bucket: { name: "b", region: "eu-central-1" } } }).includes("[object Object]"));
 });
+
+test("llm gate Slice 2 Vault helpers and compact (i) disclosure invariants", async () => {
+  const { LLM_GATE, LLM_TIER1_PRESETS, llmProviderOfAllow, llmWsWarning, canToggleLlmGate } = await import("./assets/dotenv.js");
+  assert.equal(LLM_GATE, "llm");
+  assert.deepEqual([...LLM_TIER1_PRESETS].sort(), ["anthropic", "gemini", "openai", "openrouter"]);
+
+  assert.equal(llmProviderOfAllow([{ host: "api.openai.com" }]), "openai");
+  assert.equal(llmProviderOfAllow([{ host: "api.openai.com:443" }]), "openai");
+  assert.equal(llmProviderOfAllow([{ host: "api.anthropic.com" }]), "anthropic");
+  assert.equal(llmProviderOfAllow([{ host: "generativelanguage.googleapis.com" }]), "gemini");
+  assert.equal(llmProviderOfAllow([{ host: "openrouter.ai" }]), "openrouter");
+  assert.equal(llmProviderOfAllow([{ host: "api.groq.com" }]), null);
+  assert.equal(llmProviderOfAllow([{ host: "api.openai.com:8443" }]), null);
+  assert.equal(llmProviderOfAllow([{ host: "api.openai.com" }], [{ host: "api.anthropic.com" }]), null);
+  assert.equal(llmProviderOfAllow([]), null);
+
+  assert.ok(llmWsWarning("openai"));
+  assert.ok(llmWsWarning("gemini"));
+  assert.equal(llmWsWarning("anthropic"), null);
+  assert.equal(llmWsWarning("openrouter"), null);
+
+  assert.equal(canToggleLlmGate({ choice: "openai", replacing: null }), true);
+  assert.equal(canToggleLlmGate({ choice: "groq", replacing: null }), false);
+  assert.equal(canToggleLlmGate({ choice: null, replacing: { gate: "llm", allow: [{ host: "api.openai.com" }] } }), true);
+  assert.equal(canToggleLlmGate({ choice: null, replacing: { gate: "", allow: [{ host: "api.groq.com" }] } }), false);
+
+  const html = readFileSync(new URL("./assets/index.html", import.meta.url), "utf8");
+  // Compact checkbox row + sibling (i) disclosure (never nested inside label).
+  assert.match(html, /id="cred-llm-optin"[^>]*hidden/);
+  const llmLabel = /<label[^>]*for="cred-llm-toggle"[^>]*>([\s\S]*?)<\/label>/.exec(html);
+  assert.ok(llmLabel, "cred-llm-toggle label must exist");
+  assert.doesNotMatch(llmLabel[1], /<button|<details/);
+  assert.ok(html.includes('id="cred-llm-about"'));
+  assert.ok(html.includes("Off by default (zero gate latency). Proxy URL deny rules, 600 s Realtime cap, and SIP refusal still apply."));
+  assert.ok(html.includes('id="cred-llm-downgrade-warn"'));
+  // Zero "No llm gate toggle is shown" notice in Vault UI.
+  assert.ok(!html.includes("No llm gate toggle is shown"));
+  assert.ok(!app.includes("No llm gate toggle is shown"));
+  // Already-gated credentials omit gate in set_rules; enableLlmGate sends one-way C366 upgrade.
+  const setRulesFn = /async function setCredentialRules\(\) \{[\s\S]*?\n\}/.exec(app);
+  assert.ok(setRulesFn && /const gate = c\.gate \? "" :/.test(setRulesFn[0]));
+  assert.ok(app.includes("async function enableLlmGate(c, provider)"));
+  // Offer review displays Gate: llm when offer carries gate.
+  assert.ok(app.includes("o.gate === LLM_GATE"));
+});

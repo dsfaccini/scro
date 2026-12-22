@@ -2247,6 +2247,44 @@ ol.plain.group-list { list-style: none; padding-left: 0; margin: 0; display: gri
 #ceremony .facts-dl dd { overflow-wrap: break-word; }
 .same-as { color: var(--muted-foreground); }
 
+/* Opt-in llm gate toggle and C366 upgrade controls */
+.optin-box {
+  border: 1px solid var(--card-edge);
+  border-radius: var(--radius-lg);
+  padding: var(--space-1) var(--space-3);
+  background: var(--muted);
+}
+.optin-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.optin-row {
+  align-items: center;
+  min-height: var(--control);
+  font-weight: 500;
+}
+.optin-disclosure {
+  padding: var(--space-2) 0 var(--space-3);
+  border-top: 1px solid var(--card-edge);
+  font-size: var(--text-sm);
+}
+.optin-disclosure p { margin: 0; }
+.optin-disclosure ul { margin: var(--space-2) 0 0; padding-left: 1.25rem; }
+.optin-disclosure li + li { margin-top: var(--space-1-5); }
+.optin-ws-warn {
+  margin: var(--space-2) 0 var(--space-2);
+  font-size: var(--text-sm);
+}
+.optin-upgrade-row {
+  margin-top: var(--space-3);
+  gap: var(--space-1);
+}
+.optin-upgrade-btn {
+  min-height: var(--control);
+  flex: 1 1 auto;
+}
+
 /* Record checks chip inside lead card: quiet when all match, alert when any fails */
 .checks-fold { padding: var(--space-3) var(--space-4); }
 .checks-fold > summary { margin: 0; color: var(--destructive-text); font-weight: 600; }

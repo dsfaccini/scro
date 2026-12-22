@@ -17,6 +17,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/audit"
 	"github.com/dsfaccini/scro/proxy/internal/devices"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
+	"github.com/dsfaccini/scro/proxy/internal/llm"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
@@ -1256,9 +1257,10 @@ func (h *Handler) credentialSetLabel(a parsedAction, body *credentialSetLabelAct
 // setRules returns the stored credential with body's id holding body's rules,
 // or why the change is refused: no credential has the id, or credential.put
 // would refuse these rules with the gate the credential carries (C205). A
-// credential stored with no gate may gain one, only the gate its new allow
-// rules' hosts carry, with a group by the group invariant (C366); one with a
-// gate keeps it, since an absent gate keeps the stored one.
+// credential stored with no gate may gain one: the gate its new allow rules'
+// hosts carry, or the opt-in llm gate when checkLlmGate passes, with a group
+// by the group invariant (C366); one with a gate keeps it, since an absent
+// gate keeps the stored one.
 func setRules(st store.State, body *credentialSetRulesAction) (store.Credential, error) {
 	i := slices.IndexFunc(st.Credentials, func(c store.Credential) bool { return c.ID == body.ID })
 	if i < 0 {
@@ -1269,7 +1271,11 @@ func setRules(st store.State, body *credentialSetRulesAction) (store.Credential,
 		if c.Gate != "" {
 			return store.Credential{}, badRequest(fmt.Sprintf("the credential carries gate %s, which credential.set_rules never changes; leave gate out to keep it (C366)", c.Gate))
 		}
-		if _, need, _ := presetGates.gatedHost(body.Allow); need != body.Gate {
+		if body.Gate == llm.Gate {
+			if err := checkLlmGate(slices.Concat(body.Allow, body.Ask), llm.Gate); err != nil {
+				return store.Credential{}, badRequest(err.Error())
+			}
+		} else if _, need, _ := presetGates.gatedHost(body.Allow); need != body.Gate {
 			return store.Credential{}, badRequest(fmt.Sprintf("credential.set_rules adds only the gate its allow rules' hosts carry, and they carry %s (C366)", cmp.Or(need, "none")))
 		}
 		c.Gate, c.Group = body.Gate, body.Group

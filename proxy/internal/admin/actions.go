@@ -899,24 +899,7 @@ func checkLlmGate(allow []allowlist.Rule, gate string) error {
 	if gate != llm.Gate {
 		return nil
 	}
-	var provider, firstHost string
-	for i, r := range allow {
-		h, err := allowlist.CanonicalHost(r.Host)
-		if err != nil {
-			return fmt.Errorf("allow %d: %w", i, err)
-		}
-		p := llm.ProviderOf(h)
-		if p == "" {
-			return fmt.Errorf("allow %d: gate %s accepts Tier-1 hosts only (%s), not %s", i, llm.Gate, llm.Tier1HostsList(), h)
-		}
-		if provider == "" {
-			provider = p
-			firstHost = h
-		} else if p != provider {
-			return fmt.Errorf("allow %d: gate %s credentials must target a single Tier-1 provider; cannot mix %s (%s) and %s (%s)", i, llm.Gate, firstHost, provider, h, p)
-		}
-	}
-	return nil
+	return llm.CheckAllow(allow)
 }
 
 // presetGates are the gate rules of the built-in presets and the sigv4 host table.
