@@ -185,9 +185,9 @@ func TestDenyNotes(t *testing.T) {
 		"anthropic":   {"* api.anthropic.com/v1/vaults/**", "* api.anthropic.com/v1/sessions/**"},
 		"claude-code": {"* api.anthropic.com/v1/vaults/**", "* api.anthropic.com/v1/sessions/**"},
 		"gemini":      {"* generativelanguage.googleapis.com/*/auth_tokens/**"},
-		"deepinfra":  {"* api.deepinfra.com/v1/scoped-jwt/**", "* api.deepinfra.com/v1/realtime/token/**"},
-		"xai":        {"* api.x.ai/v1/realtime/calls/**", "* us.api.x.ai/v1/realtime/calls/**"},
-		"elevenlabs": {"* api.elevenlabs.io/v1/convai/conversation/token"},
+		"deepinfra":   {"* api.deepinfra.com/v1/scoped-jwt/**", "* api.deepinfra.com/v1/realtime/token/**"},
+		"xai":         {"* api.x.ai/v1/realtime/calls/**", "* us.api.x.ai/v1/realtime/calls/**"},
+		"elevenlabs":  {"* api.elevenlabs.io/v1/convai/conversation/token"},
 		"vultr": {
 			"* api.vultr.com/v2/users/**",
 			"* api.vultr.com/v2/apikeys/**",
