@@ -78,6 +78,13 @@ export const groups: Group[] = [
 					"Approve an agent's git push to main or its wrangler deploy with a passkey tap on your phone, and the grants that cover later requests.",
 			},
 			{
+				source: 'docs/guides/polar.md',
+				slug: 'guides/polar',
+				label: 'Polar',
+				description:
+					'Give an agent a Polar token through scro: the sandbox preset leaves it open, the production preset asks before risky writes and denies refunds.',
+			},
+			{
 				source: 'docs/guides/jwt-trust.md',
 				slug: 'guides/jwt-trust',
 				label: 'Sign in with a JWT',
@@ -168,6 +175,7 @@ export const groups: Group[] = [
 					'Work on Railway',
 					'Work on Fly.io',
 					'Work on Hetzner Cloud',
+					'Work on Polar',
 					'Work on E2B',
 					'Managed CLI shims',
 					'Ask for a Cloudflare token',
@@ -302,7 +310,7 @@ export const designSlugs: string[] = groups
 	.filter((group) => group.label === designGroup)
 	.flatMap((group) => group.pages.map((page) => page.slug));
 
-// Exclusions for the full and abridged LLM bundles (keeps llms-full.txt < 390 KB
+// Exclusions for the full and abridged LLM bundles (keeps llms-full.txt < 400 KB
 // and llms-small.txt < 275 KB; excluded pages remain linked in llms.txt). The
 // changelog grows with every release, so neither bundle carries it.
 export const llmsFullExclude: string[] = ['github-actions/planned', 'reference/changelog', 'reference/glossary', ...designSlugs];
@@ -311,6 +319,7 @@ export const llmsSmallExclude: string[] = [
 	'guides/keep-api-keys-out-of-claude-code',
 	'guides/approve-from-your-phone',
 	'guides/jwt-trust',
+	'guides/polar',
 	'deploy/tailnet',
 	'deploy/fly',
 	'deploy/gcp',

@@ -319,7 +319,7 @@ if (!existsSync(llmsFullPath)) {
 } else {
 	const fullText = readFileSync(llmsFullPath, 'utf8');
 	const fullBytes = Buffer.byteLength(fullText);
-	if (fullBytes >= 390 * 1024) problems.push(`llms-full.txt is ${fullBytes} bytes (budget < 390 KB)`);
+	if (fullBytes >= 400 * 1024) problems.push(`llms-full.txt is ${fullBytes} bytes (budget < 400 KB)`);
 	for (const slug of designSlugs) {
 		if (fullText.includes(`source_url: "${site}${route(slug)}"`)) {
 			problems.push(`llms-full.txt includes excluded design page ${slug}`);

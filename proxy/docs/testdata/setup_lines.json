@@ -4129,6 +4129,339 @@
       "host_params": {}
     },
     {
+      "name": "polar",
+      "title": "Polar",
+      "allow": [
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/products"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/**"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/benefits"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/meters"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/custom-fields"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "PATCH"
+          ],
+          "path": "/v1/custom-fields/*"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/checkouts"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "PATCH"
+          ],
+          "path": "/v1/checkouts/*"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/checkout-links"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/orders"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "PATCH"
+          ],
+          "path": "/v1/orders/*"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/orders/*/invoice"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/customers"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/customer-seats"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/customer-seats/*/resend"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/license-keys/validate"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/license-keys/activate"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/license-keys/deactivate"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/events/ingest"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "PATCH"
+          ],
+          "path": "/v1/event-types/*"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/files"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/files/*/uploaded"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "PATCH"
+          ],
+          "path": "/v1/files/*"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/webhooks/events/*/redeliver"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/config/validate"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/config/draft"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/config/prune"
+        }
+      ],
+      "deny": [
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/organization-access-tokens/**"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/personal_access_tokens/**"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/oauth2/**"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/cli/identity-token"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/webhooks/endpoints/**"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/platforms/webhooks/endpoints/**"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/customer-sessions/**"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/organizations/*/customer-session"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ],
+          "path": "/v1/payouts/**"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ],
+          "path": "/v1/payout-accounts/**"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/refunds/**"
+        },
+        {
+          "host": "api.polar.sh",
+          "methods": [
+            "PATCH"
+          ],
+          "path": "/v1/subscriptions/*"
+        }
+      ],
+      "inject": [
+        {
+          "host": "api.polar.sh",
+          "scheme": "bearer"
+        }
+      ],
+      "placeholder": "scro",
+      "setup": [
+        "export POLAR_CLI_TELEMETRY_OPTOUT=1"
+      ],
+      "host_params": {}
+    },
+    {
+      "name": "polar-sandbox",
+      "title": "Polar sandbox",
+      "allow": [
+        {
+          "host": "sandbox-api.polar.sh",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/**"
+        }
+      ],
+      "deny": [],
+      "inject": [
+        {
+          "host": "sandbox-api.polar.sh",
+          "scheme": "bearer"
+        }
+      ],
+      "placeholder": "scro",
+      "setup": [
+        "export POLAR_CLI_TELEMETRY_OPTOUT=1",
+        "export POLAR_ENVIRONMENT=sandbox"
+      ],
+      "host_params": {},
+      "mint_notes": [
+        {
+          "method": "POST",
+          "host": "sandbox-api.polar.sh",
+          "path": "/v1/customer-sessions",
+          "kind": "fixed",
+          "seconds": 3600
+        }
+      ]
+    },
+    {
       "name": "mcp",
       "title": "MCP server",
       "allow": [],

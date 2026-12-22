@@ -630,6 +630,8 @@ The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 | `fly` | `api.fly.io`, `api.machines.dev`, `registry.fly.io`, `fly.io` | `flyv1`; `basic` `x` on `registry.fly.io` | `POST` `api.fly.io/graphql`; `api.fly.io/api/v1/**`, `api.machines.dev/v1/**`, `registry.fly.io/v2/**`; `GET` `fly.io/api/v1/organizations/*/billing`, `fly.io/api/v1/organizations/*/billing/usage`, `fly.io/api/v1/organizations/*/billing/spend_alert` | `api.fly.io/api/v1/` + `sessions/**`, `cli_sessions/**`, `postgres/*/users/*/rotate_password`, `postgresv2/*/users/*/rotate_password`; `GET` `postgres/*/users/*/credentials`, `postgresv2/*/users/*/credentials`; `api.machines.dev/v1/` + `apps/*/deploy_token`, `tokens/oidc`, `tokens/kms`, `postgres/*/users/*/rotate_password`; `GET` `postgres/*/users/*/credentials` |
 | `vultr` | `api.vultr.com` | `bearer` | `/v2/**` | `/v2/` + `users/**`, `apikeys/**`, `organizations/**`, `invitation/**`, `groups/**`, `roles/**`, `policies/**`, `role-trusts/**`, `assumed-roles/**`, `oidc/**`, `subaccounts/**`, `object-storage/*/regenerate-keys`, `registry/*/docker-credentials`, `registry/*/robots`, `registry/*/robot/**`, `kubernetes/clusters/*/config`, `databases/*/users/**`, `inference/**`, `vpns/*/endpoints/**`, `bare-metals/*/vnc`, `instances/*/reinstall`, `bare-metals/*/reinstall` |
 | `e2b` | `api.e2b.app` | `header` `X-API-Key` | Verified `ApiKeyAuth` routes under `/sandboxes`, `/v2/sandboxes`, `/snapshots`, `/templates`, `/default-templates`, `/v2/templates`, `/v3/templates`, `/volumes`, `/events/sandboxes`, `/teams/*/metrics`, `/unstable/templates/search`, `/unstable/builds` | `/api-keys/**`, `/secrets/**`, `/events/webhooks/**`, `PATCH` `/templates/*`, `PATCH` `/v2/templates/*`, `PUT` `/sandboxes/*/network`, `/admin/**`, `/nodes/**`, `/clusters/**`, `/unstable/admin/**`, `/unstable/management/**` |
+| `polar` | `api.polar.sh` | `bearer` | `GET` `/v1/**`; the writes that add without moving money, such as `POST` `/v1/products`, `/v1/checkouts`, `/v1/customers`, `/v1/events/ingest` | `/v1/` + `organization-access-tokens/**`, `personal_access_tokens/**`, `oauth2/**`, `webhooks/endpoints/**`, `platforms/webhooks/endpoints/**`; `POST` `cli/identity-token`, `customer-sessions/**`, `organizations/*/customer-session`, `refunds/**`; `PATCH` `subscriptions/*`; `POST` `PUT` `PATCH` `DELETE` `payouts/**`, `payout-accounts/**` |
+| `polar-sandbox` | `sandbox-api.polar.sh` | `bearer` | `/v1/**` | none |
 
 Every rule takes any method unless the table says otherwise; a `WEBSOCKET`
 rule names a socket route, whose socket protocol mints nothing
@@ -696,6 +698,13 @@ passwords, open consoles, copy disks or enable rescue/rebuild/backups, while
 the gate asks on server creates (`POST /v1/servers`), resolves server names
 through read-through fetch (`GET /v1/servers/*`), and asks on server deletes
 and renames.
+
+Polar's two presets have no gate (C-polar-preset). `polar` names each write
+that changes or removes something with an ask rule, which the generic gate
+holds; a route that no allow, ask or deny rule names is refused. It denies a
+refund and a subscription change, since their bodies alone say how much money
+moves and the generic gate shows no body. `polar-sandbox` has no ask or deny
+rule.
 
 Clients that do not go through the proxy process (D165, D166): `xai_sdk`, which
 pydantic-ai's `XaiProvider` uses, speaks gRPC over HTTP/2 and ignores an
@@ -2343,7 +2352,8 @@ together with the gate PM.
 - A fetch `GET` path must match the gate's `SCRO_PROXY_GATE_{ID}_FETCH_PATHS`
   (segment globs, comma-separated) as well as the allowlist. When the variable
   is unset, `hetzner` defaults to `/v1/servers/*` and `route` defaults to
-  `/api/v2/device/*,/v1/servers/*`; for any other gate an empty list denies
+  `/api/v2/device/*,/v1/servers/*` and the Polar item paths in
+  `route.DefaultFetchPaths`; for any other gate an empty list denies
   every fetch `GET`. `GET /graphql` is refused, and so is a fetch `GET` URL
   with any query string, a bare `?` included (D116): the globs match the path
   alone. The S3 subresource `GET` below is the one exception.

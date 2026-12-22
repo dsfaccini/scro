@@ -96,6 +96,8 @@ const prefixes: ReadonlyArray<readonly [string, string]> = [
   ["pypi-", "a PyPI token"],
   ["AIza", "a Google API key"],
   ["ya29.", "a Google access token"],
+  ["polar_oat_", "a Polar token"],
+  ["polar_pat_", "a Polar token"],
 ]
 
 /** The variables gcloud and Google's SDKs read an access token from: any value but a placeholder is one. */

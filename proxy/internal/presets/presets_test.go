@@ -167,8 +167,14 @@ func TestSecretPage(t *testing.T) {
 	if got := Fly().SecretPage; got != "https://fly.io/tokens" {
 		t.Errorf("Fly.io secret page = %s", got)
 	}
+	if got := Polar().SecretPage; got != "https://polar.sh/to/dashboard/settings/access-tokens" {
+		t.Errorf("Polar secret page = %s", got)
+	}
+	if got := PolarSandbox().SecretPage; got != "https://sandbox.polar.sh/to/dashboard/settings/access-tokens" {
+		t.Errorf("Polar sandbox secret page = %s", got)
+	}
 	for _, p := range All() {
-		if !slices.Contains([]string{"github", "aws", "gcp", "cloudflare", "railway", "railway-project", "fly"}, p.Name) && p.SecretPage != "" {
+		if !slices.Contains([]string{"github", "aws", "gcp", "cloudflare", "railway", "railway-project", "fly", "polar", "polar-sandbox"}, p.Name) && p.SecretPage != "" {
 			t.Errorf("%s has a secret page", p.Name)
 		}
 	}
@@ -271,6 +277,9 @@ func TestPresetEnv(t *testing.T) {
 		"e2b":   "E2B_API_KEY",
 		"mcp":   "MCP_API_KEY",
 
+		"polar":         "POLAR_ACCESS_TOKEN",
+		"polar-sandbox": "POLAR_ACCESS_TOKEN",
+
 		"pydantic-ai-gateway": "PYDANTIC_AI_GATEWAY_API_KEY",
 		"refuseless":          "REFUSELESS_API_KEY",
 		"orcarouter":          "ORCAROUTER_API_KEY",
@@ -292,6 +301,13 @@ func TestPresetEnv(t *testing.T) {
 	}
 	if OpenAI().PlaceholderValue() != DefaultPlaceholder || len(GitHub().Setup) != 3 {
 		t.Error("openai placeholder or GitHub setup lines changed")
+	}
+	// The CLI's telemetry off, and the sandbox preset points the CLI at it.
+	if got := strings.Join(Polar().Setup, "\n"); got != "export POLAR_CLI_TELEMETRY_OPTOUT=1" {
+		t.Errorf("polar setup %q", got)
+	}
+	if got := strings.Join(PolarSandbox().Setup, "\n"); got != "export POLAR_CLI_TELEMETRY_OPTOUT=1\nexport POLAR_ENVIRONMENT=sandbox" {
+		t.Errorf("polar-sandbox setup %q", got)
 	}
 	// The CLI's telemetry off, and a timeout past the hold (docs/design/railway.md §7.1).
 	for _, p := range []Preset{Railway(), RailwayProject()} {

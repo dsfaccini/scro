@@ -35,7 +35,7 @@ func newTestChecker(t *testing.T, handler http.Handler) (*keycheck.Checker, func
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
 		IsCA:                  true,
-		DNSNames:              []string{"api.github.com", "api.cloudflare.com", "api.openai.com", "api.anthropic.com", "api.refuseless.com", "api.orcarouter.ai", "api.vultr.com", "api.e2b.app", "sts.amazonaws.com", "evil.example"},
+		DNSNames:              []string{"api.github.com", "api.cloudflare.com", "api.openai.com", "api.anthropic.com", "api.refuseless.com", "api.orcarouter.ai", "api.vultr.com", "api.e2b.app", "api.polar.sh", "sts.amazonaws.com", "evil.example"},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
@@ -205,6 +205,15 @@ func TestSimpleAndAWSAndUnchecked(t *testing.T) {
 				return
 			}
 			http.Error(w, `{"code":401,"message":"Invalid API key"}`, http.StatusUnauthorized)
+		case r.Host == "api.polar.sh" && r.URL.Path == "/v1/organizations/" && r.URL.RawQuery == "limit=1":
+			switch r.Header.Get("Authorization") {
+			case "Bearer polar_oat_good":
+				_, _ = w.Write([]byte(`{"items":[]}`))
+			case "Bearer polar_oat_noscope":
+				http.Error(w, `{"error":"insufficient_scope"}`, http.StatusForbidden)
+			default:
+				http.Error(w, `{"error":"invalid_token"}`, http.StatusUnauthorized)
+			}
 		case r.Host == "sts.amazonaws.com" && r.Method == http.MethodPost:
 			if strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/") {
 				_, _ = w.Write([]byte(`<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123456789012</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`))
@@ -255,6 +264,12 @@ func TestSimpleAndAWSAndUnchecked(t *testing.T) {
 	}
 	if res := c.Check(context.Background(), keycheck.Input{Preset: "e2b", Secret: []byte("e2b_redir")}); res.Status != keycheck.StatusFailed || redirectFollowed {
 		t.Fatalf("e2b redirect = %+v, followed=%v", res, redirectFollowed)
+	}
+	// A valid Polar token without organizations:read answers 403.
+	for secret, want := range map[string]keycheck.Status{"polar_oat_good": keycheck.StatusOK, "polar_oat_noscope": keycheck.StatusOK, "polar_oat_bad": keycheck.StatusFailed} {
+		if res := c.Check(context.Background(), keycheck.Input{Preset: "polar", Secret: []byte(secret)}); res.Status != want {
+			t.Fatalf("%s = %+v", secret, res)
+		}
 	}
 	awsSecret := []byte("AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
 	if res := c.Check(context.Background(), keycheck.Input{Preset: "aws", Secret: awsSecret}); res.Status != keycheck.StatusOK || !strings.Contains(res.Summary, "123456789012") {

@@ -333,3 +333,101 @@ describe("generic route gate", () => {
     )
   })
 })
+
+describe("Polar lookups", () => {
+  const gather = (method: string, path: string, answers: Readonly<Record<string, unknown>>) =>
+    Effect.gen(function* () {
+      const call: AuthorizeRequest = { ...callOf(method, `https://api.polar.sh${path}`), credential_ids: ["polar-k3n9x2ab"] }
+      const classified = yield* classifyRoute(call)
+      const decision = evaluateWith(routePolicyRules, routeDefaultPolicy, { agentId: call.agent_id, actions: classified.actions })
+      const read: Array<string> = []
+      const resolver = RouteResolver.of({
+        fetch: (_cred, url) => {
+          const asked = url.replace("https://api.polar.sh", "")
+          read.push(asked)
+          const answer = answers[asked]
+          return Effect.succeed({ status: answer === undefined ? 404 : 200, body: utf8(JSON.stringify(answer ?? {})) })
+        },
+        selfAddresses: Effect.succeed([]),
+      })
+      const gathered = yield* gatherRouteIntent(call, decision).pipe(Effect.provideService(RouteResolver, resolver))
+      const intent = buildRouteIntent({ call, url: classified.url, decision, gathered, credential: { id: "polar-k3n9x2ab" }, bodyHmac: "1".repeat(64) })
+      const facts = Object.fromEntries(gathered.facts.map((f) => [f.label, f.value]))
+      return { gathered, intent, facts, read }
+    })
+
+  const ada = { name: "Ada", email: "ada@example.com" }
+
+  it.effect("shows the order a finalize charges", () =>
+    Effect.gen(function* () {
+      const { intent, facts, gathered } = yield* gather("POST", "/v1/orders/ord_1/finalize", {
+        "/v1/orders/ord_1": { total_amount: 1250, due_amount: 1250, currency: "usd", status: "draft", description: "Pro\nplan", customer: ada },
+      })
+      assert.deepStrictEqual(gathered.unreviewable, [])
+      assert.strictEqual(routeIntentSummary(intent), "charge Polar order of 12.50 USD for Ada")
+      assert.strictEqual(facts["Description"], "Pro plan")
+      assert.notProperty(facts, "Amount due")
+      const sections = routePresenter.approval(intent)
+      assert.strictEqual(sections[0]?.title, "Charge a Polar order")
+      assert.isDefined(sections[0]?.items.find((i) => i.label === "Customer from Polar"))
+    }),
+  )
+
+  it.effect("formats a currency without decimals, and reads a subscription and a dispute", () =>
+    Effect.gen(function* () {
+      const revoke = yield* gather("DELETE", "/v1/subscriptions/sub_1", {
+        "/v1/subscriptions/sub_1": { amount: 900, currency: "jpy", recurring_interval: "month", customer: ada, product: { name: "Pro" } },
+      })
+      assert.strictEqual(revoke.facts["Price"], "900 JPY every month")
+      assert.strictEqual(revoke.facts["Product"], "Pro")
+      const accept = yield* gather("POST", "/v1/disputes/dp_1/accept", {
+        "/v1/disputes/dp_1": { amount: 500, tax_amount: 100, currency: "huf", reason: "fraudulent", evidence_due_by: null, customer: ada },
+      })
+      assert.strictEqual(routeIntentSummary(accept.intent), "accept Polar dispute of 6.00 HUF from Ada")
+      assert.strictEqual(accept.facts["Tax included"], "1.00 HUF")
+    }),
+  )
+
+  it.effect("reads a deleted customer's subscriptions too, by external id", () =>
+    Effect.gen(function* () {
+      const { facts, read } = yield* gather("DELETE", "/v1/customers/external/u-9", {
+        "/v1/customers/external/u-9": ada,
+        "/v1/customers/external/u-9/state": { active_subscriptions: [{ amount: 1000, currency: "usd", recurring_interval: "year" }] },
+      })
+      assert.deepStrictEqual(read, ["/v1/customers/external/u-9", "/v1/customers/external/u-9/state"])
+      assert.strictEqual(facts["Active subscriptions"], "10.00 USD")
+    }),
+  )
+
+  it.effect("names a product, benefit, discount, meter and checkout link", () =>
+    Effect.gen(function* () {
+      const cases = [
+        ["PATCH", "/v1/products/p1", { name: "Pro", prices: [{ amount_type: "fixed", price_amount: 2000, price_currency: "usd" }] }, "change Polar product Pro"],
+        ["POST", "/v1/products/p1/benefits", { name: "Pro" }, "replace the benefits of Polar product Pro"],
+        ["DELETE", "/v1/benefits/b1", { description: "Discord access", type: "discord" }, "delete Polar benefit Discord access"],
+        ["PATCH", "/v1/discounts/d1", { name: "Launch", basis_points: 2500 }, "change Polar discount Launch"],
+        ["PATCH", "/v1/meters/m1", { name: "Tokens" }, "change Polar meter Tokens"],
+        ["DELETE", "/v1/checkout-links/l1", { label: null, products: [{ name: "Pro" }] }, "delete Polar checkout link Pro"],
+      ] as const
+      for (const [method, path, answer, summary] of cases) {
+        const { intent } = yield* gather(method, path, { [path.replace(/\/benefits$/, "")]: answer })
+        assert.strictEqual(routeIntentSummary(intent), summary)
+      }
+    }),
+  )
+
+  it.effect("denies an ask whose item it cannot read", () =>
+    Effect.gen(function* () {
+      const { gathered } = yield* gather("POST", "/v1/orders/ord_2/finalize", {})
+      assert.deepStrictEqual(gathered.unreviewable, ["cannot look up Polar order ord_2: Polar answered 404"])
+    }),
+  )
+
+  it.effect("shows the path alone for an ask with no item", () =>
+    Effect.gen(function* () {
+      const create = yield* gather("POST", "/v1/discounts/", {})
+      assert.deepStrictEqual(create.read, [])
+      assert.strictEqual(routeIntentSummary(create.intent), "POST api.polar.sh/v1/discounts")
+    }),
+  )
+})

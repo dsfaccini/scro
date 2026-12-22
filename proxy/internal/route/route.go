@@ -9,9 +9,22 @@ const Gate = "route"
 
 // DefaultFetchPaths are the read-through GET path globs the generic gate may
 // read when SCRO_PROXY_GATE_ROUTE_FETCH_PATHS is not set: Tailscale device
-// lookup and Hetzner Cloud server lookup. Each lookup is still bound by the
-// credential's own allow and deny rules.
+// lookup, Hetzner Cloud server lookup, and the Polar items its preset asks
+// about. Each lookup is still bound by the credential's own allow and deny
+// rules.
 var DefaultFetchPaths = []string{
 	"/api/v2/device/*",
 	"/v1/servers/*",
+	"/v1/orders/*",
+	"/v1/subscriptions/*",
+	"/v1/disputes/*",
+	"/v1/customers/*",
+	"/v1/customers/*/state",
+	"/v1/customers/external/*",
+	"/v1/customers/external/*/state",
+	"/v1/products/*",
+	"/v1/benefits/*",
+	"/v1/discounts/*",
+	"/v1/meters/*",
+	"/v1/checkout-links/*",
 }

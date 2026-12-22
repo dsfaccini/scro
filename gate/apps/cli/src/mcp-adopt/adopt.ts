@@ -185,6 +185,7 @@ const stdioEnvPresets: ReadonlyMap<string, string> = new Map([
   ["PINECONE_API_KEY", "pinecone"],
   ["E2B_API_KEY", "e2b"],
   ["VULTR_API_KEY", "vultr"],
+  ["POLAR_ACCESS_TOKEN", "polar"],
   ["HCLOUD_TOKEN", "hetzner-cloud"],
   ["CLOUDFLARE_API_TOKEN", "cloudflare"],
   ["CF_API_TOKEN", "cloudflare"],

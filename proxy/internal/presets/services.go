@@ -17,17 +17,19 @@ import (
 // no gate, but Cloudflare's, Railway's, Fly.io's and Hetzner Cloud's.
 
 const (
-	logfireUS   = "logfire-us.pydantic.dev"
-	logfireEU   = "logfire-eu.pydantic.dev"
-	tavilyAPI   = "api.tavily.com"
-	tinifyAPI   = "api.tinify.com"
-	pineconeAPI = "api.pinecone.io"
-	elevenAPI   = "api.elevenlabs.io"
-	cfAPI       = "api.cloudflare.com"
-	hetznerAPI  = "api.hetzner.cloud"
-	tsAPI       = "api.tailscale.com"
-	vultrAPI    = "api.vultr.com"
-	e2bAPI      = "api.e2b.app"
+	logfireUS    = "logfire-us.pydantic.dev"
+	logfireEU    = "logfire-eu.pydantic.dev"
+	tavilyAPI    = "api.tavily.com"
+	tinifyAPI    = "api.tinify.com"
+	pineconeAPI  = "api.pinecone.io"
+	elevenAPI    = "api.elevenlabs.io"
+	cfAPI        = "api.cloudflare.com"
+	hetznerAPI   = "api.hetzner.cloud"
+	tsAPI        = "api.tailscale.com"
+	vultrAPI     = "api.vultr.com"
+	e2bAPI       = "api.e2b.app"
+	polarAPI     = "api.polar.sh"
+	polarSandAPI = "sandbox-api.polar.sh"
 )
 
 // logfireInject sends a Logfire token as the whole Authorization value, as the
@@ -843,6 +845,163 @@ func E2B() Preset {
 		Env: []string{"E2B_API_KEY"},
 		// Preserves the e2b_ key prefix expected by older E2B SDKs and server format checks.
 		Placeholder: "e2b_scro",
+	}
+}
+
+// Polar returns the preset for Polar production, api.polar.sh, with an
+// organization access token as a bearer token. Reads and writes that add
+// without moving money run alone, each write that changes or removes something
+// is named by an ask rule, and every other route is refused until it is
+// classified. It denies the routes that answer a credential that works without
+// scro, payout writes, and the two writes whose body alone says how much money
+// moves: a refund and a subscription change. Each call returns fresh slices.
+// https://api.polar.sh/openapi.json
+// https://polar.sh/docs/integrate/oat
+func Polar() Preset {
+	at := func(methods []string, path string) allowlist.Rule { return rule(polarAPI, methods, "/v1"+path) }
+	del, patch := []string{"DELETE"}, []string{"PATCH"}
+	change := []string{"PATCH", "DELETE"}
+	writes := []string{"POST", "PUT", "PATCH", "DELETE"}
+	const inDashboard = "ask the person to do it in the Polar dashboard"
+	const newToken = "ask the person to create a token in the Polar dashboard"
+	const noToken = "it makes or answers a token that works without scro"
+	const noEndpoints = "it answers a webhook secret or sends data to a new URL"
+	const endpointsInstead = "read GET /v1/webhooks/deliveries, the person manages endpoints in the dashboard"
+	const noSession = "it answers a token that acts as the customer without scro"
+	const sessionInstead = "send the customer to https://polar.sh/<org-slug>/portal"
+	denyNotes := []DenyNote{
+		{at(anyMethod, "/organization-access-tokens/**"), noToken, newToken},
+		{at(anyMethod, "/personal_access_tokens/**"), noToken, newToken},
+		{at(anyMethod, "/oauth2/**"), noToken, newToken},
+		{at(post, "/cli/identity-token"), noToken, newToken},
+		{at(anyMethod, "/webhooks/endpoints/**"), noEndpoints, endpointsInstead},
+		{at(anyMethod, "/platforms/webhooks/endpoints/**"), noEndpoints, endpointsInstead},
+		{at(post, "/customer-sessions/**"), noSession, sessionInstead},
+		{at(post, "/organizations/*/customer-session"), noSession, sessionInstead},
+		{at(writes, "/payouts/**"), "it moves money out of the organization's balance", inDashboard},
+		{at(writes, "/payout-accounts/**"), "it changes where the organization's money is paid out", inDashboard},
+		{at(post, "/refunds/**"), "the approval cannot show the order or amount yet",
+			"ask the person to refund in the dashboard, or use the sandbox"},
+		{at(patch, "/subscriptions/*"), "the approval cannot show if it cancels or charges",
+			"DELETE asks and ends it now, else use the dashboard"},
+	}
+	denyRules := make([]allowlist.Rule, len(denyNotes))
+	for i, n := range denyNotes {
+		denyRules[i] = n.Rule
+	}
+	return Preset{
+		Name:  "polar",
+		Title: "Polar",
+		Allow: []allowlist.Rule{
+			at(post, "/products"),
+			at(get, "/**"),
+			at(post, "/benefits"),
+			at(post, "/meters"),
+			at(post, "/custom-fields"),
+			at(patch, "/custom-fields/*"),
+			at(post, "/checkouts"),
+			at(patch, "/checkouts/*"),
+			at(post, "/checkout-links"),
+			at(post, "/orders"),
+			at(patch, "/orders/*"),
+			at(post, "/orders/*/invoice"),
+			at(post, "/customers"),
+			at(post, "/customer-seats"),
+			at(post, "/customer-seats/*/resend"),
+			at(post, "/license-keys/validate"),
+			at(post, "/license-keys/activate"),
+			at(post, "/license-keys/deactivate"),
+			// Apps ingest usage constantly; events add to usage-based bills.
+			at(post, "/events/ingest"),
+			at(patch, "/event-types/*"),
+			at(post, "/files"),
+			at(post, "/files/*/uploaded"),
+			at(patch, "/files/*"),
+			at(post, "/webhooks/events/*/redeliver"),
+			// Pricing as Code, which the CLI calls and the OpenAPI document
+			// leaves out; prune only reports.
+			// https://github.com/polarsource/polar/tree/main/server/polar/declarative_config
+			at(post, "/config/validate"),
+			at(post, "/config/draft"),
+			at(post, "/config/prune"),
+		},
+		Ask: []allowlist.Rule{
+			at(patch, "/organizations/*"),
+			at(patch, "/organizations/external/*"),
+			at(post, "/organizations/*/domains"),
+			at(post, "/organizations/*/domains/*/verify"),
+			at(del, "/organizations/*/domains/*"),
+			at([]string{"POST", "DELETE"}, "/organizations/*/embed-hosts"),
+			at(writes, "/merchant-migrations/**"),
+			at(change, "/products/*"),
+			// Replaces the product's whole benefit list.
+			at(post, "/products/*/benefits"),
+			at(change, "/benefits/*"),
+			at(change, "/meters/*"),
+			at(del, "/custom-fields/*"),
+			at(post, "/discounts"),
+			at(change, "/discounts/*"),
+			at(change, "/checkout-links/*"),
+			// Charges the customer's saved card.
+			at(post, "/orders/*/finalize"),
+			at(post, "/disputes/*/accept"),
+			// Creating one grants benefits for free.
+			at(post, "/subscriptions"),
+			at(del, "/subscriptions/*"),
+			// A new email hands the customer's portal to someone else.
+			at(change, "/customers/*"),
+			at(change, "/customers/external/*"),
+			at(post, "/customers/*/members"),
+			at(change, "/customers/*/members/*"),
+			at(post, "/customers/external/*/members"),
+			at(change, "/customers/external/*/members/*"),
+			at(del, "/customer-seats/*"),
+			at(patch, "/license-keys/*"),
+			at(post, "/license-keys/*/rotate"),
+			at(post, "/benefit-grants"),
+			at(change, "/benefit-grants/*"),
+			at(post, "/customer-meters/credits"),
+			at(post, "/customer-meters/credits/*/reverse"),
+			at(del, "/files/*"),
+			at(post, "/config/init"),
+			at(post, "/config/disable"),
+			at(post, "/catalogs/*/publish"),
+			at(post, "/catalogs/migrations"),
+		},
+		Deny:      denyRules,
+		DenyNotes: denyNotes,
+		Inject:    []store.Injection{{Host: polarAPI, Scheme: store.SchemeBearer}},
+		// @polar-sh/cli and Polar's docs read POLAR_ACCESS_TOKEN in both
+		// environments.
+		Env: []string{"POLAR_ACCESS_TOKEN"},
+		// The CLI reports each failed command's error message, which would
+		// include a scro refusal and its approval URL, unless opted out.
+		Setup:      []string{"export POLAR_CLI_TELEMETRY_OPTOUT=1"},
+		SecretPage: "https://polar.sh/to/dashboard/settings/access-tokens",
+	}
+}
+
+// PolarSandbox returns the preset for Polar's sandbox, sandbox-api.polar.sh,
+// where no real money moves: every /v1 route runs, with no gate and no ask or
+// deny rules. Its tokens, accounts and data are apart from production's. Each
+// call returns fresh slices.
+// https://polar.sh/docs/integrate/sandbox
+func PolarSandbox() Preset {
+	return Preset{
+		Name:   "polar-sandbox",
+		Title:  "Polar sandbox",
+		Allow:  []allowlist.Rule{rule(polarSandAPI, anyMethod, "/v1/**")},
+		Deny:   []allowlist.Rule{},
+		Inject: []store.Injection{{Host: polarSandAPI, Scheme: store.SchemeBearer}},
+		Env:    []string{"POLAR_ACCESS_TOKEN"},
+		// POLAR_ENVIRONMENT points the CLI at the sandbox.
+		Setup:      []string{"export POLAR_CLI_TELEMETRY_OPTOUT=1", "export POLAR_ENVIRONMENT=sandbox"},
+		SecretPage: "https://sandbox.polar.sh/to/dashboard/settings/access-tokens",
+		MintNotes: []MintNote{
+			// A customer session token, which works for an hour.
+			// https://polar.sh/docs/api-reference/customer-sessions/create
+			{"POST", polarSandAPI, "/v1/customer-sessions", MintFixed, 60 * 60},
+		},
 	}
 }
 
