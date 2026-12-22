@@ -465,11 +465,12 @@ token where these rows say machine token:
 | `holds as many request bodies as it may at once` | Other large requests, such as pushes, are in flight. Send the same request again in a minute. A push that fails with `RPC failed; HTTP 503` and no `scro:` line is the same: push again in a minute, and if it fails again, tell the person. |
 | `query authentication`, `aws-chunked`, `takes no request Content-Encoding`, `takes no query string`, `does not declare`, `no single canonical form`, `reserves for access point aliases`, `take no Range` | The proxy cannot sign the AWS request in this form. Change the request as the message says, such as the AWS SDK setting it names, then send it again. |
 | `the response carried a new credential`, `the response was partial` | The proxy withheld an AWS answer it cannot check for a new credential. Do not retry. Hand the step to the person. |
+| `this Azure host takes only a scro placeholder as the bearer token` | Run `scro setup azure`, then send the request again. |
 | `takes only a scro placeholder as the bearer token`, `answers only the refresh of a scro placeholder` | The Google client sent a credential other than the placeholder. Run `scro setup gcloud`, then send the request again. |
 | `refreshes a Google credential that is not a scro placeholder` | A client on this machine uses a real Google credential. Run `scro doctor` and tell the person where the credential is, never its value. |
 | `carries a credential or an upload session in its query` | Send the request without `access_token`, `key`, `oauth_token` or `upload_id` in its URL. The proxy attaches the credential. |
 | `reads only REST on Google APIs` | Switch the client to its REST transport, then send the request again. |
-| `take no request Content-Encoding` | Send the Google request body unencoded. |
+| `take no request Content-Encoding` | Send the Google or Azure request body unencoded. |
 | `no system parameter but $alt` | Send each system parameter by its plain name, once, such as `alt` or `userProject`. |
 | `customer-supplied encryption key` | The proxy never forwards that key. Hand the step to the person. |
 | `Google refused the stored Google root` | The stored Google credential no longer works. Do not retry. Tell the person: they rotate it in place with `scro key replace CREDENTIAL_ID --stdin < FILE` (or store a new one with `scro key add gcp`). |
@@ -529,7 +530,7 @@ to check.
 
 ## Check before you act
 
-`scro policy check` checks GitHub requests only. It has no AWS, Google Cloud,
+`scro policy check` checks GitHub requests only. It has no AWS, Azure, Google Cloud,
 Cloudflare, Railway, Fly.io, Hetzner Cloud, MCP or generic gate support yet.
 
 Run `scro policy check` before a GitHub step whose answer you do not know:

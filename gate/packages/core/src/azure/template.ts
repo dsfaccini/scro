@@ -137,7 +137,7 @@ const modeOf = (properties: JsonValue | undefined, stack: boolean): DeploymentMo
     const value = at(properties, "actionOnUnmanage", part)
     return stack && value !== undefined && lower(value) !== "detach"
   }
-  return { complete: mode !== undefined && mode !== null && lower(mode) !== "incremental", deletesResources: removes("resources"), deletesGroups: removes("resourceGroups") }
+  return { complete: mode !== undefined && mode !== null && lower(mode) !== "incremental", deletesResources: removes("resources"), deletesGroups: removes("resourceGroups") || removes("managementGroups") }
 }
 
 class Reader {
@@ -151,6 +151,9 @@ class Reader {
     }
     if (present(member(properties, "parametersLink"))) {
       refuse("parameters-link", "its parameters are behind a link, which scro does not read\nSend the parameters inline.")
+    }
+    if (present(member(properties, "onErrorDeployment"))) {
+      refuse("on-error-deployment", "it reruns an earlier deployment when it fails, which scro does not read\nDeploy without --rollback-on-error.")
     }
     const template = member(properties, "template")
     if (template === undefined || !isJsonObject(template)) {
@@ -197,6 +200,9 @@ class Reader {
     }
     if (written.includes("@") || member(raw, "import") !== undefined || member(raw, "extension") !== undefined) {
       return refuse("template-extension", "its template uses a deployment extension, such as Microsoft Graph, which scro does not read\nDeploy the Azure resources without the extension, and ask the person for the rest.")
+    }
+    if (extensionType(written).startsWith("Unknown/")) {
+      return refuse("template-type", "its template names an extension resource in the old form scro does not know\nWrite its own type, with the resource it extends in scope.")
     }
     const child = parent !== undefined && !(written.split("/", 1)[0] ?? "").includes(".")
     const type = child ? `${parent.type}/${written}` : written
@@ -250,7 +256,11 @@ class Reader {
       body,
       deployment: modeOf(properties, type.toLowerCase() === deploymentStackType),
     })
-    const inner = type.toLowerCase() === deploymentStackType || lower(at(properties, "expressionEvaluationOptions", "scope")) === "inner"
+    const evaluation = at(properties, "expressionEvaluationOptions", "scope")
+    if (evaluation !== undefined && evaluation !== null && !["inner", "outer"].includes(lower(evaluation) ?? "")) {
+      refuse("template-shape", "scro cannot tell where a nested deployment reads its expressions\nWrite expressionEvaluationOptions.scope as inner or outer.")
+    }
+    const inner = type.toLowerCase() === deploymentStackType || lower(evaluation) === "inner"
     const next = inner ? templateEnv({ budget: env.budget, scope, template, given }) : env
     this.walk(template, next, scope, hidden, nesting + 1)
   }

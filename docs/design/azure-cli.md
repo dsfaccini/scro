@@ -29,8 +29,12 @@ use fake Entra and Azure hosts.
   Service Bus, Azure DevOps and sovereign clouds.
 - Microsoft Graph, so `az ad` does not work, and `az role assignment create`
   needs `--assignee-object-id` with `--assignee-principal-type`.
-- A template by link or a template spec, which scro cannot see. Deploy the
-  file inline.
+- A template by link or a template spec, and `--rollback-on-error`, which scro
+  cannot see. Deploy the file inline.
+- A function app's host runtime (`…/hostruntime/…`), which hands out keys and
+  files.
+- A disk's SAS address: Azure answers the request for it with a poll, and the
+  proxy process withholds the address the poll returns.
 
 ## 3. Azure that goes through scro today
 
@@ -44,5 +48,4 @@ use fake Entra and Azure hosts.
   (inference).
 
 [entra-at]: https://learn.microsoft.com/en-us/entra/identity-platform/access-tokens
-[entra-ctl]: https://learn.microsoft.com/en-us/entra/identity-platform/configurable-token-lifetimes
 [aoai]: https://learn.microsoft.com/en-us/azure/foundry/openai/reference

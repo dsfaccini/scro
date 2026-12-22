@@ -478,7 +478,7 @@ log adds the internal detail without header values.
 | 502 | the proxy process could not get an Azure access token; try again in a minute |
 | 403 | the matching credential does not fit this host: a host of the Azure host table takes only a credential with the gate azure and azure_oauth injections; ask the person to store the credential again |
 | 403 | the credential {credential} does not name the Key Vault {vault}; ask the person to add it on the vault page, under Credentials, {credential}, Edit rules: the allow rule * {vault}.vault.azure.net/** and, under How the secret is sent, {vault}.vault.azure.net azure_oauth |
-| 403 | the response held a credential in its member {member}, so the proxy process withheld it; read only the fields you need with az graph query, and to get a key call the resource's own list keys operation, which asks the person |
+| 403 | the response held a credential in its member {member}, so the proxy process withheld it; read only the fields you need with az graph query, and to get a key call the resource's own operation that returns it, such as list keys, which asks the person |
 | 400 | the request carries a cf-*, tus-* or upload-* header the proxy process does not forward to Cloudflare; send the request without it |
 | 400 | the request carries an R2 access key header (r2-access-key-id or r2-secret-access-key), a secret the proxy process never forwards; this route is not available through the proxy process |
 | 400 | api.cloudflare.com takes a request Content-Encoding through the proxy process only on an R2 object upload; send the body unencoded |

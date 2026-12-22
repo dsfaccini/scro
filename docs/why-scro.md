@@ -28,7 +28,7 @@ For each request, scro's gate decides:
   passkey and it lands; ignore it and it doesn't.
 - **A call that would mint the agent a new token** fails, every time.
 
-That's how it works for GitHub. AWS, Google Cloud, Cloudflare, Railway,
+That's how it works for GitHub. AWS, Azure, Google Cloud, Cloudflare, Railway,
 Fly.io and Hetzner Cloud get gates of their own, and any other API key can
 sit in the vault with rules of its own.
 

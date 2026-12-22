@@ -405,6 +405,9 @@ func TestMintGuarded(t *testing.T) {
 		{arm, "POST", "/subscriptions/x/providers/Microsoft.Resources/deployments/d/whatIf", true},
 		{arm, "POST", "/subscriptions/x/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/a/listKeys", false},
 		{arm, "PUT", "/subscriptions/x/resourceGroups/rg", false},
+		{arm, "POST", "/subscriptions/x/providers/Microsoft.Resources/deployments/d/exportTemplate/", true},
+		{arm, "GET", "/subscriptions/x/providers/Microsoft.DocumentDB/databaseAccounts/a/readonlykeys", false},
+		{arm, "GET", "/subscriptions/x/providers/Microsoft.Network/connections/c/sharedkey", false},
 		{Row{Audience: AudienceVault, Vault: "abc"}, "GET", "/secrets/a", false},
 	} {
 		if got := c.row.MintGuarded(c.method, c.path); got != c.want {

@@ -68,7 +68,8 @@ class Parser {
     const number = /^-?\d+/.exec(this.source.slice(this.pos, this.pos + 24))?.[0]
     if (number !== undefined) {
       this.pos += number.length
-      return Number(number)
+      // ARM keeps 64-bit integers; one past what a number holds would read as another.
+      return Number.isSafeInteger(Number(number)) ? Number(number) : unknownText
     }
     const name = /^[A-Za-z_][\w.]*/.exec(this.source.slice(this.pos, this.pos + 256))?.[0]
     if (name === undefined) return undefined
@@ -118,7 +119,21 @@ class Parser {
   }
 }
 
-const words = (value: JsonValue): string => (typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : unknownText)
+/** A value as Azure writes it in a string; a boolean or a fraction it writes another way is unknown. */
+const words = (value: JsonValue): string => (typeof value === "string" ? value : typeof value === "number" && Number.isSafeInteger(value) ? String(value) : unknownText)
+
+/** `text` in another case, unknown past ASCII, where Azure's mapping and this one differ. */
+const recased = (text: string, change: (ascii: string) => string): string => ([...text].every((c) => c.charCodeAt(0) < 128) ? change(text) : unknownText)
+
+/**
+ * ARM's `format` takes .NET's format strings. scro reads plain `{n}` items
+ * only: an escaped brace, an alignment or a style reads as unknown, never as
+ * another string than Azure builds.
+ */
+const format = (pattern: string, values: ReadonlyArray<string>): string => {
+  if (/[{}]/.test(pattern.replace(/\{\d+\}/g, ""))) return unknownText
+  return pattern.replace(/\{(\d+)\}/g, (_, i: string) => values[Number(i)] ?? unknownText)
+}
 
 const scopeId = (scope: AzureScope, part: "subscription" | "resourceGroup"): string => {
   const subscription = `/subscriptions/${scope.subscription ?? unknownText}`
@@ -166,14 +181,14 @@ const call = (name: string, args: ReadonlyArray<JsonValue>, env: TemplateEnv, de
       return joined
     }
     case "format": {
-      const filled = (texts[0] ?? unknownText).replace(/\{(\d+)(:[^}]*)?\}/g, (_, i: string, style: string | undefined) => (style === undefined ? (texts[Number(i) + 1] ?? unknownText) : unknownText))
+      const filled = format(texts[0] ?? unknownText, texts.slice(1))
       spend(env.budget, filled.length)
       return filled
     }
     case "tolower":
-      return texts[0]?.toLowerCase() ?? unknownText
+      return recased(texts[0] ?? unknownText, (ascii) => ascii.toLowerCase())
     case "toupper":
-      return texts[0]?.toUpperCase() ?? unknownText
+      return recased(texts[0] ?? unknownText, (ascii) => ascii.toUpperCase())
     case "string":
       return texts[0] ?? unknownText
     case "true":

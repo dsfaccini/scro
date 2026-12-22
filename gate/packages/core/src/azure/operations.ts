@@ -32,8 +32,9 @@ const plainLists = new Set(operationNames(listReads))
 const credentialGets = names(
   "microsoft.documentdb/databaseaccounts/readonlykeys",
   "microsoft.network/connections/sharedkey",
-  "microsoft.web/sites/functions/admin/token",
-  "microsoft.web/sites/slots/functions/admin/token",
+  // `functions/admin/token`: the path reads `admin` as a function's name.
+  "microsoft.web/sites/functions/token",
+  "microsoft.web/sites/slots/functions/token",
   "microsoft.web/sourcecontrols",
 )
 
@@ -270,8 +271,23 @@ const opensVault = (body: JsonValue | undefined): boolean => {
   return present(at(body, "properties", "accessPolicies")) || (byRole !== undefined && byRole !== null && byRole !== true)
 }
 
+/** A key of a function app that the request may set. */
+const functionKeyTypes = /^microsoft\.web\/sites(?:\/slots)?\/(?:functions\/keys|host\/(?:functionkeys|systemkeys|masterkey))$/
+
+/** Types whose write answers carry their keys, so a write of one is a credential read too. */
+const keyAnswerTypes = names("microsoft.cache/redis")
+
+/** The servers and clusters whose own body can name who administers them. */
+const adminBodies: ReadonlyArray<readonly [RegExp, ReadonlyArray<string>]> = [
+  [/^microsoft\.(?:sql\/(?:servers|managedinstances)|dbfor(?:mysql|postgresql|mariadb)\/(?:flexible)?servers)$/, ["properties", "administrators"]],
+  [/^microsoft\.containerservice\/managedclusters$/, ["properties", "aadProfile", "adminGroupObjectIDs"]],
+]
+
 /** The first action of a write to `type`, but for a role assignment and a deployment, which `classify.ts` reads. */
 const writeAction = (type: string): AzureActionName => {
+  // Resource Manager proxies these to the Functions host, its files included.
+  if (type.includes("/hostruntime")) return "code.run"
+  if (functionKeyTypes.test(type)) return "credential.rotate"
   if (broadAccessTypes.has(type)) return "access.grant_broad"
   if (serviceAccessTypes.test(type)) return "access.grant"
   if (policyTypes.test(type)) return "policy.write"
@@ -291,6 +307,8 @@ export const writeActions = (type: string, body: JsonValue | undefined): Readonl
     ["network.expose", opensNetwork(body)],
     ["vault.access_write", type === vaultType && opensVault(body)],
     ["identity.use", attachesIdentity(body)],
+    ["credential.read", keyAnswerTypes.has(type)],
+    ["access.grant", adminBodies.some(([types, path]) => types.test(type) && present(at(body, ...path)))],
   ]
   return [first, ...more.flatMap(([action, found]) => (found && action !== first ? [action] : []))]
 }
@@ -316,6 +334,8 @@ export const postAction = (operation: string): AzureActionName => {
   const name = operation.slice(cut + 1)
   const namespace = namespaceOf(operation)
   if (operation === "microsoft.authorization/elevateaccess") return "access.grant_broad"
+  // Makes an Application Insights API key and answers with it.
+  if (operation === "microsoft.insights/components/apikeys") return "credential.read"
   if (name === "cancel" && (namespace === "microsoft.subscription" || type.endsWith("/billingsubscriptions"))) return "subscription.cancel"
   if (name === "purge") return namespace === "microsoft.keyvault" ? "secret.purge" : "resource.delete"
   if (type === "microsoft.containerinstance/containergroups/containers" && (name === "exec" || name === "attach")) return "shell.open"

@@ -28,7 +28,7 @@ import {
 import { type ArmPath, type AzureRequestLine, type AzureScope, readArmPath, readAzureRequestLine, unclassified } from "./read"
 import { administratorRoles, roleGuid } from "./roles"
 import { type DeploymentMode, readTemplate, type TemplateRead, type TemplateResource } from "./template"
-import { at, isUnknown, lower, member, text } from "./values"
+import { at, isUnknown, lower, member, text, present } from "./values"
 import { vaultOperation } from "./vault"
 
 export const azureTargetKinds = ["subscription", "resourceGroup", "vault", "role", "principal"] as const
@@ -367,6 +367,11 @@ const classifyArm = (call: AuthorizeRequest, line: AzureRequestLine): Result.Res
   }
   const listed = path.tail === undefined ? path.type : `${path.type}/${path.tail}`
 
+  // Resource Manager passes these on to the Functions host: its master key and its files.
+  if (path.type.toLowerCase().startsWith("microsoft.web/") && line.segments.some((s) => s.toLowerCase() === "hostruntime")) {
+    return Result.fail(unclassified("host-runtime", "scro does not read a function app's host runtime, which hands out its keys and files\nUse az functionapp keys list, or az functionapp deployment."))
+  }
+
   if (method === "GET" || method === "HEAD") {
     out.add({ action: readAction(listed.toLowerCase()), rbacOperation: `${listed}/read`, targets, resource: path.resource })
     return done()
@@ -397,7 +402,7 @@ const classifyArm = (call: AuthorizeRequest, line: AzureRequestLine): Result.Res
     if (holdsData(type)) out.find({ kind: "data-holder" })
     if (type === deploymentStackType) {
       const removes = (name: string) => query.get(`unmanageaction.${name}`)?.toLowerCase() === "delete"
-      modeActions(out, { complete: false, deletesResources: removes("resources"), deletesGroups: removes("resourcegroups") }, path.scope, [], path.type)
+      modeActions(out, { complete: false, deletesResources: removes("resources"), deletesGroups: removes("resourcegroups") || removes("managementgroups") }, path.scope, [], path.type)
     }
     if (action === "group.delete") out.emptiedGroups.push(path.scope)
     return done()
@@ -416,6 +421,10 @@ const classifyArm = (call: AuthorizeRequest, line: AzureRequestLine): Result.Res
   out.detail("location", "Location", member(body.success, "location"))
   out.shown.add("location")
   writes(out, { type: path.type, scope: path.scope, unknown: [], resource: type === resourceGroupType ? "" : path.resource, named: true, body: body.success, suffix: "" })
+  // A change to an existing vault's permission model, in either direction; a new vault only chooses one.
+  if (method === "PATCH" && type === "microsoft.keyvault/vaults" && present(at(body.success, "properties", "enableRbacAuthorization")) && !out.actions.some((a) => a.action === "vault.access_write")) {
+    out.add({ action: "vault.access_write", rbacOperation: `${path.type}/write`, targets, resource: path.resource })
+  }
   return done()
 }
 

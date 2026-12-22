@@ -40,6 +40,13 @@ var connectionSecret = regexp.MustCompile(`(?i)(accountkey|sharedaccesskey|share
 // other POST answers with what the person approved, such as a key.
 var readPost = regexp.MustCompile(`(?i)/(calculateexchange|calculateprice|calculatetemplatehash|checkaccess|checknameavailability|checkpolicyrestrictions|checkresourcename|checkzonepeers|connectivitycheck|exporttemplate|forecast|getentities|instanceview|ipflowverify|nexthop|query|queryresults|resourceshistory|securitygroupview|summarize|topology|validate|validatemoveresources|whatif)$|/providers/microsoft\.resourcegraph/resources$`)
 
+// signedURL is a URL that carries its own shared access signature.
+var signedURL = regexp.MustCompile(`(?i)[?&;]sig=[^&;]`)
+
+// credentialGet are the GETs the gate asks the person for as credential reads,
+// so their answer is what the person approved.
+var credentialGet = regexp.MustCompile(`(?i)/providers/(microsoft\.documentdb/databaseaccounts/[^/]+/readonlykeys|microsoft\.network/connections/[^/]+/sharedkey|microsoft\.web/sourcecontrols/[^/]+)$`)
+
 // MintGuarded reports whether the mint guard checks the answer of a request
 // with method for path on r's host: a read on Resource Manager. path is the
 // decoded path without the query, as the gate reads it.
@@ -47,7 +54,9 @@ func (r Row) MintGuarded(method, path string) bool {
 	if r.Audience != AudienceARM {
 		return false
 	}
-	return method == http.MethodGet || method == http.MethodPost && readPost.MatchString(path)
+	// The gate reads one trailing slash away.
+	path = strings.TrimSuffix(path, "/")
+	return method == http.MethodGet && !credentialGet.MatchString(path) || method == http.MethodPost && readPost.MatchString(path)
 }
 
 // MintMember returns the first member of body, the answer to a read, that
@@ -143,6 +152,8 @@ func liveCredential(name, around, value string) string {
 		strings.HasPrefix(value, "[") && !strings.HasPrefix(value, "[[") && strings.HasSuffix(value, "]"):
 		return ""
 	case credentialMembers[l], l == "connectionstring" && connectionSecret.MatchString(value):
+		return name
+	case name != "" && signedURL.MatchString(value):
 		return name
 	}
 	return ""
