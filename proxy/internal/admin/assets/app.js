@@ -10752,8 +10752,7 @@ function renderBundleTemplate(c, unlocked, rows) {
           h("input", { type: "checkbox", id: "ceremony-confirm", onchange: () => updateTap(c) }),
           h("span", null, isNew ? "I reviewed this new bundle template" : "I reviewed this bundle template change")) : null)
     : null;
-  const details = h("details", { class: "signed-fold", id: "ceremony-signed" },
-    h("summary", null, "Everything the passkey signs"),
+  const details = foldDialog("ceremony-signed", "Everything the passkey signs",
     h("div", { class: "signed-box" }, signedRows(rows)));
   fill($("ceremony-main"),
     unlocked,
@@ -10800,8 +10799,7 @@ function renderBundleActivate(c, unlocked, rows) {
           h("input", { type: "checkbox", id: "bundle-confirm-hi", onchange: () => updateTap(c) }),
           h("span", null, `I confirm ${hiCount === 1 ? "the high-impact member" : `all ${hiCount} high-impact members`}`)))
     : null;
-  const details = h("details", { class: "signed-fold", id: "ceremony-signed" },
-    h("summary", null, "Everything the passkey signs"),
+  const details = foldDialog("ceremony-signed", "Everything the passkey signs",
     h("div", { class: "signed-box" }, signedRows(rows)));
   fill($("ceremony-main"),
     unlocked,
@@ -10947,22 +10945,30 @@ function requestFacts(rows) {
     return h("div", { class: "fact" }, h("dt", null, rm.reveal(row.label), source === undefined ? null : ` (${source})`),
       h("dd", null, rowValue(shortHead ? { ...row, value: row.value.slice(0, 12) } : row, false, { withAgentNote })));
   };
-  const nodes = [];
+  const blocks = [];
+  let pending = [];
+  const flush = () => {
+    if (!pending.length) return;
+    blocks.push(h("dl", { class: "review-facts" }, pending));
+    pending = [];
+  };
   for (let i = 0; i < rows.length; ) {
     const sec = rows[i].section;
     if (typeof sec === "string" && sec !== firstSection && sectionAllAgent.get(sec) === true && (sectionCounts.get(sec) ?? 0) >= 2) {
+      flush();
       const run = [];
       while (i < rows.length && rows[i].section === sec) run.push(rows[i++]);
-      nodes.push(h("div", { class: "agent-review-group" },
+      blocks.push(h("div", { class: "agent-review-group" },
         h("div", { class: "agent-section-head" },
           h("span", { class: "agent-review-title" }, rm.reveal(sec)),
           agentSectionHint()),
-        ...run.map((row) => renderRow(row, false))));
+        h("dl", { class: "review-facts" }, run.map((row) => renderRow(row, false)))));
     } else {
-      nodes.push(renderRow(rows[i++], true));
+      pending.push(renderRow(rows[i++], true));
     }
   }
-  return h("dl", { class: "review-facts" }, nodes);
+  flush();
+  return blocks;
 }
 
 function requestReviewNotes(review, of = "") {
@@ -11302,7 +11308,7 @@ async function renderAuditExport(c, unlocked, rows) {
       syncStatus(currentScope);
       rebegin(currentScope);
     });
-    return { kind: k, input: cb, label: h("label", { class: "audit-export-check" }, cb, ` ${k}`) };
+    return { kind: k, input: cb, label: h("label", { class: "check audit-export-check" }, cb, h("span", null, k)) };
   });
 
   const denyNotesCb = h("input", {
@@ -11330,9 +11336,9 @@ async function renderAuditExport(c, unlocked, rows) {
     h("fieldset", { class: "audit-export-fieldset" },
       h("legend", null, "Record kinds (session, push, recovery, and passkey logs are permanently excluded)"),
       h("div", { class: "audit-export-kind-grid" }, ...kindChecks.map((k) => k.label))),
-    h("label", { class: "audit-export-check", for: "audit-export-deny-notes" },
+    h("label", { class: "check audit-export-check", for: "audit-export-deny-notes" },
       denyNotesCb,
-      " Include your deny notes (free text; may contain anything you pasted)"),
+      h("span", null, "Include your deny notes (free text; may contain anything you pasted)")),
     updatingLine);
 
   // 3. Amber warning, 4. Signed summary directly above CTA, 5. Passkey CTA + Deny escape link.

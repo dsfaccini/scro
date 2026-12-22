@@ -20,6 +20,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/intake"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
+	"github.com/dsfaccini/scro/proxy/internal/llm"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/oauthcache"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
@@ -848,6 +849,9 @@ func checkRules(allow, ask, deny []allowlist.Rule, inject []store.Injection, gat
 	if err := presetGates.check(covered, gate); err != nil {
 		return err
 	}
+	if err := checkLlmGate(covered, gate); err != nil {
+		return err
+	}
 	if err := checkReservedBuckets(covered); err != nil {
 		return err
 	}
@@ -913,10 +917,37 @@ type gateRules struct {
 	gates []string
 }
 
+// checkLlmGate validates credentials opting into gate "llm": every host in
+// allow/ask must be in the pinned Tier-1 host set, and all rules of one
+// credential must target a single Tier-1 provider.
+func checkLlmGate(allow []allowlist.Rule, gate string) error {
+	if gate != llm.Gate {
+		return nil
+	}
+	var provider, firstHost string
+	for i, r := range allow {
+		h, err := allowlist.CanonicalHost(r.Host)
+		if err != nil {
+			return fmt.Errorf("allow %d: %w", i, err)
+		}
+		p := llm.ProviderOf(h)
+		if p == "" {
+			return fmt.Errorf("allow %d: gate %s accepts Tier-1 hosts only (%s), not %s", i, llm.Gate, llm.Tier1HostsList(), h)
+		}
+		if provider == "" {
+			provider = p
+			firstHost = h
+		} else if p != provider {
+			return fmt.Errorf("allow %d: gate %s credentials must target a single Tier-1 provider; cannot mix %s (%s) and %s (%s)", i, llm.Gate, firstHost, provider, h, p)
+		}
+	}
+	return nil
+}
+
 // presetGates are the gate rules of the built-in presets and the sigv4 host table.
 var presetGates = gateRules{
 	hosts: presets.GatedHosts(),
-	gates: slices.Compact(slices.Sorted(slices.Values(append(presets.Gates(), sigv4.Gate, gcp.Gate)))),
+	gates: slices.Compact(slices.Sorted(slices.Values(append(presets.Gates(), sigv4.Gate, gcp.Gate, llm.Gate)))),
 }
 
 // gateOf returns the gate a credential on the canonical host h must carry and

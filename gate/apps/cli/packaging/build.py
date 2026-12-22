@@ -46,6 +46,7 @@ LICENSE_FILE = re.compile(r"(LICEN[CS]E|COPYING|NOTICE|THIRD_PARTY_NOTICES)([.-]
 NAMES = json.loads((PACKAGING / "names.json").read_text())
 COMMAND, NPM, PYPI, MCP = NAMES["command"], NAMES["npm"], NAMES["pypi"], NAMES["mcp"]
 WHEEL_DISTRIBUTION = re.sub(r"[-_.]+", "_", PYPI).lower()
+VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[1-9][0-9]*)?")
 GITHUB_ARCHIVE_MEMBERS = (COMMAND, "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES")
 README = string.Template((PACKAGING / "README.md").read_text()).substitute(NAMES)
 # npm's description and PyPI's Summary: scroDescription in site/pages.ts, after the package's role (C-scro-description-hardware-bound).
@@ -131,17 +132,25 @@ def record_hash(data: bytes) -> str:
     return "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
 
 
+def pypi_version(version: str) -> str:
+    """Convert a validated semver version (X.Y.Z or X.Y.Z-rc.N) to PEP 440."""
+    if not VERSION_RE.fullmatch(version):
+        raise ValueError(f"version {version!r} is not X.Y.Z or X.Y.Z-rc.N")
+    return version.replace("-rc.", "rc", 1)
+
+
 def wheel_filename(version: str, tags: list[str]) -> str:
-    return f"{WHEEL_DISTRIBUTION}-{version}-py3-none-{'.'.join(tags)}.whl"
+    return f"{WHEEL_DISTRIBUTION}-{pypi_version(version)}-py3-none-{'.'.join(tags)}.whl"
 
 
 def wheel(out: Path, version: str, tags: list[str], binary: Path, notices: Path, repo: str, extra_scripts: dict[str, Path] | None = None) -> None:
     distribution = WHEEL_DISTRIBUTION
-    dist_info = f"{distribution}-{version}.dist-info"
+    wheel_ver = pypi_version(version)
+    dist_info = f"{distribution}-{wheel_ver}.dist-info"
     metadata = (
         "Metadata-Version: 2.4\n"
         f"Name: {PYPI}\n"
-        f"Version: {version}\n"
+        f"Version: {wheel_ver}\n"
         f"Summary: {SUMMARY}\n"
         "License-Expression: Apache-2.0\n"
         "License-File: LICENSE\n"
@@ -159,7 +168,7 @@ def wheel(out: Path, version: str, tags: list[str], binary: Path, notices: Path,
     wheel_file = "Wheel-Version: 1.0\nGenerator: gate/apps/cli/packaging/build.py\nRoot-Is-Purelib: false\n"
     wheel_file += "".join(f"Tag: py3-none-{tag}\n" for tag in tags)
     # Installers put .data/scripts/ files in the environment's bin directory.
-    scripts = f"{distribution}-{version}.data/scripts"
+    scripts = f"{distribution}-{wheel_ver}.data/scripts"
     entries = [(f"{scripts}/{COMMAND}", binary.read_bytes(), 0o755)]
     for extra_name, extra_path in sorted((extra_scripts or {}).items()):
         entries.append((f"{scripts}/{extra_name}", extra_path.read_bytes(), 0o755))
@@ -226,8 +235,8 @@ def build_github_assets(out: Path, version: str) -> None:
 
 def main(out: Path, ref_type: str) -> None:
     version = json.loads((CLI / "package.json").read_text())["version"]
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        sys.exit(f"build.py: version {version!r} in apps/cli/package.json is not X.Y.Z")
+    if not VERSION_RE.fullmatch(version):
+        sys.exit(f"build.py: version {version!r} in apps/cli/package.json is not X.Y.Z or X.Y.Z-rc.N")
     shutil.rmtree(out, ignore_errors=True)
     (out / "npm").mkdir(parents=True)
     (out / "pypi").mkdir()

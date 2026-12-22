@@ -148,9 +148,25 @@ function cloudflareProposal(model) {
   model.summary = { ...model.summary, loosens: true, loosening: ["dns.record_write on example.com: ask → allow"], tightening_count: 0 };
 }
 
+function longPayloadApproval(model, intent) {
+  intent.agentText[1] = {
+    key: "deployment:description",
+    text: JSON.stringify({
+      environment: "production-eu-central-1",
+      ref: "refs/heads/release/2026.12.21-vault-mobile-overflow-regression",
+      sha: "8f7e6d5c4b3a29182736455463728190abcdef12",
+      payload: {
+        rollback_url: "https://deploy.internal.example.com/pipelines/2026-12-21/rollback/8f7e6d5c4b3a29182736455463728190abcdef12",
+      },
+    }),
+  };
+}
+
 const APPROVALS = {
   apr_once000000000000: { vector: "approval-once", patch: true },
   apr_source0000000000: { vector: "approval-text-sources", patch: false },
+  apr_longpayload00000: { vector: "approval-text-sources", patch: false, present: longPayloadApproval },
+  apr_policydoc0000000: { vector: "aws-approval-policy-document", patch: false },
   apr_upload0000000000: { vector: "aws-approval-media", patch: false },
   apr_routepost0000000: { vector: "route-approval-post", patch: false },
   apr_routedelete00000: { vector: "route-approval-delete", patch: false },
@@ -190,6 +206,12 @@ function approvalModel(id) {
   const model = structuredClone(cases[a.vector].model);
   if (a.context) model.context = a.context;
   if (a.chosen) model.grant.chosen = a.chosen;
+  if (a.present && !a.patch) {
+    const intent = JSON.parse(model.signed.change);
+    if (a.request) Object.assign(intent.request, a.request);
+    a.present(model, intent);
+    model.signed.change = jcs(intent);
+  }
   if (a.patch) {
     const intent = JSON.parse(model.signed.change);
     if (a.request) Object.assign(intent.request, a.request);
@@ -233,6 +255,30 @@ function begin(name, body) {
     markupNext = false;
     const c = JSON.parse(m.signed.change);
     return body.pr_repo === c.prRepo && body.pr === c.pr && body.frozen_at === c.frozenAt ? m : null;
+  }
+  if (name === "bundle_template.begin") {
+    return body.proposal_id === "bdp_BBBBBBBBBBBBBBBBBBBBBB" ? structuredClone(cases["bundle-template-v1"].model) : null;
+  }
+  if (name === "bundle_activate.begin") {
+    return body.activation_id === "bda_AAAAAAAAAAAAAAAAAAAAAA" ? structuredClone(cases["bundle-activate"].model) : null;
+  }
+  if (name === "audit_export.begin") {
+    if (body.export_id !== "exp_ydDX3uXs8_oBCA8WHSQrMg") return null;
+    const model = structuredClone(cases["audit-export"].model);
+    if (body.scope) {
+      const ch = JSON.parse(model.signed.change);
+      Object.assign(ch, body.scope);
+      model.signed.change = jcs(ch);
+    }
+    return {
+      model,
+      export_meta: {
+        id: "exp_ydDX3uXs8_oBCA8WHSQrMg",
+        known_agents: ["laptop-claude"],
+        display_hint: "claude-code / mobile-regression",
+        reason: "Inspect recent actions for mobile layout regression check.",
+      },
+    };
   }
   if (name === "signin.begin") return body.nonce === "signinAAAAAAAAAAAAAAAA" ? structuredClone(cases.signin.model) : null;
   return undefined;
@@ -362,6 +408,11 @@ http.createServer((req, res) => {
     if (model === undefined || model === null) return json(res, 404, { error: "not_found", message: "the object id names nothing" });
     if (model.error) return json(res, 409, { error: "not_pending", message: model.error });
     const id = newID();
+    if (name === "audit_export.begin") {
+      ceremonies.set(id, { finish: "audit_export.finish", model: model.model, vector: name });
+      log({ event: "begin", name, ceremony_id: id });
+      return json(res, 200, { ceremony_id: id, model: model.model, export_meta: model.export_meta });
+    }
     ceremonies.set(id, { finish: name.replace(".begin", ".finish"), model, vector: name });
     log({ event: "begin", name, ceremony_id: id, request_id: model.request_id });
     json(res, 200, { ceremony_id: id, model });

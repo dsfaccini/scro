@@ -32,6 +32,23 @@ import {
   stripCloudflareModelPrefix,
 } from "@scro/core/cloudflare"
 import { gcpAskedAction, gcpDefaultPolicy, gcpGrantCapFor, gcpGrantOffer, gcpIntentSummary, gcpPresenter, gcpRuleChip, gcpRuleReach, gcpScopeAxesForAction, gcpStopAskingDrafts, type GcpIntent, type GcpPolicy, vertexInvokeWidthCaps, vertexMethodShort } from "@scro/core/gcp"
+import {
+  llmActions,
+  llmAskedAction,
+  llmDefaultPolicy,
+  llmGrantCapFor,
+  llmGrantOffer,
+  type LlmIntent,
+  llmIntentSummary,
+  llmModelAxis,
+  llmOperationAxis,
+  type LlmPolicy,
+  llmPresenter,
+  llmProviderAxis,
+  llmRuleReach,
+  llmScopeAxes,
+  llmStopAskingDrafts,
+} from "@scro/core/llm"
 import { buildIntent, canonicalJson, defaultPolicy, evaluate, type Intent, intentSummary } from "@scro/core/github"
 import type { ApprovalDetail } from "../src/lib/approval-api"
 import { approvalOptions } from "../src/server/github/approval-options"
@@ -1913,12 +1930,250 @@ describe("phone layout", () => {
       }
       const cfAiRoute = /\/api\/approval\?id=apr_cf_ai$/
       const cfBrowserRoute = /\/api\/approval\?id=apr_cf_browser$/
+      const llmAskPolicy: LlmPolicy = {
+        rules: llmDefaultPolicy.rules.map((r) => (r.action === "llm.invoke" ? { ...r, mode: "ask" as const } : r)),
+        grantCaps: [],
+      }
+      const llmOrModel = "anthropic/claude-sonnet-4"
+      const llmOrIntent: LlmIntent = {
+        version: 3,
+        agentId: "laptop",
+        credential: { id: "llm-openrouter" },
+        request: {
+          method: "POST",
+          url: "https://openrouter.ai/api/v1/chat/completions",
+          sentUrl: "https://openrouter.ai/api/v1/chat/completions",
+          bodyHmac: "0".repeat(64),
+          bodyTruncated: false,
+          operationId: "openrouter:chat.completions.create",
+          provider: "openrouter",
+        },
+        actions: [
+          {
+            action: "llm.invoke",
+            operationId: "openrouter:chat.completions.create",
+            mode: "ask",
+            provider: "openrouter",
+            model: llmOrModel,
+            unknown: [],
+          },
+        ],
+        facts: [
+          { key: "llm:provider", label: "Provider", value: "openrouter", code: true },
+          { key: "llm:operation", label: "Operation", value: "openrouter:chat.completions.create", code: true },
+          { key: "llm:turns", label: "Conversation", value: "1 turn (user) · 24 chars", code: false },
+          { key: "request:policy-redacted", label: "Not shown by policy (redacted)", value: "messages", code: true },
+        ],
+        agentText: [],
+      }
+      const llmOrOffer = llmGrantOffer(llmAskPolicy, llmOrIntent)
+      const llmOrAction = llmAskedAction(llmOrIntent)
+      const llmOrDrafts = llmStopAskingDrafts(llmAskPolicy, llmOrIntent)
+      const llmOrDetail: ApprovalDetail = {
+        id: "apr_llm_invoke",
+        gate: "llm",
+        agentId: llmOrIntent.agentId,
+        status: "pending",
+        createdAt: Date.now(),
+        waiting: false,
+        deniedUntil: null,
+        denyReason: null,
+        expiredBy: null,
+        blockedUntil: null,
+        intent: Result.getOrThrow(canonicalJson(llmOrIntent)),
+        summary: llmIntentSummary(llmOrIntent),
+        targetChips: [
+          ...entityChipsFromAxes(llmScopeAxes, {
+            model: llmOrModel,
+            provider: "openrouter",
+            operation: "openrouter:chat.completions.create",
+          }),
+        ],
+        view: llmPresenter.approval(llmOrIntent),
+        grantAction: llmOrOffer?.action ?? null,
+        grantCap: llmOrOffer?.cap ?? null,
+        grantWidths: llmOrOffer?.choices.map((c) => c.width) ?? [],
+        noGrant: null,
+        options:
+          llmOrOffer === null || llmOrAction === undefined
+            ? null
+            : {
+                once: "This request only",
+                forAWhile: {
+                  label: "Requests like this",
+                  widths: llmOrOffer.choices.map((c) => {
+                    const cap = llmGrantCapFor(llmAskPolicy, "llm.invoke", c.width)
+                    return {
+                      key: c.width,
+                      chip:
+                        c.width === "modelFamily"
+                          ? "anthropic/*"
+                          : c.width === "anyModel"
+                            ? "Any model"
+                            : c.width === "anyOperation"
+                              ? "Any llm.invoke op"
+                              : "This operation",
+                      reach:
+                        c.width === "exact"
+                          ? `do llm.invoke (openrouter:chat.completions.create) on ${llmOrModel} on openrouter`
+                          : c.width === "anyOperation"
+                            ? `do llm.invoke (any llm.invoke op) on ${llmOrModel} on openrouter`
+                            : c.width === "modelFamily"
+                              ? "do llm.invoke (any llm.invoke op) on anthropic/* on openrouter"
+                              : "do llm.invoke (any llm.invoke op) on any model on openrouter",
+                      stillAsks: [],
+                      ...(cap === "none" ? {} : { cap }),
+                      ...(c.width === "modelFamily" || c.width === "anyModel" ? { tone: "warning" as const } : {}),
+                      letThrough: null,
+                    }
+                  }),
+                  durations: [240, 15, 60, 480],
+                  uses: llmOrOffer.cap.uses,
+                  usesNoun: "uses",
+                  capReason: llmActions["llm.invoke"].capReason ?? null,
+                  preselected: null,
+                },
+                stopAsking: {
+                  label: "Requests like this, from now on",
+                  reaches: llmOrDrafts.map((d) => ({
+                    reach: d.reach,
+                    chip: d.reach === "anyModel" ? "Any model" : d.reach === "modelFamily" ? "anthropic/*" : llmOrModel,
+                    sentence: `Changes your policy: every agent, not only laptop, may ${llmRuleReach(d.rule)} until you change it back.`,
+                    highImpact: false,
+                    machines: [
+                      {
+                        reach: "thisMachine" as const,
+                        chip: "Only laptop",
+                        sentence: `Changes your policy: only laptop may ${llmRuleReach(d.rule)} until you change it back.`,
+                      },
+                      {
+                        reach: "everyMachine" as const,
+                        chip: "Every machine",
+                        sentence: `Changes your policy: every agent, not only laptop, may ${llmRuleReach(d.rule)} until you change it back.`,
+                      },
+                    ],
+                  })),
+                },
+                scopeAxes: [
+                  resolveScopeAxis(llmModelAxis, {
+                    options: [
+                      { id: "exact", label: llmOrModel, active: true },
+                      { id: "modelFamily", label: "anthropic/*", active: false },
+                      { id: "any", label: "Any model", active: false },
+                    ],
+                  }),
+                  llmProviderAxis,
+                  resolveScopeAxis(llmOperationAxis, {
+                    options: [
+                      { id: "exact", label: "openrouter:chat.completions.create", active: true, widthKey: "exact" },
+                      { id: "any", label: "Any llm.invoke op", active: false, widthKey: "anyOperation" },
+                    ],
+                  }),
+                ],
+              },
+        grant: null,
+        settledBy: null,
+        agentPending: [],
+        group: [],
+        repeatOf: null,
+        askContext: null,
+        next: null,
+        afterDecision: "next",
+        firstTime: { repos: [], agent: false },
+        sameAddressAsAgent: "no",
+        previous: null,
+        vaultUrl: vaultOrigin,
+      }
+      const llmToolIntent: LlmIntent = {
+        version: 3,
+        agentId: "laptop",
+        credential: { id: "llm-anthropic" },
+        request: {
+          method: "POST",
+          url: "https://api.anthropic.com/v1/messages",
+          sentUrl: "https://api.anthropic.com/v1/messages",
+          bodyHmac: "0".repeat(64),
+          bodyTruncated: false,
+          operationId: "anthropic:messages.create",
+          provider: "anthropic",
+        },
+        actions: [
+          {
+            action: "llm.invoke",
+            operationId: "anthropic:messages.create",
+            mode: "allow",
+            provider: "anthropic",
+            model: "claude-sonnet-4",
+            unknown: [],
+          },
+          {
+            action: "llm.tool_invoke",
+            operationId: "anthropic:messages.create",
+            mode: "ask",
+            provider: "anthropic",
+            model: "claude-sonnet-4",
+            unknown: [],
+          },
+        ],
+        facts: [
+          { key: "llm:provider", label: "Provider", value: "anthropic", code: true },
+          { key: "llm:operation", label: "Operation", value: "anthropic:messages.create", code: true },
+          { key: "llm:turns", label: "Conversation", value: "1 turn (user) · 42 chars", code: false },
+          { key: "llm:tools", label: "Declared tools", value: "1 tool (1 high risk)", code: false },
+          { key: "request:policy-redacted", label: "Not shown by policy (redacted)", value: "messages, tools", code: true },
+          { key: "finding:0:llm-high-risk-tool", label: "Finding: High-risk model tools", value: "Request declares high-risk model tools: remote MCP server (mcp_servers)", code: false },
+        ],
+        agentText: [],
+      }
+      const llmToolDetail: ApprovalDetail = {
+        id: "apr_llm_tool",
+        gate: "llm",
+        agentId: llmToolIntent.agentId,
+        status: "pending",
+        createdAt: Date.now(),
+        waiting: false,
+        deniedUntil: null,
+        denyReason: null,
+        expiredBy: null,
+        blockedUntil: null,
+        intent: Result.getOrThrow(canonicalJson(llmToolIntent)),
+        summary: llmIntentSummary(llmToolIntent),
+        targetChips: [
+          ...entityChipsFromAxes(llmScopeAxes, {
+            model: "claude-sonnet-4",
+            provider: "anthropic",
+            operation: "anthropic:messages.create",
+          }),
+        ],
+        view: llmPresenter.approval(llmToolIntent),
+        grantAction: "llm.tool_invoke",
+        grantCap: { minutes: 60, uses: 20 },
+        grantWidths: ["exact", "anyOperation"],
+        noGrant: null,
+        options: null,
+        grant: null,
+        settledBy: null,
+        agentPending: [],
+        group: [],
+        repeatOf: null,
+        askContext: null,
+        next: null,
+        afterDecision: "next",
+        firstTime: { repos: [], agent: false },
+        sameAddressAsAgent: "no",
+        previous: null,
+        vaultUrl: vaultOrigin,
+      }
+      const llmInvokeRoute = /\/api\/approval\?id=apr_llm_invoke$/
+      const llmToolRoute = /\/api\/approval\?id=apr_llm_tool$/
       await page.route(modelRoute, (route) => route.fulfill({ json: modelDetail }))
       await page.route(guardrailRoute, (route) => route.fulfill({ json: guardrailDetail }))
       await page.route(s3Route, (route) => route.fulfill({ json: s3Detail }))
       await page.route(vertexRoute, (route) => route.fulfill({ json: vertexDetail }))
       await page.route(cfAiRoute, (route) => route.fulfill({ json: cfAiDetail }))
       await page.route(cfBrowserRoute, (route) => route.fulfill({ json: cfBrowserDetail }))
+      await page.route(llmInvokeRoute, (route) => route.fulfill({ json: llmOrDetail }))
+      await page.route(llmToolRoute, (route) => route.fulfill({ json: llmToolDetail }))
       try {
         await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
         await page.setViewportSize(phone)
@@ -2121,6 +2376,41 @@ describe("phone layout", () => {
         await checkTargets("Cloudflare browser-rendering at 390px")
         await runAxe("Cloudflare browser-rendering light")
         await saveShot("14-cloudflare-browser-no-model-light-390x844.png")
+
+        // Direct LLM gate (#86 Slice 1) Policy panel, llm.invoke composable scopes, and additive llm.tool_invoke at 390x844.
+        await page.goto(`${origin}/policy?gate=llm`)
+        await page.getByText("Default on Direct LLM").waitFor()
+        assert.include(await page.locator("main").innerText(), "llm.invoke")
+        await fitsWidth("Direct LLM policy panel at 390px")
+        await checkTargets("Direct LLM policy panel at 390px")
+        await runAxe("Direct LLM policy panel light")
+        await saveShot("15-llm-policy-light-390x844.png")
+
+        await page.goto(`${origin}/approvals/apr_llm_invoke`)
+        await page.getByRole("group", { name: "Model" }).waitFor()
+        assert.include(await page.locator(".entity-chips").first().innerText(), llmOrModel)
+        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", exact: true }).click()
+        await fitsWidth("Direct LLM invoke exact at 390px")
+        await checkTargets("Direct LLM invoke exact at 390px")
+        await runAxe("Direct LLM invoke exact light")
+        await saveShot("16-llm-invoke-openrouter-light-390x844.png")
+
+        await page.getByRole("group", { name: "Model" }).getByRole("button", { name: "anthropic/*", exact: true }).click()
+        const llmLockedOp = page.getByRole("group", { name: "Operation" }).getByRole("button", { name: /Any llm\.invoke op/ })
+        assert.strictEqual(await llmLockedOp.getAttribute("aria-disabled"), "true")
+        assert.include(await page.locator(".live-sentence").innerText(), "any llm.invoke op")
+        assert.include(await page.locator(".live-sentence").innerText(), "anthropic/*")
+        await fitsWidth("Direct LLM invoke modelFamily at 390px")
+        await checkTargets("Direct LLM invoke modelFamily at 390px")
+        await runAxe("Direct LLM invoke modelFamily light")
+        await saveShot("17-llm-invoke-family-light-390x844.png")
+
+        await page.goto(`${origin}/approvals/apr_llm_tool`)
+        await page.getByText("High-risk model tools").first().waitFor()
+        await fitsWidth("Direct LLM tool_invoke finding at 390px")
+        await checkTargets("Direct LLM tool_invoke finding at 390px")
+        await runAxe("Direct LLM tool_invoke finding light")
+        await saveShot("18-llm-tool-invoke-light-390x844.png")
       } finally {
         await page.unroute(modelRoute)
         await page.unroute(guardrailRoute)
@@ -2128,6 +2418,8 @@ describe("phone layout", () => {
         await page.unroute(vertexRoute)
         await page.unroute(cfAiRoute)
         await page.unroute(cfBrowserRoute)
+        await page.unroute(llmInvokeRoute)
+        await page.unroute(llmToolRoute)
       }
     }
 

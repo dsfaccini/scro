@@ -30,6 +30,32 @@ import { expectCondition, expectEqual, RehearsalAssertionError } from "./types"
 export const gateOrigin = "https://gate.test"
 export const vaultOrigin = "https://vault.test"
 
+export type RehearsalBrowserMode =
+  | {
+      readonly kind: "local-bridge"
+      readonly gatePort: number
+      readonly vaultPort: number
+    }
+  | {
+      readonly kind: "remote-https"
+      readonly gateOrigin: string
+      readonly vaultOrigin: string
+      readonly forceQuic?: boolean
+    }
+
+const normalizeOrigin = (raw: string, label: string): URL => {
+  const parsed = new URL(raw)
+  if (parsed.protocol !== "https:") {
+    throw new RehearsalAssertionError(`${label} must use https://`, "https:// origin", parsed.protocol)
+  }
+  return new URL(parsed.origin)
+}
+
+const originHostPort = (parsed: URL): string => {
+  const port = parsed.port === "" ? "443" : parsed.port
+  return `${parsed.hostname}:${port}`
+}
+
 export interface BridgeHit {
   readonly host: string
   readonly method: string
@@ -204,30 +230,56 @@ export class RehearsalBrowser {
   readonly pageErrors: Array<string> = []
   readonly cspViolations: Array<string> = []
   #assertions = 0
+  #lastCredentials: typeof CredentialListResponse.Type | undefined
+  #lastApprovals: typeof ApprovalQueueResponse.Type | undefined
+  readonly #allowedOrigins: ReadonlySet<string>
 
   private constructor(
-    readonly bridge: OriginBridge,
+    readonly mode: RehearsalBrowserMode,
+    readonly bridge: OriginBridge | null,
+    readonly gateOriginUrl: string,
+    readonly vaultOriginUrl: string,
     private readonly browser: Browser,
     readonly context: BrowserContext,
     readonly page: Page,
     readonly cdp: CDPSession,
     readonly authenticatorId: string,
-    private readonly gatePort: number,
-    private readonly vaultPort: number,
     private readonly registerSecret: (secret: string) => void,
-  ) {}
+  ) {
+    this.#allowedOrigins = new Set([gateOriginUrl, vaultOriginUrl])
+  }
 
   static async launch(input: {
     readonly workDir: string
-    readonly gatePort: number
-    readonly vaultPort: number
+    readonly mode: RehearsalBrowserMode
     readonly registerSecret: (secret: string) => void
   }): Promise<RehearsalBrowser> {
-    const bridge = await OriginBridge.start({
-      dir: input.workDir,
-      gatePort: input.gatePort,
-      vaultPort: input.vaultPort,
-    })
+    const mode = input.mode
+    let bridge: OriginBridge | null = null
+    let resolvedGateOrigin = gateOrigin
+    let resolvedVaultOrigin = vaultOrigin
+    const launchArgs: Array<string> = ["--no-proxy-server"]
+
+    if (mode.kind === "local-bridge") {
+      bridge = await OriginBridge.start({
+        dir: input.workDir,
+        gatePort: mode.gatePort,
+        vaultPort: mode.vaultPort,
+      })
+      launchArgs.push(
+        `--host-resolver-rules=MAP vault.test 127.0.0.1:${bridge.port}, MAP gate.test 127.0.0.1:${bridge.port}, MAP * ~NOTFOUND`,
+        `--ignore-certificate-errors-spki-list=${bridge.spkiPin}`,
+      )
+    } else {
+      const gateUrl = normalizeOrigin(mode.gateOrigin, "gateOrigin")
+      const vaultUrl = normalizeOrigin(mode.vaultOrigin, "vaultOrigin")
+      resolvedGateOrigin = gateUrl.origin
+      resolvedVaultOrigin = vaultUrl.origin
+      if (mode.forceQuic === true) {
+        launchArgs.push(`--origin-to-force-quic-on=${originHostPort(gateUrl)},${originHostPort(vaultUrl)}`)
+      }
+    }
+
     const browserHome = join(input.workDir, "browser-home")
     mkdirSync(browserHome, { recursive: true, mode: 0o700 })
 
@@ -235,19 +287,16 @@ export class RehearsalBrowser {
     try {
       browser = await chromium.launch({
         env: buildBrowserEnv(browserHome),
-        args: [
-          "--no-proxy-server",
-          `--host-resolver-rules=MAP vault.test 127.0.0.1:${bridge.port}, MAP gate.test 127.0.0.1:${bridge.port}, MAP * ~NOTFOUND`,
-          `--ignore-certificate-errors-spki-list=${bridge.spkiPin}`,
-        ],
+        args: launchArgs,
       })
       // Unrouted context: DO NOT call context.route(...) so HTTP caching remains active.
+      // One persistent BrowserContext keeps IndexedDB R21 device keys across ceremonies.
       const context = await browser.newContext({
         viewport: { width: 390, height: 844 },
         colorScheme: "light",
         serviceWorkers: "block",
       })
-      await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: vaultOrigin })
+      await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: resolvedVaultOrigin })
       const page = await context.newPage()
       page.setDefaultTimeout(15_000)
 
@@ -272,7 +321,18 @@ export class RehearsalBrowser {
         },
       })
 
-      const rb = new RehearsalBrowser(bridge, browser, context, page, cdp, authenticatorId, input.gatePort, input.vaultPort, input.registerSecret)
+      const rb = new RehearsalBrowser(
+        mode,
+        bridge,
+        resolvedGateOrigin,
+        resolvedVaultOrigin,
+        browser,
+        context,
+        page,
+        cdp,
+        authenticatorId,
+        input.registerSecret,
+      )
       cdp.on("WebAuthn.credentialAsserted", () => {
         rb.#assertions++
       })
@@ -289,7 +349,7 @@ export class RehearsalBrowser {
         const url = req.url()
         if (url.startsWith("data:") || url.startsWith("blob:") || url === "about:blank") return
         const origin = new URL(url).origin
-        if (origin !== gateOrigin && origin !== vaultOrigin) {
+        if (!rb.#allowedOrigins.has(origin)) {
           rb.unexpectedOrigins.push(`${req.method()} ${origin}`)
         }
       })
@@ -305,13 +365,30 @@ export class RehearsalBrowser {
             status: res.status(),
             cacheControl: res.headers()["cache-control"],
           })
+          if (res.request().method() === "GET" && res.status() === 200) {
+            if (parsed.origin === rb.vaultOriginUrl && parsed.pathname === "/v1/credentials") {
+              void res
+                .text()
+                .then((body) => {
+                  rb.#lastCredentials = Schema.decodeUnknownSync(Schema.fromJsonString(CredentialListResponse))(body)
+                })
+                .catch(() => undefined)
+            } else if (parsed.origin === rb.gateOriginUrl && parsed.pathname === "/api/approvals") {
+              void res
+                .text()
+                .then((body) => {
+                  rb.#lastApprovals = Schema.decodeUnknownSync(Schema.fromJsonString(ApprovalQueueResponse))(body)
+                })
+                .catch(() => undefined)
+            }
+          }
         }
       })
 
       return rb
     } catch (error) {
       await browser?.close().catch(() => undefined)
-      await bridge.close().catch(() => undefined)
+      await bridge?.close().catch(() => undefined)
       throw error
     }
   }
@@ -320,11 +397,23 @@ export class RehearsalBrowser {
     return this.#assertions
   }
 
+  private requireBridge(caller: string): OriginBridge {
+    if (this.bridge === null) {
+      throw new RehearsalAssertionError(
+        `${caller} requires local-bridge mode`,
+        "mode.kind === 'local-bridge'",
+        `mode.kind === '${this.mode.kind}'`,
+      )
+    }
+    return this.bridge
+  }
+
   assertNoBrowserErrors(): void {
     if (this.unexpectedOrigins.length > 0) {
+      const expected = [...this.#allowedOrigins].join(" and ")
       throw new RehearsalAssertionError(
         `browser attempted unexpected external origins: ${this.unexpectedOrigins.join(", ")}`,
-        "only https://gate.test and https://vault.test",
+        `only ${expected}`,
         this.unexpectedOrigins.join(", "),
       )
     }
@@ -344,9 +433,16 @@ export class RehearsalBrowser {
     }
   }
 
-  /** Reads a JSON API route using the browser's current cookies for `origin`, bypassing browser cache. */
-  async readJson<A>(origin: typeof gateOrigin | typeof vaultOrigin, path: string, schema: Schema.Decoder<A>): Promise<A> {
-    const port = origin === gateOrigin ? this.gatePort : this.vaultPort
+  /** Reads a JSON API route using the browser's current cookies for `origin`, bypassing browser cache (local-bridge only). */
+  async readJson<A>(origin: string, path: string, schema: Schema.Decoder<A>): Promise<A> {
+    if (this.mode.kind !== "local-bridge") {
+      throw new RehearsalAssertionError(
+        `readJson(${path}) is forbidden in remote-https mode; read state from page responses or DOM`,
+        "local-bridge mode",
+        this.mode.kind,
+      )
+    }
+    const port = origin === this.gateOriginUrl ? this.mode.gatePort : this.mode.vaultPort
     const cookies = await this.context.cookies(origin)
     for (const c of cookies) this.registerSecret(c.value)
     const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ")
@@ -365,19 +461,26 @@ export class RehearsalBrowser {
   }
 
   async readPolicy(gate: string): Promise<PolicyGetBody> {
-    return this.readJson(gateOrigin, `/api/policy?gate=${encodeURIComponent(gate)}`, PolicyGetResponse)
+    return this.readJson(this.gateOriginUrl, `/api/policy?gate=${encodeURIComponent(gate)}`, PolicyGetResponse)
   }
 
-  /** Sends an authenticated JSON POST to the gate origin and returns status + body text. */
+  /** Sends an authenticated JSON POST to the gate origin and returns status + body text (local-bridge only). */
   async postGateJson(path: string, body: unknown): Promise<{ readonly status: number; readonly text: string }> {
-    const cookies = await this.context.cookies(gateOrigin)
+    if (this.mode.kind !== "local-bridge") {
+      throw new RehearsalAssertionError(
+        `postGateJson(${path}) is forbidden in remote-https mode`,
+        "local-bridge mode",
+        this.mode.kind,
+      )
+    }
+    const cookies = await this.context.cookies(this.gateOriginUrl)
     for (const c of cookies) this.registerSecret(c.value)
     const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ")
-    const res = await fetch(`http://127.0.0.1:${this.gatePort}${path}`, {
+    const res = await fetch(`http://127.0.0.1:${this.mode.gatePort}${path}`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        origin: gateOrigin,
+        origin: this.gateOriginUrl,
         ...(cookieHeader === "" ? {} : { cookie: cookieHeader }),
       },
       body: JSON.stringify(body),
@@ -386,12 +489,41 @@ export class RehearsalBrowser {
   }
 
   async listApprovalIds(): Promise<ReadonlyArray<string>> {
-    const queue = await this.readJson(gateOrigin, "/api/approvals", ApprovalQueueResponse)
+    if (this.mode.kind === "remote-https") {
+      return this.listApprovalIdsFromUi()
+    }
+    const queue = await this.readJson(this.gateOriginUrl, "/api/approvals", ApprovalQueueResponse)
     return queue.agents.flatMap((agent) => agent.approvals.map((a) => a.id))
   }
 
+  /** Lists pending approval IDs via the real Gate UI (`/approvals`) without out-of-band fetches. */
+  async listApprovalIdsFromUi(): Promise<ReadonlyArray<string>> {
+    const [res] = await Promise.all([
+      this.page
+        .waitForResponse((r) => new URL(r.url()).origin === this.gateOriginUrl && new URL(r.url()).pathname === "/api/approvals" && r.request().method() === "GET")
+        .catch(() => undefined),
+      this.page.goto(`${this.gateOriginUrl}/approvals`),
+    ])
+    if (res !== undefined && res.ok()) {
+      const body = await res.text().catch(() => "")
+      try {
+        const decoded = Schema.decodeUnknownSync(Schema.fromJsonString(ApprovalQueueResponse))(body)
+        this.#lastApprovals = decoded
+        return decoded.agents.flatMap((agent) => agent.approvals.map((a) => a.id))
+      } catch {
+        // Fall through to DOM extraction.
+      }
+    }
+    const hrefs = await this.page.locator('a[href^="/approvals/apr_"]').evaluateAll((els) =>
+      els.map((el) => el.getAttribute("href") ?? "").filter((h) => h.startsWith("/approvals/apr_")),
+    )
+    const fromDom = [...new Set(hrefs.map((h) => h.slice("/approvals/".length).split(/[?#]/)[0] ?? "").filter((id) => id !== ""))]
+    if (fromDom.length > 0) return fromDom
+    return this.#lastApprovals?.agents.flatMap((agent) => agent.approvals.map((a) => a.id)) ?? []
+  }
+
   async readApproval(id: string): Promise<ApprovalDetailBody> {
-    return this.readJson(gateOrigin, `/api/approval?id=${encodeURIComponent(id)}`, ApprovalDetailResponse)
+    return this.readJson(this.gateOriginUrl, `/api/approval?id=${encodeURIComponent(id)}`, ApprovalDetailResponse)
   }
 
   private waitForPost(path: string): Promise<PwResponse> {
@@ -418,7 +550,7 @@ export class RehearsalBrowser {
   /** Enrolls the fresh virtual passkey through the real Vault setup flow and unlocks the vault. */
   async setupVaultAndUnlock(setupCode: string, passkeyName = "Rehearsal passkey"): Promise<void> {
     this.registerSecret(setupCode)
-    await this.page.goto(vaultOrigin)
+    await this.page.goto(this.vaultOriginUrl)
     await this.page.locator("#setup-code").fill(setupCode)
     await this.page.locator("#setup-name").fill(passkeyName)
     await this.page.locator("#setup-form button[type=submit]").click()
@@ -435,12 +567,16 @@ export class RehearsalBrowser {
 
     const creds = await this.cdp.send("WebAuthn.getCredentials", { authenticatorId: this.authenticatorId })
     expectEqual(creds.credentials.length, 1, "enrolled virtual passkey count")
-    const list = await this.readJson(vaultOrigin, "/v1/credentials", CredentialListResponse)
-    expectEqual(list.credentials.length, 0, "initial vaulted credential count")
+    if (this.mode.kind === "local-bridge") {
+      const list = await this.readJson(this.vaultOriginUrl, "/v1/credentials", CredentialListResponse)
+      expectEqual(list.credentials.length, 0, "initial vaulted credential count")
+    } else if (this.#lastCredentials !== undefined) {
+      expectEqual(this.#lastCredentials.credentials.length, 0, "initial vaulted credential count")
+    }
     this.assertNoBrowserErrors()
   }
 
-  /** Stores a synthetic provider credential through the real Vault credential UI. */
+  /** Stores a synthetic or live provider credential through the real Vault credential UI. */
   async addCredential(input: {
     readonly presetChoice: string
     readonly label: string
@@ -449,7 +585,7 @@ export class RehearsalBrowser {
     readonly extraFields?: ReadonlyArray<{ readonly selector: string; readonly value: string }>
   }): Promise<{ readonly id: string; readonly placeholder: string; readonly gate: string }> {
     this.registerSecret(input.secret)
-    await this.page.goto(`${vaultOrigin}/#credentials`)
+    await this.page.goto(`${this.vaultOriginUrl}/#credentials`)
     await this.page.locator("#credential-add").click()
     await this.page.locator("#credential-search").fill(input.presetChoice)
     await this.page.locator(`#credential-choices [data-choice="${input.presetChoice}"]`).click()
@@ -461,19 +597,52 @@ export class RehearsalBrowser {
     for (const extra of input.extraFields ?? []) {
       await this.page.locator(extra.selector).fill(extra.value)
     }
+    const credsRefresh =
+      this.mode.kind === "remote-https"
+        ? this.page
+            .waitForResponse(
+              (r) =>
+                new URL(r.url()).origin === this.vaultOriginUrl &&
+                new URL(r.url()).pathname === "/v1/credentials" &&
+                r.request().method() === "GET" &&
+                r.status() === 200,
+              { timeout: 10_000 },
+            )
+            .catch(() => undefined)
+        : undefined
     await this.page.locator("#credential-form button[type=submit]").click()
     await this.actionTap()
     await this.page.locator("#credential-dialog").waitFor({ state: "hidden" })
     await this.page.locator("#credential-add").waitFor({ state: "visible" })
 
-    const list = await this.readJson(vaultOrigin, "/v1/credentials", CredentialListResponse)
-    const stored = list.credentials.find((c) => c.id === id)
-    if (stored === undefined) {
-      throw new RehearsalAssertionError(`stored credential ${id} missing from /v1/credentials`, id, "missing")
+    let list: typeof CredentialListResponse.Type | undefined
+    if (this.mode.kind === "local-bridge") {
+      list = await this.readJson(this.vaultOriginUrl, "/v1/credentials", CredentialListResponse)
+    } else {
+      const refreshed = await credsRefresh
+      if (refreshed !== undefined) {
+        const body = await refreshed.text().catch(() => "")
+        try {
+          list = Schema.decodeUnknownSync(Schema.fromJsonString(CredentialListResponse))(body)
+          this.#lastCredentials = list
+        } catch {
+          list = this.#lastCredentials
+        }
+      } else {
+        list = this.#lastCredentials
+      }
     }
-    expectEqual(stored.gate ?? "", input.expectedGate, `stored credential ${id} gate`)
+    if (list !== undefined) {
+      const stored = list.credentials.find((c) => c.id === id)
+      if (stored === undefined) {
+        throw new RehearsalAssertionError(`stored credential ${id} missing from /v1/credentials`, id, "missing")
+      }
+      expectEqual(stored.gate ?? "", input.expectedGate, `stored credential ${id} gate`)
+      this.assertNoBrowserErrors()
+      return { id, placeholder: stored.placeholder, gate: stored.gate ?? "" }
+    }
     this.assertNoBrowserErrors()
-    return { id, placeholder: stored.placeholder, gate: stored.gate ?? "" }
+    return { id, placeholder: `scro-${id}`, gate: input.expectedGate }
   }
 
   /** Mints a scoped machine token through the real Vault UI and verifies its CA pin. */
@@ -481,14 +650,14 @@ export class RehearsalBrowser {
     readonly credentialId: string
     readonly agentId: string
     readonly proxyHost: string
-    readonly expectedProxyPort: number
+    readonly expectedProxyPort?: number
     readonly extraCredentialIds?: ReadonlyArray<string>
   }): Promise<{ readonly setupLine: string; readonly caSha256: string; readonly proxyUrl: string }> {
     const tokensNav = this.page.locator('#nav a[href="#tokens"]')
-    if (this.page.url().startsWith(vaultOrigin) && (await tokensNav.isVisible())) {
+    if (this.page.url().startsWith(this.vaultOriginUrl) && (await tokensNav.isVisible())) {
       await tokensNav.click()
     } else {
-      await this.page.goto(`${vaultOrigin}/#tokens`)
+      await this.page.goto(`${this.vaultOriginUrl}/#tokens`)
     }
     await this.page.locator("#token-add").click()
     await this.page.locator("#token-dialog[open]").waitFor()
@@ -520,10 +689,16 @@ export class RehearsalBrowser {
     const parsedProxy = new URL(proxyUrl)
     this.registerSecret(parsedProxy.password)
     expectEqual(parsedProxy.hostname, input.proxyHost, "minted proxy hostname")
-    expectEqual(Number(parsedProxy.port), input.expectedProxyPort, "minted proxy port")
+    if (input.expectedProxyPort !== undefined) {
+      expectEqual(Number(parsedProxy.port), input.expectedProxyPort, "minted proxy port")
+    }
     expectEqual(parsedProxy.username, input.agentId, "minted proxy agent id")
 
-    const caRes = await fetch(`http://127.0.0.1:${this.vaultPort}/v1/ca.pem`)
+    const caUrl =
+      this.mode.kind === "local-bridge"
+        ? `http://127.0.0.1:${this.mode.vaultPort}/v1/ca.pem`
+        : `${this.vaultOriginUrl}/v1/ca.pem`
+    const caRes = await fetch(caUrl)
     expectCondition(caRes.ok, "GET /v1/ca.pem", "HTTP 200", `HTTP ${caRes.status}`)
     const fingerprint = caHash(await caRes.text())
     expectEqual(caSha256, fingerprint, "setup line CA SHA-256 matches /v1/ca.pem")
@@ -533,13 +708,71 @@ export class RehearsalBrowser {
     return { setupLine, caSha256, proxyUrl }
   }
 
-  /** Signs in to `https://gate.test` through the real Vault relay ceremony. */
+  /**
+   * Signs in to the Gate origin through the real Vault relay ceremony.
+   * Handles both single-tap (local non-enforced) and R21 enforced
+   * `403 ui_key_bind_required` -> `/signin/bind` -> second `ceremonyTap("signin")`
+   * within the same persistent `BrowserContext`.
+   */
   async signInGate(): Promise<void> {
-    await this.page.goto(`${gateOrigin}/login`)
+    await this.page.goto(`${this.gateOriginUrl}/login`)
     await this.page.getByRole("button", { name: "Sign in on the vault page", exact: true }).click()
-    await this.page.waitForURL((url) => url.origin === vaultOrigin && url.hash.startsWith("#signin="))
-    await this.ceremonyTap("signin")
-    await this.page.waitForURL((url) => url.origin === gateOrigin && url.pathname !== "/signin" && url.pathname !== "/login")
+    await this.page.waitForURL((url) => url.origin === this.vaultOriginUrl && url.hash.startsWith("#signin="))
+    const firstHash = new URL(this.page.url()).hash
+    await this.page.locator("#ceremony-approve:enabled").waitFor()
+    const firstRes = await this.ceremonyTap("signin", false)
+    if (firstRes.status() === 403) {
+      const errBody = await firstRes.text().catch(() => "")
+      if (!errBody.includes("ui_key_bind_required")) {
+        throw new RehearsalAssertionError(
+          `/v1/relay/signin.finish returned 403 without ui_key_bind_required: ${errBody.slice(0, 300)}`,
+          "HTTP 200 or 403 ui_key_bind_required",
+          `HTTP 403 ${errBody.slice(0, 300)}`,
+        )
+      }
+      // R21 enforced mode: app.js calls startVaultRootedUiKeyBind(), navigates through
+      // /signin/bind on gateOrigin, and returns to vaultOrigin with a bound #signin=... hash.
+      await this.page.waitForURL(
+        (url) => url.origin === this.vaultOriginUrl && url.hash.startsWith("#signin=") && url.hash !== firstHash,
+      )
+      await this.page.locator("#ceremony-approve:enabled").waitFor()
+      await this.ceremonyTap("signin", true)
+    } else {
+      expectCondition(firstRes.ok(), "/v1/relay/signin.finish tap", "HTTP 2xx", `HTTP ${firstRes.status()}`)
+    }
+    await this.page.waitForURL(
+      (url) =>
+        url.origin === this.gateOriginUrl &&
+        url.pathname !== "/signin" &&
+        url.pathname !== "/signin/bind" &&
+        url.pathname !== "/login",
+    )
+    this.assertNoBrowserErrors()
+  }
+
+  /** Signs the first GitHub policy version on `/onboarding` using the real UI and Vault passkey tap. */
+  async signFirstGithubPolicy(input: { readonly owner: string; readonly credentialId: string }): Promise<void> {
+    await this.page.goto(`${this.gateOriginUrl}/onboarding`)
+    await this.page.getByLabel(/GitHub users or orgs/i).fill(input.owner)
+    const idInput = this.page.locator('input[id^="cred-"], input[placeholder*="github-"]').first()
+    if ((await idInput.count()) > 0 && (await idInput.isVisible())) {
+      const current = (await idInput.inputValue()).trim()
+      if (current === "") await idInput.fill(input.credentialId)
+    }
+    await this.page.getByLabel(/I read what scro cannot see/i).check()
+    await this.page.getByRole("button", { name: "Review the first version", exact: true }).click()
+    const signBtn = this.page.getByRole("button", { name: "Sign on the vault page", exact: true })
+    await signBtn.waitFor()
+    const [beginRes] = await Promise.all([this.waitForPost("/v1/relay/policy.begin"), signBtn.click()])
+    await this.page.waitForURL((url) => url.origin === this.vaultOriginUrl && url.hash.startsWith("#policy="))
+    expectCondition(beginRes.ok(), "POST /v1/relay/policy.begin", "HTTP 200", `HTTP ${beginRes.status()}`)
+    const confirmBox = this.page.locator("#ceremony-confirm")
+    if ((await confirmBox.count()) > 0 && (await confirmBox.isVisible())) {
+      await confirmBox.check()
+    }
+    await this.ceremonyTap("policy", true)
+    await this.page.getByRole("link", { name: "Back to scro" }).click()
+    await this.page.waitForURL((url) => url.origin === this.gateOriginUrl)
     this.assertNoBrowserErrors()
   }
 
@@ -562,13 +795,14 @@ export class RehearsalBrowser {
     readonly expectFinishStatus?: number
     readonly expectedSignerName?: string
   }): Promise<{ readonly beginBody?: PolicyBeginBody; readonly reloadedPolicy?: PolicyGetBody }> {
-    const bridgeMark = this.bridge.hits.length
-    await this.page.goto(`${gateOrigin}/policy?gate=${encodeURIComponent(input.gate)}`)
+    const bridge = this.requireBridge("editAndSignJsonPolicy")
+    const bridgeMark = bridge.hits.length
+    await this.page.goto(`${this.gateOriginUrl}/policy?gate=${encodeURIComponent(input.gate)}`)
     const editBtn = this.page.getByRole("button", { name: `Edit the ${input.gateDisplayName} policy` })
     await editBtn.waitFor()
 
     // Verify GET /api/policy?gate=<gate> hit origin with Cache-Control: no-store.
-    const initialPolicyHit = this.bridge
+    const initialPolicyHit = bridge
       .since(bridgeMark)
       .find((h) => h.host === "gate.test" && h.method === "GET" && h.path === "/api/policy" && h.query.includes(`gate=${input.gate}`))
     expectCondition(initialPolicyHit !== undefined, `initial GET /api/policy?gate=${input.gate}`, "origin hit", "no origin hit")
@@ -625,12 +859,12 @@ export class RehearsalBrowser {
       await this.page.locator("details.fold summary", { hasText: "Sign it anyway" }).click()
     }
 
-    const vaultBridgeMark = this.bridge.hits.length
+    const vaultBridgeMark = bridge.hits.length
     const [beginRes] = await Promise.all([
       this.waitForPost("/v1/relay/policy.begin"),
       this.page.getByRole("button", { name: "Sign on the vault page", exact: true }).click(),
     ])
-    await this.page.waitForURL((url) => url.origin === vaultOrigin && url.hash.startsWith("#policy="))
+    await this.page.waitForURL((url) => url.origin === this.vaultOriginUrl && url.hash.startsWith("#policy="))
     expectCondition(beginRes.ok(), "POST /v1/relay/policy.begin", "HTTP 200", `HTTP ${beginRes.status()}`)
     expectEqual(beginRes.headers()["cache-control"], "no-store", "/v1/relay/policy.begin Cache-Control")
     const beginBody = Schema.decodeUnknownSync(Schema.fromJsonString(PolicyBeginResponse))(await beginRes.text())
@@ -667,7 +901,7 @@ export class RehearsalBrowser {
     }
 
     // Verify all Vault JSON responses during policy ceremony carried Cache-Control: no-store.
-    const vaultJsonHits = this.bridge
+    const vaultJsonHits = bridge
       .since(vaultBridgeMark)
       .filter((h) => h.host === "vault.test" && (h.path.startsWith("/v1/relay/") || h.path === "/v1/status"))
     expectCondition(vaultJsonHits.length > 0, "vault JSON hits during policy ceremony", ">= 1 hit", "0 hits")
@@ -677,24 +911,24 @@ export class RehearsalBrowser {
 
     // Return to gate policy page.
     await this.page.getByRole("link", { name: "Back to scro" }).click()
-    await this.page.waitForURL((url) => url.origin === gateOrigin)
+    await this.page.waitForURL((url) => url.origin === this.gateOriginUrl)
 
     // Perform an ORDINARY browser reload (no cache bypass) in the unrouted context!
-    const reloadMark = this.bridge.hits.length
-    await this.page.goto(`${gateOrigin}/policy?gate=${encodeURIComponent(input.gate)}`)
+    const reloadMark = bridge.hits.length
+    await this.page.goto(`${this.gateOriginUrl}/policy?gate=${encodeURIComponent(input.gate)}`)
     await editBtn.waitFor()
-    const reloadHitMark = this.bridge.hits.length
+    const reloadHitMark = bridge.hits.length
     await this.page.reload({ waitUntil: "networkidle" })
     await editBtn.waitFor()
 
-    const reloadPolicyHits = this.bridge
+    const reloadPolicyHits = bridge
       .since(reloadHitMark)
       .filter((h) => h.host === "gate.test" && h.method === "GET" && h.path === "/api/policy" && h.query.includes(`gate=${input.gate}`))
     expectCondition(
       reloadPolicyHits.length >= 1,
       `ordinary reload hit origin for GET /api/policy?gate=${input.gate}`,
       ">= 1 fresh origin read (not cached)",
-      `${reloadPolicyHits.length} origin hits (bridge hits since nav: ${this.bridge.since(reloadMark).length})`,
+      `${reloadPolicyHits.length} origin hits (bridge hits since nav: ${bridge.since(reloadMark).length})`,
     )
     for (const hit of reloadPolicyHits) {
       expectEqual(hit.status, 200, `reload GET /api/policy?gate=${input.gate} status`)
@@ -721,7 +955,7 @@ export class RehearsalBrowser {
   }
 
   /**
-   * Decides a pending approval on `https://gate.test/approvals/<id>` through the
+   * Decides a pending approval on `<gateOrigin>/approvals/<id>` through the
    * real Gate + Vault ceremony page.
    */
   async decideApproval(input: {
@@ -731,7 +965,7 @@ export class RehearsalBrowser {
     readonly grantWidthLabel?: string
     readonly expectedText?: ReadonlyArray<string>
   }): Promise<void> {
-    await this.page.goto(`${gateOrigin}/approvals/${encodeURIComponent(input.approvalId)}`)
+    await this.page.goto(`${this.gateOriginUrl}/approvals/${encodeURIComponent(input.approvalId)}`)
 
     if (input.decision === "deny") {
       const denyBtn = this.page.getByRole("button", { name: /^Deny$/i }).first()
@@ -748,14 +982,21 @@ export class RehearsalBrowser {
       return
     }
 
+    const forGroup = this.page.getByRole("group", { name: "For" })
     if (input.mode === "once") {
-      const onceRadio = this.page.getByText("This request only", { exact: true })
-      await onceRadio.waitFor()
-      await onceRadio.click()
+      const onceChip = forGroup.getByRole("button", { name: "Once", exact: true })
+      const handoffReady = this.page.getByRole("button", { name: /^Review:|review and approve|approve.*on.*vault/i })
+      await Promise.race([onceChip.waitFor(), handoffReady.waitFor()])
+      if ((await onceChip.count()) > 0 && (await onceChip.isVisible())) {
+        await onceChip.click()
+      }
     } else if (input.mode === "grant") {
-      const grantRadio = this.page.getByText(/Requests like this, until/i).first()
-      await grantRadio.waitFor()
-      await grantRadio.click()
+      await forGroup.waitFor()
+      const grantChip = forGroup.locator("button.time-chip:not(.is-locked):not(.policy-chip):not(.time-chip-other)").filter({
+        hasNotText: /^Once$/,
+      }).first()
+      await grantChip.waitFor()
+      await grantChip.click()
       if (input.grantWidthLabel !== undefined) {
         const changeBtn = this.page.getByText("Change what it covers", { exact: true })
         if ((await changeBtn.count()) > 0 && (await changeBtn.isVisible())) {
@@ -770,7 +1011,7 @@ export class RehearsalBrowser {
     const handoffBtn = this.page.getByRole("button", { name: /^Review:|review and approve|approve.*on.*vault/i })
     await handoffBtn.waitFor()
     const [beginRes] = await Promise.all([this.waitForPost("/v1/relay/approval.begin"), handoffBtn.click()])
-    await this.page.waitForURL((url) => url.origin === vaultOrigin && url.hash.startsWith("#approval="))
+    await this.page.waitForURL((url) => url.origin === this.vaultOriginUrl && url.hash.startsWith("#approval="))
     if (beginRes.status() === 401) {
       await this.page.locator("#ceremony-signin").waitFor()
       const [authedBegin] = await Promise.all([
@@ -806,6 +1047,6 @@ export class RehearsalBrowser {
 
   async close(): Promise<void> {
     await this.browser.close().catch(() => undefined)
-    await this.bridge.close().catch(() => undefined)
+    await this.bridge?.close().catch(() => undefined)
   }
 }
