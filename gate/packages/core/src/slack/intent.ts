@@ -234,6 +234,19 @@ export const slackIntentSummary = (intent: SlackIntent): string => slackFact(int
 
 const toCallAction = ({ action, operation, targets }: SlackIntentAction): SlackCallAction => ({ action, ...(operation === undefined ? {} : { operation }), targets, unresolved: [] })
 
+/**
+ * The summary the agent reads. It names a conversation the whole workspace can
+ * see by its name, and any other by id: the policy may deny the agent the read
+ * that gave scro the name.
+ */
+export const slackAgentSummary = (intent: SlackIntent): string => {
+  const asked = intent.actions.filter((action) => action.mode === "ask")
+  const [first] = asked
+  if (first === undefined || asked.every(({ targets }) => targets.audience === "public" || targets.audience === "everyone")) return slackIntentSummary(intent)
+  const summary = describeSlack(toCallAction(first))
+  return asked.length === 1 ? summary : `${summary} and ${asked.length - 1} more`
+}
+
 export const slackIntentActions = (intent: SlackIntent): ReadonlyArray<SlackCallAction> => intent.actions.map(toCallAction)
 
 export const slackIntentSubject = (intent: SlackIntent): string => slackStandingDenyKey(intent.agentId, slackIntentActions(intent))

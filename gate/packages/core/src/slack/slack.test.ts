@@ -22,6 +22,7 @@ import {
   type SlackActionName,
   slackActions,
   slackAgentProposalIssue,
+  slackAgentSummary,
   slackApprovalContext,
   type SlackCallAction,
   slackDefaultPolicy,
@@ -674,6 +675,13 @@ describe("the approval", () => {
     assert.strictEqual(slackRuleReach(anyPublic.rule, undefined), "post messages and files that notify no group in any public channel")
     const advice = (next: SlackPolicy) => slackPolicyChangePresentation(slackDefaultPolicy, next).loopholes.map(({ loophole }) => loophole.narrower !== undefined)
     assert.deepStrictEqual([advice(here.policy), advice(anyPublic.policy)], [[false], [true]])
+  })
+
+  it("tells the agent a private conversation's id, not the name scro looked up", () => {
+    const shown = intentOf(asForm("chat.postMessage", { channel: "C0PRIVATE1", text: "hi" }))
+    assert.notStrictEqual(slackAgentSummary(shown), factOf(shown, "summary"))
+    assert.strictEqual(slackAgentSummary(shown), "message.post to C0PRIVATE1")
+    assert.strictEqual(slackAgentSummary(intentOf(asForm("chat.postMessage", { channel: "C0RELEASE1", text: "hi" }))), "message.post to #release-notes")
   })
 
   it("names a direct message by the person, but keeps their name out of the summary", () => {

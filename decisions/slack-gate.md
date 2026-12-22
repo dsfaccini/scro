@@ -12,3 +12,4 @@
 - The gate holds an ask for 25 s, under the Python SDK's 30 s timeout.
 - The proxy denies the methods that hand out access that works without scro, `apps.connections.open` among them until Socket Mode is supported.
 - The method table is generated from Slack's published list (`bun run generate:slack-methods --check` in `gate/packages/core`), and `bun run probe:slack` repeats the parsing facts the gate relies on.
+- What scro tells the agent names a conversation by id unless the whole workspace can see it: a policy may deny the agent the read that gave scro the name.
