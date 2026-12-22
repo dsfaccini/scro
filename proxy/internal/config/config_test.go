@@ -80,7 +80,7 @@ func TestDefaults(t *testing.T) {
 		t.Fatalf("gates: %+v", c.Gates)
 	}
 	g, ok := c.Gates["github"]
-	if len(c.Gates) != 9 || !ok || g.ID != "github" || len(g.FetchQueries) != 0 || len(g.FetchPaths) != 0 || g.FetchGetPerMinute != DefaultFetchGetPerMinute {
+	if len(c.Gates) != 10 || !ok || g.ID != "github" || len(g.FetchQueries) != 0 || len(g.FetchPaths) != 0 || g.FetchGetPerMinute != DefaultFetchGetPerMinute {
 		t.Fatalf("gates: %+v", c.Gates)
 	}
 	if mg, ok := c.Gates["mcp"]; !ok || mg.FetchGetPerMinute != DefaultFetchGetPerMinute {
@@ -119,6 +119,20 @@ func TestDefaultFetchBudget(t *testing.T) {
 	c, err = Parse(base("SCRO_PROXY_GATE_RAILWAY_FETCH_GET_PER_MINUTE=5"))
 	if err != nil || c.Gates["railway"].FetchGetPerMinute != 5 {
 		t.Fatalf("railway: %+v %v", c.Gates["railway"], err)
+	}
+}
+
+// TestSlackFetchLists: the gate slack's lookups are fixed, so it takes a
+// fetch budget and no fetch list.
+func TestSlackFetchLists(t *testing.T) {
+	for _, v := range []string{"_FETCH_PATHS=/api/auth.test", "_FETCH_PATHS=", "_FETCH_QUERIES=" + strings.Repeat("a", 64)} {
+		if _, err := Parse(base("SCRO_PROXY_GATE_SLACK" + v)); err == nil || !strings.Contains(err.Error(), "its lookups are fixed") {
+			t.Errorf("%s: %v", v, err)
+		}
+	}
+	c, err := Parse(base("SCRO_PROXY_GATE_SLACK_FETCH_GET_PER_MINUTE=90"))
+	if err != nil || c.Gates["slack"].FetchGetPerMinute != 90 {
+		t.Fatalf("slack: %+v %v", c.Gates["slack"], err)
 	}
 }
 
@@ -263,7 +277,7 @@ func TestGateProcess(t *testing.T) {
 		t.Fatalf("gate process: %+v", p)
 	}
 	g := c.Gates["github"]
-	if len(c.Gates) != 9 || g.ID != "github" || len(g.FetchQueries) != 2 || len(g.FetchPaths) != 2 || g.FetchPaths[1] != "/repos/*/*/pulls/*" || g.FetchGetPerMinute != 120 {
+	if len(c.Gates) != 10 || g.ID != "github" || len(g.FetchQueries) != 2 || len(g.FetchPaths) != 2 || g.FetchPaths[1] != "/repos/*/*/pulls/*" || g.FetchGetPerMinute != 120 {
 		t.Fatalf("github: %+v", g)
 	}
 	if cf := c.Gates["cloudflare"]; len(cf.FetchPaths) != 2 || cf.FetchPaths[1] != "/client/v4/zones/*/dns_records/*" {
@@ -448,7 +462,7 @@ func TestInvalid(t *testing.T) {
 		{"gate underscore id", base("SCRO_PROXY_GATE_GIT_HUB_FETCH_PATHS=/x"), "gate id"},
 		// D32: a gate no preset names stops serve.
 		{"gate no preset names", base("SCRO_PROXY_GATE_OTHER_FETCH_PATHS=/x"), "no preset names the gate other"},
-		{"gate no preset names budget", base("SCRO_PROXY_GATE_SLACK_FETCH_GET_PER_MINUTE=5"), "SCRO_PROXY_GATE_SLACK_FETCH_GET_PER_MINUTE"},
+		{"gate no preset names budget", base("SCRO_PROXY_GATE_NONE_FETCH_GET_PER_MINUTE=5"), "SCRO_PROXY_GATE_NONE_FETCH_GET_PER_MINUTE"},
 		{"seam secret without gate url", base("SCRO_PROXY_SEAM_SECRET=" + testSecret), "SCRO_PROXY_SEAM_SECRET: set only with SCRO_PROXY_GATE_URL"},
 		{"agent host without gate url", base("SCRO_PROXY_AGENT_HOST=scro.agent"), "SCRO_PROXY_AGENT_HOST: set only with SCRO_PROXY_GATE_URL"},
 		{"gate url without seam secret", base("SCRO_PROXY_GATE_URL=http://scro"), "SCRO_PROXY_SEAM_SECRET"},

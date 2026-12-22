@@ -12,6 +12,7 @@ import { flyScopeAxes } from "./fly"
 import { gcpActions, gcpGrantCapFor, gcpScopeAxes, GcpGrantWidth } from "./gcp"
 import { githubScopeAxes } from "./github"
 import { hetznerScopeAxes } from "./hetzner"
+import { slackScopeAxes } from "./slack"
 import { llmActions, llmGrantCapFor, LlmGrantWidth, llmScopeAxes } from "./llm"
 import { mcpScopeAxes } from "./mcp"
 import { composableGrantCapForWith, type ActionMeta } from "./policy"
@@ -29,6 +30,7 @@ describe("shared ScopeAxis descriptors (#69 Part 2)", () => {
     ["railway", railwayScopeAxes],
     ["github", githubScopeAxes],
     ["hetzner", hetznerScopeAxes],
+    ["slack", slackScopeAxes],
     ["llm", llmScopeAxes],
     ["mcp", mcpScopeAxes],
   ]

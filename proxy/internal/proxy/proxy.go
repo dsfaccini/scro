@@ -39,6 +39,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/oauthcache"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
+	"github.com/dsfaccini/scro/proxy/internal/slack"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
@@ -706,6 +707,9 @@ type session struct {
 	// hetzner marks a credentialed api.hetzner.cloud, where every refusal
 	// takes Hetzner Cloud's error envelope (hetzner.RefusalBody).
 	hetzner bool
+	// slack marks a credentialed host of the gate slack, where every refusal
+	// takes the Web API's error shape (slack.RefusalBody).
+	slack bool
 	// mcp marks a credentialed host carrying a Gate: "mcp" credential, where
 	// refusals take JSON-RPC 2.0 error envelopes and upgrades are refused.
 	mcp bool
@@ -1317,6 +1321,7 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 		s.railway = s.urlHost == railway.Host
 		s.fly = fly.IsHost(s.urlHost)
 		s.hetzner = hetzner.IsHost(s.urlHost)
+		s.slack = slack.IsHost(s.urlHost)
 		hostCreds := p.namingHost(canonical)
 		s.mcp = slices.ContainsFunc(hostCreds, func(c store.Credential) bool { return c.Gate == mcp.Gate })
 		s.mcpOAuth = slices.ContainsFunc(hostCreds, func(c store.Credential) bool {

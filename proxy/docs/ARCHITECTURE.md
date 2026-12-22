@@ -68,6 +68,7 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
 | `internal/railway` | What the proxy process knows of `backboard.railway.com`: its GraphQL path and `railway up`'s upload route (`UpRoute`), the envelopes the Railway CLI prints (`ErrorBody`, `UpErrorBody`) and the phrases it misreads (`Misread`), and the gate `railway`'s fetch budget and rate limit floor (`Pause`), `docs/design/railway.md` §7, §8.3. Pure. |
 | `internal/fly` | What the proxy process knows of Fly.io's hosts, `api.fly.io`, `api.machines.dev`, `registry.fly.io` and `fly.io`: the surface each route takes (`SurfaceOf`), the envelopes flyctl prints on each (`GraphQLErrorBody`, `RESTErrorBody`, `RegistryErrorBody`), the declared headers and the form of a stored Fly token (`CheckToken`), `docs/design/fly.md` §5. Pure. |
 | `internal/hetzner` | What the proxy process knows of `api.hetzner.cloud`: its gate id (`hetzner`), default read-through fetch path (`/v1/servers/*`), and Hetzner Cloud's v1 error envelope (`ErrorBody`, `RefusalBody`). Pure. |
+| `internal/slack` | What the proxy process knows of Slack's hosts, `slack.com` and `files.slack.com`: the Web API's error shape (`ErrorBody`, `RefusalBody`), the form of a stored token and the placeholders that tell a bot token's credential from a user token's (`CheckToken`, `KindOfPlaceholder`), and the gate `slack`'s closed list of lookups (`IsLookup`). Pure. |
 | `internal/e2b` | The E2B sandbox-create check on `api.e2b.app` (`POST /sandboxes`, `POST /v2/sandboxes`): refuses `iam`, `network.rules`, `network.egressProxy`, alternate spellings, duplicate keys, encodings and malformed bodies fail-closed while allowing ordinary sandbox creation (`LookupCreate`, `Check`, C-e2b-preset). Pure. |
 | `internal/streamroute` | The stream route table: the methods and paths on a gated host whose body the proxy listener streams upstream after the gate decides them without it (`Lookup`), `docs/design/fly.md` §7. Pure. |
 | `internal/passroute` | The pass route table: the methods and paths the proxy listener forwards with no credential and no gate call (`Lookup`). Pure. |
@@ -75,7 +76,7 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
 | `internal/lifetimecap` | The lifetime cap table: the routes that mint a client secret whose JSON body names its lifetime (`Lookup`), and the check that the body asks for at most the cap (`Check`), `docs/design/websocket.md` §8.1. Pure. |
 | `internal/sipcall` | The SIP call table: the routes whose JSON body may ask the provider to place a phone call over SIP (`Lookup`), and the check that the body names a transport the provider documents as other than SIP (`Check`), `docs/design/websocket.md` §8.4. Pure. |
 | `internal/wsframe` | The provider's half of a carried socket: reads its RFC 6455 frames, refuses the shapes `docs/design/websocket.md` §5 names, scrubs each message and writes it to the client as frames of at most 32 KiB (`Pump`), and writes the proxy process's own close frame (`Writer`). Pure. |
-| `internal/presets` | Allowlist and injection templates per service: GitHub, AWS, OpenAI, Anthropic, Gemini and the rest, each with its title and the gate its credentials carry (GitHub's `github`, the preset `aws`'s `aws`, `gcp`'s `gcp`, `cloudflare`'s `cloudflare`, both Railway presets' `railway`, `fly`'s `fly`, `hetzner-cloud`'s `hetzner`; the others none). The setup lines builder the intake and `/v1/setup-lines` share, pinned with the vault page's by `docs/testdata/setup_lines.json`. |
+| `internal/presets` | Allowlist and injection templates per service: GitHub, AWS, OpenAI, Anthropic, Gemini and the rest, each with its title and the gate its credentials carry (GitHub's `github`, the preset `aws`'s `aws`, `gcp`'s `gcp`, `cloudflare`'s `cloudflare`, both Railway presets' `railway`, `fly`'s `fly`, `hetzner-cloud`'s `hetzner`, both Slack presets' `slack`; the others none). The setup lines builder the intake and `/v1/setup-lines` share, pinned with the vault page's by `docs/testdata/setup_lines.json`. |
 | `internal/testing/softpasskey` | Software authenticator with PRF. Tests only. |
 | `internal/testing/brokeradmin` | Admin API client that does what the vault page does, with `softpasskey`. Tests and testkit only. |
 | `internal/testing/sigv4check` | A fake AWS endpoint's check of a SigV4 signature, written apart from `internal/sigv4`. Tests only. |
@@ -210,7 +211,9 @@ For each HTTP request inside a terminated connection:
    `Authorization`, which holds the upload token, and E2B's volume content
    routes (`/volumecontent/{volumeID}/(path|dir|file)` on `api.e2b.app`, with
    query `path`), with the client's own `Authorization`, which holds the
-   volume token (C-e2b-preset).
+   volume token (C-e2b-preset), and Slack's upload URL,
+   `POST files.slack.com/upload/v1/*` with no query, which authorizes the
+   upload itself, so no `Authorization` is forwarded.
 5. **Match.** Among the credentials the token may use, keep those whose deny rules
    do not match and whose allow rules match. The remainder are the candidates:
    exactly one credential, whatever the request carries, or several that all
@@ -233,7 +236,9 @@ For each HTTP request inside a terminated connection:
    `RAILWAY_API_TOKEN`, and any other → `403` (`docs/design/railway.md` §7.1). On a host of the
    gate `fly` the placeholder picks among several, as on
    `api.cloudflare.com`, and flyctl's `Bearer` before a placeholder counts
-   for a `flyv1` injection (`docs/design/fly.md` §5.1). On a host of the sigv4 host table
+   for a `flyv1` injection (`docs/design/fly.md` §5.1). On `slack.com` and
+   `files.slack.com` it picks among several too, such as a bot's and a
+   user's token. On a host of the sigv4 host table
    a candidate that does not fit the host → `403`, and then, on the exact URL
    the proxy would send and before it reads the body, the refusals of
    `docs/design/aws-proxy.md` §4 (see Refusals).
@@ -274,8 +279,9 @@ For each HTTP request inside a terminated connection:
    the gate `gcp` only Google's error object, one of the gate
    `cloudflare` only Cloudflare's envelope, one of the gate `railway`
    only the shape the Railway CLI prints on its route, one of the gate
-   `fly` only the shape flyctl prints on its route, and one of the gate
-   `hetzner` only Hetzner Cloud's v1 error envelope, and every
+   `fly` only the shape flyctl prints on its route, one of the gate
+   `hetzner` only Hetzner Cloud's v1 error envelope, and one of the gate
+   `slack` only the Web API's error shape, and every
    deny carries `pending_approval` (`docs/seam.md` §1); any other deny →
    `503`. An
    unreachable gate process denies reads too: there is no degraded pass-through
@@ -380,7 +386,11 @@ any other status; the registry's error envelope with code `DENIED` on
 route; the last two with the refusal's own status (`docs/design/fly.md`
 §5.3). On `api.hetzner.cloud` every refusal is Hetzner Cloud's v1 error
 envelope, `{"error": {"code": "scro_denied", "message": "scro: …"}}`, with the
-refusal's own status (`docs/formats.md` "Deny shapes"). A gate's own
+refusal's own status (`docs/formats.md` "Deny shapes"). On `slack.com` and
+`files.slack.com` every refusal is the Web API's error shape with `error`
+`scro_denied`: with status `200` on `slack.com`, since Slack's Node SDK drops
+the body of any other status, and with the refusal's own status on
+`files.slack.com`, so no client saves a refusal as the file. A gate's own
 deny passes through verbatim, and the `407` on the proxy listener stays plain
 text.
 
@@ -628,6 +638,7 @@ The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 | `railway` | `backboard.railway.com` | `bearer` | `POST` `/graphql/v2`, `/project/*/environment/*/up` | none |
 | `railway-project` | `backboard.railway.com` | `header` `project-access-token` | `POST` `/graphql/v2`, `/project/*/environment/*/up` | none |
 | `fly` | `api.fly.io`, `api.machines.dev`, `registry.fly.io`, `fly.io` | `flyv1`; `basic` `x` on `registry.fly.io` | `POST` `api.fly.io/graphql`; `api.fly.io/api/v1/**`, `api.machines.dev/v1/**`, `registry.fly.io/v2/**`; `GET` `fly.io/api/v1/organizations/*/billing`, `fly.io/api/v1/organizations/*/billing/usage`, `fly.io/api/v1/organizations/*/billing/spend_alert` | `api.fly.io/api/v1/` + `sessions/**`, `cli_sessions/**`, `postgres/*/users/*/rotate_password`, `postgresv2/*/users/*/rotate_password`; `GET` `postgres/*/users/*/credentials`, `postgresv2/*/users/*/credentials`; `api.machines.dev/v1/` + `apps/*/deploy_token`, `tokens/oidc`, `tokens/kms`, `postgres/*/users/*/rotate_password`; `GET` `postgres/*/users/*/credentials` |
+| `slack`, `slack-user` | `slack.com`, `files.slack.com` | `bearer` | `slack.com/api/*`; `GET` `files.slack.com/files-pri/**` | `slack.com/api/` + `admin`, `oauth`, `openid`, `tooling`, `apps.manifest`, `apps.auth`, `apps.connections`, `rtm`, each with every method below it, such as `admin.users.list` |
 | `vultr` | `api.vultr.com` | `bearer` | `/v2/**` | `/v2/` + `users/**`, `apikeys/**`, `organizations/**`, `invitation/**`, `groups/**`, `roles/**`, `policies/**`, `role-trusts/**`, `assumed-roles/**`, `oidc/**`, `subaccounts/**`, `object-storage/*/regenerate-keys`, `registry/*/docker-credentials`, `registry/*/robots`, `registry/*/robot/**`, `kubernetes/clusters/*/config`, `databases/*/users/**`, `inference/**`, `vpns/*/endpoints/**`, `bare-metals/*/vnc`, `instances/*/reinstall`, `bare-metals/*/reinstall` |
 | `e2b` | `api.e2b.app` | `header` `X-API-Key` | Verified `ApiKeyAuth` routes under `/sandboxes`, `/v2/sandboxes`, `/snapshots`, `/templates`, `/default-templates`, `/v2/templates`, `/v3/templates`, `/volumes`, `/events/sandboxes`, `/teams/*/metrics`, `/unstable/templates/search`, `/unstable/builds` | `/api-keys/**`, `/secrets/**`, `/events/webhooks/**`, `PATCH` `/templates/*`, `PATCH` `/v2/templates/*`, `PUT` `/sandboxes/*/network`, `/admin/**`, `/nodes/**`, `/clusters/**`, `/unstable/admin/**`, `/unstable/management/**` |
 | `polar` | `api.polar.sh` | `bearer` | `GET` `/v1/**`; the writes that add without moving money, such as `POST` `/v1/products`, `/v1/checkouts`, `/v1/customers`, `/v1/events/ingest` | `/v1/` + `organization-access-tokens/**`, `personal_access_tokens/**`, `oauth2/**`, `webhooks/endpoints/**`, `platforms/webhooks/endpoints/**`; `POST` `cli/identity-token`, `customer-sessions/**`, `organizations/*/customer-session`, `refunds/**`; `PATCH` `subscriptions/*`; `POST` `PUT` `PATCH` `DELETE` `payouts/**`, `payout-accounts/**` |
@@ -697,7 +708,15 @@ carries the gate `hetzner`; its floor is the server actions that reset
 passwords, open consoles, copy disks or enable rescue/rebuild/backups, while
 the gate asks on server creates (`POST /v1/servers`), resolves server names
 through read-through fetch (`GET /v1/servers/*`), and asks on server deletes
-and renames.
+and renames. The presets `slack`, a bot token, and `slack-user`, a user
+token, carry the gate `slack`; their floor is the Web API methods that answer
+a token, an app's secrets or a WebSocket address, and those that manage the
+organization. They share every rule and injection, so a credential's
+placeholder, `xoxb-scro-…` or `xoxp-scro-…`, tells which preset it is of
+(`presets.Of`), and a credential stores only a token of that kind, of an app
+with token rotation off (`slack.CheckToken`). `www.slack.com`,
+`api.slack.com`, a workspace's own host and `hooks.slack.com` are in neither
+preset.
 
 Polar's two presets have no gate (C-polar-preset). `polar` names each write
 that changes or removes something with an ask rule, which the generic gate
@@ -826,14 +845,16 @@ SDK) and `CO_API_KEY` (pydantic-ai), `openrouter` `OPENROUTER_API_KEY`,
 `cloudflare` `CF_API_TOKEN` and `CLOUDFLARE_API_TOKEN` (wrangler),
 `hetzner-cloud` `HCLOUD_TOKEN` (hcloud), `tailscale` `TS_API_KEY`,
 `railway` `RAILWAY_API_TOKEN` and `railway-project` `RAILWAY_TOKEN` (the
-Railway CLI), `fly` `FLY_ACCESS_TOKEN` and `FLY_API_TOKEN` (flyctl), `vultr`
+Railway CLI), `fly` `FLY_ACCESS_TOKEN` and `FLY_API_TOKEN` (flyctl), `slack`
+`SLACK_BOT_TOKEN` (Bolt), `slack-user` `SLACK_USER_TOKEN`, `vultr`
 `VULTR_API_KEY` (vultr-cli and terraform-provider-vultr), `e2b` `E2B_API_KEY`
 (E2B CLI and JS/Python SDKs). A preset may also carry `placeholder`, the value its
 placeholder names get, and `setup`, its own setup lines (D163): GitHub's
 `setup` is the three git lines; Hugging Face's is `HF_HUB_DISABLE_XET=1` and
 its placeholder `hf_scro`; `claude-code`'s placeholder is
 `sk-ant-oat01-scro`, in the setup token's shape; `e2b`'s placeholder is
-`e2b_scro`, preserving the `e2b_` prefix; both Railway presets' are `RAILWAY_NO_TELEMETRY=1`,
+`e2b_scro`, preserving the `e2b_` prefix; `slack`'s is `xoxb-scro` and
+`slack-user`'s `xoxp-scro`, each in its token's shape; both Railway presets' are `RAILWAY_NO_TELEMETRY=1`,
 since the CLI sends each error it printed, scro's messages with their
 approval URLs among them, to Railway's analytics, and
 `RAILWAY_HTTP_TIMEOUT=300`, since its 90 s per request must cover a
@@ -2062,7 +2083,8 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
   `credential.add`, `credential.put` and `credential.set_env` at the challenge, and
   `credential.put_many` at the action. Two credentials of one gate that picks
   between them itself, GitHub's or AWS's, may share a name; Cloudflare's,
-  Google's, Railway's and Fly.io's may not, since the placeholder picks there
+  Google's, Railway's, Fly.io's and Slack's may not, since the placeholder
+  picks there
   (C348, C331, C-several-railway-tokens). A name
   two credentials shared before this stays until a change touches one of
   them.
@@ -2356,7 +2378,10 @@ together with the gate PM.
   `route.DefaultFetchPaths`; for any other gate an empty list denies
   every fetch `GET`. `GET /graphql` is refused, and so is a fetch `GET` URL
   with any query string, a bare `?` included (D116): the globs match the path
-  alone. The S3 subresource `GET` below is the one exception.
+  alone. The S3 subresource `GET` below is one exception. The other is the
+  gate `slack`, whose lookups are a closed list of `GET` URLs, arguments
+  included (`internal/slack` `IsLookup`, `docs/seam.md` §2): it takes no
+  `_FETCH_PATHS` and no `_FETCH_QUERIES`, and `serve` stops on either.
 - On a host of the sigv4 host table the shape follows the host's row
   (`docs/design/aws-proxy.md` §9, `checkAWS` in `internal/fetch`), and each
   shape names its service model. The URL names the host in lower case with

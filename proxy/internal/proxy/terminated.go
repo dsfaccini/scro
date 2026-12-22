@@ -628,9 +628,9 @@ const (
 	// pickGoogleAll: Google's token host, where every hit with gate gcp is a
 	// candidate and the caller picks.
 	pickGoogleAll
-	// pickPlaceholder: api.cloudflare.com and the hosts of the gate fly, where
-	// of several hits, gated or not, the one whose placeholder the request
-	// carries is the candidate.
+	// pickPlaceholder: api.cloudflare.com and the hosts of the gates fly and
+	// slack, where of several hits, gated or not, the one whose placeholder
+	// the request carries is the candidate.
 	pickPlaceholder
 	// pickRailway: backboard.railway.com, where one hit is the candidate
 	// and, of several, the one whose placeholder the request carries.
@@ -851,6 +851,10 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	// Several Fly credentials, such as two orgs' tokens, are picked by the
 	// placeholder flyctl sends, so the gate fly sees one candidate.
 	if s.fly {
+		pick = pickPlaceholder
+	}
+	// So are several Slack credentials, such as a bot's and a user's token.
+	if s.slack {
 		pick = pickPlaceholder
 	}
 	// A %2F inside one path segment passes on the rest-json rows of the

@@ -7,6 +7,7 @@ import type { GateEditGuideOf } from "./gate-agent-api"
 import { gcpEditGuide, GcpPolicyEdit } from "./gcp"
 import { hetznerEditGuide, HetznerPolicyEdit } from "./hetzner"
 import { railwayEditGuide, RailwayPolicyEdit } from "./railway"
+import { slackEditGuide, SlackPolicyEdit } from "./slack"
 
 const guides: ReadonlyArray<readonly [string, ReadonlyArray<GateEditGuideOf<object>>, Schema.Decoder<unknown>]> = [
   ["aws", awsEditGuide, AwsPolicyEdit],
@@ -15,6 +16,7 @@ const guides: ReadonlyArray<readonly [string, ReadonlyArray<GateEditGuideOf<obje
   ["railway", railwayEditGuide, RailwayPolicyEdit],
   ["fly", flyEditGuide, FlyPolicyEdit],
   ["hetzner", hetznerEditGuide, HetznerPolicyEdit],
+  ["slack", slackEditGuide, SlackPolicyEdit],
 ]
 
 describe("each gate's edit guide", () => {

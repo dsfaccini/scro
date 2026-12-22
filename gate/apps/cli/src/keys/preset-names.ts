@@ -38,6 +38,8 @@ export const presetNames = [
   "railway",
   "railway-project",
   "refuseless",
+  "slack",
+  "slack-user",
   "tailscale",
   "tavily",
   "tinify",

@@ -101,6 +101,9 @@ scro covers today:
 - **Cloudflare, Railway, Fly.io, and Hetzner Cloud** (`cloudflare`, `railway`,
   `fly`, `hetzner`), deciding each API call by its action, such as a DNS record
   edit, a deploy, or a volume delete.
+- **Slack** (`slack`), deciding each Web API call by its method and, for a
+  message, by who would see it: posting asks, and reading what a bot's
+  conversations hold does not.
 - **MCP servers** (`mcp`), for remote Streamable HTTP servers, deciding each
   JSON-RPC request by its action, such as calling a tool, reading a resource,
   or fetching a prompt.

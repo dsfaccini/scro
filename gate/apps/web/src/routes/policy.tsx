@@ -17,6 +17,7 @@ import { LlmPolicyPanel } from "../components/LlmPolicyPanel"
 import { McpPolicyPanel } from "../components/McpPolicyPanel"
 import { RailwayPolicyPanel } from "../components/RailwayPolicyPanel"
 import { GcpPolicyPanel } from "../components/GcpPolicyPanel"
+import { SlackPolicyPanel } from "../components/SlackPolicyPanel"
 import type { CheckState } from "../components/Onboarding"
 import { Page } from "../components/Page"
 import { Icon } from "../components/icons"
@@ -51,11 +52,13 @@ const gateName = (id: string): string =>
               ? "Fly.io"
               : id === "hetzner"
                 ? "Hetzner Cloud"
-                : id === "llm"
-                  ? "Direct LLM"
-                  : id === "mcp"
-                    ? "MCP"
-                    : id
+                : id === "slack"
+                  ? "Slack"
+                  : id === "llm"
+                    ? "Direct LLM"
+                    : id === "mcp"
+                      ? "MCP"
+                      : id
 
 const policySection = sectionSearch(policyTabs.map((t) => t.id))
 
@@ -249,6 +252,8 @@ function PolicyPage() {
             <FlyPolicyPanel gatePick={gatePick} />
           ) : gate === "hetzner" && inForce.gates.includes("hetzner") ? (
             <HetznerPolicyPanel gatePick={gatePick} />
+          ) : gate === "slack" && inForce.gates.includes("slack") ? (
+            <SlackPolicyPanel gatePick={gatePick} />
           ) : gate === "llm" && inForce.gates.includes("llm") ? (
             <LlmPolicyPanel gatePick={gatePick} />
           ) : gate === "mcp" && inForce.gates.includes("mcp") ? (

@@ -1,5 +1,6 @@
 import { assert, describe, it } from "vitest"
 import type { ApprovalOptions } from "./approval-api"
+import { slackScopeAxes } from "@scro/core/slack"
 import { buildDofSwitches, isPairedDeleteWidth, policyEligibility, widthCapOf } from "./approval-dof"
 import { hasCustomDuration, parseDurationInput, timeRowPresets } from "./duration"
 
@@ -112,6 +113,34 @@ describe("Pattern A DoF switch factoring", () => {
       preselected: null,
     }
     assert.strictEqual(buildDofSwitches(deployForAWhile, "worker").length, 0)
+  })
+
+  it("factors a Slack message's grant into where and which actions, and locks edits for one thread", () => {
+    const keys = ["thread", "conversation", "conversationPostEdit", "anyPublic", "anyPublicPostEdit"]
+    const forAWhile: NonNullable<ApprovalOptions["forAWhile"]> = {
+      label: "Requests like this",
+      widths: keys.map((key) => ({ key, chip: key, reach: key, stillAsks: [], letThrough: null })),
+      durations: [60, 15],
+      uses: 200,
+      usesNoun: "messages",
+      preselected: null,
+    }
+    const shown = (active: string) =>
+      buildDofSwitches(forAWhile, active, slackScopeAxes).map((sw) => [sw.label, sw.options.map((o) => [o.widthKey ?? "locked", o.active])])
+    assert.deepStrictEqual(shown("conversation"), [
+      ["Conversation", [["thread", false], ["conversation", true], ["anyPublic", false]]],
+      ["Action", [["conversation", true], ["conversationPostEdit", false]]],
+    ])
+    assert.deepStrictEqual(shown("anyPublicPostEdit"), [
+      ["Conversation", [["thread", false], ["conversationPostEdit", false], ["anyPublicPostEdit", true]]],
+      ["Action", [["anyPublic", false], ["anyPublicPostEdit", true]]],
+    ])
+    assert.deepStrictEqual(shown("thread")[1], ["Action", [["thread", true], ["locked", false]]])
+    const broadcast = { ...forAWhile, widths: ["conversationBroadcast", "conversationPostEditBroadcast"].map((key) => ({ key, chip: key, reach: key, stillAsks: [], letThrough: null })) }
+    assert.deepStrictEqual(
+      buildDofSwitches(broadcast, "conversationBroadcast", slackScopeAxes).map((sw) => sw.options.map((o) => o.widthKey)),
+      [["conversationBroadcast", "conversationPostEditBroadcast"]],
+    )
   })
 
   it("detects Hetzner namePrefix paired-delete widths and respects per-width durations/uses", () => {

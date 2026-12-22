@@ -169,7 +169,7 @@ func sealResult(a *credentialPutManyAction) ([]intake.SealedEntry, []string) {
 		if i < 0 {
 			continue
 		}
-		ps := presets.Naming(a.Credentials[i].Allow, a.Credentials[i].Inject)
+		ps := presets.Of(store.Credential{Allow: a.Credentials[i].Allow, Inject: a.Credentials[i].Inject, Placeholder: a.Credentials[i].Placeholder})
 		placeholder := a.Credentials[i].Placeholder
 		if !presets.PlaceholderShape.MatchString(placeholder) {
 			placeholder = placeholderFor(ps)

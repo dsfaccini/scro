@@ -114,6 +114,21 @@ const cloudflareAccountsAnswer = (envelope: string): string | undefined => {
   return JSON.stringify({ status: 200, headers: {}, body_b64: Buffer.from(body).toString("base64url"), credential_stamp: "c1".repeat(16) })
 }
 
+const slackChannel = { is_im: false, is_mpim: false, is_private: false, is_general: false, is_ext_shared: false, is_pending_ext_shared: false, num_members: 214 }
+const slackBodies: ReadonlyArray<readonly [string, unknown]> = [
+  ["auth.test", { ok: true, team: "Acme", team_id: "T0EXAMPLE", user_id: "U0BOT00001", bot_id: "B0BOT0001" }],
+  ["conversations.info?channel=C0RELEASE1&", { ok: true, channel: { ...slackChannel, id: "C0RELEASE1", name: "release-notes" } }],
+  ["conversations.info?channel=C0SHARED01&", { ok: true, channel: { ...slackChannel, id: "C0SHARED01", name: "ext-acme-launch", is_ext_shared: true } }],
+]
+
+/** The fake fetch answer to the Slack gate's lookups: a public channel and one shared with another company. */
+const slackAnswer = (envelope: string): string | undefined => {
+  const body = slackBodies.find(([call]) => envelope.includes(`"url":"https://slack.com/api/${call}`))?.[1]
+  return body === undefined
+    ? undefined
+    : JSON.stringify({ status: 200, headers: {}, body_b64: Buffer.from(JSON.stringify(body)).toString("base64url"), credential_stamp: "5a".repeat(16) })
+}
+
 /**
  * The proxy process's fetch listener as the gate process reads it here:
  * `GET /v1/passkeys` answers `passkeys` while `proxy` is verified, else 503;
@@ -206,7 +221,7 @@ const startFetchListener = (passkeys: ReadonlyArray<ProxyPasskey>, proxy: ProxyF
           envelope += chunk.toString()
         })
         request.on("end", () => {
-          const answer = callerIdentityAnswer(envelope) ?? repoAnswer(envelope) ?? variableAnswer(envelope) ?? cloudflareAccountsAnswer(envelope)
+          const answer = callerIdentityAnswer(envelope) ?? repoAnswer(envelope) ?? variableAnswer(envelope) ?? cloudflareAccountsAnswer(envelope) ?? slackAnswer(envelope)
           response.writeHead(answer === undefined ? 502 : 200, { "content-type": "application/json" })
           response.end(answer ?? "{}")
         })

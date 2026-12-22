@@ -39,6 +39,7 @@ import {
   onlyThePerson,
 } from "@scro/core/github"
 import { HetznerGrantScope, HetznerPolicy, hetznerPolicyRules, hetznerWidthCapFor } from "@scro/core/hetzner"
+import { SlackGrantScope, SlackPolicy, slackPolicyRules, slackWidthCapFor } from "@scro/core/slack"
 import { McpGrantScope, McpPolicy, mcpPolicyRules } from "@scro/core/mcp"
 import { RailwayGrantScope, RailwayPolicy, railwayFactsRules } from "@scro/core/railway"
 import { Effect, Option, Result, Schema } from "effect"
@@ -223,6 +224,26 @@ export const evaluateScopeMode = (
         unresolved: [],
       }).decision.mode
     }
+    case "slack": {
+      const p = decodeWith(SlackPolicy, policy)
+      const s = decodeWith(SlackGrantScope, full)
+      if (Option.isNone(p) || Option.isNone(s)) return null
+      const { action, method, workspace, conversation, audience, broadcast, file, resource } = s.value
+      return evaluateActionWorkWith(slackPolicyRules, p.value, agentId, {
+        action,
+        ...(action === "write.other" && method !== undefined ? { operation: method } : {}),
+        targets: {
+          method: method ?? "",
+          workspace,
+          ...(conversation === undefined ? {} : { conversation }),
+          ...(audience === undefined ? {} : { audience }),
+          ...(broadcast === undefined ? {} : { broadcast }),
+          ...(file === undefined ? {} : { file }),
+          ...(resource === undefined ? {} : { resource }),
+        },
+        unresolved: [],
+      }).decision.mode
+    }
     case "mcp": {
       const p = decodeWith(McpPolicy, policy)
       const s = decodeWith(McpGrantScope, full)
@@ -273,6 +294,11 @@ export const memberGrantCap = <T extends GateTypes, R>(
     const p = decodeWith(HetznerPolicy, policy)
     const s = decodeWith(HetznerGrantScope, { ...stripActivationFields(scopeObj), agentId: "validation", limit: { minutes: 1, uses: 1 } })
     if (Option.isSome(p) && Option.isSome(s)) return hetznerWidthCapFor(p.value, s.value.action, s.value.width)
+  }
+  if (gate.module.id === "slack") {
+    const p = decodeWith(SlackPolicy, policy)
+    const s = decodeWith(SlackGrantScope, { ...stripActivationFields(scopeObj), agentId: "validation", limit: { minutes: 1, uses: 1 } })
+    if (Option.isSome(p) && Option.isSome(s)) return slackWidthCapFor(p.value, s.value.action, s.value.width)
   }
   return grantCapForWith(gate.module.rules.meta, policy, action, width)
 }

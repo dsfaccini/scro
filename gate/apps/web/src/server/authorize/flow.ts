@@ -229,8 +229,9 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
     call: AuthorizeRequest,
     policy: T["policy"],
     signed: ReadonlyArray<T["signed"] | T["classified"]>,
+    withLookups: typeof gate.withLookups = gate.withLookups,
   ) =>
-    gate.withLookups(module.classify(call, policy), call, policy).pipe(
+    withLookups(module.classify(call, policy), call, policy).pipe(
       Effect.result,
       Effect.map((fresh) =>
         Result.isFailure(fresh)
@@ -259,7 +260,7 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
   ) =>
     Effect.gen(function* () {
       if (!module.intentMatchesCredential(record.intent, credential)) return Option.none<Outcome>()
-      const changed = yield* recheck(call, policy, module.signedActions(record.intent))
+      const changed = yield* recheck(call, policy, module.signedActions(record.intent), gate.withFreshLookups)
       const sql = yield* SqlClient.SqlClient
       if (Option.isSome(changed)) {
         return yield* Effect.gen(function* () {

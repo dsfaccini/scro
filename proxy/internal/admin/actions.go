@@ -25,6 +25,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/oauthcache"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
+	"github.com/dsfaccini/scro/proxy/internal/slack"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
@@ -1077,15 +1078,20 @@ func usesSigV4(inject []store.Injection) bool {
 }
 
 // secretCheck returns the check a credential's secret must pass for its
-// injections, and the name of what it must be: an AWS key pair for sigv4
+// gate and injections, and the name of what it must be: an AWS key pair for sigv4
 // (sigv4.ParseSecret), a Google root for google_oauth (gcp.ParseRoot), a Fly
 // token without its scheme word for a credential with a flyv1 injection
 // (fly.CheckToken), since its basic injection on the registry sends the
-// secret as it is; nil for any other scheme. The check keeps its error in
+// secret as it is; a token of the kind the placeholder names for the gate
+// slack (slack.CheckToken); nil for any other. The check keeps its error in
 // *failed.
-func secretCheck(inject []store.Injection, failed *error) (func([]byte) error, string) {
+func secretCheck(gate, placeholder string, inject []store.Injection, failed *error) (func([]byte) error, string) {
 	if len(inject) == 0 {
 		return nil, ""
+	}
+	if gate == slack.Gate {
+		kind := slack.KindOfPlaceholder(placeholder)
+		return func(s []byte) error { *failed = slack.CheckToken(s, kind); return *failed }, kind.Name()
 	}
 	if slices.ContainsFunc(inject, func(i store.Injection) bool { return i.Scheme == store.SchemeFlyV1 }) {
 		return func(s []byte) error { *failed = fly.CheckToken(s); return *failed }, "a Fly token"

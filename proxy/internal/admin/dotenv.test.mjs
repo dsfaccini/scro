@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import {
   baseUrlHost, checkGoogleRoot, GIT_CREDENTIAL_LINES, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup, gatewayKeyHost, gatewayPlaceholder, importFolder, keyNameId, namedServices,
   mintNoteText, mintNoteWarnings, namesHost, offerParam, pairAws, paramError, paramValues, parseDotenv, planImport, presetAskUpdate, presetForEnv, presetServices,
-  presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulesAllow, setupLinesFor, skippedGate, storeChoicePath, templateService,
+  presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulesAllow, setupLinesFor, skippedGate, slackTokenProblem, storeChoicePath, templateService,
   unknownMethod, upgradeRules, wipe,
 } from "./assets/dotenv.js";
 
@@ -391,6 +391,8 @@ test("presetForEnv maps the phase-3 names", () => {
   // A Fly.io token carries the gate fly, which credential.put_many refuses.
   assert.deepEqual(presetForEnv("FLY_API_TOKEN"), { kind: "single", preset: "fly" });
   assert.deepEqual(presetForEnv("FLY_ACCESS_TOKEN"), { kind: "single", preset: "fly" });
+  assert.deepEqual(presetForEnv("SLACK_BOT_TOKEN"), { kind: "single", preset: "slack" });
+  assert.deepEqual(presetForEnv("SLACK_USER_TOKEN"), { kind: "single", preset: "slack-user" });
   // A Hetzner Cloud token carries the gate hetzner, which credential.put_many refuses.
   assert.deepEqual(presetForEnv("HCLOUD_TOKEN"), { kind: "single", preset: "hetzner-cloud" });
   assert.deepEqual(presetForEnv("PYDANTIC_AI_GATEWAY_BASE_URL"), { kind: "host", preset: "pydantic-ai-gateway" });
@@ -1017,6 +1019,25 @@ test("two presets on one host are told apart by their injection", () => {
     const c = { allow: servedPreset(name).allow, inject: servedPreset(name).inject, gate: "railway" };
     assert.deepEqual(presetsNaming(gated, c).map((p) => p.name), [name]);
   }
+});
+
+test("Slack's two presets are told apart by the placeholder, which also names the token the form takes", () => {
+  const { allow, inject } = servedPreset("slack-user");
+  const names = (placeholder) => presetsNaming(served, { allow, inject, gate: "slack", placeholder }).map((p) => p.name);
+  assert.deepEqual(names("xoxb-scro-slack-k3n9x2ab"), ["slack"]);
+  assert.deepEqual(names("xoxp-scro-slack-user-k3n9x2ab"), ["slack-user"]);
+  assert.deepEqual(names(""), ["slack", "slack-user"]);
+  // The page names the picked preset, so its placeholder says the kind.
+  assert.equal(presetPart(served, allow, inject, "slack"), "xoxb-scro");
+  assert.equal(presetPart(served, allow, inject, "slack-user"), "xoxp-scro");
+  assert.equal(presetPart(served, allow, inject), "xoxb-scro");
+  const bot = "xoxb-scro-slack-k3n9x2ab";
+  const user = "xoxp-scro-slack-user-k3n9x2ab";
+  for (const [placeholder, secret] of [[bot, "xoxb-1-2-abc"], [user, "xoxp-1-2-abc"], ["", "xoxb-1-2-abc"], ["", "xoxp-1-2-abc"]]) assert.equal(slackTokenProblem(placeholder, secret), "");
+  for (const [placeholder, secret, want] of [
+    [bot, "xoxp-1-2-abc", /starts with xoxb-/], [user, "xoxb-1-2-abc", /starts with xoxp-/], [bot, "xapp-1-A1-abc", /starts with xoxb-/],
+    [bot, "xoxe.xoxb-1-abc", /rotation off/], [user, "xoxe-1-abc", /rotation off/], [bot, bot, /placeholder/], ["", "xoxc-1", /xoxb-.*xoxp-/], [bot, "xoxb-1 2", /space/],
+  ]) assert.match(slackTokenProblem(placeholder, secret), want);
 });
 
 test("credentialMatches filters stored credentials by service, host, placeholder name, folder, label and id, case-insensitively", () => {

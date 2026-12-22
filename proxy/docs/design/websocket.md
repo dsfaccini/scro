@@ -88,7 +88,7 @@ each refusal names its reason (§7). All but item 10's dial nothing.
 3. **A host that carries sockets.** The proxy process carries no socket on
    the agent host, a host of the sigv4 host table or the Google host table,
    Google's token host, `api.cloudflare.com`, `backboard.railway.com`, a host
-   of the gate `fly`, `api.hetzner.cloud`, any host a preset with a gate
+   of the gate `fly`, `api.hetzner.cloud`, a host of the gate `slack`, any host a preset with a gate
    names (`presets.GatedHosts`, GitHub's among them), a git smart HTTP path
    or a pass route. The credentials of those hosts carry a gate, and the
    agent host and pass routes attach none. A host no preset names, such as a
@@ -500,7 +500,7 @@ mints a key, a secret or a webhook.
 ## 10. What stays out
 
 - Every credential with a gate: github, aws, gcp, cloudflare, railway, fly,
-  hetzner. The hosts of §4 step 3 refuse an upgrade before the match; on a
+  hetzner, slack. The hosts of §4 step 3 refuse an upgrade before the match; on a
   GitHub Enterprise host, step 5 refuses the gated credential. `railway
   logs` without `--lines` still fails.
 - A credential whose injection is `sigv4`, `google_oauth` or `flyv1`.

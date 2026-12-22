@@ -28,6 +28,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/route"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
+	"github.com/dsfaccini/scro/proxy/internal/slack"
 )
 
 const (
@@ -824,7 +825,8 @@ var retiredGateSuffixes = map[string]string{
 // the gate id in uppercase. A gate no preset names, a retired per-gate
 // setting and any other SCRO_PROXY_ variable are errors (D32), and so is an
 // AWS fetch list entry past the floor of docs/design/aws-proxy.md §9, a
-// _FETCH_QUERIES for the gate aws and an AWS list for another gate.
+// _FETCH_QUERIES for the gate aws and an AWS list for another gate, and either
+// of the first two for the gate slack, whose lookups are fixed (slack.IsLookup).
 func parseGates(env map[string]string) (map[string]Gate, error) {
 	known := slices.Compact(slices.Sorted(slices.Values(append(presets.Gates(), route.Gate))))
 	byID := map[string]map[string]string{}
@@ -898,6 +900,11 @@ func parseGates(env map[string]string) (map[string]Gate, error) {
 		for _, suffix := range []string{"_FETCH_OPERATIONS", "_FETCH_SUBRESOURCES"} {
 			if _, set := vars[suffix]; set && !aws {
 				errs = append(errs, fmt.Errorf("%s: only the gate aws takes it", key(suffix)))
+			}
+		}
+		for _, suffix := range []string{"_FETCH_QUERIES", "_FETCH_PATHS"} {
+			if _, set := vars[suffix]; set && id == slack.Gate {
+				errs = append(errs, fmt.Errorf("%s: the gate slack takes no fetch list; its lookups are fixed", key(suffix)))
 			}
 		}
 		if _, set := vars["_FETCH_QUERIES"]; set && aws {

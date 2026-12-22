@@ -35,7 +35,7 @@ func newTestChecker(t *testing.T, handler http.Handler) (*keycheck.Checker, func
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
 		IsCA:                  true,
-		DNSNames:              []string{"api.github.com", "api.cloudflare.com", "api.openai.com", "api.anthropic.com", "api.refuseless.com", "api.orcarouter.ai", "api.vultr.com", "api.e2b.app", "api.polar.sh", "sts.amazonaws.com", "evil.example"},
+		DNSNames:              []string{"api.github.com", "api.cloudflare.com", "api.openai.com", "api.anthropic.com", "api.refuseless.com", "api.orcarouter.ai", "api.vultr.com", "api.e2b.app", "slack.com", "api.polar.sh", "sts.amazonaws.com", "evil.example"},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
@@ -280,5 +280,40 @@ func TestSimpleAndAWSAndUnchecked(t *testing.T) {
 	}
 	if res := c.Check(context.Background(), keycheck.Input{Preset: "custom", Secret: []byte("any")}); res.Status != keycheck.StatusNotChecked {
 		t.Fatalf("custom = %+v", res)
+	}
+}
+
+// TestSlack: Slack answers 200 for a token it refuses, so ok decides; a token
+// of the wrong kind is never sent.
+func TestSlack(t *testing.T) {
+	sent := 0
+	c, closeSrv := newTestChecker(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent++
+		switch {
+		case r.Host != "slack.com" || r.URL.Path != "/api/auth.test" || r.URL.RawQuery != "":
+			http.NotFound(w, r)
+		case strings.HasSuffix(r.Header.Get("Authorization"), "-good"):
+			_, _ = w.Write([]byte(`{"ok":true,"team":"Example","user":"dev-bot","bot_id":"B0EXAMPLE1"}`))
+		default:
+			_, _ = w.Write([]byte(`{"ok":false,"error":"invalid_auth"}`))
+		}
+	}))
+	defer closeSrv()
+	for _, tt := range []struct {
+		preset, secret string
+		want           keycheck.Result
+		sends          int
+	}{
+		{"slack", "xoxb-1-good", keycheck.Result{Status: keycheck.StatusOK, Summary: "Valid for dev-bot in the Slack workspace Example."}, 1},
+		{"slack-user", "xoxp-1-good", keycheck.Result{Status: keycheck.StatusOK, Summary: "Valid for dev-bot in the Slack workspace Example."}, 1},
+		{"slack", "xoxb-1-bad", keycheck.Result{Status: keycheck.StatusFailed, Summary: "Slack refused the token (invalid_auth)."}, 1},
+		{"slack", "xoxp-1-good", keycheck.Result{Status: keycheck.StatusFailed, Summary: "Not a Slack bot token: a bot token starts with xoxb-."}, 0},
+		{"slack-user", "xoxe.xoxp-1-good", keycheck.Result{Status: keycheck.StatusFailed, Summary: "Not a Slack user token: a rotating token expires after 12 hours; use an app with token rotation off."}, 0},
+	} {
+		sent = 0
+		got := c.Check(context.Background(), keycheck.Input{Preset: tt.preset, Secret: []byte(tt.secret)})
+		if got.Status != tt.want.Status || got.Summary != tt.want.Summary || sent != tt.sends {
+			t.Errorf("%s %s: %+v after %d requests, want %+v after %d", tt.preset, tt.secret, got, sent, tt.want, tt.sends)
+		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
+	"github.com/dsfaccini/scro/proxy/internal/slack"
 )
 
 // Route is what the proxy process does with a request on a pass route.
@@ -47,6 +48,10 @@ var (
 	// which authenticates with the per-volume JWT returned by /volumes rather
 	// than the team X-API-Key (spec/openapi-volumecontent.yml).
 	volumeToken = Route{Name: "volume token", Headers: []string{"authorization"}}
+	// uploadURL: a Slack file upload, whose URL files.getUploadURLExternal
+	// answered authorizes it. It forwards no Authorization, so a client that
+	// sends its placeholder there sends Slack none.
+	uploadURL = Route{Name: "upload URL"}
 )
 
 func noQuery(q url.Values, raw string) bool { return raw == "" }
@@ -95,6 +100,12 @@ var table = []row{
 		host: "api.e2b.app", methods: []string{http.MethodGet, http.MethodPut},
 		path:  regexp.MustCompile(`^/volumecontent/[A-Za-z0-9_-]+/file$`),
 		query: hasPathQuery, route: volumeToken,
+	},
+	// https://docs.slack.dev/messaging/working-with-files
+	{
+		host: slack.FilesHost, methods: []string{http.MethodPost},
+		path:  regexp.MustCompile(`^/upload/v1/[^/]+$`),
+		query: noQuery, route: uploadURL,
 	},
 }
 

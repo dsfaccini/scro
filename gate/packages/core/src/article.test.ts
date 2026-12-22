@@ -18,6 +18,7 @@ describe("withArticle", () => {
       ["gcp", "a gcp"],
       ["Hugging Face", "a Hugging Face"],
       ["Hetzner Cloud", "a Hetzner Cloud"],
+      ["Slack", "a Slack"],
       ["MiniMax", "a MiniMax"],
       ["Fly.io", "a Fly.io"],
       ["Z.ai", "a Z.ai"],

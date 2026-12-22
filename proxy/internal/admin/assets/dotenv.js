@@ -262,6 +262,9 @@ const PRESET_BY_ENV = new Map([
   ["FLY_API_TOKEN", "fly"],
   // hcloud reads HCLOUD_TOKEN (internal/state/config/options.go).
   ["HCLOUD_TOKEN", "hetzner-cloud"],
+  // Bolt reads SLACK_BOT_TOKEN.
+  ["SLACK_BOT_TOKEN", "slack"],
+  ["SLACK_USER_TOKEN", "slack-user"],
   ["TS_API_KEY", "tailscale"],
   // @polar-sh/cli reads POLAR_ACCESS_TOKEN in production and the sandbox; an
   // import takes the gated-by-ask production preset.
@@ -283,7 +286,7 @@ const PRESET_BY_ENV = new Map([
 
 // Presets whose hosts credential.put_many refuses (D134, C58): each key is
 // stored on its own with credential.put, which gives it the preset's gate.
-const SINGLE_ONLY = new Set(["github", "cloudflare", "railway", "railway-project", "fly", "hetzner-cloud"]);
+const SINGLE_ONLY = new Set(["github", "cloudflare", "railway", "railway-project", "fly", "hetzner-cloud", "slack", "slack-user"]);
 
 // Keys no agent should reach even through the proxy process, and why: no preset
 // takes them and the import refuses to store them.
@@ -913,9 +916,34 @@ export function caLines(caHash) {
 // presetsNaming returns the presets that name one of credential c's allow
 // hosts, or whose host templates one fills: their setup lines and
 // placeholder value apply to it (D163). Railway's two presets differ in
-// their injection, as presets without a gate do; another gate's presets
-// stay named by host.
-export const presetsNaming = (presets, c) => (presets || []).filter((p) => (c.allow || []).some((r) => namesHost(p, r.host)) && ((p.gate && p.gate !== "railway") || injectsAs(p, c.inject)));
+// their injection, as presets without a gate do, and Slack's two, which share
+// rules and injection, by c's placeholder (ofSlackKind); another gate's
+// presets stay named by host.
+export const presetsNaming = (presets, c) => (presets || []).filter((p) => (c.allow || []).some((r) => namesHost(p, r.host)) && ((p.gate && p.gate !== "railway") || injectsAs(p, c.inject)) && ofSlackKind(p, c.placeholder));
+
+// SLACK_KIND is what a Slack credential's placeholder starts with: a bot
+// token's or a user token's.
+const SLACK_KIND = /^xox[bp]-scro/;
+
+// ofSlackKind reports whether a credential with placeholder may be of preset
+// p: false only for the Slack preset of the other kind of token than the one
+// placeholder starts as (presets.Of in Go).
+const ofSlackKind = (p, placeholder) => {
+  const kind = SLACK_KIND.exec(placeholder || "");
+  return !kind || !SLACK_KIND.test(p.placeholder || "") || p.placeholder.startsWith(kind[0]);
+};
+
+// slackTokenProblem says why secret is not the token a Slack credential with
+// placeholder holds, or "" (slack.CheckToken in Go).
+export function slackTokenProblem(placeholder, secret) {
+  if (secret.startsWith("xoxe")) return "This token expires after 12 hours. Leave token rotation off: use an app without it.";
+  if (SLACK_KIND.test(secret)) return "This is a placeholder of scro. Paste the token from Slack.";
+  const kind = SLACK_KIND.exec(placeholder || "");
+  if (/\s/.test(secret)) return "A Slack token holds no space.";
+  if (kind ? secret.startsWith(kind[0].slice(0, 5)) : /^xox[bp]-/.test(secret)) return "";
+  if (!kind) return "A bot token starts with xoxb-, a user token with xoxp-.";
+  return kind[0].startsWith("xoxb") ? "A bot token starts with xoxb-." : "A user token starts with xoxp-.";
+}
 
 // injectsAs reports whether preset p injects as inject does on each host
 // both name, by scheme and header name: two presets without a gate on one
@@ -1198,11 +1226,13 @@ export function setupNames(presets) {
 // presetPart is the preset's placeholder for a credential with allow rules
 // allow and injections inject: a Pydantic AI Gateway region's
 // (gatewayPlaceholder), else that of the first preset naming it that sets its
-// own, else scro (D163).
-export function presetPart(presets, allow, inject) {
+// own, else scro (D163). chosen is the preset the person picked, whose own
+// placeholder comes first when it names the credential too.
+export function presetPart(presets, allow, inject, chosen) {
   const g = gatewayPlaceholder((allow || []).map((r) => r.host));
   if (g && PLACEHOLDER_VALUE.test(g)) return g;
-  const p = presetsNaming(presets, { allow, inject }).find((q) => q.placeholder && q.placeholder !== DEFAULT_PLACEHOLDER);
+  const own = presetsNaming(presets, { allow, inject }).filter((q) => q.placeholder && q.placeholder !== DEFAULT_PLACEHOLDER);
+  const p = own.find((q) => q.name === chosen) || own[0];
   return p && PLACEHOLDER_VALUE.test(p.placeholder) ? p.placeholder : DEFAULT_PLACEHOLDER;
 }
 

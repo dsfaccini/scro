@@ -88,11 +88,8 @@ func (up *flyUpstream) received() []flyHit {
 	return append([]flyHit(nil), up.hits...)
 }
 
-// newFlyHarness is newHarness with Fly's three hosts sent to a fake, fly-org
-// from the preset fly on the token, and fly-other, another org's, stored for
-// setToken to add. Both carry the gate fly, which the harness's gate process
-// allows by default.
-func newFlyHarness(t *testing.T) (*harness, *flyUpstream) {
+// newUpstreamHarness is newHarness with hosts sent to a fake upstream.
+func newUpstreamHarness(t *testing.T, hosts ...string) (*harness, *flyUpstream) {
 	t.Helper()
 	upCA, err := ca.LoadOrCreate(t.TempDir(), nil)
 	if err != nil {
@@ -104,10 +101,13 @@ func newFlyHarness(t *testing.T) (*harness, *flyUpstream) {
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	addr := srv.Listener.Addr().String()
-	loopback := netip.MustParseAddr("127.0.0.1")
+	resolver := fakeResolver{}
+	for _, host := range hosts {
+		resolver[host] = netip.MustParseAddr("127.0.0.1")
+	}
 	h := newHarness(t, func(c *Config) {
 		c.UpstreamRoots.AddCert(upCA.Certificate())
-		c.Resolver = fakeResolver{fly.APIHost: loopback, fly.MachinesHost: loopback, fly.RegistryHost: loopback, fly.WebHost: loopback}
+		c.Resolver = resolver
 		var d net.Dialer
 		c.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
 			if _, port, _ := net.SplitHostPort(address); port == "443" {
@@ -116,6 +116,16 @@ func newFlyHarness(t *testing.T) (*harness, *flyUpstream) {
 			return d.DialContext(ctx, network, address)
 		}
 	})
+	return h, up
+}
+
+// newFlyHarness is newUpstreamHarness with Fly's hosts, fly-org from the
+// preset fly on the token, and fly-other, another org's, stored for setToken
+// to add. Both carry the gate fly, which the harness's gate process allows by
+// default.
+func newFlyHarness(t *testing.T) (*harness, *flyUpstream) {
+	t.Helper()
+	h, up := newUpstreamHarness(t, fly.APIHost, fly.MachinesHost, fly.RegistryHost, fly.WebHost)
 	p := presets.Fly()
 	h.state.mu.Lock()
 	h.state.creds = append(h.state.creds,

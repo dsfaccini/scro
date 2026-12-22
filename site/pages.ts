@@ -72,6 +72,11 @@ export const groups: Group[] = [
 					"Keep Claude Code's API keys in scro's vault and start Claude Code with scro run: it holds placeholders, and risky requests wait for your tap.",
 			},
 			{
+				source: 'docs/guides/use-slack.md',
+				slug: 'guides/slack',
+				description: 'Let an agent use Slack without holding its token: what asks, which token to store, and client limits.',
+			},
+			{
 				source: 'docs/guides/approve-from-your-phone.md',
 				slug: 'guides/approve-from-your-phone',
 				label: 'Approve from your phone',
@@ -177,6 +182,7 @@ export const groups: Group[] = [
 					'Work on Fly.io',
 					'Work on Hetzner Cloud',
 					'Work on Polar',
+					'Work on Slack',
 					'Work on E2B',
 					'Managed CLI shims',
 					'Ask for a Cloudflare token',

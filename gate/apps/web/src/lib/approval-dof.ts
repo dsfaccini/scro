@@ -541,6 +541,48 @@ const isDefaultBranchPush = (widths: ReadonlyArray<ForAWhileWidth>): boolean =>
 const isPrMergeOnly = (widths: ReadonlyArray<ForAWhileWidth>): boolean =>
   widths.length === 1 && widths[0]?.key === "anyPr" && widths[0]?.reach.startsWith("merge any PR into ") === true
 
+const slackPlaces = ["thread", "conversation", "anyPublic"] as const
+
+/**
+ * A Slack message's two switches: where, and whether edits count too. A thread
+ * lies in one conversation, so both share the first switch.
+ */
+const slackSwitches = (
+  widths: ReadonlyArray<ForAWhileWidth>,
+  activeWidthKey: string,
+  scopeAxes: ReadonlyArray<ScopeAxis> | undefined,
+): ReadonlyArray<DofSwitch> => {
+  const suffix = activeWidthKey.endsWith("Broadcast") ? "Broadcast" : ""
+  const withEdits = activeWidthKey.includes("PostEdit")
+  const activePlace = slackPlaces.find((place) => activeWidthKey.startsWith(place)) ?? "conversation"
+  const keyOf = (place: string, edits: boolean) => `${place}${edits ? "PostEdit" : ""}${suffix}`
+  const widthOf = (key: string) => widths.find((w) => w.key === key)
+  const places = slackPlaces.flatMap((place) => {
+    const width = widthOf(keyOf(place, withEdits)) ?? widthOf(keyOf(place, false))
+    return width === undefined ? [] : [{ id: place, label: width.chip, active: place === activePlace, widthKey: width.key }]
+  })
+  const both = widthOf(keyOf(activePlace, true))
+  const conversation = axisById(scopeAxes, "conversation")
+  const action = axisById(scopeAxes, "action")
+  return [
+    ...(places.length > 1 ? [{ id: "conversation", label: conversation?.label ?? "Conversation", tone: conversation?.tone ?? "a", options: places }] : []),
+    {
+      id: "action",
+      label: action?.label ?? "Action",
+      tone: action?.tone ?? "c",
+      options: [
+        { id: "this", label: "This action", active: !withEdits, widthKey: keyOf(activePlace, false) },
+        {
+          id: "postEdit",
+          label: "Post and edit",
+          active: withEdits,
+          ...(both === undefined ? { lockedReason: "A grant for one thread covers posts, not edits." } : { widthKey: both.key }),
+        },
+      ],
+    },
+  ]
+}
+
 /**
  * Factor an approval's offered grant widths into 0–2 color-linked DoF switches,
  * reading labels and tones from gate-owned `scopeAxes` when supplied.
@@ -553,6 +595,8 @@ export const buildDofSwitches = (
   const { widths } = forAWhile
   if (widths.length === 0) return []
   const byKey = new Map(widths.map((w) => [w.key, w]))
+
+  if (widths.some((w) => w.key.startsWith("conversationPostEdit"))) return slackSwitches(widths, activeWidthKey, scopeAxes)
 
   if (isRerunWidths(widths)) {
     const wfAxis = axisById(scopeAxes, "workflow")

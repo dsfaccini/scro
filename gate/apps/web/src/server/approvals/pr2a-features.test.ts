@@ -23,6 +23,7 @@ import {
   type ClassifiedAction,
 } from "@scro/core/github"
 import { hetznerActionNames, hetznerActions } from "@scro/core/hetzner"
+import { slackActionNames, slackActions } from "@scro/core/slack"
 import { mcpActionNames, mcpActions } from "@scro/core/mcp"
 import { railwayActionNames, railwayActions } from "@scro/core/railway"
 import { Clock, Effect, Fiber, Result, Schema } from "effect"
@@ -127,6 +128,7 @@ describe("capReason completeness across all 8 gates", () => {
       ["fly", flyActionNames.map((n) => [n, flyActions[n]])],
       ["gcp", gcpActionNames.map((n) => [n, gcpActions[n]])],
       ["hetzner", hetznerActionNames.map((n) => [n, hetznerActions[n]])],
+      ["slack", slackActionNames.map((n) => [n, slackActions[n]])],
       ["mcp", mcpActionNames.map((n) => [n, mcpActions[n]])],
       ["railway", railwayActionNames.map((n) => [n, railwayActions[n]])],
     ]

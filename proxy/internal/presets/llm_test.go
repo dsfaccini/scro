@@ -61,6 +61,8 @@ func TestLLMInjections(t *testing.T) {
 		"railway-project":     {{Host: "backboard.railway.com", Scheme: store.SchemeHeader, Name: "project-access-token"}},
 		"fly": {{Host: "api.fly.io", Scheme: store.SchemeFlyV1}, {Host: "api.machines.dev", Scheme: store.SchemeFlyV1},
 			{Host: "registry.fly.io", Scheme: store.SchemeBasic, Name: "x"}, {Host: "fly.io", Scheme: store.SchemeFlyV1}},
+		"slack":         {bearer("slack.com"), bearer("files.slack.com")},
+		"slack-user":    {bearer("slack.com"), bearer("files.slack.com")},
 		"vultr":         {bearer("api.vultr.com")},
 		"e2b":           {{Host: "api.e2b.app", Scheme: store.SchemeHeader, Name: "X-API-Key"}},
 		"polar":         {bearer("api.polar.sh")},

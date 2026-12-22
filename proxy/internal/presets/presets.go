@@ -11,6 +11,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
+	"github.com/dsfaccini/scro/proxy/internal/slack"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
@@ -214,6 +215,16 @@ func Naming(allow []allowlist.Rule, inject []store.Injection) []Preset {
 	return out
 }
 
+// Of returns the presets c is of, in All's order: those Naming finds for its
+// rules and injections. Slack's two presets share both, so there c's
+// placeholder tells them apart, and one that starts as neither's leaves both.
+func Of(c store.Credential) []Preset {
+	kind := slack.KindOfPlaceholder(c.Placeholder)
+	return slices.DeleteFunc(Naming(c.Allow, c.Inject), func(p Preset) bool {
+		return p.Gate == slack.Gate && kind != slack.KindAny && slack.KindOfPlaceholder(p.Placeholder) != kind
+	})
+}
+
 // injectsAs reports whether p injects as inject does, by scheme and header
 // name, on each host p and inject both name.
 func (p Preset) injectsAs(inject []store.Injection) bool {
@@ -266,7 +277,7 @@ func All() []Preset {
 	return []Preset{
 		GitHub(), AWS(), GCP(), OpenAI(), Anthropic(), ClaudeCode(), Gemini(), Groq(), Mistral(), Cohere(), OpenRouter(), HuggingFace(), DeepSeek(),
 		Cerebras(), Fireworks(), Together(), DeepInfra(), MoonshotAI(), XAI(), ZAI(), ZAICodingPlan(), MiniMax(), TypeSafe(), PydanticAIGateway(), Refuseless(), OrcaRouter(),
-		Logfire(), LogfireRead(), Tavily(), Tinify(), Pinecone(), ElevenLabs(), Cloudflare(), HetznerCloud(), Tailscale(), Railway(), RailwayProject(), Fly(), Vultr(), E2B(), Polar(), PolarSandbox(), MCP(),
+		Logfire(), LogfireRead(), Tavily(), Tinify(), Pinecone(), ElevenLabs(), Cloudflare(), HetznerCloud(), Tailscale(), Railway(), RailwayProject(), Fly(), Slack(), SlackUser(), Vultr(), E2B(), Polar(), PolarSandbox(), MCP(),
 	}
 }
 

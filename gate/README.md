@@ -1,8 +1,8 @@
 # scro gate process
 
 scro lets AI coding agents work on GitHub, AWS, Google Cloud, Cloudflare,
-Railway, Fly.io, Hetzner Cloud and API-key services without holding those
-credentials on their machine. Each secret sits in the vault of the
+Railway, Fly.io, Hetzner Cloud, Slack and API-key services without holding
+those credentials on their machine. Each secret sits in the vault of the
 proxy process on a server where no agent holds root, and the gate process
 decides every request before the proxy process attaches the credential or
 signs with it. Safe

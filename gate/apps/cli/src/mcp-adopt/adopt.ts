@@ -196,6 +196,8 @@ const stdioEnvPresets: ReadonlyMap<string, string> = new Map([
   ["GH_TOKEN", "github"],
   ["GITHUB_TOKEN", "github"],
   ["TS_API_KEY", "tailscale"],
+  ["SLACK_BOT_TOKEN", "slack"],
+  ["SLACK_USER_TOKEN", "slack-user"],
 ])
 
 const remoteHostOfUrl = (rawUrl: string | undefined): string | undefined => {

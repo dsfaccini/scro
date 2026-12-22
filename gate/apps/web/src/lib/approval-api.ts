@@ -151,7 +151,8 @@ export const StopAskingReach = Schema.Struct({
    * `outsideOwners` or `listOwner`; on another gate `resource`, then
    * `account` (AWS, Cloudflare) or `project` (Google Cloud); on Railway
    * `service`, `environment`, then `project`; on Fly.io `resource`, `app`,
-   * then `org`.
+   * then `org`; on Slack `conversation` or `conversationBroadcast`, then
+   * `anyPublic`, or `workspace` for an action in no conversation.
    */
   reach: Schema.Literals([
     "repo",
@@ -175,6 +176,10 @@ export const StopAskingReach = Schema.Struct({
     "anyModel",
     "anyModelAnyRegion",
     "anyModelAnyLocation",
+    "conversation",
+    "conversationBroadcast",
+    "anyPublic",
+    "workspace",
   ]),
   /** The chip: `acme/web`, `all of acme`, `worker/api`, `any model, any region`. */
   chip: Schema.String,
@@ -228,9 +233,10 @@ export const ApprovalOptions = Schema.Struct({
       /**
        * The width the page opens with picked, at the cap: a Cloudflare
        * deploy's, tail's or D1 export's, whose later steps need the grant
-       * (C351, C379); `null` for "This request only", as everywhere else.
+       * (C351, C379), or below it, as a Slack message's; `null` for "This
+       * request only", as everywhere else.
        */
-      preselected: Schema.NullOr(Schema.Struct({ key: Schema.String, minutes: Schema.Int })),
+      preselected: Schema.NullOr(Schema.Struct({ key: Schema.String, minutes: Schema.Int, uses: Schema.optionalKey(Schema.Int) })),
     }),
   ),
   /** Option 3, from now on: `Pushes to main, from now on`, and its reaches, narrowest first; `null` when no change would stop the asking. */

@@ -18,12 +18,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
+	"github.com/dsfaccini/scro/proxy/internal/slack"
 )
 
 const (
@@ -124,6 +126,10 @@ func (c *Checker) Check(ctx context.Context, in Input) Result {
 		return c.checkCloudflare(ctx, in)
 	case "aws":
 		return c.checkAWS(ctx, in.Secret)
+	case "slack":
+		return c.checkSlack(ctx, in.Secret, slack.KindBot)
+	case "slack-user":
+		return c.checkSlack(ctx, in.Secret, slack.KindUser)
 	}
 	if spec, ok := simpleChecks[in.Preset]; ok {
 		return c.checkSimple(ctx, spec, in.Secret)
@@ -233,6 +239,40 @@ func (c *Checker) checkGitHub(ctx context.Context, secret []byte) Result {
 		return Result{Status: StatusOK, Summary: fmt.Sprintf("Valid for GitHub user %s.", user.Login)}
 	}
 	return Result{Status: StatusOK, Summary: "Valid GitHub token."}
+}
+
+// slackError is an error code Slack answers, such as invalid_auth.
+var slackError = regexp.MustCompile(`^[a-z_]{1,64}$`)
+
+// checkSlack calls auth.test, which every token may call and which answers
+// 200 with ok false for a token Slack refuses.
+func (c *Checker) checkSlack(ctx context.Context, secret []byte, kind slack.Kind) Result {
+	if err := slack.CheckToken(secret, kind); err != nil {
+		return Result{Status: StatusFailed, Summary: fmt.Sprintf("Not %s: %s.", kind.Name(), err)}
+	}
+	status, body, err := c.do(ctx, http.MethodGet, "https://"+slack.APIHost+"/api/auth.test", nil, map[string]string{"Authorization": "Bearer " + string(secret)})
+	if err != nil {
+		return Result{Status: StatusFailed, Summary: "Could not reach Slack."}
+	}
+	var answer struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+		Team  string `json:"team"`
+		User  string `json:"user"`
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &answer) != nil {
+		return Result{Status: StatusFailed, Summary: fmt.Sprintf("Slack answered HTTP %d.", status)}
+	}
+	if !answer.OK {
+		if slackError.MatchString(answer.Error) {
+			return Result{Status: StatusFailed, Summary: fmt.Sprintf("Slack refused the token (%s).", answer.Error)}
+		}
+		return Result{Status: StatusFailed, Summary: "Slack refused the token."}
+	}
+	if validLabel(answer.User) && validLabel(answer.Team) {
+		return Result{Status: StatusOK, Summary: fmt.Sprintf("Valid for %s in the Slack workspace %s.", answer.User, answer.Team)}
+	}
+	return Result{Status: StatusOK, Summary: "Valid Slack token."}
 }
 
 func (c *Checker) checkAWS(ctx context.Context, secret []byte) Result {

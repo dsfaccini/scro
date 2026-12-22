@@ -12,13 +12,13 @@ const Deny = Schema.Struct({ decision: Schema.Literal("deny"), status: Schema.Nu
 
 describe("gates", () => {
   it("keys each gate by an id the proxy process can build env names from", () => {
-    assert.deepStrictEqual([...gates.keys()], ["github", "aws", "gcp", "cloudflare", "railway", "fly", "hetzner", "llm", "mcp", "route"])
+    assert.deepStrictEqual([...gates.keys()], ["github", "aws", "gcp", "cloudflare", "railway", "fly", "hetzner", "slack", "llm", "mcp", "route"])
     for (const id of gates.keys()) assert.match(id, gateIdPattern)
   })
 
   it("routes a call to the gate it names, whatever its URL's host", () => {
     for (const url of ["https://api.github.com/x", "https://example.com/x"]) {
-      for (const gate of ["github", "aws", "gcp", "cloudflare", "railway", "fly", "hetzner", "llm", "mcp", "route"]) assert.isTrue(Option.isSome(gateFor({ ...callFor({ method: "GET", url }), gate })), `${gate} ${url}`)
+      for (const gate of ["github", "aws", "gcp", "cloudflare", "railway", "fly", "hetzner", "slack", "llm", "mcp", "route"]) assert.isTrue(Option.isSome(gateFor({ ...callFor({ method: "GET", url }), gate })), `${gate} ${url}`)
     }
     for (const gate of ["awsx", "githubx", "other"]) {
       assert.isTrue(Option.isNone(gateFor({ ...callFor({ method: "GET", url: "https://api.github.com/x" }), gate })), gate)

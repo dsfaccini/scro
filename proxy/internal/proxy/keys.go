@@ -732,7 +732,7 @@ func (p *Proxy) tokenReply(tok store.Token) tokenReplyBody {
 			continue
 		}
 		preset := ""
-		if named := presets.Naming(c.Allow, c.Inject); len(named) > 0 {
+		if named := presets.Of(c); len(named) > 0 {
 			preset = named[0].Name
 		}
 		var hosts []string
