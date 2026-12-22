@@ -41,6 +41,7 @@ export const vaultOrigin = "https://vault.test"
 
 const serverEnv = (port: number, database: string, fetchUrl: string) => ({
   PATH: process.env["PATH"] ?? "",
+  HOST: "127.0.0.1",
   PORT: String(port),
   SCRO_GATE_DATABASE: database,
   SCRO_GATE_ORIGIN: `http://localhost:${port}`,
