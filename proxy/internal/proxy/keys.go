@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/intake"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
@@ -131,6 +132,8 @@ type offerBody struct {
 	// root, which the vault page shows and credential.add checks the key
 	// against; absent from any other offer.
 	GoogleRoot *keybox.GoogleRoot `json:"google_root,omitempty"`
+	// AzureRoot is the same for the preset azure.
+	AzureRoot *keybox.AzureRoot `json:"azure_root,omitempty"`
 	// Gate is an opt-in gate requested by the offer ("llm" for Tier-1 direct
 	// LLM presets); absent keeps the preset's gate.
 	Gate       string             `json:"gate,omitempty"`
@@ -140,12 +143,14 @@ type offerBody struct {
 
 // replaceOfferBody is POST /v1/credential-offers for an in-place rotation
 // (scro key replace): takes only the credential id
-// it replaces, its preset, an optional google_root (for gcp) and the sealed key.
+// it replaces, its preset, its google_root (for gcp) or azure_root (for azure)
+// and the sealed key.
 type replaceOfferBody struct {
 	OfferID    webauthn.Base64URL `json:"offer_id"`
 	Preset     string             `json:"preset"`
 	Replaces   string             `json:"replaces"`
 	GoogleRoot *keybox.GoogleRoot `json:"google_root,omitempty"`
+	AzureRoot  *keybox.AzureRoot  `json:"azure_root,omitempty"`
 	Enc        webauthn.Base64URL `json:"enc"`
 	Ciphertext webauthn.Base64URL `json:"ciphertext"`
 }
@@ -188,6 +193,9 @@ func secretKindOf(c store.Credential, preset string) string {
 	}
 	if c.Gate == gcp.Gate || preset == "gcp" {
 		return "gcp"
+	}
+	if c.Gate == azure.Gate {
+		return "azure"
 	}
 	if preset == "fly" {
 		return "fly"
@@ -267,8 +275,9 @@ func checkOfferGate(gate string, preset presets.Preset, extraAllow []allowlist.R
 }
 
 // checkOffer checks an offer's proposals against its preset: agent ids,
-// regions only for the preset aws, which needs at least one, and the preset
-// gcp, whose regions are Vertex AI locations, a label and a
+// regions only for the preset aws, which needs at least one, the preset gcp,
+// whose regions are Vertex AI locations, and the preset azure, whose regions
+// are Key Vault names, a label and a
 // folder by the store's rules, allow rules on the preset's hosts and deny
 // rules to drop that are the preset's. It returns the sorted, unique for and
 // regions.
@@ -298,18 +307,22 @@ func checkOffer(in offerBody, p presets.Preset) ([]string, []string, string) {
 	}
 	for _, r := range in.Regions {
 		if !shape.MatchString(r) {
-			if param == presets.LocationParam {
+			switch param {
+			case presets.LocationParam:
 				return nil, nil, "regions holds a value that is not a Google Cloud location, such as us-central1"
+			case presets.VaultParam:
+				return nil, nil, "regions holds a value that is not a Key Vault name in lowercase, such as my-vault"
 			}
 			return nil, nil, "regions holds a value that is not an AWS region, such as us-east-1"
 		}
 	}
 	switch {
-	// The preset gcp names Vertex AI's global host whatever the locations.
+	// The preset gcp names Vertex AI's global host whatever the locations, and
+	// the preset azure names Resource Manager whatever the vaults.
 	case templated && len(in.Regions) == 0 && param == presets.RegionParam:
 		return nil, nil, "the preset " + p.Name + " needs at least one region: pass --region"
 	case !templated && len(in.Regions) > 0:
-		return nil, nil, "only the presets aws and gcp take regions"
+		return nil, nil, "only the presets aws, gcp and azure take regions"
 	}
 	filled := p.ForRegions(in.Regions)
 	hosts := filled.Hosts()
@@ -488,16 +501,11 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 			if rep.Preset != wantPreset {
 				return refuse(keysBadBody, "replaces preset must match the stored credential's preset ("+wantPreset+")")
 			}
-			switch {
-			case (rep.GoogleRoot != nil) != (stored.Gate == gcp.Gate):
-				return refuse(keysBadBody, "an offer of the preset gcp names its google_root, and only it does")
-			case rep.GoogleRoot != nil:
-				if err := rep.GoogleRoot.Check(); err != nil {
-					return refuse(keysBadBody, err.Error())
-				}
+			if err := keybox.CheckRoots(stored.Gate, rep.GoogleRoot, rep.AzureRoot); err != nil {
+				return refuse(keysBadBody, err.Error())
 			}
 			o, err := p.cfg.Keys.Send(keybox.Offer{
-				ID: rep.OfferID, Preset: rep.Preset, Replaces: stored.ID, GoogleRoot: rep.GoogleRoot,
+				ID: rep.OfferID, Preset: rep.Preset, Replaces: stored.ID, GoogleRoot: rep.GoogleRoot, AzureRoot: rep.AzureRoot,
 				Enc: rep.Enc, Ciphertext: rep.Ciphertext, SealedSHA256: vault.SealedSHA256(rep.Enc, rep.Ciphertext), Sender: sender,
 			}, vault.OfferCode)
 			if err != nil {
@@ -527,8 +535,8 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 			if in.Gate != "" {
 				problem = checkOfferGate(in.Gate, presets.Preset{Name: in.Preset}, in.Allow)
 			}
-			if in.GoogleRoot != nil {
-				problem = "only an offer of the preset gcp names a google_root"
+			if err := keybox.CheckRoots("", in.GoogleRoot, in.AzureRoot); err != nil {
+				problem = err.Error()
 			}
 			if problem == "" {
 				if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offerWithPreset(in.Preset, in.Allow)); err != nil {
@@ -547,12 +555,8 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 			if names := checkPresetNames(in.customFields); names != "" {
 				problem = names
 			}
-			switch {
-			case problem != "":
-			case (in.GoogleRoot != nil) != (preset.Gate == gcp.Gate):
-				problem = "an offer of the preset gcp names its google_root, and only it does"
-			case in.GoogleRoot != nil:
-				if err := in.GoogleRoot.Check(); err != nil {
+			if problem == "" {
+				if err := keybox.CheckRoots(preset.Gate, in.GoogleRoot, in.AzureRoot); err != nil {
 					problem = err.Error()
 				}
 			}
@@ -562,7 +566,7 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 		}
 		o, err := p.cfg.Keys.Send(keybox.Offer{
 			ID: in.OfferID, Preset: in.Preset, Label: in.Label, Folder: in.Folder, For: agents, Regions: regions,
-			Allow: in.Allow, Ask: in.Ask, DropDeny: in.DropDeny, Hosts: in.Hosts, Deny: in.Deny, Inject: in.Inject, Env: in.Env, GoogleRoot: in.GoogleRoot, Gate: in.Gate,
+			Allow: in.Allow, Ask: in.Ask, DropDeny: in.DropDeny, Hosts: in.Hosts, Deny: in.Deny, Inject: in.Inject, Env: in.Env, GoogleRoot: in.GoogleRoot, AzureRoot: in.AzureRoot, Gate: in.Gate,
 			Enc: in.Enc, Ciphertext: in.Ciphertext, SealedSHA256: vault.SealedSHA256(in.Enc, in.Ciphertext), Sender: sender,
 		}, vault.OfferCode)
 		if err != nil {

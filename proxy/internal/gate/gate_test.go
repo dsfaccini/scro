@@ -197,6 +197,8 @@ func TestPreviewLimitPerGate(t *testing.T) {
 		{"github", GitHubBodyPreviewLimit + 1, GitHubBodyPreviewLimit, true},
 		{"cloudflare", 80 << 10, BodyPreviewLimit, true},
 		{"aws", BodyPreviewLimit, BodyPreviewLimit, false},
+		{"azure", AzureBodyPreviewLimit, AzureBodyPreviewLimit, false},
+		{"azure", AzureBodyPreviewLimit + 1, AzureBodyPreviewLimit, true},
 	} {
 		srv, calls := fakeGateProcess(t, allowWithHash)
 		r := sampleRequest(bytes.Repeat([]byte("x"), tc.size))

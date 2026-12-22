@@ -619,6 +619,45 @@ const fromGoogle = Effect.gen(function* () {
   return out
 })
 
+/** The members of `az`'s token cache and service principal list that hold a secret or point at one. */
+const azureSecretMembers = new Set(["secret", "client_secret", "certificate", "client_certificate"])
+
+/** Whether a parsed `az` store holds a secret member that is no scro placeholder. */
+const holdsAzureSecret = (value: unknown): boolean => {
+  if (Array.isArray(value)) return value.some(holdsAzureSecret)
+  if (typeof value !== "object" || value === null) return false
+  return Object.entries(value).some(([name, member]) =>
+    azureSecretMembers.has(name) && typeof member === "string" ? member !== "" && !isPlaceholder(member) : holdsAzureSecret(member),
+  )
+}
+
+/**
+ * A real `az` login under AZURE_CONFIG_DIR, or `~/.azure`: a token cache or a
+ * service principal list with a value that is no placeholder. An encrypted
+ * cache (`.bin`) cannot be read, so it counts.
+ */
+const fromAzure = Effect.gen(function* () {
+  const machine = yield* AgentMachine
+  const set = machine.env["AZURE_CONFIG_DIR"] ?? ""
+  const dir = set === "" ? join(machine.home, ".azure") : resolve(machine.cwd, set)
+  const fix = "Run az logout and az account clear. If the agents need Azure, store a service principal with scro key add azure FILE, then run scro setup azure."
+  const out: Array<Finding> = []
+  for (const name of ["msal_token_cache.json", "service_principal_entries.json", "msal_token_cache.bin", "service_principal_entries.bin"]) {
+    const path = join(dir, name)
+    const bytes = yield* readCheckedBytes(path, machine.home, out)
+    if (bytes === undefined) continue
+    const real = name.endsWith(".bin")
+      ? bytes.length > 0
+      : Option.match(Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))(text(bytes)), {
+          onNone: () => false,
+          onSome: holdsAzureSecret,
+        })
+    bytes.fill(0)
+    if (real) out.push({ source: displayPath(path, machine.home), what: "az's login store holds a real credential", fix })
+  }
+  return out
+})
+
 /**
  * The OAuth logins of cf and Wrangler: each profile file in `config/` under
  * their global config directory (workers-sdk `getGlobalConfigPath`): XDG's,
@@ -3541,6 +3580,7 @@ export const runDoctor = Effect.gen(function* () {
     ...(yield* fromTerraform),
     ...(yield* fromHuggingFace),
     ...(yield* fromGoogle),
+    ...(yield* fromAzure),
     ...(yield* fromCloudflareLogins),
     ...(yield* fromCloudflaredCert),
     ...(yield* fromRailwayLogin),

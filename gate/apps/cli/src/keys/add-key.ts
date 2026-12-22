@@ -33,6 +33,7 @@ import {
 import { escapeTerminal as e, shellArg } from "../terminal"
 import type { Question } from "../wizard"
 import { agentIdOf, readEnvFile } from "./env-file"
+import { type AzureRootFacts, checkAzureRoot, maxAzureRootBytes } from "./azure-root"
 import { checkGoogleRoot, type GoogleRootFacts, maxRootBytes } from "./google-root"
 import { Clipboard, KeyInput } from "./key-input"
 import { offerCode, sealedSha256, sealOffer } from "./seal"
@@ -93,7 +94,7 @@ export interface AddKeyInput {
   readonly env: ReadonlyArray<string>
   /** For the preset custom; absent for a preset's key. */
   readonly custom?: CustomOffer
-  /** For the preset gcp: the Google root's file, `-` for stdin. */
+  /** For the presets gcp and azure: the root's file, `-` for stdin. */
   readonly file?: string
   /** Create a new token via mint request for an unknown `--for` agent id without prompting. */
   readonly newAgent?: boolean
@@ -237,10 +238,14 @@ const stored = (result: typeof OfferResult.Type, created: ReadonlyMap<string, Pr
     }
   })
 
-/** After storing a `gcp` file root, offer to delete the local file. */
-const finishGoogleRoot = (file: string | undefined, hasAgents: boolean) =>
+/** What an offer names of its root, in the member its preset takes. */
+type RootMember = { readonly google_root: GoogleRootFacts } | { readonly azure_root: AzureRootFacts }
+
+/** After storing a file root, offer to delete the local file. */
+const finishRoot = (preset: string, file: string | undefined, hasAgents: boolean) =>
   Effect.gen(function* () {
-    const setupStep = hasAgents ? "Then run scro setup gcloud once on each machine." : undefined
+    const setup = preset === "azure" ? "scro setup azure" : "scro setup gcloud"
+    const setupStep = hasAgents ? `Then run ${setup} once on each machine.` : undefined
     if (file === undefined || file === "-") {
       if (setupStep !== undefined) yield* say(setupStep)
       return
@@ -260,15 +265,15 @@ const finishGoogleRoot = (file: string | undefined, hasAgents: boolean) =>
       }
       yield* say(
         hasAgents
-          ? `Could not remove ${shown}: run ${rmCmd}, then run scro setup gcloud once on each machine.`
+          ? `Could not remove ${shown}: run ${rmCmd}, then run ${setup} once on each machine.`
           : `Could not remove ${shown}: run ${rmCmd}.`,
       )
       return
     }
     yield* say(
       hasAgents
-        ? `Remove ${shown} on any machine (${rmCmd}), then run scro setup gcloud once on each machine.`
-        : `To remove the real Google login file from this machine: ${rmCmd}.`,
+        ? `Remove ${shown} on any machine (${rmCmd}), then run ${setup} once on each machine.`
+        : `To remove the real ${preset === "azure" ? "Azure" : "Google login"} file from this machine: ${rmCmd}.`,
     )
   })
 
@@ -293,7 +298,7 @@ const waitForStore = (
       if (Result.isSuccess(answer)) {
         if (answer.success.state === "stored") {
           yield* stored(answer.success, created)
-          if (preset === "gcp") yield* finishGoogleRoot(file, answer.success.agents.length > 0)
+          if (preset === "gcp" || preset === "azure") yield* finishRoot(preset, file, answer.success.agents.length > 0)
           return 0
         }
       } else if (answer.failure.error === "vault_locked") {
@@ -321,7 +326,7 @@ const sendAndWait = (
   input: AddKeyInput,
   secret: Uint8Array<ArrayBuffer>,
   created: ReadonlyMap<string, ProxySetup>,
-  googleRoot?: GoogleRootFacts,
+  root?: RootMember,
 ) =>
   Effect.gen(function* () {
     const client = yield* ScroClient
@@ -350,7 +355,7 @@ const sendAndWait = (
           ...customMembers(input.custom),
           ...(input.gate === undefined ? {} : { gate: input.gate }),
           ...(input.env.length === 0 ? {} : { env: input.env }),
-          ...(googleRoot === undefined ? {} : { google_root: googleRoot }),
+          ...root,
           enc: base64Url(sealed.enc),
           ciphertext: base64Url(sealed.ciphertext),
         },
@@ -482,7 +487,29 @@ const addGoogleRoot = (input: AddKeyInput, file: string, created: ReadonlyMap<st
     }
     yield* say(rootLine(check.facts))
     yield* emptyClipboard([new TextDecoder().decode(read).trim()])
-    return yield* sendAndWait(input, read, created, check.facts).pipe(Effect.ensuring(Effect.sync(() => read.fill(0))))
+    return yield* sendAndWait(input, read, created, { google_root: check.facts }).pipe(Effect.ensuring(Effect.sync(() => read.fill(0))))
+  })
+
+const azureLine = (facts: AzureRootFacts) =>
+  `Azure root: ${facts.type}, tenant id ${e(facts.tenant_id)}, client id ${e(facts.client_id)}.`
+
+/** `scro key add azure FILE`: reads and checks the Azure root, then sends it as any key. */
+const addAzureRoot = (input: AddKeyInput, file: string, created: ReadonlyMap<string, ProxySetup>) =>
+  Effect.gen(function* () {
+    const read = yield* readRootFile(file)
+    if (typeof read === "string") {
+      yield* Console.error(`scro key add: ${e(read)}. Nothing was sent.`)
+      return 1
+    }
+    const check = checkAzureRoot(read)
+    if (check._tag === "Refused") {
+      read.fill(0)
+      yield* Console.error(`scro key add: ${file === "-" ? "stdin" : e(file)} is not an Azure root scro takes: ${e(check.reason)}. Nothing was sent.`)
+      return 1
+    }
+    yield* say(azureLine(check.facts))
+    yield* emptyClipboard([new TextDecoder().decode(read).trim()])
+    return yield* sendAndWait(input, read, created, { azure_root: check.facts }).pipe(Effect.ensuring(Effect.sync(() => read.fill(0))))
   })
 
 const editDistance = (a: string, b: string): number => {
@@ -994,7 +1021,10 @@ export const addKey = (input: AddKeyInput) =>
       const checked = yield* checkOffer(effective, effective.custom)
       if (checked !== 0) return checked
     }
-    if (effective.file !== undefined) return yield* addGoogleRoot(effective, effective.file, resolvedFor.created)
+    if (effective.file !== undefined) {
+      const add = effective.preset === "azure" ? addAzureRoot : addGoogleRoot
+      return yield* add(effective, effective.file, resolvedFor.created)
+    }
     const read = yield* Effect.result(readKey(effective))
     if (Result.isFailure(read)) {
       yield* Console.error(
@@ -1093,8 +1123,24 @@ export const replaceKey = (input: { readonly credentialId: string; readonly stdi
     yield* say(`Replacing ${e(info.id)}${info.label === "" ? "" : ` (${e(info.label)})`}.`)
 
     let secret: Uint8Array<ArrayBuffer>
-    let googleRoot: GoogleRootFacts | undefined
-    if (info.secret_kind === "gcp") {
+    let root: RootMember | undefined
+    if (info.secret_kind === "azure") {
+      if (!input.stdin) {
+        yield* Console.error(`scro key replace: ${e(info.id)} holds an Azure root JSON file. Pass it on stdin: scro key replace ${e(info.id)} --stdin < FILE`)
+        return 1
+      }
+      const bytes = yield* keys.all(maxAzureRootBytes)
+      const rootCheck = checkAzureRoot(bytes)
+      if (rootCheck._tag === "Refused") {
+        bytes.fill(0)
+        yield* Console.error(`scro key replace: stdin is not an Azure root scro takes: ${e(rootCheck.reason)}. Nothing was sent.`)
+        return 1
+      }
+      yield* say(azureLine(rootCheck.facts))
+      yield* emptyClipboard([new TextDecoder().decode(bytes).trim()])
+      secret = bytes
+      root = { azure_root: rootCheck.facts }
+    } else if (info.secret_kind === "gcp") {
       if (!input.stdin) {
         yield* Console.error(
           `scro key replace: ${e(info.id)} holds a Google root JSON file. Pass it on stdin: scro key replace ${e(info.id)} --stdin < FILE`,
@@ -1111,7 +1157,7 @@ export const replaceKey = (input: { readonly credentialId: string; readonly stdi
       yield* say(rootLine(rootCheck.facts))
       yield* emptyClipboard([new TextDecoder().decode(bytes).trim()])
       secret = bytes
-      googleRoot = rootCheck.facts
+      root = { google_root: rootCheck.facts }
     } else {
       const read = yield* Effect.result(
         Effect.gen(function* () {
@@ -1160,7 +1206,7 @@ export const replaceKey = (input: { readonly credentialId: string; readonly stdi
             offer_id: offerIdText,
             preset: info.preset,
             replaces: info.id,
-            ...(googleRoot === undefined ? {} : { google_root: googleRoot }),
+            ...root,
             enc: base64Url(sealed.enc),
             ciphertext: base64Url(sealed.ciphertext),
           },

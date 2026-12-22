@@ -3,6 +3,7 @@
   "names": [
     "anthropic",
     "aws",
+    "azure",
     "cerebras",
     "claude-code",
     "cloudflare",

@@ -224,7 +224,7 @@ func (p *Proxy) serveUpgrade(ctx context.Context, bw *bufio.Writer, req *http.Re
 	}
 	// The hosts whose credentials carry a gate or that the proxy process
 	// serves itself, git, and the pass routes carry no socket.
-	if s.route != routeCredentialed || s.aws != nil || s.gcp != nil || s.googleToken || s.cloudflare || s.railway || s.fly || s.hetzner || s.slack || s.mcp ||
+	if s.route != routeCredentialed || s.aws != nil || s.gcp != nil || s.googleToken || s.azure != nil || s.azureToken || s.cloudflare || s.railway || s.fly || s.hetzner || s.slack || s.mcp ||
 		gatedHosts[s.host] != "" || gitRoute(pathOnly(req.RequestURI)) {
 		return p.reject(bw, req, s, refSocketHost, "", &l)
 	}
@@ -434,7 +434,8 @@ func (p *Proxy) socketMatch(tok store.Token, req *http.Request, host string) (st
 
 // socketScheme reports whether a socket may carry a secret injected with
 // scheme: one whose wire form is the secret in a header. sigv4 signs a
-// request, and google_oauth attaches a token the proxy process exchanges for.
+// request, and google_oauth and azure_oauth attach a token the proxy process
+// exchanges for.
 func socketScheme(scheme store.Scheme) bool {
 	switch scheme {
 	case store.SchemeBearer, store.SchemeToken, store.SchemeBasic, store.SchemeHeader:

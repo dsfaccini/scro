@@ -58,20 +58,22 @@ func TestGateRules(t *testing.T) {
 }
 
 // TestPresetGates pins the gate rules the built-in presets, the sigv4 host
-// table and the Google host table give: the GitHub preset's three hosts carry
+// table, the Google and the Azure host table give: the GitHub preset's three hosts carry
 // gate github, a sigv4 table host carries gate aws, a Google table host and
-// Google's token host carry gate gcp, api.cloudflare.com carries gate
+// Google's token host carry gate gcp, an Azure table host and Entra's token
+// host carry gate azure, api.cloudflare.com carries gate
 // cloudflare, backboard.railway.com carries gate railway, Fly.io's four
 // hosts carry gate fly, Slack's two carry gate slack, and those are the gates. The preset aws's two global hosts are its only hosts that are not
 // templates.
 func TestPresetGates(t *testing.T) {
-	if strings.Join(presetGates.gates, ",") != "aws,cloudflare,fly,gcp,github,hetzner,llm,mcp,railway,slack" || len(presetGates.hosts) != 21 {
+	if strings.Join(presetGates.gates, ",") != "aws,azure,cloudflare,fly,gcp,github,hetzner,llm,mcp,railway,slack" || len(presetGates.hosts) != 23 {
 		t.Fatalf("presetGates = %+v", presetGates)
 	}
 	for h, want := range map[string]string{
 		"api.github.com:443": "github", "uploads.github.com:443": "github", "github.com:443": "github",
 		"iam.amazonaws.com:443": "aws", "sts.eu-west-1.amazonaws.com:443": "aws", "bedrock-runtime.us-east-1.amazonaws.com:443": "aws",
 		"aiplatform.googleapis.com:443": "gcp", "europe-west4-aiplatform.googleapis.com:443": "gcp", "oauth2.googleapis.com:443": "gcp",
+		"management.azure.com:443": "azure", "my-vault.vault.azure.net:443": "azure", "login.microsoftonline.com:443": "azure", "graph.microsoft.com:443": "",
 		"api.cloudflare.com:443": "cloudflare", "backboard.railway.com:443": "railway",
 		"api.fly.io:443": "fly", "api.machines.dev:443": "fly", "registry.fly.io:443": "fly", "fly.io:443": "fly",
 		"api.hetzner.cloud:443": "hetzner",
@@ -81,6 +83,32 @@ func TestPresetGates(t *testing.T) {
 	} {
 		if gate, _ := presetGates.gateOf(h); gate != want {
 			t.Errorf("%s gate = %q, want %q", h, gate, want)
+		}
+	}
+}
+
+// TestCheckAzure checks that azure_oauth, the Azure host table and the gate
+// azure go together.
+func TestCheckAzure(t *testing.T) {
+	inj := func(host string, scheme store.Scheme) store.Injection {
+		return store.Injection{Host: host, Scheme: scheme}
+	}
+	arm := inj("management.azure.com", store.SchemeAzureOAuth)
+	for name, tc := range map[string]struct {
+		inject []store.Injection
+		gate   string
+		err    string
+	}{
+		"the preset's hosts":    {[]store.Injection{arm, inj("my-vault.vault.azure.net", store.SchemeAzureOAuth), inj("login.microsoftonline.com", store.SchemeAzureOAuth)}, "azure", ""},
+		"another service":       {[]store.Injection{inj("api.example.com", store.SchemeBearer)}, "", ""},
+		"bearer on a vault":     {[]store.Injection{inj("my-vault.vault.azure.net", store.SchemeBearer)}, "azure", "must be azure_oauth"},
+		"on Microsoft Graph":    {[]store.Injection{arm, inj("graph.microsoft.com", store.SchemeAzureOAuth)}, "azure", "only on a host of the Azure host table"},
+		"beside another scheme": {[]store.Injection{arm, inj("api.example.com", store.SchemeBearer)}, "azure", "must be azure_oauth"},
+		"gate azure elsewhere":  {[]store.Injection{inj("api.example.com", store.SchemeBearer)}, "azure", "must attach with azure_oauth"},
+	} {
+		err := checkAzure(tc.inject, tc.gate)
+		if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+			t.Errorf("%s: err %v, want %q", name, err, tc.err)
 		}
 	}
 }

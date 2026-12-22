@@ -1,54 +1,45 @@
 # The Azure CLI through scro
 
-Studied, not designed. Queued after `gcloud` (C309).
+**Status: v1 is built: Azure Resource Manager and Key Vault.** Blob Storage and
+Microsoft Graph are not. Nothing has run against a real tenant yet: the tests
+use fake Entra and Azure hosts.
 
-`az` cannot go through scro today, and storing an Azure access token does
-not work around that.
+## 1. How it works
 
-## 1. Why a stored token fails
+- The vault holds an Azure root: a service principal's client secret or
+  certificate. `scro key add azure FILE` stores it, and `--vault NAME` names
+  each Key Vault the agents use. A stored access token would not do: it lives
+  a random 60 to 90 minutes ([access tokens][entra-at], sourced).
+- The machine holds `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and a placeholder in
+  `AZURE_CLIENT_SECRET`. The proxy process answers the token request at
+  `login.microsoftonline.com` with the placeholder, and attaches the real
+  access token after the gate allows (C-azure-service-principal).
+- `scro setup azure` logs `az` in with the placeholder. Azure's SDKs need no
+  setup. Do not run `az login` yourself, and `az login --identity` does not
+  work: `az` decodes that token to find the tenant.
+- The `azure` gate reads each operation from the request path, and the
+  resources inside an ARM template. A role assignment asks or is locked
+  (C-azure-role-assignments).
+- Give the service principal a narrow role, such as Contributor on one
+  resource group.
 
-- An Entra access token lives a random 60 to 90 minutes. A configurable
-  token lifetime policy sets it between 10 minutes and one day
-  ([access tokens][entra-at], [configurable lifetimes][entra-ctl], sourced).
-- A stored token then needs a new store, two passkey taps, every hour. That
-  is why `credential.put` refuses temporary AWS keys
-  (`proxy/docs/design/sigv4.md`, "Temporary credentials").
+## 2. What v1 leaves out
 
-## 2. What real support needs
-
-1. **The proxy process exchanges a root for tokens.** It holds a service
-   principal's client secret or certificate and exchanges it at
-   `login.microsoftonline.com` for access tokens, one per audience: Azure
-   Resource Manager, Graph, Key Vault, Storage. No injection does this
-   today: `bearer`, `header` and `basic` attach a stored secret, and `sigv4`
-   signs with one. `sigv4.md` names the cost: a long-lived source credential
-   plus a call to a route that mints credentials.
-   - The access token stays in the proxy process, as for Google Cloud
-     (C327): on the machine it would let the agent call Azure without scro
-     for its lifetime. `google_oauth` (`docs/design/google-cloud.md` §2) is
-     the shape to follow.
-2. **A placeholder `az` accepts.** Either `az`'s own token cache or a managed
-   identity endpoint the agent host serves. Azure Container Instances sets
-   `IDENTITY_ENDPOINT` and `IDENTITY_HEADER` and runs `az login --identity`
-   ([ACI managed identity][aci-mi], sourced). That `az` reads those two
-   variables outside Azure is unverified.
-3. **An Azure gate.** Without one, Resource Manager writes such as role
-   assignments pass on allow rules alone, with no tap.
-   - Resource Manager names each operation in its REST path (inference:
-     simpler to classify than AWS's protocols).
-   - The mint guard's counterpart must withhold answers that carry keys.
-     `Storage Accounts - List Keys` is a `POST …/listKeys` that returns the
-     account keys ([List Keys][st-listkeys], sourced). The full list of such
-     operations is not studied.
-
-The AWS gate this parallels is about 15,000 lines of TypeScript and Go,
-tests included and generated models excluded (`gate/packages/core/src/aws`,
-`proxy/internal/sigv4`, counted 2026-11-27).
+- Blob Storage, container registries, AKS API servers, SQL, Cosmos DB,
+  Service Bus, Azure DevOps and sovereign clouds.
+- Microsoft Graph, so `az ad` does not work, and `az role assignment create`
+  needs `--assignee-object-id` with `--assignee-principal-type`.
+- A template by link or a template spec, and `--rollback-on-error`, which scro
+  cannot see. Deploy the file inline.
+- A function app's host runtime (`…/hostruntime/…`), which hands out keys and
+  files.
+- A disk's SAS address: Azure answers the request for it with a poll, and the
+  proxy process withholds the address the poll returns.
 
 ## 3. Azure that goes through scro today
 
 - Azure OpenAI with its `api-key` header: a custom credential
-  (`scro add-key custom`) with `header` injection
+  (`scro key add custom`) with `header` injection
   ([Azure OpenAI reference][aoai], sourced).
 - Azure DevOps personal access tokens: likely `basic`; unverified.
 - Storage SAS tokens: no. They ride in the query string, and D53 removed the
@@ -56,14 +47,5 @@ tests included and generated models excluded (`gate/packages/core/src/aws`,
 - Storage shared key: no. It signs each request, a new scheme like `sigv4`
   (inference).
 
-## 4. Order
-
-Build the exchange of §2.1 once, for `gcloud`, which `proxy/PRODUCT.md`
-already queues after AWS. Azure follows on it with its own placeholder and
-gate.
-
 [entra-at]: https://learn.microsoft.com/en-us/entra/identity-platform/access-tokens
-[entra-ctl]: https://learn.microsoft.com/en-us/entra/identity-platform/configurable-token-lifetimes
-[aci-mi]: https://learn.microsoft.com/en-us/azure/container-instances/container-instances-managed-identity
-[st-listkeys]: https://learn.microsoft.com/en-us/rest/api/storagerp/storage-accounts/list-keys
 [aoai]: https://learn.microsoft.com/en-us/azure/foundry/openai/reference

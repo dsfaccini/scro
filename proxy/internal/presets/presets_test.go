@@ -158,6 +158,9 @@ func TestSecretPage(t *testing.T) {
 	if got := GCP().SecretPage; got != "https://console.cloud.google.com/iam-admin/serviceaccounts" {
 		t.Errorf("Google Cloud secret page = %s", got)
 	}
+	if got := Azure().SecretPage; got != "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" {
+		t.Errorf("Azure secret page = %s", got)
+	}
 	if got := Railway().SecretPage; got != "https://railway.com/account/tokens" {
 		t.Errorf("Railway secret page = %s", got)
 	}
@@ -179,14 +182,14 @@ func TestSecretPage(t *testing.T) {
 		}
 	}
 	for _, p := range All() {
-		if !slices.Contains([]string{"github", "aws", "gcp", "cloudflare", "railway", "railway-project", "fly", "polar", "polar-sandbox", "slack", "slack-user"}, p.Name) && p.SecretPage != "" {
+		if !slices.Contains([]string{"github", "aws", "gcp", "azure", "cloudflare", "railway", "railway-project", "fly", "polar", "polar-sandbox", "slack", "slack-user"}, p.Name) && p.SecretPage != "" {
 			t.Errorf("%s has a secret page", p.Name)
 		}
 	}
 }
 
 // TestGates pins each preset's gate (C4): GitHub's is github, AWS's is aws,
-// Google Cloud's is gcp, Cloudflare's is cloudflare, both Railway presets'
+// Google Cloud's is gcp, Azure's is azure, Cloudflare's is cloudflare, both Railway presets'
 // is railway, Fly.io's is fly, both Slack presets' is slack, no other preset has one, every gate is a gate id, and a host belongs to one
 // gate at most, so a host never names a gate and no gate at once.
 func TestGates(t *testing.T) {
@@ -195,7 +198,7 @@ func TestGates(t *testing.T) {
 		if err := store.ValidateGate(p.Gate); err != nil {
 			t.Errorf("%s gate %q: %v", p.Name, p.Gate, err)
 		}
-		want := map[string]string{"github": "github", "aws": "aws", "gcp": "gcp", "cloudflare": "cloudflare", "railway": "railway", "railway-project": "railway", "fly": "fly", "hetzner-cloud": "hetzner", "slack": "slack", "slack-user": "slack", "mcp": "mcp"}[p.Name]
+		want := map[string]string{"github": "github", "aws": "aws", "gcp": "gcp", "azure": "azure", "cloudflare": "cloudflare", "railway": "railway", "railway-project": "railway", "fly": "fly", "hetzner-cloud": "hetzner", "slack": "slack", "slack-user": "slack", "mcp": "mcp"}[p.Name]
 		if p.Gate != want {
 			t.Errorf("%s gate = %q, want %q", p.Name, p.Gate, want)
 		}
@@ -206,12 +209,13 @@ func TestGates(t *testing.T) {
 			gateOf[h] = p.Gate
 		}
 	}
-	if got := Gates(); strings.Join(got, ",") != "aws,cloudflare,fly,gcp,github,hetzner,mcp,railway,slack" {
-		t.Errorf("Gates() = %v, want [aws cloudflare fly gcp github hetzner mcp railway slack]", got)
+	if got := Gates(); strings.Join(got, ",") != "aws,azure,cloudflare,fly,gcp,github,hetzner,mcp,railway,slack" {
+		t.Errorf("Gates() = %v, want [aws azure cloudflare fly gcp github hetzner mcp railway slack]", got)
 	}
 	// A host template is not a host: the preset aws adds its two global
 	// hosts, and the sigv4 host table gives every other AWS host its gate;
-	// the preset gcp adds its seven hosts that are not a template.
+	// the preset gcp adds its seven hosts that are not a template, and the
+	// preset azure its two.
 	hosts := GatedHosts()
 	for h, want := range map[string]string{
 		"api.github.com:443": "github", "uploads.github.com:443": "github", "github.com:443": "github",
@@ -219,6 +223,7 @@ func TestGates(t *testing.T) {
 		"aiplatform.googleapis.com:443": "gcp", "storage.googleapis.com:443": "gcp", "iam.googleapis.com:443": "gcp",
 		"cloudresourcemanager.googleapis.com:443": "gcp", "oauth2.googleapis.com:443": "gcp",
 		"aiplatform.us.rep.googleapis.com:443": "gcp", "aiplatform.eu.rep.googleapis.com:443": "gcp",
+		"management.azure.com:443": "azure", "login.microsoftonline.com:443": "azure",
 		"api.cloudflare.com:443": "cloudflare", "backboard.railway.com:443": "railway",
 		"api.fly.io:443": "fly", "api.machines.dev:443": "fly", "registry.fly.io:443": "fly", "fly.io:443": "fly",
 		"api.hetzner.cloud:443": "hetzner", "slack.com:443": "slack", "files.slack.com:443": "slack",
@@ -227,8 +232,8 @@ func TestGates(t *testing.T) {
 			t.Errorf("GatedHosts()[%s] = %q, want %s", h, hosts[h], want)
 		}
 	}
-	if len(hosts) != 21 {
-		t.Errorf("GatedHosts() = %v, want 21 gated hosts", hosts)
+	if len(hosts) != 23 {
+		t.Errorf("GatedHosts() = %v, want 23 gated hosts", hosts)
 	}
 }
 
@@ -244,6 +249,7 @@ func TestPresetEnv(t *testing.T) {
 		"github":      "GH_TOKEN",
 		"aws":         "AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY",
 		"gcp":         "CLOUDSDK_AUTH_ACCESS_TOKEN GOOGLE_OAUTH_ACCESS_TOKEN",
+		"azure":       "AZURE_CLIENT_SECRET",
 		"openai":      "OPENAI_API_KEY",
 		"anthropic":   "ANTHROPIC_API_KEY",
 		"claude-code": "CLAUDE_CODE_OAUTH_TOKEN",

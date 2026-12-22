@@ -1224,3 +1224,20 @@ describe("scro doctor (A2)", () => {
     assert.isUndefined(tableHasRows(new TextEncoder().encode("not a database"), "credentials"))
   })
 })
+
+describe("scro doctor: az", () => {
+  it.effect("reports a real az login and leaves a placeholder one alone", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(f.root, { recursive: true, force: true })))
+      f.gh(undefined)
+      f.write("home/.azure/service_principal_entries.json", JSON.stringify([{ client_id: "c", tenant: "t", client_secret: "scro-azure-k3n9x2ab" }]))
+      assert.strictEqual((yield* run({}, f)).code, 0)
+      f.write("home/.azure/msal_token_cache.json", JSON.stringify({ RefreshToken: { one: { secret: "0.ARealRefreshToken~value" } } }))
+      const found = yield* run({}, f)
+      assert.strictEqual(found.code, 2)
+      assert.include(found.out.join("\n"), "~/.azure/msal_token_cache.json: az's login store holds a real credential.")
+      assert.notInclude(found.out.join("\n"), "ARealRefreshToken")
+    }).pipe(Effect.scoped),
+  )
+})

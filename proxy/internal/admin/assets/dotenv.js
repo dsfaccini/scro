@@ -722,6 +722,7 @@ export function profileRegions(p, entries) {
 export const REGION = "r";
 export const BUCKET = "b";
 export const LOCATION = "l";
+export const VAULT = "v";
 const GLOBAL_REGION = "us-east-1";
 
 // The bucket name suffixes S3 reserves for another kind of resource, which
@@ -730,8 +731,8 @@ export const RESERVED_BUCKET_SUFFIXES = ["-s3alias", "--ol-s3", ".mrap", "--x-s3
 
 // offerParam is the host param a credential offer's regions fill, as the
 // proxy process's presets.Preset.OfferParam: the preset gcp's location {l},
-// else the preset aws's region {r}.
-export const offerParam = (p) => (p && p.host_params && p.host_params[LOCATION] ? LOCATION : REGION);
+// the preset azure's vault name {v}, else the preset aws's region {r}.
+export const offerParam = (p) => [LOCATION, VAULT].find((param) => p && p.host_params && p.host_params[param]) || REGION;
 
 // paramOf returns the host param a template label names and the literal
 // suffix after it, "" or one that starts with "-"; ["", ""] for a literal label.
@@ -888,6 +889,7 @@ export const DEFAULT_PLACEHOLDER = "scro";
 export const PLACEHOLDER_VALUE = /^[A-Za-z0-9_.-]{1,128}$/;
 export const SETUP_LINE = /^export ([A-Z_][A-Z0-9_]*)=("\$[A-Z_]+"|[A-Za-z0-9_.-]+)$/;
 const CREDENTIAL_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CA_HASH = /^[0-9a-f]{8}$/;
 
 // presetTitle is a served preset's display name.
@@ -988,10 +990,10 @@ export function credentialMatches(presets, creds, query) {
 // null: c carries no gate, and an allow rule names a host of that preset,
 // which gained its gate after c was stored. c keeps working without the gate
 // until a Replace or an Edit rules stores it with the gate (C315, C366). A
-// key pair or a Google root on such a host never attaches, so it skips
-// nothing.
+// key pair, a Google root or an Azure root on such a host never attaches, so
+// it skips nothing.
 export const skippedGate = (presets, c) => (c.gate ? null
-  : (presets || []).find((p) => p.gate && p.name !== AWS_PRESET && p.name !== "gcp" && (c.allow || []).some((r) => namesHost(p, r.host))) || null);
+  : (presets || []).find((p) => p.gate && ![AWS_PRESET, "gcp", "azure"].includes(p.name) && (c.allow || []).some((r) => namesHost(p, r.host))) || null);
 
 // upgradeRules returns the rules a new credential from preset p holds, with
 // p's host templates filled from stored credential c's hosts: what a Replace
@@ -1243,19 +1245,26 @@ export const placeholderOf = (presets, c) => (c.placeholder && PLACEHOLDER_VALUE
 
 // presetLines are the setup lines of preset p for creds, the credentials it
 // applies to, in the shapes the page prints: a line that holds a host param
-// takes the one value their hosts fill it with. Comments say what the lines
-// cannot: that several regions leave the region lines out, and that S3
-// needs path style or each bucket's host.
+// takes the one value their hosts fill it with, and one that holds a service
+// principal's tenant or client id the one value the credentials hold. Comments
+// say what the lines cannot: that several regions leave the region lines out,
+// that several service principals leave theirs out, and that S3 needs path
+// style or each bucket's host.
 export function presetLines(p, creds) {
   const values = {};
   for (const c of creds) {
-    for (const [param, vs] of Object.entries(paramValues(p, c.allow || []))) values[param] = [...new Set([...(values[param] || []), ...vs])];
+    const own = c.azure ? { tenant: [c.azure.tenant_id], client: [c.azure.client_id] } : {};
+    for (const [param, vs] of Object.entries({ ...paramValues(p, c.allow || []), ...own })) values[param] = [...new Set([...(values[param] || []), ...vs])];
   }
   const { lines, left } = fillSetup(p, values);
   const comments = [];
   const regions = (left.get(REGION) || []).filter((r) => !paramError(p, REGION, r));
   if (regions.length > 1) {
     comments.push(`# ${presetTitle(p)}: these credentials name several regions (${regions.join(", ")}), so no region line: pass the region in code`);
+  }
+  const clients = (values.client || []).filter((id) => GUID.test(id));
+  if (clients.length > 1) {
+    comments.push(`# ${presetTitle(p)}: these credentials name several service principals (${clients.join(", ")}), so no AZURE_CLIENT_ID line: set it beside the placeholder you use`);
   }
   if (p.name === "aws" && creds.some((c) => namedServices(p, c.allow || []).includes("s3"))) {
     comments.push("# S3: scro setup aws writes addressing_style = path under s3 in ~/.aws/config; without it, add that by hand or each bucket's host to the credential");
@@ -1354,4 +1363,51 @@ export function checkGoogleRoot(text) {
   if (type.value === "authorized_user") return { type: type.value, client_id: m.client_id };
   if (!PKCS8_PEM.test(m.private_key)) return { error: "private_key is not one PKCS #8 PEM block" };
   return { type: type.value, client_email: m.client_email };
+}
+
+// ---- the Azure root ----
+
+export const AZURE_ROOT_MAX = 8 << 10;
+const PEM_KEY = /^\s*-----BEGIN (RSA )?PRIVATE KEY-----\r?\n[A-Za-z0-9+/=\s]+-----END \1PRIVATE KEY-----\s*$/;
+const PEM_CERTIFICATE = /^\s*-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*$/;
+
+// checkAzureRoot checks text, an Azure root, by the proxy process's rules
+// (proxy/internal/azure ParseRoot) but one, which the proxy process checks at
+// the tap: that the private key is an RSA key of 2048 bits or more and the
+// certificate is its own. It returns {type, tenant_id, client_id}, none a
+// secret, or {error} naming the member at fault.
+export function checkAzureRoot(text) {
+  const size = new TextEncoder().encode(text).length;
+  if (size === 0 || size > AZURE_ROOT_MAX) return { error: `a root is 1 to ${AZURE_ROOT_MAX} bytes` };
+  let m;
+  try {
+    m = JSON.parse(text);
+  } catch {
+    m = null;
+  }
+  if (!m || typeof m !== "object" || Array.isArray(m)) return { error: "not one JSON object" };
+  const found = {};
+  // The second name is what az ad sp create-for-rbac prints.
+  for (const names of [["tenant_id", "tenant"], ["client_id", "appId"], ["client_secret", "password"], ["private_key"], ["certificate"]]) {
+    const held = names.filter((n) => Object.hasOwn(m, n));
+    for (const n of held) {
+      if (m[n] !== null && typeof m[n] !== "string") return { error: `${n} is not a string` };
+      if (!m[n]) return { error: `${n} is empty` };
+    }
+    if (held.length > 1) return { error: `it holds both ${names.join(" and ")}` };
+    found[names[0]] = held.length ? m[held[0]] : "";
+  }
+  const ids = { tenant_id: found.tenant_id.toLowerCase(), client_id: found.client_id.toLowerCase() };
+  for (const [name, id] of Object.entries(ids)) if (!GUID.test(id)) return { error: `${name} is not a GUID` };
+  if (found.client_secret) {
+    if (found.private_key || found.certificate) return { error: "it holds both a client secret and a certificate" };
+    if (!/^[!-~]{1,1024}$/.test(found.client_secret)) return { error: "client_secret is not 1 to 1024 printable characters" };
+    return { type: "client_secret", ...ids };
+  }
+  if (!found.private_key && !found.certificate) return { error: "no client_secret, and no private_key with its certificate" };
+  if (!found.private_key) return { error: "no private_key for the certificate" };
+  if (!found.certificate) return { error: "no certificate for the private_key" };
+  if (!PEM_KEY.test(found.private_key)) return { error: "private_key is not an unencrypted PEM private key" };
+  if (!PEM_CERTIFICATE.test(found.certificate)) return { error: "certificate is not one PEM certificate" };
+  return { type: "certificate", ...ids };
 }

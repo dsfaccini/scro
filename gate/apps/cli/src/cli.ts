@@ -68,6 +68,7 @@ import { preflightGcloudShimDir, scopeGcloudShimLines, scopeGcloudShimRefusal, s
 import { setupGhShim } from "./shims/gh"
 import { setupHcloudShim } from "./shims/hcloud"
 import type { ManageShimOutcome, ShimChoice } from "./shims/managed-shim"
+import { setupAzureLogin } from "./setup/azure"
 import { setupGcloudConfig } from "./setup/gcloud-config"
 import { cloudflarePageSteps, cloudflareTokenPage, cloudflareTokenUrl, parsePermissions } from "./setup/cloudflare-token"
 import { githubTokenUrl } from "./setup/github-token"
@@ -205,7 +206,7 @@ const whoamiCommand = Command.make("whoami", {}, () =>
 
 /** The gate whose policy a policy command reads or changes; without it, GitHub's. */
 const gateFlag = Flag.String("gate").pipe(
-  Flag.withDescription("The gate: github, the default, aws, gcp, cloudflare, railway, fly, hetzner, slack or mcp"),
+  Flag.withDescription("The gate: github, the default, aws, azure, gcp, cloudflare, railway, fly, hetzner, slack or mcp"),
   Flag.optional,
 )
 
@@ -794,6 +795,27 @@ const setupGcloudCommand = Command.make(
   ]),
 )
 
+const setupAzureCommand = Command.make("azure", {}, () =>
+  reported(
+    exited(
+      withEnvFileLoaded(
+        ["setup", "azure"],
+        Effect.gen(function* () {
+          const outcome = yield* setupAzureLogin
+          if (outcome.refused !== undefined) return yield* new UsageError({ message: outcome.refused })
+          yield* printLines(["az is logged in with the placeholder. Run az through scro run, such as scro run -- az group list."])
+          return 0
+        }),
+      ),
+    ),
+  ),
+).pipe(
+  Command.withDescription(
+    "For a credential with the preset azure: log az in as the service principal with the placeholder as its client secret. The proxy process answers the token request and attaches the access token. Azure's SDKs need no setup.",
+  ),
+  Command.withExamples([{ command: "scro setup azure", description: "Log az in with this machine's placeholder" }]),
+)
+
 const setupEnvCommand = Command.make(
   "env",
   {
@@ -1214,7 +1236,7 @@ const setupHcloudCommand = makeShimSetupCommand({
 
 const setupCommand = Command.make("setup").pipe(
   Command.withDescription(
-    "Set up this machine: env rewrites its env file, aws the AWS config and optional managed aws shim, cloudflare, e2b, gh and hcloud their managed CLI shims and gcloud gcloud's config, ADC file and optional managed gcloud shim for a credential in the vault, skill the agent skill for its harnesses, gateway the loopback gateway for apps, forwarder the local token forwarder. Alone it changes nothing.",
+    "Set up this machine: env rewrites its env file, aws the AWS config and optional managed aws shim, cloudflare, e2b, gh and hcloud their managed CLI shims and gcloud gcloud's config, ADC file and optional managed gcloud shim for a credential in the vault, azure logs az in with the placeholder, skill the agent skill for its harnesses, gateway the loopback gateway for apps, forwarder the local token forwarder. Alone it changes nothing.",
   ),
   Command.withSubcommands([
     setupEnvCommand,
@@ -1223,6 +1245,7 @@ const setupCommand = Command.make("setup").pipe(
     setupE2bCommand,
     setupGhCommand,
     setupGcloudCommand,
+  setupAzureCommand,
     setupHcloudCommand,
     setupSkillCommand,
     setupGatewayCommand,
@@ -1289,12 +1312,21 @@ const googleOffer = (input: {
   readonly file: Option.Option<string>
   readonly location: ReadonlyArray<string>
   readonly region: ReadonlyArray<string>
+  readonly vault: ReadonlyArray<string>
   readonly stdin: boolean
 }) =>
   Effect.gen(function* () {
     const usage = (message: string) => new UsageError({ message })
+    if (input.preset !== "azure" && input.vault.length > 0) return yield* usage("--vault goes with scro key add azure")
+    if (input.preset === "azure") {
+      if (Option.isNone(input.file)) {
+        return yield* usage("scro key add azure needs FILE: a service principal's JSON, such as what az ad sp create-for-rbac prints; - reads it from stdin")
+      }
+      if (input.location.length > 0 || input.region.length > 0 || input.stdin) return yield* usage("scro key add azure takes --vault, not --location or --region, and FILE -, not --stdin")
+      return input.file.value
+    }
     if (input.preset !== "gcp") {
-      if (Option.isSome(input.file) || input.location.length > 0) return yield* usage("FILE and --location go with scro key add gcp")
+      if (Option.isSome(input.file) || input.location.length > 0) return yield* usage("FILE goes with scro key add gcp or azure, and --location with gcp")
       return undefined
     }
     if (Option.isNone(input.file)) {
@@ -1341,10 +1373,12 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
       ),
       file: Argument.String("file").pipe(
         Argument.withDescription(
-          "For gcp: the Google root, the JSON file gcloud auth application-default login writes or a service account key file; - reads it from stdin",
+          "For gcp: the Google root, the JSON file gcloud auth application-default login writes or a service account key file. For azure: a service principal's JSON, such as what az ad sp create-for-rbac prints, or one with private_key and certificate. - reads it from stdin",
         ),
         Argument.optional,
-        askedWith("gcp", "required"),
+        Param.annotate(Question, {
+          need: (answers) => (["gcp", "azure"].some((preset) => answers["preset"]?.includes(preset) === true) ? "required" : "skip"),
+        }),
       ),
       for: Flag.String("for").pipe(
         Flag.withDescription("A machine name that may use the key once stored, such as buildbox. Repeat for several; the phone can change them."),
@@ -1375,6 +1409,11 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
         Flag.withDescription("For gcp: a Vertex AI location the agents call besides the global host, such as us-central1. Repeat for several."),
         Flag.atLeast(0),
         askedWith("gcp", "optional"),
+      ),
+      vault: Flag.String("vault").pipe(
+        Flag.withDescription("For azure: the name of a Key Vault the agents use, such as my-vault. Repeat for several."),
+        Flag.atLeast(0),
+        askedWith("azure", "optional"),
       ),
       host: Flag.String("host").pipe(Flag.withDescription("For custom: a host the key reaches, such as team.example.com. Repeat for several."), Flag.atLeast(0), askedWith("custom", "required")),
       allow: Flag.String("allow").pipe(
@@ -1454,6 +1493,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
               ...(gate === undefined ? [] : ["--gate", gate]),
               ...input.region.flatMap((region) => ["--region", region]),
               ...input.location.flatMap((location) => ["--location", location]),
+              ...input.vault.flatMap((vault) => ["--vault", vault]),
               ...input.allow.flatMap((rule) => ["--allow", rule]),
               ...input.dropDeny.flatMap((rule) => ["--drop-deny", rule]),
               ...input.host.flatMap((host) => ["--host", host]),
@@ -1477,7 +1517,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
               env: custom === undefined ? [...new Set(input.env)].sort() : [],
               folder: input.folder,
               stdin: input.stdin,
-              regions: file === undefined ? input.region : input.location,
+              regions: file === undefined ? input.region : input.preset === "azure" ? input.vault : input.location,
               allow,
               dropDeny,
               newAgent: input.newAgent,

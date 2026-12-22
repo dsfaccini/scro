@@ -309,7 +309,6 @@ merge are in `gate/DECISIONS.md` (canupls, `D<n>`) and `proxy/DECISIONS.md`
 - C306 [telemetry] `read_taps` joins the counter list: the proxy process's count of `vault.read` taps, which write no vault audit record, to show whether C302's 30-day read cookie keeps read taps rare.
 - C307 [business] Decision archived.
 - C308 [business] Decision archived.
-- C309 [credential] The Azure CLI waits for `gcloud`'s path: an Entra access token lives 60 to 90 minutes, so `az` needs the proxy process to trade a service principal's secret for tokens, a placeholder `az` accepts and an Azure gate. Until then only Azure services with long-lived keys go through scro.
 - C310 [cloudflare] Cloudflare has a gate, `cloudflare`, over narrow tokens alone: the token stays the outer bound, scro still advises a narrow one, and the gate decides each request inside it (`docs/design/cloudflare.md` §5 to §15) — a token cannot tell a DNS create from a delete or ask the person.
 - C311 [credential] The preset `cloudflare`'s secret page, `https://dash.cloudflare.com/?to=/:account/api-tokens` named `scro` with `permissionGroupKeys=[]`, makes an account token — no person's account stands behind it. Its hint asks for Client IP Address Filtering on the scro VM's egress address.
 - C312 [cli] `scro cloudflare token-url` prints Cloudflare's token page from `--permission KEY:TYPE` or `--permission ID`; it refuses a bad type, over 32 entries and an id on a user token, and only warns on an undocumented short key — Cloudflare adds groups faster than it documents them.

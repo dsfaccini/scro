@@ -3438,6 +3438,54 @@ expect("GCP preset: no secret member reaches the page's text or a draft", !(awai
   && !(await page.evaluate(() => JSON.stringify(Object.entries(localStorage)))).includes("browser-check"), null);
 await page.keyboard.press("Escape");
 
+// ---- the preset azure: the service principal's JSON field, Key Vault names ----
+const AZURE_CLIENT = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+await page.click('#nav a[href="#credentials"]');
+await page.click("#credential-add");
+await page.fill("#credential-search", "azure");
+await page.waitForSelector("#credential-choices [data-choice=azure]");
+checks.azureChoice = (await text("#credential-choices [data-choice=azure]"))[0];
+await page.click("#credential-choices [data-choice=azure]");
+await page.waitForSelector("#credential-form:not([hidden]) #azure-root-fields:not([hidden])");
+checks.azureForm = await page.evaluate(() => ({
+  focused: document.activeElement && document.activeElement.id,
+  hidden: ["template-fields", "cred-secret-field", "key-pair-fields", "google-root-fields", "location-fields"].every((id) => document.getElementById(id).hidden),
+  vaults: !document.getElementById("vault-fields").hidden,
+  gate: document.getElementById("cred-gate").textContent,
+  allow: document.getElementById("cred-allow").value,
+  advice: document.getElementById("cred-azure-root-page").textContent,
+}));
+expect("Azure preset: the chooser lists its services", /Resource Manager and Key Vault\./.test(checks.azureChoice), checks.azureChoice);
+expect("Azure preset: the service principal's field first, a vaults field, gate azure, Resource Manager already in the rules, and the narrow role advice",
+  checks.azureForm.focused === "cred-azure-root" && checks.azureForm.hidden && checks.azureForm.vaults && checks.azureForm.gate === "azure"
+  && /management\.azure\.com\/\*\*/.test(checks.azureForm.allow) && !/\{v\}/.test(checks.azureForm.allow) && /Contributor on one resource group/.test(checks.azureForm.advice), checks.azureForm);
+await page.fill("#cred-azure-root", JSON.stringify({ tenant: "contoso.com", appId: AZURE_CLIENT, password: "browser-check-azure-secret" }));
+await page.click("#credential-form button[type=submit]");
+await page.waitForTimeout(500);
+checks.azureRefused = { error: (await text("#cred-azure-root-error"))[0], tap: await page.locator("#tap[open]").count() };
+expect("Azure preset: a tenant that is no GUID is refused next to the field before any tap", checks.azureRefused.error === "Tenant_id is not a GUID." && checks.azureRefused.tap === 0, checks.azureRefused);
+await page.fill("#cred-azure-root", JSON.stringify({ tenant: "11111111-2222-3333-4444-555555555555", appId: AZURE_CLIENT, password: "browser-check-azure-secret" }, null, 2));
+await page.fill("#cred-vaults", "My_Vault");
+checks.azureVault = (await text("#cred-vaults-error"))[0];
+expect("Azure preset: a name no Key Vault has is refused next to its field", /^My_Vault: not a Key Vault name/.test(checks.azureVault), checks.azureVault);
+await page.fill("#cred-vaults", "my-vault");
+checks.azureFilled = { kind: (await text("#cred-azure-root-kind"))[0], error: (await text("#cred-azure-root-error"))[0], allow: await page.inputValue("#cred-allow") };
+expect("Azure preset: the field shows the client id, and the name fills its vault's host", checks.azureFilled.kind === `client secret, client id ${AZURE_CLIENT}`
+  && checks.azureFilled.error === "" && /my-vault\.vault\.azure\.net/.test(checks.azureFilled.allow), checks.azureFilled);
+await capture("credential-azure");
+const azureId = await page.inputValue("#cred-id");
+await page.click("#credential-form button[type=submit]");
+await page.waitForSelector("#tap[open] .tap-body");
+await page.click("#tap-approve");
+await page.waitForSelector("#notice:not([hidden]) button", { timeout: 15000 });
+const azureStored = await storedCredential(azureId);
+expect("Azure preset: stored with gate azure, azure_oauth on every host and its client id", assigned("azure").test(azureId) && azureStored && azureStored.gate === "azure"
+  && azureStored.inject.every((i) => i.scheme === "azure_oauth") && azureStored.inject.some((i) => i.host === "my-vault.vault.azure.net")
+  && azureStored.azure && azureStored.azure.client_id === AZURE_CLIENT && (await page.inputValue("#cred-azure-root")) === "", [azureStored, await text("#error")]);
+expect("Azure preset: no secret member reaches the page's text or a draft", !(await pageText()).includes("browser-check-azure-secret")
+  && !(await page.evaluate(() => JSON.stringify(Object.entries(localStorage)))).includes("browser-check-azure"), null);
+await page.keyboard.press("Escape");
+
 // ---- a .env import leads to a capability token for what it stored ----
 await page.click('#nav a[href="#credentials"]');
 await page.click("#credential-add");

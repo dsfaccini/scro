@@ -87,7 +87,7 @@ each refusal names its reason (§7). All but item 10's dial nothing.
 2. **Exact target.** The target reproduces exactly, as on any request.
 3. **A host that carries sockets.** The proxy process carries no socket on
    the agent host, a host of the sigv4 host table or the Google host table,
-   Google's token host, `api.cloudflare.com`, `backboard.railway.com`, a host
+   Google's token host, a host of the Azure host table, Entra's token host, `api.cloudflare.com`, `backboard.railway.com`, a host
    of the gate `fly`, `api.hetzner.cloud`, a host of the gate `slack`, any host a preset with a gate
    names (`presets.GatedHosts`, GitHub's among them), a git smart HTTP path
    or a pass route. The credentials of those hosts carry a gate, and the
@@ -105,7 +105,7 @@ each refusal names its reason (§7). All but item 10's dial nothing.
    matching ask rule, refuses the upgrade.
 6. **Injection.** The credential's injection on the host must put the secret
    in a header: `bearer`, `token`, `basic` or `header`. `sigv4` signs one
-   request and `google_oauth` and `flyv1` attach what only a gated host takes,
+   request and `google_oauth`, `azure_oauth` and `flyv1` attach what only a gated host takes,
    so each gets the existing no-injection refusal.
 7. **Key position.** The placeholder of a credential the token may use,
    standing as a word in the query string, as sent or percent-decoded, or in
@@ -499,11 +499,11 @@ mints a key, a secret or a webhook.
 
 ## 10. What stays out
 
-- Every credential with a gate: github, aws, gcp, cloudflare, railway, fly,
+- Every credential with a gate: github, aws, gcp, azure, cloudflare, railway, fly,
   hetzner, slack. The hosts of §4 step 3 refuse an upgrade before the match; on a
   GitHub Enterprise host, step 5 refuses the gated credential. `railway
   logs` without `--lines` still fails.
-- A credential whose injection is `sigv4`, `google_oauth` or `flyv1`.
+- A credential whose injection is `sigv4`, `google_oauth`, `azure_oauth` or `flyv1`.
 - The agent host, git smart HTTP paths and pass routes.
 - Injecting a key into a query string, a subprotocol or a frame. ElevenLabs'
   `xi_api_key` in the first `stream-input` message stays a placeholder

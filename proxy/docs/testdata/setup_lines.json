@@ -573,6 +573,57 @@
       }
     },
     {
+      "name": "azure",
+      "title": "Azure",
+      "allow": [
+        {
+          "host": "management.azure.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/**"
+        },
+        {
+          "host": "{v}.vault.azure.net",
+          "methods": [
+            "*"
+          ],
+          "path": "/**"
+        },
+        {
+          "host": "login.microsoftonline.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/*/oauth2/v2.0/token"
+        }
+      ],
+      "deny": [],
+      "inject": [
+        {
+          "host": "management.azure.com",
+          "scheme": "azure_oauth"
+        },
+        {
+          "host": "{v}.vault.azure.net",
+          "scheme": "azure_oauth"
+        },
+        {
+          "host": "login.microsoftonline.com",
+          "scheme": "azure_oauth"
+        }
+      ],
+      "placeholder": "scro",
+      "setup": [
+        "export AZURE_TENANT_ID={tenant}",
+        "export AZURE_CLIENT_ID={client}",
+        "export AZURE_STORAGE_AUTH_MODE=login"
+      ],
+      "host_params": {
+        "v": "^[a-z][a-z0-9-]{1,22}[a-z0-9]$"
+      }
+    },
+    {
       "name": "openai",
       "title": "OpenAI",
       "allow": [
@@ -6271,6 +6322,240 @@
         "export RAILWAY_NO_TELEMETRY=1",
         "export RAILWAY_HTTP_TIMEOUT=300",
         "export RAILWAY_TOKEN=scro-railway-project-k3n9x2ab"
+      ]
+    },
+    {
+      "name": "Azure",
+      "ca_hash": "a1b2c3d4",
+      "no_proxy": [
+        "localhost",
+        "::1",
+        "0.0.0.0/8",
+        "10.0.0.0/8",
+        "100.64.0.0/10",
+        "127.0.0.0/8",
+        "161.26.0.0/16",
+        "166.8.0.0/14",
+        "168.63.129.16/32",
+        "169.254.0.0/16",
+        "172.16.0.0/12",
+        "192.0.0.0/24",
+        "192.0.2.0/24",
+        "192.88.99.0/24",
+        "192.168.0.0/16",
+        "198.18.0.0/15",
+        "198.51.100.0/24",
+        "203.0.113.0/24",
+        "224.0.0.0/4",
+        "240.0.0.0/4"
+      ],
+      "credentials": [
+        {
+          "id": "azure-k3n9x2ab",
+          "ciphertext": null,
+          "allow": [
+            {
+              "host": "management.azure.com",
+              "methods": [
+                "*"
+              ],
+              "path": "/**"
+            },
+            {
+              "host": "my-vault.vault.azure.net",
+              "methods": [
+                "*"
+              ],
+              "path": "/**"
+            },
+            {
+              "host": "login.microsoftonline.com",
+              "methods": [
+                "POST"
+              ],
+              "path": "/*/oauth2/v2.0/token"
+            }
+          ],
+          "deny": [],
+          "inject": [
+            {
+              "host": "management.azure.com",
+              "scheme": "azure_oauth"
+            },
+            {
+              "host": "my-vault.vault.azure.net",
+              "scheme": "azure_oauth"
+            },
+            {
+              "host": "login.microsoftonline.com",
+              "scheme": "azure_oauth"
+            }
+          ],
+          "gate": "azure",
+          "env": [
+            "AZURE_CLIENT_SECRET"
+          ],
+          "placeholder": "scro-azure-k3n9x2ab",
+          "azure": {
+            "tenant_id": "11111111-2222-3333-4444-555555555555",
+            "client_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+          },
+          "updated_at": "0001-01-01T00:00:00Z",
+          "mac": null
+        }
+      ],
+      "lines": [
+        "roots=/etc/ssl/certs/ca-certificates.crt; [ -f \"$roots\" ] || roots=/etc/ssl/cert.pem",
+        "(scro_bundle=\"$HOME/.config/scro/ca-bundle.pem\"; scro_ca=\"$HOME/.config/scro/ca.pem\"; scro_t=$(mktemp \"$scro_bundle.XXXXXX\") \u0026\u0026 { { { [ ! -r \"$roots\" ] || cat \"$roots\"; } \u0026\u0026 [ -s \"$scro_ca\" ] \u0026\u0026 cat \"$scro_ca\"; } \u003e| \"$scro_t\" \u0026\u0026 chmod 644 \"$scro_t\" \u0026\u0026 [ ! -d \"$scro_bundle\" ] \u0026\u0026 mv -f \"$scro_t\" \"$scro_bundle\" || rm -f \"$scro_t\"; }) || :",
+        "export SSL_CERT_FILE=\"$HOME/.config/scro/ca-bundle.pem\"",
+        "export SSL_CERT_DIR=\"$HOME/.config/scro/certs\"",
+        "export REQUESTS_CA_BUNDLE=\"$SSL_CERT_FILE\"",
+        "export NODE_EXTRA_CA_CERTS=\"$HOME/.config/scro/ca.pem\"",
+        "export NODE_USE_ENV_PROXY=\"${NODE_USE_ENV_PROXY:-1}\"",
+        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4",
+        "export no_proxy=\"$NO_PROXY\"",
+        "export AZURE_TENANT_ID=11111111-2222-3333-4444-555555555555",
+        "export AZURE_CLIENT_ID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        "export AZURE_STORAGE_AUTH_MODE=login",
+        "export AZURE_CLIENT_SECRET=scro-azure-k3n9x2ab"
+      ]
+    },
+    {
+      "name": "two Azure service principals of one tenant",
+      "ca_hash": "a1b2c3d4",
+      "no_proxy": [
+        "localhost",
+        "::1",
+        "0.0.0.0/8",
+        "10.0.0.0/8",
+        "100.64.0.0/10",
+        "127.0.0.0/8",
+        "161.26.0.0/16",
+        "166.8.0.0/14",
+        "168.63.129.16/32",
+        "169.254.0.0/16",
+        "172.16.0.0/12",
+        "192.0.0.0/24",
+        "192.0.2.0/24",
+        "192.88.99.0/24",
+        "192.168.0.0/16",
+        "198.18.0.0/15",
+        "198.51.100.0/24",
+        "203.0.113.0/24",
+        "224.0.0.0/4",
+        "240.0.0.0/4"
+      ],
+      "credentials": [
+        {
+          "id": "azure-k3n9x2ab",
+          "ciphertext": null,
+          "allow": [
+            {
+              "host": "management.azure.com",
+              "methods": [
+                "*"
+              ],
+              "path": "/**"
+            },
+            {
+              "host": "my-vault.vault.azure.net",
+              "methods": [
+                "*"
+              ],
+              "path": "/**"
+            },
+            {
+              "host": "login.microsoftonline.com",
+              "methods": [
+                "POST"
+              ],
+              "path": "/*/oauth2/v2.0/token"
+            }
+          ],
+          "deny": [],
+          "inject": [
+            {
+              "host": "management.azure.com",
+              "scheme": "azure_oauth"
+            },
+            {
+              "host": "my-vault.vault.azure.net",
+              "scheme": "azure_oauth"
+            },
+            {
+              "host": "login.microsoftonline.com",
+              "scheme": "azure_oauth"
+            }
+          ],
+          "gate": "azure",
+          "env": [
+            "AZURE_CLIENT_SECRET"
+          ],
+          "placeholder": "scro-azure-k3n9x2ab",
+          "azure": {
+            "tenant_id": "11111111-2222-3333-4444-555555555555",
+            "client_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+          },
+          "updated_at": "0001-01-01T00:00:00Z",
+          "mac": null
+        },
+        {
+          "id": "azure-x8k2m4pq",
+          "ciphertext": null,
+          "allow": [
+            {
+              "host": "management.azure.com",
+              "methods": [
+                "*"
+              ],
+              "path": "/**"
+            },
+            {
+              "host": "login.microsoftonline.com",
+              "methods": [
+                "POST"
+              ],
+              "path": "/*/oauth2/v2.0/token"
+            }
+          ],
+          "deny": [],
+          "inject": [
+            {
+              "host": "management.azure.com",
+              "scheme": "azure_oauth"
+            },
+            {
+              "host": "login.microsoftonline.com",
+              "scheme": "azure_oauth"
+            }
+          ],
+          "gate": "azure",
+          "env": [
+            "AZURE_CLIENT_SECRET"
+          ],
+          "placeholder": "scro-azure-x8k2m4pq",
+          "azure": {
+            "tenant_id": "11111111-2222-3333-4444-555555555555",
+            "client_id": "ffffffff-bbbb-cccc-dddd-eeeeeeeeeeee"
+          },
+          "updated_at": "0001-01-01T00:00:00Z",
+          "mac": null
+        }
+      ],
+      "lines": [
+        "roots=/etc/ssl/certs/ca-certificates.crt; [ -f \"$roots\" ] || roots=/etc/ssl/cert.pem",
+        "(scro_bundle=\"$HOME/.config/scro/ca-bundle.pem\"; scro_ca=\"$HOME/.config/scro/ca.pem\"; scro_t=$(mktemp \"$scro_bundle.XXXXXX\") \u0026\u0026 { { { [ ! -r \"$roots\" ] || cat \"$roots\"; } \u0026\u0026 [ -s \"$scro_ca\" ] \u0026\u0026 cat \"$scro_ca\"; } \u003e| \"$scro_t\" \u0026\u0026 chmod 644 \"$scro_t\" \u0026\u0026 [ ! -d \"$scro_bundle\" ] \u0026\u0026 mv -f \"$scro_t\" \"$scro_bundle\" || rm -f \"$scro_t\"; }) || :",
+        "export SSL_CERT_FILE=\"$HOME/.config/scro/ca-bundle.pem\"",
+        "export SSL_CERT_DIR=\"$HOME/.config/scro/certs\"",
+        "export REQUESTS_CA_BUNDLE=\"$SSL_CERT_FILE\"",
+        "export NODE_EXTRA_CA_CERTS=\"$HOME/.config/scro/ca.pem\"",
+        "export NODE_USE_ENV_PROXY=\"${NODE_USE_ENV_PROXY:-1}\"",
+        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4",
+        "export no_proxy=\"$NO_PROXY\"",
+        "export AZURE_TENANT_ID=11111111-2222-3333-4444-555555555555",
+        "export AZURE_STORAGE_AUTH_MODE=login",
+        "# Azure: these credentials name several service principals (aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee, ffffffff-bbbb-cccc-dddd-eeeeeeeeeeee), so no AZURE_CLIENT_ID line: set it beside the placeholder you use",
+        "export AZURE_CLIENT_SECRET=scro-azure-k3n9x2ab"
       ]
     },
     {
