@@ -381,9 +381,10 @@ describe("Polar lookups", () => {
       assert.strictEqual(revoke.facts["Price"], "900 JPY every month")
       assert.strictEqual(revoke.facts["Product"], "Pro")
       const accept = yield* gather("POST", "/v1/disputes/dp_1/accept", {
-        "/v1/disputes/dp_1": { amount: 500, currency: "usd", reason: "fraudulent", evidence_due_by: null, customer: ada },
+        "/v1/disputes/dp_1": { amount: 500, tax_amount: 100, currency: "huf", reason: "fraudulent", evidence_due_by: null, customer: ada },
       })
-      assert.strictEqual(routeIntentSummary(accept.intent), "accept Polar dispute of 5.00 USD from Ada")
+      assert.strictEqual(routeIntentSummary(accept.intent), "accept Polar dispute of 6.00 HUF from Ada")
+      assert.strictEqual(accept.facts["Tax included"], "1.00 HUF")
     }),
   )
 
@@ -394,7 +395,7 @@ describe("Polar lookups", () => {
         "/v1/customers/external/u-9/state": { active_subscriptions: [{ amount: 1000, currency: "usd", recurring_interval: "year" }] },
       })
       assert.deepStrictEqual(read, ["/v1/customers/external/u-9", "/v1/customers/external/u-9/state"])
-      assert.strictEqual(facts["Active subscriptions"], "10.00 USD every year")
+      assert.strictEqual(facts["Active subscriptions"], "10.00 USD")
     }),
   )
 

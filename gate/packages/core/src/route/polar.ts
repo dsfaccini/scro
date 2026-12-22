@@ -41,6 +41,7 @@ const Subscription = Schema.Struct({
 
 const Dispute = Schema.Struct({
   amount: Schema.Number,
+  tax_amount: count,
   currency: Schema.String,
   reason: text,
   evidence_due_by: text,
@@ -55,11 +56,14 @@ const Discount = Schema.Struct({ name: Schema.String, code: text, amount: count,
 const Meter = Schema.Struct({ name: Schema.String })
 const CheckoutLink = Schema.Struct({ label: text, products: Schema.optionalKey(Schema.Array(Product)) })
 
-/** An amount in the currency's smallest unit, as `12.50 USD`. */
+/** Polar's zero-decimal currencies; it counts every other one in hundredths. */
+const zeroDecimal: ReadonlySet<string> = new Set("BIF CLP DJF GNF JPY KMF KRW MGA PYG RWF VND VUV XAF XOF XPF".split(" "))
+
+/** An amount in Polar's smallest unit, as `12.50 USD`. */
 export const polarAmount = (amount: number, currency: string): string => {
   const code = currency.toUpperCase()
   if (!/^[A-Z]{3}$/.test(code)) return `${amount} ${code} (smallest unit)`
-  const digits = new Intl.NumberFormat("en-US", { style: "currency", currency: code }).resolvedOptions().maximumFractionDigits ?? 2
+  const digits = zeroDecimal.has(code) ? 0 : 2
   return `${(amount / 10 ** digits).toFixed(digits)} ${code}`
 }
 
@@ -135,11 +139,13 @@ const subscription = item("subscription", Subscription, (s) => ({
 }))
 
 const dispute = item("dispute", Dispute, (d) => {
-  const amount = polarAmount(d.amount, d.currency)
+  const tax = d.tax_amount ?? 0
+  const amount = polarAmount(d.amount + tax, d.currency)
   return {
     name: `of ${amount} from ${customerName(d.customer)}`,
     fields: [
       ["amount", "Amount", amount],
+      ["tax", "Tax included", tax === 0 ? undefined : polarAmount(tax, d.currency)],
       ["reason", "Reason", d.reason],
       ["evidence_due", "Evidence due", d.evidence_due_by],
       ...customerFields(d.customer),
@@ -155,7 +161,9 @@ const activeSubscriptions = item("customer's subscriptions", CustomerState, (s) 
     [
       "subscriptions",
       "Active subscriptions",
-      s.active_subscriptions.length === 0 ? "none" : s.active_subscriptions.map((a) => recurring(a) ?? "unknown price").join(", "),
+      s.active_subscriptions.length === 0 ? "none" : s.active_subscriptions
+          .map((a) => (typeof a.amount === "number" && a.currency ? polarAmount(a.amount, a.currency) : "unknown price"))
+          .join(", "),
     ],
   ],
 }))

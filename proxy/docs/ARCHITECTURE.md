@@ -2352,7 +2352,8 @@ together with the gate PM.
 - A fetch `GET` path must match the gate's `SCRO_PROXY_GATE_{ID}_FETCH_PATHS`
   (segment globs, comma-separated) as well as the allowlist. When the variable
   is unset, `hetzner` defaults to `/v1/servers/*` and `route` defaults to
-  `/api/v2/device/*,/v1/servers/*`; for any other gate an empty list denies
+  `/api/v2/device/*,/v1/servers/*` and the Polar item paths in
+  `route.DefaultFetchPaths`; for any other gate an empty list denies
   every fetch `GET`. `GET /graphql` is refused, and so is a fetch `GET` URL
   with any query string, a bare `?` included (D116): the globs match the path
   alone. The S3 subresource `GET` below is the one exception.

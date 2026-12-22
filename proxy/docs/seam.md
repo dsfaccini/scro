@@ -405,7 +405,8 @@ Authorization: Bearer {seam secret}
   process there is no seam secret, and every fetch gets `401`.
 - The named credential must carry a gate, or else carry no service gate and
   at least one `ask` rule (which uses the generic gate `route`, whose default
-  fetch paths are `/api/v2/device/*` and `/v1/servers/*`, `GET` only). The
+  fetch paths are `/api/v2/device/*` and `/v1/servers/*` and the Polar item paths in `route.DefaultFetchPaths`,
+  `GET` only). The
   `hetzner` gate's default fetch path is `/v1/servers/*` (`GET` only). The
   fetch uses that gate's fetch shape and fetch budget:
   `SCRO_PROXY_GATE_{ID}_FETCH_QUERIES`, `_FETCH_PATHS` and

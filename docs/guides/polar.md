@@ -55,10 +55,12 @@ your customers owe. Reads return names, emails, billing addresses and full
 license keys; leave out `customers:read` or `license_keys:read` if the agent
 does not need them.
 
-An approval that names an order, subscription, dispute, customer, product,
-benefit, discount, meter or checkout link shows it, read from Polar with the
-same token. When scro cannot read it, the request is denied. scro does not show
-a request's body, so the approval warns that approving sends it unseen.
+Some approvals show the item, read from Polar with the same token: finalizing
+an order, revoking a subscription, accepting a dispute, changing or deleting a
+customer, product, benefit, discount, meter or checkout link, and setting a
+product's benefits. When scro cannot read it, the request is denied. Other
+approvals show only the method and path. scro does not show a request's body,
+so the approval warns that approving sends it unseen.
 
 Refunds and subscription changes are denied because their bodies alone say how
 much money moves. Refund from the order's page in the dashboard, or test in the
@@ -68,9 +70,9 @@ sandbox.
 
 The sandbox leaves webhook endpoints, their signing secrets and customer
 sessions open. On production, a call to the Customer Portal API with a
-customer session token (`polar_cst_…`) fails on a machine that holds the
-`polar` preset: scro forwards a client's own login only to hosts with no ask
-rules. Use the sandbox, where it goes through.
+customer session token (`polar_cst_…`) fails on every machine that uses this
+scro once a `polar` key is stored: scro forwards a client's own login only to
+hosts with no ask rules. Use the sandbox, where it goes through.
 
 <details>
 <summary>What was checked</summary>
