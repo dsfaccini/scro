@@ -124,3 +124,7 @@ jobs:
           node-version-file: gate/.node-version
       - name: Vault page in headless Chromium (phone and desktop, light and dark, axe)
         run: make browser
+      - name: HTTP/3 0-RTT and spoofed XFF probe (unit + live Caddy 2.11 + scro-ingress-fence)
+        run: |
+          (cd e2e/http3-probe && go test -race -v ./...)
+          e2e/http3-probe/run-caddy-test.sh
