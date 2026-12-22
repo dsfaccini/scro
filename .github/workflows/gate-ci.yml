@@ -32,6 +32,9 @@ on:
       - proxy/docs/testdata/aws_floor.json
       - proxy/docs/testdata/aws_denies.json
       - proxy/docs/testdata/gcp_denies.json
+      - proxy/docs/testdata/googleworkspace_denies.json
+      - proxy/docs/testdata/googleworkspace_headers.json
+      - proxy/docs/testdata/googleworkspace_mail.json
       - proxy/docs/testdata/cloudflare_headers.json
       - proxy/docs/testdata/cloudflare_denies.json
       - proxy/docs/testdata/preset_names.json

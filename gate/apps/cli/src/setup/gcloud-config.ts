@@ -51,7 +51,7 @@ const errorCode = (error: unknown) => (error instanceof Error && "code" in error
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true })
 
 /** A file's text and mode, `undefined` for a missing file, or why scro setup gcloud does not edit it. */
-const readText = (path: string) =>
+export const readText = (path: string) =>
   Effect.promise(async (): Promise<{ readonly text: string; readonly mode: number } | undefined | string> => {
     const stat = await lstat(path).catch((error: unknown) => (errorCode(error) === "ENOENT" ? undefined : "could not be read"))
     if (stat === undefined || typeof stat === "string") return stat
@@ -78,7 +78,7 @@ export const placeholderAdc = (placeholder: string, quotaProject: string | undef
     2,
   )}\n`
 
-type AdcNow =
+export type AdcNow =
   | { readonly _tag: "None" }
   | { readonly _tag: "Placeholder"; readonly quotaProject: string | undefined }
   | { readonly _tag: "Refused"; readonly reason: string }
@@ -87,7 +87,7 @@ type AdcNow =
  * What the ADC file there now is: none, a placeholder ADC file with its quota
  * project, or why scro setup gcloud does not replace it.
  */
-const adcNow = (text: string | undefined): AdcNow => {
+export const adcNow = (text: string | undefined): AdcNow => {
   if (text === undefined) return { _tag: "None" }
   const m = jsonObject(text)
   if (Option.isNone(m)) return { _tag: "Refused", reason: "is not a JSON object" }

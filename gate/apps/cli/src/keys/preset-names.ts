@@ -19,6 +19,7 @@ export const presetNames = [
   "gcp",
   "gemini",
   "github",
+  "google-workspace",
   "groq",
   "hetzner-cloud",
   "huggingface",

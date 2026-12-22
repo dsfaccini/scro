@@ -28,6 +28,7 @@ import { gitCredentialLines, proxyUrlOf, readEnvFile, storedAgentIdShape } from 
 import { googleSecrets, googleType, jsonObject } from "./keys/google-root"
 import { envFileOf, sessionLabelShape } from "./run"
 import { adcPath, gcloudConfigDir } from "./setup/gcloud-config"
+import { workspaceTokenNames } from "./setup/google-workspace"
 import { cfLogoutWithheldFix, wranglerLogoutWithheldFix } from "./shims/cloudflare"
 import { gcloudRevokeWithheldFix } from "./shims/gcloud"
 import { tableHasRows } from "./sqlite-rows"
@@ -68,6 +69,7 @@ export const doctorPlaces: ReadonlyArray<string> = [
   "Hugging Face's token file",
   "gcloud's config directory",
   "GOOGLE_APPLICATION_CREDENTIALS",
+  "gws's and gog's logins",
   "cf's and Wrangler's logins",
   "cloudflared's origin certificate",
   "Railway's login",
@@ -100,8 +102,11 @@ const prefixes: ReadonlyArray<readonly [string, string]> = [
   ["polar_pat_", "a Polar token"],
 ]
 
-/** The variables gcloud and Google's SDKs read an access token from: any value but a placeholder is one. */
-const googleTokenNames = new Set(["GOOGLE_OAUTH_ACCESS_TOKEN", "CLOUDSDK_AUTH_ACCESS_TOKEN"])
+/** The variables gcloud, Google's SDKs, gws and gog read an access token from: any value but a placeholder is one. */
+const googleTokenNames = new Set(["GOOGLE_OAUTH_ACCESS_TOKEN", "CLOUDSDK_AUTH_ACCESS_TOKEN", ...workspaceTokenNames])
+
+/** The variables that name a Google credential file, which fromGoogle and fromWorkspaceLogins read. */
+const googleFileNames = new Set(["GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE"])
 
 /** Name segments that mark a secret, such as `GH_TOKEN` or `OPENAI_API_KEY`. */
 const secretSegments = new Set(["TOKEN", "SECRET", "PASSWORD", "PASSWD", "PAT", "APIKEY", "CREDENTIAL", "CREDENTIALS"])
@@ -125,8 +130,7 @@ const secretName = (name: string) => {
  */
 export const realToken = (name: string, value: string): string | undefined => {
   const v = value.trim()
-  // It names a file, which fromGoogle reads.
-  if (name === "GOOGLE_APPLICATION_CREDENTIALS") return undefined
+  if (googleFileNames.has(name)) return undefined
   if (googleTokenNames.has(name) && v !== "" && !isPlaceholder(v) && !v.startsWith("$")) return "a Google access token"
   if (v === "" || isPlaceholder(v) || v.startsWith("scro_") || v.startsWith("scrofw_") || v.startsWith("scrogw_") || v.startsWith("$") || v.includes("://")) return undefined
   if (flyToken.test(v)) return "a Fly.io token"
@@ -596,6 +600,100 @@ const fromGoogle = Effect.gen(function* () {
   if (legacy.length > 0) store.push("legacy_credentials/")
   if (store.length > 0) {
     out.push({ source: displayPath(dir, machine.home), name: store.join(", "), what: "gcloud's login store holds an account", fix: gcloudRevokeWithheldFix })
+  }
+  return out
+})
+
+const storeSignIn = "If the agents need it, first store your Google sign-in with scro key add google-workspace --client FILE."
+
+/** The keys gog's keyring holds a refresh token or a service account key under (gogcli `internal/secrets/token.go`, `internal/config/service_accounts.go`). */
+const gogLoginKey = /^(?:token:|service-account\/)/
+
+/** The key of a file in gog's keyring directory: `_gogcli_key_v1_` and its base64url (`internal/secrets/file_keyring_safe.go`), or percent-encoded in older versions. */
+const gogKeyOf = (file: string): string => {
+  const encoded = /^_gogcli_key_v1_(.+)$/.exec(file)?.[1]
+  return encoded === undefined ? file.replaceAll("%2F", "/") : Buffer.from(encoded, "base64url").toString("utf8")
+}
+
+/**
+ * The logins of gws and gog, which reach Gmail, Drive and Calendar without
+ * the proxy process whenever their token variable is unset.
+ * gws (googleworkspace/cli `auth_commands.rs` `config_dir`) keeps an encrypted
+ * login beside its key, or a plain one, in its config directory. gog (openclaw/gogcli
+ * `internal/config/layout.go`) keeps one file per account in its keyring
+ * directory, or an item in the OS keyring, and service account keys in its
+ * data directory. `gws auth logout` and `gog auth remove` delete locally and
+ * call nothing at Google.
+ */
+const fromWorkspaceLogins = Effect.gen(function* () {
+  const machine = yield* AgentMachine
+  const out: Array<Finding> = []
+  const set = (name: string) => machine.env[name]?.trim() || undefined
+  const show = (path: string) => displayPath(path, machine.home)
+  const filesIn = (dir: string) => Effect.promise(() => readdir(dir).then((names) => names.sort(), (): Array<string> => []))
+  const holdsSecret = (path: string) =>
+    Effect.map(readCheckedBytes(path, machine.home, out), (bytes) => {
+      if (bytes === undefined) return false
+      const m = jsonObject(text(bytes))
+      bytes.fill(0)
+      return Option.isSome(m) && googleSecrets(m.value).some((secret) => !isPlaceholder(secret))
+    })
+  const support = join(machine.home, "Library", "Application Support")
+
+  const named = set("GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE")
+  if (named !== undefined) {
+    const path = resolve(machine.cwd, named)
+    if (yield* holdsSecret(path)) {
+      out.push({
+        source: show(path),
+        name: "GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE",
+        what: "a Google login gws reads",
+        fix: `${storeSignIn} Then run rm ${shellArg(show(path))} and unset GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE.`,
+      })
+    }
+  }
+  const gwsDir = set("GOOGLE_WORKSPACE_CLI_CONFIG_DIR")
+  const gwsDirs = gwsDir === undefined ? [join(machine.home, ".config", "gws"), join(configHome(machine), "gws"), join(support, "gws")] : [resolve(machine.cwd, gwsDir)]
+  for (const dir of new Set(gwsDirs)) {
+    const files = yield* filesIn(dir)
+    const held = files.filter((f) => ["credentials.enc", "sa_token_cache.json", "token_cache.json"].includes(f))
+    if (files.includes("credentials.json") && (yield* holdsSecret(join(dir, "credentials.json")))) held.push("credentials.json")
+    if (held.length > 0) out.push({ source: show(dir), name: held.sort().join(", "), what: "a Google login of gws", fix: `${storeSignIn} Then run gws auth logout.` })
+  }
+
+  const gogHome = set("GOG_HOME")
+  const gogDirs = (kind: "data" | "config", xdg: string, base: string) => {
+    const own = set(`GOG_${kind.toUpperCase()}_DIR`) ?? (gogHome === undefined ? undefined : join(gogHome, kind))
+    return own === undefined ? [join(set(xdg) ?? join(machine.home, base), "gogcli"), join(support, "gogcli")] : [own.replace(/^~(?=\/)/, machine.home)]
+  }
+  for (const dir of new Set([...gogDirs("data", "XDG_DATA_HOME", join(".local", "share")), ...gogDirs("config", "XDG_CONFIG_HOME", ".config")])) {
+    const logins = (yield* filesIn(join(dir, "keyring"))).filter((f) => gogLoginKey.test(gogKeyOf(f)))
+    if (logins.length > 0) {
+      out.push({
+        source: show(join(dir, "keyring")),
+        what: "a Google login of gog",
+        fix: `${storeSignIn} Then run gog auth remove with each account gog auth list names.`,
+      })
+    }
+    for (const file of (yield* filesIn(dir)).filter((f) => /^(?:keep-)?sa-.*\.json$/.test(f))) {
+      const path = join(dir, file)
+      if (yield* holdsSecret(path)) out.push({ source: show(path), what: "a Google service account key of gog", fix: `Run rm ${shellArg(show(path))}.` })
+    }
+  }
+
+  // Attributes only, as fromMcpTokenStores reads them: a match may be gog's settings alone, so it is a note.
+  const security = yield* securityTool
+  const service = set("GOG_KEYRING_SERVICE_NAME") ?? "gogcli"
+  const item = security === undefined ? undefined : yield* runSecurity(security, machine.home, ["find-generic-password", "-s", service])
+  if (item?.code === 0) {
+    const keychain = /^keychain: "(.+)"$/m.exec(item.stdout)?.[1]
+    out.push({
+      source: keychain === undefined ? "a keychain" : show(keychain),
+      name: service,
+      what: "a keychain item that may hold a Google login of gog",
+      fix: `Run gog auth list. ${storeSignIn} Then run gog auth remove with each account it names.`,
+      note: true,
+    })
   }
   return out
 })
@@ -3522,6 +3620,7 @@ export const runDoctor = Effect.gen(function* () {
     ...(yield* fromTerraform),
     ...(yield* fromHuggingFace),
     ...(yield* fromGoogle),
+    ...(yield* fromWorkspaceLogins),
     ...(yield* fromCloudflareLogins),
     ...(yield* fromCloudflaredCert),
     ...(yield* fromRailwayLogin),
@@ -3545,7 +3644,7 @@ export const runDoctor = Effect.gen(function* () {
 export const doctorLines = (findings: ReadonlyArray<Finding>, notes: ReadonlyArray<Finding> = []): ReadonlyArray<string> => {
   const where = (f: Finding) => [f.source, f.line === undefined ? "" : ` line ${f.line}`, f.name === undefined ? "" : `: ${f.name}`].join("")
   const line = (f: Finding) => `  ${where(f)}: ${f.what}. ${f.fix}`
-  const read = `It read ${doctorPlaces.join(", ")}. It reads no secret from a keychain, and cannot read a credential helper's own store, claude.ai connectors or another harness's MCP config.`
+  const read = `It read ${doctorPlaces.join(", ")}. It reads no secret from a keychain, and cannot read a credential helper's own store, a Linux desktop keyring, claude.ai connectors or another harness's MCP config.`
   const noteLines =
     notes.length === 0
       ? []

@@ -50,6 +50,7 @@ import { sourceIds } from "./intake/sources"
 import { addKeyWithEnvFile, askAgents, type CustomOffer, noTokenText, replaceKey, validateOfferGate } from "./keys/add-key"
 import { addKeyPresets } from "./keys/preset-names"
 import { locationPattern } from "./keys/google-root"
+import { googleAccessValues, googleSignInFlags, type GoogleSignInInput } from "./keys/google-sign-in"
 import { releaseKey } from "./keys/release-key"
 import { KeyInput } from "./keys/key-input"
 import { maxRequestWaitMillis, requestCredentials, requestKey } from "./keys/request-key"
@@ -69,6 +70,7 @@ import { setupGhShim } from "./shims/gh"
 import { setupHcloudShim } from "./shims/hcloud"
 import type { ManageShimOutcome, ShimChoice } from "./shims/managed-shim"
 import { setupGcloudConfig } from "./setup/gcloud-config"
+import { setupGoogleWorkspace } from "./setup/google-workspace"
 import { cloudflarePageSteps, cloudflareTokenPage, cloudflareTokenUrl, parsePermissions } from "./setup/cloudflare-token"
 import { githubTokenUrl } from "./setup/github-token"
 import { mintRequest, mintRequestLines } from "./setup/mint-request"
@@ -205,7 +207,7 @@ const whoamiCommand = Command.make("whoami", {}, () =>
 
 /** The gate whose policy a policy command reads or changes; without it, GitHub's. */
 const gateFlag = Flag.String("gate").pipe(
-  Flag.withDescription("The gate: github, the default, aws, gcp, cloudflare, railway, fly, hetzner or mcp"),
+  Flag.withDescription("The gate: github, the default, aws, gcp, googleworkspace, cloudflare, railway, fly, hetzner or mcp"),
   Flag.optional,
 )
 
@@ -794,6 +796,26 @@ const setupGcloudCommand = Command.make(
   ]),
 )
 
+const setupGoogleWorkspaceCommand = Command.make("google-workspace", {}, () =>
+  reported(
+    exited(
+      withEnvFileLoaded(
+        ["setup", "google-workspace"],
+        Effect.gen(function* () {
+          const outcome = yield* setupGoogleWorkspace
+          if (outcome.refused !== undefined) return yield* new UsageError({ message: outcome.refused })
+          yield* printLines(outcome.lines.map(escapeTerminal))
+          return 0
+        }),
+      ),
+    ),
+  ),
+).pipe(
+  Command.withDescription(
+    "For a credential with the preset google-workspace: write ~/.config/scro/google-workspace.json, an authorized_user file that holds only the placeholder, for programs that use Google's SDKs. gws and gog read the placeholder from the env file and need no setup. It never touches gcloud's ADC file.",
+  ),
+)
+
 const setupEnvCommand = Command.make(
   "env",
   {
@@ -1214,7 +1236,7 @@ const setupHcloudCommand = makeShimSetupCommand({
 
 const setupCommand = Command.make("setup").pipe(
   Command.withDescription(
-    "Set up this machine: env rewrites its env file, aws the AWS config and optional managed aws shim, cloudflare, e2b, gh and hcloud their managed CLI shims and gcloud gcloud's config, ADC file and optional managed gcloud shim for a credential in the vault, skill the agent skill for its harnesses, gateway the loopback gateway for apps, forwarder the local token forwarder. Alone it changes nothing.",
+    "Set up this machine: env rewrites its env file, aws the AWS config and optional managed aws shim, cloudflare, e2b, gh and hcloud their managed CLI shims, gcloud gcloud's config, ADC file and optional managed gcloud shim and google-workspace the placeholder file Google's SDKs read for a credential in the vault, skill the agent skill for its harnesses, gateway the loopback gateway for apps, forwarder the local token forwarder. Alone it changes nothing.",
   ),
   Command.withSubcommands([
     setupEnvCommand,
@@ -1223,6 +1245,7 @@ const setupCommand = Command.make("setup").pipe(
     setupE2bCommand,
     setupGhCommand,
     setupGcloudCommand,
+    setupGoogleWorkspaceCommand,
     setupHcloudCommand,
     setupSkillCommand,
     setupGatewayCommand,
@@ -1305,6 +1328,41 @@ const googleOffer = (input: {
     if (bad !== undefined) return yield* usage(`--location takes a Vertex AI location, such as us-central1, or us or eu; got ${JSON.stringify(bad)}`)
     return input.file.value
   })
+
+const accessFlag = (name: "gmail" | "drive" | "calendar", scopes: string) =>
+  Flag.Literals(name, googleAccessValues[name]).pipe(
+    Flag.withDescription(`For google-workspace: the access to ask Google for, ${scopes}. Left out at a terminal, pick it from a list.`),
+    Flag.optional,
+  )
+
+/** The Google sign-in's flags, which `scro key add google-workspace` and `scro key replace` take. */
+const signInFlags = {
+  client: Flag.String("client").pipe(
+    Flag.withDescription("For google-workspace: the JSON file of your own OAuth client, type Desktop app, from https://console.cloud.google.com/auth/clients"),
+    Flag.optional,
+  ),
+  gmail: accessFlag("gmail", "gmail.readonly, gmail.modify, gmail.send or none"),
+  drive: accessFlag("drive", "drive.readonly, drive.file, drive or none"),
+  calendar: accessFlag("calendar", "calendar.readonly, calendar.events or none"),
+}
+
+/** The sign-in the flags describe, or undefined when none was passed. */
+const signInOf = (input: {
+  readonly client: Option.Option<string>
+  readonly gmail: Option.Option<string>
+  readonly drive: Option.Option<string>
+  readonly calendar: Option.Option<string>
+}): Effect.Effect<GoogleSignInInput | undefined, UsageError> => {
+  const access = {
+    gmail: Option.getOrUndefined(input.gmail),
+    drive: Option.getOrUndefined(input.drive),
+    calendar: Option.getOrUndefined(input.calendar),
+  }
+  if (Option.isSome(input.client)) return Effect.succeed({ client: input.client.value, ...access })
+  return Object.values(access).some((value) => value !== undefined)
+    ? Effect.fail(new UsageError({ message: "--gmail, --drive and --calendar go with --client FILE, for the preset google-workspace" }))
+    : Effect.succeed(undefined)
+}
 
 /** The wizard asks for it only with this preset, with `about` in place of its description. */
 const askedWith = (preset: (typeof addKeyPresets)[number], need: "required" | "optional", about?: string) =>
@@ -1409,6 +1467,10 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
         Flag.withDefault(false),
         notAsked,
       ),
+      client: signInFlags.client.pipe(askedWith("google-workspace", "required")),
+      gmail: signInFlags.gmail.pipe(notAsked),
+      drive: signInFlags.drive.pipe(notAsked),
+      calendar: signInFlags.calendar.pipe(notAsked),
       newAgent: Flag.Boolean("new-agent").pipe(
         Flag.withDescription(
           "Create a new machine token via a mint request for an unknown --for machine name instead of prompting; in non-terminal use, prints the mint request and stops",
@@ -1440,6 +1502,16 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
             const dropDeny = yield* rules("--drop-deny", input.dropDeny)
             const custom = yield* customOffer(input)
             const file = yield* googleOffer(input)
+            const signIn = yield* signInOf(input)
+            if (signIn !== undefined && input.preset !== "google-workspace") {
+              return yield* new UsageError({ message: "--client goes with scro key add google-workspace" })
+            }
+            if (input.preset === "google-workspace" && (signIn === undefined || input.stdin)) {
+              return yield* new UsageError({
+                message:
+                  'scro key add google-workspace signs you in to Google and takes --client FILE, not --stdin: the JSON file of your own OAuth client, type Desktop app, from https://console.cloud.google.com/auth/clients. Tick "Use this client for an AI-powered agent" on it.',
+              })
+            }
             const vaultHost = Option.getOrUndefined(input.vaultHost)
             const proxyHost = Option.getOrUndefined(input.proxyHost)
             const rerunArgsFor = (agents: ReadonlyArray<string>): ReadonlyArray<string> => [
@@ -1460,6 +1532,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
               ...input.inject.flatMap((line) => ["--inject", line]),
               ...input.env.flatMap((envName) => ["--env", envName]),
               ...input.deny.flatMap((rule) => ["--deny", rule]),
+              ...(signIn === undefined ? [] : googleSignInFlags(signIn)),
               ...(input.stdin ? ["--stdin"] : []),
             ]
             const args = [
@@ -1486,6 +1559,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
               ...(proxyHost === undefined ? {} : { proxyHost }),
               ...(custom === undefined ? {} : { custom }),
               ...(file === undefined ? {} : { file }),
+              ...(signIn === undefined ? {} : { signIn }),
             }
             return yield* addKeyWithEnvFile(args, rerunArgsFor, offer)
           }),
@@ -1505,6 +1579,10 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
       {
         command: "scro key add gcp ~/.config/gcloud/application_default_credentials.json --label personal --for buildbox --location us-central1",
         description: "A Google root: the file gcloud auth application-default login wrote on this computer",
+      },
+      {
+        command: "scro key add google-workspace --client client_secret.json --label personal --for buildbox",
+        description: "Gmail, Drive and Calendar: sign in to Google with your own OAuth client",
       },
       {
         command: "scro key add custom --label team --host api.example.com --allow 'GET api.example.com/v1/**' --inject bearer --env EXAMPLE_API_KEY --for buildbox",
@@ -1531,11 +1609,13 @@ const keyReplaceCommand = Command.make(
       Flag.withDescription("Read the replacement secret from stdin instead of a hidden prompt (for aws: ACCESS_KEY_ID:SECRET_ACCESS_KEY; for gcp: the JSON file)"),
       Flag.withDefault(false),
     ),
+    ...signInFlags,
   },
-  ({ credential, stdin }) =>
+  ({ credential, stdin, ...signInInput }) =>
     reported(
       exited(
         Effect.gen(function* () {
+          const signIn = yield* signInOf(signInInput)
           let id = Option.getOrUndefined(credential)
           if (id === undefined) {
             const keys = yield* KeyInput
@@ -1569,8 +1649,8 @@ const keyReplaceCommand = Command.make(
             return yield* new UsageError({ message: "credential-id must be 1 to 64 of a-z, 0-9, '.', '_', '-', starting with a letter or digit" })
           }
           return yield* withEnvFileLoaded(
-            ["key", "replace", id, ...(stdin ? ["--stdin"] : [])],
-            replaceKey({ credentialId: id, stdin }),
+            ["key", "replace", id, ...(stdin ? ["--stdin"] : []), ...(signIn === undefined ? [] : googleSignInFlags(signIn))],
+            replaceKey({ credentialId: id, stdin, ...(signIn === undefined ? {} : { signIn }) }),
             noTokenText,
           )
         }),
@@ -1583,6 +1663,7 @@ const keyReplaceCommand = Command.make(
   Command.withExamples([
     { command: "scro key replace github-xtcccupz", description: "Rotate a stored GitHub token in place" },
     { command: "scro key replace gcp-a1b2c3d4 --stdin < ~/.config/gcloud/application_default_credentials.json", description: "Rotate a stored Google root in place" },
+    { command: "scro key replace google-workspace-a1b2c3d4 --client client_secret.json", description: "Sign in to Google again for a stored Google Workspace credential" },
   ]),
 )
 

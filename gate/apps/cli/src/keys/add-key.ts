@@ -10,6 +10,7 @@
  * takes a label. `scro add-key gcp FILE` sends a
  * Google root: the JSON file, checked here first as the proxy process checks
  * it, with its kind and client id or email for the vault page to show.
+ * `scro add-key google-workspace` signs in to Google itself and sends that root.
  */
 import { readFile, stat, unlink } from "node:fs/promises"
 import { resolve } from "node:path"
@@ -34,6 +35,7 @@ import { escapeTerminal as e, shellArg } from "../terminal"
 import type { Question } from "../wizard"
 import { agentIdOf, readEnvFile } from "./env-file"
 import { checkGoogleRoot, type GoogleRootFacts, maxRootBytes } from "./google-root"
+import { googleSignIn, type GoogleSignInInput, type WorkspaceRootFacts } from "./google-sign-in"
 import { Clipboard, KeyInput } from "./key-input"
 import { offerCode, sealedSha256, sealOffer } from "./seal"
 import { setupEnv } from "./setup-env"
@@ -95,6 +97,8 @@ export interface AddKeyInput {
   readonly custom?: CustomOffer
   /** For the preset gcp: the Google root's file, `-` for stdin. */
   readonly file?: string
+  /** For the preset google-workspace: the person's OAuth client and the access to ask for. */
+  readonly signIn?: GoogleSignInInput
   /** Create a new token via mint request for an unknown `--for` agent id without prompting. */
   readonly newAgent?: boolean
   /** Fallback vault host when `GET /v1/agents` returns no `vault_origin` or this machine has no env file yet. */
@@ -272,6 +276,13 @@ const finishGoogleRoot = (file: string | undefined, hasAgents: boolean) =>
     )
   })
 
+/** After storing a Google Workspace sign-in: what each machine needs, and what reconnects it. */
+const finishSignIn = (credentialId: string, client: string, hasAgents: boolean) =>
+  say(
+    ...(hasAgents ? ["gws and gog need no setup. For Google's SDKs, run scro setup google-workspace once on each machine."] : []),
+    `Keep ${e(client)}: when Google ends the sign-in, reconnect with scro key replace ${e(credentialId)} --client ${e(shellArg(client))}.`,
+  )
+
 /** Reads the offer's result every 2 s until it is stored or closed (§5.2 `waiting`). */
 const waitForStore = (
   preset: string,
@@ -280,6 +291,7 @@ const waitForStore = (
   until: string,
   created: ReadonlyMap<string, ProxySetup>,
   file?: string,
+  signIn?: GoogleSignInInput,
 ) =>
   Effect.gen(function* () {
     const client = yield* ScroClient
@@ -294,6 +306,7 @@ const waitForStore = (
         if (answer.success.state === "stored") {
           yield* stored(answer.success, created)
           if (preset === "gcp") yield* finishGoogleRoot(file, answer.success.agents.length > 0)
+          if (signIn !== undefined) yield* finishSignIn(answer.success.credential_id, signIn.client, answer.success.agents.length > 0)
           return 0
         }
       } else if (answer.failure.error === "vault_locked") {
@@ -321,7 +334,7 @@ const sendAndWait = (
   input: AddKeyInput,
   secret: Uint8Array<ArrayBuffer>,
   created: ReadonlyMap<string, ProxySetup>,
-  googleRoot?: GoogleRootFacts,
+  googleRoot?: GoogleRootFacts | WorkspaceRootFacts,
 ) =>
   Effect.gen(function* () {
     const client = yield* ScroClient
@@ -370,7 +383,7 @@ const sendAndWait = (
       `Code ${code}. Store it on your phone only if the phone shows the same.`,
       `Waiting for you until ${until}. Ctrl-C stops waiting; the key still waits.`,
     )
-    return yield* waitForStore(input.preset, offerIdText, sentAt, until, created, input.file).pipe(
+    return yield* waitForStore(input.preset, offerIdText, sentAt, until, created, input.file, input.signIn).pipe(
       Effect.onInterrupt(() => say(`Stopped waiting. The key still waits on the vault page until ${until}.`)),
     )
   })
@@ -483,6 +496,18 @@ const addGoogleRoot = (input: AddKeyInput, file: string, created: ReadonlyMap<st
     yield* say(rootLine(check.facts))
     yield* emptyClipboard([new TextDecoder().decode(read).trim()])
     return yield* sendAndWait(input, read, created, check.facts).pipe(Effect.ensuring(Effect.sync(() => read.fill(0))))
+  })
+
+/** `scro add-key google-workspace`: signs in to Google, then sends the root as any key. */
+const addGoogleSignIn = (input: AddKeyInput, signIn: GoogleSignInInput, created: ReadonlyMap<string, ProxySetup>) =>
+  Effect.gen(function* () {
+    const signed = yield* Effect.result(googleSignIn(signIn))
+    if (Result.isFailure(signed)) {
+      yield* Console.error(`scro key add: ${e(signed.failure.message)}. Nothing was sent.`)
+      return 1
+    }
+    const { secret, facts } = signed.success
+    return yield* sendAndWait(input, secret, created, facts).pipe(Effect.ensuring(Effect.sync(() => secret.fill(0))))
   })
 
 const editDistance = (a: string, b: string): number => {
@@ -995,6 +1020,7 @@ export const addKey = (input: AddKeyInput) =>
       if (checked !== 0) return checked
     }
     if (effective.file !== undefined) return yield* addGoogleRoot(effective, effective.file, resolvedFor.created)
+    if (effective.signIn !== undefined) return yield* addGoogleSignIn(effective, effective.signIn, resolvedFor.created)
     const read = yield* Effect.result(readKey(effective))
     if (Result.isFailure(read)) {
       yield* Console.error(
@@ -1060,7 +1086,7 @@ const waitForReplace = (credentialId: string, offerId: string, sentAt: number, u
   })
 
 /** `scro key replace <credential-id>`: rotates a stored credential's secret in place. */
-export const replaceKey = (input: { readonly credentialId: string; readonly stdin: boolean }) =>
+export const replaceKey = (input: { readonly credentialId: string; readonly stdin: boolean; readonly signIn?: GoogleSignInInput }) =>
   Effect.gen(function* () {
     const client = yield* ScroClient
     const keys = yield* KeyInput
@@ -1090,11 +1116,29 @@ export const replaceKey = (input: { readonly credentialId: string; readonly stdi
     }
     if (checked.success.typed) yield* say("Dropped what you typed while scro checked. Paste the key at the prompt.")
     const info = checked.success.value
+    if (input.signIn !== undefined && info.secret_kind !== "google-workspace") {
+      yield* Console.error(`scro key replace: --client goes with a google-workspace credential, and ${e(info.id)} is none. Nothing was read or sent.`)
+      return 1
+    }
     yield* say(`Replacing ${e(info.id)}${info.label === "" ? "" : ` (${e(info.label)})`}.`)
 
     let secret: Uint8Array<ArrayBuffer>
-    let googleRoot: GoogleRootFacts | undefined
-    if (info.secret_kind === "gcp") {
+    let googleRoot: GoogleRootFacts | WorkspaceRootFacts | undefined
+    if (info.secret_kind === "google-workspace") {
+      if (input.signIn === undefined || input.stdin) {
+        yield* Console.error(
+          `scro key replace: ${e(info.id)} holds a Google sign-in. Sign in again with your OAuth client's JSON file: scro key replace ${e(info.id)} --client FILE`,
+        )
+        return 1
+      }
+      const signed = yield* Effect.result(googleSignIn(input.signIn))
+      if (Result.isFailure(signed)) {
+        yield* Console.error(`scro key replace: ${e(signed.failure.message)}. Nothing was sent.`)
+        return 1
+      }
+      secret = signed.success.secret
+      googleRoot = signed.success.facts
+    } else if (info.secret_kind === "gcp") {
       if (!input.stdin) {
         yield* Console.error(
           `scro key replace: ${e(info.id)} holds a Google root JSON file. Pass it on stdin: scro key replace ${e(info.id)} --stdin < FILE`,

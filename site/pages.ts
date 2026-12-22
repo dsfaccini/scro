@@ -79,6 +79,13 @@ export const groups: Group[] = [
 					"Approve an agent's git push to main or its wrangler deploy with a passkey tap on your phone, and the grants that cover later requests.",
 			},
 			{
+				source: 'docs/guides/google-workspace.md',
+				slug: 'guides/google-workspace',
+				label: 'Gmail, Drive and Calendar',
+				description:
+					"Let agents read Gmail, Drive and Calendar and write drafts through scro, while sending, sharing and inviting wait for your tap.",
+			},
+			{
 				source: 'docs/guides/polar.md',
 				slug: 'guides/polar',
 				label: 'Polar',
@@ -108,6 +115,7 @@ export const groups: Group[] = [
 				slug: 'deploy/vm',
 				description:
 					'Deploy on a VM with public ports with the host kit, set up the vault and the policy from a phone, connect a machine, approve a first request, operate.',
+				omitFromSmall: ['Memory settings for a small VM', 'By hand on another Linux'],
 			},
 			{
 				source: 'gate/docs/deploy/tailnet.md',
@@ -172,6 +180,7 @@ export const groups: Group[] = [
 				omitFromSmall: [
 					'Work on AWS',
 					'Work on Google Cloud',
+					'Work on Google Workspace',
 					'Work on Cloudflare',
 					'Work on Railway',
 					'Work on Fly.io',
@@ -326,11 +335,12 @@ export const designSlugs: string[] = groups
 // Exclusions for the full and abridged LLM bundles (keeps llms-full.txt < 400 KB
 // and llms-small.txt < 275 KB; excluded pages remain linked in llms.txt). The
 // changelog grows with every release, so neither bundle carries it.
-export const llmsFullExclude: string[] = ['github-actions/planned', 'reference/changelog', 'reference/glossary', 'security', 'security/threat-model', ...designSlugs];
+export const llmsFullExclude: string[] = ['guides/google-workspace', 'guides/jwt-trust', 'github-actions/planned', 'reference/changelog', 'reference/glossary', 'security', 'security/threat-model', ...designSlugs];
 export const llmsSmallExclude: string[] = [
 	'evaluate/why-scro',
 	'guides/keep-api-keys-out-of-claude-code',
 	'guides/approve-from-your-phone',
+	'guides/google-workspace',
 	'guides/jwt-trust',
 	'guides/polar',
 	'security',
