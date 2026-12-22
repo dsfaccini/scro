@@ -93,8 +93,7 @@ export const flyFirstSignScenario: RehearsalScenario = {
     const rb = await ctx.stage("launch unrouted Chromium with CDP virtual authenticator", async () => {
       const b = await RehearsalBrowser.launch({
         workDir: work,
-        gatePort: topology.gatePort,
-        vaultPort: topology.adminPort,
+        mode: { kind: "local-bridge", gatePort: topology.gatePort, vaultPort: topology.adminPort },
         registerSecret: trackSecret,
       })
       ctx.registerCleanup(() => b.close())

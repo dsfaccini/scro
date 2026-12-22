@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest"
 import { parseCliArgs } from "./cli"
 import { buildCleanChildEnv, detectIsolationTier, runPreflight, verifyPreflightSentinel } from "./preflight"
 import { SecretRedactor } from "./redact"
+import { parseRemoteSmokeArgs } from "./remote-github-smoke"
 import { SeededRng } from "./types"
 
 describe("rehearse preflight and isolation", () => {
@@ -129,5 +130,50 @@ describe("rehearse secret redaction, seeded RNG, and CLI parsing", () => {
     })
     expect(() => parseCliArgs(["fly-first-sign", "--live"])).toThrow(/unknown flag/)
     expect(() => parseCliArgs(["fly-first-sign", "--seed", "abc"])).toThrow(/--seed/)
+  })
+
+  it("parses remote-github-smoke flags and enforces https:// origins", () => {
+    const parsed = parseRemoteSmokeArgs([
+      "--gate-origin",
+      "https://gate.example.test/",
+      "--vault-origin",
+      "https://vault.example.test",
+      "--scratch-repo",
+      "example-org/scratch",
+      "--run-id",
+      "abc123",
+      "--proxy-port",
+      "8080",
+      "--client-container",
+      "smoke-client-1",
+    ])
+    expect(parsed.gateOrigin).toBe("https://gate.example.test")
+    expect(parsed.vaultOrigin).toBe("https://vault.example.test")
+    expect(parsed.proxyHost).toBe("vault.example.test")
+    expect(parsed.proxyPort).toBe(8080)
+    expect(parsed.agentId).toBe("rc-smoke-abc123")
+    expect(parsed.clientContainer).toBe("smoke-client-1")
+    expect(parsed.forceQuic).toBe(true)
+
+    expect(() =>
+      parseRemoteSmokeArgs([
+        "--gate-origin",
+        "http://gate.example.test",
+        "--vault-origin",
+        "https://vault.example.test",
+        "--scratch-repo",
+        "example-org/scratch",
+      ]),
+    ).toThrow(/https:\/\//)
+    expect(() =>
+      parseRemoteSmokeArgs([
+        "--gate-origin",
+        "https://gate.example.test",
+        "--vault-origin",
+        "https://vault.example.test",
+        "--scratch-repo",
+        "not-a-repo",
+      ]),
+    ).toThrow(/owner\/repo/)
   })
 })
