@@ -492,3 +492,14 @@ New in `GLOSSARY.md` at build:
    a login item.
    **Recommended: a**, on both systems: the code is the same and only the
    service file differs. **The owner chose a** (2026-12-07, C494).
+
+## Note: `pg.scro.agent`
+
+For named PostgreSQL operations (`SCRO_PROXY_PG_BROKER=on`), `scro mcp wrap
+--url https://pg.scro.agent/mcp/<target_id>` spawns no child process and bridges
+stdio JSON-RPC directly over `openProxyTunnel` without reading PostgreSQL client
+environment variables or routing through duplicate `POST /v1/agent/mcp/authorize`
+checks, because `action.v1` on the proxy-to-gate seam is the single decision
+point. For wrapped stdio child processes (`scro mcp wrap --name SERVER -- CMD`),
+scro scrubs ambient `PGPASSWORD`, `PGPASSFILE`, `PGSERVICEFILE`, `DATABASE_URL`,
+and `POSTGRES_URL` variables unless carrying a `scro-` placeholder.

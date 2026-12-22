@@ -465,6 +465,9 @@ func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Re
 	if s.route == routeAgent && req.Method == http.MethodDelete && pathOnly(req.RequestURI) == oidcExchangePath {
 		return p.serveExchangeRevoke(bw, req, s, l)
 	}
+	if s.route == routePG {
+		return p.servePG(ctx, bw, req, s, tok, l)
+	}
 	if s.route == routeAgent {
 		return p.serveAgent(ctx, bw, req, s, tok, l)
 	}

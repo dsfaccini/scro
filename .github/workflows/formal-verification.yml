@@ -48,6 +48,7 @@ on:
       - proxy/internal/mcp/**
       - proxy/internal/mcpoauth/**
       - proxy/internal/oauthcache/**
+      - proxy/internal/pgbroker/**
       - proxy/internal/proxy/**
       - proxy/internal/store/**
       - proxy/e2e/**
@@ -117,6 +118,7 @@ jobs:
               gate/apps/web/src/server/authorize/authorize.test.ts \
               gate/apps/web/src/server/pg/action-commit.test.ts \
               proxy/internal/oauthcache/exchange_test.go \
+              proxy/internal/pgbroker/commit_replay_test.go \
               proxy/internal/proxy/keyproof_test.go \
               proxy/internal/proxy/proxy_test.go \
               proxy/internal/proxy/recheck_test.go

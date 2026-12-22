@@ -50,6 +50,7 @@ import {
   llmStopAskingDrafts,
 } from "@scro/core/llm"
 import { buildIntent, canonicalJson, defaultPolicy, evaluate, type Intent, intentSummary } from "@scro/core/github"
+import { buildPgIntentFromAction, pgIntentSummary, pgPresenter } from "@scro/core/pg"
 import type { ApprovalDetail } from "../src/lib/approval-api"
 import { approvalOptions } from "../src/server/github/approval-options"
 import { githubPresenter } from "../src/server/github/present"
@@ -2538,6 +2539,169 @@ describe("phone layout", () => {
         await page.unroute(cfBrowserRoute)
         await page.unroute(llmInvokeRoute)
         await page.unroute(llmToolRoute)
+      }
+    }
+
+    // Named PostgreSQL operations: 3-slot single-use mutation approval card + History Executions receipt.
+    {
+      const pgShotsDir = process.env["SCRO_PG_SHOTS_DIR"]
+      if (pgShotsDir !== undefined && pgShotsDir !== "") mkdirSync(pgShotsDir, { recursive: true })
+      const savePgShot = async (name: string) => {
+        if (pgShotsDir === undefined || pgShotsDir === "") return
+        await page.screenshot({ path: join(pgShotsDir, name), fullPage: true })
+      }
+      const runPgAxe = async (label: string) => {
+        await page.evaluate(axe.source)
+        const result = await page.evaluate(
+          `axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } })`,
+        )
+        const decoded = Schema.decodeUnknownSync(
+          Schema.Struct({ violations: Schema.Array(Schema.Struct({ id: Schema.String, help: Schema.String })) }),
+        )(result)
+        assert.deepStrictEqual(
+          decoded.violations.map((v) => `${v.id}: ${v.help}`),
+          [],
+          `axe violations on ${label}`,
+        )
+      }
+      const pgIntent = buildPgIntentFromAction({
+        agentId: "laptop-claude",
+        requestId: "req_pg_browser_1",
+        url: "https://pg.scro.agent/mcp/sample-prod",
+        bodyHmac: "0".repeat(64),
+        credential: { id: "pg-sample-exec" },
+        action: {
+          action: "pg.mutation",
+          targets: { target: "sample-prod", operation: "item.retry" },
+          unresolved: [],
+          targetId: "sample-prod",
+          targetRevision: 1,
+          environment: "production",
+          endpointHostPortDb: "db.internal.example:5432/appdb",
+          tenantId: "acme",
+          tenantLabel: "Acme",
+          operationId: "item.retry",
+          mcpToolName: "item_retry",
+          kind: "mutation",
+          resourceType: "item",
+          resourceId: "742",
+          displayArgsJson: JSON.stringify({ job_id: 742, expected_revision: 2 }),
+          displayEffect: "Retry failed job 742 · production / Acme · attempt 2 → 3 · once",
+          requestedRole: "exec",
+          credentialId: "pg-sample-exec",
+          credentialStamp: "a".repeat(32),
+          contractSha256: "2".repeat(64),
+          opSha256: "3".repeat(64),
+          sqlRevision: "2026-12-22.1",
+          expectedObjectSha256: "4".repeat(64),
+          tlsCaSha256: "1".repeat(64),
+          expectedRevision: "2",
+          idempotencyKeySha256: "5".repeat(64),
+          requestCommitment: "7".repeat(64),
+          actionId: "act_pg_browser_1",
+        },
+      })
+      const pgDetail: ApprovalDetail = {
+        id: "apr_pg_demo",
+        gate: "pg",
+        agentId: "laptop-claude",
+        status: "pending",
+        createdAt: Date.now(),
+        waiting: true,
+        deniedUntil: null,
+        denyReason: null,
+        expiredBy: null,
+        blockedUntil: null,
+        intent: Result.getOrThrow(canonicalJson(pgIntent)),
+        summary: pgIntentSummary(pgIntent),
+        view: pgPresenter.approval(pgIntent),
+        grantAction: null,
+        grantCap: null,
+        grantWidths: [],
+        noGrant: "pg.mutation gets no grant: each execution needs its own passkey tap",
+        options: null,
+        grant: null,
+        settledBy: null,
+        agentPending: [],
+        group: [],
+        repeatOf: null,
+        askContext: null,
+        next: null,
+        afterDecision: "next",
+        firstTime: { repos: [], agent: false },
+        sameAddressAsAgent: "no",
+        previous: null,
+        vaultUrl: vaultOrigin,
+      }
+      const pgApprovalRoute = "**/api/approval?id=apr_pg_demo"
+      const pgExecRoute = "**/api/history/executions*"
+      await page.route(pgApprovalRoute, (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(pgDetail) }))
+      await page.route(pgExecRoute, (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            items: [
+              {
+                actionId: "act_pg_browser_1",
+                requestId: "req_pg_browser_1",
+                gate: "pg",
+                agentId: "laptop-claude",
+                targetId: "sample-prod",
+                targetRevision: 1,
+                operationId: "item.retry",
+                requestedRole: "exec",
+                resourceRef: "item:742",
+                policyVersion: 2,
+                opSha256: "3".repeat(64),
+                sqlRevision: "2026-12-22.1",
+                approvalId: "apr_pg_demo",
+                state: "succeeded_reconciled",
+                rowCount: 1,
+                resultBytes: 86,
+                durationMs: 42,
+                refusalReason: null,
+                authorizedAt: Date.now() - 1000,
+                settledAt: Date.now(),
+              },
+            ],
+          }),
+        }),
+      )
+      try {
+        for (const scheme of ["light", "dark"] as const) {
+          await page.emulateMedia({ colorScheme: scheme })
+          await page.setViewportSize(phone)
+          await page.goto(`${origin}/approvals/apr_pg_demo`)
+          await page.getByText("Retry failed job 742").first().waitFor()
+          await fitsWidth(`PG approval card (${scheme} 390px)`)
+          await checkTargets(`PG approval card (${scheme} 390px)`)
+          await runPgAxe(`PG approval card (${scheme} 390px)`)
+          await savePgShot(`pg-approval-${scheme}-390x844.png`)
+
+          await page.goto(`${origin}/history?section=executions`)
+          await page.getByText("Succeeded (reconciled)").first().waitFor()
+          await fitsWidth(`History Executions (${scheme} 390px)`)
+          await checkTargets(`History Executions (${scheme} 390px)`)
+          await runPgAxe(`History Executions (${scheme} 390px)`)
+          await savePgShot(`pg-executions-${scheme}-390x844.png`)
+
+          await page.setViewportSize({ width: 320, height: 640 })
+          await page.goto(`${origin}/approvals/apr_pg_demo`)
+          await page.getByText("Retry failed job 742").first().waitFor()
+          await fitsWidth(`PG approval card (${scheme} 320px)`)
+          await savePgShot(`pg-approval-${scheme}-320x640.png`)
+
+          await page.goto(`${origin}/history?section=executions`)
+          await page.getByText("Succeeded (reconciled)").first().waitFor()
+          await fitsWidth(`History Executions (${scheme} 320px)`)
+          await savePgShot(`pg-executions-${scheme}-320x640.png`)
+        }
+        await page.emulateMedia({ colorScheme: "light" })
+        await page.setViewportSize(phone)
+      } finally {
+        await page.unroute(pgApprovalRoute)
+        await page.unroute(pgExecRoute)
       }
     }
 

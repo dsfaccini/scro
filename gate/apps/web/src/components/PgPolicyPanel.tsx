@@ -1,48 +1,69 @@
-import { useState } from "react"
-import type { PgTargetPin } from "@scro/core/pg"
-import { DraftCreated } from "../lib/api"
-import { postJson } from "../lib/client"
+import { applyPgEdits, PgPolicy, type PgTargetPin } from "@scro/core/pg"
+import { useQuery } from "@tanstack/react-query"
+import { Result, Schema } from "effect"
+import { type ReactNode, useState } from "react"
+import { DraftCreated, policyInForceOf } from "../lib/api"
+import { errorMessage, getJson, postJson } from "../lib/client"
+import { Button, Card, ErrorBanner, Hint, Loading } from "./ui"
 
-export interface EnrolledPgTargetSummary {
-  readonly target_id: string
-  readonly target_revision: number
-  readonly environment: string
-  readonly endpoint: {
-    readonly host: string
-    readonly port: number
-    readonly database: string
-    readonly allow_private_endpoint: boolean
-  }
-  readonly tls_ca_sha256: string
-  readonly principals: {
-    readonly read_credential_id: string
-    readonly read_db_user: string
-    readonly exec_credential_id: string
-    readonly exec_db_user: string
-  }
-  readonly contract_sha256: string
-  readonly operations: ReadonlyArray<{
-    readonly operation_id: string
-    readonly kind: "read" | "mutation"
-    readonly sql_revision: string
-    readonly expected_object_sha256: string
-    readonly op_sha256: string
-  }>
-}
+const Sha256Hex = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))
 
-export function PgPolicyPanel({
-  targets,
-  onPinned,
-}: {
-  readonly targets: ReadonlyArray<EnrolledPgTargetSummary>
-  readonly onPinned?: (draftId: string) => void
-}) {
+const PgTargetListReply = Schema.Struct({
+  targets: Schema.Array(
+    Schema.Struct({
+      target_id: Schema.String,
+      target_revision: Schema.Int,
+      environment: Schema.String,
+      endpoint: Schema.Struct({
+        host: Schema.String,
+        port: Schema.Int,
+        database: Schema.String,
+        allow_private_endpoint: Schema.Boolean,
+      }),
+      tls_ca_sha256: Sha256Hex,
+      principals: Schema.Struct({
+        read_credential_id: Schema.String,
+        read_db_user: Schema.String,
+        exec_credential_id: Schema.String,
+        exec_db_user: Schema.String,
+      }),
+      contract_sha256: Sha256Hex,
+      operations: Schema.Array(
+        Schema.Struct({
+          operation_id: Schema.String,
+          kind: Schema.Literals(["read", "mutation"]),
+          sql_revision: Schema.String,
+          expected_object_sha256: Sha256Hex,
+          op_sha256: Sha256Hex,
+        }),
+      ),
+    }),
+  ),
+})
+
+type EnrolledPgTargetSummary = (typeof PgTargetListReply.Type)["targets"][number]
+
+const PgPolicyInForce = policyInForceOf(PgPolicy)
+
+export function PgPolicyPanel({ gatePick }: { readonly gatePick?: ReactNode }) {
+  const policyQuery = useQuery({
+    queryKey: ["pg-policy"],
+    queryFn: () => getJson("/api/policy?gate=pg", PgPolicyInForce),
+  })
+  const targetsQuery = useQuery({
+    queryKey: ["pg-targets"],
+    queryFn: () => getJson("/api/pg/targets", PgTargetListReply),
+  })
   const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [drafted, setDrafted] = useState<string | null>(null)
 
   const pinTarget = async (target: EnrolledPgTargetSummary) => {
+    const inForce = policyQuery.data
+    if (inForce === undefined) return
     setBusyId(target.target_id)
     setError(null)
+    setDrafted(null)
     try {
       const pin: PgTargetPin = {
         targetId: target.target_id,
@@ -64,55 +85,79 @@ export function PgPolicyPanel({
           mode: op.kind === "mutation" ? "ask" : "allow",
         })),
       }
+      const next = applyPgEdits(inForce.policy, [{ _tag: "PinTarget", target: pin }])
+      if (Result.isFailure(next)) {
+        setError(next.failure.message)
+        return
+      }
       const res = await postJson(
         "/api/policy/drafts",
         {
           gate: "pg",
-          edits: [{ _tag: "PinTarget", target: pin }],
+          base: inForce.version,
+          policy: next.success,
         },
         DraftCreated,
       )
-      onPinned?.(res.draftId)
+      setDrafted(res.draftId)
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create policy draft")
+      setError(errorMessage(err))
     } finally {
       setBusyId(null)
     }
   }
 
+  const targets = targetsQuery.data?.targets ?? []
+  const loadError =
+    policyQuery.error !== null
+      ? errorMessage(policyQuery.error)
+      : targetsQuery.error !== null
+        ? errorMessage(targetsQuery.error)
+        : null
+
   return (
-    <section className="card" aria-label="PostgreSQL targets">
-      <h3>PostgreSQL targets</h3>
-      {error ? <p className="notice danger" role="alert">{error}</p> : null}
-      {targets.length === 0 ? (
-        <p className="hint">No PostgreSQL targets enrolled yet.</p>
-      ) : (
-        <ul className="list">
-          {targets.map((t) => (
-            <li key={t.target_id} className="item">
-              <div className="item-main">
-                <p className="item-title">
-                  <code translate="no">{t.target_id}</code>
-                  {" · rev "}
-                  {t.target_revision}
-                </p>
-                <p className="meta">
-                  {t.environment} · {t.endpoint.host}:{t.endpoint.port}/{t.endpoint.database} · {t.operations.length} ops
-                </p>
-              </div>
-              <div className="item-actions">
-                <button
-                  type="button"
-                  disabled={busyId === t.target_id}
-                  onClick={() => void pinTarget(t)}
-                >
-                  {busyId === t.target_id ? "Drafting…" : "Pin in policy"}
-                </button>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
+    <div className="stack policy-view">
+      <div className="policy-bar">
+        {gatePick}
+        <Hint label="About PostgreSQL policy">
+          Pin enrolled targets from the vault. Mutations require one passkey tap per execution and cannot create grants.
+        </Hint>
+      </div>
+      {(error ?? loadError) !== null && <ErrorBanner>{error ?? loadError}</ErrorBanner>}
+      {drafted !== null && <p className="notice">Draft created ({drafted}). Sign it on the vault page.</p>}
+      <Card title="PostgreSQL targets">
+        {targetsQuery.isPending || policyQuery.isPending ? (
+          <Loading />
+        ) : targets.length === 0 ? (
+          <p className="hint">No PostgreSQL targets enrolled yet.</p>
+        ) : (
+          <ul className="list">
+            {targets.map((t) => (
+              <li key={t.target_id} className="item">
+                <div className="item-main">
+                  <p className="item-title">
+                    <code translate="no">{t.target_id}</code>
+                    {" · rev "}
+                    {t.target_revision}
+                  </p>
+                  <p className="meta" translate="no">
+                    {t.environment} · {t.endpoint.host}:{t.endpoint.port}/{t.endpoint.database} · {t.operations.length} ops
+                  </p>
+                </div>
+                <div className="item-actions">
+                  <Button
+                    type="button"
+                    disabled={busyId === t.target_id}
+                    onClick={() => void pinTarget(t)}
+                  >
+                    {busyId === t.target_id ? "Drafting…" : "Pin in policy"}
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+    </div>
   )
 }

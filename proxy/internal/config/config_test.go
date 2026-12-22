@@ -800,3 +800,24 @@ func TestProxyProtocolV2Settings(t *testing.T) {
 		t.Fatalf("mode error leaked value: %v", err)
 	}
 }
+
+func TestPGBrokerFlag(t *testing.T) {
+	c, err := Parse(base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.PGBroker {
+		t.Fatal("PGBroker must default to false")
+	}
+	c, err = Parse(base("SCRO_PROXY_PG_BROKER=on"))
+	if err != nil || !c.PGBroker {
+		t.Fatalf("SCRO_PROXY_PG_BROKER=on failed: %v %+v", err, c.PGBroker)
+	}
+	c, err = Parse(base("SCRO_PROXY_PG_BROKER=off"))
+	if err != nil || c.PGBroker {
+		t.Fatalf("SCRO_PROXY_PG_BROKER=off failed: %v %+v", err, c.PGBroker)
+	}
+	if _, err := Parse(base("SCRO_PROXY_PG_BROKER=yes")); err == nil || !strings.Contains(err.Error(), "SCRO_PROXY_PG_BROKER") {
+		t.Fatalf("expected invalid SCRO_PROXY_PG_BROKER error, got %v", err)
+	}
+}

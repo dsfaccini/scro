@@ -38,6 +38,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/keycheck"
 	"github.com/dsfaccini/scro/proxy/internal/oauthcache"
+	"github.com/dsfaccini/scro/proxy/internal/pgbroker"
 	"github.com/dsfaccini/scro/proxy/internal/proxy"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -345,6 +346,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		// SCRO_PROXY_TOKEN_SET_CREDENTIALS=off (D135).
 		TokenSetCredentialsOff: !cfg.TokenSetCredentials,
 		PasskeyOffers:          cfg.PasskeyOffers,
+		DisablePGTargetOffers:  !cfg.PGBroker,
 		ProxyHost:              primaryProxyHost,
 		ProxyPort:              cfg.ProxyPort(),
 		NoProxy:                proxy.NoProxy(),
@@ -421,6 +423,41 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		build:       o.Build,
 		startedAt:   startedAt,
 	}
+	var proxyPGBroker proxy.PGBroker
+	var pgBrokerInstance *pgbroker.Broker
+	if cfg.PGBroker && cfg.GateProcess != nil {
+		logger.Info("pg broker is on (SCRO_PROXY_PG_BROKER=on)")
+		blockedPrefixes := slices.Clone(cfg.SelfAddrs)
+		if o.TestMappedHost == nil {
+			if ifAddrs, err := net.InterfaceAddrs(); err == nil {
+				for _, a := range ifAddrs {
+					if p, err := netip.ParsePrefix(a.String()); err == nil {
+						addr := p.Addr().Unmap()
+						if !addr.IsLoopback() {
+							bits := 32
+							if addr.Is6() {
+								bits = 128
+							}
+							blockedPrefixes = append(blockedPrefixes, netip.PrefixFrom(addr, bits))
+						}
+					}
+				}
+			}
+		}
+		actionClient := gate.NewActionClient(*cfg.GateProcess, cfg.GateTimeout, nil, records)
+		pgBrokerInstance = pgbroker.New(pgbroker.Options{
+			Store:             st,
+			Vault:             adapter,
+			Authorizer:        actionClient,
+			SeamSecret:        cfg.GateProcess.SeamSecret.Reveal(),
+			Now:               o.Clock.Now,
+			AllowLoopbackTest: o.TestMappedHost != nil,
+			BlockedPrefixes:   blockedPrefixes,
+			Resolver:          o.Resolver,
+			Dial:              o.Dial,
+		})
+		proxyPGBroker = pgBrokerInstance
+	}
 	px, err = proxy.New(proxy.Config{
 		CA:                     brokerCA,
 		Tokens:                 adapter,
@@ -451,6 +488,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		OAuthSealToKey:    v.SealToSealKey,
 		OAuthSendOffer:    func(o keybox.Offer) (keybox.Offer, error) { return box.Send(o, vault.OfferCode) },
 		OAuthAllowHost:    o.TestMappedHost,
+		PGBroker:          proxyPGBroker,
 		PGTargetOffer: func(target store.PGTarget) (proxy.PGTargetOfferReply, error) {
 			offer, err := adminHandler.OfferPGTarget(target)
 			if err != nil {
@@ -486,6 +524,9 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	v.OnClose(px.WindowClosed)
 	v.OnClose(ephemeral.ClearAll)
 	v.OnClose(adminHandler.ClearPGTargetOffers)
+	if pgBrokerInstance != nil {
+		v.OnClose(pgBrokerInstance.Clear)
+	}
 	fetchHandler, err := fetch.New(fetch.Config{
 		Credentials:   adapter,
 		PGTargets:     st,

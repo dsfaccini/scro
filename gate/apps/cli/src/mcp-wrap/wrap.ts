@@ -45,6 +45,7 @@ import { AgentMachine } from "../intake/source"
 import { UsageError } from "../operations"
 import { agentEnvFile, withEnvFileLoaded } from "../run"
 import { escapeTerminal } from "../terminal"
+import { runRemoteMcpBridge } from "./remote-bridge"
 
 const passthroughMethods = new Set([
   "initialize",
@@ -101,13 +102,23 @@ export const classifyMcpStdioFrame = (rawLine: string): McpFrameRoute => {
  * Ensures the child process receives all proxy & CA variables needed across
  * Node/Bun, Python (`httpx`/`requests`), Rust (`rustls`), and Go clients.
  */
+const scrubbedPgEnvKeys = new Set([
+  "PGPASSWORD",
+  "PGPASSFILE",
+  "PGSERVICEFILE",
+  "DATABASE_URL",
+  "POSTGRES_URL",
+])
+
 export const buildWrappedChildEnv = (
   baseEnv: Readonly<Record<string, string | undefined>>,
   home: string,
 ): Record<string, string> => {
   const out: Record<string, string> = {}
   for (const [key, value] of Object.entries(baseEnv)) {
-    if (value !== undefined) out[key] = value
+    if (value === undefined) continue
+    if (scrubbedPgEnvKeys.has(key) && !value.includes("scro-")) continue
+    out[key] = value
   }
   const hasProxy = (out["HTTPS_PROXY"] ?? "") !== "" || (out["https_proxy"] ?? "") !== ""
   if (hasProxy) {
@@ -606,6 +617,7 @@ export const mcpWrap = (input: {
   readonly serverName: string
   readonly agent?: string
   readonly credentialId?: string
+  readonly url?: string
   readonly command: ReadonlyArray<string>
 }) =>
   Effect.gen(function* () {
@@ -613,12 +625,43 @@ export const mcpWrap = (input: {
     if (serverName === "") {
       return yield* new UsageError({ message: "--name requires a non-empty MCP server name" })
     }
-    const [cmd, ...args] = input.command
-    if (cmd === undefined || cmd === "") {
-      return yield* new UsageError({ message: "scro mcp wrap requires a command after --" })
-    }
     const machine = yield* AgentMachine
     const envPath = input.agent === undefined ? undefined : yield* agentEnvFile(machine.home, input.agent)
+    if (input.url !== undefined) {
+      const targetUrl = input.url
+      const reexecArgs = [
+        "mcp",
+        "wrap",
+        "--name",
+        serverName,
+        "--url",
+        targetUrl,
+        ...(input.agent === undefined ? [] : ["--agent", input.agent]),
+      ]
+      const runBridge = Effect.gen(function* () {
+        const proxyRaw = process.env["HTTPS_PROXY"] ?? process.env["https_proxy"]
+        if (proxyRaw === undefined || proxyRaw === "") {
+          return yield* new UsageError({ message: "HTTPS_PROXY is not set; load the scro env file first" })
+        }
+        return yield* Effect.tryPromise({
+          try: () =>
+            runRemoteMcpBridge({
+              url: targetUrl,
+              proxyUrl: new URL(proxyRaw),
+              home: machine.home,
+            }),
+          catch: (cause) =>
+            new UsageError({ message: cause instanceof Error ? cause.message : "remote MCP bridge failed" }),
+        })
+      })
+      const hasProxy =
+        (process.env["HTTPS_PROXY"] ?? "") !== "" || (process.env["https_proxy"] ?? "") !== ""
+      return yield* hasProxy ? runBridge : withEnvFileLoaded(reexecArgs, runBridge, undefined, envPath)
+    }
+    const [cmd, ...args] = input.command
+    if (cmd === undefined || cmd === "") {
+      return yield* new UsageError({ message: "scro mcp wrap requires a command after -- (or --url <https://...>)" })
+    }
     const reexecArgs = [
       "mcp",
       "wrap",

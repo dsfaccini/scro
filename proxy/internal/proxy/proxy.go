@@ -38,6 +38,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/mcpoauth"
 	"github.com/dsfaccini/scro/proxy/internal/oauthcache"
+	"github.com/dsfaccini/scro/proxy/internal/pgbroker"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
@@ -224,6 +225,8 @@ type Config struct {
 	// PGTargetOffer validates and stores a pending pg.target.v1 enrollment offer
 	// from POST https://scro.agent/v1/pg-target-offers.
 	PGTargetOffer func(target store.PGTarget) (PGTargetOfferReply, error)
+	// PGBroker serves Streamable HTTP MCP calls on pg.scro.agent when enabled.
+	PGBroker PGBroker
 }
 
 // PGTargetOfferReply is the non-secret offer receipt returned to the CLI.
@@ -655,6 +658,7 @@ const (
 	routeTunnel route = iota
 	routeCredentialed
 	routeAgent
+	routePG
 	routeExchange
 	routeEnroll
 	routeMCPEnroll
@@ -666,6 +670,8 @@ func (r route) String() string {
 		return "credentialed"
 	case routeAgent:
 		return "agent"
+	case routePG:
+		return "pg"
 	case routeExchange:
 		return "exchange"
 	case routeEnroll:
@@ -1336,6 +1342,10 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 		return s, nil
 	}
 	s.host = canonical
+	if s.urlHost == pgbroker.VirtualHost {
+		s.route = routePG
+		return s, nil
+	}
 	if p.agentHost != "" && canonical == p.agentHost {
 		s.route = routeAgent
 		return s, nil

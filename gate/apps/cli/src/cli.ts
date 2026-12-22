@@ -61,6 +61,7 @@ import { type Injection, parseInjection, parseRule } from "./keys/wire"
 import { mcpServer } from "./mcp"
 import { formatAdoptLines, mcpAdoptCommandEffect, runMcpAdoptWithEnv } from "./mcp-adopt/adopt"
 import { mcpWrap } from "./mcp-wrap/wrap"
+import { putPgTargetOffer } from "./pg/target"
 import { setupAwsConfig } from "./setup/aws-config"
 import { preflightAwsShimDir, scopeAwsShimLines, scopeAwsShimRefusal, setupAwsShim } from "./shims/aws"
 import { setupCloudflareShim } from "./shims/cloudflare"
@@ -2611,15 +2612,20 @@ const mcpWrapCommand = Command.make(
       Flag.withDescription("Optional MCP credential id to scope approvals and grants to"),
       Flag.optional,
     ),
+    url: Flag.String("url").pipe(
+      Flag.withDescription("Relay stdio JSON-RPC directly to a remote HTTPS MCP endpoint (such as https://pg.scro.agent/mcp/<target_id>)"),
+      Flag.optional,
+    ),
     command: Argument.String("command").pipe(Argument.variadic(), Argument.withDescription("The command and arguments to run after --")),
   },
-  ({ name, agent, credential, command }) =>
+  ({ name, agent, credential, url, command }) =>
     reported(
       exited(
         mcpWrap({
           serverName: name,
           ...(Option.isSome(agent) ? { agent: agent.value } : {}),
           ...(Option.isSome(credential) ? { credentialId: credential.value } : {}),
+          ...(Option.isSome(url) ? { url: url.value } : {}),
           command,
         }),
       ),
@@ -2679,6 +2685,37 @@ const mcpAdoptCommand = Command.make(
   Command.withDescription("Adopt Antigravity, Claude Code, Codex, and Pax MCP configs onto scro gateway and scro mcp wrap"),
 )
 
+const pgTargetPutCommand = Command.make(
+  "put",
+  {
+    file: Flag.String("file").pipe(Flag.withDescription("Path to a declarative pg.target.v1 JSON manifest")),
+  },
+  ({ file }) => {
+    const runPut = Effect.gen(function* () {
+      const receipt = yield* putPgTargetOffer(file)
+      yield* output(receipt, (r) => [
+        `PostgreSQL target offer staged: ${r.code}`,
+        `Contract SHA-256: ${r.contract_sha256}`,
+        ...(r.review_url === undefined ? [] : [`Review and sign on the vault page: ${r.review_url}`]),
+      ])
+      return 0
+    })
+    const hasProxy =
+      (process.env["HTTPS_PROXY"] ?? "") !== "" || (process.env["https_proxy"] ?? "") !== ""
+    return reported(exited(hasProxy ? runPut : withEnvFileLoaded(["pg", "target", "put", "--file", file], runPut)))
+  },
+).pipe(Command.withDescription("Upload a declarative pg.target.v1 manifest for vault passkey enrollment"))
+
+const pgTargetCommand = Command.make("target", {}).pipe(
+  Command.withDescription("Manage named PostgreSQL target manifests"),
+  Command.withSubcommands([pgTargetPutCommand]),
+)
+
+const pgCommand = Command.make("pg", {}).pipe(
+  Command.withDescription("Named PostgreSQL operations helpers"),
+  Command.withSubcommands([pgTargetCommand]),
+)
+
 const mcpCommand = Command.make("mcp", {}, () => mcpServer).pipe(
   Command.withDescription("Serve the same operations as MCP tools over stdio, and the agent skill as the resource skill://scro/SKILL.md"),
   Command.withSubcommands([mcpWrapCommand, mcpAdoptCommand]),
@@ -2711,6 +2748,7 @@ export const scro = Command.make("scro").pipe(
     doctorCommand,
     skillCommand,
     mcpCommand,
+    pgCommand,
     // Hidden top-level aliases kept for one release
     actionsCommand,
     canCommand,

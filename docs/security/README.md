@@ -63,7 +63,8 @@ Do not treat planned design items as active defenses:
   confirmation with `scro-ingress-fence`.
 - **Built, opt-in / default off:** the shared `llm` gate (direct LLM presets
   stay ungated by default), breach canaries (`SCRO_PROXY_BREACH_CANARIES=on`,
-  default `off`), per-command confinement (`--confinement=sandbox`, default
+  default `off`), named PostgreSQL (`SCRO_PROXY_PG_BROKER=on`, default `off`),
+  per-command confinement (`--confinement=sandbox`, default
   `none`), and `SCRO_PROXY_PASSKEY_OFFERS=on` (for non-release/test workflows).
 - **Planned, not built:** `scro-proxy lockdown`, `scro-proxy suspend`, recovery
   contacts, elevated recovery-passkey override authority (the enrollment role

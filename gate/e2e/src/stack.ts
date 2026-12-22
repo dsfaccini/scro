@@ -84,6 +84,8 @@ export interface StackOptions {
   readonly passkeyOffers?: boolean
   /** Starts the proxy process with `SCRO_PROXY_BREACH_CANARIES=on`. */
   readonly breachCanaries?: boolean
+  /** Starts the proxy process with `SCRO_PROXY_PG_BROKER=on`. */
+  readonly pgBroker?: boolean
   readonly adjustableClock?: boolean
   readonly gateOrigin?: string
   /** Also starts the fake AWS (`proxy/e2e/fake-aws`) and maps its hosts to it beside GitHub's. */
@@ -222,6 +224,7 @@ export class Stack {
         ...(options.gateSeam === undefined ? {} : { gateSeam: options.gateSeam }),
         ...(options.passkeyOffers === undefined ? {} : { passkeyOffers: options.passkeyOffers }),
         ...(options.breachCanaries === undefined ? {} : { breachCanaries: options.breachCanaries }),
+        ...(options.pgBroker === undefined ? {} : { pgBroker: options.pgBroker }),
         ...(options.adjustableClock === undefined ? {} : { adjustableClock: options.adjustableClock }),
         github: true,
         githubTokens: vaultedTokens.size > 0 ? [...vaultedTokens.values()] : [vaultedToken],
