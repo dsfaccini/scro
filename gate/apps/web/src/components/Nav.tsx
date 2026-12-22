@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { useEffect, useRef, useState } from "react"
+import { httpVaultUrl } from "../lib/client"
 import { badgeHere } from "../lib/push"
 import { reads } from "../lib/reads"
 import { onReturn, useReads } from "../ui-flows/flow"
@@ -73,7 +74,7 @@ export function Nav() {
 export function Menu() {
   const [open, setOpen] = useState(false)
   const navigated = useRef(false)
-  const vaultUrl = useQuery(reads.session).data?.vaultUrl ?? null
+  const vaultLink = httpVaultUrl(useQuery(reads.session).data?.vaultUrl ?? null)?.href ?? null
   const pick = () => {
     navigated.current = true
     setOpen(false)
@@ -136,9 +137,9 @@ export function Menu() {
                   Settings
                 </Link>
               </li>
-              {vaultUrl !== null && (
+              {vaultLink !== null && (
                 <li className="side-nav-group">
-                  <a href={vaultUrl}>
+                  <a href={vaultLink}>
                     <Icon name="lock" />
                     <span>Vault page</span>
                     <span className="side-nav-trailing">

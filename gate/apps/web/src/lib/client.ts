@@ -734,8 +734,12 @@ export const errorMessage = (error: unknown): string => {
 /** Parses a vault page URL only when its scheme is `https:` or `http:`. */
 export const httpVaultUrl = (vaultUrl: string | null): URL | null => {
   if (vaultUrl === null) return null
-  const url = URL.parse(vaultUrl)
-  return url !== null && (url.protocol === "https:" || url.protocol === "http:") ? url : null
+  try {
+    const url = new URL(vaultUrl)
+    return url.protocol === "https:" || url.protocol === "http:" ? url : null
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -848,9 +852,9 @@ const vaultCredentialId = /^[a-z0-9][a-z0-9._-]{0,63}$/
  * `null` when either is missing or invalid.
  */
 export const credentialHref = (vaultUrl: string | null, credentialId: string, returnPath?: string): string | null => {
-  if (vaultUrl === null || !vaultCredentialId.test(credentialId)) return null
-  const url = new URL(vaultUrl)
-  if (url.protocol !== "https:" && url.protocol !== "http:") return null
+  if (!vaultCredentialId.test(credentialId)) return null
+  const url = httpVaultUrl(vaultUrl)
+  if (url === null) return null
   url.hash = `credential=${encodeURIComponent(credentialId)}${returnPath === undefined ? "" : returnMember(returnPath)}`
   return url.href
 }

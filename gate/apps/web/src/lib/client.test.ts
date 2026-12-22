@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 import { readFileSync } from "node:fs"
-import { httpVaultUrl, machineFragment, returnMember, signInFragment, vaultHref } from "./client"
+import { credentialHref, httpVaultUrl, machineFragment, returnMember, signInFragment, vaultHref } from "./client"
 import { R21SignInStarted } from "./device-proof"
 
 describe("a hand-off's return path (R8, docs/design/ui-states.md §3)", () => {
@@ -48,7 +48,10 @@ describe("a hand-off's return path (R8, docs/design/ui-states.md §3)", () => {
   it("refuses vault page URLs whose scheme is neither https: nor http:", () => {
     assert.strictEqual(httpVaultUrl("javascript:alert(1)"), null)
     assert.strictEqual(httpVaultUrl("data:text/html,hi"), null)
+    assert.strictEqual(httpVaultUrl("not a url"), null)
     assert.strictEqual(httpVaultUrl("https://vault.example.com/#audit-export=exp_123")?.href, "https://vault.example.com/#audit-export=exp_123")
+    assert.strictEqual(credentialHref("not a url", "github-a1b2c3d4"), null)
+    assert.strictEqual(credentialHref("javascript:alert(1)", "github-a1b2c3d4"), null)
     assert.throws(() => vaultHref("javascript:alert(1)", "passkeys"))
   })
 })

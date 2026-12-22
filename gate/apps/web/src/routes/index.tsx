@@ -10,7 +10,7 @@ import type { PasskeyList, PolicyInForce, ProposalList } from "../lib/api"
 import type { WorkflowScanReply } from "../lib/activity-api"
 import type { NowReply } from "../lib/now-api"
 import type { WaitingReply } from "../lib/waiting-api"
-import { errorMessage } from "../lib/client"
+import { errorMessage, httpVaultUrl } from "../lib/client"
 import { reads } from "../lib/reads"
 import { onReturn, useReads } from "../ui-flows/flow"
 
@@ -113,6 +113,7 @@ function Index() {
   }
 
   if (status.setupRequired) {
+    const setupHref = httpVaultUrl(status.vaultUrl)?.href ?? null
     return (
       <Page
         nav={false}
@@ -122,10 +123,10 @@ function Index() {
         <Card>
           <div className="stack">
             <p>Set scro up on the vault page first.</p>
-            {status.vaultUrl === null ? (
+            {setupHref === null ? (
               <p className="muted">Set SCRO_GATE_VAULT_URL so scro can link to the vault page.</p>
             ) : (
-              <a href={status.vaultUrl} className="btn btn-primary btn-lg btn-block">
+              <a href={setupHref} className="btn btn-primary btn-lg btn-block">
                 Open the vault page
               </a>
             )}
