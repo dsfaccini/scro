@@ -14,6 +14,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
+	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
 // Route is what the proxy process does with a request on a pass route.
@@ -40,6 +41,9 @@ var (
 	// session URI authorizes it by its upload_id (C330,
 	// docs/design/google-cloud.md §3 item 5).
 	uploadSession = Route{Name: "upload session", Headers: append([]string{"content-range"}, gcp.DeclaredNames...)}
+	// driveUploadSession: a Drive resumable upload's continuation, which its
+	// session URI authorizes the same way.
+	driveUploadSession = Route{Name: "upload session", Headers: append([]string{"content-range"}, workspace.DeclaredNames...)}
 	// uploadToken: a Workers assets or Pages upload, which carries the upload
 	// token Cloudflare minted for one upload session as its own bearer
 	// (docs/design/cloudflare.md §7.3).
@@ -58,12 +62,20 @@ func noQuery(q url.Values, raw string) bool { return raw == "" }
 
 func hasPathQuery(q url.Values, _ string) bool { return len(q["path"]) == 1 && q.Get("path") != "" }
 
+func oneUploadID(q url.Values, _ string) bool {
+	return len(q["upload_id"]) == 1 && q.Get("upload_id") != ""
+}
+
 var table = []row{
 	{
 		host: "storage.googleapis.com", methods: []string{http.MethodPut, http.MethodPost, http.MethodDelete},
 		path:  regexp.MustCompile(`^/(resumable/)?upload/storage/v1/b/`),
-		query: func(q url.Values, _ string) bool { return len(q["upload_id"]) == 1 && q.Get("upload_id") != "" },
-		route: uploadSession,
+		query: oneUploadID, route: uploadSession,
+	},
+	{
+		host: workspace.APIHost, methods: []string{http.MethodPut, http.MethodPost, http.MethodDelete},
+		path:  regexp.MustCompile(`^/(resumable/)?upload/drive/v3/files(/[^/]+)?$`),
+		query: oneUploadID, route: driveUploadSession,
 	},
 	// Wrangler's batch upload sends ?base64=true; its single-asset mode,
 	// which the session's JWT turns on, posts each file to its hash

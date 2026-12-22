@@ -10,6 +10,7 @@ import type {
   HistoryItem,
   HistoryOutcomeFilter,
 } from "../lib/activity-api"
+import { gateName } from "../lib/gate-name"
 import type { HistoryRangePreset } from "../lib/reads"
 import { clockTime, formatTime } from "../lib/time"
 import { DisplayHint } from "./AgentBlock"
@@ -284,7 +285,7 @@ export function HistoryFilterBar({
             <option value="">Every gate</option>
             {gateOptions.map((g) => (
               <option key={g} value={g}>
-                {revealInvisible(g)}
+                {revealInvisible(gateName(g))}
               </option>
             ))}
           </select>
@@ -453,7 +454,7 @@ export function HistoryList({
                     <ListTitle title={item.title} />
                     <span className="list-meta history-meta">
                       <Badge tone={words.tone}>{words.badge}</Badge>
-                      <Badge tone="neutral">{revealInvisible(item.gate)}</Badge> {words.line}
+                      <Badge tone="neutral">{revealInvisible(gateName(item.gate))}</Badge> {words.line}
                       {item.granted && ", and more like it until a time"} · <code>{revealInvisible(item.agentId)}</code>
                       {item.instanceId != null && (
                         <>

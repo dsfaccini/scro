@@ -45,6 +45,8 @@ interface Review<P> {
   readonly review: GateReview
   /** The version the draft was made against. */
   readonly base: number | null
+  /** One choice on the policy page made it, so the way out leads back there, not to a draft nobody opened. */
+  readonly fromPage: boolean
 }
 const jsonPolicyFlow = policySignFlow<string, Review<unknown>>("policy-sign")
 
@@ -56,18 +58,26 @@ const pretty = (policy: unknown) => JSON.stringify(policy, null, 2)
  * policy's JSON, which scro reviews against the version in force and the
  * vault page signs. Nothing changes until the passkey signs.
  */
+/** What a gate's own card on the policy page gets. */
+interface PolicyCardContext<P> {
+  readonly policy: P
+  /** What the server suggests for this policy; empty for a gate that suggests nothing. */
+  readonly suggestions: ReadonlyArray<string>
+  readonly busy: boolean
+  readonly review: (text: string) => void
+}
+
 export function JsonPolicyPanel<R extends { readonly action: string; readonly mode: Mode }, P extends JsonPolicy<R>>({
   of,
   gatePick,
+  beforeRules,
   afterRules,
 }: {
   readonly of: JsonPolicyGate<R, P>
   readonly gatePick?: ReactNode
-  readonly afterRules?: (ctx: {
-    readonly policy: P
-    readonly busy: boolean
-    readonly review: (text: string) => void
-  }) => ReactNode
+  /** The card a person edits without JSON, above the rules; it shows a review's `failure` itself. */
+  readonly beforeRules?: (ctx: PolicyCardContext<P> & { readonly failure: ReactNode }) => ReactNode
+  readonly afterRules?: (ctx: PolicyCardContext<P>) => ReactNode
 }) {
   const { gate, name } = of
   const queries = useQueryClient()
@@ -132,7 +142,7 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
     }
   }
 
-  const review = (text: string) => {
+  const review = (text: string, fromPage = false) => {
     const policy = readDraft(text)
     setFailure(null)
     if (Result.isFailure(policy)) {
@@ -143,7 +153,7 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
     }
     return run(async () => {
       const result = await postJson("/api/policy/review", { gate, base: inForce.version, policy: policy.success }, GateReview)
-      send({ _tag: "Review", review: { text, policy: policy.success, review: result, base: inForce.version } })
+      send({ _tag: "Review", review: { text, policy: policy.success, review: result, base: inForce.version, fromPage } })
     })
   }
 
@@ -169,6 +179,13 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
     .filter(({ rule, text }) => filterMatches(filter, rule.action, rule.mode, text))
   const filteredCaps = policy.grantCaps.filter((c) => filterMatches(filter, c.action, capText(c.cap)))
   const searching = filter.trim() !== ""
+  const card: PolicyCardContext<P> = { policy, suggestions: inForce.suggestions ?? [], busy, review: (text) => { void review(text, true) } }
+  const pageFailure = (
+    <>
+      {error && step._tag !== "Editing" && <ErrorBanner>{error}</ErrorBanner>}
+      {failure && viewing && <DraftBarFailure failure={failure} busy={busy} onReload={() => run(() => read.refetch({ throwOnError: true }))} />}
+    </>
+  )
 
   return (
     <div {...root} className="stack policy-view">
@@ -204,10 +221,11 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
           <p>The {name} defaults are in force.</p>
         </Banner>
       )}
-      {error && step._tag !== "Editing" && <ErrorBanner>{error}</ErrorBanner>}
+      {beforeRules === undefined && pageFailure}
 
       {viewing && (
         <>
+          {beforeRules?.({ ...card, failure: pageFailure })}
           <Card title="Rules" about="The more specific rule wins; a tie goes to the stricter mode.">
             {filteredRules.length === 0 ? (
               <p className="muted">No rule matches “{filter.trim()}”.</p>
@@ -227,7 +245,7 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
               </ul>
             )}
           </Card>
-          {afterRules !== undefined && afterRules({ policy, busy, review: (text) => { void review(text) } })}
+          {afterRules?.(card)}
           {(!searching || filteredCaps.length > 0) && (
             <Card title="Grant caps" about="Overrides that tighten an action's built-in grant cap.">
               {filteredCaps.length === 0 ? (
@@ -333,9 +351,15 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
             }}
             error={reviewing._tag === "Reviewing" ? reviewing.error : null}
             secondary={
-              <Button disabled={busy || opening} onClick={() => send({ _tag: "BackToDraft", draft: reviewing.review.text })}>
-                Back to the draft
-              </Button>
+              reviewing.review.fromPage ? (
+                <Button disabled={busy || opening} onClick={() => send({ _tag: "Close" })}>
+                  Cancel
+                </Button>
+              ) : (
+                <Button disabled={busy || opening} onClick={() => send({ _tag: "BackToDraft", draft: reviewing.review.text })}>
+                  Back to the draft
+                </Button>
+              )
             }
           />
         </Card>

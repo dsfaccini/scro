@@ -6,10 +6,12 @@ import type { ApprovalOptions, ForAWhileWidth, RememberedPickHint } from "../lib
 import {
   buildComposableDofState,
   buildDofSwitches,
+  buildMailSwitches,
   isPairedDeleteWidth,
   policyEligibility,
   slackPolicyReach,
   widthCapOf,
+  switchIsGrantOnly,
 } from "../lib/approval-dof"
 import { postJson } from "../lib/client"
 import { alwaysAllowHref, type BotCommand } from "../lib/draft"
@@ -443,7 +445,15 @@ function PatternAQuestion({
   const [forgetting, setForgetting] = useState(false)
 
   const policyPick = pick._tag === "StopAsking" && stopAsking !== null ? { reaches: stopAsking.reaches, reach: pick.reach } : undefined
-  const switches = composable !== null ? composable.switches : forAWhile !== null ? buildDofSwitches(forAWhile, activeWidth?.key ?? "", options.scopeAxes, policyPick) : []
+  const mailSwitches = composable !== null || (forAWhile === null && !isPolicy) ? null : buildMailSwitches(options, isPolicy ? pick.reach : (activeWidth?.key ?? ""))
+  const switches =
+    composable !== null
+      ? composable.switches
+      : mailSwitches !== null
+        ? mailSwitches
+        : forAWhile === null || (isPolicy && switchIsGrantOnly(options.scopeAxes))
+          ? []
+          : buildDofSwitches(forAWhile, activeWidth?.key ?? "", options.scopeAxes, policyPick)
   const placeInSwitches = switches.some((sw) => sw.options.some((o) => o.reachKey !== undefined))
   const remembered: RememberedPickHint | null =
     !forgotten && forAWhile?.rememberedPick != null ? forAWhile.rememberedPick : null
@@ -1026,7 +1036,7 @@ function PatternAQuestion({
       {/* Conditional From now on reach & machine reach (composable gates and Slack pick the place in the switches above) */}
       {composable === null && pick._tag === "StopAsking" && stopAsking !== null && activeReach !== undefined && (
         <div className="policy-inline" data-option="stop-asking">
-          {stopAsking.reaches.length > 1 && !placeInSwitches && (
+          {mailSwitches === null && stopAsking.reaches.length > 1 && !placeInSwitches && (
             <div className="seg-group seg-wrap" role="group" aria-label="Where">
               {stopAsking.reaches.map((r) => (
                 <button

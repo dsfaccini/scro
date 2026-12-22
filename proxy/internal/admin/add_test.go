@@ -247,7 +247,7 @@ func TestCredentialAddGoogleRootOffer(t *testing.T) {
 	send := func(id byte, named keybox.GoogleRoot) ([]byte, []byte, []byte) {
 		offerID := bytes.Repeat([]byte{id}, 16)
 		enc, ct, _ := vault.SealToKey(pk, vault.OfferInfo(offerID, "gcp"), root)
-		if err := named.Check(); err != nil {
+		if err := named.Check("gcp"); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := e.keys.Send(keybox.Offer{ID: offerID, Preset: "gcp", Regions: []string{"us-central1"}, GoogleRoot: &named, Enc: enc, Ciphertext: ct,
@@ -283,7 +283,7 @@ func TestCredentialAddGoogleRootOffer(t *testing.T) {
 		t.Fatalf("message %q", msg)
 	}
 	for _, bad := range []keybox.GoogleRoot{{Type: "authorized_user"}, {Type: "service_account", ClientID: "x"}, {Type: "external_account", ClientID: "x"}, {Type: "authorized_user", ClientID: "a b"}} {
-		if bad.Check() == nil {
+		if bad.Check("gcp") == nil {
 			t.Errorf("%+v passes Check", bad)
 		}
 	}

@@ -40,6 +40,7 @@ import {
   seedFreeze,
   variableValue,
   type VaultPlayer,
+  workspaceSendCall,
   vaultOrigin,
 } from "./app"
 
@@ -663,6 +664,26 @@ describe("axe on every page", () => {
     await button("Review changes").click()
     await button("Sign on the vault page").waitFor()
     await audit("Google Cloud policy, review")
+    assert.deepStrictEqual(found(), [])
+  })
+
+  it("Google Workspace: a send's approval, the policy, its internal domains and their review", async () => {
+    holdAuthorize(origin, workspaceSendCall("laptop"), held.signal)
+    await goto("/approvals")
+    await page.locator("a[href^='/approvals/apr_']", { hasText: /mail\.send/ }).first().click()
+    await button("Review and approve").waitFor()
+    await audit("Gmail send")
+    await goto("/policy?gate=googleworkspace")
+    const domains = page.getByRole("region", { name: "Internal domains" })
+    await domains.waitFor()
+    await audit("Google Workspace policy")
+    await domains.getByRole("button", { name: "Add", exact: true }).click()
+    await domains.getByText("Enter a domain first.").waitFor()
+    await audit("Google Workspace policy, a domain missing")
+    await domains.getByRole("textbox", { name: "New internal domain" }).fill("example.com")
+    await domains.getByRole("button", { name: "Add", exact: true }).click()
+    await button("Sign on the vault page").waitFor()
+    await audit("Google Workspace policy, review")
     assert.deepStrictEqual(found(), [])
   })
 

@@ -152,7 +152,9 @@ export const StopAskingReach = Schema.Struct({
    * `account` (AWS, Cloudflare), `project` (Google Cloud), or
    * `resourceGroup` or `vault` (Azure); on Railway
    * `service`, `environment`, then `project`; on Fly.io `resource`, `app`,
-   * then `org`; on Slack `conversation` or `conversationBroadcast`, then
+   * then `org`; on Google Workspace a send's `exact` to
+   * `internalDomainAnyAttachments`, or `file`, `folder`, `calendar` or
+   * `action`; on Slack `conversation` or `conversationBroadcast`, then
    * `anyPublic`, or `workspace` for an action in no conversation.
    */
   reach: Schema.Literals([
@@ -179,6 +181,13 @@ export const StopAskingReach = Schema.Struct({
     "anyModel",
     "anyModelAnyRegion",
     "anyModelAnyLocation",
+    "anyAttachments",
+    "internalDomain",
+    "internalDomainAnyAttachments",
+    "file",
+    "folder",
+    "calendar",
+    "action",
     "conversation",
     "conversationBroadcast",
     "anyPublic",

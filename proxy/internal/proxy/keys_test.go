@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -267,6 +268,41 @@ func TestGoogleRootOffer(t *testing.T) {
 	o, err := box.Offer(id)
 	if err != nil || o.GoogleRoot == nil || o.GoogleRoot.ClientID != "764086051850.apps.googleusercontent.com" || !slices.Equal(o.Regions, []string{"eu", "us-central1"}) {
 		t.Fatalf("recorded %+v, %v", o, err)
+	}
+}
+
+// TestGoogleWorkspaceOffer: an offer of the preset google-workspace names the
+// account and scopes of its sign-in, and never cloud-platform; a gcp offer
+// names neither.
+func TestGoogleWorkspaceOffer(t *testing.T) {
+	h, box, pk := newKeysHarness(t)
+	id := bytes.Repeat([]byte{5}, keybox.IDSize)
+	enc, ct, _ := vault.SealToKey(pk, vault.OfferInfo(id, "google-workspace"), []byte(`{"type":"authorized_user"}`))
+	root := func(change map[string]any) map[string]any {
+		m := map[string]any{"type": "authorized_user", "client_id": "ws.apps.googleusercontent.com", "account": "ana@example.com",
+			"scopes": []string{"https://www.googleapis.com/auth/gmail.modify", "openid"}}
+		maps.Copy(m, change)
+		return map[string]any{"google_root": m}
+	}
+	for name, extra := range map[string]map[string]any{
+		"no google_root":    nil,
+		"no account":        root(map[string]any{"account": ""}),
+		"no scopes":         root(map[string]any{"scopes": []string{}}),
+		"unsorted scopes":   root(map[string]any{"scopes": []string{"openid", "email"}}),
+		"cloud-platform":    root(map[string]any{"scopes": []string{"https://www.googleapis.com/auth/cloud-platform"}}),
+		"a service account": root(map[string]any{"type": "service_account", "client_id": "", "client_email": "a@b.iam.gserviceaccount.com"}),
+	} {
+		intakeRefused(t, name, h.intakePost("POST", "/v1/credential-offers", offerJSON(id, "google-workspace", extra, enc, ct)), 400, "bad_request")
+	}
+	intakeRefused(t, "an account on gcp", h.intakePost("POST", "/v1/credential-offers", offerJSON(id, "gcp", root(nil), enc, ct)), 400, "bad_request")
+	if r := h.intakePost("POST", "/v1/credential-offers", offerJSON(id, "google-workspace", root(nil), enc, ct)); r.status != http.StatusCreated {
+		t.Fatalf("offer = %d %s", r.status, r.body)
+	}
+	if o, err := box.Offer(id); err != nil || o.GoogleRoot == nil || o.GoogleRoot.Account != "ana@example.com" || len(o.GoogleRoot.Scopes) != 2 {
+		t.Fatalf("recorded %+v, %v", o, err)
+	}
+	if kind := secretKindOf(store.Credential{Gate: "googleworkspace", Inject: []store.Injection{{Scheme: store.SchemeGoogleOAuth}}}, "google-workspace"); kind != "google-workspace" {
+		t.Errorf("secret_kind %q", kind)
 	}
 }
 

@@ -58,6 +58,17 @@ type MCPOAuth struct {
 	Scopes         []string `json:"scopes,omitempty"`
 }
 
+// GoogleGrant is what Google granted the root a credential of the gate
+// googleworkspace seals, as Google's token answer said when the root was
+// stored. It is covered by the credential's record MAC.
+type GoogleGrant struct {
+	// Account is the email address of the account that signed in.
+	Account string `json:"account"`
+	// Scopes are the scopes granted, sorted and unique: the only ones the
+	// proxy process asks an access token for.
+	Scopes []string `json:"scopes"`
+}
+
 // AzureIdentity names the service principal of a SchemeAzureOAuth credential,
 // which the agent machine sets as AZURE_TENANT_ID and AZURE_CLIENT_ID. Neither
 // is a secret. The proxy process reads both from the root when it stores the
@@ -124,6 +135,11 @@ type Credential struct {
 	// resource origin, token endpoint, client id, and scopes. Nil is absent
 	// from state.json so non-OAuth credentials keep their record MAC.
 	MCPOAuth *MCPOAuth `json:"mcp_oauth,omitempty"`
+	// GoogleGrant is the account and scopes of a credential of the gate
+	// googleworkspace. The proxy process sets it from Google's answer when it
+	// stores the root; no signed action carries it. Nil is absent from
+	// state.json, so every other credential keeps its record MAC.
+	GoogleGrant *GoogleGrant `json:"google_grant,omitempty"`
 	// Azure names a SchemeAzureOAuth credential's service principal. Nil is
 	// absent from state.json so other credentials keep their record MAC.
 	Azure     *AzureIdentity `json:"azure,omitempty"`
@@ -420,6 +436,45 @@ func ValidateMCPOAuth(m *MCPOAuth) error {
 			return errors.New("mcp_oauth.scopes must not hold duplicates")
 		}
 		seen[s] = true
+	}
+	return nil
+}
+
+// maxGoogleScopes bounds a GoogleGrant's scopes, and googleCloudPlatform
+// starts the scopes that reach Google Cloud, which only the gate gcp governs.
+const (
+	maxGoogleScopes     = 64
+	googleCloudPlatform = "https://www.googleapis.com/auth/cloud-platform"
+)
+
+var googleAccount = regexp.MustCompile(`^[A-Za-z0-9.!#$%&'*+/=?^_{|}~-]{1,64}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+$`)
+
+// ErrCloudPlatform is the error ValidateGoogleGrant returns for a grant that
+// reaches Google Cloud.
+var ErrCloudPlatform = errors.New("the sign-in's scopes include cloud-platform, which reaches Google Cloud; sign in again with Gmail, Drive and Calendar scopes only, and use the preset gcp for Google Cloud")
+
+// ValidateGoogleGrant checks a GoogleGrant: an email address, and 1 to 64
+// scopes, sorted and unique, none of them cloud-platform.
+func ValidateGoogleGrant(g *GoogleGrant) error {
+	if g == nil {
+		return nil
+	}
+	if len(g.Account) > 254 || !googleAccount.MatchString(g.Account) {
+		return errors.New("the Google account is not an email address")
+	}
+	if len(g.Scopes) == 0 || len(g.Scopes) > maxGoogleScopes {
+		return fmt.Errorf("the Google scopes must hold 1 to %d scopes", maxGoogleScopes)
+	}
+	for i, s := range g.Scopes {
+		if s == "" || len(s) > 255 || strings.IndexFunc(s, func(r rune) bool { return r <= ' ' || r > '~' }) >= 0 {
+			return errors.New("a Google scope is 1 to 255 printable ASCII characters")
+		}
+		if i > 0 && g.Scopes[i-1] >= s {
+			return errors.New("the Google scopes must be sorted and unique")
+		}
+		if strings.HasPrefix(s, googleCloudPlatform) {
+			return ErrCloudPlatform
+		}
 	}
 	return nil
 }

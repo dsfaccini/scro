@@ -60,19 +60,21 @@ func TestGateRules(t *testing.T) {
 // TestPresetGates pins the gate rules the built-in presets, the sigv4 host
 // table, the Google and the Azure host table give: the GitHub preset's three hosts carry
 // gate github, a sigv4 table host carries gate aws, a Google table host and
-// Google's token host carry gate gcp, an Azure table host and Entra's token
-// host carry gate azure, api.cloudflare.com carries gate
+// Google's token host carry gate gcp, the two Google Workspace hosts carry
+// gate googleworkspace, an Azure table host and Entra's token host carry gate
+// azure, api.cloudflare.com carries gate
 // cloudflare, backboard.railway.com carries gate railway, Fly.io's four
 // hosts carry gate fly, Slack's two carry gate slack, and those are the gates. The preset aws's two global hosts are its only hosts that are not
 // templates.
 func TestPresetGates(t *testing.T) {
-	if strings.Join(presetGates.gates, ",") != "aws,azure,cloudflare,fly,gcp,github,hetzner,llm,mcp,railway,slack" || len(presetGates.hosts) != 23 {
+	if strings.Join(presetGates.gates, ",") != "aws,azure,cloudflare,fly,gcp,github,googleworkspace,hetzner,llm,mcp,railway,slack" || len(presetGates.hosts) != 25 {
 		t.Fatalf("presetGates = %+v", presetGates)
 	}
 	for h, want := range map[string]string{
 		"api.github.com:443": "github", "uploads.github.com:443": "github", "github.com:443": "github",
 		"iam.amazonaws.com:443": "aws", "sts.eu-west-1.amazonaws.com:443": "aws", "bedrock-runtime.us-east-1.amazonaws.com:443": "aws",
 		"aiplatform.googleapis.com:443": "gcp", "europe-west4-aiplatform.googleapis.com:443": "gcp", "oauth2.googleapis.com:443": "gcp",
+		"gmail.googleapis.com:443": "googleworkspace", "www.googleapis.com:443": "googleworkspace",
 		"management.azure.com:443": "azure", "my-vault.vault.azure.net:443": "azure", "login.microsoftonline.com:443": "azure", "graph.microsoft.com:443": "",
 		"api.cloudflare.com:443": "cloudflare", "backboard.railway.com:443": "railway",
 		"api.fly.io:443": "fly", "api.machines.dev:443": "fly", "registry.fly.io:443": "fly", "fly.io:443": "fly",

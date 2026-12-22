@@ -71,7 +71,7 @@ describe("scro doctor (A2)", () => {
       )
       assert.strictEqual(result.code, 0)
       assert.strictEqual(result.out[0], "No bypass found on this machine.")
-      assert.include(result.out[1] ?? "", "It reads no secret from a keychain, and cannot read a credential helper's own store, claude.ai connectors or another harness's MCP config.")
+      assert.include(result.out[1] ?? "", "It reads no secret from a keychain, and cannot read a credential helper's own store, a Linux desktop keyring, claude.ai connectors or another harness's MCP config.")
     }),
   )
 
@@ -1198,6 +1198,75 @@ describe("scro doctor (A2)", () => {
         ])
         const printed = [...result.out, ...result.err].join("\n")
         for (const value of [refresh, access, "SSSSSSSS"]) assert.notInclude(printed, value)
+      }),
+    )
+
+    const gogKey = (key: string) => `_gogcli_key_v1_${Buffer.from(key).toString("base64url")}`
+    const store = "If the agents need it, first store your Google sign-in with scro key add google-workspace --client FILE."
+
+    it.effect("passes the google-workspace placeholders, scro's placeholder file, and gws and gog with settings but no login", () =>
+      Effect.gen(function* () {
+        const f = fixture()
+        f.gh(undefined)
+        const placeholder = "scro-google-workspace-k3n9x2ab"
+        const file = JSON.stringify({ type: "authorized_user", client_id: "scro", client_secret: "scro", refresh_token: placeholder })
+        f.write("home/.config/scro/google-workspace.json", file)
+        f.write("home/.config/gws/credentials.json", file)
+        f.write("home/.config/gws/client_secret.json", "{}")
+        f.write(`home/.local/share/gogcli/keyring/${gogKey("default_account")}`, "x")
+        f.write("home/.config/gogcli/config.json", "{}")
+        const env = {
+          GOOGLE_WORKSPACE_CLI_TOKEN: placeholder,
+          GOG_ACCESS_TOKEN: placeholder,
+          GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE: join(f.home, ".config", "scro", "google-workspace.json"),
+        }
+        const result = yield* run(env, f)
+        assert.strictEqual(result.out[0], "No bypass found on this machine.", result.out.join("\n"))
+      }),
+    )
+
+    it.effect("reports the logins of gws and gog where each stores them, never a value", () =>
+      Effect.gen(function* () {
+        const f = fixture()
+        f.gh(undefined)
+        f.write("home/keys/user.json", JSON.stringify({ type: "authorized_user", client_id: "x", client_secret: "y", refresh_token: refresh }))
+        f.write("home/.config/gws/credentials.enc", "encrypted")
+        f.write("home/.config/gws/token_cache.json", "encrypted")
+        f.write(`home/.local/share/gogcli/keyring/${gogKey("token:default:me@example.com")}`, "encrypted")
+        f.write("home/.config/gogcli/keyring/token:me@example.com", "encrypted")
+        f.write("home/.local/share/gogcli/sa-bWU.json", JSON.stringify({ type: "service_account", private_key: pem }))
+        const result = yield* run({ GOG_ACCESS_TOKEN: "short", GOOGLE_WORKSPACE_CLI_TOKEN: access, GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE: join(f.home, "keys", "user.json") }, f)
+        assert.strictEqual(result.code, doctorFoundExitCode)
+        const unset = "a Google access token. Unset it where it is set, and give the tool its placeholder from the vault page instead."
+        assert.deepStrictEqual(result.out.slice(0, 8), [
+          "7 bypasses on this machine reach their services without scro:",
+          `  environment: GOG_ACCESS_TOKEN: ${unset}`,
+          `  environment: GOOGLE_WORKSPACE_CLI_TOKEN: ${unset}`,
+          `  ~/keys/user.json: GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE: a Google login gws reads. ${store} Then run rm ~/keys/user.json and unset GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE.`,
+          `  ~/.config/gws: credentials.enc, token_cache.json: a Google login of gws. ${store} Then run gws auth logout.`,
+          `  ~/.local/share/gogcli/keyring: a Google login of gog. ${store} Then run gog auth remove with each account gog auth list names.`,
+          "  ~/.local/share/gogcli/sa-bWU.json: a Google service account key of gog. Run rm ~/.local/share/gogcli/sa-bWU.json.",
+          `  ~/.config/gogcli/keyring: a Google login of gog. ${store} Then run gog auth remove with each account gog auth list names.`,
+        ])
+        const printed = [...result.out, ...result.err].join("\n")
+        for (const value of [refresh, access, "SSSSSSSS"]) assert.notInclude(printed, value)
+      }),
+    )
+
+    it.effect("follows gws's and gog's own directory variables, and notes gog's keychain item", () =>
+      Effect.gen(function* () {
+        const f = fixture()
+        f.gh(undefined)
+        f.write("g/credentials.json", JSON.stringify({ refresh_token: refresh }))
+        f.write(`gog/data/keyring/${gogKey("service-account/me@example.com/X")}`, "encrypted")
+        f.write("usr/bin/security", '#!/bin/sh\n[ "$3" = gogcli ] || exit 44\necho \'keychain: "/Users/me/login.keychain-db"\'\n')
+        chmodSync(join(f.root, "usr", "bin", "security"), 0o755)
+        const result = yield* run({ GOOGLE_WORKSPACE_CLI_CONFIG_DIR: join(f.root, "g"), GOG_HOME: join(f.root, "gog") }, f)
+        assert.strictEqual(result.code, doctorFoundExitCode)
+        const printed = result.out.join("\n")
+        assert.include(printed, `  ${f.root}/g: credentials.json: a Google login of gws.`)
+        assert.include(printed, `  ${f.root}/gog/data/keyring: a Google login of gog.`)
+        assert.include(printed, `  /Users/me/login.keychain-db: gogcli: a keychain item that may hold a Google login of gog. Run gog auth list. ${store}`)
       }),
     )
   })

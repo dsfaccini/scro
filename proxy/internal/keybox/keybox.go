@@ -22,6 +22,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/store"
+	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
 const (
@@ -131,8 +132,8 @@ type Offer struct {
 	Deny   []allowlist.Rule
 	Inject []store.Injection
 	Env    []string
-	// GoogleRoot is what an offer of the preset gcp names of its key, nil
-	// for none.
+	// GoogleRoot is what an offer of the preset gcp or google-workspace names
+	// of its key, nil for none.
 	GoogleRoot *GoogleRoot
 	// AzureRoot is what an offer of the preset azure names of its key, nil
 	// for none.
@@ -166,19 +167,34 @@ type Offer struct {
 // GoogleRoot is what a credential offer names of the Google root it seals,
 // for the vault page to show before the tap: its kind, and its OAuth client
 // id or its service account's email, neither a secret. credential.add
-// stores the offer's key only when the key is that root.
+// stores the offer's key only when the key is that root. An offer of the
+// preset google-workspace also names the account that signed in and the scopes
+// it granted, which must be what Google answers for the key.
 type GoogleRoot struct {
 	Type        gcp.Kind `json:"type"`
 	ClientID    string   `json:"client_id,omitempty"`
 	ClientEmail string   `json:"client_email,omitempty"`
+	Account     string   `json:"account,omitempty"`
+	Scopes      []string `json:"scopes,omitempty"`
 }
 
 var googleRootClient = regexp.MustCompile(`^[A-Za-z0-9._@+-]{1,255}$`)
 
-// Check refuses a GoogleRoot that is not an authorized_user with its
-// client_id or a service_account with its client_email.
-func (r GoogleRoot) Check() error {
+// Check refuses a GoogleRoot that a credential of gate cannot seal. For the
+// gate googleworkspace that is one other than an authorized_user with its
+// client_id, account and scopes, and for the gate gcp one other than an
+// authorized_user with its client_id or a service_account with its
+// client_email.
+func (r GoogleRoot) Check(gate string) error {
+	if gate == workspace.Gate {
+		if r.Type != gcp.KindAuthorizedUser || r.ClientEmail != "" || !googleRootClient.MatchString(r.ClientID) {
+			return errors.New("the google_root of the preset google-workspace names authorized_user with its client_id, account and scopes")
+		}
+		return store.ValidateGoogleGrant(&store.GoogleGrant{Account: r.Account, Scopes: r.Scopes})
+	}
 	switch {
+	case r.Account != "" || r.Scopes != nil:
+		return errors.New("only the google_root of the preset google-workspace names an account and scopes")
 	case r.Type == gcp.KindAuthorizedUser && r.ClientEmail == "" && googleRootClient.MatchString(r.ClientID):
 	case r.Type == gcp.KindServiceAccount && r.ClientID == "" && googleRootClient.MatchString(r.ClientEmail):
 	default:
@@ -190,6 +206,11 @@ func (r GoogleRoot) Check() error {
 // Names reports whether root is the Google root r names.
 func (r GoogleRoot) Names(root gcp.Root) bool {
 	return root.Kind == r.Type && root.ClientID == r.ClientID && root.ClientEmail == r.ClientEmail
+}
+
+// Grants reports whether g is the account and scopes r names.
+func (r GoogleRoot) Grants(g *store.GoogleGrant) bool {
+	return g != nil && g.Account == r.Account && slices.Equal(g.Scopes, r.Scopes)
 }
 
 // AzureRoot is what a credential offer names of the Azure root it seals, for
@@ -217,16 +238,16 @@ func (r AzureRoot) Names(root azure.Root) bool {
 }
 
 // CheckRoots checks what an offer whose key goes on a credential with gate
-// names of its key: a Google root with gate gcp, an Azure root with gate
-// azure, and neither with any other.
+// names of its key: a Google root with gate gcp or googleworkspace, an Azure
+// root with gate azure, and neither with any other.
 func CheckRoots(gate string, google *GoogleRoot, az *AzureRoot) error {
 	switch {
-	case (google != nil) != (gate == gcp.Gate):
-		return errors.New("an offer of the preset gcp names its google_root, and only it does")
+	case (google != nil) != workspace.SealsRoot(gate):
+		return errors.New("an offer of the preset gcp or google-workspace names its google_root, and only it does")
 	case (az != nil) != (gate == azure.Gate):
 		return errors.New("an offer of the preset azure names its azure_root, and only it does")
 	case google != nil:
-		return google.Check()
+		return google.Check(gate)
 	case az != nil:
 		return az.Check()
 	}
@@ -346,6 +367,7 @@ func copyOffer(o *Offer) Offer {
 	c.Hosts, c.Deny, c.Inject, c.Env = slices.Clone(o.Hosts), slices.Clone(o.Deny), slices.Clone(o.Inject), slices.Clone(o.Env)
 	if o.GoogleRoot != nil {
 		r := *o.GoogleRoot
+		r.Scopes = slices.Clone(r.Scopes)
 		c.GoogleRoot = &r
 	}
 	if o.AzureRoot != nil {

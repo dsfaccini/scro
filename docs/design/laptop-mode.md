@@ -479,9 +479,9 @@ vault names.
 
 ### 4.3 Approvals
 
-GitHub, Google Cloud, Azure, Fly.io, Hetzner Cloud and the generic gate hold a
-request up to 90 seconds. Cloudflare and Railway hold up to 50 seconds, and
-Slack up to 25.
+GitHub, Google Cloud, Google Workspace, Azure, Fly.io, Hetzner Cloud and the generic
+gate hold a request up to 90 seconds. Cloudflare and Railway hold up to 50 seconds,
+and Slack up to 25.
 AWS returns a pending approval immediately. The gate modules set
 `holdMillis` in `gate/apps/web/src/server/*/gate.ts` and
 `gate/packages/core/src/route/index.ts`. Approval records have separate

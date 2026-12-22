@@ -1,5 +1,6 @@
 import { revealInvisible } from "@scro/core"
 import type { GateProposalDetail } from "../lib/api"
+import { gateName } from "../lib/gate-name"
 import { gateChangeLines, gateRuleWarnings } from "../lib/policy-view"
 import { formatTime } from "../lib/time"
 import { AgentText } from "./AgentText"
@@ -49,7 +50,7 @@ export function GateProposalView({
       <Card className="stack stack-sm proposal-meta">
         <div className="row">
           <ProposalStatus proposal={proposal} />
-          <Badge>{proposal.gate}</Badge>
+          <Badge>{gateName(proposal.gate)}</Badge>
           <span className="muted small">
             Made {formatTime(state.createdAt)}
             {state._tag === "Open" && <> · against {state.base === null ? "the default policy" : `version ${state.base}`}</>}

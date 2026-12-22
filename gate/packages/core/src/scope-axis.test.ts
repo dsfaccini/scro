@@ -12,6 +12,7 @@ import { cloudflareActions, cloudflareGrantCapFor, CloudflareGrantWidth, cloudfl
 import { flyScopeAxes } from "./fly"
 import { gcpActions, gcpGrantCapFor, gcpScopeAxes, GcpGrantWidth } from "./gcp"
 import { githubScopeAxes } from "./github"
+import { workspaceScopeAxes } from "./googleworkspace"
 import { hetznerScopeAxes } from "./hetzner"
 import { slackScopeAxes } from "./slack"
 import { llmActions, llmGrantCapFor, LlmGrantWidth, llmScopeAxes } from "./llm"
@@ -26,6 +27,7 @@ describe("shared ScopeAxis descriptors (#69 Part 2)", () => {
   const allGateAxes: ReadonlyArray<readonly [string, ReadonlyArray<ScopeAxis>]> = [
     ["aws", awsScopeAxes],
     ["gcp", gcpScopeAxes],
+    ["googleworkspace", workspaceScopeAxes],
     ["azure", azureScopeAxes],
     ["cloudflare", cloudflareScopeAxes],
     ["fly", flyScopeAxes],

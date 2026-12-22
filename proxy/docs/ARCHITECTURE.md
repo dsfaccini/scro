@@ -66,6 +66,7 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
 | `internal/sigv4` | The sigv4 host table, the AWS SigV4 signer with S3's rules, the AWS gate's declared headers, the refusals before the gate (`Check`) with the `aws-chunked` and reserved bucket suffix checks, the parse of an AWS key pair, the mint guard's markers, the object read check and the read-through fetch's floor (`docs/design/aws-proxy.md` §3 to §6, §8, §9). The proxy listener runs the checks before the gate, `Inject` signs with the signer, and `config` and `internal/fetch` check the floor. Pure. |
 | `internal/cloudflare` | What the proxy process knows of `api.cloudflare.com`: the declared headers, the checks before the gate (`Check`) and Cloudflare's v4 error envelope (`ErrorBody`), `docs/design/cloudflare.md` §7. Pure. |
 | `internal/railway` | What the proxy process knows of `backboard.railway.com`: its GraphQL path and `railway up`'s upload route (`UpRoute`), the envelopes the Railway CLI prints (`ErrorBody`, `UpErrorBody`) and the phrases it misreads (`Misread`), and the gate `railway`'s fetch budget and rate limit floor (`Pause`), `docs/design/railway.md` §7, §8.3. Pure. |
+| `internal/workspace` | What the proxy process knows of Google Workspace: the hosts and the paths a credential attaches on (`Attaches`), the routes it refuses whatever they carry (`CheckRoute`), the gate's two read-through lookups (`Lookup`), the declared headers, and the mail preview the gate decides a message by (`ParseMail`, `docs/seam.md` §1 "Mail preview"). Pure. |
 | `internal/fly` | What the proxy process knows of Fly.io's hosts, `api.fly.io`, `api.machines.dev`, `registry.fly.io` and `fly.io`: the surface each route takes (`SurfaceOf`), the envelopes flyctl prints on each (`GraphQLErrorBody`, `RESTErrorBody`, `RegistryErrorBody`), the declared headers and the form of a stored Fly token (`CheckToken`), `docs/design/fly.md` §5. Pure. |
 | `internal/hetzner` | What the proxy process knows of `api.hetzner.cloud`: its gate id (`hetzner`), default read-through fetch path (`/v1/servers/*`), and Hetzner Cloud's v1 error envelope (`ErrorBody`, `RefusalBody`). Pure. |
 | `internal/slack` | What the proxy process knows of Slack's hosts, `slack.com` and `files.slack.com`: the Web API's error shape (`ErrorBody`, `RefusalBody`), the form of a stored token and the placeholders that tell a bot token's credential from a user token's (`CheckToken`, `KindOfPlaceholder`), and the gate `slack`'s closed list of lookups (`IsLookup`). Pure. |
@@ -76,7 +77,7 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
 | `internal/lifetimecap` | The lifetime cap table: the routes that mint a client secret whose JSON body names its lifetime (`Lookup`), and the check that the body asks for at most the cap (`Check`), `docs/design/websocket.md` §8.1. Pure. |
 | `internal/sipcall` | The SIP call table: the routes whose JSON body may ask the provider to place a phone call over SIP (`Lookup`), and the check that the body names a transport the provider documents as other than SIP (`Check`), `docs/design/websocket.md` §8.4. Pure. |
 | `internal/wsframe` | The provider's half of a carried socket: reads its RFC 6455 frames, refuses the shapes `docs/design/websocket.md` §5 names, scrubs each message and writes it to the client as frames of at most 32 KiB (`Pump`), and writes the proxy process's own close frame (`Writer`). Pure. |
-| `internal/presets` | Allowlist and injection templates per service: GitHub, AWS, OpenAI, Anthropic, Gemini and the rest, each with its title and the gate its credentials carry (GitHub's `github`, the preset `aws`'s `aws`, `gcp`'s `gcp`, `azure`'s `azure`, `cloudflare`'s `cloudflare`, both Railway presets' `railway`, `fly`'s `fly`, `hetzner-cloud`'s `hetzner`, both Slack presets' `slack`; the others none). The setup lines builder the intake and `/v1/setup-lines` share, pinned with the vault page's by `docs/testdata/setup_lines.json`. |
+| `internal/presets` | Allowlist and injection templates per service: GitHub, AWS, OpenAI, Anthropic, Gemini and the rest, each with its title and the gate its credentials carry (GitHub's `github`, the preset `aws`'s `aws`, `gcp`'s `gcp`, `google-workspace`'s `googleworkspace`, `azure`'s `azure`, `cloudflare`'s `cloudflare`, both Railway presets' `railway`, `fly`'s `fly`, `hetzner-cloud`'s `hetzner`, both Slack presets' `slack`; the others none). The setup lines builder the intake and `/v1/setup-lines` share, pinned with the vault page's by `docs/testdata/setup_lines.json`. |
 | `internal/azure` | What the proxy process knows about Azure: the host and audience table, the Azure root (`ParseRoot`), the exchange for Entra access tokens, held in memory only, the answer at `login.microsoftonline.com`, the checks before the gate, the gate's fetch paths and the mint guard. |
 | `internal/testing/softpasskey` | Software authenticator with PRF. Tests only. |
 | `internal/testing/brokeradmin` | Admin API client that does what the vault page does, with `softpasskey`. Tests and testkit only. |
@@ -106,13 +107,16 @@ For each `CONNECT host:port` on the proxy listener:
    is a **credentialed host**. The proxy terminates TLS for it with a leaf
    certificate from the proxy CA when the token may use a credential naming
    it, and for every token when a credential with a gate or ask rules names
-   it (C556). A host of the Google host table and Google's token host are
+   it (C556). A host of the Google host table, a Google Workspace host and
+   Google's token host are
    terminated only for a token that may use a credential naming them
-   (C332), and so are Azure's `management.azure.com` and
-   `login.microsoftonline.com`. For such a token every
-   `*.vault.azure.net` host is terminated, named or not: a scro placeholder
-   sent to a vault no credential names is refused with the way to add it, and
-   any other request goes on as the client sent it. Any other host, a credentialed host for any other token among
+   (C332), or for every token on a Google Workspace host that a credential of
+   another gate or with ask rules names. Azure's `management.azure.com` and
+   `login.microsoftonline.com` are terminated only for a token that may use
+   a credential naming them. For a token that may use an `azure`
+   credential every `*.vault.azure.net` host is terminated, named or not: a
+   scro placeholder sent to a vault no credential names is refused with the way
+   to add it, and any other request goes on as the client sent it. Any other host, a credentialed host for any other token among
    them, gets a **blind tunnel** if the network guard allows it, otherwise
    `403`.
    **Other names of a host.** When a `CONNECT` uses another name for a
@@ -219,6 +223,15 @@ For each HTTP request inside a terminated connection:
    volume token (C-e2b-preset), and Slack's upload URL,
    `POST files.slack.com/upload/v1/*` with no query, which authorizes the
    upload itself, so no `Authorization` is forwarded.
+   A Drive upload session's continuation goes
+   the same way as Cloud Storage's. On a Google Workspace host, so does a
+   request with no `Authorization`, such as a read of an API description.
+   A credential of no gate stored on `www.googleapis.com` for another Google
+   API before the gate covered that host, where a new one now needs
+   `google_oauth`, attaches as on any host: it serves a request its rules name, and
+   neither these two rows nor the Google Workspace refusals apply, unless
+   the request carries a Google Workspace placeholder
+   (`workspaceRequest`, `internal/proxy/terminated.go`).
 5. **Match.** Among the credentials the token may use, keep those whose deny rules
    do not match and whose allow rules match. The remainder are the candidates:
    exactly one credential, whatever the request carries, or several that all
@@ -281,8 +294,8 @@ For each HTTP request inside a terminated connection:
    rejection for `POST …/git-receive-pack`, `docs/formats.md` "Deny shapes",
    D111) so `gh` and `git` show the reason. A call on the sigv4 host table
    carries the row's `signing` and takes only the AWS deny shapes, a call of
-   the gate `gcp` only Google's error object, one of the gate `azure` only
-   Azure's error object, one of the gate
+   the gates `gcp` and `googleworkspace` only Google's error object, one of
+   the gate `azure` only Azure's error object, one of the gate
    `cloudflare` only Cloudflare's envelope, one of the gate `railway`
    only the shape the Railway CLI prints on its route, one of the gate
    `fly` only the shape flyctl prints on its route, one of the gate
@@ -375,7 +388,7 @@ the error shape of the host's AWS protocol instead, with no `RequestId`, so
 the SDK prints it (`docs/design/aws-proxy.md` §4): `AccessDenied` (query,
 rest-xml) or `AccessDeniedException` (json, rest-json) for a 4xx, and
 `ServiceUnavailable` or `ServiceUnavailableException` for a 5xx, which the
-SDK retries. On a host of the Google host table and Google's token host,
+SDK retries. On a host of the Google host table, a Google Workspace host where the token may use a Google Workspace credential, and Google's token host,
 every refusal is Google's error object with the reason `SCRO_DENIED`
 (`docs/design/google-cloud.md` §3). On a host of the Azure host table every
 refusal is Azure's error object with the code `ScroDenied`, and on
@@ -472,10 +485,21 @@ log adds the internal detail without header values.
 | 400 | the proxy process reads only REST on Google APIs, not gRPC or protobuf; switch the client to its REST transport |
 | 400 | Google API hosts take no request Content-Encoding through the proxy process; send the body unencoded |
 | 400 | the request carries a customer-supplied encryption key header (x-goog-encryption-* or x-goog-copy-source-encryption-*), a secret the proxy process never forwards; use an object without a customer-supplied key |
-| 403 | the proxy process answers only the refresh of a scro placeholder at oauth2.googleapis.com (POST /token, grant_type refresh_token); run scro setup gcloud |
-| 502 | Google refused the stored Google root: it may be revoked or need a new sign-in; ask the person to store a new root |
+| 403 | the proxy process answers only the refresh of a scro placeholder at oauth2.googleapis.com (POST /token, grant_type refresh_token); for Google Cloud run scro setup gcloud, and for Google Workspace run scro setup google-workspace |
+| 400 | the token request refreshes a Google credential that is not a scro placeholder, so a real Google credential is on this machine; tell the person where it is, never its value, and for Google Cloud run scro setup gcloud, for Google Workspace scro setup google-workspace |
+| 403 | Google refused the stored Google root: it may be revoked or need a new sign-in; ask the person to store a new root |
 | 502 | the proxy process could not get a Google access token; try again in a minute |
 | 403 | the matching credential does not fit this host: a host of the Google host table takes only a credential with the gate gcp and google_oauth injections; ask the person to store the credential again |
+| 401 | this Google Workspace host takes only the placeholder of a Google Workspace credential this token may use, as the bearer token; send the value of GOOGLE_WORKSPACE_CLI_TOKEN or GOG_ACCESS_TOKEN, or use the credentials file scro setup google-workspace writes |
+| 403 | a Google Workspace credential attaches only on /gmail/v1/ and /upload/gmail/v1/ of gmail.googleapis.com and on /drive/v3/, /upload/drive/v3/ and /calendar/v3/ of www.googleapis.com, with no empty path segment; call one of those APIs |
+| 400 | Google Workspace hosts take no batch request through the proxy process, since each call in it needs its own decision; send each call on its own |
+| 400 | this is an older Google token URL, which the proxy process does not answer; refresh the placeholder at https://oauth2.googleapis.com/token |
+| 400 | the proxy process passes Drive API v3 only; send the request to /drive/v3/ instead of /drive/v2/ |
+| 400 | a resumable Gmail upload sends its message after the request that is decided; send the message with uploadType=media or uploadType=multipart, or base64url-encoded in raw |
+| 413 | the request body is over the proxy process's limit; upload a large Drive file with uploadType=resumable in smaller chunks, and link a large file in a message instead of attaching it |
+| 400 | the proxy process cannot read this message the way every recipient would, so the person cannot decide it; {what} |
+| 403 | Google refused the stored sign-in of credential {credential}: a changed Google password ends a sign-in with Gmail access, as does removing the app from the Google account, and a sign-in to an app in Testing ends after 7 days; ask the person to reconnect it with scro key replace {credential} --client FILE |
+| 403 | the matching credential does not fit this host: a Google Workspace host takes only a credential with the gate googleworkspace, google_oauth injections and a recorded Google account; ask the person to add the preset google-workspace again |
 | 403 | this Azure host takes only a scro placeholder as the bearer token; run scro setup azure, which logs az in with the placeholder, and do not run az login yourself |
 | 403 | the URL carries a credential in its query (an access_token or a shared access signature); send the request without it, and the proxy process attaches the credential |
 | 400 | the request carries bearer tokens for other tenants (x-ms-authorization-auxiliary), which the proxy process never forwards; send it without that header and work in one tenant at a time |
@@ -613,6 +637,7 @@ Each credential has one injection per credentialed host:
 | `basic` | `Authorization: Basic base64({name}:{secret})` |
 | `flyv1` | `Authorization: FlyV1 {secret}`: a Fly.io token, whose secret is its macaroons without the scheme word. A credential with a `flyv1` injection stores only such a secret (`fly.CheckToken`): its `basic` injection on `registry.fly.io` sends it as it is, as flyctl does. The placeholder is read after `FlyV1` or `Bearer`, since flyctl sends a token that is no macaroon as a bearer token (`docs/design/fly.md` §5.1). The scrub also takes each macaroon of the comma-separated secret. |
 | `header` | `{name}: {secret}` |
+| `google_oauth` | `Authorization: Bearer {access token}`: the secret is a Google root, which the proxy process exchanges for an access token at Google and never sends to the host. Only on a host of the Google host table (`docs/design/google-cloud.md`) or of Google Workspace, and on their shared token host. |
 | `sigv4` | `Authorization: AWS4-HMAC-SHA256 …` and `X-Amz-Date`, plus `X-Amz-Content-Sha256` on S3: the request signed as sent, after the gate's `allow`, with the client's `X-Amz-Date`, `X-Amz-Security-Token` and `X-Amz-Content-Sha256` dropped. It signs every header sent but `User-Agent`, the URL as sent and the SHA-256 of the body, at one reading of the proxy process's clock (`docs/design/aws-proxy.md` §4, §5, C51). The secret is `{access key id}:{secret access key}`, a long-term `AKIA` key (C33). Only on a host of the sigv4 host table; the read-through fetch refuses it until the AWS fetch is built (C51). |
 
 The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
@@ -654,6 +679,9 @@ The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 | `tinify` | `api.tinify.com` | `basic` `api` | `POST` `/shrink`; `GET` `POST` `/output/*` | none |
 | `pinecone` | `api.pinecone.io` | `header` `Api-Key` | `/**` | `/admin/**` |
 | `elevenlabs` | `api.elevenlabs.io` | `header` `xi-api-key` | `/**`; `WEBSOCKET` `/v1/` + `convai/realtime`, `convai/conversation`, `text-to-speech/*/stream-input`, `text-to-speech/*/multi-stream-input`, `speech-to-text/realtime` | `/v1/` + `service-accounts/**`, `workspaces/api-keys/**`, `convai/conversation/token`, `convai/agents/*/link`, `workspace/members/**`, `workspace/invites/**`, `workspace/groups/**`, `workspace/resources/*/share`, `reception/team/**`, `workspace/webhooks/**`, `workspace/auth-connections/**`, `convai/secrets/**`, `convai/environment-variables/**`, `user/subscription`, `reception/reseller/**` |
+| `google-workspace` | `gmail.googleapis.com` | `google_oauth` | `/gmail/v1/**`, `/upload/gmail/v1/**` | none |
+| | `www.googleapis.com` | `google_oauth` | `/drive/v3/**`, `/upload/drive/v3/**`, `/resumable/upload/drive/v3/**`, `/calendar/v3/**` | none |
+| | `oauth2.googleapis.com` | `google_oauth` | `POST` `/token`, which the proxy process answers itself | none |
 | `cloudflare` | `api.cloudflare.com` | `bearer` | `/client/v4/**` | `/client/v4/` + `POST` `user/tokens`, `accounts/*/tokens`; `PUT` `user/tokens/*`, `accounts/*/tokens/*`, `user/tokens/*/value`, `accounts/*/tokens/*/value`; `PUT` `DELETE` `memberships/*`; `PATCH` `user`; `POST` `accounts/*/oauth_clients`, `accounts/*/oauth_clients/*/rotate_secret`, `accounts/*/stream/keys`, `accounts/*/artifacts/namespaces/*/tokens`, `accounts/*/magic/ipsec_tunnels/psk`, `accounts/*/magic/ipsec_tunnels/*/psk_generate`, `accounts/*/mnm/vpc-flows/token`, `zones/*/client_certificates`; `POST` `PUT` `PATCH` `accounts/*/members/**`, `accounts/*/access/service_tokens/**`, `zones/*/access/service_tokens/**`; `POST` `PUT` `PATCH` `DELETE` `accounts/*/roles/**`, `accounts/*/iam/**`, `user/invites/**`, `organizations/**`, `accounts/*/billing/**`, `accounts/*/subscriptions/**`, `user/billing/**`, `accounts/*/ai-gateway/billing/topup/config`; `accounts/*/client-secret`, `accounts/*/ai-gateway/billing/topup`; `POST` `accounts/*/pay-invoice`, `accounts/*/bulk/subscriptions`; `POST` `PUT` `DELETE` `zones/*/subscription`, `zones/*/subscriptions`, `user/subscriptions`, `user/subscriptions/*`; `DELETE` `accounts/*/ai-gateway/billing/spending-limit`; `accounts/*/r2/temp-access-credentials`, `accounts/*/cfd_tunnel/*/token`, `accounts/*/cfd_tunnel/*/management`, `accounts/*/warp_connector/*/token`, `accounts/*/images/v1/keys/**`, `accounts/*/devices/override_codes`, `accounts/*/devices/*/override_codes`, `accounts/*/devices/registrations/*/override_codes`, `zones/*/logpush/edge/jobs`; `GET` `POST` `PUT` `PATCH` `accounts/*/builds/workers/*/deploy_hooks/**` |
 | `hetzner-cloud` | `api.hetzner.cloud` | `bearer` | `/v1/**` | `/v1/servers/*/actions/` + `reset_password`, `request_console`, `enable_rescue`, `rebuild`, `create_image`, `enable_backup` |
 | `tailscale` | `api.tailscale.com` | `bearer` | `/api/v2/**` | `/api/v2/` + `DELETE` `device/*`, `tailnet/*`; `POST` `tailnet/*/keys`, `tailnet/*/acl`, `users/**`, `tailnet/*/posture/integrations`; `PUT` `DELETE` `tailnet/*/keys/*`; `PATCH` `tailnet/*/settings`; `PATCH` `DELETE` `posture/integrations/*`; `device/*/expire`, `device/*/authorized`, `device/*/tags`, `device/*/key`, `device/*/attributes/*`, `tailnet/*/device-attributes`, `oauth/**`, `tailnet/*/user-invites`, `user-invites/**`, `device/*/device-invites`, `device-invites/**`, `tailnet/*/oauth-apps/**`, `organizations/**`, `tailnet/*/contacts/*/**`, `tailnet/*/webhooks`, `webhooks/**`, `tailnet/*/logging/*/stream`, `tailnet/*/aws-external-id/**` |
@@ -846,7 +874,8 @@ reads the key from, which a credential from it starts with as placeholder
 names (D160): `github` `GH_TOKEN`, `aws` `AWS_ACCESS_KEY_ID` and
 `AWS_SECRET_ACCESS_KEY`, `openai` `OPENAI_API_KEY`, `anthropic`
 `ANTHROPIC_API_KEY`, `claude-code` `CLAUDE_CODE_OAUTH_TOKEN` (Claude Code),
-`gemini` `GEMINI_API_KEY` and `GOOGLE_API_KEY`
+`google-workspace` `GOG_ACCESS_TOKEN` (gog) and `GOOGLE_WORKSPACE_CLI_TOKEN`
+(gws), `gemini` `GEMINI_API_KEY` and `GOOGLE_API_KEY`
 (google-genai reads either and prefers `GOOGLE_API_KEY`), `groq`
 `GROQ_API_KEY`, `mistral` `MISTRAL_API_KEY`, `cohere` `COHERE_API_KEY` (cohere
 SDK) and `CO_API_KEY` (pydantic-ai), `openrouter` `OPENROUTER_API_KEY`,
@@ -1274,7 +1303,7 @@ credential offers and credential requests in memory only.
   points the person to `scro key replace <id>` before reading a key. A `check`
   carrying `{replace}` verifies that the credential id is stored (`404
   not_found` otherwise) and answers `200 {id, preset, label, secret_kind}`
-  (`aws`, `gcp`, `azure`, `fly`, or `secret`). The box records the sender's machine name, token id and label
+  (`aws`, `gcp`, `google-workspace`, `azure`, `fly`, or `secret`). The box records the sender's machine name, token id and label
   and agent addr, and answers `201 {offer_id, code, for, expires_at,
   answers}`. At most 8 wait (`409 offers_full`); an id sent before → `409
   offer_exists`. `result`, by the sending token only, answers `{state,
@@ -2112,8 +2141,8 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
   `credential.add`, `credential.put` and `credential.set_env` at the challenge, and
   `credential.put_many` at the action. Two credentials of one gate that picks
   between them itself, GitHub's or AWS's, may share a name; Cloudflare's,
-  Google's, Azure's, Railway's, Fly.io's and Slack's may not, since the placeholder
-  picks there
+  Google's, Google Workspace's, Azure's, Railway's, Fly.io's and Slack's may not,
+  since the placeholder picks there
   (C348, C331, C-several-railway-tokens). A name
   two credentials shared before this stays until a change touches one of
   them.
@@ -2144,6 +2173,15 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
   the record MAC covers it; a credential stored before it has none, and
   Edit secret adds one. Only `GET /v1/credentials` on the vault listener
   returns it.
+- A credential of the preset `google-workspace` stored by the same actions
+  also records its `google_grant`: the account and the scopes Google named
+  when the proxy process exchanged the sealed Google root, once, before the
+  store. The store is refused (`400`) when Google refuses the root, names no
+  verified email address or grants a `cloud-platform` scope, when the account
+  or scopes are not those of the offer, and when a replacement is of another
+  account. The record MAC covers the grant. Each access token is asked for
+  exactly those scopes, and one that grants another is never attached. Only
+  `GET /v1/credentials` on the vault listener returns it.
 - A credential may carry a display label, 0 to 100 characters with no
   control character, set by a new `credential.put` or `put_many` item
   (`label`, refused with `replaces`) and changed with `credential.set_label`
@@ -2408,12 +2446,13 @@ together with the gate PM.
   `route.DefaultFetchPaths`, and `azure` to `azure.DefaultFetchPaths`; for any other gate an empty list denies
   every fetch `GET`. `GET /graphql` is refused, and so is a fetch `GET` URL
   with any query string, a bare `?` included (D116): the globs match the path
-  alone. There are three exceptions. One is the S3 subresource `GET` below.
-  Another is the gate `slack`, whose lookups are a closed list of `GET` URLs,
-  arguments included (`internal/slack` `IsLookup`, `docs/seam.md` §2): it
-  takes no `_FETCH_PATHS` and no `_FETCH_QUERIES`, and `serve` stops on
-  either. The third is the gate `azure`: its `GET` goes only to
-  `management.azure.com`, its path must also
+  alone. There are four exceptions. One is the S3 subresource `GET` below.
+  Two are the gates `googleworkspace` and `slack`: neither has fetch paths or
+  queries to set, and the proxy process checks each one's lookups as whole
+  URLs, arguments included (`internal/workspace` `Lookup`, `internal/slack`
+  `IsLookup`, `docs/seam.md` §2). `serve` stops when either variable is set
+  for `slack`. The fourth is the gate `azure`:
+  its `GET` goes only to `management.azure.com`, its path must also
   be one `azure.FetchAllowed` names (a subscription, a role definition at any
   scope, or a resource group's resources), and its
   query is exactly one `api-version`. The fetch exchanges the stored root for

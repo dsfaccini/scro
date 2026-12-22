@@ -55,7 +55,7 @@ Vertex AI, `https://aiplatform.googleapis.com/$discovery/rest?version={v}`.
 | Cloud Storage JSON API | `v1` | 86 | `storage.googleapis.com`, paths `/storage/v1/`, `/upload/storage/v1/`, `/download/storage/v1/` |
 | IAM | `v1` | 137 | `iam.googleapis.com` |
 | Resource Manager | `v1`, `v3` | 38, 92 | `cloudresourcemanager.googleapis.com` |
-| Token endpoint | — | — | `oauth2.googleapis.com`, `POST /token` only, answered by the proxy (§2.3) |
+| Token endpoint | — | — | `oauth2.googleapis.com`, `POST /token` only, answered by the proxy (§2.3); shared with the gate `googleworkspace` (C-shared-google-token-host) |
 
 - `{l}` is a Vertex location, `^[a-z]+-[a-z]+[0-9]+$` (`us-central1`,
   `europe-west4`, `northamerica-northeast1`). It is a host param, as AWS's
@@ -103,7 +103,7 @@ grants to that fixed URI, never to one the file names, so a planted
 
 `authorized_user` refresh tokens of a Workspace account can be bound by the
 organization's reauthentication policy (inference: Google Cloud session
-control). A refresh that Google refuses gives every `gcp` request a `502`
+control). A refresh that Google refuses gives every `gcp` request a `403`
 with `scro: Google refused the stored root`, and the person stores a new
 root. A service account key has no such limit.
 
@@ -118,8 +118,8 @@ root. A service account key has no such limit.
   (C338).
 - The exchange is the proxy process's own call to Google, outside the
   allowlist and the gate. It never logs the request, the response or the
-  token. A refused or malformed answer gives the agent's request `502` and
-  is not retried before 30 s.
+  token. A refusal gives the agent's request `403`, a malformed answer `502`,
+  and neither is retried before 30 s.
 - Scope is always `cloud-platform`. The gate and the identity's IAM roles
   narrow it, not the scope.
 - The scrub takes `Bearer {token}`, the token, and an `authorized_user`'s
@@ -130,14 +130,15 @@ root. A service account key has no such limit.
 ### 2.3 The token endpoint answer
 
 `oauth2.googleapis.com` is a credentialed host of the preset, terminated
-only for a token that may use a `gcp` credential (C332); every other token
+only for a token that may use a `gcp` or `google-workspace` credential (C332,
+C-shared-google-token-host); every other token
 gets a blind tunnel. The answer runs before §3, since the refresh carries no
 `Authorization`. On the host the proxy process answers, and forwards
 nothing:
 
 - `POST /token` with a form body whose `grant_type` is `refresh_token` and
   whose `refresh_token` equals the placeholder of one of the machine
-  token's `gcp` credentials: `200`,
+  token's `gcp` or `google-workspace` credentials: `200`,
   `{"access_token": "<placeholder>", "expires_in": 3599, "token_type": "Bearer"}`.
   No `scope`, `id_token` or `refresh_token` member. google-auth reads only
   `access_token` and `expires_in` from it (`google/oauth2/_client.py`,
@@ -147,9 +148,8 @@ nothing:
   answers `scro: vault locked` here first.
 - A refresh whose `refresh_token` is no placeholder of the token: `400`,
   naming a real Google credential on the machine. The form is one of the
-  four request bodies bound upstream that the proxy process parses (amends
-  C7; the others are the lifetime cap's, C534, the SIP call check's,
-  C535, and the E2B sandbox-create check's, C-e2b-preset); the body is zeroed
+  few request bodies bound upstream that the proxy process parses (amends
+  C7; `GLOSSARY.md`, "proxy process", lists them); the body is zeroed
   and the refresh token never logged.
 - Any other request on the host: `403`, `scro: the proxy process answers
   only the refresh of a scro placeholder`.

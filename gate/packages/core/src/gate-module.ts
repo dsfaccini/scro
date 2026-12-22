@@ -275,8 +275,10 @@ export interface GateModule<T extends GateTypes> {
   }) => T["intent"]
   /** The agent, actions and identifying targets an intent asks about. */
   readonly intentSubject: (intent: T["intent"]) => string
-  /** The intent in one line, for the agent, the queue and notifications. */
+  /** The intent in one line, for the queue and notifications, and for the agent where `agentSummary` is absent. */
   readonly intentSummary: (intent: T["intent"]) => string
+  /** The intent in one line for the agent, on a gate whose `intentSummary` holds what a lookup read: the policy may deny the agent that read. */
+  readonly agentSummary?: (intent: T["intent"]) => string
   /**
    * Whether an approval of `intent` may let a request with `credential`
    * through: the same candidate, and whatever else the module records of it,

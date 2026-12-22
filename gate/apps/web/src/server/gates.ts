@@ -14,6 +14,7 @@ import { cloudflareGate } from "./cloudflare/gate"
 import { gcpGate } from "./gcp/gate"
 import { anyGate, Gates } from "./gate-registry"
 import { githubGate } from "./github/gate"
+import { workspaceGate } from "./googleworkspace/gate"
 import { flyGate } from "./fly/gate"
 import { hetznerGate } from "./hetzner/gate"
 import { llmGate } from "./llm/gate"
@@ -27,6 +28,7 @@ export const gates = new Map([
   [githubGate.module.id, handlerFor(githubGate)],
   [awsGate.module.id, handlerFor(awsGate)],
   [gcpGate.module.id, handlerFor(gcpGate)],
+  [workspaceGate.module.id, handlerFor(workspaceGate)],
   [azureGate.module.id, handlerFor(azureGate)],
   [cloudflareGate.module.id, handlerFor(cloudflareGate)],
   [railwayGate.module.id, handlerFor(railwayGate)],
@@ -46,6 +48,7 @@ export const servedGates = [
   anyGate(githubGate),
   anyGate(awsGate),
   anyGate(gcpGate),
+  anyGate(workspaceGate),
   anyGate(azureGate),
   anyGate(cloudflareGate),
   anyGate(railwayGate),

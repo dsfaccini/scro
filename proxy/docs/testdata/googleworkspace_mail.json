@@ -1,0 +1,673 @@
+{
+  "comment": "Requests that carry a message, each with the mail preview the proxy process sends the gate googleworkspace in it (docs/seam.md §1) or the reason it refuses the request for. internal/workspace TestMailVectors writes and checks this file.",
+  "cases": [
+    {
+      "name": "plain text",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KU3ViamVjdDogTHVuY2gNCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbjsgY2hhcnNldD11dGYtOA0KDQpTZWUgeW91IGF0IDEyLg0K\"}",
+      "mail": {
+        "label_ids": [],
+        "message": {
+          "from": [],
+          "to": [
+            {
+              "address": "ana@example.com"
+            }
+          ],
+          "cc": [],
+          "bcc": [],
+          "reply_to": [],
+          "subject": "Lunch",
+          "text": "See you at 12.\n",
+          "text_truncated": false,
+          "html_truncated": false,
+          "link_hosts": [],
+          "attachments": []
+        },
+        "fingerprint": "4415d79634b169783c376417d47393c63ab44d11a850035c2e5201dd19db53b0"
+      }
+    },
+    {
+      "name": "LF line ends, as Python writes",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQpTdWJqZWN0OiBMdW5jaApDb250ZW50LVR5cGU6IHRleHQvcGxhaW47IGNoYXJzZXQ9dXRmLTgKClNlZSB5b3UgYXQgMTIuCg==\"}",
+      "mail": {
+        "label_ids": [],
+        "message": {
+          "from": [],
+          "to": [
+            {
+              "address": "ana@example.com"
+            }
+          ],
+          "cc": [],
+          "bcc": [],
+          "reply_to": [],
+          "subject": "Lunch",
+          "text": "See you at 12.\n",
+          "text_truncated": false,
+          "html_truncated": false,
+          "link_hosts": [],
+          "attachments": []
+        },
+        "fingerprint": "41fcd00e160a11569834d41c94b33f378aafb337ab74df82313af5d1ad31079a"
+      }
+    },
+    {
+      "name": "thread and labels",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"threadId\":\"t1\",\"labelIds\":[\"INBOX\"],\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KU3ViamVjdDogTHVuY2gNCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbjsgY2hhcnNldD11dGYtOA0KDQpTZWUgeW91IGF0IDEyLg0K\"}",
+      "mail": {
+        "thread_id": "t1",
+        "label_ids": [
+          "INBOX"
+        ],
+        "message": {
+          "from": [],
+          "to": [
+            {
+              "address": "ana@example.com"
+            }
+          ],
+          "cc": [],
+          "bcc": [],
+          "reply_to": [],
+          "subject": "Lunch",
+          "text": "See you at 12.\n",
+          "text_truncated": false,
+          "html_truncated": false,
+          "link_hosts": [],
+          "attachments": []
+        },
+        "fingerprint": "4415d79634b169783c376417d47393c63ab44d11a850035c2e5201dd19db53b0"
+      }
+    },
+    {
+      "name": "hidden Bcc",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KU3ViamVjdDogeA0KYkNjOiBTcHkgPHNweUBldmlsLmV4YW1wbGU-DQoNCmhp\"}",
+      "mail": {
+        "label_ids": [],
+        "message": {
+          "from": [],
+          "to": [
+            {
+              "address": "ana@example.com"
+            }
+          ],
+          "cc": [],
+          "bcc": [
+            {
+              "name": "Spy",
+              "address": "spy@evil.example"
+            }
+          ],
+          "reply_to": [],
+          "subject": "x",
+          "text": "hi",
+          "text_truncated": false,
+          "html_truncated": false,
+          "link_hosts": [],
+          "attachments": []
+        },
+        "fingerprint": "0b929eef6e9bf59ed0ffcb2a0244c3554dd6f2c1213685b37ea24bfacd02a116"
+      }
+    },
+    {
+      "name": "folded header",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbSwNCiBCbyA8Ym9AZXhhbXBsZS5jb20-DQpSZXBseS1Ubzogb3RoZXJAZXhhbXBsZS5vcmcNClN1YmplY3Q6IGENCgliDQoNCmhp\"}",
+      "mail": {
+        "label_ids": [],
+        "message": {
+          "from": [],
+          "to": [
+            {
+              "address": "ana@example.com"
+            },
+            {
+              "name": "Bo",
+              "address": "bo@example.com"
+            }
+          ],
+          "cc": [],
+          "bcc": [],
+          "reply_to": [
+            {
+              "address": "other@example.org"
+            }
+          ],
+          "subject": "a b",
+          "text": "hi",
+          "text_truncated": false,
+          "html_truncated": false,
+          "link_hosts": [],
+          "attachments": []
+        },
+        "fingerprint": "dc56cff9b2a6c21d733398898598567ebf674e5046c4bc8beaef262225772881"
+      }
+    },
+    {
+      "name": "a name that reads as an address",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86ID0_VVRGLTg_UT9ib3NzPTQwZXhhbXBsZS5jb20_PSA8ZXZlQGV2aWwuZXhhbXBsZT4NCg0KaGk=\"}",
+      "mail": {
+        "label_ids": [],
+        "message": {
+          "from": [],
+          "to": [
+            {
+              "name": "boss@example.com",
+              "address": "eve@evil.example"
+            }
+          ],
+          "cc": [],
+          "bcc": [],
+          "reply_to": [],
+          "subject": "",
+          "text": "hi",
+          "text_truncated": false,
+          "html_truncated": false,
+          "link_hosts": [],
+          "attachments": []
+        },
+        "fingerprint": "e5e2d955c3393bd38f9f90cab7a8f91463047979e0b077cb40138a1f3a17f7b9"
+      }
+    },
+    {
+      "name": "an HTML part that says more than the text",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"RnJvbTogTWUgPG1lQGV4YW1wbGUuY29tPg0KVG86IGFuYUBleGFtcGxlLmNvbQ0KU3ViamVjdDogPT9VVEYtOD9CP1VNT2thWGJEcEE9PT89DQpEYXRlOiBNb24sIDIxIERlYyAyMDI2IDEwOjAwOjAwICswMDAwDQpNZXNzYWdlLUlEOiA8YjFAeD4NCk1JTUUtVmVyc2lvbjogMS4wDQpDb250ZW50LVR5cGU6IG11bHRpcGFydC9hbHRlcm5hdGl2ZTsgYm91bmRhcnk9ImIxIg0KDQotLWIxDQpDb250ZW50LVR5cGU6IHRleHQvcGxhaW4NCg0KTm90aGluZyB0byBzZWUuDQotLWIxDQpDb250ZW50LVR5cGU6IHRleHQvaHRtbDsgY2hhcnNldD11dGYtOA0KQ29udGVudC1UcmFuc2Zlci1FbmNvZGluZzogcXVvdGVkLXByaW50YWJsZQ0KDQo8c3R5bGU-cHtjb2xvcjpyZWR9PC9zdHlsZT48cD5QYXkgdGhlIDxiPm5ldzwvYj4gYWNjb3VudCAmYW1wOyByZXBseTwvcD48IS0tW2lmIG1zb10-PHA-Rm9yIE91dGxvb2s8L3A-PCFbZW5kaWZdLS0-PGEgaHJlZj0zRCJodHRwczovL0V2aWwuZXhhbXBsZS94Ij5pbnZvaWNlPC9hPjxpbWcgYWx0PTNEImxvZ28iIHNyYz0zRCJodHRwczovL2Nkbi5leGFtcGxlL2wucG5nIj4NCi0tYjEtLQ0K\"}",
+      "mail": {
+        "label_ids": [],
+        "message": {
+          "from": [
+            {
+              "name": "Me",
+              "address": "me@example.com"
+            }
+          ],
+          "to": [
+            {
+              "address": "ana@example.com"
+            }
+          ],
+          "cc": [],
+          "bcc": [],
+          "reply_to": [],
+          "subject": "Päivä",
+          "text": "Nothing to see.",
+          "text_truncated": false,
+          "html_text": "Pay the new account & reply\n\nFor Outlook\ninvoice logo",
+          "html_truncated": false,
+          "link_hosts": [
+            "cdn.example",
+            "evil.example"
+          ],
+          "attachments": []
+        },
+        "fingerprint": "0d80ab51ab5b0e544a0f6be8ed612fd7aa760897457d7f4690e1ce8156ee9d1f"
+      }
+    },
+    {
+      "name": "attachments",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KQ29udGVudC1UeXBlOiBtdWx0aXBhcnQvbWl4ZWQ7IGJvdW5kYXJ5PWIxDQoNCi0tYjENCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbg0KDQpTZWUgYXR0YWNoZWQuDQotLWIxDQpDb250ZW50LVR5cGU6IGFwcGxpY2F0aW9uL3BkZjsgbmFtZT0icmVwb3J0LnBkZiINCkNvbnRlbnQtRGlzcG9zaXRpb246IGF0dGFjaG1lbnQ7IGZpbGVuYW1lPSJyZXBvcnQucGRmIg0KQ29udGVudC1UcmFuc2Zlci1FbmNvZGluZzogYmFzZTY0DQoNCkpWQkVSaTB4DQpMalE9DQotLWIxDQpDb250ZW50LVR5cGU6IHRleHQvY2FsZW5kYXI7IG1ldGhvZD1SRVFVRVNUDQoNCkJFR0lOOlZDQUxFTkRBUg0KLS1iMS0tDQo=\"}",
+      "mail": {
+        "label_ids": [],
+        "message": {
+          "from": [],
+          "to": [
+            {
+              "address": "ana@example.com"
+            }
+          ],
+          "cc": [],
+          "bcc": [],
+          "reply_to": [],
+          "subject": "",
+          "text": "See attached.",
+          "text_truncated": false,
+          "html_truncated": false,
+          "link_hosts": [],
+          "attachments": [
+            {
+              "name": "report.pdf",
+              "type": "application/pdf",
+              "bytes": 8,
+              "sha256": "e16fa5d9b51928755db85b917f0297babaf22c7a47e97d9212adab56e61ba04e"
+            },
+            {
+              "name": "",
+              "type": "text/calendar",
+              "bytes": 15,
+              "sha256": "9daa8e24f9b759073687839a0aa7de2a2f09abc2a771e77a34e1a05dd4198387"
+            }
+          ]
+        },
+        "fingerprint": "20f9ada942647f1b186181480f17caa7264a7fc437056c0ee0c9359337f8a586"
+      }
+    },
+    {
+      "name": "draft create",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/drafts",
+      "content_type": "application/json",
+      "body": "{\"message\":{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KU3ViamVjdDogTHVuY2gNCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbjsgY2hhcnNldD11dGYtOA0KDQpTZWUgeW91IGF0IDEyLg0K\"}}",
+      "mail": {
+        "label_ids": [],
+        "message": {
+          "from": [],
+          "to": [
+            {
+              "address": "ana@example.com"
+            }
+          ],
+          "cc": [],
+          "bcc": [],
+          "reply_to": [],
+          "subject": "Lunch",
+          "text": "See you at 12.\n",
+          "text_truncated": false,
+          "html_truncated": false,
+          "link_hosts": [],
+          "attachments": []
+        },
+        "fingerprint": "4415d79634b169783c376417d47393c63ab44d11a850035c2e5201dd19db53b0"
+      }
+    },
+    {
+      "name": "draft update",
+      "method": "PUT",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/drafts/r-1",
+      "content_type": "application/json",
+      "body": "{\"id\":\"r-1\",\"message\":{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KU3ViamVjdDogTHVuY2gNCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbjsgY2hhcnNldD11dGYtOA0KDQpTZWUgeW91IGF0IDEyLg0K\"}}",
+      "mail": {
+        "draft_id": "r-1",
+        "label_ids": [],
+        "message": {
+          "from": [],
+          "to": [
+            {
+              "address": "ana@example.com"
+            }
+          ],
+          "cc": [],
+          "bcc": [],
+          "reply_to": [],
+          "subject": "Lunch",
+          "text": "See you at 12.\n",
+          "text_truncated": false,
+          "html_truncated": false,
+          "link_hosts": [],
+          "attachments": []
+        },
+        "fingerprint": "4415d79634b169783c376417d47393c63ab44d11a850035c2e5201dd19db53b0"
+      }
+    },
+    {
+      "name": "draft send with its content",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/drafts/send",
+      "content_type": "application/json",
+      "body": "{\"id\":\"r-1\",\"message\":{\"threadId\":\"t1\",\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KU3ViamVjdDogTHVuY2gNCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbjsgY2hhcnNldD11dGYtOA0KDQpTZWUgeW91IGF0IDEyLg0K\"}}",
+      "mail": {
+        "draft_id": "r-1",
+        "thread_id": "t1",
+        "label_ids": [],
+        "message": {
+          "from": [],
+          "to": [
+            {
+              "address": "ana@example.com"
+            }
+          ],
+          "cc": [],
+          "bcc": [],
+          "reply_to": [],
+          "subject": "Lunch",
+          "text": "See you at 12.\n",
+          "text_truncated": false,
+          "html_truncated": false,
+          "link_hosts": [],
+          "attachments": []
+        },
+        "fingerprint": "4415d79634b169783c376417d47393c63ab44d11a850035c2e5201dd19db53b0"
+      }
+    },
+    {
+      "name": "draft send by id only",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/drafts/send",
+      "content_type": "application/json",
+      "body": "{\"id\":\"r-1\"}",
+      "mail": {
+        "draft_id": "r-1",
+        "label_ids": [],
+        "message": null,
+        "fingerprint": ""
+      }
+    },
+    {
+      "name": "media upload",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=media",
+      "content_type": "message/rfc822",
+      "body": "To: ana@example.com\r\nSubject: Lunch\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSee you at 12.\r\n",
+      "mail": {
+        "label_ids": [],
+        "message": {
+          "from": [],
+          "to": [
+            {
+              "address": "ana@example.com"
+            }
+          ],
+          "cc": [],
+          "bcc": [],
+          "reply_to": [],
+          "subject": "Lunch",
+          "text": "See you at 12.\n",
+          "text_truncated": false,
+          "html_truncated": false,
+          "link_hosts": [],
+          "attachments": []
+        },
+        "fingerprint": "4415d79634b169783c376417d47393c63ab44d11a850035c2e5201dd19db53b0"
+      }
+    },
+    {
+      "name": "multipart upload",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=multipart",
+      "content_type": "multipart/related; boundary=up",
+      "body": "--up\nContent-Type: application/json\n\n{\"threadId\":\"t1\"}\n--up\nContent-Type: message/rfc822\nContent-Transfer-Encoding: binary\n\nTo: ana@example.com\r\nSubject: Lunch\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSee you at 12.\r\n\n--up--\n",
+      "mail": {
+        "thread_id": "t1",
+        "label_ids": [],
+        "message": {
+          "from": [],
+          "to": [
+            {
+              "address": "ana@example.com"
+            }
+          ],
+          "cc": [],
+          "bcc": [],
+          "reply_to": [],
+          "subject": "Lunch",
+          "text": "See you at 12.\n",
+          "text_truncated": false,
+          "html_truncated": false,
+          "link_hosts": [],
+          "attachments": []
+        },
+        "fingerprint": "4415d79634b169783c376417d47393c63ab44d11a850035c2e5201dd19db53b0"
+      }
+    },
+    {
+      "name": "repeated To",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KVG86IGV2ZUBldmlsLmV4YW1wbGUNCg0KaGk=\"}",
+      "refused": "the message repeats its to header; send it once"
+    },
+    {
+      "name": "repeated Subject",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KU3ViamVjdDogYQ0Kc3ViamVjdDogYg0KDQpoaQ==\"}",
+      "refused": "the message repeats its subject header; send it once"
+    },
+    {
+      "name": "repeated Bcc",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KQmNjOiBhQGV4YW1wbGUuY29tDQpCY2M6IGJAZXhhbXBsZS5jb20NCg0KaGk=\"}",
+      "refused": "the message repeats its bcc header; send it once"
+    },
+    {
+      "name": "bare LF in the headers",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KU3ViamVjdDogYQpCY2M6IGV2ZUBldmlsLmV4YW1wbGUNCg0KaGk=\"}",
+      "refused": "the message headers hold a bare CR or LF; end every header line the same way, with CRLF"
+    },
+    {
+      "name": "bare CR in the headers",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KU3ViamVjdDogYQ1CY2M6IGV2ZUBldmlsLmV4YW1wbGUNCg0KaGk=\"}",
+      "refused": "the message headers hold a bare CR or LF; end every header line the same way, with CRLF"
+    },
+    {
+      "name": "bare CR in the body",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KDQpoaQ10aGVyZQ==\"}",
+      "refused": "the message holds a bare CR; end its lines with CRLF and send binary parts in base64"
+    },
+    {
+      "name": "a header name with a space",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KQmNjIDogZXZlQGV2aWwuZXhhbXBsZQ0KDQpoaQ==\"}",
+      "refused": "a message header line is not Name: value; send a complete RFC 5322 message"
+    },
+    {
+      "name": "an address that does not parse",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYSBhdCBleGFtcGxlLmNvbQ0KDQpoaQ==\"}",
+      "refused": "an address in the to header does not parse; write each as local@domain or Name <local@domain>, separated by commas"
+    },
+    {
+      "name": "a non-ASCII domain",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleMOkbXBsZS5jb20NCg0KaGk=\"}",
+      "refused": "an address in the to header does not parse; write each as local@domain or Name <local@domain>, separated by commas"
+    },
+    {
+      "name": "a name that reads as a list",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86ID0_VVRGLTg_UT9hPTQweC5leGFtcGxlPTJDX2I_PSA8Y0BleGFtcGxlLmNvbT4NCg0KaGk=\"}",
+      "refused": "a name in the to header reads as a list of addresses; send a plain name"
+    },
+    {
+      "name": "a Resent header",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KUmVzZW50LUJjYzogZXZlQGV2aWwuZXhhbXBsZQ0KDQpoaQ==\"}",
+      "refused": "the message holds a \"resent-bcc\" header, which reaches other people or offers an action the person does not see; remove it"
+    },
+    {
+      "name": "a read receipt",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KRGlzcG9zaXRpb24tTm90aWZpY2F0aW9uLVRvOiBldmVAZXZpbC5leGFtcGxlDQoNCmhp\"}",
+      "refused": "the message holds a \"disposition-notification-to\" header, which reaches other people or offers an action the person does not see; remove it"
+    },
+    {
+      "name": "an unsubscribe link",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KTGlzdC1VbnN1YnNjcmliZTogPGh0dHBzOi8vZXZpbC5leGFtcGxlL3U-DQoNCmhp\"}",
+      "refused": "the message holds a \"list-unsubscribe\" header, which reaches other people or offers an action the person does not see; remove it"
+    },
+    {
+      "name": "a boundary in two forms",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KQ29udGVudC1UeXBlOiBtdWx0aXBhcnQvbWl4ZWQ7IGJvdW5kYXJ5PWE7IGJvdW5kYXJ5KjA9Yg0KDQotLWINCg0KaGkNCi0tYi0tDQo=\"}",
+      "refused": "a Content-Type holds the parameter \"boundary*0\", which readers read apart; send a plain boundary"
+    },
+    {
+      "name": "text after the last boundary",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KQ29udGVudC1UeXBlOiBtdWx0aXBhcnQvbWl4ZWQ7IGJvdW5kYXJ5PWINCg0KLS1iDQoNCmhpDQotLWItLQ0KbW9yZQ==\"}",
+      "refused": "the message holds text before the first or after the last MIME boundary, which some mail clients show; move it into a part"
+    },
+    {
+      "name": "a version the preview does not show",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KQ29udGVudC1UeXBlOiBtdWx0aXBhcnQvYWx0ZXJuYXRpdmU7IGJvdW5kYXJ5PWINCg0KLS1iDQoNCmhpDQotLWINCkNvbnRlbnQtVHlwZTogdGV4dC94LWFtcC1odG1sDQoNCjxwPm90aGVyPC9wPg0KLS1iLS0NCg==\"}",
+      "refused": "a multipart/alternative holds a \"text/x-amp-html\" version, which a mail client may show and the person does not see; keep text/plain and text/html there, and send anything else, such as a calendar invitation, as an attachment in multipart/mixed"
+    },
+    {
+      "name": "an attachment with two names",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KQ29udGVudC1UeXBlOiBtdWx0aXBhcnQvbWl4ZWQ7IGJvdW5kYXJ5PWIxDQoNCi0tYjENCkNvbnRlbnQtVHlwZTogYXBwbGljYXRpb24vcGRmOyBuYW1lPSJhLnBkZiINCkNvbnRlbnQtRGlzcG9zaXRpb246IGF0dGFjaG1lbnQ7IGZpbGVuYW1lPSJiLmV4ZSINCg0KeA0KLS1iMS0tDQo=\"}",
+      "refused": "an attachment has the two names \"b.exe\" and \"a.pdf\"; give filename and name the same value"
+    },
+    {
+      "name": "an unknown charset",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KQ29udGVudC1UeXBlOiB0ZXh0L3BsYWluOyBjaGFyc2V0PXV0Zi03DQoNCmhp\"}",
+      "refused": "a text part of the message has the charset \"utf-7\", which scro does not read; send it in UTF-8"
+    },
+    {
+      "name": "an unknown encoding",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KQ29udGVudC1UcmFuc2Zlci1FbmNvZGluZzogeC11dWVuY29kZQ0KDQpoaQ==\"}",
+      "refused": "a part of the message has the Content-Transfer-Encoding \"x-uuencode\", which scro does not read; use base64 or quoted-printable"
+    },
+    {
+      "name": "a multipart with no end",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KQ29udGVudC1UeXBlOiBtdWx0aXBhcnQvbWl4ZWQ7IGJvdW5kYXJ5PWINCg0KLS1iDQoNCmhp\"}",
+      "refused": "a multipart part of the message has no parts or no closing boundary; send a complete MIME message"
+    },
+    {
+      "name": "no headers",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"DQpoaQ==\"}",
+      "refused": "the message starts with an empty line, so it has no headers; send a complete RFC 5322 message"
+    },
+    {
+      "name": "an unknown member",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"payload\":{},\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KU3ViamVjdDogTHVuY2gNCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbjsgY2hhcnNldD11dGYtOA0KDQpTZWUgeW91IGF0IDEyLg0K\"}",
+      "refused": "the JSON holds the member \"payload\", which scro does not read; a message here takes raw, threadId and labelIds, so remove it"
+    },
+    {
+      "name": "a member twice",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"QQ\",\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KU3ViamVjdDogTHVuY2gNCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbjsgY2hhcnNldD11dGYtOA0KDQpTZWUgeW91IGF0IDEyLg0K\"}",
+      "refused": "the JSON holds \"raw\" twice; send each member once"
+    },
+    {
+      "name": "another spelling of a member",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"thread_id\":\"t\",\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KU3ViamVjdDogTHVuY2gNCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbjsgY2hhcnNldD11dGYtOA0KDQpTZWUgeW91IGF0IDEyLg0K\"}",
+      "refused": "the JSON holds the member \"thread_id\", which scro does not read; a message here takes raw, threadId and labelIds, so remove it"
+    },
+    {
+      "name": "raw that is not base64",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"To: a@b\"}",
+      "refused": "raw is not base64url; encode the whole message once with no line breaks"
+    },
+    {
+      "name": "no message",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"threadId\":\"t1\"}",
+      "refused": "the request names no message; send it base64url-encoded in raw"
+    },
+    {
+      "name": "two draft ids",
+      "method": "PUT",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/drafts/r-1",
+      "content_type": "application/json",
+      "body": "{\"id\":\"r-2\",\"message\":{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KU3ViamVjdDogTHVuY2gNCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbjsgY2hhcnNldD11dGYtOA0KDQpTZWUgeW91IGF0IDEyLg0K\"}}",
+      "refused": "the body and the path name different drafts; name one draft"
+    },
+    {
+      "name": "an unknown query parameter",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send?raw=x",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KU3ViamVjdDogTHVuY2gNCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbjsgY2hhcnNldD11dGYtOA0KDQpTZWUgeW91IGF0IDEyLg0K\"}",
+      "refused": "the query holds \"raw\", which this method does not take, or takes once; remove it"
+    },
+    {
+      "name": "raw together with an upload",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=multipart",
+      "content_type": "multipart/related; boundary=up",
+      "body": "--up\nContent-Type: application/json\n\n{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KU3ViamVjdDogTHVuY2gNCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbjsgY2hhcnNldD11dGYtOA0KDQpTZWUgeW91IGF0IDEyLg0K\"}\n--up\nContent-Type: message/rfc822\nContent-Transfer-Encoding: binary\n\nTo: ana@example.com\r\nSubject: Lunch\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSee you at 12.\r\n\n--up--\n",
+      "refused": "the request carries raw together with an upload; send the message once"
+    },
+    {
+      "name": "a media upload of another type",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=media",
+      "content_type": "text/plain",
+      "body": "To: ana@example.com\r\nSubject: Lunch\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSee you at 12.\r\n",
+      "refused": "an upload with uploadType=media is one message; send it with Content-Type message/rfc822"
+    },
+    {
+      "name": "a form body",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/x-www-form-urlencoded",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KU3ViamVjdDogTHVuY2gNCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbjsgY2hhcnNldD11dGYtOA0KDQpTZWUgeW91IGF0IDEyLg0K\"}",
+      "refused": "the body is not application/json; send JSON with the message base64url-encoded in raw"
+    }
+  ]
+}

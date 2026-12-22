@@ -192,6 +192,22 @@ func (s *Singleflight) Clear() {
 	}
 }
 
+// Forget zeroes and drops the token held under key if it is still token, so
+// the next Get refreshes it.
+func (s *Singleflight) Forget(key string, token []byte) {
+	s.mu.Lock()
+	e := s.entries[key]
+	s.mu.Unlock()
+	// An entry being refreshed gets a new token anyway.
+	if e == nil || !e.mu.TryLock() {
+		return
+	}
+	defer e.mu.Unlock()
+	if bytes.Equal(e.token, token) {
+		e.zero()
+	}
+}
+
 // Len returns the number of cached entries currently held in memory.
 func (s *Singleflight) Len() int {
 	s.mu.Lock()

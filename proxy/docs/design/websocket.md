@@ -87,8 +87,10 @@ each refusal names its reason (§7). All but item 10's dial nothing.
 2. **Exact target.** The target reproduces exactly, as on any request.
 3. **A host that carries sockets.** The proxy process carries no socket on
    the agent host, a host of the sigv4 host table or the Google host table,
-   Google's token host, a host of the Azure host table, Entra's token host, `api.cloudflare.com`, `backboard.railway.com`, a host
-   of the gate `fly`, `api.hetzner.cloud`, a host of the gate `slack`, any host a preset with a gate
+   a Google Workspace host, Google's token host, a host of the Azure host
+   table, Entra's token host, `api.cloudflare.com`,
+   `backboard.railway.com`, a host of the gate `fly`, `api.hetzner.cloud`,
+   a host of the gate `slack`, any host a preset with a gate
    names (`presets.GatedHosts`, GitHub's among them), a git smart HTTP path
    or a pass route. The credentials of those hosts carry a gate, and the
    agent host and pass routes attach none. A host no preset names, such as a
@@ -400,7 +402,8 @@ The check refuses, with a `403` whose message names the fix:
 
 With the SIP call check (§8.4), the E2B sandbox-create check (C-e2b-preset)
 and `gcp.RefreshPlaceholder`, it is one of
-four places the proxy process parses a request body bound upstream. It
+the few places the proxy process parses a request body bound upstream
+(`GLOSSARY.md`, "proxy process"). It
 reads one number and changes nothing.
 
 ### 8.2 The lifetime is fixed and short: allowed, with a mint note
@@ -499,8 +502,8 @@ mints a key, a secret or a webhook.
 
 ## 10. What stays out
 
-- Every credential with a gate: github, aws, gcp, azure, cloudflare, railway, fly,
-  hetzner, slack. The hosts of §4 step 3 refuse an upgrade before the match; on a
+- Every credential with a gate: github, aws, gcp, googleworkspace, azure,
+  cloudflare, railway, fly, hetzner, slack. The hosts of §4 step 3 refuse an upgrade before the match; on a
   GitHub Enterprise host, step 5 refuses the gated credential. `railway
   logs` without `--lines` still fails.
 - A credential whose injection is `sigv4`, `google_oauth`, `azure_oauth` or `flyv1`.

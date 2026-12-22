@@ -1,6 +1,7 @@
 import { quoteSuppliedText, revealInvisible } from "@scro/core"
 import { Link } from "@tanstack/react-router"
 import type { ApprovalSummary } from "../lib/approval-api"
+import { gateName } from "../lib/gate-name"
 import { DisplayHint } from "./AgentBlock"
 import { Icon } from "./icons"
 import { Ago } from "./ui"
@@ -62,7 +63,7 @@ export function QueueItem({ approval, agentId }: { readonly approval: ApprovalSu
         <span className="list-meta">
           {approval.gate !== "github" && (
             <>
-              {approval.gate}
+              {gateName(approval.gate)}
               {sep}
             </>
           )}

@@ -34,6 +34,7 @@ on:
       - gate/apps/web/src/server/github/**
       - gate/apps/web/src/server/aws/**
       - gate/apps/web/src/server/gcp/**
+      - gate/apps/web/src/server/googleworkspace/**
       - gate/apps/web/src/server/cloudflare/**
       - gate/apps/web/src/server/railway/**
       - gate/packages/core/vendor/railway/**
@@ -121,6 +122,7 @@ on:
       - proxy/internal/server/testupstream_on.go
       - proxy/internal/sigv4/**
       - proxy/internal/gcp/**
+      - proxy/internal/workspace/**
       - proxy/internal/cloudflare/**
       - proxy/internal/railway/**
       - proxy/internal/fly/**
@@ -148,6 +150,7 @@ on:
       - proxy/internal/admin/assets/**
       - proxy/internal/presets/aws.go
       - proxy/internal/presets/gcp.go
+      - proxy/internal/presets/googleworkspace.go
       - proxy/internal/presets/services.go
       - proxy/internal/presets/templates.go
       - proxy/internal/proxy/intake.go

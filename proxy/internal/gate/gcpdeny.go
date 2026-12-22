@@ -13,14 +13,15 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 )
 
-// googleApproval is an approval id as the gate gcp names it in an ask refusal.
+// googleApproval is an approval id as the gates gcp and
+// googleworkspace name it in an ask refusal.
 var googleApproval = regexp.MustCompile(`^apr_[A-Za-z0-9_-]{16}$`)
 
 // googleReasons are the google.rpc.ErrorInfo reasons a gcp deny may carry.
 var googleReasons = []string{"SCRO_DENIED", "SCRO_LOCKED", "SCRO_APPROVAL_PENDING"}
 
-// checkGoogleDeny accepts a deny for a call of the gate gcp only in Google's
-// error shape (docs/design/google-cloud.md §3 item 7), as gcp.ErrorBody writes
+// checkGoogleDeny accepts a deny for a call of the gates gcp and
+// googleworkspace only in Google's error shape (docs/design/google-cloud.md §3 item 7), as gcp.ErrorBody writes
 // it: status 400 to 499 but 429, which Google's clients retry;
 // application/json; at most 64 KiB of valid UTF-8; error.code the status,
 // error.status its google.rpc code name, a message of 1 to 4096 code points

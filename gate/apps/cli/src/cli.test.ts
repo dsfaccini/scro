@@ -1058,6 +1058,7 @@ describe("scro --json", () => {
         "setup env",
         "setup forwarder",
         "setup gcloud",
+        "setup google-workspace",
         "skill",
       ]
       assert.deepStrictEqual([...table.map(([name]) => name), ...noReply].toSorted(), leafCommands(scro).toSorted())

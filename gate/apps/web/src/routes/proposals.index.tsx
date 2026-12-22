@@ -6,6 +6,7 @@ import { Page } from "../components/Page"
 import { ProposalStatus } from "../components/ProposalStatus"
 import { Ago, Card, EmptyState, ErrorBanner, Loading } from "../components/ui"
 import { errorMessage } from "../lib/client"
+import { gateName } from "../lib/gate-name"
 import { reads } from "../lib/reads"
 import { onReturn, useReads } from "../ui-flows/flow"
 
@@ -40,7 +41,7 @@ function Proposals() {
                   <span className="row">
                     <ProposalStatus proposal={proposal} />
                     <span className="list-meta">
-                      {proposal.gate !== "github" && <>{proposal.gate} policy · </>}from{" "}
+                      {proposal.gate !== "github" && <>{gateName(proposal.gate)} policy · </>}from{" "}
                       <code translate="no">{revealInvisible(proposal.agentId)}</code> · <Ago millis={proposal.state.createdAt} />
                     </span>
                   </span>

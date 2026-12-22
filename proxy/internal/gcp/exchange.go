@@ -13,14 +13,16 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/oauthcache"
 )
 
-// Scope is the one scope the proxy process asks for. The gate and the
-// identity's IAM roles narrow what a request can do (docs/design/google-cloud.md §2.2).
+// Scope is the one scope the proxy process asks for with a credential of the
+// gate gcp. The gate and the identity's IAM roles narrow what a request can do
+// (docs/design/google-cloud.md §2.2).
 const Scope = "https://www.googleapis.com/auth/cloud-platform"
 
 const (
@@ -65,11 +67,44 @@ func NewExchanger(client *http.Client, now func() time.Time) *Exchanger {
 
 // Token returns a copy of the access token for key, which names one
 // credential and its stamp, exchanging root for a new one when none is held or
-// it is due. The caller clears the copy when the request is done.
-func (x *Exchanger) Token(ctx context.Context, key string, root Root) ([]byte, error) {
+// it is due. scopes are the scopes the credential's signed record holds, and a
+// token Google answers with any other is refused; nil, for the gate gcp, asks
+// for Scope with a service account and names none with an authorized_user. The
+// caller clears the copy when the request is done.
+func (x *Exchanger) Token(ctx context.Context, key string, root Root, scopes []string) ([]byte, error) {
 	return x.sf.GetWithClock(ctx, key, x.Now, func(ctx context.Context, now time.Time) ([]byte, time.Duration, error) {
-		return x.exchange(ctx, root, now)
+		token, ttl, g, err := x.exchange(ctx, root, scopes, now)
+		if err != nil {
+			return nil, 0, err
+		}
+		if scopes != nil && slices.ContainsFunc(g.Scopes, func(s string) bool { return !slices.Contains(scopes, s) }) {
+			clear(token)
+			return nil, 0, fmt.Errorf("%w: the answer grants a scope the credential's record does not hold", ErrExchange)
+		}
+		return token, ttl, nil
 	})
+}
+
+// Grant is what Google's token answer says of a root beside its token.
+type Grant struct {
+	// Account is the verified email address of the account that signed in,
+	// from the answer's id token; "" when the answer holds none.
+	Account string
+	// Scopes are the scopes granted, sorted and unique; nil when the answer
+	// names none.
+	Scopes []string
+}
+
+// Inspect exchanges root, an authorized_user, once and returns what Google
+// granted it. It names no scope, so the answer lists every one the root
+// holds, and it keeps no token.
+func (x *Exchanger) Inspect(ctx context.Context, root Root) (Grant, error) {
+	if root.Kind != KindAuthorizedUser {
+		return Grant{}, fmt.Errorf("%w: root kind %q", ErrExchange, root.Kind)
+	}
+	token, _, g, err := x.exchange(ctx, root, nil, x.Now())
+	clear(token)
+	return g, err
 }
 
 // Clear zeroes and drops every held token. The proxy process calls it when the
@@ -79,7 +114,11 @@ func (x *Exchanger) Token(ctx context.Context, key string, root Root) ([]byte, e
 // token is dropped (ErrCleared).
 func (x *Exchanger) Clear() { x.sf.Clear() }
 
-func (x *Exchanger) exchange(ctx context.Context, root Root, now time.Time) ([]byte, time.Duration, error) {
+// Forget drops token if key still holds it, since Google refused it before it
+// was due, so the next Token exchanges the root again.
+func (x *Exchanger) Forget(key string, token []byte) { x.sf.Forget(key, token) }
+
+func (x *Exchanger) exchange(ctx context.Context, root Root, scopes []string, now time.Time) ([]byte, time.Duration, Grant, error) {
 	form := url.Values{}
 	switch root.Kind {
 	case KindAuthorizedUser:
@@ -87,43 +126,53 @@ func (x *Exchanger) exchange(ctx context.Context, root Root, now time.Time) ([]b
 		form.Set("client_id", root.ClientID)
 		form.Set("client_secret", root.ClientSecret)
 		form.Set("refresh_token", root.RefreshToken)
+		if len(scopes) > 0 {
+			form.Set("scope", strings.Join(scopes, " "))
+		}
 	case KindServiceAccount:
-		jwt, err := assertion(root, now)
+		if len(scopes) == 0 {
+			scopes = []string{Scope}
+		}
+		jwt, err := assertion(root, scopes, now)
 		if err != nil {
-			return nil, 0, fmt.Errorf("%w: %v", ErrExchange, err)
+			return nil, 0, Grant{}, fmt.Errorf("%w: %v", ErrExchange, err)
 		}
 		form.Set("grant_type", jwtGrant)
 		form.Set("assertion", jwt)
 	default:
-		return nil, 0, fmt.Errorf("%w: root kind %q", ErrExchange, root.Kind)
+		return nil, 0, Grant{}, fmt.Errorf("%w: root kind %q", ErrExchange, root.Kind)
 	}
 	// The form holds the root's secret members as Go strings, which cannot be
 	// zeroed; they live until the collector takes them.
 	body := form.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, x.URL, strings.NewReader(body))
 	if err != nil {
-		return nil, 0, fmt.Errorf("%w: %v", ErrExchange, err)
+		return nil, 0, Grant{}, fmt.Errorf("%w: %v", ErrExchange, err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	resp, err := x.Client.Do(req)
 	if err != nil {
 		// The error names the URL only; the form never enters it.
-		return nil, 0, fmt.Errorf("%w: %v", ErrExchange, err)
+		return nil, 0, Grant{}, fmt.Errorf("%w: %v", ErrExchange, err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
 	defer clear(data)
 	if err != nil || len(data) > maxAnswer {
-		return nil, 0, fmt.Errorf("%w: unreadable answer", ErrExchange)
+		return nil, 0, Grant{}, fmt.Errorf("%w: unreadable answer", ErrExchange)
 	}
 	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
-		return nil, 0, ErrRootRefused
+		return nil, 0, Grant{}, ErrRootRefused
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, 0, fmt.Errorf("%w: status %d", ErrExchange, resp.StatusCode)
+		return nil, 0, Grant{}, fmt.Errorf("%w: status %d", ErrExchange, resp.StatusCode)
 	}
-	return parseAnswer(data)
+	token, ttl, err := parseAnswer(data)
+	if err != nil {
+		return nil, 0, Grant{}, err
+	}
+	return token, ttl, parseGrant(data, root.ClientID), nil
 }
 
 // parseAnswer reads Google's token answer (oauthcache.ParseTokenAnswer).
@@ -135,9 +184,40 @@ func parseAnswer(data []byte) ([]byte, time.Duration, error) {
 	return token, life, nil
 }
 
+// parseGrant reads the scopes and the account of Google's token answer data to
+// a client. The id token came from Google over TLS in answer to the root's own
+// client, so its signature needs no check (OpenID Connect Core §3.1.3.7).
+func parseGrant(data []byte, clientID string) Grant {
+	var a struct {
+		Scope   string `json:"scope"`
+		IDToken string `json:"id_token"`
+	}
+	if json.Unmarshal(data, &a) != nil {
+		return Grant{}
+	}
+	g := Grant{Scopes: slices.Compact(slices.Sorted(slices.Values(strings.Fields(a.Scope))))}
+	parts := strings.Split(a.IDToken, ".")
+	if len(parts) != 3 {
+		return g
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return g
+	}
+	var claims struct {
+		Aud      string `json:"aud"`
+		Email    string `json:"email"`
+		Verified bool   `json:"email_verified"`
+	}
+	if json.Unmarshal(payload, &claims) == nil && claims.Aud == clientID && claims.Verified {
+		g.Account = claims.Email
+	}
+	return g
+}
+
 // assertion is the RS256 JWT a service account sends for the JWT-bearer grant:
-// issuer the client email, audience TokenURL, scope Scope, one hour.
-func assertion(root Root, now time.Time) (string, error) {
+// issuer the client email, audience TokenURL, scope scopes, one hour.
+func assertion(root Root, scopes []string, now time.Time) (string, error) {
 	enc := base64.RawURLEncoding
 	header, err := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT", "kid": root.PrivateKeyID})
 	if err != nil {
@@ -150,7 +230,7 @@ func assertion(root Root, now time.Time) (string, error) {
 		Aud   string `json:"aud"`
 		Iat   int64  `json:"iat"`
 		Exp   int64  `json:"exp"`
-	}{root.ClientEmail, Scope, TokenURL, iat, iat + 3600})
+	}{root.ClientEmail, strings.Join(scopes, " "), TokenURL, iat, iat + 3600})
 	if err != nil {
 		return "", err
 	}

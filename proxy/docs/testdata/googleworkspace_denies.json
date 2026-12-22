@@ -1,0 +1,79 @@
+{
+  "comment": "Google's error shape for a deny of the gate googleworkspace (docs/seam.md §1): the denies the proxy process accepts, byte for byte as gcp.ErrorBody writes them, and one refusal per rule. internal/gate TestWorkspaceDenyVectors writes and checks this file; the gate googleworkspace's deny answers must produce the accepted bodies byte for byte.",
+  "accepted": [
+    {
+      "name": "policy deny",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":403,\"message\":\"scro: denied mail.send to eve@evil.example: the policy denies it\",\"status\":\"PERMISSION_DENIED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SCRO_DENIED\",\"domain\":\"scro.dev\"}]}}"
+    },
+    {
+      "name": "locked",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":403,\"message\":\"scro: denied mail.settings_write on ana@example.com: the action is locked and no policy can allow it\",\"status\":\"PERMISSION_DENIED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SCRO_LOCKED\",\"domain\":\"scro.dev\"}]}}"
+    },
+    {
+      "name": "ask refusal",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":403,\"message\":\"scro: mail.send to bo@example.com is waiting for approval (approval apr_0123456789abcdef); run scro approval wait apr_0123456789abcdef, then send the request again\",\"status\":\"PERMISSION_DENIED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SCRO_APPROVAL_PENDING\",\"domain\":\"scro.dev\",\"metadata\":{\"approval\":\"apr_0123456789abcdef\"}}]}}"
+    },
+    {
+      "name": "unclassified",
+      "status": 400,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":400,\"message\":\"scro: denied: the gate googleworkspace does not know this method <x> & \\\"y\\\"\",\"status\":\"INVALID_ARGUMENT\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SCRO_DENIED\",\"domain\":\"scro.dev\"}]}}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "429",
+      "status": 429,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":429,\"message\":\"scro: x\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SCRO_DENIED\",\"domain\":\"scro.dev\"}]}}"
+    },
+    {
+      "name": "5xx",
+      "status": 503,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":503,\"message\":\"scro: x\",\"status\":\"UNAVAILABLE\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SCRO_DENIED\",\"domain\":\"scro.dev\"}]}}"
+    },
+    {
+      "name": "text/plain",
+      "status": 403,
+      "content_type": "text/plain",
+      "body": "{\"error\":{\"code\":403,\"message\":\"scro: x\",\"status\":\"PERMISSION_DENIED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SCRO_DENIED\",\"domain\":\"scro.dev\"}]}}"
+    },
+    {
+      "name": "ask without its approval",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":403,\"message\":\"scro: x\",\"status\":\"PERMISSION_DENIED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SCRO_APPROVAL_PENDING\",\"domain\":\"scro.dev\"}]}}"
+    },
+    {
+      "name": "metadata on a deny",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":403,\"message\":\"scro: x\",\"status\":\"PERMISSION_DENIED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SCRO_DENIED\",\"domain\":\"scro.dev\",\"metadata\":{\"approval\":\"apr_0123456789abcdef\"}}]}}"
+    },
+    {
+      "name": "unknown reason",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":403,\"message\":\"scro: x\",\"status\":\"PERMISSION_DENIED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SCRO_NOPE\",\"domain\":\"scro.dev\"}]}}"
+    },
+    {
+      "name": "no scro prefix",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":403,\"message\":\"denied\",\"status\":\"PERMISSION_DENIED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SCRO_DENIED\",\"domain\":\"scro.dev\"}]}}"
+    },
+    {
+      "name": "status name off",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":403,\"message\":\"scro: x\",\"status\":\"UNAUTHENTICATED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SCRO_DENIED\",\"domain\":\"scro.dev\"}]}}"
+    }
+  ]
+}

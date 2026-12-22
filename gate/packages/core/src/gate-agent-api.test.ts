@@ -6,6 +6,7 @@ import { flyEditGuide, FlyPolicyEdit } from "./fly"
 import type { GateEditGuideOf } from "./gate-agent-api"
 import { azureEditGuide, AzurePolicyEdit } from "./azure"
 import { gcpEditGuide, GcpPolicyEdit } from "./gcp"
+import { workspaceEditGuide, WorkspacePolicyEdit } from "./googleworkspace"
 import { hetznerEditGuide, HetznerPolicyEdit } from "./hetzner"
 import { railwayEditGuide, RailwayPolicyEdit } from "./railway"
 import { slackEditGuide, SlackPolicyEdit } from "./slack"
@@ -13,6 +14,7 @@ import { slackEditGuide, SlackPolicyEdit } from "./slack"
 const guides: ReadonlyArray<readonly [string, ReadonlyArray<GateEditGuideOf<object>>, Schema.Decoder<unknown>]> = [
   ["aws", awsEditGuide, AwsPolicyEdit],
   ["gcp", gcpEditGuide, GcpPolicyEdit],
+  ["googleworkspace", workspaceEditGuide, WorkspacePolicyEdit],
   ["azure", azureEditGuide, AzurePolicyEdit],
   ["cloudflare", cloudflareEditGuide, CloudflarePolicyEdit],
   ["railway", railwayEditGuide, RailwayPolicyEdit],

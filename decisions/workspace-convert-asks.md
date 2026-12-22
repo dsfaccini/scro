@@ -1,0 +1,1 @@
+- C-workspace-convert-asks [googleworkspace] Content uploaded or copied into a Google editor type, and any new Apps Script, asks with no grant — so a formula that may make Google fetch a URL never carries data out unasked.

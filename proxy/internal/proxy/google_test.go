@@ -73,6 +73,10 @@ func (up *googleUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			onToken()
 		}
 		form, _ := url.ParseQuery(string(body))
+		if status == 0 && form.Get("refresh_token") == wsRefresh && form.Get("scope") == strings.Join(wsScopes, " ") {
+			fmt.Fprintf(w, `{"access_token":"ya29.workspace-%d","expires_in":3599,"token_type":"Bearer","scope":%q}`, n, strings.Join(wsScopes, " "))
+			return
+		}
 		if status != 0 || form.Get("refresh_token") != gcpRefresh || form.Get("client_secret") != gcpClientSecret {
 			if status == 0 {
 				status = http.StatusBadRequest

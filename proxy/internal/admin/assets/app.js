@@ -11,7 +11,7 @@ import {
   gatewayKeyHost, gatewayPlaceholder, hasTemplates, importFolder, namedServices, namesHost, offerParam, pairAws, paramError, paramValues, parseDotenv,
   placeholderLines as placeholderLinesOf,
   mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
-  presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, slackTokenProblem, SOCKET_METHOD,
+  presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, serviceRules, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, slackTokenProblem, SOCKET_METHOD,
   STORE_CHOICE_GATES, storeChoicePath, unknownMethod, upgradeRules, wipe,
   LLM_GATE, canToggleLlmGate, llmProviderOfAllow, llmWsWarning,
 } from "./dotenv.js";
@@ -2907,7 +2907,7 @@ function gateRefusal(allow, gate) {
     }
     return null;
   }
-  const named = allow.map((r) => r && gatedPreset(r.host) && [pageHost(r.host), gatedPreset(r.host)]).filter(Boolean);
+  const named = serviceRules(allow).map((r) => r && gatedPreset(r.host) && [pageHost(r.host), gatedPreset(r.host)]).filter(Boolean);
   if (!named.length) return null;
   const [host, p] = named[0];
   const other = named.find(([, q]) => q.gate !== p.gate);
@@ -2963,16 +2963,20 @@ const keyPairPreset = (p) => Boolean(p) && p.name === "aws";
 const LONG_TERM_KEY_ID = /^AKIA[A-Za-z0-9_]{12,124}$/;
 const SECRET_ACCESS_KEY = /^[!-~]{1,128}$/;
 
+// GOOGLE_ROOT are the members of ROOT_PRESETS the presets gcp and
+// google-workspace share: one field of the form.
+const GOOGLE_ROOT = { field: "google_root", el: "cred-google-root", fields: "google-root-fields", what: "Google credential file", max: GOOGLE_ROOT_MAX,
+  shown: (r) => [r.type, ", ", r.client_id ? "client id " : "client email ", mono(r.client_id || r.client_email)] };
 // ROOT_PRESETS are the presets whose secret is a root, JSON the form takes in
 // a field of its own, with optional names of one host param in place of
 // regions and services: the preset gcp's Google root and Vertex AI locations
-// (docs/design/google-cloud.md §5.2), and the preset azure's service principal
-// and Key Vaults. field and names are form fields; el and namesEl start the
+// (docs/design/google-cloud.md §5.2), the preset google-workspace's Google root,
+// and the preset azure's service principal and Key Vaults. field and names are form fields; el and namesEl start the
 // ids of their elements.
 const ROOT_PRESETS = {
-  gcp: { field: "google_root", el: "cred-google-root", fields: "google-root-fields", what: "Google credential file", max: GOOGLE_ROOT_MAX, check: checkGoogleRoot,
-    shown: (r) => [r.type, ", ", r.client_id ? "client id " : "client email ", mono(r.client_id || r.client_email)],
+  gcp: { ...GOOGLE_ROOT, check: (text) => checkGoogleRoot(text, "gcp"),
     param: LOCATION, names: "locations", namesEl: "cred-locations", namesFields: "location-fields" },
+  "google-workspace": { ...GOOGLE_ROOT, check: (text) => checkGoogleRoot(text, "google-workspace") },
   azure: { field: "azure_root", el: "cred-azure-root", fields: "azure-root-fields", what: "service principal", max: AZURE_ROOT_MAX, check: checkAzureRoot,
     shown: (r) => [r.type === "certificate" ? "certificate" : "client secret", ", client id ", mono(r.client_id)],
     param: VAULT, names: "vaults", namesEl: "cred-vaults", namesFields: "vault-fields" },
@@ -2987,16 +2991,19 @@ const PARAM_REFUSALS = {
   [VAULT]: "not a Key Vault name: 3 to 24 of a-z, 0-9 and '-', starting with a letter",
 };
 
-// credentialTemplate is the preset with host templates the open credential
+// ownFields reports whether the credential form shows fields of p's own.
+const ownFields = (p) => hasTemplates(p) || Boolean(rootPreset(p));
+
+// credentialTemplate is the preset with fields of its own the open credential
 // form fills, or null.
 let credentialTemplate = null;
 
 // words splits a field into its values, separated by spaces or commas, each once.
 const words = (text) => [...new Set(String(text).split(/[\s,]+/).filter(Boolean))];
 
-// templateOf returns the served preset with host templates that names one of
+// templateOf returns the served preset with fields of its own that names one of
 // rules' hosts, or null.
-const templateOf = (rules) => (presetCache || []).find((p) => hasTemplates(p) && rules.some((r) => namesHost(p, r.host))) || null;
+const templateOf = (rules) => (presetCache || []).find((p) => ownFields(p) && serviceRules(rules).some((r) => namesHost(p, r.host))) || null;
 
 // showTemplateFields shows the regions, services and bucket fields for p, a
 // preset with host templates, filled from values and with services ticked
@@ -3004,7 +3011,7 @@ const templateOf = (rules) => (presetCache || []).find((p) => hasTemplates(p) &&
 // secret for a preset whose secret is one; for any other p it hides them.
 function showTemplateFields(p, values = {}, services = null) {
   const form = $("credential-form");
-  credentialTemplate = hasTemplates(p) ? p : null;
+  credentialTemplate = ownFields(p) ? p : null;
   const pair = keyPairPreset(credentialTemplate);
   const root = rootPreset(credentialTemplate);
   $("template-fields").hidden = !credentialTemplate || Boolean(root);
@@ -3017,10 +3024,14 @@ function showTemplateFields(p, values = {}, services = null) {
   form.buckets.value = (values[BUCKET] || []).join(" ");
   $("buckets-details").open = Boolean(form.buckets.value);
   for (const r of Object.values(ROOT_PRESETS)) {
-    $(r.fields).hidden = r !== root;
-    $(r.namesFields).hidden = r !== root;
-    form[r.field].required = r === root;
-    form[r.names].value = (values[r.param] || []).join(" ");
+    // Two presets share the Google root's field, so each element shows by its
+    // own id, not by the preset that names it.
+    $(r.fields).hidden = r.fields !== root?.fields;
+    form[r.field].required = r.field === root?.field;
+    if (r.names) {
+      $(r.namesFields).hidden = r.namesFields !== root?.namesFields;
+      form[r.names].value = (values[r.param] || []).join(" ");
+    }
     $(`${r.el}-kind`).textContent = "";
   }
   fill($("cred-services-list"), ...(credentialTemplate && !root ? presetServices(p).map((svc) => h("label", { class: "check" },
@@ -3028,7 +3039,7 @@ function showTemplateFields(p, values = {}, services = null) {
     h("span", null, serviceTitle(svc)))) : []));
   for (const [field, error] of [[form.regions, "cred-regions-error"], [form.buckets, "cred-buckets-error"], [form.key_id, "cred-key-id-error"],
     [form.secret_key, "cred-secret-key-error"], [form.secret, "cred-secret-error"],
-    ...Object.values(ROOT_PRESETS).flatMap((r) => [[form[r.names], `${r.namesEl}-error`], [form[r.field], `${r.el}-error`]])]) {
+    ...Object.values(ROOT_PRESETS).flatMap((r) => [...(r.names ? [[form[r.names], `${r.namesEl}-error`]] : []), [form[r.field], `${r.el}-error`]])]) {
     field.removeAttribute("aria-invalid");
     $(error).textContent = "";
   }
@@ -3046,7 +3057,7 @@ function readTemplateFields() {
   const values = {};
   let bad = null;
   const root = rootPreset(credentialTemplate);
-  const fields = root ? [[root.param, form[root.names], `${root.namesEl}-error`]]
+  const fields = root ? (root.names ? [[root.param, form[root.names], `${root.namesEl}-error`]] : [])
     : [[REGION, form.regions, "cred-regions-error"], [BUCKET, form.buckets, "cred-buckets-error"]];
   for (const [param, field, error] of fields) {
     values[param] = words(field.value);
@@ -3436,6 +3447,10 @@ const SECRET_PAGE_COPY = {
     label: "Create a service account key in the Cloud console",
     how: "Or pick the file gcloud auth application-default login writes on your computer.",
   },
+  "google-workspace": {
+    label: "Create an OAuth client in the Cloud console",
+    how: "scro key add google-workspace on your computer signs in with that client and sends the sign-in here.",
+  },
   azure: {
     label: "Create a client secret in the Entra admin center",
     how: "Or paste what az ad sp create-for-rbac prints. Give the service principal the narrowest role that works, such as Contributor on one resource group, never Owner.",
@@ -3487,7 +3502,7 @@ function setSecretPage(p) {
   const pair = Boolean(p && keyPairPreset(p));
   const root = rootPreset(p);
   for (const [id, mine] of [["cred-secret-page", !pair && !root], ["cred-key-pair-page", pair],
-    ...Object.values(ROOT_PRESETS).map((r) => [`${r.el}-page`, r === root])]) {
+    ...Object.values(ROOT_PRESETS).map((r) => [`${r.el}-page`, r.el === root?.el])]) {
     const el = $(id);
     const href = mine && p && typeof p.secret_page === "string" && p.secret_page.startsWith("https://") ? p.secret_page : null;
     el.hidden = !href;
@@ -3531,7 +3546,7 @@ function fillCredentialDialog(c) {
   syncLlmOptin();
   // A credential that fills a preset's host templates shows that preset's
   // fields, from its own hosts.
-  const template = c ? templateOf(c.allow) : (presetCache || []).find((p) => p.name === credentialChoice && hasTemplates(p)) || null;
+  const template = c ? templateOf(c.allow) : (presetCache || []).find((p) => p.name === credentialChoice && ownFields(p)) || null;
   showTemplateFields(template, c && template ? paramValues(template, c.allow) : {}, c && template ? namedServices(template, c.allow) : null);
   for (const f of ["allow", "ask", "deny", "inject"]) if (form[f]) markField(form[f], `cred-${f}-error`, "");
   if (draft) {
@@ -3894,6 +3909,13 @@ const ROTATION = {
     href: "https://dash.cloudflare.com/profile/api-tokens",
     label: "Cloudflare API tokens",
     how: "open the token's menu and choose Roll, which keeps its permissions and invalidates the old value, then store the new value here with Edit secret.",
+  },
+  // Removing the app ends every sign-in made with its client
+  // (support.google.com/accounts/answer/13533235).
+  "google-workspace": {
+    href: "https://myaccount.google.com/connections",
+    label: "Google Account connections",
+    how: "remove the app, which ends every sign-in made with it, then run scro key replace with the credential's id and sign in again.",
   },
   // A token is made in a project's Security, API tokens, and is bound to that
   // project; the API manages none (docs.hetzner.cloud, Authentication).
@@ -8743,7 +8765,7 @@ function canReplaceWithOffer(k, old) {
   if (!k.offer || k.offer.sealed || widenings(k.offer).length > 0) return false;
   if (k.offer.preset === CUSTOM_PRESET || k.offer.preset === "mcp") return false;
   const names = presetsOf(old);
-  return names.length > 0 && names[0].name === k.offer.preset && Boolean(k.offer.google_root) === (old.gate === "gcp")
+  return names.length > 0 && names[0].name === k.offer.preset && Boolean(k.offer.google_root) === (old.gate === "gcp" || old.gate === "googleworkspace")
     && Boolean(k.offer.azure_root) === (old.gate === "azure");
 }
 
@@ -8851,12 +8873,18 @@ function keyChanged(k) {
   renderKeyFold(k).catch(showError);
 }
 
-// googleOfferFacts are what an offer of the preset gcp names beside its
-// code: the Google root the tap stores only if the key is that root, and the
+// googleAccess names Google scopes, most of which are a URL whose last part
+// after /auth/ says what they reach.
+const googleAccess = (scopes) => scopes.map((s) => s.split("/auth/").pop()).join(", ");
+
+// googleOfferFacts are what an offer that seals a Google root names beside
+// its code: the root the tap stores only if the key is that root, with the
+// account and access of a Google Workspace sign-in, and the preset gcp's
 // Vertex AI locations.
 const googleOfferFacts = (o) => [
   ...(o.google_root ? [["Google root", h("span", null, o.google_root.type, ", ", mono(o.google_root.client_id || o.google_root.client_email || ""))]] : []),
-  ["Vertex AI locations", ["global", ...o.regions].join(", ")],
+  ...(o.google_root && o.google_root.account ? [["Google account", mono(o.google_root.account)], ["Google access", googleAccess(o.google_root.scopes)]]
+    : [["Vertex AI locations", ["global", ...o.regions].join(", ")]]),
 ];
 
 // azureOfferFacts are what an offer of the preset azure names beside its code:
@@ -9004,7 +9032,7 @@ function renderKeyReady(k) {
         h("p", null, `From ${senderName(o)} at ${clock(o.sent_at)}, ${o.length} characters.`),
         h("p", null, "Code ", h("span", { class: "offer-code mono", translate: "no", id: "key-code" }, o.code), ". Store it only if your terminal shows the same.")],
     h("div", { id: "key-check", role: "status" }),
-    k.preset.name === "gcp" ? factList(googleOfferFacts(o)) : null,
+    rootPreset(k.preset)?.field === "google_root" ? factList(googleOfferFacts(o)) : null,
     k.preset.name === "azure" ? [factList(azureOfferFacts(o)), h("p", { class: "hint" }, AZURE_ROLE_ADVICE)] : null,
     o.mcp_oauth && o.mcp_oauth.cross_site_token_endpoint
       ? h("p", { class: "banner warn", id: "key-oauth-cross-site", role: "alert" },
@@ -9672,7 +9700,7 @@ function renderKeyWaiting(k) {
     command,
     copy.steps ? h("details", { class: "help", id: "key-steps" }, h("summary", null, "How to make the key"), h("p", { class: "hint" }, copy.steps)) : null,
     h("p", { class: "hint" }, "This page fills in when it arrives."),
-    hasTemplates(p) ? null : h("div", { class: "field" }, h("label", { for: "key-paste" }, "Or paste it here"),
+    ownFields(p) ? null : h("div", { class: "field" }, h("label", { for: "key-paste" }, "Or paste it here"),
       h("div", { class: "control-row" },
         h("div", { class: "secret-wrap" }, field, secretToggleButton(field, "key")),
         h("button", { type: "button", class: "secondary", id: "key-paste-use", onclick: run(() => pasteKey(k, field)) }, "Use this key"))),
@@ -12811,7 +12839,7 @@ function credentialGroup(gate, stored) {
 // placeholderGates are the gates whose credential the proxy process picks by
 // the placeholder a request carries, so a credential group changes nothing
 // for them (presets.GatePicks).
-const placeholderGates = new Set(["cloudflare", "gcp", "azure", "railway", "fly", "slack"]);
+const placeholderGates = new Set(["cloudflare", "gcp", "googleworkspace", "azure", "railway", "fly", "slack"]);
 
 // showGroup shows the group the open credential form stores, and names the
 // stored credentials with the same gate outside it: a token that holds one of
@@ -13364,7 +13392,7 @@ function renderOverview() {
 
 // keyHint is a credential row's key hint line (C472), or null without one.
 function keyHint(c) {
-  const parts = [c.hint && c.hint.last4 ? `…${c.hint.last4}` : "", c.hint && c.hint.provider_id ? c.hint.provider_id : ""].filter(Boolean);
+  const parts = [c.hint && c.hint.last4 ? `…${c.hint.last4}` : "", c.hint && c.hint.provider_id ? c.hint.provider_id : "", c.google_grant ? c.google_grant.account : ""].filter(Boolean);
   return parts.length ? h("span", { class: "meta mono key-hint", translate: "no" }, parts.join(" · ")) : null;
 }
 
@@ -14170,6 +14198,7 @@ function providerIdName(c) {
 const keyHintFacts = (c) => [
   c.hint && c.hint.last4 ? ["Key ends", mono(`…${c.hint.last4}`)] : null,
   c.hint && c.hint.provider_id ? [providerIdName(c), mono(c.hint.provider_id)] : null,
+  ...(c.google_grant ? [["Google account", mono(c.google_grant.account)], ["Google access", googleAccess(c.google_grant.scopes)]] : []),
 ];
 
 // Form dialogs close on their Close and Cancel buttons and on Escape, never
@@ -15985,15 +16014,20 @@ function init() {
     if (field) field.addEventListener("input", () => markField(field, `rules-${f}-error`, ""));
   }
   for (const f of ["regions", "buckets", "locations", "vaults"]) $("credential-form")[f].addEventListener("input", fillTemplateRules);
-  for (const root of Object.values(ROOT_PRESETS)) {
-    const field = $("credential-form")[root.field];
-    field.addEventListener("input", () => checkRootField(root, false));
-    field.addEventListener("change", () => checkRootField(root, true));
-    const picker = $(`${root.el}-file`);
+  // Two presets share the Google root's field, so the chosen preset checks it.
+  for (const { field: name, el } of [GOOGLE_ROOT, ROOT_PRESETS.azure]) {
+    const field = $("credential-form")[name];
+    const check = (complete) => {
+      const root = rootPreset(credentialTemplate);
+      if (root) checkRootField(root, complete);
+    };
+    field.addEventListener("input", () => check(false));
+    field.addEventListener("change", () => check(true));
+    const picker = $(`${el}-file`);
     picker.addEventListener("change", () => {
       const file = picker.files[0];
       picker.value = "";
-      run(() => readRootFile(root, file))();
+      run(() => readRootFile(rootPreset(credentialTemplate), file))();
     });
   }
   $("cred-services-list").addEventListener("change", () => {

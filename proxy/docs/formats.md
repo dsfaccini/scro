@@ -226,14 +226,17 @@ An action is a JSON object with a `kind` and the full content of the change.
   SHA-256 is `sealed_sha256`, and it matches `id`: a replace offer's `replaces`
   equals `id`, while an add offer matches when the stored credential fits it
   (same preset, or for `custom` an ungated credential whose `allow` hosts are
-  all in the offer's `hosts`), and `(offer.google_root != nil) == (stored.gate
-  == "gcp")`, and the same for `offer.azure_root` and the gate `azure`. The proxy process checks at the challenge that `id` is stored
+  all in the offer's `hosts`), and the offer names a `google_root` exactly when
+  the stored gate is `gcp` or `googleworkspace`, and an `azure_root` exactly
+  when it is `azure`. The proxy process checks at the challenge that `id` is stored
   (`404 not_found`), opens the sealed secret, checks it as the intake checks a
   value (plus AWS key pair for `sigv4`, Fly token for `flyv1`, or Google root
   matching `offer.google_root` when present for `google_oauth`, or Azure root
   matching `offer.azure_root` when present for `azure_oauth`, whose tenant and
   client id replace the record's `azure`), refreshes the
-  credential's key hint (`hint`), seals it under the vault key, recomputes its
+  credential's key hint (`hint`) and, for the gate `googleworkspace`, its
+  Google grant, which must be of the stored account ("Google root offers"),
+  seals it under the vault key, recomputes its
   record MAC, and keeps its `id`, `allow`, `ask`, `deny`, `inject`, `gate`,
   `group`, `env`, `placeholder`, `folder`, `label` and every token's credential
   list. It requires a passkey that unlocks. Its audit record holds the action
@@ -560,8 +563,8 @@ contacted. `pending_approval` is the JSON boolean `true` or `false`, required
 on a deny and absent from an allow (`docs/seam.md` §1). Off the sigv4 host
 table, `status` is 400 to 599, or 200 in exactly one of two shapes, so that
 `gh` and `git` show the gate's reason (D111). For a call whose `signing` is
-not null, only the AWS shapes below pass; for a call of the gate `gcp`,
-only Google's error object (`docs/seam.md` §1); for a call of the gate
+not null, only the AWS shapes below pass; for a call of the gate `gcp`
+or `googleworkspace`, only Google's error object (`docs/seam.md` §1); for a call of the gate
 `azure`, only Azure's error object (`docs/seam.md` §1); for a call of the gate
 `cloudflare`, only Cloudflare's envelope below; for a call of the gate
 `railway`, only the Railway shape of its route below; for a call of the
@@ -1033,6 +1036,44 @@ In `enforced` mode, `__Host-scro-read` uses the v3 format
 (`scro/v3/read-cookie`) paired with `X-Scro-Device-Proof` (`ES384` for browser
 installations, `ES256` for native iOS installations). Canonical wire vectors
 live in `proxy/docs/testdata/r21-known-device-v1.json`.
+
+## Google root offers
+
+An offer of the preset `gcp` or `google-workspace`
+(`POST /v1/credential-offers` on the agent host) names the Google root it
+seals in `google_root`, which holds no secret and which the vault page shows
+before the tap. `scro key add google-workspace` sends:
+
+```
+{
+  "offer_id": "…",                          // 16 random bytes, base64url without padding
+  "preset": "google-workspace",
+  "label": "", "folder": "", "for": [], "regions": [], "allow": [], "drop_deny": [],
+  "google_root": {
+    "type": "authorized_user",
+    "client_id": "….apps.googleusercontent.com",
+    "account": "ana@example.com",           // the id token's email
+    "scopes": ["https://www.googleapis.com/auth/gmail.modify", "openid"]  // sorted by byte, unique, 1 to 64
+  },
+  "enc": "…", "ciphertext": "…"             // the root, sealed to the seal key for this offer id and preset ("Seal key")
+}
+```
+
+- The sealed secret is the JSON object `{type, client_id, client_secret,
+  refresh_token}` with `type` `authorized_user`.
+- `scopes` is the `scope` member of Google's token answer, split at spaces.
+  The sign-in must ask for `openid` and `email` beside the API scopes, since
+  the proxy process reads the account from Google's id token. A scope that
+  starts `https://www.googleapis.com/auth/cloud-platform` is refused.
+- `scro key replace` sends `{offer_id, preset, replaces, google_root, enc,
+  ciphertext}` with the same `google_root`.
+- The `google_root` of the preset `gcp` is `{type, client_id}` or
+  `{type, client_email}`, with neither `account` nor `scopes`.
+
+A credential of the gate `googleworkspace` holds, in `state.json` and under
+its record MAC, `"google_grant": {"account": "…", "scopes": ["…"]}`. The proxy
+process writes it from Google's own answer when it stores the root, and no
+signed action carries it. A credential of any other gate has no such member.
 
 ## MCP OAuth session cache (`oauth_sessions.json`)
 

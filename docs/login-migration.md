@@ -26,9 +26,9 @@ in three places:
 
 - The secret that matters, the refresh token, travels in a request body. The
   proxy process parses an agent's request body bound for a provider only to
-  answer Google's token refresh and to read the fields checked by the lifetime
-  cap, the SIP call check or the E2B sandbox-create check (GLOSSARY, "proxy
-  process").
+  answer Google's token refresh, to make the mail preview or an MCP call's
+  trimmed preview, and to read the fields checked by the lifetime cap, the SIP
+  call check or the E2B sandbox-create check (GLOSSARY, "proxy process").
 - The token endpoint answers with new credentials in its body. If that body
   reaches the agent, the agent holds a derived credential that works without
   the proxy process until it expires. On AWS the mint guard exists to stop
@@ -279,7 +279,8 @@ the proxy process answers the CLI's own refresh itself.
 - Exposes: nothing derived.
 - Build: option E parses one request body for one member on its token route,
   answers locally on that host, and needs one answer shape per CLI. Today only
-  Google's token refresh, the lifetime cap, the SIP call check, and the E2B
+  Google's token refresh, the mail preview, an MCP call's trimmed preview, the
+  lifetime cap, the SIP call check, and the E2B
   sandbox-create check (checking `iam`, `network.rules`, and
   `network.egressProxy` across both versioned sandbox-create routes) parse a
   request body on a provider host.

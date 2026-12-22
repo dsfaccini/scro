@@ -1,0 +1,1 @@
+- C-workspace-move-names-folder [googleworkspace] An allow rule or grant covers a move or a copy into a folder only when it names that folder, and a sharing setting is a share — so yes to editing a file is never yes to who can open it.
