@@ -4,5 +4,9 @@
   "dependencies": {
     "cf": "1.0.0-rc.6",
     "wrangler": "4.169.0"
+  },
+  "overrides": {
+    "undici": "7.30.4",
+    "ws": "^8.23.0"
   }
 }

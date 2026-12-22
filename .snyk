@@ -1,0 +1,16 @@
+# Snyk (https://snyk.io) policy file
+version: v1.25.0
+exclude:
+  global:
+    - gate/e2e/**
+    - gate/scripts/canary/**
+    - gate/apps/web/browser/**
+    - gate/apps/web/test/**
+    - gate/apps/cli/src/intake/fake-agent-host.ts
+    - gate/apps/cli/src/keys/fake-key-host.ts
+    - proxy/e2e/**
+    - proxy/cmd/scro-proxy-testkit/**
+    - "**/*.test.*"
+    - "**/*_test.go"
+    - "**/*.harness.*"
+    - "**/testdata/**"

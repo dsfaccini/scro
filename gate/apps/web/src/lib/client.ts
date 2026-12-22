@@ -731,13 +731,23 @@ export const errorMessage = (error: unknown): string => {
   return error.message
 }
 
+/** Parses a vault page URL only when its scheme is `https:` or `http:`. */
+export const httpVaultUrl = (vaultUrl: string | null): URL | null => {
+  if (vaultUrl === null) return null
+  const url = URL.parse(vaultUrl)
+  return url !== null && (url.protocol === "https:" || url.protocol === "http:") ? url : null
+}
+
 /**
  * The vault page with `fragment`, e.g. `approval=apr_…`: the hand-off of one
  * tap (C3). The fragment never reaches an access log; the id in it is a read
  * capability only. `vaultUrl` is the one `GET /api/session` names.
  */
 export const vaultHref = (vaultUrl: string, fragment: string): string => {
-  const url = new URL(vaultUrl)
+  const url = httpVaultUrl(vaultUrl)
+  if (url === null) {
+    throw new Error("scro refused a vault page address that is not an http or https URL.")
+  }
   url.hash = fragment
   return url.href
 }

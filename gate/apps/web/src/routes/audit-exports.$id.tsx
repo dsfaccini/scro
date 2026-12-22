@@ -7,7 +7,7 @@ import { DisplayHint } from "../components/AgentBlock"
 import { AgentText } from "../components/AgentText"
 import { Page } from "../components/Page"
 import { Banner, Button, Card, ErrorBanner, Loading } from "../components/ui"
-import { errorMessage, getJson, postJson } from "../lib/client"
+import { errorMessage, getJson, httpVaultUrl, postJson } from "../lib/client"
 import { formatTime } from "../lib/time"
 
 export const Route = createFileRoute("/audit-exports/$id")({
@@ -79,6 +79,7 @@ function AuditExportPage() {
         const req = exp.requestedScope
         const machines = req.agents === "all" ? "All machines" : req.agents === "self" ? exp.agentId : req.agents.join(", ")
         const gates = req.gates === "all" ? "All gates" : req.gates.join(", ")
+        const reviewHref = httpVaultUrl(query.data.vaultUrl)?.href ?? null
         return (
           <div className="stack">
             {error !== null && <ErrorBanner>{error}</ErrorBanner>}
@@ -127,8 +128,8 @@ function AuditExportPage() {
 
             {exp.status === "pending" && (
               <div className="row wrap">
-                {query.data.vaultUrl !== null ? (
-                  <a className="btn btn-primary" href={query.data.vaultUrl} rel="noreferrer">
+                {reviewHref !== null ? (
+                  <a className="btn btn-primary" href={reviewHref} rel="noreferrer">
                     Review and sign on vault
                   </a>
                 ) : (
