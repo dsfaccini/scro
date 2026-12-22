@@ -11,7 +11,7 @@ import {
   gatewayKeyHost, gatewayPlaceholder, hasTemplates, importFolder, namedServices, namesHost, offerParam, pairAws, paramError, paramValues, parseDotenv,
   placeholderLines as placeholderLinesOf,
   mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
-  presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, serviceRules, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, SOCKET_METHOD,
+  presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, serviceRules, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, slackTokenProblem, SOCKET_METHOD,
   STORE_CHOICE_GATES, storeChoicePath, unknownMethod, upgradeRules, wipe,
   LLM_GATE, canToggleLlmGate, llmProviderOfAllow, llmWsWarning,
 } from "./dotenv.js";
@@ -2501,7 +2501,12 @@ async function putCredential(ev) {
     }
     throw new PageError("bad_request", "paste the secret");
   }
-  const placeholder = proposePlaceholder(rules, id);
+  const placeholder = proposePlaceholder(rules, id, stored ? presetsOf(stored)[0]?.name : credentialChoice);
+  const slackProblem = gate === "slack" ? slackTokenProblem(placeholder, secret) : "";
+  if (slackProblem) {
+    markField(form.secret, "cred-secret-error", slackProblem, true);
+    throw new PageError("bad_request", slackProblem);
+  }
   const holder = heldBy(placeholder, id);
   if (holder) throw new PageError("placeholder_taken", `the stored credential ${holder.id} already holds the placeholder ${placeholder}, which the page builds from the preset and the credential id`);
   if (!stored) return addCredential(form, { id, label, secret, rules, gate, group, env, placeholder });
@@ -2584,7 +2589,7 @@ async function addCredential(form, { id, label, secret, rules, gate, group, env,
   const letAgents = form.store_choice instanceof RadioNodeList && form.store_choice.value === "allow";
   const sealed = await v.sealForAdd(v.fromB64u(status.seal_key), id, secret);
   const sealedBody = { enc: v.b64u(sealed.enc), ciphertext: v.b64u(sealed.ciphertext) };
-  const presetName = presetsOf(rules)[0]?.name || CUSTOM_PRESET;
+  const presetName = presetsOf({ ...rules, placeholder })[0]?.name || CUSTOM_PRESET;
   const check = presetName === CUSTOM_PRESET
     ? { status: "not_checked", summary: "Not checked." }
     : await checkSealedKey({ preset: presetName, id, sealed: sealedBody, env });
@@ -3430,6 +3435,8 @@ function setChosenText(choice) {
 }
 
 // What the credential form says beside a preset's secret page, by preset.
+// `warning` and `steps` also show on the page of a scro key request, so they
+// name no place on the form.
 // AWS's steps are those of docs.aws.amazon.com/IAM/latest/UserGuide/access-keys-admin-managed.html.
 const SECRET_PAGE_COPY = {
   github: {
@@ -3472,6 +3479,16 @@ const SECRET_PAGE_COPY = {
     label: "Create a sandbox organization access token on Polar",
     how: "Paste an organization access token (polar_oat_) of the sandbox, which has its own accounts and data.",
   },
+  slack: {
+    label: "Open your Slack apps",
+    steps: "Create an app or pick one. Add the bot scopes the agent needs, with channels:read, groups:read, im:read, mpim:read and users:read so scro can show who sees a message, and files:read for files. Leave token rotation off, install the app, and copy its Bot User OAuth Token (xoxb-).",
+  },
+  "slack-user": {
+    label: "Open your Slack apps",
+    warning: "This token reads everything you can see in Slack, direct messages included, and posts as you.",
+    instead: { form: "To use a bot token, choose another preset above.", request: "To use a bot token, store nothing here and tell the agent to run scro key request slack." },
+    steps: "Create an app or pick one. Add the user scopes the agent needs, with channels:read, groups:read, im:read, mpim:read and users:read so scro can show who sees a message, and files:read for files. Leave token rotation off, install the app, and copy its User OAuth Token (xoxp-).",
+  },
   aws: {
     label: "Create an access key in the IAM console",
     how: "Choose Users, then the IAM user scro signs as, and on its Security credentials tab choose Create access key, with Other as the use case. Give scro a user of its own with a narrow policy, never the root user.",
@@ -3494,7 +3511,8 @@ function setSecretPage(p) {
       continue;
     }
     const copy = SECRET_PAGE_COPY[p.name] || { label: `Create the secret at ${presetTitle(p)}`, how: "" };
-    fill(el, externalLink(href, copy.label), copy.how ? ` ${copy.how}` : "");
+    const how = copy.how || copy.steps;
+    fill(el, copy.warning ? [h("span", { class: "warn-text" }, copy.warning), ` ${copy.instead.form} `] : null, externalLink(href, copy.label), how ? ` ${how}` : "");
   }
 }
 
@@ -3931,6 +3949,18 @@ const ROTATION = {
     href: "https://fly.io/tokens",
     label: "Fly.io tokens",
     how: "create a token for the same org, then revoke the old one.",
+  },
+  // Revoking a bot token also removes the bot from its channels
+  // (docs.slack.dev/reference/methods/auth.revoke).
+  slack: {
+    href: "https://api.slack.com/apps",
+    label: "Your Slack apps",
+    how: "under the app's OAuth & Permissions, revoke the tokens and reinstall the app, store the new bot token here with Edit secret, and add the bot to its channels again. Leave token rotation off.",
+  },
+  "slack-user": {
+    href: "https://api.slack.com/apps",
+    label: "Your Slack apps",
+    how: "under the app's OAuth & Permissions, revoke the tokens and reinstall the app, then store the new user token here with Edit secret. Leave token rotation off.",
   },
   // API keys are managed in Customer Portal Settings, API
   // (my.vultr.com/settings/#settingsapi).
@@ -6116,7 +6146,7 @@ const proxySuffix = (host) => `@${host}:${proxyPort()}`;
 // The page's own wrappers of the setup line helpers of dotenv.js, over the
 // served presets and status and the stored credentials.
 const presetsOf = (c) => presetsNaming(presetCache, c);
-const presetPart = (allow, inject) => presetPartOf(presetCache, allow, inject);
+const presetPart = (allow, inject, chosen) => presetPartOf(presetCache, allow, inject, chosen);
 const placeholderOf = (c) => placeholderOfIn(presetCache, c);
 const setupNames = () => setupNamesOf(presetCache);
 const placeholderLines = (pairs) => placeholderLinesOf(presetCache, pairs);
@@ -6124,9 +6154,10 @@ const placeholderLines = (pairs) => placeholderLinesOf(presetCache, pairs);
 // proposePlaceholder is the placeholder the page gives a credential with
 // rules, its allow rules and injections, and id id, {preset part}-{id}
 // (import-and-mint.md §1), or "" for none when that breaks the proxy
-// process's rule. The person never types one.
-function proposePlaceholder(rules, id) {
-  const p = credentialPlaceholder(presetPart(rules.allow, rules.inject), id);
+// process's rule. chosen names the preset the person picked, if any. The
+// person never types one.
+function proposePlaceholder(rules, id, chosen) {
+  const p = credentialPlaceholder(presetPart(rules.allow, rules.inject, chosen), id);
   return v.placeholderValid(p) ? p : "";
 }
 // heldBy is the stored credential other than id that holds placeholder p, or
@@ -8662,7 +8693,7 @@ function keyAction(k) {
   } : undefined;
   return addAction({
     id: k.id, sealed_sha256: k.offer.sealed_sha256, ...rules, gate, group: credentialGroup(gate, null), env: keyEnv(k),
-    placeholder: proposePlaceholder(rules, k.id), folder: k.folder, label: k.label, tokens: [...k.picked], offer: k.offer.sealed ? null : k.offer.offer_id,
+    placeholder: proposePlaceholder(rules, k.id, k.preset.name), folder: k.folder, label: k.label, tokens: [...k.picked], offer: k.offer.sealed ? null : k.offer.offer_id,
     mcp_oauth: mo,
   });
 }
@@ -9605,6 +9636,8 @@ function flyToken(secret) {
 async function pasteKey(k, field) {
   const secret = k.request.preset === "fly" ? flyToken(field.value) : field.value.trim();
   if (!secret) throw new PageError("bad_request", "paste the key");
+  const slackProblem = k.preset.gate === "slack" ? slackTokenProblem(k.preset.placeholder, secret) : "";
+  if (slackProblem) throw new PageError("bad_request", slackProblem);
   if (!status.seal_key) throw new PageError("vault_locked", "storing a key needs an unlocked vault");
   const { enc, ciphertext } = await v.sealForAdd(v.fromB64u(status.seal_key), k.id, secret);
   field.value = "";
@@ -9647,6 +9680,7 @@ function renderKeyWaiting(k) {
   const asked = requestPage(r, p);
   const page = asked ? externalLink(asked, `${r.title}'s key page with ${requesterName(r)}'s permissions`)
     : rot ? externalLink(rot.href, rot.label) : typeof p.secret_page === "string" && p.secret_page.startsWith("https://") ? externalLink(p.secret_page, `${r.title}'s key page`) : r.title;
+  const copy = SECRET_PAGE_COPY[p.name] || {};
   const token = tokens.find((t) => t.id === r.token_id);
   const stored = storedOfPreset(p, r, token);
   const field = h("input", { id: "key-paste", type: "password", autocomplete: "off", spellcheck: "false", autocapitalize: "none" });
@@ -9661,8 +9695,10 @@ function renderKeyWaiting(k) {
   fill($("key-main"),
     h("p", null, `${requesterName(r)} asked at ${clock(r.asked_at)}.`),
     h("div", { class: "field" }, h("label", { for: "key-request-label" }, "Label"), label),
+    copy.warning ? h("div", { class: "banner warn", id: "key-request-warning" }, h("p", null, copy.warning), h("p", null, copy.instead.request)) : null,
     h("p", null, "On your computer, make a key at ", page, ", then run"),
     command,
+    copy.steps ? h("details", { class: "help", id: "key-steps" }, h("summary", null, "How to make the key"), h("p", { class: "hint" }, copy.steps)) : null,
     h("p", { class: "hint" }, "This page fills in when it arrives."),
     ownFields(p) ? null : h("div", { class: "field" }, h("label", { for: "key-paste" }, "Or paste it here"),
       h("div", { class: "control-row" },
@@ -12803,7 +12839,7 @@ function credentialGroup(gate, stored) {
 // placeholderGates are the gates whose credential the proxy process picks by
 // the placeholder a request carries, so a credential group changes nothing
 // for them (presets.GatePicks).
-const placeholderGates = new Set(["cloudflare", "gcp", "googleworkspace", "azure", "railway", "fly"]);
+const placeholderGates = new Set(["cloudflare", "gcp", "googleworkspace", "azure", "railway", "fly", "slack"]);
 
 // showGroup shows the group the open credential form stores, and names the
 // stored credentials with the same gate outside it: a token that holds one of

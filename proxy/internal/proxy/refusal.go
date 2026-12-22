@@ -21,6 +21,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/sipcall"
+	"github.com/dsfaccini/scro/proxy/internal/slack"
 	"github.com/dsfaccini/scro/proxy/internal/workspace"
 	"github.com/dsfaccini/scro/proxy/internal/wsframe"
 )
@@ -531,7 +532,9 @@ func fillTime(reason string, at time.Time) string {
 // shape flyctl prints on the route (fly.RefusalBody): GraphQL's envelope with
 // status 200, which flyctl's GraphQL client alone reads, flaps' errorResponse
 // or the registry's error envelope with the refusal's status
-// (docs/design/fly.md §5.3). s is the connection the request came on.
+// (docs/design/fly.md §5.3). On a host of the gate slack it takes the Web
+// API's error shape, with status 200 on slack.com and the refusal's status on
+// files.slack.com (slack.RefusalBody). s is the connection the request came on.
 func writeRefusal(bw *bufio.Writer, req *http.Request, kind refusal, msg string, s *session) error {
 	status := refusals[kind].status
 	if s.fly {
@@ -544,6 +547,10 @@ func writeRefusal(bw *bufio.Writer, req *http.Request, kind refusal, msg string,
 	}
 	if s.hetzner {
 		code, body := hetzner.RefusalBody(status, msg)
+		return writeSimple(bw, req, code, "application/json", body, true)
+	}
+	if s.slack {
+		code, body := slack.RefusalBody(s.name, status, msg)
 		return writeSimple(bw, req, code, "application/json", body, true)
 	}
 	if s.mcp {

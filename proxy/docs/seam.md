@@ -168,7 +168,8 @@ Content-Type: application/json
   `content-encoding` on any request but an R2 object put
   (`docs/design/cloudflare.md` §7.6, §7.7). A pass route
   (`proxy/internal/passroute`), such as Cloudflare's upload-token routes and
-  a Storage upload session, never reaches the gate. Of several matching
+  a Storage upload session, or Slack's `POST` to an upload URL,
+  `files.slack.com/upload/v1/*`, never reaches the gate. Of several matching
   Cloudflare credentials, the proxy process offers only the one whose
   placeholder the request carries (C348), so the gate `cloudflare` sees one
   candidate.
@@ -189,6 +190,14 @@ Content-Type: application/json
   only the one whose placeholder the request carries, after `FlyV1` or
   `Bearer` (`docs/design/fly.md` §5.1), so the gate `fly` sees one
   candidate.
+- On `slack.com` and `files.slack.com` the gate `slack` declares no header.
+  Of several matching Slack credentials, such as a bot's and a user's token,
+  the proxy process offers only the one whose placeholder the request
+  carries; one match is the candidate, whatever the request carries. So the
+  gate `slack` sees one candidate. Every verb reaches it, and the path and
+  the query as sent: the allowlist ignores case, a trailing slash, a repeated
+  slash and percent-encoding, so the gate matches `/api/{method}` exactly and
+  denies any other spelling.
 - On a sigv4 host the proxy process also refuses query authentication, an
   `aws-chunked` body, a `content-encoding` on any host but S3, an S3 bucket
   name with a reserved suffix, a query string on a query or json protocol
@@ -366,6 +375,17 @@ Response, `200 OK` always, at most 1 MiB:
   `{"error":{"code":"scro_denied"|"scro_approval_pending","message":"scro: …"}}`
   with a message that follows the AWS rules above and starts `scro: `. Any
   other deny for such a call fails closed with 503.
+- A deny for a call of the gate `slack` takes the Web API's error shape
+  (`proxy/internal/gate/slackdeny.go`, `proxy/docs/formats.md` "Deny
+  shapes"): `status` `200` on `slack.com` and `403` on `files.slack.com`,
+  `content_type` `application/json`, at most 64 KiB of valid UTF-8 with no
+  key twice, and
+  `{"ok":false,"error":"scro_denied","response_metadata":{"messages":["[ERROR] scro: …"]}}`,
+  whose `error` is `scro_approval_pending` for an ask refusal and only for
+  it. The one message, after `[ERROR] `, follows the AWS rules above and
+  starts `scro: `. Any other deny for such a call fails closed with 503. The
+  vectors are `proxy/docs/testdata/slack_denies.json`, each with the URL that
+  picks its status, which the gate's deny answers must match.
 - A deny for a call of the gate `mcp` (`proxy/internal/gate/mcpdeny.go`,
   `proxy/docs/testdata/mcp_denies.json`) takes `content_type`
   `application/json`, at most 64 KiB of valid UTF-8 with no key twice, and
@@ -524,7 +544,8 @@ Authorization: Bearer {seam secret}
   `_FETCH_GET_PER_MINUTE`, and for the AWS gate `_FETCH_OPERATIONS` and
   `_FETCH_SUBRESOURCES` instead of `_FETCH_QUERIES`, with `{ID}` the gate id
   in uppercase, e.g. `SCRO_PROXY_GATE_GITHUB_FETCH_PATHS` or
-  `SCRO_PROXY_GATE_ROUTE_FETCH_PATHS`. `{ID}` must be a gate some preset names
+  `SCRO_PROXY_GATE_ROUTE_FETCH_PATHS`. The gate `slack` takes the budget
+  alone, since its lookups are fixed (below). `{ID}` must be a gate some preset names
   or `route`, or the proxy process does not start. When
   `SCRO_PROXY_GATES_FILE` is set instead of `SCRO_PROXY_GATE_*` environment
   variables, the proxy process reads those lists from that file at start and
@@ -561,8 +582,8 @@ Authorization: Bearer {seam secret}
   (segment globs). An empty list refuses every `GET`. The globs match the path alone,
   so a `GET` URL carries no query string, not even a bare `?`: the proxy
   process answers `403` "a fetch GET URL carries no query string" (proxy
-  D116), but for the S3 shape and the gate `googleworkspace`'s lookups below,
-  and the gate `azure`, whose `GET` carries
+  D116), but for the S3 shape, the lookups of the gates `googleworkspace` and
+  `slack` below, and the gate `azure`, whose `GET` carries
   exactly one `api-version` to `management.azure.com` and reads only the
   paths `azure.FetchAllowed` names. The gate builds each `GET` path from
   names it checked, and `brokerRest` refuses to send one with `?` or `#`.
@@ -576,6 +597,18 @@ Authorization: Bearer {seam secret}
   Google root for, the same one an agent's request gets, never the root, and
   answers `503` when Google gives none. Each fetch spends the budget and
   leaves a `fetch.get` audit record. The gate `gcp` makes no fetch.
+- The gate `slack` reads with a closed list of `GET`s on
+  `https://slack.com`, each matched byte for byte (`proxy/internal/slack`
+  `IsLookup`), and any other fetch gets `403`:
+  - `/api/auth.test` and `/api/team.info`, with no query string;
+  - `/api/conversations.info?channel={id}&include_num_members=true`, in that
+    order, with `{id}` `[CDG][A-Z0-9]{8,}`;
+  - `/api/users.info?user={id}`, with `{id}` `[UW][A-Z0-9]{8,}`;
+  - `/api/files.info?file={id}`, with `{id}` `F[A-Z0-9]{8,}`.
+
+  The credential's rules apply too. Slack answers its own errors with `200`
+  and `"ok": false`, which goes back as it is, so the gate reads `ok`, not
+  `status`. The `fetch.get` audit record names the path without the query.
 - For the AWS gate the fetch signs with the credential's `sigv4`
   injection, and each shape names its service model
   (`proxy/docs/design/aws-proxy.md` §9). A host of the sigv4 host table takes
@@ -595,9 +628,9 @@ Authorization: Bearer {seam secret}
     `{service model}:{glob}` of `SCRO_PROXY_GATE_AWS_FETCH_PATHS`, the service
     model a rest-json one (`bedrock:/logging/modelinvocations`);
   - an S3 `GET` whose query is exactly one bare key on
-    `SCRO_PROXY_GATE_AWS_FETCH_SUBRESOURCES`. This is the one query string a
-    fetch `GET` may carry (amends proxy D116). Path style or virtual-hosted,
-    on an S3 or bucket host the credential names; the path is canonical
+    `SCRO_PROXY_GATE_AWS_FETCH_SUBRESOURCES`. Off the gate `slack`, this is the one
+    query string a fetch `GET` may carry (amends proxy D116). Path style or
+    virtual-hosted, on an S3 or bucket host the credential names; the path is canonical
     (`aws-proxy.md` §5) and names a bucket, and an object key only with
     `acl` (`GetObjectAcl`).
 

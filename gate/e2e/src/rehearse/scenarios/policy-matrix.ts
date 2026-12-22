@@ -50,6 +50,7 @@ export const expectedPolicyGates: ReadonlyArray<string> = [
   "railway",
   "fly",
   "hetzner",
+  "slack",
   "llm",
   "mcp",
 ]
@@ -82,7 +83,7 @@ interface JsonGateSpec {
 
 export const policyMatrixScenario: RehearsalScenario = {
   name: "policy-matrix",
-  summary: "All ten policy gates (including FakeHetzner), unchanged first draft, disposable-SQLite ceremony expiry, v1->v2 and stale-draft checks",
+  summary: "All twelve policy gates (including FakeHetzner), unchanged first draft, disposable-SQLite ceremony expiry, v1->v2 and stale-draft checks",
   run: async (ctx) => {
     const work = ctx.workDir
     const agentHome = join(work, "agent-home")
@@ -446,6 +447,14 @@ export const policyMatrixScenario: RehearsalScenario = {
         v1Diff: ["service.deploy", `svc-${suffix}`, "ask → allow"],
         v2Rule: { action: "variable.write", service: `svc-${suffix}`, mode: "allow" },
         v2Diff: ["variable.write", `svc-${suffix}`, "ask → allow"],
+      },
+      {
+        gate: "slack",
+        displayName: "Slack",
+        v1Rule: { action: "message.post", conversation: "C0REHEARSE1", mode: "allow" },
+        v1Diff: ["message.post", "C0REHEARSE1", "ask → allow"],
+        v2Rule: { action: "channel.write", conversation: "C0REHEARSE1", mode: "allow" },
+        v2Diff: ["channel.write", "C0REHEARSE1", "ask → allow"],
       },
     ]
 

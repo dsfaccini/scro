@@ -46,6 +46,7 @@ import {
   offeredGrantWidths,
 } from "@scro/core/github"
 import { hetznerActionNames, hetznerActions, hetznerGrantCapFor } from "@scro/core/hetzner"
+import { slackActionNames, slackActions, slackGrantCapFor } from "@scro/core/slack"
 import { mcpActionNames, mcpActions, mcpGrantCapFor } from "@scro/core/mcp"
 import {
   railwayActionNames,
@@ -103,6 +104,7 @@ describe("allow-by-default grant caps across all gates", () => {
       ...entriesOf("fly", flyActionNames, flyActions, (name) => flyGrantCapFor({ grantCaps: [] }, name)),
       ...entriesOf("railway", railwayActionNames, railwayActions, (name) => railwayGrantCapFor({ grantCaps: [] }, name)),
       ...entriesOf("hetzner", hetznerActionNames, hetznerActions, (name) => hetznerGrantCapFor({ grantCaps: [] }, name)),
+      ...entriesOf("slack", slackActionNames, slackActions, (name) => slackGrantCapFor({ grantCaps: [] }, name)),
       ...entriesOf("github", githubActionNames, githubActions, (name) => grantCapFor({ grantCaps: [] }, name)),
       ...entriesOf("mcp", mcpActionNames, mcpActions, (name) => mcpGrantCapFor({ grantCaps: [] }, name)),
     ]

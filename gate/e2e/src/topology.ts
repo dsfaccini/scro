@@ -20,6 +20,7 @@ import { FakeFly } from "./fake-fly"
 import { FakeGitHub, githubHosts } from "./fake-github/server"
 import { FakeGoogle } from "./fake-google"
 import { FakeHetzner } from "./fake-hetzner"
+import { FakeSlack } from "./fake-slack"
 import { FakeKeyApis } from "./fake-key-apis"
 import { FakeMcp } from "./fake-mcp"
 import { FakeMcpOAuth } from "./fake-mcp-oauth"
@@ -269,6 +270,7 @@ export interface TopologyOptions {
   readonly railway?: boolean
   readonly fly?: boolean
   readonly hetzner?: boolean
+  readonly slack?: boolean
   readonly mcp?: boolean
   readonly mcpOAuth?: boolean
 }
@@ -282,6 +284,7 @@ export interface TopologyFakes {
   readonly railway: FakeRailway | undefined
   readonly fly: FakeFly | undefined
   readonly hetzner: FakeHetzner | undefined
+  readonly slack: FakeSlack | undefined
   readonly mcp: FakeMcp | undefined
   readonly mcpOAuth: FakeMcpOAuth | undefined
 }
@@ -323,6 +326,7 @@ export const startTopology = async (options: TopologyOptions): Promise<RunningTo
   let fakeRailway: FakeRailway | undefined
   let fakeFly: FakeFly | undefined
   let fakeHetzner: FakeHetzner | undefined
+  let fakeSlack: FakeSlack | undefined
   let fakeMcp: FakeMcp | undefined
   let fakeMcpOAuth: FakeMcpOAuth | undefined
   let gateSeam: Awaited<ReturnType<NonNullable<TopologyOptions["gateSeam"]>>> | undefined
@@ -336,6 +340,7 @@ export const startTopology = async (options: TopologyOptions): Promise<RunningTo
     await fakeRailway?.close()
     await fakeFly?.close()
     await fakeHetzner?.close()
+    await fakeSlack?.close()
     await fakeMcp?.close()
     await fakeMcpOAuth?.close()
     await gateSeam?.close()
@@ -356,6 +361,7 @@ export const startTopology = async (options: TopologyOptions): Promise<RunningTo
     if (options.railway === true) fakeRailway = await FakeRailway.start({ dir: join(dir, "railway") })
     if (options.fly === true) fakeFly = await FakeFly.start({ dir: join(dir, "fly") })
     if (options.hetzner === true) fakeHetzner = await FakeHetzner.start({ dir: join(dir, "hetzner") })
+    if (options.slack === true) fakeSlack = await FakeSlack.start({ dir: join(dir, "slack") })
     if (options.mcp === true) fakeMcp = await FakeMcp.start({ dir: join(dir, "mcp") })
     if (options.mcpOAuth === true) fakeMcpOAuth = await FakeMcpOAuth.start({ dir: join(dir, "mcp-oauth") })
 
@@ -365,7 +371,7 @@ export const startTopology = async (options: TopologyOptions): Promise<RunningTo
       caPaths.push(github.caPem)
       for (const host of githubHosts) upstreamPairs.push(`${host}=${github.address}`)
     }
-    for (const fake of [fakeAws, fakeGoogle, keyApis, fakeCloudflare, fakeRailway, fakeFly, fakeHetzner, fakeMcp, fakeMcpOAuth]) {
+    for (const fake of [fakeAws, fakeGoogle, keyApis, fakeCloudflare, fakeRailway, fakeFly, fakeHetzner, fakeSlack, fakeMcp, fakeMcpOAuth]) {
       if (fake !== undefined) {
         caPaths.push(fake.caPem)
         upstreamPairs.push(fake.testUpstream)
@@ -418,7 +424,7 @@ export const startTopology = async (options: TopologyOptions): Promise<RunningTo
       adminPort,
       fetchPort,
       gateOrigin,
-      fakes: { github, aws: fakeAws, google: fakeGoogle, keyApis, cloudflare: fakeCloudflare, railway: fakeRailway, fly: fakeFly, hetzner: fakeHetzner, mcp: fakeMcp, mcpOAuth: fakeMcpOAuth },
+      fakes: { github, aws: fakeAws, google: fakeGoogle, keyApis, cloudflare: fakeCloudflare, railway: fakeRailway, fly: fakeFly, hetzner: fakeHetzner, slack: fakeSlack, mcp: fakeMcp, mcpOAuth: fakeMcpOAuth },
       clockFile,
       restart: async (name, extraEnv = {}) => {
         await run("bash", [runLocal, "restart", dir, name], { env: { ...toolEnv(), ...extraEnv }, cwd: repoRoot, timeoutMs: 60_000 })

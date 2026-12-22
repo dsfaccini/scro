@@ -36,6 +36,14 @@ func TestLookup(t *testing.T) {
 		{"POST", "https://api.e2b.app/volumecontent/vol_abc-123/dir?path=/data&force=true", "volume token"},
 		{"GET", "https://api.e2b.app/volumecontent/vol_abc-123/file?path=/data/a.txt", "volume token"},
 		{"PUT", "https://api.e2b.app/volumecontent/vol_abc-123/file?path=/data/a.txt&mode=420", "volume token"},
+		// A Slack upload URL, whose path authorizes it.
+		{"POST", "https://files.slack.com/upload/v1/CwABAAAAXAoAAVnX-_=", "upload URL"},
+		{"GET", "https://files.slack.com/upload/v1/CwAB", ""},
+		{"POST", "https://files.slack.com/upload/v1/", ""},
+		{"POST", "https://files.slack.com/upload/v1/CwAB/x", ""},
+		{"POST", "https://files.slack.com/upload/v1/CwAB?token=x", ""},
+		{"POST", "https://files.slack.com/files-pri/T1-F1/a.png", ""},
+		{"POST", "https://slack.com/upload/v1/CwAB", ""},
 		// The start, a repeated upload_id, another path, another method.
 		{"POST", "https://storage.googleapis.com/upload/storage/v1/b/bkt/o?uploadType=resumable&name=a", ""},
 		{"PUT", "https://storage.googleapis.com/upload/storage/v1/b/bkt/o?upload_id=a&upload_id=b", ""},

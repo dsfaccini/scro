@@ -25,9 +25,9 @@ it runs, copied off the machine, and used for any request the provider accepts.
   allowlist, and only while you have unlocked the vault with a passkey.
 - **The gate process** ([`gate/`](../../gate/)) runs the
   gates. A gate is what the proxy process asks before it attaches a credential
-  of one service. Nine service gates are built — GitHub (`github`), AWS
+  of one service. Ten service gates are built — GitHub (`github`), AWS
   (`aws`), Google Cloud (`gcp`), Google Workspace (`googleworkspace`), Azure (`azure`), Cloudflare (`cloudflare`), Railway (`railway`),
-  Fly.io (`fly`) and Hetzner Cloud (`hetzner`) — plus the opt-in shared direct
+  Fly.io (`fly`), Hetzner Cloud (`hetzner`) and Slack (`slack`) — plus the opt-in shared direct
   LLM gate (`llm`) for OpenAI, Anthropic, Gemini and OpenRouter credentials
   (ungated by default) and the generic gate (`route`) for presets with ask
   rules such as Tailscale. The GitHub gate

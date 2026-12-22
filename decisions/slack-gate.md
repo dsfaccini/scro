@@ -1,0 +1,15 @@
+- C-slack-gate [slack] The `slack` gate classifies Web API calls by method name from one closed table, refuses a method it does not list, and asks before it posts, shares or invites, judged by who would see it — the path says nothing of the risk, so the person must see the conversation and the message before the tap.
+
+- Both presets, `slack` (bot token) and `slack-user` (user token), carry the gate. They share their rules, and the placeholder picks the credential. No preset ships a Slack token without the gate.
+- A bot token reads every conversation the bot is in without asking, private channels and its own direct messages included: someone added the bot to each. A user token asks before it reads a private channel or a direct message.
+- An `allow` rule covers a broadcast only with `when.broadcast: true`, and, unless it names an audience, never a conversation shared with another company. So a rule the person wrote for one channel stops applying when the channel is shared. `message.read` and `connect.write` rules are exempt from the audience part: bots read without asking, and some `connect.write` methods name no conversation.
+- An audience scro cannot read could be external: it matches no `allow` rule (the same two exemptions apart) and gets no grant, so a post asks. Refusing would block a bot that only has `chat:write`.
+- A post or edit opens with Once, a streamed message included: a post is normally one request, so a preselected grant would widen what a quick tap signs.
+- `reactions.get` and `conversations.info` of a conversation that is not public are `message.read`: their answers carry message text.
+- A file shared in several conversations gives one action per conversation, and the strictest decides.
+- A rule or grant reuses a conversation lookup for at most 60 s; the approval page and the recheck read fresh.
+- A refusal is HTTP 200 with `ok: false` on `slack.com`, because Slack's SDKs drop the message of any other status, and 403 on `files.slack.com`.
+- The gate holds an ask for 25 s, under the Python SDK's 30 s timeout.
+- The proxy denies the methods that hand out access that works without scro, `apps.connections.open` among them until Socket Mode is supported.
+- The method table is generated from Slack's published list (`bun run generate:slack-methods --check` in `gate/packages/core`), and `bun run probe:slack` repeats the parsing facts the gate relies on.
+- What scro tells the agent names a conversation by id unless the whole workspace can see it: a policy may deny the agent the read that gave scro the name.

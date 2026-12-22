@@ -25,6 +25,7 @@ import {
   type ClassifiedAction,
 } from "@scro/core/github"
 import { hetznerActionNames, hetznerActions } from "@scro/core/hetzner"
+import { slackActionNames, slackActions } from "@scro/core/slack"
 import { mcpActionNames, mcpActions } from "@scro/core/mcp"
 import { railwayActionNames, railwayActions } from "@scro/core/railway"
 import { Clock, Effect, Fiber, Result, Schema } from "effect"
@@ -131,6 +132,7 @@ describe("capReason completeness across all gates", () => {
       ["googleworkspace", workspaceActionNames.map((n) => [n, workspaceActions[n]])],
       ["azure", azureActionNames.map((n) => [n, azureActions[n]])],
       ["hetzner", hetznerActionNames.map((n) => [n, hetznerActions[n]])],
+      ["slack", slackActionNames.map((n) => [n, slackActions[n]])],
       ["mcp", mcpActionNames.map((n) => [n, mcpActions[n]])],
       ["railway", railwayActionNames.map((n) => [n, railwayActions[n]])],
     ]

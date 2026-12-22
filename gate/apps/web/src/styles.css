@@ -4139,6 +4139,17 @@ details.fold[open] > summary {
   border-color: color-mix(in srgb, var(--ent-t-border) 42%, transparent);
 }
 
+.ent-plain {
+  border-color: var(--border);
+}
+
+.ent-warning {
+  gap: 4px;
+  background: var(--ask-soft);
+  color: var(--ask-fg);
+  border-color: var(--ask-border);
+}
+
 .ent-policy {
   background: var(--ask-soft);
   color: var(--ask-fg);

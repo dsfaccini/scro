@@ -179,8 +179,13 @@ func TestSecretPage(t *testing.T) {
 	if got := PolarSandbox().SecretPage; got != "https://sandbox.polar.sh/to/dashboard/settings/access-tokens" {
 		t.Errorf("Polar sandbox secret page = %s", got)
 	}
+	for _, p := range []Preset{Slack(), SlackUser()} {
+		if p.SecretPage != "https://api.slack.com/apps" {
+			t.Errorf("%s secret page = %s", p.Name, p.SecretPage)
+		}
+	}
 	for _, p := range All() {
-		if !slices.Contains([]string{"github", "aws", "gcp", "google-workspace", "azure", "cloudflare", "railway", "railway-project", "fly", "polar", "polar-sandbox"}, p.Name) && p.SecretPage != "" {
+		if !slices.Contains([]string{"github", "aws", "gcp", "google-workspace", "azure", "cloudflare", "railway", "railway-project", "fly", "polar", "polar-sandbox", "slack", "slack-user"}, p.Name) && p.SecretPage != "" {
 			t.Errorf("%s has a secret page", p.Name)
 		}
 	}
@@ -188,7 +193,7 @@ func TestSecretPage(t *testing.T) {
 
 // TestGates pins each preset's gate (C4): GitHub's is github, AWS's is aws,
 // Google Cloud's is gcp, Google Workspace's is googleworkspace, Azure's is azure, Cloudflare's is cloudflare, both Railway presets'
-// is railway, Fly.io's is fly, no other preset has one, every gate is a gate id, and a host belongs to one
+// is railway, Fly.io's is fly, both Slack presets' is slack, no other preset has one, every gate is a gate id, and a host belongs to one
 // gate at most but Google's token host, so a host never names a gate and no gate at once.
 func TestGates(t *testing.T) {
 	gateOf := map[string]string{}
@@ -196,7 +201,7 @@ func TestGates(t *testing.T) {
 		if err := store.ValidateGate(p.Gate); err != nil {
 			t.Errorf("%s gate %q: %v", p.Name, p.Gate, err)
 		}
-		want := map[string]string{"github": "github", "aws": "aws", "gcp": "gcp", "google-workspace": "googleworkspace", "azure": "azure", "cloudflare": "cloudflare", "railway": "railway", "railway-project": "railway", "fly": "fly", "hetzner-cloud": "hetzner", "mcp": "mcp"}[p.Name]
+		want := map[string]string{"github": "github", "aws": "aws", "gcp": "gcp", "google-workspace": "googleworkspace", "azure": "azure", "cloudflare": "cloudflare", "railway": "railway", "railway-project": "railway", "fly": "fly", "hetzner-cloud": "hetzner", "slack": "slack", "slack-user": "slack", "mcp": "mcp"}[p.Name]
 		if p.Gate != want {
 			t.Errorf("%s gate = %q, want %q", p.Name, p.Gate, want)
 		}
@@ -208,8 +213,8 @@ func TestGates(t *testing.T) {
 			gateOf[h] = p.Gate
 		}
 	}
-	if got := Gates(); strings.Join(got, ",") != "aws,azure,cloudflare,fly,gcp,github,googleworkspace,hetzner,mcp,railway" {
-		t.Errorf("Gates() = %v, want [aws azure cloudflare fly gcp github googleworkspace hetzner mcp railway]", got)
+	if got := Gates(); strings.Join(got, ",") != "aws,azure,cloudflare,fly,gcp,github,googleworkspace,hetzner,mcp,railway,slack" {
+		t.Errorf("Gates() = %v, want [aws azure cloudflare fly gcp github googleworkspace hetzner mcp railway slack]", got)
 	}
 	// A host template is not a host: the preset aws adds its two global
 	// hosts, and the sigv4 host table gives every other AWS host its gate;
@@ -225,15 +230,15 @@ func TestGates(t *testing.T) {
 		"management.azure.com:443": "azure", "login.microsoftonline.com:443": "azure",
 		"api.cloudflare.com:443": "cloudflare", "backboard.railway.com:443": "railway",
 		"api.fly.io:443": "fly", "api.machines.dev:443": "fly", "registry.fly.io:443": "fly", "fly.io:443": "fly",
-		"api.hetzner.cloud:443":    "hetzner",
+		"api.hetzner.cloud:443": "hetzner", "slack.com:443": "slack", "files.slack.com:443": "slack",
 		"gmail.googleapis.com:443": "googleworkspace", "www.googleapis.com:443": "googleworkspace",
 	} {
 		if hosts[h] != want {
 			t.Errorf("GatedHosts()[%s] = %q, want %s", h, hosts[h], want)
 		}
 	}
-	if len(hosts) != 23 {
-		t.Errorf("GatedHosts() = %v, want 23 gated hosts", hosts)
+	if len(hosts) != 25 {
+		t.Errorf("GatedHosts() = %v, want 25 gated hosts", hosts)
 	}
 }
 
@@ -286,8 +291,12 @@ func TestPresetEnv(t *testing.T) {
 
 		"fly":   "FLY_ACCESS_TOKEN FLY_API_TOKEN",
 		"vultr": "VULTR_API_KEY",
-		"e2b":   "E2B_API_KEY",
-		"mcp":   "MCP_API_KEY",
+
+		"slack":      "SLACK_BOT_TOKEN",
+		"slack-user": "SLACK_USER_TOKEN",
+
+		"e2b": "E2B_API_KEY",
+		"mcp": "MCP_API_KEY",
 
 		"polar":         "POLAR_ACCESS_TOKEN",
 		"polar-sandbox": "POLAR_ACCESS_TOKEN",
@@ -531,6 +540,8 @@ func TestNaming(t *testing.T) {
 		"github,aws": {rule("sts.amazonaws.com", post, "/"), rule("github.com", get, "/*/*/info/refs")},
 		// Both Railway presets name the one host.
 		"railway,railway-project": {rule("backboard.railway.com", post, "/graphql/v2")},
+		// So do both Slack presets.
+		"slack,slack-user": {rule("slack.com", anyMethod, "/api/*")},
 		// A region the pattern refuses fills no template and is no table host.
 		"x": {rule("bedrock-runtime.us-gov-west-1.amazonaws.com", anyMethod, "/**")},
 	} {
@@ -559,6 +570,21 @@ func TestNaming(t *testing.T) {
 	}
 	if PresetOf(store.Credential{Allow: RailwayProject().Allow, Inject: RailwayProject().Inject}) != "railway-project" {
 		t.Error("a railway-project credential's preset is not railway-project")
+	}
+	// Slack's two presets share their rules and injections, so the
+	// placeholder tells a credential's preset; without one the bot's is first.
+	for placeholder, want := range map[string]string{
+		"xoxb-scro-slack-k3n9x2ab": "slack", "xoxp-scro-slack-user-k3n9x2ab": "slack-user", "": "slack", "scro-mine": "slack",
+	} {
+		p := SlackUser()
+		c := store.Credential{ID: "slack-x", Allow: p.Allow, Inject: p.Inject, Placeholder: placeholder}
+		if got := PresetOf(c); got != want {
+			t.Errorf("PresetOf(a Slack credential with placeholder %q) = %s, want %s", placeholder, got, want)
+		}
+		tok := store.Token{Credentials: []string{"slack-x"}}
+		if _, ok := TokenUses(tok, []store.Credential{c}, "slack-user"); ok != (want == "slack-user" || !strings.HasPrefix(placeholder, "xox")) {
+			t.Errorf("a credential with placeholder %q answers a request for slack-user: %v", placeholder, ok)
+		}
 	}
 	if PresetOf(store.Credential{ID: "e2b-k3n9x2ab", Allow: E2B().Allow, Inject: E2B().Inject}) != "e2b" {
 		t.Error("an e2b credential's preset is not e2b")

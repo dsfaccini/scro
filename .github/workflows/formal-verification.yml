@@ -26,6 +26,7 @@ on:
       - gate/apps/web/src/server/railway/**
       - gate/apps/web/src/server/fly/**
       - gate/apps/web/src/server/hetzner/**
+      - gate/apps/web/src/server/slack/**
       - gate/apps/web/src/server/mcp/**
       - gate/apps/web/src/server/db/migrations/**
       - gate/apps/web/src/server/ceremonies.ts

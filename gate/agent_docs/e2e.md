@@ -34,7 +34,8 @@ bun run e2e
   in a fresh scratch directory under the system temp directory.
 - A run takes five to six minutes, scenario 22 about three more, `gcp.test.ts` about two more,
   `cloudflare.test.ts` about one and a half, `railway.test.ts` about one
-  and a half and `fly.test.ts` about two and a half. Each test file has a stack.
+  and a half, `fly.test.ts` about two and a half and `slack.test.ts` about
+  two. Each test file has a stack.
   Scenario 22 starts a second stack in parallel. Scenario 5 and the gcp file's c2 wait out the 90 s
   hold, the checks of a full hold against the proxy process's authorize call
   timeout, `SCRO_PROXY_GATE_TIMEOUT`. Scenarios 12, 17, 18 and 22 end some
@@ -55,8 +56,9 @@ bun run e2e
   `bun run e2e aws` only `e2e/src/aws.test.ts`,
   `bun run e2e gcp` only `e2e/src/gcp.test.ts`,
   `bun run e2e cloudflare` only `e2e/src/cloudflare.test.ts`,
-  `bun run e2e railway` only `e2e/src/railway.test.ts`, and
-  `bun run e2e fly` only `e2e/src/fly.test.ts`.
+  `bun run e2e railway` only `e2e/src/railway.test.ts`,
+  `bun run e2e fly` only `e2e/src/fly.test.ts`, and
+  `bun run e2e slack` only `e2e/src/slack.test.ts`.
 
 ## What starts
 
@@ -613,3 +615,28 @@ by the `Host` header.
 
 To serve a new route, extend `answer` in `server.ts`. To return new GraphQL
 data, add fields to the fixtures in `graphql.ts`.
+
+## Slack
+
+`e2e/src/slack.test.ts`. Its own stack: `Stack.start` with `slack` also
+starts `e2e/src/fake-slack.ts`, one HTTPS listener for `slack.com` and
+`files.slack.com` over a workspace of three channels. It takes only the
+vaulted token in the `Authorization` header, answers errors with HTTP 200 as
+Slack does, and records each call: `stack.fakeSlack.calls(method, mark)`.
+
+The clients are `curl`, `@slack/web-api` and `slack-sdk`, the SDKs installed
+for the run at the versions the file pins. They run under `scro run` with the
+preset `slack` and its setup lines. Python's standard library opens a plain
+connection to any proxy, so the Python SDK reaches the proxy process through
+a plain loopback relay that stands in for the token forwarder; scenario f
+shows the failure without it. Scenario c waits out the gate's 25 s hold, and
+g the 60 s for which a grant may use the gate's last read of a channel.
+
+Slack's method list and argument parsing change without notice. Before you
+edit `packages/core/src/slack/methods.ts` or `arguments.ts`, run in
+`packages/core`:
+
+- `bun run generate:slack-methods --check` compares the pinned method list
+  with Slack's docs.
+- `bun run probe:slack` repeats against slack.com, with dummy tokens, the
+  probes the argument reading rests on.

@@ -586,6 +586,81 @@ const isDefaultBranchPush = (widths: ReadonlyArray<ForAWhileWidth>): boolean =>
 const isPrMergeOnly = (widths: ReadonlyArray<ForAWhileWidth>): boolean =>
   widths.length === 1 && widths[0]?.key === "anyPr" && widths[0]?.reach.startsWith("merge any PR into ") === true
 
+const slackPlaces = ["thread", "conversation", "anyPublic"] as const
+
+const isSlackPlaceWidths = (widths: ReadonlyArray<ForAWhileWidth>): boolean =>
+  widths.length > 0 && widths.every((w) => slackPlaces.some((place) => w.key.startsWith(place)))
+
+/** The "From now on" reach that names the same place as a Slack width; a rule covers one action, so edits drop out. */
+export const slackPolicyReach = (options: ApprovalOptions, widthKey: string): StopAskingReach | undefined =>
+  options.forAWhile === null || !isSlackPlaceWidths(options.forAWhile.widths)
+    ? undefined
+    : options.stopAsking?.reaches.find((r) => r.reach === widthKey.replace("PostEdit", ""))
+
+const noThreadRule = "A rule cannot name one thread."
+const noPlaceRule = "No rule for this place would stop the asking."
+
+/** The "From now on" pick the switches show in place of a grant width. */
+export interface PolicyPick {
+  readonly reaches: ReadonlyArray<StopAskingReach>
+  readonly reach: StopAskingReach["reach"]
+}
+
+/**
+ * A Slack message's two switches: where, and whether edits count too. A thread
+ * lies in one conversation, so both share the first switch. With `policy`, the
+ * same switches pick the rule's place.
+ */
+const slackSwitches = (
+  widths: ReadonlyArray<ForAWhileWidth>,
+  widthKey: string,
+  scopeAxes: ReadonlyArray<ScopeAxis> | undefined,
+  policy: PolicyPick | undefined,
+): ReadonlyArray<DofSwitch> => {
+  const activeWidthKey = policy?.reach ?? widthKey
+  const suffix = activeWidthKey.endsWith("Broadcast") ? "Broadcast" : ""
+  const withEdits = activeWidthKey.includes("PostEdit")
+  const activePlace = slackPlaces.find((place) => activeWidthKey.startsWith(place)) ?? "conversation"
+  const keyOf = (place: string, edits: boolean) => `${place}${edits ? "PostEdit" : ""}${suffix}`
+  const widthOf = (key: string) => widths.find((w) => w.key === key)
+  const places = slackPlaces.flatMap((place): ReadonlyArray<DofOption> => {
+    const width = widthOf(keyOf(place, withEdits)) ?? widthOf(keyOf(place, false))
+    if (width === undefined) return []
+    const shown = { id: place, label: width.chip, active: place === activePlace }
+    if (policy === undefined) return [{ ...shown, widthKey: width.key }]
+    const reach = policy.reaches.find((r) => r.reach === `${place}${suffix}`)
+    return [reach === undefined ? { ...shown, lockedReason: place === "thread" ? noThreadRule : noPlaceRule } : { ...shown, reachKey: reach.reach }]
+  })
+  const both = widthOf(keyOf(activePlace, true))
+  const conversation = axisById(scopeAxes, "conversation")
+  const action = axisById(scopeAxes, "action")
+  return [
+    ...(places.length > 1 ? [{ id: "conversation", label: conversation?.label ?? "Conversation", tone: conversation?.tone ?? "a", options: places }] : []),
+    ...(widths.some((w) => w.key.includes("PostEdit"))
+      ? [
+          {
+            id: "action",
+            label: action?.label ?? "Action",
+            tone: action?.tone ?? "c",
+            options: [
+              { id: "this", label: "This action", active: !withEdits, ...(policy === undefined ? { widthKey: keyOf(activePlace, false) } : { reachKey: policy.reach }) },
+              {
+                id: "postEdit",
+                label: "Post and edit",
+                active: withEdits,
+                ...(policy !== undefined
+                  ? { lockedReason: "A rule covers one action." }
+                  : both === undefined
+                    ? { lockedReason: "A grant for one thread covers posts, not edits." }
+                    : { widthKey: both.key }),
+              },
+            ],
+          },
+        ]
+      : []),
+  ]
+}
+
 /**
  * Factor an approval's offered grant widths into 0–2 color-linked DoF switches,
  * reading labels and tones from gate-owned `scopeAxes` when supplied.
@@ -594,10 +669,13 @@ export const buildDofSwitches = (
   forAWhile: NonNullable<ApprovalOptions["forAWhile"]>,
   activeWidthKey: string,
   scopeAxes?: ReadonlyArray<ScopeAxis>,
+  policy?: PolicyPick,
 ): ReadonlyArray<DofSwitch> => {
   const { widths } = forAWhile
   if (widths.length === 0) return []
   const byKey = new Map(widths.map((w) => [w.key, w]))
+
+  if (isSlackPlaceWidths(widths)) return slackSwitches(widths, activeWidthKey, scopeAxes, policy)
 
   if (isRerunWidths(widths)) {
     const wfAxis = axisById(scopeAxes, "workflow")
@@ -732,6 +810,7 @@ export const buildDofSwitches = (
  * Determine whether `From now on` is eligible for the currently selected entity width.
  * For `workflow.rerun`, permanent rules keep workflow + trigger on any branch (`anyRef`),
  * never an ephemeral `#<pr>` (`exact` / `anyWorkflow`) or unrestricted `wholeRepo`.
+ * A Slack rule names a conversation or any public channel, never one thread.
  */
 export const policyEligibility = (
   options: ApprovalOptions,
@@ -754,6 +833,11 @@ export const policyEligibility = (
     return hasAnyRef
       ? { eligible: false, reason, switchToKey: "anyRef", switchLabel: "Switch to any branch" }
       : { eligible: false, reason }
+  }
+  if (isSlackPlaceWidths(forAWhile.widths) && slackPolicyReach(options, activeWidthKey) === undefined) {
+    const reason = activeWidthKey === "thread" ? noThreadRule : noPlaceRule
+    const target = forAWhile.widths.find((w) => slackPolicyReach(options, w.key) !== undefined)
+    return target === undefined ? { eligible: false, reason } : { eligible: false, reason, switchToKey: target.key, switchLabel: `Switch to ${target.chip}` }
   }
   return { eligible: true }
 }

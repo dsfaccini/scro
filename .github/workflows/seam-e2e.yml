@@ -3,17 +3,18 @@ name: seam e2e
 # The cross-process e2e (gate/agent_docs/e2e.md): the real gh and git, the
 # AWS CLI and boto3, google-genai, cf and Wrangler, the Railway CLI and
 # flyctl, through the proxy's test build to a fake GitHub, a fake AWS, a fake
-# Google, a fake Cloudflare, a fake Railway and a fake Fly.io, gated by the
-# gate process. About 9 billed minutes a run before the Railway file, which
+# Google, a fake Cloudflare, a fake Railway, a fake Fly.io and a fake
+# Slack with the Node and Python SDKs, gated by the gate process. About 9 billed minutes a run before the Railway file, which
 # takes about one and a half more locally, the Fly file about two and a
-# half more, and the restart scenario, 22, about three more, so it runs only
+# half more, the Slack file about two more, and the restart scenario, 22, about three more, so it runs only
 # on a pull request or a push to main that changes the seam between the two
 # processes: the code on each side that speaks the contract, the AWS gate and
 # the proxy's sigv4 signing, the gcp gate and the proxy's Google custody, the
 # cloudflare gate and the proxy's Cloudflare headers, pass routes and preset,
 # the railway gate, its vendored schema and the proxy's Railway envelopes,
 # the fly gate, its vendored models and the proxy's Fly injection, deny
-# shapes and stream routes, the shared request hash vectors, the e2e and the
+# shapes and stream routes, the slack gate and the proxy's Slack deny
+# shapes, the shared request hash vectors, the e2e and the
 # fakes, and what both sides build from. The contract docs are not listed,
 # since the e2e reads none of them. A change that moves seam code updates
 # this list in the same commit.
@@ -40,6 +41,7 @@ on:
       - gate/apps/web/src/server/fly/**
       - gate/packages/core/vendor/fly/**
       - gate/apps/web/src/server/hetzner/**
+      - gate/apps/web/src/server/slack/**
       - gate/apps/web/src/server/mcp/**
       - proxy/internal/mcp/**
       - proxy/internal/mcpoauth/**
@@ -82,6 +84,7 @@ on:
       - proxy/internal/gate/cloudflaredeny.go
       - proxy/internal/gate/railwaydeny.go
       - proxy/internal/gate/flydeny.go
+      - proxy/internal/gate/slackdeny.go
       - proxy/internal/gate/relay.go
       - proxy/internal/admin/actions.go
       - proxy/internal/admin/admin.go
@@ -123,6 +126,7 @@ on:
       - proxy/internal/cloudflare/**
       - proxy/internal/railway/**
       - proxy/internal/fly/**
+      - proxy/internal/slack/**
       - proxy/internal/streamroute/**
       - proxy/internal/passroute/**
       - proxy/internal/proxy/agent.go

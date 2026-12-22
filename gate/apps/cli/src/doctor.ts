@@ -91,6 +91,8 @@ const prefixes: ReadonlyArray<readonly [string, string]> = [
   ["sk-", "an OpenAI-style key"],
   ["xoxb-", "a Slack token"],
   ["xoxp-", "a Slack token"],
+  ["xoxe", "a rotating Slack token"],
+  ["xapp-", "a Slack app-level token"],
   ["AKIA", "an AWS access key"],
   ["ASIA", "temporary AWS keys"],
   ["hf_", "a Hugging Face token"],
@@ -101,6 +103,17 @@ const prefixes: ReadonlyArray<readonly [string, string]> = [
   ["polar_oat_", "a Polar token"],
   ["polar_pat_", "a Polar token"],
 ]
+
+/** A Slack address that posts, or starts a workflow, with no token. */
+const slackWebhook = /^https:\/\/hooks\.slack(-gov)?\.com\/(services|workflows|triggers)\/./i
+const slackWebhookWhat = "a Slack webhook URL"
+
+/** How to replace the Slack secrets no preset holds, by what they are. */
+const slackFixes: ReadonlyMap<string, string> = new Map([
+  [slackWebhookWhat, "It posts to Slack without scro. Remove it, delete the webhook in the Slack app's settings, and post with chat.postMessage and a bot token stored with the preset slack."],
+  ["a Slack app-level token", "scro does not hold app-level tokens. Remove it, and store the app's bot token with the preset slack."],
+  ["a rotating Slack token", "scro does not refresh rotating tokens. Remove it, and store the bot token of an app without token rotation with the preset slack."],
+])
 
 /** The variables gcloud, Google's SDKs, gws and gog read an access token from: any value but a placeholder is one. */
 const googleTokenNames = new Set(["GOOGLE_OAUTH_ACCESS_TOKEN", "CLOUDSDK_AUTH_ACCESS_TOKEN", ...workspaceTokenNames])
@@ -124,14 +137,16 @@ const secretName = (name: string) => {
 
 /**
  * What a variable's value looks like when it is a real token, else
- * `undefined`. A placeholder, the capability token, a URL and an expansion
- * are not; a value with a known prefix is, whatever its name; any other
+ * `undefined`. A placeholder, the capability token, a URL but a Slack
+ * webhook's, and an expansion are not; a value with a known prefix is, whatever its name; any other
  * value of 8 characters or more under a secret's name is.
  */
 export const realToken = (name: string, value: string): string | undefined => {
   const v = value.trim()
   if (googleFileNames.has(name)) return undefined
   if (googleTokenNames.has(name) && v !== "" && !isPlaceholder(v) && !v.startsWith("$")) return "a Google access token"
+  // Anyone who holds the address posts with it, so it is a secret whole.
+  if (slackWebhook.test(v)) return slackWebhookWhat
   if (v === "" || isPlaceholder(v) || v.startsWith("scro_") || v.startsWith("scrofw_") || v.startsWith("scrogw_") || v.startsWith("$") || v.includes("://")) return undefined
   if (flyToken.test(v)) return "a Fly.io token"
   const known = /^[A-Za-z0-9_.-]{20,}$/.test(v) ? prefixes.find(([prefix]) => v.startsWith(prefix)) : undefined
@@ -268,8 +283,12 @@ const flyTokenNames = new Set(["FLY_ACCESS_TOKEN", "FLY_API_TOKEN"])
 /** A Fly.io macaroon token, with or without the `FlyV1 ` scheme word: `fm2_…`, or the older `fm1r_` and `fm1a_`. */
 const flyToken = /^(FlyV1\s+)?fm(2|1r|1a)_[A-Za-z0-9+/=_-]{16,}/
 
-/** The finding of a variable whose name says what it holds and how scro replaces it, or `undefined`. */
-const namedFinding = (name: string) => (cloudflareGlobalKey(name) ? globalKeyFinding : flyTokenNames.has(name) ? flyTokenFinding : railwayTokens.get(name))
+/** The finding of a variable whose name, or whose value `what`, says how scro replaces it, or `undefined`. */
+const knownFinding = (name: string, what: string) => {
+  const fix = slackFixes.get(what)
+  if (fix !== undefined) return { what, fix }
+  return cloudflareGlobalKey(name) ? globalKeyFinding : flyTokenNames.has(name) ? flyTokenFinding : railwayTokens.get(name)
+}
 
 const fromEnvironment = (env: Readonly<Record<string, string>>): ReadonlyArray<Finding> =>
   Object.entries(env)
@@ -277,7 +296,7 @@ const fromEnvironment = (env: Readonly<Record<string, string>>): ReadonlyArray<F
     .flatMap(([name, value]) => {
       const what = realToken(name, value)
       if (what === undefined) return []
-      return [{ source: "environment", name, ...(namedFinding(name) ?? { what, fix: "Unset it where it is set, and give the tool its placeholder from the vault page instead." }) }]
+      return [{ source: "environment", name, ...(knownFinding(name, what) ?? { what, fix: "Unset it where it is set, and give the tool its placeholder from the vault page instead." }) }]
     })
 
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
@@ -392,7 +411,7 @@ const fromRcFiles = Effect.gen(function* () {
             source: displayPath(path, machine.home),
             name: set.name,
             line: line.number,
-            ...(namedFinding(set.name) ?? { what, fix: "Delete the line, or set the variable to its placeholder from the vault page." }),
+            ...(knownFinding(set.name, what) ?? { what, fix: "Delete the line, or set the variable to its placeholder from the vault page." }),
           })
         }
       }
@@ -2135,7 +2154,7 @@ const mcpSecretFinding = (
 ): { readonly what: string; readonly fix: string } | undefined => {
   const what = secretIn(name, rawValue, isHeader)
   if (what === undefined) return undefined
-  return namedFinding(name) ?? { what, fix: mcpEnvFix }
+  return knownFinding(name, what) ?? { what, fix: mcpEnvFix }
 }
 
 /** Whether a CLI flag `--flag` names a secret value (must end in a secret segment and not be `--no-…` / `--disable-…`). */
@@ -3132,7 +3151,7 @@ const fromImportSources = Effect.gen(function* () {
     const what = realToken(c.name, text(c.value))
     const line = c.place._tag === "FileValue" ? c.place.line : undefined
     if (what === undefined) continue
-    const found = namedFinding(c.name) ?? { what, fix: "scro key import moves it into the vault and leaves a placeholder." }
+    const found = knownFinding(c.name, what) ?? { what, fix: "scro key import moves it into the vault and leaves a placeholder." }
     out.push({ source: c.source, name: c.name, ...(line === undefined ? {} : { line }), ...found })
   }
   wipe(dotenv)

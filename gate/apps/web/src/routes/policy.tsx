@@ -19,6 +19,7 @@ import { AzurePolicyPanel } from "../components/AzurePolicyPanel"
 import { RailwayPolicyPanel } from "../components/RailwayPolicyPanel"
 import { GcpPolicyPanel } from "../components/GcpPolicyPanel"
 import { GoogleWorkspacePolicyPanel } from "../components/GoogleWorkspacePolicyPanel"
+import { SlackPolicyPanel } from "../components/SlackPolicyPanel"
 import type { CheckState } from "../components/Onboarding"
 import { Page } from "../components/Page"
 import { Icon } from "../components/icons"
@@ -234,6 +235,8 @@ function PolicyPage() {
             <FlyPolicyPanel gatePick={gatePick} />
           ) : gate === "hetzner" && inForce.gates.includes("hetzner") ? (
             <HetznerPolicyPanel gatePick={gatePick} />
+          ) : gate === "slack" && inForce.gates.includes("slack") ? (
+            <SlackPolicyPanel gatePick={gatePick} />
           ) : gate === "llm" && inForce.gates.includes("llm") ? (
             <LlmPolicyPanel gatePick={gatePick} />
           ) : gate === "mcp" && inForce.gates.includes("mcp") ? (

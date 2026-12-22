@@ -675,3 +675,37 @@ func TestPolarSandboxPolicy(t *testing.T) {
 		t.Errorf("polar-sandbox gate=%q ask=%v deny=%v, want none", p.Gate, p.Ask, p.Deny)
 	}
 }
+
+// TestSlackPresets: both Slack presets send every Web API method and verb to
+// the gate slack but the floor's, each deny rule with a note, and attach the
+// token on the two hosts alone.
+func TestSlackPresets(t *testing.T) {
+	for _, p := range []Preset{Slack(), SlackUser()} {
+		checkCalls(t, p, true, []call{
+			{"POST", "slack.com", "/api/chat.postMessage"},
+			{"GET", "slack.com", "/api/chat.postMessage?channel=C0EXAMPLE1"},
+			{"PUT", "slack.com", "/api/chat.postMessage"},
+			{"GET", "slack.com", "/api/apps.permissions.info"},
+			{"GET", "files.slack.com", "/files-pri/T1-F1/download/a.png"},
+		})
+		checkCalls(t, p, false, []call{
+			{"GET", "slack.com", "/signin"},
+			{"POST", "slack.com", "/api/chat.postMessage/x"},
+			{"POST", "files.slack.com", "/files-pri/T1-F1/a.png"},
+			{"POST", "files.slack.com", "/upload/v1/abc"},
+			{"POST", "www.slack.com", "/api/auth.test"},
+			{"POST", "api.slack.com", "/api/auth.test"},
+			{"POST", "example.slack.com", "/api/auth.test"},
+			{"POST", "hooks.slack.com", "/services/T1/B1/x"},
+		})
+		for _, method := range []string{"admin.users.list", "oauth.v2.access", "openid.connect.token", "tooling.tokens.rotate",
+			"apps.manifest.create", "apps.auth.external.get", "apps.connections.open", "rtm.connect"} {
+			if d := match(p, "GET", "slack.com", "/api/"+method); !d.DenyRule {
+				t.Errorf("%s: %s is not on the floor: %s", p.Name, method, d.Reason)
+			}
+		}
+		if len(p.DenyNotes) != len(p.Deny) {
+			t.Errorf("%s: %d deny notes for %d deny rules", p.Name, len(p.DenyNotes), len(p.Deny))
+		}
+	}
+}

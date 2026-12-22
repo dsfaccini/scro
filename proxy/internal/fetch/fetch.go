@@ -44,6 +44,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/route"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
+	"github.com/dsfaccini/scro/proxy/internal/slack"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
@@ -468,7 +469,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		shape, status, code, msg = checkAWS(req, u, host, row, cred, g)
 	} else {
 		var query string
-		query, status, code, msg = checkPolicy(req, u, host, cred, gateID, g)
+		if gateID == slack.Gate {
+			status, code, msg = checkSlack(req, u, host, cred)
+		} else {
+			query, status, code, msg = checkPolicy(req, u, host, cred, gateID, g)
+		}
 		// The gate railway's lookups are GraphQL POSTs, recorded by the
 		// SHA-256 of their query (docs/design/railway.md §8.3).
 		if query != "" && gateID == railway.Gate {
@@ -765,6 +770,27 @@ func checkPolicy(req request, u *url.URL, host string, cred store.Credential, ga
 		return "", http.StatusForbidden, "allowlist_refused", "credential allowlist refuses the request: " + d.Reason
 	}
 	return queryHash, 0, "", ""
+}
+
+// checkSlack returns a non-zero status, a refusal code and a reason when a
+// fetch of the gate slack is refused. The gate's lookups take arguments, so
+// they are a closed list of URLs (slack.IsLookup) in place of fetch paths,
+// which match the path alone (amends D116).
+func checkSlack(req request, u *url.URL, host string, cred store.Credential) (int, string, string) {
+	if req.method != http.MethodGet {
+		return http.StatusForbidden, "fetch_path_refused", "the gate slack makes GET lookups only"
+	}
+	if len(req.body) > 0 {
+		return http.StatusBadRequest, "", "a fetch GET carries no body"
+	}
+	if !slack.IsLookup(u) {
+		return http.StatusForbidden, "fetch_path_refused", "the URL is not one of the gate slack's lookups"
+	}
+	d := allowlist.Match(allowlist.Request{Method: req.method, Host: host, Path: u.RequestURI()}, cred.Allow, cred.Deny)
+	if !d.Allowed {
+		return http.StatusForbidden, "allowlist_refused", "credential allowlist refuses the request: " + d.Reason
+	}
+	return 0, "", ""
 }
 
 // checkAWS returns what a fetch to a host of the sigv4 host table names, or a

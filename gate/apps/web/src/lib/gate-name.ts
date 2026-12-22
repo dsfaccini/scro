@@ -8,6 +8,7 @@ const names: ReadonlyMap<string, string> = new Map([
   ["railway", "Railway"],
   ["fly", "Fly.io"],
   ["hetzner", "Hetzner Cloud"],
+  ["slack", "Slack"],
   ["llm", "Direct LLM"],
   ["mcp", "MCP"],
 ])

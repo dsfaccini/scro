@@ -2007,6 +2007,13 @@ await page.waitForSelector("#credential-choices [data-choice=custom]");
 await page.click("#credential-choices [data-choice=custom]");
 expect("Custom: no secret page", !(await visible("#cred-secret-page")), await text("#cred-secret-page"));
 await page.click("#credential-back");
+await page.fill("#credential-search", "slack");
+await page.click("#credential-choices [data-choice=slack-user]");
+checks.slackForm = await page.evaluate(() => ({ warning: document.querySelector("#cred-secret-page .warn-text")?.textContent, text: document.getElementById("cred-secret-page").textContent }));
+expect("Slack user token: the form warns of its reach and names the scopes", /reads everything you can see in Slack/.test(checks.slackForm.warning || "")
+  && /choose another preset above/.test(checks.slackForm.text) && /channels:read/.test(checks.slackForm.text), checks.slackForm);
+await page.click("#credential-back");
+await page.fill("#credential-search", "");
 await page.click("#credential-choices [data-choice=github]");
 await page.waitForSelector("#credential-form:not([hidden])");
 // Adding a GitHub credential: no id typed, only the secret and a label.
@@ -3263,6 +3270,19 @@ checks.cfRequest = await page.evaluate(() => { const a = document.querySelector(
 expect("request: a Cloudflare request links the token page with the permissions it names", cfAsk.status === 201
   && checks.cfRequest?.href === "https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=%5B%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22edit%22%7D%5D&name=scro"
   && checks.cfRequest.target === "_blank" && checks.cfRequest.text.startsWith("Cloudflare's key page with laptop-claude's permissions"), [cfAsk, checks.cfRequest]);
+await back("#key-view");
+// A request for a Slack user token warns of its reach, and folds the steps that name the scopes.
+const slackAsk = await askKey("slack-user");
+await openLink(`#request=${slackAsk.body.request_id}`);
+await keyAt("waitingForKey");
+checks.slackRequest = await page.evaluate(() => {
+  const steps = document.getElementById("key-steps");
+  return { warning: document.getElementById("key-request-warning")?.textContent, open: steps?.open, steps: steps?.textContent };
+});
+expect("request: a Slack user token's page warns that it reads everything, says how to use a bot token, and folds the steps with the scopes",
+  /^This token reads everything you can see in Slack, direct messages included/.test(checks.slackRequest.warning || "") && /tell the agent to run scro key request slack\./.test(checks.slackRequest.warning || "")
+  && checks.slackRequest.open === false && /channels:read, groups:read, im:read, mpim:read and users:read/.test(checks.slackRequest.steps || ""), [slackAsk, checks.slackRequest]);
+await capture("key-request-slack-user");
 await back("#key-view");
 
 // ---- the preset aws: regions, services, the key pair's two fields ----

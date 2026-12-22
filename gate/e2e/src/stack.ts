@@ -26,6 +26,7 @@ import type { FakeFly } from "./fake-fly"
 import type { FakeGoogle } from "./fake-google"
 import type { FakeGitHub } from "./fake-github/server"
 import type { FakeHetzner } from "./fake-hetzner"
+import type { FakeSlack } from "./fake-slack"
 import type { FakeMcp } from "./fake-mcp"
 import type { FakeMcpOAuth } from "./fake-mcp-oauth"
 import type { FakeKeyApis } from "./fake-key-apis"
@@ -99,6 +100,8 @@ export interface StackOptions {
   readonly fly?: boolean
   /** Also starts the fake Hetzner Cloud (`fake-hetzner.ts`) and maps `api.hetzner.cloud` to it. */
   readonly hetzner?: boolean
+  /** Also starts the fake Slack (`fake-slack.ts`) and maps `slack.com` and `files.slack.com` to it. */
+  readonly slack?: boolean
   /** Also starts the fake MCP server (`fake-mcp.ts`) and maps `mcp.e2e.test` to it. */
   readonly mcp?: boolean
   /** Also starts the fake OAuth 2.1 AS + MCP server (`fake-mcp-oauth.ts`). */
@@ -195,6 +198,8 @@ export class Stack {
     readonly fakeFly: FakeFly | undefined,
     /** The fake Hetzner Cloud, with `hetzner`. */
     readonly fakeHetzner: FakeHetzner | undefined,
+    /** The fake Slack, with `slack`. */
+    readonly fakeSlack: FakeSlack | undefined,
     /** The fake MCP server, with `mcp`. */
     readonly fakeMcp: FakeMcp | undefined,
     /** The fake OAuth 2.1 AS + MCP server, with `mcpOAuth`. */
@@ -227,6 +232,7 @@ export class Stack {
         ...(options.railway === undefined ? {} : { railway: options.railway }),
         ...(options.fly === undefined ? {} : { fly: options.fly }),
         ...(options.hetzner === undefined ? {} : { hetzner: options.hetzner }),
+        ...(options.slack === undefined ? {} : { slack: options.slack }),
         ...(options.mcp === undefined ? {} : { mcp: options.mcp }),
         ...(options.mcpOAuth === undefined ? {} : { mcpOAuth: options.mcpOAuth }),
       })
@@ -280,6 +286,7 @@ export class Stack {
         topology.fakes.railway,
         topology.fakes.fly,
         topology.fakes.hetzner,
+        topology.fakes.slack,
         topology.fakes.mcp,
         topology.fakes.mcpOAuth,
         topology,

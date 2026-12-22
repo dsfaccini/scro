@@ -412,7 +412,7 @@ func (h *Handler) credentialAdd(a parsedAction, body *credentialAddAction, req *
 		return nil, badRequest("the sealed secret does not match sealed_sha256")
 	}
 	var secretErr error
-	check, want := secretCheck(body.Inject, &secretErr)
+	check, want := secretCheck(body.Gate, body.Placeholder, body.Inject, &secretErr)
 	if rootCheck, named := offerRootCheck(offer, &secretErr); rootCheck != nil {
 		check, want = rootCheck, named
 	}
@@ -569,7 +569,7 @@ func (h *Handler) credentialReplace(a parsedAction, body *credentialReplaceActio
 		return nil, badRequest("the sealed secret does not match sealed_sha256")
 	}
 	var secretErr error
-	check, want := secretCheck(stored.Inject, &secretErr)
+	check, want := secretCheck(stored.Gate, stored.Placeholder, stored.Inject, &secretErr)
 	if rootCheck, named := offerRootCheck(offer, &secretErr); rootCheck != nil {
 		check, want = rootCheck, named
 	}

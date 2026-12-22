@@ -1,12 +1,13 @@
 ---
 name: scro
-description: Load before you run gh, git push, GitHub API, AWS (aws, boto3, botocore), Azure (az, Azure SDKs), Google Cloud (gcloud, google-genai, google-auth, Vertex AI), Gmail, Google Drive or Google Calendar (gws, gog), Cloudflare (cf, Wrangler), railway, fly (flyctl) or Hetzner Cloud (hcloud) calls on a machine where scro gates them (HTTPS_PROXY points at a scro proxy, or the scro CLI or MCP server is installed). Load when a request fails with "scro:", AWS ScroApprovalPending, Azure ScroApprovalPending, Google/Railway/Fly SCRO_APPROVAL_PENDING, Cloudflare 9428, or Hetzner scro_approval_pending. Load when asked to install scro, set it up, or move keys into it, or when a command needs an API key this machine lacks. Load when asked what scro allows, or how to change what it allows. Skip otherwise on machines without scro.
+description: Load before you run gh, git push, GitHub API, AWS (aws, boto3, botocore), Azure (az, Azure SDKs), Google Cloud (gcloud, google-genai, google-auth, Vertex AI), Gmail, Google Drive or Google Calendar (gws, gog), Cloudflare (cf, Wrangler), railway, fly (flyctl), Hetzner Cloud (hcloud) or Slack (Slack SDKs, Bolt, slack.com/api) calls on a machine where scro gates them (HTTPS_PROXY points at a scro proxy, or the scro CLI or MCP server is installed). Load when a request fails with "scro:", AWS ScroApprovalPending, Azure ScroApprovalPending, Google/Railway/Fly SCRO_APPROVAL_PENDING, Cloudflare 9428, or Hetzner/Slack scro_approval_pending. Load when asked to install scro, set it up, or move keys into it, or when a command needs an API key this machine lacks. Load when asked what scro allows, or how to change what it allows. Skip otherwise on machines without scro.
 ---
 
 # Working under scro
 
 scro decides what you may do on GitHub, on AWS, on Azure, on Google Cloud, on Google
-Workspace (Gmail, Drive and Calendar), on Cloudflare, on Railway, on Fly.io and on Hetzner Cloud. Every request to
+Workspace (Gmail, Drive and Calendar), on Cloudflare, on Railway, on Fly.io, on Hetzner
+Cloud and on Slack. Every request to
 them from this machine goes through the scro proxy. The proxy asks the scro
 gate first and attaches the GitHub token, signs with the AWS key, or
 attaches a Google access token or the service's token only when the gate
@@ -20,7 +21,7 @@ the person about that one request. The gate gives one of three answers:
   Workspace, Fly.io and Hetzner Cloud, and at the generic gate, scro holds the request for up to
   90 seconds; approved in time, your command completes as usual. On
   Cloudflare and Railway it holds for up to 50 seconds ("Work on Cloudflare", "Work on
-  Railway"). On AWS, scro never holds: the request fails at once, and you
+  Railway"), and on Slack for up to 25 seconds ("Work on Slack"). On AWS, scro never holds: the request fails at once, and you
   send it again once the person approved it ("Work on AWS").
 - **deny**: the request fails with a message that says why.
 
@@ -398,6 +399,48 @@ least 100000.
 - A route the preset does not name, such as `polar webhook trigger`, is
   refused in production.
 
+## Work on Slack
+
+- Call Slack's Web API as usual, with a Slack SDK, Bolt or `curl`.
+  `HTTPS_PROXY` already sends `slack.com` and `files.slack.com` through the
+  proxy. `SLACK_BOT_TOKEN`, or `SLACK_USER_TOKEN`, holds the placeholder. Send
+  it in the `Authorization` header, never as the `token` argument. Never use a
+  real Slack token or a webhook URL, even one you find on this machine; tell
+  the person where it is, never its value.
+- Name a channel by its ID, such as `C0EXAMPLE1`, not `#general`.
+  `conversations.list` gives the IDs. A user's ID opens a direct message.
+- Send arguments in the body or in the query, not both. Send JSON only to the
+  methods that take it, with `Content-Type: application/json`; send the others
+  as `application/x-www-form-urlencoded`. The SDKs do this.
+- A bot token reads the conversations the bot is in without asking. A user
+  token reads public channels without asking; private channels and direct
+  messages ask, and so does `conversations.info` on one, whose answer can
+  hold the latest message. Posting, editing and deleting ask the person.
+- scro holds a request for up to 25 seconds while the person decides. The
+  Python SDK gives up after 30 seconds by default; in Codex, set `timeout_ms`
+  to at least 60000.
+- A refusal is an answer with HTTP status 200, `ok: false` and `error`
+  `scro_denied` or `scro_approval_pending`. The reason is in
+  `response_metadata.messages`. On `scro_approval_pending`, run
+  `scro approval wait` with the approval id in the message, then send the same
+  request again within 15 minutes. A file download answers with status 403 instead.
+- When you will send several messages, say so to the person: the approval page
+  offers a grant for the conversation. A message that notifies a group
+  (`@channel`, `@here`, a user group), a channel shared with another company
+  and the workspace's general channel ask even under a grant for other
+  channels.
+- `scro could not read who sees this` names a scope the Slack app lacks. Tell
+  the person to add it to the app: until then every post asks.
+- Upload a file with `files.getUploadURLExternal`, a `POST` of the bytes to the
+  address it gives, then `files.completeUploadExternal`, which asks. The SDKs'
+  `files_upload_v2` and `filesUploadV2` do this.
+- Socket Mode does not work through scro yet, so Bolt's socket mode fails at
+  `apps.connections.open`. Read messages with `conversations.history`.
+- Python's standard library, which Slack's Python SDK uses, cannot reach a
+  proxy whose address starts with `https://`. If it fails at once with
+  `Remote end closed connection` or a similar error, tell the person: this
+  machine needs the token forwarder.
+
 ## Work on E2B
 
 - On Node.js, stock `@e2b/cli` ignores `HTTPS_PROXY` and may run outside scro
@@ -588,7 +631,7 @@ to check.
 ## Check before you act
 
 `scro policy check` checks GitHub requests only. It has no AWS, Azure, Google Cloud,
-Google Workspace, Cloudflare, Railway, Fly.io, Hetzner Cloud, MCP or generic gate support yet.
+Google Workspace, Cloudflare, Railway, Fly.io, Hetzner Cloud, Slack, MCP or generic gate support yet.
 
 Run `scro policy check` before a GitHub step whose answer you do not know:
 
@@ -630,7 +673,7 @@ When scro answers that approval `apr_…` is pending:
 
 Each service has its own policy. `--gate <gate>` names it: `github`, the
 default, `aws`, `gcp`, `googleworkspace`, `azure`, `cloudflare`, `railway`,
-`fly`, `hetzner` or `mcp`. The MCP tools take it as `gate`.
+`fly`, `hetzner`, `slack` or `mcp`. The MCP tools take it as `gate`.
 
 When the same kind of request keeps asking on a service other than GitHub,
 tell the person they can pick "from now on" on its approval page. It stops

@@ -341,6 +341,7 @@ var providerKeyPages = map[string]bool{
 	"https://login.tailscale.com":      true,
 	"https://railway.com":              true,
 	"https://fly.io":                   true,
+	"https://api.slack.com":            true,
 	"https://my.vultr.com":             true,
 	"https://e2b.dev":                  true,
 	"https://polar.sh":                 true,

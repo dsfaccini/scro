@@ -203,6 +203,14 @@ func TestDenyNotes(t *testing.T) {
 			"POST api.polar.sh/v1/refunds/**",
 			"PATCH api.polar.sh/v1/subscriptions/*",
 		},
+		"slack": {
+			"* slack.com/api/admin", "* slack.com/api/oauth", "* slack.com/api/openid", "* slack.com/api/tooling",
+			"* slack.com/api/apps.manifest", "* slack.com/api/apps.auth", "* slack.com/api/apps.connections", "* slack.com/api/rtm",
+		},
+		"slack-user": {
+			"* slack.com/api/admin", "* slack.com/api/oauth", "* slack.com/api/openid", "* slack.com/api/tooling",
+			"* slack.com/api/apps.manifest", "* slack.com/api/apps.auth", "* slack.com/api/apps.connections", "* slack.com/api/rtm",
+		},
 		"vultr": {
 			"* api.vultr.com/v2/users/**",
 			"* api.vultr.com/v2/apikeys/**",

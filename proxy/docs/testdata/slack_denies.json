@@ -1,0 +1,193 @@
+{
+  "comment": "The Web API's error shape on Slack's hosts (docs/formats.md \"Deny shapes\"): status 200 on slack.com, the one status whose body the Node SDK keeps, and 403 on files.slack.com, which answers files. accepted: denies of the gate slack the proxy process passes to the agent, byte for byte as slack.ErrorBody writes them, which the gate's deny answers must produce. refused: one deny per rule the proxy process fails closed on, with its own 503 refusal. refusals: the proxy process's own refusals there. internal/proxy TestSlackVectors writes this file (go test ./internal/proxy -run TestSlackVectors -update); internal/gate TestSlackDenyVectors runs accepted and refused.",
+  "accepted": [
+    {
+      "name": "policy deny",
+      "url": "https://slack.com/api/chat.postMessage",
+      "status": 200,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"ok\":false,\"error\":\"scro_denied\",\"response_metadata\":{\"messages\":[\"[ERROR] scro: denied message.post to <C0EXAMPLE1> & its threads: the policy denies it\"]}}"
+    },
+    {
+      "name": "ask refusal",
+      "url": "https://slack.com/api/chat.postMessage",
+      "status": 200,
+      "content_type": "application/json",
+      "pending_approval": true,
+      "body": "{\"ok\":false,\"error\":\"scro_approval_pending\",\"response_metadata\":{\"messages\":[\"[ERROR] scro: message.post to #general is waiting for approval (approval apr_0123456789abcdef). Run scro approval wait apr_0123456789abcdef, then send the same request again.\"]}}"
+    },
+    {
+      "name": "two lines",
+      "url": "https://slack.com/api/chat.postMessage",
+      "status": 200,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"ok\":false,\"error\":\"scro_denied\",\"response_metadata\":{\"messages\":[\"[ERROR] scro: this message is too long to review.\\nSplit it, or upload it as a file.\"]}}"
+    },
+    {
+      "name": "file download deny",
+      "url": "https://files.slack.com/files-pri/T0EXAMPLE1-F0EXAMPLE1/report.pdf",
+      "status": 403,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"ok\":false,\"error\":\"scro_denied\",\"response_metadata\":{\"messages\":[\"[ERROR] scro: denied message.read: the policy denies it\"]}}"
+    },
+    {
+      "name": "file download ask refusal",
+      "url": "https://files.slack.com/files-pri/T0EXAMPLE1-F0EXAMPLE1/report.pdf",
+      "status": 403,
+      "content_type": "application/json",
+      "pending_approval": true,
+      "body": "{\"ok\":false,\"error\":\"scro_approval_pending\",\"response_metadata\":{\"messages\":[\"[ERROR] scro: message.read is waiting for approval (approval apr_0123456789abcdef).\"]}}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "403 on slack.com",
+      "url": "https://slack.com/api/chat.postMessage",
+      "status": 403,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"ok\":false,\"error\":\"scro_denied\",\"response_metadata\":{\"messages\":[\"[ERROR] scro: x\"]}}"
+    },
+    {
+      "name": "200 on files.slack.com",
+      "url": "https://files.slack.com/files-pri/T0EXAMPLE1-F0EXAMPLE1/report.pdf",
+      "status": 200,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"ok\":false,\"error\":\"scro_denied\",\"response_metadata\":{\"messages\":[\"[ERROR] scro: x\"]}}"
+    },
+    {
+      "name": "429 on files.slack.com",
+      "url": "https://files.slack.com/files-pri/T0EXAMPLE1-F0EXAMPLE1/report.pdf",
+      "status": 429,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"ok\":false,\"error\":\"scro_denied\",\"response_metadata\":{\"messages\":[\"[ERROR] scro: x\"]}}"
+    },
+    {
+      "name": "text/plain",
+      "url": "https://slack.com/api/chat.postMessage",
+      "status": 200,
+      "content_type": "text/plain",
+      "pending_approval": false,
+      "body": "{\"ok\":false,\"error\":\"scro_denied\",\"response_metadata\":{\"messages\":[\"[ERROR] scro: x\"]}}"
+    },
+    {
+      "name": "pending with scro_denied",
+      "url": "https://slack.com/api/chat.postMessage",
+      "status": 200,
+      "content_type": "application/json",
+      "pending_approval": true,
+      "body": "{\"ok\":false,\"error\":\"scro_denied\",\"response_metadata\":{\"messages\":[\"[ERROR] scro: x\"]}}"
+    },
+    {
+      "name": "not pending with scro_approval_pending",
+      "url": "https://slack.com/api/chat.postMessage",
+      "status": 200,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"ok\":false,\"error\":\"scro_approval_pending\",\"response_metadata\":{\"messages\":[\"[ERROR] scro: x\"]}}"
+    },
+    {
+      "name": "another error",
+      "url": "https://slack.com/api/chat.postMessage",
+      "status": 200,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"ok\":false,\"error\":\"not_authed\",\"response_metadata\":{\"messages\":[\"[ERROR] scro: x\"]}}"
+    },
+    {
+      "name": "ok true",
+      "url": "https://slack.com/api/chat.postMessage",
+      "status": 200,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"ok\":true,\"error\":\"scro_denied\",\"response_metadata\":{\"messages\":[\"[ERROR] scro: x\"]}}"
+    },
+    {
+      "name": "an extra member",
+      "url": "https://slack.com/api/chat.postMessage",
+      "status": 200,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"ok\":false,\"error\":\"scro_denied\",\"response_metadata\":{\"messages\":[\"[ERROR] scro: x\"]},\"x\":1}"
+    },
+    {
+      "name": "a key twice",
+      "url": "https://slack.com/api/chat.postMessage",
+      "status": 200,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"ok\":false,\"ok\":false,\"error\":\"scro_denied\",\"response_metadata\":{\"messages\":[\"[ERROR] scro: x\"]}}"
+    },
+    {
+      "name": "no message",
+      "url": "https://slack.com/api/chat.postMessage",
+      "status": 200,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"ok\":false,\"error\":\"scro_denied\",\"response_metadata\":{\"messages\":[]}}"
+    },
+    {
+      "name": "two messages",
+      "url": "https://slack.com/api/chat.postMessage",
+      "status": 200,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"ok\":false,\"error\":\"scro_denied\",\"response_metadata\":{\"messages\":[\"[ERROR] scro: x\",\"[ERROR] scro: y\"]}}"
+    },
+    {
+      "name": "no [ERROR] prefix",
+      "url": "https://slack.com/api/chat.postMessage",
+      "status": 200,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"ok\":false,\"error\":\"scro_denied\",\"response_metadata\":{\"messages\":[\"scro: x\"]}}"
+    },
+    {
+      "name": "no scro prefix",
+      "url": "https://slack.com/api/chat.postMessage",
+      "status": 200,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"ok\":false,\"error\":\"scro_denied\",\"response_metadata\":{\"messages\":[\"[ERROR] x\"]}}"
+    },
+    {
+      "name": "a control character",
+      "url": "https://slack.com/api/chat.postMessage",
+      "status": 200,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"ok\":false,\"error\":\"scro_denied\",\"response_metadata\":{\"messages\":[\"[ERROR] scro: x\\ty\"]}}"
+    }
+  ],
+  "refusals": [
+    {
+      "name": "vault locked",
+      "url": "https://slack.com/api/chat.postMessage",
+      "status": 200,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"ok\":false,\"error\":\"scro_denied\",\"response_metadata\":{\"messages\":[\"[ERROR] scro: vault locked; ask the person to open an unlock window on the vault page\"]}}"
+    },
+    {
+      "name": "deny rule",
+      "url": "https://slack.com/api/admin.users.list",
+      "status": 200,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"ok\":false,\"error\":\"scro_denied\",\"response_metadata\":{\"messages\":[\"[ERROR] scro: no credential allows GET /api/admin.users.list: a deny rule matches; this route is not available through the proxy process\"]}}"
+    },
+    {
+      "name": "file download, vault locked",
+      "url": "https://files.slack.com/files-pri/T0EXAMPLE1-F0EXAMPLE1/report.pdf",
+      "status": 503,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"ok\":false,\"error\":\"scro_denied\",\"response_metadata\":{\"messages\":[\"[ERROR] scro: vault locked; ask the person to open an unlock window on the vault page\"]}}"
+    }
+  ]
+}

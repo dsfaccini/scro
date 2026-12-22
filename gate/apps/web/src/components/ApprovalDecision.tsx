@@ -9,6 +9,7 @@ import {
   buildMailSwitches,
   isPairedDeleteWidth,
   policyEligibility,
+  slackPolicyReach,
   widthCapOf,
   switchIsGrantOnly,
 } from "../lib/approval-dof"
@@ -411,7 +412,7 @@ function PatternAQuestion({
     pick._tag === "ForAWhile"
       ? pick.key
       : pick._tag === "StopAsking"
-        ? (lastWidthKey ?? forAWhile?.widths.find((w) => w.key === "anyRef")?.key ?? firstWidth?.key ?? "")
+        ? (lastWidthKey ?? slackPolicyReach(options, pick.reach)?.reach ?? forAWhile?.widths.find((w) => w.key === "anyRef")?.key ?? firstWidth?.key ?? "")
         : (firstWidth?.key ?? "")
   const composableKey = pick._tag === "StopAsking" ? pick.reach : activeWidthKey
   const composable = buildComposableDofState(options, composableKey, isPolicy)
@@ -443,6 +444,7 @@ function PatternAQuestion({
   const [forgetError, setForgetError] = useState<string | null>(null)
   const [forgetting, setForgetting] = useState(false)
 
+  const policyPick = pick._tag === "StopAsking" && stopAsking !== null ? { reaches: stopAsking.reaches, reach: pick.reach } : undefined
   const mailSwitches = composable !== null || (forAWhile === null && !isPolicy) ? null : buildMailSwitches(options, isPolicy ? pick.reach : (activeWidth?.key ?? ""))
   const switches =
     composable !== null
@@ -451,7 +453,8 @@ function PatternAQuestion({
         ? mailSwitches
         : forAWhile === null || (isPolicy && switchIsGrantOnly(options.scopeAxes))
           ? []
-          : buildDofSwitches(forAWhile, activeWidth?.key ?? "", options.scopeAxes)
+          : buildDofSwitches(forAWhile, activeWidth?.key ?? "", options.scopeAxes, policyPick)
+  const placeInSwitches = switches.some((sw) => sw.options.some((o) => o.reachKey !== undefined))
   const remembered: RememberedPickHint | null =
     !forgotten && forAWhile?.rememberedPick != null ? forAWhile.rememberedPick : null
   const rememberedWidth =
@@ -521,8 +524,8 @@ function PatternAQuestion({
         : targetReach.machines?.find((m) => m.reach === "everyMachine")?.reach
     if (composable !== null) {
       setLastWidthKey(composable.widthKeyFor(composable.model, composable.where, "any"))
-    } else if (mailSwitches !== null) {
-      setLastWidthKey(reachKey)
+    } else {
+      setLastWidthKey(targetReach.reach)
     }
     onPick({
       _tag: "StopAsking",
@@ -545,9 +548,10 @@ function PatternAQuestion({
       })
       return
     }
-    const firstReach = stopAsking?.reaches[0]
+    const samePlace = slackPolicyReach(options, activeWidthKey)
+    const firstReach = samePlace ?? stopAsking?.reaches[0]
     if (firstReach === undefined) return
-    if (activeWidth !== undefined) setLastWidthKey(activeWidth.key)
+    if (activeWidth !== undefined) setLastWidthKey(samePlace?.reach ?? activeWidth.key)
     const defaultMachine = firstReach.machines?.find((m) => m.reach === "everyMachine")?.reach
     onPick({
       _tag: "StopAsking",
@@ -1029,10 +1033,10 @@ function PatternAQuestion({
         </div>
       )}
 
-      {/* Conditional From now on reach & machine reach (non-composable gates; composable gates render switches above) */}
+      {/* Conditional From now on reach & machine reach (composable gates and Slack pick the place in the switches above) */}
       {composable === null && pick._tag === "StopAsking" && stopAsking !== null && activeReach !== undefined && (
         <div className="policy-inline" data-option="stop-asking">
-          {mailSwitches === null && stopAsking.reaches.length > 1 && (
+          {mailSwitches === null && stopAsking.reaches.length > 1 && !placeInSwitches && (
             <div className="seg-group seg-wrap" role="group" aria-label="Where">
               {stopAsking.reaches.map((r) => (
                 <button

@@ -569,7 +569,8 @@ or `googleworkspace`, only Google's error object (`docs/seam.md` §1); for a cal
 `cloudflare`, only Cloudflare's envelope below; for a call of the gate
 `railway`, only the Railway shape of its route below; for a call of the
 gate `fly`, only the Fly shape of its route below; for a call of the gate
-`hetzner`, only the Hetzner Cloud envelope below. Any other deny is a
+`hetzner`, only the Hetzner Cloud envelope below; for a call of the gate
+`slack`, only the Slack shape below. Any other deny is a
 failure → `503`.
 
 GraphQL error:
@@ -779,6 +780,37 @@ Hetzner Cloud, for a call of the gate `hetzner` (`internal/gate`
 ```json
 {"error":{"code":"scro_approval_pending","message":"scro: waiting for approval..."}}
 ```
+
+Slack, for a call of the gate `slack` (`internal/gate` `checkSlackDeny`), and
+for every refusal the proxy process itself writes on `slack.com` and
+`files.slack.com` (`internal/slack` `ErrorBody`, `RefusalBody`):
+
+- On `slack.com`, `status` is exactly `200`, for a deny and a refusal: Slack
+  answers its own errors so, and its Node SDK drops the body of any other
+  status. On `files.slack.com`, a deny's `status` is exactly `403`; a refusal
+  keeps its own status. `content_type` is `application/json`.
+- `body` is at most 64 KiB of valid UTF-8 that the canonical-action parser
+  accepts, an object with exactly `ok` `false`, `error` and
+  `response_metadata`, which has exactly `messages`, an array of exactly one
+  string.
+- `error` is `"scro_denied"`, or `"scro_approval_pending"` for an ask refusal,
+  and only it; a refusal of the proxy process always uses `"scro_denied"`.
+- The message starts `[ERROR] scro: `, the prefix the Node SDK logs as an
+  error, and after `[ERROR] ` is, decoded, 1 to 4096 Unicode code points with
+  no control character except LF.
+- The writer writes the members in the order above, with no whitespace and
+  `<`, `>` and `&` raw.
+
+```json
+{"ok":false,"error":"scro_approval_pending","response_metadata":{"messages":["[ERROR] scro: message.post to #general is waiting for approval (approval apr_…)"]}}
+```
+
+`docs/testdata/slack_denies.json` holds the accepted denies, one refused deny
+per rule and three of the proxy process's own refusals, each with its URL,
+byte for byte. `internal/proxy` `TestSlackVectors` writes it
+(`go test ./internal/proxy -run TestSlackVectors -update`) and checks the
+refusals; `internal/gate` `TestSlackDenyVectors` runs the denies. The gate
+`slack`'s deny answers must produce the accepted bodies.
 
 ## Agent signature
 

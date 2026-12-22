@@ -1119,6 +1119,32 @@ describe("scro doctor (A2)", () => {
     assert.isUndefined(realToken("SCRO_TOKEN", "scro_AAAAAAAAAAA_rest"))
   })
 
+  it.effect("names each kind of Slack secret, a webhook URL included, and how to replace the ones no preset holds", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(f.root, { recursive: true, force: true })))
+      f.gh(undefined)
+      // Joined here, so no secret scanner takes the file's own text for a token.
+      const slack = {
+        BOT: ["xoxb", "000000000000", "TTTTTTTTTTTT"].join("-"),
+        APP: ["xapp", "1", "A00000000", "UUUUUUUUUUUU"].join("-"),
+        ROTATING: ["xoxe.xoxb", "1", "VVVVVVVVVVVVVVVV"].join("-"),
+        HOOK: ["https://hooks.slack.com", "services", "T00000000", "B00000000", "WWWWWWWWWWWW"].join("/"),
+      }
+      const result = yield* run({ ...slack, SLACK_BOT_TOKEN: "xoxb-scro-slack-k3n9x2ab", DOCS: "https://hooks.slack.com/" }, f)
+      assert.strictEqual(result.code, doctorFoundExitCode)
+      assert.deepStrictEqual(result.out.slice(0, 5), [
+        "4 bypasses on this machine reach their services without scro:",
+        "  environment: BOT: a Slack token. Unset it where it is set, and give the tool its placeholder from the vault page instead.",
+        "  environment: APP: a Slack app-level token. scro does not hold app-level tokens. Remove it, and store the app's bot token with the preset slack.",
+        "  environment: ROTATING: a rotating Slack token. scro does not refresh rotating tokens. Remove it, and store the bot token of an app without token rotation with the preset slack.",
+        "  environment: HOOK: a Slack webhook URL. It posts to Slack without scro. Remove it, delete the webhook in the Slack app's settings, and post with chat.postMessage and a bot token stored with the preset slack.",
+      ])
+      const printed = [...result.out, ...result.err].join("\n")
+      for (const [name, value] of Object.entries(slack)) assert.notInclude(printed, value, name)
+    }).pipe(Effect.scoped),
+  )
+
   describe("Google credentials", () => {
     const refresh = "1//0realRefreshTokenQQQQQQQQQQQQQQQQ"
     const access = "ya29.a0realAccessTokenRRRRRRRRRRRRRRRR"

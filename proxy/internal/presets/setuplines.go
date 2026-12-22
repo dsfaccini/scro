@@ -11,6 +11,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
 	"github.com/dsfaccini/scro/proxy/internal/fly"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
+	"github.com/dsfaccini/scro/proxy/internal/slack"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
@@ -151,7 +152,7 @@ func PlaceholderOf(c store.Credential) string {
 	if g := gatewayPlaceholder(hosts); PlaceholderShape.MatchString(g) {
 		return g
 	}
-	for _, p := range Naming(c.Allow, c.Inject) {
+	for _, p := range Of(c) {
 		if v := p.PlaceholderValue(); v != DefaultPlaceholder && PlaceholderShape.MatchString(v) {
 			return v
 		}
@@ -343,7 +344,7 @@ func setupLines(lines []string, creds []store.Credential, noProxy []string) []st
 	}
 	var named []Preset
 	for _, c := range creds {
-		for _, p := range Naming(c.Allow, c.Inject) {
+		for _, p := range Of(c) {
 			if !slices.ContainsFunc(named, func(q Preset) bool { return q.Name == p.Name }) {
 				named = append(named, p)
 			}
@@ -352,7 +353,7 @@ func setupLines(lines []string, creds []store.Credential, noProxy []string) []st
 	for _, p := range named {
 		var on []store.Credential
 		for _, c := range creds {
-			if slices.ContainsFunc(Naming(c.Allow, c.Inject), func(q Preset) bool { return q.Name == p.Name }) {
+			if slices.ContainsFunc(Of(c), func(q Preset) bool { return q.Name == p.Name }) {
 				on = append(on, c)
 			}
 		}
@@ -403,7 +404,7 @@ func TokenUses(tok store.Token, creds []store.Credential, preset string) (store.
 func TokenUsesAll(tok store.Token, creds []store.Credential, preset string) []store.Credential {
 	var out []store.Credential
 	for _, c := range TokenCredentials(tok, creds) {
-		if slices.ContainsFunc(Naming(c.Allow, c.Inject), func(p Preset) bool { return p.Name == preset }) {
+		if slices.ContainsFunc(Of(c), func(p Preset) bool { return p.Name == preset }) {
 			out = append(out, c)
 		}
 	}
@@ -417,7 +418,7 @@ func TokenUsesAll(tok store.Token, creds []store.Credential, preset string) []st
 // Answered is read, never stored.
 func RequestAnswer(tok store.Token, creds []store.Credential, preset string, env []string) (store.Credential, bool) {
 	for _, c := range TokenCredentials(tok, creds) {
-		if slices.ContainsFunc(Naming(c.Allow, c.Inject), func(p Preset) bool { return p.Name == preset }) &&
+		if slices.ContainsFunc(Of(c), func(p Preset) bool { return p.Name == preset }) &&
 			!slices.ContainsFunc(env, func(name string) bool { return !slices.Contains(c.Env, name) }) {
 			return c, true
 		}
@@ -443,7 +444,7 @@ func Answer(tok store.Token, creds []store.Credential, preset string, env []stri
 // PresetOf is the name of the first preset whose hosts c's allow rules
 // name, or Custom for none.
 func PresetOf(c store.Credential) string {
-	if named := Naming(c.Allow, c.Inject); len(named) > 0 {
+	if named := Of(c); len(named) > 0 {
 		return named[0].Name
 	}
 	return Custom
@@ -465,11 +466,11 @@ func NameHolder(tok store.Token, creds []store.Credential, name string, of store
 // GatePicks reports whether a and b carry one gate that picks between its
 // credentials itself, as the GitHub gate does by owner and the AWS gate by
 // account (D106): there the placeholder a request carries picks nothing, so
-// they may share a placeholder name. A Cloudflare, Google, Azure, Railway or Fly.io
-// request's placeholder picks the credential before the gate is asked (C348,
-// C331, docs/design/railway.md §7.1, docs/design/fly.md §5.1).
+// they may share a placeholder name. A Cloudflare, Google, Azure, Railway, Fly.io or
+// Slack request's placeholder picks the credential before the gate is asked
+// (C348, C331, docs/design/railway.md §7.1, docs/design/fly.md §5.1).
 func GatePicks(a, b store.Credential) bool {
-	return a.Gate != "" && a.Gate == b.Gate && a.Gate != cloudflare.Gate && !workspace.SealsRoot(a.Gate) && a.Gate != azure.Gate && a.Gate != railway.Gate && a.Gate != fly.Gate
+	return a.Gate != "" && a.Gate == b.Gate && a.Gate != cloudflare.Gate && !workspace.SealsRoot(a.Gate) && a.Gate != azure.Gate && a.Gate != railway.Gate && a.Gate != fly.Gate && a.Gate != slack.Gate
 }
 
 // ForRegions is p as a credential offer with regions fills it: a preset with

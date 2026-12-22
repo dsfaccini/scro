@@ -8,13 +8,14 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/lifetimecap"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
+	"github.com/dsfaccini/scro/proxy/internal/slack"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
 // Presets for API services an agent calls besides model providers. Like the
 // LLM presets they allow the service's API and deny the routes that return a
 // credential or manage keys, members, billing or the organization. They have
-// no gate, but Cloudflare's, Railway's, Fly.io's and Hetzner Cloud's.
+// no gate, but Cloudflare's, Railway's, Fly.io's, Hetzner Cloud's and Slack's.
 
 const (
 	logfireUS    = "logfire-us.pydantic.dev"
@@ -619,6 +620,74 @@ func Fly() Preset {
 		// The dashboard's tokens page, which the Machines API docs link; no
 		// prefill is documented.
 		SecretPage: "https://fly.io/tokens",
+	}
+}
+
+// Slack returns the preset for a Slack bot token, xoxb-, with the gate slack:
+// the Web API at slack.com/api/{method} and file downloads on
+// files.slack.com, with the token as a bearer token. A bot token reads only
+// the conversations the bot is in and posts as the bot. www.slack.com,
+// api.slack.com and each workspace's own host serve the Web API too; no
+// preset names them, so the token never goes there. An upload's
+// POST files.slack.com/upload/v1/… is a pass route (internal/passroute). Each
+// call returns fresh slices.
+// https://docs.slack.dev/authentication/tokens
+func Slack() Preset {
+	p := slackPreset()
+	p.Name, p.Title, p.Env, p.Placeholder = "slack", "Slack bot token", []string{"SLACK_BOT_TOKEN"}, slack.BotPlaceholder
+	return p
+}
+
+// SlackUser returns the preset for a Slack user token, xoxp-, which reads and
+// posts as the person, their direct messages included, with the rules and the
+// gate of Slack. A machine token may hold both: the placeholder a request
+// carries picks one. Each call returns fresh slices.
+func SlackUser() Preset {
+	p := slackPreset()
+	p.Name, p.Title, p.Env, p.Placeholder = "slack-user", "Slack user token", []string{"SLACK_USER_TOKEN"}, slack.UserPlaceholder
+	return p
+}
+
+// slackPreset is what both Slack presets share. Any method reaches the gate,
+// since Slack reads a method's name and never the HTTP verb. The deny rules
+// are the floor, the methods that answer a credential or a socket and those
+// that manage the organization or its apps; a deny segment matches
+// {segment}.* too, so /api/admin covers every admin.* method.
+func slackPreset() Preset {
+	api, files := slack.APIHost, slack.FilesHost
+	notes := []DenyNote{
+		{rule(api, anyMethod, "/api/admin"), "it manages the whole Slack organization",
+			"ask the person to do this in Slack's admin settings"},
+		{rule(api, anyMethod, "/api/oauth"), "it answers a Slack token that works without scro",
+			"use the token this machine already has a placeholder for"},
+		{rule(api, anyMethod, "/api/openid"), "it answers a Slack token that works without scro",
+			"use the token this machine already has a placeholder for"},
+		{rule(api, anyMethod, "/api/tooling"), "it answers an app configuration token that works without scro",
+			"ask the person to change the app at api.slack.com/apps"},
+		{rule(api, anyMethod, "/api/apps.manifest"), "it creates or changes a Slack app and can answer its secrets",
+			"ask the person to change the app at api.slack.com/apps"},
+		{rule(api, anyMethod, "/api/apps.auth"), "it answers another service's token, which works without scro",
+			"store that service's key in scro"},
+		{rule(api, anyMethod, "/api/apps.connections"), "it answers a WebSocket address that works without scro",
+			"read messages with conversations.history"},
+		{rule(api, anyMethod, "/api/rtm"), "it answers a WebSocket address that works without scro",
+			"read messages with conversations.history"},
+	}
+	var deny []allowlist.Rule
+	for _, n := range notes {
+		deny = append(deny, rule(n.Rule.Host, n.Rule.Methods, n.Rule.Path))
+	}
+	return Preset{
+		Allow: []allowlist.Rule{
+			rule(api, anyMethod, "/api/*"),
+			rule(files, get, "/files-pri/**"),
+		},
+		Deny:      deny,
+		DenyNotes: notes,
+		Inject:    []store.Injection{{Host: api, Scheme: store.SchemeBearer}, {Host: files, Scheme: store.SchemeBearer}},
+		Gate:      slack.Gate,
+		// The person's Slack apps, where an app's page shows its tokens.
+		SecretPage: "https://api.slack.com/apps",
 	}
 }
 

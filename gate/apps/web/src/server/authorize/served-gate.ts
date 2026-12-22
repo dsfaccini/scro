@@ -106,6 +106,16 @@ export interface ServedGate<T extends GateTypes, R> {
     call: AuthorizeRequest,
     policy: T["policy"],
   ) => Effect.Effect<A, E, Exclude<R2, T["lookups"]> | R>
+  /**
+   * `withLookups` for the re-check before an approval lets the call through,
+   * when `withLookups` may answer from an earlier call's reads. Absent:
+   * `withLookups`.
+   */
+  readonly withFreshLookups?: <A, E, R2>(
+    effect: Effect.Effect<A, E, R2>,
+    call: AuthorizeRequest,
+    policy: T["policy"],
+  ) => Effect.Effect<A, E, Exclude<R2, T["lookups"]> | R>
   /** The policy in force: the latest signed version, or the module's default before the first. */
   readonly policy: Effect.Effect<T["policy"], never, R>
   /**

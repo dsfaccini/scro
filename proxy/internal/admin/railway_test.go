@@ -56,7 +56,7 @@ func TestSeveralRailwayCredentials(t *testing.T) {
 }
 
 // TestOfferOverlapPlaceholderGates: a key offer for a gate that picks its
-// credential by the placeholder a request carries, Railway's or Fly.io's,
+// credential by the placeholder a request carries, Railway's, Fly.io's or Slack's,
 // clashes with a credential of that gate on the token under the same
 // placeholder name, since the setup lines would give the name only the first
 // one's placeholder; under names of its own it does not. The GitHub gate
@@ -65,9 +65,9 @@ func TestOfferOverlapPlaceholderGates(t *testing.T) {
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
-	held := map[string]presets.Preset{"railway-ws": presets.Railway(), "fly-org": presets.Fly(), "github-one": presets.GitHub()}
-	secrets := map[string]string{"railway-ws": "rw-ws", "fly-org": "fm2_permission,fm2_discharge", "github-one": "ghp_x"}
-	ids := []string{"fly-org", "github-one", "railway-ws"}
+	held := map[string]presets.Preset{"railway-ws": presets.Railway(), "fly-org": presets.Fly(), "slack-bot": presets.Slack(), "github-one": presets.GitHub()}
+	secrets := map[string]string{"railway-ws": "rw-ws", "fly-org": "fm2_permission,fm2_discharge", "slack-bot": "xoxb-1-2-abc", "github-one": "ghp_x"}
+	ids := []string{"fly-org", "github-one", "railway-ws", "slack-bot"}
 	for _, id := range ids {
 		p := held[id]
 		ct, _ := vault.SealCredential(vaultKey, id, []byte(secrets[id]))
@@ -76,13 +76,17 @@ func TestOfferOverlapPlaceholderGates(t *testing.T) {
 	mint := tokenMint()
 	mint["agent_id"], mint["credentials"] = "picks", ids
 	tokID := e.mustAct(mint, first.cred, nil, nil)["id"].(string)
-	for preset, id := range map[string]string{"railway": "railway-ws", "fly": "fly-org"} {
+	for preset, id := range map[string]string{"railway": "railway-ws", "fly": "fly-org", "slack": "slack-bot"} {
 		if ov := e.h.CheckOfferOverlap(preset, nil, []string{"picks"}); ov == nil || ov.Code != "name_taken" || ov.CredentialID != id {
 			t.Errorf("CheckOfferOverlap(%s) = %+v, want name_taken for %s", preset, ov, id)
 		}
 		if ov := e.h.CheckOfferOverlap(preset, []string{"SECOND_TOKEN"}, []string{"picks"}); ov != nil {
 			t.Errorf("CheckOfferOverlap(%s) under a name of its own = %+v, want nil", preset, ov)
 		}
+	}
+	// The user token has a name of its own.
+	if ov := e.h.CheckOfferOverlap("slack-user", nil, []string{"picks"}); ov != nil {
+		t.Errorf("CheckOfferOverlap(slack-user) beside a bot token = %+v, want nil", ov)
 	}
 	if ov := e.h.CheckOfferOverlap("github", nil, []string{"picks"}); ov != nil {
 		t.Errorf("CheckOfferOverlap(github) = %+v, want nil: the GitHub gate picks", ov)

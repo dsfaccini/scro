@@ -960,7 +960,7 @@ func (h *Handler) newCredential(f credentialFields, ciphertext []byte, readBy ti
 	cred := f.credential()
 	var secretErr error
 	var grantErr error
-	check, want := secretCheck(f.Inject, &secretErr)
+	check, want := secretCheck(f.Gate, f.Placeholder, f.Inject, &secretErr)
 	withHint := func(secret []byte) error {
 		if check != nil {
 			if err := check(secret); err != nil {

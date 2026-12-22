@@ -3662,6 +3662,188 @@
       "host_params": {}
     },
     {
+      "name": "slack",
+      "title": "Slack bot token",
+      "allow": [
+        {
+          "host": "slack.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/*"
+        },
+        {
+          "host": "files.slack.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/files-pri/**"
+        }
+      ],
+      "deny": [
+        {
+          "host": "slack.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/admin"
+        },
+        {
+          "host": "slack.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/oauth"
+        },
+        {
+          "host": "slack.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/openid"
+        },
+        {
+          "host": "slack.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/tooling"
+        },
+        {
+          "host": "slack.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/apps.manifest"
+        },
+        {
+          "host": "slack.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/apps.auth"
+        },
+        {
+          "host": "slack.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/apps.connections"
+        },
+        {
+          "host": "slack.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/rtm"
+        }
+      ],
+      "inject": [
+        {
+          "host": "slack.com",
+          "scheme": "bearer"
+        },
+        {
+          "host": "files.slack.com",
+          "scheme": "bearer"
+        }
+      ],
+      "placeholder": "xoxb-scro",
+      "setup": [],
+      "host_params": {}
+    },
+    {
+      "name": "slack-user",
+      "title": "Slack user token",
+      "allow": [
+        {
+          "host": "slack.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/*"
+        },
+        {
+          "host": "files.slack.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/files-pri/**"
+        }
+      ],
+      "deny": [
+        {
+          "host": "slack.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/admin"
+        },
+        {
+          "host": "slack.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/oauth"
+        },
+        {
+          "host": "slack.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/openid"
+        },
+        {
+          "host": "slack.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/tooling"
+        },
+        {
+          "host": "slack.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/apps.manifest"
+        },
+        {
+          "host": "slack.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/apps.auth"
+        },
+        {
+          "host": "slack.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/apps.connections"
+        },
+        {
+          "host": "slack.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/rtm"
+        }
+      ],
+      "inject": [
+        {
+          "host": "slack.com",
+          "scheme": "bearer"
+        },
+        {
+          "host": "files.slack.com",
+          "scheme": "bearer"
+        }
+      ],
+      "placeholder": "xoxp-scro",
+      "setup": [],
+      "host_params": {}
+    },
+    {
       "name": "vultr",
       "title": "Vultr",
       "allow": [

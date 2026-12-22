@@ -1035,7 +1035,7 @@ func TestSocketPlaceholderWord(t *testing.T) {
 // the proxy process serves itself, is refused as a host that carries no
 // WebSocket, whatever the credential's gate and rules, before any dial or
 // secret: GitHub, AWS, GCP and its pass route, Azure, Cloudflare with and without a
-// gate, Railway, Fly and Hetzner.
+// gate, Railway, Fly, Hetzner and Slack.
 func TestSocketGatedHosts(t *testing.T) {
 	for name, c := range map[string]struct {
 		host, path, gate string
@@ -1052,6 +1052,7 @@ func TestSocketGatedHosts(t *testing.T) {
 		"railway":             {host: "backboard.railway.com", path: "/graphql/v2", gate: "railway", scheme: store.SchemeBearer},
 		"fly":                 {host: "api.fly.io", path: "/v1/apps/a/machines", gate: "fly", scheme: store.SchemeBearer},
 		"hetzner":             {host: "api.hetzner.cloud", path: "/v1/servers", gate: "hetzner", scheme: store.SchemeBearer},
+		"slack":               {host: "slack.com", path: "/api/rtm.connect", gate: "slack", scheme: store.SchemeBearer},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var dials atomic.Int32
@@ -1071,7 +1072,11 @@ func TestSocketGatedHosts(t *testing.T) {
 			h.setToken(func(tok *store.Token) { tok.Credentials = append(tok.Credentials, "socket") })
 			conn, br := h.terminated(c.host + ":443")
 			r := raw(t, conn, br, "GET "+c.path+" HTTP/1.1\r\nHost: "+c.host+"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: "+wsKey+"\r\n\r\n")
-			if spec := refusals[refSocketHost]; r.status != spec.status || !strings.Contains(r.body, "scro: "+spec.reason) {
+			want := refusals[refSocketHost].status
+			if c.gate == "slack" {
+				want = http.StatusOK
+			}
+			if spec := refusals[refSocketHost]; r.status != want || !strings.Contains(r.body, "scro: "+spec.reason) {
 				t.Fatalf("got %d %q, want the socket host refusal", r.status, r.body)
 			}
 			h.state.mu.Lock()
