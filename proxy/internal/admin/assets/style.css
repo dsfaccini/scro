@@ -2215,6 +2215,120 @@ ul.edits .edit-removed .edit-sign { color: var(--destructive-text); font-weight:
 }
 .tier1-alert-icon { flex: none; color: var(--warn-fg); font-weight: 600; }
 .tier1-alert strong { color: var(--warn-fg); font-weight: 600; }
+/* Slot 2: Compact scannable Finding & Loophole chips */
+.lead-findings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  background: var(--card);
+  min-width: 0;
+  max-width: 100%;
+}
+.lead-finding-row { border-top: 1px solid var(--border); min-width: 0; }
+.lead-finding-row:first-child { border-top: 0; }
+.lead-finding-row.tier-danger { background: var(--danger-soft); }
+.lead-finding-row.tier-warn { background: var(--warn-soft); }
+.lead-finding-row > summary {
+  list-style: none;
+  cursor: pointer;
+  min-height: var(--control);
+  padding: var(--space-2) var(--space-3);
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--space-2);
+  font-size: var(--text-xs);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.lead-finding-content {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--space-2);
+  row-gap: 2px;
+  min-width: 0;
+}
+.lead-finding-row > summary::-webkit-details-marker { display: none; }
+.lead-finding-row > summary::before { content: "▸"; flex: none; color: var(--muted-foreground); }
+.lead-finding-row[open] > summary::before { content: "▾"; }
+.lead-finding-glyph { flex: none; font-weight: 700; line-height: 1; }
+.lead-finding-glyph.danger { color: var(--destructive-text); }
+.lead-finding-glyph.warn { color: var(--warn-fg); }
+.lead-finding-dot { width: 7px; height: 7px; border-radius: var(--radius-pill); flex: none; background: var(--control-border); }
+.lead-finding-title { font-weight: 600; color: var(--foreground); }
+.lead-finding-title.danger { color: var(--destructive-text); }
+.lead-finding-title.warn { color: var(--warn-fg); }
+.lead-finding-val {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.lead-finding-body {
+  padding: 0 var(--space-3) var(--space-2-5) var(--space-6);
+  font-size: var(--text-xs);
+  color: var(--foreground);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.lead-finding-expanded {
+  padding: var(--space-2-5) var(--space-3);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.lead-finding-expanded-head { display: flex; align-items: center; gap: var(--space-1-5); }
+.lead-finding-expanded-body { margin: 0; color: var(--foreground); }
+/* Slot 1 overflow (More fields) and Slot 3 (1-line document disclosures) */
+.lead-docs { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; }
+details.lead-doc-row,
+details.lead-more-fields {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--muted);
+  overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
+}
+:is(details.lead-doc-row, details.lead-more-fields) > summary {
+  list-style: none;
+  cursor: pointer;
+  min-height: var(--control);
+  padding: var(--space-2) var(--space-3);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--foreground);
+}
+:is(details.lead-doc-row, details.lead-more-fields) > summary::-webkit-details-marker { display: none; }
+:is(details.lead-doc-row, details.lead-more-fields) > summary:hover { background: var(--card); }
+.lead-row-title { display: inline-flex; align-items: center; gap: var(--space-1-5); min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
+.lead-row-title::before { content: "▸"; flex: none; color: var(--muted-foreground); }
+:is(details.lead-doc-row, details.lead-more-fields)[open] > summary .lead-row-title::before { content: "▾"; }
+.lead-row-count { flex: none; white-space: nowrap; color: var(--muted-foreground); font-weight: 400; font-variant-numeric: tabular-nums; }
+.lead-row-body { padding: var(--space-2-5) var(--space-3); border-top: 1px solid var(--border); background: var(--card); min-width: 0; }
+.lead-doc-pre {
+  margin: 0;
+  padding: var(--space-2) var(--space-2-5);
+  border-radius: var(--radius-md);
+  background: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow-x: auto;
+  max-height: 20rem;
+  overflow-y: auto;
+  white-space: pre;
+}
 .review-facts { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); margin: 0; min-width: 0; }
 .review-facts > .fact { min-width: 0; max-width: 100%; }
 .review-facts dt, .review-facts dd { display: inline; margin: 0; overflow-wrap: anywhere; }

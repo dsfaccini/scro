@@ -11021,6 +11021,279 @@ function declutterLeadFacts(facts, changeFacts, { hasNotesUnshown = false, hasNo
   return { facts: remaining, metaItems, alerts };
 }
 
+// Explicit enumerated allowlist of secondary/auxiliary lead labels eligible
+// for folding into "More fields". Unknown labels stay inline by default, and
+// ACL is intentionally excluded because it can grant public access.
+const SECONDARY_LEAD_LABELS = new Set([
+  "ChecksumAlgorithm",
+  "CacheControl",
+  "ContentDisposition",
+  "ContentEncoding",
+  "StorageClass",
+  "ServerSideEncryption",
+  "SSECustomerAlgorithm",
+  "Compatibility date",
+  "Compatibility flags",
+  "Placement mode",
+  "Logpush",
+  "Usage model",
+  "ETag",
+  "Update mask",
+  "If-Match",
+  "If-None-Match",
+]);
+
+const isFindingLeadRow = (row) =>
+  typeof row?.label === "string"
+  && (row.label.startsWith("Finding: ") || row.label.startsWith("Loophole warning: "));
+
+function normalizeFindingText(text, revealFn = rm.reveal) {
+  return revealFn(String(text ?? "")).replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function documentKindGist(value) {
+  const trimmed = String(value ?? "").trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) return "JSON";
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed !== null && typeof parsed === "object") return "JSON";
+  } catch {
+    // Non-JSON document keeps the generic signed document label.
+  }
+  return "Signed document";
+}
+
+function loopholeConsequenceGist(text) {
+  const s = String(text ?? "");
+  if (/names \* or another account|outside the credential's account/i.test(s)) return "public / other-account access";
+  if (/mint(?:s|ing)?\s+(?:new\s+)?(?:tokens|credentials|keys)/i.test(s)) return "mints credentials outside scro";
+  if (/never pass(?:es)? scro|without scro|outside scro|bypass(?:es)? scro/i.test(s)) return "bypasses scro";
+  if (/every secret of the app/i.test(s)) return "exposes app secrets";
+  if (/executes? arbitrary|runs? arbitrary|remote code|shell command/i.test(s)) return "runs arbitrary code";
+  if (/public(?:ly)? (?:readable|accessible|reachable|internet)|anyone can read|from the internet/i.test(s)) return "public access";
+  return null;
+}
+
+// Derive a compact structured finding chip strictly in code (never prose
+// truncation). Any finding or loophole warning whose structured summary or
+// consequence gist cannot be cleanly derived fails open to expanded prose.
+function deriveFindingChip(row, { contextTone = null } = {}) {
+  const label = String(row?.label ?? "");
+  const body = String(row?.value ?? "");
+  const toneTier = contextTone === "danger" ? "danger" : contextTone === "warning" ? "warn" : "info";
+  const singleTokenOk = (s) => Boolean(s) && s.length <= 64 && !s.includes("\n") && !/[.!?]\s/.test(s);
+
+  if (label.startsWith("Loophole warning: ")) {
+    const action = label.slice("Loophole warning: ".length).trim();
+    const gist = loopholeConsequenceGist(body);
+    if (!action || !gist) {
+      return { mode: "expanded", tier: toneTier === "danger" ? "danger" : "warn", title: label, value: null, label, body };
+    }
+    return { mode: "chip", tier: toneTier === "danger" ? "danger" : "warn", title: `Loophole: ${action}`, value: gist, label, body };
+  }
+
+  const rest = label.startsWith("Finding: ") ? label.slice("Finding: ".length).trim() : label;
+  if (rest === "High-risk model tools") {
+    const colonIdx = body.lastIndexOf(":");
+    const extracted = colonIdx >= 0 ? body.slice(colonIdx + 1).trim().replace(/[.]+$/, "") : "";
+    if (singleTokenOk(extracted)) {
+      return { mode: "chip", tier: "danger", title: "High-risk model tools", value: extracted, label, body };
+    }
+    return { mode: "expanded", tier: "danger", title: "High-risk model tools", value: null, label, body };
+  }
+  if (rest === "Another account") {
+    const acctMatch = /\b(\d{12})\b/.exec(body);
+    const principalMatch = /principal\s+([^\s,;]+)/i.exec(body);
+    const extracted = acctMatch ? acctMatch[1] : principalMatch ? principalMatch[1].replace(/[."']+$/, "") : "";
+    if (singleTokenOk(extracted)) {
+      return { mode: "chip", tier: "warn", title: "Another account", value: extracted, label, body };
+    }
+    return { mode: "expanded", tier: "warn", title: "Another account", value: null, label, body };
+  }
+  if (rest === "No bucket owner") {
+    const bucketMatch = /"([^"]+)"/.exec(body);
+    const extracted = bucketMatch ? bucketMatch[1] : "";
+    if (singleTokenOk(extracted)) {
+      return { mode: "chip", tier: "info", title: "No bucket owner", value: extracted, label, body };
+    }
+    return { mode: "expanded", tier: "info", title: "No bucket owner", value: null, label, body };
+  }
+  if (rest === "External principal") {
+    const pMatch = /\b((?:user|serviceAccount|group|domain):[^\s,;]+|[^\s,;]+@[^\s,;]+)/i.exec(body);
+    const extracted = pMatch ? pMatch[1].replace(/[.]+$/, "") : "";
+    if (singleTokenOk(extracted)) {
+      return { mode: "chip", tier: "danger", title: "External principal", value: extracted, label, body };
+    }
+    return { mode: "expanded", tier: "danger", title: "External principal", value: null, label, body };
+  }
+  if (rest === "Bypasses governance retention") {
+    return { mode: "chip", tier: "danger", title: "Bypasses governance retention", value: null, label, body };
+  }
+  if (rest === "Public bucket") {
+    return { mode: "chip", tier: "warn", title: "Public bucket", value: /anyone can read/i.test(body) ? "anyone can read" : null, label, body };
+  }
+  if (rest === "Public workers.dev") {
+    return { mode: "chip", tier: "warn", title: "Public workers.dev", value: "publicly reachable", label, body };
+  }
+  if (rest === "Public document") {
+    return { mode: "chip", tier: "warn", title: "Public document", value: /All accounts/i.test(body) ? "All accounts" : null, label, body };
+  }
+  if (rest === "Public grant") {
+    const granteeMatch = /"([^"]+)"/.exec(body);
+    if (granteeMatch && singleTokenOk(granteeMatch[1])) {
+      return { mode: "chip", tier: "warn", title: "Public grant", value: granteeMatch[1], label, body };
+    }
+    return { mode: "expanded", tier: "warn", title: "Public grant", value: null, label, body };
+  }
+  if (rest === "Public access block off") {
+    const flagsMatch = /turns off\s+(.+)$/i.exec(body);
+    const extracted = flagsMatch ? flagsMatch[1].trim().replace(/[.]+$/, "") : "";
+    if (singleTokenOk(extracted)) {
+      return { mode: "chip", tier: "warn", title: "Public access block off", value: extracted, label, body };
+    }
+    return { mode: "expanded", tier: "warn", title: "Public access block off", value: null, label, body };
+  }
+  if (rest === "Public address") {
+    const typeMatch = /\bpublic\s+(ipv4|ipv6|shared|dedicated)\b/i.exec(body);
+    if (typeMatch) {
+      return { mode: "chip", tier: "warn", title: "Public address", value: typeMatch[1].toLowerCase(), label, body };
+    }
+    return { mode: "expanded", tier: "warn", title: "Public address", value: null, label, body };
+  }
+  if (rest === "Public") {
+    const tokMatch = /\b(allUsers|allAuthenticatedUsers)\b/.exec(body);
+    if (tokMatch) {
+      return { mode: "chip", tier: "danger", title: "Public access", value: tokMatch[1], label, body };
+    }
+    return { mode: "expanded", tier: "danger", title: "Public access", value: null, label, body };
+  }
+  return { mode: "expanded", tier: toneTier, title: rest || label, value: null, label, body };
+}
+
+// Partition lead rows into the 3-slot visual budget:
+// Slot 1: primary rows + explicit-allowlist More fields overflow
+// Slot 2: Finding / Loophole warning rows (compact chips or expanded fallback)
+// Slot 3: style: "document" rows as 1-line disclosures
+function partitionLeadRows(rows, { primarySection = null, warnings = [], alerts = [], revealFn = rm.reveal } = {}) {
+  const firstSection = primarySection ?? (rows.find((r) => typeof r.section === "string")?.section ?? null);
+  const sectionCounts = new Map();
+  const sectionAllAgent = new Map();
+  for (const row of rows) {
+    if (typeof row.section !== "string") continue;
+    sectionCounts.set(row.section, (sectionCounts.get(row.section) ?? 0) + 1);
+    sectionAllAgent.set(row.section, (sectionAllAgent.get(row.section) ?? true) && row.style === "agent");
+  }
+  const inGroupedAgentSection = (row) =>
+    typeof row.section === "string"
+    && row.section !== firstSection
+    && sectionAllAgent.get(row.section) === true
+    && (sectionCounts.get(row.section) ?? 0) >= 2;
+
+  const hasCrossAlert = alerts.some((a) => a.kind === "cross-account" || a.kind === "cross-region");
+  const isMismatchProtected = (row) =>
+    hasCrossAlert && (row.label === "Account" || row.label === "Credential's account" || / account$/i.test(row.label)
+      || row.label === "Region" || / region$/i.test(row.label));
+
+  const warningToneByPair = new Map();
+  for (const w of warnings) {
+    const key = `${normalizeFindingText(w.label, revealFn)}\0${normalizeFindingText(w.text, revealFn)}`;
+    warningToneByPair.set(key, w.tone);
+  }
+
+  const slot1Candidates = [];
+  const findingRows = [];
+  const documentRows = [];
+  const groupedAgentRows = [];
+  for (const row of rows) {
+    if (row.style === "document") {
+      documentRows.push(row);
+    } else if (isFindingLeadRow(row)) {
+      const pairKey = `${normalizeFindingText(row.label, revealFn)}\0${normalizeFindingText(row.value, revealFn)}`;
+      findingRows.push(deriveFindingChip(row, { contextTone: warningToneByPair.get(pairKey) ?? null }));
+    } else if (inGroupedAgentSection(row)) {
+      groupedAgentRows.push(row);
+    } else {
+      slot1Candidates.push(row);
+    }
+  }
+
+  const eligibleSecondary = slot1Candidates.filter((row) =>
+    SECONDARY_LEAD_LABELS.has(row.label)
+    && row.style !== "document"
+    && !isFindingLeadRow(row)
+    && row.label !== "Service model"
+    && row.label !== "Signing name"
+    && !isMismatchProtected(row));
+  const totalLeadItems = slot1Candidates.length + findingRows.length + documentRows.length;
+  const shouldFoldSecondary = eligibleSecondary.length >= 2 || (eligibleSecondary.length >= 1 && totalLeadItems >= 4);
+  const foldedSet = shouldFoldSecondary ? new Set(eligibleSecondary) : new Set();
+  const primaryRows = slot1Candidates.filter((row) => !foldedSet.has(row));
+  const moreFields = shouldFoldSecondary ? eligibleSecondary : [];
+
+  return { primaryRows, moreFields, findingRows, documentRows, groupedAgentRows };
+}
+
+// Suppress an unsigned gateLines warning only when both its normalized title
+// and normalized body exactly match a visibly rendered signed finding in
+// .lead-findings. Near-matches and gate-only findings remain visible.
+function dedupeUnsignedWarnings(tier1Warnings, visibleSignedFindings, revealFn = rm.reveal) {
+  if (!tier1Warnings.length || !visibleSignedFindings.length) return tier1Warnings;
+  const signedPairs = new Set(
+    visibleSignedFindings.map((f) =>
+      `${normalizeFindingText(f.label, revealFn)}\0${normalizeFindingText(f.body, revealFn)}`),
+  );
+  return tier1Warnings.filter((w) => {
+    const key = `${normalizeFindingText(w.label, revealFn)}\0${normalizeFindingText(w.text, revealFn)}`;
+    return !signedPairs.has(key);
+  });
+}
+
+function renderFindingRows(findingChips) {
+  if (!findingChips.length) return null;
+  return h("div", { class: "lead-findings", "aria-label": "Findings" }, findingChips.map((chip) => {
+    const tierClass = chip.tier === "danger" ? "tier-danger" : chip.tier === "warn" ? "tier-warn" : "tier-info";
+    const isTier1 = chip.tier === "danger" || chip.tier === "warn";
+    const marker = isTier1
+      ? h("span", { class: `lead-finding-glyph ${chip.tier}`, "aria-hidden": "true" }, "⚠")
+      : h("span", { class: "lead-finding-dot info", "aria-hidden": "true" });
+    if (chip.mode === "expanded") {
+      return h("div", { class: `lead-finding-row lead-finding-expanded ${tierClass}`, role: isTier1 ? "alert" : null },
+        h("div", { class: "lead-finding-expanded-head" },
+          marker,
+          h("span", { class: isTier1 ? `lead-finding-title ${chip.tier}` : "lead-finding-title" }, rm.reveal(chip.title))),
+        h("p", { class: "lead-finding-expanded-body" }, breakable(rm.reveal(chip.body))));
+    }
+    return h("details", { class: `lead-finding-row ${tierClass}` },
+      h("summary", null,
+        marker,
+        h("span", { class: "lead-finding-content", role: isTier1 ? "alert" : null },
+          h("span", { class: isTier1 ? `lead-finding-title ${chip.tier}` : "lead-finding-title" }, rm.reveal(chip.title)),
+          chip.value ? h("span", { class: "lead-finding-val" }, rm.reveal(chip.value)) : null)),
+      h("div", { class: "lead-finding-body" }, breakable(rm.reveal(chip.body))));
+  }));
+}
+
+function renderLeadDocuments(docRows) {
+  if (!docRows.length) return null;
+  return h("div", { class: "lead-docs" }, docRows.map((row) =>
+    h("details", { class: "lead-doc-row" },
+      h("summary", null,
+        h("span", { class: "lead-row-title" }, rm.reveal(row.label)),
+        h("span", { class: "lead-row-count" }, documentKindGist(row.value))),
+      h("div", { class: "lead-row-body" },
+        h("pre", { class: "lead-doc-pre", translate: "no", tabindex: 0 }, row.value)))));
+}
+
+function renderMoreFields(moreRows, { change = null } = {}) {
+  if (!moreRows.length) return null;
+  return h("details", { class: "lead-more-fields" },
+    h("summary", null,
+      h("span", { class: "lead-row-title" }, "More fields"),
+      h("span", { class: "lead-row-count" }, count(moreRows.length, "field"))),
+    h("div", { class: "lead-row-body" },
+      requestFacts(moreRows, { inlineAgent: true, change })));
+}
+
 // Pure helper: classify approval caveats into Tier 1 (expanded & colored) vs
 // Tier 2 & 3 (collapsed into one calm neutral 1-line Notes bar).
 function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = false, addressInfo = null } = {}) {
@@ -11358,6 +11631,11 @@ function renderReady(c) {
       hasNotesMayReplace,
       credentialInHeader: showCredInHeader,
     });
+    const partitioned = partitionLeadRows(facts, {
+      primarySection: review.primarySection,
+      warnings: review.warnings,
+      alerts,
+    });
     const metaGrid = metaItems.length
       ? h("div", { class: "lead-meta-grid" }, metaItems.map((m) =>
         h("span", null, `${m.label} `, h("strong", { translate: "no" }, m.value))))
@@ -11366,6 +11644,10 @@ function renderReady(c) {
       h("div", { class: "tier1-alert", role: "alert" },
         h("span", { class: "tier1-alert-icon", "aria-hidden": "true" }, "⚠"),
         h("span", null, h("strong", null, `${a.title}: `), breakable(a.detail))));
+    const findingsStack = renderFindingRows(partitioned.findingRows);
+    const docsStack = renderLeadDocuments(partitioned.documentRows);
+    const moreFieldsRow = renderMoreFields(partitioned.moreFields, { change: review.change });
+    const dedupedTier1Warnings = dedupeUnsignedWarnings(review.notes.tier1Warnings, partitioned.findingRows);
     const notesBar = buildCeremonyNotesBar(review.notes);
     fill($("ceremony-main"),
       changed,
@@ -11374,9 +11656,13 @@ function renderReady(c) {
         h("p", { class: "meta", translate: "no" }, showCredInHeader ? [review.machine, " · ", h("code", null, review.credentialId)] : review.machine),
         h("h2", null, review.title, " ", requestAction(review.actionId)),
         ...alertBanners,
-        requestFacts(facts, { inlineAgent: true, change: review.change, primarySection: review.primarySection, afterPrimary: metaGrid }),
+        requestFacts(partitioned.primaryRows, { inlineAgent: true, change: review.change, primarySection: review.primarySection, afterPrimary: metaGrid }),
+        findingsStack,
+        docsStack,
+        moreFieldsRow,
+        requestFacts(partitioned.groupedAgentRows, { inlineAgent: true, change: review.change, primarySection: review.primarySection }),
         checksFold(c)),
-      gateLines(review.notes.tier1Warnings),
+      gateLines(dedupedTier1Warnings),
       notesBar,
       reach,
       requestDetails(c, review, "ceremony-signed", "Everything the passkey signs", { withGrant: chosen !== null }),
