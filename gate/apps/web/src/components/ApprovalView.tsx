@@ -5,6 +5,7 @@ import { type ReactNode, useEffect, useRef } from "react"
 import type { ApprovalDetail, ApprovalSummary, AskContext } from "../lib/approval-api"
 import { approvalStatus } from "../lib/approval-status"
 import { botCommandOf } from "../lib/draft"
+import { gateName } from "../lib/gate-name"
 import { githubLink } from "../lib/github-link"
 import { clockTime, formatTime } from "../lib/time"
 import { AgentBlockNotice, DisplayHint, InstanceBlockNotice } from "./AgentBlock"
@@ -322,7 +323,7 @@ export function ApprovalDecided({
       <header ref={outcome} tabIndex={-1} className="card approval-hero stack stack-sm">
         <p className="row" role="status">
           <Badge tone={status.tone}>{status.badge}</Badge>
-          {detail.gate !== "github" && <span className="small">{detail.gate}</span>}
+          {detail.gate !== "github" && <span className="small">{gateName(detail.gate)}</span>}
         </p>
         <p className="muted small">
           from <code>{revealInvisible(detail.agentId)}</code>

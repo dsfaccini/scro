@@ -18,6 +18,7 @@ import { McpPolicyPanel } from "../components/McpPolicyPanel"
 import { AzurePolicyPanel } from "../components/AzurePolicyPanel"
 import { RailwayPolicyPanel } from "../components/RailwayPolicyPanel"
 import { GcpPolicyPanel } from "../components/GcpPolicyPanel"
+import { GoogleWorkspacePolicyPanel } from "../components/GoogleWorkspacePolicyPanel"
 import type { CheckState } from "../components/Onboarding"
 import { Page } from "../components/Page"
 import { Icon } from "../components/icons"
@@ -28,6 +29,7 @@ import { Banner, Button, Card, ErrorBanner, Hint, Loading, OutcomeBanner } from 
 import { CredentialCheck, type KnownCredentials, PolicyReview } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
 import { botCommandFromSearch, botCommandRule, type DraftResult, editDraft } from "../lib/draft"
+import { gateName } from "../lib/gate-name"
 import { ruleLine, ruleNotes } from "../lib/policy-view"
 import { reads } from "../lib/reads"
 import { formatTime } from "../lib/time"
@@ -35,30 +37,6 @@ import { useUnsavedGuard } from "../lib/unsaved"
 import { onReturn, useReads, useUiFlow } from "../ui-flows/flow"
 import { useHandOff, useOpening } from "../ui-flows/opening"
 import { policySignFlow, policySignReads, signedPast } from "../ui-flows/policy-sign"
-
-/** A gate's name, as the gate select shows it. */
-const gateName = (id: string): string =>
-  id === "github"
-    ? "GitHub"
-    : id === "aws"
-      ? "AWS"
-      : id === "gcp"
-        ? "Google Cloud"
-        : id === "cloudflare"
-          ? "Cloudflare"
-          : id === "railway"
-            ? "Railway"
-            : id === "fly"
-              ? "Fly.io"
-              : id === "hetzner"
-                ? "Hetzner Cloud"
-                : id === "llm"
-                  ? "Direct LLM"
-                  : id === "mcp"
-                    ? "MCP"
-                    : id === "azure"
-                      ? "Azure"
-                      : id
 
 const policySection = sectionSearch(policyTabs.map((t) => t.id))
 
@@ -244,6 +222,8 @@ function PolicyPage() {
             <AwsPolicyPanel gatePick={gatePick} vaultUrl={vaultUrl} />
           ) : gate === "gcp" && inForce.gates.includes("gcp") ? (
             <GcpPolicyPanel gatePick={gatePick} />
+          ) : gate === "googleworkspace" && inForce.gates.includes("googleworkspace") ? (
+            <GoogleWorkspacePolicyPanel gatePick={gatePick} />
           ) : gate === "azure" && inForce.gates.includes("azure") ? (
             <AzurePolicyPanel gatePick={gatePick} />
           ) : gate === "cloudflare" && inForce.gates.includes("cloudflare") ? (

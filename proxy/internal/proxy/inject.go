@@ -21,6 +21,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
+	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
 // forwardedHeaders is the fixed set of request header names the proxy sends
@@ -132,6 +133,8 @@ func extraHeaders(gate string, onCloudflare bool) headerSet {
 		return headerSet{names: sigv4.DeclaredNames, prefixes: sigv4.DeclaredPrefixes}
 	case gate == gcp.Gate:
 		return headerSet{names: gcp.DeclaredNames}
+	case gate == workspace.Gate:
+		return headerSet{names: workspace.DeclaredNames}
 	case gate == azure.Gate:
 		return headerSet{names: azure.DeclaredNames}
 	case gate == fly.Gate:

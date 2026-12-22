@@ -36,6 +36,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/sipcall"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/streamroute"
+	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
 const (
@@ -489,7 +490,7 @@ func (p *Proxy) match(tok store.Token, req *http.Request, host string, encodedSl
 	var reasons []string
 	denied := false
 	for _, c := range p.cfg.Credentials.Credentials() {
-		if !tok.MayUse(c.ID) {
+		if !tok.MayUse(c.ID) || pick == pickNotWorkspace && c.Gate == workspace.Gate {
 			continue
 		}
 		d := allowlist.MatchWithAsk(alReq, c.Allow, c.Ask, c.Deny)
@@ -502,11 +503,14 @@ func (p *Proxy) match(tok store.Token, req *http.Request, host string, encodedSl
 	}
 	slices.SortFunc(hits, func(a, b store.Credential) int { return strings.Compare(a.ID, b.ID) })
 	switch pick {
-	case pickGoogleBearer, pickAzureBearer:
+	case pickGoogleBearer, pickWorkspaceBearer, pickAzureBearer:
 		// The bearer token names the one credential (docs/design/google-cloud.md §3 item 1).
 		if len(hits) > 0 {
 			gate, kind := gcp.Gate, refGoogleBearer
-			if pick == pickAzureBearer {
+			switch pick {
+			case pickWorkspaceBearer:
+				gate, kind = workspace.Gate, refWorkspaceBearer
+			case pickAzureBearer:
 				gate, kind = azure.Gate, refAzureBearer
 			}
 			if c, ok := byBearer(hits, gate, header); ok {
@@ -515,11 +519,11 @@ func (p *Proxy) match(tok store.Token, req *http.Request, host string, encodedSl
 			return nil, kind, ""
 		}
 	case pickGoogleAll, pickAzureAll:
-		gate := gcp.Gate
+		fits := workspace.SealsRoot
 		if pick == pickAzureAll {
-			gate = azure.Gate
+			fits = func(gate string) bool { return gate == azure.Gate }
 		}
-		if len(hits) > 0 && !slices.ContainsFunc(hits, func(c store.Credential) bool { return c.Gate != gate }) {
+		if len(hits) > 0 && !slices.ContainsFunc(hits, func(c store.Credential) bool { return !fits(c.Gate) }) {
 			return hits, 0, ""
 		}
 	case pickPlaceholder:
@@ -639,8 +643,14 @@ const (
 	// pickGoogleBearer: a host of the Google host table, where the request's
 	// bearer token must be one hit's placeholder.
 	pickGoogleBearer
-	// pickGoogleAll: Google's token host, where every hit with gate gcp is a
-	// candidate and the caller picks.
+	// pickWorkspaceBearer: the same on a Google Workspace host.
+	pickWorkspaceBearer
+	// pickNotWorkspace: a request on a Google Workspace host that is not
+	// workspaceRequest, which a credential with gate googleworkspace never
+	// serves.
+	pickNotWorkspace
+	// pickGoogleAll: Google's token host, where every hit with gate gcp or
+	// googleworkspace is a candidate and the caller picks.
 	pickGoogleAll
 	// pickAzureBearer and pickAzureAll: the same on a host of the Azure host
 	// table and on Entra's token host, with gate azure.
@@ -677,6 +687,31 @@ func railwayDefault(hits []store.Credential) (store.Credential, bool) {
 		}
 	}
 	return store.Credential{}, false
+}
+
+// workspaceRequest reports whether the gate googleworkspace's credentials
+// serve req on the canonical host: tok may use one there, and req either
+// carries one's placeholder or matches no allow, ask or deny rule of another
+// credential tok may use. Such a credential, stored on www.googleapis.com for
+// another Google API, attaches as it does on any host.
+func (p *Proxy) workspaceRequest(tok store.Token, req *http.Request, host string) bool {
+	bearer, _ := gcp.Bearer(req.Header)
+	alReq := matchRequest(req, host, false)
+	held, other := false, false
+	for _, c := range p.namingHost(host) {
+		switch {
+		case !tok.MayUse(c.ID):
+		case c.Gate == workspace.Gate:
+			if c.Placeholder != "" && c.Placeholder == bearer {
+				return true
+			}
+			held = true
+		default:
+			d := allowlist.MatchWithAsk(alReq, c.Allow, c.Ask, c.Deny)
+			other = other || d.Allowed || d.DenyRule
+		}
+	}
+	return held && !other
 }
 
 // byBearer returns the one credential of hits with gate whose
@@ -850,9 +885,12 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	if s.mcpOAuth && isMCPOAuthPath(req.RequestURI) {
 		return p.serveMCPOAuth(ctx, bw, req, s, tok, l)
 	}
+	onWorkspaceHost := workspace.IsHost(s.urlHost)
+	onWorkspace := onWorkspaceHost && p.workspaceRequest(tok, req, s.host)
 	// A pass route carries what the client holds, for a token that may use a
-	// credential on the host (internal/passroute).
-	if u, err := exactURL("https", s.urlHost, req.RequestURI); err == nil {
+	// credential on the host (internal/passroute). The rows of a Google
+	// Workspace host are the gate googleworkspace's.
+	if u, err := exactURL("https", s.urlHost, req.RequestURI); err == nil && onWorkspace == onWorkspaceHost {
 		if r, ok := passroute.Lookup(req.Method, u); ok && p.tokenReaches(tok, s.host) {
 			return p.forwardUncredentialed(ctx, bw, req, s, l, r.Headers, r.Name)
 		}
@@ -864,6 +902,25 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		// it, such as a download of a public object (§3 item 1).
 		if len(req.Header.Values("Authorization")) == 0 {
 			return p.forwardUncredentialed(ctx, bw, req, s, l, gcp.DeclaredNames, "no credential")
+		}
+	}
+	if onWorkspaceHost && !onWorkspace {
+		pick = pickNotWorkspace
+	}
+	if onWorkspace {
+		pick = pickWorkspaceBearer
+		if u, err := exactURL("https", s.urlHost, req.RequestURI); err == nil {
+			if r := workspace.CheckRoute(u); r != workspace.RouteOK {
+				return p.reject(bw, req, s, workspaceRefusal[r], "", &l)
+			}
+			// www.googleapis.com serves public documents too, such as API
+			// descriptions, which clients read with no Authorization.
+			if len(req.Header.Values("Authorization")) == 0 {
+				return p.forwardUncredentialed(ctx, bw, req, s, l, workspace.DeclaredNames, "no credential")
+			}
+			if !workspace.Attaches(u) {
+				return p.reject(bw, req, s, refWorkspacePath, "", &l)
+			}
 		}
 	}
 	if s.azure != nil {
@@ -932,8 +989,11 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		if !FitsHost(c, s.aws != nil) {
 			return p.reject(bw, req, s, refNotAWSCredential, c.ID, &l)
 		}
-		if !fitsGoogle(c, s.gcp != nil) {
+		if !onWorkspace && !fitsGoogle(c, s.gcp != nil) {
 			return p.reject(bw, req, s, refNotGoogleCredential, c.ID, &l)
+		}
+		if !fitsWorkspace(c, onWorkspace) {
+			return p.reject(bw, req, s, refNotWorkspaceCredential, c.ID, &l)
 		}
 		if !fitsAzure(c, s.azure != nil) {
 			return p.reject(bw, req, s, refNotAzureCredential, c.ID, &l)
@@ -969,8 +1029,8 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 			return p.reject(bw, req, s, awsRefusal[r], name, &l)
 		}
 	}
-	if s.gcp != nil {
-		if r, name := gcp.Check(*s.gcp, u, req.Header); r != gcp.RefNone {
+	if s.gcp != nil || onWorkspace {
+		if r, name := gcp.Check(u, req.Header); r != gcp.RefNone {
 			return p.reject(bw, req, s, googleRefusal[r], name, &l)
 		}
 	}
@@ -997,6 +1057,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		var held int64
 		body, held, kind, err = p.readBody(bw, req)
 		if err != nil {
+			if onWorkspace && kind == refBodyTooLarge {
+				kind = refWorkspaceBodyTooLarge
+			}
 			return p.reject(bw, req, s, kind, "", &l)
 		}
 		defer p.bodies.give(held)
@@ -1036,6 +1099,18 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 			writeRefusal(bw, req, refE2BSandboxCreate, msg, s)
 			return false
 		}
+	}
+	// The gate and the person decide a message from its mail preview, so one
+	// the proxy process cannot read is refused before either is asked.
+	var mail *workspace.Mail
+	if onWorkspace && workspace.CarriesMail(req.Method, u) {
+		if mail, err = workspace.ParseMail(req.Method, u, req.Header.Get("Content-Type"), body); err != nil {
+			return p.rejectWith(bw, req, s, refWorkspaceMail, refWorkspaceMail.messageWith(req, "{what}", err.Error()), "mail refused", &l)
+		}
+	}
+	googleAccount := ""
+	if onWorkspace {
+		googleAccount = cred.GoogleGrant.Account
 	}
 	keep := !req.Close && req.ProtoAtLeast(1, 1)
 	upCtx := ctx
@@ -1079,7 +1154,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		gateCtx, cancelGate := p.stopContext(ctx, s.window.closed)
 		d, err := p.gate.Authorize(gateCtx, gate.Request{
 			RequestID: requestID, Gate: effectiveGate, AgentID: tok.CanonicalAgentID(), InstanceID: s.instanceID, DisplayHint: s.displayHint, AgentAddr: s.agentAddr(), CredentialIDs: ids,
-			CredentialStamps: stamps, Method: req.Method, URL: urlStr, Headers: fwd, Body: body, BodyPreview: bodyPreview, BodyStreamed: streamed, SigV4: s.aws, AskRule: askRule, MCPSchemaSHA256: mcpSchemaSHA256, MCPTrimmedFields: mcpTrimmedFields,
+			CredentialStamps: stamps, Method: req.Method, URL: urlStr, Headers: fwd, Body: body, BodyPreview: bodyPreview, BodyStreamed: streamed, SigV4: s.aws, AskRule: askRule, MCPSchemaSHA256: mcpSchemaSHA256, MCPTrimmedFields: mcpTrimmedFields, GoogleAccount: googleAccount, Mail: mail,
 		})
 		cancelGate()
 		// D120: an allow that arrives for a client that left is never forwarded.
@@ -1203,7 +1278,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	if inj.Scheme == store.SchemeGoogleOAuth {
 		token, secrets, kind := p.googleToken(ctx, cred, secret)
 		if token == nil {
-			return p.reject(bw, req, s, kind, "", &l)
+			return p.rejectWith(bw, req, s, kind, kind.messageWith(req, "{credential}", cred.ID), "", &l)
 		}
 		defer clear(token)
 		attach, rootSecrets = token, secrets
@@ -1267,6 +1342,11 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	}
 	defer resp.Body.Close()
 	p.RecordUpstream(cred.ID, cred.Stamp(), resp.StatusCode)
+	// A changed password ends the access token with the sign-in. The next
+	// request exchanges the root and gets the refusal that says so.
+	if onWorkspace && resp.StatusCode == http.StatusUnauthorized {
+		p.ForgetGoogleToken(cred, attach)
+	}
 	// The mint guard (docs/design/aws-proxy.md §8): no byte of an IAM, STS or
 	// SSM answer that carries a new credential leaves, whatever the gate
 	// decided. 403, since the SDK retries a 5xx, and a retry would mint again.
@@ -1461,9 +1541,24 @@ func fitsGoogle(c store.Credential, onTable bool) bool {
 	if !onTable {
 		return c.Gate != gcp.Gate
 	}
-	return c.Gate == gcp.Gate && len(c.Inject) > 0 &&
-		!slices.ContainsFunc(c.Inject, func(i store.Injection) bool { return i.Scheme != store.SchemeGoogleOAuth })
+	return c.Gate == gcp.Gate && onlyGoogleOAuth(c)
 }
+
+// fitsWorkspace is fitsGoogle for a Google Workspace host (onHost) and the
+// gate googleworkspace, whose credential also holds its Google grant.
+func fitsWorkspace(c store.Credential, onHost bool) bool {
+	if !onHost {
+		return c.Gate != workspace.Gate
+	}
+	return c.Gate == workspace.Gate && c.GoogleGrant != nil && onlyGoogleOAuth(c)
+}
+
+func onlyGoogleOAuth(c store.Credential) bool {
+	return len(c.Inject) > 0 && !slices.ContainsFunc(c.Inject, func(i store.Injection) bool { return i.Scheme != store.SchemeGoogleOAuth })
+}
+
+// googleTokenKey names cred and its stamp to the exchanger.
+func googleTokenKey(cred store.Credential) string { return cred.ID + ":" + cred.Stamp() }
 
 // googleToken returns the Google access token for cred, whose secret is its
 // Google root, and the root's secret members for the scrub; or nil and the
@@ -1473,8 +1568,17 @@ func (p *Proxy) googleToken(ctx context.Context, cred store.Credential, secret [
 	if err != nil {
 		return nil, nil, refCredentialUnavailable
 	}
-	token, err := p.google.Token(ctx, cred.ID+":"+cred.Stamp(), root)
+	var scopes []string
+	if cred.Gate == workspace.Gate {
+		if cred.GoogleGrant == nil {
+			return nil, nil, refCredentialUnavailable
+		}
+		scopes = cred.GoogleGrant.Scopes
+	}
+	token, err := p.google.Token(ctx, googleTokenKey(cred), root, scopes)
 	switch {
+	case errors.Is(err, gcp.ErrRootRefused) && cred.Gate == workspace.Gate:
+		return nil, nil, refWorkspaceRootRefused
 	case errors.Is(err, gcp.ErrRootRefused):
 		return nil, nil, refGoogleRootRefused
 	case errors.Is(err, gcp.ErrCleared):
@@ -1486,7 +1590,8 @@ func (p *Proxy) googleToken(ctx context.Context, cred store.Credential, secret [
 }
 
 // serveGoogleToken answers a request on Google's token host itself and
-// forwards nothing: the refresh of one of the token's gcp placeholders gets
+// forwards nothing: the refresh of one of the token's placeholders of the
+// gates gcp and googleworkspace gets
 // the token endpoint answer, anything else refGoogleToken
 // (docs/design/google-cloud.md §2.3).
 func (p *Proxy) serveGoogleToken(bw *bufio.Writer, req *http.Request, s *session, tok store.Token, l requestLog) bool {
@@ -1512,7 +1617,7 @@ func (p *Proxy) serveGoogleToken(bw *bufio.Writer, req *http.Request, s *session
 		return p.reject(bw, req, s, refGoogleToken, "", &l)
 	}
 	i := slices.IndexFunc(candidates, func(c store.Credential) bool {
-		return c.Gate == gcp.Gate && c.Placeholder != "" && c.Placeholder == placeholder
+		return workspace.SealsRoot(c.Gate) && c.Placeholder != "" && c.Placeholder == placeholder
 	})
 	if i < 0 {
 		return p.reject(bw, req, s, refGoogleRealRefresh, "", &l)

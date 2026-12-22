@@ -33,6 +33,7 @@ import {
   gatherCloudflareIntent,
   buildCloudflareIntent,
 } from "@scro/core/cloudflare"
+import { workspaceActionNames, workspaceActions, workspaceGrantCapFor } from "@scro/core/googleworkspace"
 import { flyActionNames, flyActions, flyDefaultPolicy, flyGrantCapFor, flyGrantScopeFor, classifyFlyWithLookups, FlyResolver, unavailableFlyResolver } from "@scro/core/fly"
 import { azureActionNames, azureActions, azureGrantCapFor } from "@scro/core/azure"
 import { classifyGcpCall, gcpActionNames, gcpActions, gcpDefaultPolicy, gcpGrantCapFor, gcpGrantScopeFor } from "@scro/core/gcp"
@@ -97,6 +98,7 @@ describe("allow-by-default grant caps across all gates", () => {
       ...entriesOf("aws", awsActionNames, awsActions, (name) => awsGrantCapFor({ grantCaps: [] }, name)),
       ...entriesOf("cloudflare", cloudflareActionNames, cloudflareActions, (name) => cloudflareGrantCapFor({ grantCaps: [] }, name)),
       ...entriesOf("gcp", gcpActionNames, gcpActions, (name) => gcpGrantCapFor({ grantCaps: [] }, name)),
+      ...entriesOf("googleworkspace", workspaceActionNames, workspaceActions, (name) => workspaceGrantCapFor({ grantCaps: [] }, name)),
       ...entriesOf("azure", azureActionNames, azureActions, (name) => azureGrantCapFor({ grantCaps: [] }, name)),
       ...entriesOf("fly", flyActionNames, flyActions, (name) => flyGrantCapFor({ grantCaps: [] }, name)),
       ...entriesOf("railway", railwayActionNames, railwayActions, (name) => railwayGrantCapFor({ grantCaps: [] }, name)),

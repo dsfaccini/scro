@@ -41,6 +41,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
+	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
 // Tokens looks up capability token records.
@@ -699,6 +700,10 @@ type session struct {
 	// on either takes Google's error shape.
 	gcp         *gcp.Row
 	googleToken bool
+	// workspace marks a Google Workspace host on which the token may use a
+	// credential with gate googleworkspace, where every refusal takes
+	// Google's error shape.
+	workspace bool
 	// azure is the row of the Azure host table for a credentialed urlHost, nil
 	// for any other host; azureToken marks Entra's token host. Every refusal
 	// takes Azure's error shape on the first and OAuth's on the second.
@@ -1316,7 +1321,10 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 		s.route = routeAgent
 		return s, nil
 	}
-	byToken := gcp.IsToken(s.urlHost) || azure.IsToken(s.urlHost)
+	// A credential stored on a Google Workspace host before that gate covered
+	// it keeps the host terminated when it has ask rules.
+	byToken := gcp.IsToken(s.urlHost) || azure.IsToken(s.urlHost) || workspace.IsHost(s.urlHost) &&
+		!slices.ContainsFunc(p.namingHost(canonical), func(c store.Credential) bool { return c.Gate != workspace.Gate && gatesRequests(c) })
 	if _, ok := gcp.Lookup(s.urlHost); ok {
 		byToken = true
 	}
@@ -1331,6 +1339,8 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 			s.gcp = &row
 		}
 		s.googleToken = gcp.IsToken(s.urlHost)
+		s.workspace = workspace.IsHost(s.urlHost) &&
+			slices.ContainsFunc(p.namingHost(canonical), func(c store.Credential) bool { return c.Gate == workspace.Gate && tok.MayUse(c.ID) })
 		if onAzure {
 			s.azure = &azureRow
 		}
@@ -1364,6 +1374,26 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 // DropGoogleTokens zeroes and drops every Google access token the proxy
 // process holds. The server calls it when the vault's window closes.
 func (p *Proxy) DropGoogleTokens() { p.google.Clear() }
+
+// GoogleToken returns the Google access token for c, whose secret is secret,
+// a Google root, and the root's secret members for the scrub. It returns
+// ErrVaultLocked when the window closed.
+func (p *Proxy) GoogleToken(ctx context.Context, c store.Credential, secret []byte) ([]byte, [][]byte, error) {
+	token, secrets, kind := p.googleToken(ctx, c, secret)
+	if token == nil && kind == p.lockedRefusal() {
+		return nil, nil, ErrVaultLocked
+	}
+	if token == nil {
+		return nil, nil, errors.New(refusals[kind].reason)
+	}
+	return token, secrets, nil
+}
+
+// ForgetGoogleToken drops c's Google access token if it is still token, since
+// Google refused it.
+func (p *Proxy) ForgetGoogleToken(c store.Credential, token []byte) {
+	p.google.Forget(googleTokenKey(c), token)
+}
 
 // DropAzureTokens zeroes and drops every Entra access token the proxy process
 // holds. The server calls it when the vault's window closes.

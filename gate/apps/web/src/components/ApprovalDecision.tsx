@@ -6,9 +6,11 @@ import type { ApprovalOptions, ForAWhileWidth, RememberedPickHint } from "../lib
 import {
   buildComposableDofState,
   buildDofSwitches,
+  buildMailSwitches,
   isPairedDeleteWidth,
   policyEligibility,
   widthCapOf,
+  switchIsGrantOnly,
 } from "../lib/approval-dof"
 import { postJson } from "../lib/client"
 import { alwaysAllowHref, type BotCommand } from "../lib/draft"
@@ -441,7 +443,15 @@ function PatternAQuestion({
   const [forgetError, setForgetError] = useState<string | null>(null)
   const [forgetting, setForgetting] = useState(false)
 
-  const switches = composable !== null ? composable.switches : forAWhile !== null ? buildDofSwitches(forAWhile, activeWidth?.key ?? "", options.scopeAxes) : []
+  const mailSwitches = composable !== null || (forAWhile === null && !isPolicy) ? null : buildMailSwitches(options, isPolicy ? pick.reach : (activeWidth?.key ?? ""))
+  const switches =
+    composable !== null
+      ? composable.switches
+      : mailSwitches !== null
+        ? mailSwitches
+        : forAWhile === null || (isPolicy && switchIsGrantOnly(options.scopeAxes))
+          ? []
+          : buildDofSwitches(forAWhile, activeWidth?.key ?? "", options.scopeAxes)
   const remembered: RememberedPickHint | null =
     !forgotten && forAWhile?.rememberedPick != null ? forAWhile.rememberedPick : null
   const rememberedWidth =
@@ -511,6 +521,8 @@ function PatternAQuestion({
         : targetReach.machines?.find((m) => m.reach === "everyMachine")?.reach
     if (composable !== null) {
       setLastWidthKey(composable.widthKeyFor(composable.model, composable.where, "any"))
+    } else if (mailSwitches !== null) {
+      setLastWidthKey(reachKey)
     }
     onPick({
       _tag: "StopAsking",
@@ -1020,7 +1032,7 @@ function PatternAQuestion({
       {/* Conditional From now on reach & machine reach (non-composable gates; composable gates render switches above) */}
       {composable === null && pick._tag === "StopAsking" && stopAsking !== null && activeReach !== undefined && (
         <div className="policy-inline" data-option="stop-asking">
-          {stopAsking.reaches.length > 1 && (
+          {mailSwitches === null && stopAsking.reaches.length > 1 && (
             <div className="seg-group seg-wrap" role="group" aria-label="Where">
               {stopAsking.reaches.map((r) => (
                 <button

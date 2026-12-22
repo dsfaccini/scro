@@ -502,6 +502,51 @@ export const buildComposableDofState = (
 /** Backwards-compatible alias for Bedrock tests and callers. */
 export const buildBedrockDofState = buildComposableDofState
 
+/**
+ * A mail send's two switches, whom and with which attachments, over the grant
+ * widths and the "from now on" reaches, which share their keys: `key` is the
+ * width or the reach picked. `null` for any other approval.
+ */
+export const buildMailSwitches = (options: ApprovalOptions, key: string): ReadonlyArray<DofSwitch> | null => {
+  const recipient = axisById(options.scopeAxes, "recipient")
+  const attachments = axisById(options.scopeAxes, "attachments")
+  if (recipient === undefined || attachments === undefined) return null
+  const offered = new Set<string>([...(options.forAWhile?.widths ?? []).map((w) => w.key), ...(options.stopAsking?.reaches ?? []).map((r) => r.reach)])
+  const anyone = key === "internalDomain" || key === "internalDomainAnyAttachments"
+  const anyFiles = key === "anyAttachments" || key === "internalDomainAnyAttachments"
+  const keyFor = (toAnyone: boolean, withAny: boolean) =>
+    toAnyone ? (withAny ? "internalDomainAnyAttachments" : "internalDomain") : withAny ? "anyAttachments" : "exact"
+  const switchOf = (axis: ScopeAxis, wide: boolean, target: (isAny: boolean) => string): DofSwitch => ({
+    id: axis.id,
+    label: axis.label,
+    tone: axis.tone,
+    options: axis.options.map((option) => {
+      const isAny = option.id === "any"
+      const to = target(isAny)
+      return {
+        id: `${axis.id}-${option.id}`,
+        label: option.label,
+        active: isAny === wide,
+        ...(option.lockedReason !== undefined || !offered.has(to)
+          ? { lockedReason: option.lockedReason ?? "This scope is not offered by the policy in force." }
+          : { widthKey: to, reachKey: to }),
+      }
+    }),
+  })
+  return [
+    // One option is no choice: the sentence above names the address.
+    ...(recipient.options.length < 2 ? [] : [switchOf(recipient, anyone, (isAny) => keyFor(isAny, anyFiles))]),
+    switchOf(attachments, anyFiles, (isAny) => keyFor(anyone, isAny)),
+  ]
+}
+
+/** The gate's axis whose options name grant widths, which the one switch of a two-width offer is labelled by. */
+const widthAxisOf = (scopeAxes: ReadonlyArray<ScopeAxis> | undefined): ScopeAxis | undefined =>
+  scopeAxes?.find((a) => a.options.some((o) => o.widthKey !== undefined))
+
+/** Whether the offer's one switch says nothing about a "from now on" rule, which cannot name what it narrows. */
+export const switchIsGrantOnly = (scopeAxes: ReadonlyArray<ScopeAxis> | undefined): boolean => widthAxisOf(scopeAxes)?.appliesToStopAsking === false
+
 /** The active width's effective cap (`minutes` + `uses`). */
 export const widthCapOf = (forAWhile: NonNullable<ApprovalOptions["forAWhile"]>, width: ForAWhileWidth | undefined): GrantLimit => {
   if (width?.cap !== undefined) return width.cap
@@ -667,7 +712,7 @@ export const buildDofSwitches = (
     return []
   }
 
-  const primaryAxis = scopeAxes?.find((a) => a.placement !== "secondary")
+  const primaryAxis = widthAxisOf(scopeAxes) ?? scopeAxes?.find((a) => a.placement !== "secondary")
   return [
     {
       id: "target",

@@ -651,6 +651,9 @@ Each deliberate:
 - Google Cloud (`gcp`, branch `gcloud`) gets its section once its gate lands.
   `agent_docs/roles/onboarding/onboard-a-gated-service/SKILL.md` is the guide
   for it.
+- Google Workspace gets no section: `docs/guides/google-workspace.md` walks its
+  steps, and `fromWorkspaceLogins` (`gate/apps/cli/src/doctor.ts`) finds the
+  logins of `gws` and `gog`.
 - No screens: §3's lines say what service onboarding says, not how it lays them out.
 - CI credentials are named, not designed: `docs/design/github-actions-setup.md`
   owns them.

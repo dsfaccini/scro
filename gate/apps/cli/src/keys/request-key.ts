@@ -96,6 +96,9 @@ export const requestKey = (preset: string, timeoutMillis: number, ask: RequestAs
     const under = ask.env.length === 0 ? "" : ` under ${ask.env.map(e).join(", ")}`
     const title = asked.success.title || preset
     yield* say(`Asked the person for ${withArticle(e(title))} key${under}. Waiting up to ${Math.round(timeoutMillis / 1000)} s.`)
+    if (preset === "google-workspace") {
+      yield* say("It is a Google sign-in the person makes on their own computer: tell them to run scro key add google-workspace --client FILE there, with their OAuth client's JSON file.")
+    }
     const result = yield* waitAnswered(asked.success, timeoutMillis, (until) =>
       `Not stored yet. The request stays open until ${until}. Run scro key request ${[preset, ...ask.flags].map(e).join(" ")} again to keep waiting.`,
     )

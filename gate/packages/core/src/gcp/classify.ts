@@ -39,14 +39,14 @@
  */
 import { Result } from "effect"
 import { type AuthorizeRequest, authorizeRequestBody } from "../authorize-request"
-import { utf8 } from "../digest"
-import { fold } from "../fold"
 import type { ClassifiedCall, Unclassified } from "../gate-module"
-import { decodeUtf8, isJsonObject, type JsonValue, parseStrictJson } from "../github/classify/json"
+import { isJsonObject, type JsonValue } from "../github/classify/json"
 import type { GcpActionName } from "./actions"
+import { contentTypes, type GoogleBody, member, multipartMetadata, multipartType, readJson, stringMember } from "./body"
 import { methodAction } from "./method-actions"
 import type { GcpApi, GcpDocumentName, GcpMethod } from "./model"
-import { type GcpMatch, type GcpRequestLine, queryValue, readRequestLine, unclassified, variables } from "./read"
+import { type GcpMatch, type GcpRequestLine, readRequestLine, variables } from "./read"
+import { queryValue, unclassified } from "./query"
 
 export const gcpTargetKinds = ["project", "location", "model", "endpoint", "bucket", "object", "serviceAccount"] as const
 export type GcpTargetKind = (typeof gcpTargetKinds)[number]
@@ -102,113 +102,6 @@ const publicMembers: ReadonlySet<string> = new Set(["allUsers", "allAuthenticate
 const publicAcl = /^(?:public|authenticatedRead)/
 
 const fail = (code: string, message: string): Result.Result<never, Unclassified> => Result.fail(unclassified(code, message))
-
-// ---------------------------------------------------------------- the body
-
-type Body =
-  | { readonly _tag: "None" }
-  | { readonly _tag: "Json"; readonly value: JsonValue }
-  | { readonly _tag: "Unread"; readonly finding: GcpFinding }
-
-/**
- * A member name as Google's JSON parser reads it. It takes a proto field
- * name, `service_account`, for its JSON name, `serviceAccount`, so the
- * classifier reads every name in this form.
- */
-const jsonName = (name: string): string => name.replace(/_+([a-z]?)/g, (_, next: string) => next.toUpperCase())
-
-/**
- * The body with every member name at every depth in its JSON name;
- * `undefined` when one object holds two names that read alike, such as
- * `service_account` and `serviceAccount`, a duplicate key to Google.
- */
-const jsonNames = (value: JsonValue): JsonValue | undefined => {
-  if (Array.isArray(value)) {
-    const items: Array<JsonValue> = []
-    for (const v of value) {
-      const item = jsonNames(v)
-      if (item === undefined) return undefined
-      items.push(item)
-    }
-    return items
-  }
-  if (!isJsonObject(value)) return value
-  const entries: Array<[string, JsonValue]> = []
-  const seen = new Set<string>()
-  for (const [k, v] of Object.entries(value)) {
-    const name = jsonName(k)
-    const item = jsonNames(v)
-    if (item === undefined || seen.has(fold(name))) return undefined
-    seen.add(fold(name))
-    entries.push([name, item])
-  }
-  return Object.fromEntries(entries)
-}
-
-const readJson = (bytes: Uint8Array, truncated: boolean): Body => {
-  if (truncated) return { _tag: "Unread", finding: { kind: "body-not-read" } }
-  if (bytes.length === 0) return { _tag: "None" }
-  const parsed = parseStrictJson(bytes)
-  const value = Result.isSuccess(parsed) ? jsonNames(parsed.success) : undefined
-  return value === undefined ? { _tag: "Unread", finding: { kind: "body-not-json" } } : { _tag: "Json", value }
-}
-
-const indexOf = (haystack: Uint8Array, needle: Uint8Array, from: number): number => {
-  outer: for (let i = from; i + needle.length <= haystack.length; i++) {
-    for (let j = 0; j < needle.length; j++) if (haystack[i + j] !== needle[j]) continue outer
-    return i
-  }
-  return -1
-}
-
-/** The call's Content-Type values, under any case of the name. */
-const contentTypes = (call: GcpCall): ReadonlyArray<string> =>
-  Object.entries(call.headers).flatMap(([name, value]) => (name.toLowerCase() === "content-type" ? [value] : []))
-
-const multipartType = /^\s*multipart\//i
-
-/**
- * The JSON metadata part of a `multipart/related` upload: its first part,
- * which a cut body still holds whole. The boundary comes from the one
- * Content-Type, one value with no comma, so no reader finds another. The
- * metadata part carries one Content-Type, `application/json`, and ends at a
- * delimiter a data part follows. A whole body must end there too: the data
- * part, then the close delimiter, with no third part. Any other body is not
- * read.
- */
-const multipartMetadata = (call: GcpCall, bytes: Uint8Array): Body => {
-  const unread: Body = { _tag: "Unread", finding: { kind: "body-not-json" } }
-  const types = contentTypes(call)
-  const [contentType] = types
-  if (types.length !== 1 || contentType === undefined || contentType.includes(",")) return unread
-  const boundary = /^multipart\/related;\s*boundary=(?:"([^"]+)"|([^;\s]+))\s*$/i.exec(contentType)
-  const b = boundary?.[1] ?? boundary?.[2]
-  if (b === undefined) return unread
-  const open = utf8(`--${b}\r\n`)
-  const delimiter = utf8(`\r\n--${b}`)
-  const next = utf8(`\r\n--${b}\r\n`)
-  if (indexOf(bytes, open, 0) !== 0) return unread
-  const headersEnd = indexOf(bytes, utf8("\r\n\r\n"), open.length)
-  const end = headersEnd < 0 ? -1 : indexOf(bytes, delimiter, headersEnd + 4)
-  if (end < 0 || indexOf(bytes, next, end) !== end) return unread
-  const partTypes = (decodeUtf8(bytes.slice(open.length, headersEnd)) ?? "").split("\r\n").filter((line) => /^content-type\s*:/i.test(line))
-  const [partType] = partTypes
-  if (partTypes.length !== 1 || partType === undefined || !/^content-type:\s*application\/json\s*(?:;|$)/i.test(partType)) return unread
-  if (!call.body_truncated) {
-    const close = utf8(`\r\n--${b}--`)
-    const closeAt = bytes.length - close.length - (indexOf(bytes, utf8("\r\n"), bytes.length - 2) === bytes.length - 2 ? 2 : 0)
-    if (closeAt < end + next.length || indexOf(bytes, close, closeAt) !== closeAt || indexOf(bytes, delimiter, end + next.length) !== closeAt) return unread
-  }
-  return readJson(bytes.slice(headersEnd + 4, end), false)
-}
-
-const member = (value: JsonValue | undefined, name: string): JsonValue | undefined =>
-  isJsonObject(value) && Object.hasOwn(value, name) ? value[name] : undefined
-
-const stringMember = (value: JsonValue | undefined, name: string): string | undefined => {
-  const v = member(value, name)
-  return typeof v === "string" ? v : undefined
-}
 
 /** Every string at any depth, with the member names on its way from the root. */
 const strings = (value: JsonValue, path: ReadonlyArray<string> = []): ReadonlyArray<{ readonly path: ReadonlyArray<string>; readonly value: string }> => {
@@ -441,7 +334,7 @@ const addObject = (b: Builder, action: GcpActionName, bucket: string, object: st
     : add(b, action, { bucket, object }, gsResource(bucket, object))
 
 /** `bucket.policy_write` beside a Storage write that carries an ACL, with the public finding. */
-const aclBeside = (b: Builder, bucket: string | undefined, acls: ReadonlyArray<string | undefined>, body: Body): void => {
+const aclBeside = (b: Builder, bucket: string | undefined, acls: ReadonlyArray<string | undefined>, body: GoogleBody): void => {
   const json = body._tag === "Json" ? body.value : undefined
   const named = acls.filter((a): a is string => a !== undefined)
   const iam = member(json, "iamConfiguration")
@@ -468,7 +361,7 @@ const storage = (b: Builder, call: GcpCall, primary: GcpActionName, match: GcpMa
   const object = vars.get("object") ?? vars.get("destinationObject")
   const bytes = authorizeRequestBody(call)
   // An upload's JSON metadata: the resumable start's body, or a multipart upload's first part.
-  const body: Body = !storageWalked.test(id)
+  const body: GoogleBody = !storageWalked.test(id)
     ? { _tag: "None" }
     : id !== "storage.objects.insert" || match.kind === "api" || match.kind === "resumable" || query["uploadType"] === "resumable"
       ? readJson(bytes, call.body_truncated)
@@ -513,7 +406,7 @@ const storage = (b: Builder, call: GcpCall, primary: GcpActionName, match: GcpMa
         if (!Array.isArray(sources)) addObject(b, "object.read", bucket, undefined)
         else for (const source of sources) addObject(b, "object.read", bucket, stringMember(source, "name"))
       }
-      const destination: Body =
+      const destination: GoogleBody =
         id === "storage.objects.compose" && body._tag === "Json" ? { _tag: "Json", value: member(json, "destination") ?? null } : body
       aclBeside(b, bucket, [query["destinationPredefinedAcl"]], destination)
       return Result.succeed(undefined)
@@ -594,7 +487,7 @@ export const classifyGcpCall = (call: GcpCall): Result.Result<GcpClassification,
       // A media upload's body is its data; only a multipart upload's first part is JSON the gate reads.
       const bytes = authorizeRequestBody(call)
       const multipart = contentTypes(call).some((t) => multipartType.test(t))
-      const body: Body =
+      const body: GoogleBody =
         method.requestMembers === undefined
           ? { _tag: "None" }
           : match.kind !== "upload"

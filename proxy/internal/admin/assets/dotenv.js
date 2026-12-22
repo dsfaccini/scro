@@ -283,7 +283,7 @@ const PRESET_BY_ENV = new Map([
 
 // Presets whose hosts credential.put_many refuses (D134, C58): each key is
 // stored on its own with credential.put, which gives it the preset's gate.
-const SINGLE_ONLY = new Set(["github", "cloudflare", "railway", "railway-project", "fly", "hetzner-cloud"]);
+const SINGLE_ONLY = new Set(["github", "cloudflare", "railway", "railway-project", "fly", "hetzner-cloud", "google-workspace"]);
 
 // Keys no agent should reach even through the proxy process, and why: no preset
 // takes them and the import refuses to store them.
@@ -912,12 +912,20 @@ export function caLines(caHash) {
   ];
 }
 
+// serviceRules returns allow without its rules on Google's token host, which
+// the presets gcp and google-workspace share, unless they are the only ones
+// (presets.Naming in Go).
+export const serviceRules = (allow) => {
+  const other = (allow || []).filter((r) => r && bareHost(r.host) !== "oauth2.googleapis.com");
+  return other.length ? other : allow || [];
+};
+
 // presetsNaming returns the presets that name one of credential c's allow
 // hosts, or whose host templates one fills: their setup lines and
 // placeholder value apply to it (D163). Railway's two presets differ in
 // their injection, as presets without a gate do; another gate's presets
 // stay named by host.
-export const presetsNaming = (presets, c) => (presets || []).filter((p) => (c.allow || []).some((r) => namesHost(p, r.host)) && ((p.gate && p.gate !== "railway") || injectsAs(p, c.inject)));
+export const presetsNaming = (presets, c) => (presets || []).filter((p) => serviceRules(c.allow).some((r) => namesHost(p, r.host)) && ((p.gate && p.gate !== "railway") || injectsAs(p, c.inject)));
 
 // injectsAs reports whether preset p injects as inject does on each host
 // both name, by scheme and header name: two presets without a gate on one
@@ -965,7 +973,7 @@ export function credentialMatches(presets, creds, query) {
 // key pair, a Google root or an Azure root on such a host never attaches, so
 // it skips nothing.
 export const skippedGate = (presets, c) => (c.gate ? null
-  : (presets || []).find((p) => p.gate && ![AWS_PRESET, "gcp", "azure"].includes(p.name) && (c.allow || []).some((r) => namesHost(p, r.host))) || null);
+  : (presets || []).find((p) => p.gate && ![AWS_PRESET, "gcp", "google-workspace", "azure"].includes(p.name) && (c.allow || []).some((r) => namesHost(p, r.host))) || null);
 
 // upgradeRules returns the rules a new credential from preset p holds, with
 // p's host templates filled from stored credential c's hosts: what a Replace
@@ -1299,7 +1307,7 @@ const PKCS8_PEM = /^\s*-----BEGIN PRIVATE KEY-----\r?\n[A-Za-z0-9+/=\s]+-----END
 // the tap: the private key's size, and token_uri's value, a URL this page
 // may not hold. It returns {type, client_id} or {type, client_email},
 // neither a secret, or {error} naming the member at fault.
-export function checkGoogleRoot(text) {
+export function checkGoogleRoot(text, preset = "gcp") {
   const size = new TextEncoder().encode(text).length;
   if (size === 0 || size > GOOGLE_ROOT_MAX) return { error: `a root is 1 to ${GOOGLE_ROOT_MAX} bytes` };
   let m;
@@ -1326,6 +1334,7 @@ export function checkGoogleRoot(text) {
   if (universe.value && universe.value !== "googleapis.com") return { error: "universe_domain is not googleapis.com" };
   const members = Object.hasOwn(GOOGLE_ROOT_MEMBERS, type.value) ? GOOGLE_ROOT_MEMBERS[type.value] : null;
   if (!members) return { error: `type ${JSON.stringify(type.value)}; the vault takes authorized_user or service_account` };
+  if (preset === "google-workspace" && type.value !== "authorized_user") return { error: "Google Workspace takes an authorized_user file, from a person's own sign-in" };
   for (const name of members) {
     const r = read(name, true);
     if (r.error) return r;

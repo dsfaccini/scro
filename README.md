@@ -101,6 +101,10 @@ scro covers today:
 - **Google Cloud** (`gcp`), for Vertex AI, Cloud Storage, IAM, and Resource
   Manager. The Google root stays in the vault and every access token in the
   proxy process; the machine holds only a placeholder.
+- **Google Workspace** (`googleworkspace`), for Gmail, Drive and Calendar.
+  Reading and drafting go through; sending, sharing and inviting ask you, and
+  the approval names who receives what
+  ([guide](docs/guides/google-workspace.md)).
 - **Cloudflare, Railway, Fly.io, and Hetzner Cloud** (`cloudflare`, `railway`,
   `fly`, `hetzner`), deciding each API call by its action, such as a DNS record
   edit, a deploy, or a volume delete.

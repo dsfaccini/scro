@@ -180,3 +180,22 @@ describe("requestHash", () => {
     }),
   )
 })
+
+describe("the mail preview", () => {
+  const { body_b64: _, ...rest } = request
+  const mail = {
+    label_ids: [],
+    message: { from: [], to: [{ address: "ana@example.com" }], cc: [], bcc: [], reply_to: [], subject: "x", text: "hi", text_truncated: false, html_truncated: false, link_hosts: [], attachments: [] },
+    fingerprint: "a".repeat(64),
+  }
+  const call = { ...rest, gate: "googleworkspace", google_account: "me@example.com", body_b64: "", body_truncated: true, mail }
+
+  it("stands in for the body, with a fingerprint exactly when it holds a message", () => {
+    assert.isTrue(decodes(call))
+    assert.isTrue(decodes({ ...call, mail: { draft_id: "d1", label_ids: [], message: null, fingerprint: "" } }))
+    assert.isFalse(decodes({ ...call, body_b64: "aGk" }))
+    assert.isFalse(decodes({ ...call, body_truncated: false }))
+    assert.isFalse(decodes({ ...call, mail: { ...mail, fingerprint: "" } }))
+    assert.isFalse(decodes({ ...call, mail: { ...mail, message: { ...mail.message, to: [{ address: "ana" }] } } }))
+  })
+})

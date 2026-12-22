@@ -4,6 +4,7 @@ import { type ReactNode, useCallback, useEffect, useId, useRef } from "react"
 import type { FrozenBranchSummary } from "../lib/approval-api"
 import { errorMessage, postJson } from "../lib/client"
 import { Ok } from "../lib/api"
+import { gateName } from "../lib/gate-name"
 import type { NowAllowed, NowBundle, NowNo, NowYes } from "../lib/now-api"
 import { clockTime } from "../lib/time"
 import { viewedKinds, type WaitingItem } from "../lib/waiting-api"
@@ -309,7 +310,7 @@ export function WaitingSection({
     switch (item.kind) {
       case "proposal":
         return {
-          sentence: <>Proposes a change to the {item.gate} policy</>,
+          sentence: <>Proposes a change to the {gateName(item.gate)} policy</>,
           details: <p>Nothing changes until you sign it.</p>,
           meta: `filed ${clockTime(item.at)}`,
           button: (
@@ -466,13 +467,13 @@ export function WaitingSection({
           details: (
             <>
               <p>
-                {item.baseVersion === null ? "New template" : `Updates v${item.baseVersion}`} · {item.memberCount} {item.memberCount === 1 ? "member" : "members"} · {item.gates.join(", ")}.
+                {item.baseVersion === null ? "New template" : `Updates v${item.baseVersion}`} · {item.memberCount} {item.memberCount === 1 ? "member" : "members"} · {item.gates.map(gateName).join(", ")}.
               </p>
               {item.displayHint !== null && <p>Session label (untrusted): {revealInvisible(item.displayHint)}</p>}
               {item.highImpact && <p>Contains high-impact member actions.</p>}
             </>
           ),
-          meta: `${item.memberCount} ${item.memberCount === 1 ? "member" : "members"} · ${item.gates.join(", ")} · filed ${clockTime(item.at)}`,
+          meta: `${item.memberCount} ${item.memberCount === 1 ? "member" : "members"} · ${item.gates.map(gateName).join(", ")} · filed ${clockTime(item.at)}`,
           button: resolveButton(item, "Review", `Review bundle template ${revealInvisible(item.name)}`),
         }
       case "bundle_activate":
@@ -481,13 +482,13 @@ export function WaitingSection({
           details: (
             <>
               <p>
-                Template v{item.templateVersion} · {item.memberCount} {item.memberCount === 1 ? "member" : "members"} · {item.gates.join(", ")}.
+                Template v{item.templateVersion} · {item.memberCount} {item.memberCount === 1 ? "member" : "members"} · {item.gates.map(gateName).join(", ")}.
               </p>
               {item.displayHint !== null && <p>Session label (untrusted): {revealInvisible(item.displayHint)}</p>}
               {item.highImpact && <p>Contains high-impact member actions.</p>}
             </>
           ),
-          meta: `${item.memberCount} ${item.memberCount === 1 ? "member" : "members"} · ${item.gates.join(", ")} · asked ${clockTime(item.at)}`,
+          meta: `${item.memberCount} ${item.memberCount === 1 ? "member" : "members"} · ${item.gates.map(gateName).join(", ")} · asked ${clockTime(item.at)}`,
           button: resolveButton(item, "Review", `Review bundle activation ${revealInvisible(item.templateName)}`),
         }
     }

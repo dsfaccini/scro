@@ -370,6 +370,12 @@ export interface PolicyPages<T extends GateTypes> {
     next: T["policy"],
     regions: Readonly<Record<string, string>>,
   ) => Effect.Effect<string | undefined, never, WebConfig | SqlClient.SqlClient>
+  /**
+   * Values the policy page may suggest for the policy, read from the gate's
+   * own records, such as the domain of a Google account in use. They change
+   * nothing until the person signs a policy that holds them.
+   */
+  readonly suggestions?: Effect.Effect<ReadonlyArray<string>, never, SqlClient.SqlClient>
   /** Unsigned context lines the vault page shows before signing `policy`, e.g. a credential not in the vault. */
   readonly signingContext?: (policy: T["policy"]) => Effect.Effect<ReadonlyArray<ContextLine>, never, ProxyCredentials>
   /**

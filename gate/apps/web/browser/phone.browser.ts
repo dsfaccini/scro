@@ -68,6 +68,9 @@ import {
   awsAsk,
   mapAwsCredential,
   awsAuthorizeCall,
+  workspaceDeleteCall,
+  workspaceInviteCall,
+  workspaceSendCall,
   closeSheet,
   freePort,
   openSheet,
@@ -783,6 +786,14 @@ describe("phone layout", () => {
     assert.deepStrictEqual(res.failures, [], `${what} has sub-44px touch targets`)
   }
 
+  /** Saves the page as a picture when `SCRO_WORKSPACE_SCREENSHOTS` names a folder. */
+  const shoot = async (name: string) => {
+    const folder = process.env["SCRO_WORKSPACE_SCREENSHOTS"]
+    if (folder === undefined || folder === "") return
+    mkdirSync(folder, { recursive: true })
+    await page.screenshot({ path: join(folder, name), fullPage: true })
+  }
+
   it("the AWS policy editor, an AWS approval's Approve and an AWS proposal fit the phone", async () => {
     // C508: the Policy tab names the page, so its title is for a screen reader only; the search and the gate share a row.
     await page.goto(`${origin}/policy`)
@@ -848,6 +859,92 @@ describe("phone layout", () => {
     assert.isNotNull(json)
     assert.isAtMost((json?.x ?? Infinity) + (json?.width ?? 0), phone.width)
     await fitsWidth("the Google Cloud policy editor")
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("a Gmail send names its hidden external recipient above Approve, and the internal domains are edited from the phone", async () => {
+    holdAuthorize(origin, workspaceSendCall("laptop-claude"), held.signal)
+    await page.goto(`${origin}/approvals`)
+    await page.locator("a[href^='/approvals/apr_']", { hasText: /mail\.send/ }).first().click()
+    await page.getByRole("heading", { name: /mail\.send/ }).first().waitFor()
+    assert.isTrue(await page.getByRole("heading", { name: "mail.send to ana@example.com, external (+1 external)" }).isVisible())
+    await onFirstScreen(page.getByText("Bcc eve@evil.example · external"), "a send's external recipient")
+    await onFirstScreen(page.getByRole("button", { name: "Review and approve", exact: true }), "a Gmail send")
+    assert.isTrue(await page.getByText("Please check the travel line before Friday.").last().isVisible())
+    await fitsWidth("a Gmail send")
+    await checkTargets("a Gmail send")
+    await shoot("googleworkspace-approval-390x844.png")
+
+    await page.goto(`${origin}/policy?gate=googleworkspace`)
+    const domains = page.getByRole("region", { name: "Internal domains" })
+    await domains.getByText("None. Every recipient is external.").waitFor()
+    // The account of the send above suggests its own domain.
+    await domains.getByRole("button", { name: "Add example.com, your account's domain" }).waitFor()
+    await onFirstScreen(domains.getByRole("textbox", { name: "New internal domain" }), "the internal domains")
+    await fitsWidth("the Google Workspace policy")
+    await checkTargets("the Google Workspace policy")
+    await shoot("googleworkspace-policy-390x844.png")
+    const field = domains.getByRole("textbox", { name: "New internal domain" })
+    await field.fill("ana@example.com")
+    await domains.getByRole("button", { name: "Add", exact: true }).click()
+    await domains.getByText("ana@example.com is not a domain. Enter one such as example.com.").waitFor()
+    await field.fill("outlook.com")
+    await domains.getByRole("button", { name: "Add", exact: true }).click()
+    await domains.getByText("Anyone can get an address at outlook.com, so it cannot be internal.").waitFor()
+    await field.fill("Example.com")
+    // A review that does not open says so in the card, beside the button that asked for it.
+    await page.route("**/api/policy/review", (route) => route.abort("internetdisconnected"))
+    await domains.getByRole("button", { name: "Add", exact: true }).click()
+    await domains.getByText("scro did not answer. Check your connection, then try again.").waitFor()
+    await page.unroute("**/api/policy/review")
+    // Cancel leads back to the policy page, not to a JSON draft, with the domain still typed.
+    await domains.getByRole("button", { name: "Add", exact: true }).click()
+    await page.getByRole("button", { name: "Cancel", exact: true }).click()
+    assert.strictEqual(await field.inputValue(), "Example.com")
+    await domains.getByRole("button", { name: "Add", exact: true }).click()
+    await page.getByRole("button", { name: "Sign on the vault page" }).waitFor()
+    await fitsWidth("the review of an internal domain")
+    await shoot("googleworkspace-policy-review-390x844.png")
+    await page.getByRole("button", { name: "Sign on the vault page" }).click()
+    await vault.complete(page, "/policy?gate=googleworkspace")
+    await domains.getByRole("button", { name: "Remove internal domain example.com" }).waitFor()
+    assert.strictEqual(await field.inputValue(), "")
+    await checkTargets("the Google Workspace policy with an internal domain")
+    await page.getByRole("button", { name: "Edit the Google Workspace policy" }).click()
+    const json = await page.locator("textarea.policy-json").boundingBox()
+    assert.isAtMost((json?.x ?? Infinity) + (json?.width ?? 0), phone.width)
+    await fitsWidth("the Google Workspace policy editor")
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("an invitation shows its title, time and text, a file delete names the file, and a send to one address offers a grant", async () => {
+    const open = async (call: object, action: string, heading: RegExp) => {
+      holdAuthorize(origin, call, held.signal)
+      await page.goto(`${origin}/approvals`)
+      await page.locator("a[href^='/approvals/apr_']", { hasText: action, hasNotText: "eve@evil.example" }).first().click()
+      await page.getByRole("heading", { name: heading }).first().waitFor()
+    }
+    await open(workspaceInviteCall("invite-agent"), "event.invite", /event\.invite/)
+    await onFirstScreen(page.getByText("Guest bo@other.example · external"), "an invitation's external guest")
+    await onFirstScreen(page.getByRole("button", { name: "Review and approve", exact: true }), "an invitation")
+    assert.isTrue(await page.getByText("2027-01-12 09:00 UTC", { exact: true }).last().isVisible())
+    assert.isTrue(await page.getByText("Please bring your numbers.").last().isVisible())
+    await fitsWidth("an invitation")
+    await checkTargets("an invitation")
+    await shoot("googleworkspace-invitation-390x844.png")
+
+    await open(workspaceDeleteCall("delete-agent"), "file.delete", /file\.delete/)
+    await onFirstScreen(page.locator(".entity-chip", { hasText: "Budget 2027" }), "the name of the file to delete")
+    await onFirstScreen(page.getByRole("button", { name: "Review and approve", exact: true }), "a file delete")
+    await fitsWidth("a file delete")
+    await checkTargets("a file delete")
+    await shoot("googleworkspace-file-delete-390x844.png")
+
+    await open(workspaceSendCall("grant-agent", []), "mail.send", /mail\.send to ana@example\.com/)
+    await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", exact: true }).click()
+    await fitsWidth("a send with a grant picked")
+    await checkTargets("a send with a grant picked")
+    await shoot("googleworkspace-send-grant-390x844.png")
     assert.deepStrictEqual(errors, [])
   })
 

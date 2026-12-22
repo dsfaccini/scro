@@ -59,6 +59,8 @@ const wellFormed = (call: AuthorizeRequest) =>
     }
     const body = authorizeRequestBody(call)
     if (call.body_streamed === true) return body.length === 0
+    // The mail preview stands in for the body, which the schema then requires empty and truncated (`proxy/docs/seam.md` §1).
+    if (call.mail !== undefined) return call.gate === "googleworkspace"
     const limit = bodyPreviewLimitOf(call.gate)
     if (call.gate === "mcp" && call.mcp_trimmed_fields !== undefined && call.mcp_trimmed_fields.length > 0) {
       return call.body_truncated && body.length <= limit

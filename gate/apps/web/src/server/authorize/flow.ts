@@ -200,6 +200,8 @@ export interface GateHandler<R> {
 /** The flow of one served gate. */
 export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
   const { module } = gate
+  /** The request in one line, in what the agent reads. */
+  const agentSummary = module.agentSummary ?? module.intentSummary
   type Decision = DecisionOf<T["classified"], T["targetKey"]>
   type Record = ApprovalRecordOf<T["intent"], T["grantScope"]>
 
@@ -428,13 +430,13 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
       const unnamed = unshownProblem(gathered.facts)
       if (unnamed !== undefined) {
         return yield* new Unreviewable({
-          message: `scro: denied ${module.intentSummary(intent)}: the vault page cannot show its approval (${unnamed})\nSend it with fewer fields.`,
+          message: `scro: denied ${agentSummary(intent)}: the vault page cannot show its approval (${unnamed})\nSend it with fewer fields.`,
         })
       }
       const problem = unshowable(call, policy, intent, intentText)
       if (problem !== undefined) {
         return yield* new Unreviewable({
-          message: `scro: denied ${module.intentSummary(intent)}: the vault page cannot show its approval (${problem})\nSend it as several smaller requests.`,
+          message: `scro: denied ${agentSummary(intent)}: the vault page cannot show its approval (${problem})\nSend it as several smaller requests.`,
         })
       }
       return yield* Effect.gen(function* () {
@@ -513,7 +515,7 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
     )
 
   const storedApprovalSummary = (record: Record, decision: Decision) =>
-    gate.storedApprovalReply?.summary(decision) ?? module.intentSummary(record.intent)
+    gate.storedApprovalReply?.summary(decision) ?? agentSummary(record.intent)
 
   /** What the agent reads when the person denied its request, why, and when it may ask again. */
   const deniedMessage = (record: Record, summary: string, now: number) => {
@@ -656,7 +658,7 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
       }
       const { record, created } = opened.success
       const link = approvalUrl(origin, record.id)
-      const summary = created ? module.intentSummary(record.intent) : storedApprovalSummary(record, decision)
+      const summary = created ? agentSummary(record.intent) : storedApprovalSummary(record, decision)
       if (created) yield* gate.opened(record)
 
       const after = yield* hold(record.id, signal)

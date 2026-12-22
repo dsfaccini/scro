@@ -7,7 +7,7 @@ import { type ApprovalPage, type ApprovalPick, pickOnce } from "../ui-flows/appr
 import { type DenyChoice, DenyConfirm, denyOnce } from "./ApprovalDecision"
 import { DecidedText } from "./DecidedLine"
 import { ApprovalDecided, ApprovalDeciding } from "./ApprovalView"
-import { GateApprovalDeciding } from "./GateApprovalView"
+import { GateApprovalDeciding, isWrittenSection } from "./GateApprovalView"
 import { StandingDenies } from "./StandingDenies"
 import { Banner, Button, ErrorBanner, Loading } from "./ui"
 
@@ -155,7 +155,7 @@ function Pending({
           section.title === "What the request carries" &&
           section.items.length > 0 &&
           section.items.every((item) => item.style === "agent")
-        return isPureAgentPayload
+        return isPureAgentPayload || isWrittenSection(section)
           ? section
           : {
               ...section,

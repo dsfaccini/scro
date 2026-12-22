@@ -45,6 +45,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/route"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
+	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
 // Path is the one route the fetch listener serves.
@@ -88,6 +89,17 @@ type Vault interface {
 // Audit appends audit records; *audit.Log implements it.
 type Audit interface {
 	Append(audit.Entry) error
+}
+
+// GoogleTokens gets Google access tokens; *proxy.Proxy implements it, so a
+// fetch and an agent's request share one token.
+type GoogleTokens interface {
+	// GoogleToken returns the access token for c, whose secret is secret,
+	// and the root's secret members for the scrub. The caller clears both. It
+	// returns proxy.ErrVaultLocked when the window closed.
+	GoogleToken(ctx context.Context, c store.Credential, secret []byte) ([]byte, [][]byte, error)
+	// ForgetGoogleToken drops a token Google refused.
+	ForgetGoogleToken(c store.Credential, token []byte)
 }
 
 // DialFunc dials "host:port" for an upstream connection.
@@ -139,6 +151,9 @@ type Config struct {
 	OnUpstream func(credentialID, stamp string, status int)
 	// DevicesSeam serves R21 /v1/devices/* and /v1/security-events seam routes.
 	DevicesSeam DevicesSeam
+	// GoogleTokens exchanges a Google root for a fetch of the gate
+	// googleworkspace; nil refuses every such fetch.
+	GoogleTokens GoogleTokens
 	// CanaryEvents serves GET /v1/canary-events with seam bearer auth.
 	CanaryEvents CanaryEvents
 	// AzureTokens gets the access token of a fetch of the gate azure; nil
@@ -474,8 +489,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The gate gcp makes no read-through fetch: its secret is a Google root,
-	// never a value to attach (docs/design/google-cloud.md §2).
-	if inj.Scheme == store.SchemeGoogleOAuth || inj.Scheme == store.SchemeMCPOAuth || inj.Scheme == store.SchemeAzureOAuth && h.cfg.AzureTokens == nil {
+	// never a value to attach (docs/design/google-cloud.md §2). A fetch of the
+	// gates googleworkspace and azure attaches the access token its root is
+	// exchanged for.
+	workspaceToken := inj.Scheme == store.SchemeGoogleOAuth && gateID == workspace.Gate && h.cfg.GoogleTokens != nil
+	azureToken := inj.Scheme == store.SchemeAzureOAuth && h.cfg.AzureTokens != nil
+	if inj.Scheme == store.SchemeGoogleOAuth && !workspaceToken || inj.Scheme == store.SchemeAzureOAuth && !azureToken || inj.Scheme == store.SchemeMCPOAuth {
 		h.failCode(w, l, http.StatusForbidden, "allowlist_refused", "an oauth credential takes no read-through fetch", "")
 		return
 	}
@@ -526,19 +545,28 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The stamp of the record just opened, not a fresh read of the store.
 	stamp := cred.Stamp()
 	attach, rootSecrets := secret, [][]byte(nil)
-	if inj.Scheme == store.SchemeAzureOAuth {
-		attach, rootSecrets, err = h.cfg.AzureTokens.AzureToken(r.Context(), cred, u.Host, secret)
+	if workspaceToken || azureToken {
+		status, msg := http.StatusBadGateway, "could not get an access token"
+		if workspaceToken {
+			status, msg = http.StatusServiceUnavailable, "credential unavailable"
+			attach, rootSecrets, err = h.cfg.GoogleTokens.GoogleToken(r.Context(), cred, secret)
+		} else {
+			attach, rootSecrets, err = h.cfg.AzureTokens.AzureToken(r.Context(), cred, u.Host, secret)
+		}
 		defer clear(attach)
 		if errors.Is(err, proxy.ErrVaultLocked) {
 			h.failCode(w, l, http.StatusServiceUnavailable, "vault_locked", "vault locked", "")
 			return
 		}
 		if err != nil {
-			h.fail(w, l, http.StatusBadGateway, "could not get an access token", err.Error())
+			h.fail(w, l, status, msg, err.Error())
 			return
 		}
 	}
 	resp, status, msg, detail := h.roundTrip(r.Context(), req, u, aws, inj, attach, rootSecrets)
+	if workspaceToken && resp.Status == http.StatusUnauthorized {
+		h.cfg.GoogleTokens.ForgetGoogleToken(cred, attach)
+	}
 	if status != 0 {
 		h.fail(w, l, status, msg, detail)
 		return
@@ -675,8 +703,14 @@ func checkPolicy(req request, u *url.URL, host string, cred store.Credential, ga
 	target := u.RequestURI()
 	queryHash := ""
 	gqlPath := graphQLPath(gateID)
-	switch req.method {
-	case http.MethodGet:
+	switch {
+	// The gate googleworkspace makes two lookups, one with a fixed query, so
+	// each is checked as a whole URL.
+	case gateID == workspace.Gate:
+		if len(req.body) > 0 || !workspace.Lookup(req.method, u) {
+			return "", http.StatusForbidden, "fetch_path_refused", "a fetch for the gate googleworkspace is the GET of one Drive file with supportsAllDrives=true or of one Calendar event"
+		}
+	case req.method == http.MethodGet:
 		if len(req.body) > 0 {
 			return "", http.StatusBadRequest, "", "a fetch GET carries no body"
 		}
@@ -703,7 +737,7 @@ func checkPolicy(req request, u *url.URL, host string, cred store.Credential, ga
 		if !allowlist.Match(allowlist.Request{Method: req.method, Host: host, Path: target}, fetchPaths, nil).Allowed {
 			return "", http.StatusForbidden, "fetch_path_refused", "path is not in the gate's fetch paths"
 		}
-	case http.MethodPost:
+	case req.method == http.MethodPost:
 		if gateID == route.Gate {
 			return "", http.StatusForbidden, "fetch_path_refused", "the generic gate makes GET lookups only"
 		}

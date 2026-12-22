@@ -25,8 +25,8 @@ it runs, copied off the machine, and used for any request the provider accepts.
   allowlist, and only while you have unlocked the vault with a passkey.
 - **The gate process** ([`gate/`](../../gate/)) runs the
   gates. A gate is what the proxy process asks before it attaches a credential
-  of one service. Eight service gates are built — GitHub (`github`), AWS
-  (`aws`), Google Cloud (`gcp`), Azure (`azure`), Cloudflare (`cloudflare`), Railway (`railway`),
+  of one service. Nine service gates are built — GitHub (`github`), AWS
+  (`aws`), Google Cloud (`gcp`), Google Workspace (`googleworkspace`), Azure (`azure`), Cloudflare (`cloudflare`), Railway (`railway`),
   Fly.io (`fly`) and Hetzner Cloud (`hetzner`) — plus the opt-in shared direct
   LLM gate (`llm`) for OpenAI, Anthropic, Gemini and OpenRouter credentials
   (ungated by default) and the generic gate (`route`) for presets with ask
@@ -267,7 +267,9 @@ Deeper: [`ARCHITECTURE.md`](ARCHITECTURE.md), "Request path" and "Refusals".
   to the vault page, where one tap replaces the secret while keeping the
   credential's id, rules, placeholder names, tokens and policies, so nothing
   changes on the machines. Run it where you watch the agents, never on a
-  machine where they run unwatched.
+  machine where they run unwatched. A `gcp` credential takes its new file with
+  `--stdin`, and a `google-workspace` one signs in to Google again with
+  `--client FILE`.
 - **An agent asks** with `scro key request <preset>` when it lacks a key; your
   phone gets a notice, and you answer from the computer with `scro key add`,
   by pasting the key on the phone, or with a stored key of the preset. For

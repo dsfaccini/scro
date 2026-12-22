@@ -1,0 +1,16 @@
+const names: ReadonlyMap<string, string> = new Map([
+  ["github", "GitHub"],
+  ["aws", "AWS"],
+  ["gcp", "Google Cloud"],
+  ["googleworkspace", "Google Workspace"],
+  ["azure", "Azure"],
+  ["cloudflare", "Cloudflare"],
+  ["railway", "Railway"],
+  ["fly", "Fly.io"],
+  ["hetzner", "Hetzner Cloud"],
+  ["llm", "Direct LLM"],
+  ["mcp", "MCP"],
+])
+
+/** A gate's name as the app shows it, and its id when the app knows no name for it. */
+export const gateName = (id: string): string => names.get(id) ?? id

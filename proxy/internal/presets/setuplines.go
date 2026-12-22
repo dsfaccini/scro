@@ -10,9 +10,9 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
 	"github.com/dsfaccini/scro/proxy/internal/fly"
-	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/store"
+	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
 // The setup lines (D161, D163): the lines an agent machine's env file holds
@@ -469,7 +469,7 @@ func NameHolder(tok store.Token, creds []store.Credential, name string, of store
 // request's placeholder picks the credential before the gate is asked (C348,
 // C331, docs/design/railway.md §7.1, docs/design/fly.md §5.1).
 func GatePicks(a, b store.Credential) bool {
-	return a.Gate != "" && a.Gate == b.Gate && a.Gate != cloudflare.Gate && a.Gate != gcp.Gate && a.Gate != azure.Gate && a.Gate != railway.Gate && a.Gate != fly.Gate
+	return a.Gate != "" && a.Gate == b.Gate && a.Gate != cloudflare.Gate && !workspace.SealsRoot(a.Gate) && a.Gate != azure.Gate && a.Gate != railway.Gate && a.Gate != fly.Gate
 }
 
 // ForRegions is p as a credential offer with regions fills it: a preset with

@@ -265,7 +265,7 @@ writeFileSync(
 	fullPath,
 	buildBundle(
 		llmsFullExclude,
-		`This is the full developer documentation for scro (excluding the planned GitHub Actions setup, planned design specs, the changelog at ${site}${markdownRoute('reference/changelog')} and the standalone glossary at ${site}${markdownRoute('reference/glossary')}).`,
+		`This is the full developer documentation for scro (excluding the guide for Google Workspace, the planned GitHub Actions setup, planned design specs, the changelog at ${site}${markdownRoute('reference/changelog')} and the standalone glossary at ${site}${markdownRoute('reference/glossary')}).`,
 		false,
 	),
 );

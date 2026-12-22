@@ -35,6 +35,7 @@ import { awsPolicyRules, type AwsRule, secretSuffixWarning } from "@scro/core/aw
 import { cloudflarePolicyRules, type CloudflareRule } from "@scro/core/cloudflare"
 import { azurePolicyRules, type AzureRule } from "@scro/core/azure"
 import { gcpPolicyRules, type GcpRule } from "@scro/core/gcp"
+import { workspacePolicyRules, type WorkspaceRule } from "@scro/core/googleworkspace"
 import { flyPolicyRules, type FlyRule } from "@scro/core/fly"
 import { railwayPolicyRules, type RailwayRule } from "@scro/core/railway"
 import { Result } from "effect"
@@ -345,6 +346,9 @@ export const azureRuleLoopholes = (rule: AzureRule): ReadonlyArray<ActionLoophol
 
 /** A Railway rule's loophole warnings: an `allow`'s, per action. */
 export const railwayRuleLoopholes = (rule: RailwayRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(railwayPolicyRules, rule)
+
+/** A Google Workspace rule's loophole warnings: an `allow`'s, per action. */
+export const workspaceRuleLoopholes = (rule: WorkspaceRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(workspacePolicyRules, rule)
 
 /** The loophole warning a grant of a GitHub `action` needs, if any. */
 export const actionLoophole = (action: ActionName): ReadonlyArray<ActionLoophole> => actionLoopholeWith(githubPolicyRules, action)

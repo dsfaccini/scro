@@ -80,6 +80,8 @@ export const policyInForceOf = <P extends Schema.Top>(policy: P) =>
     signedByName: Schema.NullOr(Schema.String),
     /** A gate passkey signed the version in force before phase 4: the person re-signs it once on the vault page. */
     needsResign: Schema.Boolean,
+    /** Values the page may suggest for this gate's policy, on a gate that has some. */
+    suggestions: Schema.optionalKey(Schema.Array(Schema.String)),
   })
 
 export const PolicyInForce = policyInForceOf(Policy)

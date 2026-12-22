@@ -31,7 +31,7 @@ export const approvalUrl = (origin: string, id: string) => `${origin}/approvals/
 type GateApproval<T extends GateTypes> = ApprovalRecordOf<T["intent"], T["grantScope"]>
 
 const messageFor = <T extends GateTypes>(gate: ServedGate<T, GateServices>, record: GateApproval<T>, url: string, now: number): string => {
-  const summary = gate.module.intentSummary(record.intent)
+  const summary = (gate.module.agentSummary ?? gate.module.intentSummary)(record.intent)
   const { state } = record
   const said = record.denyReason === null ? "" : ` ${personSaid(record.denyReason)}.`
   switch (state._tag) {
@@ -105,7 +105,7 @@ export const agentApprovalView = <T extends GateTypes>(
     id: record.id,
     gate: gate.module.id,
     status,
-    summary: gate.module.intentSummary(record.intent),
+    summary: (gate.module.agentSummary ?? gate.module.intentSummary)(record.intent),
     actions: agentActions(record.intent),
     createdAt: state.createdAt,
     deadline: approvalDeadline(state) ?? null,

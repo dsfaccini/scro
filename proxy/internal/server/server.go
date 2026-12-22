@@ -486,6 +486,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		Dial:          o.Dial,
 		OnUpstream:    px.RecordUpstream,
 		DevicesSeam:   adminHandler,
+		GoogleTokens:  px,
 		CanaryEvents:  fetchCanaryEvents,
 		AzureTokens:   px,
 	})

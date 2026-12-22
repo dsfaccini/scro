@@ -81,6 +81,15 @@ Content-Type: application/json
   `route` (`docs/design/credential-prompts.md` §6),
   holding the matched rule formatted as `METHODS HOST/path`. It is not part of
   `request_hash`.
+- `google_account` is optional: present on every call of the gate
+  `googleworkspace`, the email address of the account the credential signed
+  in as, from its record (`google_grant`, `proxy/docs/formats.md`). It is not
+  part of `request_hash`.
+- `mail` is optional: the mail preview, present on every call of the gate
+  `googleworkspace` whose request carries a message. `body_b64` is then `""`
+  and `body_truncated` `true`, while `body_sha256` still covers the exact
+  upstream bytes. It is not part of `request_hash`. "Mail preview" below gives
+  its shape.
 - `instance_id` is optional: present when the proxy process verified an
   immutable instance identity under `agent_id` (`fleet_id`), either
   `jwt:<trust_id>:<key>` from a `jwt_trust` exchange (`docs/design/jwt-trust.md`
@@ -106,7 +115,11 @@ Content-Type: application/json
   `x-goog-request-params`, `x-goog-user-project`,
   `x-upload-content-length` and `x-upload-content-type`
   (`proxy/internal/gcp` `DeclaredNames`); its `signing` is `null`, and it
-  classifies by host and path. The gate `azure` declares `commandname`,
+  classifies by host and path. The gate `googleworkspace` declares
+  `x-goog-request-params`, `x-goog-user-project`, `x-upload-content-length`
+  and `x-upload-content-type` (`proxy/internal/workspace` `DeclaredNames`,
+  `proxy/docs/testdata/googleworkspace_headers.json`); its `signing` is
+  `null`. The gate `azure` declares `commandname`,
   `parametersetname` and `x-ms-client-request-id` (`proxy/internal/azure`
   `DeclaredNames`), which `az` sends; the last differs on every request, so
   the gate leaves the three out of what identifies a retry. Its `signing` is
@@ -277,7 +290,7 @@ Response, `200 OK` always, at most 1 MiB:
   for a call it cannot decode. A `HEAD` deny is sent without its body. The
   vectors are `proxy/docs/testdata/aws_denies.json`, which the AWS gate's
   `answers.ts` vectors must match.
-- A deny for a call of the gate `gcp` is never status 200. Its `status` is
+- A deny for a call of the gate `gcp` or `googleworkspace` is never status 200. Its `status` is
   400 to 499 but not 429, which Google's clients retry; its `content_type`
   is `application/json`; its `body`, at most 64 KiB of valid UTF-8, is
   Google's error object and nothing else:
@@ -287,7 +300,9 @@ Response, `200 OK` always, at most 1 MiB:
   An ask refusal, and only one, adds `"metadata":{"approval":"apr_…"}` to the
   detail. The message follows the AWS rules above and starts `scro: `. Any
   other deny for such a call fails closed with 503
-  (`proxy/internal/gate/gcpdeny.go`, `docs/design/google-cloud.md` §3).
+  (`proxy/internal/gate/gcpdeny.go`, `docs/design/google-cloud.md` §3). The
+  vectors are `proxy/docs/testdata/gcp_denies.json` and
+  `googleworkspace_denies.json`.
 - A deny for a call of the gate `azure` has the `status` 403, which the Azure
   SDKs never retry; its `content_type` is `application/json`; its `body`, at
   most 64 KiB of valid UTF-8 with no key twice, is Azure's error object and
@@ -396,6 +411,88 @@ Response, `200 OK` always, at most 1 MiB:
   credential with a gate is still stored, and each request that would use it
   gets `503` without a call (proxy D113).
 
+### Mail preview
+
+The gate `googleworkspace` and the person read a message from the `mail`
+member, which the proxy process parses from the request's body
+(`proxy/internal/workspace` `ParseMail`). The agent's exact bytes go upstream.
+
+```
+{
+  "draft_id": "r-1",                // absent when the request names none
+  "thread_id": "…",                 // absent when the request names none
+  "label_ids": [],
+  "message": {                      // null when drafts.send names a draft and no content
+    "from": [{ "name": "Ana", "address": "ana@example.com" }],   // name absent when empty
+    "to": [], "cc": [], "bcc": [], "reply_to": [],
+    "subject": "…",
+    "text": "…", "text_truncated": false,       // the inline text/plain parts
+    "html_text": "…", "html_truncated": false,  // the visible text of the inline text/html parts; html_text absent with none
+    "link_hosts": ["example.com"],              // hosts the HTML parts link to or load from, sorted, unique
+    "attachments": [{ "name": "r.pdf", "type": "application/pdf", "bytes": 4821, "sha256": "…" }]
+  },
+  "fingerprint": "…"                // lowercase hex SHA-256; "" when message is null
+}
+```
+
+- The requests are `POST` `/gmail/v1/users/{userId}/` + `messages`,
+  `messages/send`, `messages/import`, `drafts` and `drafts/send`, and `PUT`
+  `drafts/{id}`; each as JSON with the message base64url-encoded in `raw`, or
+  under `/upload` with `uploadType=media` or `uploadType=multipart`.
+- The whole `mail` member is at most 64 KiB of JSON. Only the two texts are
+  ever cut. A message whose addresses, subject, link hosts and attachments do
+  not fit is refused.
+- An attachment is every part that is not inline `text/plain` or `text/html`,
+  a calendar invitation in a `multipart/mixed` among them; `bytes` and
+  `sha256` are of its decoded content and `name` may be `""`. An inline text
+  part with a name is in both the text and the attachments, as mail clients
+  show it.
+- `link_hosts` holds the host of every address the HTML parts open or load:
+  links, forms, `<base href>`, a `Content-Base` or `Content-Location` header,
+  images and other remote resources, a meta refresh and style sheets.
+  `html_text` holds the content of `textarea`, `title`, `xmp` and `plaintext`
+  as text, tags included.
+- `fingerprint` covers what a recipient gets: every header but `Date`,
+  `Message-ID`, `MIME-Version`, the transfer encoding and the MIME boundary,
+  and each part's type,
+  name, disposition and decoded content. Two builds of one message share it.
+  It leaves out the draft, thread and label ids.
+- The proxy process refuses, before the call and with the next step, a message
+  two readers could read two ways: a repeated address, subject or MIME
+  header, a CR alone anywhere or an LF alone among CRLF headers (lines that all
+  end in LF pass), a header line that is not UTF-8 or holds a control
+  character, an address that does not parse or is not ASCII, a name that reads
+  as a list of addresses, a transfer encoding it does not read, MIME that
+  does not parse, a charset other than UTF-8, US-ASCII, ISO-8859-1 or
+  windows-1252, a JSON member or query parameter it does not know, and `raw`
+  beside an upload. It also refuses a resumable Gmail upload, whose message
+  would arrive after the decision, and:
+  - a `boundary` or `charset` in RFC 2231 form (`boundary*`, `boundary*0`), a
+    parameter given twice or both plain and in that form, one that does not
+    decode, and a backslash before anything but `"` or `\`;
+  - text before the first or after the last MIME boundary, except the note
+    "This is a multi-part message in MIME format." or "This is a multipart
+    message in MIME format." before the first;
+  - a `multipart/alternative` version whose body is not `text/plain` or
+    `text/html`, such as XHTML, AMP or a calendar;
+  - an attachment whose `filename` and `name` differ, or whose name is empty,
+    does not decode or holds a bidirectional override; a disposition other
+    than `attachment` and `inline`; and `message/external-body` and
+    `message/partial`, whose content is not in the message;
+  - in HTML, a link whose host scro cannot read, a `srcdoc` attribute, and a tag or comment that starts inside a
+    conditional comment, a `noscript`, or a raw text element of a part with
+    `svg` or `math`, and ends after it;
+  - a header that changes who gets the message, an answer, a bounce or a
+    receipt, or that offers a link: `Sender`, `Return-Path`, `Errors-To`,
+    `Resent-*`, `Disposition-Notification-*`, `Return-Receipt-To`,
+    `Mail-Followup-To`, `List-*`, `Archived-At` and their kin (`notShown` in
+    `proxy/internal/workspace/message.go`).
+- Any other header passes, and neither the gate nor the person sees it:
+  `In-Reply-To`, `References`, `Importance`, `X-Mailer`, `Thread-Topic`, an
+  `X-*` header scro does not know. All of them count in `fingerprint`.
+- The vectors, requests with their preview or refusal, are
+  `proxy/docs/testdata/googleworkspace_mail.json`.
+
 ## 2. Read-through fetch
 
 The gate reads GitHub with the vaulted token through the proxy process: what a GraphQL
@@ -464,10 +561,21 @@ Authorization: Bearer {seam secret}
   (segment globs). An empty list refuses every `GET`. The globs match the path alone,
   so a `GET` URL carries no query string, not even a bare `?`: the proxy
   process answers `403` "a fetch GET URL carries no query string" (proxy
-  D116), but for the S3 shape below and the gate `azure`, whose `GET` carries
+  D116), but for the S3 shape and the gate `googleworkspace`'s lookups below,
+  and the gate `azure`, whose `GET` carries
   exactly one `api-version` to `management.azure.com` and reads only the
   paths `azure.FetchAllowed` names. The gate builds each `GET` path from
   names it checked, and `brokerRest` refuses to send one with `?` or `#`.
+- For the gate `googleworkspace` a fetch is one of two `GET`s, each checked as
+  a whole URL and then against the credential's allow and deny rules; the
+  gate has no fetch paths or queries to set:
+  `https://www.googleapis.com/drive/v3/files/{fileId}?supportsAllDrives=true`
+  and
+  `https://www.googleapis.com/calendar/v3/calendars/{calendarId}/events/{eventId}`.
+  The proxy process attaches the access token it exchanges the credential's
+  Google root for, the same one an agent's request gets, never the root, and
+  answers `503` when Google gives none. Each fetch spends the budget and
+  leaves a `fetch.get` audit record. The gate `gcp` makes no fetch.
 - For the AWS gate the fetch signs with the credential's `sigv4`
   injection, and each shape names its service model
   (`proxy/docs/design/aws-proxy.md` §9). A host of the sigv4 host table takes

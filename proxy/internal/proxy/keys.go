@@ -22,6 +22,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
+	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
 // Keys serves the agent host's key routes (docs/design/key-onboarding.md §4):
@@ -128,7 +129,8 @@ type offerBody struct {
 	Allow    []allowlist.Rule `json:"allow"`
 	DropDeny []allowlist.Rule `json:"drop_deny"`
 	customFields
-	// GoogleRoot is what an offer of the preset gcp names of its Google
+	// GoogleRoot is what an offer of a preset that seals a Google root (gcp,
+	// google-workspace) names of its Google
 	// root, which the vault page shows and credential.add checks the key
 	// against; absent from any other offer.
 	GoogleRoot *keybox.GoogleRoot `json:"google_root,omitempty"`
@@ -143,8 +145,8 @@ type offerBody struct {
 
 // replaceOfferBody is POST /v1/credential-offers for an in-place rotation
 // (scro key replace): takes only the credential id
-// it replaces, its preset, its google_root (for gcp) or azure_root (for azure)
-// and the sealed key.
+// it replaces, its preset, its google_root (for gcp and google-workspace) or
+// azure_root (for azure) and the sealed key.
 type replaceOfferBody struct {
 	OfferID    webauthn.Base64URL `json:"offer_id"`
 	Preset     string             `json:"preset"`
@@ -190,6 +192,9 @@ func secretKindOf(c store.Credential, preset string) string {
 		if in.Scheme == "sigv4" {
 			return "aws"
 		}
+	}
+	if c.Gate == workspace.Gate {
+		return "google-workspace"
 	}
 	if c.Gate == gcp.Gate || preset == "gcp" {
 		return "gcp"
