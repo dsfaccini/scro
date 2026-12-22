@@ -74,7 +74,8 @@ export function Nav() {
 export function Menu() {
   const [open, setOpen] = useState(false)
   const navigated = useRef(false)
-  const vaultLink = httpVaultUrl(useQuery(reads.session).data?.vaultUrl ?? null)?.href ?? null
+  const rawVaultUrl = useQuery(reads.session).data?.vaultUrl ?? null
+  const vaultLink = httpVaultUrl(rawVaultUrl) === null ? null : rawVaultUrl
   const pick = () => {
     navigated.current = true
     setOpen(false)

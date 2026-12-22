@@ -113,7 +113,7 @@ function Index() {
   }
 
   if (status.setupRequired) {
-    const setupHref = httpVaultUrl(status.vaultUrl)?.href ?? null
+    const setupHref = httpVaultUrl(status.vaultUrl) === null ? null : status.vaultUrl
     return (
       <Page
         nav={false}
