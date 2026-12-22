@@ -96,11 +96,12 @@ scro covers today:
   decides each JSON-RPC request by its action, such as calling a tool, reading
   a resource or fetching a prompt.
 - **API-key presets** for model providers and other services, such as
-  OpenAI, Anthropic and Tailscale. They take no gate of their own: each
-  preset's allow, ask and deny rules are the control. An ask rule, such as
-  Tailscale's device delete, sends a matching request to the generic gate
-  (`route`), which asks you about that one request. A key for any other API is a
-  custom credential.
+  OpenAI, Anthropic and Tailscale. Direct LLM presets stay ungated by default;
+  OpenAI, Anthropic, Gemini and OpenRouter credentials can opt into the shared
+  `llm` gate (`docs/design/llm-gate.md`). Otherwise each preset's allow, ask and
+  deny rules are the control. An ask rule, such as Tailscale's device delete,
+  sends a matching request to the generic gate (`route`), which asks you about
+  that one request. A key for any other API is a custom credential.
 
 [How scro works](proxy/docs/how-it-works.md) follows one request end to end.
 
