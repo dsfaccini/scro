@@ -1327,5 +1327,164 @@
         "values": {}
       }
     ]
+  },
+  "azure": {
+    "preset": {
+      "name": "azure",
+      "allow": [
+        {
+          "host": "management.azure.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/**"
+        },
+        {
+          "host": "{v}.vault.azure.net",
+          "methods": [
+            "*"
+          ],
+          "path": "/**"
+        },
+        {
+          "host": "login.microsoftonline.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/*/oauth2/v2.0/token"
+        }
+      ],
+      "deny": [],
+      "inject": [
+        {
+          "host": "management.azure.com",
+          "scheme": "azure_oauth"
+        },
+        {
+          "host": "{v}.vault.azure.net",
+          "scheme": "azure_oauth"
+        },
+        {
+          "host": "login.microsoftonline.com",
+          "scheme": "azure_oauth"
+        }
+      ],
+      "setup": [
+        "export AZURE_TENANT_ID={tenant}",
+        "export AZURE_CLIENT_ID={client}",
+        "export AZURE_STORAGE_AUTH_MODE=login"
+      ],
+      "host_params": {
+        "v": "^[a-z][a-z0-9-]{1,22}[a-z0-9]$"
+      }
+    },
+    "fills": [
+      {
+        "values": {
+          "v": [
+            "my-vault",
+            "team-kv1"
+          ]
+        },
+        "services": null,
+        "allow": [
+          {
+            "host": "management.azure.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "my-vault.vault.azure.net",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "team-kv1.vault.azure.net",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "login.microsoftonline.com",
+            "methods": [
+              "POST"
+            ],
+            "path": "/*/oauth2/v2.0/token"
+          }
+        ],
+        "deny": [],
+        "inject": [
+          {
+            "host": "management.azure.com",
+            "scheme": "azure_oauth"
+          },
+          {
+            "host": "my-vault.vault.azure.net",
+            "scheme": "azure_oauth"
+          },
+          {
+            "host": "team-kv1.vault.azure.net",
+            "scheme": "azure_oauth"
+          },
+          {
+            "host": "login.microsoftonline.com",
+            "scheme": "azure_oauth"
+          }
+        ]
+      },
+      {
+        "values": {},
+        "services": null,
+        "allow": [
+          {
+            "host": "management.azure.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "login.microsoftonline.com",
+            "methods": [
+              "POST"
+            ],
+            "path": "/*/oauth2/v2.0/token"
+          }
+        ],
+        "deny": [],
+        "inject": [
+          {
+            "host": "management.azure.com",
+            "scheme": "azure_oauth"
+          },
+          {
+            "host": "login.microsoftonline.com",
+            "scheme": "azure_oauth"
+          }
+        ]
+      }
+    ],
+    "param_values": [
+      {
+        "hosts": [
+          "my-vault.vault.azure.net",
+          "management.azure.com",
+          "ab.vault.azure.net",
+          "team-kv1.vault.azure.net:443",
+          "my-vault.vault.azure.cn"
+        ],
+        "values": {
+          "v": [
+            "my-vault",
+            "team-kv1"
+          ]
+        }
+      }
+    ]
   }
 }

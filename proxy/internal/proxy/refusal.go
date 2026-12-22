@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/bodyfield"
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
 	"github.com/dsfaccini/scro/proxy/internal/e2b"
@@ -94,6 +95,19 @@ const (
 	refNotGoogleCredential
 	refGoogleRealRefresh
 	refGoogleQuery
+	refAzureBearer
+	refAzureQueryAuth
+	refAzureAuxiliary
+	refAzureContentEncoding
+	refAzureQuery
+	refAzureToken
+	refAzureScope
+	refAzureRealSecret
+	refAzureRootRefused
+	refAzureExchange
+	refNotAzureCredential
+	refAzureUnnamedVault
+	refAzureMintGuard
 	refCloudflareHeader
 	refCloudflareR2Key
 	refCloudflareContentEncoding
@@ -194,6 +208,19 @@ var refusals = map[refusal]refusalSpec{
 	refNotGoogleCredential:       {http.StatusForbidden, "the matching credential does not fit this host: a host of the Google host table takes only a credential with the gate gcp and google_oauth injections; ask the person to store the credential again", "deny"},
 	refGoogleRealRefresh:         {http.StatusBadRequest, "the token request refreshes a Google credential that is not a scro placeholder, so a real Google credential is on this machine; tell the person where it is, never its value, and run scro setup gcloud", "deny"},
 	refGoogleQuery:               {http.StatusBadRequest, "Google API hosts take through the proxy process no system parameter but $alt, alt at most once, and no ';' in the query; send the plain parameter instead", "deny"},
+	refAzureBearer:               {http.StatusForbidden, "this Azure host takes only a scro placeholder as the bearer token; run scro setup azure, which logs az in with the placeholder, and do not run az login yourself", "deny"},
+	refAzureQueryAuth:            {http.StatusForbidden, "the URL carries a credential in its query (an access_token or a shared access signature); send the request without it, and the proxy process attaches the credential", "deny"},
+	refAzureAuxiliary:            {http.StatusBadRequest, "the request carries bearer tokens for other tenants (x-ms-authorization-auxiliary), which the proxy process never forwards; send it without that header and work in one tenant at a time", "deny"},
+	refAzureContentEncoding:      {http.StatusBadRequest, "Azure hosts take no request Content-Encoding through the proxy process; send the body unencoded", "deny"},
+	refAzureQuery:                {http.StatusBadRequest, "Azure hosts take through the proxy process api-version at most once and no ';' in the query; send the request in that form", "deny"},
+	refAzureToken:                {http.StatusForbidden, "the proxy process answers at login.microsoftonline.com only a service principal login (grant_type client_credentials) whose client secret is this machine's scro placeholder; run scro setup azure, and do not run az login yourself", "deny"},
+	refAzureScope:                {http.StatusBadRequest, "scro gives an Azure token only for Resource Manager and Key Vault; do not run az login, which cannot add another scope. Microsoft Graph commands such as az ad do not work through scro: name a principal by its object id, as in az role assignment create --assignee-object-id ID --assignee-principal-type ServicePrincipal", "deny"},
+	refAzureRealSecret:           {http.StatusBadRequest, "the token request carries an Azure client secret that is not a scro placeholder, so a real client secret is on this machine; tell the person where it is, never its value, and run scro setup azure", "deny"},
+	refAzureRootRefused:          {http.StatusForbidden, "Entra refused the stored client secret or certificate of {credential}: it may be expired or removed; ask the person to make a new one and run scro key replace {credential}", "deny"},
+	refAzureExchange:             {http.StatusBadGateway, "the proxy process could not get an Azure access token; try again in a minute", "error"},
+	refNotAzureCredential:        {http.StatusForbidden, "the matching credential does not fit this host: a host of the Azure host table takes only a credential with the gate azure and azure_oauth injections; ask the person to store the credential again", "deny"},
+	refAzureUnnamedVault:         {http.StatusForbidden, "the credential {credential} does not name the Key Vault {vault}; ask the person to add it on the vault page, under Credentials, {credential}, Edit rules: the allow rule * {vault}.vault.azure.net/** and, under How the secret is sent, {vault}.vault.azure.net azure_oauth", "deny"},
+	refAzureMintGuard:            {http.StatusForbidden, "the response held a credential in its member {member}, so the proxy process withheld it; read only the fields you need with az graph query, and to get a key call the resource's own list keys operation, which asks the person", "deny"},
 	refCloudflareHeader:          {http.StatusBadRequest, "the request carries a cf-*, tus-* or upload-* header the proxy process does not forward to Cloudflare; send the request without it", "deny"},
 	refCloudflareR2Key:           {http.StatusBadRequest, "the request carries an R2 access key header (r2-access-key-id or r2-secret-access-key), a secret the proxy process never forwards; this route is not available through the proxy process", "deny"},
 	refCloudflareContentEncoding: {http.StatusBadRequest, "api.cloudflare.com takes a request Content-Encoding through the proxy process only on an R2 object upload; send the body unencoded", "deny"},
@@ -377,6 +404,21 @@ var googleRefusal = map[gcp.Refusal]refusal{
 	gcp.RefQuery:           refGoogleQuery,
 }
 
+// azureRefusal is the refusal for an azure.Check result.
+var azureRefusal = map[azure.Refusal]refusal{
+	azure.RefAuxiliary:       refAzureAuxiliary,
+	azure.RefQueryAuth:       refAzureQueryAuth,
+	azure.RefContentEncoding: refAzureContentEncoding,
+	azure.RefQuery:           refAzureQuery,
+}
+
+// azureOAuthCode is the OAuth error code of a refusal on Entra's token host,
+// for those that have one of their own.
+var azureOAuthCode = map[refusal]string{
+	refAzureScope:      azure.OAuthInvalidScope,
+	refAzureRealSecret: azure.OAuthInvalidClient,
+}
+
 // awsRefusal is the refusal for a sigv4.Check result.
 var awsRefusal = map[sigv4.Refusal]refusal{
 	sigv4.RefuseQueryAuth:          refQueryAuth,
@@ -448,6 +490,8 @@ func fillTime(reason string, at time.Time) string {
 // of the Google host table it takes Google's error shape with the reason
 // SCRO_DENIED, and on Google's token host OAuth's error shape, which
 // google-auth reads (docs/design/google-cloud.md §2.3, §3).
+// On a host of the Azure host table it takes Azure's error shape with the code
+// azure.CodeDenied, and on Entra's token host OAuth's error shape.
 // On api.cloudflare.com it takes Cloudflare's v4 error envelope with the
 // code cloudflare.CodeDenied, which Wrangler and cf print
 // (docs/design/cloudflare.md §7.4). On backboard.railway.com it takes, on
@@ -491,6 +535,12 @@ func writeRefusal(bw *bufio.Writer, req *http.Request, kind refusal, msg string,
 	}
 	if s.gcp != nil {
 		return writeSimple(bw, req, status, "application/json", gcp.ErrorBody(status, gcp.StatusName(status), "SCRO_DENIED", msg, nil), true)
+	}
+	if s.azureToken {
+		return writeSimple(bw, req, status, "application/json", azure.OAuthError(status, azureOAuthCode[kind], msg), true)
+	}
+	if s.azure != nil {
+		return writeSimple(bw, req, status, "application/json", azure.ErrorBody(azure.CodeDenied, msg), true)
 	}
 	if s.aws != nil {
 		contentType, body := awsErrorBody(*s.aws, status, msg)

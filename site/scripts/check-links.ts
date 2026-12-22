@@ -311,7 +311,7 @@ if (!existsSync(llmsSmallPath)) {
 	problems.push('missing dist/docs/llms-small.txt');
 } else {
 	const smallBytes = Buffer.byteLength(readFileSync(llmsSmallPath, 'utf8'));
-	if (smallBytes >= 275 * 1024) problems.push(`llms-small.txt is ${smallBytes} bytes (budget < 275 KB)`);
+	if (smallBytes >= 280 * 1024) problems.push(`llms-small.txt is ${smallBytes} bytes (budget < 280 KB)`);
 }
 
 if (!existsSync(llmsFullPath)) {

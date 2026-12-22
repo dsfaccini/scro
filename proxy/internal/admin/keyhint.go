@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -36,7 +37,7 @@ var (
 )
 
 // localHint is the part of the key hint the secret itself holds: an AWS
-// access key id, a Google service account's email, or else the last 4
+// access key id, a Google service account's email, an Azure client id, or else the last 4
 // characters of a secret of at least hintMinSecret printable ASCII
 // characters without a space.
 func localHint(inject []store.Injection, secret []byte) store.KeyHint {
@@ -52,6 +53,11 @@ func localHint(inject []store.Injection, secret []byte) store.KeyHint {
 	case has(store.SchemeGoogleOAuth):
 		if root, err := gcp.ParseRoot(secret); err == nil && root.Kind == gcp.KindServiceAccount {
 			return store.KeyHint{ProviderID: root.ClientEmail}
+		}
+		return store.KeyHint{}
+	case has(store.SchemeAzureOAuth):
+		if root, err := azure.ParseRoot(secret); err == nil {
+			return store.KeyHint{ProviderID: root.ClientID}
 		}
 		return store.KeyHint{}
 	case has(store.SchemeMCPOAuth):

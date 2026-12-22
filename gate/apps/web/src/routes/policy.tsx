@@ -15,6 +15,7 @@ import { FlyPolicyPanel } from "../components/FlyPolicyPanel"
 import { HetznerPolicyPanel } from "../components/HetznerPolicyPanel"
 import { LlmPolicyPanel } from "../components/LlmPolicyPanel"
 import { McpPolicyPanel } from "../components/McpPolicyPanel"
+import { AzurePolicyPanel } from "../components/AzurePolicyPanel"
 import { RailwayPolicyPanel } from "../components/RailwayPolicyPanel"
 import { GcpPolicyPanel } from "../components/GcpPolicyPanel"
 import type { CheckState } from "../components/Onboarding"
@@ -55,7 +56,9 @@ const gateName = (id: string): string =>
                   ? "Direct LLM"
                   : id === "mcp"
                     ? "MCP"
-                    : id
+                    : id === "azure"
+                      ? "Azure"
+                      : id
 
 const policySection = sectionSearch(policyTabs.map((t) => t.id))
 
@@ -241,6 +244,8 @@ function PolicyPage() {
             <AwsPolicyPanel gatePick={gatePick} vaultUrl={vaultUrl} />
           ) : gate === "gcp" && inForce.gates.includes("gcp") ? (
             <GcpPolicyPanel gatePick={gatePick} />
+          ) : gate === "azure" && inForce.gates.includes("azure") ? (
+            <AzurePolicyPanel gatePick={gatePick} />
           ) : gate === "cloudflare" && inForce.gates.includes("cloudflare") ? (
             <CloudflarePolicyPanel gatePick={gatePick} />
           ) : gate === "railway" && inForce.gates.includes("railway") ? (

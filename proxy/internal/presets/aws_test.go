@@ -222,6 +222,8 @@ type hostTemplateFile struct {
 	Setup                  []setupCase      `json:"setup"`
 	// GCP is the preset gcp, whose {l} starts a label before "-aiplatform".
 	GCP gcpTemplates `json:"gcp"`
+	// Azure is the preset azure, whose {v} is a whole label.
+	Azure gcpTemplates `json:"azure"`
 }
 
 type gcpTemplates struct {
@@ -319,6 +321,18 @@ func buildHostTemplates() hostTemplateFile {
 		}
 		f.GCP.ParamValues = append(f.GCP.ParamValues, paramCase{hosts, g.ParamValues(allow)})
 	}
+	a := Azure()
+	f.Azure.Preset = hostTemplateView{a.Name, a.Allow, a.Deny, a.Inject, a.Setup, a.HostParams}
+	for _, values := range []map[string][]string{{VaultParam: {"my-vault", "team-kv1"}}, {}} {
+		filled := a.Fill(values, nil)
+		f.Azure.Fills = append(f.Azure.Fills, fillCase{values, nil, filled.Allow, filled.Deny, filled.Inject})
+	}
+	hosts := []string{"my-vault.vault.azure.net", "management.azure.com", "ab.vault.azure.net", "team-kv1.vault.azure.net:443", "my-vault.vault.azure.cn"}
+	var allow []allowlist.Rule
+	for _, h := range hosts {
+		allow = append(allow, rule(h, anyMethod, "/**"))
+	}
+	f.Azure.ParamValues = []paramCase{{hosts, a.ParamValues(allow)}}
 	return f
 }
 
@@ -348,6 +362,11 @@ func TestHostTemplateVectors(t *testing.T) {
 	for name, pattern := range GCP().HostParams {
 		if !regexp.MustCompile(`^\^[a-z0-9()|\[\]{},+-]+\$$`).MatchString(pattern) {
 			t.Errorf("gcp host param %s pattern %q uses syntax outside the shared subset", name, pattern)
+		}
+	}
+	for name, pattern := range Azure().HostParams {
+		if !regexp.MustCompile(`^\^[a-z0-9()|\[\]{},+-]+\$$`).MatchString(pattern) {
+			t.Errorf("azure host param %s pattern %q uses syntax outside the shared subset", name, pattern)
 		}
 	}
 	for name, pattern := range AWS().HostParams {

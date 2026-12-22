@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/claim"
 	"github.com/dsfaccini/scro/proxy/internal/hetzner"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
@@ -890,6 +891,8 @@ func parseGates(env map[string]string) (map[string]Gate, error) {
 				switch id {
 				case route.Gate:
 					g.FetchPaths = slices.Clone(route.DefaultFetchPaths)
+				case azure.Gate:
+					g.FetchPaths = slices.Clone(azure.DefaultFetchPaths)
 				case hetzner.Gate:
 					g.FetchPaths = slices.Clone(hetzner.DefaultFetchPaths)
 				}

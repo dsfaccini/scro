@@ -1,0 +1,193 @@
+/**
+ * The Azure gate's stores and page hooks (C74): what its
+ * `ServedGate` carries besides the module, so the queue, the approval page,
+ * the vault page, the policy page, the proposals pages and the agent API
+ * serve its records beside GitHub's and AWS's.
+ */
+import { approvalSchemas, entityChipsFromAxes, type GrantError, revealInvisible } from "@scro/core"
+import {
+  azureActions,
+  applyAzureEdits,
+  checkedAzureGrant,
+  azureAgentProposalIssue,
+  azureApprovalContext,
+  azureAskedAction,
+  azureChangeLines,
+  azureDefaultPolicy,
+  azureDiffLoosens,
+  azureEditGuide,
+  azureEditsWithoutEffect,
+  azureEditText,
+  type AzureGateTypes,
+  azureGrantContains,
+  azureGrantOffer,
+  AzureGrantScope,
+  azureGrantScopeOf,
+  AzureGrantWidth,
+  azureHighImpactActions,
+  type AzureIntent,
+  azureIntentSummary,
+  azureLetsThrough,
+  azureNoGrantReason,
+  AzurePolicy,
+  azurePolicyDiff,
+  azurePolicyEnds,
+  AzureProposalChange,
+  azureResourceText,
+  azureRuleChip,
+  azureRuleReach,
+  azureScopeAxesFor,
+  azureStopAskingDrafts,
+  parseAzureIntent,
+} from "@scro/core/azure"
+import { Effect, Result, Schema } from "effect"
+import { gateApprovalOptions } from "../approvals/gate-options"
+import { makeGrantStore } from "../approvals/grant-store"
+import { makeApprovalStore } from "../approvals/store"
+import { azureRuleLoopholes } from "../../lib/policy-view"
+import type { ApprovalPages, PolicyPages } from "../authorize/served-gate"
+import type { GateServices } from "../gate-registry"
+import { makeProposalStore } from "../policy/proposal-store"
+import { makePolicyStore } from "../policy/store"
+import { checkedGrantWith } from "../vault/grant-offer"
+
+/** The Azure gate's id (C4), as presets name it. */
+export const azureGateId = "azure"
+
+const stateJson = Schema.fromJsonString(approvalSchemas(AzureGrantScope).ApprovalState)
+const policyJson = Schema.fromJsonString(AzurePolicy)
+const editsJson = Schema.fromJsonString(AzureProposalChange)
+
+/** The Azure gate's records, each store keyed by the gate. */
+export const azureStores = {
+  approvals: makeApprovalStore(azureGateId, { intent: parseAzureIntent, state: stateJson }),
+  grants: makeGrantStore(azureGateId, Schema.fromJsonString(AzureGrantScope)),
+  policies: makePolicyStore(azureGateId, policyJson, azureDefaultPolicy),
+  proposals: makeProposalStore(azureGateId, { policy: policyJson, edits: editsJson }),
+}
+
+/** What an Azure grant covers in one line. */
+export const azureGrantText = (scope: AzureGrantScope): string => {
+  const { subscription, resourceGroup, vault } = scope.place
+  const place =
+    vault !== undefined
+      ? ` in vault ${vault}`
+      : `${resourceGroup === undefined ? "" : ` in resource group ${resourceGroup}`}${subscription === undefined ? "" : ` of subscription ${subscription}`}`
+  const operation = scope.rbacOperation === undefined ? "any operation" : scope.rbacOperation
+  const resource = scope.width === "anyInGroup" ? "anything" : scope.resource === undefined ? "any resource of its type" : azureResourceText(scope.resource, false)
+  return revealInvisible(`${scope.action} (${operation}) on ${resource}${place}`)
+}
+
+const isAzureWidth = Schema.is(AzureGrantWidth)
+
+const azureWidthChip = (width: AzureGrantWidth): string => {
+  switch (width) {
+    case "exact":
+      return "This resource"
+    case "anyOfType":
+      return "Any of its type"
+    case "anyInGroup":
+      return "Any of this action"
+  }
+}
+
+/** The operation's last words, without its namespace: `storageAccounts/listKeys`. */
+const shortOperation = (rbacOperation: string): string => rbacOperation.replace(/\/action$/, "").split("/").slice(-2).join("/")
+
+/** Scro-verified target chips for Azure approvals (D29). */
+export const azureTargetChips = (intent: AzureIntent) => {
+  const action = azureAskedAction(intent)
+  if (action === undefined) return []
+  const { subscription, resourceGroup, vault } = action.targets
+  return entityChipsFromAxes(azureScopeAxesFor(action.targets), { subscription, resourceGroup, vault, operation: shortOperation(action.rbacOperation) })
+}
+
+/** The approval page's options: this request, until a time on the vault page's offer, or from now on (`gate-parity.md` G1, G2). */
+const azureOptions = (policy: AzurePolicy, intent: AzureIntent) => {
+  const action = azureAskedAction(intent)
+  if (action === undefined) return null
+  return gateApprovalOptions({
+    agentId: intent.agentId,
+    offer: azureGrantOffer(policy, intent),
+    capReason: azureActions[action.action].capReason,
+    width: (width) => {
+      if (!isAzureWidth(width)) return undefined
+      const scope = azureGrantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 }, width })
+      if (scope === undefined) return undefined
+      return { chip: azureWidthChip(width), reach: `do ${azureGrantText(scope)}`, ...(width === "exact" ? {} : { tone: "warning" as const }) }
+    },
+    preselected: undefined,
+    scopeAxes: azureScopeAxesFor(action.targets),
+    drafts: azureStopAskingDrafts(policy, intent).map((draft) => ({
+      reach: draft.reach,
+      chip: draft.reach === "resource" ? azureRuleChip(draft.rule) : `whole ${azureRuleChip(draft.rule)}`,
+      may: azureRuleReach(draft.rule),
+      anyOf: draft.anyOf,
+      highImpact: azureAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
+    })),
+  })
+}
+
+export const azureApprovalPages: ApprovalPages<AzureGateTypes, GateServices> = {
+  targetChips: azureTargetChips,
+  parseIntent: parseAzureIntent,
+  stateJson,
+  grantScopeJson: Schema.fromJsonString(AzureGrantScope),
+  intentTitle: () => null,
+  // No line of an Azure intent is compared with the last approval's yet; the vault page shows the whole intent.
+  intentChanges: () => [],
+  grantOffer: azureGrantOffer,
+  checkedGrant: (policy, intent, text) => {
+    const action = azureAskedAction(intent)
+    if (action === undefined) return Result.fail("This approval cannot create a grant.")
+    return checkedGrantWith({
+      text,
+      scope: AzureGrantScope,
+      widthsOf: (scope) => [scope],
+      expected: (scope) =>
+        Result.mapError(
+          checkedAzureGrant(policy, { agentId: intent.agentId, instanceId: intent.instanceId, action }, scope, text),
+          (error: GrantError) => error.message,
+        ),
+    })
+  },
+  approvalContext: azureApprovalContext,
+  noGrantReason: (policy, intent) => azureNoGrantReason(policy, intent) ?? null,
+  // The proxy process chooses the credential by its placeholder, and the intent records no account: it cannot move.
+  credentialMoved: () => Effect.succeed(false),
+  // The "First time" lines name GitHub repos; Azure targets get none yet.
+  firstTargets: () => Effect.succeed([]),
+  grantText: azureGrantText,
+  grantContains: azureGrantContains,
+  grantReach: (scope) => `do ${azureGrantText(scope)}`,
+  requestReach: (intent) => `do ${azureIntentSummary(intent)}`,
+  letsThrough: azureLetsThrough,
+  policyEnds: azurePolicyEnds,
+  // An Azure grant keeps nothing out but what its width leaves: no exclusion names why it does not cover.
+  notCoveredBy: () => null,
+  options: azureOptions,
+  stopAsking: (policy, intent, reach, machine) => azureStopAskingDrafts(policy, intent, machine).find((d) => d.reach === reach)?.policy,
+}
+
+export const azurePolicyPages: PolicyPages<AzureGateTypes> = {
+  policySchema: AzurePolicy,
+  agentGuide: { highImpact: (action) => azureHighImpactActions.includes(action), edits: azureEditGuide },
+  policyJson,
+  editsSchema: AzureProposalChange,
+  editsJson,
+  applyEdits: applyAzureEdits,
+  editText: azureEditText,
+  ruleLoopholes: azureRuleLoopholes,
+  changeNamesGate: true,
+  // An Azure policy names no owners whose defaults a first version adopts: it is reviewed against the defaults.
+  firstBaseline: () => azureDefaultPolicy,
+  comparer: () => ({
+    review: (baseline, next) => {
+      const diff = azurePolicyDiff(baseline, next)
+      const loosens = azureDiffLoosens(diff)
+      return { loosens, json: { loosens, tooLarge: diff.tooLargeToCompare, lines: azureChangeLines(diff), ruleWarnings: [] } }
+    },
+    agentIssue: (inForce, next) => azureAgentProposalIssue(inForce, next),
+    noEffect: (inForce, next, edits) => azureEditsWithoutEffect(inForce, next, edits),
+  }),
+}

@@ -31,6 +31,8 @@ on:
       - proxy/docs/testdata/aws_headers.json
       - proxy/docs/testdata/aws_floor.json
       - proxy/docs/testdata/aws_denies.json
+      - proxy/docs/testdata/azure_denies.json
+      - proxy/docs/testdata/azure_read_posts.json
       - proxy/docs/testdata/gcp_denies.json
       - proxy/docs/testdata/cloudflare_headers.json
       - proxy/docs/testdata/cloudflare_denies.json

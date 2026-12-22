@@ -38,6 +38,7 @@ import (
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/audit"
+	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/config"
 	"github.com/dsfaccini/scro/proxy/internal/proxy"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
@@ -140,6 +141,17 @@ type Config struct {
 	DevicesSeam DevicesSeam
 	// CanaryEvents serves GET /v1/canary-events with seam bearer auth.
 	CanaryEvents CanaryEvents
+	// AzureTokens gets the access token of a fetch of the gate azure; nil
+	// refuses each one.
+	AzureTokens AzureTokens
+}
+
+// AzureTokens exchanges an Azure root for an access token.
+type AzureTokens interface {
+	// AzureToken returns the access token for host of cred, whose opened
+	// secret is an Azure root, and the root's members to scrub. The caller
+	// clears both. It returns proxy.ErrVaultLocked when the window closed.
+	AzureToken(ctx context.Context, cred store.Credential, host string, secret []byte) ([]byte, [][]byte, error)
 }
 
 // Handler serves POST /v1/fetch, GET /v1/passkeys, GET /v1/vault-state,
@@ -463,7 +475,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The gate gcp makes no read-through fetch: its secret is a Google root,
 	// never a value to attach (docs/design/google-cloud.md §2).
-	if inj.Scheme == store.SchemeGoogleOAuth || inj.Scheme == store.SchemeMCPOAuth {
+	if inj.Scheme == store.SchemeGoogleOAuth || inj.Scheme == store.SchemeMCPOAuth || inj.Scheme == store.SchemeAzureOAuth && h.cfg.AzureTokens == nil {
 		h.failCode(w, l, http.StatusForbidden, "allowlist_refused", "an oauth credential takes no read-through fetch", "")
 		return
 	}
@@ -513,7 +525,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The stamp of the record just opened, not a fresh read of the store.
 	stamp := cred.Stamp()
-	resp, status, msg, detail := h.roundTrip(r.Context(), req, u, aws, inj, secret)
+	attach, rootSecrets := secret, [][]byte(nil)
+	if inj.Scheme == store.SchemeAzureOAuth {
+		attach, rootSecrets, err = h.cfg.AzureTokens.AzureToken(r.Context(), cred, u.Host, secret)
+		defer clear(attach)
+		if errors.Is(err, proxy.ErrVaultLocked) {
+			h.failCode(w, l, http.StatusServiceUnavailable, "vault_locked", "vault locked", "")
+			return
+		}
+		if err != nil {
+			h.fail(w, l, http.StatusBadGateway, "could not get an access token", err.Error())
+			return
+		}
+	}
+	resp, status, msg, detail := h.roundTrip(r.Context(), req, u, aws, inj, attach, rootSecrets)
 	if status != 0 {
 		h.fail(w, l, status, msg, detail)
 		return
@@ -656,7 +681,13 @@ func checkPolicy(req request, u *url.URL, host string, cred store.Credential, ga
 			return "", http.StatusBadRequest, "", "a fetch GET carries no body"
 		}
 		// D116: the globs match the path alone, so a query would pass unchecked.
-		if u.RawQuery != "" || u.ForceQuery {
+		// Azure's API needs api-version, so the gate azure's lookups are checked
+		// whole, query included.
+		if gateID == azure.Gate {
+			if u.Host != azure.ARMHost || !azure.FetchAllowed(u.EscapedPath(), u.RawQuery) {
+				return "", http.StatusForbidden, "fetch_path_refused", "the gate azure reads a subscription, a role definition or a resource group's resources, with one api-version"
+			}
+		} else if u.RawQuery != "" || u.ForceQuery {
 			return "", http.StatusForbidden, "fetch_path_refused", "a fetch GET URL carries no query string"
 		}
 		// Deny-rule matching also catches /graphql.json and other suffixes (D31).
@@ -917,13 +948,14 @@ func graphQLQuery(body []byte) (string, error) {
 	return string(q), nil
 }
 
-// roundTrip sends one upstream request with the secret attached and returns
+// roundTrip sends one upstream request with secret attached and returns
 // the scrubbed result, or a non-zero status and a message on failure. aws is
 // the row of the sigv4 host table for the URL's host, nil off the table: it
 // sets the content type and X-Amz-Target, and on the rows the mint guard
 // checks, an answer that is partial or carries a new credential is withheld
-// (docs/design/aws-proxy.md §8).
-func (h *Handler) roundTrip(ctx context.Context, req request, u *url.URL, aws *sigv4.Row, inj store.Injection, secret []byte) (response, int, string, string) {
+// (docs/design/aws-proxy.md §8). rootSecrets, the members of the root an
+// access token was exchanged from, are scrubbed too.
+func (h *Handler) roundTrip(ctx context.Context, req request, u *url.URL, aws *sigv4.Row, inj store.Injection, secret []byte, rootSecrets [][]byte) (response, int, string, string) {
 	ctx, cancel := context.WithTimeout(ctx, h.cfg.Timeout)
 	defer cancel()
 	var body io.Reader
@@ -952,7 +984,7 @@ func (h *Handler) roundTrip(ctx context.Context, req request, u *url.URL, aws *s
 	if err != nil {
 		return response{}, http.StatusServiceUnavailable, "injection failed", ""
 	}
-	forms := proxy.WireForms(inj, secret, signature)
+	forms := append(proxy.WireForms(inj, secret, signature), rootSecrets...)
 	defer func() {
 		for _, f := range forms {
 			clear(f)
@@ -984,6 +1016,12 @@ func (h *Handler) roundTrip(ctx context.Context, req request, u *url.URL, aws *s
 		if m := sigv4.MintMarker(data); m != "" {
 			clear(data)
 			return response{}, http.StatusBadGateway, "upstream answer withheld", "mint guard: marker " + m
+		}
+	}
+	if inj.Scheme == store.SchemeAzureOAuth {
+		if m := azure.MintMember(data); m != "" {
+			clear(data)
+			return response{}, http.StatusBadGateway, "upstream answer withheld", "mint guard: member " + m
 		}
 	}
 	return response{

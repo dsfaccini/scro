@@ -19,11 +19,13 @@ import (
 // and the pattern each value matches.
 
 // The host params of the preset aws, a region and a bucket name, and of the
-// preset gcp, a Google Cloud location.
+// preset gcp, a Google Cloud location; and of the preset azure, a Key Vault's
+// name.
 const (
 	RegionParam   = "r"
 	BucketParam   = "b"
 	LocationParam = "l"
+	VaultParam    = "v"
 )
 
 // paramOf returns the host param a template label names and the literal
@@ -226,6 +228,13 @@ func (p Preset) Fill(values map[string][]string, services []string) Preset {
 	p.Inject = inject
 	return p
 }
+
+// The params of the preset azure's setup lines, which its credentials' own
+// members fill: the service principal's tenant id and client id.
+const (
+	tenantParam = "tenant"
+	clientParam = "client"
+)
 
 // SetupFor returns p's setup lines for credentials whose host params take
 // values: a line that holds a host param, such as AWS_REGION={r}, is filled

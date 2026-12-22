@@ -8,6 +8,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { awsActions, awsActionNames } from "@scro/core/aws"
 import { cloudflareActions, cloudflareActionNames } from "@scro/core/cloudflare"
 import { flyActions, flyActionNames } from "@scro/core/fly"
+import { azureActionNames, azureActions } from "@scro/core/azure"
 import { gcpActions, gcpActionNames } from "@scro/core/gcp"
 import {
   actionNames as githubActionNames,
@@ -126,6 +127,7 @@ describe("capReason completeness across all 8 gates", () => {
       ["cloudflare", cloudflareActionNames.map((n) => [n, cloudflareActions[n]])],
       ["fly", flyActionNames.map((n) => [n, flyActions[n]])],
       ["gcp", gcpActionNames.map((n) => [n, gcpActions[n]])],
+      ["azure", azureActionNames.map((n) => [n, azureActions[n]])],
       ["hetzner", hetznerActionNames.map((n) => [n, hetznerActions[n]])],
       ["mcp", mcpActionNames.map((n) => [n, mcpActions[n]])],
       ["railway", railwayActionNames.map((n) => [n, railwayActions[n]])],

@@ -108,6 +108,7 @@ export {
   allowRequestHash,
   authorizeRequestBody,
   authorizeResponseLimit,
+  azureBodyPreviewLimit,
   bodyHmac,
   bodyPreviewLimit,
   bodyPreviewLimitOf,
