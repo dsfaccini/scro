@@ -232,3 +232,133 @@ func TestSetRulesGate(t *testing.T) {
 		t.Fatalf("%s after set_rules: gate %q, group %q", custom, c.Gate, c.Group)
 	}
 }
+
+// TestSetRulesLlmGate (C366, C-llm-gate): an ungated Tier-1 credential
+// (openai, anthropic, gemini, openrouter) may opt in to gate "llm" via one
+// credential.set_rules call while keeping its sealed secret, id, placeholder,
+// and tokens intact. Non-Tier-1 hosts, mixed providers, and non-:443 ports are
+// rejected. Once gated "llm", passing any non-empty gate (including "llm") is
+// rejected, and omitting gate keeps "llm".
+func TestSetRulesLlmGate(t *testing.T) {
+	e := newEnv(t)
+	first, vaultKey := e.setUp()
+	e.unlock(first, 3600)
+
+	tier1 := []struct {
+		id     string
+		preset presets.Preset
+		secret string
+	}{
+		{"openai-t1", presets.OpenAI(), "sk-openai"},
+		{"anthropic-t1", presets.Anthropic(), "sk-anthropic"},
+		{"gemini-t1", presets.Gemini(), "AIza-gemini"},
+		{"openrouter-t1", presets.OpenRouter(), "sk-or-openrouter"},
+	}
+
+	mint := tokenMint()
+	mint["credentials"], mint["agent_id"] = []string{}, "laptop"
+	tokID := e.mustAct(mint, first.cred, nil, nil)["id"].(string)
+
+	for _, tc := range tier1 {
+		ct, _ := vault.SealCredential(vaultKey, tc.id, []byte(tc.secret))
+		put := presetPut(tc.id, tc.preset, ct, tc.preset.Env)
+		put["placeholder"] = "scro-" + tc.id
+		put["gate"], put["group"] = "", ""
+		e.mustAct(put, first.cred, nil, map[string]any{"ciphertext": webauthn.Base64URL(ct)})
+
+		setTok := map[string]any{"kind": admin.KindTokenSetCredentials, "id": tokID, "credentials": append(func() []string {
+			tok, _ := e.store.Token(tokID)
+			return slices.Clone(tok.Credentials)
+		}(), tc.id)}
+		e.mustAct(setTok, first.cred, nil, nil)
+
+		before, _ := e.store.Credential(tc.id)
+		records := countAudit(t, e)
+		e.clock.Advance(time.Minute)
+
+		upgrade := setRules(tc.id, tc.preset.Allow, tc.preset.Deny, tc.preset.Inject)
+		upgrade["gate"], upgrade["group"] = "llm", "llm"
+		e.mustAct(upgrade, first.cred, nil, nil)
+
+		after, _ := e.store.Credential(tc.id)
+		if after.Gate != "llm" || after.Group != "llm" {
+			t.Fatalf("%s after upgrade: gate=%q group=%q, want llm/llm", tc.id, after.Gate, after.Group)
+		}
+		if after.ID != before.ID || after.Stamp() != before.Stamp() || after.Placeholder != before.Placeholder || !slices.Equal(after.Env, before.Env) {
+			t.Fatalf("%s after upgrade lost metadata or sealed secret:\n%+v\n%+v", tc.id, after, before)
+		}
+		if tok, _ := e.store.Token(tokID); !slices.Contains(tok.Credentials, tc.id) {
+			t.Fatalf("%s detached from token %s after upgrade", tc.id, tokID)
+		}
+		if secret, err := store.OpenCredential(e.vault, after); err != nil || string(secret) != tc.secret {
+			t.Fatalf("%s open after upgrade: %q, %v", tc.id, secret, err)
+		}
+		if got := countAudit(t, e); got != records+1 {
+			t.Fatalf("%s audit records %d, want %d", tc.id, got, records+1)
+		}
+
+		// Already-gated "llm" + non-empty gate (including "llm" again) rejects.
+		for _, g := range []string{"llm", "github", "cloudflare"} {
+			again := setRules(tc.id, tc.preset.Allow, tc.preset.Deny, tc.preset.Inject)
+			again["gate"] = g
+			status, resp := e.do("POST", "/v1/challenges", map[string]any{"action": again})
+			wantError(t, tc.id+" re-gate "+g, status, resp, 400, "bad_request")
+		}
+		// Already-gated "llm" + absent gate keeps "llm".
+		e.mustAct(setRules(tc.id, tc.preset.Allow, tc.preset.Deny, tc.preset.Inject), first.cred, nil, nil)
+		if kept, _ := e.store.Credential(tc.id); kept.Gate != "llm" {
+			t.Fatalf("%s gate after omitted set_rules = %q, want llm", tc.id, kept.Gate)
+		}
+	}
+
+	// Reject non-Tier-1 (Groq), mixed-provider, non-:443, and bad ask host.
+	groq := presets.Groq()
+	groqCT, _ := vault.SealCredential(vaultKey, "groq-u1", []byte("gsk_x"))
+	groqPut := presetPut("groq-u1", groq, groqCT, groq.Env)
+	groqPut["gate"], groqPut["group"] = "", ""
+	e.mustAct(groqPut, first.cred, nil, map[string]any{"ciphertext": webauthn.Base64URL(groqCT)})
+
+	groqOptIn := setRules("groq-u1", groq.Allow, groq.Deny, groq.Inject)
+	groqOptIn["gate"] = "llm"
+	status, resp := e.do("POST", "/v1/challenges", map[string]any{"action": groqOptIn})
+	wantError(t, "groq gate llm", status, resp, 400, "bad_request")
+
+	oa := presets.OpenAI()
+	mixedAllow := []allowlist.Rule{
+		{Host: "api.openai.com", Methods: []string{"POST"}, Path: "/v1/chat/completions"},
+		{Host: "api.anthropic.com", Methods: []string{"POST"}, Path: "/v1/messages"},
+	}
+	mixedInject := []store.Injection{
+		{Host: "api.openai.com", Scheme: store.SchemeBearer},
+		{Host: "api.anthropic.com", Scheme: store.SchemeHeader, Name: "x-api-key"},
+	}
+	badPortAllow := []allowlist.Rule{{Host: "api.openai.com:8443", Methods: []string{"POST"}, Path: "/v1/chat/completions"}}
+	badPortInject := []store.Injection{{Host: "api.openai.com:8443", Scheme: store.SchemeBearer}}
+	mixedAsk := setRules("groq-u1", []allowlist.Rule{{Host: "api.openai.com", Methods: []string{"POST"}, Path: "/v1/chat/completions"}}, []allowlist.Rule{}, oa.Inject)
+	mixedAsk["ask"] = []allowlist.Rule{{Host: "api.anthropic.com", Methods: []string{"POST"}, Path: "/v1/messages"}}
+	mixedAsk["gate"] = "llm"
+
+	for name, a := range map[string]map[string]any{
+		"mixed provider allow": func() map[string]any {
+			m := setRules("groq-u1", mixedAllow, []allowlist.Rule{}, mixedInject)
+			m["gate"] = "llm"
+			return m
+		}(),
+		"non-443 port": func() map[string]any {
+			m := setRules("groq-u1", badPortAllow, []allowlist.Rule{}, badPortInject)
+			m["gate"] = "llm"
+			return m
+		}(),
+		"mixed provider ask": mixedAsk,
+	} {
+		status, resp = e.do("POST", "/v1/challenges", map[string]any{"action": a})
+		wantError(t, name, status, resp, 400, "bad_request")
+	}
+
+	if err := e.store.Snapshot().CheckRecords(e.vault); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.VerifyAudit(e.dir); err != nil {
+		t.Fatal(err)
+	}
+}

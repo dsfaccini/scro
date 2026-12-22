@@ -1126,6 +1126,58 @@ export function presetSocketUpdate(presets, c) {
 // store-time policy choice beside the default ask mode (C365).
 export const STORE_CHOICE_GATES = new Set(["cloudflare", "mcp"]);
 
+export const LLM_GATE = "llm";
+
+export const LLM_TIER1_PRESETS = new Set(["openai", "anthropic", "gemini", "openrouter"]);
+
+export const LLM_TIER1_HOSTS = Object.freeze({
+  "api.openai.com": { provider: "openai", wsWarning: "OpenAI Realtime and Responses WebSockets" },
+  "api.anthropic.com": { provider: "anthropic", wsWarning: null },
+  "generativelanguage.googleapis.com": { provider: "gemini", wsWarning: "Gemini Live API WebSockets" },
+  "openrouter.ai": { provider: "openrouter", wsWarning: null },
+});
+
+function llmCanonicalHost(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return "";
+  return s.endsWith(":443") ? s.slice(0, -4) : s;
+}
+
+// llmProviderOfAllow returns the single Tier-1 provider when every rule in
+// allow/ask targets one pinned Tier-1 host on port 443, else null.
+export function llmProviderOfAllow(allow, ask = []) {
+  const rules = [...(allow || []), ...(ask || [])];
+  if (!rules.length) return null;
+  let provider = null;
+  for (const r of rules) {
+    if (!r || !r.host) return null;
+    const host = llmCanonicalHost(r.host);
+    const info = Object.hasOwn(LLM_TIER1_HOSTS, host) ? LLM_TIER1_HOSTS[host] : null;
+    if (!info) return null;
+    if (provider === null) provider = info.provider;
+    else if (provider !== info.provider) return null;
+  }
+  return provider;
+}
+
+// llmWsWarning returns the WebSocket warning copy for Tier-1 providers with
+// WebSocket APIs (openai, gemini), or null for anthropic/openrouter.
+export function llmWsWarning(provider) {
+  for (const info of Object.values(LLM_TIER1_HOSTS)) {
+    if (info.provider === provider) return info.wsWarning;
+  }
+  return null;
+}
+
+// canToggleLlmGate reports whether the Vault credential form shows the opt-in
+// llm gate checkbox for this add choice or replacement credential.
+export function canToggleLlmGate({ choice, replacing }) {
+  if (replacing) {
+    return replacing.gate === LLM_GATE || llmProviderOfAllow(replacing.allow, replacing.ask || []) !== null;
+  }
+  return LLM_TIER1_PRESETS.has(choice);
+}
+
 // storeChoicePath is the gate app's page where the person signs "Let agents do
 // what this token allows" for the credential id just stored with gate, as a
 // return path for returnHref; null for a gate that offers no such choice.

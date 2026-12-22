@@ -363,6 +363,9 @@ func (h *Handler) checkAdd(st store.State, a *credentialAddAction) (keybox.Offer
 			return keybox.Offer{}, badRequest("mcp_oauth binding must match the credential offer")
 		}
 	}
+	if o.Gate != "" && a.Gate != o.Gate {
+		return keybox.Offer{}, badRequest(fmt.Sprintf("the action gate %q does not match the offer's gate %q", a.Gate, o.Gate))
+	}
 	return o, nil
 }
 
@@ -666,6 +669,7 @@ type credentialOfferView struct {
 	Inject       []store.Injection     `json:"inject"`
 	Env          []string              `json:"env"`
 	GoogleRoot   *keybox.GoogleRoot    `json:"google_root"`
+	Gate         string                `json:"gate,omitempty"`
 	MCPOAuth     *keybox.MCPOAuthOffer `json:"mcp_oauth,omitempty"`
 	Replaces     string                `json:"replaces,omitempty"`
 	AgentID      string                `json:"agent_id"`
@@ -696,7 +700,7 @@ func viewCredentialOffer(o keybox.Offer) credentialOfferView {
 	v := credentialOfferView{
 		OfferID: o.ID, State: o.State.String(), Preset: o.Preset, Title: title, Label: o.Label, Folder: o.Folder,
 		For: nonNilStrings(o.For), Regions: nonNilStrings(o.Regions), Allow: nonNilRules(o.Allow), DropDeny: nonNilRules(o.DropDeny),
-		Hosts: nonNilStrings(o.Hosts), Deny: nonNilRules(o.Deny), Inject: nonNilInjections(o.Inject), Env: nonNilStrings(o.Env), GoogleRoot: o.GoogleRoot, MCPOAuth: o.MCPOAuth, Replaces: o.Replaces,
+		Hosts: nonNilStrings(o.Hosts), Deny: nonNilRules(o.Deny), Inject: nonNilInjections(o.Inject), Env: nonNilStrings(o.Env), GoogleRoot: o.GoogleRoot, Gate: o.Gate, MCPOAuth: o.MCPOAuth, Replaces: o.Replaces,
 		AgentID: o.Sender.AgentID, TokenID: o.Sender.TokenID, TokenLabel: o.Sender.TokenLabel, AgentAddr: o.Sender.AgentAddr,
 		SentAt: o.SentAt, ExpiresAt: o.ExpiresAt, SealedSHA256: hex.EncodeToString(o.SealedSHA256[:]),
 		Length: max(len(o.Ciphertext)-16, 0),
