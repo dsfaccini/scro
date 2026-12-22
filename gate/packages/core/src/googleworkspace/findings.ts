@@ -1,0 +1,53 @@
+import { quoteSuppliedText } from "../intent-schema"
+import type { WorkspaceFinding } from "./classify"
+
+const guestEmails = (mode: string): string => {
+  switch (mode) {
+    case "all":
+      return "Google emails every guest"
+    case "none":
+      return "Google is told to email no guest, though some emails can still go out"
+    case "externalOnly":
+      return "Google emails the guests who do not use Google Calendar"
+    default:
+      return `sendUpdates is ${quoteSuppliedText(mode)}, which scro does not know`
+  }
+}
+
+/** A finding as the approval shows it. */
+export const workspaceFindingText = (finding: WorkspaceFinding): { readonly label: string; readonly text: string } => {
+  switch (finding.kind) {
+    case "from-other":
+      return { label: "Sent from another address", text: `the message names the sender ${quoteSuppliedText(finding.from)}, not the account's address` }
+    case "reply-elsewhere":
+      return { label: "Replies go elsewhere", text: `a reply goes to ${quoteSuppliedText(finding.replyTo)}, not to the sender` }
+    case "html-differs":
+      return { label: "Two different texts", text: "the HTML part and the plain-text part say different things, and most recipients see the HTML part" }
+    case "message-cut":
+      return { label: "Message cut", text: "the message is longer than scro shows, so its end is unseen" }
+    case "invisible-text":
+      return { label: "Invisible characters", text: `the message holds ${finding.count} invisible characters, which the text shown leaves out` }
+    case "crowd":
+      return { label: "Many recipients", text: `the request reaches ${finding.count} people, so it always needs its own approval` }
+    case "hides-mail":
+      return { label: "Hides future mail", text: "matching mail skips the inbox or goes to the trash or spam, so you may not see it" }
+    case "forwards":
+      return { label: "Forwards mail", text: `Google forwards every matching message to ${quoteSuppliedText(finding.to)}` }
+    case "alias-reply-to":
+      return { label: "Replies go elsewhere", text: `replies to mail from this address go to ${quoteSuppliedText(finding.to)}` }
+    case "public":
+      return { label: "Public", text: `gives access to ${quoteSuppliedText(finding.audience)}` }
+    case "grantee-unknown":
+      return { label: "Grantee not named", text: "the request does not say who gets the access, and scro cannot read it" }
+    case "sharing-setting":
+      return { label: "Sharing settings", text: `changes who can share, copy or open the file: ${finding.names.join(", ")}` }
+    case "joins-folder":
+      return { label: "Folder access", text: "everyone who can open the folder can open the file" }
+    case "guest-emails":
+      return { label: "Guest emails", text: guestEmails(finding.mode) }
+    case "guests-told":
+      return { label: "Guests", text: finding.count === 1 ? "the event has 1 guest" : `the event has ${finding.count} guests` }
+    case "notifies":
+      return { label: "Notifies an outside address", text: `Google sends a notice of each change to ${quoteSuppliedText(finding.address)}` }
+  }
+}

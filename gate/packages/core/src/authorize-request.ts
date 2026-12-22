@@ -80,6 +80,57 @@ export const McpTrimmedFields = Schema.Array(McpTrimmedField).check(
 )
 export type McpTrimmedFields = typeof McpTrimmedFields.Type
 
+/** One address of a mail preview; `name` is the display name, which the sender chooses. */
+export const MailAddress = Schema.Struct({
+  name: Schema.optionalKey(Schema.String),
+  address: Schema.String.check(Schema.isPattern(/^[\x21-\x7e]+@[\x21-\x7e]+$/, { message: "expected an ASCII address" })),
+})
+export type MailAddress = typeof MailAddress.Type
+
+export const MailAttachment = Schema.Struct({
+  /** The file name the part gives; `""` when it gives none. */
+  name: Schema.String,
+  type: Schema.String,
+  bytes: Schema.Int.check(Schema.makeFilter((value: number) => (value >= 0 ? undefined : "expected a non-negative integer byte count"))),
+  sha256: Sha256Hex,
+})
+export type MailAttachment = typeof MailAttachment.Type
+
+/** The message a Gmail request carries, as the proxy process parsed it. */
+export const MailMessage = Schema.Struct({
+  from: Schema.Array(MailAddress),
+  to: Schema.Array(MailAddress),
+  cc: Schema.Array(MailAddress),
+  bcc: Schema.Array(MailAddress),
+  reply_to: Schema.Array(MailAddress),
+  subject: Schema.String,
+  /** The `text/plain` part. */
+  text: Schema.String,
+  text_truncated: Schema.Boolean,
+  /** What a reader sees of the `text/html` part; absent without one. */
+  html_text: Schema.optionalKey(Schema.String),
+  html_truncated: Schema.Boolean,
+  /** The hosts the HTML part links to, sorted and distinct. */
+  link_hosts: Schema.Array(Schema.String),
+  attachments: Schema.Array(MailAttachment),
+})
+export type MailMessage = typeof MailMessage.Type
+
+/** The mail preview (`proxy/docs/seam.md` §1): the message a Gmail request carries, in place of its body. */
+export const MailPreview = Schema.Struct({
+  /** The draft `drafts.update` or `drafts.send` names. */
+  draft_id: Schema.optionalKey(Schema.String),
+  thread_id: Schema.optionalKey(Schema.String),
+  label_ids: Schema.Array(Schema.String),
+  /** `null` when `drafts.send` names a draft and not its content. */
+  message: Schema.NullOr(MailMessage),
+  /** SHA-256 over what a recipient sees of the message, without its MIME boundary, `Date` and `Message-ID`; `""` without a message. */
+  fingerprint: Schema.Union([Sha256Hex, Schema.Literal("")]),
+}).check(
+  Schema.makeFilter((mail) => ((mail.message === null) === (mail.fingerprint === "") ? undefined : "expected a fingerprint exactly when the preview holds a message")),
+)
+export type MailPreview = typeof MailPreview.Type
+
 /**
  * The candidate credentials: at least one, sorted and distinct. Credential
  * ids are ASCII, so UTF-16 order is the proxy process's byte order.
@@ -168,7 +219,14 @@ export const AuthorizeRequest = Schema.Struct({
   mcp_schema_sha256: Schema.optionalKey(Sha256Hex),
   /** Structurally trimmed string leaves omitted from `body_b64` on `gate: "mcp"`. Not covered by `request_hash`. */
   mcp_trimmed_fields: Schema.optionalKey(McpTrimmedFields),
+  /** The account of the credential, an email address, on `gate: "googleworkspace"`. Not covered by `request_hash`. */
+  google_account: Schema.optionalKey(Schema.NonEmptyString),
+  /** The message a Gmail request carries, on `gate: "googleworkspace"`. Not covered by `request_hash`. */
+  mail: Schema.optionalKey(MailPreview),
 }).check(
+  Schema.makeFilter((call) =>
+    call.mail === undefined || (call.body_b64 === "" && call.body_truncated) ? undefined : "expected a call with a mail preview to carry no body and body_truncated",
+  ),
   Schema.makeFilter((call) => {
     const stamped = Object.keys(call.credential_stamps).sort()
     return stamped.length === call.credential_ids.length && stamped.every((id, i) => id === call.credential_ids[i])
