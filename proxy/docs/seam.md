@@ -1171,6 +1171,8 @@ report `ok`, `r21_device_auth_v1`, `boot_id`, `vault_id`, `mode`,
 (seam bearer auth) returns redacted coalesced outbox events (`event_seq`,
 `event_id`, `incident_id`, `window_seq`, `kind`, `surface`, `agent_id`,
 optional `token_id` (`omitempty`), `first_occurred_at`, `last_occurred_at`, `hit_count`,
-`disposition`, `occurred_at`). Proxy pokes
+`disposition`, `occurred_at`). When `SCRO_PROXY_BREACH_CANARIES=off` (default),
+it returns `200 {"events":[]}` so the gate poller stays idle with zero errors.
+When `on`, the proxy pokes
 `POST {SCRO_PROXY_GATE_URL}/v1/internal/canary-events/wake` with `{}` at most
 once per second. Shared vectors live in `proxy/docs/testdata/canary_events.json`.

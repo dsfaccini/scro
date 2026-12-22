@@ -67,7 +67,8 @@ These are the product. A change that weakens one is a bug, whatever else it fixe
   `AES-256-GCM(HKDF-SHA256(vault_key, "scro/v1/mcp-oauth-session"), aad = cred.ID ‖ 0x00 ‖ cred.Stamp())`
   for an existing passkey-signed `mcp_oauth` credential; it never modifies
   `state.json`, never widens rules, and is strictly unreadable while locked.
-  `security-incidents.json` and `canaries.json` (`internal/canaries/`) store
+  `security-incidents.json` and `canaries.json` (`internal/canaries/`,
+  enabled only with `SCRO_PROXY_BREACH_CANARIES=on`, default `off`) store
   redacted breach-canary incidents, mirrored token policies, and disjoint
   HMAC-SHA256 decoy tags sealed under `canary-meta.key` (separate from
   `device-meta.key` and `vault_key`), remaining usable while the vault is

@@ -655,6 +655,8 @@ type statusView struct {
 	// PasskeyOffers is SCRO_PROXY_PASSKEY_OFFERS=on: the vault listener takes
 	// passkey offers.
 	PasskeyOffers bool `json:"passkey_offers"`
+	// BreachCanariesEnabled reports whether SCRO_PROXY_BREACH_CANARIES=on.
+	BreachCanariesEnabled bool `json:"breach_canaries_enabled"`
 	// ProxyPort is the port agent machines dial, which the setup lines print in
 	// HTTPS_PROXY: SCRO_PROXY_PROXY_PORT, else the port of SCRO_PROXY_PROXY_ADDR.
 	ProxyPort int `json:"proxy_port"`
@@ -751,21 +753,22 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 	}
 	caHash, caCurve, caSHA256 := h.caInfo()
 	v := statusView{
-		Vault:               state.String(),
-		Build:               h.o.Build,
-		SetupNeeded:         state == vault.Uninitialized,
-		MaxWindowS:          h.limits.maxWindowS,
-		MaxTokenTTLS:        h.limits.maxTokenTTLS,
-		Gates:               append([]string{}, h.gates...),
-		Passkeys:            []passkeyView{},
-		TokenSetCredentials: "on",
-		UIOrigin:            h.o.UIOrigin,
-		PasskeyOffers:       h.o.PasskeyOffers,
-		ProxyPort:           h.o.ProxyPort,
-		CAHash:              caHash,
-		CACurve:             caCurve,
-		CASHA256:            caSHA256,
-		NoProxy:             append([]string{}, h.o.NoProxy...),
+		Vault:                 state.String(),
+		Build:                 h.o.Build,
+		SetupNeeded:           state == vault.Uninitialized,
+		MaxWindowS:            h.limits.maxWindowS,
+		MaxTokenTTLS:          h.limits.maxTokenTTLS,
+		Gates:                 append([]string{}, h.gates...),
+		Passkeys:              []passkeyView{},
+		TokenSetCredentials:   "on",
+		UIOrigin:              h.o.UIOrigin,
+		PasskeyOffers:         h.o.PasskeyOffers,
+		BreachCanariesEnabled: h.o.Canaries != nil,
+		ProxyPort:             h.o.ProxyPort,
+		CAHash:                caHash,
+		CACurve:               caCurve,
+		CASHA256:              caSHA256,
+		NoProxy:               append([]string{}, h.o.NoProxy...),
 	}
 	if !h.o.StartedAt.IsZero() {
 		started := h.o.StartedAt.UTC().Truncate(time.Second)

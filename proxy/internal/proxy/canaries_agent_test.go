@@ -232,3 +232,25 @@ func TestPlaceholderAndTokenDecoyStealthResponsesAndLatency(t *testing.T) {
 		t.Fatalf("local classification p99 %v exceeded 10 ms budget", p99)
 	}
 }
+
+func TestForwarderCanaryRoutesDisabledWhenFlagOff(t *testing.T) {
+	p := &Proxy{cfg: Config{}, log: slog.New(slog.DiscardHandler)}
+	tok := store.Token{ID: "tokAAAAAAAA", AgentID: "m1"}
+	for _, path := range []string{
+		forwarderCanaryPreparePath,
+		forwarderCanaryActivatePath,
+		forwarderCanaryRetirePath,
+		forwarderCanaryReportPath,
+		forwarderCanaryStatusPath,
+	} {
+		var buf bytes.Buffer
+		bw := bufio.NewWriter(&buf)
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+		p.serveForwarderCanary(bw, req, &session{}, tok, requestLog{method: http.MethodPost, path: path})
+		_ = bw.Flush()
+		resp := buf.String()
+		if !strings.Contains(resp, "404 Not Found") || !strings.Contains(resp, `"breach_canaries_disabled"`) {
+			t.Fatalf("%s: expected 404 breach_canaries_disabled when flag off, got: %s", path, resp)
+		}
+	}
+}

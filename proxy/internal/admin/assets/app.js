@@ -1734,6 +1734,8 @@ const WIDENING = {
   "token.renew": "renew a machine's token",
   "token.set_credentials": "change a machine's credentials",
   "token.set_cidrs": "change a machine's addresses",
+  "token.set_canary_policy": "change a machine's breach-detection policy",
+  "canary.rotate_remote": "retire enrolled breach canaries",
   "credential.put": "store a credential",
   "credential.put_many": "store credentials",
   "credential.add": "store a credential",
@@ -7082,6 +7084,10 @@ async function setAlerts() {
 let canaryState = { incidents: [], policies: [], decoys: [], diagnostics: {} };
 let canaryPolicyToken = null;
 
+function breachCanariesEnabled() {
+  return Boolean(status && status.breach_canaries_enabled);
+}
+
 const CANARY_POLICY_LABELS = {
   alert: "Alert only",
   block_session: "Block session group (1 h)",
@@ -7131,6 +7137,11 @@ function updateCanaryLockWarning() {
 function renderSecurityIncidents() {
   const section = $("security-incidents");
   const list = $("security-incident-list");
+  if (!breachCanariesEnabled()) {
+    section.hidden = true;
+    fill(list);
+    return;
+  }
   const items = canaryState.incidents || [];
   section.hidden = items.length === 0;
   if (!items.length) {
@@ -7191,6 +7202,11 @@ function renderSecurityIncidents() {
 }
 
 async function refreshCanaries() {
+  if (!breachCanariesEnabled()) {
+    canaryState = { incidents: [], policies: [], decoys: [], diagnostics: {} };
+    renderSecurityIncidents();
+    return;
+  }
   const data = await readList("/v1/canaries");
   if (!data) return;
   canaryState = data;
@@ -7198,6 +7214,7 @@ async function refreshCanaries() {
 }
 
 function openCanaryPolicyDialog(t) {
+  if (!breachCanariesEnabled()) return;
   canaryPolicyToken = t;
   const form = $("canary-policy-form");
   form.reset();
@@ -7250,7 +7267,7 @@ async function rotateTokenCanaries() {
   await signed({ kind: "canary.rotate_remote", id: t.id }, {
     contextRows: [["Machine name", t.agent_id]],
   });
-  notice(`Rotated breach-canary generation for ${machineName(t)}.`);
+  notice(`Retired enrolled breach canaries for ${machineName(t)}.`);
   await refreshCanaries();
   if ($("canary-policy-dialog").open) openCanaryPolicyDialog(t);
 }
@@ -12816,7 +12833,7 @@ function renderTokens(items) {
           [t.label ? "Edit label" : "Add a label", () => openLabelDialog(t)],
           ["Edit source CIDRs", () => openCidrsDialog(t)],
           ["Edit alerts", () => openAlertsDialog(t)],
-          ["Breach detection", () => openCanaryPolicyDialog(t)],
+          breachCanariesEnabled() ? ["Breach detection", () => openCanaryPolicyDialog(t)] : null,
         ].filter(Boolean)),
         mBlockBtn,
         iconButton("icon-trash", `Revoke ${t.agent_id}`, "Revoke", run(() => revokeToken(t)), { disabled: locked })));
@@ -13095,7 +13112,10 @@ async function refresh() {
   }
   await loadPresets();
   renderChoices();
-  const lists = await Promise.all([readList("/v1/credentials"), readList("/v1/tokens"), readList("/v1/jwt-trusts"), readList("/v1/blocks"), readList("/v1/canaries")]);
+  const canaryPromise = breachCanariesEnabled()
+    ? readList("/v1/canaries")
+    : Promise.resolve({ incidents: [], policies: [], decoys: [], diagnostics: {} });
+  const lists = await Promise.all([readList("/v1/credentials"), readList("/v1/tokens"), readList("/v1/jwt-trusts"), readList("/v1/blocks"), canaryPromise]);
   if (isDedicatedR21OrCeremonyView()) {
     listsWaiting = true;
     return;

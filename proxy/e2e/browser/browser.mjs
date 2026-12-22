@@ -5965,8 +5965,27 @@ await page.click('#nav a[href="#vault"]');
   await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId: secondAuthenticatorId });
 }
 
-// ---- breach-canary incident card and policy sheet ----
+// ---- breach-canary default-off gating + enabled incident card and policy sheet ----
 {
+  const canariesRequestsOff = [];
+  const onReqOff = (req) => {
+    if (req.url().includes("/v1/canaries")) canariesRequestsOff.push(req.url());
+  };
+  page.on("request", onReqOff);
+  await page.goto("about:blank");
+  await page.goto("https://broker.test/#tokens");
+  await page.waitForSelector("#token-list > li:first-child");
+  const offState = await page.evaluate(() => ({
+    incidentsHidden: document.getElementById("security-incidents")?.hidden === true,
+  }));
+  await page.click("#token-list > li:first-child:not(.folder-row) details.row-menu > summary");
+  const menuTextOff = await page.evaluate(() => document.querySelector("#token-list > li:first-child:not(.folder-row) .row-menu-list")?.textContent ?? "");
+  await page.keyboard.press("Escape");
+  page.off("request", onReqOff);
+  expect("default-off hides security incidents and Breach detection menu item with zero /v1/canaries requests",
+    offState.incidentsHidden && !/Breach detection/.test(menuTextOff) && canariesRequestsOff.length === 0,
+    { offState, menuTextOff, canariesRequestsOff });
+
   const canaryFixture = {
     incidents: [{
       incident_id: "inc_0123456789abcdef0123456789abcdef",
@@ -5995,6 +6014,10 @@ await page.click('#nav a[href="#vault"]');
     }],
     diagnostics: {},
   };
+  const enabledStatus = { ...(await vaultRead("/v1/status")), breach_canaries_enabled: true };
+  await page.route("**/v1/status", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(enabledStatus) }),
+  );
   await page.route("**/v1/canaries", (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(canaryFixture) }),
   );
@@ -6024,6 +6047,7 @@ await page.click('#nav a[href="#vault"]');
   expect("canary policy sheet has zero overflow at 320px", reflowPolicy.ok, reflowPolicy);
   await back("#canary-policy-dialog");
   await page.unroute("**/v1/canaries");
+  await page.unroute("**/v1/status");
 }
 
 // ---- the relay drops the gate's headers ----

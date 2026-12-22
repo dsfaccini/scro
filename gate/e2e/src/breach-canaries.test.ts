@@ -4,7 +4,7 @@
  */
 import { execFileSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createConnection } from "node:net"
 import { tmpdir, userInfo } from "node:os"
 import { join } from "node:path"
@@ -375,7 +375,7 @@ const enrollMachine = async (
 }
 
 beforeAll(async () => {
-  stack = await Stack.start()
+  stack = await Stack.start({ breachCanaries: true })
 }, 120_000)
 
 afterEach((context) => {
@@ -806,4 +806,85 @@ describe("randomized breach-detection canaries v1 E2E", () => {
     const retiredFile = await loadForwarderCanaries(fwStoreDir, "canary-m1")
     expect(retiredFile.entries.some((e) => e.state === "active")).toBe(false)
   }, 180_000)
+
+  it("keeps breach canaries fully disabled on a default-off proxy and refuses CLI --canaries/--rotate-canaries cleanly", async () => {
+    const offStack = await Stack.start()
+    const offStoreDir = mkdtempSync(join(tmpdir(), "scro-e2e-fw-off-"))
+    const offHome = mkdtempSync(join(tmpdir(), "scro-e2e-home-off-"))
+    try {
+      chmodSync(offStoreDir, 0o700)
+      chmodSync(offHome, 0o700)
+      mkdirSync(join(offHome, ".config"), { recursive: true, mode: 0o700 })
+      const offProxyDataDir = join(offStack.dir, "proxy-data")
+      for (const name of ["canary-meta.key", "canaries.json", "security-incidents.json"]) {
+        expect(existsSync(join(offProxyDataDir, name))).toBe(false)
+      }
+
+      const offProxyPort = Number(new URL(offStack.agent.boot.https_proxy).port)
+      const offCaPem = readFileSync(offStack.agent.boot.ca_pem_path, "utf8")
+      const offVault = new VaultActions(offStack)
+      const m = await enrollMachine(offVault, offProxyPort, offCaPem, "canary-off")
+      const me = userInfo()
+      await Effect.runPromise(writeMachineKeyFile(offStoreDir, "canary-off", m.created.file))
+      const rec: AgentTokenRecord = {
+        agent_id: "canary-off",
+        user: me.username,
+        proxy_host: "127.0.0.1",
+        proxy_port: offProxyPort,
+        token: m.token,
+        ca_pem: offCaPem,
+        secret_sha256: hashForwarderSecret(newForwarderSecret()),
+        key_tier: "forwarder",
+        public_key: m.created.signer.publicKeyB64Url,
+        key_file: "canary-off.key",
+      }
+      writeFileSync(join(offStoreDir, "canary-off.json"), JSON.stringify(rec), { mode: 0o600 })
+      writeFileSync(join(offStoreDir, "_config.json"), JSON.stringify({ port: 49299 }), { mode: 0o600 })
+
+      const targetUser: OsUserInfo = { name: me.username, group: me.username, uid: me.uid, gid: me.gid, home: offHome }
+      const fwUser: OsUserInfo = { name: "scro", group: "scro", uid: Math.max(100, me.uid - 1), gid: me.gid, home: "/var/empty" }
+      const offFwLayer = makeTestForwarderSystemLayer({ storeDir: offStoreDir, targetUser, forwarderUser: fwUser, forwarderPort: 49299 })
+
+      const enrollErr = await Effect.runPromise(
+        Effect.flip(
+          setupForwarder({
+            user: me.username,
+            agent: "canary-off",
+            newSecret: false,
+            upgrade: false,
+            remove: false,
+            stdin: false,
+            canaries: true,
+          }).pipe(Effect.provide(offFwLayer)),
+        ),
+      )
+      expect(enrollErr.message).toContain("SCRO_PROXY_BREACH_CANARIES=on")
+
+      const rotateErr = await Effect.runPromise(
+        Effect.flip(
+          setupForwarder({
+            user: me.username,
+            agent: "canary-off",
+            newSecret: false,
+            upgrade: false,
+            remove: false,
+            stdin: false,
+            rotateCanaries: true,
+          }).pipe(Effect.provide(offFwLayer)),
+        ),
+      )
+      expect(rotateErr.message).toContain("SCRO_PROXY_BREACH_CANARIES=on")
+
+      // Zero decoy files were written into the user's home directory (only empty .config).
+      expect(readdirSync(join(offHome, ".config"))).toEqual([])
+      expect(readdirSync(offHome)).toEqual([".config"])
+      for (const name of ["canary-meta.key", "canaries.json", "security-incidents.json"]) {
+        expect(existsSync(join(offProxyDataDir, name))).toBe(false)
+      }
+    } finally {
+      rmSync(offStoreDir, { recursive: true, force: true })
+      rmSync(offHome, { recursive: true, force: true })
+      await offStack.stop(false)
+    }
+  }, 120_000)
 })

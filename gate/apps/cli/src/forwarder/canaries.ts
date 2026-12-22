@@ -103,10 +103,8 @@ export const samplePlaceholderDecoy = (preset = "api"): string => {
   return `scro-${cleanPreset}-${suffix}`
 }
 
-/** Loads or creates the 32-byte mode-0600 `local_canary_key`. */
-export const loadOrCreateLocalCanaryKey = async (storeDir: string): Promise<Buffer> => {
-  const dir = forwarderCanaryDir(storeDir)
-  await mkdir(dir, { recursive: true, mode: 0o700 })
+/** Loads the existing 32-byte `local_canary_key` without creating one; returns `undefined` if absent. */
+export const loadLocalCanaryKey = async (storeDir: string): Promise<Buffer | undefined> => {
   const keyPath = forwarderCanaryKeyPath(storeDir)
   try {
     const handle = await open(keyPath, constants.O_RDONLY | constants.O_NOFOLLOW)
@@ -118,16 +116,38 @@ export const loadOrCreateLocalCanaryKey = async (storeDir: string): Promise<Buff
       await handle.close()
     }
   } catch (err) {
-    if (!(err instanceof Error) || !("code" in err) || err.code !== "ENOENT") {
-      throw err
+    if (err instanceof Error && "code" in err && err.code === "ENOENT") {
+      return undefined
     }
+    throw err
   }
+}
+
+/** Loads or creates the 32-byte mode-0600 `local_canary_key` safely without racing concurrent callers. */
+export const loadOrCreateLocalCanaryKey = async (storeDir: string): Promise<Buffer> => {
+  const dir = forwarderCanaryDir(storeDir)
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  const existing = await loadLocalCanaryKey(storeDir)
+  if (existing !== undefined) return existing
+  const keyPath = forwarderCanaryKeyPath(storeDir)
   const key = randomBytes(32)
-  const tmp = `${keyPath}.tmp.${process.pid}`
-  await writeFile(tmp, key, { mode: 0o600 })
-  await chmod(tmp, 0o600)
-  await rename(tmp, keyPath)
-  return key
+  try {
+    const handle = await open(keyPath, "wx", 0o600)
+    try {
+      await handle.writeFile(key)
+      await handle.chmod(0o600)
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    return key
+  } catch (err) {
+    if (err instanceof Error && "code" in err && err.code === "EEXIST") {
+      const winner = await loadLocalCanaryKey(storeDir)
+      if (winner !== undefined) return winner
+    }
+    throw err
+  }
 }
 
 /** Loads `<agent>.json` from `storeDir/canaries/` with `O_NOFOLLOW`, returning empty state if absent. */

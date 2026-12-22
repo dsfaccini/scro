@@ -1,4 +1,12 @@
-- C-breach-canaries [security] Calibrated anomaly alerts and opt-in real-grammar breach canaries alert by default with zero automatic enforcement unless the person opts in via passkey — detects stolen tokens and decoy replay without false-positive blocks, oracle leaks, or starving approval pushes.
+- C-breach-canaries [security] Breach canaries are default-off behind `SCRO_PROXY_BREACH_CANARIES=on`, alert by default, and enforce only via passkey opt-in — rolls out safely with zero disk or hot-path cost when off, and prevents false-positive blocks, oracle leaks, or approval push starvation when on.
+
+Default-off rollout gate: `SCRO_PROXY_BREACH_CANARIES=on|off` (default `off`).
+When `off`, `scro-proxy` skips opening `internal/canaries` (creating zero
+`canary-meta.key`, `canaries.json`, or `security-incidents.json` files), leaves
+canary interfaces untyped `nil`, returns `404 breach_canaries_disabled` on
+`/v1/canaries`, canary actions, and `/v1/forwarder/canary-*`, returns
+`200 {"events":[]}` on `GET /v1/canary-events`, and hides all canary UI in the
+Vault page.
 
 Calibrated CONNECT anomaly signals (`anomaly.key_proof` and `anomaly.source_cidr`)
 fire only after a current bearer token authenticates and always remain alert-only.

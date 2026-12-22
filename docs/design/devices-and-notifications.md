@@ -466,10 +466,12 @@ and notice content out of telemetry. Record the approved counters in the
 
 ## Isolated breach-canary alerts
 
-Calibrated CONNECT anomalies and verified active breach-canary hits use a
-separate feed (`GET /v1/canary-events`, wake at
-`POST /v1/internal/canary-events/wake`, SQLite migration
-`0053_canary_alerts.ts`) with a dedicated push-relay rate budget (max `6` sends
-per 60 s vault-wide, max `2` per 10 min per machine) so floods cannot starve
-approval pushes or device security notices. `devices.json` remains dedicated to
-device and session ceremonies.
+When `SCRO_PROXY_BREACH_CANARIES=on` (default `off`), calibrated CONNECT
+anomalies and verified active breach-canary hits use a separate feed
+(`GET /v1/canary-events`, wake at `POST /v1/internal/canary-events/wake`,
+SQLite migration `0053_canary_alerts.ts`) with a dedicated push-relay rate
+budget (max `6` sends per 60 s vault-wide, max `2` per 10 min per machine) so
+floods cannot starve approval pushes or device security notices. When `off`,
+`GET /v1/canary-events` returns `200 {"events":[]}` so the gate poller stays
+quiet with zero alerts or retries. `devices.json` remains dedicated to device
+and session ceremonies.

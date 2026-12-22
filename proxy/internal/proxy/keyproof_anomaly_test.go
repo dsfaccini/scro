@@ -127,6 +127,17 @@ func TestAuthenticateEmitsSourceCIDRAnomalyOnly(t *testing.T) {
 	if len(spy.anomalies) != 1 || spy.anomalies[0] != "anomaly.source_cidr" {
 		t.Fatalf("expected 1 anomaly.source_cidr, got %v", spy.anomalies)
 	}
+
+	// Default-off proxy (Canaries == nil) still refuses with 407 and emits nothing.
+	pOff := &Proxy{
+		cfg: Config{
+			Now:    func() time.Time { return now },
+			Tokens: staticTokenStore{tok: tok},
+		},
+	}
+	if _, _, _, _, offRefusal := pOff.authenticate(req.Header, netip.MustParseAddr("192.0.2.55")); offRefusal != addressRefusal {
+		t.Fatalf("flag off: expected addressRefusal, got %q", offRefusal)
+	}
 }
 
 type staticTokenStore struct{ tok store.Token }

@@ -26,23 +26,43 @@ type canaryTokenPolicyView struct {
 	TokenGeneration uint64 `json:"token_generation"`
 }
 
+const breachCanariesDisabledMsg = "breach canaries are disabled on this proxy; set SCRO_PROXY_BREACH_CANARIES=on"
+
+type canariesReadResponse struct {
+	Incidents   []canaries.Incident           `json:"incidents"`
+	Policies    []canaryTokenPolicyView       `json:"policies"`
+	Decoys      []canaries.PublicDecoySummary `json:"decoys"`
+	Diagnostics canaries.Diagnostics          `json:"diagnostics"`
+}
+
+type canaryRotateRemoteResponse struct {
+	ID              string `json:"id"`
+	AgentID         string `json:"agent_id"`
+	TokenGeneration uint64 `json:"token_generation"`
+}
+
 func (h *Handler) canariesRead(w http.ResponseWriter, _ *http.Request) {
+	if h.o.Canaries == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{
+			"error":   "breach_canaries_disabled",
+			"message": breachCanariesDisabledMsg,
+		})
+		return
+	}
 	incidents := []canaries.Incident{}
 	decoys := []canaries.PublicDecoySummary{}
 	var diag canaries.Diagnostics
 	mirrors := map[string]canaries.TokenMirror{}
-	if h.o.Canaries != nil {
-		if list := h.o.Canaries.Incidents(); list != nil {
-			incidents = list
-		}
-		if d := h.o.Canaries.DecoySummaries(); d != nil {
-			decoys = d
-		}
-		for _, m := range h.o.Canaries.AllTokenMirrors() {
-			mirrors[m.TokenID] = m
-		}
-		diag = h.o.Canaries.Diagnostics()
+	if list := h.o.Canaries.Incidents(); list != nil {
+		incidents = list
 	}
+	if d := h.o.Canaries.DecoySummaries(); d != nil {
+		decoys = d
+	}
+	for _, m := range h.o.Canaries.AllTokenMirrors() {
+		mirrors[m.TokenID] = m
+	}
+	diag = h.o.Canaries.Diagnostics()
 	policies := []canaryTokenPolicyView{}
 	for _, t := range h.o.Store.Snapshot().Tokens {
 		gen := uint64(1)
@@ -56,11 +76,11 @@ func (h *Handler) canariesRead(w http.ResponseWriter, _ *http.Request) {
 			TokenGeneration: gen,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"incidents":   incidents,
-		"policies":    policies,
-		"decoys":      decoys,
-		"diagnostics": diag,
+	writeJSON(w, http.StatusOK, canariesReadResponse{
+		Incidents:   incidents,
+		Policies:    policies,
+		Decoys:      decoys,
+		Diagnostics: diag,
 	})
 }
 
@@ -71,6 +91,9 @@ type setCanaryPolicyResponse struct {
 }
 
 func (h *Handler) tokenSetCanaryPolicy(a parsedAction, body *tokenSetCanaryPolicyAction, req *actionRequest, signer store.Passkey) (any, error) {
+	if h.o.Canaries == nil {
+		return nil, &apiError{http.StatusNotFound, "breach_canaries_disabled", "breach canaries are disabled on this proxy"}
+	}
 	if err := store.ValidateCanaryPolicy(body.CanaryPolicy); err != nil {
 		return nil, badRequest(err.Error())
 	}
@@ -83,18 +106,16 @@ func (h *Handler) tokenSetCanaryPolicy(a parsedAction, body *tokenSetCanaryPolic
 	if err != nil {
 		return nil, err
 	}
-	if h.o.Canaries != nil {
-		if err := h.o.Canaries.SyncTokenMirror(tok.ID, tok.CanonicalAgentID(), eff); err != nil {
-			h.o.Logger.Error("canaries: mirror policy update failed", "token", tok.ID, "err", err)
-			return nil, &apiError{http.StatusInternalServerError, "canary_mirror_failed", "policy saved, but breach-canary mirror failed to persist"}
-		}
+	if err := h.o.Canaries.SyncTokenMirror(tok.ID, tok.CanonicalAgentID(), eff); err != nil {
+		h.o.Logger.Error("canaries: mirror policy update failed", "token", tok.ID, "err", err)
+		return nil, &apiError{http.StatusInternalServerError, "canary_mirror_failed", "policy saved, but breach-canary mirror failed to persist"}
 	}
 	return setCanaryPolicyResponse{ID: tok.ID, AgentID: tok.CanonicalAgentID(), CanaryPolicy: eff}, nil
 }
 
 func (h *Handler) canaryAckIncident(a parsedAction, body *canaryAckIncidentAction, req *actionRequest, signer store.Passkey) (any, error) {
 	if h.o.Canaries == nil {
-		return nil, &apiError{http.StatusNotFound, "not_found", "canaries not configured"}
+		return nil, &apiError{http.StatusNotFound, "breach_canaries_disabled", "breach canaries are disabled on this proxy"}
 	}
 	if !slices.ContainsFunc(h.o.Canaries.Incidents(), func(inc canaries.Incident) bool { return inc.IncidentID == body.IncidentID }) {
 		return nil, &apiError{http.StatusNotFound, "not_found", "no incident with this id"}
@@ -111,7 +132,7 @@ func (h *Handler) canaryAckIncident(a parsedAction, body *canaryAckIncidentActio
 
 func (h *Handler) canaryRotateRemote(a parsedAction, body *canaryRotateRemoteAction, req *actionRequest, signer store.Passkey) (any, error) {
 	if h.o.Canaries == nil {
-		return nil, &apiError{http.StatusNotFound, "not_found", "canaries not configured"}
+		return nil, &apiError{http.StatusNotFound, "breach_canaries_disabled", "breach canaries are disabled on this proxy"}
 	}
 	if err := h.requireUnlocked(); err != nil {
 		return nil, err
@@ -129,5 +150,5 @@ func (h *Handler) canaryRotateRemote(a parsedAction, body *canaryRotateRemoteAct
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"id": tok.ID, "agent_id": tok.CanonicalAgentID(), "token_generation": gen}, nil
+	return canaryRotateRemoteResponse{ID: tok.ID, AgentID: tok.CanonicalAgentID(), TokenGeneration: gen}, nil
 }

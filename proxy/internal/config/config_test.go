@@ -176,6 +176,15 @@ func TestOverrides(t *testing.T) {
 			t.Fatalf("SCRO_PROXY_PASSKEY_OFFERS=%s: %v, %v", v, got.PasskeyOffers, err)
 		}
 	}
+	// Breach canaries are off unless set to on.
+	if c.BreachCanaries {
+		t.Fatal("breach canaries are on without SCRO_PROXY_BREACH_CANARIES=on")
+	}
+	for v, want := range map[string]bool{"": false, "off": false, "on": true} {
+		if got, err := Parse(base("SCRO_PROXY_BREACH_CANARIES=" + v)); err != nil || got.BreachCanaries != want || !strings.Contains(got.String(), fmt.Sprintf("breach_canaries=%t", want)) {
+			t.Fatalf("SCRO_PROXY_BREACH_CANARIES=%q: %v, %v", v, got.BreachCanaries, err)
+		}
+	}
 	if got := fmt.Sprint(c.SelfAddrs); got != "[203.0.113.7/32 2001:db8::/64 198.51.100.0/24]" {
 		t.Fatalf("SelfAddrs = %s", got)
 	}
@@ -421,6 +430,9 @@ func TestInvalid(t *testing.T) {
 		{"passkey offers true", base("SCRO_PROXY_PASSKEY_OFFERS=true"), "SCRO_PROXY_PASSKEY_OFFERS"},
 		{"passkey offers upper", base("SCRO_PROXY_PASSKEY_OFFERS=ON"), "SCRO_PROXY_PASSKEY_OFFERS"},
 		{"passkey offers empty", base("SCRO_PROXY_PASSKEY_OFFERS="), "SCRO_PROXY_PASSKEY_OFFERS"},
+		{"breach canaries true", base("SCRO_PROXY_BREACH_CANARIES=true"), "SCRO_PROXY_BREACH_CANARIES"},
+		{"breach canaries upper", base("SCRO_PROXY_BREACH_CANARIES=ON"), "SCRO_PROXY_BREACH_CANARIES"},
+		{"breach canaries maybe", base("SCRO_PROXY_BREACH_CANARIES=maybe"), "SCRO_PROXY_BREACH_CANARIES"},
 		{"timeout bare number", base("SCRO_PROXY_GATE_TIMEOUT=120"), "SCRO_PROXY_GATE_TIMEOUT"},
 		{"timeout zero", base("SCRO_PROXY_GATE_TIMEOUT=0s"), "SCRO_PROXY_GATE_TIMEOUT"},
 		{"timeout negative", base("SCRO_PROXY_GATE_TIMEOUT=-1s"), "SCRO_PROXY_GATE_TIMEOUT"},

@@ -385,13 +385,13 @@ func (p *Proxy) serveForwarderCanary(bw *bufio.Writer, req *http.Request, s *ses
 		writeIntakeJSON(bw, req, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed", "message": "method not allowed"}, false)
 		return false
 	}
+	if p.cfg.CanaryDecoys == nil {
+		writeIntakeJSON(bw, req, http.StatusNotFound, map[string]string{"error": "breach_canaries_disabled", "message": "scro: breach canaries are disabled on this proxy; set SCRO_PROXY_BREACH_CANARIES=on on scro-proxy"}, false)
+		return false
+	}
 	if len(tok.PublicKey) == 0 || !s.keyProofVerified || s.ephemeral || s.isSubsession || s.allowedCredIDs != nil || s.instanceID != "" {
 		p.logRequest(l, "canary_agent", http.StatusForbidden, "machine key required")
 		writeIntakeJSON(bw, req, http.StatusForbidden, map[string]string{"error": "machine_key_required", "message": "forwarder canary routes require a root key-bound machine token"}, false)
-		return false
-	}
-	if p.cfg.CanaryDecoys == nil {
-		writeIntakeJSON(bw, req, http.StatusNotFound, map[string]string{"error": "not_found", "message": "canaries not configured"}, false)
 		return false
 	}
 	raw, err := io.ReadAll(io.LimitReader(req.Body, maxCanaryAgentBodyBytes+1))
@@ -448,12 +448,19 @@ func (p *Proxy) serveForwarderCanary(bw *bufio.Writer, req *http.Request, s *ses
 				writeIntakeJSON(bw, req, http.StatusBadRequest, map[string]string{"error": "bad_request", "message": err.Error()}, false)
 				return false
 			}
-			writeIntakeJSON(bw, req, http.StatusOK, map[string]any{
-				"canary_id":   entry.CanaryID,
-				"surface":     entry.Surface,
-				"state":       entry.State,
-				"generation":  entry.Generation,
-				"decoy_value": decoyValue,
+			type prepareSampledReply struct {
+				CanaryID   string `json:"canary_id"`
+				Surface    string `json:"surface"`
+				State      string `json:"state"`
+				Generation uint64 `json:"generation"`
+				DecoyValue string `json:"decoy_value"`
+			}
+			writeIntakeJSON(bw, req, http.StatusOK, prepareSampledReply{
+				CanaryID:   entry.CanaryID,
+				Surface:    entry.Surface,
+				State:      entry.State,
+				Generation: entry.Generation,
+				DecoyValue: decoyValue,
 			}, false)
 			return false
 		}
@@ -462,7 +469,18 @@ func (p *Proxy) serveForwarderCanary(bw *bufio.Writer, req *http.Request, s *ses
 			writeIntakeJSON(bw, req, http.StatusBadRequest, map[string]string{"error": "bad_request", "message": err.Error()}, false)
 			return false
 		}
-		writeIntakeJSON(bw, req, http.StatusOK, map[string]any{"canary_id": entry.CanaryID, "surface": entry.Surface, "state": entry.State, "generation": entry.Generation}, false)
+		type prepareReply struct {
+			CanaryID   string `json:"canary_id"`
+			Surface    string `json:"surface"`
+			State      string `json:"state"`
+			Generation uint64 `json:"generation"`
+		}
+		writeIntakeJSON(bw, req, http.StatusOK, prepareReply{
+			CanaryID:   entry.CanaryID,
+			Surface:    entry.Surface,
+			State:      entry.State,
+			Generation: entry.Generation,
+		}, false)
 		return false
 
 	case forwarderCanaryActivatePath:
@@ -479,7 +497,16 @@ func (p *Proxy) serveForwarderCanary(bw *bufio.Writer, req *http.Request, s *ses
 			writeIntakeJSON(bw, req, http.StatusConflict, map[string]string{"error": "invalid_transition", "message": err.Error()}, false)
 			return false
 		}
-		writeIntakeJSON(bw, req, http.StatusOK, map[string]any{"canary_id": entry.CanaryID, "state": entry.State, "generation": entry.Generation}, false)
+		type activateReply struct {
+			CanaryID   string `json:"canary_id"`
+			State      string `json:"state"`
+			Generation uint64 `json:"generation"`
+		}
+		writeIntakeJSON(bw, req, http.StatusOK, activateReply{
+			CanaryID:   entry.CanaryID,
+			State:      entry.State,
+			Generation: entry.Generation,
+		}, false)
 		return false
 
 	case forwarderCanaryRetirePath:
@@ -497,7 +524,11 @@ func (p *Proxy) serveForwarderCanary(bw *bufio.Writer, req *http.Request, s *ses
 				writeIntakeJSON(bw, req, http.StatusInternalServerError, map[string]string{"error": "bump_failed", "message": err.Error()}, false)
 				return false
 			}
-			writeIntakeJSON(bw, req, http.StatusOK, map[string]any{"bumped": true, "token_generation": gen}, false)
+			type bumpReply struct {
+				Bumped          bool   `json:"bumped"`
+				TokenGeneration uint64 `json:"token_generation"`
+			}
+			writeIntakeJSON(bw, req, http.StatusOK, bumpReply{Bumped: true, TokenGeneration: gen}, false)
 			return false
 		}
 		entry, err := p.cfg.CanaryDecoys.Retire(tok.ID, body.CanaryID)
@@ -505,14 +536,19 @@ func (p *Proxy) serveForwarderCanary(bw *bufio.Writer, req *http.Request, s *ses
 			writeIntakeJSON(bw, req, http.StatusNotFound, map[string]string{"error": "not_found", "message": err.Error()}, false)
 			return false
 		}
-		resp := map[string]any{"canary_id": entry.CanaryID, "state": entry.State}
+		type retireReply struct {
+			CanaryID        string `json:"canary_id"`
+			State           string `json:"state"`
+			TokenGeneration uint64 `json:"token_generation,omitempty"`
+		}
+		resp := retireReply{CanaryID: entry.CanaryID, State: entry.State}
 		if body.BumpGeneration {
 			gen, err := p.cfg.CanaryDecoys.BumpTokenGeneration(tok.ID, agentID, tok.CanaryPolicy)
 			if err != nil {
 				writeIntakeJSON(bw, req, http.StatusInternalServerError, map[string]string{"error": "bump_failed", "message": err.Error()}, false)
 				return false
 			}
-			resp["token_generation"] = gen
+			resp.TokenGeneration = gen
 		}
 		writeIntakeJSON(bw, req, http.StatusOK, resp, false)
 		return false
@@ -533,7 +569,11 @@ func (p *Proxy) serveForwarderCanary(bw *bufio.Writer, req *http.Request, s *ses
 			writeIntakeJSON(bw, req, http.StatusNotFound, map[string]string{"error": "not_found", "message": err.Error()}, false)
 			return false
 		}
-		writeIntakeJSON(bw, req, http.StatusOK, map[string]any{"ok": true, "duplicate": dup}, false)
+		type reportReply struct {
+			OK        bool `json:"ok"`
+			Duplicate bool `json:"duplicate"`
+		}
+		writeIntakeJSON(bw, req, http.StatusOK, reportReply{OK: true, Duplicate: dup}, false)
 		return false
 
 	case forwarderCanaryStatusPath:
@@ -559,7 +599,10 @@ func (p *Proxy) serveForwarderCanary(bw *bufio.Writer, req *http.Request, s *ses
 				return false
 			}
 		}
-		writeIntakeJSON(bw, req, http.StatusOK, map[string]any{"ok": true}, false)
+		type okReply struct {
+			OK bool `json:"ok"`
+		}
+		writeIntakeJSON(bw, req, http.StatusOK, okReply{OK: true}, false)
 		return false
 
 	default:

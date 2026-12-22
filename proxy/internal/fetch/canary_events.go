@@ -14,6 +14,10 @@ type CanaryEvents interface {
 	ReadEvents(afterSeq uint64, limit int) []canaries.OutboxEvent
 }
 
+type canaryEventsResponse struct {
+	Events []canaries.OutboxEvent `json:"events"`
+}
+
 func (h *Handler) serveCanaryEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet {
@@ -27,7 +31,7 @@ func (h *Handler) serveCanaryEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.cfg.CanaryEvents == nil {
-		h.writeDeviceSeamJSON(w, http.StatusOK, map[string]any{"events": []canaries.OutboxEvent{}})
+		h.writeDeviceSeamJSON(w, http.StatusOK, canaryEventsResponse{Events: []canaries.OutboxEvent{}})
 		return
 	}
 	afterSeq, limit, err := parseAfterSeqLimit(r)
@@ -39,5 +43,5 @@ func (h *Handler) serveCanaryEvents(w http.ResponseWriter, r *http.Request) {
 	if events == nil {
 		events = []canaries.OutboxEvent{}
 	}
-	h.writeDeviceSeamJSON(w, http.StatusOK, map[string]any{"events": events})
+	h.writeDeviceSeamJSON(w, http.StatusOK, canaryEventsResponse{Events: events})
 }

@@ -10,7 +10,7 @@
  */
 import { execFile } from "node:child_process"
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
-import { existsSync, type FSWatcher, watch } from "node:fs"
+import { type FSWatcher, watch } from "node:fs"
 import { readFile, stat } from "node:fs/promises"
 import { createServer as createTcpServer, isIP, type Server, type Socket } from "node:net"
 import { join } from "node:path"
@@ -50,7 +50,7 @@ import {
   forwarderCanaryDir,
   type ForwarderCanaryEntry,
   loadForwarderCanaries,
-  loadOrCreateLocalCanaryKey,
+  loadLocalCanaryKey,
   matchForwarderCanary,
 } from "./canaries"
 import { CanaryReportQueue, sendForwarderCanaryRequest } from "./canary-report"
@@ -604,8 +604,10 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
           generations.set(key, recordGenerationOf(r))
         }
         canaryEntries.clear()
-        if (existsSync(forwarderCanaryDir(options.storeDir))) {
-          localCanaryKey = await loadOrCreateLocalCanaryKey(options.storeDir).catch(() => undefined)
+        // Sample canaries/ mtime before reading so a write during reloadAll triggers the next refresh.
+        const cStat = await stat(forwarderCanaryDir(options.storeDir)).catch(() => undefined)
+        if (cStat !== undefined) {
+          localCanaryKey = await loadLocalCanaryKey(options.storeDir).catch(() => undefined)
           if (localCanaryKey !== undefined) {
             for (const r of loaded) {
               const key = r.agent_id.toLowerCase()
@@ -639,8 +641,7 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         hasLoadedStore = true
         storeUnavailable = false
         if (dirStat !== undefined) lastDirMtimeMs = dirStat.mtimeMs
-        const cStat = await stat(forwarderCanaryDir(options.storeDir)).catch(() => undefined)
-        lastCanaryDirMtimeMs = cStat?.mtimeMs ?? -1
+        lastCanaryDirMtimeMs = cStat !== undefined && localCanaryKey !== undefined ? cStat.mtimeMs : -1
         lastReloadAt = Date.now()
       } while (reloadPending)
     })().finally(() => {

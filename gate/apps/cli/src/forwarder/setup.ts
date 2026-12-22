@@ -1068,6 +1068,21 @@ const decodePrepareCanaryReply = Schema.decodeUnknownOption(Schema.fromJsonStrin
 const canaryPolicyInstructionLine = (agentId: string, policy: string): string =>
   `Breach-detection policy "${policy}" requires passkey signing in the Vault UI: open #tokens → ${agentId} → Breach detection → select "${policy}" and save.`
 
+const CanaryErrorReply = Schema.Struct({
+  error: Schema.optional(Schema.String),
+  message: Schema.optional(Schema.String),
+})
+const decodeCanaryErrorReply = Schema.decodeUnknownOption(Schema.fromJsonString(CanaryErrorReply))
+
+const breachCanariesDisabledErrorMessage =
+  "breach canaries are disabled on this proxy; set SCRO_PROXY_BREACH_CANARIES=on on scro-proxy first"
+
+const isBreachCanariesDisabledResponse = (res: { readonly status: number; readonly body: string } | undefined): boolean => {
+  if (res === undefined || res.status !== 404) return false
+  const decoded = decodeCanaryErrorReply(res.body)
+  return Option.isSome(decoded) && decoded.value.error === "breach_canaries_disabled"
+}
+
 const retireRecordCanaries = (input: {
   readonly sys: Context.Service.Shape<typeof ForwarderSystem>
   readonly targetUser: OsUserInfo
@@ -1097,6 +1112,20 @@ const retireRecordCanaries = (input: {
         : undefined
     const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
     const nextEntries: Array<ForwarderCanaryEntry> = []
+    if (bumpGeneration === true && signer !== undefined) {
+      const bumpRes = yield* Effect.promise(() =>
+        sendForwarderCanaryRequest({
+          record,
+          signer,
+          agentHost: "scro.agent",
+          path: "/v1/forwarder/canary-retire",
+          payload: { canary_id: "", bump_generation: true },
+        }).catch(() => undefined),
+      )
+      if (isBreachCanariesDisabledResponse(bumpRes)) {
+        return yield* new UsageError({ message: breachCanariesDisabledErrorMessage })
+      }
+    }
     const handledPaths = new Set<string>()
     let retiredCount = 0
     let preservedCount = 0
@@ -1123,7 +1152,7 @@ const retireRecordCanaries = (input: {
         }
       }
       if (signer !== undefined) {
-        yield* Effect.promise(() =>
+        const retireRes = yield* Effect.promise(() =>
           sendForwarderCanaryRequest({
             record,
             signer,
@@ -1132,20 +1161,12 @@ const retireRecordCanaries = (input: {
             payload: { canary_id: entry.canary_id },
           }).catch(() => undefined),
         )
+        if (bumpGeneration === true && isBreachCanariesDisabledResponse(retireRes)) {
+          return yield* new UsageError({ message: breachCanariesDisabledErrorMessage })
+        }
       }
       retiredCount++
       nextEntries.push({ ...entry, state: "retired", retired_at: nowIso })
-    }
-    if (bumpGeneration === true && signer !== undefined) {
-      yield* Effect.promise(() =>
-        sendForwarderCanaryRequest({
-          record,
-          signer,
-          agentHost: "scro.agent",
-          path: "/v1/forwarder/canary-retire",
-          payload: { canary_id: "", bump_generation: true },
-        }).catch(() => undefined),
-      )
     }
     if (existing.entries.length > 0) {
       const dir = forwarderCanaryDir(sys.paths.storeDir)
@@ -1248,14 +1269,19 @@ const enrollRecordCanaries = (input: {
     })
 
     const prepareDecoy = (payload: Record<string, unknown>) =>
-      Effect.promise(async () => {
-        const res = await sendForwarderCanaryRequest({
-          record,
-          signer,
-          agentHost: "scro.agent",
-          path: "/v1/forwarder/canary-prepare",
-          payload,
-        }).catch(() => undefined)
+      Effect.gen(function* () {
+        const res = yield* Effect.promise(() =>
+          sendForwarderCanaryRequest({
+            record,
+            signer,
+            agentHost: "scro.agent",
+            path: "/v1/forwarder/canary-prepare",
+            payload,
+          }).catch(() => undefined),
+        )
+        if (isBreachCanariesDisabledResponse(res)) {
+          return yield* new UsageError({ message: breachCanariesDisabledErrorMessage })
+        }
         return res !== undefined && res.status === 200 ? decodePrepareCanaryReply(res.body) : Option.none()
       })
 
