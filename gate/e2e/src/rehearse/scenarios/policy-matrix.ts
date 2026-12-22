@@ -49,6 +49,8 @@ export const expectedPolicyGates: ReadonlyArray<string> = [
   "railway",
   "fly",
   "hetzner",
+  "llm",
+  "mcp",
 ]
 
 const GenericRulesPolicy = Schema.Struct({
@@ -73,7 +75,7 @@ interface JsonGateSpec {
 
 export const policyMatrixScenario: RehearsalScenario = {
   name: "policy-matrix",
-  summary: "All eight policy gates (including FakeHetzner), unchanged first draft, disposable-SQLite ceremony expiry, v1->v2 and stale-draft checks",
+  summary: "All ten policy gates (including FakeHetzner), unchanged first draft, disposable-SQLite ceremony expiry, v1->v2 and stale-draft checks",
   run: async (ctx) => {
     const work = ctx.workDir
     const agentHome = join(work, "agent-home")
