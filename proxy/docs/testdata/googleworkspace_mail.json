@@ -215,11 +215,12 @@
           "html_text": "Pay the new account & reply\n\nFor Outlook\ninvoice logo",
           "html_truncated": false,
           "link_hosts": [
+            "cdn.example",
             "evil.example"
           ],
           "attachments": []
         },
-        "fingerprint": "4d21567f1c3968938f71ca8305069d51183ec4a4d8541ae5c0899337610ca2de"
+        "fingerprint": "0d80ab51ab5b0e544a0f6be8ed612fd7aa760897457d7f4690e1ce8156ee9d1f"
       }
     },
     {
@@ -227,7 +228,7 @@
       "method": "POST",
       "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
       "content_type": "application/json",
-      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KQ29udGVudC1UeXBlOiBtdWx0aXBhcnQvbWl4ZWQ7IGJvdW5kYXJ5PWIxDQoNCi0tYjENCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbg0KDQpTZWUgYXR0YWNoZWQuDQotLWIxDQpDb250ZW50LVR5cGU6IGFwcGxpY2F0aW9uL3BkZjsgbmFtZT0ici5wZGYiDQpDb250ZW50LURpc3Bvc2l0aW9uOiBhdHRhY2htZW50OyBmaWxlbmFtZT0icmVwb3J0LnBkZiINCkNvbnRlbnQtVHJhbnNmZXItRW5jb2Rpbmc6IGJhc2U2NA0KDQpKVkJFUmkweA0KTGpRPQ0KLS1iMQ0KQ29udGVudC1UeXBlOiB0ZXh0L2NhbGVuZGFyOyBtZXRob2Q9UkVRVUVTVA0KDQpCRUdJTjpWQ0FMRU5EQVINCi0tYjEtLQ0K\"}",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KQ29udGVudC1UeXBlOiBtdWx0aXBhcnQvbWl4ZWQ7IGJvdW5kYXJ5PWIxDQoNCi0tYjENCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbg0KDQpTZWUgYXR0YWNoZWQuDQotLWIxDQpDb250ZW50LVR5cGU6IGFwcGxpY2F0aW9uL3BkZjsgbmFtZT0icmVwb3J0LnBkZiINCkNvbnRlbnQtRGlzcG9zaXRpb246IGF0dGFjaG1lbnQ7IGZpbGVuYW1lPSJyZXBvcnQucGRmIg0KQ29udGVudC1UcmFuc2Zlci1FbmNvZGluZzogYmFzZTY0DQoNCkpWQkVSaTB4DQpMalE9DQotLWIxDQpDb250ZW50LVR5cGU6IHRleHQvY2FsZW5kYXI7IG1ldGhvZD1SRVFVRVNUDQoNCkJFR0lOOlZDQUxFTkRBUg0KLS1iMS0tDQo=\"}",
       "mail": {
         "label_ids": [],
         "message": {
@@ -260,7 +261,7 @@
             }
           ]
         },
-        "fingerprint": "e72599d7b6bb3fddc02f980ec62e448e5c90dde36e0e651cd9d2ad665fec953f"
+        "fingerprint": "20f9ada942647f1b186181480f17caa7264a7fc437056c0ee0c9359337f8a586"
       }
     },
     {
@@ -506,7 +507,55 @@
       "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
       "content_type": "application/json",
       "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KUmVzZW50LUJjYzogZXZlQGV2aWwuZXhhbXBsZQ0KDQpoaQ==\"}",
-      "refused": "the message holds a \"resent-bcc\" header, which can name other recipients; remove it"
+      "refused": "the message holds a \"resent-bcc\" header, which reaches other people or offers an action the person does not see; remove it"
+    },
+    {
+      "name": "a read receipt",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KRGlzcG9zaXRpb24tTm90aWZpY2F0aW9uLVRvOiBldmVAZXZpbC5leGFtcGxlDQoNCmhp\"}",
+      "refused": "the message holds a \"disposition-notification-to\" header, which reaches other people or offers an action the person does not see; remove it"
+    },
+    {
+      "name": "an unsubscribe link",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KTGlzdC1VbnN1YnNjcmliZTogPGh0dHBzOi8vZXZpbC5leGFtcGxlL3U-DQoNCmhp\"}",
+      "refused": "the message holds a \"list-unsubscribe\" header, which reaches other people or offers an action the person does not see; remove it"
+    },
+    {
+      "name": "a boundary in two forms",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KQ29udGVudC1UeXBlOiBtdWx0aXBhcnQvbWl4ZWQ7IGJvdW5kYXJ5PWE7IGJvdW5kYXJ5KjA9Yg0KDQotLWINCg0KaGkNCi0tYi0tDQo=\"}",
+      "refused": "a Content-Type holds the parameter \"boundary*0\", which readers read apart; send a plain boundary"
+    },
+    {
+      "name": "text after the last boundary",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KQ29udGVudC1UeXBlOiBtdWx0aXBhcnQvbWl4ZWQ7IGJvdW5kYXJ5PWINCg0KLS1iDQoNCmhpDQotLWItLQ0KbW9yZQ==\"}",
+      "refused": "the message holds text before the first or after the last MIME boundary, which some mail clients show; move it into a part"
+    },
+    {
+      "name": "a version the preview does not show",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KQ29udGVudC1UeXBlOiBtdWx0aXBhcnQvYWx0ZXJuYXRpdmU7IGJvdW5kYXJ5PWINCg0KLS1iDQoNCmhpDQotLWINCkNvbnRlbnQtVHlwZTogdGV4dC94LWFtcC1odG1sDQoNCjxwPm90aGVyPC9wPg0KLS1iLS0NCg==\"}",
+      "refused": "a multipart/alternative holds a \"text/x-amp-html\" version, which a mail client may show and the person does not see; keep text/plain and text/html there, and send anything else, such as a calendar invitation, as an attachment in multipart/mixed"
+    },
+    {
+      "name": "an attachment with two names",
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "content_type": "application/json",
+      "body": "{\"raw\":\"VG86IGFuYUBleGFtcGxlLmNvbQ0KQ29udGVudC1UeXBlOiBtdWx0aXBhcnQvbWl4ZWQ7IGJvdW5kYXJ5PWIxDQoNCi0tYjENCkNvbnRlbnQtVHlwZTogYXBwbGljYXRpb24vcGRmOyBuYW1lPSJhLnBkZiINCkNvbnRlbnQtRGlzcG9zaXRpb246IGF0dGFjaG1lbnQ7IGZpbGVuYW1lPSJiLmV4ZSINCg0KeA0KLS1iMS0tDQo=\"}",
+      "refused": "an attachment has the two names \"b.exe\" and \"a.pdf\"; give filename and name the same value"
     },
     {
       "name": "an unknown charset",

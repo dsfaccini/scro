@@ -375,8 +375,8 @@ app also shows above its decision:
 - Hetzner Cloud: each member of a server create or rename, or of any other
   asked call, whose value no row shows, such as `user_data`; a body that is
   not a JSON object, or that arrived cut, is named whole;
-- AWS, Google Cloud, Cloudflare, Railway, Fly.io and GitHub name inputs
-  whose values the approval omits. A DNS record change can show the new
+- AWS, Google Cloud, Google Workspace, Cloudflare, Railway, Fly.io and GitHub
+  name inputs whose values the approval omits. A DNS record change can show the new
   content and name the TTL as unshown. For a grouped mutation, the row
   identifies which operation each omitted input belongs to.
 

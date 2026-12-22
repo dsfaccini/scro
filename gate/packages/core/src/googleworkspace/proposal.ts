@@ -24,7 +24,7 @@ export type WorkspacePolicyEdit = typeof WorkspacePolicyEdit.Type
 export const workspaceEditGuide: ReadonlyArray<GateEditGuideOf<WorkspacePolicyEdit>> = ruleEditGuide<WorkspacePolicyEdit>({
   gate: "googleworkspace",
   scope:
-    "when names exact values only: recipient (one address in lower case), recipientDomain (an allow rule takes one of the policy's internal domains), attachments (none or some), file, folder and calendar (ids; primary is the account's own calendar)",
+    "when names exact values only: recipient (one address in lower case), recipientDomain (an allow rule takes one of the policy's internal domains), attachments (none or some), file, folder and calendar (ids; an allow rule covers moving a file into a folder only when it names the folder; primary is the account's own calendar)",
   addRule: { _tag: "AddRule", rule: { action: "mail.send", when: { recipient: "ana@example.com", attachments: "none" }, mode: "allow" } },
   removeRule: { _tag: "RemoveRule", rule: { action: "file.write", when: { folder: "0AExampleFolder" }, mode: "allow" } },
   setGrantCap: { _tag: "SetGrantCap", override: { action: "mail.send", cap: { minutes: 15, uses: 5 } } },

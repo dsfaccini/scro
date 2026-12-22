@@ -21,6 +21,7 @@ export const workspaceActionNames = [
   "mail.delegate_write",
   "file.read",
   "file.create",
+  "file.convert",
   "file.write",
   "file.comment",
   "file.trash",
@@ -121,6 +122,11 @@ export const workspaceActions: Readonly<Record<WorkspaceActionName, WorkspaceAct
     "Each read can expose a private file, so grants stay capped at 1 h and 20 uses.",
   ),
   "file.create": capped("Create a file outside any named folder", "allow", [], "A new file takes the account's default sharing, so grants stay capped at 1 h and 20 uses."),
+  "file.convert": loophole(
+    meta("Turn uploaded or copied content into a Google Docs, Sheets, Slides or Drawings file, or make an Apps Script project", "ask", ["file"]),
+    "A formula in the content may make Google fetch an outside address, which can carry data out without scro.",
+    "Upload the file in its own format, without a Google type.",
+  ),
   "file.write": loophole(
     capped(
       "Change a file, or put one in a folder: edit, copy, rename, move, create in a named folder",
@@ -141,7 +147,7 @@ export const workspaceActions: Readonly<Record<WorkspaceActionName, WorkspaceAct
   "file.delete": meta("Delete a file or a revision for good; a folder takes its contents with it", "ask", ["file"]),
   "file.share": loophole(
     capped(
-      "Share a file with a person or group, or change what they may do with it",
+      "Share a file with a person or group, or change what they may do with it or who can share, copy or open it",
       "ask",
       ["file", "recipient", "recipientDomain"],
       "The grantee keeps the access after the grant ends, so grants stay capped at 1 h and 20 uses.",
@@ -175,12 +181,12 @@ export const workspaceActions: Readonly<Record<WorkspaceActionName, WorkspaceAct
   ),
   "event.invite": loophole(
     capped(
-      "Create or change an event that has guests",
+      "Create or change an event that has guests, or that declines meetings for you",
       "ask",
       ["calendar", "recipient", "recipientDomain"],
       "Google can email each guest the event's text, so grants stay capped at 1 h and 20 uses.",
     ),
-    "Google emails the event's text to guests, and an internal guest can be a group with members outside the organization.",
+    "Google emails the event's text to guests, an event that declines meetings answers their organizers, and an internal guest can be a group with members outside the organization.",
     "Scope the rule to one person's address on one calendar.",
   ),
   "event.delete": capped("Delete an event or a series of events", "ask", ["calendar"], "A deleted event is cancelled for every guest, so grants stay capped at 1 h and 20 uses."),

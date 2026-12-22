@@ -148,9 +148,8 @@ nothing:
   answers `scro: vault locked` here first.
 - A refresh whose `refresh_token` is no placeholder of the token: `400`,
   naming a real Google credential on the machine. The form is one of the
-  four request bodies bound upstream that the proxy process parses (amends
-  C7; the others are the lifetime cap's, C534, the SIP call check's,
-  C535, and the E2B sandbox-create check's, C-e2b-preset); the body is zeroed
+  few request bodies bound upstream that the proxy process parses (amends
+  C7; `GLOSSARY.md`, "proxy process", lists them); the body is zeroed
   and the refresh token never logged.
 - Any other request on the host: `403`, `scro: the proxy process answers
   only the refresh of a scro placeholder`.

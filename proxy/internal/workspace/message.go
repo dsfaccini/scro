@@ -53,7 +53,7 @@ func (h header) count(name string) int {
 // structure refuses a header that names a part's type or encoding twice,
 // which two readers may read as two different bodies.
 func (h header) structure() error {
-	for _, name := range []string{"content-type", "content-transfer-encoding", "content-disposition"} {
+	for _, name := range []string{"content-type", "content-transfer-encoding", "content-disposition", "content-base", "content-location"} {
 		if h.count(name) > 1 {
 			return refused("the message repeats a %s header; send it once", name)
 		}
@@ -108,10 +108,11 @@ func splitHeader(b []byte) (header, []byte, error) {
 }
 
 // splitParts splits a multipart body at its delimiter lines, whatever their
-// line ending, and returns the parts, and the text before and after them. It
-// refuses a body without its closing delimiter, and a line that starts with
-// the delimiter and goes on, which some readers take for one.
-func splitParts(body []byte, boundary string) (parts [][]byte, before, after []byte, err error) {
+// line ending. It refuses a body without its closing delimiter, a line that
+// starts with the delimiter and goes on, which some readers take for one, and
+// text outside the parts, which some readers show and others drop.
+func splitParts(body []byte, boundary string) (parts [][]byte, err error) {
+	outside := refused("the message holds text before the first or after the last MIME boundary, which some mail clients show; move it into a part")
 	delim := []byte("--" + boundary)
 	start, pos, open := 0, 0, false
 	for pos < len(body) {
@@ -125,26 +126,33 @@ func splitParts(body []byte, boundary string) (parts [][]byte, before, after []b
 				rest = rest[2:]
 			}
 			if len(bytes.Trim(rest, " \t\r")) > 0 {
-				return nil, nil, nil, refused("a line of the message starts with a MIME boundary and is not one; build it with another boundary")
+				return nil, refused("a line of the message starts with a MIME boundary and is not one; build it with another boundary")
 			}
 			content := trimNewline(body[start:pos])
 			if open {
 				parts = append(parts, content)
-			} else {
-				before = content
+			} else if !slices.Contains(preambles, string(bytes.TrimSpace(content))) {
+				return nil, outside
 			}
 			if closing {
 				if !open {
 					break
 				}
-				return parts, before, body[next:], nil
+				if len(bytes.TrimSpace(body[next:])) > 0 {
+					return nil, outside
+				}
+				return parts, nil
 			}
 			open, start = true, next
 		}
 		pos = next
 	}
-	return nil, nil, nil, refused("a multipart part of the message has no parts or no closing boundary; send a complete MIME message")
+	return nil, refused("a multipart part of the message has no parts or no closing boundary; send a complete MIME message")
 }
+
+// preambles are the texts before a multipart's first part that pass: none, and
+// the notes to old clients that common mail libraries and Outlook write.
+var preambles = []string{"", "This is a multi-part message in MIME format.", "This is a multipart message in MIME format."}
 
 // trimNewline drops the line ending before a delimiter, which belongs to it.
 func trimNewline(b []byte) []byte {
@@ -209,19 +217,42 @@ func parseMessage(raw []byte) (*parsed, error) {
 		return nil, refused("the subject's encoding does not decode; encode it as UTF-8")
 	}
 	for _, f := range h {
-		if strings.HasPrefix(f.name, "resent-") {
-			return nil, refused("the message holds a %s header, which can name other recipients; remove it", quoted(f.name))
+		if err := unseen(f.name); err != nil {
+			return nil, err
 		}
 		if !slices.Contains(unprinted, f.name) {
 			p.print = append(p.print, []any{"header", f.name, strings.Join(strings.Fields(f.value), " ")})
 		}
 	}
-	if err := p.part(h, body, 0); err != nil {
+	if err := p.part(h, body, 0, place{}); err != nil {
 		return nil, err
 	}
 	slices.Sort(p.msg.LinkHosts)
 	p.msg.LinkHosts = slices.Compact(p.msg.LinkHosts)
 	return p, nil
+}
+
+// notShown are the headers, besides those that start with one of
+// notShownPrefixes, that name who gets a copy, an answer, a bounce or a
+// receipt.
+var (
+	notShown = []string{
+		"sender", "return-path", "errors-to", "x-errors-to", "apparently-to", "envelope-to", "alternate-recipient",
+		"mail-reply-to", "mail-followup-to", "followup-to",
+		"return-receipt-to", "return-receipt-requested", "read-receipt-to", "x-confirm-reading-to", "x-pmrqc", "registered-mail-reply-requested-by",
+		"notice-requested-upon-delivery-to", "generate-delivery-report", "prevent-nondelivery-report", "x-unsubscribe", "x-list-unsubscribe", "archived-at",
+	}
+	notShownPrefixes = []string{"resent-", "list-", "disposition-notification-"}
+)
+
+// unseen refuses the header name when it changes who receives the message or
+// hears of it, or offers a link or an action, since the preview has no place
+// for it. Any other header passes and counts in the fingerprint.
+func unseen(name string) error {
+	if slices.Contains(notShown, name) || slices.ContainsFunc(notShownPrefixes, func(p string) bool { return strings.HasPrefix(name, p) }) {
+		return refused("the message holds a %s header, which reaches other people or offers an action the person does not see; remove it", quoted(name))
+	}
+	return nil
 }
 
 // words decodes RFC 2047 encoded words in the charsets charset reads.
@@ -276,19 +307,55 @@ func addresses(name, value string) ([]Address, error) {
 	return out, nil
 }
 
+// place is where a part stands in a multipart/alternative, whose versions
+// each stand for the whole message: a mail client shows the one it likes best.
+type place struct {
+	// within: the part is in a version. body: it is the version's body.
+	within, body bool
+}
+
+// version refuses a part of a version of the message that a mail client may
+// show and the preview does not.
+func (at place) version(mt, disposition string) error {
+	text := mt == "text/plain" || mt == "text/html"
+	if at.body && (!text || disposition == "attachment") ||
+		at.within && !text && disposition != "attachment" && (strings.HasPrefix(mt, "text/") || mt == "application/xhtml+xml") {
+		return refused("a multipart/alternative holds a %s version, which a mail client may show and the person does not see; keep text/plain and text/html there, and send anything else, such as a calendar invitation, as an attachment in multipart/mixed", quoted(mt))
+	}
+	return nil
+}
+
+// link adds the host of link to the message's.
+func (p *parsed) link(link string) error {
+	host, err := linkHost(link)
+	if err == nil && host != "" {
+		p.msg.LinkHosts = append(p.msg.LinkHosts, host)
+	}
+	return err
+}
+
 // part reads one entity: a multipart's parts, an inline text, or an
 // attachment.
-func (p *parsed) part(h header, body []byte, depth int) error {
+func (p *parsed) part(h header, body []byte, depth int, at place) error {
 	if p.parts++; p.parts > maxMIMEParts || depth > maxMIMEDepth {
 		return refused("the message has more than %d parts or nests them deeper than %d levels; send a simpler message", maxMIMEParts, maxMIMEDepth)
 	}
 	if err := h.structure(); err != nil {
 		return err
 	}
+	// Relative links in the entity start from these (RFC 2557 §4.2).
+	for _, base := range []string{"content-base", "content-location"} {
+		if err := p.link(h.get(base)); err != nil {
+			return err
+		}
+	}
 	mt, params := "text/plain", map[string]string{}
 	if ct := h.get("content-type"); strings.TrimSpace(ct) != "" {
 		var err error
-		if mt, params, err = mime.ParseMediaType(ct); err != nil || !strings.Contains(mt, "/") {
+		if mt, params, err = mediaType("Content-Type", ct); err != nil {
+			return err
+		}
+		if !strings.Contains(mt, "/") {
 			return refused("a Content-Type in the message does not parse; send type/subtype with quoted parameters")
 		}
 	}
@@ -298,17 +365,26 @@ func (p *parsed) part(h header, body []byte, depth int) error {
 		if !identity || params["boundary"] == "" {
 			return refused("a multipart part of the message has no boundary or has a Content-Transfer-Encoding; send a complete MIME message")
 		}
-		parts, before, after, err := splitParts(body, params["boundary"])
+		parts, err := splitParts(body, params["boundary"])
 		if err != nil {
 			return err
 		}
-		p.print = append(p.print, []any{"multipart", mt, printable(params), len(parts), string(bytes.TrimSpace(before)), string(bytes.TrimSpace(after))})
-		for _, b := range parts {
+		p.print = append(p.print, []any{"multipart", mt, printable(params), len(parts)})
+		for i, b := range parts {
 			ph, content, err := splitPart(b)
 			if err != nil {
 				return err
 			}
-			if err := p.part(ph, content, depth+1); err != nil {
+			// A part of a digest is a message when it names no type (RFC 2046
+			// §5.1.5).
+			if mt == "multipart/digest" && ph.get("content-type") == "" {
+				return refused("a part of a multipart/digest names no Content-Type; send message/rfc822 there")
+			}
+			inner := place{within: at.within, body: at.body && i == 0}
+			if mt == "multipart/alternative" {
+				inner = place{within: true, body: true}
+			}
+			if err := p.part(ph, content, depth+1, inner); err != nil {
 				return err
 			}
 		}
@@ -338,27 +414,31 @@ func (p *parsed) part(h header, body []byte, depth int) error {
 	disposition, dparams := "", map[string]string{}
 	if cd := h.get("content-disposition"); strings.TrimSpace(cd) != "" {
 		var err error
-		if disposition, dparams, err = mime.ParseMediaType(cd); err != nil {
-			return refused("a Content-Disposition in the message does not parse; send attachment or inline with a quoted filename")
+		if disposition, dparams, err = mediaType("Content-Disposition", cd); err != nil {
+			return err
+		}
+		if disposition != "attachment" && disposition != "inline" {
+			return refused("a part of the message has the Content-Disposition %s; send attachment or inline", quoted(disposition))
 		}
 	}
-	name := dparams["filename"]
-	if name == "" {
-		name = params["name"]
+	name, err := fileName(dparams, params)
+	if err != nil {
+		return err
 	}
-	if decoded, err := decodeWords(name); err == nil {
-		name = decoded
+	if mt == "message/external-body" || mt == "message/partial" {
+		return refused("a part of the message is %s, whose content is not in the message; attach the content itself", mt)
 	}
-	name = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return utf8.RuneError
-		}
-		return r
-	}, strings.ToValidUTF8(name, "\ufffd"))
+	if err := at.version(mt, disposition); err != nil {
+		return err
+	}
 	p.print = append(p.print, []any{"part", mt, printable(params), disposition, name, digest})
-	inline := disposition != "attachment" && name == ""
-	if !inline || mt != "text/plain" && mt != "text/html" {
+	shown := disposition != "attachment" && (mt == "text/plain" || mt == "text/html")
+	// A mail client shows a text part with a name in the message, and lists it
+	// too.
+	if !shown || name != "" {
 		p.msg.Attachments = append(p.msg.Attachments, Attachment{Name: name, Type: mt, Bytes: int64(len(content)), SHA256: digest})
+	}
+	if !shown {
 		return nil
 	}
 	s, err := charset(params["charset"], content)

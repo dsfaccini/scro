@@ -414,7 +414,7 @@ member, which the proxy process parses from the request's body
     "subject": "…",
     "text": "…", "text_truncated": false,       // the inline text/plain parts
     "html_text": "…", "html_truncated": false,  // the visible text of the inline text/html parts; html_text absent with none
-    "link_hosts": ["example.com"],              // hosts the HTML parts link to, sorted, unique
+    "link_hosts": ["example.com"],              // hosts the HTML parts link to or load from, sorted, unique
     "attachments": [{ "name": "r.pdf", "type": "application/pdf", "bytes": 4821, "sha256": "…" }]
   },
   "fingerprint": "…"                // lowercase hex SHA-256; "" when message is null
@@ -429,10 +429,18 @@ member, which the proxy process parses from the request's body
   ever cut. A message whose addresses, subject, link hosts and attachments do
   not fit is refused.
 - An attachment is every part that is not inline `text/plain` or `text/html`,
-  a calendar invitation among them; `bytes` and `sha256` are of its decoded
-  content and `name` may be `""`.
+  a calendar invitation in a `multipart/mixed` among them; `bytes` and
+  `sha256` are of its decoded content and `name` may be `""`. An inline text
+  part with a name is in both the text and the attachments, as mail clients
+  show it.
+- `link_hosts` holds the host of every address the HTML parts open or load:
+  links, forms, `<base href>`, a `Content-Base` or `Content-Location` header,
+  images and other remote resources, a meta refresh and style sheets.
+  `html_text` holds the content of `textarea`, `title`, `xmp` and `plaintext`
+  as text, tags included.
 - `fingerprint` covers what a recipient gets: every header but `Date`,
-  `Message-ID`, `MIME-Version` and the MIME boundary, and each part's type,
+  `Message-ID`, `MIME-Version`, the transfer encoding and the MIME boundary,
+  and each part's type,
   name, disposition and decoded content. Two builds of one message share it.
   It leaves out the draft, thread and label ids.
 - The proxy process refuses, before the call and with the next step, a message
@@ -440,11 +448,34 @@ member, which the proxy process parses from the request's body
   header, a CR alone anywhere or an LF alone among CRLF headers (lines that all
   end in LF pass), a header line that is not UTF-8 or holds a control
   character, an address that does not parse or is not ASCII, a name that reads
-  as a list of addresses, a transfer encoding it does not read, a `Resent-*` header, MIME that
+  as a list of addresses, a transfer encoding it does not read, MIME that
   does not parse, a charset other than UTF-8, US-ASCII, ISO-8859-1 or
   windows-1252, a JSON member or query parameter it does not know, and `raw`
   beside an upload. It also refuses a resumable Gmail upload, whose message
-  would arrive after the decision.
+  would arrive after the decision, and:
+  - a `boundary` or `charset` in RFC 2231 form (`boundary*`, `boundary*0`), a
+    parameter given twice or both plain and in that form, one that does not
+    decode, and a backslash before anything but `"` or `\`;
+  - text before the first or after the last MIME boundary, except the note
+    "This is a multi-part message in MIME format." or "This is a multipart
+    message in MIME format." before the first;
+  - a `multipart/alternative` version whose body is not `text/plain` or
+    `text/html`, such as XHTML, AMP or a calendar;
+  - an attachment whose `filename` and `name` differ, or whose name is empty,
+    does not decode or holds a bidirectional override; a disposition other
+    than `attachment` and `inline`; and `message/external-body` and
+    `message/partial`, whose content is not in the message;
+  - in HTML, a link whose host scro cannot read, a `srcdoc` attribute, and a tag or comment that starts inside a
+    conditional comment, a `noscript`, or a raw text element of a part with
+    `svg` or `math`, and ends after it;
+  - a header that changes who gets the message, an answer, a bounce or a
+    receipt, or that offers a link: `Sender`, `Return-Path`, `Errors-To`,
+    `Resent-*`, `Disposition-Notification-*`, `Return-Receipt-To`,
+    `Mail-Followup-To`, `List-*`, `Archived-At` and their kin (`notShown` in
+    `proxy/internal/workspace/message.go`).
+- Any other header passes, and neither the gate nor the person sees it:
+  `In-Reply-To`, `References`, `Importance`, `X-Mailer`, `Thread-Topic`, an
+  `X-*` header scro does not know. All of them count in `fingerprint`.
 - The vectors, requests with their preview or refusal, are
   `proxy/docs/testdata/googleworkspace_mail.json`.
 

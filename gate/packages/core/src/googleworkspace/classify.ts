@@ -7,8 +7,11 @@
  *   A send is one `mail.send` action per distinct To, Cc and Bcc address, so
  *   a rule for one address never covers a second. A send that names only a
  *   draft is refused, since nobody can see what it would send.
- * - **Events.** The guests are those the event has and those the request
- *   gives it, each one `event.invite` action.
+ * - **Events.** The guests are those the event has, its organizer included,
+ *   and those the request gives it, each one `event.invite` action. An event
+ *   that declines meetings reaches their organizers, whom scro cannot name.
+ * - **Files.** A sharing setting is a `file.share`, and content that becomes
+ *   a Google file a `file.convert`, each beside the write that carries it.
  * - **Above `workspaceCrowdLimit` recipients** each action is part of a
  *   crowd, which no rule allows and no grant covers.
  * - **Bodies that decide.** Where the body picks the action, such as who a
@@ -95,6 +98,8 @@ export type WorkspaceFinding =
   | { readonly kind: "grantee-unknown" }
   | { readonly kind: "sharing-setting"; readonly names: ReadonlyArray<string> }
   | { readonly kind: "joins-folder" }
+  | { readonly kind: "converts"; readonly type: string }
+  | { readonly kind: "declines-meetings"; readonly mode: string; readonly message?: string }
   | { readonly kind: "guest-emails"; readonly mode: string }
   | { readonly kind: "guests-told"; readonly count: number }
   | { readonly kind: "notifies"; readonly address: string }
@@ -105,8 +110,19 @@ export interface WorkspaceEvent {
   readonly start: string
   readonly extent: WorkspaceExtent
   readonly guests: ReadonlyArray<MailAddress>
-  /** The event has guests scro cannot name. */
+  /** The organizer, when neither the account, the calendar nor one of the guests: a change can answer them. */
+  readonly organizer?: MailAddress
+  /** The event has guests, or an organizer, scro cannot name. */
   readonly unnamedGuests: boolean
+  /** The event declines meetings that overlap it. */
+  readonly declines?: WorkspaceDeclines
+}
+
+/** How an out-of-office or focus-time event declines the meetings that overlap it. */
+export interface WorkspaceDeclines {
+  readonly by: "outOfOfficeProperties" | "focusTimeProperties"
+  readonly mode: string
+  readonly message?: string
 }
 
 export type WorkspaceExtent = "one event" | "one event of a series" | "a series of events"
@@ -188,6 +204,9 @@ const unreadable = (body: GoogleBody): Unclassified =>
     ? unclassified("body-not-read", "the body is longer than the 64 KiB scro reads, so scro cannot tell what the request does\nSend it with fewer or shorter fields.")
     : unclassified("body-not-json", "the body is not one JSON object with each name once, so scro cannot tell what the request does\nSend it as a JSON object.")
 
+/** The members that change who can share, copy or open a file. */
+const sharingMembers = ["copyRequiresWriterPermission", "downloadRestrictions", "inheritedPermissionsDisabled", "viewersCanCopyContent", "writersCanShare"] as const
+
 /** The members that pick an action, as Google spells them. */
 const decidingNames: ReadonlySet<string> = new Set([
   "action",
@@ -210,8 +229,17 @@ const decidingNames: ReadonlySet<string> = new Set([
   "status",
   "recurrence",
   "scope",
+  "outOfOfficeProperties",
+  "focusTimeProperties",
+  "autoDeclineMode",
+  "declineMessage",
+  "mimeType",
+  ...sharingMembers,
 ])
 const decidingByFold: ReadonlyMap<string, string> = new Map([...decidingNames].map((name) => [name.toLowerCase(), name]))
+
+/** The members that say how an event declines meetings. */
+const declineMembers = ["outOfOfficeProperties", "focusTimeProperties"] as const
 
 /** A deciding member in another case, which the gate would pass over and Google might not. */
 const misspelled = (value: JsonValue | undefined): string | undefined =>
@@ -257,7 +285,7 @@ export const readWorkspaceCall = (call: WorkspaceCall): Result.Result<WorkspaceR
     const body = yield* read
     if (bodyDecides.test(id) && (body._tag === "Unread" || (body._tag === "Json" && !isJsonObject(body.value)))) return yield* Result.fail(unreadable(body))
     if (bodyDecides.test(id) && body._tag === "Json") {
-      const name = misspelled(body.value) ?? misspelled(member(body.value, "action"))
+      const name = ["action", ...declineMembers].reduce((found, name) => found ?? misspelled(member(body.value, name)), misspelled(body.value))
       if (name !== undefined) return yield* refuse("body-shape", `the body names ${name}\nSpell it ${decidingByFold.get(name.toLowerCase()) ?? name}.`)
     }
     const calendarId = line.variables.get("calendarId")
@@ -427,7 +455,15 @@ const aliasActions = (b: Builder, body: JsonValue | undefined): Step => {
 
 const split = (value: string | undefined): ReadonlyArray<string> => (value ?? "").split(",").flatMap((v) => (v.trim() === "" ? [] : [v.trim()]))
 
-const sharingMembers = ["copyRequiresWriterPermission", "inheritedPermissionsDisabled", "writersCanShare"] as const
+const googleTypes = "application/vnd.google-apps."
+
+/** The Google type a request makes of content, `undefined` for none. A folder and a shortcut hold no content; a script runs, so one without content counts. */
+const convertedType = (body: JsonValue | undefined, carriesContent: boolean): string | undefined => {
+  const type = stringMember(body, "mimeType")?.trim().toLowerCase()
+  if (type === undefined || !type.startsWith(googleTypes)) return undefined
+  const kind = type.slice(googleTypes.length)
+  return kind.startsWith("script") || (carriesContent && !/^(?:folder|shortcut)$/.test(kind)) ? type : undefined
+}
 
 const fileActions = (b: Builder, body: JsonValue | undefined): Step =>
   Result.gen(function* () {
@@ -438,18 +474,24 @@ const fileActions = (b: Builder, body: JsonValue | undefined): Step =>
     const settings = sharingMembers.filter((name) => member(body, name) !== undefined)
     if (settings.length > 0) b.findings.push({ kind: "sharing-setting", names: settings })
     if (folders.length > 0) b.findings.push({ kind: "joins-folder" })
+    const converted = convertedType(body, line.kind !== "api" || b.method === "drive.files.copy")
+    if (converted !== undefined) {
+      b.findings.push({ kind: "converts", type: converted })
+      b.add("file.convert", file)
+    }
+    if (settings.length > 0) b.addUnnamed("file.share", file)
     if (b.method === "drive.files.create" && folders.length === 0) {
       b.add("file.create")
       return
     }
-    const members = isJsonObject(body) ? Object.keys(body).filter((k) => k !== "parents") : []
+    const members = isJsonObject(body) ? Object.keys(body).filter((k) => k !== "parents" && !settings.some((name) => name === k)) : []
     const trashes = isSet(member(body, "trashed"))
     if (trashes) b.add("file.trash", file)
     if (b.method === "drive.files.update") {
       // A rule for a folder covers putting a file there, never a change to the content of a file that comes from elsewhere.
       const edits = line.kind !== "api" || members.some((k) => k !== "trashed" || !trashes)
       const removes = split(yield* queryValue(line, "removeParents")).length > 0
-      if (edits || (folders.length === 0 && (removes || !trashes))) b.add("file.write", file, { unknown: ["folder"] })
+      if (edits || (folders.length === 0 && (removes || (!trashes && settings.length === 0)))) b.add("file.write", file, { unknown: ["folder"] })
     }
     for (const folder of folders) b.add("file.write", { ...file, folder })
     if (b.method === "drive.files.copy" && folders.length === 0) b.add("file.write", file, { unknown: ["folder"] })
@@ -527,6 +569,21 @@ export const workspaceGuests = (attendees: JsonValue | undefined, account: strin
   return { guests, unnamed }
 }
 
+const isDeclining = (mode: JsonValue | undefined): boolean => mode !== undefined && mode !== null && mode !== "" && mode !== "declineNone"
+
+/** How the event declines meetings once `body` changes it: each member as the body gives it, else as the event holds it. */
+export const workspaceDeclines = (body: JsonValue | undefined, held?: WorkspaceDeclines): WorkspaceDeclines | undefined => {
+  for (const by of declineMembers) {
+    const given = member(body, by)
+    const kept = held?.by === by ? held : undefined
+    const mode = member(given, "autoDeclineMode") ?? kept?.mode
+    if (!isDeclining(mode)) continue
+    const message = stringMember(given, "declineMessage") ?? kept?.message
+    return { by, mode: typeof mode === "string" ? mode : JSON.stringify(mode), ...(message === undefined || message === "" ? {} : { message }) }
+  }
+  return undefined
+}
+
 const calendarOf = (id: string, account: string | undefined): string => (id === "primary" || id.toLowerCase() === account ? "primary" : id)
 
 const eventActions = (b: Builder, body: JsonValue | undefined, event: WorkspaceEvent | undefined): Step =>
@@ -537,6 +594,10 @@ const eventActions = (b: Builder, body: JsonValue | undefined, event: WorkspaceE
       calendar: calendarOf(line.variables.get("calendarId") ?? "", account),
       ...(eventId === undefined ? {} : { event: eventId }),
     }
+    // Google does not say which of the two wins, and the approval states the audience from sendUpdates.
+    if (isSet(yield* queryValue(line, "sendNotifications"))) {
+      return yield* refuse("send-notifications", "sendNotifications is deprecated, and scro reads whom Google emails from sendUpdates\nSend sendUpdates=all, externalOnly or none in its place.")
+    }
     const guestEmails = yield* queryValue(line, "sendUpdates")
     if (b.method === "calendar.events.quickAdd") {
       b.findings.push({ kind: "guest-emails", mode: guestEmails ?? "externalOnly" })
@@ -544,7 +605,7 @@ const eventActions = (b: Builder, body: JsonValue | undefined, event: WorkspaceE
       return
     }
     const held = event === undefined ? {} : { extent: event.extent }
-    const told = (event?.guests.length ?? 0) + (event?.unnamedGuests === true ? 1 : 0)
+    const told = (event?.guests.length ?? 0) + (event?.organizer === undefined ? 0 : 1) + (event?.unnamedGuests === true ? 1 : 0)
     if (b.method === "calendar.events.delete" || b.method === "calendar.events.move") {
       const destination = b.method === "calendar.events.move" ? yield* queryValue(line, "destination") : undefined
       if (told > 0) b.findings.push({ kind: "guests-told", count: told }, { kind: "guest-emails", mode: guestEmails ?? "externalOnly" })
@@ -562,15 +623,27 @@ const eventActions = (b: Builder, body: JsonValue | undefined, event: WorkspaceE
     }
     const extent = event?.extent ?? ((yield* listMember(body, "recurrence")).length > 0 ? "a series of events" : "one event")
     const all: WorkspaceTargets = { ...targets, extent }
-    const guests = [...(event?.guests ?? []), ...given.guests].map((party): Named => ({ as: "Guest", party }))
+    const guests = [
+      ...(event?.organizer === undefined ? [] : [{ as: "Organizer", party: event.organizer }]),
+      ...[...(event?.guests ?? []), ...given.guests].map((party): Named => ({ as: "Guest", party })),
+    ]
     const unnamed = given.unnamed || event?.unnamedGuests === true
+    const declines = workspaceDeclines(body, event?.declines)
+    if (declines !== undefined) {
+      const { mode, message } = declines
+      b.findings.push({ kind: "declines-meetings", mode, ...(message === undefined ? {} : { message }) })
+    }
     if (guests.length === 0 && !unnamed) {
+      if (declines !== undefined) {
+        b.addUnnamed("event.invite", all)
+        return
+      }
       b.add("event.write", all)
       return
     }
     b.findings.push({ kind: "guest-emails", mode: guestEmails ?? "externalOnly" })
     b.addEach("event.invite", guests, all)
-    if (unnamed) b.addUnnamed("event.invite", all)
+    if (unnamed || declines !== undefined) b.addUnnamed("event.invite", all)
   })
 
 const calendarShareActions = (b: Builder, body: JsonValue | undefined): Step =>

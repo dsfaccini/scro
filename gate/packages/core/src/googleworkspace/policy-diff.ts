@@ -53,10 +53,11 @@ export interface WorkspacePolicyDiff {
 const strictness: Record<Mode, number> = { allow: 0, ask: 1, deny: 2 }
 const other = "(other)"
 const unknown = "(unknown)"
+const noTarget = ""
 
 interface Cell {
   readonly label: string
-  /** `undefined`: a target scro cannot tell. */
+  /** `undefined`: a target scro cannot tell; `noTarget`: one the request does not have. */
   readonly value: string | undefined
 }
 
@@ -88,7 +89,9 @@ const dimensions = (action: WorkspaceActionName, rules: ReadonlyArray<WorkspaceR
   if (agents === undefined) return undefined
   const conditions = workspaceActions[action].conditions.flatMap((key): ReadonlyArray<Dimension> => {
     const named = distinct(rules.map((r) => r.when?.[key]))
-    if (named.length === 0) return []
+    // A rule that names a folder decides a file moved there apart from a new one.
+    const moves = action === "file.write" && key === "file" && rules.some((r) => r.when?.folder !== undefined)
+    if (named.length === 0 && !moves) return []
     if (key === "attachments") return [{ name: key, cells: ["none", "some"].map((value) => ({ label: value, value })) }]
     return [
       {
@@ -96,6 +99,7 @@ const dimensions = (action: WorkspaceActionName, rules: ReadonlyArray<WorkspaceR
         cells: [
           ...named.map((value) => ({ label: value, value })),
           { label: other, value: key === "recipient" ? "\u0000@\u0000" : "\u0000" },
+          ...(moves ? [{ label: "(new file)", value: noTarget }] : []),
           ...(canBeUnknown.has(key) ? [{ label: unknown, value: undefined }] : []),
         ],
       },
@@ -181,7 +185,7 @@ export const diffWorkspaceModes = (before: WorkspacePolicy, after: WorkspacePoli
         const action: WorkspaceRuleAction = {
           action: subject.action,
           ...(subject.operation === undefined ? {} : { operation: subject.operation }),
-          targets: Object.fromEntries(conditions.flatMap(({ name, value }) => (value === undefined ? [] : [[name, value]]))),
+          targets: Object.fromEntries(conditions.flatMap(({ name, value }) => (value === undefined || value === noTarget ? [] : [[name, value]]))),
           unknown: conditions.flatMap(({ name, value }) => (value === undefined ? [name] : [])),
           unresolved: [],
         }

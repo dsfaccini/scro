@@ -20,6 +20,8 @@ export {
   type WorkspaceCall,
   type WorkspaceClassification,
   workspaceCrowdLimit,
+  type WorkspaceDeclines,
+  workspaceDeclines,
   workspaceDomainOf,
   workspaceDraftContentMessage,
   type WorkspaceEvent,

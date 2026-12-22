@@ -57,6 +57,8 @@ const candidatesOf = (policy: WorkspacePolicy, action: WorkspaceAction): Readonl
     case "event.invite":
       return calendar === undefined || recipient === undefined ? [] : [draft("exact", { calendar, recipient })]
     case "file.write":
+      // Only a rule that names the folder covers a file put there.
+      if (file !== undefined && folder !== undefined) return [draft("file", { file, folder }), draft("folder", { folder })]
       return [...(file === undefined ? [] : [draft("file", { file })]), ...(folder === undefined ? [] : [draft("folder", { folder })])]
     case "file.comment":
     case "file.read":
@@ -101,6 +103,9 @@ export const workspaceRuleReach = (rule: WorkspaceRule): string => {
         return `share ${file === undefined ? "any file" : `file ${file}`} with ${whom} in any role but owner`
       case "event.invite":
         return `create or change any event with ${whom} on ${calendar === undefined ? "any calendar" : `calendar ${calendar}`}`
+    }
+    if (rule.action === "file.write" && file !== undefined) {
+      return folder === undefined ? `do file.write on file ${file}, but not put it in another folder` : `put file ${file} in folder ${folder}`
     }
     const where = [
       ...(file === undefined ? [] : [`file ${file}`]),

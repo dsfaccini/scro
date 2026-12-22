@@ -15,6 +15,9 @@
  *   address of a mail provider by accident.
  * - **Doubt fails closed.** A target scro cannot tell matches no `allow`
  *   rule that names it, and each `ask` or `deny` rule that does.
+ * - **Moves.** A `file.write` that puts an existing file in a folder matches
+ *   an `allow` rule only when the rule names the folder: whoever can open the
+ *   folder can then open the file.
  * - **Crowds.** An `allow` rule decides `ask` for one of more than
  *   `workspaceCrowdLimit` recipients.
  */
@@ -152,6 +155,8 @@ const matchRule = (_policy: WorkspacePolicy, rule: WorkspaceRule, action: Worksp
       if (rule.mode === "allow") return noMatch
     } else if (action.targets[key] !== want) return noMatch
   }
+  const moves = action.action === "file.write" && action.targets.file !== undefined && action.targets.folder !== undefined
+  if (moves && rule.mode === "allow" && rule.when?.folder === undefined) return noMatch
   return action.crowd === true ? matchAtLeast("ask") : match
 }
 

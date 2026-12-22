@@ -695,8 +695,9 @@ type session struct {
 	// on either takes Google's error shape.
 	gcp         *gcp.Row
 	googleToken bool
-	// workspace marks a credentialed Google Workspace host, where every
-	// refusal takes Google's error shape.
+	// workspace marks a Google Workspace host on which the token may use a
+	// credential with gate googleworkspace, where every refusal takes
+	// Google's error shape.
 	workspace bool
 	// cloudflare marks a credentialed api.cloudflare.com, where every
 	// refusal takes Cloudflare's error envelope.
@@ -1304,7 +1305,10 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 		s.route = routeAgent
 		return s, nil
 	}
-	google := gcp.IsToken(s.urlHost) || workspace.IsHost(s.urlHost)
+	// A credential stored on a Google Workspace host before that gate covered
+	// it keeps the host terminated when it has ask rules.
+	google := gcp.IsToken(s.urlHost) || workspace.IsHost(s.urlHost) &&
+		!slices.ContainsFunc(p.namingHost(canonical), func(c store.Credential) bool { return c.Gate != workspace.Gate && gatesRequests(c) })
 	if _, ok := gcp.Lookup(s.urlHost); ok {
 		google = true
 	}
@@ -1317,7 +1321,8 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 			s.gcp = &row
 		}
 		s.googleToken = gcp.IsToken(s.urlHost)
-		s.workspace = workspace.IsHost(s.urlHost)
+		s.workspace = workspace.IsHost(s.urlHost) &&
+			slices.ContainsFunc(p.namingHost(canonical), func(c store.Credential) bool { return c.Gate == workspace.Gate && tok.MayUse(c.ID) })
 		s.cloudflare = s.urlHost == cloudflare.Host
 		s.railway = s.urlHost == railway.Host
 		s.fly = fly.IsHost(s.urlHost)

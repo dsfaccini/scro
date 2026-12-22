@@ -127,7 +127,7 @@ const mailFacts = (mail: MailPreview, account: string | undefined): { readonly f
       ...message.attachments.map((a, i) =>
         fact(`mail:attachment:${i}`, `Attachment ${i + 1}`, `${a.name === "" ? "(no name)" : quoteSuppliedText(a.name)}, ${quoteSuppliedText(a.type)}, ${formatBytes(a.bytes)}, SHA-256 ${a.sha256}`),
       ),
-      ...(message.link_hosts.length === 0 ? [] : [fact("mail:link-hosts", "Links go to", revealInvisible(message.link_hosts.join(", ")))]),
+      ...(message.link_hosts.length === 0 ? [] : [fact("mail:link-hosts", "Links and remote content", revealInvisible(message.link_hosts.join(", ")))]),
       ...(mail.draft_id === undefined ? [] : [fact("mail:draft", "Draft", shown(mail.draft_id), true)]),
       ...(mail.thread_id === undefined ? [] : [fact("mail:thread", "Thread", shown(mail.thread_id), true)]),
       ...(labels.length === 0 ? [] : [fact("mail:labels", "Labels", shown(labels.join(", ")), true)]),

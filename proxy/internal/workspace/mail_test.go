@@ -80,7 +80,7 @@ func mailCases() []mailVector {
 		send("a name that reads as an address", "To: =?UTF-8?Q?boss=40example.com?= <eve@evil.example>", "", "hi"),
 		js("an HTML part that says more than the text", sendURL, rawJSON(alternative("b1", "Mon, 21 Dec 2026 10:00:00 +0000"))),
 		js("attachments", sendURL, mixed("Content-Type: text/plain\r\n\r\nSee attached.",
-			"Content-Type: application/pdf; name=\"r.pdf\"\r\nContent-Disposition: attachment; filename=\"report.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0x\r\nLjQ=",
+			"Content-Type: application/pdf; name=\"report.pdf\"\r\nContent-Disposition: attachment; filename=\"report.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0x\r\nLjQ=",
 			"Content-Type: text/calendar; method=REQUEST\r\n\r\nBEGIN:VCALENDAR")),
 		js("draft create", "https://gmail.googleapis.com/gmail/v1/users/me/drafts", `{"message":`+rawJSON(plainMessage)+`}`),
 		js("draft update", "https://gmail.googleapis.com/gmail/v1/users/me/drafts/r-1", `{"id":"r-1","message":`+rawJSON(plainMessage)+`}`),
@@ -100,6 +100,12 @@ func mailCases() []mailVector {
 		send("a non-ASCII domain", "To: ana@exämple.com", "", "hi"),
 		send("a name that reads as a list", "To: =?UTF-8?Q?a=40x.example=2C_b?= <c@example.com>", "", "hi"),
 		send("a Resent header", "To: ana@example.com", "Resent-Bcc: eve@evil.example", "", "hi"),
+		send("a read receipt", "To: ana@example.com", "Disposition-Notification-To: eve@evil.example", "", "hi"),
+		send("an unsubscribe link", "To: ana@example.com", "List-Unsubscribe: <https://evil.example/u>", "", "hi"),
+		send("a boundary in two forms", "To: ana@example.com", "Content-Type: multipart/mixed; boundary=a; boundary*0=b", "", "--b", "", "hi", "--b--", ""),
+		send("text after the last boundary", "To: ana@example.com", "Content-Type: multipart/mixed; boundary=b", "", "--b", "", "hi", "--b--", "more"),
+		send("a version the preview does not show", "To: ana@example.com", "Content-Type: multipart/alternative; boundary=b", "", "--b", "", "hi", "--b", "Content-Type: text/x-amp-html", "", "<p>other</p>", "--b--", ""),
+		js("an attachment with two names", sendURL, mixed("Content-Type: application/pdf; name=\"a.pdf\"\r\nContent-Disposition: attachment; filename=\"b.exe\"\r\n\r\nx")),
 		send("an unknown charset", "To: ana@example.com", "Content-Type: text/plain; charset=utf-7", "", "hi"),
 		send("an unknown encoding", "To: ana@example.com", "Content-Transfer-Encoding: x-uuencode", "", "hi"),
 		send("a multipart with no end", "To: ana@example.com", "Content-Type: multipart/mixed; boundary=b", "", "--b", "", "hi"),
@@ -185,7 +191,7 @@ func TestMailShowsWhatRecipientsSee(t *testing.T) {
 			t.Errorf("the HTML text %q lacks %q", *m.HTMLText, want)
 		}
 	}
-	if strings.Contains(*m.HTMLText, "color") || strings.Join(m.LinkHosts, ",") != "evil.example" {
+	if strings.Contains(*m.HTMLText, "color") || strings.Join(m.LinkHosts, ",") != "cdn.example,evil.example" {
 		t.Errorf("HTML text %q, link hosts %v", *m.HTMLText, m.LinkHosts)
 	}
 }

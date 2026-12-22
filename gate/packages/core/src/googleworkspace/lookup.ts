@@ -19,7 +19,7 @@ import type { Unclassified } from "../gate-module"
 import { member, stringMember } from "../gcp/body"
 import { unclassified } from "../gcp/query"
 import { decodeUtf8, isJsonObject, type JsonValue, parseStrictJsonText } from "../github/classify/json"
-import { classifyWorkspaceRead, readWorkspaceCall, type WorkspaceClassification, type WorkspaceEvent, type WorkspaceEventRef, workspaceGuests } from "./classify"
+import { classifyWorkspaceRead, readWorkspaceCall, type WorkspaceClassification, type WorkspaceEvent, workspaceDeclines, type WorkspaceEventRef, workspaceGuests } from "./classify"
 import type { WorkspacePolicy } from "./policy"
 import { workspaceApisHost } from "./read"
 
@@ -77,9 +77,14 @@ const send = (call: LookupCall, what: string, url: string): Effect.Effect<JsonVa
   })
 
 /** An event as Calendar's `events.get` answers it. */
-const eventOf = (value: JsonValue, account: string | undefined): WorkspaceEvent | undefined => {
+const eventOf = (value: JsonValue, account: string | undefined, calendarId: string): WorkspaceEvent | undefined => {
   const attendees = workspaceGuests(member(value, "attendees"), account)
-  if (attendees === undefined) return undefined
+  const held = member(value, "organizer")
+  const organizers = workspaceGuests(held === undefined || held === null ? undefined : [held], account)
+  if (attendees === undefined || organizers === undefined) return undefined
+  const known = [calendarId, ...attendees.guests.map((g) => g.address)].map((address) => address.toLowerCase())
+  const organizer = organizers.guests.find((o) => !known.includes(o.address.toLowerCase()))
+  const declines = workspaceDeclines(value)
   const start = member(value, "start")
   const recurrence = member(value, "recurrence")
   return {
@@ -88,7 +93,9 @@ const eventOf = (value: JsonValue, account: string | undefined): WorkspaceEvent 
     extent:
       Array.isArray(recurrence) && recurrence.length > 0 ? "a series of events" : member(value, "recurringEventId") === undefined ? "one event" : "one event of a series",
     guests: attendees.guests,
-    unnamedGuests: attendees.unnamed || member(value, "attendeesOmitted") === true,
+    ...(organizer === undefined ? {} : { organizer }),
+    ...(declines === undefined ? {} : { declines }),
+    unnamedGuests: attendees.unnamed || organizers.unnamed || member(value, "attendeesOmitted") === true,
   }
 }
 
@@ -107,7 +114,7 @@ export const classifyWorkspaceCall = (
     const read = yield* Effect.fromResult(readWorkspaceCall(call))
     if (read.needs === undefined) return yield* Effect.fromResult(classifyWorkspaceRead(read, policy.internalDomains))
     const answer = yield* Effect.mapError(send(call, "the event", workspaceEventUrl(read.needs)), (error) => notRead(error.detail))
-    const event = eventOf(answer, read.account)
+    const event = eventOf(answer, read.account, read.needs.calendarId)
     if (event === undefined) return yield* Effect.fail(notRead("Google's answer lists its guests in a form scro does not know"))
     return yield* Effect.fromResult(classifyWorkspaceRead(read, policy.internalDomains, event))
   })

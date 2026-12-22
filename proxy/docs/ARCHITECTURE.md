@@ -108,7 +108,8 @@ For each `CONNECT host:port` on the proxy listener:
    it (C556). A host of the Google host table, a Google Workspace host and
    Google's token host are
    terminated only for a token that may use a credential naming them
-   (C332). Any other host, a credentialed host for any other token among
+   (C332), or for every token on a Google Workspace host that a credential of
+   another gate or with ask rules names. Any other host, a credentialed host for any other token among
    them, gets a **blind tunnel** if the network guard allows it, otherwise
    `403`.
    **Other names of a host.** When a `CONNECT` uses another name for a
@@ -215,6 +216,12 @@ For each HTTP request inside a terminated connection:
    volume token (C-e2b-preset). A Drive upload session's continuation goes
    the same way as Cloud Storage's. On a Google Workspace host, so does a
    request with no `Authorization`, such as a read of an API description.
+   A credential of no gate stored on `www.googleapis.com` for another Google
+   API before the gate covered that host, where a new one now needs
+   `google_oauth`, attaches as on any host: it serves a request its rules name, and
+   neither these two rows nor the Google Workspace refusals apply, unless
+   the request carries a Google Workspace placeholder
+   (`workspaceRequest`, `internal/proxy/terminated.go`).
 5. **Match.** Among the credentials the token may use, keep those whose deny rules
    do not match and whose allow rules match. The remainder are the candidates:
    exactly one credential, whatever the request carries, or several that all
@@ -367,7 +374,7 @@ the error shape of the host's AWS protocol instead, with no `RequestId`, so
 the SDK prints it (`docs/design/aws-proxy.md` §4): `AccessDenied` (query,
 rest-xml) or `AccessDeniedException` (json, rest-json) for a 4xx, and
 `ServiceUnavailable` or `ServiceUnavailableException` for a 5xx, which the
-SDK retries. On a host of the Google host table, a Google Workspace host and Google's token host,
+SDK retries. On a host of the Google host table, a Google Workspace host where the token may use a Google Workspace credential, and Google's token host,
 every refusal is Google's error object with the reason `SCRO_DENIED`
 (`docs/design/google-cloud.md` §3). On `api.cloudflare.com` every refusal is
 Cloudflare's v4 envelope with the code `9403`, which Wrangler and `cf` print

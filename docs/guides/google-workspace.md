@@ -107,9 +107,13 @@ session.get("https://gmail.googleapis.com/gmail/v1/users/me/profile").raise_for_
 |---|---|
 | reads mail, files or events | allows it |
 | writes a draft, archives or labels mail, creates a file outside any folder | allows it |
-| adds an event without guests to your primary calendar | allows it |
-| sends mail, shares a file, invites guests | asks you |
-| edits, moves or trashes a file, trashes mail | asks you |
+| adds or changes an event on your primary calendar that has no guests, no organizer but you, and declines no meetings | allows it |
+| adds or changes an event on another calendar, deletes or moves an event | asks you |
+| sends mail, shares a file, invites guests, answers an invitation | asks you |
+| adds or changes an out-of-office or focus-time event that declines meetings | asks you, and shows the message it sends |
+| changes who can share, copy or open a file | asks you, as a share |
+| uploads or copies content into a Google Docs, Sheets, Slides or Drawings file, or makes an Apps Script project | asks you each time |
+| edits, copies, moves, comments on or trashes a file, creates one in a folder, trashes mail | asks you |
 | sets up a filter that forwards mail to another address, transfers a file's ownership | denies it, until you sign a rule that allows it |
 | gives another person access to your mailbox | denies it, whatever the policy says |
 
@@ -119,6 +123,10 @@ session.get("https://gmail.googleapis.com/gmail/v1/users/me/profile").raise_for_
 - **Internal domains** are a list you sign in the policy. An approval marks an
   address outside them as external, and "anyone at this domain" is offered
   only for a domain on the list.
+- **A rule for one file** (`file.write`) covers edits to it. Moving or copying
+  the file into a folder needs a rule that names the folder, since everyone who
+  can open the folder can then open the file. Sharing settings need a rule for
+  `file.share`.
 - **Reading mail reaches further than mail.** An agent that reads your mailbox
   can read password-reset links and sign-in codes for other services. To
   prevent that, set `mail.read` to `ask`, or sign in with `--gmail none`.
@@ -127,9 +135,15 @@ session.get("https://gmail.googleapis.com/gmail/v1/users/me/profile").raise_for_
   you approve, the agent sends the message again. It goes through only with the
   same recipients, subject, text and attachments.
 
-scro refuses Google's batch requests, gRPC and resumable Gmail uploads, and
-says what to send instead. Google Docs, Sheets and Slides APIs, service
-accounts with domain-wide delegation, and the Admin SDK are not supported.
+scro refuses Google's batch requests, gRPC, resumable Gmail uploads and
+Calendar's deprecated `sendNotifications=true`, and says what to send instead.
+It also refuses a message that mail apps could show in different ways, or that
+holds a header the approval cannot show, such as `List-Unsubscribe`.
+Google Docs, Sheets and Slides APIs, service accounts with domain-wide
+delegation, and the Admin SDK are not supported.
+
+scro stores no new custom credential on `www.googleapis.com`, such as a key
+for another Google API on that host. One stored earlier keeps working.
 
 ## When Google ends the sign-in
 
@@ -171,5 +185,9 @@ Not checked:
 - whether Google accepts the narrower scopes `gmail.drafts.create` and
   `gmail.send.self`, which scro does not offer
 - whether a resumable Drive upload continues without a credential
+- whether a formula in uploaded content makes Google fetch an outside address,
+  which is why such an upload asks
+- whether Google declines meetings when an out-of-office event names no
+  `autoDeclineMode`, which scro allows
 
 </details>

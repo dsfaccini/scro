@@ -14,6 +14,17 @@ const guestEmails = (mode: string): string => {
   }
 }
 
+const declines = (mode: string): string => {
+  switch (mode) {
+    case "declineAllConflictingInvitations":
+      return "Google declines every meeting that overlaps the event, those already accepted included"
+    case "declineOnlyNewConflictingInvitations":
+      return "Google declines each new meeting invitation that overlaps the event"
+    default:
+      return `autoDeclineMode is ${quoteSuppliedText(mode)}, which scro does not know, so Google may decline meetings that overlap the event`
+  }
+}
+
 /** A finding as the approval shows it. */
 export const workspaceFindingText = (finding: WorkspaceFinding): { readonly label: string; readonly text: string } => {
   switch (finding.kind) {
@@ -41,10 +52,20 @@ export const workspaceFindingText = (finding: WorkspaceFinding): { readonly labe
       return { label: "Grantee not named", text: "the request does not say who gets the access, and scro cannot read it" }
     case "sharing-setting":
       return { label: "Sharing settings", text: `changes who can share, copy or open the file: ${finding.names.join(", ")}` }
+    case "converts":
+      return {
+        label: "Becomes a Google file",
+        text: `the file becomes ${quoteSuppliedText(finding.type)}, where a formula or script in the content may make Google fetch an outside address, and scro does not show the content`,
+      }
     case "joins-folder":
       return { label: "Folder access", text: "everyone who can open the folder can open the file" }
     case "guest-emails":
       return { label: "Guest emails", text: guestEmails(finding.mode) }
+    case "declines-meetings":
+      return {
+        label: "Declines meetings",
+        text: `${declines(finding.mode)}, and ${finding.message === undefined ? "the request sets no message to their organizers" : `tells their organizers ${quoteSuppliedText(finding.message)}`}`,
+      }
     case "guests-told":
       return { label: "Guests", text: finding.count === 1 ? "the event has 1 guest" : `the event has ${finding.count} guests` }
     case "notifies":

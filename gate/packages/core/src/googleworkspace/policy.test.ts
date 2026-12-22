@@ -146,6 +146,34 @@ describe("rules", () => {
     assert.strictEqual(mode(into, { method: "PATCH", url: `${D}/files/f1?addParents=d1`, body: { name: "x" } }), "ask")
   })
 
+  it("let a rule for a file cover neither a move into a folder nor a sharing setting", () => {
+    const patch = (body: object, query = ""): Sent => ({ method: "PATCH", url: `${D}/files/f1${query}`, body })
+    const move = patch({}, "?addParents=d1&removeParents=d0")
+    const write = (when?: WorkspaceRule["when"]) => policyOf([{ action: "file.write", ...(when === undefined ? {} : { when }), mode: "allow" }])
+    const forFile = write({ file: "f1" })
+    assert.strictEqual(mode(forFile, patch({ name: "b" })), "allow")
+    for (const sent of [move, patch({ name: "b" }, "?addParents=d1"), patch({ writersCanShare: true }), patch({ name: "b", inheritedPermissionsDisabled: false })]) {
+      assert.strictEqual(mode(forFile, sent), "ask", JSON.stringify(sent))
+    }
+    assert.strictEqual(mode(write({ file: "f1", folder: "d1" }), move), "allow")
+    assert.strictEqual(mode(write({ folder: "d1" }), move), "allow")
+    assert.strictEqual(mode(write({ folder: "d2" }), move), "ask")
+    // Rules that name neither: a new file goes in any folder, a move still asks.
+    const any = policyOf([]).rules.filter((r) => r.action !== "file.write")
+    const blanket: WorkspacePolicy = { ...base, rules: [...any, { action: "file.write", mode: "allow" }] }
+    assert.strictEqual(mode(blanket, { method: "POST", url: `${D}/files`, body: { parents: ["d1"] } }), "allow")
+    assert.strictEqual(mode(blanket, move), "ask")
+    assert.strictEqual(mode(policyOf([{ action: "file.write", when: { file: "f1" }, mode: "deny" }]), move), "deny")
+  })
+
+  it("ask for content that becomes a Google file, whatever a rule for the write allows", () => {
+    const writes = policyOf([{ action: "file.write", when: { file: "f1" }, mode: "allow" }])
+    const body = { mimeType: "application/vnd.google-apps.spreadsheet" }
+    assert.strictEqual(mode(writes, { method: "PATCH", url: "https://www.googleapis.com/upload/drive/v3/files/f1?uploadType=resumable", body }), "ask")
+    assert.strictEqual(mode(writes, { method: "POST", url: `${D}/files/f1/copy`, body }), "ask")
+    assert.strictEqual(mode(writes, { method: "POST", url: `${D}/files/f1/copy`, body: {} }), "allow")
+  })
+
   it("take only conditions their action has, exact values, and internal domains", () => {
     const valid = (rule: object, internalDomains: ReadonlyArray<string> = []) => Schema.is(WorkspacePolicy)({ rules: [rule], grantCaps: [], internalDomains })
     assert.isTrue(valid({ action: "mail.*", when: { recipient: "ana@example.com" }, mode: "ask" }))
@@ -214,6 +242,17 @@ describe("grants", () => {
     assert.isFalse(covers(invite, later, base, { event: event({ attendees: [{ email: "bo@other.example" }, { email: "eve@evil.example" }] }) }))
   })
 
+  it("of an edit cover neither a move, a sharing setting nor another folder", () => {
+    const patch = (body: object, query = ""): Sent => ({ method: "PATCH", url: `${D}/files/f1${query}`, body })
+    const edit = grantOf(base, patch({ name: "b" }), "exact")
+    assert.deepStrictEqual(
+      [patch({ name: "c" }), patch({}, "?addParents=d1"), patch({ name: "c" }, "?addParents=d1"), patch({ writersCanShare: true })].map((s) => covers(edit, s)),
+      [true, false, false, false],
+    )
+    const move = grantOf(base, patch({}, "?addParents=d1"), "exact")
+    assert.deepStrictEqual([covers(move, patch({}, "?addParents=d1")), covers(move, patch({}, "?addParents=d2"))], [true, false])
+  })
+
   it("keep the whole call for every other action, and none where the table gives none", () => {
     const trash = grantOf(base, realRequests["mail.trash"], "exact")
     assert.isTrue(covers(trash, realRequests["mail.trash"]))
@@ -259,7 +298,7 @@ describe("the approval", () => {
       "From: alias@example.com",
     ])
     assert.include(lines, "Replies go to: eve@evil.example")
-    assert.include(lines, "Links go to: evil.example")
+    assert.include(lines, "Links and remote content: evil.example")
     assert.include(lines, `Attachment 1: "a.pdf", "application/pdf", 1,200 bytes, SHA-256 ${"b".repeat(64)}`)
     const html = lines.findIndex((l) => l.endsWith("Pay the new account"))
     assert.isTrue(html >= 0 && html < lines.findIndex((l) => l.endsWith("Nothing to see")))
@@ -275,6 +314,14 @@ describe("the approval", () => {
     const watch = textOf(intentOf(base, realRequests.watch))
     assert.notInclude(watch, "s3cret")
     assert.include(watch, "request:unshown")
+  })
+
+  it("shows the decline message and the Google type, and says what each does", () => {
+    const declining = { method: "POST", url: events, body: { outOfOfficeProperties: { autoDeclineMode: "declineAllConflictingInvitations", declineMessage: "Bye" } } }
+    const lines = shown(intentOf(base, declining))
+    assert.isTrue(lines.some((l) => l.startsWith("Finding: Declines meetings: Google declines every meeting") && l.includes('"Bye"')))
+    assert.isTrue(shown(intentOf(base, realRequests["file.convert"])).some((l) => l.startsWith("Finding: Becomes a Google file: ")))
+    assert.isNull(workspaceGrantOffer(base, intentOf(base, declining)))
   })
 
   it("refuses to ask for a share of a file it cannot name, and says so for any other change", () => {
@@ -313,6 +360,18 @@ describe("from now on", () => {
     )
   })
 
+  it("names the folder of a move", () => {
+    const move: Sent = { method: "PATCH", url: `${D}/files/f1?addParents=d1`, body: {} }
+    assert.deepStrictEqual(drafts(move), [
+      ["file", { file: "f1", folder: "d1" }],
+      ["folder", { folder: "d1" }],
+    ])
+    assert.deepStrictEqual(
+      [...workspaceStopAskingDrafts(base, intentOf(base, move)), ...workspaceStopAskingDrafts(base, intentOf(base, realRequests["file.write"]))].map((d) => workspaceRuleReach(d.rule)),
+      ["put file f1 in folder d1", "do file.write on any file put in folder d1", "do file.write on file f1, but not put it in another folder"],
+    )
+  })
+
   it("offers none where each request needs its own approval", () => {
     for (const name of workspaceActionNames) {
       const { grantCap, defaultMode, locked } = workspaceActions[name]
@@ -344,6 +403,13 @@ describe("the policy diff and proposals", () => {
       "mail.send (recipient (other), recipient's domain example.com, attachments some): ask → allow",
       "mail.send (recipient ana@example.com, recipient's domain example.com, attachments some): ask → allow",
     ])
+  })
+
+  it("shows a folder's rule as a loosening for moves where any new file is already allowed", () => {
+    const any: WorkspacePolicy = { ...base, rules: [...base.rules.filter((r) => r.action !== "file.write"), { action: "file.write", mode: "allow" }] }
+    const folder: WorkspaceRule = { action: "file.write", when: { folder: "d1" }, mode: "allow" }
+    assert.deepStrictEqual(lines({ ...any, rules: [...any.rules, folder] }, any), ["file.write (file (other), folder d1): ask → allow"])
+    assert.deepStrictEqual(lines(policyOf([folder])).sort(), ["file.write (file (new file), folder d1): ask → allow", "file.write (file (other), folder d1): ask → allow"])
   })
 
   it("counts an internal domain and a comparison it cannot finish as loosening, with loophole warnings", () => {

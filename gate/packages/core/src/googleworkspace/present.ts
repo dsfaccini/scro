@@ -253,7 +253,7 @@ export const workspaceNoGrantReason = (policy: WorkspacePolicy, intent: Workspac
 }
 
 const dangerous = prefixed("finding:")
-const plainFindings = /^finding:\d+:(?:guest-emails|guests-told|joins-folder|sharing-setting)$/
+const plainFindings = /^finding:\d+:(?:converts|declines-meetings|guest-emails|guests-told|joins-folder|sharing-setting)$/
 
 /** The Google Workspace lines of an approval's unsigned context, before the generic ones. */
 export const workspaceApprovalContext = (policy: WorkspacePolicy, intent: WorkspaceIntent, offer: GrantOffer | null): ReadonlyArray<ContextLine> => {

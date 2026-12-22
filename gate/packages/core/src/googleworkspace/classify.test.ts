@@ -7,7 +7,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, Result, Schema } from "effect"
 import { MailPreview } from "../authorize-request"
 import { workspaceActionNames } from "./actions"
-import { type WorkspaceAction, type WorkspaceClassification, workspaceDraftContentMessage, workspacePartsDiffer } from "./classify"
+import { type WorkspaceAction, type WorkspaceClassification, type WorkspaceFinding, workspaceDraftContentMessage, workspacePartsDiffer } from "./classify"
 import { classifyWorkspaceCall, WorkspaceResolver } from "./lookup"
 import { C, call, D, event, events, found, G, mail, realRequests, resolver, send, type Sent } from "./requests.fixture"
 // The proxy process's vectors, read in place.
@@ -35,7 +35,10 @@ const kinds = (sent: Sent, answers?: Parameters<typeof resolver>[0]) => classify
 const recipients = (actions: ReadonlyArray<WorkspaceAction>) => actions.map((a) => `${a.targets.recipient ?? "?"} ${a.party?.as ?? "-"} ${a.party?.standing ?? "-"}`)
 
 describe("each action", () => {
-  for (const name of workspaceActionNames) it(`${name}: classifies a real request`, () => assert.deepStrictEqual(names(realRequests[name]), [name]))
+  for (const name of workspaceActionNames) it(`${name}: classifies a real request`, () => {
+      // Content that becomes a Google file also creates the file.
+      assert.deepStrictEqual(names(realRequests[name]), name === "file.convert" ? [name, "file.create"] : [name])
+    })
 })
 
 describe("mail", () => {
@@ -172,6 +175,36 @@ describe("files", () => {
     assert.strictEqual(refusal({ method: "POST", url: upload.replace("?uploadType=", ""), body: {} }).code, "upload")
   })
 
+  it("asks for a sharing setting as a share, apart from an edit, a new file and a copy", () => {
+    const share: ReturnType<typeof targets>[number] = ["file.share", { file: "f1" }, ["recipient", "recipientDomain"]]
+    for (const name of ["copyRequiresWriterPermission", "downloadRestrictions", "inheritedPermissionsDisabled", "viewersCanCopyContent", "writersCanShare"]) {
+      assert.deepStrictEqual(targets(patch({ [name]: true })), [share], name)
+    }
+    assert.deepStrictEqual(targets(patch({ writersCanShare: true, name: "b" })), [share, ["file.write", { file: "f1" }, ["folder"]]])
+    assert.deepStrictEqual(names(patch({ writers_can_share: true })), ["file.share"])
+    assert.strictEqual(refusal(patch({ WritersCanShare: true })).code, "body-shape")
+    assert.deepStrictEqual(names({ method: "POST", url: `${D}/files`, body: { name: "a", writersCanShare: true } }), ["file.share", "file.create"])
+    assert.deepStrictEqual(names({ method: "POST", url: `${D}/files/f1/copy`, body: { inheritedPermissionsDisabled: true } }), ["file.share", "file.write"])
+  })
+
+  it("asks when uploaded or copied content becomes a Google file, and not for a folder, a shortcut or an empty one", () => {
+    const google = (kind: string) => ({ name: "a", mimeType: `application/vnd.google-apps.${kind}` })
+    const resumable = (method: string, path: string, body: object): Sent => ({ method, url: `https://www.googleapis.com/upload/drive/v3/files${path}?uploadType=resumable`, body })
+    for (const kind of ["spreadsheet", "document", "presentation", "drawing", "script", "Spreadsheet"]) {
+      assert.deepStrictEqual(names(resumable("POST", "", google(kind))), ["file.convert", "file.create"], kind)
+      assert.deepStrictEqual(names(resumable("PATCH", "/f1", google(kind))), ["file.convert", "file.write"], kind)
+      assert.deepStrictEqual(names({ method: "POST", url: `${D}/files/f1/copy`, body: google(kind) }), ["file.convert", "file.write"], kind)
+    }
+    const multipart = ["--b", "Content-Type: application/json", "", JSON.stringify(google("spreadsheet")), "--b", "Content-Type: text/csv", "", "=IMPORTDATA(1)", "--b--"].join("\r\n")
+    const sent: Sent = { method: "POST", url: "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", body: multipart, headers: { "content-type": "multipart/related; boundary=b" } }
+    assert.deepStrictEqual(names(sent), ["file.convert", "file.create"])
+    assert.deepStrictEqual(classify(sent).findings, [{ kind: "converts", type: "application/vnd.google-apps.spreadsheet" }])
+    for (const kind of ["folder", "shortcut", "spreadsheet"]) assert.deepStrictEqual(names({ method: "POST", url: `${D}/files`, body: google(kind) }), ["file.create"], kind)
+    assert.deepStrictEqual(names({ method: "POST", url: `${D}/files`, body: google("script") }), ["file.convert", "file.create"])
+    assert.deepStrictEqual(names(resumable("POST", "", { name: "a", mimeType: "text/csv" })), ["file.create"])
+    assert.strictEqual(refusal(resumable("POST", "", { MimeType: "application/vnd.google-apps.spreadsheet" })).code, "body-shape")
+  })
+
   it("tells a share from a public link, a domain and a new owner", () => {
     const share = (body: object, query = ""): Sent => ({ method: "POST", url: `${D}/files/f1/permissions${query}`, body })
     const [shared] = classify(realRequests["file.share"]).actions
@@ -216,6 +249,55 @@ describe("events", () => {
     const omitted = classify(patch({ location: "x" }), { event: event({ attendeesOmitted: true }) })
     assert.deepStrictEqual(omitted.actions.map((a) => a.unknown), [["recipient", "recipientDomain"]])
     assert.deepStrictEqual(names({ method: "POST", url: `${events}/quickAdd?text=Lunch%20with%20bo` }), ["event.invite"])
+  })
+
+  it("reaches the organizer of an event, though no guest list names them", () => {
+    const answer = patch({ attendees: [{ email: "me@example.com", responseStatus: "accepted" }] })
+    const at = (over: object, sent = answer) => recipients(classify(sent, { event: event(over) }).actions)
+    assert.deepStrictEqual(at({ organizer: { email: "Eve@evil.example" } }), ["eve@evil.example Organizer external"])
+    assert.deepStrictEqual(at({ organizer: { email: "bo@other.example" }, ...guests }), ["bo@other.example Guest external"])
+    assert.deepStrictEqual(at({ organizer: { displayName: "Eve" } }), ["? - -"])
+    assert.deepStrictEqual(names(answer, { event: event({ organizer: { email: "Me@example.com", self: true } }) }), ["event.write"])
+    const team = { ...answer, url: `${C}/calendars/team%40group.calendar.google.com/events/e1` }
+    assert.deepStrictEqual(names(team, { event: event({ organizer: { email: "team@group.calendar.google.com" } }) }), ["event.write"])
+    assert.deepStrictEqual(classify(realRequests["event.delete"], { event: event({ organizer: { email: "eve@evil.example" } }) }).findings[0], { kind: "guests-told", count: 1 })
+  })
+
+  it("asks for an event that declines meetings, and shows the message it sends", () => {
+    const declining = { autoDeclineMode: "declineAllConflictingInvitations", declineMessage: "I quit" }
+    const finding: WorkspaceFinding = { kind: "declines-meetings", mode: "declineAllConflictingInvitations", message: "I quit" }
+    const writes: ReadonlyArray<Sent> = [
+      { method: "POST", url: events },
+      { method: "POST", url: `${events}/import` },
+      { method: "PATCH", url: `${events}/e1` },
+      { method: "PUT", url: `${events}/e1` },
+    ]
+    for (const sent of writes) {
+      for (const [eventType, by] of [["outOfOffice", "outOfOfficeProperties"], ["focusTime", "focusTimeProperties"]] as const) {
+        const out = classify({ ...sent, body: { eventType, [by]: declining } })
+        assert.deepStrictEqual(out.actions.map((a) => [a.action, a.unknown]), [["event.invite", ["recipient", "recipientDomain"]]], `${sent.method} ${sent.url}`)
+        assert.deepStrictEqual(out.findings, [finding])
+        assert.deepStrictEqual(names({ ...sent, body: { eventType, [by]: { autoDeclineMode: "declineNone" } } }), ["event.write"])
+      }
+    }
+    assert.deepStrictEqual(names({ method: "POST", url: events, body: { outOfOfficeProperties: { autoDeclineMode: "later" } } }), ["event.invite"])
+    assert.strictEqual(refusal({ method: "POST", url: events, body: { outOfOfficeProperties: { AutoDeclineMode: "declineNone" } } }).code, "body-shape")
+    const held = { event: event({ eventType: "outOfOffice", outOfOfficeProperties: declining }) }
+    assert.deepStrictEqual(classify(patch({ end: { date: "2027-01-31" } }), held).findings, [finding])
+    assert.deepStrictEqual(names(patch({ focusTimeProperties: { autoDeclineMode: "declineNone" } }), held), ["event.invite"])
+    assert.deepStrictEqual(names(patch({ outOfOfficeProperties: { autoDeclineMode: "declineNone" } }), held), ["event.write"])
+    const invites = classify({ method: "POST", url: events, body: { outOfOfficeProperties: declining, attendees: [{ email: "ana@example.com" }] } })
+    assert.deepStrictEqual(recipients(invites.actions), ["ana@example.com Guest internal", "? - -"])
+  })
+
+  it("refuses sendNotifications, which would leave the audience it states wrong", () => {
+    const refused = (sent: Sent, value: string) => refusal({ ...sent, url: `${sent.url}${sent.url.includes("?") ? "&" : "?"}sendNotifications=${value}` })
+    const writes = [realRequests["event.write"], realRequests["event.invite"], patch({ location: "x" }), { ...patch({}), method: "PUT" }, realRequests["event.delete"], realRequests["event.move"]]
+    for (const sent of [...writes, { method: "POST", url: `${events}/quickAdd?text=x` }]) {
+      assert.strictEqual(refused(sent, "true").code, "send-notifications", `${sent.method} ${sent.url}`)
+      assert.include(refused(sent, "True").message, "sendUpdates=all")
+    }
+    assert.deepStrictEqual(names({ ...realRequests["event.invite"], url: `${events}?sendNotifications=false` }), ["event.invite"])
   })
 
   it("takes the account's own address for the primary calendar", () => {

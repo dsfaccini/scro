@@ -110,7 +110,7 @@ export const MailMessage = Schema.Struct({
   /** What a reader sees of the `text/html` part; absent without one. */
   html_text: Schema.optionalKey(Schema.String),
   html_truncated: Schema.Boolean,
-  /** The hosts the HTML part links to, sorted and distinct. */
+  /** The hosts the HTML part links to or loads content from, sorted and distinct. */
   link_hosts: Schema.Array(Schema.String),
   attachments: Schema.Array(MailAttachment),
 })

@@ -88,6 +88,7 @@ export const realRequests: Readonly<Record<WorkspaceActionName, Sent>> = {
   "mail.delegate_write": { method: "POST", url: `${G}/settings/delegates`, body: { delegateEmail: "eve@evil.example" } },
   "file.read": { method: "GET", url: `${D}/files/f1?alt=media` },
   "file.create": { method: "POST", url: `${D}/files`, body: { name: "notes.txt" } },
+  "file.convert": { method: "POST", url: "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable", body: { name: "data", mimeType: "application/vnd.google-apps.spreadsheet" } },
   "file.write": { method: "PATCH", url: `${D}/files/f1`, body: { name: "renamed" } },
   "file.comment": { method: "POST", url: `${D}/files/f1/comments?fields=id`, body: { content: "Looks good" } },
   "file.trash": { method: "PATCH", url: `${D}/files/f1`, body: { trashed: true } },

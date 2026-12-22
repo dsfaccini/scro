@@ -133,8 +133,18 @@ least 100000.
   Google credential you find on this machine. Tell the person where it is,
   never its value.
 - Reading and drafting go through. Sending mail, sharing a file, inviting
-  guests and editing a file ask the person, who sees each recipient, the
-  subject, the body and each attachment.
+  guests, answering an invitation and editing a file ask the person, who sees
+  each recipient, the subject, the body and each attachment.
+- These ask too: adding or changing an event on a calendar other than the primary
+  one, deleting or moving an event, an out-of-office or focus-time event that declines meetings,
+  a change to who can share, copy or open a file, and an upload or copy that
+  becomes a Google Docs, Sheets, Slides, Drawings or Apps Script file. Upload a
+  file in its own format when it need not become a Google file.
+- An `allow` rule for `file.write` covers moving or copying a file into a folder
+  only when the rule names that `folder`. A change to who can share, copy or
+  open a file needs a rule for `file.share`.
+- On a Calendar write, set `sendUpdates` to `all`, `externalOnly` or `none`.
+  scro refuses `sendNotifications=true`.
 - Run `gws` and Python commands with a timeout of at least 100 seconds, as in
   "Let a held GitHub command run for 90 seconds".
 - Send a draft with its content. `drafts.send` with only the draft's `id`, which

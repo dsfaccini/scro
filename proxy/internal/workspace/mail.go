@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -45,7 +44,8 @@ type Message struct {
 	// none.
 	HTMLText      *string `json:"html_text,omitempty"`
 	HTMLTruncated bool    `json:"html_truncated"`
-	// LinkHosts are the hosts the HTML parts link to, sorted and unique.
+	// LinkHosts are the hosts the HTML parts link to or load content from,
+	// sorted and unique.
 	LinkHosts   []string     `json:"link_hosts"`
 	Attachments []Attachment `json:"attachments"`
 }
@@ -127,9 +127,9 @@ func ParseMail(method string, u *url.URL, contentType string, body []byte) (*Mai
 			return nil, refused("the query holds %s, which this method does not take, or takes once; remove it", quoted(name))
 		}
 	}
-	mt, params, err := mime.ParseMediaType(contentType)
+	mt, params, err := mediaType("Content-Type", contentType)
 	if err != nil {
-		mt = ""
+		return nil, refused("the request's Content-Type does not parse; send type/subtype with plain parameters, each once")
 	}
 	var meta, raw []byte
 	switch {
@@ -333,7 +333,7 @@ func splitUpload(body []byte, boundary string) (meta, raw []byte, err error) {
 	if n := bytes.Count(body, []byte(boundary)); n != 3 {
 		return nil, nil, refused("the upload does not hold exactly a JSON part and a message/rfc822 part, or its boundary occurs inside a part; send those two parts with another boundary")
 	}
-	parts, _, _, err := splitParts(body, string(delim[2:]))
+	parts, err := splitParts(body, string(delim[2:]))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -348,7 +348,7 @@ func splitUpload(body []byte, boundary string) (meta, raw []byte, err error) {
 		if err := h.structure(); err != nil {
 			return nil, nil, err
 		}
-		mt, _, err := mime.ParseMediaType(h.get("content-type"))
+		mt, _, err := mediaType("Content-Type", h.get("content-type"))
 		if err != nil || mt != want {
 			return nil, nil, refused("part %d of the upload is not %s; send a JSON part, then a message/rfc822 part", i+1, want)
 		}

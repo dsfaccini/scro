@@ -484,7 +484,7 @@ func (p *Proxy) match(tok store.Token, req *http.Request, host string, encodedSl
 	var reasons []string
 	denied := false
 	for _, c := range p.cfg.Credentials.Credentials() {
-		if !tok.MayUse(c.ID) {
+		if !tok.MayUse(c.ID) || pick == pickNotWorkspace && c.Gate == workspace.Gate {
 			continue
 		}
 		d := allowlist.MatchWithAsk(alReq, c.Allow, c.Ask, c.Deny)
@@ -632,6 +632,10 @@ const (
 	pickGoogleBearer
 	// pickWorkspaceBearer: the same on a Google Workspace host.
 	pickWorkspaceBearer
+	// pickNotWorkspace: a request on a Google Workspace host that is not
+	// workspaceRequest, which a credential with gate googleworkspace never
+	// serves.
+	pickNotWorkspace
 	// pickGoogleAll: Google's token host, where every hit with gate gcp or
 	// googleworkspace is a candidate and the caller picks.
 	pickGoogleAll
@@ -666,6 +670,31 @@ func railwayDefault(hits []store.Credential) (store.Credential, bool) {
 		}
 	}
 	return store.Credential{}, false
+}
+
+// workspaceRequest reports whether the gate googleworkspace's credentials
+// serve req on the canonical host: tok may use one there, and req either
+// carries one's placeholder or matches no allow, ask or deny rule of another
+// credential tok may use. Such a credential, stored on www.googleapis.com for
+// another Google API, attaches as it does on any host.
+func (p *Proxy) workspaceRequest(tok store.Token, req *http.Request, host string) bool {
+	bearer, _ := gcp.Bearer(req.Header)
+	alReq := matchRequest(req, host, false)
+	held, other := false, false
+	for _, c := range p.namingHost(host) {
+		switch {
+		case !tok.MayUse(c.ID):
+		case c.Gate == workspace.Gate:
+			if c.Placeholder != "" && c.Placeholder == bearer {
+				return true
+			}
+			held = true
+		default:
+			d := allowlist.MatchWithAsk(alReq, c.Allow, c.Ask, c.Deny)
+			other = other || d.Allowed || d.DenyRule
+		}
+	}
+	return held && !other
 }
 
 // byGoogleBearer returns the one credential of hits with gate whose
@@ -833,9 +862,12 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	if s.mcpOAuth && isMCPOAuthPath(req.RequestURI) {
 		return p.serveMCPOAuth(ctx, bw, req, s, tok, l)
 	}
+	onWorkspaceHost := workspace.IsHost(s.urlHost)
+	onWorkspace := onWorkspaceHost && p.workspaceRequest(tok, req, s.host)
 	// A pass route carries what the client holds, for a token that may use a
-	// credential on the host (internal/passroute).
-	if u, err := exactURL("https", s.urlHost, req.RequestURI); err == nil {
+	// credential on the host (internal/passroute). The rows of a Google
+	// Workspace host are the gate googleworkspace's.
+	if u, err := exactURL("https", s.urlHost, req.RequestURI); err == nil && onWorkspace == onWorkspaceHost {
 		if r, ok := passroute.Lookup(req.Method, u); ok && p.tokenReaches(tok, s.host) {
 			return p.forwardUncredentialed(ctx, bw, req, s, l, r.Headers, r.Name)
 		}
@@ -849,7 +881,10 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 			return p.forwardUncredentialed(ctx, bw, req, s, l, gcp.DeclaredNames, "no credential")
 		}
 	}
-	if s.workspace {
+	if onWorkspaceHost && !onWorkspace {
+		pick = pickNotWorkspace
+	}
+	if onWorkspace {
 		pick = pickWorkspaceBearer
 		if u, err := exactURL("https", s.urlHost, req.RequestURI); err == nil {
 			if r := workspace.CheckRoute(u); r != workspace.RouteOK {
@@ -913,10 +948,10 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		if !FitsHost(c, s.aws != nil) {
 			return p.reject(bw, req, s, refNotAWSCredential, c.ID, &l)
 		}
-		if !s.workspace && !fitsGoogle(c, s.gcp != nil) {
+		if !onWorkspace && !fitsGoogle(c, s.gcp != nil) {
 			return p.reject(bw, req, s, refNotGoogleCredential, c.ID, &l)
 		}
-		if !fitsWorkspace(c, s.workspace) {
+		if !fitsWorkspace(c, onWorkspace) {
 			return p.reject(bw, req, s, refNotWorkspaceCredential, c.ID, &l)
 		}
 	}
@@ -950,7 +985,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 			return p.reject(bw, req, s, awsRefusal[r], name, &l)
 		}
 	}
-	if s.gcp != nil || s.workspace {
+	if s.gcp != nil || onWorkspace {
 		if r, name := gcp.Check(u, req.Header); r != gcp.RefNone {
 			return p.reject(bw, req, s, googleRefusal[r], name, &l)
 		}
@@ -978,7 +1013,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		var held int64
 		body, held, kind, err = p.readBody(bw, req)
 		if err != nil {
-			if s.workspace && kind == refBodyTooLarge {
+			if onWorkspace && kind == refBodyTooLarge {
 				kind = refWorkspaceBodyTooLarge
 			}
 			return p.reject(bw, req, s, kind, "", &l)
@@ -1024,13 +1059,13 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	// The gate and the person decide a message from its mail preview, so one
 	// the proxy process cannot read is refused before either is asked.
 	var mail *workspace.Mail
-	if s.workspace && workspace.CarriesMail(req.Method, u) {
+	if onWorkspace && workspace.CarriesMail(req.Method, u) {
 		if mail, err = workspace.ParseMail(req.Method, u, req.Header.Get("Content-Type"), body); err != nil {
 			return p.rejectWith(bw, req, s, refWorkspaceMail, refWorkspaceMail.messageWith(req, "{what}", err.Error()), "mail refused", &l)
 		}
 	}
 	googleAccount := ""
-	if s.workspace {
+	if onWorkspace {
 		googleAccount = cred.GoogleGrant.Account
 	}
 	keep := !req.Close && req.ProtoAtLeast(1, 1)
@@ -1260,7 +1295,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	p.RecordUpstream(cred.ID, cred.Stamp(), resp.StatusCode)
 	// A changed password ends the access token with the sign-in. The next
 	// request exchanges the root and gets the refusal that says so.
-	if s.workspace && resp.StatusCode == http.StatusUnauthorized {
+	if onWorkspace && resp.StatusCode == http.StatusUnauthorized {
 		p.ForgetGoogleToken(cred, attach)
 	}
 	// The mint guard (docs/design/aws-proxy.md §8): no byte of an IAM, STS or
