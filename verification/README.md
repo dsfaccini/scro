@@ -101,6 +101,20 @@ removing selected safeguards produces an invariant violation.
   abort after replace, and unlock recovery. Paired with the deterministic
   schedule replay tests in
   [exchange_test.go](../proxy/internal/oauthcache/exchange_test.go).
+- `ConfinementLease.tla` checks opt-in local confinement across preflight,
+  bind-before-publish session lease allocation on finite ports `p1`, `p2`
+  (including external `EADDRINUSE` collision and exhaustion), strict data-only
+  listener scoping (rejecting control routes, root secrets, and sibling
+  session secrets), record rotation and teardown before pool reuse, and nested
+  confined run non-widening. It proves `NoUnconfinedFallback`,
+  `ExclusiveBoundLease`, `DataPortStrictlyScoped`,
+  `NoOrphanedTunnelAfterRevoke`, `NoNestedWideningOrEscape`, and
+  `SafePoolReuse`, with weakened-fault configs (`fallbackUnconfined`,
+  `publishBeforeBind`, `reuseBeforeClose`, `allowControlOnLease`,
+  `acceptSiblingOnLease`, `skipGenCheck`, `keepTunnelOnRevoke`,
+  `allowNestedEscape`) exiting 12 and four witnesses confirming reachability.
+  Paired with the deterministic schedule replay tests in
+  [confinement-lease.test.ts](../gate/apps/cli/src/forwarder/confinement-lease.test.ts).
 
 For a lost reply after consumption, the gate tests cover concurrent
 consumption and the proxy's `TestGateFailuresFailClosed` covers a truncated

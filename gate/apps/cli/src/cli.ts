@@ -5,6 +5,14 @@ import packageJson from "../package.json" with { type: "json" }
 import { type ClientError, isUpdateNotice, outage } from "./client"
 import { makeBundleCommand } from "./bundles"
 import { doctorLines, doctorPlaces, runDoctor, serviceLines } from "./doctor"
+import {
+  confinementConfigDisplayPath,
+  detectConfinementBackend,
+  detectNetworkBoundary,
+  readConfinementConfig,
+  runConfinementPreflight,
+  writeConfinementConfig,
+} from "./confinement"
 import { checkForwarderService, findForwardedCapabilityTokens, ForwarderSystem, runForwarderInProcess, setupForwarder } from "./forwarder/setup"
 import {
   endForwarderSession,
@@ -975,8 +983,18 @@ const setupForwarderCommand = Command.make(
       Flag.withDefault(false),
       Param.annotate(Question, { need: () => "skip" }),
     ),
+    confinement: Flag.Literals("confinement", ["none", "sandbox"]).pipe(
+      Flag.withDescription("Save the default local confinement mode for this user (none or sandbox)"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    leasePool: Flag.String("lease-pool").pipe(
+      Flag.withDescription("Darwin confinement lease port range START-END (default 49100-49199, max 256 ports)"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
   },
-  ({ user, agent, enroll, vault, proxy, caSha256, replace, newSecret, refreshCa, upgrade, remove, stdin }) =>
+  ({ user, agent, enroll, vault, proxy, caSha256, replace, newSecret, refreshCa, upgrade, remove, stdin, confinement, leasePool }) =>
     reported(
       Effect.gen(function* () {
         if (!enroll && (Option.isSome(proxy) || Option.isSome(caSha256))) {
@@ -997,6 +1015,8 @@ const setupForwarderCommand = Command.make(
           upgrade,
           remove,
           stdin,
+          confinement: Option.getOrUndefined(confinement),
+          leasePool: Option.getOrUndefined(leasePool),
         })
         if (!(yield* Json)) yield* warn(result.warnings)
         yield* output(result, (r) => r.lines.map(escapeTerminal))
@@ -2029,13 +2049,18 @@ const runCommand = Command.make(
       Flag.withDescription("Hard lifetime for this command's session (e.g. 30m, 2h)"),
       Flag.optional,
     ),
+    confinement: Flag.Literals("confinement", ["none", "sandbox"]).pipe(
+      Flag.withDescription("Override saved local confinement mode for this run only (none or sandbox)"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
     command: Argument.String("command").pipe(
       Argument.withDescription("The command to run and its arguments, after --"),
       Argument.variadic(),
       Param.annotate(Question, { about: "The command to run, one word at a time, such as gh, then pr, then list" }),
     ),
   },
-  ({ agent, label, session, isolated, only, noCredentials, ttl, command }) =>
+  ({ agent, label, session, isolated, only, noCredentials, ttl, confinement, command }) =>
     reported(
       Effect.gen(function* () {
         const ttlMs = Option.isSome(ttl) ? yield* parseDuration(ttl.value) : undefined
@@ -2046,6 +2071,7 @@ const runCommand = Command.make(
           only: Option.getOrUndefined(only),
           noCredentials,
           ttlSeconds,
+          confinement: Option.getOrUndefined(confinement),
         })
         if (outcome._tag === "Refused") return yield* new UsageError({ message: outcome.reason })
         // The command's exit code, 0 too: a signal scro got while it waited would make a 0 into 130.
@@ -2103,10 +2129,148 @@ const gatewayCommand = Command.make(
   ),
 )
 
+const forwarderConfinementStatusCommand = Command.make("status", {}, () =>
+  reported(
+    Effect.gen(function* () {
+      const machine = yield* AgentMachine
+      const forwarderSys = yield* ForwarderSystem
+      const backend = detectConfinementBackend(forwarderSys.platform)
+      const networkBoundary = detectNetworkBoundary(backend)
+      const cfg = yield* Effect.tryPromise({
+        try: () => readConfinementConfig(machine.home),
+        catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
+      })
+      const preflight = yield* Effect.promise(() =>
+        runConfinementPreflight(
+          { home: machine.home, env: machine.env },
+          { platform: forwarderSys.platform, forwarderStatusPath: forwarderSys.paths.statusPath },
+        ),
+      )
+      const reply = {
+        mode: cfg.mode,
+        source: cfg.source === "default" ? "default" : confinementConfigDisplayPath,
+        backend,
+        network_boundary: networkBoundary,
+        ready: preflight.ok,
+        ...(preflight.keyTier === undefined ? {} : { key_tier: preflight.keyTier }),
+        ...(preflight.leasePool === undefined ? {} : { lease_pool: preflight.leasePool }),
+        ...(preflight.ok || preflight.reason === undefined ? {} : { reason: preflight.reason }),
+      }
+      yield* output(reply, (r) => [
+        `Mode: ${r.mode} (source: ${r.source})`,
+        `Backend: ${r.backend}`,
+        `Network boundary: ${r.network_boundary}`,
+        `Ready: ${r.ready ? "yes" : "no"}`,
+        ...(r.key_tier === undefined ? [] : [`Key tier: ${r.key_tier}`]),
+        ...(r.lease_pool === undefined ? [] : [`Lease pool: ${r.lease_pool.start}-${r.lease_pool.end}`]),
+        ...(r.reason === undefined ? [] : [`Reason: ${r.reason}`]),
+      ])
+    }),
+  ),
+).pipe(Command.withDescription("Show saved local confinement mode, backend, readiness, lease pool, and network boundary."))
+
+const forwarderConfinementCheckCommand = Command.make(
+  "check",
+  {
+    agent: Flag.String("agent").pipe(
+      Flag.withDescription("Machine name to check (defaults to the active env file)"),
+      Flag.optional,
+    ),
+  },
+  ({ agent }) =>
+    reported(
+      Effect.gen(function* () {
+        const machine = yield* AgentMachine
+        const forwarderSys = yield* ForwarderSystem
+        const result = yield* Effect.promise(() =>
+          runConfinementPreflight(
+            {
+              home: machine.home,
+              env: machine.env,
+              ...(Option.isSome(agent) ? { agent: agent.value } : {}),
+            },
+            { platform: forwarderSys.platform, forwarderStatusPath: forwarderSys.paths.statusPath },
+          ),
+        )
+        const reply = {
+          ok: result.ok,
+          backend: result.backend,
+          network_boundary: result.networkBoundary,
+          ...(result.agentId === undefined ? {} : { agent_id: result.agentId }),
+          ...(result.keyTier === undefined ? {} : { key_tier: result.keyTier }),
+          ...(result.forwarderPort === undefined ? {} : { forwarder_port: result.forwarderPort }),
+          ...(result.leasePool === undefined ? {} : { lease_pool: result.leasePool }),
+          ...(result.reason === undefined ? {} : { reason: result.reason }),
+        }
+        yield* output(reply, (r) =>
+          r.ok
+            ? [
+                `Confinement preflight passed (${r.backend}, network boundary: ${r.network_boundary}).`,
+                ...(r.lease_pool === undefined ? [] : [`Lease pool: ${r.lease_pool.start}-${r.lease_pool.end}`]),
+              ]
+            : [r.reason ?? "scro: local confinement preflight failed"],
+        )
+        if (!result.ok) return yield* new ExitCode({ code: 1 })
+      }),
+    ),
+).pipe(Command.withDescription("Run a non-destructive preflight check for local confinement. Exit 0 when ready, 1 on failure."))
+
+const forwarderConfinementSetCommand = Command.make(
+  "set",
+  {
+    mode: Argument.Literals("mode", ["none", "sandbox"]).pipe(
+      Argument.withDescription("Confinement mode to save: none (Standard) or sandbox (preview)"),
+    ),
+  },
+  ({ mode }) =>
+    reported(
+      Effect.gen(function* () {
+        const machine = yield* AgentMachine
+        const forwarderSys = yield* ForwarderSystem
+        if (mode === "sandbox") {
+          const preflight = yield* Effect.promise(() =>
+            runConfinementPreflight(
+              { home: machine.home, env: machine.env },
+              { platform: forwarderSys.platform, forwarderStatusPath: forwarderSys.paths.statusPath },
+            ),
+          )
+          if (!preflight.ok) {
+            return yield* new UsageError({
+              message: preflight.reason ?? "scro: local confinement preflight failed; sandbox mode was not enabled",
+            })
+          }
+        }
+        const saved = yield* Effect.tryPromise({
+          try: () => writeConfinementConfig(machine.home, mode),
+          catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
+        })
+        yield* output(
+          {
+            mode: saved.mode,
+            version: saved.version,
+            updated_at: saved.updated_at,
+            path: confinementConfigDisplayPath,
+          },
+          (r) => [`Saved local confinement mode: ${r.mode} (${r.path}).`],
+        )
+      }),
+    ),
+).pipe(Command.withDescription("Save the default local confinement mode (none or sandbox) without touching machine keys."))
+
+const forwarderConfinementCommand = Command.make("confinement").pipe(
+  Command.withDescription("Inspect, check, or set opt-in local confinement mode for scro run."),
+  Command.withSubcommands([
+    forwarderConfinementStatusCommand,
+    forwarderConfinementCheckCommand,
+    forwarderConfinementSetCommand,
+  ]),
+)
+
 const forwarderCommand = Command.make("forwarder", {}, () => reported(exited(runForwarderInProcess))).pipe(
   Command.withDescription(
-    "Run the local token forwarder service under its own OS user (_scro on macOS, scro on Linux). Verifies that its binary and every parent directory are root-owned and not writable by group or others.",
+    "Run the local token forwarder service under its own OS user (_scro on macOS, scro on Linux), or manage local confinement with scro forwarder confinement.",
   ),
+  Command.withSubcommands([forwarderConfinementCommand]),
 )
 
 const doctorCommand = Command.make("doctor", {}, () =>

@@ -149,6 +149,7 @@ on:
       - gate/apps/cli/src/operations.ts
       - gate/apps/cli/src/cli.ts
       - gate/apps/cli/src/forwarder/**
+      - gate/apps/cli/src/confinement/**
       - gate/apps/cli/src/gateway/**
       - gate/apps/cli/src/mcp-wrap/**
       - gate/apps/cli/src/mcp-adopt/**
@@ -219,6 +220,9 @@ jobs:
       # railway.test.ts and fly.test.ts trace the CLIs' connect calls with strace.
       - name: Install strace
         run: command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
+      # confinement.test.ts runs real bwrap sandboxes on Linux.
+      - name: Install bubblewrap
+        run: command -v bwrap || { sudo apt-get update && sudo apt-get install -y bubblewrap; }
       # The fake AWS and the fake Google, and their clients' environments
       # (proxy/e2e/fake-aws, C78; proxy/e2e/fake-google). Stack.start syncs each.
       - uses: astral-sh/setup-uv@v10.3.0

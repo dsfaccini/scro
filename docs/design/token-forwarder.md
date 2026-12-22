@@ -498,6 +498,14 @@ are now built on top of the token forwarder: see
 `docs/design/hardware-machine-identity.md` (C-hardware-machine-identity,
 superseding proxy D126).
 
+Opt-in per-command kernel confinement (`--confinement=sandbox`, C-local-confinement)
+builds directly on the forwarder session API with a Darwin loopback lease pool
+(`lease_pool_start`..`lease_pool_end`, default `49100..49199`) of data-only
+session listeners and Linux `bwrap` namespaces in shared-loopback compatibility
+mode. Manage it via `scro forwarder confinement {status,check,set}`,
+`sudo scro setup forwarder --confinement none|sandbox`, or
+`sudo scro setup forwarder --upgrade --user NAME --lease-pool START-END`.
+
 ## 10. Rejected
 
 - **File modes alone:** the token's readers run as the agents' user.

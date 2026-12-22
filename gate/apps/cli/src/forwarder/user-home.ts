@@ -14,6 +14,7 @@ import { constants } from "node:fs"
 import { access, lstat, readdir, readFile, readlink, unlink } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { Effect, Option, Result, Schema } from "effect"
+import { ConfinementModeSchema, writeConfinementConfig, writeConfinementConfigUnlocked } from "../confinement/config"
 import { writeAtomically } from "../intake/rewrite"
 import { displayPath } from "../intake/source"
 import { ensureCertDir } from "../keys/cert-dir"
@@ -63,6 +64,13 @@ export const UserHomeRequestSchema = Schema.Union([
     envBody: Schema.String,
     expectedEnvDigest: Schema.NullOr(Schema.String),
     expectedEndpoint: Schema.optional(Schema.Struct({ host: Schema.String, port: Schema.Int })),
+    lockOwner: Schema.optional(Schema.String),
+    confinement: Schema.optional(ConfinementModeSchema),
+  }),
+  Schema.Struct({
+    op: Schema.Literal("write-confinement"),
+    home: Schema.String,
+    mode: ConfinementModeSchema,
     lockOwner: Schema.optional(Schema.String),
   }),
   Schema.Struct({
@@ -433,6 +441,9 @@ export const executeUserHomeOp = async (
               await Effect.runPromise(
                 writeEnv(selectedPath, req.envBody).pipe(Effect.mapError((m) => new Error(m))),
               )
+              if (req.confinement !== undefined) {
+                await writeConfinementConfigUnlocked(verifiedDir, req.confinement)
+              }
               return { ok: true, envPath: selectedPath }
             },
             catch: (error): UserHomeResponse => {
@@ -473,6 +484,24 @@ export const executeUserHomeOp = async (
           return result.failure
         }
         return result.success
+      }
+      case "write-confinement": {
+        if (req.lockOwner !== undefined && !lockOwnerShape.test(req.lockOwner)) {
+          return { ok: false, error: "invalid env lock owner token" }
+        }
+        try {
+          await writeConfinementConfig(
+            req.home,
+            req.mode,
+            req.lockOwner === undefined ? undefined : { lockOwner: req.lockOwner },
+          )
+          return { ok: true }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          return message.includes(".env-lock")
+            ? { ok: false, code: "env-lock", error: message }
+            : { ok: false, error: message }
+        }
       }
       case "write-env": {
         if (dirname(req.envPath) !== dir) {
@@ -635,6 +664,7 @@ export const runUserHomeHelperCli = async (args: ReadonlyArray<string>): Promise
   const deferTerm =
     decoded.value.op === "write-ca-certs" ||
     decoded.value.op === "write-setup-home" ||
+    decoded.value.op === "write-confinement" ||
     decoded.value.op === "write-env" ||
     decoded.value.op === "rotate-env"
   const onSigterm = () => undefined

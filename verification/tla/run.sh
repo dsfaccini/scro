@@ -132,4 +132,18 @@ cp "$(dirname "$0")"/*.tla "$work_dir"
     for predicate in NoSuccessfulAttach NoAbortAfterLock NoAbortAfterReplace NoUnlockRecovery; do
         witness McpOAuthRefresh 'Fault = "none"' "$predicate"
     done
+
+    check ConfinementLease ConfinementLeaseGuarded 'Fault = "none"' 0 'Model checking completed. No error has been found.' \
+        NoUnconfinedFallback ExclusiveBoundLease DataPortStrictlyScoped NoOrphanedTunnelAfterRevoke NoNestedWideningOrEscape SafePoolReuse
+    witness ConfinementLease 'Fault = "fallbackUnconfined"' NoUnconfinedFallback
+    witness ConfinementLease 'Fault = "publishBeforeBind"' ExclusiveBoundLease
+    witness ConfinementLease 'Fault = "reuseBeforeClose"' SafePoolReuse
+    witness ConfinementLease 'Fault = "allowControlOnLease"' DataPortStrictlyScoped
+    witness ConfinementLease 'Fault = "acceptSiblingOnLease"' DataPortStrictlyScoped
+    witness ConfinementLease 'Fault = "skipGenCheck"' DataPortStrictlyScoped
+    witness ConfinementLease 'Fault = "keepTunnelOnRevoke"' NoOrphanedTunnelAfterRevoke
+    witness ConfinementLease 'Fault = "allowNestedEscape"' NoNestedWideningOrEscape
+    for predicate in WitnessLeaseConnectAndCleanReuse WitnessExhaustionRefusesSecondSession WitnessRecordRotationTearsDownLeaseTunnel WitnessNestedInheritedReuseOnly; do
+        witness ConfinementLease 'Fault = "none"' "$predicate"
+    done
 )

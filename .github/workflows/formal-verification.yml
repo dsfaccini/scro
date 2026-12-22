@@ -12,6 +12,8 @@ on:
       - gate/bunfig.toml
       - gate/packages/**
       - gate/apps/cli/src/forwarder/**
+      - gate/apps/cli/src/confinement/**
+      - gate/apps/cli/src/run.ts
       - gate/apps/web/src/server/approvals/**
       - gate/apps/web/src/server/authorize/**
       - gate/apps/web/src/server/vault/**
@@ -102,6 +104,7 @@ jobs:
               echo 'proposed=true' >> "$GITHUB_OUTPUT"
             fi
             for replay in \
+              gate/apps/cli/src/forwarder/confinement-lease.test.ts \
               gate/apps/web/src/server/approvals/group-grants.test.ts \
               gate/apps/web/src/server/approvals/restart-check.test.ts \
               gate/apps/web/src/server/authorize/ask-refusal.test.ts \

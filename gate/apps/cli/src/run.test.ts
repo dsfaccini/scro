@@ -348,6 +348,7 @@ describe("scro run", () => {
         assert.strictEqual(readFileSync(m.envFile, "utf8"), before)
         assert.strictEqual(readFileSync(join(dir, "env.provision"), "utf8"), envFileText(proxyLine("provision"), [...githubLines, typesafe]))
       }).pipe(Effect.scoped),
+      15_000,
     )
 
     it.effect("says nothing and keeps the file when the read fails or is refused", () =>

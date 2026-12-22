@@ -90,6 +90,32 @@ On a machine with admin access, skip straight to step 5 and enroll in one
 command in step 6 (`sudo scro setup forwarder --enroll`): it opens a machine
 offer and lets the person approve with one passkey tap on the vault page.
 
+On enrolled forwarder machines, you can also opt into per-command kernel
+confinement for `scro run` without re-enrolling keys:
+
+```sh
+scro forwarder confinement check
+scro forwarder confinement check --agent ID
+scro forwarder confinement set sandbox
+scro forwarder confinement status
+```
+
+Use `scro run --confinement=sandbox -- COMMAND` or `scro run --confinement=none -- COMMAND`
+to override the saved preference (`~/.config/scro/confinement.json`, default
+`none`) for a single outer run. If `confinement.json` is malformed, run
+`scro forwarder confinement set none` to reset it. Inside an active sandbox,
+nested `scro run` reuses the inherited session and refuses `--confinement=none`
+and scope-changing flags. On macOS, Seatbelt isolates each confined session
+onto a dedicated loopback lease port (`49100..49199` by default, configurable
+via `sudo scro setup forwarder --upgrade --user NAME --lease-pool START-END`)
+and blocks the management port, sibling pool ports, and other configured
+forwarder ports while keeping normal local dev and outbound traffic open. On
+Linux, `bwrap` runs with private user/PID namespaces, hidden `~/.config/scro`,
+read-only public CA files and hooks, and shared host loopback. Local confinement
+hardens individual commands against local scro credential reads, accidental
+lateral session use, and common dotfile or hook writes; it is not mutual
+hostile-tenant isolation across processes sharing one OS login.
+
 **Fallback without the token forwarder:** add the machine on the vault page,
 once per OS user, and check each field there:
 [vm.md, step 4](deploy/vm.md#4-set-up-the-proxy-process), item 5. Pick a

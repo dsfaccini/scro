@@ -6,8 +6,8 @@ The proxy process and gate process run on the person's machine under a
 dedicated OS user. Confined agents reach scro through the proxy listener.
 This design compares macOS and Linux confinement, explains the browser
 approval flow and identifies what the deployment trades for local setup.
-Terms are in [the glossary](../../GLOSSARY.md). Section 10 proposes a
-definition for confinement. Paths are repo-relative. Current behavior
+Terms are in [the glossary](../../GLOSSARY.md). Section 10 distinguishes
+local command confinement from full laptop deployment. Paths are repo-relative. Current behavior
 refers to the code and docs at `6efc9704`, checked on 2026-12-12.
 
 ## Summary
@@ -786,11 +786,17 @@ profile.
 | `gate/skills/scro/SKILL.md` | What a confined agent sees when a tool ignores `HTTPS_PROXY` |
 | `docs/design/telemetry.md` §2 | A counter for laptop deployments and one for confined runs, at the build |
 
-## 10. Proposed term
+## 10. Local command confinement vs. laptop deployment
 
-| Term | Meaning |
-|---|---|
-| confinement | The restrictions that apply to the whole agent and keep its access to scro on the proxy listener. Candidates are an OS sandbox or a microVM configured to meet section 3.1. |
+Opt-in per-command kernel confinement for enrolled forwarder machines
+(`scro run --confinement=sandbox`, C-local-confinement) is implemented
+separately from full laptop deployment: it adds Darwin Seatbelt with per-port
+data-only forwarder session leases and Linux `bwrap` namespaces in
+shared-loopback compatibility mode (`~/.config/scro/confinement.json`,
+default `none`), and defines `confinement`, `confinement file`, and
+`session lease` in `GLOSSARY.md`. Full laptop deployment (running the proxy
+and gate processes under a dedicated local OS user with whole-agent OS
+qualification) remains gated on section 8.
 
 ## 11. Open implementation choices
 

@@ -9,7 +9,7 @@
  * listener's answer as it came before piping tunnel bytes on `200`.
  */
 import { execFile } from "node:child_process"
-import { createHash, timingSafeEqual } from "node:crypto"
+import { randomBytes, createHash, timingSafeEqual } from "node:crypto"
 import { type FSWatcher, watch } from "node:fs"
 import { readFile, stat } from "node:fs/promises"
 import { createServer as createTcpServer, isIP, type Server, type Socket } from "node:net"
@@ -30,13 +30,21 @@ import {
 } from "./keys"
 import {
   type ForwarderSession,
+  hashSessionSecret,
   isSessionSecret,
   lookupLoopbackPeerUid,
   recordGenerationOf,
   sessionKeyProofClaims,
   SessionRegistry,
 } from "./sessions"
-import { type AgentTokenRecord, loadAgentRecordsTolerant } from "./store"
+import {
+  type AgentTokenRecord,
+  defaultLeasePoolEnd,
+  defaultLeasePoolStart,
+  loadAgentRecordsTolerant,
+  readForwarderConfig,
+  validateLeasePoolBounds,
+} from "./store"
 
 const maxHeadBytes = 16_384
 const maxUpstreamErrorBytes = 32_768
@@ -370,11 +378,38 @@ export interface ForwarderServerOptions {
   readonly lookupPeerUid?: (socket: Socket) => Promise<number | undefined>
   /** Optional OS username -> UID resolver for Linux peer UID enforcement; defaults to `/etc/passwd`. */
   readonly resolveUserUid?: (username: string) => Promise<number | undefined>
+  /** Optional confinement lease pool range (defaults to `49100..49199`). */
+  readonly leasePool?: { readonly start: number; readonly end: number }
+  /** Optional periodic expiry sweep interval for active leases (defaults to 1000 ms). */
+  readonly leaseSweepIntervalMillis?: number
 }
 
 export interface RunningForwarder {
   readonly port: number
   readonly close: () => Promise<void>
+}
+
+type LeaseState = "binding" | "active" | "closing" | "closed"
+
+interface LeaseEntry {
+  readonly leaseId: string
+  readonly port: number
+  readonly secretHash: string
+  readonly agentId: string
+  readonly recordGeneration: string
+  readonly expiresAt: number
+  readonly servers: Array<Server>
+  readonly clientSockets: Set<Socket>
+  readonly upstreamSockets: Set<Socket>
+  state: LeaseState
+  closePromise?: Promise<void>
+}
+
+const verifySecretHash = (secret: string, expectedSha256Hex: string): boolean => {
+  if (!/^[0-9a-f]{64}$/.test(expectedSha256Hex)) return false
+  const got = createHash("sha256").update(hashSessionSecret(secret), "utf8").digest()
+  const expected = createHash("sha256").update(expectedSha256Hex, "utf8").digest()
+  return timingSafeEqual(got, expected)
 }
 
 /**
@@ -403,8 +438,21 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
   const signers = new Map<string, { readonly generation: string; readonly signer: MachineKeySigner }>()
   const userUidCache = new Map<string, number>()
   const sessions = new SessionRegistry(options.now)
+  const nowMs = options.now ?? (() => Date.now())
+  let leasePoolStart = options.leasePool?.start ?? defaultLeasePoolStart
+  let leasePoolEnd = options.leasePool?.end ?? defaultLeasePoolEnd
+  const poolCheck = validateLeasePoolBounds(leasePoolStart, leasePoolEnd)
+  if (!poolCheck.ok) {
+    throw new Error(`scro: invalid forwarder lease pool configuration: ${poolCheck.error}`)
+  }
+  const leaseSweepIntervalMillis = options.leaseSweepIntervalMillis ?? 1_000
+  const leasesByPort = new Map<number, LeaseEntry>()
+  const leasesBySecretHash = new Map<string, LeaseEntry>()
+  const reservingPorts = new Set<number>()
+  const closingPorts = new Set<number>()
   let hasLoadedStore = false
   let actualPort = options.port
+  let closingAll = false
 
   void hardenForwarderProcess()
 
@@ -452,6 +500,7 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
   let lastReloadAt = 0
   let watcherActive = false
   let inFlightReload: Promise<void> | undefined
+  let reloadPending = false
   const activeClients = new Set<Socket>()
   const activeUpstreams = new Set<Socket>()
   // Insertion-ordered set of connections waiting for auth; oldest is evicted when full so floods never block new CONNECTs.
@@ -459,37 +508,102 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
   let totalTunnels = 0
   const agentTunnels = new Map<string, number>()
 
+  const closeLease = (lease: LeaseEntry): Promise<void> => {
+    if (lease.closePromise !== undefined) return lease.closePromise
+    lease.state = "closing"
+    leasesBySecretHash.delete(lease.secretHash)
+    closingPorts.add(lease.port)
+    lease.closePromise = (async () => {
+      for (const sock of lease.clientSockets) sock.destroy()
+      for (const sock of lease.upstreamSockets) sock.destroy()
+      await Promise.all(
+        lease.servers.map(
+          (s) =>
+            new Promise<void>((resolve) => {
+              s.close(() => resolve())
+            }),
+        ),
+      )
+      lease.clientSockets.clear()
+      lease.upstreamSockets.clear()
+      lease.state = "closed"
+      leasesByPort.delete(lease.port)
+      closingPorts.delete(lease.port)
+    })()
+    return lease.closePromise
+  }
+
+  const sweepLeases = (): Promise<void> => {
+    sessions.sweep(generations)
+    const activeHashes = sessions.activeSecretHashes()
+    const nowSec = Math.floor(nowMs() / 1000)
+    const toClose: Array<Promise<void>> = []
+    for (const lease of leasesByPort.values()) {
+      if (lease.state !== "active") continue
+      const currentGen = generations.get(lease.agentId)
+      const expired = lease.expiresAt > 0 && nowSec >= lease.expiresAt
+      const genMismatch = currentGen === undefined || currentGen !== lease.recordGeneration
+      const sessionGone = !activeHashes.has(lease.secretHash)
+      if (expired || genMismatch || sessionGone) {
+        toClose.push(closeLease(lease))
+      }
+    }
+    return toClose.length === 0 ? Promise.resolve() : Promise.all(toClose).then(() => undefined)
+  }
+
   const reloadAll = async (): Promise<void> => {
-    if (inFlightReload !== undefined) return inFlightReload
+    if (inFlightReload !== undefined) {
+      reloadPending = true
+      return inFlightReload
+    }
     inFlightReload = (async () => {
-      const dirStat = await stat(options.storeDir).catch(() => undefined)
-      const outcome = await Effect.runPromise(Effect.result(loadAgentRecordsTolerant(options.storeDir)))
-      if (Result.isFailure(outcome)) {
-        // Preserve the last good map on transient read errors; mark unavailable only if we never loaded.
-        if (!hasLoadedStore) storeUnavailable = true
-        warnStore(`could not read token store at ${options.storeDir}: ${outcome.failure}`)
+      do {
+        reloadPending = false
+        const dirStat = await stat(options.storeDir).catch(() => undefined)
+        const outcome = await Effect.runPromise(Effect.result(loadAgentRecordsTolerant(options.storeDir)))
+        if (Result.isFailure(outcome)) {
+          // Preserve the last good map on transient read errors; mark unavailable only if we never loaded.
+          if (!hasLoadedStore) storeUnavailable = true
+          warnStore(`could not read token store at ${options.storeDir}: ${outcome.failure}`)
+          lastReloadAt = Date.now()
+          continue
+        }
+        const { records: loaded, skipped } = outcome.success
+        for (const badName of skipped) {
+          warnStore(`skipped unreadable or corrupt agent record ${badName}`)
+        }
+        records.clear()
+        generations.clear()
+        for (const r of loaded) {
+          const key = r.agent_id.toLowerCase()
+          records.set(key, r)
+          generations.set(key, recordGenerationOf(r))
+        }
+        for (const [key, cached] of signers) {
+          if (generations.get(key) !== cached.generation) signers.delete(key)
+        }
+        const cfgOutcome = await Effect.runPromise(Effect.result(readForwarderConfig(options.storeDir)))
+        if (Result.isSuccess(cfgOutcome)) {
+          const cfg = cfgOutcome.success
+          if (cfg?.lease_pool_start !== undefined && cfg.lease_pool_end !== undefined) {
+            const nextPoolCheck = validateLeasePoolBounds(cfg.lease_pool_start, cfg.lease_pool_end)
+            if (nextPoolCheck.ok) {
+              leasePoolStart = cfg.lease_pool_start
+              leasePoolEnd = cfg.lease_pool_end
+            } else {
+              warnStore(`ignoring invalid lease pool in _config.json: ${nextPoolCheck.error}`)
+            }
+          } else {
+            leasePoolStart = options.leasePool?.start ?? defaultLeasePoolStart
+            leasePoolEnd = options.leasePool?.end ?? defaultLeasePoolEnd
+          }
+        }
+        await sweepLeases()
+        hasLoadedStore = true
+        storeUnavailable = false
+        if (dirStat !== undefined) lastDirMtimeMs = dirStat.mtimeMs
         lastReloadAt = Date.now()
-        return
-      }
-      const { records: loaded, skipped } = outcome.success
-      for (const badName of skipped) {
-        warnStore(`skipped unreadable or corrupt agent record ${badName}`)
-      }
-      records.clear()
-      generations.clear()
-      for (const r of loaded) {
-        const key = r.agent_id.toLowerCase()
-        records.set(key, r)
-        generations.set(key, recordGenerationOf(r))
-      }
-      for (const [key, cached] of signers) {
-        if (generations.get(key) !== cached.generation) signers.delete(key)
-      }
-      sessions.sweep(generations)
-      hasLoadedStore = true
-      storeUnavailable = false
-      if (dirStat !== undefined) lastDirMtimeMs = dirStat.mtimeMs
-      lastReloadAt = Date.now()
+      } while (reloadPending)
     })().finally(() => {
       inFlightReload = undefined
     })
@@ -698,6 +812,7 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         allowedCreds = rawCreds
       }
       const ttl = typeof obj["ttl_seconds"] === "number" ? obj["ttl_seconds"] : undefined
+      const wantsLease = obj["lease"] === true
       const minted = sessions.mint(record.agent_id, generation, session, {
         mode,
         ...(label === undefined ? {} : { label }),
@@ -708,10 +823,37 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         sendJson(client, `HTTP/1.1 ${minted.status} Error`, { error: minted.error })
         return
       }
+      if (!wantsLease) {
+        sendJson(client, "HTTP/1.1 201 Created", {
+          secret: minted.secret,
+          proxy_url: `http://${record.agent_id.toLowerCase()}:${minted.secret}@localhost:${actualPort}`,
+          session: minted.session,
+        })
+        return
+      }
+      const lease = await allocateLease({
+        secret: minted.secret,
+        agentId: record.agent_id.toLowerCase(),
+        recordGeneration: generation,
+        expiresAt: minted.session.expires_at,
+      })
+      if (lease === undefined) {
+        sessions.endBySecretHash(hashSessionSecret(minted.secret))
+        sendJson(client, "HTTP/1.1 503 Service Unavailable", {
+          error: `scro: local confinement lease pool exhausted (${leasePoolStart}-${leasePoolEnd}); stop unused confined runs or widen the pool with sudo scro setup forwarder --upgrade --user NAME --lease-pool START-END`,
+        })
+        return
+      }
       sendJson(client, "HTTP/1.1 201 Created", {
         secret: minted.secret,
-        proxy_url: `http://${record.agent_id.toLowerCase()}:${minted.secret}@localhost:${actualPort}`,
+        proxy_url: `http://${record.agent_id.toLowerCase()}:${minted.secret}@localhost:${lease.port}`,
         session: minted.session,
+        lease: {
+          port: lease.port,
+          pool_start: leasePoolStart,
+          pool_end: leasePoolEnd,
+          management_port: actualPort,
+        },
       })
       return
     }
@@ -722,6 +864,7 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         ...(obj["all"] === true ? { all: true } : {}),
         ...(typeof obj["instance_suffix"] === "string" ? { instance_suffix: obj["instance_suffix"] } : {}),
       })
+      await sweepLeases()
       sendJson(client, "HTTP/1.1 200 OK", { ended })
       return
     }
@@ -744,6 +887,370 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
       )
     }
     pendingUnauth.add(client)
+  }
+
+  const openAndPipeUpstreamTunnel = async (params: {
+    readonly client: Socket
+    readonly target: string
+    readonly record: AgentTokenRecord
+    readonly activeSession: ForwarderSession | undefined
+    readonly label: string
+    readonly carry: Buffer
+    readonly lease?: LeaseEntry
+  }): Promise<void> => {
+    const { client, target, record, activeSession, label, lease } = params
+    let carry = params.carry
+    const agentKey = record.agent_id.toLowerCase()
+    const currentForAgent = agentTunnels.get(agentKey) ?? 0
+    if (currentForAgent >= maxTunnelsPerAgent || totalTunnels >= maxTotalTunnels) {
+      sendResponse(
+        client,
+        "HTTP/1.1 503 Service Unavailable",
+        [],
+        `scro: token forwarder tunnel limit reached for ${record.agent_id}; close idle connections and retry\n`,
+        true,
+      )
+      options.onLog?.({ agent: record.agent_id, target, status: 503, bytesIn: 0, bytesOut: 0 })
+      return
+    }
+
+    totalTunnels++
+    agentTunnels.set(agentKey, currentForAgent + 1)
+    let tunnelReleased = false
+    const releaseTunnel = () => {
+      if (tunnelReleased) return
+      tunnelReleased = true
+      totalTunnels = Math.max(0, totalTunnels - 1)
+      const left = (agentTunnels.get(agentKey) ?? 1) - 1
+      if (left <= 0) agentTunnels.delete(agentKey)
+      else agentTunnels.set(agentKey, left)
+    }
+
+    try {
+      // Load machine key signer before dialing upstream so a missing/corrupt enrolled key fails closed immediately.
+      let signer: MachineKeySigner | undefined
+      try {
+        signer = await getMachineSigner(record)
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        sendResponse(client, "HTTP/1.1 503 Service Unavailable", [], `scro: ${msg}\n`, true)
+        options.onLog?.({ agent: record.agent_id, target, status: 503, bytesIn: 0, bytesOut: 0 })
+        return
+      }
+      if (lease !== undefined && lease.state !== "active") {
+        client.destroy()
+        return
+      }
+
+      // Connect to the proxy listener over TLS pinned to that agent's proxy CA alone.
+      const upstream = await new Promise<TLSSocket | Error>((resolve) => {
+        const sock = connectTls({
+          host: record.proxy_host,
+          port: record.proxy_port,
+          ...(isIP(record.proxy_host) === 0 ? { servername: record.proxy_host } : {}),
+          ca: [record.ca_pem],
+          rejectUnauthorized: true,
+          ALPNProtocols: ["http/1.1"],
+          ...(signer !== undefined ? { minVersion: "TLSv1.3" as const } : {}),
+        })
+        activeUpstreams.add(sock)
+        if (lease !== undefined) lease.upstreamSockets.add(sock)
+        sock.once("close", () => {
+          activeUpstreams.delete(sock)
+          lease?.upstreamSockets.delete(sock)
+        })
+        let done = false
+        const settle = (res: TLSSocket | Error) => {
+          if (done) return
+          done = true
+          sock.setTimeout(0)
+          sock.removeListener("error", onHandshakeError)
+          if (!(res instanceof Error)) {
+            sock.on("error", () => sock.destroy())
+          }
+          resolve(res)
+        }
+        const onHandshakeError = (err: Error) => settle(err)
+        sock.setTimeout(upstreamConnectTimeoutMillis, () => {
+          sock.destroy()
+          settle(new Error(`proxy listener at ${record.proxy_host}:${record.proxy_port} timed out`))
+        })
+        sock.once("error", onHandshakeError)
+        sock.once("secureConnect", () => settle(sock))
+      })
+
+      if (upstream instanceof Error) {
+        sendResponse(client, "HTTP/1.1 502 Bad Gateway", [], `scro: could not reach proxy listener: ${upstream.message}\n`, true)
+        options.onLog?.({ agent: record.agent_id, target, status: 502, bytesIn: 0, bytesOut: 0 })
+        return
+      }
+      if (client.destroyed || !client.writable || (lease !== undefined && lease.state !== "active")) {
+        upstream.destroy()
+        return
+      }
+
+      let keyProofHeaderLine: string | undefined
+      if (signer !== undefined) {
+        const tokenId = record.token_id ?? tokenIdFromCapabilityToken(record.token)
+        if (tokenId === undefined) {
+          upstream.destroy()
+          sendResponse(client, "HTTP/1.1 503 Service Unavailable", [], "scro: enrolled token record lacks a valid token id\n", true)
+          options.onLog?.({ agent: record.agent_id, target, status: 503, bytesIn: 0, bytesOut: 0 })
+          return
+        }
+        try {
+          const ekm = exportConnectKeyingMaterial(upstream)
+          const claims = activeSession !== undefined ? sessionKeyProofClaims(activeSession, label) : undefined
+          const proofVal = await signKeyProofHeader(signer, {
+            ekm,
+            tokenId,
+            agentId: record.agent_id,
+            target,
+            ...(claims === undefined ? {} : { claims }),
+          })
+          keyProofHeaderLine = `${KEY_PROOF_HEADER}: ${proofVal}`
+        } catch (error) {
+          upstream.destroy()
+          const msg = error instanceof Error ? error.message : String(error)
+          sendResponse(client, "HTTP/1.1 502 Bad Gateway", [], `scro: could not sign machine key proof: ${msg}\n`, true)
+          options.onLog?.({ agent: record.agent_id, target, status: 502, bytesIn: 0, bytesOut: 0 })
+          return
+        }
+      }
+
+      // The session label goes on as the agent sent it: the proxy process sanitizes it and shows it as unverified.
+      const upstreamAuth = Buffer.from(`${record.agent_id}${label}:${record.token}`, "utf8").toString("base64")
+      const connectPayload = [
+        `CONNECT ${target} HTTP/1.1`,
+        `Host: ${target}`,
+        `Proxy-Authorization: Basic ${upstreamAuth}`,
+        ...(keyProofHeaderLine === undefined ? [] : [keyProofHeaderLine]),
+        "",
+        "",
+      ].join("\r\n")
+      upstream.write(connectPayload)
+
+      // Pass the proxy listener's answer back as it came.
+      const answer = await readUpstreamConnectResponse(upstream)
+      if (client.destroyed || !client.writable || (lease !== undefined && lease.state !== "active")) {
+        upstream.destroy()
+        return
+      }
+      if (answer === undefined) {
+        upstream.destroy()
+        sendResponse(client, "HTTP/1.1 502 Bad Gateway", [], "scro: proxy listener closed the connection\n", true)
+        options.onLog?.({ agent: record.agent_id, target, status: 502, bytesIn: 0, bytesOut: 0 })
+        return
+      }
+
+      if (answer.status !== 200) {
+        upstream.destroy()
+        endAndDestroySoon(client, answer.raw, closeLingerMillis)
+        options.onLog?.({ agent: record.agent_id, target, status: answer.status, bytesIn: 0, bytesOut: answer.raw.length })
+        return
+      }
+
+      client.write(answer.raw)
+      let bytesIn = 0
+      let bytesOut = 0
+      if (answer.rest.length > 0) {
+        bytesOut += answer.rest.length
+        client.write(answer.rest)
+      }
+      if (carry.length > 0) {
+        bytesIn += carry.length
+        upstream.write(carry)
+        carry = Buffer.alloc(0)
+      }
+
+      await new Promise<void>((resolve) => {
+        let finished = false
+        let idleTimer: ReturnType<typeof setTimeout> | undefined
+        const finish = () => {
+          if (finished) return
+          finished = true
+          if (idleTimer !== undefined) clearTimeout(idleTimer)
+          client.destroy()
+          upstream.destroy()
+          resolve()
+        }
+        const bumpIdle = () => {
+          if (tunnelIdleTimeoutMillis <= 0) return
+          if (idleTimer !== undefined) clearTimeout(idleTimer)
+          idleTimer = setTimeout(finish, tunnelIdleTimeoutMillis)
+          idleTimer.unref()
+        }
+        bumpIdle()
+        client.on("data", (chunk: Buffer) => {
+          bytesIn += chunk.length
+          bumpIdle()
+        })
+        upstream.on("data", (chunk: Buffer) => {
+          bytesOut += chunk.length
+          bumpIdle()
+        })
+        client.once("error", finish)
+        upstream.once("error", finish)
+        client.once("close", finish)
+        upstream.once("close", finish)
+        client.pipe(upstream)
+        upstream.pipe(client)
+      })
+
+      options.onLog?.({ agent: record.agent_id, target, status: 200, bytesIn, bytesOut })
+    } finally {
+      releaseTunnel()
+    }
+  }
+
+  const handleLeaseClient = async (lease: LeaseEntry, client: Socket): Promise<void> => {
+    const releaseUnauth = () => {
+      pendingUnauth.delete(client)
+    }
+    let authFailures = 0
+    let carry: Buffer = Buffer.alloc(0)
+
+    try {
+      while (!client.destroyed) {
+        if (lease.state !== "active") {
+          client.destroy()
+          return
+        }
+        awaitHead(client)
+        const read = await readHttpHead(client, carry, readHeadTimeoutMillis)
+        if (read === undefined) {
+          client.destroy()
+          return
+        }
+        releaseUnauth()
+        if (!client.writable || lease.state !== "active") {
+          client.destroy()
+          return
+        }
+        carry = read.rest
+        const lines = read.head.toString("latin1").split("\r\n")
+        const requestLine = lines[0] ?? ""
+        const reqMatch = /^([A-Z]+) (\S+) HTTP\/(1\.[01])$/.exec(requestLine)
+        if (reqMatch === null) {
+          sendResponse(client, "HTTP/1.1 400 Bad Request", [], "scro: malformed HTTP request\n", true)
+          return
+        }
+        const method = reqMatch[1] ?? ""
+        const target = reqMatch[2] ?? ""
+        const httpVersion = reqMatch[3] ?? "1.1"
+        const headerLines = lines.slice(1)
+
+        // Zero control/admin routes on data-only lease ports, even with a valid root secret.
+        const hasControlHeader = headerLines.some((h) => /^x-scro-forwarder-control:/i.test(h.trim()))
+        if (hasControlHeader) {
+          sendResponse(
+            client,
+            "HTTP/1.1 403 Forbidden",
+            [],
+            "scro: control requests are forbidden on confinement lease ports\n",
+            true,
+          )
+          return
+        }
+        if (method !== "CONNECT") {
+          sendResponse(
+            client,
+            "HTTP/1.1 403 Forbidden",
+            [],
+            "scro: confinement lease port accepts CONNECT only\n",
+            true,
+          )
+          return
+        }
+        if (!isValidConnectTarget(target)) {
+          sendResponse(client, "HTTP/1.1 400 Bad Request", [], "scro: invalid CONNECT target\n", true)
+          return
+        }
+        if (hasRequestBodyHeaders(headerLines)) {
+          sendResponse(client, "HTTP/1.1 400 Bad Request", [], "scro: CONNECT request cannot carry a body\n", true)
+          return
+        }
+
+        await maybeRefreshFromDisk()
+        if (storeUnavailable) {
+          sendResponse(
+            client,
+            "HTTP/1.1 503 Service Unavailable",
+            [],
+            "scro: token forwarder could not read its token store; check the forwarder service\n",
+            true,
+          )
+          return
+        }
+        const nowSec = Math.floor(nowMs() / 1000)
+        const currentGen = generations.get(lease.agentId)
+        const expired = lease.expiresAt > 0 && nowSec >= lease.expiresAt
+        if (lease.state !== "active" || expired || currentGen === undefined || currentGen !== lease.recordGeneration) {
+          void closeLease(lease)
+          sendResponse(
+            client,
+            "HTTP/1.1 407 Proxy Authentication Required",
+            ['Proxy-Authenticate: Basic realm="scro"'],
+            "scro: confinement lease is no longer active\n",
+            true,
+          )
+          return
+        }
+
+        const auth = parseProxyBasicAuth(headerLines)
+        const matchedSession =
+          auth !== undefined &&
+          auth.agent === lease.agentId &&
+          isSessionSecret(auth.secret) &&
+          verifySecretHash(auth.secret, lease.secretHash)
+            ? sessions.lookupByHash(lease.secretHash, lease.agentId, lease.recordGeneration)
+            : undefined
+        const record = matchedSession === undefined ? undefined : records.get(lease.agentId)
+        if (matchedSession === undefined || record === undefined) {
+          authFailures++
+          const closeAfter = authFailures >= 2 || httpVersion === "1.0" || hasCloseHeader(headerLines)
+          sendResponse(
+            client,
+            "HTTP/1.1 407 Proxy Authentication Required",
+            ['Proxy-Authenticate: Basic realm="scro"'],
+            "scro: confinement lease requires its mapped session secret\n",
+            closeAfter,
+          )
+          if (closeAfter) return
+          continue
+        }
+
+        const peerLookup = await lookupPeerUid(client)
+        if (peerLookup.checked) {
+          const expectedUid = await resolveUserUid(record.user)
+          if (peerLookup.uid === undefined || expectedUid === undefined || peerLookup.uid !== expectedUid) {
+            sendResponse(
+              client,
+              "HTTP/1.1 403 Forbidden",
+              [],
+              "scro: connecting user does not match this machine record\n",
+              true,
+            )
+            return
+          }
+        }
+
+        releaseUnauth()
+        if (client.destroyed || lease.state !== "active") return
+        await openAndPipeUpstreamTunnel({
+          client,
+          target,
+          record,
+          activeSession: matchedSession,
+          label: auth?.label ?? "",
+          carry,
+          lease,
+        })
+        return
+      }
+    } finally {
+      releaseUnauth()
+    }
   }
 
   const handleClient = async (client: Socket): Promise<void> => {
@@ -845,202 +1352,15 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         const activeSession = authResult.session
         releaseUnauth()
         if (client.destroyed) return
-
-        // Enforce per-agent and overall tunnel caps with an explicit 503 scro: refusal instead of silent drops.
-        const agentKey = record.agent_id.toLowerCase()
-        const currentForAgent = agentTunnels.get(agentKey) ?? 0
-        if (currentForAgent >= maxTunnelsPerAgent || totalTunnels >= maxTotalTunnels) {
-          sendResponse(
-            client,
-            "HTTP/1.1 503 Service Unavailable",
-            [],
-            `scro: token forwarder tunnel limit reached for ${record.agent_id}; close idle connections and retry\n`,
-            true,
-          )
-          options.onLog?.({ agent: record.agent_id, target, status: 503, bytesIn: 0, bytesOut: 0 })
-          return
-        }
-
-        totalTunnels++
-        agentTunnels.set(agentKey, currentForAgent + 1)
-        let tunnelReleased = false
-        const releaseTunnel = () => {
-          if (tunnelReleased) return
-          tunnelReleased = true
-          totalTunnels = Math.max(0, totalTunnels - 1)
-          const left = (agentTunnels.get(agentKey) ?? 1) - 1
-          if (left <= 0) agentTunnels.delete(agentKey)
-          else agentTunnels.set(agentKey, left)
-        }
-
-        try {
-          // Load machine key signer before dialing upstream so a missing/corrupt enrolled key fails closed immediately.
-          let signer: MachineKeySigner | undefined
-          try {
-            signer = await getMachineSigner(record)
-          } catch (error) {
-            const msg = error instanceof Error ? error.message : String(error)
-            sendResponse(client, "HTTP/1.1 503 Service Unavailable", [], `scro: ${msg}\n`, true)
-            options.onLog?.({ agent: record.agent_id, target, status: 503, bytesIn: 0, bytesOut: 0 })
-            return
-          }
-
-          // Step 3: connect to the proxy listener over TLS pinned to that agent's proxy CA alone.
-          const upstream = await new Promise<TLSSocket | Error>((resolve) => {
-            const sock = connectTls({
-              host: record.proxy_host,
-              port: record.proxy_port,
-              ...(isIP(record.proxy_host) === 0 ? { servername: record.proxy_host } : {}),
-              ca: [record.ca_pem],
-              rejectUnauthorized: true,
-              ALPNProtocols: ["http/1.1"],
-              ...(signer !== undefined ? { minVersion: "TLSv1.3" as const } : {}),
-            })
-            activeUpstreams.add(sock)
-            sock.once("close", () => activeUpstreams.delete(sock))
-            let done = false
-            const settle = (res: TLSSocket | Error) => {
-              if (done) return
-              done = true
-              sock.setTimeout(0)
-              sock.removeListener("error", onHandshakeError)
-              if (!(res instanceof Error)) {
-                sock.on("error", () => sock.destroy())
-              }
-              resolve(res)
-            }
-            const onHandshakeError = (err: Error) => settle(err)
-            sock.setTimeout(upstreamConnectTimeoutMillis, () => {
-              sock.destroy()
-              settle(new Error(`proxy listener at ${record.proxy_host}:${record.proxy_port} timed out`))
-            })
-            sock.once("error", onHandshakeError)
-            sock.once("secureConnect", () => settle(sock))
-          })
-
-          if (upstream instanceof Error) {
-            sendResponse(client, "HTTP/1.1 502 Bad Gateway", [], `scro: could not reach proxy listener: ${upstream.message}\n`, true)
-            options.onLog?.({ agent: record.agent_id, target, status: 502, bytesIn: 0, bytesOut: 0 })
-            return
-          }
-          if (client.destroyed || !client.writable) {
-            upstream.destroy()
-            return
-          }
-
-          let keyProofHeaderLine: string | undefined
-          if (signer !== undefined) {
-            const tokenId = record.token_id ?? tokenIdFromCapabilityToken(record.token)
-            if (tokenId === undefined) {
-              upstream.destroy()
-              sendResponse(client, "HTTP/1.1 503 Service Unavailable", [], "scro: enrolled token record lacks a valid token id\n", true)
-              options.onLog?.({ agent: record.agent_id, target, status: 503, bytesIn: 0, bytesOut: 0 })
-              return
-            }
-            try {
-              const ekm = exportConnectKeyingMaterial(upstream)
-              const claims = activeSession !== undefined ? sessionKeyProofClaims(activeSession, auth?.label) : undefined
-              const proofVal = await signKeyProofHeader(signer, {
-                ekm,
-                tokenId,
-                agentId: record.agent_id,
-                target,
-                ...(claims === undefined ? {} : { claims }),
-              })
-              keyProofHeaderLine = `${KEY_PROOF_HEADER}: ${proofVal}`
-            } catch (error) {
-              upstream.destroy()
-              const msg = error instanceof Error ? error.message : String(error)
-              sendResponse(client, "HTTP/1.1 502 Bad Gateway", [], `scro: could not sign machine key proof: ${msg}\n`, true)
-              options.onLog?.({ agent: record.agent_id, target, status: 502, bytesIn: 0, bytesOut: 0 })
-              return
-            }
-          }
-
-          // The session label goes on as the agent sent it: the proxy process sanitizes it and shows it as unverified.
-          const upstreamAuth = Buffer.from(`${record.agent_id}${auth?.label ?? ""}:${record.token}`, "utf8").toString("base64")
-          const connectPayload = [
-            `CONNECT ${target} HTTP/1.1`,
-            `Host: ${target}`,
-            `Proxy-Authorization: Basic ${upstreamAuth}`,
-            ...(keyProofHeaderLine === undefined ? [] : [keyProofHeaderLine]),
-            "",
-            "",
-          ].join("\r\n")
-          upstream.write(connectPayload)
-
-          // Step 4: pass the proxy listener's answer back as it came.
-          const answer = await readUpstreamConnectResponse(upstream)
-          if (client.destroyed || !client.writable) {
-            upstream.destroy()
-            return
-          }
-          if (answer === undefined) {
-            upstream.destroy()
-            sendResponse(client, "HTTP/1.1 502 Bad Gateway", [], "scro: proxy listener closed the connection\n", true)
-            options.onLog?.({ agent: record.agent_id, target, status: 502, bytesIn: 0, bytesOut: 0 })
-            return
-          }
-
-          if (answer.status !== 200) {
-            upstream.destroy()
-            endAndDestroySoon(client, answer.raw, closeLingerMillis)
-            options.onLog?.({ agent: record.agent_id, target, status: answer.status, bytesIn: 0, bytesOut: answer.raw.length })
-            return
-          }
-
-          client.write(answer.raw)
-          let bytesIn = 0
-          let bytesOut = 0
-          if (answer.rest.length > 0) {
-            bytesOut += answer.rest.length
-            client.write(answer.rest)
-          }
-          if (carry.length > 0) {
-            bytesIn += carry.length
-            upstream.write(carry)
-            carry = Buffer.alloc(0)
-          }
-
-          await new Promise<void>((resolve) => {
-            let finished = false
-            let idleTimer: ReturnType<typeof setTimeout> | undefined
-            const finish = () => {
-              if (finished) return
-              finished = true
-              if (idleTimer !== undefined) clearTimeout(idleTimer)
-              client.destroy()
-              upstream.destroy()
-              resolve()
-            }
-            const bumpIdle = () => {
-              if (tunnelIdleTimeoutMillis <= 0) return
-              if (idleTimer !== undefined) clearTimeout(idleTimer)
-              idleTimer = setTimeout(finish, tunnelIdleTimeoutMillis)
-              idleTimer.unref()
-            }
-            bumpIdle()
-            client.on("data", (chunk: Buffer) => {
-              bytesIn += chunk.length
-              bumpIdle()
-            })
-            upstream.on("data", (chunk: Buffer) => {
-              bytesOut += chunk.length
-              bumpIdle()
-            })
-            client.once("error", finish)
-            upstream.once("error", finish)
-            client.once("close", finish)
-            upstream.once("close", finish)
-            client.pipe(upstream)
-            upstream.pipe(client)
-          })
-
-          options.onLog?.({ agent: record.agent_id, target, status: 200, bytesIn, bytesOut })
-          return
-        } finally {
-          releaseTunnel()
-        }
+        await openAndPipeUpstreamTunnel({
+          client,
+          target,
+          record,
+          activeSession,
+          label: auth?.label ?? "",
+          carry,
+        })
+        return
       }
     } finally {
       releaseUnauth()
@@ -1127,6 +1447,106 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     }
   }
 
+  const allocateLease = async (params: {
+    readonly secret: string
+    readonly agentId: string
+    readonly recordGeneration: string
+    readonly expiresAt: number
+  }): Promise<LeaseEntry | undefined> => {
+    await sweepLeases()
+    if (closingAll) return undefined
+    const secretHash = hashSessionSecret(params.secret)
+    for (let port = leasePoolStart; port <= leasePoolEnd; port++) {
+      if (port === actualPort || leasesByPort.has(port) || reservingPorts.has(port) || closingPorts.has(port)) continue
+      reservingPorts.add(port)
+      const leaseServers: Array<Server> = []
+      const entry: LeaseEntry = {
+        leaseId: randomBytes(9).toString("base64url"),
+        port,
+        secretHash,
+        agentId: params.agentId,
+        recordGeneration: params.recordGeneration,
+        expiresAt: params.expiresAt,
+        servers: leaseServers,
+        clientSockets: new Set<Socket>(),
+        upstreamSockets: new Set<Socket>(),
+        state: "binding",
+      }
+      const abortLeaseBind = async (): Promise<void> => {
+        entry.state = "closing"
+        for (const sock of entry.clientSockets) sock.destroy()
+        for (const sock of entry.upstreamSockets) sock.destroy()
+        await Promise.all(leaseServers.map((s) => new Promise<void>((r) => s.close(() => r()))))
+        entry.clientSockets.clear()
+        entry.upstreamSockets.clear()
+        entry.state = "closed"
+      }
+      const makeLeaseServer = (): Server => {
+        const srv = createTcpServer((socket) => {
+          activeClients.add(socket)
+          entry.clientSockets.add(socket)
+          socket.once("close", () => {
+            activeClients.delete(socket)
+            entry.clientSockets.delete(socket)
+            pendingUnauth.delete(socket)
+          })
+          socket.on("error", () => socket.destroy())
+          void handleLeaseClient(entry, socket).catch(() => {
+            socket.destroy()
+          })
+        })
+        srv.maxConnections = kernelBackstop
+        return srv
+      }
+      try {
+        const ipv4 = makeLeaseServer()
+        try {
+          await listen(ipv4, "127.0.0.1", port)
+          leaseServers.push(ipv4)
+        } catch {
+          entry.state = "closed"
+          continue
+        }
+        if (options.ipv4Only !== true) {
+          const ipv6 = makeLeaseServer()
+          try {
+            await listen(ipv6, "::1", port)
+            leaseServers.push(ipv6)
+          } catch (error) {
+            const code = error instanceof Error && "code" in error ? error.code : undefined
+            if (code !== "EAFNOSUPPORT" && code !== "EADDRNOTAVAIL") {
+              await abortLeaseBind()
+              continue
+            }
+          }
+        }
+        // Recheck liveness and generation after async bind before publishing the lease.
+        const currentGen = generations.get(params.agentId)
+        const sessionStillActive = sessions.lookupByHash(secretHash, params.agentId, params.recordGeneration) !== undefined
+        if (closingAll || currentGen !== params.recordGeneration || !sessionStillActive) {
+          await abortLeaseBind()
+          return undefined
+        }
+        entry.state = "active"
+        leasesByPort.set(port, entry)
+        leasesBySecretHash.set(secretHash, entry)
+        return entry
+      } finally {
+        reservingPorts.delete(port)
+      }
+    }
+    return undefined
+  }
+
+  const sweepTimer = setInterval(() => {
+    if (leasesByPort.size > 0) {
+      void maybeRefreshFromDisk().then(() => sweepLeases())
+    } else {
+      void sweepLeases()
+    }
+  }, Math.max(50, leaseSweepIntervalMillis))
+  sweepTimer.unref()
+
   let watcher: FSWatcher | undefined
   try {
     watcher = watch(options.storeDir, () => {
@@ -1142,7 +1562,10 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
   }
 
   const close = async (): Promise<void> => {
+    closingAll = true
+    clearInterval(sweepTimer)
     watcher?.close()
+    await Promise.all([...leasesByPort.values()].map((lease) => closeLease(lease)))
     for (const sock of activeClients) sock.destroy()
     activeClients.clear()
     pendingUnauth.clear()

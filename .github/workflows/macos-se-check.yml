@@ -6,7 +6,9 @@ on:
   pull_request:
     paths: &paths
       - gate/apps/cli/native/**
-      - gate/apps/cli/src/forwarder/se.ts
+      - gate/apps/cli/src/confinement/**
+      - gate/apps/cli/src/forwarder/**
+      - gate/apps/cli/src/run.ts
       - gate/apps/cli/packaging/build.py
       - .github/workflows/macos-se-check.yml
   push:
@@ -52,3 +54,8 @@ jobs:
             const avail = client.available()
             console.log("scro_se_available() =", avail)
           ' "$PWD/apps/cli/dist/se-check/$arch_dir/libscro_se.dylib"
+      - name: Confinement unit and macOS Seatbelt smoke tests
+        working-directory: gate
+        run: |
+          bun install --frozen-lockfile
+          bunx vitest run apps/cli/src/confinement/ apps/cli/src/forwarder/confinement-lease.test.ts
