@@ -118,6 +118,24 @@ scro VM ("Cloudflare's proxy or a tunnel in front"). Read 2026-11-27:
   ([web service](https://docs.porter.run/applications/configuration-as-code/services/web-service)).
 - **Back4App Containers:** web apps only, with certificates Back4App issues
   ([custom domain](https://www.back4app.com/docs-containers/custom-domain)).
+- **Vercel** (read 2026-12-22):
+  - **Functions, Fluid Compute, Services, and Container Runtime:** HTTP and
+    WebSocket (`Upgrade`) only, with Vercel-managed TLS at the edge
+    ([encryption](https://vercel.com/docs/cdn-security/encryption),
+    [WebSockets](https://vercel.com/docs/functions/websockets),
+    [Container Runtime](https://vercel.com/docs/functions/runtimes/container),
+    [Services](https://vercel.com/docs/services)). The root filesystem is
+    read-only with ephemeral `/tmp` scratch space (up to 500 MB), so SQLite
+    cannot persist ([runtimes](https://vercel.com/docs/functions/runtimes)).
+  - **Daemons:** always-on containers that accept no "Inbound HTTP or TCP
+    traffic" and have no "Persistent local storage"
+    ([limits](https://vercel.com/docs/daemons/limits)).
+  - **Sandbox:** microVM sessions cap at 45 minutes (Hobby) or 24 hours (Pro
+    and Enterprise) per session
+    ([pricing](https://vercel.com/docs/sandbox/pricing)); exposed ports publish
+    HTTPS web URLs under `*.vercel.run`
+    ([expose a port](https://vercel.com/docs/sandbox/examples/expose-a-port),
+    [example](https://vercel.com/kb/guide/running-openclaw-in-vercel-sandbox)).
 
 ## Platforms without a disk for SQLite
 
