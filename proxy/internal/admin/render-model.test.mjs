@@ -400,3 +400,126 @@ test("vault app.js surfaces policy-redacted and truncated caveats above the pass
   assert.match(appSource, /isPolicyRedactedLine\(c\)\)/);
   assert.match(appSource, /role: "alert"/);
 });
+
+function loadDeclutterHelpers() {
+  const appSource = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  const declMatch = /function declutterLeadFacts\([\s\S]*?\n\}/.exec(appSource);
+  const classMatch = /function classifyApprovalNotes\([\s\S]*?\n\}/.exec(appSource);
+  assert.ok(declMatch, "declutterLeadFacts must exist in app.js");
+  assert.ok(classMatch, "classifyApprovalNotes must exist in app.js");
+  const src = `
+const isPolicyRedactedLine = (c) => /^Earlier turns withheld\\b|^Withheld by policy\\b/.test(c.label);
+const isTruncatedLine = (c) => /^Truncated \\(first [\\d,]+ chars shown\\)/.test(c.label);
+const isUnshownLine = (c) => c.label === "Not shown here";
+const isChangedSinceLine = (c) => c.label === "Changed since your last approval" || c.label.startsWith("Changed: ");
+${declMatch[0]}
+${classMatch[0]}
+return { declutterLeadFacts, classifyApprovalNotes };
+`;
+  return new Function(src)();
+}
+
+test("declutterLeadFacts: all-equal non-directional dedup, directional non-dedup, cross-account/region alerts, and signing mismatch", () => {
+  const { declutterLeadFacts } = loadDeclutterHelpers();
+  const baseFacts = [
+    { label: "Bucket", ref: "/actions/0/targets/bucket/name", style: "agent", value: "team-reports" },
+    { label: "Bucket account", ref: "/actions/0/targets/bucket/account", style: "code", value: "111122223333" },
+    { label: "Bucket region", ref: "/actions/0/targets/bucket/region", style: "code", value: "us-east-1" },
+    { label: "Object key account", ref: "/actions/0/targets/key/account", style: "code", value: "111122223333" },
+    { label: "Object key region", ref: "/actions/0/targets/key/region", style: "code", value: "us-east-1" },
+    { label: "Creates only (If-None-Match: *)", ref: "/actions/0/facts/createsOnly", style: "code", value: "false" },
+    { label: "SDK operation", ref: "/request/operation", style: "code", value: "PutObject" },
+    { label: "IAM actions", ref: "/facts/0/value", style: "code", value: "s3:PutObject" },
+    { label: "Region", ref: "/request/signing/region", style: "code", value: "us-east-1" },
+    { label: "Service model", ref: "/request/signing/service_model", style: "code", value: "s3" },
+    { label: "Signing name", ref: "/request/signing/service", style: "code", value: "s3" },
+    { label: "AWS credential", ref: "/credential/id", style: "code", value: "aws-main" },
+    { label: "Credential's account", ref: "/credential/account", style: "code", value: "111122223333" },
+    { label: "Not shown here", ref: "/facts/2/value", style: "plain", value: "the body" },
+    { label: "Finding: May replace an object", ref: "/facts/1/value", style: "plain", value: "replaces object" },
+  ];
+  const changeFacts = [
+    { key: "aws:iam-actions", label: "IAM actions", value: "s3:PutObject" },
+    { key: "finding:0:may-replace-object", label: "Finding: May replace an object", value: "replaces object" },
+    { key: "request:unshown", label: "Not shown here", value: "the body" },
+  ];
+  const res = declutterLeadFacts(baseFacts, changeFacts, {
+    hasNotesUnshown: true,
+    hasNotesMayReplace: true,
+    credentialInHeader: true,
+  });
+  assert.deepEqual(res.alerts, []);
+  assert.deepEqual(res.metaItems, [
+    { label: "SDK", value: "PutObject" },
+    { label: "Account", value: "111122223333" },
+    { label: "Region", value: "us-east-1" },
+  ]);
+  assert.deepEqual(res.facts.map((f) => f.label), ["Bucket"]);
+
+  // Directional contrast with equal values must NOT collapse.
+  const directional = declutterLeadFacts([
+    { label: "Source account", ref: "/a", style: "code", value: "111122223333" },
+    { label: "Destination account", ref: "/b", style: "code", value: "111122223333" },
+  ], []);
+  assert.equal(directional.alerts.length, 0);
+  assert.deepEqual(directional.facts.map((f) => f.label), ["Source account", "Destination account"]);
+
+  // Cross-account and cross-region mismatch keep every row and emit Tier-1 alerts.
+  const cross = declutterLeadFacts([
+    { label: "Bucket account", ref: "/a", style: "code", value: "999988887777" },
+    { label: "Credential's account", ref: "/b", style: "code", value: "111122223333" },
+    { label: "Bucket region", ref: "/c", style: "code", value: "eu-west-1" },
+    { label: "Region", ref: "/d", style: "code", value: "us-east-1" },
+  ], []);
+  assert.deepEqual(cross.alerts.map((a) => a.kind), ["cross-account", "cross-region"]);
+  assert.equal(cross.facts.length, 4);
+
+  // Signing name !== Service model (Bedrock) keeps both visible.
+  const bedrock = declutterLeadFacts([
+    { label: "Service model", ref: "/m", style: "code", value: "bedrock" },
+    { label: "Signing name", ref: "/s", style: "code", value: "bedrock-runtime" },
+  ], []);
+  assert.deepEqual(bedrock.facts.map((f) => f.label), ["Service model", "Signing name"]);
+
+  // Creates only stays when false without a May replace finding.
+  const noReplace = declutterLeadFacts([
+    { label: "Creates only (If-None-Match: *)", ref: "/x", style: "code", value: "false" },
+  ], []);
+  assert.deepEqual(noReplace.facts.map((f) => f.label), ["Creates only (If-None-Match: *)"]);
+});
+
+test("classifyApprovalNotes: separates Tier-1 anomalies from Tier-2/3 Notes bar", () => {
+  const { classifyApprovalNotes } = loadDeclutterHelpers();
+  const res = classifyApprovalNotes({
+    warnings: [
+      { label: "Not shown here", text: "Approving sends the body unseen.", tone: "warning" },
+      { label: "Truncated (first 4,096 chars shown)", text: "Some text was cut.", tone: "warning" },
+      { label: "Finding: May replace an object", text: "No If-None-Match header.", tone: "danger" },
+      { label: "Finding: High-risk model tools", text: "Request declares mcp_servers", tone: "danger" },
+      { label: "Earlier turns withheld", text: "Withheld by policy.", tone: "info" },
+      { label: "Changed since your last approval", text: "Changed URL.", tone: "warning" },
+      { label: "First time", text: "First time for this agent.", tone: "warning" },
+    ],
+    changeFacts: [
+      { key: "finding:0:may-replace-object", label: "Finding: May replace an object", value: "No If-None-Match header." },
+      { key: "finding:1:llm-high-risk-tool", label: "Finding: High-risk model tools", value: "Request declares mcp_servers" },
+      { key: "request:unshown", label: "Not shown here", value: "the body" },
+    ],
+    truncated: true,
+    addressInfo: {
+      kind: "host",
+      summaryLabel: "Same network — approve only if you started this",
+      fullLabel: "Same network as the agent",
+      fullText: "From the agent's address. Approve only on your own machine, for a prompt you started, never an agent factory.",
+    },
+  });
+  assert.deepEqual(res.tier1Warnings.map((w) => w.label), [
+    "Finding: High-risk model tools",
+    "Earlier turns withheld",
+    "Changed since your last approval",
+  ]);
+  assert.deepEqual(res.proxyNotes.map((n) => n.kind), ["truncated", "unshown", "truncated", "may-replace", "same-network"]);
+  assert.equal(res.proxyNotes[1].summaryLabel, "Not shown: the body");
+  assert.equal(res.proxyNotes[4].isAlert, true);
+  assert.deepEqual(res.unsignedNotes.map((n) => n.summaryLabel), ["From the gate (unsigned): First time"]);
+});

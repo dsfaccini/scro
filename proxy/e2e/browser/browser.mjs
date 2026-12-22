@@ -404,7 +404,10 @@ checks.onceChecks = await text(".checks-list li");
 expect("approval once: every record check matches", checks.onceChecks.length === 7 && (await page.locator(".checks-list li.ok").count()) === 7, checks.onceChecks);
 expect("D1: the record checks in one line, folded", (await text(".checks-fold > summary"))[0] === "7 of 7 checks match the proxy's record"
   && !(await page.evaluate(() => document.querySelector(".checks-fold").open)), await text(".checks-fold > summary"));
-expect("approval once: the same-address amber warning from the record", (await text(".banner.warn[role=alert]")).some((t) => /^Same network as the agent\./.test(t)), await text(".banner.warn"));
+expect("approval once: the same-address amber warning from the record",
+  (await text(".ceremony-notes > summary")).some((t) => /Same network — approve only if you started this/.test(t))
+  && (await text(".ceremony-notes .ceremony-note-item[role=alert]")).some((t) => /^Same network as the agent:/.test(t)),
+  [await text(".ceremony-notes > summary"), await text(".ceremony-notes .ceremony-note-item")]);
 expect("approval once: agent waiting now", (await text(".check-box")).some((t) => /Agent waiting now\s*Yes/.test(t)), await text(".check-box"));
 expect("approval once: also signed lists the uncovered leaves", (await text(".also-signed dt")).includes("/agentText/0/key"), await text(".also-signed dt"));
 expect("D1: everything else the passkey signs in a fold dialog above the button, closed, that opens as its own modal view", await page.evaluate(() => {
@@ -425,8 +428,9 @@ const onceSummary = (await text(".lead-box"))[0];
 expect("approval once: verified source, target, short head, and risks before the tap",
   ["laptop-claude", "Merge a PR", "pr.merge", "octo/hello", "12", "main", fullHead.slice(0, 12), "3 files", ".github/workflows/ci.yml", "(from GitHub)"]
     .every((value) => onceSummary.includes(value)) && !onceSummary.includes(fullHead)
-  && (await text(".approval-reach"))[0] === "Approves this request once.", onceSummary);
-await capture("approval-once");
+  && (await text("#ceremony-approve"))[0] === "Approve once with passkey"
+  && (await page.locator(".approval-reach").count()) === 0, onceSummary);
+await capture("ceremony-approval-once");
 await page.click('button[data-fold-for="ceremony-signed"]');
 await page.waitForSelector("#ceremony-signed[open]");
 expect("approval once: Details keeps the exact pinned head", (await text("#ceremony-signed"))[0].includes(fullHead), null);
@@ -552,9 +556,10 @@ await capture("approval-once-done");
 await page.click("#ceremony-done a.button");
 await page.waitForURL("https://scro.example/approvals/apr_once000000000000/next", { timeout: 15000 });
 
-async function openApprovalFixture(id, name, check) {
+async function openApprovalFixture(id, name, check, mutateIntent = null) {
   const { model } = cases[name];
   const intent = JSON.parse(model.signed.change);
+  if (mutateIntent) mutateIntent(intent);
   const recordURL = `https://broker.test/v1/requests/${model.request_id}`;
   await page.route(recordURL, (route) => route.fulfill({ json: {
     gate: model.gate, agent_id: intent.agentId, credential_ids: [intent.credential.id],
@@ -589,15 +594,66 @@ await openApprovalFixture("apr_source0000000000", "approval-text-sources", async
 });
 
 await openApprovalFixture("apr_upload0000000000", "aws-approval-media", async () => {
-  const lead = await text(".lead-box .review-facts .fact");
-  expect("AWS upload review keeps every signed metadata key and names the unshown body",
-    lead.some((row) => row.startsWith("Metadata") && row.includes('"__proto__":"fixture marker"') && row.includes('"format":"text"'))
-    && lead.some((row) => row.startsWith("Not shown here") && row.includes("the body")), lead);
-  expect("AWS upload warning precedes the passkey button", await page.evaluate(() => {
-    const warning = [...document.querySelectorAll(".gate-lines .tone-warning")].find((row) => row.textContent.includes("Approving sends the body unseen."));
+  const mediaState = await page.evaluate(() => {
+    const lead = document.querySelector(".lead-box");
+    const payload = lead?.querySelector("details.agent-review-group");
+    const notes = document.querySelector("details.ceremony-notes");
     const tap = document.getElementById("ceremony-approve");
-    return Boolean(warning && tap && warning.checkVisibility() && (warning.compareDocumentPosition(tap) & Node.DOCUMENT_POSITION_FOLLOWING));
-  }), await text(".gate-lines"));
+    return {
+      metaGrid: lead?.querySelector(".lead-meta-grid")?.textContent ?? "",
+      leadText: lead?.textContent ?? "",
+      payloadClosed: Boolean(payload && !payload.open),
+      payloadText: payload?.textContent ?? "",
+      payloadSummary: payload?.querySelector("summary")?.textContent ?? "",
+      notesClosed: Boolean(notes && !notes.open),
+      notesSummary: notes?.querySelector("summary")?.textContent ?? "",
+      notesBeforeTap: Boolean(notes && tap && (notes.compareDocumentPosition(tap) & Node.DOCUMENT_POSITION_FOLLOWING)),
+      inlineAgents: [...(lead?.querySelectorAll(".agent-text-inline") ?? [])].map((el) => el.textContent),
+    };
+  });
+  expect("AWS upload review keeps deduplicated metadata, calm collapsed payload, and neutral dashed chips",
+    mediaState.metaGrid.includes("PutObject") && mediaState.metaGrid.includes("111122223333") && mediaState.metaGrid.includes("us-east-1")
+    && !mediaState.leadText.includes("IAM actions") && !mediaState.leadText.includes("Service model")
+    && mediaState.payloadClosed && mediaState.payloadSummary.includes("What the request carries") && mediaState.payloadSummary.includes("3 fields")
+    && mediaState.payloadText.includes('"__proto__":"fixture marker"') && mediaState.payloadText.includes('"format":"text"')
+    && mediaState.inlineAgents.some((t) => t.includes("team-reports")), mediaState);
+  expect("AWS upload Notes bar names unshown body and may-replace caveat before the passkey button",
+    mediaState.notesClosed && mediaState.notesSummary.includes("Not shown: the body")
+    && mediaState.notesSummary.includes("May replace an object") && mediaState.notesBeforeTap, mediaState);
+  await capture("ceremony-aws-media");
+});
+
+await openApprovalFixture("apr_bedrockllm000000", "aws-approval-policy-document", async () => {
+  const bedrock = await page.evaluate(() => ({
+    leadText: document.querySelector(".lead-box")?.textContent ?? "",
+    tier1: [...document.querySelectorAll(".gate-lines dd")].map((el) => el.textContent),
+    notesSummary: document.querySelector("details.ceremony-notes > summary")?.textContent ?? "",
+  }));
+  expect("Bedrock signing mismatch keeps both Service model and Signing name, and high-risk tools stay Tier-1 expanded",
+    bedrock.leadText.includes("Service model") && bedrock.leadText.includes("Signing name")
+    && bedrock.leadText.includes("bedrock-runtime")
+    && bedrock.tier1.some((t) => t.includes("mcp_servers"))
+    && bedrock.notesSummary.includes("First time"), bedrock);
+  await capture("ceremony-aws-bedrock-llm");
+}, (intent) => {
+  intent.request.operation = "InvokeModel";
+  intent.request.signing = { region: "us-east-1", service: "bedrock-runtime", service_model: "bedrock" };
+  intent.request.sentUrl = "https://bedrock-runtime.us-east-1.amazonaws.com/model/anthropic.claude-sonnet-4-5/invoke";
+  intent.request.url = intent.request.sentUrl;
+});
+
+await openApprovalFixture("apr_crossacct0000000", "aws-approval-media", async () => {
+  const cross = await page.evaluate(() => ({
+    alert: document.querySelector(".lead-box .tier1-alert")?.textContent ?? "",
+    leadText: document.querySelector(".lead-box")?.textContent ?? "",
+  }));
+  expect("Cross-account target skips dedup and shows Tier-1 alert banner",
+    cross.alert.includes("Cross-account target") && cross.leadText.includes("999988887777") && cross.leadText.includes("111122223333"), cross);
+});
+
+await openApprovalFixture("apr_longnotes0000000", "aws-approval-media", async () => {
+  const opened = await page.evaluate(() => Boolean(document.querySelector("details.ceremony-notes")?.open));
+  expect("Long naming-complete Notes summary auto-opens instead of abbreviating", opened, opened);
 });
 
 for (const [id, method] of [["apr_routepost0000000", "POST"], ["apr_routedelete00000", "DELETE"]]) {
@@ -611,12 +667,13 @@ for (const [id, method] of [["apr_routepost0000000", "POST"], ["apr_routedelete0
         return { label: row.querySelector("dt").textContent, value: row.querySelector("dd").textContent,
           visible: row.checkVisibility() && bounds.top >= 0 && bounds.bottom <= innerHeight };
       });
-      const warning = [...document.querySelectorAll(".gate-lines .tone-warning")].find((row) => row.textContent.includes("Approving sends the body unseen."));
+      const notes = document.querySelector("details.ceremony-notes");
+      const notesSummary = notes?.querySelector("summary")?.textContent ?? "";
       const tap = document.getElementById("ceremony-approve");
       return { facts, title: lead.querySelector("h2").firstChild.textContent,
         detailsClosed: document.getElementById("ceremony-signed")?.open === false,
-        attributedTarget: [...lead.querySelectorAll(".agent-text-note")].map((note) => note.textContent),
-        warningBeforeTap: Boolean(warning && tap && warning.checkVisibility() && (warning.compareDocumentPosition(tap) & Node.DOCUMENT_POSITION_FOLLOWING)) };
+        attributedTarget: [...lead.querySelectorAll(".agent-text-inline .sr-only")].map((note) => note.textContent),
+        warningBeforeTap: Boolean(notes && notesSummary.includes("Not shown: the body") && tap && (notes.compareDocumentPosition(tap) & Node.DOCUMENT_POSITION_FOLLOWING)) };
     });
     expect(`${name}: fixed heading, signed method and destination visible with Details closed on a phone`,
       review.title === "API request" && review.detailsClosed && JSON.stringify(review.facts) === JSON.stringify([
@@ -624,7 +681,7 @@ for (const [id, method] of [["apr_routepost0000000", "POST"], ["apr_routedelete0
         { label: "Destination", value: "https://api.example.test/v1/widgets/fixture?mode=preview", visible: true },
       ]), review);
     expect(`${name}: the request target stays attributed and the opaque body warning precedes the tap`,
-      review.attributedTarget.length === 2 && review.attributedTarget.every((label) => label === "Text scro did not check") && review.warningBeforeTap, review);
+      review.attributedTarget.length === 2 && review.attributedTarget.every((label) => label === "Text scro did not check: ") && review.warningBeforeTap, review);
     if (keepShots) {
       const file = `${out}/${name}-phone-light.png`;
       await page.screenshot({ path: file });
@@ -761,9 +818,10 @@ agent("PATCH", advisoryURL, '{"state":"published"}');
 await waitAuthorize(advisoryURL, 0);
 await open("#approval=apr_changed000000000");
 expect("whole-body warning is visible before approval", await page.evaluate(() => {
-  const warning = [...document.querySelectorAll("#ceremony-main > .gate-lines dd")].find((row) => row.textContent.includes("the body unseen"));
+  const notes = document.querySelector("details.ceremony-notes");
+  const notesSummary = notes?.querySelector("summary")?.textContent ?? "";
   const tap = document.querySelector("#ceremony-approve");
-  return Boolean(warning?.getBoundingClientRect().height && tap && (warning.compareDocumentPosition(tap) & Node.DOCUMENT_POSITION_FOLLOWING));
+  return Boolean(notes && notesSummary.includes("the body unseen") && tap && (notes.compareDocumentPosition(tap) & Node.DOCUMENT_POSITION_FOLLOWING));
 }), null);
 checks.changed = { closed: await atPhone("#ceremony-approve") };
 await page.click('button[data-fold-for="ceremony-signed"]');
@@ -774,7 +832,6 @@ checks.changedLines = await text(".gate-lines dd");
 expect("changed since: the URL scro classified, the same as the URL as sent, says so inside Technical details; diff details stay folded until opened",
   checks.changedRows["URL as sent"] === advisoryURL && checks.changedRows["URL scro classified"] === "same as URL as sent"
   && checks.changedLines[0] === "You approved the same action on the same target on 2026-11-25 18:04 UTC."
-  && checks.changedLines[1] === "Approving sends the body unseen."
   && (await page.locator("#ceremony-main .diff-details").count()) === 1
   && (await page.evaluate(() => document.querySelector("#ceremony-main .diff-details")?.open === false))
   && (await page.locator("#ceremony-signed .technical-details").count()) === 1, [checks.changedRows, checks.changedLines]);
@@ -788,7 +845,7 @@ const reviewOnce = agent("POST", reviewURL, '{"event":"APPROVE"}');
 await waitAuthorize(reviewURL, 0);
 await open("#approval=apr_unchosen00000000");
 expect("C287: approve once picked on the approval page: no grant to pick here, and the button approves once",
-  (await page.locator("#grant-change, #grant-lines, input[name=grant-minutes]").count()) === 0 && (await text("#ceremony-approve"))[0] === "Approve with passkey",
+  (await page.locator("#grant-change, #grant-lines, input[name=grant-minutes]").count()) === 0 && (await text("#ceremony-approve"))[0] === "Approve once with passkey",
   await text("#ceremony-approve"));
 const onceReady = await settle(async () => ({ tap: await enabled("#ceremony-approve") }), (s) => s.tap);
 expect("C287: approve once: tap enabled", onceReady.ok, onceReady.last);
@@ -805,6 +862,7 @@ checks.approvalGrantFirstPhone = await atPhone("#ceremony-approve");
 expect("approval grant: exact target, action, duration and uses above the button", /Do review\.approve in octo\/hello: on #12.*laptop-claude · 1 h · up to \d+ uses? · ends/.test((await text("#grant-reach"))[0]),
   await text("#grant-reach"));
 expect("approval-options §6.2: the durations fold behind Change", !(await page.evaluate(() => document.getElementById("grant-change").open)), null);
+await capture("ceremony-grant-collapsed");
 await page.click("#grant-change > summary");
 // approval-options §6.3: durations under the cap and the cap, uses the cap's; the 1 h cap leaves 15 min and 1 h. No other width (C287).
 checks.grantDurations = await page.locator("input[name=grant-minutes]").evaluateAll((els) => els.map((e) => e.value));
@@ -1006,7 +1064,7 @@ expect("policy loosening: widened reach, red confirmation and disabled tap fit o
     const details = document.querySelector('[data-fold-for="ceremony-signed"]');
     return Boolean(confirm.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING);
   }), [checks.policyConfirmPhone, checks.policyTapPhone]);
-await capture("policy-loosening");
+await capture("ceremony-policy-loosen");
 await page.click('button[data-fold-for="ceremony-signed"]');
 expect("policy loosening: the exact edit and signed policy are available on demand", (await visible("ul.edits"))
   && (await visible("#ceremony-signed details.document")), null);
@@ -1328,7 +1386,7 @@ await page.waitForFunction(() => !document.getElementById("ceremony").hidden && 
 await page.evaluate(() => { location.hash = "#passkeys"; });
 await page.waitForFunction(() => document.getElementById("ceremony").hidden && !document.getElementById("passkeys").hidden && !document.getElementById("nav").hidden);
 expect("vault views: a hand-off and back by the hash", true, null);
-await capture("vault-passkeys");
+await capture("passkeys-list");
 // A tab's explanation sits in the info fold beside its title: closed at first, opened and closed from the keyboard.
 const aboutShown = () => page.evaluate(() => document.querySelector("#passkeys details.about").open && document.querySelector("#passkeys .about-body").checkVisibility());
 checks.aboutFold = { closed: await aboutShown() };
@@ -4681,7 +4739,7 @@ await page.click('#nav a[href="#vault"]');
 await page.waitForSelector("#lock-card:not([hidden])");
 expect("vault: header Extend, Lock and Settings stay visible on the Vault tab (C531)", (await visible("#header-extend")) && (await visible("#header-lock")) && (await visible("#header-settings")), null);
 expect("vault: the notice in place of the window's own line", (await text("#window-notice-vault"))[0] === `Locks ${await fmtPage(windowEnd)}, before your machine tokens expire.` && !(await visible("#window-left")), await text("#window-notice-vault"));
-await capture("vault-unlocked");
+await capture("vault-status-unlocked");
 await page.click("#header-extend");
 await page.waitForFunction(() => Boolean(document.getElementById("extend-dialog")?.open) && Boolean(document.activeElement && document.activeElement.closest("#extend-form .chips")));
 // windowChoices reads the choices of unlock and Extend and the one each starts at.

@@ -162,12 +162,41 @@ function longPayloadApproval(model, intent) {
   };
 }
 
+function bedrockLlmApproval(model, intent) {
+  intent.actions[0].action = "bedrock.invoke";
+  intent.request.operation = "InvokeModel";
+  intent.request.signing = { region: "us-east-1", service: "bedrock-runtime", service_model: "bedrock" };
+  intent.request.sentUrl = "https://bedrock-runtime.us-east-1.amazonaws.com/model/anthropic.claude-sonnet-4-5/invoke";
+  intent.request.url = intent.request.sentUrl;
+  intent.facts.push({ code: false, key: "finding:0:llm-high-risk-tool", label: "Finding: High-risk model tools", value: "Request declares high-risk model tools: mcp_servers" });
+  model.view[0].title = "Invoke model";
+  model.view[0].items.push({ ref: `/facts/${intent.facts.length - 1}/value`, label: "Finding: High-risk model tools", style: "plain" });
+  model.context = [
+    { label: "Finding: High-risk model tools", text: "Request declares high-risk model tools: mcp_servers", tone: "danger" },
+    { label: "First time", text: "laptop-claude has not called InvokeModel here before.", tone: "warning" },
+  ];
+}
+
+function crossAccountApproval(model, intent) {
+  intent.actions[0].targets.bucket.account = "999988887777";
+  intent.actions[0].targets.key.account = "999988887777";
+}
+
+function longNotesApproval(model, intent) {
+  const longFields = Array.from({ length: 18 }, (_, i) => `extra_unshown_field_${i}`).join(", ");
+  const f = intent.facts.find((x) => x.key === "request:unshown");
+  if (f) f.value = longFields;
+}
+
 const APPROVALS = {
   apr_once000000000000: { vector: "approval-once", patch: true },
   apr_source0000000000: { vector: "approval-text-sources", patch: false },
   apr_longpayload00000: { vector: "approval-text-sources", patch: false, present: longPayloadApproval },
   apr_policydoc0000000: { vector: "aws-approval-policy-document", patch: false },
   apr_upload0000000000: { vector: "aws-approval-media", patch: false },
+  apr_bedrockllm000000: { vector: "aws-approval-policy-document", patch: false, present: bedrockLlmApproval },
+  apr_crossacct0000000: { vector: "aws-approval-media", patch: false, present: crossAccountApproval },
+  apr_longnotes0000000: { vector: "aws-approval-media", patch: false, present: longNotesApproval },
   apr_routepost0000000: { vector: "route-approval-post", patch: false },
   apr_routedelete00000: { vector: "route-approval-delete", patch: false },
   apr_changed000000000: { vector: "approval-once", patch: true, request: ADVISORY_REQUEST, context: CHANGED },
