@@ -58,6 +58,10 @@ const vaultRead = async (path) => {
   const cookie = (await context.cookies("https://broker.test")).map((c) => `${c.name}=${c.value}`).join("; ");
   return (await fetch(`http://127.0.0.1:62081${path}`, { headers: cookie ? { cookie } : {} })).json();
 };
+const safeFulfill = (route, response) =>
+  route.fulfill(response).catch((err) => {
+    if (!String(err).includes("Route is already handled")) throw err;
+  });
 // assigned matches a vault-assigned credential id of the preset (C149): its
 // name, "-" and 8 of the suffix alphabet, which has no 0, 1, l or o.
 const assigned = (preset) => new RegExp(`^${preset}-[a-kmnp-z2-9]{8}$`);
@@ -1283,7 +1287,7 @@ let untilUnlock = false;
 await page.route("https://broker.test/v1/status", async (route) => {
   const real = await vaultRead("/v1/status");
   if (untilUnlock && real.vault === "unlocked") statusPatch = null;
-  route.fulfill({ json: { ...real, ...statusPatch }, headers: { "cache-control": "no-store" } });
+  await safeFulfill(route, { json: { ...real, ...statusPatch }, headers: { "cache-control": "no-store" } });
 });
 const unverified = { passkeys_verified: false };
 async function lockVault() {
@@ -4341,8 +4345,9 @@ checks.agentsAudit = await settle(() => text("#audit-list li"), (t) => t.some((x
 expect("machines: the credential is back with the machines it had, and the audit log names the change", JSON.stringify(await usersOf()) === JSON.stringify(sharedBefore) && checks.agentsAudit.ok
   && checks.agentsAudit.last.some((x) => /Credential machines changed.*github-octo · given to laptop-aws · taken from laptop-codex/.test(x)), [await usersOf(), checks.agentsAudit.last.slice(0, 4)]);
 // With token.set_credentials off, the pencil menu has no such item.
-await page.route("https://broker.test/v1/status", async (route) => route.fulfill({
-  json: { ...(await vaultRead("/v1/status")), token_set_credentials: "off" }, headers: { "cache-control": "no-store" } }));
+const agentsOffBase = await vaultRead("/v1/status");
+await page.route("https://broker.test/v1/status", (route) => safeFulfill(route, {
+  json: { ...agentsOffBase, token_set_credentials: "off" }, headers: { "cache-control": "no-store" } }));
 await page.goto("about:blank");
 await page.goto("https://broker.test/#credentials");
 await page.waitForSelector(ghRow(SHARED));
@@ -5047,8 +5052,9 @@ expect("setup link: once the vault is set up the page says so, fills nothing and
   && checks.setupLinkLate.code === "", checks.setupLinkLate);
 
 // ---- the setup view, shown by a status that says setup is needed ----
-await page.route("https://broker.test/v1/status", async (route) => route.fulfill({
-  json: { ...(await vaultRead("/v1/status")), vault: "uninitialized", setup_needed: true, window_ends_at: null, passkeys: [] },
+const setupBase = await vaultRead("/v1/status");
+await page.route("https://broker.test/v1/status", (route) => safeFulfill(route, {
+  json: { ...setupBase, vault: "uninitialized", setup_needed: true, window_ends_at: null, passkeys: [] },
   headers: { "cache-control": "no-store" },
 }));
 await openLink("#setup=%3Cscript%3Ealert(1)%3C%2Fscript%3E");
@@ -5092,10 +5098,13 @@ expect("form draft: one saved 23 h 59 min ago is offered to resume, one saved 24
   /^Unsent passkey draft-check, saved /.test(checks.draftFresh[0] || "") && draftStale.ok && !draftStale.last.shown, [checks.draftFresh, draftStale.last]);
 
 // ---- a status whose state_seq went down, and a window cap below 24 h ----
-const stubStatus = (edit) => page.route("https://broker.test/v1/status", async (route) => route.fulfill({
-  json: { ...(await vaultRead("/v1/status")), ...edit },
-  headers: { "cache-control": "no-store" },
-}));
+const stubStatus = async (edit) => {
+  const base = await vaultRead("/v1/status");
+  return page.route("https://broker.test/v1/status", (route) => safeFulfill(route, {
+    json: { ...base, ...edit },
+    headers: { "cache-control": "no-store" },
+  }));
+};
 // The page keeps the highest state_seq this device saw, and warns when the proxy process reports a lower one.
 const seenSeq = Number(await page.evaluate(() => localStorage.getItem("scro.state_seq")));
 await stubStatus({ state_seq: seenSeq - 1 });
@@ -6315,8 +6324,8 @@ await page.click('#nav a[href="#vault"]');
 
   // PG named-ops Vault #pg-target=<offer_id> enrollment dialog (8-digit code, Tier-1 private-endpoint warning, Enroll button).
   const pgOfferId = "pgOffer0123456789abcdA";
-  await page.route(`**/v1/pg-target-offers/${pgOfferId}`, async (route) => {
-    await route.fulfill({
+  await page.route(`**/v1/pg-target-offers/${pgOfferId}`, (route) =>
+    safeFulfill(route, {
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
@@ -6353,8 +6362,7 @@ await page.click('#nav a[href="#vault"]');
           ],
         },
       }),
-    });
-  });
+    }));
   await page.goto("about:blank");
   await page.goto(`https://broker.test/#pg-target=${pgOfferId}`);
   await page.waitForSelector("#pg-target-dialog", { timeout: 15000 });
