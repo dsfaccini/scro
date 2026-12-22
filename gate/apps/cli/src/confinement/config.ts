@@ -67,7 +67,7 @@ const checkOwnedNonWritableEntry = async (
     info = await lstat(path)
   } catch (error) {
     const code = errorCodeOf(error)
-    if (code === "ENOENT" || code === "ENOTDIR") return false
+    if (code === "ENOENT") return false
     throw new Error(failClosedMessage(`${displayName} could not be inspected (${error instanceof Error ? error.message : String(error)})`))
   }
   if (info.isSymbolicLink()) {
@@ -113,13 +113,15 @@ const checkScroDirForRead = async (home: string, uid: number, strictModes: boole
       info = await lstat(dir)
     } catch (error) {
       const code = errorCodeOf(error)
-      if (code === "ENOENT" || code === "ENOTDIR") return false
+      if (code === "ENOENT") return false
       throw new Error(failClosedMessage(`${name} could not be inspected (${error instanceof Error ? error.message : String(error)})`))
     }
     if (info.isSymbolicLink()) {
       throw new Error(failClosedMessage(`${name} must not be a symlink`))
     }
-    if (!info.isDirectory()) return false
+    if (!info.isDirectory()) {
+      throw new Error(failClosedMessage(`${name} must be a regular directory`))
+    }
   }
   return true
 }

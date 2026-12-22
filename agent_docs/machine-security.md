@@ -92,7 +92,8 @@ setup path in code, CLI guidance, and docs:
     public CA re-binds.
   - Parent `scro run` parses the env file in memory, atomically builds
     `~/.config/scro/ca-bundle.pem` (`0644`), strips root secrets and
-    multiplexer/agent socket vars, and passes no open fd 3 or `/bin/sh` wrapper.
+    multiplexer/agent socket vars, and passes no open fd 3 or `/bin/sh` wrapper
+    to the sandboxed child.
     Nested runs inside an active sandbox reuse only the inherited session URL
     and refuse `--confinement=none` and scope-changing flags.
   - Boundary statement: confinement hardens individual commands against local

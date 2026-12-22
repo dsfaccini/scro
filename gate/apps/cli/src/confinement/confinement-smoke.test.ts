@@ -170,24 +170,35 @@ describe("native OS confinement smoke", () => {
       await execFileAsync("git", ["init", "-q", mainRepo])
       await execFileAsync("git", ["-C", mainRepo, "config", "user.name", "Smoke"])
       await execFileAsync("git", ["-C", mainRepo, "config", "user.email", "smoke@example.invalid"])
+      await execFileAsync("git", ["-C", mainRepo, "config", "extensions.worktreeConfig", "true"])
       await writeFile(join(mainRepo, "file.txt"), "v1\n")
       await execFileAsync("git", ["-C", mainRepo, "add", "file.txt"])
       await execFileAsync("git", ["-C", mainRepo, "commit", "-qm", "init"])
       await execFileAsync("git", ["-C", mainRepo, "worktree", "add", "-q", "-b", "smoke-wt", wtRepo])
+      await rm(join(mainRepo, ".git", "hooks"), { recursive: true, force: true })
 
       const parentPid = process.pid
-      const hooksDir = await realpath(join(mainRepo, ".git", "hooks"))
+      const realMainGit = await realpath(join(mainRepo, ".git"))
+      const hooksDir = join(realMainGit, "hooks")
       const gitConfigPath = await realpath(join(mainRepo, ".git", "config"))
+      const absentWorktreeCfg = join(realMainGit, "config.worktree")
+      const absentZshenv = join(home, ".zshenv")
+      const absentSshAuth = join(home, ".ssh", "authorized_keys")
       const resultFile = join(wtRepo, "smoke-result.json")
 
       const probeScript = [
         'const fs = require("node:fs")',
+        'const path = require("node:path")',
         'const cp = require("node:child_process")',
         `const scroDir = ${JSON.stringify(scroDir)}`,
         `const hooksDir = ${JSON.stringify(hooksDir)}`,
         `const gitConfigPath = ${JSON.stringify(gitConfigPath)}`,
+        `const absentWorktreeCfg = ${JSON.stringify(absentWorktreeCfg)}`,
+        `const absentZshenv = ${JSON.stringify(absentZshenv)}`,
+        `const absentSshAuth = ${JSON.stringify(absentSshAuth)}`,
         `const wtRepo = ${JSON.stringify(wtRepo)}`,
         `const parentPid = ${parentPid}`,
+        "const fails = (fn) => { try { fn(); return false } catch { return true } }",
         "const out = {}",
         'out.pid = process.pid',
         'out.parentEnvHidden = !fs.existsSync(`/proc/${parentPid}/environ`)',
@@ -196,8 +207,12 @@ describe("native OS confinement smoke", () => {
         'out.caReadable = fs.readFileSync(`${scroDir}/ca.pem`, "utf8").includes("BEGIN CERTIFICATE")',
         'out.bundleReadable = fs.readFileSync(`${scroDir}/ca-bundle.pem`, "utf8").includes("BEGIN CERTIFICATE")',
         'out.caReadOnly = (() => { try { fs.appendFileSync(`${scroDir}/ca.pem`, "x"); return false } catch (e) { return e.code === "EROFS" || e.code === "EACCES" } })()',
-        'out.hooksReadOnly = (() => { try { fs.writeFileSync(`${hooksDir}/pre-commit`, "#!/bin/sh\\n"); return false } catch (e) { return e.code === "EROFS" || e.code === "EACCES" } })()',
-        'out.gitConfigReadOnly = (() => { try { fs.appendFileSync(gitConfigPath, "\\n[core]\\n"); return false } catch (e) { return e.code === "EROFS" || e.code === "EACCES" } })()',
+        'out.hooksReadOnly = fails(() => fs.writeFileSync(`${hooksDir}/pre-commit`, "#!/bin/sh\\n"))',
+        'out.gitConfigReadOnly = fails(() => fs.appendFileSync(gitConfigPath, "\\n[core]\\n"))',
+        'out.worktreeCfgWriteBlocked = fails(() => fs.writeFileSync(absentWorktreeCfg, "[core]\\n"))',
+        'out.worktreeCfgUnlinkBlocked = fails(() => fs.unlinkSync(absentWorktreeCfg))',
+        'out.zshenvCreateBlocked = fails(() => fs.writeFileSync(absentZshenv, "export X=1\\n"))',
+        'out.sshAuthCreateBlocked = fails(() => { fs.mkdirSync(path.dirname(absentSshAuth), { recursive: true }); fs.writeFileSync(absentSshAuth, "ssh-ed25519 x\\n") })',
         'out.confinementActive = process.env.SCRO_CONFINEMENT_ACTIVE === "1"',
         'out.proxyIsSession = String(process.env.HTTPS_PROXY || "").includes("scrofw_s_")',
         'out.placeholder = process.env.GITHUB_TOKEN',
@@ -225,6 +240,10 @@ describe("native OS confinement smoke", () => {
       expect(report.caReadOnly).toBe(true)
       expect(report.hooksReadOnly).toBe(true)
       expect(report.gitConfigReadOnly).toBe(true)
+      expect(report.worktreeCfgWriteBlocked).toBe(true)
+      expect(report.worktreeCfgUnlinkBlocked).toBe(true)
+      expect(report.zshenvCreateBlocked).toBe(true)
+      expect(report.sshAuthCreateBlocked).toBe(true)
       expect(report.confinementActive).toBe(true)
       expect(report.proxyIsSession).toBe(true)
       expect(report.placeholder).toBe("scro-github-smoke")
@@ -279,6 +298,7 @@ describe("native OS confinement smoke", () => {
       const scroDir = join(home, ".config", "scro")
       const certsHash = join(scroDir, "certs.deadbeef")
       await mkdir(certsHash, { recursive: true, mode: 0o700 })
+      await writeFile(join(certsHash, "12345678.0"), f.cert.cert, { mode: 0o644 })
       await writeFile(join(scroDir, "ca.pem"), f.cert.cert, { mode: 0o644 })
       await writeFile(join(scroDir, "ca-bundle.pem"), f.cert.cert, { mode: 0o644 })
       await writeFile(join(scroDir, "env"), "SECRET_MARKER\n", { mode: 0o600 })
@@ -287,9 +307,17 @@ describe("native OS confinement smoke", () => {
       const extLink = join(home, "ext-env-link")
       await symlink(join(scroDir, "env"), extLink)
 
+      const repo = join(home, "repo")
+      await mkdir(join(repo, ".git"), { recursive: true })
+      await writeFile(join(repo, ".git", "config"), "[core]\n")
+      const absentZshenv = join(home, ".zshenv")
+      const absentSshAuth = join(home, ".ssh", "authorized_keys")
+      const absentWorktreeCfg = join(repo, ".git", "config.worktree")
+      const absentHookFile = join(repo, ".git", "hooks", "post-checkout")
+
       const profile = await buildSeatbeltProfile({
         home,
-        cwd: home,
+        cwd: repo,
         lease: s1.lease,
       })
 
@@ -307,6 +335,7 @@ describe("native OS confinement smoke", () => {
         `dev_port = ${devPort}`,
         `scro_dir = ${JSON.stringify(scroDir)}`,
         `ext_link = ${JSON.stringify(extLink)}`,
+        `absent_targets = [${JSON.stringify(absentZshenv)}, ${JSON.stringify(absentSshAuth)}, ${JSON.stringify(absentWorktreeCfg)}, ${JSON.stringify(absentHookFile)}]`,
         "def can_connect(family, addr, port):",
         "    s = socket.socket(family, socket.SOCK_STREAM)",
         "    s.settimeout(2)",
@@ -337,6 +366,14 @@ describe("native OS confinement smoke", () => {
         "    pass",
         "assert 'BEGIN CERTIFICATE' in open(os.path.join(scro_dir, 'ca.pem')).read()",
         "assert 'BEGIN CERTIFICATE' in open(os.path.join(scro_dir, 'ca-bundle.pem')).read()",
+        "assert '12345678.0' in os.listdir(os.path.join(scro_dir, 'certs'))",
+        "assert 'BEGIN CERTIFICATE' in open(os.path.join(scro_dir, 'certs', '12345678.0')).read()",
+        "for p in absent_targets:",
+        "    try:",
+        "        os.makedirs(os.path.dirname(p), exist_ok=True)",
+        "        open(p, 'w').write('x'); raise AssertionError(f'unexpected create: {p}')",
+        "    except PermissionError:",
+        "        pass",
         "print('mac-smoke-ok')",
       ].join("\n")
 

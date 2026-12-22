@@ -296,6 +296,11 @@ export class SessionRegistry {
     return { ok: true, secret, session: toPublicView(session) }
   }
 
+  /** Ends the single session identified by `secretHash`, returning true when removed. */
+  endBySecretHash(secretHash: string): boolean {
+    return this.byHash.delete(secretHash)
+  }
+
   /** Ends the caller's session, a named target suffix/group (root only), or the caller's group. */
   end(
     agentId: string,

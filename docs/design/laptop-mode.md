@@ -6,8 +6,8 @@ The proxy process and gate process run on the person's machine under a
 dedicated OS user. Confined agents reach scro through the proxy listener.
 This design compares macOS and Linux confinement, explains the browser
 approval flow and identifies what the deployment trades for local setup.
-Terms are in [the glossary](../../GLOSSARY.md). Section 10 proposes a
-definition for confinement. Paths are repo-relative. Current behavior
+Terms are in [the glossary](../../GLOSSARY.md). Section 10 distinguishes
+local command confinement from full laptop deployment. Paths are repo-relative. Current behavior
 refers to the code and docs at `6efc9704`, checked on 2026-12-12.
 
 ## Summary

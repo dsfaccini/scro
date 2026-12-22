@@ -19,6 +19,7 @@ const isWithin = (child: string, parent: string): boolean =>
 
 const parseHooksPathFromConfig = (configText: string): string | undefined => {
   let inCore = false
+  let lastHooksPath: string | undefined
   for (const rawLine of configText.split("\n")) {
     const line = rawLine.trim()
     if (line === "" || line.startsWith("#") || line.startsWith(";")) continue
@@ -28,13 +29,13 @@ const parseHooksPathFromConfig = (configText: string): string | undefined => {
       continue
     }
     if (!inCore) continue
-    const kv = /^hooksPath\s*=\s*(.+)$/i.exec(line)
+    const kv = /^hooksPath\s*=\s*(.*)$/i.exec(line)
     if (kv !== null) {
       const value = (kv[1] ?? "").trim().replace(/^["']|["']$/g, "")
-      if (value !== "") return value
+      lastHooksPath = value === "" ? undefined : value
     }
   }
-  return undefined
+  return lastHooksPath
 }
 
 const safeRealpath = async (p: string): Promise<string | undefined> =>
@@ -76,11 +77,12 @@ export const resolveGitLayout = async (realCwd: string, realHome: string): Promi
           commonGitDir = (await safeRealpath(candidate)) ?? candidate
         }
         const defaultHooksDir = join(commonGitDir, "hooks")
-        const configSet = new Set<string>([join(commonGitDir, "config")])
-        if (gitDir !== commonGitDir) {
-          configSet.add(join(gitDir, "config"))
-        }
-        configSet.add(join(gitDir, "config.worktree"))
+        const configSet = new Set<string>([
+          join(commonGitDir, "config"),
+          join(commonGitDir, "config.worktree"),
+          join(gitDir, "config"),
+          join(gitDir, "config.worktree"),
+        ])
         const configText = await readFile(join(commonGitDir, "config"), "utf8").catch(() => undefined)
         const configuredHooks = configText === undefined ? undefined : parseHooksPathFromConfig(configText)
         let hooksDir: string | undefined

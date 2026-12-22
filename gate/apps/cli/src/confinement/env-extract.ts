@@ -207,6 +207,13 @@ const rootForwarderSecretPattern = /scrofw_(?!s_)[A-Za-z0-9_-]{16,}/
 const holdsRootForwarderOrCapabilitySecret = (value: string): boolean =>
   capabilityTokenPattern.test(value) || rootForwarderSecretPattern.test(value)
 
+const shouldStripChildEnvValue = (name: string, value: string): boolean => {
+  if (name === "PATH") {
+    return value.includes("://") || rootForwarderSecretPattern.test(value)
+  }
+  return holdsRootForwarderOrCapabilitySecret(value)
+}
+
 export interface ConfinedChildEnvInput {
   readonly parentEnv: Readonly<Record<string, string>>
   readonly extracted: ExtractedEnvSettings
@@ -230,7 +237,7 @@ export const buildConfinedChildEnv = (input: ConfinedChildEnvInput): Record<stri
   const child: Record<string, string> = {}
   for (const [k, v] of Object.entries(input.parentEnv)) {
     if (strippedChildEnvNames.has(k)) continue
-    if (holdsRootForwarderOrCapabilitySecret(v)) continue
+    if (shouldStripChildEnvValue(k, v)) continue
     child[k] = v
   }
 

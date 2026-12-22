@@ -261,7 +261,7 @@ export const runConfinementPreflight = async (
     }
     if (!hasCapacity) {
       return fail(
-        `scro: local confinement lease pool exhausted (${pool.start}-${pool.end}); stop unused confined runs or widen the pool with sudo scro setup forwarder --lease-pool START-END`,
+        `scro: local confinement lease pool exhausted (${pool.start}-${pool.end}); stop unused confined runs or widen the pool with sudo scro setup forwarder --upgrade --user NAME --lease-pool START-END`,
         {
           agentId: listed.agent_id,
           keyTier: listed.key_tier,

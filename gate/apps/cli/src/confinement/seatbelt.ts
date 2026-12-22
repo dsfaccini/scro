@@ -122,7 +122,12 @@ export const buildSeatbeltProfile = async (input: SeatbeltProfileInput): Promise
   if (caBundle !== undefined) {
     lines.push(`(allow file-read* (literal "${escapeSbplString(caBundle.path)}"))`)
   }
-  const certsDir = await canonicalIfExists(join(scroDirPath, "certs"))
+  const certsEntryPath = join(scroDirPath, "certs")
+  const certsLinkStat = await lstat(certsEntryPath).catch(() => undefined)
+  if (certsLinkStat !== undefined) {
+    lines.push(`(allow file-read* (literal "${escapeSbplString(join(realScroDir, "certs"))}"))`)
+  }
+  const certsDir = await canonicalIfExists(certsEntryPath)
   if (certsDir !== undefined && certsDir.isDir) {
     lines.push(`(allow file-read* (subpath "${escapeSbplString(certsDir.path)}"))`)
   }
@@ -131,20 +136,36 @@ export const buildSeatbeltProfile = async (input: SeatbeltProfileInput): Promise
     lines.push(`(deny file-read* file-write* (subpath "${escapeSbplString(realTokensDir)}"))`)
   }
 
-  // Protect high-value persistence files and directories from writes.
+  // Protect high-value persistence files and directories from writes, creation, and symlink retargeting.
   const writeProtectedFiles = [".zshrc", ".zshenv", ".bashrc", ".bash_profile", ".profile", ".gitconfig"]
+  const deniedWriteFiles = new Set<string>()
   for (const rel of writeProtectedFiles) {
-    const entry = await canonicalIfExists(join(realHome, rel))
-    if (entry !== undefined) {
-      lines.push(`(deny file-write* (literal "${escapeSbplString(entry.path)}"))`)
+    const rawPath = join(realHome, rel)
+    deniedWriteFiles.add(rawPath)
+    const entry = await canonicalIfExists(rawPath)
+    if (entry !== undefined && entry.path !== rawPath) {
+      deniedWriteFiles.add(entry.path)
     }
   }
+  for (const filePath of deniedWriteFiles) {
+    lines.push(`(deny file-write* (literal "${escapeSbplString(filePath)}"))`)
+  }
   const writeProtectedDirs = [join(realHome, ".ssh"), join(realHome, "Library", "LaunchAgents")]
+  const deniedWriteDirs = new Set<string>()
+  const deniedWriteDirLiterals = new Set<string>()
   for (const dir of writeProtectedDirs) {
+    deniedWriteDirs.add(dir)
     const entry = await canonicalIfExists(dir)
-    if (entry !== undefined) {
-      lines.push(`(deny file-write* (${entry.isDir ? "subpath" : "literal"} "${escapeSbplString(entry.path)}"))`)
+    if (entry !== undefined && entry.path !== dir) {
+      if (entry.isDir) deniedWriteDirs.add(entry.path)
+      else deniedWriteDirLiterals.add(entry.path)
     }
+  }
+  for (const dirPath of deniedWriteDirs) {
+    lines.push(`(deny file-write* (subpath "${escapeSbplString(dirPath)}"))`)
+  }
+  for (const litPath of deniedWriteDirLiterals) {
+    lines.push(`(deny file-write* (literal "${escapeSbplString(litPath)}"))`)
   }
 
   const gitLayout = await resolveGitLayout(realCwd, realHome)

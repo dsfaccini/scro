@@ -502,8 +502,9 @@ Opt-in per-command kernel confinement (`--confinement=sandbox`, C-local-confinem
 builds directly on the forwarder session API with a Darwin loopback lease pool
 (`lease_pool_start`..`lease_pool_end`, default `49100..49199`) of data-only
 session listeners and Linux `bwrap` namespaces in shared-loopback compatibility
-mode. Manage it via `scro forwarder confinement {status,check,set}` or
-`sudo scro setup forwarder --confinement none|sandbox [--lease-pool START-END]`.
+mode. Manage it via `scro forwarder confinement {status,check,set}`,
+`sudo scro setup forwarder --confinement none|sandbox`, or
+`sudo scro setup forwarder --upgrade --user NAME --lease-pool START-END`.
 
 ## 10. Rejected
 

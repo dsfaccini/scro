@@ -15,6 +15,7 @@ import {
   extractEnvFileSettings,
   materializeCaBundle,
 } from "./env-extract"
+import { detectActiveConfinedSession } from "../run"
 
 const execFileAsync = promisify(execFile)
 const tempDirs: Array<string> = []
@@ -113,11 +114,14 @@ describe("bwrap mount builder", () => {
     const realGitConfig = await realpath(join(mainRepo, ".git", "config"))
     const realHooks = await realpath(join(mainRepo, ".git", "hooks"))
     const realScroDir = await realpath(scroDir)
+    const absentWorktreeCfg = join(realCommonGit, "config.worktree")
+    const emptyPlaceholder = join(realScroDir, ".empty")
 
     const args = await buildBwrapArgs({ home, cwd: wtRepo, command: ["/usr/bin/true"] })
     const bindWtIdx = idxOfPair(args, "--bind", realWt)
     const bindCommonIdx = idxOfPair(args, "--bind", realCommonGit)
     const roConfigIdx = idxOfPair(args, "--ro-bind", realGitConfig)
+    const roAbsentCfgIdx = idxOfPair(args, "--ro-bind", emptyPlaceholder, absentWorktreeCfg)
     const roHooksIdx = idxOfPair(args, "--ro-bind", realHooks)
     const tmpfsScroIdx = args.findIndex((x, i) => x === "--tmpfs" && args[i + 1] === realScroDir)
 
@@ -125,10 +129,30 @@ describe("bwrap mount builder", () => {
     expect(bindCommonIdx).toBeGreaterThan(-1)
     expect(roConfigIdx).toBeGreaterThan(bindWtIdx)
     expect(roConfigIdx).toBeGreaterThan(bindCommonIdx)
+    expect(roAbsentCfgIdx).toBeGreaterThan(bindCommonIdx)
     expect(roHooksIdx).toBeGreaterThan(bindWtIdx)
     expect(roHooksIdx).toBeGreaterThan(bindCommonIdx)
     expect(tmpfsScroIdx).toBeGreaterThan(roHooksIdx)
     expect(tmpfsScroIdx).toBeGreaterThan(roConfigIdx)
+    expect(tmpfsScroIdx).toBeGreaterThan(roAbsentCfgIdx)
+  })
+
+  it("masks absent hooks directory with read-only tmpfs after writable binds", async () => {
+    const home = await makeTempDir("scro-bwrap-nohooks-")
+    const scroDir = join(home, ".config", "scro")
+    await mkdir(scroDir, { recursive: true })
+    const repo = join(home, "repo")
+    await mkdir(join(repo, ".git"), { recursive: true })
+    await writeFile(join(repo, ".git", "config"), "[core]\n")
+    const realGitDir = await realpath(join(repo, ".git"))
+    const absentHooks = join(realGitDir, "hooks")
+
+    const args = await buildBwrapArgs({ home, cwd: repo, command: ["/usr/bin/true"] })
+    const bindRepoIdx = idxOfPair(args, "--bind", await realpath(repo))
+    const tmpfsHooksIdx = args.findIndex((x, i) => x === "--tmpfs" && args[i + 1] === absentHooks)
+    const remountHooksIdx = args.findIndex((x, i) => x === "--remount-ro" && args[i + 1] === absentHooks)
+    expect(tmpfsHooksIdx).toBeGreaterThan(bindRepoIdx)
+    expect(remountHooksIdx).toBe(tmpfsHooksIdx + 2)
   })
 })
 
@@ -162,7 +186,7 @@ describe("env-extract and child env scrubbing", () => {
 
     const child = buildConfinedChildEnv({
       parentEnv: {
-        PATH: "/opt/scro_tools/bin:/usr/bin:/bin",
+        PATH: "/work/scro_local_confinement_integration/bin:/usr/bin",
         DB_NAME: "scro_dev",
         HOME: home,
         SSH_AUTH_SOCK: "/tmp/ssh.sock",
@@ -184,7 +208,7 @@ describe("env-extract and child env scrubbing", () => {
       isLinuxBwrap: true,
     })
 
-    expect(child["PATH"]).toBe("/opt/scro_tools/bin:/usr/bin:/bin")
+    expect(child["PATH"]).toBe("/work/scro_local_confinement_integration/bin:/usr/bin")
     expect(child["DB_NAME"]).toBe("scro_dev")
     expect(child["PROJECT_VAR"]).toBe("keep-me")
     expect(child["GITHUB_TOKEN"]).toBe("scro-github-1234")
@@ -286,5 +310,13 @@ describe("nested confined session enforcement in run.ts", () => {
       ),
     )
     expect(wrapped).toBe(42)
+
+    // Stray SCRO_CONFINEMENT_ACTIVE=1 without a forwarder session proxy URL must not trigger nested passthrough.
+    expect(
+      await detectActiveConfinedSession({
+        home,
+        env: { HOME: home, PATH: "/usr/bin:/bin", SCRO_CONFINEMENT_ACTIVE: "1" },
+      }),
+    ).toBe(false)
   })
 })

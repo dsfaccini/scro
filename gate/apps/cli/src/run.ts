@@ -280,17 +280,17 @@ const errorCodeOf = (error: unknown): string | undefined =>
 
 /**
  * Detects whether this process is executing inside an active confined run:
- * either `SCRO_CONFINEMENT_ACTIVE=1` is set, or the inherited proxy is a
- * forwarder session URL while `~/.config/scro/env` is hidden (`ENOENT` /
- * `EACCES` / `EPERM`) and `~/.config/scro/ca.pem` remains readable.
+ * the inherited proxy must be a forwarder session URL, and either
+ * `SCRO_CONFINEMENT_ACTIVE=1` is set or `~/.config/scro/env` is hidden
+ * (`ENOENT` / `EACCES` / `EPERM`) while `~/.config/scro/ca.pem` stays readable.
  */
 export const detectActiveConfinedSession = async (machine: {
   readonly home: string
   readonly env: Readonly<Record<string, string>>
 }): Promise<boolean> => {
-  if (machine.env[CONFINEMENT_ACTIVE_ENV] === "1") return true
   const inheritedProxy = [machine.env["HTTPS_PROXY"], machine.env["https_proxy"]].find((v) => v !== undefined && v !== "")
   if (inheritedProxy === undefined || !isForwarderSessionUrl(inheritedProxy)) return false
+  if (machine.env[CONFINEMENT_ACTIVE_ENV] === "1") return true
   const envHidden = await access(envFilePath(machine.home), fsConstants.R_OK).then(
     () => false,
     (error: unknown) => {

@@ -18,7 +18,7 @@ import { AgentMachine } from "../intake/source"
 import { runWithEnvFile, SelfCommand } from "../run"
 import { createMachineKey, writeMachineKeyFile } from "./keys"
 import { type RunningForwarder, startForwarderServer } from "./server"
-import { endForwarderSession, mintForwarderSession, type ForwarderEndpoint } from "./session-client"
+import { endForwarderSession, listForwarderSessions, mintForwarderSession, type ForwarderEndpoint } from "./session-client"
 import { hashForwarderSecret, newForwarderSecret, writeJsonAtomically } from "./store"
 
 const execFileAsync = promisify(execFile)
@@ -364,6 +364,15 @@ describe("ConfinementLease.tla deterministic schedule replays", () => {
     await expect(
       mintForwarderSession(f.rootEndpoint, { mode: "init", label: "s2", lease: true }),
     ).rejects.toThrow(/local confinement lease pool exhausted/)
+
+    // Rolling back a failed leased fork from a member-scoped session must preserve the parent session.
+    const m1 = await mintForwarderSession({ ...f.rootEndpoint, secret: s1.secret, isSession: true }, { mode: "fork", label: "m1" })
+    const m1Endpoint: ForwarderEndpoint = { ...f.rootEndpoint, secret: m1.secret, isSession: true }
+    await expect(
+      mintForwarderSession(m1Endpoint, { mode: "fork", label: "m1-leased", lease: true }),
+    ).rejects.toThrow(/local confinement lease pool exhausted/)
+    const listed = await listForwarderSessions(m1Endpoint)
+    expect(listed.sessions.some((s) => s.instance_suffix === m1.session.instance_suffix && s.display_hint === "m1")).toBe(true)
   })
 
   it("WitnessRecordRotationTearsDownLeaseTunnel and TTL expiry sweep releases lease", async () => {

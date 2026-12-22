@@ -1011,7 +1011,7 @@ describe("scro --json", () => {
           Schema.Struct({
             ok: Schema.Boolean,
             backend: Schema.String,
-            networkBoundary: Schema.String,
+            network_boundary: Schema.String,
           }),
         ],
         [

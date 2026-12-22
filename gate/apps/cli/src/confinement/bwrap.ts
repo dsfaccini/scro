@@ -14,7 +14,8 @@
  *    files (`ca.pem`, `ca-bundle.pem`, `certs/`).
  */
 import { lstat, readlink, realpath } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
+import { writeAtomically } from "../intake/rewrite"
 import { resolveGitLayout } from "./git-layout"
 
 export interface BwrapArgsInput {
@@ -32,6 +33,25 @@ const canonicalExisting = async (path: string): Promise<string | undefined> => {
   if (real === undefined) return undefined
   const st = await lstat(real).catch(() => undefined)
   return st === undefined ? undefined : real
+}
+
+const ensureEmptyReadOnlyFile = async (realScroDir: string): Promise<string> => {
+  const dirInfo = await lstat(realScroDir).catch(() => undefined)
+  if (dirInfo === undefined || dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
+    throw new Error(`scro: cannot prepare read-only placeholder inside ${realScroDir}`)
+  }
+  const emptyPath = join(realScroDir, ".empty")
+  const existing = await lstat(emptyPath).catch(() => undefined)
+  if (existing !== undefined) {
+    if (existing.isSymbolicLink() || !existing.isFile()) {
+      throw new Error(`scro: refusing to reuse non-regular entry at ${emptyPath}`)
+    }
+    if (existing.size === 0 && (existing.mode & 0o777) === 0o444) {
+      return emptyPath
+    }
+  }
+  await writeAtomically(emptyPath, new Uint8Array(0), 0o444, "empty")
+  return emptyPath
 }
 
 const resolveScroDir = async (
@@ -117,17 +137,41 @@ export const buildBwrapArgs = async (input: BwrapArgsInput): Promise<ReadonlyArr
 
   // Protective read-only overlays AFTER all writable binds.
   const roOverlays = new Set<string>()
+  const absentConfigOverlays = new Set<string>()
+  const absentHooksOverlays = new Set<string>()
   for (const cfgFile of gitLayout.configFiles) {
     const cfgReal = await canonicalExisting(cfgFile)
-    if (cfgReal !== undefined && cfgReal !== "/" && !isWithin(cfgReal, realScroDir)) {
-      roOverlays.add(cfgReal)
+    if (cfgReal !== undefined) {
+      if (cfgReal !== "/" && !isWithin(cfgReal, realScroDir)) {
+        roOverlays.add(cfgReal)
+      }
+      continue
+    }
+    const parentReal = await canonicalExisting(dirname(cfgFile))
+    if (
+      parentReal !== undefined &&
+      writableRoots.some((root) => isWithin(parentReal, root)) &&
+      !isWithin(parentReal, realScroDir)
+    ) {
+      absentConfigOverlays.add(join(parentReal, basename(cfgFile)))
     }
   }
   for (const hooksCandidate of [gitLayout.defaultHooksDir, gitLayout.hooksDir]) {
     if (hooksCandidate === undefined) continue
     const hooksReal = await canonicalExisting(hooksCandidate)
-    if (hooksReal !== undefined && hooksReal !== "/" && !isWithin(realScroDir, hooksReal)) {
-      roOverlays.add(hooksReal)
+    if (hooksReal !== undefined) {
+      if (hooksReal !== "/" && !isWithin(realScroDir, hooksReal)) {
+        roOverlays.add(hooksReal)
+      }
+      continue
+    }
+    const parentReal = await canonicalExisting(dirname(hooksCandidate))
+    if (
+      parentReal !== undefined &&
+      writableRoots.some((root) => isWithin(parentReal, root)) &&
+      !isWithin(realScroDir, join(parentReal, basename(hooksCandidate)))
+    ) {
+      absentHooksOverlays.add(join(parentReal, basename(hooksCandidate)))
     }
   }
   const protectedPaths = [
@@ -148,6 +192,16 @@ export const buildBwrapArgs = async (input: BwrapArgsInput): Promise<ReadonlyArr
   }
   for (const p of roOverlays) {
     args.push("--ro-bind", p, p)
+  }
+  if (absentConfigOverlays.size > 0) {
+    // Bind a 0-byte regular mode-0444 file (not /dev/null, which git rejects inside --unshare-user).
+    const emptyFile = await ensureEmptyReadOnlyFile(realScroDir)
+    for (const p of absentConfigOverlays) {
+      args.push("--ro-bind", emptyFile, p)
+    }
+  }
+  for (const p of absentHooksOverlays) {
+    args.push("--tmpfs", p, "--remount-ro", p)
   }
 
   // Trailing scro secret mask + read-only public CA re-binds.

@@ -42,6 +42,7 @@ import {
   defaultLeasePoolEnd,
   defaultLeasePoolStart,
   loadAgentRecordsTolerant,
+  readForwarderConfig,
   validateLeasePoolBounds,
 } from "./store"
 
@@ -388,7 +389,7 @@ export interface RunningForwarder {
   readonly close: () => Promise<void>
 }
 
-type LeaseState = "active" | "closing" | "closed"
+type LeaseState = "binding" | "active" | "closing" | "closed"
 
 interface LeaseEntry {
   readonly leaseId: string
@@ -438,8 +439,8 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
   const userUidCache = new Map<string, number>()
   const sessions = new SessionRegistry(options.now)
   const nowMs = options.now ?? (() => Date.now())
-  const leasePoolStart = options.leasePool?.start ?? defaultLeasePoolStart
-  const leasePoolEnd = options.leasePool?.end ?? defaultLeasePoolEnd
+  let leasePoolStart = options.leasePool?.start ?? defaultLeasePoolStart
+  let leasePoolEnd = options.leasePool?.end ?? defaultLeasePoolEnd
   const poolCheck = validateLeasePoolBounds(leasePoolStart, leasePoolEnd)
   if (!poolCheck.ok) {
     throw new Error(`scro: invalid forwarder lease pool configuration: ${poolCheck.error}`)
@@ -580,6 +581,22 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         }
         for (const [key, cached] of signers) {
           if (generations.get(key) !== cached.generation) signers.delete(key)
+        }
+        const cfgOutcome = await Effect.runPromise(Effect.result(readForwarderConfig(options.storeDir)))
+        if (Result.isSuccess(cfgOutcome)) {
+          const cfg = cfgOutcome.success
+          if (cfg?.lease_pool_start !== undefined && cfg.lease_pool_end !== undefined) {
+            const nextPoolCheck = validateLeasePoolBounds(cfg.lease_pool_start, cfg.lease_pool_end)
+            if (nextPoolCheck.ok) {
+              leasePoolStart = cfg.lease_pool_start
+              leasePoolEnd = cfg.lease_pool_end
+            } else {
+              warnStore(`ignoring invalid lease pool in _config.json: ${nextPoolCheck.error}`)
+            }
+          } else {
+            leasePoolStart = options.leasePool?.start ?? defaultLeasePoolStart
+            leasePoolEnd = options.leasePool?.end ?? defaultLeasePoolEnd
+          }
         }
         await sweepLeases()
         hasLoadedStore = true
@@ -821,9 +838,9 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         expiresAt: minted.session.expires_at,
       })
       if (lease === undefined) {
-        sessions.end(record.agent_id, undefined, { instance_suffix: minted.session.instance_suffix })
+        sessions.endBySecretHash(hashSessionSecret(minted.secret))
         sendJson(client, "HTTP/1.1 503 Service Unavailable", {
-          error: `scro: local confinement lease pool exhausted (${leasePoolStart}-${leasePoolEnd}); stop unused confined runs or widen the pool with sudo scro setup forwarder --lease-pool START-END`,
+          error: `scro: local confinement lease pool exhausted (${leasePoolStart}-${leasePoolEnd}); stop unused confined runs or widen the pool with sudo scro setup forwarder --upgrade --user NAME --lease-pool START-END`,
         })
         return
       }
@@ -1453,7 +1470,16 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         servers: leaseServers,
         clientSockets: new Set<Socket>(),
         upstreamSockets: new Set<Socket>(),
-        state: "active",
+        state: "binding",
+      }
+      const abortLeaseBind = async (): Promise<void> => {
+        entry.state = "closing"
+        for (const sock of entry.clientSockets) sock.destroy()
+        for (const sock of entry.upstreamSockets) sock.destroy()
+        await Promise.all(leaseServers.map((s) => new Promise<void>((r) => s.close(() => r()))))
+        entry.clientSockets.clear()
+        entry.upstreamSockets.clear()
+        entry.state = "closed"
       }
       const makeLeaseServer = (): Server => {
         const srv = createTcpServer((socket) => {
@@ -1478,6 +1504,7 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
           await listen(ipv4, "127.0.0.1", port)
           leaseServers.push(ipv4)
         } catch {
+          entry.state = "closed"
           continue
         }
         if (options.ipv4Only !== true) {
@@ -1488,7 +1515,7 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
           } catch (error) {
             const code = error instanceof Error && "code" in error ? error.code : undefined
             if (code !== "EAFNOSUPPORT" && code !== "EADDRNOTAVAIL") {
-              await new Promise<void>((r) => ipv4.close(() => r()))
+              await abortLeaseBind()
               continue
             }
           }
@@ -1497,9 +1524,10 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         const currentGen = generations.get(params.agentId)
         const sessionStillActive = sessions.lookupByHash(secretHash, params.agentId, params.recordGeneration) !== undefined
         if (closingAll || currentGen !== params.recordGeneration || !sessionStillActive) {
-          await Promise.all(leaseServers.map((s) => new Promise<void>((r) => s.close(() => r()))))
+          await abortLeaseBind()
           return undefined
         }
+        entry.state = "active"
         leasesByPort.set(port, entry)
         leasesBySecretHash.set(secretHash, entry)
         return entry

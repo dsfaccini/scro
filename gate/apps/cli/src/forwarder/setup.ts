@@ -872,7 +872,7 @@ const linuxHasTpm2Group = async (): Promise<boolean> => {
 
 const installOrRestartForwarderService = (
   forwarderUser: OsUserInfo,
-  options: { readonly port: number; readonly binaryChanged: boolean },
+  options: { readonly port: number; readonly binaryChanged: boolean; readonly poolChanged?: boolean },
 ) =>
   Effect.gen(function* () {
     const sys = yield* ForwarderSystem
@@ -938,7 +938,7 @@ const installOrRestartForwarderService = (
       )
     }
 
-    if (!options.binaryChanged && !unitChanged && !socketChanged && serving) {
+    if (!options.binaryChanged && options.poolChanged !== true && !unitChanged && !socketChanged && serving) {
       return undefined
     }
 
@@ -1182,6 +1182,11 @@ export const setupForwarder = (input: {
     const explicitConfinement = input.confinement
     if (input.remove && (explicitConfinement !== undefined || input.leasePool !== undefined)) {
       return yield* new UsageError({ message: "--confinement and --lease-pool cannot be combined with --remove" })
+    }
+    if (input.leasePool !== undefined && (input.newSecret || refreshCa !== undefined)) {
+      return yield* new UsageError({
+        message: "--lease-pool cannot be combined with --new-secret or --refresh-ca; use sudo scro setup forwarder --upgrade --user NAME --lease-pool START-END",
+      })
     }
     let parsedLeasePool: LeasePool | undefined
     if (input.leasePool !== undefined) {
@@ -1568,12 +1573,27 @@ export const setupForwarder = (input: {
         })
       }
       const forwarderUser = yield* ensureForwarderUser
+      if (explicitConfinement === "sandbox") {
+        const all = yield* listAgentRecordsStrict(sys.paths.storeDir).pipe(
+          Effect.mapError((m) => new UsageError({ message: `could not read token store at ${sys.paths.storeDir}: ${m}` })),
+        )
+        const lowerAgent = input.agent?.toLowerCase()
+        const owned = all.filter((r) => r.user === input.user && (lowerAgent === undefined || r.agent_id === lowerAgent))
+        if (!owned.some((r) => r.key_tier !== undefined)) {
+          return yield* new UsageError({
+            message: `refused: --confinement sandbox requires a key-bound machine token; re-enroll with sudo scro setup forwarder --enroll --user ${input.user} --vault URL`,
+          })
+        }
+      }
       const existingStatus = yield* readForwarderStatus(sys.paths.statusPath)
-      const nextPool: LeasePool | undefined =
-        parsedLeasePool ??
-        (config.lease_pool_start !== undefined && config.lease_pool_end !== undefined
+      const prevPool: LeasePool | undefined =
+        config.lease_pool_start !== undefined && config.lease_pool_end !== undefined
           ? { start: config.lease_pool_start, end: config.lease_pool_end }
-          : existingStatus?.lease_pool)
+          : existingStatus?.lease_pool
+      const poolChanged =
+        parsedLeasePool !== undefined &&
+        (prevPool?.start !== parsedLeasePool.start || prevPool?.end !== parsedLeasePool.end)
+      const nextPool: LeasePool | undefined = parsedLeasePool ?? prevPool
       if (parsedLeasePool !== undefined) {
         const cfgPath = forwarderConfigPath(sys.paths.storeDir)
         yield* sys
@@ -1593,7 +1613,11 @@ export const setupForwarder = (input: {
       yield* stageDarwinSecureEnclaveLib(targetUser)
       const installedSha = yield* fileSha256(sys.paths.binaryPath)
       const runningBinaryChanged = binaryChanged || (installedSha !== undefined && existingStatus?.binary_sha256 !== installedSha)
-      const logOffset = yield* installOrRestartForwarderService(forwarderUser, { port: config.port, binaryChanged: runningBinaryChanged })
+      const logOffset = yield* installOrRestartForwarderService(forwarderUser, {
+        port: config.port,
+        binaryChanged: runningBinaryChanged,
+        poolChanged,
+      })
       yield* awaitForwarderStart(config.port, logOffset)
       yield* writeStatusFile(config.port, installedSha, packageJson.version, nextPool)
       if (explicitConfinement !== undefined) {
@@ -2098,9 +2122,20 @@ export const setupForwarder = (input: {
       .pipe(Effect.mapError((m) => new UsageError({ message: `${recPath} could not be written: ${m}` })))
 
     const existingStatus = yield* readForwarderStatus(sys.paths.statusPath)
+    const prevInstallPool: LeasePool | undefined =
+      existingConfig?.lease_pool_start !== undefined && existingConfig?.lease_pool_end !== undefined
+        ? { start: existingConfig.lease_pool_start, end: existingConfig.lease_pool_end }
+        : existingStatus?.lease_pool
+    const poolChanged =
+      parsedLeasePool !== undefined &&
+      (prevInstallPool?.start !== parsedLeasePool.start || prevInstallPool?.end !== parsedLeasePool.end)
     const installedSha = yield* fileSha256(sys.paths.binaryPath)
     const runningBinaryChanged = binaryChanged || (installedSha !== undefined && existingStatus?.binary_sha256 !== installedSha)
-    const logOffset = yield* installOrRestartForwarderService(forwarderUser, { port, binaryChanged: runningBinaryChanged })
+    const logOffset = yield* installOrRestartForwarderService(forwarderUser, {
+      port,
+      binaryChanged: runningBinaryChanged,
+      poolChanged,
+    })
     // Before any forwarder secret goes over localhost.
     yield* awaitForwarderStart(port, logOffset)
     // Record status.json (including binary_sha256) only after the service is running on the installed binary.

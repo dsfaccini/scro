@@ -2192,11 +2192,21 @@ const forwarderConfinementCheckCommand = Command.make(
             { platform: forwarderSys.platform, forwarderStatusPath: forwarderSys.paths.statusPath },
           ),
         )
-        yield* output(result, (r) =>
+        const reply = {
+          ok: result.ok,
+          backend: result.backend,
+          network_boundary: result.networkBoundary,
+          ...(result.agentId === undefined ? {} : { agent_id: result.agentId }),
+          ...(result.keyTier === undefined ? {} : { key_tier: result.keyTier }),
+          ...(result.forwarderPort === undefined ? {} : { forwarder_port: result.forwarderPort }),
+          ...(result.leasePool === undefined ? {} : { lease_pool: result.leasePool }),
+          ...(result.reason === undefined ? {} : { reason: result.reason }),
+        }
+        yield* output(reply, (r) =>
           r.ok
             ? [
-                `Confinement preflight passed (${r.backend}, network boundary: ${r.networkBoundary}).`,
-                ...(r.leasePool === undefined ? [] : [`Lease pool: ${r.leasePool.start}-${r.leasePool.end}`]),
+                `Confinement preflight passed (${r.backend}, network boundary: ${r.network_boundary}).`,
+                ...(r.lease_pool === undefined ? [] : [`Lease pool: ${r.lease_pool.start}-${r.lease_pool.end}`]),
               ]
             : [r.reason ?? "scro: local confinement preflight failed"],
         )
