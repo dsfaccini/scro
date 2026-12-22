@@ -527,6 +527,9 @@ func (st State) Validate() error {
 		if err := ValidateMCPOAuth(c.MCPOAuth); err != nil {
 			return fail("credential %q: %v", c.ID, err)
 		}
+		if err := ValidateGoogleGrant(c.GoogleGrant); err != nil {
+			return fail("credential %q: %v", c.ID, err)
+		}
 	}
 	for i, id := range st.RetiredCredentialIDs {
 		if id == "" || i > 0 && st.RetiredCredentialIDs[i-1] >= id {
@@ -713,6 +716,11 @@ func (c Credential) clone() Credential {
 		m := *c.MCPOAuth
 		m.Scopes = slices.Clone(m.Scopes)
 		c.MCPOAuth = &m
+	}
+	if c.GoogleGrant != nil {
+		g := *c.GoogleGrant
+		g.Scopes = slices.Clone(g.Scopes)
+		c.GoogleGrant = &g
 	}
 	return c
 }

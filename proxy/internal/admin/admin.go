@@ -177,8 +177,9 @@ type Options struct {
 	// credential.add naming an offer and the offer and request reads answer
 	// 404 keys_off.
 	Keys KeyBox
-	// HintClient sends the provider reads of the key hint (C472); nil sends
-	// none, so a credential's hint holds only what its secret does.
+	// HintClient sends the provider reads of the key hint (C472) and of a
+	// Google Workspace sign-in's account; nil sends none, so a credential's
+	// hint holds only what its secret does, and no such sign-in is stored.
 	HintClient *http.Client
 	// KeyChecker verifies a candidate key against its service before the store
 	// tap; nil answers not_checked.
@@ -1012,6 +1013,8 @@ type credentialView struct {
 	Label       string            `json:"label"`
 	Hint        store.KeyHint     `json:"hint"`
 	UpdatedAt   time.Time         `json:"updated_at"`
+	// GoogleGrant is absent off the gate googleworkspace.
+	GoogleGrant *store.GoogleGrant `json:"google_grant,omitempty"`
 }
 
 // credentials lists the stored credentials and the retired credential ids,
@@ -1020,7 +1023,7 @@ func (h *Handler) credentials(w http.ResponseWriter, _ *http.Request) {
 	st := h.o.Store.Snapshot()
 	out := []credentialView{}
 	for _, c := range st.Credentials {
-		out = append(out, credentialView{c.ID, c.Allow, nonNilRules(c.Ask), c.Deny, c.Inject, c.Gate, c.Group, nonNilStrings(c.Env), c.Placeholder, c.Folder, c.Label, c.Hint, c.UpdatedAt})
+		out = append(out, credentialView{c.ID, c.Allow, nonNilRules(c.Ask), c.Deny, c.Inject, c.Gate, c.Group, nonNilStrings(c.Env), c.Placeholder, c.Folder, c.Label, c.Hint, c.UpdatedAt, c.GoogleGrant})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"credentials": out, "retired_credential_ids": nonNilStrings(st.RetiredCredentialIDs)})
 }

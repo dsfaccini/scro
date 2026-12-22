@@ -20,6 +20,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/sipcall"
+	"github.com/dsfaccini/scro/proxy/internal/workspace"
 	"github.com/dsfaccini/scro/proxy/internal/wsframe"
 )
 
@@ -94,6 +95,16 @@ const (
 	refNotGoogleCredential
 	refGoogleRealRefresh
 	refGoogleQuery
+	refWorkspaceBearer
+	refWorkspacePath
+	refWorkspaceBatch
+	refWorkspaceLegacyToken
+	refWorkspaceDriveV2
+	refWorkspaceResumableMail
+	refWorkspaceBodyTooLarge
+	refWorkspaceMail
+	refWorkspaceRootRefused
+	refNotWorkspaceCredential
 	refCloudflareHeader
 	refCloudflareR2Key
 	refCloudflareContentEncoding
@@ -188,12 +199,22 @@ var refusals = map[refusal]refusalSpec{
 	refGoogleGRPC:                {http.StatusBadRequest, "the proxy process reads only REST on Google APIs, not gRPC or protobuf; switch the client to its REST transport", "deny"},
 	refGoogleContentEncoding:     {http.StatusBadRequest, "Google API hosts take no request Content-Encoding through the proxy process; send the body unencoded", "deny"},
 	refGoogleEncryptionKey:       {http.StatusBadRequest, "the request carries a customer-supplied encryption key header (x-goog-encryption-* or x-goog-copy-source-encryption-*), a secret the proxy process never forwards; use an object without a customer-supplied key", "deny"},
-	refGoogleToken:               {http.StatusForbidden, "the proxy process answers only the refresh of a scro placeholder at oauth2.googleapis.com (POST /token, grant_type refresh_token); run scro setup gcloud", "deny"},
+	refGoogleToken:               {http.StatusForbidden, "the proxy process answers only the refresh of a scro placeholder at oauth2.googleapis.com (POST /token, grant_type refresh_token); for Google Cloud run scro setup gcloud, and for Google Workspace run scro setup google-workspace", "deny"},
 	refGoogleRootRefused:         {http.StatusForbidden, "Google refused the stored Google root: it may be revoked or need a new sign-in; ask the person to store a new root", "deny"},
 	refGoogleExchange:            {http.StatusBadGateway, "the proxy process could not get a Google access token; try again in a minute", "error"},
 	refNotGoogleCredential:       {http.StatusForbidden, "the matching credential does not fit this host: a host of the Google host table takes only a credential with the gate gcp and google_oauth injections; ask the person to store the credential again", "deny"},
-	refGoogleRealRefresh:         {http.StatusBadRequest, "the token request refreshes a Google credential that is not a scro placeholder, so a real Google credential is on this machine; tell the person where it is, never its value, and run scro setup gcloud", "deny"},
+	refGoogleRealRefresh:         {http.StatusBadRequest, "the token request refreshes a Google credential that is not a scro placeholder, so a real Google credential is on this machine; tell the person where it is, never its value, and for Google Cloud run scro setup gcloud, for Google Workspace scro setup google-workspace", "deny"},
 	refGoogleQuery:               {http.StatusBadRequest, "Google API hosts take through the proxy process no system parameter but $alt, alt at most once, and no ';' in the query; send the plain parameter instead", "deny"},
+	refWorkspaceBearer:           {http.StatusUnauthorized, "this Google Workspace host takes only the placeholder of a Google Workspace credential this token may use, as the bearer token; send the value of GOOGLE_WORKSPACE_CLI_TOKEN or GOG_ACCESS_TOKEN, or use the credentials file scro setup google-workspace writes", "deny"},
+	refWorkspacePath:             {http.StatusForbidden, "a Google Workspace credential attaches only on /gmail/v1/ and /upload/gmail/v1/ of gmail.googleapis.com and on /drive/v3/, /upload/drive/v3/ and /calendar/v3/ of www.googleapis.com, with no empty path segment; call one of those APIs", "deny"},
+	refWorkspaceBatch:            {http.StatusBadRequest, "Google Workspace hosts take no batch request through the proxy process, since each call in it needs its own decision; send each call on its own", "deny"},
+	refWorkspaceLegacyToken:      {http.StatusBadRequest, "this is an older Google token URL, which the proxy process does not answer; refresh the placeholder at https://oauth2.googleapis.com/token", "deny"},
+	refWorkspaceDriveV2:          {http.StatusBadRequest, "the proxy process passes Drive API v3 only; send the request to /drive/v3/ instead of /drive/v2/", "deny"},
+	refWorkspaceResumableMail:    {http.StatusBadRequest, "a resumable Gmail upload sends its message after the request that is decided; send the message with uploadType=media or uploadType=multipart, or base64url-encoded in raw", "deny"},
+	refWorkspaceBodyTooLarge:     {http.StatusRequestEntityTooLarge, "the request body is over the proxy process's limit; upload a large Drive file with uploadType=resumable in smaller chunks, and link a large file in a message instead of attaching it", "deny"},
+	refWorkspaceMail:             {http.StatusBadRequest, "the proxy process cannot read this message the way every recipient would, so the person cannot decide it; {what}", "deny"},
+	refWorkspaceRootRefused:      {http.StatusForbidden, "Google refused the stored sign-in of credential {credential}: a changed Google password ends a sign-in with Gmail access, as does removing the app from the Google account, and a sign-in to an app in Testing ends after 7 days; ask the person to reconnect it with scro key replace {credential} --client FILE", "deny"},
+	refNotWorkspaceCredential:    {http.StatusForbidden, "the matching credential does not fit this host: a Google Workspace host takes only a credential with the gate googleworkspace, google_oauth injections and a recorded Google account; ask the person to add the preset google-workspace again", "deny"},
 	refCloudflareHeader:          {http.StatusBadRequest, "the request carries a cf-*, tus-* or upload-* header the proxy process does not forward to Cloudflare; send the request without it", "deny"},
 	refCloudflareR2Key:           {http.StatusBadRequest, "the request carries an R2 access key header (r2-access-key-id or r2-secret-access-key), a secret the proxy process never forwards; this route is not available through the proxy process", "deny"},
 	refCloudflareContentEncoding: {http.StatusBadRequest, "api.cloudflare.com takes a request Content-Encoding through the proxy process only on an R2 object upload; send the body unencoded", "deny"},
@@ -377,6 +398,14 @@ var googleRefusal = map[gcp.Refusal]refusal{
 	gcp.RefQuery:           refGoogleQuery,
 }
 
+// workspaceRefusal is the refusal for a workspace.CheckRoute result.
+var workspaceRefusal = map[workspace.Route]refusal{
+	workspace.RouteBatch:         refWorkspaceBatch,
+	workspace.RouteLegacyToken:   refWorkspaceLegacyToken,
+	workspace.RouteDriveV2:       refWorkspaceDriveV2,
+	workspace.RouteResumableMail: refWorkspaceResumableMail,
+}
+
 // awsRefusal is the refusal for a sigv4.Check result.
 var awsRefusal = map[sigv4.Refusal]refusal{
 	sigv4.RefuseQueryAuth:          refQueryAuth,
@@ -445,7 +474,7 @@ func fillTime(reason string, at time.Time) string {
 // the agent host gets {"error": …, "message": …}, as its own refusals
 // (docs/intake.md §3). On a host of the sigv4 host table the refusal takes
 // the error shape of its row's protocol, so the AWS SDK prints it. On a host
-// of the Google host table it takes Google's error shape with the reason
+// of the Google host table and on a Google Workspace host it takes Google's error shape with the reason
 // SCRO_DENIED, and on Google's token host OAuth's error shape, which
 // google-auth reads (docs/design/google-cloud.md §2.3, §3).
 // On api.cloudflare.com it takes Cloudflare's v4 error envelope with the
@@ -489,7 +518,7 @@ func writeRefusal(bw *bufio.Writer, req *http.Request, kind refusal, msg string,
 	if s.googleToken {
 		return writeSimple(bw, req, status, "application/json", gcp.OAuthError(status, msg), true)
 	}
-	if s.gcp != nil {
+	if s.gcp != nil || s.workspace {
 		return writeSimple(bw, req, status, "application/json", gcp.ErrorBody(status, gcp.StatusName(status), "SCRO_DENIED", msg, nil), true)
 	}
 	if s.aws != nil {
@@ -550,7 +579,7 @@ func (kind refusal) code() string {
 		return "vault_locked"
 	case refTokenInvalid, refTokenExpired, refEphemeralEnded:
 		return "token_invalid"
-	case refBodyTooLarge:
+	case refBodyTooLarge, refWorkspaceBodyTooLarge:
 		return "too_large"
 	}
 	switch status := refusals[kind].status; {

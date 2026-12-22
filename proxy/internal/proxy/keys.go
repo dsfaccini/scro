@@ -21,6 +21,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
+	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
 // Keys serves the agent host's key routes (docs/design/key-onboarding.md §4):
@@ -127,7 +128,8 @@ type offerBody struct {
 	Allow    []allowlist.Rule `json:"allow"`
 	DropDeny []allowlist.Rule `json:"drop_deny"`
 	customFields
-	// GoogleRoot is what an offer of the preset gcp names of its Google
+	// GoogleRoot is what an offer of a preset that seals a Google root (gcp,
+	// google-workspace) names of its Google
 	// root, which the vault page shows and credential.add checks the key
 	// against; absent from any other offer.
 	GoogleRoot *keybox.GoogleRoot `json:"google_root,omitempty"`
@@ -140,7 +142,8 @@ type offerBody struct {
 
 // replaceOfferBody is POST /v1/credential-offers for an in-place rotation
 // (scro key replace): takes only the credential id
-// it replaces, its preset, an optional google_root (for gcp) and the sealed key.
+// it replaces, its preset, an optional google_root (for gcp and
+// google-workspace) and the sealed key.
 type replaceOfferBody struct {
 	OfferID    webauthn.Base64URL `json:"offer_id"`
 	Preset     string             `json:"preset"`
@@ -185,6 +188,9 @@ func secretKindOf(c store.Credential, preset string) string {
 		if in.Scheme == "sigv4" {
 			return "aws"
 		}
+	}
+	if c.Gate == workspace.Gate {
+		return "google-workspace"
 	}
 	if c.Gate == gcp.Gate || preset == "gcp" {
 		return "gcp"
@@ -489,10 +495,10 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 				return refuse(keysBadBody, "replaces preset must match the stored credential's preset ("+wantPreset+")")
 			}
 			switch {
-			case (rep.GoogleRoot != nil) != (stored.Gate == gcp.Gate):
-				return refuse(keysBadBody, "an offer of the preset gcp names its google_root, and only it does")
+			case (rep.GoogleRoot != nil) != workspace.SealsRoot(stored.Gate):
+				return refuse(keysBadBody, "an offer of the preset gcp or google-workspace names its google_root, and only it does")
 			case rep.GoogleRoot != nil:
-				if err := rep.GoogleRoot.Check(); err != nil {
+				if err := rep.GoogleRoot.Check(stored.Gate); err != nil {
 					return refuse(keysBadBody, err.Error())
 				}
 			}
@@ -528,7 +534,7 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 				problem = checkOfferGate(in.Gate, presets.Preset{Name: in.Preset}, in.Allow)
 			}
 			if in.GoogleRoot != nil {
-				problem = "only an offer of the preset gcp names a google_root"
+				problem = "only an offer of the preset gcp or google-workspace names a google_root"
 			}
 			if problem == "" {
 				if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offerWithPreset(in.Preset, in.Allow)); err != nil {
@@ -549,10 +555,10 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 			}
 			switch {
 			case problem != "":
-			case (in.GoogleRoot != nil) != (preset.Gate == gcp.Gate):
-				problem = "an offer of the preset gcp names its google_root, and only it does"
+			case (in.GoogleRoot != nil) != workspace.SealsRoot(preset.Gate):
+				problem = "an offer of the preset gcp or google-workspace names its google_root, and only it does"
 			case in.GoogleRoot != nil:
-				if err := in.GoogleRoot.Check(); err != nil {
+				if err := in.GoogleRoot.Check(preset.Gate); err != nil {
 					problem = err.Error()
 				}
 			}

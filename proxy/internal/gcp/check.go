@@ -52,10 +52,11 @@ const (
 // session on a Google API.
 var queryAuth = []string{"access_token", "key", "oauth_token", "upload_id"}
 
-// Check returns the refusal for a request to u with header h on r's host, and
+// Check returns the refusal for a request to u with header h on a host of the
+// Google host table or of Google Workspace, and
 // the name it refuses, or RefNone. A pass route (internal/passroute), such as
 // an upload session's continuation, is not checked.
-func Check(r Row, u *url.URL, h http.Header) (Refusal, string) {
+func Check(u *url.URL, h http.Header) (Refusal, string) {
 	q, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
 		return RefQuery, "a query url.ParseQuery refuses"

@@ -80,7 +80,7 @@ func TestDefaults(t *testing.T) {
 		t.Fatalf("gates: %+v", c.Gates)
 	}
 	g, ok := c.Gates["github"]
-	if len(c.Gates) != 9 || !ok || g.ID != "github" || len(g.FetchQueries) != 0 || len(g.FetchPaths) != 0 || g.FetchGetPerMinute != DefaultFetchGetPerMinute {
+	if len(c.Gates) != 10 || !ok || g.ID != "github" || len(g.FetchQueries) != 0 || len(g.FetchPaths) != 0 || g.FetchGetPerMinute != DefaultFetchGetPerMinute {
 		t.Fatalf("gates: %+v", c.Gates)
 	}
 	if mg, ok := c.Gates["mcp"]; !ok || mg.FetchGetPerMinute != DefaultFetchGetPerMinute {
@@ -263,7 +263,7 @@ func TestGateProcess(t *testing.T) {
 		t.Fatalf("gate process: %+v", p)
 	}
 	g := c.Gates["github"]
-	if len(c.Gates) != 9 || g.ID != "github" || len(g.FetchQueries) != 2 || len(g.FetchPaths) != 2 || g.FetchPaths[1] != "/repos/*/*/pulls/*" || g.FetchGetPerMinute != 120 {
+	if len(c.Gates) != 10 || g.ID != "github" || len(g.FetchQueries) != 2 || len(g.FetchPaths) != 2 || g.FetchPaths[1] != "/repos/*/*/pulls/*" || g.FetchGetPerMinute != 120 {
 		t.Fatalf("github: %+v", g)
 	}
 	if cf := c.Gates["cloudflare"]; len(cf.FetchPaths) != 2 || cf.FetchPaths[1] != "/client/v4/zones/*/dns_records/*" {

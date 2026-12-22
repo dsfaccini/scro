@@ -22,6 +22,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
+	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
 // KeyBox holds the credential offers and requests the agent host takes
@@ -433,6 +434,9 @@ func (h *Handler) credentialAdd(a parsedAction, body *credentialAddAction, req *
 	if err != nil {
 		return nil, err
 	}
+	if offer.GoogleRoot != nil && cred.GoogleGrant != nil && !offer.GoogleRoot.Grants(cred.GoogleGrant) {
+		return nil, badRequest(otherGrant)
+	}
 	cred.Label = body.Label
 	if err := h.seal(&cred.MAC, cred.MACMessage); err != nil {
 		return nil, err
@@ -537,8 +541,8 @@ func (h *Handler) checkReplace(st store.State, a *credentialReplaceAction) (stor
 			return store.Credential{}, keybox.Offer{}, badRequest("this offer's preset does not match the stored credential")
 		}
 	}
-	if (o.GoogleRoot != nil) != (stored.Gate == gcp.Gate) {
-		return store.Credential{}, keybox.Offer{}, badRequest("an offer of the preset gcp names its google_root, and only it does")
+	if (o.GoogleRoot != nil) != workspace.SealsRoot(stored.Gate) {
+		return store.Credential{}, keybox.Offer{}, badRequest("an offer of the preset gcp or google-workspace names its google_root, and only it does")
 	}
 	return stored, o, nil
 }
@@ -571,11 +575,16 @@ func (h *Handler) credentialReplace(a parsedAction, body *credentialReplaceActio
 	}
 	readBy := time.Now().Add(hintReadTimeout)
 	var hint store.KeyHint
+	var grant *store.GoogleGrant
+	var grantErr error
 	withHint := func(secret []byte) error {
 		if check != nil {
 			if err := check(secret); err != nil {
 				return err
 			}
+		}
+		if grant, grantErr = h.googleGrant(stored.Gate, secret, readBy); grantErr != nil {
+			return grantErr
 		}
 		hint = h.keyHint(stored, secret, readBy)
 		return nil
@@ -588,10 +597,19 @@ func (h *Handler) credentialReplace(a parsedAction, body *credentialReplaceActio
 		return nil, badRequest("the sealed secret does not open with the seal key for this credential, or opens to a secret outside 1 byte to 8 KiB or with U+0000")
 	case secretErr != nil:
 		return nil, badRequest("the sealed secret is not " + want + ": " + secretErr.Error())
+	case grantErr != nil:
+		return nil, badRequest(grantErr.Error())
 	case err != nil:
 		return nil, err
 	}
+	if err := checkSameAccount(stored, grant); err != nil {
+		return nil, err
+	}
+	if offer.GoogleRoot != nil && grant != nil && !offer.GoogleRoot.Grants(grant) {
+		return nil, badRequest(otherGrant)
+	}
 	cred := stored
+	cred.GoogleGrant = grant
 	cred.Ciphertext = resealed
 	cred.Hint = hint
 	cred.UpdatedAt = time.Now().UTC()

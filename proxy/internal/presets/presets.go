@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -194,13 +195,18 @@ func (p Preset) Hosts() []string {
 // whose credentials one token may hold side by side (docs/design/railway.md
 // §7.1); another gate's presets stay named by host, since the gate covers
 // the host. A host of the sigv4 host table names the preset aws, as every
-// credential on one carries the AWS gate.
+// credential on one carries the AWS gate. Google's token host, which the
+// presets gcp and google-workspace share, names a preset only when no rule
+// names another host.
 func Naming(allow []allowlist.Rule, inject []store.Injection) []Preset {
 	var hosts []string
 	for _, r := range allow {
 		if h, err := allowlist.CanonicalHost(r.Host); err == nil {
 			hosts = append(hosts, h)
 		}
+	}
+	if other := slices.DeleteFunc(slices.Clone(hosts), func(h string) bool { return h == gcp.TokenHost+":443" }); len(other) > 0 {
+		hosts = other
 	}
 	var out []Preset
 	for _, p := range All() {
@@ -246,7 +252,9 @@ func Gates() []string {
 
 // GatedHosts maps the canonical host:port of every host a preset with a gate
 // names to that gate. TestGates pins that no host belongs to two gates, or to a
-// preset with a gate and one without.
+// preset with a gate and one without, but for Google's token host: the gates
+// gcp and googleworkspace share it, the proxy process answers it itself, and
+// the map gives gcp.
 func GatedHosts() map[string]string {
 	out := map[string]string{}
 	for _, p := range All() {
@@ -254,7 +262,9 @@ func GatedHosts() map[string]string {
 			continue
 		}
 		for _, h := range p.Hosts() {
-			out[h] = p.Gate
+			if _, taken := out[h]; !taken {
+				out[h] = p.Gate
+			}
 		}
 	}
 	return out
@@ -264,7 +274,7 @@ func GatedHosts() map[string]string {
 // returns fresh slices.
 func All() []Preset {
 	return []Preset{
-		GitHub(), AWS(), GCP(), OpenAI(), Anthropic(), ClaudeCode(), Gemini(), Groq(), Mistral(), Cohere(), OpenRouter(), HuggingFace(), DeepSeek(),
+		GitHub(), AWS(), GCP(), GoogleWorkspace(), OpenAI(), Anthropic(), ClaudeCode(), Gemini(), Groq(), Mistral(), Cohere(), OpenRouter(), HuggingFace(), DeepSeek(),
 		Cerebras(), Fireworks(), Together(), DeepInfra(), MoonshotAI(), XAI(), ZAI(), ZAICodingPlan(), MiniMax(), TypeSafe(), PydanticAIGateway(), Refuseless(), OrcaRouter(),
 		Logfire(), LogfireRead(), Tavily(), Tinify(), Pinecone(), ElevenLabs(), Cloudflare(), HetznerCloud(), Tailscale(), Railway(), RailwayProject(), Fly(), Vultr(), E2B(), Polar(), PolarSandbox(), MCP(),
 	}

@@ -922,6 +922,11 @@ func (h *Handler) credentialPut(a parsedAction, body *credentialPutAction, req *
 	if err != nil {
 		return err
 	}
+	if i := slices.IndexFunc(st.Credentials, func(c store.Credential) bool { return c.ID == cred.ID }); i >= 0 {
+		if err := checkSameAccount(st.Credentials[i], cred.GoogleGrant); err != nil {
+			return err
+		}
+	}
 	cred.Label = keptLabel(st, body.ID, body.Label)
 	if err := checkStored(putCredentials(st.Credentials, cred)); err != nil {
 		return err
@@ -945,7 +950,8 @@ func (h *Handler) credentialPut(a parsedAction, body *credentialPutAction, req *
 // newCredential checks that ciphertext is what f names and opens with the
 // vault key for f's id, for a sigv4 credential to an AWS key pair
 // (sigv4.ParseSecret), and returns the credential to store, without its MAC,
-// with its key hint, whose provider reads end by readBy (C472).
+// with its key hint, whose provider reads end by readBy (C472), and for the
+// gate googleworkspace with its Google grant.
 func (h *Handler) newCredential(f credentialFields, ciphertext []byte, readBy time.Time) (store.Credential, error) {
 	sum := sha256.Sum256(ciphertext)
 	if hex.EncodeToString(sum[:]) != f.CiphertextSHA256 {
@@ -953,12 +959,16 @@ func (h *Handler) newCredential(f credentialFields, ciphertext []byte, readBy ti
 	}
 	cred := f.credential()
 	var secretErr error
+	var grantErr error
 	check, want := secretCheck(f.Inject, &secretErr)
 	withHint := func(secret []byte) error {
 		if check != nil {
 			if err := check(secret); err != nil {
 				return err
 			}
+		}
+		if cred.GoogleGrant, grantErr = h.googleGrant(cred.Gate, secret, readBy); grantErr != nil {
+			return grantErr
 		}
 		cred.Hint = h.keyHint(cred, secret, readBy)
 		return nil
@@ -970,6 +980,8 @@ func (h *Handler) newCredential(f credentialFields, ciphertext []byte, readBy ti
 		return store.Credential{}, badRequest("ciphertext opens to an empty secret")
 	case secretErr != nil:
 		return store.Credential{}, badRequest("ciphertext opens to a secret that is not " + want + ": " + secretErr.Error())
+	case grantErr != nil:
+		return store.Credential{}, badRequest(grantErr.Error())
 	case err != nil:
 		return store.Credential{}, badRequest("ciphertext does not open with the vault key for this credential id")
 	}

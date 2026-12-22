@@ -11,7 +11,7 @@ import {
   gatewayKeyHost, gatewayPlaceholder, hasTemplates, importFolder, namedServices, namesHost, offerParam, pairAws, paramError, paramValues, parseDotenv,
   placeholderLines as placeholderLinesOf,
   mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
-  presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, SOCKET_METHOD,
+  presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, serviceRules, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, SOCKET_METHOD,
   STORE_CHOICE_GATES, storeChoicePath, unknownMethod, upgradeRules, wipe,
   LLM_GATE, canToggleLlmGate, llmProviderOfAllow, llmWsWarning,
 } from "./dotenv.js";
@@ -2902,7 +2902,7 @@ function gateRefusal(allow, gate) {
     }
     return null;
   }
-  const named = allow.map((r) => r && gatedPreset(r.host) && [pageHost(r.host), gatedPreset(r.host)]).filter(Boolean);
+  const named = serviceRules(allow).map((r) => r && gatedPreset(r.host) && [pageHost(r.host), gatedPreset(r.host)]).filter(Boolean);
   if (!named.length) return null;
   const [host, p] = named[0];
   const other = named.find(([, q]) => q.gate !== p.gate);
@@ -2955,9 +2955,10 @@ const LONG_TERM_KEY_ID = /^AKIA[A-Za-z0-9_]{12,124}$/;
 const SECRET_ACCESS_KEY = /^[!-~]{1,128}$/;
 
 // googleRootPreset reports whether p's secret is a Google root, a JSON file
-// the form takes in a field of its own, with Vertex AI locations in place of
-// regions: the preset gcp (docs/design/google-cloud.md §5.2).
-const googleRootPreset = (p) => Boolean(p) && p.name === "gcp";
+// the form takes in a field of its own: the preset gcp, with Vertex AI
+// locations in place of regions (docs/design/google-cloud.md §5.2), and the
+// preset google-workspace.
+const googleRootPreset = (p) => Boolean(p) && (p.name === "gcp" || p.name === "google-workspace");
 
 // What a host param's field says of a value its pattern refuses.
 const PARAM_REFUSALS = {
@@ -2966,16 +2967,19 @@ const PARAM_REFUSALS = {
   [LOCATION]: "not a Vertex AI location, such as us-central1, us or eu",
 };
 
-// credentialTemplate is the preset with host templates the open credential
+// ownFields reports whether the credential form shows fields of p's own.
+const ownFields = (p) => hasTemplates(p) || googleRootPreset(p);
+
+// credentialTemplate is the preset with fields of its own the open credential
 // form fills, or null.
 let credentialTemplate = null;
 
 // words splits a field into its values, separated by spaces or commas, each once.
 const words = (text) => [...new Set(String(text).split(/[\s,]+/).filter(Boolean))];
 
-// templateOf returns the served preset with host templates that names one of
+// templateOf returns the served preset with fields of its own that names one of
 // rules' hosts, or null.
-const templateOf = (rules) => (presetCache || []).find((p) => hasTemplates(p) && rules.some((r) => namesHost(p, r.host))) || null;
+const templateOf = (rules) => (presetCache || []).find((p) => ownFields(p) && serviceRules(rules).some((r) => namesHost(p, r.host))) || null;
 
 // showTemplateFields shows the regions, services and bucket fields for p, a
 // preset with host templates, filled from values and with services ticked
@@ -2983,11 +2987,11 @@ const templateOf = (rules) => (presetCache || []).find((p) => hasTemplates(p) &&
 // secret for a preset whose secret is one; for any other p it hides them.
 function showTemplateFields(p, values = {}, services = null) {
   const form = $("credential-form");
-  credentialTemplate = hasTemplates(p) ? p : null;
+  credentialTemplate = ownFields(p) ? p : null;
   const pair = keyPairPreset(credentialTemplate);
   const google = googleRootPreset(credentialTemplate);
   $("template-fields").hidden = !credentialTemplate || google;
-  $("location-fields").hidden = !google;
+  $("location-fields").hidden = !google || !hasTemplates(p);
   $("key-pair-fields").hidden = !pair;
   $("google-root-fields").hidden = !google;
   $("cred-secret-field").hidden = pair || google;
@@ -3022,7 +3026,7 @@ function readTemplateFields() {
   const form = $("credential-form");
   const values = {};
   let bad = null;
-  const fields = googleRootPreset(credentialTemplate) ? [[LOCATION, form.locations, "cred-locations-error"]]
+  const fields = !hasTemplates(credentialTemplate) ? [] : googleRootPreset(credentialTemplate) ? [[LOCATION, form.locations, "cred-locations-error"]]
     : [[REGION, form.regions, "cred-regions-error"], [BUCKET, form.buckets, "cred-buckets-error"]];
   for (const [param, field, error] of fields) {
     values[param] = words(field.value);
@@ -3110,7 +3114,7 @@ function readKeyPair() {
 function checkGoogleRootField(complete) {
   const field = $("credential-form").google_root;
   const text = field.value.trim();
-  const r = text ? checkGoogleRoot(text) : { error: complete ? "paste the file or pick it" : "" };
+  const r = text ? checkGoogleRoot(text, credentialTemplate ? credentialTemplate.name : undefined) : { error: complete ? "paste the file or pick it" : "" };
   const message = r.error && (complete || r.error !== "not one JSON object") ? `${r.error.charAt(0).toUpperCase()}${r.error.slice(1)}.` : "";
   field.setAttribute("aria-invalid", String(Boolean(message)));
   $("cred-google-root-error").textContent = message;
@@ -3408,6 +3412,10 @@ const SECRET_PAGE_COPY = {
     label: "Create a service account key in the Cloud console",
     how: "Or pick the file gcloud auth application-default login writes on your computer.",
   },
+  "google-workspace": {
+    label: "Create an OAuth client in the Cloud console",
+    how: "scro key add google-workspace on your computer signs in with that client and sends the sign-in here.",
+  },
   cloudflare: {
     label: "Create an account API token on Cloudflare",
     how: "Cloudflare's page opens with the name filled in. Pick the permissions and zones, set Client IP Address Filtering to the scro VM's egress address, create the token, and paste it above.",
@@ -3487,7 +3495,7 @@ function fillCredentialDialog(c) {
   syncLlmOptin();
   // A credential that fills a preset's host templates shows that preset's
   // fields, from its own hosts.
-  const template = c ? templateOf(c.allow) : (presetCache || []).find((p) => p.name === credentialChoice && hasTemplates(p)) || null;
+  const template = c ? templateOf(c.allow) : (presetCache || []).find((p) => p.name === credentialChoice && ownFields(p)) || null;
   showTemplateFields(template, c && template ? paramValues(template, c.allow) : {}, c && template ? namedServices(template, c.allow) : null);
   for (const f of ["allow", "ask", "deny", "inject"]) if (form[f]) markField(form[f], `cred-${f}-error`, "");
   if (draft) {
@@ -3849,6 +3857,13 @@ const ROTATION = {
     href: "https://dash.cloudflare.com/profile/api-tokens",
     label: "Cloudflare API tokens",
     how: "open the token's menu and choose Roll, which keeps its permissions and invalidates the old value, then store the new value here with Edit secret.",
+  },
+  // Removing the app ends every sign-in made with its client
+  // (support.google.com/accounts/answer/13533235).
+  "google-workspace": {
+    href: "https://myaccount.google.com/connections",
+    label: "Google Account connections",
+    how: "remove the app, which ends every sign-in made with it, then run scro key replace with the credential's id and sign in again.",
   },
   // A token is made in a project's Security, API tokens, and is bound to that
   // project; the API manages none (docs.hetzner.cloud, Authentication).
@@ -8685,7 +8700,7 @@ function canReplaceWithOffer(k, old) {
   if (!k.offer || k.offer.sealed || widenings(k.offer).length > 0) return false;
   if (k.offer.preset === CUSTOM_PRESET || k.offer.preset === "mcp") return false;
   const names = presetsOf(old);
-  return names.length > 0 && names[0].name === k.offer.preset && Boolean(k.offer.google_root) === (old.gate === "gcp");
+  return names.length > 0 && names[0].name === k.offer.preset && Boolean(k.offer.google_root) === (old.gate === "gcp" || old.gate === "googleworkspace");
 }
 
 function updateKeyClash(k) {
@@ -8792,12 +8807,18 @@ function keyChanged(k) {
   renderKeyFold(k).catch(showError);
 }
 
-// googleOfferFacts are what an offer of the preset gcp names beside its
-// code: the Google root the tap stores only if the key is that root, and the
+// googleAccess names Google scopes, most of which are a URL whose last part
+// after /auth/ says what they reach.
+const googleAccess = (scopes) => scopes.map((s) => s.split("/auth/").pop()).join(", ");
+
+// googleOfferFacts are what an offer that seals a Google root names beside
+// its code: the root the tap stores only if the key is that root, with the
+// account and access of a Google Workspace sign-in, and the preset gcp's
 // Vertex AI locations.
 const googleOfferFacts = (o) => [
   ...(o.google_root ? [["Google root", h("span", null, o.google_root.type, ", ", mono(o.google_root.client_id || o.google_root.client_email || ""))]] : []),
-  ["Vertex AI locations", ["global", ...o.regions].join(", ")],
+  ...(o.google_root && o.google_root.account ? [["Google account", mono(o.google_root.account)], ["Google access", googleAccess(o.google_root.scopes)]]
+    : [["Vertex AI locations", ["global", ...o.regions].join(", ")]]),
 ];
 
 // mcpOAuthHost extracts the resource hostname without default :443 port noise.
@@ -9595,7 +9616,7 @@ function renderKeyWaiting(k) {
     h("p", null, "On your computer, make a key at ", page, ", then run"),
     command,
     h("p", { class: "hint" }, "This page fills in when it arrives."),
-    hasTemplates(p) ? null : h("div", { class: "field" }, h("label", { for: "key-paste" }, "Or paste it here"),
+    ownFields(p) ? null : h("div", { class: "field" }, h("label", { for: "key-paste" }, "Or paste it here"),
       h("div", { class: "control-row" },
         h("div", { class: "secret-wrap" }, field, secretToggleButton(field, "key")),
         h("button", { type: "button", class: "secondary", id: "key-paste-use", onclick: run(() => pasteKey(k, field)) }, "Use this key"))),
@@ -12734,7 +12755,7 @@ function credentialGroup(gate, stored) {
 // placeholderGates are the gates whose credential the proxy process picks by
 // the placeholder a request carries, so a credential group changes nothing
 // for them (presets.GatePicks).
-const placeholderGates = new Set(["cloudflare", "gcp", "railway", "fly"]);
+const placeholderGates = new Set(["cloudflare", "gcp", "googleworkspace", "railway", "fly"]);
 
 // showGroup shows the group the open credential form stores, and names the
 // stored credentials with the same gate outside it: a token that holds one of
@@ -13287,7 +13308,7 @@ function renderOverview() {
 
 // keyHint is a credential row's key hint line (C472), or null without one.
 function keyHint(c) {
-  const parts = [c.hint && c.hint.last4 ? `…${c.hint.last4}` : "", c.hint && c.hint.provider_id ? c.hint.provider_id : ""].filter(Boolean);
+  const parts = [c.hint && c.hint.last4 ? `…${c.hint.last4}` : "", c.hint && c.hint.provider_id ? c.hint.provider_id : "", c.google_grant ? c.google_grant.account : ""].filter(Boolean);
   return parts.length ? h("span", { class: "meta mono key-hint", translate: "no" }, parts.join(" · ")) : null;
 }
 
@@ -14092,6 +14113,7 @@ function providerIdName(c) {
 const keyHintFacts = (c) => [
   c.hint && c.hint.last4 ? ["Key ends", mono(`…${c.hint.last4}`)] : null,
   c.hint && c.hint.provider_id ? [providerIdName(c), mono(c.hint.provider_id)] : null,
+  ...(c.google_grant ? [["Google account", mono(c.google_grant.account)], ["Google access", googleAccess(c.google_grant.scopes)]] : []),
 ];
 
 // Form dialogs close on their Close and Cancel buttons and on Escape, never

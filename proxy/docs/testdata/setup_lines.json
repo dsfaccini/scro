@@ -573,6 +573,79 @@
       }
     },
     {
+      "name": "google-workspace",
+      "title": "Google Workspace",
+      "allow": [
+        {
+          "host": "gmail.googleapis.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/gmail/v1/**"
+        },
+        {
+          "host": "gmail.googleapis.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/upload/gmail/v1/**"
+        },
+        {
+          "host": "www.googleapis.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/drive/v3/**"
+        },
+        {
+          "host": "www.googleapis.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/upload/drive/v3/**"
+        },
+        {
+          "host": "www.googleapis.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/resumable/upload/drive/v3/**"
+        },
+        {
+          "host": "www.googleapis.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/calendar/v3/**"
+        },
+        {
+          "host": "oauth2.googleapis.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/token"
+        }
+      ],
+      "deny": [],
+      "inject": [
+        {
+          "host": "gmail.googleapis.com",
+          "scheme": "google_oauth"
+        },
+        {
+          "host": "www.googleapis.com",
+          "scheme": "google_oauth"
+        },
+        {
+          "host": "oauth2.googleapis.com",
+          "scheme": "google_oauth"
+        }
+      ],
+      "placeholder": "scro",
+      "setup": [],
+      "host_params": {}
+    },
+    {
       "name": "openai",
       "title": "OpenAI",
       "allow": [

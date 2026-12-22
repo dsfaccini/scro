@@ -29,12 +29,12 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
 	"github.com/dsfaccini/scro/proxy/internal/config"
 	"github.com/dsfaccini/scro/proxy/internal/fly"
-	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/hetzner"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
+	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
 // BodyPreviewLimit is how many leading body bytes the authorize call carries,
@@ -111,6 +111,15 @@ type Request struct {
 	// MCPTrimmedFields lists the string leaves trimmed out of BodyPreview on
 	// Gate: "mcp"; excluded from request_hash (body_sha256 commits to raw Body).
 	MCPTrimmedFields []mcp.TrimmedField
+	// GoogleAccount is the account the candidate of the gate googleworkspace
+	// signed in as; "" for every other call and when the candidates' accounts
+	// differ. It is excluded from request_hash.
+	GoogleAccount string
+	// Mail is the mail preview of a call of the gate googleworkspace that
+	// carries a message, nil for every other call. It takes the place of the
+	// body preview; body_sha256 still covers the whole body. It is excluded
+	// from request_hash.
+	Mail *workspace.Mail
 }
 
 // Decision is the gate's answer. An allow names the candidate to attach;
@@ -200,6 +209,9 @@ type wireRequest struct {
 	MCPSchemaSHA256 string `json:"mcp_schema_sha256,omitempty"`
 	// MCPTrimmedFields is omitted unless string leaves were trimmed on Gate: "mcp".
 	MCPTrimmedFields []mcp.TrimmedField `json:"mcp_trimmed_fields,omitempty"`
+	// GoogleAccount and Mail are omitted off the gate googleworkspace.
+	GoogleAccount string          `json:"google_account,omitempty"`
+	Mail          *workspace.Mail `json:"mail,omitempty"`
 }
 
 type wireResponse struct {
@@ -220,7 +232,8 @@ type wireResponse struct {
 // without a boolean pending_approval, a deny whose status is neither 400 to
 // 599 nor 200 in one of the deny shapes (checkDeny200), and, for a call on the
 // sigv4 host table, a deny outside its protocol's shape (checkAWSDeny), for a
-// call of the gate gcp, a deny outside Google's shape (checkGoogleDeny), for
+// call of the gates gcp and googleworkspace, a deny outside Google's shape
+// (checkGoogleDeny), for
 // a call of the gate cloudflare, a deny outside Cloudflare's envelope
 // (checkCloudflareDeny), for a call of the gate railway, a deny outside the
 // shape the Railway CLI prints on its route (checkRailwayDeny), for a call of
@@ -248,7 +261,9 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 	limit := PreviewLimit(r.Gate)
 	var preview []byte
 	var truncated bool
-	if r.BodyPreview != nil {
+	if r.Mail != nil {
+		truncated = true
+	} else if r.BodyPreview != nil {
 		if len(r.BodyPreview) > limit {
 			return Decision{}, errors.New("authorize call: body preview exceeds limit")
 		}
@@ -291,6 +306,8 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		AskRule:          r.AskRule,
 		MCPSchemaSHA256:  r.MCPSchemaSHA256,
 		MCPTrimmedFields: r.MCPTrimmedFields,
+		GoogleAccount:    r.GoogleAccount,
+		Mail:             r.Mail,
 	})
 	if err != nil {
 		return Decision{}, err
@@ -375,7 +392,7 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 			}
 			return deny, nil
 		}
-		if r.Gate == gcp.Gate {
+		if workspace.SealsRoot(r.Gate) {
 			if err := checkGoogleDeny(deny); err != nil {
 				return Decision{}, fmt.Errorf("authorize call: %w", err)
 			}

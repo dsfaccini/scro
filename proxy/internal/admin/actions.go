@@ -28,6 +28,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
+	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
 // Action kinds (docs/formats.md, "Actions and challenges").
@@ -950,16 +951,22 @@ func (g gateRules) gateOf(h string) (gate, where string) {
 
 // gatedHost returns the first host, in rule order, that an allow rule names
 // and that carries a gate, with that gate and where it comes from; "", "", ""
-// for none.
+// for none. Google's token host, which the gates gcp and googleworkspace
+// share, is that host only when no rule names another.
 func (g gateRules) gatedHost(allow []allowlist.Rule) (host, gate, where string) {
 	for _, r := range allow {
-		if h, err := allowlist.CanonicalHost(r.Host); err == nil {
-			if gate, where := g.gateOf(h); gate != "" {
-				return h, gate, where
+		h, err := allowlist.CanonicalHost(r.Host)
+		if err != nil {
+			continue
+		}
+		if found, from := g.gateOf(h); found != "" {
+			if !gcp.IsToken(h) {
+				return h, found, from
 			}
+			host, gate, where = h, found, from
 		}
 	}
-	return "", "", ""
+	return host, gate, where
 }
 
 // check checks a credential's gate against its allow rules: the gate is empty
@@ -977,6 +984,9 @@ func (g gateRules) check(allow []allowlist.Rule, gate string) error {
 	for _, r := range allow {
 		h, err := allowlist.CanonicalHost(r.Host)
 		if err != nil {
+			continue
+		}
+		if need == workspace.Gate && gcp.IsToken(h) {
 			continue
 		}
 		if other, _ := g.gateOf(h); other != "" && other != need {
@@ -1025,10 +1035,10 @@ func checkSigV4(inject []store.Injection, gate string) error {
 }
 
 // checkGoogle checks a credential's google_oauth injections
-// (docs/design/google-cloud.md §5.1): a host of the Google host table and the
-// token host take google_oauth, google_oauth takes no other host, every
-// injection of a credential is google_oauth or none is, and gate gcp goes with
-// google_oauth only. checkInjectionName refuses a google_oauth name.
+// (docs/design/google-cloud.md §5.1): a host of the Google host table, a
+// Google Workspace host and the token host take google_oauth, google_oauth
+// takes no other host, every injection of a credential is google_oauth or
+// none is, and the gates gcp and googleworkspace go with google_oauth only. checkInjectionName refuses a google_oauth name.
 func checkGoogle(inject []store.Injection, gate string) error {
 	n := 0
 	for i, inj := range inject {
@@ -1037,12 +1047,12 @@ func checkGoogle(inject []store.Injection, gate string) error {
 			return fmt.Errorf("inject %d: %w", i, err)
 		}
 		_, table := gcp.Lookup(h)
-		table = table || gcp.IsToken(h)
+		table = table || gcp.IsToken(h) || workspace.IsHost(h)
 		switch g := inj.Scheme == store.SchemeGoogleOAuth; {
 		case table && !g:
-			return fmt.Errorf("inject %d: %s is a host of the Google host table or its token host, so its injection must be google_oauth", i, h)
+			return fmt.Errorf("inject %d: %s is a host of the Google host table, Google Workspace or their token host, so its injection must be google_oauth", i, h)
 		case g && !table:
-			return fmt.Errorf("inject %d: google_oauth attaches only on a host of the Google host table or its token host", i)
+			return fmt.Errorf("inject %d: google_oauth attaches only on a host of the Google host table, Google Workspace or their token host", i)
 		case g:
 			n++
 		}
@@ -1050,8 +1060,8 @@ func checkGoogle(inject []store.Injection, gate string) error {
 	if n > 0 && n < len(inject) {
 		return errors.New("every injection of a credential with a google_oauth injection must be google_oauth")
 	}
-	if gate == gcp.Gate && n == 0 {
-		return fmt.Errorf("a credential with gate %s must attach with google_oauth on hosts of the Google host table", gcp.Gate)
+	if workspace.SealsRoot(gate) && n == 0 {
+		return fmt.Errorf("a credential with gate %s must attach with google_oauth on that gate's hosts", gate)
 	}
 	return nil
 }

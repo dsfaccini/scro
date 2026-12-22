@@ -312,6 +312,7 @@ var providerKeyPages = map[string]bool{
 	"https://platform.claude.com":      true,
 	"https://code.claude.com":          true,
 	"https://console.cloud.google.com": true,
+	"https://myaccount.google.com":     true,
 	"https://console.groq.com":         true,
 	"https://console.mistral.ai":       true,
 	"https://dashboard.cohere.com":     true,

@@ -203,23 +203,23 @@ func TestExchangeRefreshGrantCachesAndRefreshes(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	tok, err := x.Token(ctx, "gcp-a:stamp", root)
+	tok, err := x.Token(ctx, "gcp-a:stamp", root, nil)
 	if err != nil || string(tok) != "ya29.token1" {
 		t.Fatalf("first token %q %v", tok, err)
 	}
 	now = now.Add(50 * time.Minute)
-	if tok, _ = x.Token(ctx, "gcp-a:stamp", root); string(tok) != "ya29.token1" || f.calls.Load() != 1 {
+	if tok, _ = x.Token(ctx, "gcp-a:stamp", root, nil); string(tok) != "ya29.token1" || f.calls.Load() != 1 {
 		t.Fatalf("within its life: %q after %d calls", tok, f.calls.Load())
 	}
 	now = now.Add(5 * time.Minute) // 55 min: within refreshBefore of 3599 s
-	if tok, _ = x.Token(ctx, "gcp-a:stamp", root); string(tok) != "ya29.token2" {
+	if tok, _ = x.Token(ctx, "gcp-a:stamp", root, nil); string(tok) != "ya29.token2" {
 		t.Fatalf("due: %q", tok)
 	}
 	x.Clear()
-	if tok, _ = x.Token(ctx, "gcp-a:stamp", root); string(tok) != "ya29.token3" {
+	if tok, _ = x.Token(ctx, "gcp-a:stamp", root, nil); string(tok) != "ya29.token3" {
 		t.Fatalf("after Clear: %q", tok)
 	}
-	if tok, _ = x.Token(ctx, "gcp-a:other-stamp", root); string(tok) != "ya29.token4" {
+	if tok, _ = x.Token(ctx, "gcp-a:other-stamp", root, nil); string(tok) != "ya29.token4" {
 		t.Fatalf("a new stamp is a new key: %q", tok)
 	}
 }
@@ -232,7 +232,7 @@ func TestExchangeJWTGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := x.Token(context.Background(), "gcp-b:s", root)
+	tok, err := x.Token(context.Background(), "gcp-b:s", root, nil)
 	if err != nil || string(tok) != "ya29.token1" {
 		t.Fatalf("token %q %v", tok, err)
 	}
@@ -243,21 +243,21 @@ func TestExchangeRefusedAndBackoff(t *testing.T) {
 	f := &fakeToken{t: t, status: http.StatusBadRequest}
 	x := newExchanger(t, f, &now)
 	root, _ := ParseRoot([]byte(userRoot()))
-	if _, err := x.Token(context.Background(), "k", root); !errors.Is(err, ErrRootRefused) {
+	if _, err := x.Token(context.Background(), "k", root, nil); !errors.Is(err, ErrRootRefused) {
 		t.Fatalf("400: err = %v", err)
 	}
 	now = now.Add(10 * time.Second)
-	if _, err := x.Token(context.Background(), "k", root); !errors.Is(err, ErrRootRefused) || f.calls.Load() != 1 {
+	if _, err := x.Token(context.Background(), "k", root, nil); !errors.Is(err, ErrRootRefused) || f.calls.Load() != 1 {
 		t.Fatalf("within retryAfter: %v after %d calls", err, f.calls.Load())
 	}
 	f.status = 0
 	now = now.Add(retryAfter)
-	if tok, err := x.Token(context.Background(), "k", root); err != nil || string(tok) != "ya29.token2" {
+	if tok, err := x.Token(context.Background(), "k", root, nil); err != nil || string(tok) != "ya29.token2" {
 		t.Fatalf("after retryAfter: %q %v", tok, err)
 	}
 	f.status = http.StatusInternalServerError
 	x.Clear()
-	if _, err := x.Token(context.Background(), "k", root); !errors.Is(err, ErrExchange) {
+	if _, err := x.Token(context.Background(), "k", root, nil); !errors.Is(err, ErrExchange) {
 		t.Fatalf("500: err = %v", err)
 	}
 }
@@ -278,7 +278,7 @@ func TestExchangeClearDuringExchange(t *testing.T) {
 	root, _ := ParseRoot([]byte(userRoot()))
 	done := make(chan error, 1)
 	go func() {
-		_, err := x.Token(context.Background(), "k", root)
+		_, err := x.Token(context.Background(), "k", root, nil)
 		done <- err
 	}()
 	<-arrived
@@ -380,7 +380,6 @@ func TestMintGuard(t *testing.T) {
 }
 
 func TestCheck(t *testing.T) {
-	row := Row{API: APIStorage}
 	cases := map[string]struct {
 		url    string
 		header http.Header
@@ -406,7 +405,7 @@ func TestCheck(t *testing.T) {
 	}
 	for name, c := range cases {
 		u, _ := url.Parse(c.url)
-		if got, _ := Check(row, u, c.header); got != c.want {
+		if got, _ := Check(u, c.header); got != c.want {
 			t.Errorf("%s: %v, want %v", name, got, c.want)
 		}
 	}

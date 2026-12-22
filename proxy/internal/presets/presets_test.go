@@ -158,6 +158,9 @@ func TestSecretPage(t *testing.T) {
 	if got := GCP().SecretPage; got != "https://console.cloud.google.com/iam-admin/serviceaccounts" {
 		t.Errorf("Google Cloud secret page = %s", got)
 	}
+	if got := GoogleWorkspace().SecretPage; got != "https://console.cloud.google.com/auth/clients" {
+		t.Errorf("Google Workspace secret page = %s", got)
+	}
 	if got := Railway().SecretPage; got != "https://railway.com/account/tokens" {
 		t.Errorf("Railway secret page = %s", got)
 	}
@@ -174,35 +177,36 @@ func TestSecretPage(t *testing.T) {
 		t.Errorf("Polar sandbox secret page = %s", got)
 	}
 	for _, p := range All() {
-		if !slices.Contains([]string{"github", "aws", "gcp", "cloudflare", "railway", "railway-project", "fly", "polar", "polar-sandbox"}, p.Name) && p.SecretPage != "" {
+		if !slices.Contains([]string{"github", "aws", "gcp", "google-workspace", "cloudflare", "railway", "railway-project", "fly", "polar", "polar-sandbox"}, p.Name) && p.SecretPage != "" {
 			t.Errorf("%s has a secret page", p.Name)
 		}
 	}
 }
 
 // TestGates pins each preset's gate (C4): GitHub's is github, AWS's is aws,
-// Google Cloud's is gcp, Cloudflare's is cloudflare, both Railway presets'
+// Google Cloud's is gcp, Google Workspace's is googleworkspace, Cloudflare's is cloudflare, both Railway presets'
 // is railway, Fly.io's is fly, no other preset has one, every gate is a gate id, and a host belongs to one
-// gate at most, so a host never names a gate and no gate at once.
+// gate at most but Google's token host, so a host never names a gate and no gate at once.
 func TestGates(t *testing.T) {
 	gateOf := map[string]string{}
 	for _, p := range All() {
 		if err := store.ValidateGate(p.Gate); err != nil {
 			t.Errorf("%s gate %q: %v", p.Name, p.Gate, err)
 		}
-		want := map[string]string{"github": "github", "aws": "aws", "gcp": "gcp", "cloudflare": "cloudflare", "railway": "railway", "railway-project": "railway", "fly": "fly", "hetzner-cloud": "hetzner", "mcp": "mcp"}[p.Name]
+		want := map[string]string{"github": "github", "aws": "aws", "gcp": "gcp", "google-workspace": "googleworkspace", "cloudflare": "cloudflare", "railway": "railway", "railway-project": "railway", "fly": "fly", "hetzner-cloud": "hetzner", "mcp": "mcp"}[p.Name]
 		if p.Gate != want {
 			t.Errorf("%s gate = %q, want %q", p.Name, p.Gate, want)
 		}
 		for _, h := range filled(p).Hosts() {
-			if g, ok := gateOf[h]; ok && g != p.Gate {
+			// The gates gcp and googleworkspace share Google's token host.
+			if g, ok := gateOf[h]; ok && g != p.Gate && h != "oauth2.googleapis.com:443" {
 				t.Errorf("host %s is named by presets with gates %q and %q", h, g, p.Gate)
 			}
 			gateOf[h] = p.Gate
 		}
 	}
-	if got := Gates(); strings.Join(got, ",") != "aws,cloudflare,fly,gcp,github,hetzner,mcp,railway" {
-		t.Errorf("Gates() = %v, want [aws cloudflare fly gcp github hetzner mcp railway]", got)
+	if got := Gates(); strings.Join(got, ",") != "aws,cloudflare,fly,gcp,github,googleworkspace,hetzner,mcp,railway" {
+		t.Errorf("Gates() = %v, want [aws cloudflare fly gcp github googleworkspace hetzner mcp railway]", got)
 	}
 	// A host template is not a host: the preset aws adds its two global
 	// hosts, and the sigv4 host table gives every other AWS host its gate;
@@ -216,14 +220,15 @@ func TestGates(t *testing.T) {
 		"aiplatform.us.rep.googleapis.com:443": "gcp", "aiplatform.eu.rep.googleapis.com:443": "gcp",
 		"api.cloudflare.com:443": "cloudflare", "backboard.railway.com:443": "railway",
 		"api.fly.io:443": "fly", "api.machines.dev:443": "fly", "registry.fly.io:443": "fly", "fly.io:443": "fly",
-		"api.hetzner.cloud:443": "hetzner",
+		"api.hetzner.cloud:443":    "hetzner",
+		"gmail.googleapis.com:443": "googleworkspace", "www.googleapis.com:443": "googleworkspace",
 	} {
 		if hosts[h] != want {
 			t.Errorf("GatedHosts()[%s] = %q, want %s", h, hosts[h], want)
 		}
 	}
-	if len(hosts) != 19 {
-		t.Errorf("GatedHosts() = %v, want 19 gated hosts", hosts)
+	if len(hosts) != 21 {
+		t.Errorf("GatedHosts() = %v, want 21 gated hosts", hosts)
 	}
 }
 
@@ -236,32 +241,33 @@ var (
 // placeholder value and setup lines a preset needs (D160, D163).
 func TestPresetEnv(t *testing.T) {
 	want := map[string]string{
-		"github":      "GH_TOKEN",
-		"aws":         "AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY",
-		"gcp":         "CLOUDSDK_AUTH_ACCESS_TOKEN GOOGLE_OAUTH_ACCESS_TOKEN",
-		"openai":      "OPENAI_API_KEY",
-		"anthropic":   "ANTHROPIC_API_KEY",
-		"claude-code": "CLAUDE_CODE_OAUTH_TOKEN",
-		"gemini":      "GEMINI_API_KEY GOOGLE_API_KEY",
-		"groq":        "GROQ_API_KEY",
-		"mistral":     "MISTRAL_API_KEY",
-		"cohere":      "COHERE_API_KEY CO_API_KEY",
-		"openrouter":  "OPENROUTER_API_KEY",
-		"huggingface": "HF_TOKEN HUGGING_FACE_HUB_TOKEN",
-		"deepseek":    "DEEPSEEK_API_KEY",
-		"cerebras":    "CEREBRAS_API_KEY",
-		"fireworks":   "FIREWORKS_API_KEY",
-		"together":    "TOGETHER_API_KEY",
-		"deepinfra":   "DEEPINFRA_API_KEY DEEPINFRA_API_TOKEN",
-		"moonshotai":  "MOONSHOTAI_API_KEY MOONSHOT_API_KEY",
-		"xai":         "XAI_API_KEY",
-		"zai":         "ZAI_API_KEY",
-		"minimax":     "MINIMAX_API_KEY",
-		"typesafe":    "TYPESAFE_API_KEY",
-		"logfire":     "LOGFIRE_TOKEN",
-		"tavily":      "TAVILY_API_KEY",
-		"tinify":      "TINIFY_KEY",
-		"pinecone":    "PINECONE_API_KEY",
+		"github":           "GH_TOKEN",
+		"aws":              "AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY",
+		"google-workspace": "GOG_ACCESS_TOKEN GOOGLE_WORKSPACE_CLI_TOKEN",
+		"gcp":              "CLOUDSDK_AUTH_ACCESS_TOKEN GOOGLE_OAUTH_ACCESS_TOKEN",
+		"openai":           "OPENAI_API_KEY",
+		"anthropic":        "ANTHROPIC_API_KEY",
+		"claude-code":      "CLAUDE_CODE_OAUTH_TOKEN",
+		"gemini":           "GEMINI_API_KEY GOOGLE_API_KEY",
+		"groq":             "GROQ_API_KEY",
+		"mistral":          "MISTRAL_API_KEY",
+		"cohere":           "COHERE_API_KEY CO_API_KEY",
+		"openrouter":       "OPENROUTER_API_KEY",
+		"huggingface":      "HF_TOKEN HUGGING_FACE_HUB_TOKEN",
+		"deepseek":         "DEEPSEEK_API_KEY",
+		"cerebras":         "CEREBRAS_API_KEY",
+		"fireworks":        "FIREWORKS_API_KEY",
+		"together":         "TOGETHER_API_KEY",
+		"deepinfra":        "DEEPINFRA_API_KEY DEEPINFRA_API_TOKEN",
+		"moonshotai":       "MOONSHOTAI_API_KEY MOONSHOT_API_KEY",
+		"xai":              "XAI_API_KEY",
+		"zai":              "ZAI_API_KEY",
+		"minimax":          "MINIMAX_API_KEY",
+		"typesafe":         "TYPESAFE_API_KEY",
+		"logfire":          "LOGFIRE_TOKEN",
+		"tavily":           "TAVILY_API_KEY",
+		"tinify":           "TINIFY_KEY",
+		"pinecone":         "PINECONE_API_KEY",
 
 		"elevenlabs": "ELEVENLABS_API_KEY",
 		"cloudflare": "CF_API_TOKEN CLOUDFLARE_API_TOKEN",
