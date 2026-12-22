@@ -39,6 +39,7 @@ export const groups: Group[] = [
 				headTitle: 'scro — Credential Broker for AI Coding Agents',
 				label: 'Overview',
 				description: 'What scro is, what happens when your agent pushes, and its two processes, the gate and the proxy.',
+				omitFromSmall: ['Why scro?', 'Security measures'],
 			},
 			{
 				source: 'gate/docs/getting-started.md',
@@ -212,6 +213,18 @@ export const groups: Group[] = [
 					'The gate process: what an approval and a deny look like, the default policy, the CLI, what scro cannot protect, status.',
 			},
 			{
+				source: 'docs/security/README.md',
+				slug: 'security',
+				label: 'Security measures',
+				description: 'Overview of scro security layers, trust boundaries, built vs. planned controls, and canonical references.',
+			},
+			{
+				source: 'THREAT_MODEL.md',
+				slug: 'security/threat-model',
+				label: 'Threat model',
+				description: 'Assets, trust boundaries, in-scope attacker profiles, concrete vulnerabilities, and explicitly accepted risks.',
+			},
+			{
 				source: 'CHANGELOG.md',
 				slug: 'reference/changelog',
 				label: 'Changelog',
@@ -313,13 +326,15 @@ export const designSlugs: string[] = groups
 // Exclusions for the full and abridged LLM bundles (keeps llms-full.txt < 400 KB
 // and llms-small.txt < 275 KB; excluded pages remain linked in llms.txt). The
 // changelog grows with every release, so neither bundle carries it.
-export const llmsFullExclude: string[] = ['github-actions/planned', 'reference/changelog', 'reference/glossary', ...designSlugs];
+export const llmsFullExclude: string[] = ['github-actions/planned', 'reference/changelog', 'reference/glossary', 'security', 'security/threat-model', ...designSlugs];
 export const llmsSmallExclude: string[] = [
 	'evaluate/why-scro',
 	'guides/keep-api-keys-out-of-claude-code',
 	'guides/approve-from-your-phone',
 	'guides/jwt-trust',
 	'guides/polar',
+	'security',
+	'security/threat-model',
 	'deploy/tailnet',
 	'deploy/fly',
 	'deploy/gcp',
