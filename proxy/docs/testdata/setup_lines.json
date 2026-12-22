@@ -817,6 +817,20 @@
             "*"
           ],
           "path": "/v1/oauth/**"
+        },
+        {
+          "host": "api.anthropic.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/vaults/**"
+        },
+        {
+          "host": "api.anthropic.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/sessions/**"
         }
       ],
       "inject": [
@@ -877,6 +891,20 @@
             "*"
           ],
           "path": "/v1/oauth/**"
+        },
+        {
+          "host": "api.anthropic.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/vaults/**"
+        },
+        {
+          "host": "api.anthropic.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/sessions/**"
         },
         {
           "host": "api.anthropic.com",

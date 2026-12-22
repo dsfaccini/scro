@@ -353,7 +353,7 @@ const serviceAccounts = (b: Builder, body: JsonValue): void => {
 
 /** The Vertex AI methods whose `tools[].retrieval` names the stores a model call or RAG read retrieves from. */
 const toolsWalked =
-  /^aiplatform\.(projects\.locations\.)?(publishers\.models|endpoints)\.(generateContent|streamGenerateContent)$|^aiplatform\.projects\.locations\.(askContexts|asyncRetrieveContexts|cachedContents\.(create|patch))$/
+  /^aiplatform\.(projects\.locations\.)?(publishers\.models|endpoints)\.(generateContent|streamGenerateContent)$|^aiplatform\.projects\.locations\.(askContexts|asyncRetrieveContexts|cachedContents\.(create|patch)|agents\.(create|patch))$/
 /** The Vertex AI methods whose body's `vertexRagStore` names the RAG corpora they read. */
 const ragStoreWalked = /^aiplatform\.projects\.locations\.(retrieveContexts|augmentPrompt)$/
 

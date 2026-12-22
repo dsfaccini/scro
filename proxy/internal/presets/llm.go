@@ -196,10 +196,22 @@ func Anthropic() Preset {
 			// access token.
 			// https://platform.claude.com/docs/en/manage-claude/workload-identity-federation
 			rule(anthropicAPI, anyMethod, "/v1/oauth/**"),
+			// Managed Agents credential vaults store third-party secrets
+			// (mcp_oauth, static_bearer, wag, environment_variable) outside
+			// scro's custody.
+			rule(anthropicAPI, anyMethod, "/v1/vaults/**"),
+			// Managed Agents sessions bind workspace vault_ids and wield
+			// stored credentials inside Anthropic's managed environment without
+			// custody visibility.
+			rule(anthropicAPI, anyMethod, "/v1/sessions/**"),
 		},
 		Inject: []store.Injection{{Host: anthropicAPI, Scheme: store.SchemeHeader, Name: "x-api-key"}},
 		// anthropic-sdk-python _client.py: os.environ.get("ANTHROPIC_API_KEY").
 		Env: []string{"ANTHROPIC_API_KEY"},
+		DenyNotes: []DenyNote{
+			{rule(anthropicAPI, anyMethod, "/v1/vaults/**"), "Managed Agents credential vaults store third-party secrets outside scro's custody", ""},
+			{rule(anthropicAPI, anyMethod, "/v1/sessions/**"), "Managed Agents sessions bind workspace vaults and wield stored credentials without scro's custody", ""},
+		},
 	}
 }
 
@@ -222,6 +234,7 @@ func ClaudeCode() Preset {
 		},
 		// /api/oauth/claude_cli/create_api_key mints an API key.
 		Deny:        append(Anthropic().Deny, rule(anthropicAPI, anyMethod, "/api/oauth/**")),
+		DenyNotes:   Anthropic().DenyNotes,
 		Inject:      []store.Injection{{Host: anthropicAPI, Scheme: store.SchemeBearer}},
 		Env:         []string{"CLAUDE_CODE_OAUTH_TOKEN"},
 		Placeholder: "sk-ant-oat01-scro",

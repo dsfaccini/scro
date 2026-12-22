@@ -8,7 +8,8 @@
 export const cloudflareModelMaxLength = 200
 
 /**
- * Single pinned anchored grammar for Cloudflare Workers AI `body.model` values:
+ * Single pinned anchored grammar for Cloudflare Workers AI model values
+ * (both `body.model` and path-route `/ai/run/{model_name+}`):
  * either `@cf/<vendor>/<model>`, `@hf/<vendor>/<model>`, or a lowercase
  * slash-separated model identifier.
  */
@@ -20,7 +21,8 @@ const cloudflareModelPattern = new RegExp(cloudflareModelPatternSource)
 const cloudflareModelFamilyPattern = /^model\/(@(?:cf|hf)\/[a-z0-9][a-z0-9._-]*)\/[^/]+$/
 
 /**
- * Validates a Cloudflare Workers AI `body.model` value.
+ * Validates a Cloudflare Workers AI model value (`body.model` or path-route
+ * `/ai/run/{model_name+}`).
  * Fails closed on empty strings, values over 200 chars, untrimmed input,
  * glob characters (`*`), control characters, `..`, empty path segments
  * (`//`, leading or trailing `/`), and anything outside the pinned grammar.

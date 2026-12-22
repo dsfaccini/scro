@@ -55,6 +55,10 @@ const numericParamKeys: ReadonlyArray<readonly [string, string]> = [
   ["top_p", "topP"],
   ["topK", "topK"],
   ["top_k", "topK"],
+]
+
+const vertexNumericParamKeys: ReadonlyArray<readonly [string, string]> = [
+  ...numericParamKeys,
   ["candidateCount", "candidateCount"],
   ["candidate_count", "candidateCount"],
 ]
@@ -1024,7 +1028,7 @@ export const extractVertexLlmPayload = (
   const seenParams = new Set<string>()
   const scanParams = (obj: JsonObject, prefix: string): void => {
     const handled = new Set<string>()
-    for (const [rawKey, outKey] of numericParamKeys) {
+    for (const [rawKey, outKey] of vertexNumericParamKeys) {
       const v = obj[rawKey]
       if (v === undefined) continue
       handled.add(rawKey)

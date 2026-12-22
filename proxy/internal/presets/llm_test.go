@@ -346,6 +346,14 @@ func TestClaudeCodeRoutes(t *testing.T) {
 		{"POST", a, "/api/oauth/claude_cli/create_api_key"},
 		{"POST", a, "/v1/oauth/token"},
 		{"POST", a, "/v1/organizations/invites"},
+		{"POST", a, "/v1/vaults"},
+		{"GET", a, "/v1/vaults"},
+		{"POST", a, "/v1/vaults/vlt_1/credentials"},
+		{"GET", a, "/v1/vaults/vlt_1/credentials/vcrd_1"},
+		{"DELETE", a, "/v1/vaults/vlt_1/credentials/vcrd_1"},
+		{"POST", a, "/v1/sessions"},
+		{"GET", a, "/v1/sessions/ses_1"},
+		{"GET", a, "/v1/sessions/ses_1/events/stream"},
 	})
 }
 
@@ -402,6 +410,14 @@ func TestLLMDeniesCredentialRoutes(t *testing.T) {
 		{"GET", a, "/v1/environments/env_1/work/poll?beta=true"},
 		{"POST", a, "/v1/environments/env_1/work/w_1/ack?beta=true"},
 		{"POST", a, "/v1/oauth/token"},
+		{"POST", a, "/v1/vaults"},
+		{"GET", a, "/v1/vaults"},
+		{"POST", a, "/v1/vaults/vlt_1/credentials"},
+		{"GET", a, "/v1/vaults/vlt_1/credentials/vcrd_1"},
+		{"DELETE", a, "/v1/vaults/vlt_1/credentials/vcrd_1"},
+		{"POST", a, "/v1/sessions"},
+		{"GET", a, "/v1/sessions/ses_1"},
+		{"GET", a, "/v1/sessions/ses_1/events/stream"},
 	})
 	checkCalls(t, Gemini(), false, []call{
 		{"POST", g, "/v1beta/auth_tokens"},

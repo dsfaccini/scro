@@ -414,4 +414,45 @@ describe("extractVertexLlmPayload", () => {
     const redacted = extractVertexLlmPayload({ contents: "not-an-array" }, "redacted")
     assert.include(redacted.policyRedacted, "contents")
   })
+
+  it("scopes candidateCount/candidate_count to Vertex only and flags non-number values", () => {
+    for (const mode of ["summary", "redacted"] as const) {
+      const camel = extractVertexLlmPayload({ generationConfig: { candidateCount: 2 } }, mode)
+      assert.strictEqual(camel.facts.find((f) => f.key === "llm:params")?.value, "candidateCount: 2")
+      const snake = extractVertexLlmPayload({ generationConfig: { candidate_count: 3 } }, mode)
+      assert.strictEqual(snake.facts.find((f) => f.key === "llm:params")?.value, "candidateCount: 3")
+    }
+
+    const secretSummary = extractVertexLlmPayload({ generationConfig: { candidateCount: "secret" } }, "summary")
+    assert.isUndefined(secretSummary.facts.find((f) => f.key === "llm:params"))
+    assert.notInclude(JSON.stringify(secretSummary.facts), "secret")
+    assert.include(secretSummary.policyRedacted, "generationConfig.candidateCount")
+
+    const secretRedacted = extractVertexLlmPayload({ generationConfig: { candidateCount: "secret" } }, "redacted")
+    assert.isUndefined(secretRedacted.facts.find((f) => f.key === "llm:params"))
+    assert.notInclude(JSON.stringify(secretRedacted.facts), "secret")
+    assert.include(secretRedacted.policyRedacted, "generationConfig.candidateCount")
+
+    const secretFull = extractVertexLlmPayload({ generationConfig: { candidateCount: "secret" } }, "full")
+    assert.isUndefined(secretFull.facts.find((f) => f.key === "llm:params"))
+    assert.notInclude(JSON.stringify(secretFull.facts), "secret")
+    assert.include(secretFull.unshown, "generationConfig.candidateCount")
+
+    // AWS Bedrock does not include candidateCount in its numeric allowlist.
+    const awsConfigSummary = extractLlmPayload({ inferenceConfig: { candidateCount: 2 } }, "summary")
+    assert.isUndefined(awsConfigSummary.facts.find((f) => f.key === "llm:params"))
+    assert.include(awsConfigSummary.policyRedacted, "inferenceConfig.candidateCount")
+
+    const awsConfigFull = extractLlmPayload({ inferenceConfig: { candidateCount: 2 } }, "full")
+    assert.isUndefined(awsConfigFull.facts.find((f) => f.key === "llm:params"))
+    assert.include(awsConfigFull.unshown, "inferenceConfig.candidateCount")
+
+    const awsTopRedacted = extractLlmPayload({ candidateCount: 2 }, "redacted")
+    assert.isUndefined(awsTopRedacted.facts.find((f) => f.key === "llm:params"))
+    assert.include(awsTopRedacted.policyRedacted, "candidateCount")
+
+    const awsTopSummary = extractLlmPayload({ candidateCount: 2 }, "summary")
+    assert.isUndefined(awsTopSummary.facts.find((f) => f.key === "llm:params"))
+    assert.strictEqual(awsTopSummary.facts.find((f) => f.key === "member:candidateCount")?.value, "2")
+  })
 })
