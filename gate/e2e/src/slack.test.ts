@@ -183,13 +183,13 @@ describe("Slack's clients through the proxy process and the gate slack to the fa
     expect(fake.calls("conversations.history").map((r) => r.authorized)).toEqual([true])
   })
 
-  it("b. the Node SDK's post is held; approved as the page opens, later posts there go out under the grant", async () => {
+  it("b. the Node SDK's post is held; the page opens with once, and with a grant for the channel picked, later posts there go out under the grant", async () => {
     const posting = node('const r = await slack.chat.postMessage({ channel: "C0RELEASE1", text: "Released" })\nconsole.log("sent", r.ts)')
     const detail = await nextApproval()
     expect(detail.waiting).toBe(true)
     expect(fake.calls("chat.postMessage")).toEqual([])
     const { options } = await stack.browser.get(`/api/approval?id=${encodeURIComponent(detail.id)}`, Preselected)
-    expect(options?.forAWhile?.preselected).toEqual({ key: "conversation", minutes: 60, uses: 20 })
+    expect(options?.forAWhile?.preselected).toBeNull()
     await stack.browser.post("/api/approvals/choose", { approvalId: detail.id, chosen: { width: "conversation", minutes: 60, uses: 20 } }, Ok)
     await approveOnce(stack.browser, stack.phone, detail.id, { width: "conversation", limit: { minutes: 60, uses: 20 } })
     const result = await posting
@@ -214,7 +214,7 @@ except SlackApiError as e:
     const detail = await nextApproval()
     const refused = await first
     expect(refused.stdout, output(refused)).toContain("refused scro_approval_pending [ERROR] scro: message.post to #random is waiting for approval")
-    expect(refused.stdout).toContain(`Run scro approval wait ${detail.id}, then send the same request again.`)
+    expect(refused.stdout).toContain(`Run scro approval wait ${detail.id}, then send the same request again within 15 minutes.`)
     await approveOnce(stack.browser, stack.phone, detail.id)
     const second = await python(post)
     expect(second.stdout, output(second)).toContain("sent 1.0002")

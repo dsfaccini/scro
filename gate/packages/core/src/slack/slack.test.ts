@@ -35,7 +35,6 @@ import {
   slackMethodNames,
   slackMethodRows,
   slackNoGrantReason,
-  slackOpensWithGrant,
   slackPolicyChangePresentation,
   SlackPolicy,
   slackPolicyDiff,
@@ -176,7 +175,7 @@ describe("how a Slack request is read", () => {
     ["arguments in the query and the body", callOf("POST", `${api("chat.postMessage")}?channel=C0RELEASE1`, "text=hi", form), "send the arguments in the body or in the query, not both."],
     ["a repeated form key", callOf("POST", api("chat.postMessage"), "channel=C0RELEASE1&channel=C0GENERAL1", form), "send the argument channel once."],
     ["a repeated JSON key", callOf("POST", api("chat.postMessage"), '{"channel":"C0RELEASE1","channel":"C0GENERAL1"}', json), "the body is not a JSON object, or repeats a key."],
-    ["a repeated key in form-encoded blocks", asForm("chat.postMessage", { channel: "C0RELEASE1", blocks: '[{"type":"divider","type":"header"}]' }), "blocks is not valid JSON, or repeats a key"],
+    ["a repeated key in form-encoded blocks", asForm("chat.postMessage", { channel: "C0RELEASE1", blocks: '[{"type":"divider","type":"header"}]' }), "blocks is not valid JSON, or repeats a key."],
     ["JSON on a form-only method", callOf("POST", api("conversations.info"), "{}", json), "Slack ignores JSON on conversations.info. Send it as application/x-www-form-urlencoded."],
     ["a mixed-case Content-Type", callOf("POST", api("chat.postMessage"), "{}", "Application/JSON"), "send the body as application/json or application/x-www-form-urlencoded, in lower case."],
     ["text/plain", callOf("POST", api("chat.postMessage"), "channel=C0RELEASE1", "text/plain"), "send the body as application/json or application/x-www-form-urlencoded, in lower case."],
@@ -184,9 +183,9 @@ describe("how a Slack request is read", () => {
     ["PUT", callOf("PUT", api("chat.postMessage"), "channel=C0RELEASE1", form), "send Slack methods as POST or GET."],
     ["DELETE", callOf("DELETE", api("chat.postMessage")), "send Slack methods as POST or GET."],
     ["GET with a body", callOf("GET", api("chat.postMessage"), "channel=C0RELEASE1", form), "send a body with POST, not GET."],
-    ["a method in another case", asForm("CHAT.postmessage", {}), "scro does not know the Slack method CHAT.postmessage. Method names are case-sensitive."],
-    ["a method Slack does not document", asForm("chat.postEverywhere", {}), "scro does not know the Slack method chat.postEverywhere. Method names are case-sensitive."],
-    ["an admin method", asForm("admin.users.list", {}), "scro does not support Slack's admin methods."],
+    ["a method in another case", asForm("CHAT.postmessage", {}), "unknown Slack method CHAT.postmessage. Method names are case-sensitive."],
+    ["a method Slack does not document", asForm("chat.postEverywhere", {}), "unknown Slack method chat.postEverywhere. Method names are case-sensitive."],
+    ["an admin method", asForm("admin.users.list", {}), "Slack's admin methods are not supported. Ask the person to do this in Slack's admin settings."],
     ["another host", callOf("POST", "https://acme.slack.com/api/chat.postMessage", "", form), "the slack gate serves only slack.com and files.slack.com."],
     ["an encoded path", callOf("POST", "https://slack.com/api/chat%2EpostMessage"), "cannot tell which method the path names. Call https://slack.com/api/<method>, spelled as Slack documents it."],
     ["files.upload", asForm("files.upload", {}), "Slack replaced files.upload. Use files.getUploadURLExternal, then files.completeUploadExternal."],
@@ -195,7 +194,7 @@ describe("how a Slack request is read", () => {
     ["a channel name", asForm("chat.postMessage", { channel: "#general", text: "hi" }), "send the channel's ID, not its name. conversations.list gives it."],
     ["a compressed body", callOf("POST", api("chat.postMessage"), "x", form, { "content-encoding": "gzip" }), "send the body without Content-Encoding."],
     ["a bracketed argument", callOf("POST", api("chat.postMessage"), "channel[]=C0RELEASE1", form), "cannot read an argument's name. Spell each argument as Slack documents it."],
-    ["text that is an object", asJson("chat.postMessage", { channel: "C0RELEASE1", text: { a: 1 } }), "text must be text"],
+    ["text that is an object", asJson("chat.postMessage", { channel: "C0RELEASE1", text: { a: 1 } }), "text must be text."],
     ["a body over the preview", { ...asForm("chat.postMessage", { channel: "C0RELEASE1" }), body_truncated: true }, "this message is too long to review. Split it, or upload it as a file."],
     ["a download with a token", callOf("GET", "https://files.slack.com/files-pri/T0EXAMPLE-F0PUBLIC01/logo.png?token=x"), "a file download takes no query besides origin_team and origin_channel."],
     ["another path on the files host", callOf("GET", "https://files.slack.com/files-pri/T0EXAMPLE-F0PUBLIC01/../x"), "cannot tell which file the address names. Use the file's url_private_download from files.info."],
@@ -587,13 +586,6 @@ describe("grants", () => {
     assert.isFalse(slackGrantContains(one, wide))
   })
 
-  it("opens with a grant only inside the company and without a broadcast", () => {
-    const opens = (args: Readonly<Record<string, string>>) => slackOpensWithGrant(intentOf(post(args)))
-    assert.isTrue(opens({}))
-    assert.isTrue(opens({ channel: "D0DIRECT01" }))
-    for (const args of [{ channel: "C0SHARED01" }, { channel: "C0GENERAL1" }, { channel: "C0MISSING1" }, { text: "<!here>" }]) assert.isFalse(opens(args), JSON.stringify(args))
-  })
-
   it("drafts a rule that names the audience and leaves broadcasts out", () => {
     const drafts = slackStopAskingDrafts(slackDefaultPolicy, intentOf(post({})))
     assert.deepStrictEqual(drafts.map((d) => [d.reach, d.rule]), [
@@ -643,6 +635,45 @@ describe("the approval", () => {
     assert.strictEqual(factOf(intent, "text:notification"), "Weekly update")
     const [hero] = slackPresenter.approval(intent)
     assert.deepStrictEqual(hero?.items.map((i) => [i.label, i.style]), [["Who sees it", "plain"], ["Message", "agent"], ["Notification text", "agent"], ["Channel", "agent"]])
+  })
+
+  it("says a reply, a replacement and a message's time in words", () => {
+    const labelled = (intent: SlackIntent, key: string) => intent.facts.find((f) => f.key === `slack:text:argument:${key}`)
+    const reply = intentOf(asForm("chat.postMessage", { channel: "C0RELEASE1", text: "hi", thread_ts: "1798966800.000100" }))
+    assert.strictEqual(factOf(reply, "title"), "Reply in a thread in #release-notes")
+    assert.deepInclude(labelled(reply, "thread_ts"), { label: "Reply in the thread started", value: "09:00 UTC on 3 Jan 2027 (1798966800.000100)" })
+    assert.strictEqual(factOf(intentOf(asForm("chat.postMessage", { channel: "D0DIRECT01", text: "hi", thread_ts: "1798966800.000100" })), "title"), "Reply in a thread with Sam Lee")
+    const edit = intentOf(asForm("chat.update", { channel: "C0RELEASE1", text: "hi", ts: "1798966800.000100" }))
+    assert.strictEqual(factOf(edit, "replaces"), "Replaces the message people see now")
+    assert.deepStrictEqual(slackPresenter.approval(edit)[0]?.items.slice(0, 2).map((i) => i.label), ["Who sees it", "Edit"])
+    const deletion = intentOf(asForm("chat.delete", { channel: "C0RELEASE1", ts: "1798966800.000100" }))
+    assert.deepInclude(labelled(deletion, "ts"), { label: "Message sent", value: "09:00 UTC on 3 Jan 2027 (1798966800.000100)" })
+    const invite = intentOf(asForm("conversations.invite", { channel: "C0RELEASE1", users: "U0PERSON01" }))
+    assert.strictEqual(labelled(invite, "users")?.label, "People")
+  })
+
+  it("says once that it could not read who sees a message, and that it gets no grant", () => {
+    const intent = intentOf(asForm("chat.postMessage", { channel: "C0MISSING1", text: "hi" }))
+    const lines = slackApprovalContext(slackDefaultPolicy, intent, slackGrantOffer(slackDefaultPolicy, intent)).filter((line) => /not read|no grant/i.test(`${line.label} ${line.text}`))
+    assert.strictEqual(lines.length, 1)
+    assert.match(lines[0]?.text ?? "", /^scro could not read who sees this: .+, so it gets no grant\.$/)
+    assert.notMatch(slackNoGrantReason(slackDefaultPolicy, intent) ?? "", /\.$/)
+  })
+
+  it("still says it could not read who sees it when the action gets no grant anyway", () => {
+    const intent = intentOf(asForm("conversations.invite", { channel: "C0MISSING1", users: "U0EXAMPLE1" }))
+    const lines = slackApprovalContext(slackDefaultPolicy, intent, slackGrantOffer(slackDefaultPolicy, intent)).filter((line) => /not read|no grant/i.test(line.label))
+    assert.deepStrictEqual(lines.map((line) => line.label), ["Not read", "No grant"])
+    assert.match(lines[0]?.text ?? "", /could not read who sees this/)
+  })
+
+  it("says what a rule for one conversation leaves out beside the messages it covers", () => {
+    const [here, anyPublic] = slackStopAskingDrafts(slackDefaultPolicy, intentOf(asForm("chat.postMessage", { channel: "C0RELEASE1", text: "hi" })))
+    if (here === undefined || anyPublic === undefined) return assert.fail("two drafts expected")
+    assert.strictEqual(slackRuleReach(here.rule, "#release-notes"), "post messages and files that notify no group in #release-notes while it is a public channel")
+    assert.strictEqual(slackRuleReach(anyPublic.rule, undefined), "post messages and files that notify no group in any public channel")
+    const advice = (next: SlackPolicy) => slackPolicyChangePresentation(slackDefaultPolicy, next).loopholes.map(({ loophole }) => loophole.narrower !== undefined)
+    assert.deepStrictEqual([advice(here.policy), advice(anyPublic.policy)], [[false], [true]])
   })
 
   it("names a direct message by the person, but keeps their name out of the summary", () => {

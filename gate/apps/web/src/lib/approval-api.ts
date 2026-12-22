@@ -233,10 +233,9 @@ export const ApprovalOptions = Schema.Struct({
       /**
        * The width the page opens with picked, at the cap: a Cloudflare
        * deploy's, tail's or D1 export's, whose later steps need the grant
-       * (C351, C379), or below it, as a Slack message's; `null` for "This
-       * request only", as everywhere else.
+       * (C351, C379); `null` for "This request only", as everywhere else.
        */
-      preselected: Schema.NullOr(Schema.Struct({ key: Schema.String, minutes: Schema.Int, uses: Schema.optionalKey(Schema.Int) })),
+      preselected: Schema.NullOr(Schema.Struct({ key: Schema.String, minutes: Schema.Int })),
     }),
   ),
   /** Option 3, from now on: `Pushes to main, from now on`, and its reaches, narrowest first; `null` when no change would stop the asking. */

@@ -358,7 +358,7 @@ least 100000.
   `scro_denied` or `scro_approval_pending`. The reason is in
   `response_metadata.messages`. On `scro_approval_pending`, run
   `scro approval wait` with the approval id in the message, then send the same
-  request again. A file download answers with status 403 instead.
+  request again within 15 minutes. A file download answers with status 403 instead.
 - When you will send several messages, say so to the person: the approval page
   offers a grant for the conversation. A message that notifies a group
   (`@channel`, `@here`, a user group), a channel shared with another company

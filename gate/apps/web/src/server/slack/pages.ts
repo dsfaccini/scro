@@ -1,5 +1,5 @@
 /** The Slack gate's stores and page hooks for approvals, grants, policy and proposals. */
-import { approvalSchemas, boundText, entityChipsFromAxes, type GrantError } from "@scro/core"
+import { approvalSchemas, boundText, type EntityChip, entityChipsFromAxes, type GrantError } from "@scro/core"
 import {
   applySlackEdits,
   checkedSlackGrant,
@@ -9,6 +9,7 @@ import {
   slackAgentProposalIssue,
   slackApprovalContext,
   slackAskedAction,
+  slackAudienceWords,
   type SlackCallAction,
   slackChangeLines,
   slackDefaultPolicy,
@@ -30,8 +31,6 @@ import {
   slackIntentSummary,
   slackLetsThrough,
   slackNoGrantReason,
-  slackOpeningLimit,
-  slackOpensWithGrant,
   SlackPolicy,
   slackPolicyDiff,
   slackPolicyEnds,
@@ -115,8 +114,7 @@ const options = (policy: SlackPolicy, intent: SlackIntent): ApprovalOptions | nu
     offer: slackGrantOffer(policy, intent),
     capReason: slackActions[action.action].capReason,
     width: (width) => widthWords(policy, intent, action, width),
-    preselected: slackOpensWithGrant(intent) ? "conversation" : undefined,
-    opening: slackOpeningLimit,
+    preselected: undefined,
     scopeAxes: slackScopeAxes,
     drafts: slackStopAskingDrafts(policy, intent).map((draft) => ({
       reach: draft.reach,
@@ -142,13 +140,29 @@ const options = (policy: SlackPolicy, intent: SlackIntent): ApprovalOptions | nu
   }
 }
 
+const placeChips = (intent: SlackIntent): ReadonlyArray<EntityChip> => {
+  const targets = slackAskedAction(intent)?.targets
+  // A channel's name is Slack users' text; the summary holds it only when it reads as a name.
+  const named = /#[\p{L}\p{N}_-]+$/u.exec(slackIntentSummary(intent))?.[0]
+  return targets === undefined ? [] : entityChipsFromAxes(slackScopeAxes, { conversation: named ?? targets.conversation })
+}
+
+/** Who sees it and whether it notifies a group, in the first card: both change what the tap does. */
+const audienceChips = (intent: SlackIntent): ReadonlyArray<EntityChip> => {
+  const asked = intent.actions.filter((action) => action.mode === "ask")
+  const audiences = [...new Set(asked.flatMap(({ targets }) => targets.audience ?? []))]
+  return [
+    ...audiences.map((audience): EntityChip => ({
+      tone: audience === "external" || audience === "everyone" || audience === "unknown" ? "warning" : "plain",
+      label: "Who sees it",
+      text: slackFact(intent, "audience") ?? slackAudienceWords[audience],
+    })),
+    ...(asked.some(({ targets }) => targets.broadcast === true) ? [{ tone: "warning" as const, label: "Notifies", text: "Notifies a group" }] : []),
+  ]
+}
+
 export const slackApprovalPages: ApprovalPages<SlackGateTypes, GateServices> = {
-  targetChips: (intent) => {
-    const targets = slackAskedAction(intent)?.targets
-    // A channel's name is Slack users' text; the summary holds it only when it reads as a name.
-    const named = /#[\p{L}\p{N}_-]+$/u.exec(slackIntentSummary(intent))?.[0]
-    return targets === undefined ? [] : entityChipsFromAxes(slackScopeAxes, { conversation: named ?? targets.conversation })
-  },
+  targetChips: (intent) => [...placeChips(intent), ...audienceChips(intent)],
   parseIntent: parseSlackIntent,
   stateJson,
   grantScopeJson,

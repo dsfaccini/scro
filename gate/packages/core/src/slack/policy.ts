@@ -275,8 +275,8 @@ export const slackRuleReach = (rule: SlackRule, where: string | undefined): stri
         : rule.workspace !== undefined
           ? " in every conversation in this workspace"
           : ""
-  const broadcast = rule.when?.broadcast === undefined ? "" : rule.when.broadcast ? ", when they notify a group" : ", unless they notify a group"
-  return revealInvisible(`${does}${place}${broadcast}`)
+  const broadcast = rule.when?.broadcast === undefined ? "" : rule.when.broadcast ? " that notify a group" : " that notify no group"
+  return revealInvisible(`${does}${broadcast}${place}`)
 }
 
 // ---------------------------------------------------------------- diff
@@ -289,6 +289,8 @@ export interface SlackModeChange {
   readonly before: Mode
   readonly after: Mode
   readonly loosens: boolean
+  /** It already is what the action's `narrower` advice asks for. */
+  readonly narrow: boolean
 }
 
 export interface SlackGrantCapChange {
@@ -316,6 +318,8 @@ interface Sample {
   readonly agent?: string
   readonly operation?: string
   readonly targets?: Partial<SlackTargets>
+  /** It stands for the values no rule names. */
+  readonly rest?: true
 }
 
 const distinct = <A>(values: ReadonlyArray<A | undefined>): ReadonlyArray<A> => [...new Set(values.filter((value) => value !== undefined))]
@@ -339,7 +343,7 @@ const dimensions = (rules: ReadonlyArray<SlackRule>, action: SlackActionName): R
   const otherAudience = slackAudiences.find((audience) => audience !== "unknown" && !audiences.some((named) => named === audience))
   const operations = action === otherAction ? distinct(rules.map((rule) => (rule.action.startsWith(`${otherAction}:`) ? rule.action.slice(otherAction.length + 1) : undefined))) : []
   const named = <A>(values: ReadonlyArray<A>, sample: (value: A) => Sample, rest: ReadonlyArray<Sample>): ReadonlyArray<Sample> =>
-    values.length === 0 ? [{ text: "" }] : [...values.map(sample), ...rest]
+    values.length === 0 ? [{ text: "" }] : [...values.map(sample), ...rest.map((r) => ({ ...r, rest: true as const }))]
   return [
     named(operations, (operation) => ({ text: operation, operation }), [{ text: "other methods" }]),
     named(conversations, (conversation) => ({ text: `conversation ${conversation}`, targets: { conversation, ...(isPerson(conversation) ? { person: conversation } : {}) } }), [{ text: "other conversations", targets: { conversation: "C0OTHER000" } }]),
@@ -382,6 +386,23 @@ const collapse = (cells: ReadonlyArray<Cell>, size: number): { readonly cells: R
   }
   return { cells: current, kept }
 }
+
+/** Whether an allow of only these requests already is what the action's `narrower` advice asks for. */
+const isNarrow = (action: SlackActionName, at: { readonly conversation?: string | undefined; readonly audience?: SlackAudience | undefined; readonly broadcast?: boolean | undefined; readonly token?: string | undefined }): boolean => {
+  switch (action) {
+    case "message.post":
+    case "message.edit":
+      return at.conversation !== undefined && at.broadcast !== true
+    case "message.read":
+      return at.conversation !== undefined || at.token === "bot" || at.audience === "public" || at.audience === "everyone"
+    case "message.delete":
+      return at.conversation !== undefined
+    default:
+      return false
+  }
+}
+
+const riskOf = (loophole: Loophole, narrow: boolean): Loophole => (narrow ? { risk: loophole.risk } : loophole)
 
 export const slackPolicyDiff = (before: SlackPolicy, after: SlackPolicy): SlackPolicyDiff => {
   const rules = [...before.rules, ...after.rules]
@@ -432,6 +453,10 @@ export const slackPolicyDiff = (before: SlackPolicy, after: SlackPolicy): SlackP
         before: cell.before,
         after: cell.after,
         loosens: strictness[cell.after] < strictness[cell.before],
+        narrow: isNarrow(action, {
+          broadcast: true,
+          ...chosen.reduce<Partial<SlackTargets>>((all, sample) => (sample.rest === true ? all : { ...all, ...sample.targets }), {}),
+        }),
       })
     }
   }
@@ -463,7 +488,7 @@ export const slackChangeLines = (diff: SlackPolicyDiff): ReadonlyArray<SlackChan
     ...diff.modes.map((m): SlackChangeLine => ({
       text: `${modeChangeText(m)}: ${m.before} → ${m.after}`,
       loosens: m.loosens,
-      loopholes: m.loosens && m.after === "allow" ? loopholesOf(slackPolicyRules, m.action) : [],
+      loopholes: m.loosens && m.after === "allow" ? loopholesOf(slackPolicyRules, m.action).map(({ action, loophole }) => ({ action, loophole: riskOf(loophole, m.narrow) })) : [],
     })),
     ...diff.grantCaps.map((g): SlackChangeLine => ({ text: `grant cap for ${g.action}: ${formatCap(g.before)} → ${formatCap(g.after)}`, loosens: g.loosens, loopholes: [] })),
   ].toSorted((a, b) => Number(b.loosens) - Number(a.loosens))
@@ -486,17 +511,13 @@ const sameJson = (a: object, b: object): boolean => {
   return Result.isSuccess(x) && Result.getOrUndefined(canonicalJson(b)) === x.success
 }
 
-/** What an allow rule for posting reaches beyond one conversation without broadcasts, which its action's warning is about. */
-const postsWide = (rule: SlackRule): boolean => rule.conversation === undefined || rule.when?.broadcast === true
-
 /** The loophole warnings beside `rule`: none for a rule that already is what the warning advises. */
 export const slackRuleLoopholes = (rule: SlackRule): ReadonlyArray<{ readonly action: string; readonly loophole: Loophole }> =>
   rule.mode !== "allow"
     ? []
     : loopholesOf(slackPolicyRules, rule.action).filter(({ action }) => {
-        if (action === "message.post" || action === "message.edit") return postsWide(rule)
-        if (action === "message.read") return rule.conversation === undefined && rule.when?.token !== "bot" && rule.when?.audience !== "public" && rule.when?.audience !== "everyone"
-        return action !== "message.delete" || rule.conversation === undefined
+        const name = slackActionNames.find((known) => known === action)
+        return name === undefined || !isNarrow(name, { ...rule.when, conversation: rule.conversation })
       })
 
 /** Each allow rule `after` adds that widens nothing but whose action carries a loophole warning. */
@@ -530,7 +551,7 @@ export const slackPolicyChangePresentation = (before: SlackPolicy, after: SlackP
     },
     loopholes: diff.modes.flatMap((m) => {
       const { loophole } = meta(m.action)
-      return m.loosens && m.after === "allow" && loophole !== undefined ? [{ change: modeChangeText(m), loophole }] : []
+      return m.loosens && m.after === "allow" && loophole !== undefined ? [{ change: modeChangeText(m), loophole: riskOf(loophole, m.narrow) }] : []
     }),
     ruleWarnings: slackRuleWarnings(before, after, diff),
   }

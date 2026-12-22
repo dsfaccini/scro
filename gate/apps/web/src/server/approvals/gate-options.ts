@@ -39,7 +39,7 @@ export interface GateReachWords {
  * The options of one approval; `null` when it offers neither a grant nor a
  * policy change, so the page approves once only. `width` gives each offered
  * width its chip and what the grant lets the agent do; `preselected` is the
- * width the page opens with picked, at the cap or at `opening` within it.
+ * width the page opens with picked, at the cap.
  */
 export const gateApprovalOptions = (input: {
   readonly agentId: string
@@ -48,11 +48,10 @@ export const gateApprovalOptions = (input: {
   readonly capReason?: string | undefined
   readonly width: (width: string) => { readonly chip: string; readonly reach: string; readonly cap?: GrantLimit; readonly tone?: "info" | "warning" | "danger" } | undefined
   readonly preselected: string | undefined
-  readonly opening?: GrantLimit | undefined
   readonly drafts: ReadonlyArray<GateReachWords>
   readonly scopeAxes?: ReadonlyArray<ScopeAxis> | undefined
 }): ApprovalOptions | null => {
-  const { offer, opening } = input
+  const { offer } = input
   const widths =
     offer === null
       ? []
@@ -83,13 +82,7 @@ export const gateApprovalOptions = (input: {
           usesNoun: "uses",
           ...(input.capReason === undefined ? {} : { capReason: input.capReason }),
           ...(offer.group === undefined ? {} : { group: offer.group }),
-          preselected: widths.some((w) => w.key === input.preselected) && input.preselected !== undefined
-              ? {
-                  key: input.preselected,
-                  minutes: Math.min(opening?.minutes ?? offer.cap.minutes, offer.cap.minutes),
-                  ...(opening === undefined ? {} : { uses: Math.min(opening.uses, offer.cap.uses) }),
-                }
-              : null,
+          preselected: widths.some((w) => w.key === input.preselected) && input.preselected !== undefined ? { key: input.preselected, minutes: offer.cap.minutes } : null,
         }
   const shownAgent = revealInvisible(input.agentId)
   const reaches = input.drafts.map((draft) => {

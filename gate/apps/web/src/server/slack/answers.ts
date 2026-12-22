@@ -28,7 +28,7 @@ export const slackAskNotes = (decision: SlackDecision): ReadonlyArray<string> =>
   ...new Set(
     decision.actions.flatMap(({ action, mode }) => {
       const problem = action.conversationInfo?.problem ?? action.fileInfo?.problem ?? action.identity?.problem
-      return mode === "ask" && problem !== undefined ? [`scro could not read who sees this: ${problem}.`] : []
+      return mode === "ask" && problem !== undefined ? [`scro could not read who sees this: ${problem}.${problem.includes("lacks the scope") ? " Ask the person to add it to the app at api.slack.com/apps." : ""}`] : []
     }),
   ),
 ]
@@ -38,7 +38,7 @@ const fallback = "scro: denied the request"
 
 /** Names the command that waits, which an agent runs in place of polling Slack. */
 const withWait = (message: string): string =>
-  message.replace(/\nApprove it at (\S+) \(approval ([^)\s]+)\), then retry the same command within 15 minutes\./, "\nApprove it at $1 (approval $2). Run scro approval wait $2, then send the same request again.")
+  message.replace(/\nApprove it at (\S+) \(approval ([^)\s]+)\), then retry the same command within 15 minutes\./, "\nApprove it at $1 (approval $2). Run scro approval wait $2, then send the same request again within 15 minutes.")
 
 const messageOf = (message: string, pending: boolean): string => {
   const kept = (pending ? withWait(message) : message)

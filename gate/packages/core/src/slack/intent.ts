@@ -20,7 +20,7 @@ import { slackFile, type SlackFileInfo, slackName, type SlackResolver } from "./
 import { renderSlackMessage, slackMentions, slackMessageArguments } from "./message"
 import type { SlackMethod } from "./methods"
 import { SlackActionNameSchema, slackAudienceWords, SlackAudienceSchema, SlackCredential, type SlackDecision, SlackTokenKindSchema } from "./policy"
-import { describeSlack, slackPlace, slackTitle, timeWords } from "./words"
+import { describeSlack, messageTimeWords, slackPlace, slackTitle, timeWords } from "./words"
 
 const optional = Schema.optionalKey
 
@@ -114,6 +114,18 @@ const placeFacts = (action: SlackCallAction, index: number, count: number): Read
 /** The arguments the page shows in its own words, or that only say where. */
 const shownElsewhere: ReadonlySet<string> = new Set([...slackMessageArguments, "username", "icon_url", "icon_emoji", "post_at"])
 
+/** Arguments whose names say nothing to a person. */
+const argumentLabels: ReadonlyMap<string, string> = new Map([
+  ["users", "People"],
+  ["user_ids", "People"],
+  ["user", "Person"],
+  ["ts", "Message sent"],
+  ["timestamp", "Message sent"],
+  ["message_ts", "Message sent"],
+  ["thread_ts", "Thread started"],
+])
+const messageTimes: ReadonlySet<string> = new Set(["ts", "timestamp", "message_ts", "thread_ts"])
+
 /** What an upload's `files` hold besides the id and the title the page shows. */
 const unshownUploads = (files: Json | undefined): ReadonlyArray<string> => {
   if (!isList(files)) return []
@@ -142,6 +154,7 @@ const callFacts = (credentialId: string, method: SlackMethod, args: SlackArgumen
     if (method.file !== undefined && first.fileInfo?.name !== undefined) named.add(method.file)
     const peopleText = (ids: ReadonlyArray<string>) => ids.map((id) => (names.has(id) ? `${names.get(id) ?? ""} (${id})` : id)).join(", ")
     const facts = [
+      ...(method.name === "chat.update" ? [fact("replaces", "Edit", "Replaces the message people see now")] : []),
       ...(first.fileInfo === undefined ? [] : fileFacts("file", "File", first.fileInfo)),
       ...files.flatMap(({ file, title }, i) => fileFacts(`file:${i}`, files.length === 1 ? "File" : `File ${i + 1}`, file, typeof title === "string" ? title : undefined)),
       ...(textArgument(args, "post_at") === undefined ? [] : [fact("sends_at", "Sends at", timeWords(textArgument(args, "post_at") ?? ""))]),
@@ -150,7 +163,8 @@ const callFacts = (credentialId: string, method: SlackMethod, args: SlackArgumen
       ...Object.entries(args).flatMap(([name, value]): ReadonlyArray<IntentFact> => {
         if (named.has(name)) return []
         const ids = name === "users" || name === "user_ids" || name === "user" ? idsArgument(args, name) : []
-        return [supplied(`argument:${name}`, revealInvisible(name).slice(0, 60), ids.length > 0 ? peopleText(ids) : argumentText(value))]
+        const label = name === "thread_ts" && first.action === "message.post" ? "Reply in the thread started" : (argumentLabels.get(name) ?? revealInvisible(name).slice(0, 60))
+        return [supplied(`argument:${name}`, label, ids.length > 0 ? peopleText(ids) : messageTimes.has(name) ? messageTimeWords(argumentText(value)) : argumentText(value))]
       }),
     ]
     return { facts, unshown: [...message.unshown, ...uploadsUnshown] }

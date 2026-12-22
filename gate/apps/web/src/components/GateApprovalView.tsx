@@ -25,6 +25,7 @@ import { ApprovalDecision, type DenyChoice } from "./ApprovalDecision"
 import { ApprovalWords, askContextLine } from "./ApprovalView"
 import { CredentialIdLink } from "./CredentialLink"
 import { AgentWaitIndicator, FirstTime, IntentChanges, PayloadCaveatNotices, SameAddressNotice, UnshownNotice } from "./IntentView"
+import { Icon } from "./icons"
 import { Ago, Badge, Card, ErrorBanner, Fact, FactList, Hint } from "./ui"
 
 export const AGENT_SECTION_HINT =
@@ -331,6 +332,7 @@ export function GateApprovalDeciding({
             <div className="entity-chips" aria-label="Verified targets">
               {detail.targetChips.map((chip, i) => (
                 <span key={`${i}:${chip.tone}:${chip.label}`} className={`entity-chip ent ent-${chip.tone}`} translate="no">
+                  {chip.tone === "warning" && <Icon name="alert" />}
                   <span className="visually-hidden">{chip.label}: </span>
                   {revealInvisible(chip.text)}
                 </span>

@@ -94,13 +94,13 @@ const isMessageAction = (action: string): boolean => action.startsWith("message.
 export const slackWidthCapFor = (policy: Pick<SlackPolicy, "grantCaps">, action: SlackGrantScope["action"], width: SlackGrantWidth): GrantCap =>
   widthParts[width].postAndEdit ? tighterCap(slackGrantCapFor(policy, "message.post"), slackGrantCapFor(policy, "message.edit")) : slackGrantCapFor(policy, action)
 
-/** Why `action` gets no grant, or `undefined` when it can. The cap is checked apart. */
+/** Why `action` gets no grant, without its final period, or `undefined` when it can. The cap is checked apart. */
 export const slackGrantIssue = (action: SlackCallAction): string | undefined => {
   const { targets, conversationInfo, fileInfo, identity } = action
   const problem = conversationInfo?.problem ?? (targets.conversation === undefined ? fileInfo?.problem : undefined)
-  if (targets.workspace === undefined) return `scro could not read the token's workspace${identity?.problem === undefined ? "" : `: ${identity.problem}`}. Such a request gets no grant.`
-  if (isMessageAction(action.action) && targets.conversation === undefined && targets.file === undefined) return "The request names no conversation, so it gets no grant."
-  if (targets.audience === "unknown") return `scro could not read who sees this${problem === undefined ? "" : `: ${problem}`}. Such a request gets no grant.`
+  if (targets.workspace === undefined) return `scro could not read the token's workspace${identity?.problem === undefined ? "" : `: ${identity.problem}`}, so it gets no grant`
+  if (isMessageAction(action.action) && targets.conversation === undefined && targets.file === undefined) return "The request names no conversation, so it gets no grant"
+  if (targets.audience === "unknown") return `scro could not read who sees this${problem === undefined ? "" : `: ${problem}`}, so it gets no grant`
   return undefined
 }
 

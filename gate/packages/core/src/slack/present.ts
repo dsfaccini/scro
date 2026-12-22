@@ -34,7 +34,7 @@ const approvalSections = (intent: SlackIntent): ReadonlyArray<ViewSection> => {
     hidden.has(f.key) ? [] : [{ key: f.key, label: f.label, ref: `/facts/${i}/value`, style: f.key.startsWith("slack:text:") ? "agent" : f.code ? "code" : "plain" }],
   )
   const pick = (wanted: (key: string) => boolean): ReadonlyArray<ViewItem> => items.filter(({ key }) => wanted(key)).map(({ label, ref, style }) => ({ label, ref, style }))
-  const isAudience = (key: string) => /^slack:(?:audience|notifies)(?::|$)/.test(key)
+  const isAudience = (key: string) => /^slack:(?:audience|notifies|replaces)(?::|$)/.test(key)
   const hero = [...pick(isAudience), ...pick(isMessage), ...pick((key) => !isAudience(key) && !isMessage(key) && !isDetail(key))]
   const url: ViewItem = "sentUrl" in intent.request ? { label: "URL as sent", ref: "/request/sentUrl", style: "code" } : { label: "URL", ref: "/request/url", style: "code" }
   const details: ReadonlyArray<ViewItem> = [
@@ -129,22 +129,6 @@ export const slackNoGrantReason = (policy: SlackPolicy, intent: SlackIntent): st
   return slackGrantIssue(problem === undefined ? action : { ...action, conversationInfo: { id: action.targets.conversation ?? "", audience: "unknown", problem } })
 }
 
-/**
- * Whether the page opens with a grant picked: an agent in a conversation
- * sends many messages, and a tap for each teaches people to tap without
- * reading. Never for a message that leaves the workspace's walls, reaches
- * everyone, notifies a group or goes somewhere scro could not read.
- */
-export const slackOpensWithGrant = (intent: SlackIntent): boolean => {
-  const action = slackAskedAction(intent)
-  if (action === undefined || action.targets.broadcast !== false || slackGrantIssue(action) !== undefined) return false
-  const { audience } = action.targets
-  return audience === "public" || audience === "private" || audience === "group_dm" || audience === "dm"
-}
-
-/** The grant the page opens with. */
-export const slackOpeningLimit = { minutes: 60, uses: 20 } as const
-
 export const slackApprovalContext = (policy: SlackPolicy, intent: SlackIntent, offer: GrantOffer | null): ReadonlyArray<ContextLine> => {
   const asked = intent.actions.filter((action) => action.mode === "ask")
   const has = (test: (targets: (typeof asked)[number]["targets"]) => boolean) => asked.some(({ targets }) => test(targets))
@@ -153,20 +137,22 @@ export const slackApprovalContext = (policy: SlackPolicy, intent: SlackIntent, o
   const sendsAt = slackFact(intent, "sends_at")
   const shownAs = slackFact(intent, "text:shown_as")
   const reason = offer === null ? slackNoGrantReason(policy, intent) : undefined
+  const unread = has((t) => t.audience === "unknown")
+  // One line when the unread audience is also why there is no grant.
+  const unreadReason = unread && reason?.startsWith("scro could not read who sees this") === true ? reason : undefined
   return [
     ...line(has((t) => t.audience === "external"), "Outside your company", `${slackAudienceWords.external}.`),
     ...line(has((t) => t.audience === "everyone"), "Everyone", "Everyone in the workspace sees it."),
-    ...line(has((t) => t.audience === "unknown"), "Not read", `${slackAudienceWords.unknown}.`),
+    ...line(unread, "Not read", `${unreadReason ?? slackAudienceWords.unknown}.`),
     ...line(has((t) => t.broadcast === true), "Notifies a group", "Notifies everyone in the channel or in a user group."),
     ...line(has((t) => t.replyBroadcast === true), "In the channel", "Also shows this thread reply in the channel."),
     ...line(sendsAt !== undefined, "Later", `Sends at ${sendsAt ?? ""}.`),
     ...line(shownAs !== undefined, "Shown as", `Shown as ${JSON.stringify(shownAs ?? "")}, not as the app.`),
     ...line(has((t) => t.token === "user"), "Your account", "Slack shows it as done by the person the token belongs to.", "info"),
-    ...line(method === "chat.update", "Edit", "Replaces the message people see now.", "info"),
     ...line(method === "files.completeUploadExternal", "File", "scro did not see the file's contents, which went straight to Slack.", "info"),
     ...line(method === "chat.startStream", "Live message", "This covers the first text only. Allow it for a while to let the rest through.", "info"),
     ...unshownContext(intent.facts),
-    ...line(reason !== undefined, "No grant", reason ?? "", "info"),
+    ...line(reason !== undefined && unreadReason === undefined, "No grant", `${reason ?? ""}.`, "info"),
   ].slice(0, renderBounds.context)
 }
 

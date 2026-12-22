@@ -83,9 +83,10 @@ describe("the Slack gate on a phone", () => {
     await page.getByRole("button", { name: /approve|^Review: allow/i }).waitFor()
   }
   const group = (name: string) => page.getByRole("group", { name, exact: true })
+  const fromNowOn = () => group("For").getByRole("button", { name: "From now on", exact: true })
   const sentence = () => page.locator(".live-sentence").innerText()
 
-  it("opens a reply in a public channel with that channel for an hour picked, and offers where and which actions", async () => {
+  it("opens a reply in a public channel with this request only, and offers where and which actions", async () => {
     holdAuthorize(
       origin,
       slackPost({
@@ -100,9 +101,8 @@ describe("the Slack gate on a phone", () => {
     const text = await page.locator("main").innerText()
     for (const shown of ["Public channel · 214 members", "Release 2.4 is out. Notes: the changelog ⟨https://docs.example/2.4⟩", "Weekly update"]) assert.include(text, shown)
     const pressed = (name: string) => group("Conversation").getByRole("button", { name, exact: true }).getAttribute("aria-pressed")
-    assert.strictEqual(await pressed("#release-notes"), "true")
-    assert.include(await sentence(), "messages and files in #release-notes")
-    assert.match(text, /up to 20 messages/i)
+    assert.include(await sentence(), "this request once")
+    assert.strictEqual(await group("For").getByRole("button", { name: "Once", exact: true }).getAttribute("aria-pressed"), "true")
     await check("slack-post-390")
 
     await group("Conversation").getByRole("button", { name: "Any public channel" }).click()
@@ -111,11 +111,27 @@ describe("the Slack gate on a phone", () => {
     assert.include(await sentence(), "any public channel")
     await check("slack-post-any-public-390")
 
+    await group("For").getByRole("button", { name: "From now on", exact: true }).click()
+    assert.strictEqual(await pressed("Any public channel"), "true")
+    assert.include(await sentence(), "in any public channel")
+    assert.strictEqual(await group("Action").getByRole("button", { name: "Post and edit" }).getAttribute("aria-disabled"), "true")
+    assert.strictEqual(await group("Where").count(), 0)
+    await group("Conversation").getByRole("button", { name: "#release-notes" }).click()
+    assert.strictEqual(await pressed("#release-notes"), "true")
+    assert.include(await sentence(), "in #release-notes while it is a public channel")
+    assert.strictEqual(await fromNowOn().getAttribute("aria-pressed"), "true")
+    await check("slack-post-from-now-on-390")
+
+    await group("For").getByRole("button", { name: "1 h", exact: true }).click()
+    assert.strictEqual(await pressed("#release-notes"), "true")
     await group("Conversation").getByRole("button", { name: "This thread" }).click()
     assert.strictEqual(await group("Action").getByRole("button", { name: "Post and edit" }).getAttribute("aria-disabled"), "true")
-    await group("For").getByRole("button", { name: "From now on", exact: true }).click()
-    await group("Where").getByRole("button", { name: "#release-notes" }).waitFor()
-    await check("slack-post-from-now-on-390")
+    assert.strictEqual(await fromNowOn().getAttribute("aria-disabled"), "true")
+    await fromNowOn().click({ force: true })
+    await page.getByText("A rule cannot name one thread.").waitFor()
+    await check("slack-post-thread-390")
+    await page.getByRole("button", { name: "Switch to #release-notes" }).click()
+    assert.strictEqual(await pressed("#release-notes"), "true")
   })
 
   it("opens a post to a shared channel that notifies everyone with this request only, and warns of both", async () => {
@@ -124,6 +140,8 @@ describe("the Slack gate on a phone", () => {
     const text = await page.locator("main").innerText()
     assert.include(text, "Shared with another company")
     assert.include(text, "Everyone in the channel or in a user group")
+    const warned = await page.locator(".approval-hero .ent-warning").allInnerTexts()
+    assert.deepStrictEqual(warned.map((chip) => /Shared with another company|Notifies a group/.exec(chip)?.[0]), ["Shared with another company", "Notifies a group"])
     assert.include(await sentence(), "this request once")
     await check("slack-post-shared-390")
   })

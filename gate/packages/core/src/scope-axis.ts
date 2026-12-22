@@ -80,10 +80,11 @@ export type ScopeAxis = typeof ScopeAxis.Type
 /**
  * A scro-verified structured target chip colored to match its Pattern A Scope
  * axis (`--ent-a-*`, `--ent-b-*`, `--ent-c-*`). Never populated from untrusted
- * agent text or free-text payload fields (D29).
+ * agent text or free-text payload fields (D29). `plain` and `warning` state a
+ * fact no axis covers, such as who sees a message.
  */
 export const EntityChip = Schema.Struct({
-  tone: ScopeAxisTone,
+  tone: Schema.Literals(["a", "b", "c", "plain", "warning"]),
   label: Schema.NonEmptyString,
   text: Schema.NonEmptyString,
 })

@@ -8,6 +8,7 @@ import {
   buildDofSwitches,
   isPairedDeleteWidth,
   policyEligibility,
+  slackPolicyReach,
   widthCapOf,
 } from "../lib/approval-dof"
 import { postJson } from "../lib/client"
@@ -409,7 +410,7 @@ function PatternAQuestion({
     pick._tag === "ForAWhile"
       ? pick.key
       : pick._tag === "StopAsking"
-        ? (lastWidthKey ?? forAWhile?.widths.find((w) => w.key === "anyRef")?.key ?? firstWidth?.key ?? "")
+        ? (lastWidthKey ?? slackPolicyReach(options, pick.reach)?.reach ?? forAWhile?.widths.find((w) => w.key === "anyRef")?.key ?? firstWidth?.key ?? "")
         : (firstWidth?.key ?? "")
   const composableKey = pick._tag === "StopAsking" ? pick.reach : activeWidthKey
   const composable = buildComposableDofState(options, composableKey, isPolicy)
@@ -441,7 +442,9 @@ function PatternAQuestion({
   const [forgetError, setForgetError] = useState<string | null>(null)
   const [forgetting, setForgetting] = useState(false)
 
-  const switches = composable !== null ? composable.switches : forAWhile !== null ? buildDofSwitches(forAWhile, activeWidth?.key ?? "", options.scopeAxes) : []
+  const policyPick = pick._tag === "StopAsking" && stopAsking !== null ? { reaches: stopAsking.reaches, reach: pick.reach } : undefined
+  const switches = composable !== null ? composable.switches : forAWhile !== null ? buildDofSwitches(forAWhile, activeWidth?.key ?? "", options.scopeAxes, policyPick) : []
+  const placeInSwitches = switches.some((sw) => sw.options.some((o) => o.reachKey !== undefined))
   const remembered: RememberedPickHint | null =
     !forgotten && forAWhile?.rememberedPick != null ? forAWhile.rememberedPick : null
   const rememberedWidth =
@@ -511,6 +514,8 @@ function PatternAQuestion({
         : targetReach.machines?.find((m) => m.reach === "everyMachine")?.reach
     if (composable !== null) {
       setLastWidthKey(composable.widthKeyFor(composable.model, composable.where, "any"))
+    } else {
+      setLastWidthKey(targetReach.reach)
     }
     onPick({
       _tag: "StopAsking",
@@ -533,9 +538,10 @@ function PatternAQuestion({
       })
       return
     }
-    const firstReach = stopAsking?.reaches[0]
+    const samePlace = slackPolicyReach(options, activeWidthKey)
+    const firstReach = samePlace ?? stopAsking?.reaches[0]
     if (firstReach === undefined) return
-    if (activeWidth !== undefined) setLastWidthKey(activeWidth.key)
+    if (activeWidth !== undefined) setLastWidthKey(samePlace?.reach ?? activeWidth.key)
     const defaultMachine = firstReach.machines?.find((m) => m.reach === "everyMachine")?.reach
     onPick({
       _tag: "StopAsking",
@@ -1017,10 +1023,10 @@ function PatternAQuestion({
         </div>
       )}
 
-      {/* Conditional From now on reach & machine reach (non-composable gates; composable gates render switches above) */}
+      {/* Conditional From now on reach & machine reach (composable gates and Slack pick the place in the switches above) */}
       {composable === null && pick._tag === "StopAsking" && stopAsking !== null && activeReach !== undefined && (
         <div className="policy-inline" data-option="stop-asking">
-          {stopAsking.reaches.length > 1 && (
+          {stopAsking.reaches.length > 1 && !placeInSwitches && (
             <div className="seg-group seg-wrap" role="group" aria-label="Where">
               {stopAsking.reaches.map((r) => (
                 <button

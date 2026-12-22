@@ -104,21 +104,21 @@ const flagValue = (text: string): string => (/^(?:1|true)$/i.test(text) ? "true"
 
 /** One argument as both encodings give it, so a message reads the same from JSON, a form or a query. */
 const normalized = (name: string, value: Json): Result.Result<Json, Unclassified> => {
-  if (value === null) return refuse("bad_argument", `remove the argument ${name}: it is null`)
+  if (value === null) return refuse("bad_argument", `remove the argument ${name}: it is null.`)
   if (structured.has(name)) {
     if (typeof value !== "string") return Result.succeed(value)
     if (value === "") return Result.succeed(value)
     const parsed = parseJson(value)
     if (parsed !== undefined) return Result.succeed(parsed)
-    return maybeStructured.has(name) ? Result.succeed(value) : refuse("bad_argument", `${name} is not valid JSON, or repeats a key`)
+    return maybeStructured.has(name) ? Result.succeed(value) : refuse("bad_argument", `${name} is not valid JSON, or repeats a key.`)
   }
   if (lists.has(name)) {
     const items = typeof value === "string" && value.startsWith("[") ? parseJson(value) : typeof value === "string" ? value.split(",").map((item) => item.trim()) : value
-    if (!isList(items) || !items.every((item) => typeof item === "string")) return refuse("bad_argument", `${name} must be a list of ids`)
+    if (!isList(items) || !items.every((item) => typeof item === "string")) return refuse("bad_argument", `${name} must be a list of ids.`)
     return Result.succeed(items.filter((item) => item !== ""))
   }
   const text = typeof value === "number" || typeof value === "boolean" ? String(value) : value
-  if (typeof text !== "string" && (plain.has(name) || flags.has(name))) return refuse("bad_argument", `${name} must be text`)
+  if (typeof text !== "string" && (plain.has(name) || flags.has(name))) return refuse("bad_argument", `${name} must be text.`)
   return Result.succeed(typeof text === "string" && flags.has(name) ? flagValue(text) : text)
 }
 
@@ -206,11 +206,11 @@ export const readSlackCall = (call: AuthorizeRequest): Result.Result<SlackCall, 
   if (host !== slackApiHost) return refuse("wrong_host", `the slack gate serves only ${slackApiHost} and ${slackFilesHost}.`)
   const name = /^\/api\/([A-Za-z0-9.]+)$/.exec(path)?.[1]
   if (name === undefined) return refuse("bad_path", `cannot tell which method the path names. Call https://${slackApiHost}/api/<method>, spelled as Slack documents it.`)
-  if (name === "admin" || name.startsWith("admin.")) return refuse("admin_method", "scro does not support Slack's admin methods.")
+  if (name === "admin" || name.startsWith("admin.")) return refuse("admin_method", "Slack's admin methods are not supported. Ask the person to do this in Slack's admin settings.")
   const method = slackMethodOf(name)
-  if (method === undefined) return refuse("unknown_method", `scro does not know the Slack method ${name}. Method names are case-sensitive.`)
+  if (method === undefined) return refuse("unknown_method", `unknown Slack method ${name}. Method names are case-sensitive.`)
   if (method.name === "files.upload") return refuse("files_upload", "Slack replaced files.upload. Use files.getUploadURLExternal, then files.completeUploadExternal.")
-  if (method.name === "users.setPhoto") return refuse("set_photo", "scro does not support users.setPhoto, which needs a multipart upload. Ask the person to set the photo in Slack.")
+  if (method.name === "users.setPhoto") return refuse("set_photo", "users.setPhoto is not supported: it needs a multipart upload. Ask the person to set the photo in Slack.")
   if (call.method !== "GET" && call.method !== "POST") return refuse("bad_verb", "send Slack methods as POST or GET.")
   const encoding = call.headers["content-encoding"]
   if (encoding !== undefined && encoding !== "identity") return refuse("encoded_body", "send the body without Content-Encoding.")

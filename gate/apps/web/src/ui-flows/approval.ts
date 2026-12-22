@@ -50,7 +50,7 @@ export type ApprovalPick =
 
 export const pickOnce: ApprovalPick = { _tag: "Once" }
 
-/** The pick the page opens with: "This request only", or the width the gate preselects. */
+/** The pick the page opens with: "This request only", or the width the gate preselects at the cap. */
 export const openingPick = (options: ApprovalOptions | null): ApprovalPick => {
   const preselected = options?.forAWhile?.preselected
   const audience: GrantAudience | undefined = options?.forAWhile?.group !== undefined ? "group" : undefined
@@ -60,7 +60,6 @@ export const openingPick = (options: ApprovalOptions | null): ApprovalPick => {
         _tag: "ForAWhile",
         key: preselected.key,
         minutes: preselected.minutes,
-        ...(preselected.uses === undefined ? {} : { uses: preselected.uses }),
         letThrough: false,
         ...(audience === undefined ? {} : { audience }),
       }

@@ -3403,6 +3403,8 @@ function setChosenText(choice) {
 }
 
 // What the credential form says beside a preset's secret page, by preset.
+// `warning` and `steps` also show on the page of a scro key request, so they
+// name no place on the form.
 // AWS's steps are those of docs.aws.amazon.com/IAM/latest/UserGuide/access-keys-admin-managed.html.
 const SECRET_PAGE_COPY = {
   github: {
@@ -3439,11 +3441,13 @@ const SECRET_PAGE_COPY = {
   },
   slack: {
     label: "Open your Slack apps",
-    how: "Create an app or pick one, leave token rotation off, install it to the workspace, and paste its Bot User OAuth Token above. It starts with xoxb-.",
+    steps: "Create an app or pick one. Add the bot scopes the agent needs, with channels:read, groups:read, im:read, mpim:read and users:read so scro can show who sees a message, and files:read for files. Leave token rotation off, install the app, and copy its Bot User OAuth Token (xoxb-).",
   },
   "slack-user": {
     label: "Open your Slack apps",
-    how: "This token reads your direct messages and posts as you. Prefer the Slack bot token preset. Leave token rotation off, install the app to the workspace, and paste its User OAuth Token above. It starts with xoxp-.",
+    warning: "This token reads everything you can see in Slack, direct messages included, and posts as you.",
+    instead: { form: "To use a bot token, choose another preset above.", request: "To use a bot token, store nothing here and tell the agent to run scro key request slack." },
+    steps: "Create an app or pick one. Add the user scopes the agent needs, with channels:read, groups:read, im:read, mpim:read and users:read so scro can show who sees a message, and files:read for files. Leave token rotation off, install the app, and copy its User OAuth Token (xoxp-).",
   },
   aws: {
     label: "Create an access key in the IAM console",
@@ -3466,7 +3470,8 @@ function setSecretPage(p) {
       continue;
     }
     const copy = SECRET_PAGE_COPY[p.name] || { label: `Create the secret at ${presetTitle(p)}`, how: "" };
-    fill(el, externalLink(href, copy.label), copy.how ? ` ${copy.how}` : "");
+    const how = copy.how || copy.steps;
+    fill(el, copy.warning ? [h("span", { class: "warn-text" }, copy.warning), ` ${copy.instead.form} `] : null, externalLink(href, copy.label), how ? ` ${how}` : "");
   }
 }
 
@@ -9606,6 +9611,7 @@ function renderKeyWaiting(k) {
   const asked = requestPage(r, p);
   const page = asked ? externalLink(asked, `${r.title}'s key page with ${requesterName(r)}'s permissions`)
     : rot ? externalLink(rot.href, rot.label) : typeof p.secret_page === "string" && p.secret_page.startsWith("https://") ? externalLink(p.secret_page, `${r.title}'s key page`) : r.title;
+  const copy = SECRET_PAGE_COPY[p.name] || {};
   const token = tokens.find((t) => t.id === r.token_id);
   const stored = storedOfPreset(p, r, token);
   const field = h("input", { id: "key-paste", type: "password", autocomplete: "off", spellcheck: "false", autocapitalize: "none" });
@@ -9620,8 +9626,10 @@ function renderKeyWaiting(k) {
   fill($("key-main"),
     h("p", null, `${requesterName(r)} asked at ${clock(r.asked_at)}.`),
     h("div", { class: "field" }, h("label", { for: "key-request-label" }, "Label"), label),
+    copy.warning ? h("div", { class: "banner warn", id: "key-request-warning" }, h("p", null, copy.warning), h("p", null, copy.instead.request)) : null,
     h("p", null, "On your computer, make a key at ", page, ", then run"),
     command,
+    copy.steps ? h("details", { class: "help", id: "key-steps" }, h("summary", null, "How to make the key"), h("p", { class: "hint" }, copy.steps)) : null,
     h("p", { class: "hint" }, "This page fills in when it arrives."),
     hasTemplates(p) ? null : h("div", { class: "field" }, h("label", { for: "key-paste" }, "Or paste it here"),
       h("div", { class: "control-row" },

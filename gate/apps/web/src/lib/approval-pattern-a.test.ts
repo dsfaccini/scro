@@ -1,7 +1,7 @@
 import { assert, describe, it } from "vitest"
 import type { ApprovalOptions } from "./approval-api"
 import { slackScopeAxes } from "@scro/core/slack"
-import { buildDofSwitches, isPairedDeleteWidth, policyEligibility, widthCapOf } from "./approval-dof"
+import { buildDofSwitches, isPairedDeleteWidth, policyEligibility, slackPolicyReach, widthCapOf } from "./approval-dof"
 import { hasCustomDuration, parseDurationInput, timeRowPresets } from "./duration"
 
 describe("duration helpers", () => {
@@ -141,6 +141,31 @@ describe("Pattern A DoF switch factoring", () => {
       buildDofSwitches(broadcast, "conversationBroadcast", slackScopeAxes).map((sw) => sw.options.map((o) => o.widthKey)),
       [["conversationBroadcast", "conversationPostEditBroadcast"]],
     )
+  })
+
+  it("picks a Slack rule's place in the same switches, and never offers a rule for one thread", () => {
+    const keys = ["thread", "conversation", "conversationPostEdit", "anyPublic", "anyPublicPostEdit"]
+    const reaches = (["conversation", "anyPublic"] as const).map((reach) => ({ reach, chip: reach, sentence: reach, highImpact: true }))
+    const forAWhile: NonNullable<ApprovalOptions["forAWhile"]> = {
+      label: "Requests like this",
+      widths: keys.map((key) => ({ key, chip: key, reach: key, stillAsks: [], letThrough: null })),
+      durations: [60, 15],
+      uses: 200,
+      usesNoun: "messages",
+      preselected: null,
+    }
+    const options: ApprovalOptions = { once: "This request only", forAWhile, stopAsking: { label: "From now on", reaches } }
+    const thread = policyEligibility(options, "thread")
+    assert.deepStrictEqual(thread, { eligible: false, reason: "A rule cannot name one thread.", switchToKey: "conversation", switchLabel: "Switch to conversation" })
+    for (const key of keys.slice(1)) assert.isTrue(policyEligibility(options, key).eligible, key)
+    assert.strictEqual(slackPolicyReach(options, "anyPublicPostEdit")?.reach, "anyPublic")
+    const shown = buildDofSwitches(forAWhile, "conversation", slackScopeAxes, { reaches, reach: "anyPublic" })
+    assert.deepStrictEqual(shown.map((sw) => sw.options.map((o) => [o.reachKey ?? o.lockedReason, o.active])), [
+      [["A rule cannot name one thread.", false], ["conversation", false], ["anyPublic", true]],
+      [["anyPublic", true], ["A rule covers one action.", false]],
+    ])
+    const hereOnly = { ...options, stopAsking: { label: "From now on", reaches: reaches.slice(0, 1) } }
+    assert.deepInclude(policyEligibility(hereOnly, "anyPublic"), { eligible: false, switchToKey: "conversation" })
   })
 
   it("detects Hetzner namePrefix paired-delete widths and respects per-width durations/uses", () => {

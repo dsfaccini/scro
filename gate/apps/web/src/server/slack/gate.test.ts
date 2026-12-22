@@ -1,5 +1,5 @@
 // The Slack gate through the authorize flow: the default modes, the answers
-// Slack's SDKs read, a held post approved with the grant its page opens with,
+// Slack's SDKs read, a held post approved with a grant,
 // and what stops that grant and a "from now on" rule. Then the read-through
 // lookups' reuse.
 import type { AuthorizeRequest, AuthorizeResponse } from "@scro/core"
@@ -75,13 +75,13 @@ describe("the Slack gate", () => {
     }).pipe(Effect.provide(layer())),
   )
 
-  it.effect("holds a post, opens with one conversation for an hour picked, and that grant covers the conversation until it changes", () =>
+  it.effect("holds a post, opens with this request only, and a grant for one conversation covers the conversation until it changes", () =>
     Effect.gen(function* () {
       const { browser, phone } = yield* signedIn
       const answer = yield* refused(post())
       const [id = ""] = yield* pendingApprovals(browser)
       assert.deepStrictEqual([answer.status, answer.error], [200, "scro_approval_pending"])
-      assert.match(answer.message, new RegExp(`^\\[ERROR\\] scro: message\\.post to #release-notes is waiting for approval\\nApprove it at \\S+ \\(approval ${id}\\)\\. Run scro approval wait ${id}, then send the same request again\\.$`))
+      assert.match(answer.message, new RegExp(`^\\[ERROR\\] scro: message\\.post to #release-notes is waiting for approval\\nApprove it at \\S+ \\(approval ${id}\\)\\. Run scro approval wait ${id}, then send the same request again within 15 minutes\\.$`))
 
       // The same message as a form joins it.
       yield* refused(slackCall("chat.postMessage", "text=Released&channel=C0RELEASE1", { contentType: "application/x-www-form-urlencoded" }))
@@ -89,7 +89,7 @@ describe("the Slack gate", () => {
 
       const detail = yield* approvalDetail(browser, id)
       assert.strictEqual(detail.view[0]?.title, "Post to #release-notes")
-      assert.deepStrictEqual(detail.options?.forAWhile?.preselected, { key: "conversation", minutes: 60, uses: 20 })
+      assert.isNull(detail.options?.forAWhile?.preselected)
       assert.deepStrictEqual(detail.options?.forAWhile?.widths.map((w) => [w.key, w.chip]), [
         ["conversation", "#release-notes"],
         ["conversationPostEdit", "#release-notes"],
@@ -113,15 +113,11 @@ describe("the Slack gate", () => {
     }).pipe(Effect.provide(layer())),
   )
 
-  it.effect("opens with this request only for the general channel, and spends no approval on a channel shared since", () =>
+  it.effect("spends no approval on a channel shared since", () =>
     Effect.gen(function* () {
       const { browser, phone } = yield* signedIn
-      yield* refused(post("C0GENERAL1"))
-      const [general = ""] = yield* pendingApprovals(browser)
-      const { options } = yield* approvalDetail(browser, general)
-      assert.isNull(options?.forAWhile?.preselected)
       yield* refused(post())
-      const id = (yield* pendingApprovals(browser)).find((a) => a !== general) ?? ""
+      const [id = ""] = yield* pendingApprovals(browser)
       assert.strictEqual((yield* approve(browser, phone, id)).status, 200)
       testSlack.channels = { ...testSlack.channels, C0RELEASE1: { name: "release-notes", is_ext_shared: true } }
       assert.deepStrictEqual(yield* denied(post()), {
