@@ -53,6 +53,10 @@ and machines without admin fall back to `scro setup env --connect`):
    ```
 
    Then follow [Connect a machine](gate/docs/agent-machine.md).
+5. **Approve from your phone.** Use the free browser/PWA on iOS, Android or
+   desktop, or download the
+   [scro iOS app on the App Store](https://apps.apple.com/app/id6845279929) for
+   native push notifications and Face ID approvals.
 
 Before you rely on scro, read
 [What scro cannot protect](gate/README.md#what-scro-cannot-protect). scro sends
@@ -71,7 +75,9 @@ no telemetry today. The docs site: https://scro.dev/docs/.
    credential.
 3. It asks the gate. The GitHub gate allows a push to a feature branch, and
    holds a push to the default branch while it asks you.
-4. Your phone shows the approval. You approve with a passkey tap, or deny.
+4. Your phone shows the approval — in the browser/PWA or in the
+   [iOS app](https://apps.apple.com/app/id6845279929). You approve with a
+   passkey tap, or deny.
 5. On allow, the proxy process attaches the token and sends the push to
    GitHub. On deny, `git` prints the reason, starting with `scro:`.
 

@@ -1,5 +1,5 @@
 ---
-import { repoUrl, route, setupRoute } from '../../pages.ts';
+import { iosAppStoreUrl, route, setupRoute } from '../../pages.ts';
 import BrandIcon from '../components/BrandIcon.astro';
 import SiteFooter from '../components/SiteFooter.astro';
 import SiteHead from '../components/SiteHead.astro';
@@ -290,7 +290,7 @@ const comparisonRows = [
 					<div class="section-head">
 						<h2>Approve from your phone</h2>
 						<p class="section-sub">
-							Every self-hosted deployment includes free browser and PWA approvals. The native iPhone app adds paid convenience features when it ships.
+							Every self-hosted deployment includes free browser and PWA approvals. The native iPhone app is available now on the App Store.
 						</p>
 					</div>
 
@@ -355,7 +355,7 @@ const comparisonRows = [
 									<BrandIcon name="apple" alt="Apple" size="card" />
 									<h3>Native iPhone app</h3>
 								</div>
-								<span class="badge badge--cobalt">In development</span>
+								<span class="badge badge--allow">Available now</span>
 							</div>
 
 							<div class="pricing-amount-row">
@@ -389,8 +389,8 @@ const comparisonRows = [
 							</ul>
 
 							<div class="pricing-footer">
-								<a class="btn btn-secondary" href={`${repoUrl}/releases`} target="_blank" rel="noopener">
-									<span>Follow releases on GitHub</span>
+								<a class="btn btn-primary" href={iosAppStoreUrl} target="_blank" rel="noopener">
+									<span>Download on the App Store</span>
 									<UiIcon name="arrow-up-right" size={16} />
 								</a>
 							</div>
@@ -460,7 +460,7 @@ const comparisonRows = [
 							</summary>
 							<div class="faq-answer">
 								<p>
-									The gate, proxy, CLI, MCP server, and browser or PWA phone approvals are Apache 2.0 open source and free to self-host. Paid options are <a href="https://scro.app" target="_blank" rel="noopener">Hosted scro ↗</a> (Plain Solo on a dedicated VM in Newark at $15/mo, $43/3mo, or $150/yr) and the upcoming native iPhone app at US $29.99/year after a 1-week free introductory offer for eligible users; pairing and viewing the waiting list stay free.
+									The gate, proxy, CLI, MCP server, and browser or PWA phone approvals are Apache 2.0 open source and free to self-host. Paid options are <a href="https://scro.app" target="_blank" rel="noopener">Hosted scro ↗</a> (Plain Solo on a dedicated VM in Newark at $15/mo, $43/3mo, or $150/yr) and the <a href={iosAppStoreUrl} target="_blank" rel="noopener">native iPhone app ↗</a> at US $29.99/year after a 1-week free introductory offer for eligible users; pairing and viewing the waiting list stay free.
 								</p>
 							</div>
 						</details>
