@@ -44,7 +44,7 @@ For a sandbox token, pick `polar-sandbox` yourself.
 | Money back and disputes | | accept a dispute | refunds; payout writes |
 | Subscriptions | | create; revoke (`DELETE`) | change (`PATCH`) |
 | Customers | create; assign and resend seats | update or delete; members; remove a seat; grant or revoke a benefit; credits | customer sessions |
-| Usage and files | ingest events; validate and activate license keys; upload files | change or rotate a license key; delete a file | |
+| Usage and files | ingest events; validate, activate and deactivate license keys; upload files | change or rotate a license key; delete a file | |
 | Organization and access | redeliver a webhook | organization settings, domains and merchant migrations | tokens, OAuth, webhook endpoints |
 
 A route the preset does not name is refused. You can change the rules with
