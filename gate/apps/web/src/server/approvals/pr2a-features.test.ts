@@ -336,11 +336,18 @@ describe("remembered picks (7-day expiry, never preselect, End/deny/block/Forget
 
       // Listed on session-only GET /api/remembered-picks.
       const listed = yield* browser.get(listRememberedPicksRoute, "/api/remembered-picks").pipe(
-        Effect.flatMap(decode(Schema.Struct({ picks: Schema.Array(Schema.Struct({ grantId: Schema.String, minutes: Schema.Int })) }))),
+        Effect.flatMap(
+          decode(
+            Schema.Struct({
+              picks: Schema.Array(Schema.Struct({ grantId: Schema.String, minutes: Schema.Int, uses: Schema.Int })),
+            }),
+          ),
+        ),
       )
       assert.lengthOf(listed.picks, 1)
       const firstGrantId = listed.picks[0]?.grantId ?? ""
       assert.strictEqual(listed.picks[0]?.minutes, 120)
+      assert.strictEqual(listed.picks[0]?.uses, 100)
 
       // End (person) forgets it immediately.
       assert.strictEqual((yield* browser.post(revokeGrant, "/api/grants/revoke", { grantId: firstGrantId })).status, 200)
@@ -354,6 +361,20 @@ describe("remembered picks (7-day expiry, never preselect, End/deny/block/Forget
       const [id2 = ""] = yield* pendingApprovals(browser)
       assert.strictEqual((yield* approve(browser, phone, id2, { width: "anyPr", minutes: 60, uses: 5 })).status, 200)
       assert.strictEqual((yield* Fiber.join(h2)).decision, "allow")
+
+      // Listed with uses: 5 matching the signed grant.
+      const listedSecond = yield* browser.get(listRememberedPicksRoute, "/api/remembered-picks").pipe(
+        Effect.flatMap(
+          decode(
+            Schema.Struct({
+              picks: Schema.Array(Schema.Struct({ grantId: Schema.String, minutes: Schema.Int, uses: Schema.Int })),
+            }),
+          ),
+        ),
+      )
+      assert.lengthOf(listedSecond.picks, 1)
+      assert.strictEqual(listedSecond.picks[0]?.minutes, 60)
+      assert.strictEqual(listedSecond.picks[0]?.uses, 5)
 
       // End the active grant via SQL only? No, revokeGrant clears remembered_picks; test Forget on a live row first:
       const rp = yield* RememberedPicks
@@ -384,6 +405,22 @@ describe("remembered picks (7-day expiry, never preselect, End/deny/block/Forget
         assert.isNull(detail.options?.forAWhile?.preselected)
         assert.strictEqual(detail.options?.forAWhile?.rememberedPick?.key, "anyPr")
         assert.strictEqual(detail.options?.forAWhile?.rememberedPick?.minutes, 60)
+        assert.strictEqual(detail.options?.forAWhile?.rememberedPick?.uses, 5)
+
+        // Clamp remembered uses to the width cap if the stored grant exceeds it.
+        const savedScopeRows = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ scope: Schema.String })))(
+          yield* sql`SELECT scope FROM grants WHERE id = ${pick.grant_id}`,
+        )
+        const savedScope = savedScopeRows[0]?.scope ?? "{}"
+        const overCapScope = JSON.stringify({
+          ...JSON.parse(savedScope),
+          limit: { minutes: 60, uses: 999 },
+        })
+        yield* sql`UPDATE grants SET scope = ${overCapScope} WHERE id = ${pick.grant_id}`
+        const clampedDetail = yield* approvalDetail(browser, id3)
+        assert.isNull(clampedDetail.options?.forAWhile?.preselected)
+        assert.strictEqual(clampedDetail.options?.forAWhile?.rememberedPick?.uses, 100)
+        yield* sql`UPDATE grants SET scope = ${savedScope} WHERE id = ${pick.grant_id}`
 
         // Denying a request covered by that width forgets the remembered pick immediately.
         assert.strictEqual((yield* browser.post(denyApprovalRoute, "/api/approvals/deny", { approvalId: id3 })).status, 200)

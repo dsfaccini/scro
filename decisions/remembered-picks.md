@@ -1,4 +1,4 @@
-- C-remembered-picks [approvals] scro remembers the newest signed grant per kind `(agent, action, repo, width, kept targets excluding PR/commit/exclusions)` for 7 days so option 2 opens at that width and duration, without ever preselecting option 2. — Saves repeat tuning without turning the reflex approve-once tap into a grant.
+- C-remembered-picks [approvals] scro remembers the newest signed grant per kind `(agent, action, repo, width, kept targets excluding PR/commit/exclusions)` for 7 days and offers its width, minutes and uses (clamped to the active width's cap) in the approval page's `Last` bar, without ever preselecting a timed grant. — Saves repeat tuning without turning the reflex approve-once tap into a grant.
 
 - Stored in `remembered_picks` (migration `0048_remembered_picks.ts`) at `approval.finish` only when a passkey assertion signed the grant and the grant stays live.
 - Exclusions the person let through are never remembered: the kind uses the base width key.

@@ -400,10 +400,10 @@ width keeps, except a PR or a commit:
 | buildbox · `git.push` · pydantic/pydantic-ai · `anyCommit` · `main` | pushes to `main` |
 | buildbox · `pr.merge` · pydantic/pydantic-ai · `anyPr` · into `main` | merges into `main` |
 
-For each kind, scro remembers the person's newest grant of it: its width and
-minutes. When an ask comes, option 2 opens at the newest remembered grant
-whose kind the ask has at a width the page offers it, with the minutes the
-cap in force allows. With none, it opens as today: the narrowest width and
+For each kind, scro remembers the person's newest grant of it: its width,
+minutes and uses. When an ask comes, option 2 opens at the newest remembered grant
+whose kind the ask has at a width the page offers it, with the minutes and
+uses the cap in force allows. With none, it opens as today: the narrowest width and
 4 h, or the cap.
 
 Only grants teach. Approving once and "from now on" leave nothing to
@@ -415,7 +415,7 @@ width comes back with every exclusion kept.
 A new table in the gate process's database, `remembered_picks`: the gate,
 the machine name, the kind as canonical JSON, the id of the grant, and when it
 was signed. One row per kind; a newer grant of the kind replaces it. The
-width and minutes come from that grant's signed scope, in `grants`, which
+width, minutes and uses come from that grant's signed scope, in `grants`, which
 keeps every grant (`gate/apps/web/src/server/db/migrations/0004_approvals.ts`;
 no code deletes from it). So a row says nothing the person did not sign.
 
@@ -712,4 +712,4 @@ To add to `GLOSSARY.md` with the build:
 | Term | Meaning |
 |---|---|
 | grant width | Gains `anyRef` (the same workflow and trigger on any branch, for a rerun) and `anyWorkflow` (any run on the same open PR's head, any workflow and trigger, for a rerun). |
-| remembered pick | The width and minutes of the person's newest grant of one kind (agent, action, repo, width, and the targets it keeps but a PR or commit), which option 2 opens at for 7 days. Never wider or longer than that grant. Not a word on screen: "Your last pick". |
+| remembered pick | The width, minutes and uses of the person's newest grant of one kind (agent, action, repo, width, and the targets it keeps but a PR or commit), offered for 7 days. Never wider, longer or with more uses than that grant. |

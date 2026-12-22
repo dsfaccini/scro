@@ -446,6 +446,14 @@ function PatternAQuestion({
     !forgotten && forAWhile?.rememberedPick != null ? forAWhile.rememberedPick : null
   const rememberedWidth =
     remembered === null ? undefined : forAWhile?.widths.find((w) => w.key === remembered.key)
+  const rememberedCap =
+    remembered !== null && forAWhile !== null && rememberedWidth !== undefined
+      ? widthCapOf(forAWhile, rememberedWidth)
+      : null
+  const rememberedUses =
+    remembered !== null && rememberedCap !== null
+      ? Math.min(Math.max(1, remembered.uses), rememberedCap.uses)
+      : null
 
   const selectWidth = (nextKey: string) => {
     if (forAWhile === null) return
@@ -558,10 +566,10 @@ function PatternAQuestion({
     <fieldset className="dof-stack approval-question" disabled={busy}>
       <legend className="visually-hidden">Allow</legend>
 
-      {remembered !== null && forAWhile !== null && rememberedWidth !== undefined && (
+      {remembered !== null && forAWhile !== null && rememberedWidth !== undefined && rememberedCap !== null && rememberedUses !== null && (
         <div className="last-pick" role="region" aria-label="Last pick">
           <span className="last-pick-text">
-            Last ({shortDate(remembered.signedAt)}): <strong>{rememberedWidth.chip}</strong> · {spanWords(remembered.minutes)}
+            Last ({shortDate(remembered.signedAt)}): <strong>{rememberedWidth.chip}</strong> · {spanWords(remembered.minutes)} · {rememberedUses} {rememberedUses === 1 ? "use" : usesLabel}
           </span>
           <span className="last-pick-actions">
             <Button
@@ -570,11 +578,11 @@ function PatternAQuestion({
               disabled={busy}
               onClick={() => {
                 setLockedNote(null)
-                const cap = widthCapOf(forAWhile, rememberedWidth)
                 onPick({
                   _tag: "ForAWhile",
                   key: rememberedWidth.key,
-                  minutes: Math.min(remembered.minutes, cap.minutes),
+                  minutes: Math.min(remembered.minutes, rememberedCap.minutes),
+                  uses: rememberedUses,
                   letThrough: false,
                   ...(group === undefined ? {} : { audience: "group" }),
                   ...(rememberedWidth.prefixDefault === undefined ? {} : { prefix: rememberedWidth.prefixDefault }),

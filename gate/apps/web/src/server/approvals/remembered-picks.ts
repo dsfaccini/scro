@@ -1,9 +1,10 @@
 /**
  * Remembered picks (`docs/design/approval-scopes.md` §5, Q3, Q5, Q6 — Q4 = No):
  * remembers the person's newest signed grant per kind `(agent, action, repo,
- * width, kept targets excluding PR/commit/exclusions)` for 7 days so option 2
- * opens at that width and duration while option 1 ("This request only") stays
- * picked on every open.
+ * width, kept targets excluding PR/commit/exclusions)` for 7 days so the
+ * approval page's `Last` bar offers that width, duration and count (`Apply` /
+ * `Forget`), clamped to the active width's cap, while `Once` stays picked on
+ * every open.
  *
  * Rows come only from grants a passkey assertion signed at `approval.finish`.
  * The agent API has no route here. Rows expire after 7 days and are forgotten
@@ -216,6 +217,7 @@ export const listRememberedPicksRoute = (request: Request) =>
                 grantId: row.grant_id,
                 signedAt: row.signed_at,
                 minutes: scope.limit.minutes,
+                uses: scope.limit.uses,
                 reach: gate.pages.grantReach(scope),
               })),
               Effect.catch(() => Effect.succeed(null)),

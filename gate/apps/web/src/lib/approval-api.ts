@@ -191,6 +191,7 @@ export type StopAskingReach = typeof StopAskingReach.Type
 export const RememberedPickHint = Schema.Struct({
   key: Schema.String,
   minutes: Schema.Int,
+  uses: Schema.Int,
   kind: Schema.String,
   signedAt: Schema.Number,
 })
@@ -281,6 +282,7 @@ export const RememberedPickSummary = Schema.Struct({
   grantId: Schema.String,
   signedAt: Schema.Number,
   minutes: Schema.Int,
+  uses: Schema.Int,
   reach: Schema.String,
 })
 export type RememberedPickSummary = typeof RememberedPickSummary.Type
