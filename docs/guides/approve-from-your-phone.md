@@ -7,7 +7,9 @@ completes. A grant on the approval page lets later requests like it through
 for a while, so a deploy of several steps does not ask for each request. Set
 scro up with [Getting started](../../gate/docs/getting-started.md), then turn
 on approval notifications on your phone
-([vm.md](../../gate/docs/deploy/vm.md), step 5).
+([vm.md](../../gate/docs/deploy/vm.md), step 5) or pair the
+[scro iOS app](https://apps.apple.com/app/id6845279929) for native push
+notifications and Face ID approvals.
 
 ## A push to the default branch
 

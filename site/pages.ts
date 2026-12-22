@@ -326,6 +326,7 @@ export const site = 'https://scro.dev';
 export const base = '/docs';
 export const setupRoute = '/deploy/';
 export const androidRoute = '/android/';
+export const iosAppStoreUrl = 'https://apps.apple.com/app/id6845279929';
 export const repoUrl = 'https://github.com/dsfaccini/scro';
 export const repoBlob = `${repoUrl}/blob/main/`;
 export const repoTree = `${repoUrl}/tree/main/`;
