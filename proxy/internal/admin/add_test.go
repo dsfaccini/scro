@@ -289,6 +289,62 @@ func TestCredentialAddGoogleRootOffer(t *testing.T) {
 	}
 }
 
+// TestCredentialAddAzureRootOffer: credential.add stores an offered Azure root
+// only when it is the service principal the vault page showed, with its tenant
+// and client id beside it, which the setup lines print; credential.replace
+// moves both to the new root's.
+func TestCredentialAddAzureRootOffer(t *testing.T) {
+	e := newEnv(t)
+	first, _ := e.setUp()
+	e.unlock(first, 3600)
+	pk := e.sealKey()
+	const tenant, client, client2 = "11111111-2222-3333-4444-555555555555", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "ffffffff-bbbb-cccc-dddd-eeeeeeeeeeee"
+	preset := presets.Azure().ForRegions([]string{"my-vault"})
+	send := func(n byte, holds, named, replaces string) ([]byte, []byte, []byte) {
+		offerID := bytes.Repeat([]byte{n}, 16)
+		enc, ct, _ := vault.SealToKey(pk, vault.OfferInfo(offerID, "azure"), []byte(`{"tenant":"`+tenant+`","appId":"`+holds+`","password":"s3cret"}`))
+		if _, err := e.keys.Send(keybox.Offer{ID: offerID, Preset: "azure", Regions: []string{"my-vault"}, Replaces: replaces, Enc: enc, Ciphertext: ct,
+			AzureRoot: &keybox.AzureRoot{Type: "client_secret", TenantID: tenant, ClientID: named}, SealedSHA256: vault.SealedSHA256(enc, ct)}, vault.OfferCode); err != nil {
+			t.Fatal(err)
+		}
+		return offerID, enc, ct
+	}
+	const id = "azure-k3n9x2ab"
+	wrong, enc, ct := send(6, client2, client, "")
+	add := addAction(id, preset, enc, ct, preset.Env)
+	add["offer"] = webauthn.Base64URL(wrong)
+	status, resp := e.tryAct(add, first.cred, nil)
+	wantError(t, "a root the offer does not name", status, resp, 400, "bad_request")
+	if msg, _ := resp["message"].(string); !strings.Contains(msg, "its kind, tenant or client differs") {
+		t.Fatalf("message %q", msg)
+	}
+
+	offerID, enc, ct := send(7, client, client, "")
+	add = addAction(id, preset, enc, ct, preset.Env)
+	add["offer"] = webauthn.Base64URL(offerID)
+	e.mustAct(add, first.cred, nil, nil)
+	stored := func() store.Credential {
+		c, ok := e.store.Credential(id)
+		if !ok {
+			t.Fatal("not stored")
+		}
+		return c
+	}
+	if c := stored(); c.Gate != "azure" || c.Azure == nil || *c.Azure != (store.AzureIdentity{TenantID: tenant, ClientID: client}) || c.Hint.ProviderID != client || c.Hint.Last4 != "" {
+		t.Fatalf("stored %+v", c)
+	}
+	if lines := presets.PresetLines(presets.Azure(), []store.Credential{stored()}, false); !slices.Contains(lines, "export AZURE_CLIENT_ID="+client) || !slices.Contains(lines, "export AZURE_TENANT_ID="+tenant) {
+		t.Fatalf("setup lines %q", lines)
+	}
+
+	offerID, enc, ct = send(8, client2, client2, id)
+	sum := vault.SealedSHA256(enc, ct)
+	e.mustAct(map[string]any{"kind": admin.KindCredentialReplace, "id": id, "sealed_sha256": hex.EncodeToString(sum[:]), "offer": webauthn.Base64URL(offerID)}, first.cred, nil, nil)
+	if c := stored(); c.Azure.ClientID != client2 || c.Hint.ProviderID != client2 {
+		t.Fatalf("replaced %+v", c)
+	}
+}
+
 // TestCredentialAddActionOff: with SCRO_PROXY_TOKEN_SET_CREDENTIALS=off a
 // credential.add with tokens is refused at the challenge already (D135),
 // and one without tokens stores.

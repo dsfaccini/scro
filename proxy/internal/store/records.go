@@ -34,6 +34,10 @@ const (
 	// holds, on a host of the Google host table and the token host
 	// (docs/design/google-cloud.md §2, §5.1).
 	SchemeGoogleOAuth Scheme = "google_oauth"
+	// SchemeAzureOAuth attaches an Entra access token, Authorization: Bearer
+	// {token}, that the proxy process gets from the Azure root the secret
+	// holds, on a host of the Azure host table and the token host.
+	SchemeAzureOAuth Scheme = "azure_oauth"
 	// SchemeFlyV1 attaches a Fly.io token, Authorization: FlyV1 {secret},
 	// the secret its macaroons without the scheme word (docs/design/fly.md
 	// §5.1).
@@ -52,6 +56,15 @@ type MCPOAuth struct {
 	TokenEndpoint  string   `json:"token_endpoint"`
 	ClientID       string   `json:"client_id"`
 	Scopes         []string `json:"scopes,omitempty"`
+}
+
+// AzureIdentity names the service principal of a SchemeAzureOAuth credential,
+// which the agent machine sets as AZURE_TENANT_ID and AZURE_CLIENT_ID. Neither
+// is a secret. The proxy process reads both from the root when it stores the
+// secret, and the credential's record MAC covers them.
+type AzureIdentity struct {
+	TenantID string `json:"tenant_id"`
+	ClientID string `json:"client_id"`
 }
 
 // Injection attaches a credential's secret on one credentialed host.
@@ -110,8 +123,11 @@ type Credential struct {
 	// MCPOAuth binds a SchemeMCPOAuth credential to its immutable OAuth 2.1
 	// resource origin, token endpoint, client id, and scopes. Nil is absent
 	// from state.json so non-OAuth credentials keep their record MAC.
-	MCPOAuth  *MCPOAuth `json:"mcp_oauth,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
+	MCPOAuth *MCPOAuth `json:"mcp_oauth,omitempty"`
+	// Azure names a SchemeAzureOAuth credential's service principal. Nil is
+	// absent from state.json so other credentials keep their record MAC.
+	Azure     *AzureIdentity `json:"azure,omitempty"`
+	UpdatedAt time.Time      `json:"updated_at"`
 	// MAC is the record MAC (docs/formats.md, "Record MAC").
 	MAC []byte `json:"mac"`
 }
@@ -124,8 +140,8 @@ type KeyHint struct {
 	// "Security invariants").
 	Last4 string `json:"last4,omitempty"`
 	// ProviderID is the provider's own id for the key, not secret: a GitHub
-	// login, a Cloudflare token id, an AWS access key id or a Google service
-	// account's email.
+	// login, a Cloudflare token id, an AWS access key id, a Google service
+	// account's email or an Azure client id.
 	ProviderID string `json:"provider_id,omitempty"`
 }
 
@@ -347,6 +363,17 @@ func checkText(what, s string, limit int) error {
 	}
 	if strings.IndexFunc(s, unicode.IsControl) >= 0 {
 		return fmt.Errorf("%s must not contain control characters", what)
+	}
+	return nil
+}
+
+var azureGUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// ValidateAzureIdentity checks an AzureIdentity: two lowercase GUIDs. Nil is
+// valid.
+func ValidateAzureIdentity(a *AzureIdentity) error {
+	if a != nil && (!azureGUID.MatchString(a.TenantID) || !azureGUID.MatchString(a.ClientID)) {
+		return errors.New("azure.tenant_id and azure.client_id must be lowercase GUIDs")
 	}
 	return nil
 }

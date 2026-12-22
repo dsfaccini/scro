@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
 	"github.com/dsfaccini/scro/proxy/internal/e2b"
 	"github.com/dsfaccini/scro/proxy/internal/gate"
@@ -409,6 +410,11 @@ func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Re
 	if s.route == routeCredentialed && !isUpgrade(req) && p.carriesOwnLogin(req.Header, s.host) {
 		return p.serveOwnLogin(ctx, bw, req, s, l)
 	}
+	// A Key Vault no credential of the token names is another login's to reach:
+	// only a placeholder, which would earn an opaque 401 there, is refused.
+	if s.unnamedVault && !isUpgrade(req) && !p.carriesPlaceholder(req.Header) {
+		return p.serveOwnLogin(ctx, bw, req, s, l)
+	}
 	// D48: nothing else on a terminated connection runs with a locked vault.
 	s.window = p.window.Load()
 	tok, err := p.verifiedToken(s)
@@ -474,7 +480,7 @@ func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Re
 // (byPlaceholder). Otherwise it returns the refusal and a detail for the log.
 // encodedSlash lets a %2F through inside one path segment, as on the
 // rest-json rows of the sigv4 host table (docs/design/aws-proxy.md §4). On a
-// Google host, on api.cloudflare.com and on backboard.railway.com, pick
+// Google or an Azure host, on api.cloudflare.com and on backboard.railway.com, pick
 // narrows the hits first (hitPick).
 func (p *Proxy) match(tok store.Token, req *http.Request, host string, encodedSlash bool, pick hitPick) ([]store.Credential, refusal, string) {
 	header := req.Header
@@ -496,16 +502,24 @@ func (p *Proxy) match(tok store.Token, req *http.Request, host string, encodedSl
 	}
 	slices.SortFunc(hits, func(a, b store.Credential) int { return strings.Compare(a.ID, b.ID) })
 	switch pick {
-	case pickGoogleBearer:
+	case pickGoogleBearer, pickAzureBearer:
 		// The bearer token names the one credential (docs/design/google-cloud.md §3 item 1).
 		if len(hits) > 0 {
-			if c, ok := byGoogleBearer(hits, header); ok {
+			gate, kind := gcp.Gate, refGoogleBearer
+			if pick == pickAzureBearer {
+				gate, kind = azure.Gate, refAzureBearer
+			}
+			if c, ok := byBearer(hits, gate, header); ok {
 				return []store.Credential{c}, 0, ""
 			}
-			return nil, refGoogleBearer, ""
+			return nil, kind, ""
 		}
-	case pickGoogleAll:
-		if len(hits) > 0 && !slices.ContainsFunc(hits, func(c store.Credential) bool { return c.Gate != gcp.Gate }) {
+	case pickGoogleAll, pickAzureAll:
+		gate := gcp.Gate
+		if pick == pickAzureAll {
+			gate = azure.Gate
+		}
+		if len(hits) > 0 && !slices.ContainsFunc(hits, func(c store.Credential) bool { return c.Gate != gate }) {
 			return hits, 0, ""
 		}
 	case pickPlaceholder:
@@ -615,7 +629,7 @@ func byPlaceholder(hits []store.Credential, host string, header http.Header, gat
 	return picked[0], true
 }
 
-// hitPick is how match narrows its hits on a Google host, on
+// hitPick is how match narrows its hits on a Google or an Azure host, on
 // api.cloudflare.com and on backboard.railway.com.
 type hitPick int
 
@@ -628,6 +642,10 @@ const (
 	// pickGoogleAll: Google's token host, where every hit with gate gcp is a
 	// candidate and the caller picks.
 	pickGoogleAll
+	// pickAzureBearer and pickAzureAll: the same on a host of the Azure host
+	// table and on Entra's token host, with gate azure.
+	pickAzureBearer
+	pickAzureAll
 	// pickPlaceholder: api.cloudflare.com and the hosts of the gate fly, where
 	// of several hits, gated or not, the one whose placeholder the request
 	// carries is the candidate.
@@ -661,17 +679,17 @@ func railwayDefault(hits []store.Credential) (store.Credential, bool) {
 	return store.Credential{}, false
 }
 
-// byGoogleBearer returns the one credential of hits with gate gcp whose
+// byBearer returns the one credential of hits with gate whose
 // placeholder the request carries as its bearer token. The placeholder is
 // compared and never logged.
-func byGoogleBearer(hits []store.Credential, header http.Header) (store.Credential, bool) {
+func byBearer(hits []store.Credential, gate string, header http.Header) (store.Credential, bool) {
 	bearer, ok := gcp.Bearer(header)
 	if !ok {
 		return store.Credential{}, false
 	}
 	var picked []store.Credential
 	for _, c := range hits {
-		if c.Gate == gcp.Gate && c.Placeholder != "" && c.Placeholder == bearer {
+		if c.Gate == gate && c.Placeholder != "" && c.Placeholder == bearer {
 			picked = append(picked, c)
 		}
 	}
@@ -823,6 +841,12 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	if s.googleToken {
 		return p.serveGoogleToken(bw, req, s, tok, l)
 	}
+	if s.azureToken {
+		return p.serveAzureToken(ctx, bw, req, s, tok, l)
+	}
+	if s.unnamedVault {
+		return p.refuseUnnamedVault(bw, req, s, tok, l)
+	}
 	if s.mcpOAuth && isMCPOAuthPath(req.RequestURI) {
 		return p.serveMCPOAuth(ctx, bw, req, s, tok, l)
 	}
@@ -840,6 +864,24 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		// it, such as a download of a public object (§3 item 1).
 		if len(req.Header.Values("Authorization")) == 0 {
 			return p.forwardUncredentialed(ctx, bw, req, s, l, gcp.DeclaredNames, "no credential")
+		}
+	}
+	if s.azure != nil {
+		pick = pickAzureBearer
+		// Judged before a request with no Authorization goes as a blind
+		// tunnel would send it, so none loses a header or a parameter in
+		// silence.
+		u, err := exactURL("https", s.urlHost, req.RequestURI)
+		if err != nil {
+			return p.reject(bw, req, s, refTargetNotExact, "", &l)
+		}
+		if r, name := azure.Check(u, req.Header); r != azure.RefNone {
+			return p.reject(bw, req, s, azureRefusal[r], name, &l)
+		}
+		// Key Vault clients send a first request with no token, to read the
+		// challenge that names the tenant.
+		if len(req.Header.Values("Authorization")) == 0 {
+			return p.forwardUncredentialed(ctx, bw, req, s, l, azure.DeclaredNames, "no credential")
 		}
 	}
 	if s.cloudflare {
@@ -892,6 +934,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		}
 		if !fitsGoogle(c, s.gcp != nil) {
 			return p.reject(bw, req, s, refNotGoogleCredential, c.ID, &l)
+		}
+		if !fitsAzure(c, s.azure != nil) {
+			return p.reject(bw, req, s, refNotAzureCredential, c.ID, &l)
 		}
 	}
 	if !p.cfg.Vault.Unlocked() {
@@ -1163,6 +1208,14 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		defer clear(token)
 		attach, rootSecrets = token, secrets
 	}
+	if inj.Scheme == store.SchemeAzureOAuth {
+		token, secrets, kind := p.azureToken(ctx, cred, s.urlHost, secret)
+		if token == nil {
+			return p.rejectWith(bw, req, s, kind, kind.messageWith(req, "{credential}", cred.ID), "", &l)
+		}
+		defer clear(token)
+		attach, rootSecrets = token, secrets
+	}
 	if inj.Scheme == store.SchemeMCPOAuth {
 		token, secrets, kind := p.mcpOAuthToken(ctx, cred, secret)
 		if token == nil {
@@ -1219,7 +1272,8 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	// decided. 403, since the SDK retries a 5xx, and a retry would mint again.
 	// It reads only whole answers: a slice can hold a credential's value
 	// without the marker before it (C64).
-	guarded := s.aws != nil && s.aws.MintGuarded() || s.gcp != nil && s.gcp.MintGuarded(u.Path)
+	guarded := s.aws != nil && s.aws.MintGuarded() || s.gcp != nil && s.gcp.MintGuarded(u.Path) ||
+		s.azure != nil && s.azure.MintGuarded(req.Method, u.Path)
 	if guarded && (resp.StatusCode == http.StatusPartialContent || len(resp.Header.Values("Content-Range")) > 0) {
 		return p.reject(bw, req, s, refMintGuardPartial, "partial answer, upstream status "+strconv.Itoa(resp.StatusCode), &l)
 	}
@@ -1247,10 +1301,17 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		if len(data) > MintGuardMaxBytes {
 			return p.reject(bw, req, s, refMintGuardTooLarge, "", &l)
 		}
+		if s.azure != nil {
+			if m := azure.MintMember(data); m != "" {
+				clear(data)
+				return p.rejectWith(bw, req, s, refAzureMintGuard, refAzureMintGuard.messageWith(req, "{member}", m), "", &l)
+			}
+		}
 		m := ""
-		if s.aws != nil {
+		switch {
+		case s.aws != nil:
 			m = sigv4.MintMarker(data)
-		} else {
+		case s.gcp != nil:
 			m = s.gcp.MintMarker(u.Path, data)
 		}
 		if m != "" {
@@ -1465,12 +1526,148 @@ func (p *Proxy) serveGoogleToken(bw *bufio.Writer, req *http.Request, s *session
 	return writeSimple(bw, req, http.StatusOK, "application/json", gcp.TokenAnswer(placeholder), !keep) == nil && keep
 }
 
+// fitsAzure is fitsGoogle for a host on the Azure host table, the gate azure
+// and azure_oauth.
+func fitsAzure(c store.Credential, onTable bool) bool {
+	if !onTable {
+		return c.Gate != azure.Gate
+	}
+	return c.Gate == azure.Gate && len(c.Inject) > 0 &&
+		!slices.ContainsFunc(c.Inject, func(i store.Injection) bool { return i.Scheme != store.SchemeAzureOAuth })
+}
+
+// azureToken returns the Entra access token for cred on host's audience, and
+// its root's secret members for the scrub; or nil and the refusal, whose
+// reason may name {credential}. secret is cred's Azure root. The caller
+// clears the token.
+func (p *Proxy) azureToken(ctx context.Context, cred store.Credential, host string, secret []byte) ([]byte, [][]byte, refusal) {
+	token, secrets, err := p.AzureToken(ctx, cred, host, secret)
+	switch {
+	case errors.Is(err, azure.ErrRoot):
+		return nil, nil, refCredentialUnavailable
+	case errors.Is(err, azure.ErrRootRefused):
+		return nil, nil, refAzureRootRefused
+	case errors.Is(err, ErrVaultLocked):
+		return nil, nil, p.lockedRefusal()
+	case err != nil:
+		return nil, nil, refAzureExchange
+	}
+	return token, secrets, 0
+}
+
+// AzureToken is azureToken with an error, for the fetch listener, which shares
+// the tokens held here (fetch.AzureTokens).
+func (p *Proxy) AzureToken(ctx context.Context, cred store.Credential, host string, secret []byte) ([]byte, [][]byte, error) {
+	row, ok := azure.Lookup(host)
+	if !ok {
+		return nil, nil, errors.New("not a host of the Azure host table")
+	}
+	root, err := azure.ParseRoot(secret)
+	if err != nil {
+		return nil, nil, err
+	}
+	token, err := p.azure.Token(ctx, cred.ID+":"+cred.Stamp(), row.Audience, root)
+	if errors.Is(err, azure.ErrCleared) {
+		return nil, nil, ErrVaultLocked
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return token, root.Secrets(), nil
+}
+
+// serveAzureToken answers a request on Entra's token host itself: a client
+// credentials grant whose client secret is one of the token's azure
+// placeholders, for a scope of the audience table, gets the token endpoint
+// answer. Public discovery documents pass through with no credential, and
+// anything else is refused.
+func (p *Proxy) serveAzureToken(ctx context.Context, bw *bufio.Writer, req *http.Request, s *session, tok store.Token, l requestLog) bool {
+	u, err := exactURL("https", s.urlHost, req.RequestURI)
+	if err != nil {
+		return p.reject(bw, req, s, refTargetNotExact, "", &l)
+	}
+	if azure.IsDiscovery(req.Method, u) {
+		return p.forwardUncredentialed(ctx, bw, req, s, l, azure.DeclaredNames, "discovery document")
+	}
+	if !azure.IsTokenRequest(req.Method, u) {
+		return p.reject(bw, req, s, refAzureToken, "", &l)
+	}
+	candidates, kind, detail := p.match(tok, req, s.host, false, pickAzureAll)
+	if candidates == nil {
+		return p.reject(bw, req, s, kind, detail, &l)
+	}
+	body, held, kind, err := p.readBody(bw, req)
+	if err != nil {
+		return p.reject(bw, req, s, kind, "", &l)
+	}
+	defer p.bodies.give(held)
+	// As serveGoogleToken: the client secret is compared and never logged, and
+	// the body is zeroed. A real one lives on in Go strings until the
+	// collector takes them.
+	grant, ok := azure.ParseGrant(req.Header, body)
+	clear(body)
+	if !ok {
+		return p.reject(bw, req, s, refAzureToken, "", &l)
+	}
+	i := slices.IndexFunc(candidates, func(c store.Credential) bool {
+		return c.Placeholder != "" && c.Placeholder == grant.ClientSecret
+	})
+	switch {
+	case i < 0 && p.isPlaceholder(grant.ClientSecret):
+		return p.reject(bw, req, s, refAzureToken, "a placeholder of no credential of this token", &l)
+	case i < 0:
+		return p.reject(bw, req, s, refAzureRealSecret, "", &l)
+	case !azure.ScopeAllowed(grant.Scope):
+		return p.reject(bw, req, s, refAzureScope, "", &l)
+	case !p.cfg.Vault.Unlocked():
+		return p.reject(bw, req, s, p.lockedRefusal(), "", &l)
+	}
+	l.credential = candidates[i].ID
+	p.logRequest(l, "allow", http.StatusOK, "token endpoint answer")
+	keep := !req.Close && req.ProtoAtLeast(1, 1)
+	return writeSimple(bw, req, http.StatusOK, "application/json", azure.TokenAnswer(grant.ClientSecret), !keep) == nil && keep
+}
+
+// azureCredentials returns the stored credentials with gate azure that tok
+// may use.
+func (p *Proxy) azureCredentials(tok store.Token) []store.Credential {
+	var out []store.Credential
+	for _, c := range p.cfg.Credentials.Credentials() {
+		if c.Gate == azure.Gate && tok.MayUse(c.ID) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// carriesPlaceholder reports whether h carries a placeholder in Authorization.
+func (p *Proxy) carriesPlaceholder(h http.Header) bool {
+	return slices.ContainsFunc(h.Values("Authorization"), func(v string) bool { return p.isPlaceholder(authorizationValue(v)) })
+}
+
+// refuseUnnamedVault refuses a placeholder sent to a Key Vault that no
+// credential of the token names. The reason names the vault and the credential
+// to add it to: the one whose placeholder the request carries, else the
+// token's first.
+func (p *Proxy) refuseUnnamedVault(bw *bufio.Writer, req *http.Request, s *session, tok store.Token, l requestLog) bool {
+	creds := p.azureCredentials(tok)
+	if len(creds) == 0 {
+		return p.reject(bw, req, s, refNotAllowed, "", &l)
+	}
+	cred := creds[0]
+	if c, ok := byBearer(creds, azure.Gate, req.Header); ok {
+		cred = c
+	}
+	return p.rejectWith(bw, req, s, refAzureUnnamedVault, refAzureUnnamedVault.messageWith(req, "{vault}", s.azure.Vault, "{credential}", cred.ID), "", &l)
+}
+
 // forwardUncredentialed sends a request upstream with no credential and no
 // gate call, with the forwarded headers plus extra, as a blind tunnel would
 // carry it: a pass route, which what the client holds authorizes, and on a
-// host of the Google host table a request with no Authorization
+// host of the Google or the Azure host table a request with no Authorization
 // (docs/design/google-cloud.md §3), whose session is terminated only for a
-// token that may use a gcp credential on the host (newSession).
+// token that may use a credential on the host (newSession), and a discovery
+// document on Entra's token host.
 func (p *Proxy) forwardUncredentialed(ctx context.Context, bw *bufio.Writer, req *http.Request, s *session, l requestLog, extra []string, why string) bool {
 	fwd, err := forwarded(req.Header, headerSet{names: extra})
 	if err != nil {

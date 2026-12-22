@@ -530,8 +530,8 @@ describe("scro add-key", () => {
           [["gcp", "-", "--region", "us-east-1"], /takes --location, not --region/],
           [["gcp", "-", "--stdin"], /takes --location, not --region, and FILE -, not --stdin/],
           [["gcp", "-", "--location", "global"], /--location takes a Vertex AI location/],
-          [["typesafe", "key.json"], /FILE and --location go with scro key add gcp/],
-          [["aws", "--region", "us-east-1", "--location", "us-central1"], /FILE and --location go with scro key add gcp/],
+          [["typesafe", "key.json"], /FILE goes with scro key add gcp or azure, and --location with gcp/],
+          [["aws", "--region", "us-east-1", "--location", "us-central1"], /FILE goes with scro key add gcp or azure, and --location with gcp/],
         ] as const) {
           const bad = yield* addKey({}, { stdin: userFile }, ...args)
           assert.strictEqual(bad.r.code, 1)

@@ -25,8 +25,8 @@ it runs, copied off the machine, and used for any request the provider accepts.
   allowlist, and only while you have unlocked the vault with a passkey.
 - **The gate process** ([`gate/`](../../gate/)) runs the
   gates. A gate is what the proxy process asks before it attaches a credential
-  of one service. Seven service gates are built — GitHub (`github`), AWS
-  (`aws`), Google Cloud (`gcp`), Cloudflare (`cloudflare`), Railway (`railway`),
+  of one service. Eight service gates are built — GitHub (`github`), AWS
+  (`aws`), Google Cloud (`gcp`), Azure (`azure`), Cloudflare (`cloudflare`), Railway (`railway`),
   Fly.io (`fly`) and Hetzner Cloud (`hetzner`) — plus the opt-in shared direct
   LLM gate (`llm`) for OpenAI, Anthropic, Gemini and OpenRouter credentials
   (ungated by default) and the generic gate (`route`) for presets with ask
@@ -69,7 +69,7 @@ machine ──HTTPS_PROXY──▶ proxy process ──secret attached──▶ 
    machine trusts through `SSL_CERT_FILE`, `SSL_CERT_DIR`,
    `REQUESTS_CA_BUNDLE` and `NODE_EXTRA_CA_CERTS`: for a token that may use a
    credential naming the host, and for every token when a credential with a
-   gate or ask rules names it, Google's hosts aside. Any other public host gets a blind
+   gate or ask rules names it, Google's and Azure's hosts aside. Any other public host gets a blind
    tunnel: the bytes pass through untouched, so `HTTPS_PROXY` can stay set
    for everything. The proxy process reads only the TLS server name there,
    and refuses a connection that names a host it terminates for the token. A

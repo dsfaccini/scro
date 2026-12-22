@@ -1,0 +1,103 @@
+{
+  "comment": "Azure's error shape for a deny of the gate azure (docs/seam.md §1): the denies the proxy process accepts, byte for byte as azure.ErrorBody writes them, and one refusal per rule. internal/gate TestAzureDenyVectors writes and checks this file; the gate azure's deny answers must produce the accepted bodies byte for byte.",
+  "accepted": [
+    {
+      "name": "policy deny",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":\"ScroDenied\",\"message\":\"scro: denied secret.purge on my-vault/db: the policy denies it\"}}"
+    },
+    {
+      "name": "locked",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":\"ScroLocked\",\"message\":\"scro: denied access.grant_broad on rg-app: the action is locked and no policy can allow it\"}}"
+    },
+    {
+      "name": "ask refusal",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":\"ScroApprovalPending\",\"message\":\"scro: resource.write on rg-app is waiting for approval (approval apr_0123456789abcdef); run scro approval wait apr_0123456789abcdef, then send the request again\"}}"
+    },
+    {
+      "name": "unclassified",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":\"ScroDenied\",\"message\":\"scro: denied: the gate azure does not know this path <x> & \\\"y\\\"\"}}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "400",
+      "status": 400,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":\"ScroDenied\",\"message\":\"scro: x\"}}"
+    },
+    {
+      "name": "401",
+      "status": 401,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":\"ScroDenied\",\"message\":\"scro: x\"}}"
+    },
+    {
+      "name": "429",
+      "status": 429,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":\"ScroDenied\",\"message\":\"scro: x\"}}"
+    },
+    {
+      "name": "5xx",
+      "status": 503,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":\"ScroDenied\",\"message\":\"scro: x\"}}"
+    },
+    {
+      "name": "text/plain",
+      "status": 403,
+      "content_type": "text/plain",
+      "body": "{\"error\":{\"code\":\"ScroDenied\",\"message\":\"scro: x\"}}"
+    },
+    {
+      "name": "unknown code",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":\"AuthorizationFailed\",\"message\":\"scro: x\"}}"
+    },
+    {
+      "name": "no scro prefix",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":\"ScroDenied\",\"message\":\"denied\"}}"
+    },
+    {
+      "name": "another member",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":\"ScroDenied\",\"message\":\"scro: x\",\"details\":[]}}"
+    },
+    {
+      "name": "a member beside error",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":\"ScroDenied\",\"message\":\"scro: x\"},\"status\":403}"
+    },
+    {
+      "name": "a member twice",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":\"ScroDenied\",\"code\":\"ScroLocked\",\"message\":\"scro: x\"}}"
+    },
+    {
+      "name": "two objects",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":\"ScroDenied\",\"message\":\"scro: x\"}}{\"error\":{\"code\":\"ScroDenied\",\"message\":\"scro: x\"}}"
+    },
+    {
+      "name": "control character",
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"error\":{\"code\":\"ScroDenied\",\"message\":\"scro: a\\tb\"}}"
+    }
+  ]
+}

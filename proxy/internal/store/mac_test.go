@@ -184,3 +184,17 @@ func TestCheckGroups(t *testing.T) {
 		}
 	}
 }
+
+// The service principal is absent from the canonical record of every other
+// credential, which so keeps its record MAC, and covered by an Azure one's.
+func TestCredentialMACMessageAzure(t *testing.T) {
+	c := Credential{ID: "azure-main", Allow: []allowlist.Rule{}, Deny: []allowlist.Rule{}, Inject: []Injection{}}
+	msg, err := c.MACMessage()
+	if err != nil || bytes.Contains(msg, []byte(`"azure":`)) {
+		t.Fatalf("MAC message without a service principal: %s, %v", msg, err)
+	}
+	c.Azure = &AzureIdentity{TenantID: "11111111-2222-3333-4444-555555555555", ClientID: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}
+	if msg, err = c.MACMessage(); err != nil || !bytes.Contains(msg, []byte(`"azure":{"client_id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","tenant_id":"11111111-2222-3333-4444-555555555555"}`)) {
+		t.Fatalf("MAC message of an Azure credential: %s, %v", msg, err)
+	}
+}

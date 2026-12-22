@@ -462,6 +462,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		return err
 	}
 	v.OnClose(px.DropGoogleTokens)
+	v.OnClose(px.DropAzureTokens)
 	v.OnClose(px.DropMCPSchemas)
 	v.OnClose(px.DropMCPOAuth)
 	v.OnClose(px.WindowClosed)
@@ -486,6 +487,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		OnUpstream:    px.RecordUpstream,
 		DevicesSeam:   adminHandler,
 		CanaryEvents:  fetchCanaryEvents,
+		AzureTokens:   px,
 	})
 	if err != nil {
 		return err

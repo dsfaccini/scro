@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
 	"github.com/dsfaccini/scro/proxy/internal/config"
 	"github.com/dsfaccini/scro/proxy/internal/fly"
@@ -38,7 +39,7 @@ import (
 )
 
 // BodyPreviewLimit is how many leading body bytes the authorize call carries,
-// on every gate but github.
+// on every gate but github and azure.
 const BodyPreviewLimit = 64 << 10
 
 // GitHubBodyPreviewLimit is the github gate's preview. It holds GitHub's
@@ -47,11 +48,19 @@ const BodyPreviewLimit = 64 << 10
 // cut body but on git and release asset uploads.
 const GitHubBodyPreviewLimit = 1 << 20
 
+// AzureBodyPreviewLimit is the azure gate's preview. It holds the ARM template
+// of most deployments whole; the gate refuses a cut one, which could hide a
+// resource.
+const AzureBodyPreviewLimit = 1 << 20
+
 // PreviewLimit is how many leading body bytes the authorize call of gate
 // carries: bodyPreviewLimitOf in gate/packages/core.
 func PreviewLimit(gate string) int {
-	if gate == "github" {
+	switch gate {
+	case "github":
 		return GitHubBodyPreviewLimit
+	case azure.Gate:
+		return AzureBodyPreviewLimit
 	}
 	return BodyPreviewLimit
 }
@@ -377,6 +386,12 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		}
 		if r.Gate == gcp.Gate {
 			if err := checkGoogleDeny(deny); err != nil {
+				return Decision{}, fmt.Errorf("authorize call: %w", err)
+			}
+			return deny, nil
+		}
+		if r.Gate == azure.Gate {
+			if err := checkAzureDeny(deny); err != nil {
 				return Decision{}, fmt.Errorf("authorize call: %w", err)
 			}
 			return deny, nil

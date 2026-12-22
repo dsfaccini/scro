@@ -190,7 +190,7 @@ one (C93).
   itself, off the proxy process. A box that joins the tailnet takes an auth
   key minted through the API instead (Q3).
 - **Other providers.** Azure's client-credentials grant
-  (`docs/design/azure-cli.md` §2) needs a tenant in the token URL and a scope
+  (`docs/design/azure-cli.md` §1) needs a tenant in the token URL and a scope
   per audience, on a token host that is not the API host. The table of §3.2
   takes a row per provider, so it fits later, with its own checks.
 

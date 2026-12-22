@@ -43,11 +43,14 @@ import { expectCondition, expectEqual, type RehearsalScenario } from "../types"
 export const expectedPolicyGates: ReadonlyArray<string> = [
   "github",
   "aws",
+  "azure",
   "gcp",
   "cloudflare",
   "railway",
   "fly",
   "hetzner",
+  "llm",
+  "mcp",
 ]
 
 const GenericRulesPolicy = Schema.Struct({
@@ -72,7 +75,7 @@ interface JsonGateSpec {
 
 export const policyMatrixScenario: RehearsalScenario = {
   name: "policy-matrix",
-  summary: "All seven policy gates (including FakeHetzner), unchanged first draft, disposable-SQLite ceremony expiry, v1->v2 and stale-draft checks",
+  summary: "All ten policy gates (including FakeHetzner), unchanged first draft, disposable-SQLite ceremony expiry, v1->v2 and stale-draft checks",
   run: async (ctx) => {
     const work = ctx.workDir
     const agentHome = join(work, "agent-home")
@@ -387,7 +390,7 @@ export const policyMatrixScenario: RehearsalScenario = {
       expectEqual(staleGh.status, 409, "stale GitHub draft status")
     })
 
-    // 6. Remaining 4 policy gates: AWS, GCP, Cloudflare, Railway (v1 -> v2 + unrouted reload + stale 409).
+    // 6. Remaining policy gates with JSON rules (v1 -> v2 + unrouted reload + stale 409).
     const remainingGates: ReadonlyArray<JsonGateSpec> = [
       {
         gate: "aws",
@@ -396,6 +399,14 @@ export const policyMatrixScenario: RehearsalScenario = {
         v1Diff: ["object.put", `rehearse-bucket-${suffix}`, "ask → allow"],
         v2Rule: { action: "object.read", resource: `arn:aws:s3:::rehearse-bucket-${suffix}/*`, mode: "allow" },
         v2Diff: ["object.read", `rehearse-bucket-${suffix}`, "ask → allow"],
+      },
+      {
+        gate: "azure",
+        displayName: "Azure",
+        v1Rule: { action: "resource.write", resourceGroup: `rehearse-${suffix}`, mode: "allow" },
+        v1Diff: ["resource.write", `rehearse-${suffix}`, "ask → allow"],
+        v2Rule: { action: "compute.power", resourceGroup: `rehearse-${suffix}`, mode: "allow" },
+        v2Diff: ["compute.power", `rehearse-${suffix}`, "ask → allow"],
       },
       {
         gate: "gcp",

@@ -111,7 +111,7 @@ machine token. Stage 2 starts with Cloudflare if both client workflows in
   and lets the answer through, an exception it accepts on purpose
   (`docs/design/cloudflare.md` §8.5; `docs/design/cloudflare-deploys.md`
   §2). The push to `registry.cloudflare.com` then goes around the proxy.
-- **Azure is unsupported** (`docs/design/azure-cli.md`).
+- **Azure Container Registry is unsupported.** The `azure` preset covers Resource Manager and Key Vault (`docs/design/azure-cli.md`), not a registry's token exchange.
 - **On a host no credential with a gate or ask rules names**, a request
   with an own login goes upstream with its own headers (C557). On a host a
   credential with a gate or ask rules names, every machine token is

@@ -9,6 +9,7 @@
 import { Layer, Option } from "effect"
 import { handlerFor } from "./authorize/flow"
 import { awsGate } from "./aws/gate"
+import { azureGate } from "./azure/gate"
 import { cloudflareGate } from "./cloudflare/gate"
 import { gcpGate } from "./gcp/gate"
 import { anyGate, Gates } from "./gate-registry"
@@ -25,6 +26,7 @@ export const gates = new Map([
   [githubGate.module.id, handlerFor(githubGate)],
   [awsGate.module.id, handlerFor(awsGate)],
   [gcpGate.module.id, handlerFor(gcpGate)],
+  [azureGate.module.id, handlerFor(azureGate)],
   [cloudflareGate.module.id, handlerFor(cloudflareGate)],
   [railwayGate.module.id, handlerFor(railwayGate)],
   [flyGate.module.id, handlerFor(flyGate)],
@@ -42,6 +44,7 @@ export const servedGates = [
   anyGate(githubGate),
   anyGate(awsGate),
   anyGate(gcpGate),
+  anyGate(azureGate),
   anyGate(cloudflareGate),
   anyGate(railwayGate),
   anyGate(flyGate),

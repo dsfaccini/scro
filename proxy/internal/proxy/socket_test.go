@@ -1034,7 +1034,7 @@ func TestSocketPlaceholderWord(t *testing.T) {
 // TestSocketGatedHosts: an upgrade to a host of a preset with a gate, or one
 // the proxy process serves itself, is refused as a host that carries no
 // WebSocket, whatever the credential's gate and rules, before any dial or
-// secret: GitHub, AWS, GCP and its pass route, Cloudflare with and without a
+// secret: GitHub, AWS, GCP and its pass route, Azure, Cloudflare with and without a
 // gate, Railway, Fly and Hetzner.
 func TestSocketGatedHosts(t *testing.T) {
 	for name, c := range map[string]struct {
@@ -1046,6 +1046,7 @@ func TestSocketGatedHosts(t *testing.T) {
 		"github uploads":      {host: "uploads.github.com", path: "/socket", scheme: store.SchemeToken},
 		"aws":                 {host: "sts.us-east-1.amazonaws.com", path: "/", gate: "aws", scheme: store.SchemeSigV4},
 		"gcp pass route":      {host: "storage.googleapis.com", path: "/upload/storage/v1/b/b1/o?uploadType=resumable&upload_id=u1", gate: "gcp", scheme: store.SchemeGoogleOAuth},
+		"azure":               {host: "management.azure.com", path: "/subscriptions", gate: "azure", scheme: store.SchemeAzureOAuth},
 		"cloudflare, gated":   {host: "api.cloudflare.com", path: "/client/v4/accounts/a/ai/run", gate: "cloudflare", scheme: store.SchemeBearer},
 		"cloudflare, no gate": {host: "api.cloudflare.com", path: "/client/v4/accounts/a/ai/run", scheme: store.SchemeBearer},
 		"railway":             {host: "backboard.railway.com", path: "/graphql/v2", gate: "railway", scheme: store.SchemeBearer},

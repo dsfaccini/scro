@@ -8,6 +8,7 @@
     "./github": "./src/github/index.ts",
     "./aws": "./src/aws/index.ts",
     "./gcp": "./src/gcp/index.ts",
+    "./azure": "./src/azure/index.ts",
     "./cloudflare": "./src/cloudflare/index.ts",
     "./railway": "./src/railway/index.ts",
     "./fly": "./src/fly/index.ts",

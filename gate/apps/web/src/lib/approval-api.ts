@@ -149,7 +149,8 @@ export const StopAskingReach = Schema.Struct({
   /**
    * Which `POST /api/approvals/stop-asking` takes: on GitHub `repo`, `owner`,
    * `outsideOwners` or `listOwner`; on another gate `resource`, then
-   * `account` (AWS, Cloudflare) or `project` (Google Cloud); on Railway
+   * `account` (AWS, Cloudflare), `project` (Google Cloud), or
+   * `resourceGroup` or `vault` (Azure); on Railway
    * `service`, `environment`, then `project`; on Fly.io `resource`, `app`,
    * then `org`.
    */
@@ -161,6 +162,8 @@ export const StopAskingReach = Schema.Struct({
     "resource",
     "account",
     "project",
+    "resourceGroup",
+    "vault",
     "provider",
     "service",
     "environment",

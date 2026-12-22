@@ -432,6 +432,25 @@
         <p class="field-error" id="cred-locations-error" aria-live="polite"></p>
       </div>
 
+      <!-- Azure: the service principal, JSON sealed as it is. -->
+      <div class="field" id="azure-root-fields" hidden>
+        <label for="cred-azure-root">Service principal</label>
+        <textarea id="cred-azure-root" name="azure_root" rows="5" class="mono" spellcheck="false" autocapitalize="none" autocorrect="off" placeholder="{&quot;tenant_id&quot;: &quot;…&quot;, &quot;client_id&quot;: &quot;…&quot;, &quot;client_secret&quot;: &quot;…&quot;}" aria-describedby="cred-azure-root-kind cred-azure-root-error cred-azure-root-page"></textarea>
+        <p class="hint" id="cred-azure-root-kind" aria-live="polite"></p>
+        <p class="field-error" id="cred-azure-root-error" aria-live="polite"></p>
+        <label class="button secondary small file-button" for="cred-azure-root-file">Pick the file</label>
+        <input type="file" id="cred-azure-root-file" class="sr-only" accept=".json,application/json">
+        <p class="hint" id="cred-azure-root-page" hidden></p>
+      </div>
+
+      <!-- Azure: Key Vaults beside Resource Manager, which is always on. -->
+      <div class="field" id="vault-fields" hidden>
+        <label for="cred-vaults">Key Vault names <span class="optional">optional</span></label>
+        <input id="cred-vaults" name="vaults" class="mono" spellcheck="false" autocapitalize="none" autocorrect="off" autocomplete="off" placeholder="e.g. my-vault" aria-describedby="cred-vaults-hint cred-vaults-error">
+        <p class="hint" id="cred-vaults-hint">Resource Manager is always on.</p>
+        <p class="field-error" id="cred-vaults-error" aria-live="polite"></p>
+      </div>
+
       <!-- AWS: the key pair's two parts, joined with ":" before sealing. -->
       <div id="key-pair-fields" hidden>
         <div class="field">

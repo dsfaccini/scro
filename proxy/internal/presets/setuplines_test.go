@@ -114,6 +114,13 @@ func buildSetupLinesFile() setupLinesFile {
 		Inject: []store.Injection{{Host: "10.1.2.3:8443", Scheme: store.SchemeBearer}}}
 	gatewayEU := store.Credential{ID: "pydantic-ai-gateway", Allow: []allowlist.Rule{rule(gatewayEU, anyMethod, "/proxy/**")}, Deny: []allowlist.Rule{},
 		Inject: []store.Injection{{Host: gatewayEU, Scheme: store.SchemeBearer}}, Env: []string{"PYDANTIC_AI_GATEWAY_API_KEY"}}
+	azureCred := func(id string, client string, vaults ...string) store.Credential {
+		c := cred(id, Azure().ForRegions(vaults), []string{"AZURE_CLIENT_SECRET"}, "scro-"+id)
+		c.Azure = &store.AzureIdentity{TenantID: "11111111-2222-3333-4444-555555555555", ClientID: client}
+		return c
+	}
+	azureOne := azureCred("azure-k3n9x2ab", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "my-vault")
+	azureTwo := azureCred("azure-x8k2m4pq", "ffffffff-bbbb-cccc-dddd-eeeeeeeeeeee")
 	cases := []setupLinesCase{
 		{Name: "GitHub and OpenAI", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{
 			cred("github-k3n9x2ab", GitHub(), []string{"GH_TOKEN"}, "scro-github-k3n9x2ab"),
@@ -143,6 +150,8 @@ func buildSetupLinesFile() setupLinesFile {
 		{Name: "a Railway project token", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{
 			cred("railway-project-k3n9x2ab", RailwayProject(), []string{"RAILWAY_TOKEN"}, "scro-railway-project-k3n9x2ab"),
 		}},
+		{Name: "Azure", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{azureOne}},
+		{Name: "two Azure service principals of one tenant", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{azureOne, azureTwo}},
 		{Name: "no credentials", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{}},
 	}
 	for i := range cases {
