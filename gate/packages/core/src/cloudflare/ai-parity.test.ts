@@ -228,6 +228,44 @@ describe("Cloudflare Workers AI body.model extraction (#84)", () => {
     assert.deepStrictEqual(cloudflareGrantWidthsFor(unknownAction), [])
     assert.isTrue(Result.isFailure(cloudflareGrantScopeFor(askAiPolicy, { agentId: "laptop", action: unknownAction, width: "exact", limit: { minutes: 15, uses: 1 } })))
   })
+
+  it("validates path-route /ai/run/{model_name+} with the same pinned grammar and fails closed", () => {
+    const validPath = classifyAction(authorize({ method: "POST", url: `${A}/ai/run/${model}`, body: { prompt: "hi" } }))
+    assert.deepStrictEqual([validPath.action, validPath.resource, validPath.unknown], ["ai.invoke", `model/${model}`, []])
+
+    const validPlain = classifyAction(authorize({ method: "POST", url: `${A}/ai/run/whisper`, body: { prompt: "hi" } }))
+    assert.deepStrictEqual([validPlain.action, validPlain.resource, validPlain.unknown], ["ai.invoke", "model/whisper", []])
+
+    const validCustom = classifyAction(authorize({ method: "POST", url: `${A}/ai/run/${customModel}`, body: { prompt: "hi" } }))
+    assert.deepStrictEqual([validCustom.action, validCustom.resource, validCustom.unknown], ["ai.invoke", `model/${customModel}`, []])
+
+    const exact200 = "a".repeat(200)
+    const ok200 = classifyAction(authorize({ method: "POST", url: `${A}/ai/run/${exact200}`, body: {} }))
+    assert.deepStrictEqual([ok200.resource, ok200.unknown], [`model/${exact200}`, []])
+
+    // Invalid decoded model names that pass URL decoding fail closed to resource=undefined, unknown=["resource"].
+    const invalidModels = [
+      "@cf/meta/*",
+      "foo..bar",
+      "%20whisper",
+      "whisper%20",
+      "a".repeat(201),
+      "@CF/meta/llama",
+      "@other/meta/llama",
+      "@cf/meta/llama/extra",
+    ]
+    for (const raw of invalidModels) {
+      const action = classifyAction(authorize({ method: "POST", url: `${A}/ai/run/${raw}`, body: {} }))
+      assert.isUndefined(action.resource, `expected undefined resource for /ai/run/${raw}`)
+      assert.include(action.unknown, "resource", `expected unknown resource for /ai/run/${raw}`)
+    }
+
+    // Encoded traversal, empty segments, and encoded control chars are refused at URL decoding too.
+    for (const raw of ["@cf/meta/%2e%2e/other", "@cf/meta%2f%2fllama", "@cf/meta/a%00b", "@cf/meta/a%1fb", "@cf/meta/a%7fb"]) {
+      const out = classifyCloudflareCall(authorize({ method: "POST", url: `${A}/ai/run/${raw}`, body: {} }))
+      assert.isTrue(Result.isFailure(out) && out.failure.code === "bad-encoding", `expected bad-encoding refusal for /ai/run/${raw}`)
+    }
+  })
 })
 
 describe("cloudflareModelFamily and display label helper (#84)", () => {

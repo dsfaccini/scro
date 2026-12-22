@@ -368,7 +368,7 @@ type Params = Readonly<Record<string, string>>
 const param = (p: Params, name: string): string => p[name] ?? ""
 
 /** The collections whose parameter names a rule's resource (§8.4). Where several match, the first in the path wins. */
-const resourceCollections: ReadonlyArray<readonly [RegExp, (p: Params, jurisdiction: string) => string]> = [
+const resourceCollections: ReadonlyArray<readonly [RegExp, (p: Params, jurisdiction: string) => string | undefined]> = [
   [/\/workers\/dispatch\/namespaces\/\{dispatch_namespace\}\/scripts\/\{script_name\}/, (p) => `worker/${param(p, "dispatch_namespace")}/${param(p, "script_name")}`],
   [/\/(workers\/scripts|triggers|builds\/workers)\/\{script_name\}/, (p) => `worker/${param(p, "script_name")}`],
   [/\/workers\/services\/\{service_name\}/, (p) => `worker/${param(p, "service_name")}`],
@@ -380,7 +380,13 @@ const resourceCollections: ReadonlyArray<readonly [RegExp, (p: Params, jurisdict
   [/\/(cfd_tunnel|warp_connector|tunnels)\/\{tunnel_id\}/, (p) => `tunnel/${param(p, "tunnel_id")}`],
   [/\/access\/apps\/\{app_id\}/, (p) => `app/${param(p, "app_id")}`],
   [/\/secrets_store\/stores\/\{store_id\}/, (p) => `store/${param(p, "store_id")}`],
-  [/\/ai\/run\/\{model_name\+\}/, (p) => `model/${param(p, "model_name")}`],
+  [
+    /\/ai\/run\/\{model_name\+\}/,
+    (p) => {
+      const raw = param(p, "model_name")
+      return isValidCloudflareModel(raw) ? `model/${raw}` : undefined
+    },
+  ],
   [/\/containers\/applications\/\{application_id\}/, (p) => `container/${param(p, "application_id")}`],
   [/\/containers\/registries\/\{domain\}/, (p) => `registry/${param(p, "domain")}`],
 ]
@@ -392,6 +398,7 @@ interface PathTargets {
   readonly account: string | undefined
   readonly zoneId: string | undefined
   readonly resource: string | undefined
+  readonly unknown: ReadonlyArray<CloudflareTargetKind>
   readonly unresolved: ReadonlyArray<CloudflareTargetKind>
   readonly lookups: ReadonlyArray<CloudflareLookup>
 }
@@ -407,16 +414,19 @@ const pathTargets = (match: CloudflareMatch, jurisdiction: string): PathTargets 
     unresolved.push("zone")
     lookups.push({ kind: "zone", zoneId })
   }
-  let first: { readonly at: number; readonly resource: string } | undefined
+  let first: { readonly at: number; readonly resource: string | undefined } | undefined
   for (const [pattern, name] of resourceCollections) {
     const m = pattern.exec(template)
     if (m !== null && (first === undefined || m.index < first.at)) first = { at: m.index, resource: name(p, jurisdiction) }
   }
   const workerId = p["worker_id"]
   if (first === undefined && account !== undefined && workerId !== undefined && workersV2.test(template)) {
-    return { account, zoneId, resource: undefined, unresolved: [...unresolved, "resource"], lookups: [...lookups, { kind: "worker", account, workerId }] }
+    return { account, zoneId, resource: undefined, unknown: [], unresolved: [...unresolved, "resource"], lookups: [...lookups, { kind: "worker", account, workerId }] }
   }
-  return { account, zoneId, resource: first?.resource ?? "", unresolved, lookups }
+  if (first !== undefined && first.resource === undefined) {
+    return { account, zoneId, resource: undefined, unknown: ["resource"], unresolved, lookups }
+  }
+  return { account, zoneId, resource: first?.resource ?? "", unknown: [], unresolved, lookups }
 }
 
 /** `cf-r2-jurisdiction`, read into the bucket target (§7.6); `default` when absent. */
@@ -480,7 +490,7 @@ const add = (b: Builder, action: CloudflareActionName, extra: Extra = {}): void 
     ...(extra.keys === undefined ? {} : { keys: extra.keys }),
     ...(extra.record === undefined ? {} : { record: extra.record }),
     ...(extra.worker === undefined ? {} : { worker: extra.worker }),
-    unknown: distinct(extra.unknown ?? []),
+    unknown: distinct([...b.path.unknown, ...(extra.unknown ?? [])]),
     unresolved: distinct([...b.path.unresolved, ...(extra.unresolved ?? [])]),
     lookups: distinct([...b.path.lookups, ...(extra.lookups ?? [])]),
   }

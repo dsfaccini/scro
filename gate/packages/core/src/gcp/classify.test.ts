@@ -301,6 +301,70 @@ describe("each action from a real request", () => {
     ])
     // A context cache keeps the tools a later call retrieves with.
     assert.deepStrictEqual(reads({ model: "m", tools: [{ retrieval: { vertexRagStore: { ragResources: [{ ragCorpus: corpus }] } } }] }, `${vertex}/cachedContents`), [[corpus, { project: "p2", location: "europe-west4" }]])
+
+    // Agents create/patch (v1 and v1beta1) emit vertex.data_read alongside write.other.
+    for (const [method, url, expectedResource] of [
+      ["POST", `${vertex}/agents`, "projects/p1/locations/us-central1/agents"],
+      ["PATCH", `${vertex}/agents/ag1`, "projects/p1/locations/us-central1/agents/ag1"],
+      ["POST", `${vertexBeta}/agents`, "projects/p1/locations/us-central1/agents"],
+      ["PATCH", `${vertexBeta}/agents/ag1`, "projects/p1/locations/us-central1/agents/ag1"],
+    ] as const) {
+      const ragOut = classified({
+        method,
+        url,
+        body: { tools: [{ retrieval: { vertexRagStore: { ragResources: [{ ragCorpus: corpus }] } } }] },
+      })
+      assert.deepStrictEqual(
+        ragOut.actions.map((a) => [a.action, a.resource]),
+        [
+          ["write.other", expectedResource],
+          ["vertex.data_read", corpus],
+        ],
+        `${method} ${url} RAG`,
+      )
+      const searchOut = classified({
+        method,
+        url,
+        body: { tools: [{ retrieval: { vertexAiSearch: { datastore: dataStore } } }] },
+      })
+      assert.deepStrictEqual(
+        searchOut.actions.map((a) => [a.action, a.resource]),
+        [
+          ["write.other", expectedResource],
+          ["vertex.data_read", dataStore],
+        ],
+        `${method} ${url} Search`,
+      )
+      const unknownOut = classified({
+        method,
+        url,
+        body: { tools: [{ retrieval: { externalApi: { endpoint: "https://es.example" } } }] },
+      })
+      assert.deepStrictEqual(
+        unknownOut.actions.map((a) => [a.action, a.resource]),
+        [
+          ["write.other", expectedResource],
+          ["vertex.data_read", undefined],
+        ],
+        `${method} ${url} unknown retrieval`,
+      )
+      const cutOut = classified({
+        method,
+        url,
+        body: '{"tools":[',
+        truncated: true,
+      })
+      assert.deepStrictEqual(cutOut.findings, [{ kind: "body-not-read" }], `${method} ${url} cut findings`)
+      assert.deepStrictEqual(
+        cutOut.actions.map((a) => [a.action, a.resource]),
+        [
+          ["write.other", expectedResource],
+          ["object.read", undefined],
+          ["vertex.data_read", undefined],
+        ],
+        `${method} ${url} cut actions`,
+      )
+    }
   })
 
   it("vertex.data_read: the methods that read the data a Vertex AI store holds", () => {

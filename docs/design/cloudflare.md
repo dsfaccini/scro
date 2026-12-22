@@ -753,8 +753,12 @@ use `resource: "model/*"` for `anyModel` rules.
 grammar and fail closed with `unknown: ["resource"]` on cut, empty,
 non-object (OpenAI-compat routes), missing, non-string, or invalid
 `body.model` (duplicate and case-variant keys, and non-object `/ai/run`
-bodies, are refused as `Unclassified`). Built (step 3, `policy.ts`,
-`grant.ts`, `ai-model.ts`).
+bodies, are refused as `Unclassified`). Path-route
+`/ai/run/{model_name+}` validates the decoded `{model_name}` against the
+same pinned model grammar, failing closed with `resource: undefined` and
+`unknown: ["resource"]` when invalid (URL decoding already refuses
+`%2e`, empty segments, and encoded control characters). Built (step 3,
+`classify.ts`, `policy.ts`, `grant.ts`, `ai-model.ts`).
 
 ### 8.5 Action table
 
