@@ -530,6 +530,9 @@ func (st State) Validate() error {
 		if err := ValidateGoogleGrant(c.GoogleGrant); err != nil {
 			return fail("credential %q: %v", c.ID, err)
 		}
+		if err := ValidateAzureIdentity(c.Azure); err != nil {
+			return fail("credential %q: %v", c.ID, err)
+		}
 	}
 	for i, id := range st.RetiredCredentialIDs {
 		if id == "" || i > 0 && st.RetiredCredentialIDs[i-1] >= id {
@@ -721,6 +724,10 @@ func (c Credential) clone() Credential {
 		g := *c.GoogleGrant
 		g.Scopes = slices.Clone(g.Scopes)
 		c.GoogleGrant = &g
+	}
+	if c.Azure != nil {
+		a := *c.Azure
+		c.Azure = &a
 	}
 	return c
 }

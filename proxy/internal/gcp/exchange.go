@@ -1,7 +1,6 @@
 package gcp
 
 import (
-	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -15,7 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -177,29 +175,13 @@ func (x *Exchanger) exchange(ctx context.Context, root Root, scopes []string, no
 	return token, ttl, parseGrant(data, root.ClientID), nil
 }
 
-// parseAnswer reads Google's token answer: a bearer access token of printable
-// ASCII and a lifetime of 60 s to 24 h, given as a number or a decimal string.
-// The token stays in bytes, so the caller can zero it.
+// parseAnswer reads Google's token answer (oauthcache.ParseTokenAnswer).
 func parseAnswer(data []byte) ([]byte, time.Duration, error) {
-	var a struct {
-		AccessToken json.RawMessage `json:"access_token"`
-		ExpiresIn   json.RawMessage `json:"expires_in"`
-		TokenType   string          `json:"token_type"`
+	token, life, err := oauthcache.ParseTokenAnswer(data, maxToken)
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: %v", ErrExchange, err)
 	}
-	if err := json.Unmarshal(data, &a); err != nil {
-		return nil, 0, fmt.Errorf("%w: answer is not JSON", ErrExchange)
-	}
-	defer clear(a.AccessToken)
-	t := a.AccessToken
-	if !strings.EqualFold(a.TokenType, "Bearer") || len(t) < 3 || len(t) > maxToken+2 || t[0] != '"' || t[len(t)-1] != '"' || !printable(t[1:len(t)-1]) {
-		return nil, 0, fmt.Errorf("%w: answer holds no bearer token", ErrExchange)
-	}
-	s := strings.Trim(string(a.ExpiresIn), `"`)
-	secs, err := strconv.Atoi(s)
-	if err != nil || secs < 60 || secs > 86400 {
-		return nil, 0, fmt.Errorf("%w: expires_in is not 60 to 86400", ErrExchange)
-	}
-	return bytes.Clone(t[1 : len(t)-1]), time.Duration(secs) * time.Second, nil
+	return token, life, nil
 }
 
 // parseGrant reads the scopes and the account of Google's token answer data to
@@ -231,17 +213,6 @@ func parseGrant(data []byte, clientID string) Grant {
 		g.Account = claims.Email
 	}
 	return g
-}
-
-// printable reports whether b is printable ASCII with no space, quote or
-// backslash, so a JSON string of it needs no escape.
-func printable(b []byte) bool {
-	for _, c := range b {
-		if c < 0x21 || c > 0x7e || c == '"' || c == '\\' {
-			return false
-		}
-	}
-	return true
 }
 
 // assertion is the RS256 JWT a service account sends for the JWT-bearer grant:

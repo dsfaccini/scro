@@ -29,6 +29,7 @@ import {
 import { AwsGrantScope, AwsPolicy, awsFactsRules } from "@scro/core/aws"
 import { CloudflareGrantScope, CloudflarePolicy, cloudflareFactsRules } from "@scro/core/cloudflare"
 import { FlyGrantScope, FlyPolicy, flyFactsRules } from "@scro/core/fly"
+import { AzureGrantScope, AzurePolicy, azureFactsRules } from "@scro/core/azure"
 import { GcpGrantScope, GcpPolicy, gcpFactsRules } from "@scro/core/gcp"
 import {
   GrantScope as GithubGrantScope,
@@ -217,6 +218,25 @@ export const evaluateScopeMode = (
         // What the grant leaves open can be any value, so a rule on it that asks or denies counts.
         unknown: workspaceActions[scope.action].conditions.filter((key) => targets[key] === undefined),
         unresolved: [],
+      }).decision.mode
+    }
+    case "azure": {
+      const p = decodeWith(AzurePolicy, policy)
+      const s = decodeWith(AzureGrantScope, full)
+      if (Option.isNone(p) || Option.isNone(s)) return null
+      const scope = s.value
+      return evaluateActionWorkWith(azureFactsRules, p.value, agentId, {
+        action: scope.action,
+        ...(scope.rbacOperation === undefined ? {} : { operation: scope.rbacOperation.replace(/\/action$/, "") }),
+        unresolved: [],
+        facts: {
+          subscription: scope.place.subscription,
+          resourceGroup: scope.place.resourceGroup,
+          vault: scope.place.vault,
+          vaultUnknown: false,
+          resource: scope.resource ?? "",
+          resourceSet: scope.resource === undefined,
+        },
       }).decision.mode
     }
     case "railway": {

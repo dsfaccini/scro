@@ -36,7 +36,7 @@ const mdUrl = (slug: string) => `${site}${markdownRoute(slug)}`;
 const details = [
 	'## When to use scro',
 	[
-		'- **Use scro** when AI coding agents on Linux or macOS need to use GitHub, AWS, Google Cloud, Google Workspace, Cloudflare, Railway, Fly.io, Hetzner Cloud or API-key services (such as OpenAI, Anthropic or Tailscale) without holding real credentials on the machine, with risky operations held for passkey approval.',
+		'- **Use scro** when AI coding agents on Linux or macOS need to use GitHub, AWS, Azure, Google Cloud, Google Workspace, Cloudflare, Railway, Fly.io, Hetzner Cloud or API-key services (such as OpenAI, Anthropic or Tailscale) without holding real credentials on the machine, with risky operations held for passkey approval.',
 		`- **Not for:** setups that cannot run a persistent stateful TCP proxy — Cloudflare Workers or Containers, TLS-terminating proxies, scale-to-zero hosts, or running either process on a machine agents work on ([Unsupported setups](${mdUrl('deploy/unsupported')})).`,
 	].join('\n'),
 	'## Questions these docs answer',

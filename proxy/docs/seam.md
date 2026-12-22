@@ -31,7 +31,7 @@ Content-Type: application/json
   "method": "PUT",
   "url": "https://api.github.com/repos/o/r/pulls/12/merge",   // https://{host}{request-target}, exactly as sent upstream
   "headers": { "content-type": "…", "accept": "…" },        // the forwarded set plus the gate's declared headers, lower-case names
-  "body_b64": "…",                  // first 64 KiB of the body, 1 MiB on the gate github (C-github-body-preview), base64url without padding
+  "body_b64": "…",                  // first 64 KiB of the body, 1 MiB on the gates github (C-github-body-preview) and azure, base64url without padding
   "body_truncated": false,
   "body_sha256": "…",               // lower-case hex SHA-256 of the full body; "" when streamed
   "body_streamed": false,           // true only on a stream route: the body is not read yet
@@ -119,6 +119,10 @@ Content-Type: application/json
   `x-goog-request-params`, `x-goog-user-project`, `x-upload-content-length`
   and `x-upload-content-type` (`proxy/internal/workspace` `DeclaredNames`,
   `proxy/docs/testdata/googleworkspace_headers.json`); its `signing` is
+  `null`. The gate `azure` declares `commandname`,
+  `parametersetname` and `x-ms-client-request-id` (`proxy/internal/azure`
+  `DeclaredNames`), which `az` sends; the last differs on every request, so
+  the gate leaves the three out of what identifies a retry. Its `signing` is
   `null`. The gate `mcp` declares `last-event-id`,
   `mcp-protocol-version` and `mcp-session-id` (`proxy/internal/mcp`
   `DeclaredNames`, `proxy/docs/testdata/mcp_headers.json`); `mcp-session-id`
@@ -299,6 +303,16 @@ Response, `200 OK` always, at most 1 MiB:
   (`proxy/internal/gate/gcpdeny.go`, `docs/design/google-cloud.md` §3). The
   vectors are `proxy/docs/testdata/gcp_denies.json` and
   `googleworkspace_denies.json`.
+- A deny for a call of the gate `azure` has the `status` 403, which the Azure
+  SDKs never retry; its `content_type` is `application/json`; its `body`, at
+  most 64 KiB of valid UTF-8 with no key twice, is Azure's error object and
+  nothing else: `{"error":{"code":"{code}","message":"scro: …"}}`, where
+  `{code}` is `ScroDenied`, `ScroLocked`, or `ScroApprovalPending` for an ask
+  refusal. The message follows the AWS rules above and starts `scro: `. Any
+  other deny for such a call fails closed with 503
+  (`proxy/internal/gate/azuredeny.go`). The vectors are
+  `proxy/docs/testdata/azure_denies.json`, which the gate's deny answers must
+  match.
 - A deny for a call of the gate `cloudflare` is never status 200. Its
   `status` is 400 to 499 but not 429, which Wrangler retries; its
   `content_type` is `application/json`; its `body`, at most 64 KiB of valid
@@ -547,7 +561,10 @@ Authorization: Bearer {seam secret}
   (segment globs). An empty list refuses every `GET`. The globs match the path alone,
   so a `GET` URL carries no query string, not even a bare `?`: the proxy
   process answers `403` "a fetch GET URL carries no query string" (proxy
-  D116), but for the S3 shape below. The gate builds each `GET` path from
+  D116), but for the S3 shape and the gate `googleworkspace`'s lookups below,
+  and the gate `azure`, whose `GET` carries
+  exactly one `api-version` to `management.azure.com` and reads only the
+  paths `azure.FetchAllowed` names. The gate builds each `GET` path from
   names it checked, and `brokerRest` refuses to send one with `?` or `#`.
 - For the gate `googleworkspace` a fetch is one of two `GET`s, each checked as
   a whole URL and then against the credential's allow and deny rules; the

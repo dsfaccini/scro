@@ -62,7 +62,7 @@ A remote proxy that attaches stored credentials only to requests that match that
 - `wrangler` and its successor `cf` are next. Both use a bearer token on `api.cloudflare.com` from `CLOUDFLARE_API_TOKEN` (`docs/design/cloudflare.md`). Sequester deletes their OAuth files. The allowlist denies Worker secret reads.
 - AWS comes after the bearer path works. The long-lived key stays on the proxy. A short-lived scoped STS credential on the machine is an accepted leak until it expires, and only until the proxy re-signs requests itself.
 - `gcloud` comes after AWS. The Google root (the ADC refresh token or a service account key) moves to the proxy, which exchanges it for access tokens and keeps them. The machine holds only a placeholder, and the proxy answers the token endpoint itself (`docs/design/google-cloud.md`, C327).
-- The Azure CLI comes after `gcloud`, on the same path. A service principal's secret moves to the proxy, which exchanges it for access tokens (`docs/design/azure-cli.md`, C309).
+- `az` and the Azure SDKs go through scro. The vault holds a service principal's secret or certificate, and the proxy exchanges it for access tokens (`docs/design/azure-cli.md`, C-azure-service-principal).
 
 ## Vault
 

@@ -104,7 +104,7 @@ export const ReplaceCheckReply = Schema.Struct({
   id: Schema.String,
   preset: Schema.String,
   label: Schema.String,
-  secret_kind: Schema.Literals(["secret", "aws", "gcp", "google-workspace", "fly"]),
+  secret_kind: Schema.Literals(["secret", "aws", "gcp", "google-workspace", "azure", "fly"]),
 })
 export type ReplaceCheckReply = typeof ReplaceCheckReply.Type
 

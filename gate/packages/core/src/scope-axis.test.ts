@@ -7,6 +7,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
 import { awsActions, awsGrantCapFor, awsScopeAxes, AwsGrantWidth } from "./aws"
+import { azureScopeAxes } from "./azure"
 import { cloudflareActions, cloudflareGrantCapFor, CloudflareGrantWidth, cloudflareScopeAxes } from "./cloudflare"
 import { flyScopeAxes } from "./fly"
 import { gcpActions, gcpGrantCapFor, gcpScopeAxes, GcpGrantWidth } from "./gcp"
@@ -26,6 +27,7 @@ describe("shared ScopeAxis descriptors (#69 Part 2)", () => {
     ["aws", awsScopeAxes],
     ["gcp", gcpScopeAxes],
     ["googleworkspace", workspaceScopeAxes],
+    ["azure", azureScopeAxes],
     ["cloudflare", cloudflareScopeAxes],
     ["fly", flyScopeAxes],
     ["railway", railwayScopeAxes],

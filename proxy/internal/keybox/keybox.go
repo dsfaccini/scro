@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/workspace"
@@ -134,6 +135,9 @@ type Offer struct {
 	// GoogleRoot is what an offer of the preset gcp or google-workspace names
 	// of its key, nil for none.
 	GoogleRoot *GoogleRoot
+	// AzureRoot is what an offer of the preset azure names of its key, nil
+	// for none.
+	AzureRoot *AzureRoot
 	// Gate is an opt-in gate requested by the offer (currently "llm" for
 	// Tier-1 direct LLM presets); "" keeps the preset's gate.
 	Gate string
@@ -207,6 +211,47 @@ func (r GoogleRoot) Names(root gcp.Root) bool {
 // Grants reports whether g is the account and scopes r names.
 func (r GoogleRoot) Grants(g *store.GoogleGrant) bool {
 	return g != nil && g.Account == r.Account && slices.Equal(g.Scopes, r.Scopes)
+}
+
+// AzureRoot is what a credential offer names of the Azure root it seals, for
+// the vault page to show before the tap: how the service principal proves
+// itself, its tenant and its client id, none a secret. credential.add stores
+// the offer's key only when the key is that root.
+type AzureRoot struct {
+	Type     azure.Kind `json:"type"`
+	TenantID string     `json:"tenant_id"`
+	ClientID string     `json:"client_id"`
+}
+
+// Check refuses an AzureRoot that is not client_secret or certificate with two
+// lowercase GUIDs.
+func (r AzureRoot) Check() error {
+	if r.Type != azure.KindClientSecret && r.Type != azure.KindCertificate || !azure.IsGUID(r.TenantID) || !azure.IsGUID(r.ClientID) {
+		return errors.New("azure_root names client_secret or certificate, with its tenant_id and client_id as lowercase GUIDs")
+	}
+	return nil
+}
+
+// Names reports whether root is the Azure root r names.
+func (r AzureRoot) Names(root azure.Root) bool {
+	return root.Kind == r.Type && root.TenantID == r.TenantID && root.ClientID == r.ClientID
+}
+
+// CheckRoots checks what an offer whose key goes on a credential with gate
+// names of its key: a Google root with gate gcp or googleworkspace, an Azure
+// root with gate azure, and neither with any other.
+func CheckRoots(gate string, google *GoogleRoot, az *AzureRoot) error {
+	switch {
+	case (google != nil) != workspace.SealsRoot(gate):
+		return errors.New("an offer of the preset gcp or google-workspace names its google_root, and only it does")
+	case (az != nil) != (gate == azure.Gate):
+		return errors.New("an offer of the preset azure names its azure_root, and only it does")
+	case google != nil:
+		return google.Check(gate)
+	case az != nil:
+		return az.Check()
+	}
+	return nil
 }
 
 // MCPOAuthOffer carries non-secret OAuth 2.1 metadata displayed on the vault
@@ -324,6 +369,10 @@ func copyOffer(o *Offer) Offer {
 		r := *o.GoogleRoot
 		r.Scopes = slices.Clone(r.Scopes)
 		c.GoogleRoot = &r
+	}
+	if o.AzureRoot != nil {
+		r := *o.AzureRoot
+		c.AzureRoot = &r
 	}
 	if o.MCPOAuth != nil {
 		m := *o.MCPOAuth

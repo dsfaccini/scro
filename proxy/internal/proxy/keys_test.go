@@ -306,6 +306,39 @@ func TestGoogleWorkspaceOffer(t *testing.T) {
 	}
 }
 
+// TestAzureRootOffer: an offer of the preset azure carries its Key Vaults as
+// regions, or none, and names its Azure root; no other offer names one.
+func TestAzureRootOffer(t *testing.T) {
+	h, box, pk := newKeysHarness(t)
+	id := bytes.Repeat([]byte{4}, keybox.IDSize)
+	enc, ct, _ := vault.SealToKey(pk, vault.OfferInfo(id, "azure"), []byte(`{"tenant_id":"x"}`))
+	const tenant, client = "11111111-2222-3333-4444-555555555555", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	root := map[string]any{"type": "client_secret", "tenant_id": tenant, "client_id": client}
+	for name, extra := range map[string]map[string]any{
+		"no azure_root":        {"regions": []string{"my-vault"}},
+		"a tenant domain":      {"azure_root": map[string]any{"type": "client_secret", "tenant_id": "contoso.com", "client_id": client}},
+		"another type":         {"azure_root": map[string]any{"type": "password", "tenant_id": tenant, "client_id": client}},
+		"not a vault name":     {"azure_root": root, "regions": []string{"My_Vault"}},
+		"google_root as well":  {"azure_root": root, "google_root": map[string]any{"type": "authorized_user", "client_id": "x"}},
+		"the secret beside it": {"azure_root": map[string]any{"type": "client_secret", "tenant_id": tenant, "client_id": client, "client_secret": "s"}},
+	} {
+		intakeRefused(t, name, h.intakePost("POST", "/v1/credential-offers", offerJSON(id, "azure", extra, enc, ct)), 400, "bad_request")
+	}
+	intakeRefused(t, "azure_root on typesafe", h.intakePost("POST", "/v1/credential-offers", offerJSON(id, "typesafe", map[string]any{"azure_root": root}, enc, ct)), 400, "bad_request")
+	r := h.intakePost("POST", "/v1/credential-offers", offerJSON(id, "azure", map[string]any{"azure_root": root, "regions": []string{"team-kv1", "my-vault"}}, enc, ct))
+	if r.status != http.StatusCreated {
+		t.Fatalf("azure offer = %d %s", r.status, r.body)
+	}
+	o, err := box.Offer(id)
+	if err != nil || o.AzureRoot == nil || o.AzureRoot.ClientID != client || !slices.Equal(o.Regions, []string{"my-vault", "team-kv1"}) {
+		t.Fatalf("recorded %+v, %v", o, err)
+	}
+	other := bytes.Repeat([]byte{5}, keybox.IDSize)
+	if r := h.intakePost("POST", "/v1/credential-offers", offerJSON(other, "azure", map[string]any{"azure_root": root}, enc, ct)); r.status != http.StatusCreated {
+		t.Fatalf("azure offer with no vault = %d %s", r.status, r.body)
+	}
+}
+
 // customOffer is the members a Custom offer for team.example.com adds to offerJSON's (C297).
 func customOffer(change func(map[string]any)) map[string]any {
 	m := map[string]any{

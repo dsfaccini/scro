@@ -95,6 +95,9 @@ scro covers today:
   action: a push, a merge, a repo delete.
 - **AWS** (`aws`), deciding each IAM, STS, Bedrock, Secrets Manager, SSM, and
   S3 call by its action.
+- **Azure** (`azure`), for Resource Manager and Key Vault. The service
+  principal stays in the vault and every access token in the proxy process;
+  the machine holds only a placeholder.
 - **Google Cloud** (`gcp`), for Vertex AI, Cloud Storage, IAM, and Resource
   Manager. The Google root stays in the vault and every access token in the
   proxy process; the machine holds only a placeholder.

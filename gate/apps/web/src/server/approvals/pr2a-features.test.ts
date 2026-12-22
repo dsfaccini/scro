@@ -9,6 +9,7 @@ import { awsActions, awsActionNames } from "@scro/core/aws"
 import { cloudflareActions, cloudflareActionNames } from "@scro/core/cloudflare"
 import { workspaceActionNames, workspaceActions } from "@scro/core/googleworkspace"
 import { flyActions, flyActionNames } from "@scro/core/fly"
+import { azureActionNames, azureActions } from "@scro/core/azure"
 import { gcpActions, gcpActionNames } from "@scro/core/gcp"
 import {
   actionNames as githubActionNames,
@@ -128,6 +129,7 @@ describe("capReason completeness across all gates", () => {
       ["fly", flyActionNames.map((n) => [n, flyActions[n]])],
       ["gcp", gcpActionNames.map((n) => [n, gcpActions[n]])],
       ["googleworkspace", workspaceActionNames.map((n) => [n, workspaceActions[n]])],
+      ["azure", azureActionNames.map((n) => [n, azureActions[n]])],
       ["hetzner", hetznerActionNames.map((n) => [n, hetznerActions[n]])],
       ["mcp", mcpActionNames.map((n) => [n, mcpActions[n]])],
       ["railway", railwayActionNames.map((n) => [n, railwayActions[n]])],

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  baseUrlHost, checkGoogleRoot, GIT_CREDENTIAL_LINES, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup, gatewayKeyHost, gatewayPlaceholder, importFolder, keyNameId, namedServices,
+  baseUrlHost, checkAzureRoot, checkGoogleRoot, GIT_CREDENTIAL_LINES, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup, gatewayKeyHost, gatewayPlaceholder, importFolder, keyNameId, namedServices,
   mintNoteText, mintNoteWarnings, namesHost, offerParam, pairAws, paramError, paramValues, parseDotenv, planImport, presetAskUpdate, presetForEnv, presetServices,
   presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulesAllow, serviceRules, setupLinesFor, skippedGate, storeChoicePath, templateService,
   unknownMethod, upgradeRules, wipe,
@@ -793,6 +793,45 @@ test("checkGoogleRoot takes the two kinds and refuses another type and a bad mem
   assert.deepEqual(checkGoogleRoot("[]"), { error: "not one JSON object" });
   assert.deepEqual(checkGoogleRoot('{"type": "authorized_user"'), { error: "not one JSON object" });
   assert.deepEqual(checkGoogleRoot(JSON.stringify({ ...user, pad: "x".repeat(9000) })), { error: "a root is 1 to 8192 bytes" });
+});
+
+test("an azure offer's regions fill {v}, and the hosts that are no template stay without one", () => {
+  const a = templateVectors.azure;
+  for (const c of a.fills) {
+    const got = fillPreset(a.preset, c.values, c.services);
+    assert.deepEqual([got.allow, got.deny, got.inject], [c.allow, c.deny, c.inject]);
+  }
+  for (const c of a.param_values) assert.deepEqual(paramValues(a.preset, c.hosts.map((host) => ({ host }))), c.values);
+  assert.equal(offerParam(a.preset), "v");
+  for (const name of ["my-vault", "abc", "a23456789012345678901234"]) assert.equal(paramError(a.preset, "v", name), null, name);
+  for (const name of ["ab", "My-Vault", "1vault", "vault-", "my-vault.vault.azure.net", "a234567890123456789012345"]) assert.ok(paramError(a.preset, "v", name), name);
+});
+
+test("checkAzureRoot takes a client secret or a certificate, under either name, and names a bad member before any tap", () => {
+  const tenant_id = "11111111-2222-3333-4444-555555555555";
+  const client_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+  const root = { tenant_id, client_id, client_secret: "abc8Q~x" };
+  const cert = { tenant_id, client_id, private_key: "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n", certificate: "-----BEGIN CERTIFICATE-----\nMIID\n-----END CERTIFICATE-----\n" };
+  assert.deepEqual(checkAzureRoot(JSON.stringify(root)), { type: "client_secret", tenant_id, client_id });
+  assert.deepEqual(checkAzureRoot(JSON.stringify({ appId: client_id.toUpperCase(), displayName: "agent", password: "abc8Q~x", tenant: tenant_id })), { type: "client_secret", tenant_id, client_id });
+  assert.deepEqual(checkAzureRoot(JSON.stringify(cert)), { type: "certificate", tenant_id, client_id });
+  assert.deepEqual(checkAzureRoot(JSON.stringify({ ...cert, private_key: cert.private_key.replaceAll("PRIVATE", "RSA PRIVATE") })).type, "certificate");
+  for (const [bad, error] of [
+    [{ ...root, tenant_id: "contoso.com" }, "tenant_id is not a GUID"],
+    [{ ...root, client_id: undefined }, "client_id is not a GUID"],
+    [{ ...root, client_id: 7 }, "client_id is not a string"],
+    [{ ...root, client_secret: "" }, "client_secret is empty"],
+    [{ ...root, client_secret: "a b" }, "client_secret is not 1 to 1024 printable characters"],
+    [{ ...root, tenant: tenant_id }, "it holds both tenant_id and tenant"],
+    [{ ...cert, client_secret: "x" }, "it holds both a client secret and a certificate"],
+    [{ ...cert, certificate: undefined }, "no certificate for the private_key"],
+    [{ ...cert, private_key: undefined }, "no private_key for the certificate"],
+    [{ ...cert, private_key: "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIE\n-----END ENCRYPTED PRIVATE KEY-----" }, "private_key is not an unencrypted PEM private key"],
+    [{ ...cert, certificate: cert.certificate + cert.certificate }, "certificate is not one PEM certificate"],
+    [{ tenant_id, client_id }, "no client_secret, and no private_key with its certificate"],
+  ]) assert.deepEqual(checkAzureRoot(JSON.stringify(bad)), { error }, error);
+  assert.deepEqual(checkAzureRoot("[]"), { error: "not one JSON object" });
+  assert.deepEqual(checkAzureRoot(JSON.stringify({ ...root, pad: "x".repeat(9000) })), { error: "a root is 1 to 8192 bytes" });
 });
 
 test("storeChoicePath names the gate app's page for a Cloudflare key only (C365)", () => {

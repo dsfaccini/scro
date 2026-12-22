@@ -1,0 +1,395 @@
+/**
+ * The Azure Resource Manager `POST` operations the gate decides by name, as
+ * `{resource type}: {action} …`, one resource type a line.
+ *
+ * Reviewed against Azure/azure-rest-api-specs at
+ * b00d7f74cc19ea9d54fe96d7246b9c43d1c0c443: the newest stable version of each
+ * resource provider. `credential-operations.test.ts` holds every `POST` found
+ * there whose answer is marked `x-ms-secret` or whose name reads like a
+ * credential or a `list*`, and fails on one that no table here decides.
+ *
+ * A `POST` the specifications add later needs no row to be safe: one named
+ * `list*` reads as `credential.read`, any other as `write.other`.
+ */
+
+/** Operations whose answer holds a key, a token, a password, a signed URL or a login. */
+export const credentialReads = `
+Dynatrace.Observability/monitors: getSSODetails getVMHostPayload
+Microsoft.ApiManagement/aigateways/apiKeys: listSecrets
+Microsoft.ApiManagement/aigateways/workspaces/modelProviders: listSecrets
+Microsoft.ApiManagement/aigateways/workspaces/toolServers: getOauth2LoginLinks listSecrets
+Microsoft.ApiManagement/service/authorizationProviders/authorizations: getLoginLinks
+Microsoft.ApiManagement/service/authorizationServers: listSecrets
+Microsoft.ApiManagement/service/gateways: generateToken listDebugCredentials listKeys listTrace
+Microsoft.ApiManagement/service: getssotoken
+Microsoft.ApiManagement/service/identityProviders: listSecrets
+Microsoft.ApiManagement/service/namedValues: listValue
+Microsoft.ApiManagement/service/openidConnectProviders: listSecrets
+Microsoft.ApiManagement/service/portalsettings: listSecrets
+Microsoft.ApiManagement/service/subscriptions: listSecrets
+Microsoft.ApiManagement/service/tenant: listSecrets
+Microsoft.ApiManagement/service/users: generateSsoUrl token
+Microsoft.ApiManagement/service/workspaces/namedValues: listValue
+Microsoft.ApiManagement/service/workspaces/subscriptions: listSecrets
+Microsoft.App/agents/connectors: listSecrets
+Microsoft.App/agents: listConnectorsWithSecrets
+Microsoft.App/connectedEnvironments/daprComponents: listSecrets
+Microsoft.App/containerApps: getAuthtoken listSecrets
+Microsoft.App/jobs: listSecrets
+Microsoft.App/managedEnvironments/daprComponents: listSecrets
+Microsoft.App/managedEnvironments: getAuthtoken
+Microsoft.AppConfiguration/configurationStores: listKeys
+Microsoft.AppPlatform/Spring/apms: listSecretKeys
+Microsoft.AppPlatform/Spring/apps/deployments: getLogFileUrl getRemoteDebuggingConfig
+Microsoft.AppPlatform/Spring/apps: getResourceUploadUrl
+Microsoft.AppPlatform/Spring/buildServices/builds/results: getLogFileUrl
+Microsoft.AppPlatform/Spring/buildServices: getResourceUploadUrl
+Microsoft.AppPlatform/Spring/gateways: listEnvSecrets
+Microsoft.AppPlatform/Spring: listTestKeys
+Microsoft.Authorization: acquirePolicyToken
+Microsoft.Automation/automationAccounts: listKeys
+Microsoft.AVS/privateClouds: listAdminCredentials
+Microsoft.AzureDataTransfer/connections/flows: generatePassphrase getStreamConnectionString
+Microsoft.AzureResilienceManagement/drills/drillRuns: listReportDownloadUrl
+Microsoft.AzureStack/registrations: getactivationkey
+Microsoft.AzureStackHCI/clusters/arcSettings: generatePassword
+Microsoft.Batch/batchAccounts: listKeys
+Microsoft.BotService/botServices/channels: listChannelWithKeys
+Microsoft.BotService/botServices/connections: listWithSecrets
+Microsoft.BotService: listQnAMakerEndpointKeys
+Microsoft.Cache/redis: listKeys
+Microsoft.Cache/redisEnterprise/databases: listKeys
+Microsoft.Cdn/profiles: generateSsoUri
+Microsoft.CognitiveServices/accounts: listKeys
+Microsoft.Communication/communicationServices: listKeys
+Microsoft.Compute/disks: beginGetAccess
+Microsoft.Compute/restorePointCollections/restorePoints/diskRestorePoints: beginGetAccess
+Microsoft.Compute/snapshots: beginGetAccess
+Microsoft.Compute/sshPublicKeys: generateKeyPair
+Microsoft.Compute/virtualMachines: retrieveBootDiagnosticsData
+Microsoft.Compute/virtualMachineScaleSets/virtualMachines: retrieveBootDiagnosticsData
+Microsoft.Confluent/organizations/environments/clusters: createAPIKey
+Microsoft.ConnectedCache/enterpriseMccCustomers/enterpriseMccCacheNodes: getCacheNodeInstallDetails
+Microsoft.ConnectedCache/ispCustomers/ispCacheNodes: getCacheNodeInstallDetails
+Microsoft.ContainerRegistry/registries: generateCredentials listBuildSourceUploadUrl listCredentials
+Microsoft.ContainerRegistry/registries/runs: listLogSasUrl
+Microsoft.ContainerRegistry/registries/tasks: listDetails
+Microsoft.ContainerRegistry/registries/webhooks: getCallbackConfig listEvents
+Microsoft.ContainerService/fleets: listCredentials
+Microsoft.ContainerService/managedClusters/accessProfiles: listCredential
+Microsoft.ContainerService/managedClusters: listClusterAdminCredential listClusterMonitoringUserCredential listClusterUserCredential
+Microsoft.ContainerService/managedClusters/managedNamespaces: listCredential
+Microsoft.DataBox/jobs: listCredentials
+Microsoft.DataBoxEdge/dataBoxEdgeDevices: generateCertificate getExtendedInformation
+Microsoft.DataBoxEdge/dataBoxEdgeDevices/orders: listDCAccessCode
+Microsoft.Datadog/monitors: getDefaultKey listApiKeys
+Microsoft.DataFactory/factories: getDataPlaneAccess getGitHubAccessToken
+Microsoft.DataFactory/factories/integrationRuntimes: getConnectionInfo listAuthKeys
+Microsoft.DataLakeAnalytics/accounts/storageAccounts/containers: listSasTokens
+Microsoft.DataMigration/sqlMigrationServices: listAuthKeys
+Microsoft.DesktopVirtualization/hostPools: listRegistrationTokens retrieveRegistrationToken
+Microsoft.Devices/IotHubs/IotHubKeys: listkeys
+Microsoft.Devices/IotHubs: listkeys
+Microsoft.Devices/provisioningServices/keys: listkeys
+Microsoft.Devices/provisioningServices: listkeys
+Microsoft.DevSpaces/controllers: listConnectionDetails
+Microsoft.DevTestLab/labs: generateUploadUri
+Microsoft.DocumentDB/databaseAccounts: listConnectionStrings listKeys readonlykeys
+Microsoft.DocumentDB/databaseAccounts/notebookWorkspaces: listConnectionInfo
+Microsoft.DocumentDB/mongoClusters: listConnectionStrings
+Microsoft.DomainRegistration: generateSsoRequest
+Microsoft.Edge/disconnectedOperations/images/artifacts: listDownloadUri
+Microsoft.Edge/disconnectedOperations/images: listDownloadUri
+Microsoft.Edge/disconnectedOperations: listDeploymentManifest
+Microsoft.EdgeMarketplace/offers: generateAccessToken getAccessToken
+Microsoft.Elastic: getOrganizationApiKey
+Microsoft.Elastic/monitors: vmIngestionDetails
+Microsoft.EventGrid/domains/eventSubscriptions: getFullUrl
+Microsoft.EventGrid/domains: listKeys
+Microsoft.EventGrid/domains/topics/eventSubscriptions: getFullUrl
+Microsoft.EventGrid/eventSubscriptions: getFullUrl
+Microsoft.EventGrid/namespaces: listKeys
+Microsoft.EventGrid/namespaces/topics/eventSubscriptions: getFullUrl
+Microsoft.EventGrid/namespaces/topics: listKeys
+Microsoft.EventGrid/partnerNamespaces/channels: getFullUrl
+Microsoft.EventGrid/partnerNamespaces: listKeys
+Microsoft.EventGrid/partnerTopics/eventSubscriptions: getFullUrl
+Microsoft.EventGrid/systemTopics/eventSubscriptions: getFullUrl
+Microsoft.EventGrid/topics/eventSubscriptions: getFullUrl
+Microsoft.EventGrid/topics: listKeys
+Microsoft.EventHub/namespaces/authorizationRules: listKeys
+Microsoft.EventHub/namespaces/disasterRecoveryConfigs/authorizationRules: listKeys
+Microsoft.EventHub/namespaces/eventhubs/authorizationRules: listKeys
+Microsoft.FluidRelay/fluidRelayServers: listKeys
+Microsoft.HDInsight/clusters: configurations getGatewaySettings
+Microsoft.HealthBot/healthBots: listSecrets
+Microsoft.HybridConnectivity/endpoints: listCredentials listIngressGatewayCredentials
+Microsoft.HybridContainerService/provisionedClusterInstances: listAdminKubeconfig listUserKubeconfig
+Microsoft.HybridNetwork/publishers/artifactStores/artifactManifests: listCredential
+Microsoft.ImportExport/jobs: listBitLockerKeys
+Microsoft.IoTFirmwareDefense/workspaces: generateUploadUrl
+Microsoft.Kubernetes/connectedClusters: listClusterUserCredential
+Microsoft.Logic/integrationAccounts/agreements: listContentCallbackUrl
+Microsoft.Logic/integrationAccounts/assemblies: listContentCallbackUrl
+Microsoft.Logic/integrationAccounts: listCallbackUrl listKeyVaultKeys
+Microsoft.Logic/integrationAccounts/maps: listContentCallbackUrl
+Microsoft.Logic/integrationAccounts/partners: listContentCallbackUrl
+Microsoft.Logic/integrationAccounts/schemas: listContentCallbackUrl
+Microsoft.Logic/workflows: listCallbackUrl listSwagger
+Microsoft.Logic/workflows/runs/actions: listExpressionTraces
+Microsoft.Logic/workflows/runs/actions/repetitions: listExpressionTraces
+Microsoft.Logic/workflows/triggers: listCallbackUrl
+Microsoft.Logic/workflows/versions/triggers: listCallbackUrl
+Microsoft.MachineLearning/workspaces: listWorkspaceKeys
+Microsoft.MachineLearningServices/registries/codes/versions: startPendingUpload
+Microsoft.MachineLearningServices/registries/data/versions: startPendingUpload
+Microsoft.MachineLearningServices/registries/datareferences: versions
+Microsoft.MachineLearningServices/registries/models/versions: startPendingUpload
+Microsoft.MachineLearningServices/workspaces/batchEndpoints: listkeys
+Microsoft.MachineLearningServices/workspaces/codes/versions: startPendingUpload
+Microsoft.MachineLearningServices/workspaces/computes: listKeys
+Microsoft.MachineLearningServices/workspaces/connections: listsecrets
+Microsoft.MachineLearningServices/workspaces/datastores: listSecrets
+Microsoft.MachineLearningServices/workspaces: listKeys listNotebookAccessToken listNotebookKeys listStorageAccountKeys
+Microsoft.MachineLearningServices/workspaces/onlineEndpoints: listKeys token
+Microsoft.MachineLearningServices/workspaces/serverlessEndpoints: listKeys
+Microsoft.Maps/accounts: listKeys listSas
+Microsoft.Migrate/assessmentProjects/aksAssessments: downloadUrl
+Microsoft.Migrate/assessmentProjects/groups/assessments: downloadUrl
+Microsoft.Migrate/assessmentProjects/groups/avsAssessments: downloadUrl
+Microsoft.Migrate/assessmentProjects/groups/sqlAssessments: downloadUrl
+Microsoft.Migrate/assessmentProjects/groups/webAppAssessments: downloadUrl
+Microsoft.Migrate/migrateProjects/solutions: getConfig
+Microsoft.NetApp/netAppAccounts/capacityPools/caches: listPeeringPassphrases
+Microsoft.NetApp/netAppAccounts/capacityPools/volumes/buckets: generateAkvCredentials generateCredentials
+Microsoft.NetApp/netAppAccounts/capacityPools/volumes: peerExternalCluster
+Microsoft.Network/bastionHosts: getShareableLinks
+Microsoft.Network/connections: getikesas sharedkey
+Microsoft.Network/expressRouteCircuits/authorizations: listKeys
+Microsoft.Network/expressRouteLags/authorizations: listKeys
+Microsoft.Network/expressRoutePorts/authorizations: listKeys
+Microsoft.Network/p2svpnGateways: generatevpnprofile
+Microsoft.Network/virtualNetworkGateways: generatevpnclientpackage generatevpnprofile getvpnprofilepackageurl listRadiusSecrets
+Microsoft.Network/virtualWans: generateVpnProfile vpnServerConfigurations
+Microsoft.Network/vpnGateways/vpnConnections/vpnLinkConnections: getikesas
+Microsoft.Network/vpnGateways/vpnConnections/vpnLinkConnections/sharedKeys: listSharedKey
+Microsoft.Network/vpnServerConfigurations: listRadiusSecrets
+Microsoft.NotificationHubs/namespaces/authorizationRules: listKeys
+Microsoft.NotificationHubs/namespaces/notificationHubs/authorizationRules: listKeys
+Microsoft.NotificationHubs/namespaces/notificationHubs: pnsCredentials
+Microsoft.NotificationHubs/namespaces: pnsCredentials
+Microsoft.OffAzure/importSites: exportUri importUri
+Microsoft.OperationalInsights/workspaces: sharedKeys
+Microsoft.PowerBI/workspaceCollections: listKeys
+Microsoft.Purview/accounts: listkeys
+Microsoft.RecoveryServices/vaults/backupFabrics/protectionContainers/protectedItems/recoveryPoints: listInstantItemRecoveryOperationResult
+Microsoft.RedHatOpenShift/hcpOpenShiftClusters: requestAdminCredential
+Microsoft.RedHatOpenShift/openShiftClusters: listAdminCredentials listCredentials
+Microsoft.Relay/namespaces/authorizationRules: listKeys
+Microsoft.Relay/namespaces/hybridConnections/authorizationRules: listKeys
+Microsoft.Relay/namespaces/wcfRelays/authorizationRules: listKeys
+Microsoft.ResourceConnector/appliances: listClusterUserCredential listkeys
+Microsoft.SaaS/resources: listAccessToken
+Microsoft.SaaS/saasresources: listAccessToken
+Microsoft.Search/searchServices: createQueryKey listAdminKeys listQueryKeys
+Microsoft.ServiceBus/namespaces/AuthorizationRules: listKeys
+Microsoft.ServiceBus/namespaces/disasterRecoveryConfigs/authorizationRules: listKeys
+Microsoft.ServiceBus/namespaces/queues/authorizationRules: listKeys
+Microsoft.ServiceBus/namespaces/topics/authorizationRules: listKeys
+Microsoft.ServiceLinker/linkers: generateConfigurations listConfigurations
+Microsoft.ServiceLinker/locations/connectors: generateConfigurations
+Microsoft.SignalRService/signalR: listKeys
+Microsoft.SignalRService/webPubSub: listKeys
+Microsoft.Solutions/applications: listTokens
+Microsoft.Sql/servers/syncAgents: generateKey
+Microsoft.Storage/storageAccounts: listAccountSas listKeys listServiceSas
+Microsoft.Storage/storageAccounts/localUsers: listKeys
+Microsoft.Synapse/workspaces/integrationRuntimes: getConnectionInfo listAuthKeys
+Microsoft.VideoIndexer/accounts: generateAccessToken generateExtensionAccessToken generateExtensionRestrictedViewerAccessToken generateRestrictedViewerAccessToken
+Microsoft.Web/serverfarms: getrdppassword
+Microsoft.Web/serverfarms/hybridConnectionNamespaces/relays: listKeys
+Microsoft.Web/sites: backup discoverbackup listsyncfunctiontriggerstatus publishxml
+Microsoft.Web/sites/backups: list
+Microsoft.Web/sites/config: list
+Microsoft.Web/sites/functions: listkeys listsecrets
+Microsoft.Web/sites/host: listkeys
+Microsoft.Web/sites/hostruntime/webhooks/api/workflows/runs/actions: listExpressionTraces
+Microsoft.Web/sites/hostruntime/webhooks/api/workflows/runs/actions/repetitions: listExpressionTraces
+Microsoft.Web/sites/hostruntime/webhooks/api/workflows/triggers: listCallbackUrl
+Microsoft.Web/sites/slots: backup discoverbackup listsyncfunctiontriggerstatus publishxml
+Microsoft.Web/sites/slots/backups: list
+Microsoft.Web/sites/slots/config: list
+Microsoft.Web/sites/slots/functions: listkeys listsecrets
+Microsoft.Web/sites/slots/host: listkeys
+Microsoft.Web/staticSites/builds/databaseConnections: show
+Microsoft.Web/staticSites/builds: listAppSettings listFunctionAppSettings showDatabaseConnections
+Microsoft.Web/staticSites/databaseConnections: show
+Microsoft.Web/staticSites: listAppSettings listFunctionAppSettings listSecrets showDatabaseConnections
+Oracle.Database/autonomousDatabases: generateWallet
+Oracle.Database/oracleSubscriptions: listActivationLinks
+PureStorage.Block/storagePools: getAvsConnection listPlatformConsoleActivationCode
+PureStorage.Block/storagePools/volumeGroups: listConnectionParameters
+`
+
+/** Operations that make a new key, token or password, which the answer may hold. */
+export const credentialRotations = `
+Microsoft.ApiManagement/aigateways/apiKeys: regeneratePrimaryKey regenerateSecondaryKey
+Microsoft.ApiManagement/service/certificates: refreshSecret
+Microsoft.ApiManagement/service/gateways: regenerateKey
+Microsoft.ApiManagement/service/namedValues: refreshSecret
+Microsoft.ApiManagement/service/subscriptions: regeneratePrimaryKey regenerateSecondaryKey
+Microsoft.ApiManagement/service/tenant: regeneratePrimaryKey regenerateSecondaryKey
+Microsoft.ApiManagement/service/workspaces/certificates: refreshSecret
+Microsoft.ApiManagement/service/workspaces/namedValues: refreshSecret
+Microsoft.ApiManagement/service/workspaces/subscriptions: regeneratePrimaryKey regenerateSecondaryKey
+Microsoft.AppConfiguration/configurationStores: regenerateKey
+Microsoft.AppPlatform/Spring: regenerateTestKey
+Microsoft.AVS/privateClouds: rotateNsxtPassword rotateVcenterPassword
+Microsoft.Batch/batchAccounts: regenerateKeys syncAutoStorageKeys
+Microsoft.BotService/botServices/channels: regeneratekeys
+Microsoft.Cache/redis: regenerateKey
+Microsoft.Cache/redisEnterprise/databases: regenerateKey
+Microsoft.CognitiveServices/accounts: regenerateKey
+Microsoft.Communication/communicationServices: regenerateKey
+Microsoft.ContainerRegistry/registries: regenerateCredential
+Microsoft.ContainerService/managedClusters: rotateServiceAccountSigningKeys
+Microsoft.CustomerInsights/hubs/authorizationPolicies: regeneratePrimaryKey regenerateSecondaryKey
+Microsoft.Datadog/monitors: refreshSetPasswordLink
+Microsoft.DataFactory/factories/integrationRuntimes: regenerateAuthKey syncCredentials
+Microsoft.DataMigration/sqlMigrationServices: regenerateAuthKeys
+Microsoft.DocumentDB/databaseAccounts/notebookWorkspaces: regenerateAuthToken
+Microsoft.DocumentDB/databaseAccounts: regenerateKey
+Microsoft.EventGrid/domains: regenerateKey
+Microsoft.EventGrid/namespaces: regenerateKey
+Microsoft.EventGrid/namespaces/topics: regenerateKey
+Microsoft.EventGrid/partnerNamespaces: regenerateKey
+Microsoft.EventGrid/topics: regenerateKey
+Microsoft.EventHub/namespaces/authorizationRules: regenerateKeys
+Microsoft.EventHub/namespaces/eventhubs/authorizationRules: regenerateKeys
+Microsoft.FluidRelay/fluidRelayServers: regenerateKey
+Microsoft.HDInsight/clusters: rotatediskencryptionkey
+Microsoft.HealthBot/healthBots: regenerateApiJwtSecret
+Microsoft.LabServices/labs/virtualMachines: resetPassword
+Microsoft.Logic/integrationAccounts: regenerateAccessKey
+Microsoft.Logic/workflows: regenerateAccessKey
+Microsoft.MachineLearning/workspaces: resyncStorageKeys
+Microsoft.MachineLearningServices/workspaces/onlineEndpoints: regenerateKeys
+Microsoft.MachineLearningServices/workspaces: resyncKeys
+Microsoft.MachineLearningServices/workspaces/serverlessEndpoints: regenerateKeys
+Microsoft.ManagedNetworkFabric/networkBootstrapDevices: resyncPasswords
+Microsoft.ManagedNetworkFabric/networkDevices: resyncPasswords
+Microsoft.ManagedNetworkFabric/networkFabrics: resyncPasswords rotatePasswords
+Microsoft.Maps/accounts: regenerateKey
+Microsoft.NetApp/netAppAccounts/capacityPools/caches: resetSmbPassword
+Microsoft.NetApp/netAppAccounts/capacityPools/volumes: resetCifsPassword
+Microsoft.NetApp/netAppAccounts: refreshLdapBindPassword renewCredentials
+Microsoft.Network/virtualNetworkGateways: resetvpnclientsharedkey
+Microsoft.NetworkCloud/clusters: rotateCredential
+Microsoft.NotificationHubs/namespaces/authorizationRules: regenerateKeys
+Microsoft.NotificationHubs/namespaces/notificationHubs/authorizationRules: regenerateKeys
+Microsoft.OperationalInsights/workspaces: regenerateSharedKey
+Microsoft.PowerBI/workspaceCollections: regenerateKey
+Microsoft.Relay/namespaces/authorizationRules: regenerateKeys
+Microsoft.Relay/namespaces/hybridConnections/authorizationRules: regenerateKeys
+Microsoft.Relay/namespaces/wcfRelays/authorizationRules: regenerateKeys
+Microsoft.Search/searchServices: regenerateAdminKey
+Microsoft.ServiceBus/namespaces/AuthorizationRules: regenerateKeys
+Microsoft.ServiceBus/namespaces/queues/authorizationRules: regenerateKeys
+Microsoft.ServiceBus/namespaces/topics/authorizationRules: regenerateKeys
+Microsoft.SignalRService/signalR: regenerateKey
+Microsoft.SignalRService/webPubSub: regenerateKey
+Microsoft.Storage/storageAccounts/localUsers: regeneratePassword
+Microsoft.Storage/storageAccounts: regenerateKey
+Microsoft.Synapse/workspaces/integrationRuntimes: regenerateAuthKey syncCredentials
+Microsoft.Web/sites/hostruntime/webhooks/api/workflows: regenerateAccessKey
+Microsoft.Web/sites: newpassword updatemachinekey
+Microsoft.Web/sites/slots: newpassword
+Microsoft.Web/staticSites: resetapikey
+NewRelic.Observability/monitors: refreshIngestionKey
+`
+
+/** `list*` operations whose answer holds no credential. */
+export const listReads = `
+Dynatrace.Observability/monitors: listAppServices listHosts listLinkableEnvironments listMonitoredResources
+Microsoft.AnalysisServices/servers: listGatewayStatus
+Microsoft.ApiManagement/service/policyFragments: listReferences
+Microsoft.ApiManagement/service/workspaces/policyFragments: listReferences
+Microsoft.App/containerApps: listCustomHostNameAnalysis
+Microsoft.App/logicApps: listWorkflowsConnections
+Microsoft.AppComplianceAutomation: listInUseStorageAccounts
+Microsoft.AppPlatform/Spring/buildServices/builders: listUsingDeployments
+Microsoft.AppPlatform/Spring: listGloballyEnabledApms
+Microsoft.Authorization: listPolicyDefinitionVersions listPolicySetDefinitionVersions
+Microsoft.Automation/automationAccounts: listDeletedRunbooks
+Microsoft.AVS/privateClouds/clusters: listZones
+Microsoft.AzureDataTransfer/connections: listPendingConnections listPendingFlows
+Microsoft.AzureDataTransfer: listApprovedSchemas
+Microsoft.AzureDataTransfer/pipelines: listFlows listSchemas
+Microsoft.AzureSphere/catalogs: listDeployments listDeviceGroups listDeviceInsights listDevices
+Microsoft.AzureStack/registrations/products: listDetails listProducts
+Microsoft.Billing/billingAccounts: listInvoiceSectionsWithCreateSubscriptionPermission
+Microsoft.BillingBenefits: listSellerResources
+Microsoft.BotService: listAuthServiceProviders
+Microsoft.Cache/redisEnterprise: listSkusForScaling
+Microsoft.CognitiveServices/accounts/projects/applications: listAgents
+Microsoft.Communication: listVerifiedExchangeOnlineDomains
+Microsoft.Confluent/organizations/access: listClusters listEnvironments listInvitations listRoleBindingNameList listRoleBindings listServiceAccounts listUsers
+Microsoft.Confluent/organizations: listRegions
+Microsoft.Datadog/monitors: listHosts listLinkedResources listMonitoredResources
+Microsoft.DataMigration/sqlMigrationServices: listMonitoringData
+Microsoft.DataShare/accounts/shares: listSynchronizationDetails listSynchronizations
+Microsoft.DataShare/accounts/shareSubscriptions: listSourceShareSynchronizationSettings listSynchronizationDetails listSynchronizations
+Microsoft.DevCenter/projects: listSkus
+Microsoft.DevTestLab/labs: listVhds
+Microsoft.DevTestLab/labs/schedules: listApplicable
+Microsoft.DevTestLab/labs/users/servicefabrics: listApplicableSchedules
+Microsoft.DevTestLab/labs/virtualmachines: listApplicableSchedules
+Microsoft.DomainRegistration: listDomainRecommendations
+Microsoft.DomainRegistration/topLevelDomains: listAgreements
+Microsoft.EdgeOrder: listConfigurations listProductFamilies
+Microsoft.Elastic/monitors: listAllTrafficFilters listAssociatedTrafficFilters listConnectedPartnerResources listDeploymentInfo listMonitoredResources listUpgradableVersions listVMHost
+Microsoft.HDInsight/clusters: listHosts
+Microsoft.HybridConnectivity/endpoints: listManagedProxyDetails
+Microsoft.HybridNetwork/publishers/artifactStores: listNetworkFabricControllerPrivateEndPoints listPrivateEndPoints
+Microsoft.Kusto/clusters/databases: listPrincipals
+Microsoft.Kusto/clusters: listCalloutPolicies listFollowerDatabases listLanguageExtensions
+Microsoft.MachineLearningServices/workspaces/computes: listNodes
+Microsoft.ManufacturingPlatform/manufacturingDataServices: listAvailableVersions
+Microsoft.Marketplace/privateStores: listNewPlansNotifications listStopSellOffersPlansNotifications listSubscriptionsContext
+Microsoft.Monitor/accounts/issues: listAlerts listResources
+Microsoft.NetApp/netAppAccounts/capacityPools/volumes: listQuotaReport listReplications
+Microsoft.Network/firewallPolicies: listIdpsFilterOptions listIdpsSignatures
+Microsoft.Network/networkManagers/ipamPools: listAssociatedResources
+Microsoft.Network/networkManagers: listActiveConnectivityConfigurations listActiveSecurityAdminRules listDeploymentStatus
+Microsoft.Network/virtualNetworks: listDnsForwardingRulesets listDnsResolverPolicies listDnsResolvers listNetworkManagerEffectiveConnectivityConfigurations listNetworkManagerEffectiveSecurityAdminRules
+Microsoft.OffAzure/hypervSites: listHealthSummary
+Microsoft.OffAzure/serverSites: listHealthSummary
+Microsoft.OffAzure/vmwareSites: listHealthSummary
+Microsoft.Orbital/edgeSites: listL2Connections
+Microsoft.Orbital/groundStations: listL2Connections
+Microsoft.Orbital/spacecrafts: listAvailableContacts
+Microsoft.PolicyInsights/remediations: listDeployments
+Microsoft.Purview/accounts: listFeatures
+Microsoft.Purview/locations: listFeatures
+Microsoft.ResourceHealth/events: listSecurityAdvisoryImpactedResources
+Microsoft.SecurityInsights: listRepositories
+Microsoft.ServiceFabric/clusters: listUpgradableVersions
+Microsoft.Solutions/applications: listAllowedUpgradePlans
+Microsoft.StreamAnalytics/clusters: listStreamingJobs
+Microsoft.Web: listSitesAssignedToHostName
+Microsoft.Web/serverfarms: listinstances
+Microsoft.Web/sites/host: listsyncstatus
+Microsoft.Web/sites: listbackups listWorkflowsConnections
+Microsoft.Web/sites/slots/host: listsyncstatus
+Microsoft.Web/sites/slots: listbackups listWorkflowsConnections
+Microsoft.Web/staticSites/authproviders: listUsers
+Microsoft.Web/staticSites: listConfiguredRoles
+NewRelic.Observability/monitors: listAppServices listConnectedPartnerResources listHosts listLinkedResources
+Nginx.NginxPlus/nginxDeployments: listDefaultWafPolicies
+Oracle.Database/cloudVmClusters: listPrivateIpAddresses
+Oracle.Database/oracleSubscriptions: listCloudAccountDetails listSaasSubscriptionDetails
+PaloAltoNetworks.Cloudngfw/globalRulestacks: listAdvancedSecurityObjects listAppIds listCountries listFirewalls listPredefinedUrlCategories listSecurityServices
+PaloAltoNetworks.Cloudngfw: listCloudManagerTenants listProductSerialNumberStatus listSupportInfo
+PaloAltoNetworks.Cloudngfw/localRulestacks: listAdvancedSecurityObjects listAppIds listCountries listFirewalls listPredefinedUrlCategories listSecurityServices
+PureStorage.Block/storagePools/volumeGroups: listSnapshots
+`

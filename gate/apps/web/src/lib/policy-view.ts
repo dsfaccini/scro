@@ -33,6 +33,7 @@ import {
 } from "@scro/core/github"
 import { awsPolicyRules, type AwsRule, secretSuffixWarning } from "@scro/core/aws"
 import { cloudflarePolicyRules, type CloudflareRule } from "@scro/core/cloudflare"
+import { azurePolicyRules, type AzureRule } from "@scro/core/azure"
 import { gcpPolicyRules, type GcpRule } from "@scro/core/gcp"
 import { workspacePolicyRules, type WorkspaceRule } from "@scro/core/googleworkspace"
 import { flyPolicyRules, type FlyRule } from "@scro/core/fly"
@@ -339,6 +340,9 @@ export const gcpRuleLoopholes = (rule: GcpRule): ReadonlyArray<ActionLoophole> =
 
 /** A Cloudflare rule's loophole warnings: an `allow`'s, per action. */
 export const cloudflareRuleLoopholes = (rule: CloudflareRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(cloudflarePolicyRules, rule)
+
+/** An Azure rule's loophole warnings: an `allow`'s, per action. */
+export const azureRuleLoopholes = (rule: AzureRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(azurePolicyRules, rule)
 
 /** A Railway rule's loophole warnings: an `allow`'s, per action. */
 export const railwayRuleLoopholes = (rule: RailwayRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(railwayPolicyRules, rule)

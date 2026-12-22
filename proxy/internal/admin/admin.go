@@ -1012,7 +1012,9 @@ type credentialView struct {
 	Folder      string            `json:"folder"`
 	Label       string            `json:"label"`
 	Hint        store.KeyHint     `json:"hint"`
-	UpdatedAt   time.Time         `json:"updated_at"`
+	// Azure names an Azure credential's service principal, null for others.
+	Azure     *store.AzureIdentity `json:"azure"`
+	UpdatedAt time.Time            `json:"updated_at"`
 	// GoogleGrant is absent off the gate googleworkspace.
 	GoogleGrant *store.GoogleGrant `json:"google_grant,omitempty"`
 }
@@ -1023,7 +1025,7 @@ func (h *Handler) credentials(w http.ResponseWriter, _ *http.Request) {
 	st := h.o.Store.Snapshot()
 	out := []credentialView{}
 	for _, c := range st.Credentials {
-		out = append(out, credentialView{c.ID, c.Allow, nonNilRules(c.Ask), c.Deny, c.Inject, c.Gate, c.Group, nonNilStrings(c.Env), c.Placeholder, c.Folder, c.Label, c.Hint, c.UpdatedAt, c.GoogleGrant})
+		out = append(out, credentialView{c.ID, c.Allow, nonNilRules(c.Ask), c.Deny, c.Inject, c.Gate, c.Group, nonNilStrings(c.Env), c.Placeholder, c.Folder, c.Label, c.Hint, c.Azure, c.UpdatedAt, c.GoogleGrant})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"credentials": out, "retired_credential_ids": nonNilStrings(st.RetiredCredentialIDs)})
 }

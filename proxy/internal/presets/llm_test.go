@@ -82,8 +82,8 @@ func TestLLMInjections(t *testing.T) {
 			}
 		}
 	}
-	if len(All()) != len(want)+4 {
-		t.Errorf("%d presets, want GitHub, AWS, Google Cloud, Google Workspace and %d others", len(All()), len(want))
+	if len(All()) != len(want)+5 {
+		t.Errorf("%d presets, want GitHub, AWS, Google Cloud, Google Workspace, Azure and %d others", len(All()), len(want))
 	}
 }
 

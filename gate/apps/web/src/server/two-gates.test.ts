@@ -160,7 +160,7 @@ describe("two gates", () => {
     Effect.gen(function* () {
       const { browser, phone } = yield* signedIn
       const before = yield* browser.get(getPolicy, "/api/policy?gate=aws").pipe(Effect.flatMap(decode(AwsInForce)))
-      assert.deepStrictEqual(before, { gate: "aws", gates: ["github", "aws", "gcp", "googleworkspace", "cloudflare", "railway", "fly", "hetzner", "llm", "mcp"], version: null })
+      assert.deepStrictEqual(before, { gate: "aws", gates: ["github", "aws", "gcp", "googleworkspace", "azure", "cloudflare", "railway", "fly", "hetzner", "llm", "mcp"], version: null })
       assert.strictEqual(yield* signAws(browser, phone, null, awsPolicy).pipe(Effect.map((r) => r.body)).pipe(Effect.map(JSON.stringify)), '{"version":1}')
 
       const ssmRun = { action: "ssm.run", account: awsAccount, when: { document: "MyDoc", instance: "i-1" }, mode: "allow" }
@@ -200,7 +200,7 @@ describe("two gates", () => {
       // A GitHub policy as the AWS gate's is refused, and an unknown gate is 404.
       const github = yield* browser.post(reviewPolicy, "/api/policy/review", { gate: "aws", base: 2, policy: { rules: [], owners: [] } })
       assert.strictEqual(github.status, 400)
-      assert.strictEqual((yield* browser.post(reviewPolicy, "/api/policy/review", { gate: "azure", base: null, policy: {} })).status, 404)
+      assert.strictEqual((yield* browser.post(reviewPolicy, "/api/policy/review", { gate: "nosuch", base: null, policy: {} })).status, 404)
     }).pipe(Effect.provide(layer())),
   )
 

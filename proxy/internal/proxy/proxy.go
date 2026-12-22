@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
 	"github.com/dsfaccini/scro/proxy/internal/config"
 	"github.com/dsfaccini/scro/proxy/internal/fly"
@@ -235,6 +236,9 @@ type Proxy struct {
 	// google gets and holds Google access tokens; DropGoogleTokens clears
 	// it when the vault's window closes (docs/design/google-cloud.md §2.2).
 	google *gcp.Exchanger
+	// azure gets and holds Entra access tokens; DropAzureTokens clears it
+	// when the vault's window closes.
+	azure *azure.Exchanger
 	// mcpSchemas passively caches tools/list inputSchema hashes for Gate: "mcp";
 	// DropMCPSchemas clears it when the vault's window closes.
 	mcpSchemas *mcp.SchemaCache
@@ -425,6 +429,7 @@ func New(cfg Config) (*Proxy, error) {
 	}
 	p.upstream = &http.Client{Transport: transport, CheckRedirect: noRedirect}
 	p.google = gcp.NewExchanger(p.upstream, cfg.Now)
+	p.azure = azure.NewExchanger(p.upstream, cfg.Now)
 	p.mcpSchemas = mcp.NewSchemaCache(mcp.DefaultMaxSchemaEntries)
 	p.oauthCache = oauthcache.NewCache(cfg.OAuthSessionsPath, cfg.OAuthKeySource, p.currentCredStamp, cfg.Now)
 	oauthTransport := transport.Clone()
@@ -699,6 +704,16 @@ type session struct {
 	// credential with gate googleworkspace, where every refusal takes
 	// Google's error shape.
 	workspace bool
+	// azure is the row of the Azure host table for a credentialed urlHost, nil
+	// for any other host; azureToken marks Entra's token host. Every refusal
+	// takes Azure's error shape on the first and OAuth's on the second.
+	azure      *azure.Row
+	azureToken bool
+	// unnamedVault marks a Key Vault host that no credential of the token
+	// names, for a token that may use an azure credential: a placeholder sent
+	// there gets a refusal that says how to add the vault, and any other
+	// request goes upstream as a blind tunnel would carry it.
+	unnamedVault bool
 	// cloudflare marks a credentialed api.cloudflare.com, where every
 	// refusal takes Cloudflare's error envelope.
 	cloudflare bool
@@ -1273,11 +1288,12 @@ func (s *session) agentAddr() string {
 
 // newSession parses the CONNECT authority and routes it for tok. A host a
 // credential with a gate or ask rules names is terminated for every token.
-// Any other credentialed host, and a host of the Google host table or
-// Google's token host, is terminated only for a token that may use a
+// Any other credentialed host, and a host of the Google or the Azure host
+// table or either token host, is terminated only for a token that may use a
 // credential naming it; for any other token it is a blind tunnel, as before
 // such a credential was stored
-// (docs/design/google-cloud.md §3).
+// (docs/design/google-cloud.md §3). A Key Vault host is terminated for a
+// token with any azure credential (session.unnamedVault).
 func (p *Proxy) newSession(authority string, tok store.Token) (*session, error) {
 	return p.newSessionWithScope(authority, tok, false, false)
 }
@@ -1307,12 +1323,14 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 	}
 	// A credential stored on a Google Workspace host before that gate covered
 	// it keeps the host terminated when it has ask rules.
-	google := gcp.IsToken(s.urlHost) || workspace.IsHost(s.urlHost) &&
+	byToken := gcp.IsToken(s.urlHost) || azure.IsToken(s.urlHost) || workspace.IsHost(s.urlHost) &&
 		!slices.ContainsFunc(p.namingHost(canonical), func(c store.Credential) bool { return c.Gate != workspace.Gate && gatesRequests(c) })
 	if _, ok := gcp.Lookup(s.urlHost); ok {
-		google = true
+		byToken = true
 	}
-	if p.tokenReaches(tok, canonical) || !google && p.hostGatesRequests(canonical) {
+	azureRow, onAzure := azure.Lookup(s.urlHost)
+	byToken = byToken || onAzure
+	if p.tokenReaches(tok, canonical) || !byToken && p.hostGatesRequests(canonical) {
 		s.route = routeCredentialed
 		if row, ok := sigv4.Lookup(s.urlHost); ok {
 			s.aws = &row
@@ -1323,6 +1341,10 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 		s.googleToken = gcp.IsToken(s.urlHost)
 		s.workspace = workspace.IsHost(s.urlHost) &&
 			slices.ContainsFunc(p.namingHost(canonical), func(c store.Credential) bool { return c.Gate == workspace.Gate && tok.MayUse(c.ID) })
+		if onAzure {
+			s.azure = &azureRow
+		}
+		s.azureToken = azure.IsToken(s.urlHost)
 		s.cloudflare = s.urlHost == cloudflare.Host
 		s.railway = s.urlHost == railway.Host
 		s.fly = fly.IsHost(s.urlHost)
@@ -1334,6 +1356,11 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 				return in.Scheme == store.SchemeMCPOAuth
 			})
 		})
+		return s, nil
+	}
+	if azureRow.Vault != "" && len(p.azureCredentials(tok)) > 0 {
+		s.route = routeCredentialed
+		s.azure, s.unnamedVault = &azureRow, true
 		return s, nil
 	}
 	if !s.ephemeral && !s.isSubsession && p.oauth != nil && p.oauth.Intents.Has(tok.ID, canonical) {
@@ -1349,9 +1376,13 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 func (p *Proxy) DropGoogleTokens() { p.google.Clear() }
 
 // GoogleToken returns the Google access token for c, whose secret is secret,
-// a Google root, and the root's secret members for the scrub.
+// a Google root, and the root's secret members for the scrub. It returns
+// ErrVaultLocked when the window closed.
 func (p *Proxy) GoogleToken(ctx context.Context, c store.Credential, secret []byte) ([]byte, [][]byte, error) {
 	token, secrets, kind := p.googleToken(ctx, c, secret)
+	if token == nil && kind == p.lockedRefusal() {
+		return nil, nil, ErrVaultLocked
+	}
 	if token == nil {
 		return nil, nil, errors.New(refusals[kind].reason)
 	}
@@ -1363,6 +1394,10 @@ func (p *Proxy) GoogleToken(ctx context.Context, c store.Credential, secret []by
 func (p *Proxy) ForgetGoogleToken(c store.Credential, token []byte) {
 	p.google.Forget(googleTokenKey(c), token)
 }
+
+// DropAzureTokens zeroes and drops every Entra access token the proxy process
+// holds. The server calls it when the vault's window closes.
+func (p *Proxy) DropAzureTokens() { p.azure.Clear() }
 
 // DropMCPSchemas clears all passively observed MCP tools/list inputSchema
 // hashes. The server calls it when the vault's window closes.

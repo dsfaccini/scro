@@ -274,7 +274,7 @@ func GatedHosts() map[string]string {
 // returns fresh slices.
 func All() []Preset {
 	return []Preset{
-		GitHub(), AWS(), GCP(), GoogleWorkspace(), OpenAI(), Anthropic(), ClaudeCode(), Gemini(), Groq(), Mistral(), Cohere(), OpenRouter(), HuggingFace(), DeepSeek(),
+		GitHub(), AWS(), GCP(), GoogleWorkspace(), Azure(), OpenAI(), Anthropic(), ClaudeCode(), Gemini(), Groq(), Mistral(), Cohere(), OpenRouter(), HuggingFace(), DeepSeek(),
 		Cerebras(), Fireworks(), Together(), DeepInfra(), MoonshotAI(), XAI(), ZAI(), ZAICodingPlan(), MiniMax(), TypeSafe(), PydanticAIGateway(), Refuseless(), OrcaRouter(),
 		Logfire(), LogfireRead(), Tavily(), Tinify(), Pinecone(), ElevenLabs(), Cloudflare(), HetznerCloud(), Tailscale(), Railway(), RailwayProject(), Fly(), Vultr(), E2B(), Polar(), PolarSandbox(), MCP(),
 	}

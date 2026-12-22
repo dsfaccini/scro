@@ -204,7 +204,7 @@ var t0 = time.Date(2026, 10, 23, 12, 0, 0, 0, time.UTC)
 // the github gate, which the GitHub preset names, it serves a second gate,
 // other, with fetch paths of its own; github-stray carries a gate with no
 // settings. The gate aws has the fetch lists of awsFetchEnv, and every
-// amazonaws.com host dials the fake AWS upstream.
+// amazonaws.com and azure.com host dials the fake AWS upstream.
 func newHarness(t *testing.T, env ...string) *harness {
 	t.Helper()
 	hs := &harness{logs: &bytes.Buffer{}, audit: &fakeAudit{}, clock: &fakeClock{now: t0}, passkeys: &fakePasskeys{}, vaultState: &fakeVaultState{}, aws: &awsUpstream{}, notices: &fakeNotices{}, passkeyOffers: &fakePasskeyOffers{}}
@@ -267,7 +267,7 @@ func newHarness(t *testing.T, env ...string) *harness {
 				return nil, errors.New("connection refused by down.example.com")
 			}
 			var d net.Dialer
-			if strings.HasSuffix(address, ".amazonaws.com:443") {
+			if strings.HasSuffix(address, ".amazonaws.com:443") || strings.HasSuffix(address, ".azure.com:443") {
 				return d.DialContext(ctx, network, awsAddr)
 			}
 			return d.DialContext(ctx, network, upAddr)

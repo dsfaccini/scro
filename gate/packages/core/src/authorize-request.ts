@@ -40,7 +40,7 @@ export const InstanceId = Schema.String.check(
   Schema.isPattern(/^[\x21-\x7e]{1,256}$/, { message: "expected a printable ASCII instance_id of 1 to 256 bytes" }),
 )
 
-/** The proxy process sends at most this many leading body bytes, on every gate but `github`. */
+/** The proxy process sends at most this many leading body bytes, on every gate but `github` and `azure`. */
 export const bodyPreviewLimit = 64 * 1024
 
 /**
@@ -51,9 +51,12 @@ export const bodyPreviewLimit = 64 * 1024
  */
 export const githubBodyPreviewLimit = 1024 * 1024
 
+/** The gate `azure`'s preview: it holds a deployment's template whole, whose resources the classifier reads. */
+export const azureBodyPreviewLimit = 1024 * 1024
+
 /** How many leading body bytes the proxy process sends a call of `gate`: `PreviewLimit` in `proxy/internal/gate`. */
 export const bodyPreviewLimitOf = (gate: string): number =>
-  gate === "github" ? githubBodyPreviewLimit : bodyPreviewLimit
+  gate === "github" ? githubBodyPreviewLimit : gate === "azure" ? azureBodyPreviewLimit : bodyPreviewLimit
 
 /** One string leaf structurally trimmed out of an oversized MCP `body_b64` preview (`proxy/internal/mcp/preview.go`). */
 export const McpTrimmedField = Schema.Struct({

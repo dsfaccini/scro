@@ -3,6 +3,7 @@ const names: ReadonlyMap<string, string> = new Map([
   ["aws", "AWS"],
   ["gcp", "Google Cloud"],
   ["googleworkspace", "Google Workspace"],
+  ["azure", "Azure"],
   ["cloudflare", "Cloudflare"],
   ["railway", "Railway"],
   ["fly", "Fly.io"],

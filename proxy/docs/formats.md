@@ -227,10 +227,13 @@ An action is a JSON object with a `kind` and the full content of the change.
   equals `id`, while an add offer matches when the stored credential fits it
   (same preset, or for `custom` an ungated credential whose `allow` hosts are
   all in the offer's `hosts`), and the offer names a `google_root` exactly when
-  the stored gate is `gcp` or `googleworkspace`. The proxy process checks at the challenge that `id` is stored
+  the stored gate is `gcp` or `googleworkspace`, and an `azure_root` exactly
+  when it is `azure`. The proxy process checks at the challenge that `id` is stored
   (`404 not_found`), opens the sealed secret, checks it as the intake checks a
   value (plus AWS key pair for `sigv4`, Fly token for `flyv1`, or Google root
-  matching `offer.google_root` when present for `google_oauth`), refreshes the
+  matching `offer.google_root` when present for `google_oauth`, or Azure root
+  matching `offer.azure_root` when present for `azure_oauth`, whose tenant and
+  client id replace the record's `azure`), refreshes the
   credential's key hint (`hint`) and, for the gate `googleworkspace`, its
   Google grant, which must be of the stored account ("Google root offers"),
   seals it under the vault key, recomputes its
@@ -562,6 +565,7 @@ table, `status` is 400 to 599, or 200 in exactly one of two shapes, so that
 `gh` and `git` show the gate's reason (D111). For a call whose `signing` is
 not null, only the AWS shapes below pass; for a call of the gate `gcp`
 or `googleworkspace`, only Google's error object (`docs/seam.md` §1); for a call of the gate
+`azure`, only Azure's error object (`docs/seam.md` §1); for a call of the gate
 `cloudflare`, only Cloudflare's envelope below; for a call of the gate
 `railway`, only the Railway shape of its route below; for a call of the
 gate `fly`, only the Fly shape of its route below; for a call of the gate
@@ -845,7 +849,7 @@ before has no `backup_eligible` and keeps its record MAC; vector
 `passkey_mac` pins one without it, `passkey_mac_synced` one with it. The
 record's JSON is its `state.json` encoding: bytes are standard base64 with
 padding, times are RFC 3339, and an empty `gate`, `group`, `env`,
-`placeholder`, `folder`, `hint` (C472), injection `name`, `source_cidrs`, a token's `label`,
+`placeholder`, `folder`, `hint` (C472), `azure`, injection `name`, `source_cidrs`, a token's `label`,
 a token's `bind_first_use` when false and `bound_at` while unset (C159),
 a token's `alerts_s` (C179), `public_key` and `key_tier` (C-hardware-machine-identity), a cloud job's `label`, `jwks_uri`, `require_typ`,
 `require_jti` (when false), `claims`, `sub_prefix` and `control_sub`,

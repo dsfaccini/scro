@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
 	"github.com/dsfaccini/scro/proxy/internal/fly"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
@@ -134,6 +135,8 @@ func extraHeaders(gate string, onCloudflare bool) headerSet {
 		return headerSet{names: gcp.DeclaredNames}
 	case gate == workspace.Gate:
 		return headerSet{names: workspace.DeclaredNames}
+	case gate == azure.Gate:
+		return headerSet{names: azure.DeclaredNames}
 	case gate == fly.Gate:
 		return headerSet{names: fly.DeclaredNames}
 	case gate == mcp.Gate:
@@ -277,7 +280,7 @@ func Inject(r *http.Request, inj store.Injection, secret []byte, now time.Time) 
 		r.Header.Set(inj.Name, string(secret))
 	case store.SchemeSigV4:
 		return signSigV4(r, secret, now)
-	case store.SchemeGoogleOAuth, store.SchemeMCPOAuth:
+	case store.SchemeGoogleOAuth, store.SchemeAzureOAuth, store.SchemeMCPOAuth:
 		// secret is the access token the proxy process got from the root or
 		// oauth_sessions.json, never the root or refresh token.
 		r.Header.Set("Authorization", "Bearer "+string(secret))
@@ -299,7 +302,7 @@ func injectedHeader(inj store.Injection) string {
 }
 
 // authSchemes are the scheme words Inject writes before a secret in Authorization.
-var authSchemes = map[store.Scheme]string{store.SchemeBearer: "Bearer", store.SchemeToken: "token", store.SchemeBasic: "Basic", store.SchemeGoogleOAuth: "Bearer", store.SchemeFlyV1: "FlyV1", store.SchemeMCPOAuth: "Bearer"}
+var authSchemes = map[store.Scheme]string{store.SchemeBearer: "Bearer", store.SchemeToken: "token", store.SchemeBasic: "Basic", store.SchemeGoogleOAuth: "Bearer", store.SchemeAzureOAuth: "Bearer", store.SchemeFlyV1: "FlyV1", store.SchemeMCPOAuth: "Bearer"}
 
 // carried returns the value h carries where inj would put a secret: for
 // bearer and token the one Authorization value after its scheme word, which

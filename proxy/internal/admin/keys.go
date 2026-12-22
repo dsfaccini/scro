@@ -14,6 +14,7 @@ import (
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/audit"
+	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/keycheck"
@@ -22,7 +23,6 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
-	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
 // KeyBox holds the credential offers and requests the agent host takes
@@ -413,8 +413,8 @@ func (h *Handler) credentialAdd(a parsedAction, body *credentialAddAction, req *
 	}
 	var secretErr error
 	check, want := secretCheck(body.Inject, &secretErr)
-	if offer.GoogleRoot != nil {
-		check, want = googleRootCheck(*offer.GoogleRoot, &secretErr), "the Google root the offer names"
+	if rootCheck, named := offerRootCheck(offer, &secretErr); rootCheck != nil {
+		check, want = rootCheck, named
 	}
 	stored, err := h.o.Vault.Reseal(info, enc, ciphertext, body.ID, check)
 	switch {
@@ -541,14 +541,14 @@ func (h *Handler) checkReplace(st store.State, a *credentialReplaceAction) (stor
 			return store.Credential{}, keybox.Offer{}, badRequest("this offer's preset does not match the stored credential")
 		}
 	}
-	if (o.GoogleRoot != nil) != workspace.SealsRoot(stored.Gate) {
-		return store.Credential{}, keybox.Offer{}, badRequest("an offer of the preset gcp or google-workspace names its google_root, and only it does")
+	if err := keybox.CheckRoots(stored.Gate, o.GoogleRoot, o.AzureRoot); err != nil {
+		return store.Credential{}, keybox.Offer{}, badRequest(err.Error())
 	}
 	return stored, o, nil
 }
 
 // credentialReplace opens the sealed secret with the seal key, verifies its
-// shape against the stored credential's injections (and Google root when gcp),
+// shape against the stored credential's injections (and the root the offer names),
 // reseals it under the vault key for the same id, refreshes the key hint, and
 // commits in place while keeping every rule, placeholder name, label, folder
 // and token reference.
@@ -570,13 +570,14 @@ func (h *Handler) credentialReplace(a parsedAction, body *credentialReplaceActio
 	}
 	var secretErr error
 	check, want := secretCheck(stored.Inject, &secretErr)
-	if offer.GoogleRoot != nil {
-		check, want = googleRootCheck(*offer.GoogleRoot, &secretErr), "the Google root the offer names"
+	if rootCheck, named := offerRootCheck(offer, &secretErr); rootCheck != nil {
+		check, want = rootCheck, named
 	}
 	readBy := time.Now().Add(hintReadTimeout)
 	var hint store.KeyHint
 	var grant *store.GoogleGrant
 	var grantErr error
+	var identity *store.AzureIdentity
 	withHint := func(secret []byte) error {
 		if check != nil {
 			if err := check(secret); err != nil {
@@ -587,6 +588,7 @@ func (h *Handler) credentialReplace(a parsedAction, body *credentialReplaceActio
 			return grantErr
 		}
 		hint = h.keyHint(stored, secret, readBy)
+		identity = azureIdentity(stored.Inject, secret)
 		return nil
 	}
 	resealed, err := h.o.Vault.Reseal(info, enc, ciphertext, stored.ID, withHint)
@@ -612,6 +614,7 @@ func (h *Handler) credentialReplace(a parsedAction, body *credentialReplaceActio
 	cred.GoogleGrant = grant
 	cred.Ciphertext = resealed
 	cred.Hint = hint
+	cred.Azure = identity
 	cred.UpdatedAt = time.Now().UTC()
 	if err := h.seal(&cred.MAC, cred.MACMessage); err != nil {
 		return nil, err
@@ -648,6 +651,40 @@ func (h *Handler) credentialReplace(a parsedAction, body *credentialReplaceActio
 		h.o.OnMCPOAuthEvict(cred.ID)
 	}
 	return resp, nil
+}
+
+// offerRootCheck is the secret check of an offer that names the root it
+// seals, and the name of what the secret must be; nil for any other offer.
+func offerRootCheck(o keybox.Offer, failed *error) (func([]byte) error, string) {
+	switch {
+	case o.GoogleRoot != nil:
+		return googleRootCheck(*o.GoogleRoot, failed), "the Google root the offer names"
+	case o.AzureRoot != nil:
+		return func(s []byte) error {
+			root, err := azure.ParseRoot(s)
+			switch {
+			case err != nil:
+				*failed = err
+			case !o.AzureRoot.Names(root):
+				*failed = errors.New("its kind, tenant or client differs")
+			}
+			return *failed
+		}, "the Azure root the offer names"
+	}
+	return nil, ""
+}
+
+// azureIdentity is the service principal of a credential whose secret is an
+// Azure root, nil for any other credential.
+func azureIdentity(inject []store.Injection, secret []byte) *store.AzureIdentity {
+	if !slices.ContainsFunc(inject, func(i store.Injection) bool { return i.Scheme == store.SchemeAzureOAuth }) {
+		return nil
+	}
+	root, err := azure.ParseRoot(secret)
+	if err != nil {
+		return nil
+	}
+	return &store.AzureIdentity{TenantID: root.TenantID, ClientID: root.ClientID}
 }
 
 // googleRootCheck is the secret check of an offer that names a Google root:
@@ -687,6 +724,7 @@ type credentialOfferView struct {
 	Inject       []store.Injection     `json:"inject"`
 	Env          []string              `json:"env"`
 	GoogleRoot   *keybox.GoogleRoot    `json:"google_root"`
+	AzureRoot    *keybox.AzureRoot     `json:"azure_root"`
 	Gate         string                `json:"gate,omitempty"`
 	MCPOAuth     *keybox.MCPOAuthOffer `json:"mcp_oauth,omitempty"`
 	Replaces     string                `json:"replaces,omitempty"`
@@ -718,7 +756,7 @@ func viewCredentialOffer(o keybox.Offer) credentialOfferView {
 	v := credentialOfferView{
 		OfferID: o.ID, State: o.State.String(), Preset: o.Preset, Title: title, Label: o.Label, Folder: o.Folder,
 		For: nonNilStrings(o.For), Regions: nonNilStrings(o.Regions), Allow: nonNilRules(o.Allow), DropDeny: nonNilRules(o.DropDeny),
-		Hosts: nonNilStrings(o.Hosts), Deny: nonNilRules(o.Deny), Inject: nonNilInjections(o.Inject), Env: nonNilStrings(o.Env), GoogleRoot: o.GoogleRoot, Gate: o.Gate, MCPOAuth: o.MCPOAuth, Replaces: o.Replaces,
+		Hosts: nonNilStrings(o.Hosts), Deny: nonNilRules(o.Deny), Inject: nonNilInjections(o.Inject), Env: nonNilStrings(o.Env), GoogleRoot: o.GoogleRoot, AzureRoot: o.AzureRoot, Gate: o.Gate, MCPOAuth: o.MCPOAuth, Replaces: o.Replaces,
 		AgentID: o.Sender.AgentID, TokenID: o.Sender.TokenID, TokenLabel: o.Sender.TokenLabel, AgentAddr: o.Sender.AgentAddr,
 		SentAt: o.SentAt, ExpiresAt: o.ExpiresAt, SealedSHA256: hex.EncodeToString(o.SealedSHA256[:]),
 		Length: max(len(o.Ciphertext)-16, 0),

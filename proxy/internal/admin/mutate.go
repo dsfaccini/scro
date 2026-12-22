@@ -971,6 +971,7 @@ func (h *Handler) newCredential(f credentialFields, ciphertext []byte, readBy ti
 			return grantErr
 		}
 		cred.Hint = h.keyHint(cred, secret, readBy)
+		cred.Azure = azureIdentity(cred.Inject, secret)
 		return nil
 	}
 	switch err := h.o.Vault.CheckCiphertext(f.ID, ciphertext, withHint); {

@@ -15,6 +15,7 @@ import { FlyPolicyPanel } from "../components/FlyPolicyPanel"
 import { HetznerPolicyPanel } from "../components/HetznerPolicyPanel"
 import { LlmPolicyPanel } from "../components/LlmPolicyPanel"
 import { McpPolicyPanel } from "../components/McpPolicyPanel"
+import { AzurePolicyPanel } from "../components/AzurePolicyPanel"
 import { RailwayPolicyPanel } from "../components/RailwayPolicyPanel"
 import { GcpPolicyPanel } from "../components/GcpPolicyPanel"
 import { GoogleWorkspacePolicyPanel } from "../components/GoogleWorkspacePolicyPanel"
@@ -223,6 +224,8 @@ function PolicyPage() {
             <GcpPolicyPanel gatePick={gatePick} />
           ) : gate === "googleworkspace" && inForce.gates.includes("googleworkspace") ? (
             <GoogleWorkspacePolicyPanel gatePick={gatePick} />
+          ) : gate === "azure" && inForce.gates.includes("azure") ? (
+            <AzurePolicyPanel gatePick={gatePick} />
           ) : gate === "cloudflare" && inForce.gates.includes("cloudflare") ? (
             <CloudflarePolicyPanel gatePick={gatePick} />
           ) : gate === "railway" && inForce.gates.includes("railway") ? (

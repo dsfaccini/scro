@@ -1,8 +1,8 @@
 /**
  * Slice 2 rehearsal scenario (`policy-matrix`):
  *
- * Covers every policy-bearing gate (`github`, `aws`, `gcp`, `cloudflare`,
- * `railway`, `fly`, `hetzner`; `route` opts out) with zero real keys:
+ * Covers every policy-bearing gate (`expectedPolicyGates`; `route` opts
+ * out) with zero real keys:
  * 1. Compares authenticated `GET /api/policy` `gates` list with the checked
  *    manifest of policy-bearing served gates; fails on missing or extra gates.
  * 2. Unchanged first draft (Fly): Close leaves it unsigned (`version: null`);
@@ -12,7 +12,7 @@
  *    `$work/scro.db`, asserts 1 affected row, requires `410 ceremony_gone`,
  *    visible recovery, unchanged `version: null`, fresh ceremony on same draft,
  *    and exact single installation (`version: 1`).
- * 4. Signs version 1 and version 2 across all 7 policy gates through the real
+ * 4. Signs version 1 and version 2 across every policy gate through the real
  *    Chromium UI + CDP virtual passkey, verifying `Cache-Control: no-store`,
  *    unrouted browser reload, and stale-draft `409` rejection on every gate.
  * 5. Exercises Hetzner live enforcement & read-through lookup (`GET /v1/servers/{id}`)
@@ -43,11 +43,15 @@ import { expectCondition, expectEqual, type RehearsalScenario } from "../types"
 export const expectedPolicyGates: ReadonlyArray<string> = [
   "github",
   "aws",
+  "azure",
   "gcp",
+  "googleworkspace",
   "cloudflare",
   "railway",
   "fly",
   "hetzner",
+  "llm",
+  "mcp",
 ]
 
 const GenericRulesPolicy = Schema.Struct({
@@ -61,6 +65,12 @@ const AwsPolicyShape = Schema.Struct({
   grantCaps: Schema.Array(Schema.Unknown),
 })
 
+const WorkspacePolicyShape = Schema.Struct({
+  rules: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
+  grantCaps: Schema.Array(Schema.Unknown),
+  internalDomains: Schema.Array(Schema.String),
+})
+
 interface JsonGateSpec {
   readonly gate: string
   readonly displayName: string
@@ -72,7 +82,7 @@ interface JsonGateSpec {
 
 export const policyMatrixScenario: RehearsalScenario = {
   name: "policy-matrix",
-  summary: "All seven policy gates (including FakeHetzner), unchanged first draft, disposable-SQLite ceremony expiry, v1->v2 and stale-draft checks",
+  summary: "All ten policy gates (including FakeHetzner), unchanged first draft, disposable-SQLite ceremony expiry, v1->v2 and stale-draft checks",
   run: async (ctx) => {
     const work = ctx.workDir
     const agentHome = join(work, "agent-home")
@@ -387,7 +397,7 @@ export const policyMatrixScenario: RehearsalScenario = {
       expectEqual(staleGh.status, 409, "stale GitHub draft status")
     })
 
-    // 6. Remaining 4 policy gates: AWS, GCP, Cloudflare, Railway (v1 -> v2 + unrouted reload + stale 409).
+    // 6. Remaining policy gates with JSON rules (v1 -> v2 + unrouted reload + stale 409).
     const remainingGates: ReadonlyArray<JsonGateSpec> = [
       {
         gate: "aws",
@@ -398,12 +408,28 @@ export const policyMatrixScenario: RehearsalScenario = {
         v2Diff: ["object.read", `rehearse-bucket-${suffix}`, "ask → allow"],
       },
       {
+        gate: "azure",
+        displayName: "Azure",
+        v1Rule: { action: "resource.write", resourceGroup: `rehearse-${suffix}`, mode: "allow" },
+        v1Diff: ["resource.write", `rehearse-${suffix}`, "ask → allow"],
+        v2Rule: { action: "compute.power", resourceGroup: `rehearse-${suffix}`, mode: "allow" },
+        v2Diff: ["compute.power", `rehearse-${suffix}`, "ask → allow"],
+      },
+      {
         gate: "gcp",
         displayName: "Google Cloud",
         v1Rule: { action: "object.read", resource: `gs://rehearse-gcs-${suffix}/*`, mode: "allow" },
         v1Diff: ["object.read", `rehearse-gcs-${suffix}`, "ask → allow"],
         v2Rule: { action: "object.write", resource: `gs://rehearse-gcs-${suffix}/*`, mode: "allow" },
         v2Diff: ["object.write", `rehearse-gcs-${suffix}`, "ask → allow"],
+      },
+      {
+        gate: "googleworkspace",
+        displayName: "Google Workspace",
+        v1Rule: { action: "file.write", when: { file: `rehearse-${suffix}` }, mode: "allow" },
+        v1Diff: ["file.write", `rehearse-${suffix}`, "ask → allow"],
+        v2Rule: { action: "file.trash", when: { file: `rehearse-${suffix}` }, mode: "allow" },
+        v2Diff: ["file.trash", `rehearse-${suffix}`, "ask → allow"],
       },
       {
         gate: "cloudflare",
@@ -425,7 +451,7 @@ export const policyMatrixScenario: RehearsalScenario = {
 
     for (const spec of remainingGates) {
       await ctx.stage(`policy v1 -> v2 + stale check for ${spec.gate}`, async () => {
-        const schema = spec.gate === "aws" ? AwsPolicyShape : GenericRulesPolicy
+        const schema = spec.gate === "aws" ? AwsPolicyShape : spec.gate === "googleworkspace" ? WorkspacePolicyShape : GenericRulesPolicy
         await rb.editAndSignJsonPolicy({
           gate: spec.gate,
           gateDisplayName: spec.displayName,

@@ -16,6 +16,7 @@ import (
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/audit"
+	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/fly"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/intake"
@@ -865,7 +866,10 @@ func checkRules(allow, ask, deny []allowlist.Rule, inject []store.Injection, gat
 	if err := checkMCP(inject, gate); err != nil {
 		return err
 	}
-	return checkGoogle(inject, gate)
+	if err := checkGoogle(inject, gate); err != nil {
+		return err
+	}
+	return checkAzure(inject, gate)
 }
 
 // checkMCP checks that a credential carrying Gate: "mcp" uses only bearer,
@@ -931,7 +935,7 @@ func checkLlmGate(allow []allowlist.Rule, gate string) error {
 // presetGates are the gate rules of the built-in presets and the sigv4 host table.
 var presetGates = gateRules{
 	hosts: presets.GatedHosts(),
-	gates: slices.Compact(slices.Sorted(slices.Values(append(presets.Gates(), sigv4.Gate, gcp.Gate, llm.Gate)))),
+	gates: slices.Compact(slices.Sorted(slices.Values(append(presets.Gates(), sigv4.Gate, gcp.Gate, azure.Gate, llm.Gate)))),
 }
 
 // gateOf returns the gate a credential on the canonical host h must carry and
@@ -945,6 +949,9 @@ func (g gateRules) gateOf(h string) (gate, where string) {
 	}
 	if _, ok := gcp.Lookup(h); ok || gcp.IsToken(h) {
 		return gcp.Gate, "a host of the Google host table or its token host, whose credentials carry gate " + gcp.Gate
+	}
+	if _, ok := azure.Lookup(h); ok || azure.IsToken(h) {
+		return azure.Gate, "a host of the Azure host table or its token host, whose credentials carry gate " + azure.Gate
 	}
 	return "", ""
 }
@@ -1066,6 +1073,38 @@ func checkGoogle(inject []store.Injection, gate string) error {
 	return nil
 }
 
+// checkAzure checks a credential's azure_oauth injections as checkGoogle does
+// google_oauth: a host of the Azure host table and the token host take
+// azure_oauth, azure_oauth takes no other host, every injection of a
+// credential is azure_oauth or none is, and gate azure goes with azure_oauth
+// only.
+func checkAzure(inject []store.Injection, gate string) error {
+	n := 0
+	for i, inj := range inject {
+		h, err := allowlist.CanonicalHost(inj.Host)
+		if err != nil {
+			return fmt.Errorf("inject %d: %w", i, err)
+		}
+		_, table := azure.Lookup(h)
+		table = table || azure.IsToken(h)
+		switch a := inj.Scheme == store.SchemeAzureOAuth; {
+		case table && !a:
+			return fmt.Errorf("inject %d: %s is a host of the Azure host table or its token host, so its injection must be azure_oauth", i, h)
+		case a && !table:
+			return fmt.Errorf("inject %d: azure_oauth attaches only on a host of the Azure host table or its token host", i)
+		case a:
+			n++
+		}
+	}
+	if n > 0 && n < len(inject) {
+		return errors.New("every injection of a credential with an azure_oauth injection must be azure_oauth")
+	}
+	if gate == azure.Gate && n == 0 {
+		return fmt.Errorf("a credential with gate %s must attach with azure_oauth on hosts of the Azure host table", azure.Gate)
+	}
+	return nil
+}
+
 // checkReservedBuckets refuses an allow rule on a bucket host of the sigv4
 // host table whose bucket ends with a suffix S3 reserves for another kind of
 // resource, such as an access point alias (docs/design/aws-proxy.md §5). The
@@ -1088,7 +1127,8 @@ func usesSigV4(inject []store.Injection) bool {
 
 // secretCheck returns the check a credential's secret must pass for its
 // injections, and the name of what it must be: an AWS key pair for sigv4
-// (sigv4.ParseSecret), a Google root for google_oauth (gcp.ParseRoot), a Fly
+// (sigv4.ParseSecret), a Google root for google_oauth (gcp.ParseRoot), an
+// Azure root for azure_oauth (azure.ParseRoot), a Fly
 // token without its scheme word for a credential with a flyv1 injection
 // (fly.CheckToken), since its basic injection on the registry sends the
 // secret as it is; nil for any other scheme. The check keeps its error in
@@ -1105,6 +1145,8 @@ func secretCheck(inject []store.Injection, failed *error) (func([]byte) error, s
 		return func(s []byte) error { _, *failed = sigv4.ParseSecret(s); return *failed }, "an AWS key pair sigv4 can sign with"
 	case store.SchemeGoogleOAuth:
 		return func(s []byte) error { _, *failed = gcp.ParseRoot(s); return *failed }, "a Google root, an authorized_user or service_account file"
+	case store.SchemeAzureOAuth:
+		return func(s []byte) error { _, *failed = azure.ParseRoot(s); return *failed }, "an Azure root, a service principal's client secret or certificate"
 	case store.SchemeMCPOAuth:
 		return func(s []byte) error { _, *failed = oauthcache.ParseMCPRoot(s); return *failed }, "an MCP OAuth enrollment root"
 	}
@@ -1151,7 +1193,7 @@ func checkInjections(allow []allowlist.Rule, inject []store.Injection) error {
 
 func checkInjectionName(inj store.Injection) error {
 	switch inj.Scheme {
-	case store.SchemeBearer, store.SchemeToken, store.SchemeSigV4, store.SchemeGoogleOAuth, store.SchemeFlyV1, store.SchemeMCPOAuth:
+	case store.SchemeBearer, store.SchemeToken, store.SchemeSigV4, store.SchemeGoogleOAuth, store.SchemeAzureOAuth, store.SchemeFlyV1, store.SchemeMCPOAuth:
 		if inj.Name != "" {
 			return errors.New("name must be empty for this scheme")
 		}

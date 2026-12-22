@@ -6,6 +6,7 @@
 export const presetNames = [
   "anthropic",
   "aws",
+  "azure",
   "cerebras",
   "claude-code",
   "cloudflare",

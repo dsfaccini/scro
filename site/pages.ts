@@ -332,10 +332,10 @@ export const designSlugs: string[] = groups
 	.filter((group) => group.label === designGroup)
 	.flatMap((group) => group.pages.map((page) => page.slug));
 
-// Exclusions for the full and abridged LLM bundles (keeps llms-full.txt < 400 KB
-// and llms-small.txt < 275 KB; excluded pages remain linked in llms.txt). The
+// Exclusions for the full and abridged LLM bundles (keeps llms-full.txt < 420 KB
+// and llms-small.txt < 280 KB; excluded pages remain linked in llms.txt). The
 // changelog grows with every release, so neither bundle carries it.
-export const llmsFullExclude: string[] = ['guides/google-workspace', 'guides/jwt-trust', 'github-actions/planned', 'reference/changelog', 'reference/glossary', 'security', 'security/threat-model', ...designSlugs];
+export const llmsFullExclude: string[] = ['guides/google-workspace', 'github-actions/planned', 'reference/changelog', 'reference/glossary', 'security', 'security/threat-model', ...designSlugs];
 export const llmsSmallExclude: string[] = [
 	'evaluate/why-scro',
 	'guides/keep-api-keys-out-of-claude-code',

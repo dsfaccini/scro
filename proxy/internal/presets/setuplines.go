@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
 	"github.com/dsfaccini/scro/proxy/internal/fly"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
@@ -237,19 +238,28 @@ func NoProxyEntries(served, hosts []string) []string {
 
 // PresetLines are preset p's setup lines for creds, the credentials it
 // applies to, in the shapes the page prints: a line that holds a host param
-// takes the one value their hosts fill it with. With comments, it adds the
-// two the page prints that the lines cannot say: that several regions leave
-// the region lines out, and that S3 needs path style or each bucket's host.
+// takes the one value their hosts fill it with, and one that holds a service
+// principal's tenant or client id the one value their records hold. With
+// comments, it adds the three the page prints that the lines cannot say: that
+// several regions leave the region lines out, that several service principals
+// leave theirs out, and that S3 needs path style or each bucket's host.
 func PresetLines(p Preset, creds []store.Credential, comments bool) []string {
 	values := map[string][]string{}
 	s3 := false
+	add := func(param string, vs ...string) {
+		for _, v := range vs {
+			if !slices.Contains(values[param], v) {
+				values[param] = append(values[param], v)
+			}
+		}
+	}
 	for _, c := range creds {
 		for param, vs := range p.ParamValues(c.Allow) {
-			for _, v := range vs {
-				if !slices.Contains(values[param], v) {
-					values[param] = append(values[param], v)
-				}
-			}
+			add(param, vs...)
+		}
+		if c.Azure != nil {
+			add(tenantParam, c.Azure.TenantID)
+			add(clientParam, c.Azure.ClientID)
 		}
 		s3 = s3 || slices.Contains(p.namedServices(c), "s3")
 	}
@@ -264,6 +274,9 @@ func PresetLines(p Preset, creds []store.Credential, comments bool) []string {
 	}
 	if regions := values[RegionParam]; len(regions) > 1 && slices.ContainsFunc(p.Setup, func(l string) bool { return strings.Contains(l, "{"+RegionParam+"}") }) {
 		lines = append(lines, "# "+p.Title+": these credentials name several regions ("+strings.Join(regions, ", ")+"), so no region line: pass the region in code")
+	}
+	if len(values[clientParam]) > 1 {
+		lines = append(lines, "# "+p.Title+": these credentials name several service principals ("+strings.Join(values[clientParam], ", ")+"), so no AZURE_CLIENT_ID line: set it beside the placeholder you use")
 	}
 	if p.Name == "aws" && s3 {
 		lines = append(lines, "# S3: scro setup aws writes addressing_style = path under s3 in ~/.aws/config; without it, add that by hand or each bucket's host to the credential")
@@ -452,15 +465,15 @@ func NameHolder(tok store.Token, creds []store.Credential, name string, of store
 // GatePicks reports whether a and b carry one gate that picks between its
 // credentials itself, as the GitHub gate does by owner and the AWS gate by
 // account (D106): there the placeholder a request carries picks nothing, so
-// they may share a placeholder name. A Cloudflare, Google, Railway or Fly.io
+// they may share a placeholder name. A Cloudflare, Google, Azure, Railway or Fly.io
 // request's placeholder picks the credential before the gate is asked (C348,
 // C331, docs/design/railway.md §7.1, docs/design/fly.md §5.1).
 func GatePicks(a, b store.Credential) bool {
-	return a.Gate != "" && a.Gate == b.Gate && a.Gate != cloudflare.Gate && !workspace.SealsRoot(a.Gate) && a.Gate != railway.Gate && a.Gate != fly.Gate
+	return a.Gate != "" && a.Gate == b.Gate && a.Gate != cloudflare.Gate && !workspace.SealsRoot(a.Gate) && a.Gate != azure.Gate && a.Gate != railway.Gate && a.Gate != fly.Gate
 }
 
-// ForRegions is p as a credential offer with regions fills it: the preset
-// aws with its host templates filled for regions, any other preset as it is.
+// ForRegions is p as a credential offer with regions fills it: a preset with
+// host templates filled for regions, any other preset as it is.
 func (p Preset) ForRegions(regions []string) Preset {
 	if len(p.HostParams) == 0 {
 		return p
@@ -469,10 +482,13 @@ func (p Preset) ForRegions(regions []string) Preset {
 }
 
 // OfferParam is the host param a credential offer's regions fill: the preset
-// gcp's location {l}, else the preset aws's region {r}.
+// gcp's location {l}, the preset azure's vault name {v}, else the preset aws's
+// region {r}.
 func (p Preset) OfferParam() string {
-	if _, ok := p.HostParams[LocationParam]; ok {
-		return LocationParam
+	for _, param := range []string{LocationParam, VaultParam} {
+		if _, ok := p.HostParams[param]; ok {
+			return param
+		}
 	}
 	return RegionParam
 }

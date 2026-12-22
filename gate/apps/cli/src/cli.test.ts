@@ -1054,6 +1054,7 @@ describe("scro --json", () => {
         "session list",
         "session spawn",
         "setup aws",
+        "setup azure",
         "setup env",
         "setup forwarder",
         "setup gcloud",
