@@ -20,7 +20,7 @@ import { slackFile, type SlackFileInfo, slackName, type SlackResolver } from "./
 import { renderSlackMessage, slackMentions, slackMessageArguments } from "./message"
 import type { SlackMethod } from "./methods"
 import { SlackActionNameSchema, slackAudienceWords, SlackAudienceSchema, SlackCredential, type SlackDecision, SlackTokenKindSchema } from "./policy"
-import { describeSlack, messageTimeWords, slackPlace, slackTitle, timeWords } from "./words"
+import { describeSlack, describeSlackToAgent, messageTimeWords, slackPlace, slackTitle, timeWords } from "./words"
 
 const optional = Schema.optionalKey
 
@@ -63,7 +63,7 @@ type Comparable = { readonly action: SlackActionName; readonly operation?: strin
 const recheckRules: RecheckRules<SlackTargetKind, Comparable> = {
   recheckedTargets: slackTargetKinds,
   targetNouns: nouns,
-  describe: (action) => describeSlack({ ...action, unresolved: [] }),
+  describe: (action) => describeSlackToAgent({ ...action, unresolved: [] }),
   cannotRecheck: (described) => `scro: denied ${described}: scro could not read it again`,
   standingDenyForm: (action) => action,
 }
@@ -234,16 +234,12 @@ export const slackIntentSummary = (intent: SlackIntent): string => slackFact(int
 
 const toCallAction = ({ action, operation, targets }: SlackIntentAction): SlackCallAction => ({ action, ...(operation === undefined ? {} : { operation }), targets, unresolved: [] })
 
-/**
- * The summary the agent reads. It names a conversation the whole workspace can
- * see by its name, and any other by id: the policy may deny the agent the read
- * that gave scro the name.
- */
+/** The summary the agent reads (`describeSlackToAgent`). */
 export const slackAgentSummary = (intent: SlackIntent): string => {
   const asked = intent.actions.filter((action) => action.mode === "ask")
   const [first] = asked
   if (first === undefined || asked.every(({ targets }) => targets.audience === "public" || targets.audience === "everyone")) return slackIntentSummary(intent)
-  const summary = describeSlack(toCallAction(first))
+  const summary = describeSlackToAgent(toCallAction(first))
   return asked.length === 1 ? summary : `${summary} and ${asked.length - 1} more`
 }
 

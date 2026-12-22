@@ -40,6 +40,14 @@ export const describeSlack = (action: SlackCallAction): string => {
   return revealInvisible(item === undefined ? named : `${named} on ${boundText(item, 100)}`)
 }
 
+/**
+ * `describeSlack` for what the agent reads. It names a conversation the whole
+ * workspace can see by its name, and any other by id: the policy may deny the
+ * agent the read that gave scro the name.
+ */
+export const describeSlackToAgent = ({ conversationInfo, ...action }: SlackCallAction): string =>
+  describeSlack(action.targets.audience === "public" || action.targets.audience === "everyone" ? { ...action, ...(conversationInfo === undefined ? {} : { conversationInfo }) } : action)
+
 const titles: Partial<Record<SlackMethodName | "download", string>> = {
   "chat.postMessage": "Post to {place}",
   "chat.meMessage": "Post to {place}",

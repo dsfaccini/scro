@@ -14,6 +14,7 @@ import {
   buildSlackIntent,
   classifySlack,
   coveringSlackGrants,
+  describeSlackToAgent,
   evaluateSlack,
   gatherSlackIntent,
   isSlackBroadcast,
@@ -681,6 +682,7 @@ describe("the approval", () => {
     const shown = intentOf(asForm("chat.postMessage", { channel: "C0PRIVATE1", text: "hi" }))
     assert.notStrictEqual(slackAgentSummary(shown), factOf(shown, "summary"))
     assert.strictEqual(slackAgentSummary(shown), "message.post to C0PRIVATE1")
+    for (const action of actionsOf(asForm("chat.postMessage", { channel: "C0PRIVATE1", text: "hi" }))) assert.strictEqual(describeSlackToAgent(action), "message.post to C0PRIVATE1")
     assert.strictEqual(slackAgentSummary(intentOf(asForm("chat.postMessage", { channel: "C0RELEASE1", text: "hi" }))), "message.post to #release-notes")
   })
 

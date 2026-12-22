@@ -5,7 +5,7 @@
  * save the answer as the file.
  */
 import type { DeniedRequest, DenyShape, Unclassified } from "@scro/core"
-import { describeSlack, type SlackActionName, type SlackDecision, slackFilesHost } from "@scro/core/slack"
+import { describeSlackToAgent, type SlackActionName, type SlackDecision, slackFilesHost } from "@scro/core/slack"
 
 export const slackUnclassifiedMessage = (failure: Unclassified): string => `scro: ${failure.message}`
 
@@ -20,7 +20,7 @@ const denied: Partial<Record<SlackActionName, string>> = {
 export const slackPolicyDenyMessage = (decision: SlackDecision): string => {
   const actions = decision.actions.filter((d) => d.mode === "deny").map((d) => d.action)
   const known = actions.map(({ action }) => denied[action]).find((message) => message !== undefined)
-  return known ?? `scro: denied ${actions.map(describeSlack).join(" and ") || "the Slack request"} by policy. Ask the person to change the policy.`
+  return known ?? `scro: denied ${actions.map(describeSlackToAgent).join(" and ") || "the Slack request"} by policy. Ask the person to change the policy.`
 }
 
 /** Why an action asks that a rule or a grant would allow, had scro read who sees it. */
