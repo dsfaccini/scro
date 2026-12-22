@@ -1270,7 +1270,7 @@ describe("phone layout", () => {
             uses: 20,
             usesNoun: "uses",
             capReason: "Reruns can repeat side-effecting workflows.",
-            rememberedPick: { key: "anyRef", minutes: 60, kind: "workflow.rerun:anyRef", signedAt: Date.now() - 86_400_000 },
+            rememberedPick: { key: "anyRef", minutes: 60, uses: 5, kind: "workflow.rerun:anyRef", signedAt: Date.now() - 86_400_000 },
             preselected: null,
           },
           stopAsking: {
@@ -1297,6 +1297,27 @@ describe("phone layout", () => {
         await page.getByRole("group", { name: "Workflow" }).waitFor()
         // Always opens on Once even with a remembered pick.
         assert.strictEqual(await page.getByRole("group", { name: "For" }).getByRole("button", { name: "Once", exact: true }).getAttribute("aria-pressed"), "true")
+        const rememberedBar = page.getByRole("region", { name: "Last pick" })
+        await rememberedBar.waitFor()
+        assert.include(await rememberedBar.innerText(), "5 uses")
+        const rememberedShotsDir = process.env["SCRO_REMEMBERED_SHOTS_DIR"]
+        if (rememberedShotsDir !== undefined && rememberedShotsDir !== "") {
+          mkdirSync(rememberedShotsDir, { recursive: true })
+          await page.emulateMedia({ colorScheme: "light" })
+          await page.screenshot({ path: join(rememberedShotsDir, "last-pick-before-apply-390x844.png"), fullPage: true })
+        }
+        // Apply restores width, duration, and count.
+        await rememberedBar.getByRole("button", { name: "Apply", exact: true }).click()
+        assert.strictEqual(await page.getByRole("group", { name: "Workflow" }).getByRole("button", { name: "CI Review" }).getAttribute("aria-pressed"), "true")
+        assert.strictEqual(await page.getByRole("group", { name: "Target" }).getByRole("button", { name: "Any branch" }).getAttribute("aria-pressed"), "true")
+        assert.strictEqual(await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", exact: true }).getAttribute("aria-pressed"), "true")
+        assert.strictEqual(await page.getByRole("group", { name: "Count" }).locator("output").innerText(), "5")
+        assert.include((await page.locator(".sentence-kicker").innerText()).toLowerCase(), "up to 5 uses")
+        if (rememberedShotsDir !== undefined && rememberedShotsDir !== "") {
+          await page.screenshot({ path: join(rememberedShotsDir, "last-pick-after-apply-390x844.png"), fullPage: true })
+        }
+        // Reset back to Once so the width-switching checks below start from the default state.
+        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "Once", exact: true }).click()
         // Compact 24px visual tooltip trigger with >= 44px phone hit target (::after).
         const hintMetrics = await page.locator(".hint-button").first().evaluate((el) => {
           const rect = el.getBoundingClientRect()

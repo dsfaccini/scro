@@ -257,7 +257,7 @@ const detailOf = <T extends GateTypes>(
       const active = yield* rp.activeForAgent(gate.module.id, record.agentId, now)
       if (active.length === 0) return rawOptions
       const byKind = new Map(active.map((row) => [row.kind, row]))
-      const candidates: Array<{ readonly key: string; readonly minutes: number; readonly kind: string; readonly signedAt: number }> = []
+      const candidates: Array<{ readonly key: string; readonly minutes: number; readonly uses: number; readonly kind: string; readonly signedAt: number }> = []
       for (const choice of offer?.choices ?? []) {
         const parsed = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))(choice.scope).pipe(Effect.option)
         if (Option.isNone(parsed)) continue
@@ -275,9 +275,11 @@ const detailOf = <T extends GateTypes>(
         const offeredWidth = rawOptions.forAWhile.widths.find((w) => w.key === baseKey)
         if (offeredWidth === undefined) continue
         const maxMinutes = offeredWidth.cap?.minutes ?? offer?.cap.minutes ?? rememberedScope.value.limit.minutes
+        const maxUses = offeredWidth.cap?.uses ?? offeredWidth.uses ?? offer?.cap.uses ?? rawOptions.forAWhile.uses
         candidates.push({
           key: baseKey,
           minutes: Math.min(rememberedScope.value.limit.minutes, maxMinutes),
+          uses: Math.max(1, Math.min(rememberedScope.value.limit.uses, maxUses)),
           kind: hit.kind,
           signedAt: hit.signed_at,
         })
