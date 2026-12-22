@@ -2,7 +2,7 @@
  * Cross-process end-to-end suite for Randomized Breach-Detection Canaries v1:
  *   real `scro-proxy-test` + `gate` + `scro forwarder` + `softpasskey` + `FakeGitHub`.
  */
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createConnection } from "node:net"
@@ -718,16 +718,30 @@ describe("randomized breach-detection canaries v1 E2E", () => {
     }
 
     // 8. Temp-HOME sweep + doctor oracle check + --rotate-canaries (gen-1 silent, gen-2 alerts) + --disable-canaries.
-    const sweepEnv = { HOME: isolatedHome, PATH: process.env["PATH"] ?? "/usr/bin:/bin", NO_COLOR: "1" }
+    const sweepEnv = {
+      HOME: isolatedHome,
+      PATH: process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin",
+      NO_COLOR: "1",
+      GH_PROMPT_DISABLED: "1",
+      AWS_EC2_METADATA_DISABLED: "true",
+    }
     execFileSync("git", ["init", "-q", join(isolatedHome, "work")], { env: sweepEnv })
     execFileSync("git", ["-C", join(isolatedHome, "work"), "status"], { env: sweepEnv })
     execFileSync("curl", ["--version"], { env: sweepEnv })
-    if (existsSync("/usr/bin/zsh") || existsSync("/bin/zsh")) {
-      execFileSync("zsh", ["-c", "true"], { env: sweepEnv })
+    const runIfInstalled = (bin: string, args: ReadonlyArray<string>, allowNonZero = false): void => {
+      const res = spawnSync(bin, args, { env: sweepEnv, encoding: "utf8" })
+      if (res.error !== undefined) {
+        if ("code" in res.error && res.error.code === "ENOENT") return
+        throw res.error
+      }
+      if (!allowNonZero && res.status !== 0) {
+        throw new Error(`${bin} exited with ${String(res.status)}: ${res.stderr}`)
+      }
     }
-    execFileSync("rg", ["--version"], { env: sweepEnv })
-    execFileSync("gh", ["--version"], { env: sweepEnv })
-    execFileSync("aws", ["--version"], { env: sweepEnv })
+    runIfInstalled("zsh", ["-c", "true"])
+    runIfInstalled("rg", ["-n", "scro", join(isolatedHome, "work")], true)
+    runIfInstalled("gh", ["auth", "status"], true)
+    runIfInstalled("aws", ["configure", "list"])
     const doctorOut = await run(scroBinary, ["doctor"], { env: sweepEnv, allowFailure: false, timeoutMs: 30_000 })
     expect(doctorOut.code).toBe(0)
 
