@@ -523,3 +523,198 @@ test("classifyApprovalNotes: separates Tier-1 anomalies from Tier-2/3 Notes bar"
   assert.equal(res.proxyNotes[4].isAlert, true);
   assert.deepEqual(res.unsignedNotes.map((n) => n.summaryLabel), ["From the gate (unsigned): First time"]);
 });
+
+function loadDenseApprovalHelpers() {
+  const appSource = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  const secSetMatch = /const SECONDARY_LEAD_LABELS = new Set\(\[[\s\S]*?\]\);/.exec(appSource);
+  const isFindingMatch = /const isFindingLeadRow = [\s\S]*?;/.exec(appSource);
+  const normMatch = /function normalizeFindingText\([\s\S]*?\n\}/.exec(appSource);
+  const docGistMatch = /function documentKindGist\([\s\S]*?\n\}/.exec(appSource);
+  const loopGistMatch = /function loopholeConsequenceGist\([\s\S]*?\n\}/.exec(appSource);
+  const deriveMatch = /function deriveFindingChip\([\s\S]*?\n\}/.exec(appSource);
+  const partMatch = /function partitionLeadRows\([\s\S]*?\n\}/.exec(appSource);
+  const dedupeMatch = /function dedupeUnsignedWarnings\([\s\S]*?\n\}/.exec(appSource);
+  const renderFindingsMatch = /function renderFindingRows\([\s\S]*?\n\}/.exec(appSource);
+  const renderDocsMatch = /function renderLeadDocuments\([\s\S]*?\n\}/.exec(appSource);
+  assert.ok(secSetMatch && isFindingMatch && normMatch && docGistMatch && loopGistMatch && deriveMatch && partMatch && dedupeMatch && renderFindingsMatch && renderDocsMatch, "dense approval helpers must exist in app.js");
+  const src = `
+const rm = { reveal: (s) => String(s ?? "").replace(/\\u202E/g, "⟨U+202E⟩") };
+const breakable = (s) => s;
+function h(tag, attrs, ...children) {
+  return { tag, attrs: attrs || {}, children: children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false) };
+}
+${secSetMatch[0]}
+${isFindingMatch[0]}
+${normMatch[0]}
+${docGistMatch[0]}
+${loopGistMatch[0]}
+${deriveMatch[0]}
+${partMatch[0]}
+${dedupeMatch[0]}
+${renderFindingsMatch[0]}
+${renderDocsMatch[0]}
+return { SECONDARY_LEAD_LABELS, normalizeFindingText, documentKindGist, loopholeConsequenceGist, deriveFindingChip, partitionLeadRows, dedupeUnsignedWarnings, renderFindingRows, renderLeadDocuments };
+`;
+  return new Function(src)();
+}
+
+test("Q1 partitionLeadRows: explicit allowlist folds with exact count, excludes ACL and unknown labels, protects signing/cross mismatch", () => {
+  const { SECONDARY_LEAD_LABELS, partitionLeadRows } = loadDenseApprovalHelpers();
+  assert.equal(SECONDARY_LEAD_LABELS.has("ACL"), false, "ACL must never be folded into More fields");
+  assert.equal(SECONDARY_LEAD_LABELS.has("ChecksumAlgorithm"), true);
+
+  // Allowlisted secondary labels fold with exact count N; unknown labels stay inline.
+  const dense = partitionLeadRows([
+    { label: "Worker", ref: "/actions/0/targets/worker", style: "code", value: "my-worker", section: "Deploy Worker" },
+    { label: "ACL", ref: "/facts/0/value", style: "code", value: "public-read", section: "Deploy Worker" },
+    { label: "UnknownCustomHeader", ref: "/facts/1/value", style: "code", value: "xyz", section: "Deploy Worker" },
+    { label: "Compatibility date", ref: "/facts/2/value", style: "code", value: "2026-12-01", section: "Deploy Worker" },
+    { label: "Placement mode", ref: "/facts/3/value", style: "code", value: "smart", section: "Deploy Worker" },
+  ], { primarySection: "Deploy Worker" });
+  assert.deepEqual(dense.primaryRows.map((r) => r.label), ["Worker", "ACL", "UnknownCustomHeader"]);
+  assert.deepEqual(dense.moreFields.map((r) => r.label), ["Compatibility date", "Placement mode"]);
+
+  // Differing Service model / Signing name stay inline in Slot 1.
+  const bedrock = partitionLeadRows([
+    { label: "Bucket", ref: "/b", style: "agent", value: "team-reports", section: "Invoke model" },
+    { label: "Service model", ref: "/m", style: "code", value: "bedrock", section: "Invoke model" },
+    { label: "Signing name", ref: "/s", style: "code", value: "bedrock-runtime", section: "Invoke model" },
+    { label: "ChecksumAlgorithm", ref: "/c", style: "agent", value: "CRC32", section: "What the request carries" },
+  ], { primarySection: "Invoke model" });
+  assert.deepEqual(bedrock.primaryRows.map((r) => r.label), ["Bucket", "Service model", "Signing name"]);
+  assert.deepEqual(bedrock.moreFields.map((r) => r.label), ["ChecksumAlgorithm"]);
+
+  // Cross-account mismatch rows stay inline in Slot 1.
+  const cross = partitionLeadRows([
+    { label: "Bucket account", ref: "/a", style: "code", value: "999988887777", section: "Put object" },
+    { label: "Credential's account", ref: "/b", style: "code", value: "111122223333", section: "Put object" },
+    { label: "ETag", ref: "/e", style: "code", value: "abc", section: "Put object" },
+    { label: "Update mask", ref: "/u", style: "code", value: "a,b", section: "Put object" },
+  ], { primarySection: "Put object", alerts: [{ kind: "cross-account", title: "Cross-account target", detail: "..." }] });
+  assert.deepEqual(cross.primaryRows.map((r) => r.label), ["Bucket account", "Credential's account"]);
+  assert.deepEqual(cross.moreFields.map((r) => r.label), ["ETag", "Update mask"]);
+
+  // Multi-row non-primary all-agent section stays grouped (not split into More fields).
+  const grouped = partitionLeadRows([
+    { label: "Bucket", ref: "/b", style: "agent", value: "team-reports", section: "Put object" },
+    { label: "ChecksumAlgorithm", ref: "/f1", style: "agent", value: "CRC32", section: "What the request carries" },
+    { label: "ContentEncoding", ref: "/f2", style: "agent", value: "gzip", section: "What the request carries" },
+  ], { primarySection: "Put object" });
+  assert.equal(grouped.moreFields.length, 0);
+  assert.equal(grouped.groupedAgentRows.length, 2);
+});
+
+test("Q2 deriveFindingChip & renderFindingRows: structured summaries, consequence gist, fail-open expanded prose, role=alert", () => {
+  const { deriveFindingChip, renderFindingRows } = loadDenseApprovalHelpers();
+
+  const tools = deriveFindingChip({
+    label: "Finding: High-risk model tools",
+    value: "Request declares high-risk model tools: mcp_servers",
+  });
+  assert.deepEqual(tools, {
+    mode: "chip",
+    tier: "danger",
+    title: "High-risk model tools",
+    value: "mcp_servers",
+    label: "Finding: High-risk model tools",
+    body: "Request declares high-risk model tools: mcp_servers",
+  });
+
+  const acct = deriveFindingChip({
+    label: "Finding: Another account",
+    value: "Policy names account 210987654321, not the credential's",
+  });
+  assert.equal(acct.mode, "chip");
+  assert.equal(acct.tier, "warn");
+  assert.equal(acct.title, "Another account");
+  assert.equal(acct.value, "210987654321");
+
+  const owner = deriveFindingChip({
+    label: "Finding: No bucket owner",
+    value: 'bucket "team-reports" (Bucket) has no expected owner, so it may be any account\'s',
+  });
+  assert.equal(owner.mode, "chip");
+  assert.equal(owner.tier, "info");
+  assert.equal(owner.value, "team-reports");
+
+  const loophole = deriveFindingChip({
+    label: "Loophole warning: bucket.policy_write",
+    value: "A document or permission that names * or another account gives access to principals outside the credential's account, whose calls never pass scro.",
+  });
+  assert.equal(loophole.mode, "chip");
+  assert.equal(loophole.tier, "warn");
+  assert.equal(loophole.title, "Loophole: bucket.policy_write");
+  assert.equal(loophole.value, "public / other-account access");
+
+  // Unknown finding and loophole without derivable gist fail open to expanded prose (never a bare chip).
+  const unknown = deriveFindingChip({
+    label: "Finding: Unusual retention policy",
+    value: "This object lock rule differs from the bucket default.",
+  }, { contextTone: "danger" });
+  assert.equal(unknown.mode, "expanded");
+  assert.equal(unknown.tier, "danger");
+
+  const vagueLoophole = deriveFindingChip({
+    label: "Loophole warning: custom.action",
+    value: "Review carefully before approving.",
+  });
+  assert.equal(vagueLoophole.mode, "expanded");
+  assert.equal(vagueLoophole.tier, "warn");
+
+  // Tier-1 chip carries role="alert" on inner content (preserving native <summary> button role/name) and visible warning glyph; info chip does not.
+  const tree = renderFindingRows([tools, owner, unknown]);
+  const [toolsNode, ownerNode, unknownNode] = tree.children;
+  assert.equal(toolsNode.tag, "details");
+  assert.equal(toolsNode.children[0].attrs.role, undefined);
+  assert.equal(toolsNode.children[0].children[0].children[0], "⚠");
+  assert.equal(toolsNode.children[0].children[1].attrs.class, "lead-finding-content");
+  assert.equal(toolsNode.children[0].children[1].attrs.role, "alert");
+  assert.equal(toolsNode.children[0].children[1].children[0].children[0], "High-risk model tools");
+  assert.equal(ownerNode.tag, "details");
+  assert.equal(ownerNode.children[0].children[1].attrs.role, null);
+  assert.equal(unknownNode.tag, "div");
+  assert.equal(unknownNode.attrs.role, "alert");
+});
+
+test("Q3 dedupeUnsignedWarnings: suppresses exact normalized match only, keeps near-match and gate-only warnings", () => {
+  const { deriveFindingChip, dedupeUnsignedWarnings } = loadDenseApprovalHelpers();
+  const signed = [
+    deriveFindingChip({
+      label: "Finding: High-risk model tools",
+      value: "Request declares high-risk model tools: mcp_servers",
+    }),
+  ];
+  const warnings = [
+    // Exact duplicate (whitespace + case normalized) -> suppressed.
+    { label: "Finding: High-risk model tools", text: "  request declares HIGH-RISK model tools: mcp_servers  ", tone: "danger" },
+    // Near-match (different body) -> kept!
+    { label: "Finding: High-risk model tools", text: "Request declares high-risk model tools: mcp_servers, computer_use", tone: "danger" },
+    // Gate-only unsigned danger warning -> kept!
+    { label: "Unsigned gate alert", text: "Extra gate check flagged this request.", tone: "danger" },
+  ];
+  const kept = dedupeUnsignedWarnings(warnings, signed);
+  assert.deepEqual(kept.map((w) => w.text), [
+    "Request declares high-risk model tools: mcp_servers, computer_use",
+    "Extra gate check flagged this request.",
+  ]);
+});
+
+test("Q4 renderLeadDocuments: 1-line disclosure with JSON / Signed document gist and full <pre> in DOM", () => {
+  const { documentKindGist, renderLeadDocuments } = loadDenseApprovalHelpers();
+  assert.equal(documentKindGist('{"Version":"2012-10-17"}'), "JSON");
+  assert.equal(documentKindGist('[{"Effect":"Allow"}]'), "JSON");
+  assert.equal(documentKindGist("plain policy text"), "Signed document");
+
+  const docs = renderLeadDocuments([
+    { label: "Policy, as the request carries it", style: "document", value: '{"Version":"2012-10-17"}' },
+    { label: "Script, as the request carries it", style: "document", value: "echo hello" },
+  ]);
+  assert.equal(docs.children.length, 2);
+  const [jsonDoc, textDoc] = docs.children;
+  assert.equal(jsonDoc.tag, "details");
+  assert.equal(jsonDoc.attrs.class, "lead-doc-row");
+  assert.equal(jsonDoc.children[0].children[1].children[0], "JSON");
+  assert.equal(jsonDoc.children[1].children[0].tag, "pre");
+  assert.equal(jsonDoc.children[1].children[0].children[0], '{"Version":"2012-10-17"}');
+  assert.equal(textDoc.children[0].children[1].children[0], "Signed document");
+});

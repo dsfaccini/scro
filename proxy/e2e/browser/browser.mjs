@@ -626,13 +626,33 @@ await openApprovalFixture("apr_upload0000000000", "aws-approval-media", async ()
 await openApprovalFixture("apr_bedrockllm000000", "aws-approval-policy-document", async () => {
   const bedrock = await page.evaluate(() => ({
     leadText: document.querySelector(".lead-box")?.textContent ?? "",
+    findings: [...document.querySelectorAll(".lead-findings .lead-finding-row > summary")].map((el) => ({
+      text: el.textContent?.replace(/\s+/g, " ").trim() ?? "",
+      role: el.querySelector("[role='alert']")?.getAttribute("role") ?? null,
+    })),
+    docSummary: document.querySelector("details.lead-doc-row > summary")?.textContent?.replace(/\s+/g, " ").trim() ?? "",
+    moreSummary: document.querySelector("details.lead-more-fields > summary")?.textContent?.replace(/\s+/g, " ").trim() ?? "",
+    docPreCount: document.querySelectorAll("details.lead-doc-row pre").length,
     tier1: [...document.querySelectorAll(".gate-lines dd")].map((el) => el.textContent),
     notesSummary: document.querySelector("details.ceremony-notes > summary")?.textContent ?? "",
+    findingsBeforeNotes: Boolean(
+      document.querySelector(".lead-findings")
+      && document.querySelector("details.ceremony-notes")
+      && (document.querySelector(".lead-findings").compareDocumentPosition(document.querySelector("details.ceremony-notes")) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ),
   }));
-  expect("Bedrock signing mismatch keeps both Service model and Signing name, and high-risk tools stay Tier-1 expanded",
+  expect("Bedrock signing mismatch keeps both Service model and Signing name; dense findings render as 3-slot chips with exact dedup, 1-line JSON doc, and More fields",
     bedrock.leadText.includes("Service model") && bedrock.leadText.includes("Signing name")
     && bedrock.leadText.includes("bedrock-runtime")
-    && bedrock.tier1.some((t) => t.includes("mcp_servers"))
+    && bedrock.findings.some((f) => f.text.includes("High-risk model tools") && f.text.includes("mcp_servers") && f.role === "alert")
+    && bedrock.findings.some((f) => f.text.includes("Another account") && f.text.includes("210987654321") && f.role === "alert")
+    && bedrock.findings.some((f) => f.text.includes("No bucket owner") && f.text.includes("team-reports"))
+    && bedrock.findings.some((f) => f.text.includes("Loophole: bucket.policy_write") && f.text.includes("public / other-account access") && f.role === "alert")
+    && bedrock.docSummary.includes("Policy, as the request carries it") && bedrock.docSummary.includes("JSON")
+    && bedrock.docPreCount === 1
+    && bedrock.moreSummary.includes("More fields") && bedrock.moreSummary.includes("1 field")
+    && !bedrock.tier1.some((t) => t.includes("mcp_servers"))
+    && bedrock.findingsBeforeNotes
     && bedrock.notesSummary.includes("First time"), bedrock);
   await capture("ceremony-aws-bedrock-llm");
 }, (intent) => {
@@ -6148,9 +6168,9 @@ await page.click('#nav a[href="#vault"]');
     await page.waitForSelector("#ceremony-signed:not([open])", { state: "attached" });
   });
 
-  // F1b: Open policy document <pre> inside .review-facts must not overflow 390px or 320px.
+  // F1b: Open policy document <pre> inside .lead-box must not overflow 390px or 320px.
   await openApprovalFixture("apr_policydoc0000000", "aws-approval-policy-document", async () => {
-    await page.click("details.document > summary");
+    await page.click("details.lead-doc-row > summary");
     await checkMobile("ceremony-aws-policy-doc-open");
   });
 
