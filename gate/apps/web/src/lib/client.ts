@@ -731,13 +731,27 @@ export const errorMessage = (error: unknown): string => {
   return error.message
 }
 
+/** Parses a vault page URL only when its scheme is `https:` or `http:`. */
+export const httpVaultUrl = (vaultUrl: string | null): URL | null => {
+  if (vaultUrl === null) return null
+  try {
+    const url = new URL(vaultUrl)
+    return url.protocol === "https:" || url.protocol === "http:" ? url : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * The vault page with `fragment`, e.g. `approval=apr_…`: the hand-off of one
  * tap (C3). The fragment never reaches an access log; the id in it is a read
  * capability only. `vaultUrl` is the one `GET /api/session` names.
  */
 export const vaultHref = (vaultUrl: string, fragment: string): string => {
-  const url = new URL(vaultUrl)
+  const url = httpVaultUrl(vaultUrl)
+  if (url === null) {
+    throw new Error("scro refused a vault page address that is not an http or https URL.")
+  }
   url.hash = fragment
   return url.href
 }
@@ -838,9 +852,9 @@ const vaultCredentialId = /^[a-z0-9][a-z0-9._-]{0,63}$/
  * `null` when either is missing or invalid.
  */
 export const credentialHref = (vaultUrl: string | null, credentialId: string, returnPath?: string): string | null => {
-  if (vaultUrl === null || !vaultCredentialId.test(credentialId)) return null
-  const url = new URL(vaultUrl)
-  if (url.protocol !== "https:" && url.protocol !== "http:") return null
+  if (!vaultCredentialId.test(credentialId)) return null
+  const url = httpVaultUrl(vaultUrl)
+  if (url === null) return null
   url.hash = `credential=${encodeURIComponent(credentialId)}${returnPath === undefined ? "" : returnMember(returnPath)}`
   return url.href
 }

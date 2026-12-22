@@ -1,5 +1,5 @@
 import { formatInstanceScope, revealInvisible } from "@scro/core"
-import { machineFragment, vaultHref } from "../lib/client"
+import { httpVaultUrl, machineFragment, vaultHref } from "../lib/client"
 import { formatTime } from "../lib/time"
 import { Banner, Button } from "./ui"
 
@@ -106,14 +106,15 @@ export function InstanceBlockNotice({
  * so (C186). Without the vault page's URL, it says where the lock is.
  */
 export function StopEveryAgent({ vaultUrl }: { readonly vaultUrl: string | null }) {
+  const vaultLink = httpVaultUrl(vaultUrl) === null ? null : vaultUrl
   return (
     <p className="muted small">
       Stop every agent:{" "}
-      {vaultUrl === null ? (
+      {vaultLink === null ? (
         "lock the vault, with Lock on the vault page."
       ) : (
         <>
-          <a href={vaultUrl} target="_blank" rel="noopener noreferrer">
+          <a href={vaultLink} target="_blank" rel="noopener noreferrer">
             open the vault page to lock the vault
           </a>
           .

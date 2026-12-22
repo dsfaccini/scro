@@ -1,7 +1,6 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    // vite/client: the CLI tests run the web app's agent API, which uses import.meta.glob.
     "types": ["bun", "vite/client"]
   },
   "include": ["src"]
