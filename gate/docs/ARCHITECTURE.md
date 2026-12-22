@@ -432,7 +432,9 @@ branches; the AWS gate holds nothing back), the policy as one call sees it
 its policy, approvals and grants.
 `apps/web/src/server/gates.ts` is the wiring: the gates by gate id, the
 GitHub gate (`github/gate.ts`), the AWS gate (`aws/gate.ts`), the
-Google Cloud gate (`gcp/gate.ts`, `docs/design/google-cloud.md` §4) and the
+Google Cloud gate (`gcp/gate.ts`, `docs/design/google-cloud.md` §4), the
+Google Workspace gate (`googleworkspace/gate.ts`), which reads the event or
+the file a call names through the read-through fetch, and the
 Cloudflare gate (`cloudflare/gate.ts`, `docs/design/cloudflare.md` §8). A call
 goes to the gate its `gate` names, and a call for a gate this process does
 not run is denied 403 `no-gate` (C13, C14). A gate's classifier denies a host

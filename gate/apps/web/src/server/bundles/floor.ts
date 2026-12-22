@@ -38,6 +38,14 @@ import {
   grantLoophole,
   onlyThePerson,
 } from "@scro/core/github"
+import {
+  WorkspaceGrantScope,
+  workspaceActions,
+  workspaceDomainOf,
+  workspaceOtherAction,
+  WorkspacePolicy,
+  workspacePolicyRules,
+} from "@scro/core/googleworkspace"
 import { HetznerGrantScope, HetznerPolicy, hetznerPolicyRules, hetznerWidthCapFor } from "@scro/core/hetzner"
 import { McpGrantScope, McpPolicy, mcpPolicyRules } from "@scro/core/mcp"
 import { RailwayGrantScope, RailwayPolicy, railwayFactsRules } from "@scro/core/railway"
@@ -190,6 +198,25 @@ export const evaluateScopeMode = (
           names: {},
           unknownNames: [],
         },
+      }).decision.mode
+    }
+    case "googleworkspace": {
+      const p = decodeWith(WorkspacePolicy, policy)
+      const s = decodeWith(WorkspaceGrantScope, full)
+      if (Option.isNone(p) || Option.isNone(s)) return null
+      const scope = s.value
+      const { recipient } = scope.targets
+      const targets = {
+        ...scope.targets,
+        ...(recipient === undefined || scope.targets.recipientDomain !== undefined ? {} : { recipientDomain: workspaceDomainOf(recipient) }),
+      }
+      return evaluateActionWorkWith(workspacePolicyRules, p.value, agentId, {
+        action: scope.action,
+        ...(scope.action === workspaceOtherAction && scope.method !== undefined ? { operation: scope.method } : {}),
+        targets,
+        // What the grant leaves open can be any value, so a rule on it that asks or denies counts.
+        unknown: workspaceActions[scope.action].conditions.filter((key) => targets[key] === undefined),
+        unresolved: [],
       }).decision.mode
     }
     case "railway": {

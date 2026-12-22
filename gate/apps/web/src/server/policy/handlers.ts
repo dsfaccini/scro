@@ -67,6 +67,7 @@ export const storeDraft = (draft: Omit<PolicyDraft, "id" | "policy"> & { readonl
 const inForceOf = <T extends GateTypes>(gate: ServedGate<T, GateServices>) =>
   Effect.gen(function* () {
     const inForce = yield* (yield* gate.policies).current
+    const { suggestions } = gate.policyPages
     return {
       gate: gate.module.id,
       gates: (yield* Gates).filter((g) => g.hasPolicy).map((g) => g.id),
@@ -75,6 +76,7 @@ const inForceOf = <T extends GateTypes>(gate: ServedGate<T, GateServices>) =>
       signedAt: inForce.signedAt,
       signedBy: inForce.signedBy,
       needsResign: inForce.version !== null && !inForce.vaultSigned,
+      ...(suggestions === undefined ? {} : { suggestions: yield* suggestions }),
     }
   })
 

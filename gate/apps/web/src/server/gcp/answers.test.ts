@@ -1,6 +1,7 @@
 /**
- * The Google deny vectors (`proxy/docs/testdata/gcp_denies.json`), read in
- * place. `accepts` mirrors the proxy process's `checkGoogleDeny`
+ * The Google deny vectors (`proxy/docs/testdata/gcp_denies.json` and
+ * `googleworkspace_denies.json`, since both gates write their denies here),
+ * read in place. `accepts` mirrors the proxy process's `checkGoogleDeny`
  * (`proxy/internal/gate/gcpdeny.go`) and gives every case its verdict; each
  * accepted body is exactly what `googleErrorBody` rebuilds from its status,
  * reason, message and metadata; and every deny `gcpDenyAnswer` writes is
@@ -11,12 +12,12 @@ import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
 import { gcpDenyAnswer, gcpMessage, gcpStatus, googleErrorBody, googleStatusName, type GoogleReason, lockedText, maxMessageLength } from "./answers"
 
-const vectors = new URL("../../../../../../proxy/docs/testdata/gcp_denies.json", import.meta.url)
 
 const Case = Schema.Struct({ name: Schema.String, status: Schema.Int, content_type: Schema.String, body: Schema.String })
-const file = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ comment: Schema.String, accepted: Schema.Array(Case), refused: Schema.Array(Case) })))(
-  readFileSync(vectors, "utf8"),
-)
+const vectorsOf = (name: string) =>
+  Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ comment: Schema.String, accepted: Schema.Array(Case), refused: Schema.Array(Case) })))(
+    readFileSync(new URL(`../../../../../../proxy/docs/testdata/${name}`, import.meta.url), "utf8"),
+  )
 
 const Info = Schema.Struct({
   "@type": Schema.String,
@@ -68,7 +69,9 @@ const accepts = (status: number, contentType: string, body: string): boolean => 
   return e.message.startsWith("scro: ") && points.length >= 1 && points.length <= maxMessageLength && !/[^\P{Cc}\n]/u.test(e.message)
 }
 
-describe("the Google deny vectors", () => {
+describe.each(["gcp_denies.json", "googleworkspace_denies.json"])("the Google deny vectors, %s", (name) => {
+  const file = vectorsOf(name)
+
   it("gives each case its verdict", () => {
     for (const c of file.accepted) assert.isTrue(accepts(c.status, c.content_type, c.body), c.name)
     for (const c of file.refused) assert.isFalse(accepts(c.status, c.content_type, c.body), c.name)

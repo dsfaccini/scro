@@ -649,6 +649,35 @@ export const awsAuthorizeCall = (agentId: string, name: string) => {
 }
 
 /**
+ * The proxy process's authorize call for a Gmail send with an attachment, to
+ * a colleague and, in Bcc, to an outsider: the message as its preview.
+ */
+export const workspaceSendCall = (agentId: string) => ({
+  ...authorizeCall(agentId, "POST", "https://gmail.googleapis.com/gmail/v1/users/me/messages/send", "", "workspace-me"),
+  gate: "googleworkspace",
+  headers: { "content-type": "application/json", "user-agent": "gws/1.0" },
+  body_truncated: true,
+  google_account: "me@example.com",
+  mail: {
+    label_ids: [],
+    message: {
+      from: [],
+      to: [{ name: "Ana Ruiz", address: "ana@example.com" }],
+      cc: [],
+      bcc: [{ address: "eve@evil.example" }],
+      reply_to: [],
+      subject: "Budget for 2027",
+      text: "Hi Ana,\n\nthe budget for 2027 is attached. Please check the travel line before Friday.\n\nBest,\nMaya",
+      text_truncated: false,
+      html_truncated: false,
+      link_hosts: [],
+      attachments: [{ name: "budget-2027.pdf", type: "application/pdf", bytes: 48_213, sha256: "b".repeat(64) }],
+    },
+    fingerprint: "a".repeat(64),
+  },
+})
+
+/**
  * Maps `aws-main` to `awsAccount` on the AWS policy page in `page`: adds the
  * credential map entry to the draft, reviews it, names the region its
  * account check asks STS in, and signs it through `vault`. An AWS ask opens

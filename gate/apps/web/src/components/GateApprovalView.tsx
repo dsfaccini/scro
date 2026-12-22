@@ -92,6 +92,9 @@ const llmFactAliases: Readonly<Record<string, string>> = {
   "llm:attachments": "attachments",
 }
 
+/** A mail body of up to this many characters shows open: the person reads what would be sent. */
+const openMessageLimit = 2_000
+
 const isLlmFact = (key: string | undefined): boolean => key !== undefined && key.startsWith("llm:")
 
 /** Splits comma-separated caveat entries without splitting inside parenthesized notes like `(1 earlier, 1 after)`. */
@@ -202,11 +205,12 @@ function ItemValue({
       const raw = valueText(value)
       const alias = factKey === undefined ? undefined : llmFactAliases[factKey]
       const isTruncated = (truncatedNames?.has(item.label) ?? false) || (alias !== undefined && (truncatedNames?.has(alias) ?? false))
-      const proseLlm = isLlmFact(factKey) && !raw.trim().startsWith("{") && !raw.trim().startsWith("[")
+      const isMessage = item.ref.startsWith("/agentText/")
+      const proseLlm = (isMessage || isLlmFact(factKey)) && !raw.trim().startsWith("{") && !raw.trim().startsWith("[")
       const collapsed = formatAgentPayload(raw, isTruncated)
       if (collapsed !== null) {
         const disclosure = (
-          <details className="agent-payload">
+          <details className="agent-payload" open={isMessage && raw.length <= openMessageLimit}>
             <summary className="agent-payload-summary">
               <span className="agent-payload-meta">
                 <span>{collapsed.meta}</span>

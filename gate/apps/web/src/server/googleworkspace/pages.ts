@@ -1,0 +1,277 @@
+/**
+ * The Google Workspace gate's stores and page hooks (C74): what its
+ * `ServedGate` carries besides the module, so the queue, the approval page,
+ * the vault page, the policy page, the proposals pages and the agent API
+ * serve its records beside the other gates'.
+ */
+import { approvalSchemas, type EntityChip, entityChipsFromAxes, type GrantError, resolveScopeAxis, revealInvisible, type ScopeAxis } from "@scro/core"
+import {
+  applyWorkspaceEdits,
+  checkedWorkspaceGrant,
+  isWorkspaceGrantWidth,
+  parseWorkspaceIntent,
+  type WorkspaceAction,
+  workspaceActions,
+  workspaceAgentProposalIssue,
+  workspaceApprovalContext,
+  workspaceAskedAction,
+  workspaceAttachmentsAxis,
+  workspaceChangeLines,
+  workspaceDefaultPolicy,
+  workspaceDiffLoosens,
+  workspaceEditGuide,
+  workspaceEditsWithoutEffect,
+  workspaceEditText,
+  type WorkspaceGateTypes,
+  workspaceGrantContains,
+  workspaceGrantOffer,
+  WorkspaceGrantScope,
+  workspaceGrantScopeOf,
+  workspaceGrantSentence,
+  type WorkspaceGrantWidth,
+  workspaceHighImpactActions,
+  type WorkspaceIntent,
+  type WorkspaceIntentAction,
+  workspaceIntentSummary,
+  workspaceLetsThrough,
+  workspaceNoGrantReason,
+  WorkspacePolicy,
+  workspacePolicyDiff,
+  workspacePolicyEnds,
+  WorkspaceProposalChange,
+  workspaceRecipientAxis,
+  workspaceRoleAxis,
+  workspaceRuleChip,
+  workspaceRuleReach,
+  workspaceScopeAxesForAction,
+  workspaceStopAskingDrafts,
+} from "@scro/core/googleworkspace"
+import { Effect, Result, Schema } from "effect"
+import { workspaceRuleLoopholes } from "../../lib/policy-view"
+import { gateApprovalOptions } from "../approvals/gate-options"
+import { makeGrantStore } from "../approvals/grant-store"
+import { makeApprovalStore } from "../approvals/store"
+import type { ApprovalPages, PolicyPages } from "../authorize/served-gate"
+import type { GateServices } from "../gate-registry"
+import { makeProposalStore } from "../policy/proposal-store"
+import { makePolicyStore } from "../policy/store"
+import { checkedGrantWith } from "../vault/grant-offer"
+import { workspaceSuggestedDomains } from "./suggested-domains"
+
+/** The Google Workspace gate's id (C4), as presets name it. */
+export const workspaceGateId = "googleworkspace"
+
+const stateJson = Schema.fromJsonString(approvalSchemas(WorkspaceGrantScope).ApprovalState)
+const policyJson = Schema.fromJsonString(WorkspacePolicy)
+const editsJson = Schema.fromJsonString(WorkspaceProposalChange)
+
+/** The Google Workspace gate's records, each store keyed by the gate. */
+export const workspaceStores = {
+  approvals: makeApprovalStore(workspaceGateId, { intent: parseWorkspaceIntent, state: stateJson }),
+  grants: makeGrantStore(workspaceGateId, Schema.fromJsonString(WorkspaceGrantScope)),
+  policies: makePolicyStore(workspaceGateId, policyJson, workspaceDefaultPolicy),
+  proposals: makeProposalStore(workspaceGateId, { policy: policyJson, edits: editsJson }),
+}
+
+/** What a grant lets the agent do, after "may": `send any mail to ana@example.com, without attachments`. */
+export const workspaceGrantReach = (scope: WorkspaceGrantScope): string => {
+  if (scope.method !== undefined) return revealInvisible(`do ${scope.action} (${scope.method}) on ${scope.resource ?? ""}`)
+  const sentence = workspaceGrantSentence(scope)
+  return revealInvisible(`${sentence.slice(0, 1).toLowerCase()}${sentence.slice(1)}`)
+}
+
+/** What a Google Workspace grant covers in one line: its action, then whom and what. */
+export const workspaceGrantText = (scope: WorkspaceGrantScope): string =>
+  scope.method === undefined ? `${scope.action}: ${workspaceGrantReach(scope)}` : revealInvisible(`${scope.action} (${scope.method}) on ${scope.resource ?? ""}`)
+
+const widthChip = (action: WorkspaceAction, width: WorkspaceGrantWidth): string => {
+  const domain = action.targets.recipientDomain ?? ""
+  switch (width) {
+    case "exact":
+      return action.action === "mail.send"
+        ? "This address, no attachments"
+        : action.action === "file.share"
+          ? `As ${action.targets.role ?? "this role"}`
+          : action.action === "event.invite"
+            ? "This guest"
+            : "This call"
+    case "anyAttachments":
+      return "This address, any attachments"
+    case "internalDomain":
+      return `Anyone at ${domain}, no attachments`
+    case "internalDomainAnyAttachments":
+      return `Anyone at ${domain}, any attachments`
+    case "anyRole":
+      return "Any role"
+  }
+}
+
+/**
+ * The scope switches of an approval: a send's recipient and attachments, and
+ * a share's role. A send's options carry no width key: the page pairs the
+ * two, and a choice the policy does not offer says why.
+ */
+const runtimeAxes = (policy: WorkspacePolicy, action: WorkspaceAction): ReadonlyArray<ScopeAxis> => {
+  const { recipient, recipientDomain, attachments, role } = action.targets
+  if (action.action === "mail.send" && recipient !== undefined && recipientDomain !== undefined) {
+    const internal = policy.internalDomains.includes(recipientDomain)
+    const plain = attachments === "none"
+    return [
+      resolveScopeAxis(workspaceRecipientAxis, {
+        options: [
+          { id: "exact", label: revealInvisible(recipient), active: true },
+          {
+            id: "any",
+            label: revealInvisible(`Anyone at ${recipientDomain}`),
+            active: false,
+            ...(internal ? {} : { lockedReason: revealInvisible(`${recipientDomain} is not one of your internal domains. Add it on the policy page first.`) }),
+          },
+        ],
+      }),
+      resolveScopeAxis(workspaceAttachmentsAxis, {
+        options: [
+          { id: "none", label: "None", active: plain, ...(plain ? {} : { lockedReason: "This message has attachments." }) },
+          { id: "any", label: "Any", active: !plain },
+        ],
+      }),
+    ]
+  }
+  if (action.action === "file.share" && role !== undefined) {
+    return [
+      resolveScopeAxis(workspaceRoleAxis, {
+        options: [
+          { id: "exact", label: role, active: true, widthKey: "exact" },
+          { id: "any", label: "Any role", active: false, widthKey: "anyRole" },
+        ],
+      }),
+    ]
+  }
+  return []
+}
+
+/** How many recipients the approval page names above the decision. */
+const shownRecipients = 4
+
+const recipientChip = (action: WorkspaceIntentAction): ReadonlyArray<EntityChip> => {
+  const { recipient } = action.targets
+  if (recipient === undefined) return []
+  const { party } = action
+  if (party === undefined) return [{ tone: "a", label: "Recipient", text: recipient }]
+  const standing = party.standing === "account" ? "this account" : party.standing
+  return [{ tone: "a", label: "Recipient", text: `${party.as} ${recipient} · ${standing}` }]
+}
+
+/**
+ * What the request reaches, above the decision: each recipient with its
+ * place on the message and whether it is external, the external ones first,
+ * and a shared file by the name Google gave it. Only values scro read from
+ * the request's structure or from Google (D29).
+ */
+export const workspaceTargetChips = (intent: WorkspaceIntent): ReadonlyArray<EntityChip> => {
+  const asked = intent.actions.filter((a) => a.mode === "ask")
+  const [first] = asked
+  if (first === undefined) return []
+  const external = (a: WorkspaceIntentAction) => (a.party?.standing === "external" ? 0 : 1)
+  const recipients = asked.toSorted((a, b) => external(a) - external(b)).flatMap(recipientChip)
+  const more = recipients.length - shownRecipients
+  const { file, calendar, role, attachments } = first.targets
+  return [
+    ...recipients.slice(0, shownRecipients),
+    ...(more <= 0 ? [] : [{ tone: "a", label: "Recipients", text: `+${more} more` } satisfies EntityChip]),
+    ...(attachments === "some" ? [{ tone: "c", label: "Attachments", text: "with attachments" } satisfies EntityChip] : []),
+    ...entityChipsFromAxes(
+      workspaceScopeAxesForAction(first.action).filter((axis) => axis.targetSlot === "file" || axis.targetSlot === "calendar" || axis.targetSlot === "role"),
+      { file: intent.facts.find((f) => f.key === "file:name")?.value ?? file, calendar, role },
+    ),
+  ]
+}
+
+/** The approval page's options: this request, until a time on the vault page's offer, or from now on (`gate-parity.md` G1, G2). */
+const workspaceOptions = (policy: WorkspacePolicy, intent: WorkspaceIntent) => {
+  const action = workspaceAskedAction(intent)
+  if (action === undefined) return null
+  return gateApprovalOptions({
+    agentId: intent.agentId,
+    offer: workspaceGrantOffer(policy, intent),
+    capReason: workspaceActions[action.action].capReason,
+    width: (width) => {
+      if (!isWorkspaceGrantWidth(width)) return undefined
+      const scope = workspaceGrantScopeOf(policy, { agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 }, width })
+      return scope === undefined ? undefined : { chip: widthChip(action, width), reach: workspaceGrantReach(scope) }
+    },
+    preselected: undefined,
+    scopeAxes: runtimeAxes(policy, action),
+    drafts: workspaceStopAskingDrafts(policy, intent).map((draft) => ({
+      reach: draft.reach,
+      chip: workspaceRuleChip(draft.rule) || draft.rule.action,
+      may: workspaceRuleReach(draft.rule),
+      anyOf: draft.anyOf,
+      highImpact: workspaceAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
+    })),
+  })
+}
+
+export const workspaceApprovalPages: ApprovalPages<WorkspaceGateTypes, GateServices> = {
+  targetChips: workspaceTargetChips,
+  parseIntent: parseWorkspaceIntent,
+  stateJson,
+  grantScopeJson: Schema.fromJsonString(WorkspaceGrantScope),
+  intentTitle: () => null,
+  // No line of a Google Workspace intent is compared with the last approval's yet; the vault page shows the whole intent.
+  intentChanges: () => [],
+  grantOffer: workspaceGrantOffer,
+  checkedGrant: (policy, intent, text) => {
+    const action = workspaceAskedAction(intent)
+    if (action === undefined) return Result.fail("This approval cannot create a grant.")
+    return checkedGrantWith({
+      text,
+      scope: WorkspaceGrantScope,
+      widthsOf: (scope) => [scope],
+      expected: (scope) =>
+        Result.mapError(
+          checkedWorkspaceGrant(policy, { agentId: intent.agentId, instanceId: intent.instanceId, action }, scope, text),
+          (error: GrantError) => error.message,
+        ),
+    })
+  },
+  approvalContext: workspaceApprovalContext,
+  noGrantReason: (policy, intent) => workspaceNoGrantReason(policy, intent) ?? null,
+  // The proxy process chooses the credential by its placeholder, so it cannot move.
+  credentialMoved: () => Effect.succeed(false),
+  // The "First time" lines name GitHub repos; Google Workspace targets get none yet.
+  firstTargets: () => Effect.succeed([]),
+  grantText: workspaceGrantText,
+  grantContains: workspaceGrantContains,
+  grantReach: workspaceGrantReach,
+  requestReach: (intent) => `do ${workspaceIntentSummary(intent)}`,
+  letsThrough: workspaceLetsThrough,
+  policyEnds: workspacePolicyEnds,
+  // A Google Workspace grant keeps nothing out but what its width leaves: no exclusion names why it does not cover.
+  notCoveredBy: () => null,
+  options: workspaceOptions,
+  stopAsking: (policy, intent, reach, machine) => workspaceStopAskingDrafts(policy, intent, machine).find((d) => d.reach === reach)?.policy,
+}
+
+export const workspacePolicyPages: PolicyPages<WorkspaceGateTypes> = {
+  policySchema: WorkspacePolicy,
+  agentGuide: { highImpact: (action) => workspaceHighImpactActions.some((name) => name === action), edits: workspaceEditGuide },
+  policyJson,
+  editsSchema: WorkspaceProposalChange,
+  editsJson,
+  applyEdits: applyWorkspaceEdits,
+  editText: workspaceEditText,
+  ruleLoopholes: workspaceRuleLoopholes,
+  changeNamesGate: true,
+  suggestions: workspaceSuggestedDomains(workspaceGateId),
+  // A Google Workspace policy names no owners whose defaults a first version adopts: it is reviewed against the defaults.
+  firstBaseline: () => workspaceDefaultPolicy,
+  comparer: () => ({
+    review: (baseline, next) => {
+      const diff = workspacePolicyDiff(baseline, next)
+      const loosens = workspaceDiffLoosens(diff)
+      return { loosens, json: { loosens, tooLarge: diff.tooLargeToCompare, lines: workspaceChangeLines(diff), ruleWarnings: [] } }
+    },
+    agentIssue: (inForce, next) => workspaceAgentProposalIssue(inForce, next),
+    noEffect: (inForce, next, edits) => workspaceEditsWithoutEffect(inForce, next, edits),
+  }),
+}

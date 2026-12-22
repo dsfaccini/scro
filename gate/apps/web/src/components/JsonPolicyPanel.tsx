@@ -65,6 +65,8 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
   readonly gatePick?: ReactNode
   readonly afterRules?: (ctx: {
     readonly policy: P
+    /** What the server suggests for this policy; empty for a gate that suggests nothing. */
+    readonly suggestions: ReadonlyArray<string>
     readonly busy: boolean
     readonly review: (text: string) => void
   }) => ReactNode
@@ -205,6 +207,7 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
         </Banner>
       )}
       {error && step._tag !== "Editing" && <ErrorBanner>{error}</ErrorBanner>}
+      {failure && viewing && <DraftBarFailure failure={failure} busy={busy} onReload={() => run(() => read.refetch({ throwOnError: true }))} />}
 
       {viewing && (
         <>
@@ -227,7 +230,7 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
               </ul>
             )}
           </Card>
-          {afterRules !== undefined && afterRules({ policy, busy, review: (text) => { void review(text) } })}
+          {afterRules !== undefined && afterRules({ policy, suggestions: inForce.suggestions ?? [], busy, review: (text) => { void review(text) } })}
           {(!searching || filteredCaps.length > 0) && (
             <Card title="Grant caps" about="Overrides that tighten an action's built-in grant cap.">
               {filteredCaps.length === 0 ? (

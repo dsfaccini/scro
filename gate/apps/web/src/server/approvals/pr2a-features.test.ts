@@ -7,6 +7,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { awsActions, awsActionNames } from "@scro/core/aws"
 import { cloudflareActions, cloudflareActionNames } from "@scro/core/cloudflare"
+import { workspaceActionNames, workspaceActions } from "@scro/core/googleworkspace"
 import { flyActions, flyActionNames } from "@scro/core/fly"
 import { gcpActions, gcpActionNames } from "@scro/core/gcp"
 import {
@@ -118,7 +119,7 @@ const signedIn = Effect.gen(function* () {
   return { browser, phone }
 })
 
-describe("capReason completeness across all 8 gates", () => {
+describe("capReason completeness across all gates", () => {
   it("defines a non-empty capReason on every action with a grant cap", () => {
     const tables: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, { readonly grantCap: unknown; readonly capReason?: string }]>]> = [
       ["github", githubActionNames.map((n) => [n, githubActions[n]])],
@@ -126,6 +127,7 @@ describe("capReason completeness across all 8 gates", () => {
       ["cloudflare", cloudflareActionNames.map((n) => [n, cloudflareActions[n]])],
       ["fly", flyActionNames.map((n) => [n, flyActions[n]])],
       ["gcp", gcpActionNames.map((n) => [n, gcpActions[n]])],
+      ["googleworkspace", workspaceActionNames.map((n) => [n, workspaceActions[n]])],
       ["hetzner", hetznerActionNames.map((n) => [n, hetznerActions[n]])],
       ["mcp", mcpActionNames.map((n) => [n, mcpActions[n]])],
       ["railway", railwayActionNames.map((n) => [n, railwayActions[n]])],

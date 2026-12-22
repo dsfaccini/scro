@@ -17,6 +17,7 @@ import { LlmPolicyPanel } from "../components/LlmPolicyPanel"
 import { McpPolicyPanel } from "../components/McpPolicyPanel"
 import { RailwayPolicyPanel } from "../components/RailwayPolicyPanel"
 import { GcpPolicyPanel } from "../components/GcpPolicyPanel"
+import { GoogleWorkspacePolicyPanel } from "../components/GoogleWorkspacePolicyPanel"
 import type { CheckState } from "../components/Onboarding"
 import { Page } from "../components/Page"
 import { Icon } from "../components/icons"
@@ -55,7 +56,9 @@ const gateName = (id: string): string =>
                   ? "Direct LLM"
                   : id === "mcp"
                     ? "MCP"
-                    : id
+                    : id === "googleworkspace"
+                      ? "Google Workspace"
+                      : id
 
 const policySection = sectionSearch(policyTabs.map((t) => t.id))
 
@@ -241,6 +244,8 @@ function PolicyPage() {
             <AwsPolicyPanel gatePick={gatePick} vaultUrl={vaultUrl} />
           ) : gate === "gcp" && inForce.gates.includes("gcp") ? (
             <GcpPolicyPanel gatePick={gatePick} />
+          ) : gate === "googleworkspace" && inForce.gates.includes("googleworkspace") ? (
+            <GoogleWorkspacePolicyPanel gatePick={gatePick} />
           ) : gate === "cloudflare" && inForce.gates.includes("cloudflare") ? (
             <CloudflarePolicyPanel gatePick={gatePick} />
           ) : gate === "railway" && inForce.gates.includes("railway") ? (
