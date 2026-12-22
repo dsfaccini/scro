@@ -161,6 +161,7 @@ export const StopAskingReach = Schema.Struct({
     "resource",
     "account",
     "project",
+    "provider",
     "service",
     "environment",
     "app",

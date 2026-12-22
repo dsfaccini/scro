@@ -2,6 +2,7 @@
 // Pure functions over core's policy model; the browser and the tests share them.
 import type { ActionMeta } from "@scro/core"
 import { hetznerPolicyRules, type HetznerRule } from "@scro/core/hetzner"
+import { llmPolicyRules, type LlmRule } from "@scro/core/llm"
 import { mcpPolicyRules, type McpRule } from "@scro/core/mcp"
 import {
   type ActionName,
@@ -543,6 +544,9 @@ export const flyRuleLoopholes = (rule: FlyRule): ReadonlyArray<ActionLoophole> =
 
 /** A Hetzner Cloud rule's loophole warnings: an `allow`'s, per action. */
 export const hetznerRuleLoopholes = (rule: HetznerRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(hetznerPolicyRules, rule)
+
+/** A direct LLM rule's loophole warnings: an `allow`'s, per action. */
+export const llmRuleLoopholes = (rule: LlmRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(llmPolicyRules, rule)
 
 /** An MCP rule's loophole warnings: an `allow`'s, per action. */
 export const mcpRuleLoopholes = (rule: McpRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(mcpPolicyRules, rule)

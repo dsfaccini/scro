@@ -641,7 +641,7 @@ function PatternAQuestion({
                       ? composable.model === "any"
                         ? "any model"
                         : composable.model === "baseModel"
-                          ? composable.kind === "cloudflare"
+                          ? composable.kind === "cloudflare" || composable.kind === "llm"
                             ? (composable.baseModelName ?? "")
                             : `${composable.baseModelName ?? ""} (any region prefix)`
                           : (composable.modelName ?? "this model")
@@ -664,7 +664,7 @@ function PatternAQuestion({
                   {composable.scopeValue !== "" && (
                     <>
                       {" "}
-                      {composable.kind === "cloudflare" ? "in" : "of"} {composable.scopeWord} <code>{composable.scopeValue}</code>
+                      {composable.kind === "cloudflare" ? "in" : composable.kind === "llm" ? "on" : "of"} {composable.scopeWord} <code>{composable.scopeValue}</code>
                     </>
                   )}{" "}
                   <span className="ent ent-t">until {endsAbout(pick.minutes)}</span>

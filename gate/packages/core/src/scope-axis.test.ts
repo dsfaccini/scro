@@ -12,6 +12,7 @@ import { flyScopeAxes } from "./fly"
 import { gcpActions, gcpGrantCapFor, gcpScopeAxes, GcpGrantWidth } from "./gcp"
 import { githubScopeAxes } from "./github"
 import { hetznerScopeAxes } from "./hetzner"
+import { llmActions, llmGrantCapFor, LlmGrantWidth, llmScopeAxes } from "./llm"
 import { mcpScopeAxes } from "./mcp"
 import { composableGrantCapForWith, type ActionMeta } from "./policy"
 import { railwayScopeAxes } from "./railway"
@@ -28,6 +29,7 @@ describe("shared ScopeAxis descriptors (#69 Part 2)", () => {
     ["railway", railwayScopeAxes],
     ["github", githubScopeAxes],
     ["hetzner", hetznerScopeAxes],
+    ["llm", llmScopeAxes],
     ["mcp", mcpScopeAxes],
   ]
 
@@ -86,6 +88,11 @@ describe("widthCaps completeness & none-wins guard (PR #80 follow-ups)", () => {
     for (const width of CloudflareGrantWidth.literals) {
       assert.isDefined(cfInvokeCaps[width], `cloudflare ai.invoke missing explicit widthCaps[${width}]`)
     }
+    const llmInvokeCaps = llmActions["llm.invoke"].widthCaps ?? {}
+    for (const width of LlmGrantWidth.literals) {
+      if (width === "exact") continue
+      assert.isDefined(llmInvokeCaps[width], `llm llm.invoke missing explicit widthCaps[${width}]`)
+    }
   })
 
   it("enforces none-wins when a built-in widthCap is none even with a policy override (N1)", () => {
@@ -131,6 +138,14 @@ describe("widthCaps completeness & none-wins guard (PR #80 follow-ups)", () => {
     )
     assert.strictEqual(
       cloudflareGrantCapFor({ grantCaps: [{ action: "ai.invoke", cap: "none" }] }, "ai.invoke", "modelFamily"),
+      "none",
+    )
+    assert.strictEqual(
+      llmGrantCapFor({ grantCaps: [{ action: "llm.invoke", cap: "none" }] }, "llm.invoke", "anyModel"),
+      "none",
+    )
+    assert.strictEqual(
+      llmGrantCapFor({ grantCaps: [{ action: "llm.invoke", cap: "none" }] }, "llm.invoke", "modelFamily"),
       "none",
     )
   })
