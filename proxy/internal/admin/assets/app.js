@@ -786,6 +786,9 @@ const KIND_TITLES = {
   "token.set_label": "Change a machine's label",
   "token.set_cidrs": "Change a machine's source CIDRs",
   "token.set_alerts": "Change a machine's expiry alerts",
+  "token.set_canary_policy": "Change breach detection",
+  "canary.ack_incident": "Acknowledge security incident",
+  "canary.rotate_remote": "Retire enrolled breach canaries",
   "passkey.add": "Add a passkey",
   "passkey.remove": "Remove a passkey",
   "passkey.recovery_enable": "Set up a recovery passkey",
@@ -824,6 +827,9 @@ const KIND_INTROS = {
   "credential.set_tokens": "Each machine's token keeps its secret, source CIDRs and expiry.",
   "token.set_cidrs": "Replaces the addresses this machine's token works from with the list below. Its secret, credentials and expiry stay, so the machine keeps its proxy line. A narrower list applies from the next request.",
   "token.set_alerts": "Replaces when your devices get a notice before this machine's token expires. The token works as before.",
+  "token.set_canary_policy": "Sets what scro does when a verified active breach canary for this machine is used. Network anomalies always alert only.",
+  "canary.ack_incident": "Marks this security incident reviewed while keeping its redacted audit record.",
+  "canary.rotate_remote": "Retires enrolled breach canaries for this machine and advances its canary generation so older decoys stop enforcing or alerting while still denying on the wire.",
   "passkey.add": "Adds the new passkey as another key that opens the vault and approves changes.",
   "passkey.remove": "This passkey can no longer open the vault or approve changes.",
   "passkey.recovery_enable": "Starts a 24-hour wait to enroll this passkey for recovery.",
@@ -858,6 +864,8 @@ const FIELD_LABELS = {
   alerts_s: "Expiry alerts",
   alg: "Algorithm",
   allow: "Allow rules",
+  canary_policy: "Breach detection policy",
+  incident_id: "Incident id",
   ciphertext_sha256: "Sealed secret",
   credential_id: "Passkey credential id",
   credentials: "Credentials",
@@ -1727,6 +1735,8 @@ const WIDENING = {
   "token.renew": "renew a machine's token",
   "token.set_credentials": "change a machine's credentials",
   "token.set_cidrs": "change a machine's addresses",
+  "token.set_canary_policy": "change a machine's breach-detection policy",
+  "canary.rotate_remote": "retire enrolled breach canaries",
   "credential.put": "store a credential",
   "credential.put_many": "store credentials",
   "credential.add": "store a credential",
@@ -1780,6 +1790,9 @@ const TAP_VERBS = {
   "token.set_label": "Change the label with passkey",
   "token.set_cidrs": "Change the CIDRs with passkey",
   "token.set_alerts": "Change the alerts with passkey",
+  "token.set_canary_policy": "Save policy with passkey",
+  "canary.ack_incident": "Acknowledge with passkey",
+  "canary.rotate_remote": "Retire decoys with passkey",
   "passkey.remove": "Remove with passkey",
   "security.cancel": "Cancel with passkey",
   "security.finish": "Finish with passkey",
@@ -7082,6 +7095,197 @@ async function setAlerts() {
   clearDraft(alertsDraftName(t.id));
   $("alerts-dialog").close();
   notice(alerts.length ? `${machineName(t)} now alerts ${alertsText(alerts)}.` : `${machineName(t)} has no expiry alerts now.`);
+}
+
+let canaryState = { incidents: [], policies: [], decoys: [], diagnostics: {} };
+let canaryPolicyToken = null;
+
+function breachCanariesEnabled() {
+  return Boolean(status && status.breach_canaries_enabled);
+}
+
+const CANARY_POLICY_LABELS = {
+  alert: "Alert only",
+  block_session: "Block session group (1 h)",
+  block_machine: "Block machine (1 h)",
+  lock_vault: "Lock entire vault",
+};
+
+const CANARY_KIND_LABELS = {
+  "anomaly.key_proof": "Machine key proof mismatch",
+  "anomaly.source_cidr": "Source address mismatch",
+  "canary.forwarder_token": "Forwarder canary used",
+  "canary.proxy_token": "Proxy canary used",
+  "canary.placeholder": "Placeholder canary used",
+};
+
+const CANARY_SURFACE_LABELS = {
+  proxy_connect: "Proxy CONNECT",
+  local_forwarder: "Token forwarder",
+  proxy_http_header: "Service placeholder",
+  machine_key: "Machine key proof",
+  source_cidr: "Source address",
+};
+
+const CANARY_DISPOSITION_LABELS = {
+  alert: "Alerted — no block",
+  block_session: "Session group blocked (1 h)",
+  block_machine: "Machine blocked (1 h)",
+  lock_vault: "Vault locked",
+  alert_only_unattributed_session: "Alerted — unattributed session",
+};
+
+function canaryHealthForToken(tokenId) {
+  const rows = (canaryState.decoys || []).filter((d) => d.token_id === tokenId && d.state === "active");
+  if (!rows.length) return "none";
+  if (rows.some((d) => d.health === "modified")) return "modified";
+  if (rows.some((d) => d.health === "missing")) return "missing";
+  if (rows.every((d) => d.health === "healthy")) return "healthy";
+  return "unknown";
+}
+
+function updateCanaryLockWarning() {
+  const form = $("canary-policy-form");
+  const picked = form.querySelector("input[name=canary_policy]:checked");
+  $("canary-lock-warning").hidden = !picked || picked.value !== "lock_vault";
+}
+
+function renderSecurityIncidents() {
+  const section = $("security-incidents");
+  const list = $("security-incident-list");
+  if (!breachCanariesEnabled()) {
+    section.hidden = true;
+    fill(list);
+    return;
+  }
+  const items = canaryState.incidents || [];
+  section.hidden = items.length === 0;
+  if (!items.length) {
+    fill(list);
+    return;
+  }
+  const locked = status.vault !== "unlocked";
+  fill(list, ...items.map((inc) => {
+    const acked = Boolean(inc.acknowledged_at);
+    const kindLabel = CANARY_KIND_LABELS[inc.kind] || inc.kind;
+    const peerParts = [];
+    if (inc.source_ip) peerParts.push(`IP ${inc.source_ip}`);
+    if (inc.local_peer) {
+      if (inc.local_peer.uid !== undefined && inc.local_peer.uid !== null) peerParts.push(`UID ${inc.local_peer.uid}`);
+      if (inc.local_peer.pid !== undefined && inc.local_peer.pid !== null) peerParts.push(`PID ${inc.local_peer.pid}`);
+      if (inc.local_peer.executable_path) peerParts.push(inc.local_peer.executable_path);
+    }
+    const provenance = peerParts.length ? peerParts.join(" · ") : "Not available";
+    const blockBtn = h("button", {
+      type: "button",
+      class: "secondary",
+      onclick: run(async () => {
+        await api("POST", "/v1/blocks", { agent_id: inc.agent_id, instance_id: "" });
+        notice(`Blocked ${inc.agent_id} for 1 hour.`);
+        await refreshLists();
+      }),
+    }, "Block machine (1 h)");
+    const lockBtn = h("button", {
+      type: "button",
+      class: "secondary",
+      disabled: locked,
+      onclick: run(lock),
+    }, "Lock vault");
+    const ackBtn = acked ? null : h("button", {
+      type: "button",
+      class: "secondary",
+      onclick: run(async () => {
+        await signed({ kind: "canary.ack_incident", incident_id: inc.incident_id }, {
+          contextRows: [["Machine", inc.agent_id], ["Signal", kindLabel]],
+        });
+        notice(`Acknowledged incident for ${inc.agent_id}.`);
+        await refreshCanaries();
+      }),
+    }, "Acknowledge");
+    return h("li", { class: `incident-card${acked ? " is-acked" : ""}`, "data-incident-id": inc.incident_id },
+      h("div", { class: "incident-head" },
+        h("h2", { class: "incident-title" }, `${kindLabel} — ${inc.agent_id}`),
+        h("span", { class: acked ? "badge outline" : "badge danger" }, acked ? "Acknowledged" : "Active")),
+      h("dl", { class: "incident-facts" },
+        h("dt", null, "Surface"), h("dd", null, CANARY_SURFACE_LABELS[inc.surface] || inc.surface),
+        h("dt", null, "Hits"), h("dd", null, String(inc.hit_count)),
+        h("dt", null, "First seen"), h("dd", null, fmtTime(inc.first_occurred_at)),
+        h("dt", null, "Last seen"), h("dd", null, fmtTime(inc.last_occurred_at)),
+        h("dt", null, "Disposition"), h("dd", null, CANARY_DISPOSITION_LABELS[inc.disposition] || inc.disposition),
+        h("dt", null, "Provenance"), h("dd", { class: "mono" }, provenance)),
+      h("div", { class: "incident-actions" }, blockBtn, lockBtn, ackBtn));
+  }));
+}
+
+async function refreshCanaries() {
+  if (!breachCanariesEnabled()) {
+    canaryState = { incidents: [], policies: [], decoys: [], diagnostics: {} };
+    renderSecurityIncidents();
+    return;
+  }
+  const data = await readList("/v1/canaries");
+  if (!data) return;
+  canaryState = data;
+  renderSecurityIncidents();
+}
+
+function openCanaryPolicyDialog(t) {
+  if (!breachCanariesEnabled()) return;
+  canaryPolicyToken = t;
+  const form = $("canary-policy-form");
+  form.reset();
+  const current = t.canary_policy || "alert";
+  for (const input of form.querySelectorAll("input[name=canary_policy]")) {
+    input.checked = input.value === current;
+  }
+  $("canary-policy-dialog-title").textContent = `Breach detection for ${machineName(t)}`;
+  $("canary-policy-field-error").textContent = "";
+  const health = canaryHealthForToken(t.id);
+  const badge = $("canary-health-badge");
+  badge.textContent = health === "none" ? "None enrolled" : health;
+  badge.className = health === "healthy" ? "badge allow" : (health === "missing" || health === "modified") ? "badge warn" : "badge outline";
+  const rows = (canaryState.decoys || []).filter((d) => d.token_id === t.id && d.state !== "retired");
+  const rotateBtn = $("canary-rotate-btn");
+  rotateBtn.hidden = rows.length === 0;
+  rotateBtn.disabled = rows.length === 0;
+  rotateBtn.textContent = "Retire enrolled decoys";
+  fill($("canary-decoy-list"), ...(rows.length ? rows.map((d) =>
+    h("li", { class: "canary-decoy-item" },
+      h("span", { class: "mono" }, `${CANARY_SURFACE_LABELS[d.surface] || d.surface} (gen ${d.generation})`),
+      h("span", { class: d.health === "healthy" ? "badge allow" : "badge warn" }, `${d.state} · ${d.health}`))) : [
+    h("li", { class: "hint" }, "No active decoys enrolled. Opt in with ", h("code", { class: "canary-cmd" }, "sudo scro setup forwarder --user NAME --canaries"), "."),
+  ]));
+  updateCanaryLockWarning();
+  showDialog($("canary-policy-dialog"));
+}
+
+async function saveCanaryPolicy() {
+  const t = canaryPolicyToken;
+  const picked = $("canary-policy-form").querySelector("input[name=canary_policy]:checked");
+  const policy = picked ? picked.value : "alert";
+  $("canary-policy-field-error").textContent = "";
+  if (policy === (t.canary_policy || "alert")) {
+    const msg = "this machine already uses that breach-detection policy";
+    $("canary-policy-field-error").textContent = sentence(msg);
+    throw new PageError("no_change", msg);
+  }
+  await signed({ kind: "token.set_canary_policy", id: t.id, canary_policy: policy }, {
+    contextRows: [["Machine name", t.agent_id], ["Policy now", CANARY_POLICY_LABELS[t.canary_policy || "alert"] || t.canary_policy]],
+  });
+  $("canary-policy-dialog").close();
+  notice(`${machineName(t)} breach detection set to ${CANARY_POLICY_LABELS[policy] || policy}.`);
+  await refreshLists();
+}
+
+async function rotateTokenCanaries() {
+  const t = canaryPolicyToken;
+  if (!t) return;
+  await signed({ kind: "canary.rotate_remote", id: t.id }, {
+    contextRows: [["Machine name", t.agent_id]],
+  });
+  notice(`Retired enrolled breach canaries for ${machineName(t)}.`);
+  await refreshCanaries();
+  if ($("canary-policy-dialog").open) openCanaryPolicyDialog(t);
 }
 
 function openLabelDialog(t) {
@@ -12734,6 +12938,7 @@ function renderTokens(items) {
           [t.label ? "Edit label" : "Add a label", () => openLabelDialog(t)],
           ["Edit source CIDRs", () => openCidrsDialog(t)],
           ["Edit alerts", () => openAlertsDialog(t)],
+          breachCanariesEnabled() ? ["Breach detection", () => openCanaryPolicyDialog(t)] : null,
         ].filter(Boolean)),
         mBlockBtn,
         iconButton("icon-trash", `Revoke ${t.agent_id}`, "Revoke", run(() => revokeToken(t)), { disabled: locked })));
@@ -12779,6 +12984,11 @@ const AUDIT_LABELS = {
   "credential.set_tokens": "Credential machines changed",
   "token.set_cidrs": "Machine source CIDRs changed",
   "token.set_alerts": "Machine expiry alerts changed",
+  "token.set_canary_policy": "Machine breach-detection policy changed",
+  "canary.ack_incident": "Security incident acknowledged",
+  "canary.rotate_remote": "Enrolled breach canaries retired",
+  "canary.block_start": "Canary policy started a block",
+  "canary.vault_lock": "Canary policy locked the vault",
   "token.bind": "Machine bound at its first use",
   "token.release_credentials": "Machine credentials released",
   "token.revoke": "Machine revoked",
@@ -13007,7 +13217,10 @@ async function refresh() {
   }
   await loadPresets();
   renderChoices();
-  const lists = await Promise.all([readList("/v1/credentials"), readList("/v1/tokens"), readList("/v1/jwt-trusts"), readList("/v1/blocks")]);
+  const canaryPromise = breachCanariesEnabled()
+    ? readList("/v1/canaries")
+    : Promise.resolve({ incidents: [], policies: [], decoys: [], diagnostics: {} });
+  const lists = await Promise.all([readList("/v1/credentials"), readList("/v1/tokens"), readList("/v1/jwt-trusts"), readList("/v1/blocks"), canaryPromise]);
   if (isDedicatedR21OrCeremonyView()) {
     listsWaiting = true;
     return;
@@ -13016,11 +13229,13 @@ async function refresh() {
     renderOverview();
     return;
   }
-  const [{ credentials, retired_credential_ids: retired }, { tokens }, { jwt_trusts: trusts, presets: trustPresets }, { blocks: blocksNow }] = lists;
+  const [{ credentials, retired_credential_ids: retired }, { tokens }, { jwt_trusts: trusts, presets: trustPresets }, { blocks: blocksNow }, canariesNow] = lists;
   retiredIds = retired || [];
   jwtTrusts = trusts || [];
   jwtTrustPresets = trustPresets || [];
   blocks = blocksNow;
+  canaryState = canariesNow || { incidents: [], policies: [], decoys: [], diagnostics: {} };
+  renderSecurityIncidents();
   renderCredentials(credentials);
   renderTokens(tokens);
   renderJwtTrusts();
@@ -15191,6 +15406,9 @@ function init() {
   $("token-alert-choices").addEventListener("change", pickMintAlerts);
   $("alerts-choices").addEventListener("change", () => { $("alerts-field-error").textContent = ""; });
   $("alerts-form").addEventListener("submit", run(setAlerts));
+  $("canary-policy-form").addEventListener("submit", run(saveCanaryPolicy));
+  $("canary-policy-form").addEventListener("change", updateCanaryLockWarning);
+  $("canary-rotate-btn").addEventListener("click", run(rotateTokenCanaries));
   $("folder-credentials").addEventListener("change", () => { $("folder-pick-error").textContent = ""; });
   $("token-form").host.addEventListener("input", () => markField($("token-form").host, "token-host-error", ""));
   $("passkey-form").passkey_name.addEventListener("input", () => markField($("passkey-form").passkey_name, "passkey-name-error", ""));

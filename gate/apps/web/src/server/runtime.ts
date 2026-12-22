@@ -4,6 +4,7 @@ import { restartCheckPoller } from "./approvals/restart-check"
 import { WebConfig } from "./config"
 import { type FenceError, GateFence, type ReconcileUnackedHistoric } from "./fence"
 import { WorkflowScan } from "./github/workflow-scan"
+import { canaryAlertsPoller } from "./notify/canary-alerts"
 import { policyCredentialPoller } from "./notify/credential-notices"
 import { keyNoticePoller } from "./notify/key-notices"
 import { lapseNoticePoller } from "./notify/lapse-notices"
@@ -102,6 +103,7 @@ export const buildRuntimeLayer = <E, R>(
     passkeySweep,
     lockAlertPoller,
     securityEventsPoller,
+    canaryAlertsPoller,
     tokenAlertPoller,
     keyNoticePoller,
     policyCredentialPoller,

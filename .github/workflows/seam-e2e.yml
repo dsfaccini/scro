@@ -68,7 +68,10 @@ on:
       - proxy/docs/testdata/request_hash.json
       - proxy/docs/testdata/r21-known-device-v1.json
       - proxy/internal/blocks/**
+      - proxy/internal/canaries/**
       - proxy/internal/devices/**
+      - gate/apps/web/src/routes/v1/internal/canary-events/**
+      - proxy/docs/testdata/canary_events.json
       - proxy/internal/store/**
       - proxy/cmd/scro-ingress-fence/**
       - proxy/internal/gate/gate.go
@@ -223,6 +226,9 @@ jobs:
       # confinement.test.ts runs real bwrap sandboxes on Linux.
       - name: Install bubblewrap
         run: command -v bwrap || { sudo apt-get update && sudo apt-get install -y bubblewrap; }
+      # breach-canaries.test.ts runs ripgrep in its isolated temp-HOME CLI sweep.
+      - name: Install ripgrep
+        run: command -v rg || { sudo apt-get update && sudo apt-get install -y ripgrep; }
       # The fake AWS and the fake Google, and their clients' environments
       # (proxy/e2e/fake-aws, C78; proxy/e2e/fake-google). Stack.start syncs each.
       - uses: astral-sh/setup-uv@v10.3.0

@@ -110,3 +110,4 @@ Read the source directly before changing wire formats, protocols, or tests:
 - Token forwarder design: `docs/design/token-forwarder.md`
 - Decision record: `decisions/hardware-machine-identity.md`
 - Formal model: `verification/tla/ScopeAuthority.tla`
+- Breach-canary model and decision: `verification/tla/CanaryResponse.tla`, `decisions/breach-canaries.md` (opt-in `--canaries`, `alert` default, zero `scro doctor` oracle so agent-UID processes cannot enumerate decoys)

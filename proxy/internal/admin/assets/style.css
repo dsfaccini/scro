@@ -2338,3 +2338,141 @@ button.fold-view-btn:hover:not(:disabled) { background: var(--muted); color: var
   font-weight: 500;
   margin: 0;
 }
+.security-incidents {
+  margin-bottom: var(--space-4);
+}
+.incident-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-3);
+}
+.incident-card {
+  background: var(--card);
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-xl);
+  padding: var(--space-4);
+  display: grid;
+  gap: var(--space-2-5);
+}
+.incident-card.is-acked {
+  border-color: var(--border);
+}
+.incident-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.incident-title {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 500;
+}
+.incident-facts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-1) var(--space-3);
+  font-size: var(--text-sm);
+}
+.incident-facts dt {
+  color: var(--muted-foreground);
+}
+.incident-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.incident-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.incident-actions button {
+  min-height: max(44px, var(--control));
+}
+.canary-policy-fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  display: grid;
+  gap: var(--space-2);
+}
+.canary-cmd {
+  display: inline-block;
+  max-width: 100%;
+  overflow-x: auto;
+  vertical-align: bottom;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+.canary-policy-options {
+  display: grid;
+  gap: var(--space-2);
+}
+.canary-policy-option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  min-height: max(44px, var(--control));
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  cursor: pointer;
+}
+.canary-policy-option input[type="radio"] {
+  width: 1.125rem;
+  height: 1.125rem;
+  flex: none;
+}
+.canary-lock-warning {
+  margin-top: var(--space-1);
+}
+.canary-lock-warning p {
+  margin: 0;
+}
+.canary-decoy-section {
+  display: grid;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+.canary-decoy-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.canary-decoy-head h3 {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 500;
+}
+.canary-decoy-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-1-5);
+  font-size: var(--text-sm);
+}
+.canary-decoy-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.hint-inline {
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}

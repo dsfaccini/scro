@@ -47,6 +47,22 @@ const (
 	keyProofRefusal = "scro: machine token requires its enrolled machine key"
 )
 
+// errKeyProofExpired indicates a structurally valid proof whose ECDSA P-256
+// signature verified under the enrolled machine key, but whose subsession
+// ExpiresAt timestamp has already passed.
+var errKeyProofExpired = errors.New("session expired")
+
+// keyProofFailure classifies a verifyConnectKeyProof outcome so Proxy can
+// distinguish calibrated anomaly incidents from aggregate diagnostics.
+type keyProofFailure int
+
+const (
+	keyProofFailNone keyProofFailure = iota
+	keyProofFailMismatch
+	keyProofFailExpired
+	keyProofFailUnbound
+)
+
 // KeyProofClaims are optional forwarder-signed session and attenuation claims
 // carried in Scro-Key-Proof. AllowedCredentialIDs uses a pointer so nil
 // (unrestricted token credentials, encoded as "*") is strictly distinct from
@@ -190,9 +206,6 @@ func VerifyKeyProof(headerVal string, pub *ecdsa.PublicKey, ekm []byte, tokenID,
 			return KeyProofClaims{}, err
 		}
 	}
-	if claims.ExpiresAt > 0 && !now.Before(time.Unix(claims.ExpiresAt, 0)) {
-		return KeyProofClaims{}, errors.New("session expired")
-	}
 	sanitizedHint := store.SanitizeDisplayHint(claims.DisplayHint)
 	if claims.DisplayHint != sanitizedHint {
 		return KeyProofClaims{}, errors.New("display_hint is not sanitized")
@@ -201,8 +214,14 @@ func VerifyKeyProof(headerVal string, pub *ecdsa.PublicKey, ekm []byte, tokenID,
 	digest := sha256.Sum256(msg)
 	r := new(big.Int).SetBytes(sig[:32])
 	s := new(big.Int).SetBytes(sig[32:])
+	// Verify the ECDSA P-256 signature before checking ExpiresAt so an expired
+	// subsession carrying a valid signature is tracked as a diagnostic rather
+	// than a stolen-token mismatch anomaly.
 	if !ecdsa.Verify(pub, digest[:], r, s) {
 		return KeyProofClaims{}, errors.New("key proof signature mismatch")
+	}
+	if claims.ExpiresAt > 0 && !now.Before(time.Unix(claims.ExpiresAt, 0)) {
+		return KeyProofClaims{}, errKeyProofExpired
 	}
 	claims.DisplayHint = sanitizedHint
 	return claims, nil
@@ -269,36 +288,48 @@ func requestTLSState(r *http.Request) *tls.ConnectionState {
 // When tok.PublicKey is empty, any supplied Scro-Key-Proof is rejected so an
 // attenuated client fails closed against a non-key-bound token.
 func verifyConnectKeyProof(r *http.Request, tok store.Token, connectTarget string, now time.Time) (claims KeyProofClaims, verified bool, refusal string) {
+	c, v, ref, _ := verifyConnectKeyProofDetailed(r, tok, connectTarget, now)
+	return c, v, ref
+}
+
+func verifyConnectKeyProofDetailed(r *http.Request, tok store.Token, connectTarget string, now time.Time) (claims KeyProofClaims, verified bool, refusal string, failure keyProofFailure) {
 	vals := r.Header.Values(KeyProofHeader)
 	if len(tok.PublicKey) == 0 {
 		if len(vals) > 0 {
-			return KeyProofClaims{}, false, keyProofRefusal
+			return KeyProofClaims{}, false, keyProofRefusal, keyProofFailUnbound
 		}
-		return KeyProofClaims{}, false, ""
+		return KeyProofClaims{}, false, "", keyProofFailNone
 	}
 	tlsState := requestTLSState(r)
 	if len(vals) != 1 || tlsState == nil || tlsState.Version != tls.VersionTLS13 {
-		return KeyProofClaims{}, false, keyProofRefusal
+		return KeyProofClaims{}, false, keyProofRefusal, keyProofFailMismatch
 	}
 	ekm, err := tlsState.ExportKeyingMaterial(KeyProofExporterLabel, nil, KeyProofExporterLen)
 	if err != nil || len(ekm) != KeyProofExporterLen {
-		return KeyProofClaims{}, false, keyProofRefusal
+		return KeyProofClaims{}, false, keyProofRefusal, keyProofFailMismatch
 	}
 	pub, err := store.ParseMachinePublicKey(tok.PublicKey)
 	if err != nil {
-		return KeyProofClaims{}, false, keyProofRefusal
+		return KeyProofClaims{}, false, keyProofRefusal, keyProofFailMismatch
 	}
 	target := strings.ToLower(undotted(connectTarget))
 	if r.ProtoMajor == 2 {
-		if c, err := VerifyKeyProof(vals[0], pub, ekm, tok.ID, tok.CanonicalAgentID(), KeyProofH2MuxTarget, now); err == nil {
-			return c, true, ""
+		c, err := VerifyKeyProof(vals[0], pub, ekm, tok.ID, tok.CanonicalAgentID(), KeyProofH2MuxTarget, now)
+		if err == nil {
+			return c, true, "", keyProofFailNone
+		}
+		if errors.Is(err, errKeyProofExpired) {
+			return KeyProofClaims{}, false, keyProofRefusal, keyProofFailExpired
 		}
 	}
 	c, err := VerifyKeyProof(vals[0], pub, ekm, tok.ID, tok.CanonicalAgentID(), target, now)
 	if err != nil {
-		return KeyProofClaims{}, false, keyProofRefusal
+		if errors.Is(err, errKeyProofExpired) {
+			return KeyProofClaims{}, false, keyProofRefusal, keyProofFailExpired
+		}
+		return KeyProofClaims{}, false, keyProofRefusal, keyProofFailMismatch
 	}
-	return c, true, ""
+	return c, true, "", keyProofFailNone
 }
 
 // effectiveToken returns a copy of tok whose Credentials are intersected with

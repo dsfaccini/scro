@@ -32,9 +32,11 @@ on:
       - gate/apps/web/src/server/proxy-request-records.ts
       - gate/e2e/**
       - proxy/internal/blocks/**
+      - proxy/internal/canaries/**
       - proxy/internal/admin/actions.go
       - proxy/internal/admin/admin.go
       - proxy/internal/admin/blocks.go
+      - proxy/internal/admin/canaries.go
       - proxy/internal/admin/mutate.go
       - proxy/internal/admin/machine_offers.go
       - proxy/internal/admin/requests.go
@@ -48,6 +50,7 @@ on:
       - proxy/internal/store/**
       - proxy/e2e/**
       - proxy/docs/testdata/request_hash.json
+      - proxy/docs/testdata/canary_events.json
       - .github/workflows/seam-e2e.yml
   push:
     branches: [main]

@@ -28,6 +28,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/audit"
 	"github.com/dsfaccini/scro/proxy/internal/blocks"
 	"github.com/dsfaccini/scro/proxy/internal/ca"
+	"github.com/dsfaccini/scro/proxy/internal/canaries"
 	"github.com/dsfaccini/scro/proxy/internal/config"
 	"github.com/dsfaccini/scro/proxy/internal/devices"
 	"github.com/dsfaccini/scro/proxy/internal/fetch"
@@ -277,6 +278,39 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	if err != nil {
 		return err
 	}
+	// Keep interface fields untyped nil when disabled so != nil checks stay false.
+	var adminCanaries admin.CanaryStore
+	var proxyCanaries proxy.CanaryRecorder
+	var proxyCanaryDecoys proxy.CanaryDecoyStore
+	var fetchCanaryEvents fetch.CanaryEvents
+	if cfg.BreachCanaries {
+		var canaryWake canaries.WakeFunc
+		if r, ok := relay.(*gate.Relay); ok && r != nil {
+			canaryWake = r.WakeCanaryEvents
+		}
+		canaryMgr, err := canaries.Open(canaries.Options{
+			DataDir:     cfg.DataDir,
+			Now:         o.Clock.Now,
+			Logger:      logger,
+			Wake:        canaryWake,
+			Blocker:     blockList,
+			VaultLocker: v,
+			AuditLogger: auditLog,
+		})
+		if err != nil {
+			return fmt.Errorf("canaries: %w", err)
+		}
+		defer canaryMgr.Close()
+		for _, tok := range st.Snapshot().Tokens {
+			if err := canaryMgr.SyncTokenMirror(tok.ID, tok.CanonicalAgentID(), tok.CanaryPolicy); err != nil {
+				logger.Warn("canaries: initial token mirror failed", "token", tok.ID, "err", err)
+			}
+		}
+		adminCanaries = canaryMgr
+		proxyCanaries = canaryMgr
+		proxyCanaryDecoys = canaryMgr
+		fetchCanaryEvents = canaryMgr
+	}
 	ephemeral := jwttrust.NewEphemeralStore(o.Clock.Now)
 	jwtVerifier := jwttrust.NewVerifier(jwttrust.Options{Client: jwksClient(o, cfg), Now: o.Clock.Now})
 	if cfg.AdmissionKeyFile != "" {
@@ -331,8 +365,9 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 			}
 			px.DeleteMCPOAuth(credID)
 		},
-		Blocks: blockList,
-		Runs:   ephemeral.Runs,
+		Blocks:   blockList,
+		Canaries: adminCanaries,
+		Runs:     ephemeral.Runs,
 		Sessions: func(agentID string) []admin.SessionView {
 			if px == nil {
 				return nil
@@ -392,6 +427,8 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		Credentials:            adapter,
 		Vault:                  adapter,
 		Blocks:                 blockList,
+		Canaries:               proxyCanaries,
+		CanaryDecoys:           proxyCanaryDecoys,
 		TLS:                    cfg.ProxyTLS,
 		RequireProxyProtocolV2: cfg.RequireProxyProtocolV2,
 		TrustedRouters:         cfg.TrustedRouters,
@@ -448,6 +485,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		Dial:          o.Dial,
 		OnUpstream:    px.RecordUpstream,
 		DevicesSeam:   adminHandler,
+		CanaryEvents:  fetchCanaryEvents,
 	})
 	if err != nil {
 		return err
@@ -535,6 +573,9 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	}
 	if cfg.PasskeyOffers {
 		logger.Warn("passkey offers are on (SCRO_PROXY_PASSKEY_OFFERS=on): whoever reaches the vault listener can offer a passkey, which one tap on the vault page adds as approves only; turn offers on for a canary box only, never in production")
+	}
+	if cfg.BreachCanaries {
+		logger.Info("breach canaries are on (SCRO_PROXY_BREACH_CANARIES=on)")
 	}
 	if o.Ready != nil {
 		o.Ready(Addrs{Proxy: proxyL.Addr(), Admin: adminL.Addr(), Fetch: fetchL.Addr()})

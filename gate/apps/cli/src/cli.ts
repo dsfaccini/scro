@@ -993,8 +993,28 @@ const setupForwarderCommand = Command.make(
       Flag.optional,
       Param.annotate(Question, { need: () => "skip" }),
     ),
+    canaries: Flag.Boolean("canaries").pipe(
+      Flag.withDescription("Enroll opt-in first-party breach canaries at inactive paths"),
+      Flag.withDefault(false),
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    canaryPolicy: Flag.String("canary-policy").pipe(
+      Flag.withDescription("Print the Vault page step to set the breach canary response policy (alert, block_session, block_machine, or lock_vault)"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    rotateCanaries: Flag.Boolean("rotate-canaries").pipe(
+      Flag.withDescription("Rotate enrolled breach canaries for this user and retire previous decoys"),
+      Flag.withDefault(false),
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    disableCanaries: Flag.Boolean("disable-canaries").pipe(
+      Flag.withDescription("Retire enrolled breach canaries and remove unmodified lure files"),
+      Flag.withDefault(false),
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
   },
-  ({ user, agent, enroll, vault, proxy, caSha256, replace, newSecret, refreshCa, upgrade, remove, stdin, confinement, leasePool }) =>
+  ({ user, agent, enroll, vault, proxy, caSha256, replace, newSecret, refreshCa, upgrade, remove, stdin, confinement, leasePool, canaries, canaryPolicy, rotateCanaries, disableCanaries }) =>
     reported(
       Effect.gen(function* () {
         if (!enroll && (Option.isSome(proxy) || Option.isSome(caSha256))) {
@@ -1017,6 +1037,10 @@ const setupForwarderCommand = Command.make(
           stdin,
           confinement: Option.getOrUndefined(confinement),
           leasePool: Option.getOrUndefined(leasePool),
+          canaries,
+          canaryPolicy: Option.getOrUndefined(canaryPolicy),
+          rotateCanaries,
+          disableCanaries,
         })
         if (!(yield* Json)) yield* warn(result.warnings)
         yield* output(result, (r) => r.lines.map(escapeTerminal))

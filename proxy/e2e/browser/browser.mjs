@@ -5965,6 +5965,91 @@ await page.click('#nav a[href="#vault"]');
   await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId: secondAuthenticatorId });
 }
 
+// ---- breach-canary default-off gating + enabled incident card and policy sheet ----
+{
+  const canariesRequestsOff = [];
+  const onReqOff = (req) => {
+    if (req.url().includes("/v1/canaries")) canariesRequestsOff.push(req.url());
+  };
+  page.on("request", onReqOff);
+  await page.goto("about:blank");
+  await page.goto("https://broker.test/#tokens");
+  await page.waitForSelector("#token-list > li:first-child");
+  const offState = await page.evaluate(() => ({
+    incidentsHidden: document.getElementById("security-incidents")?.hidden === true,
+  }));
+  await page.click("#token-list > li:first-child:not(.folder-row) details.row-menu > summary");
+  const menuTextOff = await page.evaluate(() => document.querySelector("#token-list > li:first-child:not(.folder-row) .row-menu-list")?.textContent ?? "");
+  await page.keyboard.press("Escape");
+  page.off("request", onReqOff);
+  expect("default-off hides security incidents and Breach detection menu item with zero /v1/canaries requests",
+    offState.incidentsHidden && !/Breach detection/.test(menuTextOff) && canariesRequestsOff.length === 0,
+    { offState, menuTextOff, canariesRequestsOff });
+
+  const canaryFixture = {
+    incidents: [{
+      incident_id: "inc_0123456789abcdef0123456789abcdef",
+      kind: "canary.proxy_token",
+      surface: "proxy_connect",
+      agent_id: "laptop-codex",
+      token_id: "tokAAAAAAAA",
+      first_occurred_at: "2026-12-21T12:00:00Z",
+      last_occurred_at: "2026-12-21T12:04:00Z",
+      hit_count: 14,
+      window_seq: 1,
+      disposition: "alert",
+      source_ip: "203.0.113.42",
+      local_peer: { uid: 501, pid: 4242, executable_path: "/usr/bin/curl" },
+    }],
+    policies: [],
+    decoys: [{
+      canary_id: "can_01",
+      token_id: "tokAAAAAAAA",
+      agent_id: "laptop-codex",
+      surface: "local_forwarder",
+      state: "active",
+      generation: 1,
+      health: "healthy",
+      created_at: "2026-12-21T11:00:00Z",
+    }],
+    diagnostics: {},
+  };
+  const enabledStatus = { ...(await vaultRead("/v1/status")), breach_canaries_enabled: true };
+  await page.route("**/v1/status", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(enabledStatus) }),
+  );
+  await page.route("**/v1/canaries", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(canaryFixture) }),
+  );
+  await page.goto("about:blank");
+  await page.goto("https://broker.test/#tokens");
+  await page.waitForSelector("#security-incidents:not([hidden]) .incident-card");
+  await capture("canary-incident");
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.waitForTimeout(100);
+  const reflowIncident = await checkNoHorizontalOverflow(page);
+  expect("canary incident card has zero overflow at 320px", reflowIncident.ok, reflowIncident);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await rowAction("#token-list > li:first-child", "Breach detection");
+  await page.waitForSelector("#canary-policy-dialog[open]");
+  const emptyCanaryUi = await page.evaluate(() => ({
+    rotateHidden: document.getElementById("canary-rotate-btn")?.hidden === true,
+    rotateDisabled: document.getElementById("canary-rotate-btn")?.disabled === true,
+    hint: document.querySelector("#canary-decoy-list .canary-cmd")?.textContent ?? "",
+  }));
+  expect("empty decoy state hides retire button and includes --user NAME", emptyCanaryUi.rotateHidden && emptyCanaryUi.rotateDisabled && emptyCanaryUi.hint.includes("--user NAME --canaries"), emptyCanaryUi);
+  await page.check("#canary-policy-choices input[value='lock_vault']");
+  await page.waitForSelector("#canary-lock-warning:not([hidden])");
+  await capture("canary-policy");
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.waitForTimeout(100);
+  const reflowPolicy = await checkNoHorizontalOverflow(page);
+  expect("canary policy sheet has zero overflow at 320px", reflowPolicy.ok, reflowPolicy);
+  await back("#canary-policy-dialog");
+  await page.unroute("**/v1/canaries");
+  await page.unroute("**/v1/status");
+}
+
 // ---- mobile overflow, touch-target and axe regression checks (390x844 and 320x640) ----
 {
   const MOBILE_VIEWS = [["phone", 390, 844], ["phone320", 320, 640]];

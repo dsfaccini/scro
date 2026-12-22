@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -173,6 +174,66 @@ func TestRunPasskeyOffers(t *testing.T) {
 		if warned := strings.Contains(logs.String(), "passkey offers are on (SCRO_PROXY_PASSKEY_OFFERS=on)"); warned != on {
 			t.Errorf("offers %t: warning logged %t:\n%s", on, warned, logs.String())
 		}
+	}
+}
+
+// TestRunBreachCanariesFlag verifies SCRO_PROXY_BREACH_CANARIES defaults off
+// (zero canary files, no status leak, no startup info line) and enables cleanly
+// when set to true.
+func TestRunBreachCanariesFlag(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		t.Run(fmt.Sprintf("on=%t", on), func(t *testing.T) {
+			cfg := testConfig(t)
+			cfg.BreachCanaries = on
+			logs := &syncBuffer{}
+			ready := make(chan Addrs, 1)
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- Run(ctx, cfg, Options{Log: logs, Ready: func(a Addrs) { ready <- a }}) }()
+			var addrs Addrs
+			select {
+			case addrs = <-ready:
+			case err := <-done:
+				cancel()
+				t.Fatalf("Run returned before ready: %v", err)
+			}
+			get := func(addr, path string) (int, string) {
+				t.Helper()
+				resp, err := http.Get("http://" + addr + path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				body, _ := io.ReadAll(resp.Body)
+				return resp.StatusCode, string(body)
+			}
+			_, status := get(addrs.Admin.String(), "/v1/status")
+			if strings.Contains(status, `"passkey_offers"`) || strings.Contains(status, `"breach_canaries_enabled"`) {
+				t.Errorf("canaries %t: public status leaks flag: %s", on, status)
+			}
+			if code, body := get(addrs.Admin.String(), "/v1/canaries"); code != http.StatusUnauthorized || !strings.Contains(body, `"read_tap_needed"`) {
+				t.Errorf("canaries %t: unauthenticated GET /v1/canaries = %d %s", on, code, body)
+			}
+			for _, name := range []string{"canary-meta.key", "canaries.json", "security-incidents.json"} {
+				_, err := os.Stat(filepath.Join(cfg.DataDir, name))
+				if on && err != nil {
+					// canaries.json / security-incidents.json may be lazy, canary-meta.key is created on Open.
+					if name == "canary-meta.key" {
+						t.Errorf("canaries on: expected %s to exist: %v", name, err)
+					}
+				}
+				if !on && !os.IsNotExist(err) {
+					t.Errorf("canaries off: %s must not be created (err=%v)", name, err)
+				}
+			}
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatalf("Run after cancel = %v", err)
+			}
+			if logged := strings.Contains(logs.String(), "breach canaries are on (SCRO_PROXY_BREACH_CANARIES=on)"); logged != on {
+				t.Errorf("canaries %t: startup info logged %t:\n%s", on, logged, logs.String())
+			}
+		})
 	}
 }
 

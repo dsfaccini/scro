@@ -1943,7 +1943,7 @@ no `/.well-known/webauthn` (`404`), so no other origin can claim the RP ID (C3).
 
 | Route | Body | Response |
 |---|---|---|
-| `GET /v1/status` | — | `{vault, window_ends_at, locked_by, locked_since, upgrade_version, build, started_at, setup_needed, max_window_s, max_token_ttl_s, gates, passkeys: [{credential_id, name, alg, kind, backup_eligible, sign_count, created_at, app, recovery}], security_changes: [{id, kind, target, target_name, signer, signer_name, started_at, earliest_finish_at, latest_finish_at}], passkeys_verified, state_seq, token_set_credentials, ui_origin, passkey_offers, proxy_port, ca_hash, ca_curve, ca_sha256, no_proxy}` (`locked_by` and `locked_since`: omitted unless locked; `upgrade_version`: present only while `locked_by` is `"upgrade"`; `build` and `started_at`: binary build id and UTC start time; `gates`: the gate ids some preset names while a gate process is configured, sorted, else `[]`; `kind`: `"unlocks"` or `"approves only"`; `backup_eligible`: the BE flag, absent for a passkey stored before it was read; `app`: `true` for a scro app passkey, else absent; `recovery`: the optional verified activation time (`docs/formats.md`, "Record MAC"); `passkeys_verified`: whether the passkey read serves a list, false from the start and after `vault.setup` until the first unlock, C178; `token_set_credentials`: `"on"` or `"off"`, D135; `ui_origin`: `SCRO_PROXY_UI_ORIGIN`, `""` when unset; `passkey_offers`: `true` with `SCRO_PROXY_PASSKEY_OFFERS=on`, else `false`; `proxy_port`: the port of `SCRO_PROXY_PROXY_ADDR`, which the setup lines print, C98; `ca_hash`: the proxy CA's subject hash as OpenSSL names it in a certificate directory, 8 lowercase hex digits, which the setup command names its copy by, `""` for none, C202; `ca_curve` and `ca_sha256`: the active proxy CA's ECDSA curve (`"P-384"` or `"P-256"`) and lowercase hex DER SHA-256, C521; `no_proxy`: `localhost`, `::1` and every IPv4 address the network guard refuses, as prefixes, which the setup lines put in `NO_PROXY`, C137) |
+| `GET /v1/status` | — | `{vault, window_ends_at, locked_by, locked_since, upgrade_version, build, started_at, setup_needed, max_window_s, max_token_ttl_s, gates, passkeys: [{credential_id, name, alg, kind, backup_eligible, sign_count, created_at, app, recovery}], security_changes: [{id, kind, target, target_name, signer, signer_name, started_at, earliest_finish_at, latest_finish_at}], passkeys_verified, state_seq, token_set_credentials, ui_origin, passkey_offers, breach_canaries_enabled, proxy_port, ca_hash, ca_curve, ca_sha256, no_proxy}` (`locked_by` and `locked_since`: omitted unless locked; `upgrade_version`: present only while `locked_by` is `"upgrade"`; `build` and `started_at`: binary build id and UTC start time; `gates`: the gate ids some preset names while a gate process is configured, sorted, else `[]`; `kind`: `"unlocks"` or `"approves only"`; `backup_eligible`: the BE flag, absent for a passkey stored before it was read; `app`: `true` for a scro app passkey, else absent; `recovery`: the optional verified activation time (`docs/formats.md`, "Record MAC"); `passkeys_verified`: whether the passkey read serves a list, false from the start and after `vault.setup` until the first unlock, C178; `token_set_credentials`: `"on"` or `"off"`, D135; `ui_origin`: `SCRO_PROXY_UI_ORIGIN`, `""` when unset; `passkey_offers`: `true` with `SCRO_PROXY_PASSKEY_OFFERS=on`, else `false`; `breach_canaries_enabled`: `true` with `SCRO_PROXY_BREACH_CANARIES=on`, else `false`; `proxy_port`: the port of `SCRO_PROXY_PROXY_ADDR`, which the setup lines print, C98; `ca_hash`: the proxy CA's subject hash as OpenSSL names it in a certificate directory, 8 lowercase hex digits, which the setup command names its copy by, `""` for none, C202; `ca_curve` and `ca_sha256`: the active proxy CA's ECDSA curve (`"P-384"` or `"P-256"`) and lowercase hex DER SHA-256, C521; `no_proxy`: `localhost`, `::1` and every IPv4 address the network guard refuses, as prefixes, which the setup lines put in `NO_PROXY`, C137) |
 | `GET /v1/wrapped-vault-keys` | — | `{wrapped_vault_keys: [{credential_id, prf_salt, unwrap_key, wrapped_vault_key}]}`, one per passkey that unlocks; `prf_salt` for a PRF passkey, `unwrap_key` for a scro app passkey, whose `wrapped_vault_key` is the sealed vault key |
 | `GET /v1/credentials` | — | read cookie; `{credentials: [{id, allow, deny, inject, gate, group, env, placeholder, folder, label, hint, updated_at}], retired_credential_ids: [...]}` (`gate`, `placeholder`, `folder` and `label` are `""` and `env` and `retired_credential_ids` are `[]` for none; `hint` is the key hint, `{last4, provider_id}`, each absent for none, C472) |
 | `GET /v1/tokens` | — | read cookie; `{tokens: [{id, agent_id, label, credentials, source_cidrs, bind_first_use, bound_at, alerts_s, created_at, expires_at, stamp}]}` (`stamp` is the token stamp, which `credential.set_tokens` names the token with; `label` is `""` for none; `bound_at` only once a first use bound the token, C159; `alerts_s` `[]` for none, C179) |
@@ -2717,3 +2717,26 @@ The proxy process hosts a two-leg federated OAuth 2.1 broker
   inside proxy RAM through `dialPublic` (the network guard SSRF checks),
   sealing the immutable enrollment root as a `keybox` credential offer and
   persisting rotated tokens to `oauth_sessions.json` before attaching.
+
+
+## Breach canaries and security incidents
+
+Gated behind `SCRO_PROXY_BREACH_CANARIES=on` (default `off`). When `off`, the
+server does not open `internal/canaries`, creates no `canary-meta.key`,
+`canaries.json`, or `security-incidents.json`, leaves canary interfaces untyped
+`nil`, returns `404 breach_canaries_disabled` on `/v1/canaries`, canary admin
+actions, and `/v1/forwarder/canary-*`, and returns `200 {"events":[]}` on
+`GET /v1/canary-events`.
+
+When `on`, `internal/canaries` persists `security-incidents.json` and `canaries.json`
+sealed under `canary-meta.key` (separate from `device-meta.key` and
+`vault_key`), usable while the vault is locked. `Proxy.handleConnect` checks
+enrolled proxy-token decoy HMACs before token lookup (returning exact `407`
+`tokenRefusal`) and records calibrated `anomaly.key_proof` /
+`anomaly.source_cidr` alerts after bearer authentication. `Proxy.serveRequest`
+checks decrypted auth headers for placeholder decoy HMACs before credential
+matching (returning mundane `401 Unauthorized` with zero gate or upstream call)
+and serves root-key-authenticated `POST /v1/forwarder/canary-*` routes, which
+also require per-request ECDSA P-256 `X-Scro-Forwarder-Timestamp`,
+`X-Scro-Forwarder-Nonce`, and `X-Scro-Forwarder-Signature` headers (±300 s
+skew, bounded replay cache).

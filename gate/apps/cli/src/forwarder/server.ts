@@ -9,7 +9,7 @@
  * listener's answer as it came before piping tunnel bytes on `200`.
  */
 import { execFile } from "node:child_process"
-import { randomBytes, createHash, timingSafeEqual } from "node:crypto"
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 import { type FSWatcher, watch } from "node:fs"
 import { readFile, stat } from "node:fs/promises"
 import { createServer as createTcpServer, isIP, type Server, type Socket } from "node:net"
@@ -45,6 +45,15 @@ import {
   readForwarderConfig,
   validateLeasePoolBounds,
 } from "./store"
+import {
+  checkCanaryReceiptHealth,
+  forwarderCanaryDir,
+  type ForwarderCanaryEntry,
+  loadForwarderCanaries,
+  loadLocalCanaryKey,
+  matchForwarderCanary,
+} from "./canaries"
+import { CanaryReportQueue, sendForwarderCanaryRequest } from "./canary-report"
 
 const maxHeadBytes = 16_384
 const maxUpstreamErrorBytes = 32_768
@@ -382,6 +391,16 @@ export interface ForwarderServerOptions {
   readonly leasePool?: { readonly start: number; readonly end: number }
   /** Optional periodic expiry sweep interval for active leases (defaults to 1000 ms). */
   readonly leaseSweepIntervalMillis?: number
+  /** Optional agent host (e.g. `scro.agent`) for authenticated canary reports & receipt checks. */
+  readonly agentHost?: string
+  /** Optional test/hook callback invoked when a local forwarder decoy is presented. */
+  readonly onCanaryHit?: (event: {
+    readonly agentId: string
+    readonly canaryId: string
+    readonly generation: number
+    readonly shouldAlert: boolean
+    readonly uid?: number
+  }) => void
 }
 
 export interface RunningForwarder {
@@ -421,6 +440,7 @@ const verifySecretHash = (secret: string, expectedSha256Hex: string): boolean =>
  * previous in-memory map.
  */
 export const startForwarderServer = async (options: ForwarderServerOptions): Promise<RunningForwarder> => {
+  const agentHost = options.agentHost ?? "scro.agent"
   const maxUnauthenticated = options.maxUnauthenticated ?? defaultMaxUnauthenticated
   const maxTunnelsPerAgent = options.maxTunnelsPerAgent ?? defaultMaxTunnelsPerAgent
   const maxTotalTunnels = options.maxTotalTunnels ?? defaultMaxTotalTunnels
@@ -437,6 +457,9 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
   const generations = new Map<string, string>()
   const signers = new Map<string, { readonly generation: string; readonly signer: MachineKeySigner }>()
   const userUidCache = new Map<string, number>()
+  const canaryEntries = new Map<string, ReadonlyArray<ForwarderCanaryEntry>>()
+  let localCanaryKey: Buffer | undefined
+  const canaryQueue = new CanaryReportQueue(options.now)
   const sessions = new SessionRegistry(options.now)
   const nowMs = options.now ?? (() => Date.now())
   let leasePoolStart = options.leasePool?.start ?? defaultLeasePoolStart
@@ -497,6 +520,7 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
   }
   let storeUnavailable = false
   let lastDirMtimeMs = -1
+  let lastCanaryDirMtimeMs = -1
   let lastReloadAt = 0
   let watcherActive = false
   let inFlightReload: Promise<void> | undefined
@@ -579,6 +603,21 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
           records.set(key, r)
           generations.set(key, recordGenerationOf(r))
         }
+        canaryEntries.clear()
+        // Sample canaries/ mtime before reading so a write during reloadAll triggers the next refresh.
+        const cStat = await stat(forwarderCanaryDir(options.storeDir)).catch(() => undefined)
+        if (cStat !== undefined) {
+          localCanaryKey = await loadLocalCanaryKey(options.storeDir).catch(() => undefined)
+          if (localCanaryKey !== undefined) {
+            for (const r of loaded) {
+              const key = r.agent_id.toLowerCase()
+              const cFile = await loadForwarderCanaries(options.storeDir, key).catch(() => ({ version: 1, entries: [] }))
+              canaryEntries.set(key, cFile.entries)
+            }
+          }
+        } else {
+          localCanaryKey = undefined
+        }
         for (const [key, cached] of signers) {
           if (generations.get(key) !== cached.generation) signers.delete(key)
         }
@@ -602,6 +641,7 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         hasLoadedStore = true
         storeUnavailable = false
         if (dirStat !== undefined) lastDirMtimeMs = dirStat.mtimeMs
+        lastCanaryDirMtimeMs = cStat !== undefined && localCanaryKey !== undefined ? cStat.mtimeMs : -1
         lastReloadAt = Date.now()
       } while (reloadPending)
     })().finally(() => {
@@ -616,9 +656,11 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     const now = Date.now()
     if (now - lastReloadAt < reloadCooldownMillis) return
     const dirStat = await stat(options.storeDir).catch(() => undefined)
+    const cStat = await stat(forwarderCanaryDir(options.storeDir)).catch(() => undefined)
+    const cMtime = cStat?.mtimeMs ?? -1
     // Reload when mtime changed, when fs.watch is inactive, when store was unavailable, or within 1.5 s (coarse 1 s fs granularity).
     const coarseSameSecond = dirStat !== undefined && Math.abs(dirStat.mtimeMs - lastReloadAt) < 1_500
-    if (storeUnavailable || !watcherActive || dirStat === undefined || dirStat.mtimeMs !== lastDirMtimeMs || coarseSameSecond) {
+    if (storeUnavailable || !watcherActive || dirStat === undefined || dirStat.mtimeMs !== lastDirMtimeMs || cMtime !== lastCanaryDirMtimeMs || coarseSameSecond) {
       await reloadAll()
     } else {
       lastReloadAt = now
@@ -645,6 +687,92 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     signers.set(agentKey, { generation: gen, signer: loaded })
     return loaded
   }
+
+  const flushCanaryReports = async (agentId: string): Promise<void> => {
+    const record = records.get(agentId.toLowerCase())
+    if (record === undefined) return
+    const signer = await getMachineSigner(record).catch(() => undefined)
+    if (signer === undefined) return
+    for (const item of canaryQueue.pending()) {
+      if (item.agent_id.toLowerCase() !== record.agent_id.toLowerCase()) continue
+      const res = await sendForwarderCanaryRequest({
+        record,
+        signer,
+        agentHost,
+        path: "/v1/forwarder/canary-report",
+        payload: {
+          event_id: item.event_id,
+          canary_id: item.canary_id,
+          generation: item.generation,
+          ...(item.local_peer === undefined ? {} : { local_peer: item.local_peer }),
+        },
+      }).catch(() => undefined)
+      if (res !== undefined && res.status >= 200 && res.status < 300) {
+        canaryQueue.remove(item.event_id)
+      }
+    }
+  }
+
+  const checkForwarderDecoyOnDenied = async (auth: ForwarderAuth | undefined, client: Socket): Promise<void> => {
+    if (auth === undefined || localCanaryKey === undefined) return
+    const entries = canaryEntries.get(auth.agent)
+    if (entries === undefined || entries.length === 0) return
+    const match = matchForwarderCanary(entries, localCanaryKey, auth.agent, auth.secret)
+    if (match === undefined) return
+    const peer = await lookupPeerUid(client).catch(() => ({ checked: false, uid: undefined }))
+    const uid = peer.checked ? peer.uid : undefined
+    options.onCanaryHit?.({
+      agentId: auth.agent,
+      canaryId: match.entry.canary_id,
+      generation: match.entry.generation,
+      shouldAlert: match.shouldAlert,
+      ...(uid === undefined ? {} : { uid }),
+    })
+    if (!match.shouldAlert) return
+    canaryQueue.enqueue({
+      agent_id: auth.agent,
+      canary_id: match.entry.canary_id,
+      generation: match.entry.generation,
+      ...(uid === undefined ? {} : { local_peer: { uid } }),
+    })
+    void flushCanaryReports(auth.agent)
+  }
+
+  const retryTimer = setInterval(() => {
+    const pending = canaryQueue.pending()
+    if (pending.length === 0) return
+    const agents = new Set<string>()
+    for (const item of pending) agents.add(item.agent_id.toLowerCase())
+    for (const id of agents) void flushCanaryReports(id)
+  }, 30_000)
+  retryTimer.unref()
+
+  const healthTimer = setInterval(() => {
+    void (async () => {
+      for (const [agentKey, entries] of canaryEntries) {
+        const record = records.get(agentKey)
+        if (record === undefined) continue
+        const signer = await getMachineSigner(record).catch(() => undefined)
+        if (signer === undefined) continue
+        const items: Array<{ readonly canary_id: string; readonly health: string }> = []
+        for (const entry of entries) {
+          if (entry.state !== "active" || entry.receipt === undefined) continue
+          const check = await checkCanaryReceiptHealth(entry.receipt)
+          if (!check.ok) continue
+          items.push({ canary_id: entry.canary_id, health: check.health })
+        }
+        if (items.length === 0) continue
+        await sendForwarderCanaryRequest({
+          record,
+          signer,
+          agentHost,
+          path: "/v1/forwarder/canary-status",
+          payload: { items },
+        }).catch(() => undefined)
+      }
+    })()
+  }, 15 * 60_000)
+  healthTimer.unref()
 
   const authenticate = async (
     auth: ForwarderAuth | undefined,
@@ -1335,6 +1463,8 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
           return
         }
         if (authResult._tag === "Denied") {
+          // Capture peer UID before sendResponse tears down the client socket.
+          await checkForwarderDecoyOnDenied(auth, client)
           authFailures++
           const closeAfter = authFailures >= 2 || httpVersion === "1.0" || hasCloseHeader(headerLines)
           sendResponse(
@@ -1564,6 +1694,8 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
   const close = async (): Promise<void> => {
     closingAll = true
     clearInterval(sweepTimer)
+    clearInterval(retryTimer)
+    clearInterval(healthTimer)
     watcher?.close()
     await Promise.all([...leasesByPort.values()].map((lease) => closeLease(lease)))
     for (const sock of activeClients) sock.destroy()

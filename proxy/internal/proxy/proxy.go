@@ -108,6 +108,19 @@ type DialFunc func(ctx context.Context, network, address string) (net.Conn, erro
 // DefaultMaxBodyBytes is the default bound on a buffered request body.
 const DefaultMaxBodyBytes = 64 << 20
 
+// CanaryRecorder records calibrated CONNECT anomaly alerts and aggregate
+// diagnostic counters without synchronous disk fsyncs or HTTP calls.
+// *canaries.Manager implements it.
+type CanaryRecorder interface {
+	RecordAnomaly(kind, surface, agentID, tokenID, sourceKey, sourceIP string)
+	IncExpiredKeyProof()
+	IncUnboundKeyProof()
+	IncUnknownToken()
+	IncExpiredToken()
+	IncFirstUseLocked()
+	IncNonConnectProbe()
+}
+
 // Config wires the proxy. CA, Tokens, Credentials and Vault are required.
 type Config struct {
 	CA          CA
@@ -116,6 +129,12 @@ type Config struct {
 	Vault       Vault
 	// Blocks refuses a blocked machine's requests; nil blocks none.
 	Blocks Blocks
+	// Canaries records calibrated CONNECT anomaly alerts and diagnostics.
+	Canaries CanaryRecorder
+	// CanaryDecoys checks enrolled HMAC-indexed proxy/placeholder decoys and
+	// serves machine-key-authenticated /v1/forwarder/canary-* routes.
+	CanaryDecoys      CanaryDecoyStore
+	CanaryReplayCache *canaryRPCReplayCache
 	// TLS makes the proxy listener speak TLS with a proxy CA leaf (D12).
 	TLS bool
 	// RequireProxyProtocolV2 requires every incoming TCP connection on the
@@ -701,6 +720,9 @@ type session struct {
 
 func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodConnect {
+		if p.cfg.Canaries != nil {
+			p.cfg.Canaries.IncNonConnectProbe()
+		}
 		w.Header().Set("Allow", http.MethodConnect)
 		http.Error(w, "scro: the proxy listener speaks only CONNECT", http.StatusMethodNotAllowed)
 		return
@@ -831,7 +853,18 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if addr.IsValid() {
 		tok, tokenID, secret, sessionHint, refusal = p.authenticate(r.Header, addr)
 		if refusal == "" {
-			keyClaims, keyVerified, refusal = verifyConnectKeyProof(r, tok, r.URL.Host, p.cfg.Now())
+			var kpFail keyProofFailure
+			keyClaims, keyVerified, refusal, kpFail = verifyConnectKeyProofDetailed(r, tok, r.URL.Host, p.cfg.Now())
+			if p.cfg.Canaries != nil {
+				switch kpFail {
+				case keyProofFailMismatch:
+					p.cfg.Canaries.RecordAnomaly("anomaly.key_proof", "proxy_connect", tok.CanonicalAgentID(), tok.ID, tok.ID, addr.String())
+				case keyProofFailExpired:
+					p.cfg.Canaries.IncExpiredKeyProof()
+				case keyProofFailUnbound:
+					p.cfg.Canaries.IncUnboundKeyProof()
+				}
+			}
 		}
 	}
 	if refusal != "" {
@@ -1108,17 +1141,37 @@ func (p *Proxy) authenticate(h http.Header, addr netip.Addr) (store.Token, strin
 	}
 	id, secret, err := store.ParseToken(pass)
 	if err != nil {
+		if p.cfg.Canaries != nil {
+			p.cfg.Canaries.IncUnknownToken()
+		}
 		return refuse(tokenRefusal)
+	}
+	if p.cfg.CanaryDecoys != nil {
+		if entry, matched, shouldAlert := p.cfg.CanaryDecoys.MatchTokenDecoy(pass); matched {
+			if shouldAlert {
+				p.cfg.CanaryDecoys.RecordDecoyHit(entry, addr.String(), "", nil)
+			}
+			return refuse(tokenRefusal)
+		}
 	}
 	tok, verified, err := p.cfg.Tokens.Token(id)
 	if err != nil || tok.ID != id || !strings.EqualFold(agentUser, tok.AgentID) || !tok.SecretMatches(secret) {
+		if p.cfg.Canaries != nil {
+			p.cfg.Canaries.IncUnknownToken()
+		}
 		return refuse(tokenRefusal)
 	}
 	if !tok.Authenticates(secret, p.cfg.Now()) {
+		if p.cfg.Canaries != nil {
+			p.cfg.Canaries.IncExpiredToken()
+		}
 		return refuse(expiredMessage(tok.ExpiresAt))
 	}
 	if tok.BindFirstUse {
 		if !verified {
+			if p.cfg.Canaries != nil {
+				p.cfg.Canaries.IncFirstUseLocked()
+			}
 			return refuse(firstUseRefusal)
 		}
 		if tok, err = p.cfg.Tokens.Bind(id, addr); err != nil {
@@ -1127,6 +1180,13 @@ func (p *Proxy) authenticate(h http.Header, addr netip.Addr) (store.Token, strin
 		}
 	}
 	if !tok.Accepts(secret, p.cfg.Now(), addr) {
+		if p.cfg.Canaries != nil && !tok.BindFirstUse && len(tok.SourceCIDRs) > 0 {
+			sourceKey := tok.ID
+			if pfx, err := store.FirstUsePrefix(addr); err == nil {
+				sourceKey = tok.ID + ":" + pfx.String()
+			}
+			p.cfg.Canaries.RecordAnomaly("anomaly.source_cidr", "proxy_connect", tok.CanonicalAgentID(), tok.ID, sourceKey, addr.String())
+		}
 		return refuse(addressRefusal)
 	}
 	return tok, id, secret, sessionHint, ""

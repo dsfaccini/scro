@@ -372,6 +372,25 @@ func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Re
 	if s.route == routeEnroll {
 		return p.serveEnroll(ctx, bw, req, s)
 	}
+	// Check decrypted auth headers for enrolled placeholder decoys BEFORE
+	// carriesOwnLogin, match, byPlaceholder, single-candidate, or oneGroup
+	// shortcuts and before /v1/authorize or OpenCredential. Works while locked.
+	if s.route == routeCredentialed && p.checkPlaceholderDecoy(bw, req, s, &l) {
+		return false
+	}
+	// Machine-key-authenticated forwarder canary lifecycle and report routes
+	// remain reachable while the vault is locked so alerts never drop.
+	if s.route == routeAgent && isForwarderCanaryPath(req.RequestURI) {
+		tok, err := p.sessionToken(s, false)
+		if expired, ok := errors.AsType[tokenExpiredError](err); ok {
+			return p.rejectWith(bw, req, s, refTokenExpired, expiredMessage(expired.at), "", &l)
+		}
+		if err != nil {
+			return p.reject(bw, req, s, refTokenInvalid, err.Error(), &l)
+		}
+		l.agent = tok.CanonicalAgentID()
+		return p.serveForwarderCanary(bw, req, s, tok, l)
+	}
 	// Leg 1 /token on an enroll-intent or MCP OAuth host returns HTTP 503
 	// (never 401) while the vault is locked so harnesses keep their OAuth state.
 	// While unlocked, /token passes through verifiedToken and blockFault below.

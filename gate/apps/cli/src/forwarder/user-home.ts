@@ -11,11 +11,12 @@
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { constants } from "node:fs"
-import { access, lstat, readdir, readFile, readlink, unlink } from "node:fs/promises"
-import { basename, dirname, join } from "node:path"
+import { access, lstat, mkdir, open, readdir, readFile, readlink, unlink } from "node:fs/promises"
+import { basename, dirname, join, relative, resolve, sep } from "node:path"
 import { Effect, Option, Result, Schema } from "effect"
 import { ConfinementModeSchema, writeConfinementConfig, writeConfinementConfigUnlocked } from "../confinement/config"
 import { writeAtomically } from "../intake/rewrite"
+import { isDisqualifiedCanaryPath } from "./canary-paths"
 import { displayPath } from "../intake/source"
 import { ensureCertDir } from "../keys/cert-dir"
 import { envFileText, envLockOwnerPrefix, gitCredentialLines, isForwarderUrl, isSetupLine, proxyAgentId, proxyUrlOf, withEnvPublicationLock, writeEnvFile } from "../keys/env-file"
@@ -94,6 +95,28 @@ export const UserHomeRequestSchema = Schema.Union([
     forwarderLine: Schema.String,
     lockOwner: Schema.optional(Schema.String),
   }),
+  Schema.Struct({
+    op: Schema.Literal("write-canary-file"),
+    home: Schema.String,
+    path: Schema.String,
+    body: Schema.String,
+    xdgConfigHome: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    op: Schema.Literal("verify-canary-file"),
+    home: Schema.String,
+    path: Schema.String,
+    xdgConfigHome: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    op: Schema.Literal("remove-canary-file"),
+    home: Schema.String,
+    path: Schema.String,
+    dev: Schema.Number,
+    ino: Schema.Number,
+    sha256: Schema.String,
+    xdgConfigHome: Schema.optional(Schema.String),
+  }),
 ])
 export type UserHomeRequest = typeof UserHomeRequestSchema.Type
 
@@ -106,6 +129,14 @@ export const UserHomeResponseSchema = Schema.Union([
     forwarderUrlDigest: Schema.optional(Schema.String),
     matchesForwarderUrl: Schema.optional(Schema.Boolean),
     directEndpoints: Schema.optional(Schema.Array(HomeDirectEndpointSchema)),
+    canaryReceipt: Schema.optional(
+      Schema.Struct({
+        dev: Schema.Number,
+        ino: Schema.Number,
+        sha256: Schema.String,
+      }),
+    ),
+    removed: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     ok: Schema.Literal(false),
@@ -238,6 +269,54 @@ const inspectHomeDirectEndpoints = async (home: string, dir: string): Promise<In
     }
   }
   return { ok: true, directEndpoints }
+}
+
+/**
+ * Walks every ancestor directory from `home` down to `dirname(targetPath)`,
+ * rejecting any symlink or non-directory component before creating, reading,
+ * or unlinking a canary file. When `createMissing` is true, creates missing
+ * segments one at a time with mode `0o700` and re-verifies each with `lstat`.
+ */
+const verifyNoSymlinkAncestors = async (
+  home: string,
+  targetPath: string,
+  createMissing: boolean,
+): Promise<string> => {
+  const absHome = resolve(home)
+  const absTarget = resolve(targetPath)
+  const rel = relative(absHome, absTarget)
+  if (rel === "" || rel.startsWith("..") || rel.startsWith(sep)) {
+    throw new Error(`canary path ${targetPath} is outside home directory`)
+  }
+  const homeInfo = await lstat(absHome)
+  if (homeInfo.isSymbolicLink() || !homeInfo.isDirectory()) {
+    throw new Error("home directory is a symlink or not a directory")
+  }
+  const segments = rel.split(sep).slice(0, -1)
+  let current = absHome
+  for (const segment of segments) {
+    current = join(current, segment)
+    try {
+      const info = await lstat(current)
+      if (info.isSymbolicLink() || !info.isDirectory()) {
+        throw new Error(`refused symlink or non-directory ancestor: ${current}`)
+      }
+    } catch (err) {
+      if (err instanceof Error && "code" in err && err.code === "ENOENT") {
+        if (!createMissing) {
+          throw err
+        }
+        await mkdir(current, { mode: 0o700 })
+        const created = await lstat(current)
+        if (created.isSymbolicLink() || !created.isDirectory()) {
+          throw new Error(`refused symlink or non-directory ancestor: ${current}`)
+        }
+      } else {
+        throw err
+      }
+    }
+  }
+  return absTarget
 }
 
 const lockOwnerShape = /^[0-9a-f]{32}$/
@@ -563,6 +642,74 @@ export const executeUserHomeOp = async (
           : result.failure.includes(".env-lock")
             ? { ok: false, code: "env-lock", error: result.failure }
             : { ok: false, error: result.failure }
+      }
+      case "write-canary-file": {
+        const xdg = req.xdgConfigHome ?? process.env["XDG_CONFIG_HOME"]
+        if (isDisqualifiedCanaryPath(req.path, req.home, xdg)) {
+          return { ok: false, error: `refused disqualified canary path: ${req.path}` }
+        }
+        const safePath = await verifyNoSymlinkAncestors(req.home, req.path, true)
+        const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW
+        const handle = await open(safePath, flags, 0o600)
+        try {
+          const buf = Buffer.from(req.body, "utf8")
+          await handle.writeFile(buf)
+          await handle.sync()
+          const st = await handle.stat()
+          const sha256 = createHash("sha256").update(buf).digest("hex")
+          return { ok: true, canaryReceipt: { dev: st.dev, ino: st.ino, sha256 } }
+        } finally {
+          await handle.close()
+        }
+      }
+      case "verify-canary-file": {
+        const xdg = req.xdgConfigHome ?? process.env["XDG_CONFIG_HOME"]
+        if (isDisqualifiedCanaryPath(req.path, req.home, xdg)) {
+          return { ok: false, error: `refused disqualified canary path: ${req.path}` }
+        }
+        const safePath = await verifyNoSymlinkAncestors(req.home, req.path, false)
+        const handle = await open(safePath, constants.O_RDONLY | constants.O_NOFOLLOW)
+        try {
+          const st = await handle.stat()
+          if (!st.isFile()) return { ok: false, error: "canary path is not a regular file" }
+          const data = await handle.readFile()
+          const sha256 = createHash("sha256").update(data).digest("hex")
+          return { ok: true, canaryReceipt: { dev: st.dev, ino: st.ino, sha256 } }
+        } finally {
+          await handle.close()
+        }
+      }
+      case "remove-canary-file": {
+        const xdg = req.xdgConfigHome ?? process.env["XDG_CONFIG_HOME"]
+        if (isDisqualifiedCanaryPath(req.path, req.home, xdg)) {
+          return { ok: false, error: `refused disqualified canary path: ${req.path}` }
+        }
+        try {
+          const safePath = await verifyNoSymlinkAncestors(req.home, req.path, false)
+          const handle = await open(safePath, constants.O_RDONLY | constants.O_NOFOLLOW)
+          let matches = false
+          try {
+            const st = await handle.stat()
+            if (st.isFile() && st.dev === req.dev && st.ino === req.ino) {
+              const data = await handle.readFile()
+              const sha256 = createHash("sha256").update(data).digest("hex")
+              matches = sha256 === req.sha256
+            }
+          } finally {
+            await handle.close()
+          }
+          if (!matches) {
+            // Never delete a user-edited or replaced file.
+            return { ok: true, removed: false }
+          }
+          await unlink(safePath)
+          return { ok: true, removed: true }
+        } catch (err) {
+          if (err instanceof Error && "code" in err && err.code === "ENOENT") {
+            return { ok: true, removed: false }
+          }
+          throw err
+        }
       }
     }
   } catch (error) {

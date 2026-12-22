@@ -139,12 +139,56 @@ type JWTTrustExchangeAction struct {
 	TTLS       int64  `json:"ttl_s"`
 }
 
+// Breach-canary audit record kinds.
+const (
+	KindCanaryPolicySet    = "token.set_canary_policy"
+	KindCanaryIncidentAck  = "canary.ack_incident"
+	KindCanaryRotateRemote = "canary.rotate_remote"
+	KindCanaryBlockStart   = "canary.block_start"
+	KindCanaryVaultLock    = "canary.vault_lock"
+)
+
 // BlockStartAction is the action of a block.start record: the blocked
 // machine or cloud job, or with InstanceID one run of the cloud job.
 type BlockStartAction struct {
 	AgentID    string `json:"agent_id"`
 	InstanceID string `json:"instance_id,omitempty"`
 	Kind       string `json:"kind"`
+}
+
+// CanaryBlockStartAction is the action of a canary.block_start record.
+type CanaryBlockStartAction struct {
+	AgentID    string `json:"agent_id"`
+	IncidentID string `json:"incident_id"`
+	InstanceID string `json:"instance_id,omitempty"`
+	Kind       string `json:"kind"`
+}
+
+// CanaryVaultLockAction is the action of a canary.vault_lock record.
+type CanaryVaultLockAction struct {
+	AgentID    string `json:"agent_id"`
+	IncidentID string `json:"incident_id"`
+	Kind       string `json:"kind"`
+}
+
+// CanaryBlockStart returns the canary.block_start entry for an automated
+// opt-in canary policy block at t.
+func CanaryBlockStart(t time.Time, agentID, instanceID, incidentID string) (Entry, error) {
+	a := CanaryBlockStartAction{AgentID: agentID, IncidentID: incidentID, InstanceID: instanceID, Kind: KindCanaryBlockStart}
+	if err := a.check(); err != nil {
+		return Entry{}, fmt.Errorf("%w: %w", ErrBadEntry, err)
+	}
+	return fetchEntry(t, KindCanaryBlockStart, a)
+}
+
+// CanaryVaultLock returns the canary.vault_lock entry for an automated opt-in
+// canary policy vault lock at t.
+func CanaryVaultLock(t time.Time, agentID, incidentID string) (Entry, error) {
+	a := CanaryVaultLockAction{AgentID: agentID, IncidentID: incidentID, Kind: KindCanaryVaultLock}
+	if err := a.check(); err != nil {
+		return Entry{}, fmt.Errorf("%w: %w", ErrBadEntry, err)
+	}
+	return fetchEntry(t, KindCanaryVaultLock, a)
 }
 
 // BlockStart returns the block.start entry for agentID, or for the run
@@ -199,6 +243,20 @@ func JWTTrustExchange(t time.Time, trustID, issuer, sub, instanceID, agentID, to
 func (a BlockStartAction) check() error {
 	if a.Kind != KindBlockStart || a.AgentID == "" {
 		return errors.New("a block.start action needs kind and agent_id")
+	}
+	return nil
+}
+
+func (a CanaryBlockStartAction) check() error {
+	if a.Kind != KindCanaryBlockStart || a.AgentID == "" || a.IncidentID == "" {
+		return errors.New("a canary.block_start action needs kind, agent_id and incident_id")
+	}
+	return nil
+}
+
+func (a CanaryVaultLockAction) check() error {
+	if a.Kind != KindCanaryVaultLock || a.AgentID == "" || a.IncidentID == "" {
+		return errors.New("a canary.vault_lock action needs kind, agent_id and incident_id")
 	}
 	return nil
 }
@@ -284,7 +342,7 @@ func FetchCall(t time.Time, gate, credentialID, host, operation string) (Entry, 
 // passkey: a read-through fetch, a token's first use, a credential release, a
 // JWT exchange or a block's start.
 type fetchAction interface {
-	FetchGetAction | FetchCallAction | TokenBindAction | TokenReleaseCredentialsAction | JWTTrustExchangeAction | BlockStartAction
+	FetchGetAction | FetchCallAction | TokenBindAction | TokenReleaseCredentialsAction | JWTTrustExchangeAction | BlockStartAction | CanaryBlockStartAction | CanaryVaultLockAction
 	check() error
 }
 
@@ -667,6 +725,10 @@ func (v *verifier) record(r record) error {
 		return checkFetch[JWTTrustExchangeAction](r)
 	case KindBlockStart:
 		return checkFetch[BlockStartAction](r)
+	case KindCanaryBlockStart:
+		return checkFetch[CanaryBlockStartAction](r)
+	case KindCanaryVaultLock:
+		return checkFetch[CanaryVaultLockAction](r)
 	}
 	if r.PasskeyID == "" {
 		switch r.Kind {
@@ -750,6 +812,18 @@ func (v *verifier) record(r record) error {
 		return checkSetCIDRs(r)
 	case KindTokenSetAlerts:
 		return checkSetAlerts(r)
+	case KindCanaryPolicySet:
+		if !key.Unlocks {
+			return errors.New("a token.set_canary_policy record signed by a passkey that approves only")
+		}
+		return checkSetCanaryPolicy(r)
+	case KindCanaryIncidentAck:
+		return checkAckIncident(r)
+	case KindCanaryRotateRemote:
+		if !key.Unlocks {
+			return errors.New("a canary.rotate_remote record signed by a passkey that approves only")
+		}
+		return checkRotateRemote(r)
 	case KindCredentialSetRules:
 		return checkSetRules(r)
 	case KindCredentialSetEnv:
@@ -1198,6 +1272,49 @@ func checkSetAlerts(r record) error {
 		return errors.New("token.set_alerts action lacks an id or alerts_s")
 	}
 	return store.ValidateAlerts(a.Alerts)
+}
+
+func checkSetCanaryPolicy(r record) error {
+	a, err := decodeEdit[struct {
+		Kind   string `json:"kind"`
+		ID     string `json:"id"`
+		Policy string `json:"canary_policy"`
+	}](r)
+	if err != nil {
+		return err
+	}
+	if a.ID == "" || a.Policy == "" {
+		return errors.New("token.set_canary_policy action lacks an id or canary_policy")
+	}
+	return store.ValidateCanaryPolicy(a.Policy)
+}
+
+func checkAckIncident(r record) error {
+	a, err := decodeEdit[struct {
+		Kind       string `json:"kind"`
+		IncidentID string `json:"incident_id"`
+	}](r)
+	if err != nil {
+		return err
+	}
+	if a.IncidentID == "" {
+		return errors.New("canary.ack_incident action lacks an incident_id")
+	}
+	return nil
+}
+
+func checkRotateRemote(r record) error {
+	a, err := decodeEdit[struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	}](r)
+	if err != nil {
+		return err
+	}
+	if a.ID == "" {
+		return errors.New("canary.rotate_remote action lacks a token id")
+	}
+	return nil
 }
 
 // checkSetRules accepts a credential.set_rules record with no duration whose

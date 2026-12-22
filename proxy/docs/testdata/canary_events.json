@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "hmac_domains": {
+    "forwarder_decoy": "scro/v1/forwarder-canary\u0000",
+    "token_decoy": "scro/v1/token-canary\u0000",
+    "placeholder_decoy": "scro/v1/placeholder-canary\u0000"
+  },
+  "event_kinds": [
+    "anomaly.key_proof",
+    "anomaly.source_cidr",
+    "canary.forwarder_token",
+    "canary.proxy_token",
+    "canary.placeholder"
+  ],
+  "surfaces": [
+    "proxy_connect",
+    "proxy_http_header",
+    "local_forwarder"
+  ],
+  "policies": [
+    "alert",
+    "block_session",
+    "block_machine",
+    "lock_vault"
+  ],
+  "wire_refusals": {
+    "proxy_connect_status": 407,
+    "proxy_connect_authenticate": "Basic realm=\"scro\"",
+    "proxy_connect_body": "scro: machine token missing, unknown or expired; if it is an ephemeral token, exchange a new JWT at POST /v1/oidc/exchange (proxy password oidc:JWT)\n",
+    "forwarder_status": 407,
+    "forwarder_authenticate": "Basic realm=\"scro\"",
+    "forwarder_body": "scro: forwarder secret missing or unknown\n",
+    "placeholder_status": 401,
+    "placeholder_authenticate": "Bearer",
+    "placeholder_body": "unauthorized\n"
+  },
+  "sample_outbox_event": {
+    "event_seq": "1",
+    "event_id": "evt_00000000000000000000000000000001",
+    "incident_id": "inc_00000000000000000000000000000001",
+    "window_seq": "1",
+    "kind": "canary.proxy_token",
+    "surface": "proxy_connect",
+    "agent_id": "laptop-1",
+    "token_id": "tokAAAAAAAA",
+    "first_occurred_at": "2026-12-21T12:00:00Z",
+    "last_occurred_at": "2026-12-21T12:00:00Z",
+    "hit_count": 1,
+    "disposition": "alert",
+    "occurred_at": "2026-12-21T12:00:00Z"
+  },
+  "redaction_forbidden_fields": [
+    "raw_token",
+    "raw_secret",
+    "decoy_value",
+    "destination_url",
+    "argv",
+    "cmdline"
+  ]
+}

@@ -30,6 +30,7 @@ import {
 import { PushSubscriptions } from "./notify/push-subscriptions"
 import { NoticeFence, SignedNoticeStore } from "./notify/signed-notice-store"
 import { SilentSettlementEmitter } from "./notify/silent-settlement"
+import { CanaryEventsFeed } from "./notify/canary-alerts"
 import { SecurityEventsFeed } from "./notify/security-events"
 import { PersonSettings } from "./person-settings"
 import { VapidKeys } from "./notify/vapid"
@@ -83,6 +84,8 @@ export interface AppEdges {
   readonly ordinaryNotifyPolicy?: Layer.Layer<OrdinaryNotifyPolicy>
   /** Immediate security-events outbox feed (`GET /v1/security-events`). Default: `SecurityEventsFeed.layer`. */
   readonly securityEventsFeed?: Layer.Layer<SecurityEventsFeed>
+  /** Isolated coalesced breach-canary events feed (`GET /v1/canary-events`). Default: `CanaryEventsFeed.layer`. */
+  readonly canaryEventsFeed?: Layer.Layer<CanaryEventsFeed>
   /** External launch/restore fence for signed iOS notices v1. Default: `NoticeFence.layer`. */
   readonly noticeFence?: Layer.Layer<NoticeFence>
   /** The gates the pages serve. Default: every gate `gates.ts` wires. */
@@ -150,6 +153,9 @@ export const appLayer = <E, R>(config: Layer.Layer<WebConfig, E, R>, edges: AppE
   const securityEventsFeed =
     edges.securityEventsFeed ??
     preferOuterOrDefault(SecurityEventsFeed, Layer.provide(SecurityEventsFeed.layer, outbound))
+  const canaryEventsFeed =
+    edges.canaryEventsFeed ??
+    preferOuterOrDefault(CanaryEventsFeed, Layer.provide(CanaryEventsFeed.layer, outbound))
 
   const outside = Layer.mergeAll(
     ApprovalSignals.layer,
@@ -167,6 +173,7 @@ export const appLayer = <E, R>(config: Layer.Layer<WebConfig, E, R>, edges: AppE
     ordinaryNotifyProxy,
     ordinaryNotifyPolicy,
     securityEventsFeed,
+    canaryEventsFeed,
     edges.gates ?? gatesLayer,
   )
   const noticeFence =
