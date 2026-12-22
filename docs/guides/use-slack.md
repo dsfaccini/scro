@@ -19,16 +19,18 @@ token and allow one channel.
 ## Set it up
 
 1. At [api.slack.com/apps](https://api.slack.com/apps), create an app, add the
-   scopes your agent needs, and install it in the workspace. Add
-   `channels:read` and `groups:read`, so scro can show who sees a message:
-   without them every post asks.
+   scopes your agent needs, and install it in the workspace. So that scro can
+   show who sees a message, add `channels:read`, `groups:read`, `im:read`,
+   `mpim:read` and `users:read`, and `files:read` for files. A post to a
+   conversation scro cannot read asks, even under a rule that allows it.
 2. On the agent's machine, run `scro key request slack` and paste the token on
    your phone.
 3. Invite the bot to the channels it should work in.
 
 To let the agent post in one channel without asking, choose **From now on** on
 an approval page, or add a rule on the policy page. A message that notifies a
-group, and a channel later shared with another company, still ask.
+group, and a channel later shared with another company, still ask, unless the
+rule names them.
 
 ## Client limits
 

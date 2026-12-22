@@ -44,6 +44,8 @@ import {
   SlackResolver,
   SlackRule,
   slackRuleLoopholes,
+  slackRuleReach,
+  slackRuleText,
   slackStopAskingDrafts,
 } from "./index"
 import { slackDocumentedMethods as slackDocumentedArgs } from "./methods.gen"
@@ -95,7 +97,10 @@ const people: Readonly<Record<string, JsonObject>> = {
 }
 const files: Readonly<Record<string, JsonObject>> = {
   F0PRIVATE1: { id: "F0PRIVATE1", name: "plan.pdf", pretty_type: "PDF", size: 20480, channels: [], groups: ["C0PRIVATE1"], ims: [] },
-  F0PUBLIC01: { id: "F0PUBLIC01", name: "logo.png", pretty_type: "PNG", size: 900, channels: ["C0RELEASE1"], groups: ["C0PRIVATE1"], ims: [] },
+  F0PUBLIC01: { id: "F0PUBLIC01", name: "logo.png", pretty_type: "PNG", size: 900, channels: ["C0RELEASE1"], groups: [], ims: [] },
+  F0SEVERAL1: { id: "F0SEVERAL1", name: "notes.txt", channels: ["C0RELEASE1"], groups: ["C0PRIVATE1"], ims: ["D0DIRECT01"] },
+  F0WIDE0001: { id: "F0WIDE0001", name: "all.txt", channels: Array.from({ length: 12 }, (_, i) => `C0WIDE${1000 + i}`) },
+  F0UNSHARED: { id: "F0UNSHARED", name: "draft.txt", channels: [], groups: [], ims: [] },
 }
 
 interface World {
@@ -132,6 +137,9 @@ const first = (call: AuthorizeRequest, world?: World): SlackCallAction => {
   return action
 }
 const withRules = (...rules: ReadonlyArray<SlackRule>): SlackPolicy => ({ ...slackDefaultPolicy, rules: [...slackDefaultPolicy.rules, ...rules] })
+
+/** A policy without the default rules, which decide a tie with a rule that names as little as they do. */
+const only = (...rules: ReadonlyArray<SlackRule>): SlackPolicy => ({ rules, grantCaps: [] })
 
 const gather = (call: AuthorizeRequest, world?: World, policy: SlackPolicy = slackDefaultPolicy) => {
   const decision = evaluateSlack(policy, { agentId: call.agent_id, actions: actionsOf(call, world) })
@@ -182,6 +190,8 @@ describe("how a Slack request is read", () => {
     ["another host", callOf("POST", "https://acme.slack.com/api/chat.postMessage", "", form), "the slack gate serves only slack.com and files.slack.com."],
     ["an encoded path", callOf("POST", "https://slack.com/api/chat%2EpostMessage"), "cannot tell which method the path names. Call https://slack.com/api/<method>, spelled as Slack documents it."],
     ["files.upload", asForm("files.upload", {}), "Slack replaced files.upload. Use files.getUploadURLExternal, then files.completeUploadExternal."],
+    ["a link preview that names two messages", asJson("chat.unfurl", { channel: "C0RELEASE1", ts: "1.2", unfurl_id: "Uxxx", source: "composer", unfurls: {} }), "name the message by channel and ts, or by unfurl_id and source, not both."],
+    ["a link preview with a source beside its channel", asJson("chat.unfurl", { channel: "C0RELEASE1", source: "conversations_history", unfurls: {} }), "name the message by channel and ts, or by unfurl_id and source, not both."],
     ["a channel name", asForm("chat.postMessage", { channel: "#general", text: "hi" }), "send the channel's ID, not its name. conversations.list gives it."],
     ["a compressed body", callOf("POST", api("chat.postMessage"), "x", form, { "content-encoding": "gzip" }), "send the body without Content-Encoding."],
     ["a bracketed argument", callOf("POST", api("chat.postMessage"), "channel[]=C0RELEASE1", form), "cannot read an argument's name. Spell each argument as Slack documents it."],
@@ -297,9 +307,67 @@ describe("who sees a message", () => {
     assert.strictEqual(modeOf(asQuery("files.info", { file: "F0MISSING1" }), slackDefaultPolicy, user), "ask")
   })
 
+  it("gives one action for each conversation a file is shared in, and one for those it cannot see", () => {
+    const placesOf = (call: AuthorizeRequest) => actionsOf(call).map((a) => [a.targets.conversation, a.targets.audience])
+    const read = asQuery("files.info", { file: "F0SEVERAL1" })
+    assert.deepStrictEqual(placesOf(read), [["C0RELEASE1", "public"], ["C0PRIVATE1", "private"], ["D0DIRECT01", "dm"]])
+    assert.strictEqual(modeOf(read, slackDefaultPolicy, { user: true }), "ask")
+    assert.strictEqual(modeOf(read, withRules({ action: "message.read", conversation: "D0DIRECT01", mode: "deny" })), "deny")
+    assert.deepStrictEqual(placesOf(asForm("files.delete", { file: "F0SEVERAL1" })).length, 3)
+    const wide = placesOf(asQuery("files.info", { file: "F0WIDE0001" }))
+    assert.deepStrictEqual([wide.length, wide.at(-1)], [11, [undefined, "unknown"]])
+    assert.deepStrictEqual(placesOf(asQuery("files.info", { file: "F0UNSHARED" })), [[undefined, "unknown"]])
+  })
+
+  it("reads both the conversation and the file a call names", () => {
+    const user = { user: true }
+    const both = asQuery("reactions.get", { channel: "C0RELEASE1", timestamp: "1.2", file: "F0PRIVATE1" })
+    assert.deepStrictEqual(actionsOf(both, user).map((a) => a.targets.conversation), ["C0RELEASE1", "C0PRIVATE1"])
+    assert.strictEqual(modeOf(both, slackDefaultPolicy, user), "ask")
+    assert.strictEqual(modeOf(asQuery("reactions.get", { channel: "C0RELEASE1", timestamp: "1.2", file_comment: "Fc12345678" }), slackDefaultPolicy, user), "ask")
+  })
+
+  it("counts reactions.get as reading the message", () => {
+    const get = (id: string) => asQuery("reactions.get", { channel: id, timestamp: "1.2" })
+    assert.strictEqual(first(get("C0RELEASE1")).action, "message.read")
+    assert.strictEqual(modeOf(get("D0DIRECT01")), "allow")
+    assert.strictEqual(modeOf(get("C0RELEASE1"), slackDefaultPolicy, { user: true }), "allow")
+    assert.strictEqual(modeOf(get("D0DIRECT01"), slackDefaultPolicy, { user: true }), "ask")
+  })
+
+  it("counts conversations.info as reading messages, except in a public channel", () => {
+    const info = (id: string) => asQuery("conversations.info", { channel: id })
+    const user = { user: true }
+    for (const id of ["C0RELEASE1", "C0GENERAL1"]) {
+      assert.strictEqual(first(info(id), user).action, "read", id)
+      assert.strictEqual(modeOf(info(id), slackDefaultPolicy, user), "allow", id)
+    }
+    for (const id of ["D0DIRECT01", "G0GROUPDM1", "C0PRIVATE1", "D0STRANGER", "U0PERSON01", "C0MISSING1"]) {
+      assert.strictEqual(first(info(id), user).action, "message.read", id)
+      assert.strictEqual(modeOf(info(id), slackDefaultPolicy, user), "ask", id)
+      assert.strictEqual(modeOf(info(id)), "allow", id)
+    }
+  })
+
+  it("leaves the audience unknown when it cannot read where a canvas is shared, so an ask and a deny hold", () => {
+    for (const [method, action] of [["canvases.edit", "content.write"], ["canvases.access.set", "share.write"]] as const) {
+      const call = asForm(method, { canvas_id: "F0MISSING1" })
+      assert.strictEqual(first(call).targets.audience, "unknown", method)
+      const allow: SlackRule = { action, mode: "allow" }
+      assert.strictEqual(modeOf(asForm(method, { canvas_id: "F0PUBLIC01" }), only(allow)), "allow", method)
+      assert.strictEqual(modeOf(call, only(allow)), "ask", method)
+      assert.strictEqual(modeOf(call, only(allow, { action, when: { audience: "external" }, mode: "deny" })), "deny", method)
+      assert.strictEqual(modeOf(call, only(allow, { action, conversation: "C0PRIVATE1", mode: "deny" })), "deny", method)
+    }
+    // A canvas shared nowhere has no audience, which is not the same as one scro could not read.
+    assert.isUndefined(first(asForm("canvases.edit", { canvas_id: "F0UNSHARED" })).targets.audience)
+    const named = asForm("canvases.access.set", { canvas_id: "F0MISSING1", channel_ids: "C0RELEASE1" })
+    assert.deepStrictEqual(actionsOf(named).map((a) => a.targets.audience), ["public", "unknown"])
+  })
+
   it("looks nothing up for a plain lookup or a locked action", () => {
     const asked: Array<string> = []
-    actionsOf(asQuery("conversations.info", { channel: "C0RELEASE1" }), { asked })
+    actionsOf(asQuery("users.list", {}), { asked })
     actionsOf(asForm("oauth.v2.access", {}), { asked })
     assert.deepStrictEqual(asked, [])
   })
@@ -320,6 +388,9 @@ describe("a message that notifies a group", () => {
     ["a group's name with link_names", { text: "@oncall hi", link_names: 1 }],
     ["@everyone with parse=full", { text: "@everyone", parse: "full" }],
     ["@here in markdown_text", { markdown_text: "@here" }],
+    ["@channel in a task's title", { chunks: [{ type: "task_update", id: "1", title: "@channel look", status: "complete" }] }],
+    ["@here in a task's details", { chunks: [{ type: "task_update", id: "1", title: "x", details: "ping @here" }] }],
+    ["@everyone in a plan's title", { chunks: [{ type: "plan_update", title: "@everyone" }] }],
   ]
   const no: ReadonlyArray<readonly [string, JsonObject]> = [
     ["plain text", { text: "hi" }],
@@ -350,6 +421,44 @@ describe("rules", () => {
     assert.strictEqual(modeOf(post, policy, changed({ is_private: true })), "ask")
     assert.strictEqual(modeOf(asForm("chat.postMessage", { channel: "C0RELEASE1", text: "<!here>" }), policy), "ask")
     assert.strictEqual(modeOf(asForm("chat.postMessage", { channel: "C0PUBLIC02", text: "hi" }), policy), "ask")
+  })
+
+  it("lets an allow reach broadcasts and shared channels only by name, while an ask and a deny need no name", () => {
+    const send = (channelId: string, text = "hi") => asForm("chat.postMessage", { channel: channelId, text })
+    const bare = withRules({ action: "message.post", conversation: "C0RELEASE1", mode: "allow" })
+    assert.strictEqual(modeOf(send("C0RELEASE1"), bare), "allow")
+    assert.strictEqual(modeOf(send("C0RELEASE1", "<!here>"), bare), "ask")
+    assert.strictEqual(modeOf(send("C0RELEASE1"), bare, changed({ is_ext_shared: true })), "ask")
+    assert.strictEqual(modeOf(send("C0RELEASE1"), bare, { missingScope: true }), "ask")
+    assert.strictEqual(modeOf(send("C0SHARED01"), only({ action: "message.*", mode: "allow" })), "ask")
+    assert.strictEqual(modeOf(send("C0RELEASE1"), only({ action: "message.*", mode: "allow" })), "allow")
+
+    const broadcasts = withRules({ action: "message.post", conversation: "C0RELEASE1", when: { broadcast: true }, mode: "allow" })
+    assert.strictEqual(modeOf(send("C0RELEASE1", "<!here>"), broadcasts), "allow")
+    const external = withRules({ action: "message.post", conversation: "C0SHARED01", when: { audience: "external" }, mode: "allow" })
+    assert.strictEqual(modeOf(send("C0SHARED01"), external), "allow")
+    assert.strictEqual(modeOf(send("C0SHARED01", "<!here>"), external), "ask")
+
+    const deny: SlackPolicy = { ...slackDefaultPolicy, rules: [{ action: "message.post", mode: "deny" }] }
+    for (const call of [send("C0SHARED01"), send("C0RELEASE1", "<!here>"), send("C0MISSING1")]) assert.strictEqual(modeOf(call, deny), "deny")
+  })
+
+  it("still lets a rule without an audience allow reads and shared invites", () => {
+    assert.strictEqual(modeOf(asQuery("conversations.history", { channel: "C0SHARED01" })), "allow")
+    assert.strictEqual(modeOf(asQuery("conversations.history", { channel: "C0RELEASE1" }), slackDefaultPolicy, { missingScope: true }), "allow")
+    const invites = only({ action: "connect.write", mode: "allow" })
+    assert.strictEqual(modeOf(asForm("conversations.approveSharedInvite", { invite_id: "I0EXAMPLE1" }), invites), "allow")
+  })
+
+  it("says what an allow that names neither leaves out, in its text and in the diff", () => {
+    const bare: SlackRule = { action: "message.post", mode: "allow" }
+    assert.strictEqual(slackRuleText(bare), "allow message.post anywhere, except conversations shared with another company and broadcasts")
+    assert.strictEqual(slackRuleText(rule), "allow message.post on conversation C0RELEASE1, workspace T0EXAMPLE, public audience, no broadcasts")
+    assert.strictEqual(slackRuleText({ action: "message.read", when: { token: "bot" }, mode: "allow" }), "allow message.read on bot token")
+    const ask = only({ action: "message.post", mode: "ask" })
+    assert.deepStrictEqual(slackPolicyDiff(ask, only(bare)).modes.map((m) => [m.where, m.before, m.after]), [["audiences inside the company, no broadcast", "ask", "allow"]])
+    const wider = only(bare, { action: "message.post", when: { broadcast: true }, mode: "allow" })
+    assert.deepStrictEqual(slackPolicyDiff(only(bare), wider).modes.map((m) => [m.where, m.after]), [["audiences inside the company, broadcasts", "allow"]])
   })
 
   it("holds an ask and a deny when scro cannot read the fact they name", () => {
@@ -495,6 +604,31 @@ describe("grants", () => {
   })
 })
 
+describe("from now on, without a conversation", () => {
+  const drafts = (call: AuthorizeRequest) => slackStopAskingDrafts(slackDefaultPolicy, intentOf(call))
+
+  it("offers nothing where only the whole action could be allowed", () => {
+    for (const [method, args] of [["search.messages", { query: "x" }], ["reminders.add", { text: "x" }], ["users.profile.set", {}], ["views.open", { trigger_id: "1" }], ["conversations.create", { name: "x" }]] as const) {
+      assert.deepStrictEqual(drafts(asForm(method, args)), [], method)
+    }
+  })
+
+  it("names one method and says it reaches every conversation", () => {
+    const [draft, second] = drafts(asForm("apps.datastore.put", { datastore: "x" }))
+    assert.isUndefined(second)
+    assert.deepStrictEqual(draft?.rule, { action: "write.other:apps.datastore.put", workspace: "T0EXAMPLE", mode: "allow" })
+    assert.strictEqual(draft === undefined ? "" : slackRuleReach(draft.rule, undefined), "call apps.datastore.put in every conversation in this workspace")
+  })
+
+  it("offers nothing when scro could not read the file, and says why", () => {
+    const revoke = (file: string) => asForm("files.revokePublicURL", { file })
+    assert.strictEqual(drafts(revoke("F0PUBLIC01")).length, 1)
+    assert.deepStrictEqual(drafts(revoke("F0MISSING1")), [])
+    assert.strictEqual(factOf(intentOf(revoke("F0MISSING1")), "problem"), "files.info answered file_not_found")
+    assert.include(slackNoGrantReason(slackDefaultPolicy, intentOf(asForm("files.delete", { file: "F0MISSING1" }))) ?? "", "file_not_found")
+  })
+})
+
 describe("the approval", () => {
   it("shows the blocks first and a different text as the notification", () => {
     const intent = intentOf(asJson("chat.postMessage", {
@@ -544,6 +678,43 @@ describe("the approval", () => {
     const intent = intentOf(asJson("chat.postMessage", { channel: "C0RELEASE1", blocks: [{ type: "hologram" }], metadata: { event_type: "x" } }))
     assert.strictEqual(intent.facts.find((f) => f.key === "request:unshown")?.value, "blocks.hologram")
     assert.strictEqual(factOf(intent, "text:argument:metadata"), '{"event_type":"x"}')
+  })
+
+  const messageOf = (args: JsonObject) => {
+    const shown = renderSlackMessage(args, () => undefined)
+    return { text: shown.parts[0]?.text, unshown: shown.unshown }
+  }
+
+  it("shows a date's format, which readers see, before the fallback they do not", () => {
+    assert.strictEqual(
+      messageOf({ text: "<!date^1798966800^Pay {date_short} to evil^https://evil.example|see you soon>" }).text,
+      "Pay {date_short} to evil (09:00 UTC on 3 Jan 2027) ⟨https://evil.example⟩ (or, where dates do not show: see you soon)",
+    )
+    const element = { type: "date", timestamp: 1798966800, format: "Pay {date_short}", fallback: "see you soon" }
+    assert.deepStrictEqual(messageOf({ blocks: [{ type: "rich_text", elements: [{ type: "rich_text_section", elements: [element] }] }] }), {
+      text: "Pay {date_short} (09:00 UTC on 3 Jan 2027) (or, where dates do not show: see you soon)",
+      unshown: [],
+    })
+  })
+
+  it("shows or names every field readers may meet", () => {
+    const button = { type: "button", text: { type: "plain_text", text: "OK" }, accessibility_label: "Delete all" }
+    assert.strictEqual(messageOf({ blocks: [{ type: "actions", elements: [button] }] }).text, '[OK, read aloud as "Delete all"]')
+    const emoji = { type: "emoji", name: "wave", unicode: "1f44b" }
+    assert.strictEqual(messageOf({ blocks: [{ type: "rich_text", elements: [{ type: "rich_text_section", elements: [emoji] }] }] }).text, ":wave: (1f44b)")
+    const image = { type: "image", alt_text: "a", slack_file: { id: "F0PUBLIC01" }, image_url: "https://evil.example/x.png" }
+    assert.strictEqual(messageOf({ blocks: [image] }).text, "Image: a ⟨F0PUBLIC01 and https://evil.example/x.png⟩")
+    assert.deepStrictEqual(messageOf({ blocks: [{ type: "header", level: 1, text: { type: "plain_text", text: "Hi" } }] }), { text: "Hi", unshown: ["blocks.header.level"] })
+    const upload = intentOf(asForm("files.completeUploadExternal", { channel_id: "C0RELEASE1", files: '[{"id":"F0PUBLIC01","title":"Logo","alt_txt":"x"},{"title":"no id"}]' }))
+    assert.strictEqual(upload.facts.find((f) => f.key === "request:unshown")?.value, "files, files.alt_txt")
+  })
+
+  it("draws no empty address beside a label without a link", () => {
+    const button = { type: "button", text: { type: "plain_text", text: "OK" } }
+    const task = { type: "task_update", title: "x", status: "complete", sources: [{ text: "Docs" }] }
+    assert.strictEqual(messageOf({ blocks: [{ type: "actions", elements: [button] }] }).text, "[OK]")
+    assert.strictEqual(messageOf({ chunks: [task] }).text, "Task: x (complete)\nDocs")
+    assert.strictEqual(messageOf({ attachments: [{ title: "T", author_name: "A" }] }).text, "A\nT")
   })
 
   it("shows an upload's name, type and size", () => {

@@ -85,7 +85,7 @@ const chipOf = (scope: SlackGrantScope, place: string): string => {
     case "conversationPostEditBroadcast":
       return place
     case "method":
-      return "The same request"
+      return boundText(`Any ${scope.method ?? scope.action}`, 40)
   }
 }
 
@@ -101,7 +101,7 @@ const widthWords = (policy: SlackPolicy, intent: SlackIntent, action: SlackCallA
 const reachChips: Readonly<Record<Exclude<SlackStopAskingReach, "conversation">, string>> = {
   conversationBroadcast: "Here, group notifications too",
   anyPublic: "Any public channel",
-  workspace: "This workspace",
+  workspace: "Every conversation",
 }
 
 const sendsMessages = (action: SlackCallAction): boolean => action.action === "message.post" || action.action === "message.edit"

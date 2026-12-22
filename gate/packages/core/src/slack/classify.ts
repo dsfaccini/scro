@@ -1,7 +1,7 @@
 /**
  * The Slack classifier. One call names one method, whose action the method
- * table gives; a call that names several conversations gives one action for
- * each, and the strictest decides. The conversation's audience is looked up,
+ * table gives; a call that names several conversations, or a file shared in
+ * several, gives one action for each, and the strictest decides. The conversation's audience is looked up,
  * never taken from the request.
  */
 import { Effect, Result } from "effect"
@@ -125,6 +125,8 @@ interface SlackAct {
   readonly method: string
   readonly conversations: ReadonlyArray<string>
   readonly file?: string | undefined
+  /** Whether it acts on a file, a canvas or a List that scro cannot tell from its arguments. */
+  readonly unseenItem?: boolean | undefined
   readonly resource?: string | undefined
   readonly thread?: string | undefined
   readonly broadcast?: boolean | undefined
@@ -160,22 +162,38 @@ const locate = (credentialId: string, act: SlackAct, fresh: boolean): Effect.Eff
       identity,
     })
     if (!readsAudience(action)) return act.conversations.length === 0 ? [of(undefined, undefined, undefined)] : act.conversations.map((id) => of(id, undefined, undefined))
-    // A file's own readers are those of the widest conversation it is shared in.
-    const conversations = act.conversations.length > 0 ? act.conversations : (fileInfo?.sharedIn.slice(0, 1) ?? [])
-    if (conversations.length === 0) return [of(undefined, undefined, action.startsWith("message.") || action === "file.publish" ? "unknown" : undefined)]
-    return yield* Effect.forEach(conversations, (id) => Effect.map(slackConversation(credentialId, id, identity, fresh), (info) => of(id, info, info.audience)))
+    // Acting on a file acts in every conversation it is shared in. A post only sends it to the ones the call names.
+    const item = action === "message.post" ? undefined : fileInfo
+    const conversations = [...new Set([...act.conversations, ...(item?.sharedIn ?? [])])]
+    const located = conversations.slice(0, conversationLimit)
+    const needsPlace = action.startsWith("message.") || action === "file.publish" || action === "connect.write"
+    const unseen =
+      act.unseenItem === true ||
+      item?.problem !== undefined ||
+      conversations.length > located.length ||
+      (needsPlace && (conversations.length === 0 || item?.sharedIn.length === 0))
+    const places = yield* Effect.forEach(located, (id) => Effect.map(slackConversation(credentialId, id, identity, fresh), (info) => of(id, info, info.audience)))
+    if (unseen) return [...places, of(undefined, undefined, "unknown")]
+    if (places.length === 0) return [of(undefined, undefined, undefined)]
+    return method === "conversations.info" ? places.map((place): SlackCallAction => (isPublicPlace(place) ? { action: "read", targets: { method }, unresolved: [] } : place)) : places
   })
+
+const isPublicPlace = ({ targets }: SlackCallAction): boolean => targets.audience === "public" || targets.audience === "everyone"
 
 const actOf = (method: SlackMethod, args: SlackArguments): Result.Result<SlackAct, Unclassified> =>
   Result.flatMap(method.action === "read" ? Result.succeed([]) : conversationsOf(method, args), (conversations) => {
     const sends = sendsMessage(method.action)
     const thread = textArgument(args, "thread_ts")
+    const file = method.file === undefined ? undefined : textArgument(args, method.file)
+    if (method.name === "chat.unfurl" && (args.unfurl_id !== undefined || args.source !== undefined) && (args.channel !== undefined || args.ts !== undefined)) {
+      return Result.fail({ code: "two_messages", message: "name the message by channel and ts, or by unfurl_id and source, not both." })
+    }
     const replyBroadcast = sends && textArgument(args, "reply_broadcast") !== undefined && textArgument(args, "reply_broadcast") !== "false"
     return Result.succeed({
       action: method.action,
       method: method.name,
       conversations,
-      ...(method.file === undefined ? {} : { file: textArgument(args, method.file) }),
+      ...(method.file === undefined ? {} : { file, unseenItem: args.file_comment !== undefined || (file === undefined && conversations.length === 0) }),
       ...(method.resource === undefined ? {} : { resource: textArgument(args, method.resource) }),
       ...(sends ? { broadcast: isSlackBroadcast(method.name, args), thread, ...(replyBroadcast ? { replyBroadcast } : {}) } : {}),
     })

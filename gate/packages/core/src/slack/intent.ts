@@ -20,7 +20,7 @@ import { slackFile, type SlackFileInfo, slackName, type SlackResolver } from "./
 import { renderSlackMessage, slackMentions, slackMessageArguments } from "./message"
 import type { SlackMethod } from "./methods"
 import { SlackActionNameSchema, slackAudienceWords, SlackAudienceSchema, SlackCredential, type SlackDecision, SlackTokenKindSchema } from "./policy"
-import { describeSlack, slackPlace, slackTitle } from "./words"
+import { describeSlack, slackPlace, slackTitle, timeWords } from "./words"
 
 const optional = Schema.optionalKey
 
@@ -91,17 +91,6 @@ const fileFacts = (key: string, label: string, file: SlackFileInfo, title?: stri
   ...(file.kind === undefined && file.size === undefined ? [] : [fact(`${key}:kind`, "Type and size", revealInvisible([file.kind, file.size === undefined ? undefined : sizeWords(file.size)].filter((part) => part !== undefined).join(" · ")))]),
 ]
 
-const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const
-const two = (n: number): string => String(n).padStart(2, "0")
-
-/** `09:00 UTC on 3 Jan 2027`, or the argument itself when it is no time. */
-const timeWords = (seconds: string): string => {
-  const at = new Date(Number(seconds) * 1000)
-  return !/^\d{1,12}$/.test(seconds) || Number.isNaN(at.getTime())
-    ? revealInvisible(seconds)
-    : `${two(at.getUTCHours())}:${two(at.getUTCMinutes())} UTC on ${at.getUTCDate()} ${months[at.getUTCMonth()] ?? ""} ${at.getUTCFullYear()}`
-}
-
 const argumentText = (value: Json): string => (typeof value === "string" ? value : isList(value) && value.every((item) => typeof item === "string") ? value.join(", ") : Result.getOrElse(canonicalJson(value), () => ""))
 
 const placeFacts = (action: SlackCallAction, index: number, count: number): ReadonlyArray<IntentFact> => {
@@ -110,19 +99,30 @@ const placeFacts = (action: SlackCallAction, index: number, count: number): Read
   const at = count === 1 ? "" : `:${index}`
   const members = info?.members === undefined ? "" : ` · ${info.members} members`
   const place = slackPlace(conversation, info)
+  const problem = info?.problem ?? (conversation === undefined ? action.fileInfo?.problem : undefined)
   return [
     ...(audience === undefined ? [] : [fact(`audience${at}`, "Who sees it", `${slackAudienceWords[audience]}${members}`)]),
     ...(action.targets.broadcast === true ? [fact(`notifies${at}`, "Notifies", "Everyone in the channel or in a user group")] : []),
     ...(info?.name !== undefined && action.targets.audience !== "group_dm" ? [supplied(`channel${at}`, "Channel", `#${info.name}`)] : []),
     ...(info?.personName !== undefined ? [supplied(`person${at}`, "Person", info.personName)] : []),
     ...(info?.topic !== undefined ? [supplied(`topic${at}`, "Topic", info.topic)] : []),
-    ...(info?.problem !== undefined ? [fact(`problem${at}`, "Not read", info.problem)] : []),
+    ...(problem !== undefined ? [fact(`problem${at}`, "Not read", problem)] : []),
     ...(conversation === undefined || place === undefined ? [] : [fact(`conversation${at}`, "Conversation ID", conversation, true)]),
   ]
 }
 
 /** The arguments the page shows in its own words, or that only say where. */
 const shownElsewhere: ReadonlySet<string> = new Set([...slackMessageArguments, "username", "icon_url", "icon_emoji", "post_at"])
+
+/** What an upload's `files` hold besides the id and the title the page shows. */
+const unshownUploads = (files: Json | undefined): ReadonlyArray<string> => {
+  if (!isList(files)) return []
+  const unshown = files.flatMap((item) => {
+    if (!isObject(item) || typeof item.id !== "string") return ["files"]
+    return Object.entries(item).flatMap(([key, value]) => (key === "id" || (key === "title" && typeof value === "string") ? [] : [`files.${key}`]))
+  })
+  return [...new Set(unshown)].sort()
+}
 
 const callFacts = (credentialId: string, method: SlackMethod, args: SlackArguments, first: SlackCallAction): Effect.Effect<{ readonly facts: ReadonlyArray<IntentFact>; readonly unshown: ReadonlyArray<string> }, never, SlackResolver> =>
   Effect.gen(function* () {
@@ -134,6 +134,7 @@ const callFacts = (credentialId: string, method: SlackMethod, args: SlackArgumen
       if (name !== undefined) names.set(id, name)
     }
     const message = renderSlackMessage(args, (id) => names.get(id))
+    const uploadsUnshown = method.name === "files.completeUploadExternal" ? unshownUploads(args.files) : []
     const uploads = method.name === "files.completeUploadExternal" && isList(args.files) ? args.files.flatMap((item) => (isObject(item) && typeof item.id === "string" ? [{ id: item.id, title: item.title }] : [])) : undefined
     const files = yield* Effect.forEach((uploads ?? []).slice(0, nameLimit), ({ id, title }) => Effect.map(slackFile(credentialId, id, true), (file) => ({ file, title })))
     const shownAs = [textArgument(args, "username"), textArgument(args, "icon_emoji"), textArgument(args, "icon_url")].filter((part) => part !== undefined)
@@ -152,7 +153,7 @@ const callFacts = (credentialId: string, method: SlackMethod, args: SlackArgumen
         return [supplied(`argument:${name}`, revealInvisible(name).slice(0, 60), ids.length > 0 ? peopleText(ids) : argumentText(value))]
       }),
     ]
-    return { facts, unshown: message.unshown }
+    return { facts, unshown: [...message.unshown, ...uploadsUnshown] }
   })
 
 /** Reads the request again with fresh lookups and builds what its approval shows. */

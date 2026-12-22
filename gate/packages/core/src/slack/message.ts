@@ -12,6 +12,7 @@ import { revealInvisible } from "../intent-schema"
 import type { Json, JsonObject } from "../render-model"
 import { isList, isObject, type SlackArguments, textArgument } from "./arguments"
 import type { SlackMethodName } from "./methods"
+import { timeWords } from "./words"
 
 /** The name scro looked up for an id a message mentions; `undefined` leaves the id. */
 export type SlackNameOf = (id: string) => string | undefined
@@ -60,7 +61,9 @@ export const isSlackBroadcast = (method: SlackMethodName, args: SlackArguments):
   const objects = values.flatMap(objectsOf)
   if (objects.some((o) => o.type === "broadcast" || o.type === "usergroup")) return true
   const parsedText = objects.flatMap((o) => (typeof o.text === "string" && (isMarkdown(o) || (o.type === "mrkdwn" && o.verbatim !== true)) ? [o.text] : []))
-  const markdown = [args.markdown_text, args.initial_comment].filter((value) => typeof value === "string")
+  // A stream's other chunks, such as a task's title and details, also show text by rules scro cannot tell.
+  const chunks = isList(args.chunks) ? args.chunks.filter((chunk) => !isObject(chunk) || chunk.type !== "blocks").flatMap(stringsOf) : []
+  const markdown = [args.markdown_text, args.initial_comment, ...chunks].filter((value) => typeof value === "string")
   if ([...parsedText, ...markdown].some((text) => plainMention.test(text))) return true
 
   const linksNames = !["", "false", "none"].includes(textArgument(args, "link_names") ?? "")
@@ -76,7 +79,11 @@ export const isSlackBroadcast = (method: SlackMethodName, args: SlackArguments):
 
 const jsonOf = (value: Json): string => Result.getOrElse(canonicalJson(value), () => "")
 
-const link = (label: string, url: string): string => (label === "" || label === url ? url : `${label} ⟨${url}⟩`)
+const link = (label: string, url: string): string => (label === "" || label === url ? url : url === "" ? label : `${label} ⟨${url}⟩`)
+
+/** A date as Slack shows it: the format, whose text around the `{…}` parts readers see as is, then what clients that cannot format it show. */
+const date = (timestamp: string, format: string, url: string, fallback: string): string =>
+  `${link(`${format === "" ? "" : `${format} `}(${timeWords(timestamp)})`, url)}${fallback === "" ? "" : ` (or, where dates do not show: ${fallback})`}`
 
 /** Members that only style or identify a part, which readers do not see and which change nothing they do. */
 const styling: ReadonlySet<string> = new Set([
@@ -101,7 +108,10 @@ class Renderer {
         const label = bar < 0 ? "" : inner.slice(bar + 1)
         if (target.startsWith("@")) return this.mention("@", target.slice(1))
         if (target.startsWith("#")) return this.mention("#", target.slice(1))
-        if (target.startsWith("!date^")) return link(label, target.split("^")[3] ?? "").trimEnd()
+        if (target.startsWith("!date^")) {
+          const [, timestamp = "", format = "", ...url] = target.split("^")
+          return date(timestamp, format, url.join("^"), label)
+        }
         if (target.startsWith("!subteam^")) return this.mention("@", target.slice("!subteam^".length))
         if (target.startsWith("!")) return `@${target.slice(1)}`
         return link(label, target)
@@ -151,7 +161,9 @@ class Renderer {
 
   image(path: string, object: JsonObject): string {
     const file = object.slack_file
-    const address = isObject(file) ? (typeof file.url === "string" ? file.url : typeof file.id === "string" ? file.id : jsonOf(file)) : this.field(path, object, "image_url")
+    const [only, second] = isObject(file) ? Object.values(file) : []
+    const named = file === undefined ? "" : typeof only === "string" && second === undefined ? only : jsonOf(file)
+    const address = [named, this.field(path, object, "image_url")].filter((part) => part !== "").join(" and ")
     this.rest(path, object, ["image_url", "slack_file", "alt_text", "title"])
     return lines([this.text(`${path}.title`, object.title), `Image: ${link(this.field(path, object, "alt_text"), address)}`])
   }
@@ -163,7 +175,8 @@ class Renderer {
     if (object.type === "button" || object.type === "workflow_button") {
       const at = `${path}.${object.type}`
       this.rest(at, object, ["text", "url", "accessibility_label"])
-      return `[${link(this.text(`${at}.text`, object.text), this.field(at, object, "url"))}]`
+      const spoken = this.field(at, object, "accessibility_label")
+      return `[${link(this.text(`${at}.text`, object.text), this.field(at, object, "url"))}${spoken === "" ? "" : `, read aloud as ${JSON.stringify(spoken)}`}]`
     }
     const kind = typeof object.type === "string" ? object.type : "element"
     this.rest(`${path}.${kind}`, object, ["placeholder"])
@@ -202,10 +215,10 @@ class Renderer {
         return `@${this.field(at, object, "range")}`
       case "emoji":
         this.rest(at, object, ["name", "unicode"])
-        return `:${this.field(at, object, "name")}:`
+        return `:${this.field(at, object, "name")}:${object.unicode === undefined ? "" : ` (${this.field(at, object, "unicode")})`}`
       case "date":
         this.rest(at, object, ["fallback", "url", "timestamp", "format"])
-        return link(this.field(at, object, "fallback") || `time ${jsonOf(object.timestamp ?? null)}`, this.field(at, object, "url")).trimEnd()
+        return date(typeof object.timestamp === "string" ? object.timestamp : jsonOf(object.timestamp ?? null), this.field(at, object, "format"), this.field(at, object, "url"), this.field(at, object, "fallback"))
       default:
         this.unshown.add(at)
         return ""
@@ -216,7 +229,7 @@ class Renderer {
     const at = `${path}.${typeof object.type === "string" ? object.type : "block"}`
     switch (object.type) {
       case "header":
-        this.rest(at, object, ["text", "level"])
+        this.rest(at, object, ["text"])
         return this.text(`${at}.text`, object.text)
       case "section":
         this.rest(at, object, ["text", "fields", "accessory"])
@@ -292,8 +305,8 @@ class Renderer {
     }
     const shown = lines([
       this.text(`${path}.pretext`, object.pretext),
-      link(this.field(path, object, "author_name"), this.field(path, object, "author_link")).trimEnd(),
-      link(this.text(`${path}.title`, object.title), this.field(path, object, "title_link")).trimEnd(),
+      link(this.field(path, object, "author_name"), this.field(path, object, "author_link")),
+      link(this.text(`${path}.title`, object.title), this.field(path, object, "title_link")),
       this.text(`${path}.text`, object.text),
       ...this.list(`${path}.fields`, object.fields, (p, item) => {
         this.rest(p, item, ["title", "value"])

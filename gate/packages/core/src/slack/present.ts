@@ -126,7 +126,7 @@ export const slackNoGrantReason = (policy: SlackPolicy, intent: SlackIntent): st
   if (action === undefined) return undefined
   if (slackGrantCapFor(policy, action.action) === "none") return `${action.action} gets no grant: each request needs its own approval`
   const problem = slackFact(intent, "problem")
-  return slackGrantIssue(problem === undefined || action.targets.conversation === undefined ? action : { ...action, conversationInfo: { id: action.targets.conversation, audience: "unknown", problem } })
+  return slackGrantIssue(problem === undefined ? action : { ...action, conversationInfo: { id: action.targets.conversation ?? "", audience: "unknown", problem } })
 }
 
 /**
@@ -180,14 +180,16 @@ const isPolicy = Schema.is(SlackPolicy)
 /**
  * The rules "From now on" offers: this conversation while its audience stays
  * the same, or any public channel. A rule for messages leaves broadcasts out
- * unless the message is one. An action that names no conversation gets one
- * for the workspace. None where scro could not read who sees it.
+ * unless the message is one. A call that names no conversation gets one only
+ * where a rule can name its method. None where scro could not read who sees
+ * it, or the file.
  */
 export const slackStopAskingDrafts = (policy: SlackPolicy, intent: SlackIntent, machine?: "thisMachine" | "everyMachine"): ReadonlyArray<SlackStopAskingDraft> => {
   const action = slackAskedAction(intent)
   if (action === undefined || slackGrantIssue(action) !== undefined) return []
   const { workspace, conversation, audience, broadcast } = action.targets
-  if (workspace === undefined || audience === "unknown") return []
+  if (workspace === undefined || audience === "unknown" || slackFact(intent, "problem") !== undefined) return []
+  if (conversation === undefined && action.operation === undefined) return []
   const pattern = action.operation === undefined ? action.action : `${action.action}:${action.operation}`
   const facts = { ...(audience === undefined ? {} : { audience }), ...(broadcast === undefined ? {} : { broadcast }) }
   const when = Object.keys(facts).length === 0 ? {} : { when: facts }

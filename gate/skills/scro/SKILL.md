@@ -349,7 +349,8 @@ least 100000.
   as `application/x-www-form-urlencoded`. The SDKs do this.
 - A bot token reads the conversations the bot is in without asking. A user
   token reads public channels without asking; private channels and direct
-  messages ask. Posting, editing and deleting ask the person.
+  messages ask, and so does `conversations.info` on one, whose answer can
+  hold the latest message. Posting, editing and deleting ask the person.
 - scro holds a request for up to 25 seconds while the person decides. The
   Python SDK gives up after 30 seconds by default; in Codex, set `timeout_ms`
   to at least 60000.

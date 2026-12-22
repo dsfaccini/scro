@@ -118,7 +118,8 @@ export const slackMethodRows: Readonly<Record<SlackMethodName, SlackMethodRow>> 
   "conversations.declineSharedInvite": { action: "write.other", resource: "invite_id" },
   "conversations.externalInvitePermissions.set": { action: "connect.write", conversation: ["channel"] },
   "conversations.history": { action: "message.read", conversation: ["channel"] },
-  "conversations.info": { action: "read" },
+  // Its answer holds a direct message's latest text. `classify.ts` makes it a `read` in a public channel.
+  "conversations.info": { action: "message.read", conversation: ["channel"] },
   "conversations.invite": { action: "member.write", conversation: ["channel"] },
   "conversations.inviteShared": { action: "connect.write", conversation: ["channel"] },
   "conversations.join": { action: "channel.write", conversation: ["channel"] },
@@ -183,7 +184,8 @@ export const slackMethodRows: Readonly<Record<SlackMethodName, SlackMethodRow>> 
   "pins.list": { action: "message.read", conversation: ["channel"] },
   "pins.remove": { action: "content.write", conversation: ["channel"], resource: "timestamp" },
   "reactions.add": { action: "status.write", conversation: ["channel"] },
-  "reactions.get": { action: "read" },
+  // Its answer holds the message or the file.
+  "reactions.get": { action: "message.read", conversation: ["channel"], file: "file" },
   "reactions.list": { action: "message.read" },
   "reactions.remove": { action: "status.write", conversation: ["channel"] },
   "reminders.add": { action: "content.write" },

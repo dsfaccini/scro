@@ -6,6 +6,13 @@
  * name, and otherwise only facts Slack answers at request time, so scro keeps
  * no list of channels. A fact scro could not read fails closed: an `allow`
  * that names it does not match, an `ask` or `deny` does.
+ *
+ * An `allow` covers a message that notifies a group only when it says
+ * `broadcast: true`, and a conversation shared with another company only when
+ * it says `audience: external`. An audience scro could not read may be such a
+ * one, so it does not match either. The audience part leaves out
+ * `message.read`, which sends nothing outside, and `connect.write`, which is
+ * about other companies.
  */
 import { Result, Schema } from "effect"
 import { CredentialId } from "../credential"
@@ -122,8 +129,8 @@ const isPerson = (id: string): boolean => id.startsWith("U") || id.startsWith("W
 
 const conversationFit = (wanted: string, { action, targets }: SlackCallAction): Fit => {
   const { conversation, person } = targets
-  // A read or a search that names no conversation can reach the one the rule names.
-  if (conversation === undefined) return action.startsWith("message.") ? "doubt" : "no"
+  // A read or a search that names no conversation, or a file scro could not read, can reach the one the rule names.
+  if (conversation === undefined) return action.startsWith("message.") || targets.audience === "unknown" ? "doubt" : "no"
   if (wanted === conversation || wanted === person) return "yes"
   if (isPerson(wanted)) return conversation.startsWith("D") && person === undefined ? "doubt" : "no"
   // A direct message addressed by its person's id may be the one the rule names by its own.
@@ -135,6 +142,12 @@ const audienceFit = (wanted: SlackAudience, audience: SlackAudience | undefined)
 
 const same = <A>(wanted: A | undefined, have: A | undefined): Fit => (wanted === undefined || wanted === have ? "yes" : have === undefined ? "doubt" : "no")
 
+/** Whether an `allow` rule for `action` must name `external` to reach a conversation shared with another company. */
+const namesExternal = (action: SlackActionName): boolean => meta(action).conditions.includes("audience") && action !== "message.read" && action !== "connect.write"
+
+/** How an `allow` that names no audience fits `audience`. */
+const unnamedAudienceFit = (audience: SlackAudience | undefined): Fit => (audience === "external" ? "no" : audience === "unknown" ? "doubt" : "yes")
+
 const ruleFits = (rule: SlackRule, action: SlackCallAction): ReadonlyArray<Fit> => {
   const { targets } = action
   const { conditions, locked } = meta(action.action)
@@ -145,8 +158,8 @@ const ruleFits = (rule: SlackRule, action: SlackCallAction): ReadonlyArray<Fit> 
   return [
     rule.workspace !== undefined && !readsToken ? unread : same(rule.workspace, targets.workspace),
     rule.conversation === undefined ? "yes" : conversationFit(rule.conversation, action),
-    when.audience === undefined ? "yes" : audienceFit(when.audience, targets.audience),
-    when.broadcast === undefined ? "yes" : !conditions.includes("broadcast") ? unread : when.broadcast === (targets.broadcast ?? false) ? "yes" : "no",
+    when.audience !== undefined ? audienceFit(when.audience, targets.audience) : rule.mode === "allow" && namesExternal(action.action) ? unnamedAudienceFit(targets.audience) : "yes",
+    when.broadcast === undefined ? (rule.mode === "allow" && targets.broadcast === true ? "no" : "yes") : !conditions.includes("broadcast") ? unread : when.broadcast === (targets.broadcast ?? false) ? "yes" : "no",
     when.token !== undefined && !readsToken ? unread : same(when.token, targets.token),
   ]
 }
@@ -209,9 +222,20 @@ const scopeText = (rule: SlackRule): string => {
   return parts.length === 0 ? "anywhere" : revealInvisible(parts.join(", "))
 }
 
+/** What an `allow` rule leaves out because it does not name it. */
+const leftOut = (rule: SlackRule): ReadonlyArray<string> => {
+  if (rule.mode !== "allow") return []
+  const actions = slackActionNames.filter((action) => !meta(action).locked && actionPatternMatches(otherAction, rule.action, action, undefined))
+  return [
+    ...(rule.when?.audience === undefined && actions.some(namesExternal) ? ["conversations shared with another company"] : []),
+    ...(rule.when?.broadcast === undefined && actions.some((action) => meta(action).conditions.includes("broadcast")) ? ["broadcasts"] : []),
+  ]
+}
+
 export const slackRuleText = (rule: SlackRule): string => {
   const scope = scopeText(rule)
-  return `${rule.mode} ${revealInvisible(rule.action)}${scope === "anywhere" ? " anywhere" : ` on ${scope}`}`
+  const except = leftOut(rule)
+  return `${rule.mode} ${revealInvisible(rule.action)}${scope === "anywhere" ? " anywhere" : ` on ${scope}`}${except.length === 0 ? "" : `, except ${except.join(" and ")}`}`
 }
 
 /** What an action does, after "may". */
@@ -222,7 +246,7 @@ export const slackActionReach: Readonly<Record<SlackActionName, string>> = {
   "message.post": "post messages and files",
   "message.edit": "edit messages",
   "message.delete": "delete messages",
-  "status.write": "add reactions and set statuses",
+  "status.write": "add reactions and set statuses, titles and prompts",
   "interaction.respond": "open and update views",
   "content.write": "change canvases, Lists, bookmarks and pins",
   "channel.write": "change the conversation",
@@ -248,7 +272,9 @@ export const slackRuleReach = (rule: SlackRule, where: string | undefined): stri
       ? ` in ${where ?? rule.conversation}${audience === undefined ? "" : ` while it is ${whileWords[audience]}`}`
       : audience === "public"
         ? " in any public channel"
-        : ""
+        : rule.workspace !== undefined
+          ? " in every conversation in this workspace"
+          : ""
   const broadcast = rule.when?.broadcast === undefined ? "" : rule.when.broadcast ? ", when they notify a group" : ", unless they notify a group"
   return revealInvisible(`${does}${place}${broadcast}`)
 }
@@ -307,7 +333,9 @@ const dimensions = (rules: ReadonlyArray<SlackRule>, action: SlackActionName): R
   const { conditions } = meta(action)
   const agents = distinct(rules.map((rule) => rule.when?.agent)).filter((agent) => agent !== "*")
   const conversations = distinct(rules.map((rule) => rule.conversation))
-  const audiences = conditions.includes("audience") ? distinct(rules.map((rule) => rule.when?.audience)) : []
+  const allows = rules.filter((rule) => rule.mode === "allow")
+  const leavesOutExternal = namesExternal(action) && allows.some((rule) => rule.when?.audience === undefined)
+  const audiences = conditions.includes("audience") ? distinct([...rules.map((rule) => rule.when?.audience), ...(leavesOutExternal ? ["external" as const] : [])]) : []
   const otherAudience = slackAudiences.find((audience) => audience !== "unknown" && !audiences.some((named) => named === audience))
   const operations = action === otherAction ? distinct(rules.map((rule) => (rule.action.startsWith(`${otherAction}:`) ? rule.action.slice(otherAction.length + 1) : undefined))) : []
   const named = <A>(values: ReadonlyArray<A>, sample: (value: A) => Sample, rest: ReadonlyArray<Sample>): ReadonlyArray<Sample> =>
@@ -317,10 +345,10 @@ const dimensions = (rules: ReadonlyArray<SlackRule>, action: SlackActionName): R
     named(conversations, (conversation) => ({ text: `conversation ${conversation}`, targets: { conversation, ...(isPerson(conversation) ? { person: conversation } : {}) } }), [{ text: "other conversations", targets: { conversation: "C0OTHER000" } }]),
     named(distinct(rules.map((rule) => rule.workspace)), (workspace) => ({ text: `workspace ${workspace}`, targets: { workspace } }), [{ text: "other workspaces", targets: { workspace: "T0OTHER000" } }]),
     named(audiences, (audience) => ({ text: `${audience.replace("_", " ")} audience`, targets: { audience } }), [
-      ...(otherAudience === undefined ? [] : [{ text: "other audiences", targets: { audience: otherAudience } }]),
+      ...(otherAudience === undefined ? [] : [{ text: audiences.length === 1 && audiences[0] === "external" ? "audiences inside the company" : "other audiences", targets: { audience: otherAudience } }]),
       { text: "an unknown audience", targets: { audience: "unknown" as const } },
     ]),
-    conditions.includes("broadcast") && rules.some((rule) => rule.when?.broadcast !== undefined)
+    conditions.includes("broadcast") && (rules.some((rule) => rule.when?.broadcast !== undefined) || allows.length > 0)
       ? [{ text: "no broadcast", targets: { broadcast: false } }, { text: "broadcasts", targets: { broadcast: true } }]
       : [{ text: "" }],
     conditions.includes("token") && rules.some((rule) => rule.when?.token !== undefined)
@@ -459,7 +487,7 @@ const sameJson = (a: object, b: object): boolean => {
 }
 
 /** What an allow rule for posting reaches beyond one conversation without broadcasts, which its action's warning is about. */
-const postsWide = (rule: SlackRule): boolean => rule.conversation === undefined || rule.when?.broadcast !== false
+const postsWide = (rule: SlackRule): boolean => rule.conversation === undefined || rule.when?.broadcast === true
 
 /** The loophole warnings beside `rule`: none for a rule that already is what the warning advises. */
 export const slackRuleLoopholes = (rule: SlackRule): ReadonlyArray<{ readonly action: string; readonly loophole: Loophole }> =>
@@ -522,7 +550,7 @@ export type SlackPolicyEdit = typeof SlackPolicyEdit.Type
 export const slackEditGuide: ReadonlyArray<GateEditGuideOf<SlackPolicyEdit>> = ruleEditGuide<SlackPolicyEdit>({
   gate: "slack",
   scope:
-    "workspace is a workspace ID; conversation is a conversation's ID, or a person's for the direct message with them, never a name; when.audience is external, everyone, public, private, group_dm or dm; when.broadcast says whether the message notifies a group; when.token is bot or user",
+    "workspace is a workspace ID; conversation is a conversation's ID, or a person's for the direct message with them, never a name; when.audience is external, everyone, public, private, group_dm or dm; when.broadcast says whether the message notifies a group; when.token is bot or user. An allow rule covers broadcasts only with when.broadcast true, and, except for message.read and connect.write, a conversation shared with another company only with when.audience external",
   addRule: {
     _tag: "AddRule",
     rule: { action: "message.post", workspace: "T0EXAMPLE", conversation: "C0EXAMPLE", when: { audience: "public", broadcast: false }, mode: "allow" },

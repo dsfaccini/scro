@@ -16,6 +16,17 @@ const channelName = /^[\p{L}\p{N}_-]{1,80}$/u
 export const slackPlace = (conversation: string | undefined, info: SlackConversationInfo | undefined): string | undefined =>
   info?.name !== undefined && info.audience !== "group_dm" && channelName.test(info.name) ? `#${info.name}` : conversation
 
+const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const
+const two = (n: number): string => String(n).padStart(2, "0")
+
+/** `09:00 UTC on 3 Jan 2027`, or the argument itself when it is no time. */
+export const timeWords = (seconds: string): string => {
+  const at = new Date(Number(seconds) * 1000)
+  return !/^\d{1,12}$/.test(seconds) || Number.isNaN(at.getTime())
+    ? revealInvisible(seconds)
+    : `${two(at.getUTCHours())}:${two(at.getUTCMinutes())} UTC on ${at.getUTCDate()} ${months[at.getUTCMonth()] ?? ""} ${at.getUTCFullYear()}`
+}
+
 const isMessage = (action: string): boolean => action.startsWith("message.")
 
 /** The action and its place in one line. */
@@ -49,6 +60,8 @@ const titles: Partial<Record<SlackMethodName | "download", string>> = {
   "files.revokePublicURL": "Remove a file's public link",
   "conversations.history": "Read messages in {place}",
   "conversations.replies": "Read a thread in {place}",
+  "conversations.info": "Read the details and latest message of {place}",
+  "reactions.get": "Read a message or a file and its reactions",
   "files.info": "Read a file",
   download: "Download a file",
   "canvases.getContent": "Read a canvas",

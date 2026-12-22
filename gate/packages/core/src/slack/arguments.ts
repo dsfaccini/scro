@@ -159,7 +159,7 @@ const bodyText = (call: AuthorizeRequest): string | undefined => {
   }
 }
 
-/** Exactly the two types Slack reads, with an optional UTF-8 charset. Slack compares the type case-sensitively. */
+/** Exactly the two types Slack reads, with an optional UTF-8 charset. Slack compares the JSON type case-sensitively and the form type not; both must be in lower case here. */
 const contentType = /^(application\/json|application\/x-www-form-urlencoded)(?:; ?charset=(?:utf-8|UTF-8))?$/
 
 const bodyArguments = (call: AuthorizeRequest, method: SlackMethod): Result.Result<ReadonlyArray<readonly [string, Json]>, Unclassified> => {

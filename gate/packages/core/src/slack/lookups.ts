@@ -1,8 +1,9 @@
 /**
  * What the gate reads from Slack before it decides: whose token it is, who
  * sees a conversation, and what a file is. A lookup that fails never denies:
- * it leaves the fact `unknown`, which no allow rule and no grant matches, and
- * says which scope would answer it.
+ * it leaves the audience `unknown` and says which scope would answer it. No
+ * grant matches it, and only a rule that allows `message.read` for a token,
+ * such as the default one for a bot, or `connect.write` still allows it.
  */
 import { Context, Effect, Result, Schema } from "effect"
 import { slackApiHost, slackConversationPattern, slackFilePattern, slackUserPattern } from "./arguments"

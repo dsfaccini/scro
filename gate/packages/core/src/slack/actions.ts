@@ -82,7 +82,7 @@ export const slackActions: Readonly<Record<SlackActionName, SlackActionMeta>> = 
     ...why("A deleted message cannot be restored, so a grant stays short."),
     ...loophole("A deleted message or file cannot be restored.", oneChannel),
   }),
-  "status.write": meta("Add reactions, mark as read, set a thread's status, or start a file upload", "allow", token, limit(hour, 100), why("These show only a status or a reaction.")),
+  "status.write": meta("Add reactions, mark as read, start a file upload, or set a thread's status, title or prompts, which take free text", "allow", token, limit(hour, 100), why("A reaction, or a thread's short status, title or prompts, posts no message.")),
   "interaction.respond": meta("Open or update a view, or finish a workflow step", "ask", token, limit(8 * hour, 200), why("Each answers something a person just did in Slack.")),
   "content.write": meta("Change canvases, Lists, bookmarks, pins, reminders, to-dos or calls", "ask", audience, limit(hour, 20), why("These change content other people rely on, so a grant stays short.")),
   "channel.write": meta("Create, open, join, rename or archive a conversation, or set its topic", "ask", audience, limit(hour, 20), why("These change a conversation for everyone in it, so a grant stays short.")),

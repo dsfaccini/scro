@@ -147,6 +147,17 @@ describe("the Slack gate", () => {
     }).pipe(Effect.provide(layer())),
   )
 
+  it.effect("names the method on the chip of a grant for one method, and offers no rule for the whole action", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* signedIn
+      yield* refused(slackCall("reminders.add", "text=x", { contentType: "application/x-www-form-urlencoded" }))
+      const [id = ""] = yield* pendingApprovals(browser)
+      const { options } = yield* approvalDetail(browser, id)
+      assert.deepStrictEqual(options?.forAWhile?.widths.map((w) => [w.key, w.chip]), [["method", "Any reminders.add"]])
+      assert.isNull(options?.stopAsking)
+    }).pipe(Effect.provide(layer())),
+  )
+
   it.effect("asks when Slack does not say who sees it, and names the scope the app lacks", () =>
     Effect.gen(function* () {
       const { browser } = yield* signedIn
