@@ -155,7 +155,7 @@ function isProtectedVaultPath(method, path) {
   if (pathname === "/v1/passkey-offers" || pathname.startsWith("/v1/passkey-offers/")) {
     return upper === "GET" && pathname === "/v1/passkey-offers";
   }
-  return /^\/v1\/(?:credentials|tokens|jwt-trusts|blocks|audit|intakes|credential-offers|credential-requests|requests\/|devices(?:$|\/)|verify-assertion|check-key)/.test(pathname);
+  return /^\/v1\/(?:credentials|tokens|jwt-trusts|blocks|audit|intakes|credential-offers|credential-requests|requests\/|devices(?:$|\/)|verify-assertion|check-key|canaries|machine-offers|pg-targets|pg-target-offers)/.test(pathname);
 }
 
 function typedWireVal(val) {
