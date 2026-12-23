@@ -124,6 +124,11 @@ export const railwayFindingText = (finding: RailwayFinding): { readonly label: s
       return { label: "Compose file not read", text: "images, commands and environment from a compose file scro does not read" }
     case "shared-variable-enabled":
       return { label: "Shared variables handed out", text: `services ${finding.services.map(quoteSuppliedText).join(", ")} get the shared variables` }
+    case "sandbox-public-domains":
+      return {
+        label: "Public domains",
+        text: `publishes the sandbox on the internet: ${finding.domains.map((d) => (d.prefix === undefined ? `port ${d.port}` : `${quoteSuppliedText(d.prefix)} (port ${d.port})`)).join(", ")}`,
+      }
   }
 }
 

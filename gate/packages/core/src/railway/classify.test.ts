@@ -460,3 +460,48 @@ describe("queries (§8.2 step 7, §8.6)", () => {
     )
   })
 })
+
+describe("sandboxCreate publicDomains", () => {
+  const create = (input: JsonObject) => op("mutation($input: SandboxCreateInput!) { sandboxCreate(input: $input) { id } }", { input })
+
+  it("emits network.expose and names the domains when publicDomains is non-empty", () => {
+    const withPrefix = create({ environmentId: environment, networkIsolation: "PRIVATE", publicDomains: [{ port: 8080, prefix: "demo" }] })
+    const c1 = classified(withPrefix)
+    assert.deepStrictEqual(actionsOf(withPrefix), ["sandbox.write", "network.expose"])
+    const expose1 = the(withPrefix, "network.expose")
+    assert.deepStrictEqual(targets(expose1), { workspace: undefined, project: undefined, environment, service: "", resource: "", unknown: [], unresolved: ["project", "workspace"] })
+    assert.deepStrictEqual(c1.findings, [{ kind: "sandbox-public-domains", domains: [{ port: 8080, prefix: "demo" }] }])
+
+    const noPrefix = create({ environmentId: environment, networkIsolation: "PRIVATE", publicDomains: [{ port: 3000 }] })
+    const c2 = classified(noPrefix)
+    assert.deepStrictEqual(actionsOf(noPrefix), ["sandbox.write", "network.expose"])
+    assert.deepStrictEqual(c2.findings, [{ kind: "sandbox-public-domains", domains: [{ port: 3000 }] }])
+  })
+
+  it("keeps sourceSandboxId on network.expose when forking with publicDomains", () => {
+    const forked = create({ environmentId: environment, sourceSandboxId: service, networkIsolation: "PRIVATE", publicDomains: [{ port: 8080 }] })
+    const expose = the(forked, "network.expose")
+    assert.strictEqual(expose.resource, `sandbox/${service}`)
+    assert.strictEqual(expose.service, "")
+  })
+
+  it("stays sandbox.write alone when publicDomains is absent or empty", () => {
+    for (const extra of [{}, { publicDomains: [] }]) {
+      const c = classified(create({ environmentId: environment, ...extra }))
+      assert.deepStrictEqual(
+        c.actions.map((a) => a.action),
+        ["sandbox.write"],
+      )
+      assert.deepStrictEqual(c.findings, [])
+    }
+  })
+
+  it("refuses out-of-range ports and non-list publicDomains", () => {
+    for (const port of [0, 65536]) {
+      const out = classifyRailwayCall(call(create({ environmentId: environment, publicDomains: [{ port }] })))
+      assert.isTrue(Result.isFailure(out) && out.failure.code === "bad-value")
+    }
+    const nonList = classifyRailwayCall(call(op("mutation($input: SandboxCreateInput!) { sandboxCreate(input: $input) { id } }", { input: { environmentId: environment, publicDomains: "demo" } })))
+    assert.isTrue(Result.isFailure(nonList))
+  })
+})

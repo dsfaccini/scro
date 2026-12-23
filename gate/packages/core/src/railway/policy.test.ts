@@ -16,7 +16,7 @@ import { checkedRailwayGrant, railwayGrantContains, railwayGrantCovers, type Rai
 import { buildRailwayIntent, gatherRailwayIntent, parseRailwayIntent, railwayIntentSummary, railwayRetryRequest } from "./intent"
 import { classifyRailwayWithLookups, type RailwayCallAction, RailwayResolver } from "./lookup"
 import { authorize, fakeRailway } from "./lookup.fixture"
-import { evaluateRailway, railwayDefaultPolicy, RailwayPolicy, type RailwayRule } from "./policy"
+import { evaluateRailway, railwayDefaultPolicy, railwayGrantCapFor, RailwayPolicy, type RailwayRule } from "./policy"
 import { railwayAgentProposalIssue, railwayPolicyDiff } from "./policy-diff"
 import { railwayApprovalContext, railwayAskedAction, railwayGrantOffer, railwayPreselectedWidth, railwayPresenter } from "./present"
 import { applyRailwayEdits } from "./proposal"
@@ -321,5 +321,34 @@ describe("the effective diff and proposals", () => {
     assert.isTrue(Result.isSuccess(applied))
     assert.isTrue(Result.isFailure(applyRailwayEdits(railwayDefaultPolicy, [{ _tag: "AddRule", rule: { action: "access.grant", mode: "allow" } }])))
   })
+})
+
+describe("sandboxCreate publicDomains policy and facts", () => {
+  it.effect("still asks under a sandbox.write allow rule, records domains and loophole in facts, and caps network.expose at 15 min / 5", () =>
+    Effect.gen(function* () {
+      const req = authorize(
+        op("mutation($input: SandboxCreateInput!) { sandboxCreate(input: $input) { id } }", {
+          input: {
+            environmentId: environment,
+            networkIsolation: "PRIVATE",
+            publicDomains: [{ port: 8080, prefix: "demo" }, { port: 3000 }],
+          },
+        }),
+      )
+      const allowSandboxWrite = withRules([{ action: "sandbox.write", environment, mode: "allow" }])
+      const decision = yield* decide(allowSandboxWrite, req)
+      assert.strictEqual(decision.mode, "ask")
+      const { intent } = yield* intentOf(req, allowSandboxWrite)
+      const domainFact = intent.facts.find((f) => f.label === "Finding: Public domains")
+      assert.isDefined(domainFact)
+      assert.include(domainFact?.value ?? "", '"demo"')
+      assert.include(domainFact?.value ?? "", "8080")
+      assert.include(domainFact?.value ?? "", "port 3000")
+      assert.isTrue(intent.facts.some((f) => f.key === "loophole:network.expose"))
+      assert.deepStrictEqual(railwayGrantCapFor(railwayDefaultPolicy, "network.expose"), { minutes: 15, uses: 5 })
+      const expose = only(yield* classified(req), "network.expose")
+      assert.deepStrictEqual(railwayGrantWidthsFor(expose), ["exact"])
+    }),
+  )
 })
 
