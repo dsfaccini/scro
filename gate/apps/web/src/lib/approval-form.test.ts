@@ -92,6 +92,7 @@ describe("the sentence of an approval as a form (C-sentence-approval-form)", () 
       ["for 15 min", true],
       ["for 1 h", true],
       ["for 4 h (the limit is 1 h)", false],
+      ["for 8 h (the limit is 1 h)", false],
       ["for 24 h (the limit is 1 h)", false],
     ])
     assert.isTrue(timeChoices(merge, once).custom)

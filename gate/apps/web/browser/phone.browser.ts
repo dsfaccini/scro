@@ -314,7 +314,7 @@ describe("phone layout", () => {
     await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
     await pickWord(page, "How long", /^for 4 h/)
     const times = (await choices(page, "How long")).map((text) => text.replace(/,.*/, ""))
-    assert.deepStrictEqual(times, ["just once", "for 15 min", "for 1 h", "for 4 h", "for 24 h", "from now on (changes your policy)", "another time…"])
+    assert.deepStrictEqual(times, ["just once", "for 15 min", "for 1 h", "for 4 h", "for 8 h", "for 24 h", "from now on (changes your policy)", "another time…"])
     await pickWord(page, "How long", /^another time/)
     const field = page.getByLabel(/^For how many hours/)
     assert.isTrue(await field.evaluate((element) => element === document.activeElement))
@@ -1406,11 +1406,11 @@ describe("phone layout", () => {
         // Always opens on just once, even with a last pick.
         const lastPick = page.getByRole("region", { name: "Last pick" })
         await lastPick.waitFor()
-        assert.match(await says(page), /^Let build-runner rerun ci-review\.yml started by pull_request_review on pull request 482 of acme\/widgets just once$/)
+        assert.match(await says(page), /^Let build-runner rerun ci-review\.yml started by pull request review on pull request 482 of acme\/widgets just once$/)
         assert.include(await lastPick.innerText(), "up to 5 times")
         // Picking it again restores the reach, the time and the count.
         await lastPick.getByRole("button", { name: "Pick it again", exact: true }).click()
-        assert.match(await says(page), /rerun ci-review\.yml started by pull_request_review on any branch of acme\/widgets until .+ up to 5 times$/)
+        assert.match(await says(page), /rerun ci-review\.yml started by pull request review on any branch of acme\/widgets until .+ up to 5 times$/)
         assert.strictEqual(await lastPick.count(), 0)
         await pickWord(page, "How long", /^just once/)
         // One word at a time, and a grant narrower than any rule offers no rule.

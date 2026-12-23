@@ -59,7 +59,7 @@ describe("a send's sentence", () => {
       const outside = words(workspaceDefaultPolicy, yield* intentOf(call(send())), "exact")
       assert.deepStrictEqual(outside.choices, {
         message: ["this mail", "*any mail"],
-        recipient: ["*ana@example.com", "Anyone at example.com (not offered)!"],
+        recipient: ["*ana@example.com (external)", "Anyone at example.com (not offered)!"],
         attachments: ["*without attachments", "with or without attachments"],
       })
       assert.lengthOf(notOffered(outside.detail), 1)
