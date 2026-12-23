@@ -1167,7 +1167,7 @@ async function createSyntheticVaultServer({ axeSource, uiOrigin }) {
 
     if (req.method === "GET" && pathname === "/v1/devices") {
       sendJson(res, 200, {
-        devices: [
+        known_devices: [
           {
             device_id: state.knownDeviceId ?? "PzziuxOowBRnjNH4Y9JZwDjnD15kmmBpl7SSlOADCZo",
             device_kind: "browser",
@@ -1176,6 +1176,8 @@ async function createSyntheticVaultServer({ axeSource, uiOrigin }) {
             enrolled_at: "2026-12-12T00:00:00Z",
           },
         ],
+        blocked_devices: [],
+        pending_attempts: [],
       });
       return;
     }

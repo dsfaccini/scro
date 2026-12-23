@@ -179,6 +179,11 @@ func (h *Handler) act(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err)
 		return
 	}
+	if a.kind == KindDeviceEnrollStart || a.kind == KindDeviceEnrollInitialStart {
+		if m, ok := resp.(map[string]any); ok {
+			m["has_security_destination"] = h.hasSecurityDestination(r.Context())
+		}
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 

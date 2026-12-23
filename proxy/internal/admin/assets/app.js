@@ -80,6 +80,8 @@ let r21AuthorityEpoch = 0;
 let r21AuthorityKey = "";
 let r21AuthorityEstablished = false;
 let r21IdentityLost = false;
+let pendingDevicesList = [];
+let knownDevicesReqSeq = 0;
 let r21ObservedOriginRev = "";
 let r21RejectedAuthorityError = null;
 let r21ResetPresentationEpoch = 0;
@@ -12646,6 +12648,7 @@ function showView() {
     else a.removeAttribute("aria-current");
   }
   renderReadNeeded();
+  renderPendingDevices(pendingDevicesList);
 }
 
 // ---- durations ----
@@ -13442,7 +13445,8 @@ function renderStatus() {
     fill(el, h("span", { class: "sr-only" }, "Unlocked, "), h("span", { class: "status-detail" }, `${roundedLeft(s.window_ends_at)} left`));
   } else fill(el, s.vault.charAt(0).toUpperCase() + s.vault.slice(1));
   if (!showReadState) {
-    for (const id of ["state-warning", "security-changes"]) fill($(id)).hidden = true;
+    pendingDevicesList = [];
+    for (const id of ["state-warning", "security-changes", "pending-devices"]) fill($(id)).hidden = true;
     showView();
     return;
   }
@@ -14745,6 +14749,9 @@ async function pollOwnAttemptStatus(flow) {
     matchClosed: Boolean(a.match_closed),
     recoveryAvailable: Boolean(a.recovery_available),
   };
+  if (typeof a.has_security_destination === "boolean") {
+    patch.hasSecurityDestination = a.has_security_destination;
+  }
   if (eventName === "numberExpired" || eventName === "matchExhausted" || eventName === "cancel" || eventName === "blocked" || eventName === "expired") {
     patch.matchNumber = null;
   }
@@ -14786,6 +14793,7 @@ async function startDeviceEnrollAction() {
       expiresAt: out.expires_at || null,
       matchClosed: Boolean(out.match_closed),
       recoveryAvailable: Boolean(out.recovery_available),
+      hasSecurityDestination: typeof out.has_security_destination === "boolean" ? out.has_security_destination : undefined,
     };
     const nextEvent = dk.resolveEnrollStatusEvent(out, { knownMatchExpiresAt: patch.matchExpiresAt });
     setEnrollState(nextEvent, patch);
@@ -15005,6 +15013,8 @@ function renderDeviceEnroll(stateChanged = false) {
           h("p", { class: "match-code", translate: "no", id: "device-enroll-code" }, formatSixDigitCode(data.matchNumber)),
           data.matchExpiresAt ? h("p", { class: "meta" }, `Expires ${fmtTime(data.matchExpiresAt)}`) : null) : null,
         data.recoveryEligibleAt ? h("p", { class: "meta" }, `Recovery eligible ${fmtTime(data.recoveryEligibleAt)}`) : null,
+        data.hasSecurityDestination === false ? h("div", { class: "banner warn", role: "status", id: "device-enroll-no-notice-warning" },
+          h("p", null, "No security notice destination is configured. Open your vault on a known device to confirm this sign-in.")) : null,
         data.signinNonce ? h("p", { class: "hint" }, "You’ll return to this request after signing in.") : null,
         h("div", { class: "row" },
           h("button", { type: "button", id: "device-enroll-refresh", class: "secondary", onclick: run(refreshEnrollNumber) }, "Show a new number"),
@@ -15021,6 +15031,8 @@ function renderDeviceEnroll(stateChanged = false) {
         h("div", { class: "banner warn", role: "status" },
           h("p", null, "This six-digit number expired. Show a new number to confirm from a known device.")),
         data.recoveryEligibleAt ? h("p", { class: "meta" }, `Recovery eligible ${fmtTime(data.recoveryEligibleAt)}`) : null,
+        data.hasSecurityDestination === false ? h("div", { class: "banner warn", role: "status", id: "device-enroll-no-notice-warning" },
+          h("p", null, "No security notice destination is configured. Open your vault on a known device to confirm this sign-in.")) : null,
         data.signinNonce ? h("p", { class: "hint" }, "You’ll return to this request after signing in.") : null,
         h("div", { class: "row" },
           h("button", { type: "button", id: "device-enroll-refresh", onclick: run(refreshEnrollNumber) }, "Show a new number"),
@@ -15048,6 +15060,8 @@ function renderDeviceEnroll(stateChanged = false) {
     fill(main,
       h("div", { class: "card" },
         status?.vault !== "unlocked" ? h("div", { class: "banner warn", role: "status", id: "device-recover-locked-warning" }, h("p", null, "The vault stays locked during recovery. No unlock window opens.")) : null,
+        data.hasSecurityDestination === false ? h("div", { class: "banner warn", role: "status", id: "device-enroll-no-notice-warning" },
+          h("p", null, "No security notice destination is configured. Open your vault on a known device to confirm this sign-in.")) : null,
         !data.matchClosed && data.matchNumber ? h("div", { class: "match-code-box" },
           h("span", { class: "meta" }, "Comparison number"),
           h("p", { class: "match-code", translate: "no", id: "device-enroll-code" }, formatSixDigitCode(data.matchNumber)),
@@ -15985,15 +15999,52 @@ async function submitFenceResetEnroll(resetCodeRaw) {
   notice("Browser re-enrolled for the new enforcement generation.");
 }
 
+function deviceKindLabel(kind) {
+  return kind === "ios" ? "iPhone app" : kind === "browser" ? "Browser" : "Device";
+}
+
+function pendingDeviceHeading(a) {
+  if (a.status === "confirmed") return "New device confirmed (not yet claimed)";
+  if (a.match_closed) return "New device number matching ended";
+  if (a.status === "recovery_ready") return "New device recovery eligible";
+  return "New device sign-in waiting";
+}
+
+function renderPendingDevices(items) {
+  const el = $("pending-devices");
+  if (!el) return;
+  const visible = hasReadStatus(status) && !status.setup_needed && !isDedicatedR21OrCeremonyView();
+  const actionable = (Array.isArray(items) ? items : []).filter((a) =>
+    a && typeof a.attempt_id === "string" && /^[A-Za-z0-9_-]{22}$/.test(a.attempt_id) &&
+    (a.status === "waiting" || a.status === "recovery_ready" || a.status === "confirmed"));
+  if (!visible || !actionable.length) {
+    fill(el).hidden = true;
+    return;
+  }
+  el.hidden = false;
+  fill(el, ...actionable.map((a) =>
+    h("div", { class: "security-change", "data-attempt-id": a.attempt_id },
+      h("p", null,
+        h("strong", null, pendingDeviceHeading(a)),
+        `: ${a.label || deviceKindLabel(a.device_kind)}`,
+        a.started_at ? ` · Started ${fmtTime(a.started_at)}` : ""),
+      h("div", { class: "row" },
+        h("a", { class: "button secondary small", href: `#device-review=${a.attempt_id}` }, "Review")))));
+}
+
 async function loadKnownDevices() {
   const section = $("devices-section");
   const ctx = r21Ctx();
   if (!section || !ctx) {
+    pendingDevicesList = [];
+    renderPendingDevices([]);
     if (section) section.hidden = true;
     return;
   }
   const rebindBtn = $("device-rebind-ui");
   if (ctx.mode === "staged") {
+    pendingDevicesList = [];
+    renderPendingDevices([]);
     section.hidden = false;
     if (rebindBtn) rebindBtn.hidden = true;
     fill($("device-list"),
@@ -16006,28 +16057,50 @@ async function loadKnownDevices() {
     return;
   }
   if (ctx.mode === "reset_pending") {
+    pendingDevicesList = [];
+    renderPendingDevices([]);
     section.hidden = true;
     return;
   }
   if (!ctx.enforced || !ctx.vaultBindingId) {
+    pendingDevicesList = [];
+    renderPendingDevices([]);
     section.hidden = true;
     return;
   }
+  const reqSeq = ++knownDevicesReqSeq;
   const res = await vaultDeviceFetch("GET", "/v1/devices");
-  if (!res.ok || !res.data || !Array.isArray(res.data.devices)) {
+  if (reqSeq !== knownDevicesReqSeq) return;
+  if (!hasReadStatus(status) || !r21Ctx()?.enforced || !res.ok || !res.data || (!Array.isArray(res.data.known_devices) && !Array.isArray(res.data.blocked_devices))) {
+    pendingDevicesList = [];
+    renderPendingDevices([]);
     section.hidden = true;
     return;
   }
+  const known = Array.isArray(res.data.known_devices) ? res.data.known_devices : [];
+  const blocked = Array.isArray(res.data.blocked_devices) ? res.data.blocked_devices : [];
+  pendingDevicesList = Array.isArray(res.data.pending_attempts) ? res.data.pending_attempts : [];
+  renderPendingDevices(pendingDevicesList);
   section.hidden = false;
   if (rebindBtn) rebindBtn.hidden = false;
-  fill($("device-list"), ...res.data.devices.map((d) =>
-    h("li", null,
-      h("div", { class: "item-main" },
-        h("p", { class: "item-title" }, d.label || d.device_kind || "Device", " ",
-          h("span", { class: d.status === "known" ? "badge" : "badge outline" }, d.status === "known" ? "Can sign in" : d.status)),
-        d.enrolled_at ? h("p", { class: "meta" }, `Enrolled ${fmtTime(d.enrolled_at)}`) : null),
-      d.status === "known" ? h("div", { class: "item-actions" },
-        h("button", { type: "button", class: "link danger-link", onclick: run(() => forgetKnownDevice(d)) }, "Forget device")) : null)));
+  const rows = [
+    ...known.map((d) =>
+      h("li", null,
+        h("div", { class: "item-main" },
+          h("p", { class: "item-title" }, d.label || deviceKindLabel(d.device_kind), " ",
+            h("span", { class: d.status === "known" ? "badge" : "badge outline" }, d.status === "known" ? "Can sign in" : d.status)),
+          d.enrolled_at ? h("p", { class: "meta" }, `Enrolled ${fmtTime(d.enrolled_at)}`) : null),
+        d.status === "known" ? h("div", { class: "item-actions" },
+          h("button", { type: "button", class: "link danger-link", onclick: run(() => forgetKnownDevice(d)) }, "Forget device")) : null)),
+    ...blocked.map((b) =>
+      h("li", null,
+        h("div", { class: "item-main" },
+          h("p", { class: "item-title" }, "Blocked device ",
+            h("span", { class: "badge outline" }, "Blocked")),
+          b.blocked_at ? h("p", { class: "meta" }, `Blocked ${fmtTime(b.blocked_at)}${b.reason === "stopped" ? " · Stopped from another device" : b.reason ? ` · ${b.reason}` : ""}`) : null,
+          b.device_id ? h("p", { class: "meta mono", translate: "no" }, `id ${b.device_id.slice(0, 16)}…`) : null))),
+  ];
+  fill($("device-list"), ...(rows.length ? rows : [h("li", { class: "empty" }, h("p", null, "No known devices."))]));
 }
 
 async function forgetKnownDevice(device) {
@@ -16410,7 +16483,9 @@ function init() {
       }
       if (startupRetry.state() === "waiting") return;
       if (startupRetry.state() === "exhausted") return refresh();
-      return Promise.all([loadOffers(), loadMachineOffers(), loadKeys(), loadBlocks()]);
+      const r21Mode = r21Ctx()?.mode;
+      const devicesTask = (r21Mode === "enforced" || r21Mode === "staged") ? loadKnownDevices() : Promise.resolve();
+      return Promise.all([loadOffers(), loadMachineOffers(), loadKeys(), loadBlocks(), devicesTask]);
     }).catch(showDashboardError);
   }, 15000);
   const onReturnToView = () => {
@@ -16423,6 +16498,10 @@ function init() {
       }
       if (r21Enroll && (r21Enroll.state === "waiting" || r21Enroll.state === "numberExpired" || r21Enroll.state === "matchExhausted")) {
         return pollOwnAttemptStatus(r21Enroll);
+      }
+      const r21Mode = r21Ctx()?.mode;
+      if (!isDedicatedR21OrCeremonyView() && canRead && (r21Mode === "enforced" || r21Mode === "staged")) {
+        return loadKnownDevices();
       }
       return undefined;
     }).catch((err) => {

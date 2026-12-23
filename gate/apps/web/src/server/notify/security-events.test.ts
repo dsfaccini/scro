@@ -55,6 +55,7 @@ import {
   SecurityEventsFeed,
   SecurityEventsPage,
   securityEventsPoller,
+  securityEventsDestinations,
   SecurityEventWaker,
   securityNoticeRetryBackoffMillis,
   securityRecipientKey,
@@ -697,6 +698,86 @@ describe("POST /v1/internal/security-events/wake", () => {
       for (let i = 0; i < 10 && world.notices.length === 0; i++) yield* Effect.yieldNow
       assert.strictEqual(world.notices.length, 1)
     }).pipe(Effect.provide(Layer.merge(worldLayer(world), feed)))
+  })
+})
+
+describe("GET /v1/internal/security-events/destinations", () => {
+  const makeReq = (auth?: string) =>
+    new Request("http://localhost:3000/v1/internal/security-events/destinations", {
+      method: "GET",
+      ...(auth === undefined ? {} : { headers: { authorization: auth } }),
+    })
+
+  it.effect("authenticates Bearer seam_secret and reports false when neither push nor ntfy is configured", () => {
+    const world = new TestWorld()
+    return Effect.gen(function* () {
+      yield* ensureSecurityNoticeTables
+      const { ntfyUrl: _omitted, ...cfgWithoutNtfy } = yield* WebConfig
+      const run = (req: Request) => securityEventsDestinations(req).pipe(Effect.provideService(WebConfig, cfgWithoutNtfy))
+      assert.strictEqual((yield* run(makeReq())).status, 401)
+      assert.strictEqual((yield* run(makeReq("Bearer wrong-secret"))).status, 401)
+
+      const res = yield* run(makeReq(`Bearer ${brokerSecret}`))
+      assert.strictEqual(res.status, 200)
+      assert.strictEqual(res.headers.get("cache-control"), "no-store")
+      assert.strictEqual(res.headers.get("pragma"), "no-cache")
+      assert.strictEqual(res.headers.get("x-content-type-options"), "nosniff")
+      assert.deepStrictEqual(yield* Effect.promise(() => res.json()), { has_security_destination: false })
+    }).pipe(Effect.provide(worldLayer(world)))
+  })
+
+  it.effect("reports true when ntfy is configured even with no push subscriptions", () => {
+    const world = new TestWorld()
+    return Effect.gen(function* () {
+      yield* ensureSecurityNoticeTables
+      const res = yield* securityEventsDestinations(makeReq(`Bearer ${brokerSecret}`))
+      assert.strictEqual(res.status, 200)
+      assert.deepStrictEqual(yield* Effect.promise(() => res.json()), { has_security_destination: true })
+    }).pipe(Effect.provide(worldLayer(world)))
+  })
+
+  it.effect("reports true when a retained non-staged Web Push subscription exists without ntfy", () => {
+    const world = new TestWorld()
+    return Effect.gen(function* () {
+      yield* ensureSecurityNoticeTables
+      const { ntfyUrl: _omitted, ...cfgWithoutNtfy } = yield* WebConfig
+      const sql = yield* SqlClient.SqlClient
+      const nowMs = yield* Clock.currentTimeMillis
+      yield* sql`INSERT INTO push_subscriptions
+                 (endpoint, p256dh, auth, session_hash, passkey_id, created_at, seen_at)
+                 VALUES ('https://push.invalid/v1/dest-check', 'BEHhUiGcz5kso69pAFCFTJmnP9Bv-wBKg9Kfs31ygYdTECVhc8Yl2Cznl7PIfcNpx6YLIZSbZEG75OKA1yj3S9w', 'AAAAAAAAAAAAAAAAAAAAAA', 'hash1', 'pk1', ${nowMs}, ${nowMs})`
+      const res = yield* securityEventsDestinations(makeReq(`Bearer ${brokerSecret}`)).pipe(
+        Effect.provideService(WebConfig, cfgWithoutNtfy),
+      )
+      assert.strictEqual(res.status, 200)
+      assert.deepStrictEqual(yield* Effect.promise(() => res.json()), { has_security_destination: true })
+    }).pipe(Effect.provide(worldLayer(world)))
+  })
+
+  it.effect("counts a retained APNs row only when the push relay is configured", () => {
+    const world = new TestWorld()
+    return Effect.gen(function* () {
+      yield* ensureSecurityNoticeTables
+      const { ntfyUrl: _omitted, pushRelayUrl: _noRelay, ...cfgNoRelay } = yield* WebConfig
+      const cfgWithRelay = { ...cfgNoRelay, pushRelayUrl: relayUrl }
+      const sql = yield* SqlClient.SqlClient
+      const nowMs = yield* Clock.currentTimeMillis
+      const app = yield* Effect.promise(newDeviceKey)
+      yield* sql`INSERT INTO push_subscriptions
+                 (device_key, relay_token, relay_expires_at, session_hash, passkey_id, created_at, seen_at)
+                 VALUES (${app.deviceKey}, ${relayToken(1)}, ${farExpiry}, 'hash2', 'pk2', ${nowMs}, ${nowMs})`
+      const withoutRelay = yield* securityEventsDestinations(makeReq(`Bearer ${brokerSecret}`)).pipe(
+        Effect.provideService(WebConfig, cfgNoRelay),
+      )
+      assert.strictEqual(withoutRelay.status, 200)
+      assert.deepStrictEqual(yield* Effect.promise(() => withoutRelay.json()), { has_security_destination: false })
+
+      const withRelay = yield* securityEventsDestinations(makeReq(`Bearer ${brokerSecret}`)).pipe(
+        Effect.provideService(WebConfig, cfgWithRelay),
+      )
+      assert.strictEqual(withRelay.status, 200)
+      assert.deepStrictEqual(yield* Effect.promise(() => withRelay.json()), { has_security_destination: true })
+    }).pipe(Effect.provide(worldLayer(world)))
   })
 })
 

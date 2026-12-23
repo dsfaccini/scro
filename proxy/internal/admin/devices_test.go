@@ -60,16 +60,24 @@ type r21Env struct {
 }
 
 type stubR21Relay struct {
-	seamSecret          string
-	uiOrigin            string
-	vaultOrigin         string
-	lastName            string
-	lastHeaders         map[string]string
-	lastCode            string
-	lastTxBindID        string
-	nextTxBindID        string
-	omitHandoffHeader   bool
-	tamperHandoffHeader bool
+	seamSecret             string
+	uiOrigin               string
+	vaultOrigin            string
+	lastName               string
+	lastHeaders            map[string]string
+	lastCode               string
+	lastTxBindID           string
+	nextTxBindID           string
+	omitHandoffHeader      bool
+	tamperHandoffHeader    bool
+	hasSecurityDestination func() (bool, bool)
+}
+
+func (s *stubR21Relay) HasSecurityDestination(context.Context) (bool, bool) {
+	if s.hasSecurityDestination == nil {
+		return false, false
+	}
+	return s.hasSecurityDestination()
 }
 
 func (s *stubR21Relay) Relay(_ context.Context, name, _ string, _ []byte) (int, []byte, error) {
@@ -5059,5 +5067,293 @@ func TestRelayBeginAndReadersProofBindJSONBody(t *testing.T) {
 	e.h.ServeHTTP(getRec, getReq)
 	if getRec.Code != http.StatusOK {
 		t.Fatalf("GET /v1/credentials with empty-body proof: got %d %s", getRec.Code, getRec.Body.String())
+	}
+}
+
+func TestDeviceListPendingAttemptsAndNoticeDestination(t *testing.T) {
+	e := newR21Env(t, nil)
+	sr := e.doAtomicR21Setup()
+
+	listAs := func(dk *testInstallKey, devRev, epoch, bindID string, cookie *http.Cookie) (int, map[string]any) {
+		t.Helper()
+		hdr := dk.signHTTPHeader(t, e, "vault.read", sr.vaultID, "1", devRev, epoch, bindID, http.MethodGet, "/v1/devices", nil, e.clock.Now())
+		rec := e.doJSON(http.MethodGet, "/v1/devices", nil, map[string]string{"X-Scro-Device-Proof": hdr}, cookie)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+	startEnroll := func(dk *testInstallKey, label string) (int, map[string]any) {
+		t.Helper()
+		act := map[string]any{
+			"kind":              admin.KindDeviceEnrollStart,
+			"vault_id":          sr.vaultID,
+			"device_id":         dk.deviceID,
+			"device_key_alg":    dk.alg,
+			"device_public_key": dk.pubB64,
+			"device_kind":       dk.kind,
+			"label":             label,
+		}
+		canon, nonce, ch := e.issueChallenge(act)
+		rec := e.doJSON(http.MethodPost, "/v1/actions", map[string]any{
+			"action":       json.RawMessage(canon),
+			"nonce":        webauthn.Base64URL(nonce),
+			"assertion":    e.mustAssert(sr.passkey, ch),
+			"device_proof": dk.signActionProof(t, e, admin.KindDeviceEnrollStart, sr.vaultID, canon, nonce, e.clock.Now()),
+		}, nil)
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return rec.Code, out
+	}
+	attemptStatus := func(dk *testInstallKey, attemptID string) (int, map[string]any) {
+		t.Helper()
+		scope := devices.ScopeDigestAttemptOp("device.attempt.read", sr.vaultID, attemptID)
+		hdr := dk.signCeremonyHeader(t, e, "device.attempt.read", sr.vaultID, scope, []byte("{}"), e.clock.Now())
+		rec := e.doJSON(http.MethodPost, "/v1/devices/attempts/"+attemptID+"/status", json.RawMessage("{}"), map[string]string{"X-Scro-Device-Proof": hdr})
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return rec.Code, out
+	}
+	pendingOf := func(out map[string]any) []map[string]any {
+		t.Helper()
+		raw, ok := out["pending_attempts"].([]any)
+		if !ok {
+			t.Fatalf("expected pending_attempts array, got %#v", out["pending_attempts"])
+		}
+		res := make([]map[string]any, 0, len(raw))
+		for _, item := range raw {
+			m, ok := item.(map[string]any)
+			if !ok {
+				t.Fatalf("pending attempt item not object: %#v", item)
+			}
+			res = append(res, m)
+		}
+		return res
+	}
+
+	// Unauthenticated and unknown-device GET /v1/devices fail closed.
+	if rec := e.doJSON(http.MethodGet, "/v1/devices", nil, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /v1/devices expected 401, got %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := e.doJSON(http.MethodGet, "/v1/devices", nil, nil, sr.readCookie); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("proof-less GET /v1/devices expected 401, got %d %s", rec.Code, rec.Body.String())
+	}
+	unknown := newTestInstallKey(t, devices.DeviceKindBrowser)
+	if code, _ := listAs(unknown, "1", "1", sr.vaultBindingID, sr.readCookie); code == http.StatusOK {
+		t.Fatalf("unknown device proof must not read /v1/devices")
+	}
+
+	// Initially empty pending_attempts array.
+	code, list := listAs(sr.deviceKey, "1", "1", sr.vaultBindingID, sr.readCookie)
+	if code != http.StatusOK || len(pendingOf(list)) != 0 {
+		t.Fatalf("initial /v1/devices expected 200 with empty pending_attempts, got %d %+v", code, list)
+	}
+
+	// 1. Start attempt with Gate reporting NO security destination -> false.
+	e.relay.hasSecurityDestination = func() (bool, bool) { return false, true }
+	e.clock.Advance(10 * time.Second)
+	devA := newTestInstallKey(t, devices.DeviceKindBrowser)
+	code, startA := startEnroll(devA, "Second Laptop")
+	if code != http.StatusOK {
+		t.Fatalf("startEnroll devA failed: %d %+v", code, startA)
+	}
+	if got, ok := startA["has_security_destination"].(bool); !ok || got {
+		t.Fatalf("expected has_security_destination=false, got %#v", startA["has_security_destination"])
+	}
+	attemptA := startA["attempt_id"].(string)
+	if sc, stOut := attemptStatus(devA, attemptA); sc != http.StatusOK || stOut["has_security_destination"] != false {
+		t.Fatalf("status devA expected 200 has_security_destination=false, got %d %+v", sc, stOut)
+	}
+
+	// Gate unreachable -> fail-honest false.
+	e.relay.hasSecurityDestination = func() (bool, bool) { return false, false }
+	if sc, stOut := attemptStatus(devA, attemptA); sc != http.StatusOK || stOut["has_security_destination"] != false {
+		t.Fatalf("status devA with unreachable gate expected false, got %d %+v", sc, stOut)
+	}
+
+	// Gate reports destination present -> true.
+	e.relay.hasSecurityDestination = func() (bool, bool) { return true, true }
+	if sc, stOut := attemptStatus(devA, attemptA); sc != http.StatusOK || stOut["has_security_destination"] != true {
+		t.Fatalf("status devA with destination expected true, got %d %+v", sc, stOut)
+	}
+
+	// Unknown device still cannot see pending attempt.
+	if uc, _ := listAs(devA, "1", "1", sr.vaultBindingID, sr.readCookie); uc == http.StatusOK {
+		t.Fatalf("pending device must not read /v1/devices")
+	}
+
+	// Known device sees pending attempt with safe summary fields only.
+	code, list = listAs(sr.deviceKey, "1", "1", sr.vaultBindingID, sr.readCookie)
+	if code != http.StatusOK {
+		t.Fatalf("GET /v1/devices failed: %d %+v", code, list)
+	}
+	items := pendingOf(list)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 pending attempt, got %+v", items)
+	}
+	pa := items[0]
+	if pa["attempt_id"] != attemptA || pa["status"] != devices.AttemptStatusWaiting || pa["label"] != "Second Laptop" || pa["can_confirm"] != true || pa["device_kind"] != devices.DeviceKindBrowser {
+		t.Fatalf("unexpected pending attempt summary: %+v", pa)
+	}
+	for _, forbidden := range []string{"match_number", "match_number_hmac", "match_generation", "signin_nonce_hash", "device_public_key", "initiator_credential_id", "device_id"} {
+		if _, exists := pa[forbidden]; exists {
+			t.Fatalf("pending_attempts entry must not expose %q: %+v", forbidden, pa)
+		}
+	}
+
+	// Confirm devA -> still listed as confirmed with can_confirm=false (stoppable until claimed).
+	cAct := map[string]any{
+		"kind":                     admin.KindDeviceEnrollConfirm,
+		"vault_id":                 sr.vaultID,
+		"attempt_id":               attemptA,
+		"operation_id":             devices.RandomB16(),
+		"target_device_id":         devA.deviceID,
+		"target_device_public_key": devA.pubB64,
+		"confirmer_device_id":      sr.deviceKey.deviceID,
+		"match_generation":         startA["match_generation"],
+	}
+	cCanon, cNonce, cCh := e.issueChallenge(cAct)
+	cRec := e.doJSON(http.MethodPost, "/v1/actions", map[string]any{
+		"action":       json.RawMessage(cCanon),
+		"nonce":        webauthn.Base64URL(cNonce),
+		"assertion":    e.mustAssert(sr.passkey, cCh),
+		"device_proof": sr.deviceKey.signActionProof(t, e, admin.KindDeviceEnrollConfirm, sr.vaultID, cCanon, cNonce, e.clock.Now()),
+		"match_number": startA["match_number"],
+	}, nil)
+	if cRec.Code != http.StatusOK {
+		t.Fatalf("confirm devA failed: %d %s", cRec.Code, cRec.Body.String())
+	}
+	code, list = listAs(sr.deviceKey, "1", "1", sr.vaultBindingID, sr.readCookie)
+	items = pendingOf(list)
+	if code != http.StatusOK || len(items) != 1 || items[0]["status"] != devices.AttemptStatusConfirmed || items[0]["can_confirm"] != false {
+		t.Fatalf("after confirm expected confirmed/can_confirm=false, got %d %+v", code, items)
+	}
+
+	// Past claim window (15m) -> confirmed attempt is no longer actionable and is hidden.
+	e.clock.Advance(devices.ClaimWindow + time.Second)
+	code, list = listAs(sr.deviceKey, "1", "1", sr.vaultBindingID, sr.readCookie)
+	if code != http.StatusOK || len(pendingOf(list)) != 0 {
+		t.Fatalf("expected claim-expired confirmed attempt hidden, got %d %+v", code, list["pending_attempts"])
+	}
+
+	// 2. Start + claim enrolled attempt -> disappears immediately and joins known_devices.
+	e.clock.Advance(10 * time.Second)
+	devB := newTestInstallKey(t, devices.DeviceKindBrowser)
+	code, startB := startEnroll(devB, "Claimed Laptop")
+	if code != http.StatusOK || startB["has_security_destination"] != true {
+		t.Fatalf("startEnroll devB failed or missing true flag: %d %+v", code, startB)
+	}
+	attemptB := startB["attempt_id"].(string)
+	c2Act := map[string]any{
+		"kind":                     admin.KindDeviceEnrollConfirm,
+		"vault_id":                 sr.vaultID,
+		"attempt_id":               attemptB,
+		"operation_id":             devices.RandomB16(),
+		"target_device_id":         devB.deviceID,
+		"target_device_public_key": devB.pubB64,
+		"confirmer_device_id":      sr.deviceKey.deviceID,
+		"match_generation":         startB["match_generation"],
+	}
+	c2Canon, c2Nonce, c2Ch := e.issueChallenge(c2Act)
+	if rec := e.doJSON(http.MethodPost, "/v1/actions", map[string]any{
+		"action":       json.RawMessage(c2Canon),
+		"nonce":        webauthn.Base64URL(c2Nonce),
+		"assertion":    e.mustAssert(sr.passkey, c2Ch),
+		"device_proof": sr.deviceKey.signActionProof(t, e, admin.KindDeviceEnrollConfirm, sr.vaultID, c2Canon, c2Nonce, e.clock.Now()),
+		"match_number": startB["match_number"],
+	}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("confirm devB failed: %d %s", rec.Code, rec.Body.String())
+	}
+	claimOp := devices.RandomB16()
+	claimBody, _ := json.Marshal(map[string]string{
+		"attempt_id":   attemptB,
+		"device_id":    devB.deviceID,
+		"operation_id": claimOp,
+	})
+	claimScope := devices.ScopeDigestAttemptClaim(sr.vaultID, attemptB, claimOp)
+	claimHdr := devB.signCeremonyHeader(t, e, "device.attempt.claim", sr.vaultID, claimScope, claimBody, e.clock.Now())
+	if rec := e.doJSON(http.MethodPost, "/v1/devices/attempts/"+attemptB+"/claim", json.RawMessage(claimBody), map[string]string{"X-Scro-Device-Proof": claimHdr}); rec.Code != http.StatusOK {
+		t.Fatalf("claim devB failed: %d %s", rec.Code, rec.Body.String())
+	}
+	code, list = listAs(sr.deviceKey, "1", "1", sr.vaultBindingID, sr.readCookie)
+	if code != http.StatusOK || len(pendingOf(list)) != 0 {
+		t.Fatalf("claimed attempt must be hidden, got %d %+v", code, list["pending_attempts"])
+	}
+
+	// 3. Cancelled attempt -> hidden.
+	e.clock.Advance(10 * time.Second)
+	devC := newTestInstallKey(t, devices.DeviceKindBrowser)
+	code, startC := startEnroll(devC, "Cancelled Laptop")
+	if code != http.StatusOK {
+		t.Fatalf("startEnroll devC failed: %d %+v", code, startC)
+	}
+	attemptC := startC["attempt_id"].(string)
+	cancelBody, _ := json.Marshal(map[string]string{"operation_id": devices.RandomB16()})
+	cancelScope := devices.ScopeDigestAttemptOp("device.attempt.cancel", sr.vaultID, attemptC)
+	cancelHdr := devC.signCeremonyHeader(t, e, "device.attempt.cancel", sr.vaultID, cancelScope, cancelBody, e.clock.Now())
+	if rec := e.doJSON(http.MethodPost, "/v1/devices/attempts/"+attemptC+"/cancel", json.RawMessage(cancelBody), map[string]string{"X-Scro-Device-Proof": cancelHdr}); rec.Code != http.StatusOK {
+		t.Fatalf("cancel devC failed: %d %s", rec.Code, rec.Body.String())
+	}
+	code, list = listAs(sr.deviceKey, "1", "1", sr.vaultBindingID, sr.readCookie)
+	if code != http.StatusOK || len(pendingOf(list)) != 0 {
+		t.Fatalf("cancelled attempt must be hidden, got %d %+v", code, list["pending_attempts"])
+	}
+
+	// 4. Stopped attempt -> hidden from pending_attempts and present in blocked_devices.
+	// Advance past the 3/hr per-passkey enrollment rate limit before starting devD.
+	e.clock.Advance(time.Hour + time.Minute)
+	devD := newTestInstallKey(t, devices.DeviceKindBrowser)
+	code, startD := startEnroll(devD, "Stopped Laptop")
+	if code != http.StatusOK {
+		t.Fatalf("startEnroll devD failed: %d %+v", code, startD)
+	}
+	attemptD := startD["attempt_id"].(string)
+	revPath := "/v1/devices/attempts/" + attemptD + "/review"
+	revHdr := sr.deviceKey.signHTTPHeader(t, e, "vault.read", sr.vaultID, "1", "1", "1", sr.vaultBindingID, http.MethodPost, revPath, nil, e.clock.Now())
+	revRec := e.doJSON(http.MethodPost, revPath, nil, map[string]string{"X-Scro-Device-Proof": revHdr}, sr.readCookie)
+	if revRec.Code != http.StatusOK {
+		t.Fatalf("review devD failed: %d %s", revRec.Code, revRec.Body.String())
+	}
+	var revOut struct {
+		StopTargetBinding string `json:"stop_target_binding"`
+	}
+	_ = json.Unmarshal(revRec.Body.Bytes(), &revOut)
+	stopAct := map[string]any{
+		"kind":                admin.KindDeviceEnrollStop,
+		"vault_id":            sr.vaultID,
+		"attempt_id":          attemptD,
+		"operation_id":        devices.RandomB16(),
+		"stop_target_binding": revOut.StopTargetBinding,
+	}
+	stopCanon, stopNonce, stopCh := e.issueChallenge(stopAct)
+	if rec := e.doJSON(http.MethodPost, "/v1/actions", map[string]any{
+		"action":    json.RawMessage(stopCanon),
+		"nonce":     webauthn.Base64URL(stopNonce),
+		"assertion": e.mustAssert(sr.passkey, stopCh),
+	}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("stop devD failed: %d %s", rec.Code, rec.Body.String())
+	}
+	code, list = listAs(sr.deviceKey, "1", "1", sr.vaultBindingID, sr.readCookie)
+	blockedRaw, _ := list["blocked_devices"].([]any)
+	if code != http.StatusOK || len(pendingOf(list)) != 0 || len(blockedRaw) != 1 {
+		t.Fatalf("stopped attempt must be hidden and blocked, got %d pending=%+v blocked=%+v", code, list["pending_attempts"], list["blocked_devices"])
+	}
+
+	// 5. Expired attempt -> hidden before SweepExpiredAttempts runs.
+	e.clock.Advance(25 * time.Hour)
+	devE := newTestInstallKey(t, devices.DeviceKindBrowser)
+	code, startE := startEnroll(devE, "Expired Laptop")
+	if code != http.StatusOK {
+		t.Fatalf("startEnroll devE failed: %d %+v", code, startE)
+	}
+	if code, list = listAs(sr.deviceKey, "1", "1", sr.vaultBindingID, sr.readCookie); code != http.StatusOK || len(pendingOf(list)) != 1 {
+		t.Fatalf("fresh devE should be visible, got %d %+v", code, list["pending_attempts"])
+	}
+	e.clock.Advance(devices.AttemptLifetime + time.Second)
+	if code, list = listAs(sr.deviceKey, "1", "1", sr.vaultBindingID, sr.readCookie); code != http.StatusOK || len(pendingOf(list)) != 0 {
+		t.Fatalf("expired devE must be hidden even before sweep, got %d %+v", code, list["pending_attempts"])
 	}
 }
