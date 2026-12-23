@@ -14,5 +14,5 @@ export const gcpReachWords: Partial<Readonly<Record<GcpActionName, ReachPhrase>>
   "vertex.data_read": "read any data of",
   "vertex.cache_write": "create, change or delete any context cache of",
   "object.read": ["read", "read any object"],
-  "object.write": ["write", "write any object"],
+  "object.write": ["write, restore or change the metadata of", "write, restore or change the metadata of any object"],
 }

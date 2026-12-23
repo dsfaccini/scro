@@ -14,18 +14,22 @@ type Reach = Pick<GrantScope, "action" | "repo" | "wholeRepo" | "anyCommit" | "a
 const pullRequest = (pr: number | undefined) => choice("pr", pr === undefined ? "any pull request" : `pull request ${pr}`)
 const item = (pr: number | undefined) => choice("pr", pr === undefined ? "any issue or pull request, forks and later ones included" : `#${pr}`)
 
-/** What an action on an issue or a pull request does to it, in words that end where its name follows. */
-const itemWords: Partial<Readonly<Record<GrantScope["action"], readonly [does: string, any: string]>>> = {
-  "pr.edit": ["edit", "any pull request"],
-  "pr.retarget": ["change the base branch of", "any pull request"],
-  "pr.close": ["close", "any pull request"],
-  "pr.reopen": ["reopen", "any pull request"],
-  "pr.update_branch": ["merge the base branch into", "any pull request"],
-  "review.comment": ["comment on or review, without approving,", "any pull request"],
-  "review.request_changes": ["request changes on", "any pull request"],
-  "review.approve": ["approve", "any pull request"],
-  "review.dismiss": ["dismiss a review of", "any pull request"],
-  "review.resolve_thread": ["resolve or reopen review threads of", "any pull request"],
+/**
+ * What an action does to a pull request, in words that end where its name
+ * follows: `any` for a grant or a rule, from every operation the action takes,
+ * and `once` for a request, where the action has one operation only.
+ */
+const pullWords: Partial<Readonly<Record<GrantScope["action"], { readonly any: string; readonly once?: string }>>> = {
+  "pr.edit": { any: "edit, change the reviewers of, archive, or take out of auto-merge or the merge queue," },
+  "pr.retarget": { any: "change the base branch of", once: "change the base branch of" },
+  "pr.close": { any: "close", once: "close" },
+  "pr.reopen": { any: "reopen", once: "reopen" },
+  "pr.update_branch": { any: "merge the base branch into, or rebase, the branch of" },
+  "review.comment": { any: "comment on or review, without approving, or edit or delete a pending review of," },
+  "review.request_changes": { any: "request changes on", once: "request changes on" },
+  "review.approve": { any: "approve", once: "approve" },
+  "review.dismiss": { any: "dismiss or delete any review of" },
+  "review.resolve_thread": { any: "resolve or reopen review threads of" },
 }
 
 /** The sentence of a scope; `operation` is what the request does, in words, for an action with no words of its own. */
@@ -61,11 +65,14 @@ const scopeSentence = (scope: Reach, operation: string, request = false): Senten
       return sentence`rerun ${choice("workflow", workflow)}${{ kind: "word", text: event }} on ${choice("ref", on)} of ${repo}`
     }
   }
-  const words = itemWords[action]
-  const { pr, headSha, ...others } = targets
+  const words = pullWords[action]
+  const { pr, headSha, base, ...others } = targets
   if (words !== undefined && (scope.wholeRepo || (pr !== undefined && Object.keys(others).length === 0))) {
-    const head = scope.wholeRepo || headSha === undefined ? [] : sentence` at head ${fact(headSha.slice(0, 7))}`
-    return sentence`${choice("operation", words[0])} ${choice("target", scope.wholeRepo ? words[1] : `pull request ${pr}`)}${head} in ${repo}`
+    const does = request ? (words.once ?? `${operation} on`) : words.any
+    // A grant to approve that names no commit covers the later ones too.
+    const head = scope.wholeRepo ? [] : headSha !== undefined ? sentence` at head ${fact(headSha.slice(0, 7))}` : action === "review.approve" && !request ? sentence` ${fact("at any head")}` : []
+    const into = scope.wholeRepo || base === undefined ? [] : sentence` ${{ kind: "word", text: action === "pr.retarget" ? "to " : "into " }}${fact(base)}`
+    return sentence`${choice("operation", does)} ${choice("target", scope.wholeRepo ? "any pull request" : `pull request ${pr}`)}${head}${into} in ${repo}`
   }
   // The inputs are the agent's own JSON: the request details show them.
   const text = scope.wholeRepo ? "" : grantTargetText({ ...targets, ...(targets.inputs === undefined ? {} : { inputs: "as listed below" }) })

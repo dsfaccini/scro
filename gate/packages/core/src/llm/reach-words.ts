@@ -12,5 +12,5 @@ export const llmReachWords: Partial<Readonly<Record<LlmActionName, ReachPhrase>>
   "llm.invoke": "send any request to",
   "llm.tool_invoke": "send any request with server-side tools, or that scro could not read, to",
   "llm.file_write": "upload, change or delete any file, store or container on",
-  "llm.job_create": "create any batch, tuning or evaluation job on",
+  "llm.job_create": "create any batch, tuning or evaluation job, or change or delete any tuned model, on",
 }

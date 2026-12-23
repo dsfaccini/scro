@@ -63,6 +63,20 @@ cases.push(
     request: "add the label “x to #99 in ada/web\" and” to #12 in octo/hello",
     grants: ["add the label “x to #99 in ada/web\" and” to #12 in octo/hello"],
   },
+  {
+    // A grant to approve covers the commits pushed later, which the one request does not.
+    action: "review.approve",
+    targets: { repo: "octo/hello", pr: 12, base: "main" },
+    request: "approve pull request 12 into main in octo/hello",
+    grants: ["approve pull request 12 at any head into main in octo/hello"],
+  },
+  {
+    // The action also deletes a review, so a grant says both; the request says its own operation.
+    action: "review.dismiss",
+    targets: { repo: "octo/hello", pr: 12 },
+    request: "dismiss a review on pull request 12 in octo/hello",
+    grants: ["dismiss or delete any review of pull request 12 in octo/hello"],
+  },
 )
 
 describe("the sentence of a GitHub approval", () => {

@@ -2823,7 +2823,7 @@
           "choices": [
             {
               "width": "exact",
-              "label": "Approve pull request 12 in octo/hello",
+              "label": "Approve pull request 12 at any head in octo/hello",
               "tone": "info",
               "scope": "{\"action\":\"review.approve\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"pr\":12},\"wholeRepo\":false}",
               "view": [
@@ -3083,7 +3083,7 @@
         },
         {
           "doc": "grant",
-          "section": "Approve pull request 12 in octo/hello",
+          "section": "Approve pull request 12 at any head in octo/hello",
           "label": "Action",
           "ref": "/action",
           "style": "code",
@@ -3091,7 +3091,7 @@
         },
         {
           "doc": "grant",
-          "section": "Approve pull request 12 in octo/hello",
+          "section": "Approve pull request 12 at any head in octo/hello",
           "label": "Machine name",
           "ref": "/agentId",
           "style": "code",
@@ -3099,7 +3099,7 @@
         },
         {
           "doc": "grant",
-          "section": "Approve pull request 12 in octo/hello",
+          "section": "Approve pull request 12 at any head in octo/hello",
           "label": "Repository",
           "ref": "/repo",
           "style": "code",
@@ -3107,7 +3107,7 @@
         },
         {
           "doc": "grant",
-          "section": "Approve pull request 12 in octo/hello",
+          "section": "Approve pull request 12 at any head in octo/hello",
           "label": "Any target in the repo",
           "ref": "/wholeRepo",
           "style": "plain",
@@ -3115,7 +3115,7 @@
         },
         {
           "doc": "grant",
-          "section": "Approve pull request 12 in octo/hello",
+          "section": "Approve pull request 12 at any head in octo/hello",
           "label": "Pull request",
           "ref": "/targets/pr",
           "style": "plain",
@@ -3123,7 +3123,7 @@
         },
         {
           "doc": "grant",
-          "section": "Approve pull request 12 in octo/hello",
+          "section": "Approve pull request 12 at any head in octo/hello",
           "label": "Minutes",
           "ref": "/limit/minutes",
           "style": "plain",
@@ -3131,7 +3131,7 @@
         },
         {
           "doc": "grant",
-          "section": "Approve pull request 12 in octo/hello",
+          "section": "Approve pull request 12 at any head in octo/hello",
           "label": "Uses",
           "ref": "/limit/uses",
           "style": "plain",
@@ -3249,7 +3249,7 @@
           "choices": [
             {
               "width": "exact",
-              "label": "Approve pull request 12 in octo/hello",
+              "label": "Approve pull request 12 at any head in octo/hello",
               "tone": "info",
               "scope": "{\"action\":\"review.approve\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"pr\":12},\"wholeRepo\":false}",
               "view": [
@@ -4090,7 +4090,7 @@
           "choices": [
             {
               "width": "exact",
-              "label": "Approve pull request 12 in octo/hello",
+              "label": "Approve pull request 12 at any head in octo/hello",
               "tone": "info",
               "scope": "{\"action\":\"review.approve\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"pr\":12},\"wholeRepo\":false}",
               "view": [
@@ -13326,7 +13326,7 @@
           "choices": [
             {
               "width": "exact",
-              "label": "Approve pull request 12 in octo/hello",
+              "label": "Approve pull request 12 at any head in octo/hello",
               "tone": "info",
               "scope": "{\"action\":\"review.approve\",\"agentId\":\"other-agent\",\"repo\":\"octo/hello\",\"targets\":{\"pr\":12},\"wholeRepo\":false}",
               "view": [
@@ -13526,7 +13526,7 @@
           "choices": [
             {
               "width": "exact",
-              "label": "Approve pull request 12 in octo/hello",
+              "label": "Approve pull request 12 at any head in octo/hello",
               "tone": "info",
               "scope": "{\"action\":\"review.approve\",\"agentId\":\"laptop-claude\",\"limit\":{\"minutes\":60,\"uses\":20},\"repo\":\"octo/hello\",\"targets\":{\"pr\":12},\"wholeRepo\":false}",
               "view": [
@@ -14563,7 +14563,7 @@
           "choices": [
             {
               "width": "exact",
-              "label": "Approve pull request 12 in octo/hello",
+              "label": "Approve pull request 12 at any head in octo/hello",
               "tone": "info",
               "scope": "{\"action\":\"review.approve\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"pr\":12},\"wholeRepo\":false}",
               "view": [

@@ -903,7 +903,7 @@ await open("#approval=apr_severalverbs0000");
 expect("approval grant: a line of several verbs is the sentence, whole", /^Let laptop-claude reopen, close or edit pull request 12 in octo\/hello until /.test(await sentenceText()), await sentenceText());
 await open("#approval=apr_grant00000000000");
 checks.approvalGrantFirstPhone = await atPhone("#ceremony-approve");
-expect("approval grant: exact target, action, duration and uses above the button", /^Let laptop-claude approve pull request 12 in octo\/hello until \S+.* up to \d+ times?$/.test(await sentenceText()),
+expect("approval grant: exact target, action, duration and uses above the button", /^Let laptop-claude approve pull request 12 at any head in octo\/hello until \S+.* up to \d+ times?$/.test(await sentenceText()),
   await sentenceText());
 await capture("ceremony-grant-collapsed");
 // approval-options §6.3: durations under the cap and the cap, uses the cap's; the 1 h cap leaves 15 min and 1 h. No other width (C287).
@@ -919,7 +919,7 @@ expect("approval grant: tap enabled", grantReady.ok, grantReady.last);
 checks.approvalGrantPhone = await atPhone("#ceremony-approve");
 await capture("approval-grant");
 r = await approve();
-expect("approval grant: done names the grant", /Allowed until .*: Approve pull request 12 in octo\/hello/.test(r.done.join()) && !r.error, r);
+expect("approval grant: done names the grant", /Allowed until .*: Approve pull request 12 at any head in octo\/hello/.test(r.done.join()) && !r.error, r);
 expect("approval grant: the gate got the vector's grant and verified the digest", lastFinish()?.ok === true && lastFinish()?.grant === cases["approval-grant"].grant, lastFinish());
 checks.reviewAnswer = await review;
 expect("approval grant: the held request got its answer", /approved with a grant/.test(checks.reviewAnswer), checks.reviewAnswer);
