@@ -11806,33 +11806,41 @@ function titleOnly(c, review) {
   return [said(titleWords(review.title)), ...(c.model.gate === "github" && typeof repo === "string" ? [" in ", said(repo)] : [])];
 }
 
-// grantWords is what a grant lets the agent do, and the rest of the gate's
-// line for it, such as what still asks. The line stays whole under the
-// sentence when it does not read on from the machine's name.
-// The phrases a merge's label lists, as the gate writes them.
-const CI_STILL_ASKS = ["PRs that change CI", "build or dependency files"];
-const FORKS_STILL_ASK = "PRs from forks";
+// What a GitHub grant leaves asking, by the target it signs as false, in the
+// words and the order of the gate's label.
+const STILL_ASKS = {
+  forced: (action) => action === "tag.push" ? "moving an existing tag" : "force pushes",
+  sensitive: (action) => action === "git.push" ? "pushes that change CI, build or dependency files" : "PRs that change CI, build or dependency files",
+  fork: () => "PRs from forks",
+  tagRun: () => "reruns of runs on a tag",
+};
 
 const ciStillAsks = (forks) => `Pull requests that change CI, build or dependency files${forks ? ", or come from forks," : ""} still ask.`;
 
 // stillAsksLine says what a grant leaves asking: a merge's in the words of
 // the approval page, anything else as the gate lists it.
-function stillAsksLine(list) {
-  const phrases = list.replace(/^[:\s]+/, "").replace(/\.$/, "").split(", ").filter((x) => !CI_STILL_ASKS.includes(x));
-  const [forks, ci] = [phrases.includes(FORKS_STILL_ASK), list.includes(CI_STILL_ASKS.join(", "))];
-  if (phrases.length > Number(forks) || !(forks || ci)) return `Still asks${list}`;
+function stillAsksLine(keys, phrases) {
+  if (!phrases.length) return "";
+  const [forks, ci] = [keys.includes("fork"), phrases.includes(STILL_ASKS.sensitive("pr.merge"))];
+  if (phrases.length > Number(forks) + Number(ci)) return `Still asks: ${phrases.join(", ")}`;
   return ci ? ciStillAsks(forks) : "Pull requests from forks still ask.";
 }
 
+// grantWords is what a grant lets the agent do, and what it leaves asking.
+// Without words of its own it reads the gate's label; a label that does not
+// read on from the machine's name stays whole under the sentence.
 function grantWords(c, review, choice) {
   const label = rm.reveal(choice.label);
   const scope = choice.scope;
   const targets = scope?.targets && typeof scope.targets === "object" ? scope.targets : null;
-  // Only a grant that signs an exclusion has something that still asks. Its
-  // list ends the line, so a name in the line that holds those words cuts nothing.
-  const cut = targets && Object.values(targets).includes(false) ? [...label.matchAll(/[.;] still asks/gi)].at(-1) : null;
-  const reach = cut ? label.slice(0, cut.index) : label;
-  const rest = cut ? stillAsksLine(label.slice(cut.index + cut[0].length)) : "";
+  // The signed targets say what still asks. The label gives up only that list,
+  // at its end: a name in it can hold any words, and a long name can cut the
+  // list off.
+  const keys = c.model.gate === "github" && targets ? Object.keys(STILL_ASKS).filter((key) => targets[key] === false) : [];
+  const phrases = keys.map((key) => STILL_ASKS[key](scope.action));
+  const tail = `. Still asks: ${phrases.join(", ")}`;
+  const reach = phrases.length && label.endsWith(tail) ? label.slice(0, -tail.length) : label;
+  const rest = stillAsksLine(keys, phrases);
   // The shorter words lose nothing for these two, unless the grant lets
   // sensitive paths through, as an older gate can offer: only its line says so.
   const short = targets && (targets.sensitive === false ? ["pr.merge", "git.push"].includes(scope.action)

@@ -984,10 +984,17 @@ await chosenMerge;
 const autoMergeURL = "https://api.github.com/graphql";
 const autoMerge = agent("POST", autoMergeURL, JSON.stringify({ query: 'mutation { enablePullRequestAutoMerge(input:{pullRequestId:"PR_test"}) { clientMutationId } }' }));
 await waitAuthorize(autoMergeURL, 0);
-await open("#approval=apr_asksinlist000000");
-expect("auto-merge grant: a name that holds \"still asks\" stays whole, and only the signed list below the sentence is cut from it",
-  (await sentenceText()).startsWith('Let laptop-claude turn on auto-merge for #12 from "fix. Still asks: x" of octo/hello at any head until ')
-  && (await text("#grant-reach"))[0].startsWith("Pull requests that change CI, build or dependency files, or come from forks, still ask."), [await sentenceText(), await text("#grant-reach")]);
+const leavesAsking = "Pull requests that change CI, build or dependency files, or come from forks, still ask.";
+for (const [id, where, sentence] of [
+  ["apr_asksinlist000000", "before the list", 'turn on auto-merge for #12 from "fix. Still asks: x" of octo/hello at any head until '],
+  ["apr_asksafter0000000", "after the list", 'turn on auto-merge for #12 of octo/hello at any head. Still asks: PRs that change CI, build or dependency files, PRs from forks on "fix. Still asks: x" until '],
+  ["apr_askscutoff000000", "in a line too long for the list", 'turn on auto-merge for #12 from "fix. Still asks: xxx'],
+]) {
+  await open(`#approval=${id}`);
+  const [said, reach] = [await sentenceText(), await text("#grant-reach")];
+  expect(`auto-merge grant: a name that holds "still asks" ${where} cuts nothing from the sentence, and the signed targets say what still asks`,
+    said.startsWith(`Let laptop-claude ${sentence}`) && (id !== "apr_askscutoff000000" || said.includes("x… until ")) && reach[0].startsWith(leavesAsking), [said, reach]);
+}
 await open("#approval=apr_automerge0000000");
 const autoMergeReview = await page.evaluate(() => {
   const request = document.querySelector(".lead-box .review-facts");
