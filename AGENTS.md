@@ -15,6 +15,9 @@ Read `agent_docs/machine-security.md` before you change machine setup,
 token custody, the token forwarder, session groups, or how scro describes
 its machine security boundaries.
 
+Read `agent_docs/how-people-use-scro.md` before designing or placing a UI
+surface, notice, or workflow.
+
 The iOS app's push relay lives in `push-relay/`. Its protocol is in
 `docs/design/push-relay.md`.
 
