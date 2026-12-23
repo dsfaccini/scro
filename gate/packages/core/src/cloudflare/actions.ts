@@ -142,8 +142,11 @@ export const cloudflareActions: Readonly<Record<CloudflareActionName, Cloudflare
     ),
     widthCaps: aiInvokeWidthCaps,
   },
-  // Returns a session upload token credential, so tightening to ask keeps every request individually approved.
-  "assets.upload": allow("Start an asset upload session, which answers an upload token for content-addressed assets", "none"),
+  "assets.upload": allow(
+    "Start an asset upload session, which answers an upload token for content-addressed assets",
+    quarter5,
+    "Asset upload sessions return a short-lived upload token for content-addressed assets, so grants stay capped at 15 min and 5 uses.",
+  ),
   "cache.purge": allow(
     "Purge cached files or tags",
     hour100,
