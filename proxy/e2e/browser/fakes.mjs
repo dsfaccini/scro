@@ -137,6 +137,11 @@ function autoMerge(model, intent) {
     { ref: "/targets/pr", label: "Pull request", style: "plain" });
 }
 
+// A grant of an action the gate has no words for: its line names the action's id.
+function unworded(model) {
+  model.grant.choices.find((x) => x.width === "exact").label = "Do review.approve in octo/hello: on #12";
+}
+
 // A grant an older gate could still offer: it lets sensitive paths through, and its line says so.
 function sensitiveIncluded(model) {
   const choice = model.grant.choices[0];
@@ -288,6 +293,7 @@ const APPROVALS = {
   apr_unchosen00000000: { vector: "approval-grant", patch: true },
   apr_grant00000000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 } },
   apr_chosen0000000000: { vector: "approval-grant-merge-any-pr", patch: true, context: [...cases["approval-grant-merge-any-pr"].model.context, REPLACES, STAYS_DENIED] },
+  apr_unworded00000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 }, present: unworded },
   apr_included00000000: { vector: "approval-grant-merge-any-pr", patch: true, context: [], present: sensitiveIncluded },
   apr_mismatch00000000: { vector: "approval-grant", patch: "request_id" },
   apr_gone000000000000: { vector: "approval-once", patch: false },

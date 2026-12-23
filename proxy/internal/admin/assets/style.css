@@ -592,7 +592,7 @@ body.busy button, body.busy .button, body.busy .row-menu > summary { pointer-eve
 body.busy #tap button { pointer-events: auto; opacity: 1; }
 body.busy { cursor: progress; }
 
-/* Direct-WebAuthn CTAs: 48 px, key glyph, blue (or approval green). */
+/* Direct-WebAuthn CTAs: 48 px, key glyph, blue. */
 #ceremony-approve, #tap-approve, #key-store, #cc-save, #device-confirm-tap, #device-recover-tap, #device-review-read-tap, #device-stop-tap {
   width: 100%;
   min-height: max(48px, 3rem);
@@ -638,19 +638,9 @@ html #device-stop-tap:hover:not(:disabled) {
   background: var(--destructive-text);
   border-color: var(--destructive-text);
 }
-html:not(.taps-black) #ceremony-main:has(:is(.lead-box, .group-summary)) #ceremony-approve {
-  background: var(--tap-yes);
-  border-color: var(--tap-yes);
-  color: var(--on-tap-yes);
-}
-html:not(.taps-black) #ceremony-main:has(:is(.lead-box, .group-summary)) #ceremony-approve:hover:not(:disabled) {
-  background: var(--tap-yes-hover);
-  border-color: var(--tap-yes-hover);
-}
 html #tap.deletes #tap-approve { background: var(--destructive); border-color: var(--destructive); color: var(--background); }
 html #tap.deletes #tap-approve:hover:not(:disabled) { background: var(--destructive-text); border-color: var(--destructive-text); }
-html :is(#ceremony-approve, #tap-approve, #key-store, #cc-save):disabled,
-html:not(.taps-black) #ceremony-main:has(:is(.lead-box, .group-summary)) #ceremony-approve:disabled {
+html :is(#ceremony-approve, #tap-approve, #key-store, #cc-save):disabled {
   background: var(--disabled-bg);
   border-color: var(--control-border);
   color: var(--disabled-fg);
@@ -934,7 +924,7 @@ body.unread .needs-read { display: none; }
 .banner.danger strong { color: var(--destructive-text); font-weight: 600; }
 .banner.warn { color: var(--foreground); background: var(--warn-soft); border-color: var(--warn-border); }
 .banner.warn strong { color: var(--warn-fg); font-weight: 600; }
-.banner.warn.same-network-warn { font-size: max(14px, var(--text-base)); }
+.same-network-warn { font-size: max(14px, var(--text-base)); }
 .banner.ok { color: var(--ok-fg); background: var(--ok-soft); border-color: var(--ok-border); font-weight: 500; }
 .banner .code { font-size: var(--text-xs); }
 .busy-note { color: var(--muted-foreground); font-size: var(--text-sm); }
@@ -2152,33 +2142,8 @@ ul.edits li + li { margin-top: var(--space-1); }
 ul.edits .edit-added .edit-sign { color: var(--ok-fg); font-weight: 700; }
 ul.edits .edit-removed .edit-sign { color: var(--destructive-text); font-weight: 700; }
 
-.grant-limit { padding-top: var(--space-2); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; }
 .duration-limit { font-variant-numeric: tabular-nums; margin-top: 0; }
-.grant-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; }
-.grant-change { min-width: 0; }
-.grant-change > summary {
-  list-style: none;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  min-height: var(--control);
-  padding: var(--space-1-5) var(--space-3);
-  border: 1px solid var(--control-border);
-  border-radius: var(--radius-pill);
-  background: var(--card);
-  color: var(--foreground);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-}
-.grant-change > summary::-webkit-details-marker { display: none; }
-.grant-change > summary:hover { background: var(--muted); text-decoration: none; }
-.grant-pill-icon { width: 15px; height: 15px; flex: none; color: var(--muted-foreground); }
-.grant-pill-caret { color: var(--muted-foreground); font-size: var(--text-xs); line-height: 1; }
-.grant-change[open] .grant-pill-caret { transform: rotate(180deg); }
 .grant-ends { margin: 0; font-variant-numeric: tabular-nums; }
-.grant-change > .grant-limit { margin-top: var(--space-2); }
 #grant-rows > * + * { margin-top: var(--space-3); }
 .grant-targets:empty { display: none; }
 
@@ -2187,8 +2152,14 @@ ul.edits .edit-removed .edit-sign { color: var(--destructive-text); font-weight:
 /* The signing sentence: facts in full ink, connecting words muted. */
 .sign-sentence { font-size: var(--text-xl); font-weight: 500; line-height: 1.35; color: var(--muted-foreground); overflow-wrap: anywhere; text-wrap: pretty; }
 .sign-sentence strong { color: var(--foreground); font-weight: 600; }
+/* The time, a word the person can change: the select lies over it, so a tap opens the device's own picker. */
+.time-word { position: relative; display: inline-block; max-width: 100%; padding: 0 8px; border-radius: 9px; background: var(--border); }
+.time-word-caret { margin-inline-start: 4px; font-size: var(--text-sm); color: var(--muted-foreground); }
+.time-word select { position: absolute; inset: 50% 0 auto; width: 100%; height: max(100%, var(--control)); min-height: var(--control); margin: 0; padding: 0; border: 0; opacity: 0; transform: translateY(-50%); }
+.time-word:has(select:focus-visible) { outline: 3px solid var(--ring); outline-offset: 2px; }
 .sign-notice { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
-.sign-notice > [aria-hidden] { flex: none; color: var(--warn-fg); font-weight: 600; }
+.notice-icon, .sign-notice > [aria-hidden] { flex: none; color: var(--warn-fg); font-weight: 600; }
+.sign-notice strong { color: var(--warn-fg); font-weight: 600; }
 .sign-meta { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
 .pull-link { display: inline-flex; align-items: center; justify-self: start; min-height: var(--control); font-size: var(--text-sm); }
 .lead-box .meta, .group-summary .meta { overflow-wrap: anywhere; }
@@ -2425,9 +2396,6 @@ ol.plain.group-list { list-style: none; padding-left: 0; margin: 0; display: gri
 
 /* Unified calm 1-line Notes bar for Tier 2 & 3 caveats */
 details.ceremony-notes {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--card);
   overflow: hidden;
   min-width: 0;
   max-width: 100%;
@@ -2438,14 +2406,14 @@ details.ceremony-notes > summary {
   align-items: center;
   gap: var(--space-2);
   min-height: var(--control);
-  padding: var(--space-2) var(--space-3);
+  padding: var(--space-2) 0;
   cursor: pointer;
   overflow: hidden;
   color: var(--foreground);
   font-size: var(--text-xs);
 }
 details.ceremony-notes > summary::-webkit-details-marker { display: none; }
-details.ceremony-notes > summary:hover { text-decoration: none; background: var(--muted); }
+details.ceremony-notes > summary:hover { text-decoration: none; }
 .ceremony-notes-title {
   flex: none;
   display: inline-flex;
@@ -2508,26 +2476,12 @@ details.ceremony-notes[open] .ceremony-notes-vp { display: none; }
 }
 .ceremony-note-unsigned-item { overflow-wrap: anywhere; }
 
-/* Unsigned gate lines on approval first screen: >= 3:1 dashed border, sentence-case kicker (V10, V17). */
-.gate-lines {
-  padding: 10px 12px;
-  border: 1.5px dashed var(--control-border);
-  border-radius: var(--radius-md);
-  background: transparent;
-  font-size: max(14px, var(--text-base));
-  color: var(--muted-foreground);
-}
+/* The gate's unsigned lines on the approval's first screen: an icon, their label and their words. */
+.gate-lines { position: relative; padding: 0 0 0 1.6em; border: 0; font-size: max(14px, var(--text-base)); color: var(--muted-foreground); }
+.gate-lines > .notice-icon { position: absolute; inset: 0 auto auto 0; }
 .gate-lines > * + * { margin-top: var(--space-1); }
-.gate-lines > p.meta {
-  display: inline-block;
-  margin: 0 0 6px;
-  padding: 2px 6px;
-  border-radius: var(--radius-sm);
-  background: var(--muted);
-  font-size: var(--text-xs);
-  font-weight: 500;
-  color: var(--foreground);
-}
+.gate-lines > .notice-icon + p { margin-top: 0; }
+.gate-lines > p.meta { font-size: var(--text-xs); font-weight: 500; color: var(--foreground); }
 .gate-lines .facts-dl { display: block; }
 .gate-lines .facts-dl > .fact { display: block; }
 .gate-lines .facts-dl dt, .gate-lines .facts-dl dd { display: inline; min-width: 0; margin: 0; font-size: max(14px, var(--text-base)); }

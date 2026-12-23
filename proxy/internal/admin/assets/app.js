@@ -8635,12 +8635,12 @@ const senderName = (o) => {
   return o.token_label ? `${o.token_label} (${name})` : name;
 };
 // clock is a time as the pages show it, "18:40", with the day when it is not
-// today, "27 Nov, 18:40", as the gate app's clockTime.
+// today, "27 Nov, 18:40", in the person's locale, as the gate app's clockTime.
 const clock = (t) => {
   const date = new Date(t);
   return date.toDateString() === new Date().toDateString()
-    ? date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
-    : date.toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+    : date.toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 };
 
 function changeCountWords(add, remove) {
@@ -10389,6 +10389,7 @@ function gateLines(lines, of = "") {
   };
   // Named apart from the whole box in the fold, which carries the same title, and from another request's: two regions need two names.
   return h("section", { class: "gate-box gate-lines", role: "alert", "aria-label": `Warnings ${rm.FROM_THE_GATE.toLowerCase()}${of}` },
+    h("span", { class: "notice-icon", "aria-hidden": "true" }, "⚠"),
     h("p", { class: "meta" }, rm.FROM_THE_GATE),
     h("dl", { class: "facts-dl" }, rest.map((c) => h("div", { class: "fact" }, h("dt", null, rm.reveal(c.label)), h("dd", { class: `tone-${c.tone}` }, breakable(formatLineText(c)))))),
     changedSince && changedDetails.length
@@ -10476,9 +10477,9 @@ function addressNotice(record) {
   if (data.kind === "network-mobile") {
     return h("p", { class: "hint same-address" }, data.fullText);
   }
-  return h("div", { class: "banner warn same-network-warn", role: "alert" },
-    h("p", null, h("strong", null, `${data.fullLabel}.`)),
-    h("p", null, data.fullText));
+  return h("p", { class: "sign-notice same-network-warn", role: "alert" },
+    h("span", { "aria-hidden": "true" }, "⚠"),
+    h("span", null, h("strong", null, `${data.fullLabel}.`), " ", data.fullText));
 }
 
 function recordFacts(record) {
@@ -10520,12 +10521,12 @@ function chosenGrant(c) {
   return choice && offer.chosen.minutes <= offer.cap.minutes ? { choice, minutes: offer.chosen.minutes, uses: prefillUses, audience } : null;
 }
 
-// grantControl shows the chosen grant: on the first screen one sentence of
-// its reach above the button, which names it (approval-options §6.2), and
-// Change, which opens its durations; under the sentence, one line each, the
-// yeses it ends and the denies it leaves (in-force-now §4.2, §4.3). The
-// grant's signed rows go in the fold under the button with the rest of what
-// the passkey signs (D1).
+// grantControl shows the chosen grant: the sentence says its reach, and the
+// time in it is a word the person changes with the device's own picker, up to
+// the cap (approval-options §6.2). The button names the end. Under the
+// sentence, one line each, the yeses it ends and the denies it leaves
+// (in-force-now §4.2, §4.3). The grant's signed rows go in the fold under the
+// button with the rest of what the passkey signs (D1).
 const GRANT_QUICK_PRESETS = [15, 60, 240];
 function grantControl(c, chosen, granted, sentence) {
   const offer = c.model.grant;
@@ -10535,45 +10536,40 @@ function grantControl(c, chosen, granted, sentence) {
   durations.sort((a, b) => a - b);
   const allowCustom = durationAllowsCustom(GRANT_QUICK_PRESETS, cap);
   let activeMinutes = chosen.minutes;
-  const customInput = allowCustom
-    ? h("input", {
-        id: "grant-minutes-custom",
-        type: "text",
-        class: "mono",
-        autocomplete: "off",
-        autocapitalize: "none",
-        spellcheck: "false",
-        enterkeyhint: "done",
-        placeholder: "90m, 2h30m, or 18:40",
-        "aria-label": `Custom duration or end time, at most ${fmtMinutes(cap)}`,
-        "aria-describedby": "grant-minutes-error",
-      })
-    : null;
-  const customError = allowCustom
-    ? h("p", { class: "field-error", id: "grant-minutes-error", "aria-live": "polite", hidden: true })
-    : null;
-  const customWrap = allowCustom
-    ? h("div", { class: "custom-duration" },
-        h("label", { for: customInput.id }, `Custom (e.g. 90m, 2h30m, or 18:40; limit ${fmtMinutes(cap)})`),
-        customInput,
-        customError)
-    : null;
-  const limit = h("fieldset", { class: "choices grant-limit", id: "grant-limit" },
-    h("legend", null, `For · limit ${fmtMinutes(cap)}`),
-    h("div", { class: "row chips" }, durations.map((m) => h("label", { class: "chip" },
-      h("input", { type: "radio", name: "grant-minutes", value: m, checked: m === chosen.minutes }),
-      h("span", null, m === cap ? `${fmtMinutes(m)} (maximum)` : fmtMinutes(m))))),
-    customWrap);
-  const reach = h("div", { id: "grant-reach", "aria-live": "polite" });
-  const pillLabel = h("span", { class: "grant-pill-label" }, fmtMinutes(chosen.minutes));
-  const pillIcon = icon("icon-clock");
-  pillIcon.classList.add("grant-pill-icon");
-  const pillSummary = h("summary", {
-    class: "grant-pill",
-    "aria-label": `Change duration, currently ${fmtMinutes(chosen.minutes)}`,
-    "aria-controls": "grant-limit",
-  }, pillIcon, pillLabel, h("span", { class: "grant-pill-caret", "aria-hidden": "true" }, "▾"));
-  const details = h("details", { class: "grant-change", id: "grant-change" }, pillSummary, limit);
+  const select = h("select", { id: "grant-minutes", "aria-label": `How long, at most ${fmtMinutes(cap)}` },
+    durations.map((m) => h("option", { value: m, selected: m === chosen.minutes }, m === cap ? `${fmtMinutes(m)} (maximum)` : fmtMinutes(m))),
+    allowCustom ? h("option", { value: CUSTOM }, "another time…") : null);
+  const until = h("strong");
+  const agent = rm.reveal(String(c.v.change.agentId));
+  const who = offer.group
+    ? (chosen.audience === "group" ? `${rm.reveal(offer.group.label)} on ${agent}` : `all of ${agent}`)
+    : agent;
+  // Written once: a change of time rewrites the word only, so the picker keeps the focus.
+  fill(sentence, ["Let ", said(who), " ", granted.words, " until ",
+    h("span", { class: "time-word" }, h("span", { "aria-hidden": "true" }, until, h("span", { class: "time-word-caret" }, "▾")), select),
+    " up to ", said(count(chosen.uses, "time"))]);
+  const customInput = h("input", {
+    id: "grant-minutes-custom",
+    type: "text",
+    class: "mono",
+    autocomplete: "off",
+    autocapitalize: "none",
+    spellcheck: "false",
+    enterkeyhint: "done",
+    placeholder: "90m, 2h30m, or 18:40",
+    "aria-label": `Custom duration or end time, at most ${fmtMinutes(cap)}`,
+    "aria-describedby": "grant-minutes-error",
+  });
+  const customError = h("p", { class: "field-error", id: "grant-minutes-error", "aria-live": "polite", hidden: true });
+  const customWrap = h("div", { class: "custom-duration", hidden: true },
+    h("label", { for: customInput.id }, `Custom (e.g. 90m, 2h30m, or 18:40; limit ${fmtMinutes(cap)})`),
+    customInput,
+    customError);
+  const problem = (words) => {
+    customInput.setAttribute("aria-invalid", String(words !== ""));
+    customError.textContent = words;
+    customError.hidden = words === "";
+  };
   const lines = c.model.context.filter(isGrantLine);
   const below = lines.length
     ? h("ul", { class: "plain grant-lines", id: "grant-lines" },
@@ -10586,77 +10582,45 @@ function grantControl(c, chosen, granted, sentence) {
     const minutes = activeMinutes;
     const end = Date.now() + minutes * 60_000;
     c.picked = { choice: chosen.choice, minutes, until: end };
-    const agent = rm.reveal(String(c.v.change.agentId));
-    const who = offer.group
-      ? (chosen.audience === "group" ? `${rm.reveal(offer.group.label)} on ${agent}` : `all of ${agent}`)
-      : agent;
-    const durText = fmtMinutes(minutes);
-    pillLabel.textContent = durText;
-    pillSummary.setAttribute("aria-label", `Change duration, currently ${durText}`);
-    fill(sentence, ["Let ", said(who), " ", granted.words, " until ", said(clock(end)), " up to ", said(count(chosen.uses, "time"))]);
-    fill(reach, [granted.rest ? h("span", { class: "grant-rest" }, granted.rest) : null,
-      h("span", { class: "grant-scope" }, "Approves this request now and creates the grant.")]);
+    until.textContent = clock(end);
     const button = $("ceremony-approve");
     if (button) button.textContent = `Allow until ${clock(end)} with passkey`;
     pickGrant(c, chosen.choice, minutes, chosen.uses, rows, targets, chosen.audience);
   };
-  limit.addEventListener("change", (ev) => {
-    if (ev.target && ev.target.name === "grant-minutes") {
-      activeMinutes = Number(ev.target.value);
-      if (customInput) {
-        customInput.value = "";
-        customInput.setAttribute("aria-invalid", "false");
-        customError.textContent = "";
-        customError.hidden = true;
-      }
-      sendHandoff("choose");
-      update();
-    }
+  const choose = (minutes) => {
+    activeMinutes = minutes;
+    sendHandoff("choose");
+    update();
+  };
+  select.addEventListener("change", () => {
+    const typing = select.value === CUSTOM;
+    customWrap.hidden = !typing;
+    customInput.value = "";
+    problem("");
+    if (typing) customInput.focus();
+    else choose(Number(select.value));
   });
-  if (customInput) {
-    const applyCustom = (strict) => {
-      const raw = customInput.value.trim();
-      if (!raw) {
-        customInput.setAttribute("aria-invalid", "false");
-        customError.textContent = "";
-        customError.hidden = true;
-        return;
-      }
-      const s = parseDurationSpec(raw, { allowClock: true });
-      if (s === null) {
-        if (strict || /^\d{1,2}:\d{2}$/.test(raw)) {
-          customInput.setAttribute("aria-invalid", "true");
-          customError.textContent = `Write a duration like 90m or 2h30m, or a clock time like 18:40 (at most ${fmtMinutes(cap)}).`;
-          customError.hidden = false;
-        }
-        return;
-      }
-      const mins = Math.round(s / 60);
-      if (mins < 1) {
-        customInput.setAttribute("aria-invalid", "true");
-        customError.textContent = "The shortest is 1 min.";
-        customError.hidden = false;
-        return;
-      }
-      if (s > cap * 60) {
-        customInput.setAttribute("aria-invalid", "true");
-        customError.textContent = `At most ${fmtMinutes(cap)}. Current pick unchanged.`;
-        customError.hidden = false;
-        return;
-      }
-      customInput.setAttribute("aria-invalid", "false");
-      customError.textContent = "";
-      customError.hidden = true;
-      activeMinutes = mins;
-      for (const r of limit.querySelectorAll("input[name=grant-minutes]")) r.checked = Number(r.value) === mins;
-      sendHandoff("choose");
-      update();
-    };
-    customInput.addEventListener("input", () => applyCustom(false));
-    customInput.addEventListener("change", () => applyCustom(true));
-  }
+  const applyCustom = (strict) => {
+    const raw = customInput.value.trim();
+    if (!raw) return problem("");
+    const s = parseDurationSpec(raw, { allowClock: true });
+    if (s === null) {
+      if (strict || /^\d{1,2}:\d{2}$/.test(raw)) problem(`Write a duration like 90m or 2h30m, or a clock time like 18:40 (at most ${fmtMinutes(cap)}).`);
+      return undefined;
+    }
+    const mins = Math.round(s / 60);
+    if (mins < 1) return problem("The shortest is 1 min.");
+    if (s > cap * 60) return problem(`At most ${fmtMinutes(cap)}. Current pick unchanged.`);
+    problem("");
+    return choose(mins);
+  };
+  customInput.addEventListener("input", () => applyCustom(false));
+  customInput.addEventListener("change", () => applyCustom(true));
   c.updateGrant = update;
-  return [h("div", { class: "grant-card" }, details, reach), targets, below];
+  return [allowCustom ? customWrap : null,
+    h("div", { id: "grant-reach" }, granted.rest ? h("p", { class: "grant-rest" }, granted.rest) : null,
+      h("p", { class: "grant-scope" }, "Approves this request now and creates the grant.")),
+    targets, below];
 }
 
 // pickGrant builds the grant the person picked and its digest. A limit out
@@ -11711,6 +11675,7 @@ function buildCeremonyNotesBar(classified, of = "") {
     : null;
   return h("details", { class: "ceremony-notes", open: autoOpen, "aria-label": `Notes${of}` },
     h("summary", null,
+      classified.proxyNotes.some((n) => n.isAlert) ? h("span", { class: "notice-icon", "aria-hidden": "true" }, "⚠") : null,
       h("span", { class: "ceremony-notes-title" }, count(total, "note")),
       h("span", { class: "ceremony-notes-vp" },
         h("span", { class: "ceremony-notes-track" }, summaryText))),
@@ -11844,6 +11809,21 @@ function titleOnly(c, review) {
 // grantWords is what a grant lets the agent do, and the rest of the gate's
 // line for it, such as what still asks. The line stays whole under the
 // sentence when it does not read on from the machine's name.
+// The phrases a merge's label lists, as the gate writes them.
+const CI_STILL_ASKS = ["PRs that change CI", "build or dependency files"];
+const FORKS_STILL_ASK = "PRs from forks";
+
+const ciStillAsks = (forks) => `Pull requests that change CI, build or dependency files${forks ? ", or come from forks," : ""} still ask.`;
+
+// stillAsksLine says what a grant leaves asking: a merge's in the words of
+// the approval page, anything else as the gate lists it.
+function stillAsksLine(list) {
+  const phrases = list.replace(/^[:\s]+/, "").replace(/\.$/, "").split(", ").filter((x) => !CI_STILL_ASKS.includes(x));
+  const [forks, ci] = [phrases.includes(FORKS_STILL_ASK), list.includes(CI_STILL_ASKS.join(", "))];
+  if (phrases.length > Number(forks) || !(forks || ci)) return `Still asks${list}`;
+  return ci ? ciStillAsks(forks) : "Pull requests from forks still ask.";
+}
+
 function grantWords(c, review, choice) {
   const label = rm.reveal(choice.label);
   const scope = choice.scope;
@@ -11852,7 +11832,7 @@ function grantWords(c, review, choice) {
   // list ends the line, so a name in the line that holds those words cuts nothing.
   const cut = targets && Object.values(targets).includes(false) ? [...label.matchAll(/[.;] still asks/gi)].at(-1) : null;
   const reach = cut ? label.slice(0, cut.index) : label;
-  const rest = cut ? `Still asks${label.slice(cut.index + cut[0].length)}` : "";
+  const rest = cut ? stillAsksLine(label.slice(cut.index + cut[0].length)) : "";
   // The shorter words lose nothing for these two, unless the grant lets
   // sensitive paths through, as an older gate can offer: only its line says so.
   const short = targets && (targets.sensitive === false ? ["pr.merge", "git.push"].includes(scope.action)
@@ -11896,7 +11876,7 @@ const listed = (items) => items.length < 2 ? items.join("") : `${items.slice(0, 
 
 // sensitiveNotice names the pull requests that change those files, above the
 // tap; files names each file for one pull request, and a group's rows do for it.
-function sensitiveNotice(changes, { widened = false } = {}) {
+function sensitiveNotice(changes, { widened = null } = {}) {
   if (!changes.length) return null;
   const ci = changes.every((s) => s.files.every((file) => DECIDES_CI.test(file)));
   const [one] = changes;
@@ -11906,7 +11886,7 @@ function sensitiveNotice(changes, { widened = false } = {}) {
       ci ? ", which decides what runs in CI." : ", which can decide what CI, a build or an install runs.",
       one.unchecked.length ? ` scro did not check all of it: ${one.unchecked.join(", ")}.` : null];
   return h("p", { class: "sign-notice", role: "alert" }, h("span", { "aria-hidden": "true" }, "⚠"),
-    h("span", null, what, widened ? " You allow it now, but others like it still ask." : null));
+    h("span", null, what, widened ? ` You allow it now, but others like it${widened.forks ? ", and ones from forks," : ""} still ask.` : null));
 }
 
 // pullLink opens the signed pull request on GitHub; null for any other request.
@@ -12072,8 +12052,12 @@ function renderReady(c) {
     const granted = chosen ? grantWords(c, review, chosen.choice) : null;
     const words = granted ? granted.words : requestWords(c, review);
     const sentence = sentenceOf(review.machine, words, ", once");
-    const reach = chosen ? grantControl(c, chosen, granted, sentence) : null;
     const sensitive = sensitiveChange(review.change);
+    // The notice then says what still asks, so no other line does.
+    const excluded = chosen?.choice.scope?.targets;
+    const widened = sensitive && excluded?.sensitive === false && excluded.pr === undefined ? { forks: excluded.fork === false } : null;
+    if (widened && granted.rest === ciStillAsks(widened.forks)) granted.rest = "";
+    const reach = chosen ? grantControl(c, chosen, granted, sentence) : null;
     const foot = tapFoot(c, { denyHref });
     const pull = pullLink(c, review.change);
     // The link names the pull request, so its row would say it again.
@@ -12112,7 +12096,7 @@ function renderReady(c) {
       unlocked,
       h("section", { class: "lead-box", "aria-label": "What the request does" },
         sentence,
-        sensitiveNotice(sensitive ? [sensitive] : [], { widened: chosen?.choice.scope?.targets?.sensitive === false && chosen.choice.scope.targets.pr === undefined }),
+        sensitiveNotice(sensitive ? [sensitive] : [], { widened }),
         ...alertBanners,
         h("p", { class: "meta sign-meta" }, granted?.title ? h("span", null, granted.title) : null, requestAction(review.actionId), showCredInHeader ? h("code", { translate: "no" }, review.credentialId) : null),
         requestFacts(partitioned.primaryRows, { inlineAgent: true, change: review.change, primarySection: review.primarySection, afterPrimary: metaGrid }),

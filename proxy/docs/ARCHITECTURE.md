@@ -1514,8 +1514,8 @@ credential offers and credential requests in memory only.
   view offers to resume or discard a draft; a stored change clears it. A draft
   never holds a secret, a machine token, the setup code, the vault key or
   a PRF output (D154).
-- The look and the views (C462). A white page with hairline cards; Approve
-  is green, a tap that deletes for good red and every other passkey tap blue,
+- The look and the views (C462). A white page with hairline cards; "Confirm
+  sign-in" for a new device is green, a tap that deletes for good red and every other passkey tap blue,
   or black with the device's "Black passkey buttons" (`localStorage`). A dialog taller than about half
   the screen is a full-screen view, whose top left goes back and names the
   view below; `label-dialog` and a short passkey tap are sheets over a
@@ -1977,7 +1977,8 @@ hand-offs and the checks; `make test-js` runs it against
   under "Also signed", then, with a grant, the built grant's rows. Gate text
   goes through `reveal`, as text nodes only (Trusted Types). The context and a
   policy version's summary sit in a dashed box titled "From the gate, not
-  signed".
+  signed" in the fold; an approval's warning lines also stand above the
+  button under the same title, with an icon and no box.
 - **Approval.** The page reads `GET /v1/requests/{request_id}` and checks the
   intent against it: machine name, gate, method, `sentUrl` byte for byte, body
   SHA-256 and truncation, and the credential among the candidates. A record
@@ -1986,7 +1987,8 @@ hand-offs and the checks; `make test-js` runs it against
   same-address warning of gate D222 from `agent_addr` and `viewer_addr`. The
   grant control shows the grant picked on the approval page, the offer's
   `chosen`, and no other width: the gate writes its lines for that grant
-  alone (gate C287). Change opens its durations, up to the offer's cap; the
+  alone (gate C287). The time in the sentence is a `<select>` of its
+  durations, up to the offer's cap, with "another time…" to type one; the
   page adds the limit to the choice's scope and signs the RFC 8785 text.
   With none chosen the page approves once. Under the grant's sentence it
   lists, one line each, the gate's "Replaces" and "Stays denied" lines: the

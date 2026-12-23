@@ -282,9 +282,9 @@ The gate app, first screen at 390 × 844. `[…▾]` is a word to change:
 │ [any pull request ▾] into main of    │
 │ octo/hello [until 18:40 ▾] up to     │
 │ [20 times ▾]                         │
-│ Still asks: PRs that change CI,      │
-│ build or dependency files, PRs from  │
-│ forks.                               │
+│ Pull requests that change CI, build  │
+│ or dependency files, or come from    │
+│ forks, still ask.                    │
 ```
 
 Deny opens its own screen, whose picker also holds a deny that stands for an
@@ -384,7 +384,7 @@ would otherwise widen into a sensitive class (a non-`v*` tag push or delete
 covering `v*`, `label.manage` covering `~GATE_LABEL`, or a stacked feature
 merge covering `~DEFAULT_BRANCH` or `release/*`), the draft carries companion
 `ask` guard rules when the current policy does not already allow them, and the
-option's "Still asks" line names each guard after verifying it against the
+option's "still ask" line names each guard after verifying it against the
 drafted policy. The gate offers option 3 only when the draft, evaluated on
 this request, gives `allow`: a narrower `ask` the person wrote, or a tie,
 would leave it asking, and then the option is not shown.
