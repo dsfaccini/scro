@@ -24,6 +24,7 @@ import {
   type Mode,
   maxBundleChangeBytes,
   maxBundleMemberScopeBytes,
+  strictestMode,
   toBundleLoophole,
 } from "@scro/core"
 import { AwsGrantScope, AwsPolicy, awsFactsRules } from "@scro/core/aws"
@@ -112,14 +113,38 @@ export const evaluateScopeMode = (
       const s = decodeWith(GithubGrantScope, full)
       if (Option.isNone(p) || Option.isNone(s)) return null
       const scope = s.value
-      return evaluateActionWorkWith(githubPolicyRules, p.value, agentId, {
+      const targets = {
+        repo: scope.repo,
+        ...scope.targets,
+      }
+      const initial = evaluateActionWorkWith(githubPolicyRules, p.value, agentId, {
         action: scope.action,
-        targets: {
-          repo: scope.repo,
-          ...scope.targets,
-        },
+        targets,
         unresolved: [],
-      }).decision.mode
+      }).decision
+      if (initial.because._tag !== "Indeterminate" || initial.because.key !== "defaultBranch") {
+        return initial.mode
+      }
+      const refValues = [
+        ...new Set(
+          [scope.targets.base, scope.targets.branch, scope.targets.ref].filter(
+            (v): v is string => v !== undefined,
+          ),
+        ),
+      ]
+      if (refValues.length === 0) return initial.mode
+      // Guaranteed distinct from every string in refValues because it is strictly longer.
+      const notDefault = `${refValues.join("\u0000")}\u0000`
+      // Evaluate both possibilities for ~DEFAULT_BRANCH without external I/O, taking the strictest mode to stay fail-closed.
+      const modes = [...refValues, notDefault].map(
+        (defaultBranch) =>
+          evaluateActionWorkWith(githubPolicyRules, p.value, agentId, {
+            action: scope.action,
+            targets: { ...targets, defaultBranch },
+            unresolved: [],
+          }).decision.mode,
+      )
+      return modes.reduce<Mode>((acc, mode) => strictestMode(acc, mode), "allow")
     }
     case "aws": {
       const p = decodeWith(AwsPolicy, policy)

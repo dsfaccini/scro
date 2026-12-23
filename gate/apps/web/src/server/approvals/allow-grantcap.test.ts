@@ -81,8 +81,6 @@ const entriesOf = <A extends string>(
 ): ReadonlyArray<AuditEntry> => names.map((name) => ({ key: `${gate}.${name}`, meta: table[name], cap: capFor(name) }))
 
 const intentionallyNoneAllow: ReadonlySet<string> = new Set([
-  // Returns a session upload token credential (`docs/design/cloudflare.md` §8.5, `cloudflare/upkeep.ts` `guarding`).
-  "cloudflare.assets.upload",
   // Untargeted catch-all with no server target; `hetznerGrantIssue` refuses grants without one.
   "hetzner.api.call",
   // No repo target (`conditions: []`); GitHub grant scope requires `action.targets.repo`.
@@ -186,7 +184,7 @@ describe("allow-by-default grant caps across all gates", () => {
     }),
   )
 
-  it.effect("tightening Cloudflare assets.upload to ask stays non-grantable while ai.invoke and cache.purge offer timed grants", () =>
+  it.effect("tightening Cloudflare assets.upload, ai.invoke, and cache.purge to ask offers timed grants", () =>
     Effect.gen(function* () {
       const lookups = fakeCloudflare((url) => {
         if (url === `${cfApi}/zones/${zone}`) return zoneAnswer
@@ -212,11 +210,18 @@ describe("allow-by-default grant caps across all gates", () => {
         const gathered = yield* gatherCloudflareIntent(call, decision)
         const intent = buildCloudflareIntent({ call, url: call.url, decision, gathered, credential: { id: "cloudflare-main" }, bodyHmac: "1".repeat(64) })
         const offer = cloudflareGrantOffer(policy, intent)
+        assert.isNotNull(offer, `${actionName} should offer timed grants`)
+        const expectedCap =
+          actionName === "assets.upload"
+            ? { minutes: 15, uses: 5 }
+            : actionName === "ai.invoke"
+              ? { minutes: 480, uses: 50_000 }
+              : { minutes: 60, uses: 100 }
+        assert.deepStrictEqual(offer?.cap, expectedCap, actionName)
         if (actionName === "assets.upload") {
-          assert.isNull(offer, "assets.upload must stay Once only (returns upload token)")
-        } else {
-          assert.isNotNull(offer, `${actionName} should offer timed grants`)
-          assert.deepStrictEqual(offer?.cap, actionName === "ai.invoke" ? { minutes: 480, uses: 50_000 } : { minutes: 60, uses: 100 }, actionName)
+          const anyOp = offer?.choices.find((c) => c.width === "anyOperation")
+          assert.isDefined(anyOp)
+          assert.deepStrictEqual(JSON.parse(anyOp?.scope ?? "{}").targets, { account: cfAccount, resource: "worker/api" })
         }
       }
     }),

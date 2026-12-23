@@ -26,7 +26,7 @@ import { escapeTerminal as e } from "./terminal"
 const UnknownRecord = Schema.Record(Schema.String, Schema.Unknown)
 const AnyJson = Schema.Unknown
 
-/** A skipped logged action (e.g. Cloudflare `assets.upload` allow-mode with `grantCap = "none"`). */
+/** A skipped logged action (e.g. an allow-mode action with `grantCap = "none"`). */
 export interface SkippedLoggedAction {
   readonly gate: string
   readonly action: string
