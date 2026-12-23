@@ -1,7 +1,7 @@
 /**
  * The approval page's options for a gate other than GitHub
  * (`docs/design/approval-options.md` §6.1, §7; `docs/design/gate-parity.md`
- * G1, G2): "This request only"; "Requests like this, until 18:40", a grant
+ * G1, G2): "just once"; "Requests like this, until 18:40", a grant
  * over the vault page's offer; and "Requests like this, from now on", a
  * policy change at each reach the gate drafts. Each is built from the
  * classified action, never from the agent's text. GitHub's are

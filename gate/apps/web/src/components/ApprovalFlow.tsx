@@ -37,7 +37,7 @@ const openedHere = new Set<string>()
  * The pick this tab kept for approval `id` when this document loaded the
  * approval's own page, as a reload or the way back from the vault page does;
  * else `null`, so an open from a list or a notification starts with the
- * normal opening choice: "This request only", or the grant the gate
+ * normal opening choice: "just once", or the grant the gate
  * preselects (approval-options §6.3). A notification can open in this same tab, in
  * an app on the home screen, so its open carries a mark.
  */

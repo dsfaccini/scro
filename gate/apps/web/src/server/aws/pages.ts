@@ -218,7 +218,7 @@ const widthWords = (policy: AwsPolicy, intent: AwsIntent, action: AwsCallAction,
 
 /**
  * Resolves gate-owned AWS `ScopeAxis` descriptors (preserving `#76` `observable`
- * metadata and Pattern A color tones) for an AWS approval.
+ * metadata and color tones) for an AWS approval.
  */
 const awsRuntimeAxes = (policy: AwsPolicy, intent: AwsIntent, action: AwsCallAction): ReadonlyArray<ScopeAxis> => {
   const specs = awsScopeAxesForAction(action.action, { hasModel: action.targets.model !== undefined })

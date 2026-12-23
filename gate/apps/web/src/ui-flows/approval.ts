@@ -21,7 +21,7 @@ import { noReads, onReturn, type Reads, type Transition, uiFlow, watchSince } fr
 // (C238).
 //
 // The approval question's pick (approval-options §6.1, ui-states.md §4.12)
-// rides Deciding and PolicyReview: "This request only" on every open, or the
+// rides Deciding and PolicyReview: "just once" on every open, or the
 // width the gate preselects (a Cloudflare deploy's, C351); the pick this tab
 // kept for the approval when its page loads again, as on the way back from
 // the vault page or a reload; and the pick kept when a hand-off comes back
@@ -49,7 +49,7 @@ export type ApprovalPick =
 
 export const pickOnce: ApprovalPick = { _tag: "Once" }
 
-/** The pick the page opens with: "This request only", or the width the gate preselects at the cap. */
+/** The pick the page opens with: "just once", or the width the gate preselects at the cap. */
 export const openingPick = (options: ApprovalOptions | null): ApprovalPick => {
   const preselected = options?.forAWhile?.preselected
   const audience: GrantAudience | undefined = options?.forAWhile?.group !== undefined ? "group" : undefined

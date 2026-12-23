@@ -378,7 +378,7 @@ stateDiagram-v2
   Loading --> Unreadable: Read, intent unreadable
   Loading --> Failed: read failed
   Failed --> Loading: Try again
-  Deciding --> Deciding: Review and approve or Approve all, back from the vault page, the watch on
+  Deciding --> Deciding: Review and approve, one or all, back from the vault page, the watch on
   Deciding --> Denying: Deny
   Loading --> MovingOn: Read, decided, at /approvals/id/next
   Deciding --> Decided: Read, decided elsewhere
@@ -727,7 +727,7 @@ stateDiagram-v2
 ```
 
 Two rules of the approved design meet here, and the model says which
-applies when: "Only this request" is selected on every open (Q3), and a sheet
+applies when: "just once" is selected on every open (Q3), and a sheet
 closed without a tap shows the page "as it was, choice kept" (§6.11 of
 approval-options). Entering `Deciding` from `Loading` starts at `Once`, or
 at the width the gate preselects (C351); coming back from the vault page

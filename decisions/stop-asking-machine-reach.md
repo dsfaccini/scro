@@ -2,5 +2,5 @@
 
 - `ruleDraftsWith` and `github/stop-asking.ts` accept optional `machine: "thisMachine" | "everyMachine"`, setting `when.agent` to the lower-cased asking agent id when `thisMachine` is selected (skipped if the agent id is empty or contains `*`).
 - `ApprovalOptions.stopAsking` carries `summary` and each rule-based `StopAskingReach` carries `machines` ordered `[thisMachine, everyMachine]`; policy edits that name no rule (`listOwner`) omit `machines`.
-- The approval page picks `thisMachine` first (C-sentence-approval-form).
+- The approval page picks `thisMachine` first, where the reach has it (C-sentence-approval-form).
 - `POST /api/approvals/stop-asking` accepts optional `machine`, defaulting to `everyMachine` when omitted for compatibility with existing callers.

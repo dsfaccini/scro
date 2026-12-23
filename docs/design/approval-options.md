@@ -1,8 +1,8 @@
 # Approval options
 
 The approval page now asks with one sentence whose words are the choices
-(C-sentence-approval-form); §6.1 and §6.2 describe it. §1 to §5 and §12 are the
-reasoning of the first design.
+(C-sentence-approval-form); §6.1 and §6.2 describe it. The other sections are the
+first design and use its words, such as "Requests like this, for a while".
 
 The owner approved §12 as recommended (Q1 to Q12, 2026-11-26), with his
 additions of that day: a deny covers its request only (C188), "Stop asking
@@ -337,15 +337,15 @@ sentence name that grant alone. After the tap the page shows the outcome and
   reflex path, notification → Review and approve → tap, approves one request.
   A remembered wide choice would make option 2 the reflex.
 - **Duration: 4 h**, choices 15 min, 1 h, 4 h, 8 h and 24 h, those under the
-  action's grant cap, the cap itself, and Other, a typed time up to the cap:
+  action's grant cap, the cap itself, and "another time…", a typed time up to the cap:
   minutes under a cap of 1 h or less, hours above; one over the cap is
   refused with the cap named. Under a cap shorter than 4 h the default is
   1 h, or the cap when it is shorter still; 15 min is the default only when
-  it is the cap. The row shows whenever the option is picked, even with one
-  chip (C-grant-duration-choices). 4 h is a block of work, so
+  it is the cap (C-grant-duration-choices). A time over the cap is listed and
+  cannot be picked. 4 h is a block of work, so
   a kind the person grants costs one or two taps a day.
-- **Uses are a runaway bound, not a choice.** The sentence states them ("up
-  to 250 pushes"); the page sets the cap's uses and offers no field.
+- **Uses start at the cap,** a runaway bound. The person can lower them in the
+  sentence (C-choosable-grant-count).
 - **Width: the narrowest that covers more than this request**, first in the
   row; a wider one is a second pick.
 - **Exclusions: on, and fixed** (§6.5). A merge that changes CI still asks

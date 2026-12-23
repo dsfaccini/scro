@@ -2,9 +2,9 @@
  * Remembered picks (`docs/design/approval-scopes.md` §5, Q3, Q5, Q6 — Q4 = No):
  * remembers the person's newest signed grant per kind `(agent, action, repo,
  * width, kept targets excluding PR/commit/exclusions)` for 7 days so the
- * approval page's `Last` bar offers that width, duration and count (`Apply` /
- * `Forget`), clamped to the active width's cap, while `Once` stays picked on
- * every open.
+ * approval page offers that width, duration and count again under its
+ * sentence, clamped to the active width's cap, while "just once" stays picked
+ * on every open.
  *
  * Rows come only from grants a passkey assertion signed at `approval.finish`.
  * The agent API has no route here. Rows expire after 7 days and are forgotten

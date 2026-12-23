@@ -255,13 +255,13 @@ agent and on the page.
   targets changed since what was signed: a merge's base or head, a push's
   branch, a release's commit or assets, a label set's diff, an environment, a
   rerun's workflow (D196).
-- The approval page offers under "Allow" at most three options, one
-  sentence at three lengths, narrowest first, "This push only" picked on
+- The approval page is one sentence whose last words are the option, at most
+  three, narrowest first (C-sentence-approval-form), "just once" picked on
   every open unless the gate preselects a grant (C351) or the same tab
   reloads the approval's page or comes back to it from the vault page, which
-  keeps the pick made there (C-approval-page-return): this request only; "Pushes to main, until 18:40", a grant whose
+  keeps the pick made there (C-approval-page-return): "just once"; "until 18:40", a grant whose
   pick `POST /api/approvals/choose` stores and the vault page's offer names
-  as `chosen`; or "Pushes to main, from now on" ("Stop asking"), a policy
+  as `chosen`; or "from now on" ("Stop asking"), a policy
   change `POST /api/approvals/stop-asking`
   drafts from the classified request (`packages/core/src/github/stop-asking.ts`)
   for the person to sign. The draft edits the rule that decided the request,
@@ -288,7 +288,7 @@ agent and on the page.
   repo; the scope states the width. A grant keeps out its exclusions: force
   pushes from every push grant, PRs from forks from every merge grant, and
   sensitive paths from a merge grant and a grant for the default branch or
-  `release/*` unless the person lets them through, in red. A merge,
+  `release/*` (C-sentence-approval-form). A merge,
   auto-merge, default-branch push or tag push never gets a whole-repo grant;
   a tag push grant pins the commit its tag points to, a dispatch grant the
   commit its ref points to, a status grant its commit and state (D121, D203,

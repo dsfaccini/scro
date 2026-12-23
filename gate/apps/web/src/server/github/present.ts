@@ -146,7 +146,7 @@ const approval = (intent: Intent): ReadonlyArray<ViewSection> => {
   ])
 }
 
-/** Each width's tone: the wider, the warmer. A grant that lets sensitive paths through is red too. */
+/** Each width's tone: the wider, the warmer. */
 const widthTones: Record<GrantWidth, Tone> = {
   exact: "info",
   anyCommit: "info",

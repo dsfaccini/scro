@@ -81,7 +81,7 @@
   --agent-fg: #5537b8;
   --agent-soft: #f4f1fd;
   --agent-border: #8c74e0;
-  /* Non-semantic entity tints for Pattern A approval reach (never red, green or amber). */
+  /* Non-semantic entity tints for verified targets on Now (never red, green or amber). */
   --ent-a-bg: #e8edfd;
   --ent-a-fg: #2240a8;
   --ent-a-border: #3858c8;
@@ -150,7 +150,7 @@
     --agent-fg: #bcadff;
     --agent-soft: #1d1830;
     --agent-border: #7d6bc7;
-    /* Non-semantic entity tints for Pattern A approval reach (never red, green or amber). */
+    /* Non-semantic entity tints for verified targets on Now (never red, green or amber). */
     --ent-a-bg: #1c264a;
     --ent-a-fg: #a8beff;
     --ent-a-border: #7893e6;

@@ -1,6 +1,6 @@
 - C-sentence-approval-form [ui] An approval is one sentence whose words are the choices: who, what, where, for how long; every way to say no is a second screen, and a yes for a while always leaves out changes to CI, build and dependency files — so a person reads exactly what one tap allows, on one phone screen.
 
-Supersedes C-pattern-a-approval-ui. Partly supersedes C227 (the layout of the choice), C190 (the person may no longer let sensitive paths through in a grant) and C258 (the folds).
+Supersedes C-pattern-a-approval-ui. Partly supersedes C227 (the layout of the choice), C190 (the person may no longer let sensitive paths through in a grant) C258 (the folds), C282 (how a deny asks once more) and C503 (the buttons' colors).
 
 - The approval page's sentence is "Let `<machine>` … just once". Each gate writes its words as parts (`gate/packages/core/src/sentence.ts`); a part that names an axis is a word the person can change, and its native `<select>` lists the words of the other widths and "From now on" reaches. A gate that writes no sentence gets one from its title and each grant's reach, so a new service needs no page code.
 - "just once" is picked on every open, but for the openings of C351 and C-approval-page-return. A wider reach picked while it says "just once" also picks a time. The count is a word too (C-choosable-grant-count).
@@ -9,7 +9,7 @@ Supersedes C-pattern-a-approval-ui. Partly supersedes C227 (the layout of the ch
 - "Review and approve all N" shows above the buttons while the sentence is as it opened (C487).
 - `…AndSensitive` grant widths are no longer offered, for merges and for pushes. A choice stored with one before the update reads as the same width without it, a hand-off already open on the vault page may still finish as shown, and a grant signed with one works until it ends.
 - "From now on" is not offered for a request that itself changes a sensitive path.
-- "From now on" starts at this machine only (C-stop-asking-machine-reach).
+- "From now on" starts at this machine only, where the rule can name one machine (C-stop-asking-machine-reach).
 - The vault page writes its own sentence from the signed values: a pull request merge, an auto-merge, a push and an API route call in words of their own, any other request from its signed view's title. A grant's sentence uses the grant's scope or the gate's whole line for it. It names each pull request that changes CI, build or dependency files from the signed facts.
 - Back never lands on a decided approval: the tab marks it finished, and the page steps back past it (`gate/apps/web/src/lib/finished-approval.ts`).
 - A remembered pick is offered again below the sentence and never picked by itself (C-remembered-picks).

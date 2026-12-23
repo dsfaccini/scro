@@ -42,9 +42,9 @@ demo's (`story.ts`). The `gh` and `git` lines follow those tools' formats.
   with a `load` fallback) to `main.ts`, which shows the other page.
 - The demo records no policy change, so `backend.ts` drops the "from now on"
   choice from each approval. Every other choice on the approval page is
-  recorded: each grant width and duration chip, and Deny. The approval
-  page offers no Other there (`gate/apps/web/demo/shim.ts`), since a typed
-  time has no recorded run.
+  recorded: each grant width and listed time, and Deny. The approval page
+  offers neither "another time…" nor fewer uses there
+  (`gate/apps/web/demo/shim.ts`), since they have no recorded run.
 - The gate app's shim answers a request for notification permission with
   "denied", so the demo never asks the viewer's browser.
 - `vault-shim.js` types the store-a-key screen's label and the key in by

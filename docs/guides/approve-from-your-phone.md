@@ -21,14 +21,13 @@ follows the push step by step, and
 approval page.
 
 - `git push` waits up to 90 seconds while you decide.
-- The approval page offers a grant for up to 24 hours and 250 uses. Pick
-  **Any commit** to let later pushes to that branch through: **This branch**
-  covers only the commit you approved. **For** sets how long: a chip from
-  15 minutes up to the grant cap, or **Other** for a time you type. The option
-  reads the time the grant ends, such as "until 18:40", with the day when it
-  ends after today.
-- A push that changes a sensitive path, such as a workflow file, still asks
-  unless you also pick **Let … through too**. No grant covers a force push.
+- To let later pushes to that branch through too, change **just once** in the
+  approval page's sentence to a time, up to the grant cap of 24 hours and 250
+  uses. **another time…** takes a time you type. The sentence then says what
+  the grant covers and when it ends, such as "until 18:40", with the day when
+  it ends after today.
+- A push that changes a sensitive path, such as a workflow file, always asks.
+  No grant covers a force push.
 - When the 90 seconds run out first, the push fails with
   `scro: … is waiting for approval` and the approval's link. Approve it, and
   the same push goes through once within 15 minutes.

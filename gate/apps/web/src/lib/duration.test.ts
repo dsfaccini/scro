@@ -7,8 +7,8 @@ describe("duration helpers", () => {
     assert.isFalse(hasCustomDuration(60))
     assert.isTrue(hasCustomDuration(90))
     assert.isTrue(hasCustomDuration(1440))
-    assert.deepStrictEqual(timeRowPresets(60), [15, 60, 240, 1440])
-    assert.deepStrictEqual(timeRowPresets(90), [15, 60, 90, 240, 1440])
+    assert.deepStrictEqual(timeRowPresets(60), [15, 60, 240, 480, 1440])
+    assert.deepStrictEqual(timeRowPresets(90), [15, 60, 90, 240, 480, 1440])
   })
 
   it("parses unit strings, clock end times, and refuses over-cap inputs", () => {

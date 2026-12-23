@@ -17,7 +17,7 @@ export const ApprovalSummary = Schema.Struct({
   displayHint: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Action and target, from `intentSummary`. Never agent-written text. */
   summary: Schema.String,
-  /** Optional scro-verified target chips matching the gate's Pattern A Scope axes. */
+  /** Optional scro-verified target chips matching the gate's scope axes. */
   targetChips: Schema.optionalKey(Schema.Array(EntityChip)),
   /** The PR title from GitHub when the agent asked (`intentTitle`); a contributor or the agent may have written it. */
   title: Schema.NullOr(Schema.String),
@@ -219,7 +219,7 @@ export const RememberedPickHint = Schema.Struct({
 export type RememberedPickHint = typeof RememberedPickHint.Type
 
 /**
- * The approval page's three options under "Allow" (approval-options §6.1,
+ * The approval page's three options (approval-options §6.1,
  * in-force-now §3.2): one sentence at three lengths; `null` when the action
  * has neither 2 nor 3.
  */
@@ -249,7 +249,7 @@ export const ApprovalOptions = Schema.Struct({
       /**
        * The width the page opens with picked, at the cap: a Cloudflare
        * deploy's, tail's or D1 export's, whose later steps need the grant
-       * (C351, C379); `null` for "This request only", as everywhere else.
+       * (C351, C379); `null` for "just once", as everywhere else.
        */
       preselected: Schema.NullOr(Schema.Struct({ key: Schema.String, minutes: Schema.Int })),
     }),
@@ -263,7 +263,7 @@ export const ApprovalOptions = Schema.Struct({
       reaches: Schema.Array(StopAskingReach),
     }),
   ),
-  /** Optional gate-owned `ScopeAxis` descriptors driving Pattern A controls and entity color mapping. */
+  /** Optional gate-owned `ScopeAxis` descriptors, for the choices that are not offered and why. */
   scopeAxes: Schema.optionalKey(Schema.Array(ScopeAxis)),
 })
 export type ApprovalOptions = typeof ApprovalOptions.Type
@@ -371,7 +371,7 @@ export const ApprovalDetail = Schema.Struct({
   summary: Schema.String,
   /** The approval sentence of the request, after the machine's name; without it the page shows the title of `view` and the summary. */
   parts: Schema.optionalKey(Schema.Array(SentencePart)),
-  /** Optional scro-verified target chips matching the gate's Pattern A Scope axes. */
+  /** Optional scro-verified target chips matching the gate's scope axes. */
   targetChips: Schema.optionalKey(Schema.Array(EntityChip)),
   /** The gate's presenter sections over the intent: JSON Pointers the page resolves in `intent`, as the vault page does. */
   view: Schema.Array(ViewSection),

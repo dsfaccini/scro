@@ -303,7 +303,7 @@ export interface ApprovalPages<T extends GateTypes, R> {
    * "Not covered by …" line (in-force-now §3.2); `null` otherwise.
    */
   readonly notCoveredBy: (scope: T["grantScope"], intent: T["intent"]) => string | null
-  /** Optional scro-verified structured target chips matching Pattern A Scope axes (`--ent-a-*`, `--ent-b-*`, `--ent-c-*`). */
+  /** Optional scro-verified structured target chips matching the scope axes (`--ent-a-*`, `--ent-b-*`, `--ent-c-*`). */
   readonly targetChips?: (intent: T["intent"]) => ReadonlyArray<EntityChip>
   /**
    * The approval sentence of the request, after the machine's name; a gate
