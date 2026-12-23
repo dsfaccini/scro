@@ -182,9 +182,9 @@ const ruleParts = (rule: Rule): Sentence => {
     case "git.push":
       return sentence`push to ${ref(rule.when?.branch)} of ${repo}`
     case "pr.merge":
-      return sentence`merge any pull request into ${ref(rule.when?.base)} of ${repo}`
+      return sentence`merge ${fact("any pull request")} into ${ref(rule.when?.base)} of ${repo}`
     case "pr.auto_merge":
-      return sentence`turn on auto-merge for any pull request into ${ref(rule.when?.base)} of ${repo}`
+      return sentence`turn on auto-merge for ${fact("any pull request")} into ${ref(rule.when?.base)} of ${repo}`
   }
   const words = ruleReach(rule)
   const where = rule.repo.endsWith("/*") ? `every ${rule.repo.slice(0, -2)} repo` : rule.repo

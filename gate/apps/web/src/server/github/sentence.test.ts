@@ -87,6 +87,12 @@ describe("the sentence of a GitHub approval", () => {
     assert.isUndefined(requestSentence({ ...intent, facts: facts("unknown") }))
   })
 
+  it("names in full ink what a lasting merge rule covers", () => {
+    const intent = intentOf("pr.merge", { repo: "octo/hello", pr: 12, base: "main", headSha: sha, headRepo: "octo/hello", sensitive: false }, base)
+    const reach = approvalOptions(base, intent)?.stopAsking?.reaches[0]
+    assert.deepInclude(reach?.parts ?? [], { kind: "fact", text: "any pull request" })
+  })
+
   it("writes none for a request with several actions or a new repository it cannot name, so the page shows its title and summary", () => {
     assert.isUndefined(requestSentence(intentOf("repo.create", { repo: "octo/fresh" }, base)))
     const two = intentOf("pr.merge", { repo: "octo/hello", pr: 12, base: "main", headSha: sha }, base)

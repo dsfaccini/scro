@@ -24,7 +24,7 @@ const scopeSentence = (scope: Reach, operation: string, request = false): Senten
     case "pr.merge":
       return sentence`merge ${pullRequest(targets.pr)} into ${fact(targets.base ?? "any branch")} of ${repo}`
     case "pr.auto_merge":
-      return sentence`turn on auto-merge for ${pullRequest(targets.pr)}${{ kind: "word", text: scope.anyCommit === true ? " at any head" : "" }} into ${fact(targets.base ?? "any branch")} of ${repo}`
+      return sentence`turn on auto-merge for ${pullRequest(targets.pr)}${scope.anyCommit === true ? sentence` ${fact("at any head")}` : []} into ${fact(targets.base ?? "any branch")} of ${repo}`
     case "label.add":
     case "label.remove": {
       if (scope.wholeRepo || targets.label === undefined) break
