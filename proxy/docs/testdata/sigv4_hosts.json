@@ -126,6 +126,39 @@
       }
     },
     {
+      "host": "ec2.us-east-1.amazonaws.com",
+      "row": {
+        "service_model": "ec2",
+        "signing_name": "ec2",
+        "region": "us-east-1",
+        "protocol": "ec2",
+        "api_version": "2016-11-15",
+        "xml_namespace": "http://ec2.amazonaws.com/doc/2016-11-15"
+      }
+    },
+    {
+      "host": "ec2.eu-west-1.amazonaws.com",
+      "row": {
+        "service_model": "ec2",
+        "signing_name": "ec2",
+        "region": "eu-west-1",
+        "protocol": "ec2",
+        "api_version": "2016-11-15",
+        "xml_namespace": "http://ec2.amazonaws.com/doc/2016-11-15"
+      }
+    },
+    {
+      "host": "servicequotas.us-east-1.amazonaws.com",
+      "row": {
+        "service_model": "servicequotas",
+        "signing_name": "servicequotas",
+        "region": "us-east-1",
+        "protocol": "json",
+        "target_prefix": "ServiceQuotasV20190624",
+        "json_version": "1.1"
+      }
+    },
+    {
       "host": "s3.amazonaws.com",
       "row": {
         "service_model": "s3",
@@ -313,6 +346,22 @@
     {
       "host": "secretsmanager.amazonaws.com",
       "why": "no region"
+    },
+    {
+      "host": "ec2.amazonaws.com",
+      "why": "no region"
+    },
+    {
+      "host": "ec2-fips.us-east-1.amazonaws.com",
+      "why": "FIPS"
+    },
+    {
+      "host": "servicequotas.amazonaws.com",
+      "why": "no region"
+    },
+    {
+      "host": "servicequotas-fips.us-east-1.amazonaws.com",
+      "why": "FIPS"
     },
     {
       "host": "bedrock-runtime.amazonaws.com",

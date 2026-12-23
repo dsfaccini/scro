@@ -1964,7 +1964,7 @@ expect("intake: each sealed credential carries its own placeholder and no folder
 expect("intake: the AWS credential carries the AWS gate and its group and signs on every eu-west-1 host", awsDev && awsDev.gate === "aws" && awsDev.group === "aws"
   && awsDev.inject.every((i) => i.scheme === "sigv4") && JSON.stringify(awsDev.inject.map((i) => i.host)) === JSON.stringify([
     "bedrock-runtime.eu-west-1.amazonaws.com", "bedrock.eu-west-1.amazonaws.com", "iam.amazonaws.com", "sts.eu-west-1.amazonaws.com",
-    "secretsmanager.eu-west-1.amazonaws.com", "ssm.eu-west-1.amazonaws.com", "s3.eu-west-1.amazonaws.com"]), awsDev);
+    "secretsmanager.eu-west-1.amazonaws.com", "ssm.eu-west-1.amazonaws.com", "ec2.eu-west-1.amazonaws.com", "servicequotas.eu-west-1.amazonaws.com", "s3.eu-west-1.amazonaws.com"]), awsDev);
 
 // The GitHub token goes to the single GitHub flow, prefilled; that leaves the intake flow.
 await page.click("#intake-done button:has-text('Store with the GitHub flow')");
@@ -3359,9 +3359,9 @@ checks.awsForm = await page.evaluate(() => ({
   summary: document.getElementById("rules-summary").textContent,
   link: (() => { const a = document.querySelector("#cred-key-pair-page a"); return a && { href: a.getAttribute("href"), target: a.target, rel: a.rel, text: document.getElementById("cred-key-pair-page").textContent.replace(/\s+/g, " ").trim() }; })(),
 }));
-expect("AWS preset: the chooser lists its services", /^AWS/.test(checks.awsChoice) && /Bedrock runtime, Bedrock, IAM, STS, Secrets Manager, SSM and S3, in the regions you pick/.test(checks.awsChoice), checks.awsChoice);
+expect("AWS preset: the chooser lists its services", /^AWS/.test(checks.awsChoice) && /Bedrock runtime, Bedrock, IAM, STS, Secrets Manager, SSM, EC2, Service Quotas and S3, in the regions you pick/.test(checks.awsChoice), checks.awsChoice);
 expect("AWS preset: regions first, every service ticked, two secret fields in place of one, gate aws, no hosts yet", checks.awsForm.focused === "cred-regions"
-  && JSON.stringify(checks.awsForm.services) === JSON.stringify(["bedrock-runtime", "bedrock", "iam", "sts", "secretsmanager", "ssm", "s3"].map((x) => [x, true]))
+  && JSON.stringify(checks.awsForm.services) === JSON.stringify(["bedrock-runtime", "bedrock", "iam", "sts", "secretsmanager", "ssm", "ec2", "servicequotas", "s3"].map((x) => [x, true]))
   && checks.awsForm.secret && checks.awsForm.pair && checks.awsForm.gate === "aws" && /No hosts yet: name a region above/.test(checks.awsForm.summary), checks.awsForm);
 expect("AWS preset: links the IAM console in a new tab, with the steps", awsPage.secret_page === "https://console.aws.amazon.com/iam/" && checks.awsForm.link
   && checks.awsForm.link.href === awsPage.secret_page && checks.awsForm.link.target === "_blank" && checks.awsForm.link.rel === "noopener noreferrer"
@@ -3381,7 +3381,7 @@ const allowHosts = checks.awsRules.allow.split("\n").map((l) => l.split(" ").pop
 expect("AWS preset: the fields fill the rule editor, both regions, the bucket, the global hosts with us-east-1, no SSM", checks.awsRules.errors.every((t) => !t)
   && allowHosts.includes("bedrock-runtime.eu-west-1.amazonaws.com") && allowHosts.includes("s3.amazonaws.com") && allowHosts.includes("my-bucket.s3.eu-west-1.amazonaws.com")
   && allowHosts.includes("my-bucket.s3.amazonaws.com") && allowHosts.includes("iam.amazonaws.com") && !allowHosts.some((x) => x.startsWith("ssm."))
-  && allowHosts.length === 2 * 6 + 1 + 2 && checks.awsRules.deny.split("\n").length === 2 && /invoke-with-bidirectional-stream/.test(checks.awsRules.deny), checks.awsRules);
+  && allowHosts.length === 2 * 8 + 1 + 2 && checks.awsRules.deny.split("\n").length === 2 && /invoke-with-bidirectional-stream/.test(checks.awsRules.deny), checks.awsRules);
 await capture("credential-aws");
 // A temporary key is refused next to its field as it is typed, and the store opens no tap.
 await page.fill("#cred-key-id", "ASIAIOSFODNN7EXAMPLE");
@@ -3405,7 +3405,7 @@ await page.click("#tap-approve");
 await page.waitForSelector("#notice:not([hidden]) button", { timeout: 15000 });
 const awsStored = await storedCredential(awsId);
 expect("AWS preset: stored under an assigned id with gate aws, group aws, sigv4 on every host, and its placeholder names", assigned("aws").test(awsId) && awsStored && awsStored.gate === "aws"
-  && awsStored.group === "aws" && awsStored.inject.length === 15
+  && awsStored.group === "aws" && awsStored.inject.length === 19
   && awsStored.inject.every((i) => i.scheme === "sigv4" && !i.name) && JSON.stringify(awsStored.env) === JSON.stringify(["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"])
   && (await page.inputValue("#cred-key-id")) === "" && (await page.inputValue("#cred-secret-key")) === "", [awsStored, await text("#error")]);
 expect("AWS preset: no key reaches the page's text or a draft", !(await pageText()).includes(AWS_FORM.secret)
@@ -4225,7 +4225,7 @@ await page.waitForSelector('#tap[open] .tap-step:has-text("Passkey tap 2 of 2")'
 await page.click("#tap-approve");
 await page.waitForSelector("#import-done:not([hidden]) .banner", { timeout: 15000 });
 const awsImported = await storedCredential(checks.awsImport.storeAs[0]);
-expect("import: the AWS key pair is stored with the AWS gate and group on the region's hosts", awsImported && awsImported.gate === "aws" && awsImported.group === "aws" && awsImported.inject.length === 7
+expect("import: the AWS key pair is stored with the AWS gate and group on the region's hosts", awsImported && awsImported.gate === "aws" && awsImported.group === "aws" && awsImported.inject.length === 9
   && awsImported.inject.every((i) => i.scheme === "sigv4") && awsImported.allow.some((r) => r.host === "bedrock-runtime.eu-central-1.amazonaws.com"), [awsImported, await text("#error"), await text(".dialog-error")]);
 expect("import: no AWS key reaches the page", !(await pageText()).includes(AWS_IMPORT.secret) && !(await pageText()).includes(AWS_IMPORT.id), null);
 await back("#credential-dialog");

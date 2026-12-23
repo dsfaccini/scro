@@ -22,7 +22,7 @@ const hostTemplatesPath = "../../docs/testdata/host_templates.json"
 
 // awsServices are the preset aws's services, the service models of the sigv4
 // host table, in the order the vault page lists them.
-var awsServices = []string{"bedrock-runtime", "bedrock", "iam", "sts", "secretsmanager", "ssm", "s3"}
+var awsServices = []string{"bedrock-runtime", "bedrock", "iam", "sts", "secretsmanager", "ssm", "ec2", "servicequotas", "s3"}
 
 // TestAWSHostTemplates: every host template holds params only as whole
 // labels the preset names, each param's pattern is the sigv4 host table's,
@@ -89,7 +89,7 @@ func TestAWSHostTemplates(t *testing.T) {
 				t.Errorf("%v: %s injects %+v", regions, in.Host, in)
 			}
 		}
-		if want := 1 + len(regions)*(6+2) + map[bool]int{true: 3}[global]; n != want || len(f.Inject) != want {
+		if want := 1 + len(regions)*(8+2) + map[bool]int{true: 3}[global]; n != want || len(f.Inject) != want {
 			t.Errorf("%v: %d hosts, want %d: %v", regions, n, want, f.Inject)
 		}
 	}
@@ -111,7 +111,7 @@ func TestAWSFill(t *testing.T) {
 		services []string
 		want     string
 	}{
-		{map[string][]string{RegionParam: {"eu-west-1"}}, nil, "bedrock-runtime.eu-west-1.amazonaws.com bedrock.eu-west-1.amazonaws.com iam.amazonaws.com sts.eu-west-1.amazonaws.com secretsmanager.eu-west-1.amazonaws.com ssm.eu-west-1.amazonaws.com s3.eu-west-1.amazonaws.com"},
+		{map[string][]string{RegionParam: {"eu-west-1"}}, nil, "bedrock-runtime.eu-west-1.amazonaws.com bedrock.eu-west-1.amazonaws.com iam.amazonaws.com sts.eu-west-1.amazonaws.com secretsmanager.eu-west-1.amazonaws.com ssm.eu-west-1.amazonaws.com ec2.eu-west-1.amazonaws.com servicequotas.eu-west-1.amazonaws.com s3.eu-west-1.amazonaws.com"},
 		{map[string][]string{RegionParam: {"us-east-1"}}, []string{"s3"}, "s3.us-east-1.amazonaws.com s3.amazonaws.com"},
 		{map[string][]string{RegionParam: {"us-east-1"}, BucketParam: {"bk1"}}, []string{"s3"}, "s3.us-east-1.amazonaws.com s3.amazonaws.com bk1.s3.us-east-1.amazonaws.com bk1.s3.amazonaws.com"},
 		{map[string][]string{RegionParam: {"eu-west-1", "eu-central-1"}}, []string{"bedrock-runtime", "iam"}, "bedrock-runtime.eu-west-1.amazonaws.com bedrock-runtime.eu-central-1.amazonaws.com iam.amazonaws.com"},
@@ -122,7 +122,7 @@ func TestAWSFill(t *testing.T) {
 		}
 	}
 	f := p.Fill(map[string][]string{RegionParam: {"eu-west-1"}}, nil)
-	if len(f.Deny) != 1 || f.Deny[0].Host != "bedrock-runtime.eu-west-1.amazonaws.com" || len(f.Allow) != 7 {
+	if len(f.Deny) != 1 || f.Deny[0].Host != "bedrock-runtime.eu-west-1.amazonaws.com" || len(f.Allow) != 9 {
 		t.Errorf("filled rules: allow %v deny %v", f.Allow, f.Deny)
 	}
 	if err := allowlist.ValidateRules(f.Allow); err != nil {
@@ -143,6 +143,8 @@ func TestAWSRules(t *testing.T) {
 		{"POST", "sts.us-east-1.amazonaws.com", "/"},
 		{"POST", "secretsmanager.eu-west-1.amazonaws.com", "/"},
 		{"POST", "ssm.eu-west-1.amazonaws.com", "/"},
+		{"POST", "ec2.eu-west-1.amazonaws.com", "/"},
+		{"POST", "servicequotas.eu-west-1.amazonaws.com", "/"},
 		{"GET", "s3.amazonaws.com", "/"},
 		{"PUT", "s3.eu-west-1.amazonaws.com", "/my-bucket/a/b%20c.txt"},
 		{"GET", "my-bucket.s3.eu-west-1.amazonaws.com", "/?list-type=2"},
@@ -153,6 +155,10 @@ func TestAWSRules(t *testing.T) {
 		{"GET", "iam.amazonaws.com", "/"},
 		{"POST", "sts.us-east-1.amazonaws.com", "/x"},
 		{"POST", "sts.amazonaws.com", "/"},
+		{"GET", "ec2.eu-west-1.amazonaws.com", "/"},
+		{"POST", "ec2.amazonaws.com", "/"},
+		{"GET", "servicequotas.eu-west-1.amazonaws.com", "/"},
+		{"POST", "servicequotas.amazonaws.com", "/"},
 		{"GET", "other-bucket.s3.eu-west-1.amazonaws.com", "/"},
 		{"GET", "s3.us-west-2.amazonaws.com", "/"},
 	})

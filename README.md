@@ -37,10 +37,6 @@ widens access needs your passkey.
    code, zero pasted secrets) or follow
    [Connect a machine](gate/docs/agent-machine.md) for the container/non-admin
    fallback (`scro setup env --connect`).
-5. **Approve from your phone.** Use the free browser/PWA on iOS, Android or
-   desktop, or download the
-   [scro iOS app on the App Store](https://apps.apple.com/app/id6845279929) for
-   native push notifications and Face ID approvals.
 
 Before you rely on scro, read
 [What scro cannot protect](gate/README.md#what-scro-cannot-protect) and the
@@ -83,9 +79,7 @@ Read [Why scro](docs/why-scro.md) for the full walkthrough.
    against the allow and deny rules of the GitHub credential.
 3. It asks the gate. The GitHub gate allows a push to a feature branch, and
    holds a push to the default branch while it asks you.
-4. Your phone shows the approval — in the browser/PWA or in the
-   [iOS app](https://apps.apple.com/app/id6845279929). You approve with a
-   passkey tap, or deny.
+4. Your phone shows the approval. You approve with a passkey tap, or deny.
 5. On allow, the proxy process attaches the token and sends the push to
    GitHub. On deny, `git` prints the reason, starting with `scro:`.
 
@@ -93,8 +87,8 @@ scro covers today:
 
 - **GitHub** (`github`), deciding each REST, GraphQL, and git request by its
   action: a push, a merge, a repo delete.
-- **AWS** (`aws`), deciding each IAM, STS, Bedrock, Secrets Manager, SSM, and
-  S3 call by its action.
+- **AWS** (`aws`), deciding each IAM, STS, Bedrock, Secrets Manager, SSM, EC2,
+  Service Quotas, and S3 call by its action.
 - **Azure** (`azure`), for Resource Manager and Key Vault. The service
   principal stays in the vault and every access token in the proxy process;
   the machine holds only a placeholder.

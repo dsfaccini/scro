@@ -45,7 +45,7 @@ import { globMatches, globRank } from "./pattern"
 
 /**
  * A loophole warning (glossary): what allowing the action can leak outside
- * scro, and a narrower rule that does the legitimate work. Two plain
+ * scro or what other harm it can do, and a narrower rule that does the legitimate work. Two plain
  * sentences each; the policy page and the vault page show them as written.
  */
 export interface Loophole {

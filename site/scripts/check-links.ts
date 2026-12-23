@@ -98,6 +98,43 @@ if (!fileFor(`${base}/og-image.png`)) problems.push(`missing ${base}/og-image.pn
 if (!fileFor(`${base}/favicon.svg`)) problems.push(`missing ${base}/favicon.svg`);
 if (!fileFor(`${base}/logo.png`)) problems.push(`missing ${base}/logo.png`);
 
+// Static release metadata manifest served at the domain root (/releases/latest.json).
+const releasesLatestFile = join(dist, 'releases', 'latest.json');
+if (existsSync(join(docsDist, 'releases'))) {
+	problems.push(`${base}/releases/ is in dist: postbuild.ts moves it to /releases/`);
+}
+if (!existsSync(releasesLatestFile)) {
+	problems.push('missing domain-root dist/releases/latest.json');
+} else {
+	const rawManifest = readFileSync(releasesLatestFile, 'utf8');
+	if (/scro-private/i.test(rawManifest)) {
+		problems.push('/releases/latest.json: leaked private-repo reference (scro-private)');
+	}
+	const validator = join(repo, 'gate/apps/cli/packaging/release_manifest.py');
+	const res = Bun.spawnSync(
+		['python3', '-B', validator, 'validate', releasesLatestFile, '--changelog-md', join(repo, 'CHANGELOG.md')],
+		{ stdout: 'pipe', stderr: 'pipe' },
+	);
+	if (res.exitCode !== 0) {
+		const err = res.stderr.toString('utf8').trim() || res.stdout.toString('utf8').trim();
+		problems.push(`/releases/latest.json failed schema validation: ${err}`);
+	} else {
+		const manifest: unknown = JSON.parse(rawManifest);
+		const changelogUrl =
+			typeof manifest === 'object' && manifest !== null && 'changelogUrl' in manifest
+				? manifest.changelogUrl
+				: undefined;
+		const changelogPrefix = `${site}${base}/reference/changelog/#`;
+		const changelogHtml = fileFor(`${base}/reference/changelog/`);
+		if (typeof changelogUrl === 'string' && changelogUrl.startsWith(changelogPrefix) && changelogHtml) {
+			const fragment = changelogUrl.slice(changelogPrefix.length);
+			if (!ids(changelogHtml).has(fragment)) {
+				problems.push(`/releases/latest.json: changelogUrl anchor #${fragment} missing in ${base}/reference/changelog/`);
+			}
+		}
+	}
+}
+
 // Domain-root static discovery files
 for (const rootFile of ['robots.txt', '404.html', '.well-known/security.txt', '_redirects', '_headers', 'sitemap.xml']) {
 	if (!existsSync(join(dist, rootFile))) problems.push(`missing domain-root dist/${rootFile}`);
@@ -190,6 +227,16 @@ if (legalPages.length > 0) {
 }
 if (existsSync(join(dist, '_headers'))) {
 	const headers = readFileSync(join(dist, '_headers'), 'utf8');
+	for (const expectedLine of [
+		'/releases/latest.json',
+		'Content-Type: application/json; charset=utf-8',
+		'Cache-Control: public, max-age=300',
+		'X-Content-Type-Options: nosniff',
+	]) {
+		if (!headers.includes(expectedLine)) {
+			problems.push(`dist/_headers missing "${expectedLine}" for /releases/latest.json`);
+		}
+	}
 	for (const page of publishedPages) {
 		const mdPath = markdownRoute(page.slug);
 		const expectedCanonical = `Link: <${site}${route(page.slug)}>; rel="canonical"`;

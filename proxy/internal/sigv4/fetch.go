@@ -20,6 +20,24 @@ var (
 	// writes them to docs/testdata/aws_floor.json, and TestNeverFetchFile pins
 	// this list to that file.
 	NeverFetch = []string{
+		"ec2:CreateKeyPair",
+		"ec2:DescribeBundleTasks",
+		"ec2:DescribeConversionTasks",
+		"ec2:DescribeImportImageTasks",
+		"ec2:DescribeImportSnapshotTasks",
+		"ec2:DescribeLaunchTemplateVersions",
+		"ec2:DescribeSpotFleetRequests",
+		"ec2:DescribeSpotInstanceRequests",
+		"ec2:DescribeVerifiedAccessTrustProviders",
+		"ec2:DescribeVpnConnections",
+		"ec2:ExportClientVpnClientConfiguration",
+		"ec2:ExportVerifiedAccessInstanceClientConfiguration",
+		"ec2:GetConsoleOutput",
+		"ec2:GetConsoleScreenshot",
+		"ec2:GetInstanceUefiData",
+		"ec2:GetLaunchTemplateData",
+		"ec2:GetPasswordData",
+		"ec2:GetVpnConnectionDeviceSampleConfiguration",
 		"secretsmanager:BatchGetSecretValue",
 		"secretsmanager:GetRandomPassword",
 		"secretsmanager:GetSecretValue",
@@ -75,7 +93,7 @@ var operationName = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
 func CheckFetchOperation(entry string) error {
 	model, op, _ := strings.Cut(entry, ":")
 	if p, ok := ServiceProtocol(model); !ok || p != ProtocolQuery && p != ProtocolJSON {
-		return errors.New("an operation fetch names a query or json service of the sigv4 host table: iam, sts, secretsmanager or ssm")
+		return errors.New("an operation fetch names a query or json service of the sigv4 host table: iam, sts, secretsmanager, ssm or servicequotas")
 	}
 	if !operationName.MatchString(op) {
 		return errors.New("an operation fetch names an operation such as GetRole")

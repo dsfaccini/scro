@@ -13,6 +13,7 @@ import { type AwsCallAction, type AwsDecision, type AwsLookedUp, awsModels, awsT
 /** What one protocol's error template needs of the service model. */
 export type ErrorTemplate =
   | { readonly protocol: "query"; readonly xmlNamespace: string }
+  | { readonly protocol: "ec2" }
   | { readonly protocol: "json"; readonly jsonVersion: string }
   | { readonly protocol: "rest-json" }
   | { readonly protocol: "rest-xml" }
@@ -24,6 +25,8 @@ export const errorTemplateOf = (serviceModel: string): ErrorTemplate | undefined
   switch (model.protocols[0]) {
     case "query":
       return model.xmlNamespace === undefined ? undefined : { protocol: "query", xmlNamespace: model.xmlNamespace }
+    case "ec2":
+      return { protocol: "ec2" }
     case "json":
       return model.jsonVersion === undefined ? undefined : { protocol: "json", jsonVersion: model.jsonVersion }
     case "rest-json":
@@ -40,7 +43,9 @@ export const approvalPendingCode = "ScroApprovalPending"
 
 /** A deny's code: the XML protocols' and the JSON protocols' own. */
 const denyCode = (template: ErrorTemplate): string =>
-  template.protocol === "query" || template.protocol === "rest-xml" ? "AccessDenied" : "AccessDeniedException"
+  template.protocol === "query" || template.protocol === "ec2" || template.protocol === "rest-xml"
+    ? "AccessDenied"
+    : "AccessDeniedException"
 
 /**
  * The status the agent sees: 400 to 499 as the flow answers it, but 429 and
@@ -86,6 +91,13 @@ export const templateDeny = (input: {
         status,
         content_type: "text/xml",
         body: `<ErrorResponse xmlns="${template.xmlNamespace}"><Error><Type>Sender</Type><Code>${code}</Code><Message>${xmlText(message)}</Message></Error><RequestId>${requestId}</RequestId></ErrorResponse>`,
+      }
+    case "ec2":
+      return {
+        decision: "deny",
+        status,
+        content_type: "text/xml",
+        body: `<Response><Errors><Error><Code>${code}</Code><Message>${xmlText(message)}</Message></Error></Errors><RequestID>${requestId}</RequestID></Response>`,
       }
     case "rest-xml":
       return {

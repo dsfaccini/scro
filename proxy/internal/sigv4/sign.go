@@ -105,7 +105,7 @@ func Sign(req Request, key KeyPair, now time.Time) (Signed, error) {
 // CheckTarget refuses a URL whose host is outside the sigv4 host table or
 // whose path and query have no single canonical form for the host's row, as
 // Sign does (docs/design/aws-proxy.md §4, §5): an S3 path not already in
-// UriEncode form among them, and any query on a query or json protocol host.
+// UriEncode form among them, and any query on a query, ec2 or json protocol host.
 func CheckTarget(u *url.URL) error {
 	if u == nil {
 		return errors.New("sigv4: no URL")
@@ -191,7 +191,7 @@ func canonicalTarget(u *url.URL, row Row) (path, query string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	if (row.Protocol == ProtocolQuery || row.Protocol == ProtocolJSON) && (u.RawQuery != "" || u.ForceQuery) {
+	if (row.Protocol == ProtocolQuery || row.Protocol == ProtocolEC2 || row.Protocol == ProtocolJSON) && (u.RawQuery != "" || u.ForceQuery) {
 		return "", "", fmt.Errorf("sigv4: a %s protocol host takes no query string", row.Protocol)
 	}
 	query, err = canonicalQuery(u.RawQuery)
