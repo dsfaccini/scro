@@ -13,6 +13,7 @@ import {
   checkInputFontSizes,
   checkNoHorizontalOverflow,
   checkNoNestedInteractive,
+  checkSigningReview,
   checkThemeColorMatchesTopEdge,
   checkTouchTargets,
 } from "../../../scripts/browser-a11y-checks.mjs";
@@ -278,6 +279,8 @@ async function capture(name) {
       expect(`theme-color matches top-edge ${name} ${vname} ${scheme}`, themeMatch.ok, themeMatch);
       const focusOk = await checkActiveFocusNotObscured(page, [".top-edge", ".fab", ".ceremony-foot > .row"]);
       expect(`active focus not obscured ${name} ${vname} ${scheme}`, focusOk.ok, focusOk);
+      const review = await checkSigningReview(page);
+      expect(`signing review ${name} ${vname} ${scheme}`, review.length === 0, review);
       if (vname === "phone") {
         const tt = await checkTouchTargets(page, { minSize: 43.5, waivers: PHONE_TOUCH_WAIVERS });
         for (const w of tt.usedWaivers) usedPhoneWaivers.add(w);

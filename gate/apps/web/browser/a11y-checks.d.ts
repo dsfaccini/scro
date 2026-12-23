@@ -66,4 +66,5 @@ declare module "*scripts/browser-a11y-checks.mjs" {
   export function checkNoNestedInteractive(page: Page): Promise<ReadonlyArray<NestedInteractive>>
   export function checkThemeColorMatchesTopEdge(page: Page, scheme: "light" | "dark"): Promise<ThemeColorResult>
   export function checkActiveFocusNotObscured(page: Page, stickySelectors?: ReadonlyArray<string>): Promise<FocusObscuredResult>
+  export function checkDecisionScreen(page: Page): Promise<ReadonlyArray<string>>
 }
