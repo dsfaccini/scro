@@ -66,6 +66,15 @@ if (!existsSync(docsAndroid)) throw new Error(`postbuild: ${docsAndroid} is miss
 rmSync(androidDir, { recursive: true, force: true });
 renameSync(docsAndroid, androidDir);
 
+// Move /docs/releases/ to /releases/ so latest.json serves at the domain root.
+const docsReleases = join(docsDist, 'releases');
+const releasesDir = join(dist, 'releases');
+if (!existsSync(join(docsReleases, 'latest.json'))) {
+	throw new Error(`postbuild: ${join(docsReleases, 'latest.json')} is missing`);
+}
+rmSync(releasesDir, { recursive: true, force: true });
+renameSync(docsReleases, releasesDir);
+
 // The blog builds under /docs/blog/ and serves at /blog/ (site/pages.ts, posts).
 const docsBlog = join(docsDist, 'blog');
 if (existsSync(docsBlog) !== posts.length > 0) {
@@ -216,6 +225,15 @@ for (const name of ['llms.txt', 'llms-small.txt', 'llms-full.txt']) {
 		].join('\n'),
 	);
 }
+
+headerBlocks.push(
+	[
+		'/releases/latest.json',
+		'  Content-Type: application/json; charset=utf-8',
+		'  Cache-Control: public, max-age=300',
+		'  X-Content-Type-Options: nosniff',
+	].join('\n'),
+);
 
 headerBlocks.push([securityTxtPath, '  Content-Type: text/plain; charset=utf-8'].join('\n'));
 
