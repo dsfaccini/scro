@@ -224,12 +224,12 @@ function checkMarkup(rel) {
   }
 }
 
-function walkTsx(relDir) {
+function walkScripts(relDir) {
   const root = path.join(repoRoot, relDir)
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
     const rel = path.join(relDir, entry.name)
-    if (entry.isDirectory()) walkTsx(rel)
-    else if (entry.name.endsWith(".tsx") && !entry.name.endsWith(".test.tsx")) {
+    if (entry.isDirectory()) walkScripts(rel)
+    else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
       checkMarkup(rel)
       checkRetired(rel)
     }
@@ -374,7 +374,7 @@ if (surface === "all" || surface === "gate") {
   })
   checkKnownVars("gate/apps/web/src/styles.css")
   checkRetired("gate/apps/web/src/styles.css")
-  walkTsx("gate/apps/web/src")
+  walkScripts("gate/apps/web/src")
 }
 
 if (surface === "all" || surface === "proxy") {

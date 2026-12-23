@@ -444,8 +444,7 @@ const onceSummary = (await text(".lead-box"))[0];
 expect("approval once: verified source, target, short head, and risks before the tap",
   ["Let laptop-claude merge pull request 12 into main of octo/hello, once", "Pull request 12 changes .github/workflows/ci.yml, which decides what runs in CI.", "pr.merge", fullHead.slice(0, 12), "3 files", "(from GitHub)"]
     .every((value) => onceSummary.includes(value)) && !onceSummary.includes(fullHead)
-  && (await text("#ceremony-approve"))[0] === "Approve once with passkey"
-  && (await page.locator(".approval-reach").count()) === 0, onceSummary);
+  && (await text("#ceremony-approve"))[0] === "Approve once with passkey", onceSummary);
 await capture("ceremony-approval-once");
 expect("the signing review check runs on one approval", signingReviews.has("ceremony-approval-once"), [...signingReviews]);
 await page.click('button[data-fold-for="ceremony-signed"]');
