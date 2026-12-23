@@ -7,6 +7,31 @@ scro is at 0.x: a release may change commands, settings or behavior, and its
 notes say what changed and how to upgrade. A renamed command keeps its old name
 as a hidden alias.
 
+## v0.13.0 — 2026-12-23
+
+### Highlights
+
+- **New typed gates & presets (#112, #119, #120, #121, #127):** Adds `polar` and `polar-sandbox` presets with approval lookups (#112), the `azure` preset and typed gate for Resource Manager and Key Vault (#119), the `google-workspace` preset and typed gate for Gmail, Drive, and Calendar (#121), the typed `slack` gate with `slack` and `slack-user` presets (#120), and AWS credential selection by access key placeholder (`C-aws-placeholder-selection`, #127).
+- **MCP gate, federated OAuth & multi-harness gateway (#62, #67, #75):** Adds the MCP gate for remote Streamable HTTP MCP servers (#62), a two-leg federated OAuth 2.1 broker for remote MCP credentials (#67), and multi-harness MCP adoption over the loopback gateway and stdio (#75).
+- **Grant bundles, composable AI/LLM scopes & payload safety (#71, #72, #80, #81, #82, #85, #87, #88, #90, #95, #97):** Adds multi-action grant bundles across gate, proxy, vault, web UI, and CLI (`0052`, #72); explicit grant caps for allow-by-default actions (#71); composable `ScopeAxis` scopes for Bedrock (#80), GCP `vertex.invoke` (#85), and Workers AI `body.model` (#87); raised default inference grant caps (8 h / 50,000 uses, #81); structured LLM payload readers with `InvokeModel` blob-JSON parsing, `payloadVisibility` policy/UI/diff, and AI safety hardening for Anthropic, Workers AI, and Vertex AI (#82, #88, #90); and the opt-in shared direct `llm` gate for Tier-1 providers with a Vault toggle and CLI `--gate llm` (#95, #97).
+- **Offline attestation, confinement, canaries & mounted-data startup (#91, #98, #122, #123, #125, #126):** Adds offline confidential-computing attestation verification (`scro attest`) with `Endorsed` vs `Attested` separation and `AMD-SB-3020` / `AMD-SB-3027` firmware warnings (#125); mounted proxy storage wait and `0600` file loading for seam secrets (`SCRO_PROXY_SEAM_SECRET_FILE`, `SCRO_GATE_SEAM_SECRET_FILE`, #126); opt-in local per-agent kernel confinement (#91); default-off randomized breach-detection canaries behind `SCRO_PROXY_BREACH_CANARIES` (`0053`, #98); and Slice 1 named PostgreSQL actions (`pg.target.v1`, `action.v1` seam, `pg` gate, `0054`, default-off `pg.scro.agent` broker behind `SCRO_PROXY_PG_BROKER=off`, #122, #123).
+- **Vault & approval UX (#58, #66, #73, #93, #99, #101, #110):** Compacts approval warnings, waiting indicators, and footer text (#58); adds an optional "Skip this screen next time" vault confirmation (`0051`, #66); separates truncated fields from unshown fields with collapsible long untrusted payloads (#73); clamps mobile grid tracks and fixes audit-export controls, `dl` markup, and bundle fold dialogs (#93); declutters approval review and tier caveats (#99); introduces a 3-slot visual budget and compact finding chips (#101); and displays/restores remembered pick `uses` counts (#110).
+
+### Also in this release
+
+- **Release pipeline & CI (#94, #96):** Adds the RC-first prerelease gate and channel isolation (`npm` `rc` dist-tag, PyPI `X.Y.ZrcN`, GitHub prerelease, GHCR `:rc` without `:latest` or `release` advance until promoted, #94), plus an isolated HTTP/3 0-RTT probe, live Caddy CI check, and `remote-https` `RehearsalBrowser` (#96).
+- **Fixes (#64, #65, #100, #116):** Fixes Cloudflare `worker.route_write` zone parsing and double-paren sentinels (#64), GitHub slash-merge refs on non-PRs with PR-freeze warnings (#65), Snyk JSON parsing and transitive dependency advisories (#100), and binds the browser-test `srvx` server to `127.0.0.1` (#116).
+- **Docs & site (#92, #113, #115):** Adds `Why scro?`, `Security measures`, `THREAT_MODEL.md`, and the `docs/security` index (#113); documents Vercel under `gate/docs/deploy/unsupported.md` (#115); and links the iOS App Store listing (#92).
+
+### Upgrade
+
+`scro-host upgrade --apply` upgrades both processes and applies SQLite
+migrations `0051`–`0054` (`skip_approval_done`, `grant_bundles`,
+`canary_alerts`, `action_executions`). Unlock the vault once after upgrading.
+
+After upgrading the CLI (`@scro/cli` on npm, `scro` on PyPI, or the GitHub
+release), run `scro setup skill` on every agent machine.
+
 ## v0.12.1 — 2026-12-21
 
 ### Fixes
