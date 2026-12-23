@@ -257,7 +257,7 @@ const usedPhoneWaivers = new Set();
 // them. The scroll, shared a11y, and axe checks run either way.
 const keepShots = !process.env.CI;
 /** The captures that showed the review of an approval, so the check of its pattern ran. */
-const reviewed = new Set();
+const signingReviews = new Set();
 async function capture(name) {
   for (const scheme of SCHEMES) {
     for (const [vname, wd, ht] of VIEWS) {
@@ -282,7 +282,7 @@ async function capture(name) {
       const focusOk = await checkActiveFocusNotObscured(page, [".top-edge", ".fab", ".ceremony-foot > .row"]);
       expect(`active focus not obscured ${name} ${vname} ${scheme}`, focusOk.ok, focusOk);
       const review = await checkSigningReview(page);
-      if (review !== null) reviewed.add(name);
+      if (review !== null) signingReviews.add(name);
       expect(`signing review ${name} ${vname} ${scheme}`, review === null || review.length === 0, review);
       if (vname === "phone") {
         const tt = await checkTouchTargets(page, { minSize: 43.5, waivers: PHONE_TOUCH_WAIVERS });
@@ -447,7 +447,7 @@ expect("approval once: verified source, target, short head, and risks before the
   && (await text("#ceremony-approve"))[0] === "Approve once with passkey"
   && (await page.locator(".approval-reach").count()) === 0, onceSummary);
 await capture("ceremony-approval-once");
-expect("the signing review check runs on one approval", reviewed.has("ceremony-approval-once"), [...reviewed]);
+expect("the signing review check runs on one approval", signingReviews.has("ceremony-approval-once"), [...signingReviews]);
 await page.click('button[data-fold-for="ceremony-signed"]');
 await page.waitForSelector("#ceremony-signed[open]");
 expect("approval once: Details keeps the exact pinned head", (await text("#ceremony-signed"))[0].includes(fullHead), null);
@@ -767,7 +767,7 @@ expect("group: shared scope once, both requests and material changes on the firs
   && checks.groupSecondPhone.bottom <= 844 && (await text("#ceremony-main > .gate-lines dt")).filter((label) => label === "First time").length === 1,
   [checks.groupSecondPhone, groupReview]);
 await capture("approval-group");
-expect("the signing review check runs on an approval group", reviewed.has("approval-group"), [...reviewed]);
+expect("the signing review check runs on an approval group", signingReviews.has("approval-group"), [...signingReviews]);
 await page.click('button[data-fold-for="ceremony-signed-2"]');
 expect("group: only the second member's full details open", await visible("#ceremony-signed-2[open]")
   && !(await visible("#ceremony-signed-1[open]")) && (await text("#ceremony-signed-2"))[0].includes("1207abc071230000000000000000000000000000"), null);
