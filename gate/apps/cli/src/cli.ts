@@ -2,8 +2,9 @@ import { Clock, Console, Effect, FileSystem, Option, Ref, Result, Runtime, Schem
 import { Argument, CliConfig, Command, Flag, GlobalFlag, Param, Prompt, TerminalCapabilities } from "effect/cli"
 import { type AgentApproval, conditionTokens, editGuide } from "@scro/core/github"
 import packageJson from "../package.json" with { type: "json" }
-import { type ClientError, isUpdateNotice, outage } from "./client"
+import { verifyAttestation } from "./attestation/verify"
 import { makeBundleCommand } from "./bundles"
+import { type ClientError, isUpdateNotice, outage } from "./client"
 import { doctorLines, doctorPlaces, runDoctor, serviceLines } from "./doctor"
 import {
   confinementConfigDisplayPath,
@@ -202,6 +203,53 @@ const readFile = (path: string) =>
   FileSystem.FileSystem.use((fs) => fs.readFile(path)).pipe(
     Effect.mapError(() => new UsageError({ message: `Cannot read ${path}` })),
   )
+
+const readAttestationJson = (name: "bundle" | "manifest", path: string) =>
+  FileSystem.FileSystem.use((fs) => fs.readFile(path)).pipe(
+    Effect.mapError(() => new UsageError({ message: `Cannot read attestation ${name} at ${escapeTerminal(path)}` })),
+    Effect.flatMap((bytes) =>
+      Effect.try({
+        try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+        catch: () => new UsageError({ message: `Attestation ${name} must be UTF-8 JSON` }),
+      }),
+    ),
+  )
+
+const attestExitCodes = { pass: 0, warn: 2, fail: 1 }
+
+const attestCommand = Command.make(
+  "attest",
+  {
+    bundle: Flag.String("bundle").pipe(Flag.withDescription("Path to the attestation bundle JSON")),
+    manifest: Flag.String("manifest").pipe(Flag.withDescription("Path to the signed release-measurement manifest JSON")),
+  },
+  ({ bundle, manifest }) =>
+    reported(
+      exited(
+        Effect.gen(function* () {
+          yield* validateOutputFlags()
+          const bundleJson = yield* readAttestationJson("bundle", bundle)
+          const manifestJson = yield* readAttestationJson("manifest", manifest)
+          const result = verifyAttestation(bundleJson, manifestJson)
+          yield* output(result, ({ status, tier, message, warnings }) => [
+            `${status.toUpperCase()}${tier === undefined ? "" : ` (${tier})`}`,
+            escapeTerminal(message),
+            ...warnings.map((warning) => `Warning: ${escapeTerminal(warning)}`),
+          ])
+          return attestExitCodes[result.status]
+        }),
+      ),
+    ),
+).pipe(
+  Command.withDescription(
+    [
+      "Verify Azure Endorsed or AWS Attested evidence offline against a signed release-measurement manifest.",
+      "Set SCRO_ATTEST_MANIFEST_KEY_SHA256 to the trusted signing key's lowercase SHA-256 fingerprint of its DER-encoded SubjectPublicKeyInfo.",
+      "Exit codes are 0 for pass, 2 for warnings, and 1 for failure. Live evidence retrieval via /v1/attestation is planned.",
+      "See gate/apps/cli/attestation.md in the scro repository for the file format and an example.",
+    ].join(" "),
+  ),
+)
 
 const whoamiCommand = Command.make("whoami", {}, () =>
   reported(Effect.flatMap(whoamiWithToken, (me) => output(me, formatWhoami))),
@@ -2749,6 +2797,7 @@ export const scro = Command.make("scro").pipe(
     skillCommand,
     mcpCommand,
     pgCommand,
+    attestCommand,
     // Hidden top-level aliases kept for one release
     actionsCommand,
     canCommand,
