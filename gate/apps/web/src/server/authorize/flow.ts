@@ -20,9 +20,8 @@
  * The proxy process offers its candidate credentials (`credential_ids`); an
  * `allow` names the one the module chooses (D182), and `request_hash` covers
  * it. The whole call runs on the policy as the call sees it
- * (`ServedGate.policyFor`): the AWS gate's drops the credential map entry of a
- * candidate its account check does not confirm (C85). An approval rides only
- * a call whose credential it was given for, as the call sees it
+ * (`ServedGate.policyFor`), which can refuse the call before classification.
+ * An approval rides only a call whose credential it was given for, as the call sees it
  * (`intentMatchesCredential`), and an ask whose credential no approval can
  * match (`ServedGate.unapprovable`) is denied without one.
  *
@@ -741,7 +740,11 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
 
   const decideOnce = (call: AuthorizeRequest, signal: AbortSignal, inForce: T["policy"], capturedVersion: number | null) =>
     Effect.gen(function* () {
-      const policy = gate.policyFor === undefined ? inForce : yield* gate.policyFor(call, inForce)
+      const current = gate.policyFor === undefined ? Result.succeed(inForce) : yield* Effect.result(gate.policyFor(call, inForce))
+      if (Result.isFailure(current)) {
+        return { outcome: deny(403, current.failure.reason, current.failure.message), actions: [] }
+      }
+      const policy = current.success
       const classified = yield* Effect.result(
         // Only a module that takes streamed bodies reads one: any other fails closed (seam §1).
         call.body_streamed === true && module.streamedBodies !== true

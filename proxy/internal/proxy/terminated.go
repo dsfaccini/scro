@@ -484,17 +484,20 @@ func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Re
 // (byPlaceholder). Otherwise it returns the refusal and a detail for the log.
 // encodedSlash lets a %2F through inside one path segment, as on the
 // rest-json rows of the sigv4 host table (docs/design/aws-proxy.md §4). On a
-// Google or an Azure host, on api.cloudflare.com and on backboard.railway.com, pick
-// narrows the hits first (hitPick).
+// host with a service-specific picker, pick narrows the hits first (hitPick).
 func (p *Proxy) match(tok store.Token, req *http.Request, host string, encodedSlash bool, pick hitPick) ([]store.Credential, refusal, string) {
 	header := req.Header
 	alReq := matchRequest(req, host, encodedSlash)
 	var hits []store.Credential
+	var awsCredentials []store.Credential
 	var reasons []string
 	denied := false
 	for _, c := range p.cfg.Credentials.Credentials() {
 		if !tok.MayUse(c.ID) || pick == pickNotWorkspace && c.Gate == workspace.Gate {
 			continue
+		}
+		if pick == pickAWS && c.Gate == sigv4.Gate {
+			awsCredentials = append(awsCredentials, c)
 		}
 		d := allowlist.MatchWithAsk(alReq, c.Allow, c.Ask, c.Deny)
 		if d.Allowed {
@@ -528,6 +531,18 @@ func (p *Proxy) match(tok store.Token, req *http.Request, host string, encodedSl
 		}
 		if len(hits) > 0 && !slices.ContainsFunc(hits, func(c store.Credential) bool { return !fits(c.Gate) }) {
 			return hits, 0, ""
+		}
+	case pickAWS:
+		if len(hits) > 1 || len(hits) == 1 && awsSeparateNames(hits[0], awsCredentials) {
+			// A stored credential may predate the AWS host checks. Keep
+			// the usual refusal for hits that do not all fit the host.
+			if slices.ContainsFunc(hits, func(c store.Credential) bool { return !FitsHost(c, true) }) {
+				break
+			}
+			if c, ok := byAWSPlaceholder(awsCredentials, header); ok && slices.ContainsFunc(hits, func(hit store.Credential) bool { return hit.ID == c.ID }) {
+				return []store.Credential{c}, 0, ""
+			}
+			return nil, refAWSCredentials, strings.Join(credentialIDs(hits), ", ")
 		}
 	case pickPlaceholder:
 		// The gate cloudflare chooses by placeholder, which only the proxy
@@ -636,8 +651,52 @@ func byPlaceholder(hits []store.Credential, host string, header http.Header, gat
 	return picked[0], true
 }
 
-// hitPick is how match narrows its hits on a Google or an Azure host, on
-// api.cloudflare.com and on backboard.railway.com.
+// awsSeparateNames reports whether hit and another AWS credential have
+// access-key placeholder names and share none.
+func awsSeparateNames(hit store.Credential, credentials []store.Credential) bool {
+	if hit.Gate != sigv4.Gate || !slices.ContainsFunc(hit.Env, awsAccessKeyName) {
+		return false
+	}
+	for _, c := range credentials {
+		if c.ID == hit.ID || !slices.ContainsFunc(c.Env, awsAccessKeyName) {
+			continue
+		}
+		if !slices.ContainsFunc(hit.Env, func(name string) bool {
+			return awsAccessKeyName(name) && slices.Contains(c.Env, name)
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
+// awsAccessKeyName treats custom names as access-key aliases because the
+// credential stores the same placeholder for each name.
+func awsAccessKeyName(name string) bool {
+	return name != "AWS_SECRET_ACCESS_KEY" && name != "AWS_SESSION_TOKEN"
+}
+
+// byAWSPlaceholder finds the one credential the client named before any
+// route filtering, since a sibling's placeholder cannot select a different
+// credential when the sibling's rules refuse the request.
+func byAWSPlaceholder(credentials []store.Credential, header http.Header) (store.Credential, bool) {
+	placeholder := sigV4Placeholder(header)
+	if placeholder == "" {
+		return store.Credential{}, false
+	}
+	var picked []store.Credential
+	for _, c := range credentials {
+		if placeholder == presets.PlaceholderOf(c) {
+			picked = append(picked, c)
+		}
+	}
+	if len(picked) != 1 {
+		return store.Credential{}, false
+	}
+	return picked[0], true
+}
+
+// hitPick is how match narrows its hits on hosts with a service-specific picker.
 type hitPick int
 
 const (
@@ -659,6 +718,9 @@ const (
 	// table and on Entra's token host, with gate azure.
 	pickAzureBearer
 	pickAzureAll
+	// pickAWS: on the sigv4 host table, the request's access key ID picks
+	// among several credentials unless a route picks one with shared names.
+	pickAWS
 	// pickPlaceholder: api.cloudflare.com and the hosts of the gates fly and
 	// slack, where of several hits, gated or not, the one whose placeholder
 	// the request carries is the candidate.
@@ -899,6 +961,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		}
 	}
 	pick := pickNone
+	if s.aws != nil {
+		pick = pickAWS
+	}
 	if s.gcp != nil {
 		pick = pickGoogleBearer
 		// A request with no Authorization goes as a blind tunnel would send

@@ -62,7 +62,8 @@ The selection rule amends D15:
   - `header`: the named header.
 - The value is compared, never logged, and deleted by `Inject` as every
   client credential header is today.
-- Credentials with a gate keep D106: a credential group, and the gate picks.
+- Credentials with a gate use D106's credential group unless the proxy already
+  picked a credential by placeholder (see `proxy/docs/ARCHITECTURE.md`, "Match").
 
 Security: the agent chooses only among credentials that its token already
 holds and that all match the request, so it gains nothing. The choice is

@@ -339,6 +339,41 @@ func carried(h http.Header, inj store.Injection) (string, bool) {
 	return password, ok
 }
 
+// sigV4Placeholder reads the access key ID from one SigV4 Authorization
+// header. The proxy uses it for selection and signs the forwarded request
+// itself (docs/design/aws-proxy.md §4).
+func sigV4Placeholder(h http.Header) string {
+	vals := h.Values("Authorization")
+	if len(vals) != 1 {
+		return ""
+	}
+	scheme, fields, ok := strings.Cut(vals[0], " ")
+	if !ok || !strings.EqualFold(scheme, "AWS4-HMAC-SHA256") {
+		return ""
+	}
+	params := make(map[string]string, 3)
+	for field := range strings.SplitSeq(fields, ",") {
+		name, value, ok := strings.Cut(strings.Trim(field, " \t"), "=")
+		if !ok || value == "" || strings.ContainsAny(value, " \t\r\n=") || params[name] != "" {
+			return ""
+		}
+		switch name {
+		case "Credential", "SignedHeaders", "Signature":
+			params[name] = value
+		default:
+			return ""
+		}
+	}
+	if len(params) != 3 {
+		return ""
+	}
+	parts := strings.Split(params["Credential"], "/")
+	if len(parts) != 5 || parts[0] == "" || parts[1] == "" || parts[2] == "" || parts[3] == "" || parts[4] != "aws4_request" {
+		return ""
+	}
+	return parts[0]
+}
+
 // signSigV4 signs r with the key pair in secret at now (docs/design/aws-proxy.md
 // §4, §5): it drops the client's X-Amz-Date, X-Amz-Security-Token and
 // X-Amz-Content-Sha256, signs every header r carries but User-Agent, its URL

@@ -90,7 +90,7 @@ export interface ApprovalRecordOf<I, G> {
   readonly endedBy: EndReason | null
 }
 
-/** Why the module holds a request back before an `allow`. `reason` names it in the audit row. */
+/** Why the gate holds a request back. `reason` names it in the audit row. */
 export interface HeldBack {
   readonly reason: string
   readonly message: string
@@ -120,10 +120,9 @@ export interface ServedGate<T extends GateTypes, R> {
   readonly policy: Effect.Effect<T["policy"], never, R>
   /**
    * The policy in force as one call sees it, with the call's lookups; absent:
-   * the policy in force. The AWS gate drops the credential map entry of a
-   * candidate whose account check does not confirm it (C85).
+   * the policy in force. A failure refuses the call before classification.
    */
-  readonly policyFor?: (call: AuthorizeRequest, policy: T["policy"]) => Effect.Effect<T["policy"], never, R | T["lookups"]>
+  readonly policyFor?: (call: AuthorizeRequest, policy: T["policy"]) => Effect.Effect<T["policy"], HeldBack, R | T["lookups"]>
   /**
    * Why no approval can let `call` through with `credential`, so its ask is
    * denied at once; `undefined`, or absent, when one can. The AWS gate's

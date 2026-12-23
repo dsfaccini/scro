@@ -13,7 +13,7 @@
 import { createHash, randomBytes } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { awsDefaultPolicy } from "@scro/core/aws"
+import { AwsPolicy, awsDefaultPolicy } from "@scro/core/aws"
 import { Schema } from "effect"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import { captured } from "../../packages/core/src/aws/read/test-call"
@@ -78,7 +78,7 @@ describe("the AWS CLI and boto3 through the proxy process and the AWS gate to th
     const { world } = fake
     const home = stack.agent.home
 
-    // The person's AWS key pair on the agent machine: the only one the fake accepts.
+    // The person's main AWS key pair starts on the agent machine.
     mkdirSync(join(home, ".aws"), { mode: 0o700 })
     writeFileSync(
       join(home, ".aws", "credentials"),
@@ -647,19 +647,21 @@ except botocore.exceptions.ClientError as e:
     expect(accountChecks(mark)).toEqual([[true, world.account]])
   })
 
-  it("14. another account's key pair under the same credential id is unmapped: the check reads its account once, the account-scoped allow does not match, and its ask opens no approval", async () => {
+  it("14. a verified account mismatch denies an account-scoped allow and a default read, with one account check", async () => {
     const { world } = fake
     const other = world.other_account
     await replaceKeyPair(other.access_key_id, other.secret_access_key)
     try {
       const mark = fake.requests.length
-      // Twice: the second call reads the record the first check left and fetches nothing.
-      for (let i = 0; i < 2; i++) {
-        const asked = await aws(secretRead)
-        expect(asked.code).not.toBe(0)
-        expect(output(asked)).toContain("(AccessDeniedException)")
-        expect(output(asked)).toContain(`scro read the key pair of aws-main in account ${other.account}, but the policy maps aws-main to account ${world.account}`)
-      }
+      const message = `the key pair of ${credential} is in account ${other.account}. The policy maps it to account ${world.account}.`
+      const denied = await aws(secretRead)
+      expect(denied.code).not.toBe(0)
+      expect(output(denied)).toContain("(AccessDeniedException)")
+      expect(output(denied)).toContain(message)
+      expect(approvalIdIn(denied)).toBeUndefined()
+      const identity = await aws(["sts", "get-caller-identity"])
+      expect(identity.code).not.toBe(0)
+      expect(output(identity)).toContain(message)
       neverReached("secretsmanager:GetSecretValue", mark)
       expect(accountChecks(mark)).toEqual([[true, other.account]])
     } finally {
@@ -672,7 +674,52 @@ except botocore.exceptions.ClientError as e:
     expect(accountChecks(mark)).toEqual([[true, world.account]])
   })
 
-  it("15. no key, signature or header value reaches a proxy or gate log, and no key the client's output", () => {
+  it("15. access key placeholders select among credentials for the same and different accounts", async () => {
+    const { world } = fake
+    const preset = await page.preset("aws")
+    const add = async (label: string, keyId: string, keySecret: string) => {
+      const pair = new TextEncoder().encode(`${keyId}:${keySecret}`)
+      try {
+        return await page.add(preset, awsRules, pair, [agentId], [`AWS_${label}_ACCESS_KEY_ID`, `AWS_${label}_SECRET_ACCESS_KEY`])
+      } finally {
+        pair.fill(0)
+      }
+    }
+    const same = await add("SAME", world.access_key_id, world.secret_access_key)
+    const other = await add("OTHER", world.other_account.access_key_id, world.other_account.secret_access_key)
+    const choices = [
+      { id: credential, account: world.account, placeholder: clientEnv["AWS_ACCESS_KEY_ID"] },
+      { ...same, account: world.account },
+      { ...other, account: world.other_account.account },
+    ]
+    const { policy, version } = await stack.browser.get("/api/policy?gate=aws", Schema.Struct({ policy: AwsPolicy, version: Schema.NullOr(Schema.Int) }))
+    await signPolicy(
+      stack.browser,
+      stack.phone,
+      version,
+      {
+        ...policy,
+        credentials: [
+          ...(policy.credentials ?? []),
+          { credential: same.id, account: world.account },
+          { credential: other.id, account: world.other_account.account },
+        ],
+      },
+      { gate: "aws", regions: { [same.id]: world.region, [other.id]: world.region } },
+    )
+
+    for (const { id, account, placeholder } of choices) {
+      const mark = fake.requests.length
+      const logMark = proxyMark()
+      const result = await aws(["sts", "get-caller-identity"], { AWS_ACCESS_KEY_ID: placeholder, AWS_SECRET_ACCESS_KEY: placeholder })
+      expect(result.code, output(result)).toBe(0)
+      expect(output(result)).toContain(account)
+      expect(accountChecks(mark)).toEqual([[true, account]])
+      expect(proxyRequests(logMark).map((request) => request.credential)).toEqual([id])
+    }
+  })
+
+  it("16. keys, signatures and header values stay out of logs, and keys stay out of client output", () => {
     const { world } = fake
     const logs = ["proxy.log", "gate.log"].map((f) => readFileSync(join(stack.dir, f), "utf8"))
     const keys = [world.access_key_id, world.secret_access_key, world.other_account.access_key_id, world.other_account.secret_access_key,

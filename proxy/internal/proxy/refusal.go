@@ -71,6 +71,7 @@ const (
 	refAgentUnavailable
 	refAgentEncoding
 	refNotAWSCredential
+	refAWSCredentials
 	refQueryAuth
 	refAWSChunked
 	refContentEncoding
@@ -197,6 +198,7 @@ var refusals = map[refusal]refusalSpec{
 	refAgentUnavailable:          {http.StatusBadGateway, "the gate process did not answer; try again later", "error"},
 	refAgentEncoding:             {http.StatusBadGateway, "the gate process's response has a content encoding the proxy process cannot scrub; try again later", "deny"},
 	refNotAWSCredential:          {http.StatusForbidden, "the matching credential does not fit this host: a host of the sigv4 host table takes only a credential with the gate aws and sigv4 injections, and such a credential signs only there; ask the person to store the credential again", "deny"},
+	refAWSCredentials:            {http.StatusForbidden, "set AWS_ACCESS_KEY_ID to a unique placeholder for an AWS credential allowed to make this request. Run scro key list to see your placeholder names", "deny"},
 	refQueryAuth:                 {http.StatusForbidden, "the URL carries query authentication (X-Amz-Signature or another X-Amz-* signing parameter, or SigV2's Signature, AWSAccessKeyId or another of its parameters); send the request without a presigned URL, and the proxy process signs it", "deny"},
 	refAWSChunked:                {http.StatusBadRequest, "the body is framed as aws-chunked (Content-Encoding aws-chunked, X-Amz-Trailer, X-Amz-Decoded-Content-Length or a STREAMING- X-Amz-Content-Sha256), which the proxy process never signs; set AWS_REQUEST_CHECKSUM_CALCULATION=when_required and pass no ChecksumAlgorithm", "deny"},
 	refContentEncoding:           {http.StatusBadRequest, "this AWS host takes no request Content-Encoding; send the body unencoded", "deny"},

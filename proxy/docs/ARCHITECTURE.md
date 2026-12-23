@@ -256,9 +256,14 @@ For each HTTP request inside a terminated connection:
    `api.cloudflare.com`, and flyctl's `Bearer` before a placeholder counts
    for a `flyv1` injection (`docs/design/fly.md` §5.1). On `slack.com` and
    `files.slack.com` it picks among several too, such as a bot's and a
-   user's token. On a host of the sigv4 host table
-   a candidate that does not fit the host → `403`, and then, on the exact URL
-   the proxy would send and before it reads the body, the refusals of
+   user's token. On a host of the sigv4 host table, the access key ID in
+   `Authorization` picks one AWS credential when several match or the token
+   holds another under distinct access key placeholder names. The ID must
+   equal the effective placeholder of exactly one AWS credential the token
+   may use, and that credential must match the request. Otherwise the proxy
+   returns `403` (C-aws-placeholder-selection).
+   A candidate that does not fit the host gives `403`. On the exact URL the
+   proxy would send, before it reads the body, it applies the refusals of
    `docs/design/aws-proxy.md` §4 (see Refusals).
    **Lifetime cap.** On a route of the lifetime cap table
    (`internal/lifetimecap`), whatever the credential, the proxy reads one
@@ -2139,11 +2144,10 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
   lines give the name only the first holder's placeholder: `token.mint`,
   `token.replace`, `token.set_credentials`, `credential.set_tokens`,
   `credential.add`, `credential.put` and `credential.set_env` at the challenge, and
-  `credential.put_many` at the action. Two credentials of one gate that picks
-  between them itself, GitHub's or AWS's, may share a name; Cloudflare's,
-  Google's, Google Workspace's, Azure's, Railway's, Fly.io's and Slack's may not,
-  since the placeholder picks there
-  (C348, C331, C-several-railway-tokens). A name
+  `credential.put_many` at the action. Two credentials for GitHub or AWS may
+  share a name. Cloudflare, Google, Google Workspace, Azure, Railway, Fly.io
+  and Slack require a name for each holder
+  (C348, C331, C-several-railway-tokens, C-aws-placeholder-selection). A name
   two credentials shared before this stays until a change touches one of
   them.
   `credential.set_folder` (`ids`, `folder`) moves stored credentials into a

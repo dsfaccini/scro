@@ -363,8 +363,8 @@ const passedRole = (credentialId: string, roleName: string) =>
 /**
  * The account an S3 read names as the bucket's expected owner (spar-13 §3.2):
  * the one the request names, else the credential's. S3 refuses the read of a
- * bucket another account owns, so the lookup fails rather than show another
- * account's bucket. A credential the map gives no account reads nothing.
+ * bucket another account owns. The lookup also fails when the request and
+ * credential map supply no expected owner.
  */
 const expectedOwner = (action: AwsCallAction) => {
   const bucket = action.targets.bucket

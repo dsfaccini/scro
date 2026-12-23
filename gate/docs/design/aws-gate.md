@@ -1155,32 +1155,34 @@ warnings, high-impact), `policy.ts` (rules, credential map, default policy,
   matches an owner. A destination counts as the bucket does: a replication,
   export, log or notification destination in another or an unknown account
   makes the owner differ (spar-13 §1.3).
-- **The credential map** is `credentials: [{credential, account}]`. One
-  candidate the map does not name still goes out, its account unknown, so
-  only rules scoped `*` allow its calls, it gets no grant, and its asks are
-  denied without an approval (spar-14 §2.1, below).
+- **The credential map** is `credentials: [{credential, account}]`. A
+  candidate the map does not name has an unknown credential account. Only
+  rules scoped `*` can allow targets whose account is unknown. The candidate
+  gets no grant and its asks are denied without an approval (spar-14 §2.1).
 - **The account check's record** (C85, spar-13 §3.3): the gate keeps, per
   credential and outside the signed policy, what its last account check read:
   the credential stamp of the key pair and the account `GetCallerIdentity`
   named, or that the check failed (`account-check.ts`, `account-checks.ts`,
   table `account_checks`). The policy page's check records each account it
   reads. An authorize call maps its candidate only while the candidate's
-  credential stamp is the one read and the account read is the mapped one;
-  otherwise the call sees the policy without that map entry
-  (`ServedGate.policyFor`), so the candidate is unmapped as if the map did not
-  name it, and an S3 lookup fails for want of an expected bucket owner. A
-  stamp the record does not hold, a sealed-again key pair, is checked inline
+  credential stamp is the one read and the account read is the mapped one.
+  A check that reads the call's stamp in another account denies the call
+  before classification (C-aws-placeholder-selection). Without a verified
+  account for the stamp, the call sees the policy without that map entry
+  (`ServedGate.policyFor`), so the candidate is unmapped. An S3 lookup needs
+  an expected bucket owner, which the request can supply. A stamp the record
+  does not hold, a sealed-again key pair, is checked inline
   in that call through the read-through fetch, in the call's own region
   (spar-14 §3.1; the record's region is never reused), within 10 s: it
   re-confirms only when the fetch answer's `credential_stamp` is the call's
   and the account is the mapped one. Concurrent calls for the same
   credential and stamp share one check (spar-14 §3.2), and wait on it no
   longer than its 10 s deadline; registering the check and arming its
-  completion is one uninterruptible step (spar-15 §2.3). Any other outcome
-  leaves the call unmapped; after a failed check the stamp stays unmapped,
-  without a fetch, for 30 s (`accountCheckBackoffMillis`), then the next
-  call checks again, and a key pair read in another account stays unmapped,
-  without another fetch, until the person signs a mapping to it. A
+  completion is one uninterruptible step (spar-15 §2.3). After a failed
+  check the stamp stays unmapped without a fetch for 30 s
+  (`accountCheckBackoffMillis`), then the next call checks again. A key pair
+  read in another account is denied without another fetch for that stamp
+  until the person signs a mapping to it. A
   re-confirmation never widens access past what the person signed, so it
   needs no passkey.
 - **An approval rides only a call mapped to the account it signed**
@@ -1189,12 +1191,10 @@ warnings, high-impact), `policy.ts` (rules, credential map, default policy,
   (`awsIntentMatchesCredential`); none on either side is a mismatch. So an
   approval never reaches an account the person did not approve it for, and
   an ask with an unmapped candidate is denied at once without an approval,
-  since none could let it through (`awsUnapprovable`). The deny says why: the
-  policy maps the credential to no account; the account check read the
-  call's key pair in an account other than the mapped one, which it names
-  beside the mapped one, so the person re-maps; or the check failed or has
-  not run, which a later call retries (spar-15 §2.2). A credential the
-  policy never mapped is denied the same way. The same rule holds
+  since none could let it through (`awsUnapprovable`). The deny explains
+  whether the policy lacks a mapping or the gate could not verify the
+  account (spar-15 §2.2). For a verified mismatch, the deny names both
+  accounts so the person can re-map the credential. The same rule holds
   wherever a stored approval meets a credential: a retry does not join a
   pending approval of another account, which expires so a new one opens;
   `approval.begin` and `approval.finish` expire and refuse (`not_pending`)
@@ -1462,7 +1462,7 @@ only when classifying or rendering an `ask`, never for an `allow`.
 | public access block | S3 `GetPublicAccessBlock`. `GET …/{bucket}?publicAccessBlock`; `404` with code `NoSuchPublicAccessBlockConfiguration` means none | which flags a write turns off | deny as unreviewable |
 | secret resource policy | Secrets Manager `GetResourcePolicy`. `POST https://secretsmanager.{r}.amazonaws.com/`, `x-amz-target: secretsmanager.GetResourcePolicy`, `{"SecretId": "…"}` | diff for `secret.policy_write`, but beside a `CreateSecret`, whose secret has no policy yet; it returns the policy, not the value | deny as unreviewable |
 | invocation logging | Bedrock `GetModelInvocationLoggingConfiguration`. rest-json `GET https://bedrock.{r}.amazonaws.com/logging/modelinvocations` | where prompts go now, for `bedrock.logging_write` on `PutModelInvocationLoggingConfiguration` and `DeleteModelInvocationLoggingConfiguration`, the two operations that change it | deny as unreviewable |
-| account | STS `GetCallerIdentity`. Query `POST https://sts.{r}.amazonaws.com/`, `Action=GetCallerIdentity&Version=2011-06-15` | when the person maps a credential to an account on the policy page, check the key belongs to it; in an authorize call, check a key pair sealed again (C85), in the call's region | the policy page refuses the mapping; the authorize call's candidate is unmapped |
+| account | STS `GetCallerIdentity`. Query `POST https://sts.{r}.amazonaws.com/`, `Action=GetCallerIdentity&Version=2011-06-15` | when the person maps a credential to an account on the policy page, check the key belongs to it; in an authorize call, check a key pair sealed again (C85), in the call's region | the policy page refuses the mapping. The authorize call denies a verified mismatch and leaves an unverified candidate unmapped. |
 
 - **Never fetched:** any data read, any locked operation, any write. The
   fetch shape lists exactly the operations above.

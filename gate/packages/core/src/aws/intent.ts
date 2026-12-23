@@ -660,17 +660,13 @@ export const awsIntentMatchesCredential = (intent: AwsIntent, credential: AwsInt
 /**
  * Why no approval can let a request with `credential` through: the call sees
  * it unmapped (`awsIntentMatchesCredential`). `mapped` is the account the
- * policy in force maps it to, if any; `read` is the account the account check
- * read the call's key pair in, if it read one (C85). Only a check that failed
- * or has not run is "not confirmed" (spar-15 §2.2).
+ * policy in force maps it to, if any. A verified account mismatch is already
+ * refused before this check.
  */
-export const awsUnapprovable = (credential: AwsIntentCredential, mapped: string | undefined, read: string | undefined): string | undefined => {
+export const awsUnapprovable = (credential: AwsIntentCredential, mapped: string | undefined): string | undefined => {
   const { id } = credential
   if (credential.account !== undefined) return undefined
   if (mapped === undefined) return `the policy maps ${id} to no account, so no approval can let it through\nMap ${id} to its account on the policy page.`
-  if (read !== undefined && read !== mapped) {
-    return `scro read the key pair of ${id} in account ${read}, but the policy maps ${id} to account ${mapped}, so no approval can let it through\nIf that key pair is the right one, map ${id} to account ${read} on the policy page; otherwise seal ${id} again with a key pair from account ${mapped}.`
-  }
   return `scro has not confirmed that ${id} is in account ${mapped}, so no approval can let it through\nIts account check failed or has not run for this key pair; scro checks again on a later call.`
 }
 

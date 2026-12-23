@@ -156,6 +156,11 @@ Content-Type: application/json
   that appears more than once, but User-Agent, whose lines are joined with a
   space (C89), is refused with `400`; for the prefix, each
   distinct name under it is checked.
+- On a sigv4 host the proxy process offers one AWS candidate. When several
+  credentials match or the token holds another under distinct access key
+  placeholder names, the SigV4 access key ID in `Authorization` must pick
+  exactly one token-held credential that matches the request. The proxy signs
+  an allowed request with the candidate (C-aws-placeholder-selection).
 - On a sigv4 host the proxy process refuses, before the call, a request that
   carries an `x-amz-*` or `x-amzn-bedrock-*` header that is not declared and
   not one the proxy replaces (`x-amz-date`, `x-amz-content-sha256`,

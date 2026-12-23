@@ -43,10 +43,11 @@ const verdict = (answer: AuthorizeResponse) => (answer.decision === "allow" ? "a
 const readSecret = (stamp: string) =>
   Effect.map(awsCall("secretsmanager GetSecretValue"), (call): AuthorizeRequest => ({ ...call, credential_stamps: { "aws-main": stamp } }))
 
-/** Signs `signing` on the policy page over the version in force, `base`, whose account check reads `aws-main` as `testAws` answers, in us-east-1. */
+/** Signs `signing` on the policy page over the version in force, `base`, with account checks in us-east-1. */
 const signOn = (browser: TestBrowser, phone: ReturnType<typeof newAuthenticator>, signing: AwsPolicy, base: number | null) =>
   Effect.gen(function* () {
-    const draft = yield* browser.post(createPolicyDraft, "/api/policy/drafts", { gate: "aws", base, policy: signing, regions: { "aws-main": "us-east-1" } })
+    const regions = Object.fromEntries((signing.credentials ?? []).map(({ credential }) => [credential, "us-east-1"]))
+    const draft = yield* browser.post(createPolicyDraft, "/api/policy/drafts", { gate: "aws", base, policy: signing, regions })
     assert.strictEqual(draft.status, 200)
     assert.strictEqual((yield* signDraft(phone, draft, true)).status, 200)
     testAws.seen.length = 0
@@ -107,13 +108,32 @@ describe("the credential stamp in the authorize flow", () => {
     }).pipe(Effect.provide(layer())),
   )
 
-  it.effect("a re-check that reads another account stays unmapped, its account-scoped allow does not match, and it is not fetched again", () =>
+  it.effect("a re-check that reads another account denies even a wildcard allow or default read", () =>
     Effect.gen(function* () {
-      yield* signed
+      const { browser, phone } = yield* signed
+      const second = "aws-second"
+      const secondStamp = "7c".repeat(16)
+      testAws.answer = (credential, request) =>
+        request.operation === "sts:GetCallerIdentity" && credential === second ? callerIdentity(otherAccount, secondStamp) : undefined
+      yield* signOn(browser, phone, {
+        ...policy,
+        credentials: [...(awsPolicy.credentials ?? []), { credential: second, account: otherAccount }],
+        rules: [{ action: "secret.read", account: "*", when: { secret: "prod/db" }, mode: "allow" }],
+      }, 1)
+
+      const call = yield* readSecret(resealed)
+      testAws.answer = () => undefined
+      assert.strictEqual(verdict(yield* decide(call)), "allow")
+      yield* TestClock.adjust(accountCheckBackoffMillis)
       testAws.answer = stsAnswers(otherAccount, resealed)
-      assert.strictEqual(verdict(yield* decide(yield* readSecret(resealed))), "deny")
-      assert.strictEqual(verdict(yield* decide(yield* readSecret(resealed))), "deny")
-      assert.deepStrictEqual(callerChecks(), ["https://sts.us-east-1.amazonaws.com/"])
+      const answer = yield* decide(call)
+      assert.strictEqual(verdict(answer), "deny")
+      assert.include(answer.decision === "deny" ? answer.body : "", `the key pair of aws-main is in account ${otherAccount}. The policy maps it to account ${awsAccount}.`)
+      const identity = yield* awsCall("sts GetCallerIdentity")
+      assert.strictEqual(verdict(yield* decide({ ...identity, credential_stamps: call.credential_stamps })), "deny")
+      const allowed = yield* decide({ ...call, credential_ids: [second], credential_stamps: { [second]: secondStamp } })
+      assert.strictEqual(allowed.decision === "allow" ? allowed.credential_id : "", second)
+      assert.deepStrictEqual(callerChecks(), ["https://sts.us-east-1.amazonaws.com/", "https://sts.us-east-1.amazonaws.com/"])
     }).pipe(Effect.provide(layer())),
   )
 
@@ -338,7 +358,7 @@ describe("an approval and the credential's account", () => {
       const answer = yield* decide({ ...call, credential_stamps: { "aws-main": resealed } })
       assert.strictEqual(callerChecks().length, 1)
       assert.strictEqual(verdict(answer), "deny")
-      assert.include(answer.decision === "deny" ? answer.body : "", `in account ${otherAccount}, but the policy maps aws-main to account ${awsAccount}`)
+      assert.include(answer.decision === "deny" ? answer.body : "", `in account ${otherAccount}. The policy maps it to account ${awsAccount}.`)
       assert.deepStrictEqual((yield* queue(browser)).agents.flatMap((a) => a.approvals), [])
       // The approval still lets the retry through with the key pair it was given for, once STS reads it again in the mapped account.
       testAws.answer = stsAnswers(awsAccount, awsStamp)
@@ -347,14 +367,14 @@ describe("an approval and the credential's account", () => {
   )
 
   // spar-15 §2.2: the deny said scro could not confirm the account when the check had read another one.
-  it.effect("the deny of an unmapped ask says why: the account the check read beside the mapped one, a check that failed, or no mapping", () =>
+  it.effect("an account refusal explains a verified mismatch, a check that failed, or a missing map entry", () =>
     Effect.gen(function* () {
       const { browser, phone } = yield* signed
       const said = (answer: AuthorizeResponse) => (answer.decision === "deny" ? answer.body : "")
       testAws.answer = stsAnswers(otherAccount, resealed)
       const moved = said(yield* decide(yield* readSecret(resealed)))
-      assert.include(moved, `scro read the key pair of aws-main in account ${otherAccount}, but the policy maps aws-main to account ${awsAccount}`)
-      assert.include(moved, `map aws-main to account ${otherAccount} on the policy page`)
+      assert.include(moved, `the key pair of aws-main is in account ${otherAccount}. The policy maps it to account ${awsAccount}.`)
+      assert.include(moved, `Map aws-main to account ${otherAccount} on the policy page`)
       assert.notInclude(moved, "not confirmed")
       testAws.answer = () => undefined
       const failed = said(yield* decide(yield* readSecret("7c".repeat(16))))
