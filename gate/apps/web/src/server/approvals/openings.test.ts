@@ -157,13 +157,14 @@ describe("what an approval opens on", () => {
         for (const { key, parts } of wider) {
           const text = sentenceText(parts ?? [])
           said.set(`${kind} ${key}`, text)
+          assert.notMatch(text, / {2}| ,/, `${kind} ${key}`)
           if (kind.endsWith(" write.other")) continue
           assert.isFalse(text.includes(`${kind.split(" ")[1]} `) && kind.includes("."), `${kind} ${key}: ${text}`)
           assert.isTrue(sentenceVerbs.has(text.split(/[\s,]/, 1)[0] ?? ""), `${kind} ${key}: ${text}`)
         }
       }
       for (const [key, text] of [
-        ["cloudflare worker.deploy anyOperation", "deploy any code to, or delete any version, deployment or preview of, the Worker api"],
+        ["cloudflare worker.deploy anyOperation", "deploy any code or delete any version, deployment or preview of the Worker api"],
         ["fly machine.write wholeApp", "create, change, start, stop or destroy any Machine, release or image, or connect a repo whose pushes deploy, in app you-proxy"],
         ["fly machine.exec anyOperation", "run any command on the Machine e784079b449483 (you-proxy)"],
         ["azure secret.read anyInGroup", "read any secret in vault web-dev"],

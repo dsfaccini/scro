@@ -93,10 +93,11 @@ export const reachSentence = (reach: string): Sentence => [choice(scopeAxisId, r
  */
 export type ReachPhrase = string | readonly [named: string, anywhere: string]
 
-/** What a yes to any request of `action` lets the agent do, and the word that joins its target. */
+/** What a yes to any request of `action` lets the agent do, and what joins its target: ` to`, ` of,` or nothing. */
 export const anyOperation = (action: string, phrase: ReachPhrase | undefined): { readonly operation: string; readonly joins: string } => {
   const named = phrase === undefined ? `run any ${action} operation on` : typeof phrase === "string" ? phrase : phrase[0]
-  const [, operation = named, joins = ""] = /^(.+) (at|from|in|for|of|on|over|to|with)$/.exec(named) ?? []
+  // A comma that closes the operation goes with the words after it, not in the word the person picks.
+  const [, operation = named, joins = ""] = /^(.+?)((?: (?:at|from|in|for|of|on|over|to|with))?,?)$/.exec(named) ?? []
   return { operation, joins }
 }
 
@@ -107,6 +108,9 @@ export const namedTarget = (names: Readonly<Partial<Record<string, string>>>, te
   return name === undefined ? text : `${name} ${rest}`
 }
 
+const joined = (operation: string, joins: string, target: string): Sentence =>
+  sentence`${choice("operation", operation)}${{ kind: "word", text: `${joins} ` }}${choice("target", target)}`
+
 /**
  * The sentence of a yes to any request of `action` on `target`. A target that
  * is a place, such as `anything in org acme` or `zone example.com`, takes the
@@ -114,11 +118,11 @@ export const namedTarget = (names: Readonly<Partial<Record<string, string>>>, te
  */
 export const anySentence = (action: string, phrase: ReachPhrase | undefined, target: string): Sentence => {
   const place = /^any(?:thing| target) (.+)$/s.exec(target)?.[1] ?? (/^(?:account|app|org|zone) /.test(target) ? `in ${target}` : undefined)
-  if (phrase !== undefined && typeof phrase !== "string" && place !== undefined) return sentence`${choice("operation", phrase[1])} ${choice("target", place)}`
+  if (phrase !== undefined && typeof phrase !== "string" && place !== undefined) return joined(phrase[1].replace(/,$/, ""), phrase[1].endsWith(",") ? "," : "", place)
   const { operation, joins } = anyOperation(action, phrase)
   // `read any log of` anything in an org is `read any log` in it.
-  if (place !== undefined && joins === "of" && !/^(?:account|app|org|zone) /.test(target)) return sentence`${choice("operation", operation)} ${choice("target", place)}`
-  return sentence`${choice("operation", operation)}${{ kind: "word", text: joins === "" ? " " : ` ${joins} ` }}${choice("target", target)}`
+  if (place !== undefined && joins === " of" && !/^(?:account|app|org|zone) /.test(target)) return joined(operation, "", place)
+  return joined(operation, joins, target)
 }
 
 /** What an operation gate's request does: the operation in words, and what it acts on after `on`. */
@@ -149,4 +153,4 @@ export const ruleSentence = (action: string, may: string, phrase?: ReachPhrase, 
 
 /** The sentence of a request to a model: the operation, the model and where it runs, each the person's to widen; `rest` follows. */
 export const modelSentence = (words: { readonly operation: string; readonly joins?: string; readonly model: string; readonly place?: string; readonly rest?: string }): Sentence =>
-  sentence`${choice("operation", words.operation)}${{ kind: "word", text: ` ${words.joins ?? "on"} ` }}${choice("model", words.model)}${words.place === undefined ? [] : sentence` ${choice("region", words.place)}`}${words.rest === undefined ? [] : [fact(words.rest)]}`
+  sentence`${choice("operation", words.operation)}${{ kind: "word", text: `${words.joins ?? " on"} ` }}${choice("model", words.model)}${words.place === undefined ? [] : sentence` ${choice("region", words.place)}`}${words.rest === undefined ? [] : [fact(words.rest)]}`

@@ -82,8 +82,8 @@ export const llmGrantText = (scope: LlmGrantScope): string => {
 const isWidth = Schema.is(LlmGrantWidth)
 
 /** The approval sentence of a request, a grant or a rule: the operation, the model and its provider. */
-const llmSentence = ({ operation, joins = "on" }: { readonly operation: string; readonly joins?: string }, model: string | undefined, provider: string): Sentence =>
-  model === undefined ? sentence`${choice("operation", operation)}${{ kind: "word", text: ` ${joins} ` }}${fact(provider)}` : modelSentence({ operation, joins, model, rest: ` on ${provider}` })
+const llmSentence = ({ operation, joins = " on" }: { readonly operation: string; readonly joins?: string }, model: string | undefined, provider: string): Sentence =>
+  model === undefined ? sentence`${choice("operation", operation)}${{ kind: "word", text: `${joins} ` }}${fact(provider)}` : modelSentence({ operation, joins, model, rest: ` on ${provider}` })
 
 const operationWordsOf = (intent: LlmIntent): string => titleWords(llmPresenter.approval(intent)[0]?.title ?? "")
 
