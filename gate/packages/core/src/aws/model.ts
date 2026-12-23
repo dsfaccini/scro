@@ -12,6 +12,8 @@ export type ServiceModelName =
   | "bedrock-runtime"
   | "secretsmanager"
   | "ssm"
+  | "ec2"
+  | "servicequotas"
   | "s3"
 
 export const serviceModelNames: ReadonlyArray<ServiceModelName> = [
@@ -21,6 +23,8 @@ export const serviceModelNames: ReadonlyArray<ServiceModelName> = [
   "bedrock-runtime",
   "secretsmanager",
   "ssm",
+  "ec2",
+  "servicequotas",
   "s3",
 ]
 
@@ -31,6 +35,7 @@ export interface AwsMemberRef {
   readonly shape: string
   readonly location?: string
   readonly locationName?: string
+  readonly queryName?: string
   readonly idempotencyToken?: true
   readonly flattened?: true
   readonly xmlAttribute?: true

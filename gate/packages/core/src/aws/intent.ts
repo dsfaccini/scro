@@ -227,6 +227,39 @@ export const findingText = (finding: AwsFinding): { readonly label: string; read
         label: "High-risk model tools",
         text: `Request declares high-risk model tools: ${finding.categories.join(", ")}`,
       }
+    case "public-ingress": {
+      const proto = finding.protocol === undefined ? "" : finding.protocol === "-1" ? " all protocols" : ` ${finding.protocol}`
+      const ports =
+        finding.fromPort === undefined
+          ? ""
+          : finding.toPort !== undefined && finding.toPort !== finding.fromPort
+            ? ` ports ${finding.fromPort}-${finding.toPort}`
+            : ` port ${finding.fromPort}`
+      return {
+        label: "Public ingress",
+        text: `${finding.where} allows ${finding.cidr}${proto}${ports}`,
+      }
+    }
+    case "user-data-present":
+      return {
+        label: "UserData present",
+        text: `${finding.where} carries ${finding.bytes} bytes of UserData (not shown)`,
+      }
+    case "delete-on-termination":
+      return {
+        label: "DeleteOnTermination",
+        text: `${finding.where} sets DeleteOnTermination=${finding.enabled}`,
+      }
+    case "imds-v1-allowed":
+      return {
+        label: "IMDSv1 allowed",
+        text: `${finding.where} sets HttpTokens=optional, allowing IMDSv1`,
+      }
+    case "public-ami-or-snapshot":
+      return {
+        label: "Public AMI or snapshot",
+        text: `${finding.where} grants public AMI or snapshot access, or disables public access block`,
+      }
   }
 }
 
@@ -244,6 +277,7 @@ export const loopholeFindings: Readonly<Partial<Record<AwsActionName, ReadonlyAr
   "ssm.policy_write": resourcePolicyFindings,
   "bucket.acl_write": bucketAccessFindings,
   "bucket.public_access_write": bucketAccessFindings,
+  "ec2.network_write": ["public-ingress"],
 }
 
 /** The actions of the call whose loophole warning applies: always, or because a finding triggers it. */

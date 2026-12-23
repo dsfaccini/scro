@@ -21,7 +21,7 @@ are in that package. "Inference" marks the rest.
 ## Summary
 
 1. **One gate, `aws`, and one preset, `aws`,** for IAM, STS, Bedrock control
-   plane and runtime, Secrets Manager, SSM and S3, as a gate module beside
+   plane and runtime, Secrets Manager, SSM, EC2, Service Quotas and S3, as a gate module beside
    GitHub's (`GateModule`, `gate/packages/core/src/gate-module.ts`; registry
    `gate/apps/web/src/server/gates.ts`). C11 lets a credential carry one gate,
    and one key pair spans every service (spar §3 G1, G2).
@@ -54,21 +54,23 @@ are in that package. "Inference" marks the rest.
 
 | Service | Service model (`signing.service_model`) | Signing name | Protocol (`metadata.protocols`) | Operations | Host (P§3) |
 |---|---|---|---|---|---|
-| IAM | `iam` | `iam` | `query` | 180 | `iam.amazonaws.com` (`globalEndpoint`) |
-| STS | `sts` | `sts` | `query` | 11 | `sts.amazonaws.com`, `sts.{r}.amazonaws.com` |
-| Bedrock control plane | `bedrock` | `bedrock` | `rest-json` | 108 | `bedrock.{r}.amazonaws.com` |
+| IAM | `iam` | `iam` | `query` | 181 | `iam.amazonaws.com` (`globalEndpoint`) |
+| STS | `sts` | `sts` | `query` | 12 | `sts.amazonaws.com`, `sts.{r}.amazonaws.com` |
+| Bedrock control plane | `bedrock` | `bedrock` | `rest-json` | 133 | `bedrock.{r}.amazonaws.com` |
 | Bedrock runtime | `bedrock-runtime` | `bedrock` | `rest-json` | 11 | `bedrock-runtime.{r}.amazonaws.com` |
-| Secrets Manager | `secretsmanager` | `secretsmanager` | `json` 1.1, target prefix `secretsmanager` | 23 | `secretsmanager.{r}.amazonaws.com` |
-| SSM | `ssm` | `ssm` | `json` 1.1, target prefix `AmazonSSM` | 152 | `ssm.{r}.amazonaws.com` |
-| S3 | `s3` | `s3` | `rest-xml` | 116, less the directory-bucket and alias operations (section 3) | `s3.amazonaws.com`, `s3.{r}.amazonaws.com`, `{bucket}.s3[.{r}].amazonaws.com` |
+| Secrets Manager | `secretsmanager` | `secretsmanager` | `json` 1.1, target prefix `secretsmanager` | 26 | `secretsmanager.{r}.amazonaws.com` |
+| SSM | `ssm` | `ssm` | `json` 1.1, target prefix `AmazonSSM` | 154 | `ssm.{r}.amazonaws.com` |
+| EC2 | `ec2` | `ec2` | `ec2` (`2016-11-15`) | 861 | `ec2.{r}.amazonaws.com` |
+| Service Quotas | `servicequotas` | `servicequotas` | `json` 1.1, target prefix `ServiceQuotasV20190624` | 26 | `servicequotas.{r}.amazonaws.com` |
+| S3 | `s3` | `s3` | `rest-xml` | 119, less the directory-bucket and alias operations (section 3) | `s3.amazonaws.com`, `s3.{r}.amazonaws.com`, `{bucket}.s3[.{r}].amazonaws.com` |
 
-Names, protocols and counts verified in
-`botocore/data/{service}/{version}/service-2.json.gz` `metadata`; so are the
-IAM and STS `globalEndpoint`s. The host forms are the proxy's sigv4 host
+Names, protocols and counts verified at botocore `1.44.15` in
+`gate/packages/core/src/aws/models.gen.ts` (`service-2.json` `metadata`); so
+are the IAM and STS `globalEndpoint`s. The host forms are the proxy's sigv4 host
 table (P§3). Each service lists exactly one protocol. botocore picks the first
 protocol it supports from `protocols` (`botocore/model.py`
 `ServiceModel.resolved_protocol`, order in `botocore/utils.py`
-`PRIORITY_ORDERED_SUPPORTED_PROTOCOLS`). None of the six uses JSON 1.0. The
+`PRIORITY_ORDERED_SUPPORTED_PROTOCOLS`). None of the nine uses JSON 1.0. The
 classifier still reads both JSON versions, since both send the operation in
 `X-Amz-Target` (`botocore/serialize.py` `JSONSerializer.serialize_to_request`).
 
@@ -143,6 +145,14 @@ account, region and resource ARN pattern (section 6).
 | `bucket.lifecycle_write` | ask | `PutBucketLifecycleConfiguration`: expiry rules delete a bucket's objects | bucket |
 | `object.put` | ask | `PutObject`, `CopyObject` (its destination), the multipart upload operations (`CreateMultipartUpload`, `UploadPart`, `UploadPartCopy`, `CompleteMultipartUpload`, `AbortMultipartUpload`), `RestoreObject`, object tagging, `RenameObject`'s destination. A put over an existing key replaces it (below) | bucket, key, owner |
 | `object.delete` | ask | `DeleteObject`, `DeleteObjects` (each key), `RenameObject`'s source, `PutObjectRetention`, `PutObjectLegalHold`: retention and legal hold decide when an object can be deleted. Also beside a `PutObject`, `CopyObject` or `CreateMultipartUpload` that sets Object Lock (an `x-amz-object-lock-*` header), on the object it writes. A delete or retention change with `x-amz-bypass-governance-retention: true` carries the fact `bypassesGovernance` and its finding | bucket, key, owner |
+| `ec2.data_read` | ask, loophole warning | EC2 reads whose output can hold secrets: `GetPasswordData`, `GetConsoleOutput`, `GetConsoleScreenshot`, `GetLaunchTemplateData`, `DescribeLaunchTemplateVersions`, `DescribeSpotFleetRequests`, `DescribeSpotInstanceRequests`, `DescribeVpnConnections`, `DescribeVerifiedAccessTrustProviders`, `ExportVerifiedAccessInstanceClientConfiguration`, `ExportClientVpnClientConfiguration`, `GetVpnConnectionDeviceSampleConfiguration`, `DescribeBundleTasks`, `DescribeConversionTasks`, `DescribeImportImageTasks`, `DescribeImportSnapshotTasks`, `GetInstanceUefiData` | instance |
+| `ec2.instance_write` | ask | `RunInstances`, `StartInstances`, `StopInstances`, `RebootInstances`, `TerminateInstances`, `ModifyInstance*` (except `ModifyInstanceMetadataDefaults`, which maps to `write.other`), `AssociateIamInstanceProfile`, `DisassociateIamInstanceProfile`, `ReplaceIamInstanceProfileAssociation`, launch templates, fleets, spot requests and bundle tasks | instance |
+| `ec2.network_write` | ask, loophole warning on public ingress | Security groups and rules (`CreateSecurityGroup`, `AuthorizeSecurityGroupIngress`, `ModifySecurityGroupRules`, etc.), Elastic IPs (`AllocateAddress`, `AssociateAddress`, etc.), VPCs, subnets, routes, NAT/IGW, network interfaces, ACLs, flow logs, VPN and Verified Access trust providers | instance |
+| `ec2.storage_write` | ask | Volumes (`CreateVolume`, `AttachVolume`, `DeleteVolume`, etc.), snapshots (`CreateSnapshot`, `CopySnapshot`, `DeleteSnapshot`, etc.), and AMIs (`RegisterImage`, `CopyImage`, `CreateImage`, `DeregisterImage`, VM import/export) | instance |
+| `ec2.key_pair_write` | ask | `ImportKeyPair`, `DeleteKeyPair` | — |
+| `ec2.key_pair_mint` | deny, loophole warning | `CreateKeyPair`: returns SSH private key `KeyMaterial` usable outside the proxy (not locked) | — |
+| `ec2.tag_write` | ask | `CreateTags`, `DeleteTags` | — |
+| `ec2.policy_write` | ask, loophole warning | EC2 `Permissions management` operations plus `ModifyImageAttribute` and `ResetImageAttribute` (sharing, launch permissions, network interface permissions, AMI/snapshot block public access) | — |
 | `write.other` | ask | Any other operation in the vendored models that is not `read`, keyed by its operation | — |
 | *(not in the table)* | **deny** | An operation, protocol or host the vendored models do not name; a request with query authentication (`X-Amz-Signature`, `scro.md` §5); a request the readers of section 3 refuse | — |
 
@@ -179,7 +189,8 @@ account, region and resource ARN pattern (section 6).
 - **Permission management lands in a policy row, in every service.** The
   policy rows are `iam.policy_grant`, `iam.policy_create`, `iam.policy_revoke`,
   `iam.account_write`, `secret.policy_write`, `ssm.policy_write`,
-  `bucket.policy_write`, `bucket.acl_write` and `bucket.public_access_write`.
+  `bucket.policy_write`, `bucket.acl_write`, `bucket.public_access_write` and
+  `ec2.policy_write`.
   `decisions.test.ts` fails on any operation whose service reference action is
   `IsPermissionManagement` and that sits in another row (spar §1 item 7).
 - **Data reads** are the rows `object.read`, `secret.read`, `parameter.read`
@@ -219,13 +230,14 @@ section 8 names, through the module's `lookups`.
    | Protocol | Operation from | Members from |
    |---|---|---|
    | `query` (IAM, STS) | `Action=` in the form body; `Version=` must equal the model's `apiVersion` | the form body, `Name.member.N` lists expanded (`botocore/serialize.py` `QuerySerializer`) |
+   | `ec2` (EC2) | `Action=` in the form body; `Version=` must equal `2016-11-15` | the form body (`botocore/serialize.py` `EC2Serializer`: `queryName` override, capitalized `locationName`, 1-indexed list items without `.member.`, empty list scalar refused) |
    | `json` 1.0 and 1.1 | `x-amz-target`: `{targetPrefix}.{Operation}` | the JSON body |
    | `rest-json` (Bedrock) | method and path matched against each operation's `http.requestUri`, labels decoded | labels, query, `location: header` members, JSON body |
    | `rest-xml` (S3) | the S3 matcher below | labels, query, headers, XML body for the configuration writes and `DeleteObjects` |
 
 4. **Targets** from the members the action table names, each with its account
    (below). A truncated body (`body_truncated`, over 64 KiB):
-   - `query`, `json`: `Unclassified`; their operation or targets sit in the
+   - `query`, `ec2`, `json`: `Unclassified`; their operation or targets sit in the
      body. The deny names the 64 KiB bound, so a `PutSecretValue` near the
      65 536-byte value quota is told why (spar §3 G13; P§10 keeps
      `BodyPreviewLimit`).
@@ -284,11 +296,11 @@ Every reader:
   with `.member.N` lists expanded in order and no gap. A member the shape
   lacks is `Unclassified`;
 - requires the protocol's content type: `application/x-www-form-urlencoded`
-  (with or without `; charset=utf-8`) for `query`,
+  (with or without `; charset=utf-8`) for `query` and `ec2`,
   `application/x-amz-json-{jsonVersion}` for `json`, `application/json` or
   none for a `rest-json` body, and an XML body only where the operation's
   input has a `payload` structure. So no body is read by two parsers;
-- reads `x-amz-target` only on `json` rows. On a `query`, `rest-json` or
+- reads `x-amz-target` only on `json` rows. On a `query`, `ec2`, `rest-json` or
   `rest-xml` call it is `Unclassified` (it is a declared header for the whole
   gate, P§10);
 - never decodes `content-encoding`. The AWS module never gunzips, unlike the
@@ -603,9 +615,11 @@ minted-credential outputs of section 2; and the session outputs
   beside `aws_headers.json` (P§8, P§9), holds those markers and the
   never-fetch operations: every operation of `secret.read`,
   `parameter.read`, `ssm.data_read`, `sts.credential_mint`,
-  `ssm.credential_mint` and `ssm.snapshot_url`, plus Secrets Manager
-  `GetRandomPassword`, which is `read` but answers a fresh secret. The
-  proxy's Go tests pin its marker list and its fetch floor to the file.
+  `ssm.credential_mint`, `ssm.snapshot_url`, `ec2.data_read` and
+  `ec2.key_pair_mint`, plus Secrets Manager `GetRandomPassword`, which is
+  `read` but answers a fresh secret (and EC2 `UserData` and other secret
+  members are redacted to byte lengths in `secret-members.ts`). The proxy's
+  Go tests pin its marker list and its fetch floor to the file.
 
 - The module never logs a body, never stores one, and never copies a secret
   member into an intent, fact or audit row; the intent shows its byte length
@@ -701,7 +715,7 @@ another's. Where this section left a gap:
   writes `src/aws/models.gen.ts`, and the decisions are
   `src/aws/operation-actions.ts`, `secret-members.ts` and `passed-roles.ts`
   (C37).
-- **Sources.** botocore's `service-2.json` for the seven service models at a
+- **Sources.** botocore's `service-2.json` for the nine service models at a
   pinned botocore tag, from `github.com/boto/botocore` (plain JSON in the repo,
   verified at tag `1.43.123`), the same pattern as the GitHub route table's
   pinned commit (`gate/packages/core/scripts/generate-rest-routes.ts`
@@ -728,17 +742,15 @@ another's. Where this section left a gap:
   It also writes the declared-header file `aws_headers.json` by P§10's rule,
   and `aws_floor.json` from the secret-member list and the action table
   (above).
-  The seven raw models are 3.76 MB of JSON; a first cut of that trim is
-  192 KB, 15 KB gzipped (measured with a throwaway script; the real file
-  adds the service reference).
+  The nine trimmed models in `models.gen.ts` are about 1.4 MB of TypeScript
+  at botocore `1.44.15` (measured on disk).
 - **Upkeep.** Bump the pin on purpose and regenerate. `decisions.test.ts`
   fails until each operation added since the last pin is decided: in a row of
   the action table, or confirmed as `read` or `write.other`. It also fails on
   the permission-management rule of section 2 and the secret-member rules
   above, and when an operation's access level changes, it gains
   `iam:PassRole`, or a service's `protocols` changes.
-- **Cost.** Regenerating fetches the seven model files from GitHub (IAM's
-  alone is 751 KB at the tag); the service reference comes from the vendored
+- **Cost.** Regenerating fetches the nine model files from GitHub; the service reference comes from the vendored
   copy. `check` reads only the committed files. The AWS model job
   (`.github/workflows/aws-models.md`, C34, C38, C373) runs `--diff` weekly
   against the latest botocore. When an operation in scope is new, removed or
@@ -882,9 +894,13 @@ expected owner; a `Deny` removed; a grant to `AllUsers` or
 `ModifyDocumentPermission`; a public access block flag turned off; a role
 trusted by another account; a runtime body or model document that may name
 an S3 object, was not read past 64 KiB or is not JSON; a put that may
-replace an object; a delete that bypasses governance retention. They are the gate's reading, so the person sees the documents beside
-them. A finding that triggers a loophole warning (section 6) also signs the
-warning as a fact.
+replace an object; a delete that bypasses governance retention; an EC2
+`DryRun=true` check (`dryRun` fact, classified as `read`); and the EC2
+findings (`public-ingress` for `0.0.0.0/0` or `::/0`, `user-data-present`
+with byte length only, `delete-on-termination`, `imds-v1-allowed`, and
+`public-ami-or-snapshot`). They are the gate's reading, so the person sees the
+documents beside them. A finding that triggers a loophole warning (section 6)
+also signs the warning as a fact.
 
 **What the page checks itself** (`vault-page-rendering.md` §2): the request
 record's `gate`, `agent_id`, `method`, `url` against `request.sentUrl`,
@@ -916,13 +932,14 @@ module's `answers.ts` builds them:
 | Protocol | `content_type` | `body` | Codes | botocore reads |
 |---|---|---|---|---|
 | `query` | `text/xml` | `<ErrorResponse xmlns="{model xmlNamespace}"><Error><Type>Sender</Type><Code>{code}</Code><Message>{message}</Message></Error><RequestId>{request_id}</RequestId></ErrorResponse>` | `AccessDenied`, `ScroApprovalPending` | `botocore/parsers.py` `QueryParser._do_error_parse` |
+| `ec2` | `text/xml` | `<Response><Errors><Error><Code>{code}</Code><Message>{message}</Message></Error></Errors><RequestID>{request_id}</RequestID></Response>` | `AccessDenied`, `ScroApprovalPending` | `botocore/parsers.py` `EC2QueryParser._do_error_parse` |
 | `json` | `application/x-amz-json-{jsonVersion}` | `{"__type": "{code}", "message": "{message}"}`, no other member | `AccessDeniedException`, `ScroApprovalPending` | `BaseJSONParser._do_error_parse` |
 | `rest-json` | `application/json` | the same object | `AccessDeniedException`, `ScroApprovalPending` | `RestJSONParser._do_error_parse`: `x-amzn-errortype` is absent, so `__type` stands |
 | `rest-xml` | `application/xml` | `<Error><Code>{code}</Code><Message>{message}</Message><RequestId>{request_id}</RequestId></Error>` | `AccessDenied`, `ScroApprovalPending` | `RestXMLParser._parse_error_from_body` |
 
 - **Codes pair with the protocol** (spar §2 row 6). A deny is `AccessDenied`
-  on `query` and `rest-xml`, `AccessDeniedException` on the JSON protocols.
-  The ask refusal is `ScroApprovalPending` on all four; the code is fixed
+  on `query`, `ec2` and `rest-xml`, `AccessDeniedException` on the JSON protocols.
+  The ask refusal is `ScroApprovalPending` on all five; the code is fixed
   (spar §3 G9).
 - **Status 403** for both. The flow's other statuses map: 409 stays, and 429
   (the pending cap, `gate/apps/web/src/server/authorize/flow.ts`) and any
@@ -951,7 +968,7 @@ module's `answers.ts` builds them:
   `RequestTimeout` and `BadDigest` on 400, STS `IDPCommunicationError`. None
   matches. `gate/apps/web/scripts/check-aws-refusals.py` checks it against
   the pinned botocore (1.44.15) with a `before-send` handler that answers locally with
-  every accepted entry of `aws_denies.json`, all four shapes with each code:
+  every accepted entry of `aws_denies.json`, all five shapes with each code:
   exactly one attempt and a `ClientError` with the code and message intact in
   legacy, standard and adaptive modes, and five attempts in legacy when the
   same body comes with 429 (verified). It runs by hand at each botocore bump,
@@ -1084,7 +1101,9 @@ on, so approving lets one retry through (glossary: hold). The retry matches it b
   `bedrock.job_create`, `bedrock.spend_commit`, `bedrock.logging_write`, the
   policy, ACL and public access writes, `ssm.policy_write`, `ssm.node_write`,
   `bucket.export_write`, `bucket.lifecycle_write`, `secret.write`,
-  `parameter.write` and `write.other` (spar §3 G17), and every `deny` row.
+  `parameter.write`, `ec2.data_read`, `ec2.instance_write`,
+  `ec2.network_write`, `ec2.storage_write`, `ec2.key_pair_write`,
+  `ec2.tag_write`, `ec2.policy_write` and `write.other` (spar §3 G17), and every `deny` row.
 
 Built in 5b step 6 (C68): `packages/core/src/aws/actions.ts` (grant caps,
 warnings, high-impact), `policy.ts` (rules, credential map, default policy,
@@ -1288,6 +1307,10 @@ among the loopholes and needs no loosening confirm.
 | `secret.read`, `parameter.read` | always | The value may be a credential, which then works without scro | Scope the rule to named secrets or parameters that hold no credential; store a credential in the vault, so the agent uses it through scro |
 | `bucket.policy_write`, `secret.policy_write`, `ssm.policy_write` | the document, or `ModifyDocumentPermission`, names `*` or another account (C31) | Access for principals outside the credential's account, whose calls never pass scro | Name the exact accounts and actions, or share through a role in the person's account |
 | `bucket.acl_write`, `bucket.public_access_write` | a grant to `AllUsers`, `AuthenticatedUsers` or another account; a public access block flag turned off | The same, for the whole bucket | Keep the public access block on, and share by a bucket policy that names exact accounts |
+| `ec2.data_read` | always | The value may be a credential, which then works without scro | Avoid storing secrets in user data or instance consoles, and scope the rule only to specific non-sensitive operations or instances |
+| `ec2.network_write` | `0.0.0.0/0` or `::/0` ingress or rule update (`public-ingress`) | Opening ingress to `0.0.0.0/0` or `::/0` exposes instances directly to the internet, outside scro | Restrict ingress CIDRs to specific private subnets or allowlisted addresses instead of `0.0.0.0/0` or `::/0` |
+| `ec2.key_pair_mint` | always | The response carries a private SSH key that grants access to instances outside scro | Generate a key pair locally and call `ImportKeyPair` with the public key, or use SSM Session Manager |
+| `ec2.policy_write` | always | A document or permission that names `*` or another account gives access to principals outside the credential's account, whose calls never pass scro | Keep AMI and snapshot block public access enabled, and share only with exact AWS account IDs |
 
 **The GitHub gate under the same rule.** Listed for the PMs, not changed
 here (`gate/packages/core/src/github/actions.ts` `actions`, operations in

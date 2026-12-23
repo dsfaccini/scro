@@ -206,7 +206,7 @@ Content-Type: application/json
   denies any other spelling.
 - On a sigv4 host the proxy process also refuses query authentication, an
   `aws-chunked` body, a `content-encoding` on any host but S3, an S3 bucket
-  name with a reserved suffix, a query string on a query or json protocol
+  name with a reserved suffix, a query string on a query, ec2 or json protocol
   host, and a path, query or signed header value with no single canonical
   form (`aws-proxy.md` §4). The gate never sees such a request.
 - For the AWS gate, `body_b64` carries the Query protocol's form body
@@ -286,6 +286,7 @@ Response, `200 OK` always, at most 1 MiB:
   | Protocol | `content_type` | `body` | `{code}` |
   |---|---|---|---|
   | query | `text/xml` | `<ErrorResponse xmlns="{xmlNamespace}"><Error><Type>Sender</Type><Code>{code}</Code><Message>{message}</Message></Error><RequestId>{request_id}</RequestId></ErrorResponse>` | `AccessDenied` or `ScroApprovalPending` |
+  | ec2 | `text/xml` | `<Response><Errors><Error><Code>{code}</Code><Message>{message}</Message></Error></Errors><RequestID>{request_id}</RequestID></Response>` | `AccessDenied` or `ScroApprovalPending` |
   | json | `application/x-amz-json-{jsonVersion}` | a strict JSON object whose only members are the strings `__type` = `{code}` and `message` | `AccessDeniedException` or `ScroApprovalPending` |
   | rest-json | `application/json` | the same object | `AccessDeniedException` or `ScroApprovalPending` |
   | rest-xml | `application/xml` | `<Error><Code>{code}</Code><Message>{message}</Message><RequestId>{request_id}</RequestId></Error>` | `AccessDenied` or `ScroApprovalPending` |

@@ -31,7 +31,7 @@ const (
 	// RefuseReservedBucket: an S3 bucket name with a suffix S3 reserves for access
 	// points and other resources outside the table (ReservedBucket).
 	RefuseReservedBucket
-	// RefuseQueryString: a query string, even a bare "?", on a query or json
+	// RefuseQueryString: a query string, even a bare "?", on a query, ec2 or json
 	// protocol host, which take every parameter in the body.
 	RefuseQueryString
 	// RefuseNoCanonicalForm: a path, query or signed header value with no single
@@ -97,7 +97,7 @@ func Check(row Row, u *url.URL, h http.Header) (r Refusal, name string) {
 	if ReservedBucket(u.Host, u.EscapedPath()) {
 		return RefuseReservedBucket, ""
 	}
-	if hasQuery && (row.Protocol == ProtocolQuery || row.Protocol == ProtocolJSON) {
+	if hasQuery && (row.Protocol == ProtocolQuery || row.Protocol == ProtocolEC2 || row.Protocol == ProtocolJSON) {
 		return RefuseQueryString, ""
 	}
 	if CheckTarget(u) != nil {

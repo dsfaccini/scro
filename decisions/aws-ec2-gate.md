@@ -1,0 +1,12 @@
+- C-aws-ec2-gate [aws] Add typed EC2 (`ec2` protocol) and Service Quotas (`json` 1.1) support to the AWS gate and sigv4 host table, keeping existing IAM/STS/SSM/S3 locks untouched and leaving all new EC2 write/data actions without grants by default — agents need EC2 and quota workflows through scro without bypassing the proxy or widening default access.
+
+Details:
+- `proxy/internal/sigv4/table.go` adds `ProtocolEC2` (`"ec2"`), `ec2.{r}.amazonaws.com` (API version `2016-11-15`, XML namespace `http://ec2.amazonaws.com/doc/2016-11-15`), and `servicequotas.{r}.amazonaws.com` (JSON 1.1, target prefix `ServiceQuotasV20190624`). Both reject query strings and are registered in `proxy/internal/presets/aws.go` as `POST /`.
+- `proxy/internal/gate/awsdeny.go`, `proxy/internal/proxy/refusal.go`, and `gate/apps/web/src/server/aws/answers.ts` implement EC2's `<Response><Errors><Error><Code>...</Code><Message>...</Message></Error></Errors><RequestID>...</RequestID></Response>` error envelope (capital `RequestID`, `AccessDenied` / `ScroApprovalPending`).
+- `gate/packages/core/src/aws/read/form.ts` implements `EC2Serializer`'s wire rules (`queryName` override, capitalized `locationName`, 1-indexed list items with no `.member.` segment, empty list scalar rejected).
+- `gate/packages/core/src/aws/actions.ts` adds `ec2.data_read` (`ask`, `never_fetch`), `ec2.instance_write` (`ask`), `ec2.network_write` (`ask`, loophole warning on `public-ingress`), `ec2.storage_write` (`ask`), `ec2.key_pair_write` (`ask`), `ec2.key_pair_mint` (`deny`, not locked, `never_fetch`), `ec2.tag_write` (`ask`), and `ec2.policy_write` (`ask`, added to `policyRows`).
+- `DryRun=true` on EC2 operations classifies as `read` with `facts: { dryRun: true }` (no `iam.pass_role` emitted); `awsFactsCovered` refuses covering a non-dry-run call with a dry-run grant.
+- `UserData` and other EC2 `sensitive` secrets are redacted to byte lengths in `secret-members.ts`; `user-data-present`, `public-ingress`, `delete-on-termination`, `imds-v1-allowed`, and `public-ami-or-snapshot` are emitted as signed approval findings.
+- `serviceTargets.ec2` reuses the existing `instance` target kind (`InstanceId`, `InstanceIds`) rather than introducing new condition keys.
+- `ec2` is not added to `sigv4.CheckFetchOperation` because no gate lookup fetches EC2 state.
+- `passed-roles.ts` adds optional `whenPresent` so `IamInstanceProfile` emits `iam.pass_role` (`unplacedRole`) only when the request carries an instance profile.

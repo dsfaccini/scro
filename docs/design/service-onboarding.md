@@ -281,8 +281,9 @@ Maya also uses AWS from the Mac and `buildbox`. `aws-gate.md` is in
   instance role. **Remove** the rest.
 - Ask per pair whether anything else uses it. `shop-uploader`'s answer is yes,
   so it stays and a new key replaces it.
-- Before any key moves, name the services scro serves (`aws-gate.md` §1). EC2
-  and the rest fail at AWS.
+- Before any key moves, name the services scro serves (`aws-gate.md` §1):
+  IAM, STS, Bedrock, Secrets Manager, SSM, EC2, Service Quotas and S3. The
+  rest fail at AWS.
 - Suggest a new IAM user, `scro`, under the backstop, over a move.
 
 ### 5.3 Move

@@ -163,7 +163,7 @@ describe("the AWS retry request", () => {
         for (const [name, ref] of Object.entries(shape?.members ?? {})) {
           if (ref.idempotencyToken !== true) continue
           const where = `${model.serviceModel} ${op.name}.${name}`
-          if (ref.location === undefined) assert.include(["json", "rest-json"], model.protocols[0], where)
+          if (ref.location === undefined) assert.include(["json", "rest-json", "ec2"], model.protocols[0], where)
           else assert.strictEqual(ref.location, "header", where)
         }
       }

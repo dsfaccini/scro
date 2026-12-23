@@ -18,6 +18,8 @@ import type { ServiceModelName } from "./model"
 export interface PassedRoles {
   readonly roles: ReadonlyArray<string>
   readonly unplaced?: string
+  /** Only emit `unplaced` when this member path is present in the request. */
+  readonly whenPresent?: string
 }
 
 export const passedRoles: Readonly<Record<ServiceModelName, Readonly<Record<string, PassedRoles>>>> = {
@@ -37,6 +39,46 @@ export const passedRoles: Readonly<Record<ServiceModelName, Readonly<Record<stri
     UpdateMarketplaceModelEndpoint: { roles: ["endpointConfig.sageMaker.executionRole"] },
   },
   "bedrock-runtime": {},
+  ec2: {
+    AssociateEnclaveCertificateIamRole: { roles: ["RoleArn"] },
+    AssociateIamInstanceProfile: { roles: [], unplaced: "the IAM role attached to IamInstanceProfile" },
+    CreateFlowLogs: { roles: ["DeliverLogsPermissionArn", "DeliverCrossAccountRole"] },
+    CreateLaunchTemplate: {
+      roles: [],
+      unplaced: "the IAM role attached to LaunchTemplateData.IamInstanceProfile",
+      whenPresent: "LaunchTemplateData.IamInstanceProfile",
+    },
+    CreateLaunchTemplateVersion: {
+      roles: [],
+      unplaced: "the IAM role attached to LaunchTemplateData.IamInstanceProfile",
+      whenPresent: "LaunchTemplateData.IamInstanceProfile",
+    },
+    ExportImage: { roles: ["RoleName"] },
+    ImportImage: { roles: ["RoleName"] },
+    ImportSnapshot: { roles: ["RoleName"] },
+    ReplaceIamInstanceProfileAssociation: { roles: [], unplaced: "the IAM role attached to IamInstanceProfile" },
+    RequestSpotFleet: {
+      roles: ["SpotFleetRequestConfig.IamFleetRole"],
+      unplaced: "the IAM role attached to LaunchSpecifications[].IamInstanceProfile",
+      whenPresent: "SpotFleetRequestConfig.LaunchSpecifications[].IamInstanceProfile",
+    },
+    RequestSpotInstances: {
+      roles: [],
+      unplaced: "the IAM role attached to LaunchSpecification.IamInstanceProfile",
+      whenPresent: "LaunchSpecification.IamInstanceProfile",
+    },
+    RunInstances: {
+      roles: [],
+      unplaced: "the IAM role attached to IamInstanceProfile",
+      whenPresent: "IamInstanceProfile",
+    },
+    RunScheduledInstances: {
+      roles: [],
+      unplaced: "the IAM role attached to LaunchSpecification.IamInstanceProfile",
+      whenPresent: "LaunchSpecification.IamInstanceProfile",
+    },
+  },
+  servicequotas: {},
   secretsmanager: {
     // The role Secrets Manager assumes to replicate the secret to another account.
     AssociateCrossAccountReplica: { roles: ["ReplicationRoleARN"] },
@@ -128,6 +170,11 @@ export const notRoles: Readonly<Record<ServiceModelName, Readonly<Record<string,
     InvokeGuardrailChecks: ["messages[].role"],
   },
   secretsmanager: {},
+  ec2: {
+    DescribeCapacityReservationBillingRequests: ["Role"],
+    DisassociateEnclaveCertificateIamRole: ["RoleArn"],
+  },
+  servicequotas: {},
   ssm: {
     // A preview runs nothing, so it passes no role.
     StartExecutionPreview: ["ExecutionInputs.Automation.TargetLocations[].ExecutionRoleName"],

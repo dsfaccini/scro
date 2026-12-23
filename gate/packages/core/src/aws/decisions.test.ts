@@ -49,7 +49,7 @@ const withPlanted = withService("ssm", (m) => ({
 }))
 
 describe("AWS model data", () => {
-  it("covers the seven service models at the pin", () => {
+  it("covers the nine service models at the pin", () => {
     assert.strictEqual(botocoreVersion, "1.44.15")
     assert.deepStrictEqual(
       awsModels.map((m) => m.serviceModel),
@@ -57,7 +57,7 @@ describe("AWS model data", () => {
     )
     assert.strictEqual(
       awsModels.reduce((n, m) => n + m.operations.length, 0),
-      636,
+      1523,
     )
   })
 

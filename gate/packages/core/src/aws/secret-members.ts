@@ -82,6 +82,110 @@ export const secretMembers: Readonly<Record<ServiceModelName, Readonly<Record<st
     StartTrustedAccessProgramProjectApplication: { output: ["result.providerHandoff.applicationToken"] },
   },
   "bedrock-runtime": {},
+  ec2: {
+    AttachVerifiedAccessTrustProvider: { output: ["VerifiedAccessTrustProvider.OidcOptions.ClientSecret"] },
+    BundleInstance: {
+      input: ["Storage.S3.UploadPolicy", "Storage.S3.UploadPolicySignature"],
+      output: ["BundleTask.Storage.S3.UploadPolicy", "BundleTask.Storage.S3.UploadPolicySignature"],
+    },
+    CancelBundleTask: {
+      output: ["BundleTask.Storage.S3.UploadPolicy", "BundleTask.Storage.S3.UploadPolicySignature"],
+    },
+    CopySnapshot: { input: ["PresignedUrl"] },
+    CreateDelegateMacVolumeOwnershipTask: { input: ["MacCredentials"] },
+    CreateFleet: {
+      input: ["LaunchTemplateConfigs[].LaunchTemplateSpecification.LaunchTemplateSpecificationUserData"],
+    },
+    CreateKeyPair: { output: ["KeyMaterial"] },
+    CreateLaunchTemplate: { input: ["LaunchTemplateData.UserData"] },
+    CreateLaunchTemplateVersion: {
+      input: ["LaunchTemplateData.UserData"],
+      output: ["LaunchTemplateVersion.LaunchTemplateData.UserData"],
+    },
+    CreateMacSystemIntegrityProtectionModificationTask: { input: ["MacCredentials"] },
+    CreateVerifiedAccessTrustProvider: {
+      input: ["OidcOptions.ClientSecret", "NativeApplicationOidcOptions.ClientSecret"],
+      output: ["VerifiedAccessTrustProvider.OidcOptions.ClientSecret"],
+    },
+    CreateVpnConnection: {
+      input: ["Options.TunnelOptions[].PreSharedKey"],
+      output: ["VpnConnection.Options.TunnelOptions[].PreSharedKey", "VpnConnection.CustomerGatewayConfiguration"],
+    },
+    DeleteVerifiedAccessTrustProvider: { output: ["VerifiedAccessTrustProvider.OidcOptions.ClientSecret"] },
+    DescribeBundleTasks: {
+      output: ["BundleTasks[].Storage.S3.UploadPolicy", "BundleTasks[].Storage.S3.UploadPolicySignature"],
+    },
+    DescribeConversionTasks: {
+      output: [
+        "ConversionTasks[].ImportInstance.Volumes[].Image.ImportManifestUrl",
+        "ConversionTasks[].ImportVolume.Image.ImportManifestUrl",
+      ],
+    },
+    DescribeImportImageTasks: { output: ["ImportImageTasks[].SnapshotDetails[].Url"] },
+    DescribeImportSnapshotTasks: { output: ["ImportSnapshotTasks[].SnapshotTaskDetail.Url"] },
+    DescribeLaunchTemplateVersions: { output: ["LaunchTemplateVersions[].LaunchTemplateData.UserData"] },
+    DescribeSpotFleetRequests: {
+      output: ["SpotFleetRequestConfigs[].SpotFleetRequestConfig.LaunchSpecifications[].UserData"],
+    },
+    DescribeSpotInstanceRequests: { output: ["SpotInstanceRequests[].LaunchSpecification.UserData"] },
+    DescribeVerifiedAccessTrustProviders: {
+      output: ["VerifiedAccessTrustProviders[].OidcOptions.ClientSecret"],
+    },
+    DescribeVpnConnections: {
+      output: ["VpnConnections[].Options.TunnelOptions[].PreSharedKey", "VpnConnections[].CustomerGatewayConfiguration"],
+    },
+    DetachVerifiedAccessTrustProvider: { output: ["VerifiedAccessTrustProvider.OidcOptions.ClientSecret"] },
+    ExportVerifiedAccessInstanceClientConfiguration: { output: ["UserTrustProvider.ClientSecret"] },
+    GetInstanceUefiData: { output: ["UefiData"] },
+    GetLaunchTemplateData: { output: ["LaunchTemplateData.UserData"] },
+    GetPasswordData: { output: ["PasswordData"] },
+    GetVpnConnectionDeviceSampleConfiguration: { output: ["VpnConnectionDeviceSampleConfiguration"] },
+    ImportImage: { input: ["DiskContainers[].Url"], output: ["SnapshotDetails[].Url"] },
+    ImportInstance: {
+      input: ["LaunchSpecification.UserData", "DiskImages[].Image.ImportManifestUrl"],
+      output: [
+        "ConversionTask.ImportInstance.Volumes[].Image.ImportManifestUrl",
+        "ConversionTask.ImportVolume.Image.ImportManifestUrl",
+      ],
+    },
+    ImportSnapshot: { input: ["DiskContainer.Url"], output: ["SnapshotTaskDetail.Url"] },
+    ImportVolume: {
+      input: ["Image.ImportManifestUrl"],
+      output: [
+        "ConversionTask.ImportInstance.Volumes[].Image.ImportManifestUrl",
+        "ConversionTask.ImportVolume.Image.ImportManifestUrl",
+      ],
+    },
+    ModifyFleet: {
+      input: ["LaunchTemplateConfigs[].LaunchTemplateSpecification.LaunchTemplateSpecificationUserData"],
+    },
+    ModifyInstanceAttribute: { input: ["Value", "UserData.Value"] },
+    ModifyVerifiedAccessTrustProvider: {
+      input: ["OidcOptions.ClientSecret", "NativeApplicationOidcOptions.ClientSecret"],
+      output: ["VerifiedAccessTrustProvider.OidcOptions.ClientSecret"],
+    },
+    ModifyVpnConnection: {
+      output: ["VpnConnection.Options.TunnelOptions[].PreSharedKey", "VpnConnection.CustomerGatewayConfiguration"],
+    },
+    ModifyVpnConnectionOptions: {
+      output: ["VpnConnection.Options.TunnelOptions[].PreSharedKey", "VpnConnection.CustomerGatewayConfiguration"],
+    },
+    ModifyVpnTunnelCertificate: {
+      output: ["VpnConnection.Options.TunnelOptions[].PreSharedKey", "VpnConnection.CustomerGatewayConfiguration"],
+    },
+    ModifyVpnTunnelOptions: {
+      input: ["TunnelOptions"],
+      output: ["VpnConnection.Options.TunnelOptions[].PreSharedKey", "VpnConnection.CustomerGatewayConfiguration"],
+    },
+    RequestSpotFleet: { input: ["SpotFleetRequestConfig.LaunchSpecifications[].UserData"] },
+    RequestSpotInstances: {
+      input: ["LaunchSpecification.UserData"],
+      output: ["SpotInstanceRequests[].LaunchSpecification.UserData"],
+    },
+    RunInstances: { input: ["UserData"] },
+    RunScheduledInstances: { input: ["LaunchSpecification.UserData"] },
+  },
+  servicequotas: {},
   secretsmanager: {
     BatchGetSecretValue: { output: ["SecretValues[].SecretBinary", "SecretValues[].SecretString"] },
     CreateSecret: { input: ["SecretBinary", "SecretString"] },
@@ -261,6 +365,15 @@ export const notSecret: Readonly<Record<ServiceModelName, ReadonlyArray<NotSecre
     { shape: "RequestMetadataJson" },
   ],
   secretsmanager: [],
+  ec2: [
+    // NitroTPM public endorsement key, UEFI variable store input, plain status description,
+    // and the scheduled launch spec container (whose UserData member is redacted in secretMembers).
+    { shape: "EkPubKeyValue", side: "output" },
+    { shape: "ImageUefiDataRequest", side: "input" },
+    { shape: "ReportInstanceStatusRequestDescription", side: "input" },
+    { shape: "ScheduledInstancesLaunchSpecification", side: "input" },
+  ],
+  servicequotas: [],
   ssm: [
     { shape: "IPAddress" },
     { shape: "IpAddress" },

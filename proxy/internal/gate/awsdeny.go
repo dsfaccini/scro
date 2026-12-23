@@ -44,6 +44,11 @@ func checkAWSDeny(row sigv4.Row, requestID string, d Decision) error {
 		msg, ok = xmlTemplate(body,
 			`<ErrorResponse xmlns="`+row.XMLNamespace+`"><Error><Type>Sender</Type><Code>`,
 			`</Message></Error><RequestId>`+requestID+`</RequestId></ErrorResponse>`, "AccessDenied")
+	case sigv4.ProtocolEC2:
+		want = "text/xml"
+		msg, ok = xmlTemplate(body,
+			`<Response><Errors><Error><Code>`,
+			`</Message></Error></Errors><RequestID>`+requestID+`</RequestID></Response>`, "AccessDenied")
 	case sigv4.ProtocolRestXML:
 		want = "application/xml"
 		msg, ok = xmlTemplate(body, `<Error><Code>`, `</Message><RequestId>`+requestID+`</RequestId></Error>`, "AccessDenied")

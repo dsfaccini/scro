@@ -36,7 +36,7 @@ const both = '{"x":"=1&Action=CreateAccessKey&Version=2010-05-08&UserName=bob&y=
 const corpus: ReadonlyArray<readonly [name: string, call: ReadableCall, code: string]> = [
   // No model, a bad URL.
   ["signing null", { ...captured("iam GetRole"), signing: null }, "no-service-model"],
-  ["a service model the gate does not vendor", { ...captured("iam GetRole"), signing: { service: "ec2", region: "us-east-1", service_model: "ec2" } }, "no-service-model"],
+  ["a service model the gate does not vendor", { ...captured("iam GetRole"), signing: { service: "dynamodb", region: "us-east-1", service_model: "dynamodb" } }, "no-service-model"],
   ["plain http", url(captured("iam GetRole"), "http://iam.amazonaws.com/"), "bad-url"],
   ["a fragment", url(captured("s3 GetObject"), "https://my-bucket.s3.amazonaws.com/k#x"), "bad-url"],
   ["userinfo", url(captured("s3 GetObject"), "https://a@my-bucket.s3.amazonaws.com/k"), "bad-url"],

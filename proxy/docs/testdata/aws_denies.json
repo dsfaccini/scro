@@ -21,8 +21,35 @@
       "message": "scro: bedrock.job_create (bedrock:CreateModelCustomizationJob) on job j is waiting for approval (approval apr_1)\nApprove it on scro, then run the same request again within 15 minutes."
     },
     {
+      "name": "ec2 AccessDenied",
+      "host": "ec2.us-east-1.amazonaws.com",
+      "status": 403,
+      "content_type": "text/xml",
+      "body": "<Response><Errors><Error><Code>AccessDenied</Code><Message>scro: iam.role_write (iam:CreateRole) on role r needs an approval\nAsk the person to allow it on scro.</Message></Error></Errors><RequestID>req_q8Zr2mT5vX0bN7cK1dF4gA</RequestID></Response>",
+      "code": "AccessDenied",
+      "message": "scro: iam.role_write (iam:CreateRole) on role r needs an approval\nAsk the person to allow it on scro."
+    },
+    {
+      "name": "ec2 ScroApprovalPending",
+      "host": "ec2.us-east-1.amazonaws.com",
+      "status": 403,
+      "content_type": "text/xml",
+      "body": "<Response><Errors><Error><Code>ScroApprovalPending</Code><Message>scro: bedrock.job_create (bedrock:CreateModelCustomizationJob) on job j is waiting for approval (approval apr_1)\nApprove it on scro, then run the same request again within 15 minutes.</Message></Error></Errors><RequestID>req_q8Zr2mT5vX0bN7cK1dF4gA</RequestID></Response>",
+      "code": "ScroApprovalPending",
+      "message": "scro: bedrock.job_create (bedrock:CreateModelCustomizationJob) on job j is waiting for approval (approval apr_1)\nApprove it on scro, then run the same request again within 15 minutes."
+    },
+    {
       "name": "json AccessDeniedException",
       "host": "secretsmanager.us-east-1.amazonaws.com",
+      "status": 403,
+      "content_type": "application/x-amz-json-1.1",
+      "body": "{\"__type\":\"AccessDeniedException\",\"message\":\"scro: iam.role_write (iam:CreateRole) on role r needs an approval\\nAsk the person to allow it on scro.\"}",
+      "code": "AccessDeniedException",
+      "message": "scro: iam.role_write (iam:CreateRole) on role r needs an approval\nAsk the person to allow it on scro."
+    },
+    {
+      "name": "json AccessDeniedException, servicequotas",
+      "host": "servicequotas.us-east-1.amazonaws.com",
       "status": 403,
       "content_type": "application/x-amz-json-1.1",
       "body": "{\"__type\":\"AccessDeniedException\",\"message\":\"scro: iam.role_write (iam:CreateRole) on role r needs an approval\\nAsk the person to allow it on scro.\"}",
@@ -201,6 +228,30 @@
       "status": 403,
       "content_type": "text/xml",
       "body": "<ErrorResponse xmlns=\"https://iam.amazonaws.com/doc/2010-05-08/\"><Error><Type>Sender</Type><Code>AccessDeniedException</Code><Message>scro: iam.role_write (iam:CreateRole) on role r needs an approval\nAsk the person to allow it on scro.</Message></Error><RequestId>req_q8Zr2mT5vX0bN7cK1dF4gA</RequestId></ErrorResponse>",
+      "why": "code of the other protocol family"
+    },
+    {
+      "name": "query template on EC2 host",
+      "host": "ec2.us-east-1.amazonaws.com",
+      "status": 403,
+      "content_type": "text/xml",
+      "body": "<ErrorResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15\"><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>scro: iam.role_write (iam:CreateRole) on role r needs an approval\nAsk the person to allow it on scro.</Message></Error><RequestId>req_q8Zr2mT5vX0bN7cK1dF4gA</RequestId></ErrorResponse>",
+      "why": "wrong EC2 XML error envelope"
+    },
+    {
+      "name": "RequestId case on EC2 host",
+      "host": "ec2.us-east-1.amazonaws.com",
+      "status": 403,
+      "content_type": "text/xml",
+      "body": "<Response><Errors><Error><Code>AccessDenied</Code><Message>scro: iam.role_write (iam:CreateRole) on role r needs an approval\nAsk the person to allow it on scro.</Message></Error></Errors><RequestId>req_q8Zr2mT5vX0bN7cK1dF4gA</RequestId></Response>",
+      "why": "EC2 uses RequestID"
+    },
+    {
+      "name": "json code on EC2 host",
+      "host": "ec2.us-east-1.amazonaws.com",
+      "status": 403,
+      "content_type": "text/xml",
+      "body": "<Response><Errors><Error><Code>AccessDeniedException</Code><Message>scro: iam.role_write (iam:CreateRole) on role r needs an approval\nAsk the person to allow it on scro.</Message></Error></Errors><RequestID>req_q8Zr2mT5vX0bN7cK1dF4gA</RequestID></Response>",
       "why": "code of the other protocol family"
     },
     {

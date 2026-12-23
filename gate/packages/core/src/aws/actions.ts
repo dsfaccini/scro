@@ -48,6 +48,14 @@ export type AwsActionName =
   | "bucket.lifecycle_write"
   | "object.put"
   | "object.delete"
+  | "ec2.data_read"
+  | "ec2.instance_write"
+  | "ec2.network_write"
+  | "ec2.storage_write"
+  | "ec2.key_pair_write"
+  | "ec2.key_pair_mint"
+  | "ec2.tag_write"
+  | "ec2.policy_write"
   | "write.other"
 
 /** The target kinds a rule condition can name (§6, "Conditions"). */
@@ -252,6 +260,30 @@ export const awsActions: Readonly<Record<AwsActionName, AwsActionMeta>> = {
     hour20,
     "Deleting S3 objects or changing retention can lose data, so grants stay capped at 1 h and 20 uses.",
   ),
+  "ec2.data_read": loophole(
+    ask("Read EC2 data whose output can hold secrets: instance passwords, user data, VPN keys, client configs, console output or presigned URLs"),
+    valueRisk,
+    "Avoid storing secrets in user data or instance consoles, and scope the rule only to specific non-sensitive operations or instances.",
+  ),
+  "ec2.instance_write": ask("Launch, start, stop, reboot, terminate or modify EC2 instances, fleets or launch templates"),
+  "ec2.network_write": loophole(
+    ask("Create, change or delete EC2 security groups, rules, VPCs, subnets, route tables, interfaces or Elastic IPs"),
+    "Opening ingress to 0.0.0.0/0 or ::/0 exposes instances directly to the internet, outside scro.",
+    "Restrict ingress CIDRs to specific private subnets or allowlisted addresses instead of 0.0.0.0/0 or ::/0.",
+  ),
+  "ec2.storage_write": ask("Create, attach, detach, copy, modify, register or delete EC2 volumes, snapshots or AMIs"),
+  "ec2.key_pair_write": ask("Import a public SSH key pair or delete an EC2 key pair"),
+  "ec2.key_pair_mint": loophole(
+    deny("Create an EC2 key pair, which returns an SSH private key"),
+    "The response carries a private SSH key that grants access to instances outside scro.",
+    "Generate a key pair locally and call ImportKeyPair with the public key, or use SSM Session Manager.",
+  ),
+  "ec2.tag_write": ask("Create or delete tags on EC2 resources"),
+  "ec2.policy_write": loophole(
+    ask("Change EC2 sharing, launch permissions, network interface permissions or public access block settings for AMIs or snapshots"),
+    resourcePolicyRisk,
+    "Keep AMI and snapshot block public access enabled, and share only with exact AWS account IDs.",
+  ),
   "write.other": ask("Any other write the service models name, keyed by its operation"),
 }
 
@@ -289,6 +321,13 @@ export const awsHighImpactActions: ReadonlyArray<AwsActionName> = [
   "bucket.lifecycle_write",
   "secret.write",
   "parameter.write",
+  "ec2.data_read",
+  "ec2.instance_write",
+  "ec2.network_write",
+  "ec2.storage_write",
+  "ec2.key_pair_write",
+  "ec2.tag_write",
+  "ec2.policy_write",
   "write.other",
 ]
 
@@ -307,6 +346,7 @@ export const policyRows: ReadonlyArray<AwsActionName> = [
   "bucket.policy_write",
   "bucket.acl_write",
   "bucket.public_access_write",
+  "ec2.policy_write",
 ]
 
 /**
@@ -321,4 +361,6 @@ export const neverFetchRows: ReadonlyArray<AwsActionName> = [
   "sts.credential_mint",
   "ssm.credential_mint",
   "ssm.snapshot_url",
+  "ec2.data_read",
+  "ec2.key_pair_mint",
 ]

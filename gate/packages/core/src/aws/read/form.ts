@@ -90,6 +90,13 @@ const formWireName = (model: AwsServiceModel) => (member: string, ref: AwsMember
   return ref.locationName ?? member
 }
 
+/** The query key of a structure member under the `ec2` protocol (`EC2Serializer._get_serialized_name`). */
+const ec2WireName = (member: string, ref: AwsMemberRef): string => {
+  if (ref.queryName !== undefined) return ref.queryName
+  if (ref.locationName !== undefined) return ref.locationName.charAt(0).toUpperCase() + ref.locationName.slice(1)
+  return member
+}
+
 /** `1` to `n` with no gap and no leading zero: the elements in order. */
 const indexed = (node: FormNode, where: string): ReadonlyArray<FormNode> => {
   const out: Array<FormNode> = []
@@ -110,18 +117,19 @@ const only = (node: FormNode, name: string, where: string): FormNode => {
   return child
 }
 
-const fromForm = (model: AwsServiceModel, ref: AwsMemberRef, node: FormNode, where: string): AwsValue => {
+const fromForm = (model: AwsServiceModel, ref: AwsMemberRef, node: FormNode, where: string, ec2: boolean): AwsValue => {
   const shape = shapeOf(model, ref.shape)
   switch (shape.type) {
     case "structure":
-      return structFromForm(model, ref.shape, node, where)
+      return structFromForm(model, ref.shape, node, where, ec2)
     case "list": {
       const member = shape.member
       if (member === undefined) return refuse("bad-value", where)
-      // An empty list is sent as `Name=`.
-      if (node.value !== undefined) return node.value === "" ? [] : refuse("bad-value", `${where}: a list given a value`)
-      const items = shape.flattened === true ? node : only(node, member.locationName ?? "member", where)
-      return indexed(items, where).map((item, i) => fromForm(model, member, item, `${where}[${i + 1}]`))
+      if (node.value !== undefined) {
+        return !ec2 && node.value === "" ? [] : refuse("bad-value", `${where}: a list given a value`)
+      }
+      const items = ec2 || shape.flattened === true ? node : only(node, member.locationName ?? "member", where)
+      return indexed(items, where).map((item, i) => fromForm(model, member, item, `${where}[${i + 1}]`, ec2))
     }
     case "map": {
       const key = shape.key
@@ -140,7 +148,7 @@ const fromForm = (model: AwsServiceModel, ref: AwsMemberRef, node: FormNode, whe
           }
           if (seen.has(k.value)) refuse("repeated-name", `${where}: a map key appears twice`)
           seen.add(k.value)
-          return [k.value, fromForm(model, value, v, `${where}{}`)] as const
+          return [k.value, fromForm(model, value, v, `${where}{}`, ec2)] as const
         }),
       )
     }
@@ -152,15 +160,21 @@ const fromForm = (model: AwsServiceModel, ref: AwsMemberRef, node: FormNode, whe
 }
 
 /** A form node read as the structure `shapeName`. */
-export const structFromForm = (model: AwsServiceModel, shapeName: string, node: FormNode, where: string): AwsStruct => {
+export const structFromForm = (
+  model: AwsServiceModel,
+  shapeName: string,
+  node: FormNode,
+  where: string,
+  ec2 = false,
+): AwsStruct => {
   const shape = shapeOf(model, shapeName)
   if (node.value !== undefined) return refuse("bad-value", `${where}: a structure given a value`)
   checkUnion(shape, node.children.size, where)
-  const wire = formWireName(model)
+  const wire = ec2 ? ec2WireName : formWireName(model)
   return record(
     [...node.children].map(([name, child]) => {
       const [member, ref] = memberByWireName(shape, name, wire, where)
-      return [member, fromForm(model, ref, child, `${where}.${member}`)] as const
+      return [member, fromForm(model, ref, child, `${where}.${member}`, ec2)] as const
     }),
   )
 }

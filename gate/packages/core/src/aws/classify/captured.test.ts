@@ -169,7 +169,18 @@ describe("the classifier on captured botocore requests", () => {
     const actions = Object.keys(awsActions).filter((a): a is AwsActionName => a in awsActions)
     assert.deepStrictEqual(
       actions.filter((a) => !seen.has(a)),
-      ["s3.session"],
+      // EC2 actions are exercised by ec2.test.ts; s3.session is unreachable on general purpose buckets.
+      [
+        "s3.session",
+        "ec2.data_read",
+        "ec2.instance_write",
+        "ec2.network_write",
+        "ec2.storage_write",
+        "ec2.key_pair_write",
+        "ec2.key_pair_mint",
+        "ec2.tag_write",
+        "ec2.policy_write",
+      ],
     )
     // botocore sends CreateSession to `GET /?session` on a general purpose bucket, which the S3 matcher never selects.
     assert.strictEqual(refusal(captured("s3 CreateSession")), "no-s3-operation")

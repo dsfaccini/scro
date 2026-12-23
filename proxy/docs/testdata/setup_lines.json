@@ -376,6 +376,20 @@
           "path": "/"
         },
         {
+          "host": "ec2.{r}.amazonaws.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/"
+        },
+        {
+          "host": "servicequotas.{r}.amazonaws.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/"
+        },
+        {
           "host": "s3.{r}.amazonaws.com",
           "methods": [
             "*"
@@ -436,6 +450,14 @@
         },
         {
           "host": "ssm.{r}.amazonaws.com",
+          "scheme": "sigv4"
+        },
+        {
+          "host": "ec2.{r}.amazonaws.com",
+          "scheme": "sigv4"
+        },
+        {
+          "host": "servicequotas.{r}.amazonaws.com",
           "scheme": "sigv4"
         },
         {
@@ -5495,6 +5517,34 @@
               "path": "/"
             },
             {
+              "host": "ec2.us-east-1.amazonaws.com",
+              "methods": [
+                "POST"
+              ],
+              "path": "/"
+            },
+            {
+              "host": "ec2.eu-west-1.amazonaws.com",
+              "methods": [
+                "POST"
+              ],
+              "path": "/"
+            },
+            {
+              "host": "servicequotas.us-east-1.amazonaws.com",
+              "methods": [
+                "POST"
+              ],
+              "path": "/"
+            },
+            {
+              "host": "servicequotas.eu-west-1.amazonaws.com",
+              "methods": [
+                "POST"
+              ],
+              "path": "/"
+            },
+            {
               "host": "s3.us-east-1.amazonaws.com",
               "methods": [
                 "*"
@@ -5575,6 +5625,22 @@
             },
             {
               "host": "ssm.eu-west-1.amazonaws.com",
+              "scheme": "sigv4"
+            },
+            {
+              "host": "ec2.us-east-1.amazonaws.com",
+              "scheme": "sigv4"
+            },
+            {
+              "host": "ec2.eu-west-1.amazonaws.com",
+              "scheme": "sigv4"
+            },
+            {
+              "host": "servicequotas.us-east-1.amazonaws.com",
+              "scheme": "sigv4"
+            },
+            {
+              "host": "servicequotas.eu-west-1.amazonaws.com",
               "scheme": "sigv4"
             },
             {
