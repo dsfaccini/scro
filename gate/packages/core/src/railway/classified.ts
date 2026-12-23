@@ -119,6 +119,8 @@ export type RailwayFinding =
   | { readonly kind: "compose-unread" }
   /** Shared variables handed to services' code. */
   | { readonly kind: "shared-variable-enabled"; readonly services: ReadonlyArray<string> }
+  /** Public HTTP domains published on a new sandbox. */
+  | { readonly kind: "sandbox-public-domains"; readonly domains: ReadonlyArray<{ readonly port: number; readonly prefix?: string }> }
 
 // ---------------------------------------------------------------- refusals
 

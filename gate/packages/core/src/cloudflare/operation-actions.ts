@@ -31,6 +31,8 @@ export type CloudflareSplit =
   | "dns-scan-review"
   /** A SaaS app (`type: saas`) → `credential.mint`. */
   | "access-saas"
+  /** `smart_routing` or `cache_reserve` in the body → `spend.commit`. */
+  | "smart-shield"
   /** A GraphQL `mutation` or `subscription` → `Unclassified`. */
   | "graphql"
 
@@ -196,6 +198,7 @@ export const operationRules: ReadonlyArray<Rule> = [
   r("zone.code_write", "write", re(`${Z}/(snippets|settings/zaraz|custom_pages)(/|$)`)),
   r("zone.code_write", "write", re(`${A}/custom_pages(/|$)`)),
   r("zone.settings_write", "write", re(`${Z}/settings(/|$)`), "zone-settings"),
+  r("security.write", ["PATCH"], re(`${Z}/smart_shield$`), "smart-shield"),
   r("security.write", "write", re(`(${Z}|${A})/(rulesets|firewall|waf|rate_limits|bot_management|page_shield|api_gateway|schema_validation|token_validation|leaked-credential-checks|content-upload-scan|security-center|managed_headers|smart_shield)(/|$)`)),
   r("ssl.write", "write", re(`(${Z}/(ssl|custom_certificates|custom_hostnames|origin_tls_client_auth|keyless_certificates|acm|hostnames|certificate_authorities|client_certificates)|${A}/mtls_certificates|^/certificates)(/|$)`)),
   r("traffic.write", "write", re(`(${Z}/(load_balancers|spectrum|pagerules|origin_post_quantum|waiting_rooms)|${A}/(load_balancers|rules/lists))(/|$)`)),

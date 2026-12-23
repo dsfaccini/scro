@@ -645,6 +645,27 @@ const scanReview = (b: Builder): void => {
   recordItems(b, accepts, rejects)
 }
 
+const smartShieldPaidMembers: ReadonlySet<string> = new Set(["smart_routing", "cache_reserve"])
+
+const smartShield = (b: Builder): void => {
+  if (cutBody(b, false)) {
+    add(b, "security.write")
+    add(b, "spend.commit")
+    return
+  }
+  const body = json(b)
+  if (body === undefined || !isJsonObject(body)) {
+    add(b, "security.write")
+    add(b, "spend.commit")
+    return
+  }
+  const keys = Object.keys(body)
+  const paid = keys.some((k) => smartShieldPaidMembers.has(k))
+  const other = keys.some((k) => !smartShieldPaidMembers.has(k))
+  if (paid) add(b, "spend.commit")
+  if (other || !paid) add(b, "security.write")
+}
+
 // ---------------------------------------------------------------- zone settings
 
 const bulkSettings = "/zones/{zone_id}/settings"
@@ -1129,6 +1150,8 @@ const primary = (b: Builder, base: CloudflareActionName, split: CloudflareSplit 
       return purge(b, base)
     case "zone-settings":
       return zoneSettings(b)
+    case "smart-shield":
+      return smartShield(b)
     case "dns-batch":
       return dnsBatch(b)
     case "dns-scan-review":
