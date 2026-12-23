@@ -40,6 +40,7 @@ import {
   azureStopAskingDrafts,
   parseAzureIntent,
   azurePresenter,
+  azureReachWords,
 } from "@scro/core/azure"
 import { Effect, Result, Schema } from "effect"
 import { gateApprovalOptions, operationOf } from "../approvals/gate-options"
@@ -110,7 +111,7 @@ export const azureTargetChips = (intent: AzureIntent) => {
 /** The asked action in words, for the approval sentence. */
 const operationIn = (intent: AzureIntent) => {
   const action = azureAskedAction(intent)
-  return action === undefined ? undefined : operationOf(action, azurePresenter.approval(intent), azureIntentSummary(intent))
+  return action === undefined ? undefined : operationOf(action, azurePresenter.approval(intent), azureIntentSummary(intent), azureReachWords)
 }
 
 /** The approval sentence of the request: its operation on its target. */
@@ -126,6 +127,7 @@ const azureOptions = (policy: AzurePolicy, intent: AzureIntent) => {
   return gateApprovalOptions({
     agentId: intent.agentId,
     action: action.action,
+    phrase: azureReachWords[action.action],
     offer: azureGrantOffer(policy, intent),
     capReason: azureActions[action.action].capReason,
     width: (width) => {

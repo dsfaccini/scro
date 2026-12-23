@@ -174,3 +174,4 @@ export {
   cloudflareSignedKeys,
   cloudflareStandingDenyKey,
 } from "./recheck"
+export { cloudflareReachWords, cloudflareTargetNames } from "./reach-words"

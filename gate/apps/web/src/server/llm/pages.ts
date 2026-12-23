@@ -1,7 +1,7 @@
 /**
  * Stores and page hooks for the opt-in shared direct LLM gate (`llm`).
  */
-import { approvalSchemas, choice, entityChipsFromAxes, fact, type GrantError, modelSentence, resolveScopeAxis, type ScopeAxis, type Sentence, sentence, titleWords } from "@scro/core"
+import { anyOperation, approvalSchemas, choice, entityChipsFromAxes, fact, type GrantError, modelSentence, resolveScopeAxis, type ScopeAxis, type Sentence, sentence, titleWords } from "@scro/core"
 import {
   applyLlmEdits,
   checkedLlmGrant,
@@ -42,6 +42,7 @@ import {
   llmStopAskingDrafts,
   parseLlmIntent,
   llmPresenter,
+  llmReachWords,
 } from "@scro/core/llm"
 import { Effect, Result, Schema } from "effect"
 import { llmRuleLoopholes } from "../../lib/policy-view"
@@ -81,14 +82,14 @@ export const llmGrantText = (scope: LlmGrantScope): string => {
 const isWidth = Schema.is(LlmGrantWidth)
 
 /** The approval sentence of a request, a grant or a rule: the operation, the model and its provider. */
-const llmSentence = (operation: string, model: string | undefined, provider: string): Sentence =>
-  model === undefined ? sentence`${choice("operation", operation)} on ${fact(provider)}` : modelSentence({ operation, model, rest: ` on ${provider}` })
+const llmSentence = ({ operation, joins = "on" }: { readonly operation: string; readonly joins?: string }, model: string | undefined, provider: string): Sentence =>
+  model === undefined ? sentence`${choice("operation", operation)}${{ kind: "word", text: ` ${joins} ` }}${fact(provider)}` : modelSentence({ operation, joins, model, rest: ` on ${provider}` })
 
 const operationWordsOf = (intent: LlmIntent): string => titleWords(llmPresenter.approval(intent)[0]?.title ?? "")
 
 const requestSentence = (intent: LlmIntent): Sentence | undefined => {
   const action = llmAskedAction(intent)
-  return action === undefined ? undefined : llmSentence(operationWordsOf(intent), isLlmModelAction(action) ? action.model : undefined, action.provider)
+  return action === undefined ? undefined : llmSentence({ operation: operationWordsOf(intent) }, isLlmModelAction(action) ? action.model : undefined, action.provider)
 }
 
 const widthWords = (policy: LlmPolicy, intent: LlmIntent, action: LlmCallAction, width: string) => {
@@ -108,7 +109,7 @@ const widthWords = (policy: LlmPolicy, intent: LlmIntent, action: LlmCallAction,
     chip,
     reach: `do ${llmGrantText(scope)}`,
     parts: llmSentence(
-      width === "exact" ? operationWordsOf(intent) : `run any ${action.action} operation`,
+      width === "exact" ? { operation: operationWordsOf(intent) } : anyOperation(action.action, llmReachWords[action.action]),
       width === "anyModel" ? "any model" : scope.targets.model,
       scope.targets.provider,
     ),
@@ -165,6 +166,7 @@ const llmOptions = (policy: LlmPolicy, intent: LlmIntent) => {
   return gateApprovalOptions({
     agentId: intent.agentId,
     action: action.action,
+    phrase: llmReachWords[action.action],
     offer: llmGrantOffer(policy, intent),
     capReason: llmActions[action.action].capReason,
     width: (width) => widthWords(policy, intent, action, width),
@@ -175,7 +177,7 @@ const llmOptions = (policy: LlmPolicy, intent: LlmIntent) => {
       chip: stopAskingChip(draft.reach, draft.rule.model, draft.rule.provider ?? action.provider),
       may: llmRuleReach(draft.rule),
       parts: llmSentence(
-        `run any ${action.action} operation`,
+        anyOperation(action.action, llmReachWords[action.action]),
         draft.rule.model === "*" || (draft.rule.model === undefined && isLlmModelAction(action)) ? "any known model" : draft.rule.model,
         draft.rule.provider ?? "any provider",
       ),

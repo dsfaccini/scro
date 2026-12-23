@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { approvalSchemas, entityChipsFromAxes, type GrantError, operationSentence, type OperationWords, type ScopeAxis } from "@scro/core"
+import { approvalSchemas, ruleSentence, entityChipsFromAxes, type GrantError, operationSentence, type OperationWords, type ScopeAxis } from "@scro/core"
 import {
   flyActions,
   applyFlyEdits,
@@ -40,6 +40,8 @@ import {
   isFlyHighImpact,
   parseFlyIntent,
   flyPresenter,
+  flyReachWords,
+  flyTargetNames,
 } from "@scro/core/fly"
 import { Effect, Result, Schema } from "effect"
 import { gateApprovalOptions, operationOf } from "../approvals/gate-options"
@@ -90,6 +92,13 @@ export const flyGrantText = (scope: FlyGrantScope): string => {
 
 const isWidth = Schema.is(FlyGrantWidth)
 
+/** The width a deploy's or a command's page opens on, and why. */
+const opensOn = (action: FlyCallAction) => {
+  const width = flyPreselectedWidth(action)
+  if (width === undefined) return undefined
+  return { width, why: action.action === "machine.exec" ? "This covers the next commands on this Machine too." : "A deploy sends several requests, so this covers its other steps." }
+}
+
 /** A width's chip and what its grant lets the agent do, after "may". */
 const widthWords = (agentId: string, action: FlyCallAction, operation: OperationWords | undefined, width: string) => {
   if (!isWidth(width)) return undefined
@@ -108,7 +117,7 @@ const widthWords = (agentId: string, action: FlyCallAction, operation: Operation
 /** The asked action in words, for the approval sentence. */
 const operationIn = (intent: FlyIntent) => {
   const action = flyAskedAction(intent)
-  return action === undefined ? undefined : operationOf(action, flyPresenter.approval(intent), flyIntentSummary(intent))
+  return action === undefined ? undefined : operationOf(action, flyPresenter.approval(intent), flyIntentSummary(intent), flyReachWords, flyTargetNames)
 }
 
 /** The approval sentence of the request: its operation on its target. */
@@ -123,15 +132,17 @@ const flyOptions = (policy: FlyPolicy, intent: FlyIntent) => {
   return gateApprovalOptions({
     agentId: intent.agentId,
     action: action.action,
+    phrase: flyReachWords[action.action],
     offer: flyGrantOffer(policy, intent),
     capReason: flyActions[action.action].capReason,
     width: (width) => widthWords(intent.agentId, action, operationIn(intent), width),
-    preselected: flyPreselectedWidth(action),
+    preselected: opensOn(action),
     scopeAxes: flyRuntimeAxes(intent),
     drafts: flyStopAskingDrafts(policy, intent).map((draft) => ({
       reach: draft.reach,
       chip: draft.reach === "org" ? "whole org" : (draft.rule.resource ?? ""),
       may: flyRuleReach(draft.rule),
+      parts: ruleSentence(action.action, flyRuleReach(draft.rule), flyReachWords[action.action], flyTargetNames),
       anyOf: draft.anyOf,
       highImpact: flyAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
     })),

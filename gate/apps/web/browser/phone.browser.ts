@@ -1749,7 +1749,7 @@ describe("phone layout", () => {
         // A wider model and region cover any operation, and the sentence says so.
         await pickWord(page, "Which models", /^amazon\.ergo-1\.0/)
         await pickWord(page, "Where it runs", /any region/)
-        assert.match(await says(page), /run any bedrock\.invoke operation on amazon\.ergo-1\.0 .*in any region/)
+        assert.match(await says(page), /send any request to amazon\.ergo-1\.0 .*in any region/)
         await fitsWidth("Bedrock baseModel+anyRegion at 390px")
         await checkTargets("Bedrock baseModel+anyRegion at 390px")
         await runAxe("Bedrock baseModel+anyRegion light")
@@ -1836,7 +1836,7 @@ describe("phone layout", () => {
 
         await pickWord(page, "Which models", /^any model/)
         await pickWord(page, "Where it runs", /^in any location/)
-        assert.include(await says(page), "run any vertex.invoke operation on any model in any location")
+        assert.include(await says(page), "send any request to any model in any location")
         await fitsWidth("GCP vertex.invoke anyModel+anyLocation at 390px")
         await checkTargets("GCP vertex.invoke anyModel+anyLocation at 390px")
         await runAxe("GCP vertex.invoke anyModel+anyLocation light")
@@ -1872,14 +1872,14 @@ describe("phone layout", () => {
         await saveShot("10-cloudflare-ai-exact-light-390x844.png")
 
         await pickWord(page, "Which models", /^@cf\/meta\/\*/)
-        assert.include(await says(page), "run any ai.invoke operation on @cf/meta/*")
+        assert.include(await says(page), "send any AI or browser request to @cf/meta/*")
         await fitsWidth("Cloudflare ai.invoke modelFamily at 390px")
         await checkTargets("Cloudflare ai.invoke modelFamily at 390px")
         await runAxe("Cloudflare ai.invoke modelFamily light")
         await saveShot("11-cloudflare-ai-family-light-390x844.png")
 
         await pickWord(page, "Which models", /^any model/)
-        assert.include(await says(page), "run any ai.invoke operation on any model")
+        assert.include(await says(page), "send any AI or browser request to any model")
         await fitsWidth("Cloudflare ai.invoke anyModel at 390px")
         await checkTargets("Cloudflare ai.invoke anyModel at 390px")
         await runAxe("Cloudflare ai.invoke anyModel light")
@@ -1922,7 +1922,7 @@ describe("phone layout", () => {
         await saveShot("16-llm-invoke-openrouter-light-390x844.png")
 
         await pickWord(page, "Which models", /^anthropic\/\*/)
-        assert.match(await says(page), /run any llm\.invoke operation on anthropic\/\*/)
+        assert.match(await says(page), /send any request to anthropic\/\*/)
         await fitsWidth("Direct LLM invoke modelFamily at 390px")
         await checkTargets("Direct LLM invoke modelFamily at 390px")
         await runAxe("Direct LLM invoke modelFamily light")

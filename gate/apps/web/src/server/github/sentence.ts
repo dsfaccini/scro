@@ -14,6 +14,20 @@ type Reach = Pick<GrantScope, "action" | "repo" | "wholeRepo" | "anyCommit" | "a
 const pullRequest = (pr: number | undefined) => choice("pr", pr === undefined ? "any pull request" : `pull request ${pr}`)
 const item = (pr: number | undefined) => choice("pr", pr === undefined ? "any issue or pull request, forks and later ones included" : `#${pr}`)
 
+/** What an action on an issue or a pull request does to it, in words that end where its name follows. */
+const itemWords: Partial<Readonly<Record<GrantScope["action"], readonly [does: string, any: string]>>> = {
+  "pr.edit": ["edit", "any pull request"],
+  "pr.retarget": ["change the base branch of", "any pull request"],
+  "pr.close": ["close", "any pull request"],
+  "pr.reopen": ["reopen", "any pull request"],
+  "pr.update_branch": ["merge the base branch into", "any pull request"],
+  "review.comment": ["comment on or review, without approving,", "any pull request"],
+  "review.request_changes": ["request changes on", "any pull request"],
+  "review.approve": ["approve", "any pull request"],
+  "review.dismiss": ["dismiss a review of", "any pull request"],
+  "review.resolve_thread": ["resolve or reopen review threads of", "any pull request"],
+}
+
 /** The sentence of a scope; `operation` is what the request does, in words, for an action with no words of its own. */
 const scopeSentence = (scope: Reach, operation: string, request = false): Sentence => {
   const { action, targets } = scope
@@ -46,6 +60,12 @@ const scopeSentence = (scope: Reach, operation: string, request = false): Senten
               : targets.ref
       return sentence`rerun ${choice("workflow", workflow)}${{ kind: "word", text: event }} on ${choice("ref", on)} of ${repo}`
     }
+  }
+  const words = itemWords[action]
+  const { pr, headSha, ...others } = targets
+  if (words !== undefined && (scope.wholeRepo || (pr !== undefined && Object.keys(others).length === 0))) {
+    const head = scope.wholeRepo || headSha === undefined ? [] : sentence` at head ${fact(headSha.slice(0, 7))}`
+    return sentence`${choice("operation", words[0])} ${choice("target", scope.wholeRepo ? words[1] : `pull request ${pr}`)}${head} in ${repo}`
   }
   // The inputs are the agent's own JSON: the request details show them.
   const text = scope.wholeRepo ? "" : grantTargetText({ ...targets, ...(targets.inputs === undefined ? {} : { inputs: "as listed below" }) })

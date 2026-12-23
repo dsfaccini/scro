@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { approvalSchemas, entityChipsFromAxes, type GrantError, modelSentence, operationSentence, type OperationWords, resolveScopeAxis, type ScopeAxis } from "@scro/core"
+import { anyOperation, approvalSchemas, ruleSentence, entityChipsFromAxes, type GrantError, modelSentence, operationSentence, type OperationWords, resolveScopeAxis, type ScopeAxis } from "@scro/core"
 import {
   cloudflareActions,
   applyCloudflareEdits,
@@ -47,6 +47,8 @@ import {
   parseCloudflareIntent,
   stripCloudflareModelPrefix,
   cloudflarePresenter,
+  cloudflareReachWords,
+  cloudflareTargetNames,
 } from "@scro/core/cloudflare"
 import { Effect, Result, Schema } from "effect"
 import { gateApprovalOptions, operationOf } from "../approvals/gate-options"
@@ -102,6 +104,14 @@ export const cloudflareGrantText = (scope: CloudflareGrantScope): string => {
 
 const isWidth = Schema.is(CloudflareGrantWidth)
 
+/** The width a deploy's, a tail's or a D1 export's page opens on, and why. */
+const opensOn = (action: CloudflareCallAction) => {
+  const width = cloudflarePreselectedWidth(action)
+  if (width === undefined) return undefined
+  if (width === "exact") return { width, why: "It asks for its progress with more requests like this, so this covers them." }
+  return { width, why: action.action === "worker.tail" ? "Closing the log stream is a request too, so this covers it." : "A deploy sends several requests, so this covers its other steps." }
+}
+
 /** Whether the action runs a Workers AI model, whose sentence names the model on its own. */
 const isModelTarget = (action: Pick<CloudflareCallAction, "action" | "resource">): boolean =>
   action.action === "ai.invoke" && action.resource?.startsWith("model/") === true
@@ -128,7 +138,7 @@ const widthWords = (policy: CloudflarePolicy, agentId: string, action: Cloudflar
       : {
           parts: isModelTarget(action)
             ? modelSentence({
-                operation: width === "exact" ? operation.operation : `run any ${action.action} operation`,
+                ...(width === "exact" ? { operation: operation.operation } : anyOperation(action.action, cloudflareReachWords[action.action])),
                 model: width === "anyModel" ? "any model" : stripCloudflareModelPrefix(scope.targets.resource ?? operation.target),
               })
             : operationSentence(operation, { any: width === "anyOperation" }),
@@ -150,7 +160,7 @@ const stopAskingChip = (reach: string, resource: string | undefined, zone: strin
 /** The asked action in words, for the approval sentence. */
 const operationIn = (intent: CloudflareIntent) => {
   const action = cloudflareAskedAction(intent)
-  return action === undefined ? undefined : operationOf(action, cloudflarePresenter.approval(intent), cloudflareIntentSummary(intent))
+  return action === undefined ? undefined : operationOf(action, cloudflarePresenter.approval(intent), cloudflareIntentSummary(intent), cloudflareReachWords, cloudflareTargetNames)
 }
 
 /** The approval sentence of the request: its operation on its target. */
@@ -169,10 +179,11 @@ const cloudflareOptions = (policy: CloudflarePolicy, intent: CloudflareIntent) =
   return gateApprovalOptions({
     agentId: intent.agentId,
     action: action.action,
+    phrase: cloudflareReachWords[action.action],
     offer: cloudflareGrantOffer(policy, intent),
     capReason: cloudflareActions[action.action].capReason,
     width: (width) => widthWords(policy, intent.agentId, action, operationIn(intent), width),
-    preselected: cloudflarePreselectedWidth(action),
+    preselected: opensOn(action),
     scopeAxes: cloudflareRuntimeAxes(policy, intent),
     drafts: cloudflareStopAskingDrafts(policy, intent).map((draft) => ({
       reach: draft.reach,
@@ -181,11 +192,11 @@ const cloudflareOptions = (policy: CloudflarePolicy, intent: CloudflareIntent) =
       ...(isModelTarget(action)
         ? {
             parts: modelSentence({
-              operation: `run any ${action.action} operation`,
+              ...anyOperation(action.action, cloudflareReachWords[action.action]),
               model: draft.rule.resource === undefined || draft.rule.resource === "model/*" ? "any model" : stripCloudflareModelPrefix(draft.rule.resource),
             }),
           }
-        : {}),
+        : { parts: ruleSentence(action.action, cloudflareRuleReach(draft.rule), cloudflareReachWords[action.action], cloudflareTargetNames) }),
       anyOf: draft.anyOf,
       highImpact: cloudflareAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
     })),

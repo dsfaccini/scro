@@ -107,7 +107,7 @@ describe("the Railway gate", () => {
         [["service.deploy", "ask", ids.project, ids.environment, ids.service]],
       )
       const { options } = yield* approvalDetail(browser, id)
-      assert.deepStrictEqual(options?.forAWhile?.preselected, { key: "exact", minutes: 15 })
+      assert.deepStrictEqual(options?.forAWhile?.preselected, { key: "exact", minutes: 15, why: "This covers only this deploy sent again, even if its files changed." })
       assert.deepStrictEqual(
         options?.stopAsking?.reaches.map((r) => r.reach),
         ["service", "environment", "project"],

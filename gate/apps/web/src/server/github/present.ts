@@ -29,9 +29,10 @@ import {
   type Tone,
   type ViewSection,
 } from "@scro/core/github"
-import { unshownItem, unshownKey } from "@scro/core"
+import { sentenceText, unshownItem, unshownKey } from "@scro/core"
 import { agentTextSource, factSource, factSourceLabels, type FactSource } from "../../lib/github-fact-source"
 import { grantReach, grantStillAsks } from "../../lib/grant-words"
+import { grantSentence } from "./sentence"
 import { addedRules, changeLines, ruleLine, ruleLoopholes } from "../../lib/policy-view"
 import type { GithubGateTypes } from "./gate"
 
@@ -170,7 +171,8 @@ export const githubPresenter: GatePresenter<GithubGateTypes> = {
   approval,
   grant: (_intent, key, scope) => {
     const width = widthOfKey(key)
-    const reach = grantReach(scope)
+    const may = grantReach(scope)
+    const reach = may.startsWith("do ") ? sentenceText(grantSentence(scope)) : may
     const still = grantStillAsks(scope)
     const shownLabel = `${reach.charAt(0).toUpperCase()}${reach.slice(1)}${still.length === 0 ? "" : `. Still asks: ${still.join(", ")}`}`
     // A target of the scope, by its name; an exclusion says what the grant does not cover.

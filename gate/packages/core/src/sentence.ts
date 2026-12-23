@@ -8,7 +8,7 @@
  */
 import { Schema } from "effect"
 import { revealInvisible } from "./intent-schema"
-import { boundText } from "./render-model"
+import { boundText, renderBounds } from "./render-model"
 
 export const SentencePart = Schema.Struct({
   text: Schema.String,
@@ -47,16 +47,23 @@ export const sentence = (words: TemplateStringsArray, ...values: ReadonlyArray<S
 /** The sentence as plain text. */
 export const sentenceText = (parts: Sentence): string => parts.map((part) => part.text).join("")
 
+/** A sentence as a grant's label, which the vault page reads on from the machine's name. */
+export const sentenceLabel = (parts: Sentence): string => {
+  const text = sentenceText(parts)
+  return boundText(`${text.charAt(0).toUpperCase()}${text.slice(1)}`, renderBounds.label)
+}
+
 /** The words a title of an operation opens with when it already reads as something to do. The vault page keeps the same list (`SENTENCE_VERBS`). */
 export const sentenceVerbs: ReadonlySet<string> = new Set(
   (
     "abort accept activate add allocate approve archive assign associate attach begin buy cancel change clear close commit complete " +
-    "configure confirm convert copy create deactivate delete deploy deregister detach disable disassociate dismiss download edit enable " +
-    "execute export extend fetch finish fork generate get give import insert install invalidate invite invoke issue join kick leave list lock make " +
-    "mark merge mint modify move open pass patch pause pin post publish purge push put query re-run read rebuild register reject release " +
-    "remove rename renew replace request rerun reset resize resolve restart restore resume retry revoke roll rotate run scale schedule search " +
-    "send set share sign start stop submit subscribe suspend swap sync tag take terminate transfer trigger turn unarchive unassign undelete " +
-    "undeploy uninstall unlink unlock unmerge unpin unpublish unshare unsubscribe update upgrade upload use validate verify watch withdraw write"
+    "configure confirm convert copy create deactivate delete deploy deregister destroy detach disable disassociate dismiss download " +
+    "edit enable encrypt execute export extend fetch finish fork generate get give import insert install invalidate invite invoke " +
+    "issue join kick leave list lock make mark merge mint modify move open pass patch pause pin post publish purge push put query re-run " +
+    "read rebuild register reject release remove rename renew replace request rerun reset resize resolve restart restore resume " +
+    "retry revoke roll rotate run scale schedule search send set share sign start stop submit subscribe suspend swap sync tag take " +
+    "terminate transfer trigger turn unarchive unassign undelete undeploy uninstall unlink unlock unmerge unpin unpublish unshare " +
+    "unsubscribe update upgrade upload use validate verify watch withdraw write"
   ).split(" "),
 )
 
@@ -79,6 +86,41 @@ export const scopeAxisId = "scope"
 /** The sentence of a grant or a policy change whose gate writes none: its reach, whole. */
 export const reachSentence = (reach: string): Sentence => [choice(scopeAxisId, reach)]
 
+/**
+ * What a yes to any request of an action lets the agent do, ending where its
+ * target follows: `deploy any code to`. A pair adds the words for a yes that
+ * names a place and no one target: `deploy any code to any Worker`, in account 1a2b.
+ */
+export type ReachPhrase = string | readonly [named: string, anywhere: string]
+
+/** What a yes to any request of `action` lets the agent do, and the word that joins its target. */
+export const anyOperation = (action: string, phrase: ReachPhrase | undefined): { readonly operation: string; readonly joins: string } => {
+  const named = phrase === undefined ? `run any ${action} operation on` : typeof phrase === "string" ? phrase : phrase[0]
+  const [, operation = named, joins = ""] = /^(.+) (at|from|in|for|of|on|over|to|with)$/.exec(named) ?? []
+  return { operation, joins }
+}
+
+/** `text` with the kind before its first slash in words: `the Worker api` for `worker/api`. */
+export const namedTarget = (names: Readonly<Partial<Record<string, string>>>, text: string): string => {
+  const [, kind = "", rest = ""] = /^([a-z0-9-]+)\/(.+)$/s.exec(text) ?? []
+  const name = Object.hasOwn(names, kind) ? names[kind] : undefined
+  return name === undefined ? text : `${name} ${rest}`
+}
+
+/**
+ * The sentence of a yes to any request of `action` on `target`. A target that
+ * is a place, such as `anything in org acme` or `zone example.com`, takes the
+ * phrase's words for a place.
+ */
+export const anySentence = (action: string, phrase: ReachPhrase | undefined, target: string): Sentence => {
+  const place = /^any(?:thing| target) (.+)$/s.exec(target)?.[1] ?? (/^(?:account|app|org|zone) /.test(target) ? `in ${target}` : undefined)
+  if (phrase !== undefined && typeof phrase !== "string" && place !== undefined) return sentence`${choice("operation", phrase[1])} ${choice("target", place)}`
+  const { operation, joins } = anyOperation(action, phrase)
+  // `read any log of` anything in an org is `read any log` in it.
+  if (place !== undefined && joins === "of" && !/^(?:account|app|org|zone) /.test(target)) return sentence`${choice("operation", operation)} ${choice("target", place)}`
+  return sentence`${choice("operation", operation)}${{ kind: "word", text: joins === "" ? " " : ` ${joins} ` }}${choice("target", target)}`
+}
+
 /** What an operation gate's request does: the operation in words, and what it acts on after `on`. */
 export interface OperationWords {
   /** The gate's action, such as `d1.query`. */
@@ -86,25 +128,25 @@ export interface OperationWords {
   /** The one operation the request calls, from its title. */
   readonly operation: string
   readonly target: string
+  /** What a yes to any request of the action lets the agent do. */
+  readonly any?: ReachPhrase | undefined
 }
 
 /** The sentence of an operation: `D1 query database on d1/app-db`; `any` reads as every operation of the action. */
 export const operationSentence = (words: OperationWords, reach: { readonly any?: boolean; readonly target?: string } = {}): Sentence =>
-  sentence`${choice("operation", reach.any === true ? `run any ${words.action} operation` : words.operation)} on ${choice("target", reach.target ?? words.target)}`
+  reach.any === true ? anySentence(words.action, words.any, reach.target ?? words.target) : sentence`${choice("operation", words.operation)} on ${choice("target", reach.target ?? words.target)}`
 
 /**
  * The sentence of a rule from what it lets the agent do, `do d1.query on
  * d1/app-db`: a rule names no operation, so it covers every one of the action.
  */
-export const ruleSentence = (action: string, may: string): Sentence => {
+export const ruleSentence = (action: string, may: string, phrase?: ReachPhrase, names: Readonly<Record<string, string>> = {}): Sentence => {
   const start = `do ${action} `
   if (!may.startsWith(start)) return reachSentence(may)
   const where = may.slice(start.length)
-  return where.startsWith("on ")
-    ? sentence`${choice("operation", `run any ${action} operation`)} on ${choice("target", where.slice(3))}`
-    : sentence`${choice("operation", `run any ${action} operation`)} ${choice("target", where)}`
+  return anySentence(action, phrase, where.startsWith("on ") ? namedTarget(names, where.slice(3)) : `anything ${where}`)
 }
 
 /** The sentence of a request to a model: the operation, the model and where it runs, each the person's to widen; `rest` follows. */
-export const modelSentence = (words: { readonly operation: string; readonly model: string; readonly place?: string; readonly rest?: string }): Sentence =>
-  sentence`${choice("operation", words.operation)} on ${choice("model", words.model)}${words.place === undefined ? [] : sentence` ${choice("region", words.place)}`}${words.rest === undefined ? [] : [fact(words.rest)]}`
+export const modelSentence = (words: { readonly operation: string; readonly joins?: string; readonly model: string; readonly place?: string; readonly rest?: string }): Sentence =>
+  sentence`${choice("operation", words.operation)}${{ kind: "word", text: ` ${words.joins ?? "on"} ` }}${choice("model", words.model)}${words.place === undefined ? [] : sentence` ${choice("region", words.place)}`}${words.rest === undefined ? [] : [fact(words.rest)]}`

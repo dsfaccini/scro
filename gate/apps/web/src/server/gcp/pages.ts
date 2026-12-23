@@ -4,7 +4,7 @@
  * the vault page, the policy page, the proposals pages and the agent API
  * serve its records beside GitHub's and AWS's.
  */
-import { approvalSchemas, entityChipsFromAxes, type GrantError, modelSentence, operationSentence, resolveScopeAxis, type ScopeAxis, type Sentence, titleWords } from "@scro/core"
+import { anyOperation, approvalSchemas, entityChipsFromAxes, type GrantError, modelSentence, operationSentence, resolveScopeAxis, type ScopeAxis, type Sentence, titleWords } from "@scro/core"
 import {
   gcpActions,
   applyGcpEdits,
@@ -44,6 +44,7 @@ import {
   vertexInvokeGrantSentence,
   vertexMethodShort,
   gcpPresenter,
+  gcpReachWords,
 } from "@scro/core/gcp"
 import { Effect, Result, Schema } from "effect"
 import { gateApprovalOptions, operationOf } from "../approvals/gate-options"
@@ -180,7 +181,7 @@ const vertexSentence = (intent: GcpIntent, scope: GcpGrantScope): Sentence => {
   const where = asked?.targets.location ?? location
   const title = gcpPresenter.approval(intent)[0]?.title
   return modelSentence({
-    operation: scope.operationMatch === "anyAction" || title === undefined ? `run any ${scope.action} operation` : titleWords(title),
+    ...(scope.operationMatch === "anyAction" || title === undefined ? anyOperation(scope.action, gcpReachWords[scope.action]) : { operation: titleWords(title) }),
     model: scope.modelMatch === "any" ? "any model" : (named ?? (endpoint === undefined ? gcpResourceText(scope.resource, false) : `endpoint ${endpoint}`)),
     place: scope.locationMatch === "any" ? "in any location" : where === undefined ? "in this location" : `in ${where}`,
     ...(project === undefined ? {} : { rest: ` of project ${project}` }),
@@ -190,7 +191,7 @@ const vertexSentence = (intent: GcpIntent, scope: GcpGrantScope): Sentence => {
 /** The asked action in words, for the approval sentence. */
 const operationIn = (intent: GcpIntent) => {
   const action = gcpAskedAction(intent)
-  return action === undefined ? undefined : operationOf(action, gcpPresenter.approval(intent), gcpIntentSummary(intent))
+  return action === undefined ? undefined : operationOf(action, gcpPresenter.approval(intent), gcpIntentSummary(intent), gcpReachWords)
 }
 
 /** The approval sentence of the request: its operation on its target. */
@@ -210,6 +211,7 @@ const gcpOptions = (policy: GcpPolicy, intent: GcpIntent) => {
   return gateApprovalOptions({
     agentId: intent.agentId,
     action: action.action,
+    phrase: gcpReachWords[action.action],
     offer: gcpGrantOffer(policy, intent),
     capReason: gcpActions[action.action].capReason,
     width: (width) => {
@@ -236,7 +238,7 @@ const gcpOptions = (policy: GcpPolicy, intent: GcpIntent) => {
       ...(isVertexComposableAction(draft.rule.action) && draft.rule.resource === undefined && draft.rule.when?.endpoint === undefined
         ? {
             parts: modelSentence({
-              operation: `run any ${draft.rule.action} operation`,
+              ...anyOperation(action.action, gcpReachWords[action.action]),
               model: draft.rule.when?.model ?? "any model",
               place: draft.rule.location === undefined ? "in any location" : `in ${draft.rule.location}`,
               ...(draft.rule.project === undefined ? {} : { rest: ` of project ${draft.rule.project}` }),

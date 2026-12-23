@@ -103,7 +103,7 @@ describe("the Fly gate", () => {
       assert.deepStrictEqual([refusal.status, refusal.pending, refusal.approval], [403, true, id])
       assert.include(refusal.message, `(approval ${id}); run scro approval wait ${id}, then send the request again`)
       const { options } = yield* approvalDetail(browser, id)
-      assert.deepStrictEqual(options?.forAWhile?.preselected, { key: "wholeApp", minutes: 15 })
+      assert.deepStrictEqual(options?.forAWhile?.preselected, { key: "wholeApp", minutes: 15, why: "A deploy sends several requests, so this covers its other steps." })
       assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId: id, chosen: { width: "wholeApp", minutes: 15 } })).status, 200)
       const begun = yield* begin("approval.begin", { approval_id: id })
       if (begun._tag !== "Success") return assert.fail("approval.begin refused")
