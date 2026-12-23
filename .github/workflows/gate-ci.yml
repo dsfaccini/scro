@@ -13,6 +13,8 @@ on:
       - .github/workflows/gate-ci.yml
       - .github/workflows/cli-release.yml
       - .github/workflows/images-release.yml
+      - site/public/releases/latest.json
+      - CHANGELOG.md
       - scripts/check-ui-static.mjs
       - scripts/browser-a11y-checks.mjs
       - docs/design/tokens.json

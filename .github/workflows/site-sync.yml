@@ -10,6 +10,7 @@ on:
       - '**.md'
       - 'site/**'
       - 'gate/apps/cli/packaging/names.json'
+      - 'gate/apps/cli/packaging/release_manifest.py'
       - 'gate/packages/core/src/**'
       - 'scripts/check-ui-static.mjs'
       - 'docs/design/tokens.json'

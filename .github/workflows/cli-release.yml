@@ -676,6 +676,8 @@ jobs:
   # a Homebrew tap, mise and the AUR (C526): each platform's npm package
   # repacked and scanned in build as <command>-<version>-<platform>.tar.gz,
   # SHA256SUMS, and the tag's CHANGELOG.md section as notes. A rerun replaces the assets.
+  # Stable tags also generate and validate latest.json (schema v: 1) for
+  # scro.dev/releases/latest.json; prerelease -rc.N tags strictly skip it.
   github-release:
     needs: [verify-rc-gate, approve-stable, build, npm, pypi]
     if: >-
@@ -699,7 +701,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          sparse-checkout: CHANGELOG.md
+          sparse-checkout: |
+            CHANGELOG.md
+            site/public/releases/latest.json
+            gate/apps/cli/packaging/release_manifest.py
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v8
         with:
@@ -733,6 +738,40 @@ jobs:
             fi
             gh release create "$GITHUB_REF_NAME" release/github/* --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md "${flags[@]}"
           fi
+      - name: Verify latest.json stays stable on prerelease tags
+        if: needs.verify-rc-gate.outputs.is_rc == 'true'
+        run: |
+          python3 -B gate/apps/cli/packaging/release_manifest.py validate site/public/releases/latest.json
+          echo "Skipping latest.json update for prerelease tag $GITHUB_REF_NAME"
+      - name: Generate and validate latest.json for stable release
+        if: needs.verify-rc-gate.outputs.is_rc != 'true'
+        id: latest-manifest
+        run: |
+          python3 -B gate/apps/cli/packaging/release_manifest.py validate site/public/releases/latest.json
+          published_at="$(gh release view "$GITHUB_REF_NAME" --json publishedAt --jq .publishedAt)"
+          out_dir="release-latest"
+          python3 -B gate/apps/cli/packaging/release_manifest.py generate \
+            --version "$VERSION" \
+            --published-at "$published_at" \
+            --changelog-md CHANGELOG.md \
+            --existing site/public/releases/latest.json \
+            --skip-if-older \
+            --out "$out_dir/latest.json"
+          if [ -f "$out_dir/latest.json" ]; then
+            python3 -B gate/apps/cli/packaging/release_manifest.py validate "$out_dir/latest.json" --changelog-md CHANGELOG.md
+            gh release upload "$GITHUB_REF_NAME" "$out_dir/latest.json" --clobber
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+            echo "Review release-latest-json (summary, security, estimatedDuration, noRollback), copy to site/public/releases/latest.json on main, and deploy site/."
+          else
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: needs.verify-rc-gate.outputs.is_rc != 'true' && steps.latest-manifest.outputs.generated == 'true'
+        with:
+          name: release-latest-json
+          path: release-latest/latest.json
+          if-no-files-found: error
+          retention-days: 14
 
   # The published version, from the registries, on each platform: after a tag's
   # publish, or on a dispatch with registry_version.

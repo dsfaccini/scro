@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "version": "0.12.1",
+  "publishedAt": "2026-12-21T15:43:40Z",
+  "changelogUrl": "https://scro.dev/docs/reference/changelog/#v0121--2026-12-21",
+  "summary": "Fix HTTP/3 0-RTT 400 on host Caddy ingress-fence.",
+  "security": false,
+  "estimatedDuration": "~2–3 min",
+  "noRollback": false
+}
