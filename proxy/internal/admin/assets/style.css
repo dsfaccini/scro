@@ -459,8 +459,8 @@ section.view > h1 + .lede { margin-top: var(--space-1-5); }
  * their headings visible (V2). */
 .view:not(#setup) > .title-row,
 .view:not(#setup) > .view-head .title-row,
-#ceremony[data-state="ready"]:has(> #ceremony-main > .lead-box) > h1,
-#ceremony[data-state="ready"]:has(> #ceremony-main > .lead-box) > .lede,
+#ceremony[data-state="ready"]:has(> #ceremony-main > :is(.lead-box, .group-summary)) > h1,
+#ceremony[data-state="ready"]:has(> #ceremony-main > :is(.lead-box, .group-summary)) > .lede,
 #ceremony[data-state="unlockFirst"] > h1,
 #ceremony[data-state="unlockFirst"] > .lede {
   position: absolute;
@@ -2155,14 +2155,6 @@ ul.edits .edit-removed .edit-sign { color: var(--destructive-text); font-weight:
 .grant-limit { padding-top: var(--space-2); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; }
 .duration-limit { font-variant-numeric: tabular-nums; margin-top: 0; }
 .grant-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; }
-.grant-card.grant-warning {
-  padding: var(--space-2-5) var(--space-3);
-  background: var(--warn-soft);
-  border: 1px solid var(--warn-border);
-  border-radius: var(--radius-lg);
-  color: var(--warn-fg);
-}
-.grant-card.grant-warning strong { color: var(--warn-fg); }
 .grant-change { min-width: 0; }
 .grant-change > summary {
   list-style: none;
@@ -2192,7 +2184,12 @@ ul.edits .edit-removed .edit-sign { color: var(--destructive-text); font-weight:
 
 /* Request facts stay together on the signing sheet. */
 .lead-box, .group-summary { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; }
-.lead-box h2, .group-summary h2 { font-size: var(--text-lg); }
+/* The signing sentence: facts in full ink, connecting words muted. */
+.sign-sentence { font-size: var(--text-xl); font-weight: 500; line-height: 1.35; color: var(--muted-foreground); overflow-wrap: anywhere; text-wrap: pretty; }
+.sign-sentence strong { color: var(--foreground); font-weight: 600; }
+.sign-notice { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.sign-notice > [aria-hidden] { flex: none; color: var(--warn-fg); font-weight: 600; }
+.sign-meta { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
 .lead-box .meta, .group-summary .meta { overflow-wrap: anywhere; }
 .lead-meta-grid {
   display: flex;
@@ -2339,15 +2336,15 @@ details.lead-more-fields {
 .review-facts dt::after { content: " "; }
 .review-facts code { font-size: var(--text-sm); }
 .review-facts details { margin-top: var(--space-1); }
-.approval-reach { color: var(--muted-foreground); font-size: var(--text-sm); }
-.grant-scope { display: block; }
+.grant-rest, .grant-scope { display: block; }
 .policy-base { font-size: var(--text-sm); }
 
 ol.plain.group-list { list-style: none; padding-left: 0; margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; }
 .ceremony-body > * + ol.plain.group-list { margin-top: var(--space-4); }
 .group-member { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); min-width: 0; padding-top: var(--space-2); border-top: 1px solid var(--border); }
 .group-member > h2 { margin: 0; font-size: var(--text-base); }
-.group-member > .signed-fold-wrap { justify-content: start; }
+.member-links { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-4); }
+.member-links > .signed-fold-wrap { justify-content: start; margin: 0; }
 .group-member .fold-view-btn { width: auto; padding-inline: var(--space-2); }
 
 .bundle-members { list-style: none; padding-left: 0; margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; }
@@ -2406,7 +2403,7 @@ ol.plain.group-list { list-style: none; padding-left: 0; margin: 0; display: gri
 .checks-fold { padding: var(--space-3) var(--space-4); }
 .checks-fold > summary { margin: 0; color: var(--destructive-text); font-weight: 600; }
 .checks-fold.all-match > summary { color: var(--allow-fg); font-weight: 500; }
-.lead-box .checks-fold { margin-top: var(--space-2); padding: 0; border: 1px solid var(--danger-border); border-radius: var(--radius-md); background: var(--danger-soft); }
+.lead-box .checks-fold { margin-top: 0; padding: 0; border: 1px solid var(--danger-border); border-radius: var(--radius-md); background: var(--danger-soft); }
 .lead-box .checks-fold.all-match { border: 0; border-radius: 0; background: transparent; }
 .lead-box .checks-fold > summary {
   display: flex;

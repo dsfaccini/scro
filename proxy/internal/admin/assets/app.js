@@ -10527,7 +10527,7 @@ function chosenGrant(c) {
 // grant's signed rows go in the fold under the button with the rest of what
 // the passkey signs (D1).
 const GRANT_QUICK_PRESETS = [15, 60, 240];
-function grantControl(c, chosen) {
+function grantControl(c, chosen, granted, sentence) {
   const offer = c.model.grant;
   const cap = offer.cap.minutes;
   const durations = grantDurations(cap);
@@ -10588,14 +10588,14 @@ function grantControl(c, chosen) {
     c.picked = { choice: chosen.choice, minutes, until: end };
     const agent = rm.reveal(String(c.v.change.agentId));
     const who = offer.group
-      ? (chosen.audience === "group" ? `${rm.reveal(offer.group.label)} on ${agent}` : `All of ${agent}`)
+      ? (chosen.audience === "group" ? `${rm.reveal(offer.group.label)} on ${agent}` : `all of ${agent}`)
       : agent;
     const durText = fmtMinutes(minutes);
     pillLabel.textContent = durText;
     pillSummary.setAttribute("aria-label", `Change duration, currently ${durText}`);
-    fill(reach, [h("span", { class: "grant-scope" }, "Approves this request once and creates this grant."),
-      h("strong", null, rm.reveal(chosen.choice.label)),
-      h("span", { class: "grant-scope" }, `${who} · ${durText} · up to ${count(chosen.uses, "use")} · ends ${clock(end)}`)]);
+    fill(sentence, ["Let ", said(who), " ", granted.words, " until ", said(clock(end)), " up to ", said(count(chosen.uses, "time"))]);
+    fill(reach, [granted.rest ? h("span", { class: "grant-rest" }, granted.rest) : null,
+      h("span", { class: "grant-scope" }, "Approves this request now and creates the grant.")]);
     const button = $("ceremony-approve");
     if (button) button.textContent = `Allow until ${clock(end)} with passkey`;
     pickGrant(c, chosen.choice, minutes, chosen.uses, rows, targets, chosen.audience);
@@ -10656,8 +10656,7 @@ function grantControl(c, chosen) {
     customInput.addEventListener("change", () => applyCustom(true));
   }
   c.updateGrant = update;
-  const cardClass = chosen.choice.tone === "warning" ? "grant-card grant-warning" : "grant-card";
-  return [h("div", { class: cardClass }, reach, details), targets, below];
+  return [h("div", { class: "grant-card" }, details, reach), targets, below];
 }
 
 // pickGrant builds the grant the person picked and its digest. A limit out
@@ -11247,14 +11246,14 @@ function editsBox(version, before, after) {
     h("p", { class: "meta" }, `${count(unchanged, "member")} unchanged.`));
 }
 
-// checksFold is the record checks in one line, "7 of 7 checks match the proxy's record",
+// checksFold is the record checks in one line, "Everything here matches the proxy's own record.",
 // whose list opens on a tap (D1). When any check fails it opens as an alert.
 function checksFold(c) {
   if (!c.checks) return null;
   const ok = c.checks.filter((k) => k.ok).length;
   const allMatch = ok === c.checks.length;
   return h("details", { class: allMatch ? "checks-fold all-match" : "checks-fold", open: !allMatch },
-    h("summary", null, `${ok} of ${c.checks.length} checks match the proxy's record`),
+    h("summary", null, allMatch ? "Everything here matches the proxy's own record." : `${ok} of ${c.checks.length} checks match the proxy's record`),
     checkList(c.checksTitle, c.checks, c.checksIntro));
 }
 
@@ -11778,6 +11777,140 @@ function requestReview(c, rows) {
     machine: rm.reveal(c.record.agent_id), credentialId, actionId, prefix, address: addressNotice(c.record), truncated: c.record.body_truncated };
 }
 
+// ---- the signing sentence (C-sentence-approval-form) ----
+
+// The words a title opens with when it already reads as something to do, the
+// same list as the gate app's (gate/packages/core/src/sentence.ts); a gate
+// test compares the two.
+const SENTENCE_VERBS = new Set((
+  "abort accept activate add allocate approve archive assign associate attach begin buy cancel change clear " +
+  "close commit complete configure confirm convert copy create deactivate delete deploy deregister detach " +
+  "disable disassociate dismiss download edit enable execute export extend fetch finish fork generate get " +
+  "give import insert install invalidate invite invoke issue join kick leave list lock make mark merge mint " +
+  "modify move open pass patch pause pin post publish purge push put query re-run read rebuild register " +
+  "reject release remove rename renew replace request rerun reset resize resolve restart restore resume " +
+  "retry revoke roll rotate run scale schedule search send set share sign start stop submit subscribe " +
+  "suspend swap sync tag take terminate transfer trigger turn unarchive unassign undelete undeploy uninstall " +
+  "unlink unlock unmerge unpin unpublish unshare unsubscribe update upgrade upload use validate verify watch " +
+  "withdraw write"
+).split(" "));
+
+const lowerFirst = (text) => text.charAt(0).toLowerCase() + text.slice(1);
+const said = (value) => h("strong", { translate: "no" }, breakable(rm.reveal(String(value))));
+
+// titleWords turns a title into what follows the machine's name: "Delete a
+// Hetzner server" reads as is, and a title without a verb gets "run".
+function titleWords(title) {
+  const [first] = title.split(/[\s,]/, 1);
+  return SENTENCE_VERBS.has(first.toLowerCase()) ? lowerFirst(title) : `run ${title}`;
+}
+
+// signedWords says what an action on its signed targets does, for the GitHub
+// actions with words of their own and for the route gate; null for any other.
+// targets is a request's or a grant's, and a target a grant leaves out is any.
+function signedWords(gate, action, targets, { wholeRepo = false, pulls = null } = {}) {
+  if (gate === "route" && action === "route.call" && typeof targets.host === "string" && typeof targets.method === "string") {
+    return ["send a ", said(targets.method), " request to ", said(targets.host)];
+  }
+  if (gate !== "github" || typeof targets.repo !== "string") return null;
+  const repo = said(targets.repo);
+  if (action === "pr.merge" || action === "pr.auto_merge") {
+    if (!pulls && targets.pr !== undefined && !Number.isSafeInteger(targets.pr)) return null;
+    const pr = said(pulls ? `${pulls} pull requests` : targets.pr === undefined ? "any pull request" : `pull request ${targets.pr}`);
+    return [action === "pr.merge" ? "merge " : "turn on auto-merge for ", pr, " into ", said(targets.base ?? "any branch"), " of ", repo];
+  }
+  if (action === "git.push") {
+    return ["push to ", said(wholeRepo || targets.branch === undefined ? "any branch but the default branch" : targets.branch), " of ", repo];
+  }
+  return null;
+}
+
+// requestWords is what the request does, in the sentence; pulls counts the
+// pull requests of a group that merges several into one branch.
+function requestWords(c, review, pulls = null) {
+  const { change } = review;
+  const [action] = change.actions;
+  const targets = action?.targets ?? {};
+  const plain = change.actions.length === 1 && targets.command === undefined && targets.bot === undefined;
+  const words = plain ? signedWords(c.model.gate, action.action, targets, { pulls }) : null;
+  return words ?? titleOnly(c, review);
+}
+
+// titleOnly says what a request does by its title and its repo alone.
+function titleOnly(c, review) {
+  const { actions } = review.change;
+  const repo = actions.length === 1 ? actions[0]?.targets?.repo : null;
+  return [said(titleWords(review.title)), ...(c.model.gate === "github" && typeof repo === "string" ? [" in ", said(repo)] : [])];
+}
+
+// grantWords is what a grant lets the agent do, and the rest of the gate's
+// line for it, such as what still asks. The line stays whole under the
+// sentence when it does not read on from the machine's name.
+function grantWords(c, review, choice) {
+  const label = rm.reveal(choice.label);
+  const scope = choice.scope;
+  const targets = scope?.targets && typeof scope.targets === "object" ? scope.targets : null;
+  // Only a grant that signs an exclusion has something that still asks. Its
+  // list ends the line, so a name in the line that holds those words cuts nothing.
+  const cut = targets && Object.values(targets).includes(false) ? [...label.matchAll(/[.;] still asks/gi)].at(-1) : null;
+  const reach = cut ? label.slice(0, cut.index) : label;
+  const rest = cut ? `Still asks${label.slice(cut.index + cut[0].length)}` : "";
+  // The shorter words lose nothing for these two, unless the grant lets
+  // sensitive paths through, as an older gate can offer: only its line says so.
+  const short = targets && (targets.sensitive === false ? ["pr.merge", "git.push"].includes(scope.action)
+    : scope.action === "git.push" && !/\bincluded\b/i.test(label));
+  const words = short
+    ? signedWords(c.model.gate, scope.action, { repo: scope.repo, ...scope.targets }, { wholeRepo: scope.wholeRepo === true }) : null;
+  if (words) return { words, rest };
+  const [first] = reach.split(/\s/, 1);
+  // "Do review.approve …" names no more than the action, so the request's title stays in view.
+  if (first === "Do") return { words: [said(lowerFirst(reach))], rest, title: review.title };
+  if (SENTENCE_VERBS.has(first.toLowerCase())) return { words: [said(lowerFirst(reach))], rest };
+  return { words: requestWords(c, review), rest: label };
+}
+
+const sentenceOf = (who, words, end) => h("h2", { class: "sign-sentence", id: "sign-sentence" }, "Let ", said(who), " ", words, end);
+
+// saidRow: whether the sentence of a request already gives this signed row.
+function saidRow(c, review, row, words) {
+  const pulls = new Set([`${review.prefix}/targets/repo`, `${review.prefix}/targets/pr`, `${review.prefix}/targets/base`, `${review.prefix}/targets/branch`]);
+  return c.model.gate === "github" && pulls.has(row.ref)
+    && words.some((w) => w instanceof Element && (w.textContent === row.value || w.textContent === `pull request ${row.value}`));
+}
+
+const UNCHECKED_PATHS = /^(?:\d+ renamed: old paths not checked|only the first \d+ of \d+ files checked)$/;
+
+// sensitiveChange is the pull request's signed fact that names the CI, build
+// or dependency files it changes; null without a file, whose row says why.
+function sensitiveChange(change) {
+  for (const [i, fact] of (change.facts ?? []).entries()) {
+    const pr = /^pr:[^:#]+#(\d+):sensitive-paths$/.exec(fact?.key ?? "")?.[1];
+    if (pr === undefined || fact.code !== true || typeof fact.value !== "string") continue;
+    const lines = fact.value.split("\n");
+    const files = lines.filter((line) => !UNCHECKED_PATHS.test(line));
+    if (files.length) return { ref: `/facts/${i}/value`, pr, files, unchecked: lines.filter((line) => UNCHECKED_PATHS.test(line)) };
+  }
+  return null;
+}
+
+const DECIDES_CI = /^\.github\/(?:workflows|actions)\//;
+const listed = (items) => items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+
+// sensitiveNotice names the pull requests that change those files, above the
+// tap; files names each file for one pull request, and a group's rows do for it.
+function sensitiveNotice(changes, { widened = false } = {}) {
+  if (!changes.length) return null;
+  const ci = changes.every((s) => s.files.every((file) => DECIDES_CI.test(file)));
+  const [one] = changes;
+  const what = changes.length > 1
+    ? [`Pull requests ${listed(changes.map((s) => s.pr))} change files that ${ci ? "decide what runs in CI" : "can decide what CI, a build or an install runs"}.`]
+    : [`Pull request ${one.pr} changes `, one.files.flatMap((file, i) => [i ? ", " : null, h("code", { translate: "no" }, breakable(rm.reveal(file)))]),
+      ci ? ", which decides what runs in CI." : ", which can decide what CI, a build or an install runs.",
+      one.unchecked.length ? ` scro did not check all of it: ${one.unchecked.join(", ")}.` : null];
+  return h("p", { class: "sign-notice", role: "alert" }, h("span", { "aria-hidden": "true" }, "⚠"),
+    h("span", null, what, widened ? " You allow it now, but others like it still ask." : null));
+}
+
 const requestAction = (action) => action ? h("code", { class: "meta", translate: "no" }, breakable(action)) : null;
 
 const requestFactSources = new Map([["GitHub lookups", "from GitHub"], ["From the request", "from the request"]]);
@@ -11930,11 +12063,16 @@ function renderReady(c) {
     const denyHref = status && status.ui_origin && c.handoff && c.handoff.body && c.handoff.body.approval_id
       ? rm.returnHref(status.ui_origin, `/approvals/${encodeURIComponent(c.handoff.body.approval_id)}`)
       : null;
-    const reach = chosen ? grantControl(c, chosen) : null;
+    const granted = chosen ? grantWords(c, review, chosen.choice) : null;
+    const words = granted ? granted.words : requestWords(c, review);
+    const sentence = sentenceOf(review.machine, words, ", once");
+    const reach = chosen ? grantControl(c, chosen, granted, sentence) : null;
+    const sensitive = sensitiveChange(review.change);
     const foot = tapFoot(c, { denyHref });
+    const unsaid = review.facts.filter((f) => f.ref !== sensitive?.ref && !saidRow(c, review, f, words));
     const rawFacts = c.model.gate === "github"
-      ? review.facts.filter((f) => !["/credential/id", "/credential/owner"].includes(f.ref))
-      : review.facts;
+      ? unsaid.filter((f) => !["/credential/id", "/credential/owner"].includes(f.ref))
+      : unsaid;
     const showCredInHeader = Boolean(review.credentialId) && c.model.gate !== "github";
     const hasNotesUnshown = review.notes.proxyNotes.some((n) => n.kind === "unshown");
     const hasNotesMayReplace = review.notes.proxyNotes.some((n) => n.kind === "may-replace");
@@ -11965,9 +12103,10 @@ function renderReady(c) {
       changed,
       unlocked,
       h("section", { class: "lead-box", "aria-label": "What the request does" },
-        h("p", { class: "meta", translate: "no" }, showCredInHeader ? [review.machine, " · ", h("code", null, review.credentialId)] : review.machine),
-        h("h2", null, review.title, " ", requestAction(review.actionId)),
+        sentence,
+        sensitiveNotice(sensitive ? [sensitive] : [], { widened: chosen?.choice.scope?.targets?.sensitive === false && chosen.choice.scope.targets.pr === undefined }),
         ...alertBanners,
+        h("p", { class: "meta sign-meta" }, granted?.title ? h("span", null, granted.title) : null, requestAction(review.actionId), showCredInHeader ? h("code", { translate: "no" }, review.credentialId) : null),
         requestFacts(partitioned.primaryRows, { inlineAgent: true, change: review.change, primarySection: review.primarySection, afterPrimary: metaGrid }),
         findingsStack,
         docsStack,
@@ -12006,7 +12145,7 @@ function renderReady(c) {
 // member only when each request shows the same value.
 function renderGroup(c, notices) {
   const n = c.members.length;
-  ceremonyHeading(`Approve ${n} requests`);
+  ceremonyHeading(CEREMONY_TEXT["approval.group"].title);
   const reviews = c.members.map((m) => requestReview(m, rm.rowsOf(m.v.change, "change", m.v.sections)));
   const first = reviews[0];
   const sameTitle = reviews.every((r) => r.title === first.title);
@@ -12018,6 +12157,18 @@ function renderGroup(c, notices) {
     && reviews.every((r) => r.facts.some((f) => f.ref === row.ref && f.value === row.value)));
   const sharedFirstTime = first.warnings.find((w) => w.label === "First time" && reviews.every((r) =>
     r.warnings.some((x) => x.label === w.label && x.tone === w.tone && x.text === w.text)));
+  const pulls = sameTitle && reviews.every((r) => r.change.actions.length === 1
+    && Number.isSafeInteger(r.change.actions[0]?.targets?.pr)) && ["repo", "base"].every((key) => reviews.every((r) =>
+    r.change.actions[0].targets[key] === first.change.actions[0].targets[key]));
+  // One member's words stand for all only when every member's are the same: a
+  // group shares its action and repo, not its branch, base or label.
+  const each = c.members.map((m, i) => requestWords(m, reviews[i], pulls ? n : null));
+  const spoken = (parts) => h("span", null, parts).textContent;
+  const same = each.every((parts) => spoken(parts) === spoken(each[0]));
+  const words = same ? each[0] : titleOnly(c.members[0], first);
+  const counted = same && pulls && ["pr.merge", "pr.auto_merge"].includes(first.actionId);
+  const sentence = sentenceOf(first.machine, sameTitle ? words : [said(`make these ${n} requests`)], !sameTitle || counted ? ", each once" : `, once for each of these ${n} requests`);
+  const sharedUnsaid = shared.filter((row) => !sameTitle || !saidRow(c.members[0], first, row, words));
   const items = c.members.map((m, i) => {
     const r = reviews[i];
     const pr = r.facts.find((f) => f.ref === `${r.prefix}/targets/pr` && /^\d+$/.test(f.value));
@@ -12029,24 +12180,26 @@ function renderGroup(c, notices) {
     const warnings = r.warnings.filter((w) => !sharedFirstTime || w.label !== sharedFirstTime.label
       || w.tone !== sharedFirstTime.tone || w.text !== sharedFirstTime.text);
     return h("li", { class: "group-member", id: `ceremony-member-${i + 1}` },
-      h("h2", null, pr ? `Pull request #${pr.value}` : `Request ${i + 1} of ${n}`),
+      h("h2", null, pr ? `Pull request ${pr.value}` : `Request ${i + 1} of ${n}`),
       sameTitle ? null : h("p", null, r.title),
       requestFacts(facts),
       sameAddressNotice ? null : r.address,
       requestReviewNotes({ ...r, warnings }, ` for request ${i + 1}`),
-      requestDetails(m, r, `ceremony-signed-${i + 1}`, `Details for request ${i + 1}`, { withChecks: true }));
+      h("div", { class: "member-links" },
+        requestDetails(m, r, `ceremony-signed-${i + 1}`, `Details for request ${i + 1}`, { withChecks: true })));
   });
   const denyHref = rm.returnHref(status && status.ui_origin, "/approvals");
   fill($("ceremony-main"), notices,
     h("section", { class: "group-summary", "aria-label": "Shared request facts" },
-      h("p", { class: "meta", translate: "no" }, first.machine),
-      h("h2", null, sameTitle ? [first.title, " "] : null, requestAction(first.actionId)),
-      requestFacts([...shared, ...sharedCredentials]),
+      sentence,
+      sensitiveNotice(reviews.map((r) => sensitiveChange(r.change)).filter(Boolean)),
+      h("p", { class: "meta sign-meta" }, requestAction(first.actionId)),
+      requestFacts([...sharedUnsaid, ...sharedCredentials]),
       h("p", { class: "meta" }, "Each request matches the proxy’s record.")),
     h("ol", { class: "plain group-list" }, items),
     sameAddressNotice ? first.address : null,
     sharedFirstTime ? gateLines([sharedFirstTime]) : null,
-    tapFoot(c, { lead: h("p", { class: "approval-reach" }, "Approves each listed request once."), denyHref }));
+    tapFoot(c, { denyHref }));
 }
 
 // tapReady: the digest is computed and the loosening confirm, if any, ticked.

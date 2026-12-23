@@ -708,7 +708,7 @@ const mergeFacts = [
   { key: "pr:octo/hello#12:base", label: "PR #12 base branch", value: "main", code: true },
   { key: "pr:octo/hello#12:head", label: "PR #12 head commit", value: head, code: true },
   { key: "pr:octo/hello#12:files", label: "Files changed", value: "3 files, +41 −7", code: false },
-  { key: "pr:octo/hello#12:sensitive", label: "Sensitive paths", value: ".github/workflows/ci.yml", code: true },
+  { key: "pr:octo/hello#12:sensitive-paths", label: "Sensitive paths", value: ".github/workflows/ci.yml", code: true },
 ]
 const mergeIntent = intentV3({
   action: "pr.merge",

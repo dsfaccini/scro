@@ -137,6 +137,17 @@ function autoMerge(model, intent) {
     { ref: "/targets/pr", label: "Pull request", style: "plain" });
 }
 
+// A grant an older gate could still offer: it lets sensitive paths through, and its line says so.
+function sensitiveIncluded(model) {
+  const choice = model.grant.choices[0];
+  model.grant.choices = [choice];
+  const scope = JSON.parse(choice.scope);
+  delete scope.targets.sensitive;
+  choice.scope = jcs(scope);
+  choice.label = "Merge any PR into main of octo/hello, PRs that change CI, build or dependency files included. Still asks: PRs from forks";
+  choice.view = choice.view.filter((item) => item.ref !== "/targets/sensitive");
+}
+
 function cloudflareProposal(model) {
   const base = JSON.parse(model.base.change);
   const next = JSON.parse(model.signed.change);
@@ -277,12 +288,14 @@ const APPROVALS = {
   apr_unchosen00000000: { vector: "approval-grant", patch: true },
   apr_grant00000000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 } },
   apr_chosen0000000000: { vector: "approval-grant-merge-any-pr", patch: true, context: [...cases["approval-grant-merge-any-pr"].model.context, REPLACES, STAYS_DENIED] },
+  apr_included00000000: { vector: "approval-grant-merge-any-pr", patch: true, context: [], present: sensitiveIncluded },
   apr_mismatch00000000: { vector: "approval-grant", patch: "request_id" },
   apr_gone000000000000: { vector: "approval-once", patch: false },
   apr_invalid000000000: { vector: "pointer-outside", patch: false },
   // An approval group (C487): merges of PR 12 and PR 13 into main of octo/hello by one agent.
   apr_groupa0000000000: { vector: "approval-once", patch: true },
   apr_groupb0000000000: { vector: "approval-once", patch: true, pr: 13, head: "1207abc071230000000000000000000000000000" },
+  apr_groupc0000000000: { vector: "approval-once", patch: true, pr: 13, head: "1207abc071230000000000000000000000000000", base: "release/1.0" },
   apr_commenta00000000: commentEdit(211),
   apr_commentb00000000: commentEdit(222),
   apr_commentc00000000: commentEdit(233),
@@ -323,11 +336,13 @@ function approvalModel(id) {
     if (a.pr) {
       intent.actions[0].targets.pr = a.pr;
       intent.actions[0].targets.headSha = a.head;
+      if (a.base) intent.actions[0].targets.base = a.base;
       for (const fact of intent.facts) {
         fact.key = fact.key.replace("#12:", `#${a.pr}:`);
         fact.label = fact.label.replace("PR #12", `PR #${a.pr}`);
         if (fact.key.endsWith(":head")) fact.value = a.head;
-        if (fact.key.endsWith(":sensitive")) fact.value = ".github/workflows/release.yml";
+        if (a.base && fact.key.endsWith(":base")) fact.value = a.base;
+        if (fact.key.endsWith(":sensitive-paths")) fact.value = ".github/workflows/release.yml";
       }
       for (const k of ["sentUrl", "url"]) intent.request[k] = intent.request[k].replace("/pulls/12/", `/pulls/${a.pr}/`);
       model.signed.change = jcs(intent);

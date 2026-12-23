@@ -11,7 +11,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -77,12 +77,7 @@
                 "ref": "/facts/2/value",
                 "label": "Files changed",
                 "style": "plain"
-              }
-            ]
-          },
-          {
-            "title": "Other facts",
-            "items": [
+              },
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
@@ -197,54 +192,6 @@
                   "style": "plain"
                 }
               ]
-            },
-            {
-              "width": "anyPrAndSensitive",
-              "label": "Merge any PR into main of octo/hello, PRs that change CI, build or dependency files included. Still asks: PRs from forks",
-              "tone": "danger",
-              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false},\"wholeRepo\":false}",
-              "view": [
-                {
-                  "ref": "/action",
-                  "label": "Action",
-                  "style": "code"
-                },
-                {
-                  "ref": "/agentId",
-                  "label": "Machine name",
-                  "style": "code"
-                },
-                {
-                  "ref": "/repo",
-                  "label": "Repository",
-                  "style": "code"
-                },
-                {
-                  "ref": "/wholeRepo",
-                  "label": "Any target in the repo",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/targets/base",
-                  "label": "Base branch",
-                  "style": "code"
-                },
-                {
-                  "ref": "/targets/fork",
-                  "label": "Covers PRs from forks",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/minutes",
-                  "label": "Minutes",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/uses",
-                  "label": "Uses",
-                  "style": "plain"
-                }
-              ]
             }
           ],
           "chosen": null
@@ -252,7 +199,7 @@
       },
       "grant_choice": null,
       "grant": null,
-      "challenge": "DVm08AksJbOVMj5rHF4zrB0k3aPdthEo8xjRxfR21Us",
+      "challenge": "dqxMzDyJRt7K-0nZcju-hnoiSa7QL-6KUqyj359V9Zk",
       "rows": [
         {
           "doc": "change",
@@ -344,7 +291,7 @@
         },
         {
           "doc": "change",
-          "section": "Other facts",
+          "section": "GitHub lookups",
           "label": "Sensitive paths",
           "ref": "/facts/3/value",
           "style": "code",
@@ -508,7 +455,7 @@
           "label": "/facts/3/key",
           "ref": "/facts/3/key",
           "style": "code",
-          "value": "pr:octo/hello#12:sensitive"
+          "value": "pr:octo/hello#12:sensitive-paths"
         },
         {
           "doc": "change",
@@ -538,7 +485,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"},{\"key\":\"issue:octo/hello#19:title\",\"label\":\"Issue #19 title\",\"text\":\"Fetched fixture title\"},{\"key\":\"deployment:2:description\",\"label\":\"Mutation 2: Deployment description\",\"text\":\"Supplied fixture description\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"},{\"key\":\"issue:octo/hello#19:title\",\"label\":\"Issue #19 title\",\"text\":\"Fetched fixture title\"},{\"key\":\"deployment:2:description\",\"label\":\"Mutation 2: Deployment description\",\"text\":\"Supplied fixture description\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -609,6 +556,11 @@
                 "ref": "/facts/2/value",
                 "label": "Files changed",
                 "style": "plain"
+              },
+              {
+                "ref": "/facts/3/value",
+                "label": "Sensitive paths",
+                "style": "code"
               }
             ]
           },
@@ -619,16 +571,6 @@
                 "ref": "/agentText/2/text",
                 "label": "Mutation 2: Deployment description",
                 "style": "agent"
-              }
-            ]
-          },
-          {
-            "title": "Other facts",
-            "items": [
-              {
-                "ref": "/facts/3/value",
-                "label": "Sensitive paths",
-                "style": "code"
               }
             ]
           },
@@ -739,54 +681,6 @@
                   "style": "plain"
                 }
               ]
-            },
-            {
-              "width": "anyPrAndSensitive",
-              "label": "Merge any PR into main of octo/hello, PRs that change CI, build or dependency files included. Still asks: PRs from forks",
-              "tone": "danger",
-              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false},\"wholeRepo\":false}",
-              "view": [
-                {
-                  "ref": "/action",
-                  "label": "Action",
-                  "style": "code"
-                },
-                {
-                  "ref": "/agentId",
-                  "label": "Machine name",
-                  "style": "code"
-                },
-                {
-                  "ref": "/repo",
-                  "label": "Repository",
-                  "style": "code"
-                },
-                {
-                  "ref": "/wholeRepo",
-                  "label": "Any target in the repo",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/targets/base",
-                  "label": "Base branch",
-                  "style": "code"
-                },
-                {
-                  "ref": "/targets/fork",
-                  "label": "Covers PRs from forks",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/minutes",
-                  "label": "Minutes",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/uses",
-                  "label": "Uses",
-                  "style": "plain"
-                }
-              ]
             }
           ],
           "chosen": null
@@ -794,7 +688,7 @@
       },
       "grant_choice": null,
       "grant": null,
-      "challenge": "oKNxIRcpLj3qh8-LTbzkJ5Ceb3U_BEVGdv1jA61V9Ss",
+      "challenge": "M6q056y3wjv0nC0hNj13tapP0t7hQrsa694PYy46Q7A",
       "rows": [
         {
           "doc": "change",
@@ -894,19 +788,19 @@
         },
         {
           "doc": "change",
+          "section": "GitHub lookups",
+          "label": "Sensitive paths",
+          "ref": "/facts/3/value",
+          "style": "code",
+          "value": ".github/workflows/ci.yml"
+        },
+        {
+          "doc": "change",
           "section": "From the request",
           "label": "Mutation 2: Deployment description",
           "ref": "/agentText/2/text",
           "style": "agent",
           "value": "Supplied fixture description"
-        },
-        {
-          "doc": "change",
-          "section": "Other facts",
-          "label": "Sensitive paths",
-          "ref": "/facts/3/value",
-          "style": "code",
-          "value": ".github/workflows/ci.yml"
         },
         {
           "doc": "change",
@@ -1098,7 +992,7 @@
           "label": "/facts/3/key",
           "ref": "/facts/3/key",
           "style": "code",
-          "value": "pr:octo/hello#12:sensitive"
+          "value": "pr:octo/hello#12:sensitive-paths"
         },
         {
           "doc": "change",
@@ -1128,7 +1022,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -1194,12 +1088,7 @@
                 "ref": "/facts/2/value",
                 "label": "Files changed",
                 "style": "plain"
-              }
-            ]
-          },
-          {
-            "title": "Other facts",
-            "items": [
+              },
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
@@ -1314,54 +1203,6 @@
                   "style": "plain"
                 }
               ]
-            },
-            {
-              "width": "anyPrAndSensitive",
-              "label": "Merge any PR into main of octo/hello, PRs that change CI, build or dependency files included. Still asks: PRs from forks",
-              "tone": "danger",
-              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false},\"wholeRepo\":false}",
-              "view": [
-                {
-                  "ref": "/action",
-                  "label": "Action",
-                  "style": "code"
-                },
-                {
-                  "ref": "/agentId",
-                  "label": "Machine name",
-                  "style": "code"
-                },
-                {
-                  "ref": "/repo",
-                  "label": "Repository",
-                  "style": "code"
-                },
-                {
-                  "ref": "/wholeRepo",
-                  "label": "Any target in the repo",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/targets/base",
-                  "label": "Base branch",
-                  "style": "code"
-                },
-                {
-                  "ref": "/targets/fork",
-                  "label": "Covers PRs from forks",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/minutes",
-                  "label": "Minutes",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/uses",
-                  "label": "Uses",
-                  "style": "plain"
-                }
-              ]
             }
           ],
           "chosen": {
@@ -1378,7 +1219,7 @@
         }
       },
       "grant": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"limit\":{\"minutes\":240,\"uses\":100},\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false},\"wholeRepo\":false}",
-      "challenge": "lhlLCItNHgNl40UunUPqUZfMvWjINMhJqteT-MF0zx0",
+      "challenge": "RZT6wkecJGkbmmuPnJ3B3Ri2qq7LZN22HZH8pqnHNcw",
       "rows": [
         {
           "doc": "change",
@@ -1470,7 +1311,7 @@
         },
         {
           "doc": "change",
-          "section": "Other facts",
+          "section": "GitHub lookups",
           "label": "Sensitive paths",
           "ref": "/facts/3/value",
           "style": "code",
@@ -1634,7 +1475,7 @@
           "label": "/facts/3/key",
           "ref": "/facts/3/key",
           "style": "code",
-          "value": "pr:octo/hello#12:sensitive"
+          "value": "pr:octo/hello#12:sensitive-paths"
         },
         {
           "doc": "change",
@@ -1736,7 +1577,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"instanceId\":\"fw:AAECAwQFBgc:g_sess01/m_worker1\",\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"instanceId\":\"fw:AAECAwQFBgc:g_sess01/m_worker1\",\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -1802,12 +1643,7 @@
                 "ref": "/facts/2/value",
                 "label": "Files changed",
                 "style": "plain"
-              }
-            ]
-          },
-          {
-            "title": "Other facts",
-            "items": [
+              },
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
@@ -1922,54 +1758,6 @@
                   "style": "plain"
                 }
               ]
-            },
-            {
-              "width": "anyPrAndSensitive",
-              "label": "Merge any PR into main of octo/hello, PRs that change CI, build or dependency files included. Still asks: PRs from forks",
-              "tone": "danger",
-              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false},\"wholeRepo\":false}",
-              "view": [
-                {
-                  "ref": "/action",
-                  "label": "Action",
-                  "style": "code"
-                },
-                {
-                  "ref": "/agentId",
-                  "label": "Machine name",
-                  "style": "code"
-                },
-                {
-                  "ref": "/repo",
-                  "label": "Repository",
-                  "style": "code"
-                },
-                {
-                  "ref": "/wholeRepo",
-                  "label": "Any target in the repo",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/targets/base",
-                  "label": "Base branch",
-                  "style": "code"
-                },
-                {
-                  "ref": "/targets/fork",
-                  "label": "Covers PRs from forks",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/minutes",
-                  "label": "Minutes",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/uses",
-                  "label": "Uses",
-                  "style": "plain"
-                }
-              ]
             }
           ],
           "chosen": {
@@ -1992,7 +1780,7 @@
         "audience": "group"
       },
       "grant": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"groupId\":\"fw:AAECAwQFBgc:g_sess01\",\"limit\":{\"minutes\":240,\"uses\":100},\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false},\"wholeRepo\":false}",
-      "challenge": "APFDy98LW06MwUU6bZih7tQ3jDD86vAcb2MMTu-FWAQ",
+      "challenge": "Ct787KPg6fdMHLVgd-pnJTNF_3HkgZse1GVDv9T5AIU",
       "rows": [
         {
           "doc": "change",
@@ -2084,7 +1872,7 @@
         },
         {
           "doc": "change",
-          "section": "Other facts",
+          "section": "GitHub lookups",
           "label": "Sensitive paths",
           "ref": "/facts/3/value",
           "style": "code",
@@ -2248,7 +2036,7 @@
           "label": "/facts/3/key",
           "ref": "/facts/3/key",
           "style": "code",
-          "value": "pr:octo/hello#12:sensitive"
+          "value": "pr:octo/hello#12:sensitive-paths"
         },
         {
           "doc": "change",
@@ -2366,7 +2154,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"instanceId\":\"fw:AAECAwQFBgc:g_sess01/m_worker1\",\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"instanceId\":\"fw:AAECAwQFBgc:g_sess01/m_worker1\",\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -2432,12 +2220,7 @@
                 "ref": "/facts/2/value",
                 "label": "Files changed",
                 "style": "plain"
-              }
-            ]
-          },
-          {
-            "title": "Other facts",
-            "items": [
+              },
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
@@ -2552,54 +2335,6 @@
                   "style": "plain"
                 }
               ]
-            },
-            {
-              "width": "anyPrAndSensitive",
-              "label": "Merge any PR into main of octo/hello, PRs that change CI, build or dependency files included. Still asks: PRs from forks",
-              "tone": "danger",
-              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false},\"wholeRepo\":false}",
-              "view": [
-                {
-                  "ref": "/action",
-                  "label": "Action",
-                  "style": "code"
-                },
-                {
-                  "ref": "/agentId",
-                  "label": "Machine name",
-                  "style": "code"
-                },
-                {
-                  "ref": "/repo",
-                  "label": "Repository",
-                  "style": "code"
-                },
-                {
-                  "ref": "/wholeRepo",
-                  "label": "Any target in the repo",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/targets/base",
-                  "label": "Base branch",
-                  "style": "code"
-                },
-                {
-                  "ref": "/targets/fork",
-                  "label": "Covers PRs from forks",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/minutes",
-                  "label": "Minutes",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/uses",
-                  "label": "Uses",
-                  "style": "plain"
-                }
-              ]
             }
           ],
           "chosen": {
@@ -2622,7 +2357,7 @@
         "audience": "machine"
       },
       "grant": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"limit\":{\"minutes\":240,\"uses\":100},\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false},\"wholeRepo\":false}",
-      "challenge": "S-pS4vmR_EN6905x4B6fw1M3APMI2Q7HWHfFLIe0Y3s",
+      "challenge": "Sp-6FG6Yk05wPCbJ5ZeQyfA0Qeru9oelqsp6h1mywGs",
       "rows": [
         {
           "doc": "change",
@@ -2714,7 +2449,7 @@
         },
         {
           "doc": "change",
-          "section": "Other facts",
+          "section": "GitHub lookups",
           "label": "Sensitive paths",
           "ref": "/facts/3/value",
           "style": "code",
@@ -2878,7 +2613,7 @@
           "label": "/facts/3/key",
           "ref": "/facts/3/key",
           "style": "code",
-          "value": "pr:octo/hello#12:sensitive"
+          "value": "pr:octo/hello#12:sensitive-paths"
         },
         {
           "doc": "change",
@@ -4619,7 +4354,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -4724,54 +4459,6 @@
                   "style": "plain"
                 }
               ]
-            },
-            {
-              "width": "anyPrAndSensitive",
-              "label": "Merge any PR into main of octo/hello, PRs that change CI, build or dependency files included. Still asks: PRs from forks",
-              "tone": "danger",
-              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false},\"wholeRepo\":false}",
-              "view": [
-                {
-                  "ref": "/action",
-                  "label": "Action",
-                  "style": "code"
-                },
-                {
-                  "ref": "/agentId",
-                  "label": "Machine name",
-                  "style": "code"
-                },
-                {
-                  "ref": "/repo",
-                  "label": "Repository",
-                  "style": "code"
-                },
-                {
-                  "ref": "/wholeRepo",
-                  "label": "Any target in the repo",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/targets/base",
-                  "label": "Base branch",
-                  "style": "code"
-                },
-                {
-                  "ref": "/targets/fork",
-                  "label": "Covers PRs from forks",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/minutes",
-                  "label": "Minutes",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/uses",
-                  "label": "Uses",
-                  "style": "plain"
-                }
-              ]
             }
           ],
           "chosen": null
@@ -4779,7 +4466,7 @@
       },
       "grant_choice": null,
       "grant": null,
-      "challenge": "DVm08AksJbOVMj5rHF4zrB0k3aPdthEo8xjRxfR21Us",
+      "challenge": "dqxMzDyJRt7K-0nZcju-hnoiSa7QL-6KUqyj359V9Zk",
       "rows": [
         {
           "doc": "change",
@@ -4995,7 +4682,7 @@
           "label": "/facts/3/key",
           "ref": "/facts/3/key",
           "style": "code",
-          "value": "pr:octo/hello#12:sensitive"
+          "value": "pr:octo/hello#12:sensitive-paths"
         },
         {
           "doc": "change",
@@ -11887,7 +11574,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -12003,54 +11690,6 @@
                   "style": "plain"
                 }
               ]
-            },
-            {
-              "width": "anyPrAndSensitive",
-              "label": "Merge any PR into main of octo/hello, PRs that change CI, build or dependency files included. Still asks: PRs from forks",
-              "tone": "danger",
-              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false},\"wholeRepo\":false}",
-              "view": [
-                {
-                  "ref": "/action",
-                  "label": "Action",
-                  "style": "code"
-                },
-                {
-                  "ref": "/agentId",
-                  "label": "Machine name",
-                  "style": "code"
-                },
-                {
-                  "ref": "/repo",
-                  "label": "Repository",
-                  "style": "code"
-                },
-                {
-                  "ref": "/wholeRepo",
-                  "label": "Any target in the repo",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/targets/base",
-                  "label": "Base branch",
-                  "style": "code"
-                },
-                {
-                  "ref": "/targets/fork",
-                  "label": "Covers PRs from forks",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/minutes",
-                  "label": "Minutes",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/uses",
-                  "label": "Uses",
-                  "style": "plain"
-                }
-              ]
             }
           ],
           "chosen": null
@@ -12068,7 +11707,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -12132,54 +11771,6 @@
                   "ref": "/targets/sensitive",
                   "label": "Covers changes to sensitive paths",
                   "style": "plain"
-                },
-                {
-                  "ref": "/targets/fork",
-                  "label": "Covers PRs from forks",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/minutes",
-                  "label": "Minutes",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/uses",
-                  "label": "Uses",
-                  "style": "plain"
-                }
-              ]
-            },
-            {
-              "width": "anyPrAndSensitive",
-              "label": "Merge any PR into main of octo/hello, PRs that change CI, build or dependency files included. Still asks: PRs from forks",
-              "tone": "danger",
-              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false},\"wholeRepo\":false}",
-              "view": [
-                {
-                  "ref": "/action",
-                  "label": "Action",
-                  "style": "code"
-                },
-                {
-                  "ref": "/agentId",
-                  "label": "Machine name",
-                  "style": "code"
-                },
-                {
-                  "ref": "/repo",
-                  "label": "Repository",
-                  "style": "code"
-                },
-                {
-                  "ref": "/wholeRepo",
-                  "label": "Any target in the repo",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/targets/base",
-                  "label": "Base branch",
-                  "style": "code"
                 },
                 {
                   "ref": "/targets/fork",
@@ -13155,7 +12746,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodySha256\":\"ff573d200c5a7552d6fac84162e129ea9aabab975f9a5325362725a6c428d026\",\"bodyTruncated\":false,\"method\":\"PUT\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":2}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodySha256\":\"ff573d200c5a7552d6fac84162e129ea9aabab975f9a5325362725a6c428d026\",\"bodyTruncated\":false,\"method\":\"PUT\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":2}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -13221,12 +12812,7 @@
                 "ref": "/facts/2/value",
                 "label": "Files changed",
                 "style": "plain"
-              }
-            ]
-          },
-          {
-            "title": "Other facts",
-            "items": [
+              },
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
@@ -13324,54 +12910,6 @@
                   "ref": "/targets/sensitive",
                   "label": "Covers changes to sensitive paths",
                   "style": "plain"
-                },
-                {
-                  "ref": "/targets/fork",
-                  "label": "Covers PRs from forks",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/minutes",
-                  "label": "Minutes",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/uses",
-                  "label": "Uses",
-                  "style": "plain"
-                }
-              ]
-            },
-            {
-              "width": "anyPrAndSensitive",
-              "label": "Merge any PR into main of octo/hello, PRs that change CI, build or dependency files included. Still asks: PRs from forks",
-              "tone": "danger",
-              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false},\"wholeRepo\":false}",
-              "view": [
-                {
-                  "ref": "/action",
-                  "label": "Action",
-                  "style": "code"
-                },
-                {
-                  "ref": "/agentId",
-                  "label": "Machine name",
-                  "style": "code"
-                },
-                {
-                  "ref": "/repo",
-                  "label": "Repository",
-                  "style": "code"
-                },
-                {
-                  "ref": "/wholeRepo",
-                  "label": "Any target in the repo",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/targets/base",
-                  "label": "Base branch",
-                  "style": "code"
                 },
                 {
                   "ref": "/targets/fork",
@@ -14088,7 +13626,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -14154,12 +13692,7 @@
                 "ref": "/facts/2/value",
                 "label": "Files changed",
                 "style": "plain"
-              }
-            ]
-          },
-          {
-            "title": "Other facts",
-            "items": [
+              },
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
@@ -14257,54 +13790,6 @@
                   "ref": "/targets/sensitive",
                   "label": "Covers changes to sensitive paths",
                   "style": "plain"
-                },
-                {
-                  "ref": "/targets/fork",
-                  "label": "Covers PRs from forks",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/minutes",
-                  "label": "Minutes",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/uses",
-                  "label": "Uses",
-                  "style": "plain"
-                }
-              ]
-            },
-            {
-              "width": "anyPrAndSensitive",
-              "label": "Merge any PR into main of octo/hello, PRs that change CI, build or dependency files included. Still asks: PRs from forks",
-              "tone": "danger",
-              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false},\"wholeRepo\":false}",
-              "view": [
-                {
-                  "ref": "/action",
-                  "label": "Action",
-                  "style": "code"
-                },
-                {
-                  "ref": "/agentId",
-                  "label": "Machine name",
-                  "style": "code"
-                },
-                {
-                  "ref": "/repo",
-                  "label": "Repository",
-                  "style": "code"
-                },
-                {
-                  "ref": "/wholeRepo",
-                  "label": "Any target in the repo",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/targets/base",
-                  "label": "Base branch",
-                  "style": "code"
                 },
                 {
                   "ref": "/targets/fork",
@@ -14342,7 +13827,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -14408,12 +13893,7 @@
                 "ref": "/facts/2/value",
                 "label": "Files changed",
                 "style": "plain"
-              }
-            ]
-          },
-          {
-            "title": "Other facts",
-            "items": [
+              },
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
@@ -14511,54 +13991,6 @@
                   "ref": "/targets/sensitive",
                   "label": "Covers changes to sensitive paths",
                   "style": "plain"
-                },
-                {
-                  "ref": "/targets/fork",
-                  "label": "Covers PRs from forks",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/minutes",
-                  "label": "Minutes",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/uses",
-                  "label": "Uses",
-                  "style": "plain"
-                }
-              ]
-            },
-            {
-              "width": "anyPrAndSensitive",
-              "label": "Merge any PR into main of octo/hello, PRs that change CI, build or dependency files included. Still asks: PRs from forks",
-              "tone": "danger",
-              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false},\"wholeRepo\":false}",
-              "view": [
-                {
-                  "ref": "/action",
-                  "label": "Action",
-                  "style": "code"
-                },
-                {
-                  "ref": "/agentId",
-                  "label": "Machine name",
-                  "style": "code"
-                },
-                {
-                  "ref": "/repo",
-                  "label": "Repository",
-                  "style": "code"
-                },
-                {
-                  "ref": "/wholeRepo",
-                  "label": "Any target in the repo",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/targets/base",
-                  "label": "Base branch",
-                  "style": "code"
                 },
                 {
                   "ref": "/targets/fork",
@@ -14596,7 +14028,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"instanceId\":\"fw:AAECAwQFBgc:g_sess01/m_worker1\",\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"instanceId\":\"fw:AAECAwQFBgc:g_sess01/m_worker1\",\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -14662,12 +14094,7 @@
                 "ref": "/facts/2/value",
                 "label": "Files changed",
                 "style": "plain"
-              }
-            ]
-          },
-          {
-            "title": "Other facts",
-            "items": [
+              },
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
@@ -14765,54 +14192,6 @@
                   "ref": "/targets/sensitive",
                   "label": "Covers changes to sensitive paths",
                   "style": "plain"
-                },
-                {
-                  "ref": "/targets/fork",
-                  "label": "Covers PRs from forks",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/minutes",
-                  "label": "Minutes",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/uses",
-                  "label": "Uses",
-                  "style": "plain"
-                }
-              ]
-            },
-            {
-              "width": "anyPrAndSensitive",
-              "label": "Merge any PR into main of octo/hello, PRs that change CI, build or dependency files included. Still asks: PRs from forks",
-              "tone": "danger",
-              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false},\"wholeRepo\":false}",
-              "view": [
-                {
-                  "ref": "/action",
-                  "label": "Action",
-                  "style": "code"
-                },
-                {
-                  "ref": "/agentId",
-                  "label": "Machine name",
-                  "style": "code"
-                },
-                {
-                  "ref": "/repo",
-                  "label": "Repository",
-                  "style": "code"
-                },
-                {
-                  "ref": "/wholeRepo",
-                  "label": "Any target in the repo",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/targets/base",
-                  "label": "Base branch",
-                  "style": "code"
                 },
                 {
                   "ref": "/targets/fork",
@@ -14851,7 +14230,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -14917,12 +14296,7 @@
                 "ref": "/facts/2/value",
                 "label": "Files changed",
                 "style": "plain"
-              }
-            ]
-          },
-          {
-            "title": "Other facts",
-            "items": [
+              },
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
@@ -15037,54 +14411,6 @@
                   "style": "plain"
                 }
               ]
-            },
-            {
-              "width": "anyPrAndSensitive",
-              "label": "Merge any PR into main of octo/hello, PRs that change CI, build or dependency files included. Still asks: PRs from forks",
-              "tone": "danger",
-              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false},\"wholeRepo\":false}",
-              "view": [
-                {
-                  "ref": "/action",
-                  "label": "Action",
-                  "style": "code"
-                },
-                {
-                  "ref": "/agentId",
-                  "label": "Machine name",
-                  "style": "code"
-                },
-                {
-                  "ref": "/repo",
-                  "label": "Repository",
-                  "style": "code"
-                },
-                {
-                  "ref": "/wholeRepo",
-                  "label": "Any target in the repo",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/targets/base",
-                  "label": "Base branch",
-                  "style": "code"
-                },
-                {
-                  "ref": "/targets/fork",
-                  "label": "Covers PRs from forks",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/minutes",
-                  "label": "Minutes",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/uses",
-                  "label": "Uses",
-                  "style": "plain"
-                }
-              ]
             }
           ],
           "chosen": {
@@ -15106,7 +14432,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -15172,12 +14498,7 @@
                 "ref": "/facts/2/value",
                 "label": "Files changed",
                 "style": "plain"
-              }
-            ]
-          },
-          {
-            "title": "Other facts",
-            "items": [
+              },
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
