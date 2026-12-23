@@ -901,6 +901,8 @@ expect("approval grant: a grant whose line names only the action's id keeps the 
   && (await text(".lead-box .sign-meta"))[0].startsWith("Submit an APPROVE review"), [await sentenceText(), await text(".lead-box .sign-meta")]);
 await open("#approval=apr_severalverbs0000");
 expect("approval grant: a line of several verbs is the sentence, whole", /^Let laptop-claude reopen, close or edit pull request 12 in octo\/hello until /.test(await sentenceText()), await sentenceText());
+await open("#approval=apr_asksinname000000");
+expect("approval grant: a name that holds \"still asks\" cuts nothing from the sentence", /^Let laptop-claude edit "notes; still asks\.md" in octo\/hello until /.test(await sentenceText()), await sentenceText());
 await open("#approval=apr_grant00000000000");
 checks.approvalGrantFirstPhone = await atPhone("#ceremony-approve");
 expect("approval grant: exact target, action, duration and uses above the button", /^Let laptop-claude approve pull request 12 at any head in octo\/hello until \S+.* up to \d+ times?$/.test(await sentenceText()),
@@ -982,6 +984,10 @@ await chosenMerge;
 const autoMergeURL = "https://api.github.com/graphql";
 const autoMerge = agent("POST", autoMergeURL, JSON.stringify({ query: 'mutation { enablePullRequestAutoMerge(input:{pullRequestId:"PR_test"}) { clientMutationId } }' }));
 await waitAuthorize(autoMergeURL, 0);
+await open("#approval=apr_asksinlist000000");
+expect("auto-merge grant: a name that holds \"still asks\" stays whole, and only the signed list below the sentence is cut from it",
+  (await sentenceText()).startsWith('Let laptop-claude turn on auto-merge for #12 from "fix. Still asks: x" of octo/hello at any head until ')
+  && (await text("#grant-reach"))[0].startsWith("Pull requests that change CI, build or dependency files, or come from forks, still ask."), [await sentenceText(), await text("#grant-reach")]);
 await open("#approval=apr_automerge0000000");
 const autoMergeReview = await page.evaluate(() => {
   const request = document.querySelector(".lead-box .review-facts");

@@ -147,6 +147,18 @@ function severalVerbs(model) {
   model.grant.choices.find((x) => x.width === "exact").label = "Reopen, close or edit pull request 12 in octo/hello";
 }
 
+// A grant that signs no exclusion, on a name that holds the words that open the list of what still asks.
+function asksInName(model) {
+  model.grant.choices.find((x) => x.width === "exact").label = 'Edit "notes; still asks.md" in octo/hello';
+}
+
+// A grant that signs an exclusion, on a name that holds those words too.
+function asksInNameAndList(model, intent) {
+  autoMerge(model, intent);
+  const [choice] = model.grant.choices;
+  choice.label = choice.label.replace("#12 of octo/hello", '#12 from "fix. Still asks: x" of octo/hello');
+}
+
 // A grant an older gate could still offer: it lets sensitive paths through, and its line says so.
 function sensitiveIncluded(model) {
   const choice = model.grant.choices[0];
@@ -300,6 +312,7 @@ const APPROVALS = {
   apr_chosen0000000000: { vector: "approval-grant-merge-any-pr", patch: true, context: [...cases["approval-grant-merge-any-pr"].model.context, REPLACES, STAYS_DENIED] },
   apr_severalverbs0000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 }, present: severalVerbs },
   apr_unworded00000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 }, present: unworded },
+  apr_asksinname000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 }, present: asksInName },
   apr_included00000000: { vector: "approval-grant-merge-any-pr", patch: true, context: [], present: sensitiveIncluded },
   apr_mismatch00000000: { vector: "approval-grant", patch: "request_id" },
   apr_gone000000000000: { vector: "approval-once", patch: false },
@@ -314,6 +327,11 @@ const APPROVALS = {
   apr_autoreturn000000: commentEdit(234),
   apr_automerge0000000: {
     vector: "approval-grant-merge-any-pr", patch: true, context: [], present: autoMerge,
+    request: { method: "POST", url: "https://api.github.com/graphql", sentUrl: "https://api.github.com/graphql" },
+    chosen: { width: "anyCommit", minutes: 60 },
+  },
+  apr_asksinlist000000: {
+    vector: "approval-grant-merge-any-pr", patch: true, context: [], present: asksInNameAndList,
     request: { method: "POST", url: "https://api.github.com/graphql", sentUrl: "https://api.github.com/graphql" },
     chosen: { width: "anyCommit", minutes: 60 },
   },
