@@ -4,7 +4,7 @@
  * machine's name: `merge pull request 12 into main of octo/hello`. A grant's
  * parts come from its scope only, so they never say less than it covers.
  */
-import { approvalTitle, choice, fact, type Sentence, sentence, titleWords } from "@scro/core"
+import { approvalTitle, choice, fact, type Sentence, sentence, shownName, titleWords } from "@scro/core"
 import { actions, type GrantScope, grantScopeOf, type Intent, intentOperationWords, revealInvisible } from "@scro/core/github"
 import { grantTargetText } from "../../lib/grant-words"
 import { askedAction } from "./grant-offer"
@@ -24,11 +24,11 @@ const scopeSentence = (scope: Reach, operation: string, request = false): Senten
     case "pr.merge":
       return sentence`merge ${pullRequest(targets.pr)} into ${fact(targets.base ?? "any branch")} of ${repo}`
     case "pr.auto_merge":
-      return sentence`turn on auto-merge for ${pullRequest(targets.pr)} into ${fact(targets.base ?? "any branch")} of ${repo}`
+      return sentence`turn on auto-merge for ${pullRequest(targets.pr)}${{ kind: "word", text: scope.anyCommit === true ? " at any head" : "" }} into ${fact(targets.base ?? "any branch")} of ${repo}`
     case "label.add":
     case "label.remove": {
       if (scope.wholeRepo || targets.label === undefined) break
-      const label = fact(targets.label)
+      const label = fact(shownName(targets.label))
       return action === "label.add"
         ? sentence`add the label ${label} to ${item(targets.pr)} in ${repo}`
         : sentence`remove the label ${label} from ${item(targets.pr)} in ${repo}`

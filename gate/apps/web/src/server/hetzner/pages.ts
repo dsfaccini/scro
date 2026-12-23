@@ -2,7 +2,7 @@
  * The Hetzner Cloud gate's stores and page hooks for approvals, grants,
  * policy and proposals.
  */
-import { approvalSchemas, choice, entityChipsFromAxes, fact, type GrantError, intentRequestBodyHmac, type Sentence, sentence, titleWords } from "@scro/core"
+import { approvalSchemas, choice, entityChipsFromAxes, fact, type GrantError, intentRequestBodyHmac, type Sentence, sentence, shownName, titleWords } from "@scro/core"
 import {
   hetznerActions,
   applyHetznerEdits,
@@ -105,7 +105,7 @@ const grantReach = (scope: HetznerGrantScope): string => {
   return `send this exact create of Hetzner server ${scope.server} again`
 }
 
-const oneServer = (server: string): Sentence => sentence`create ${choice("server", `Hetzner server ${server}`)}`
+const oneServer = (server: string): Sentence => sentence`create ${choice("server", `Hetzner server ${shownName(server)}`)}`
 
 /** The approval sentence of a grant; `stillAsks` and the pinned details say what it keeps. */
 const grantSentence = (scope: HetznerGrantScope): Sentence =>

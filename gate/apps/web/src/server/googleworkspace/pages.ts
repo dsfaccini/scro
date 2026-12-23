@@ -4,7 +4,7 @@
  * the vault page, the policy page, the proposals pages and the agent API
  * serve its records beside the other gates'.
  */
-import { approvalSchemas, boundText, choice, type EntityChip, fact, type GrantError, resolveScopeAxis, revealInvisible, ruleSentence, type ScopeAxis, type Sentence, sentence } from "@scro/core"
+import { approvalSchemas, boundText, choice, type EntityChip, fact, type GrantError, resolveScopeAxis, revealInvisible, ruleSentence, type ScopeAxis, type Sentence, sentence, shownName } from "@scro/core"
 import {
   applyWorkspaceEdits,
   checkedWorkspaceGrant,
@@ -94,7 +94,11 @@ const shareSentence = (file: string, recipient: string, role: string): Sentence 
 const eventSentence = (what: string, recipient: string, calendar: string): Sentence =>
   sentence`create or change ${choice("event", what)} with ${fact(recipient)} on calendar ${fact(calendar)}`
 
-const readFact = (intent: WorkspaceIntent, key: string) => intent.facts.find((f) => f.key === key)?.value
+/** The file by the name Google gives it, else by its id. */
+const shownFile = (intent: WorkspaceIntent, file: string) => {
+  const name = intent.facts.find((f) => f.key === "file:name")?.value
+  return name === undefined ? file : shownName(name)
+}
 
 /** The approval sentence of the request; a request to several people shows its title and summary instead. */
 const requestSentence = (intent: WorkspaceIntent): Sentence | undefined => {
@@ -103,7 +107,7 @@ const requestSentence = (intent: WorkspaceIntent): Sentence | undefined => {
   const { recipient, attachments, file, role, calendar } = action.targets
   if (recipient === undefined) return undefined
   if (action.action === "mail.send") return mailSentence("this mail", recipient, attachments === "none" ? "without attachments" : "with attachments")
-  if (action.action === "file.share" && file !== undefined && role !== undefined) return shareSentence(readFact(intent, "file:name") ?? file, recipient, `as ${role}`)
+  if (action.action === "file.share" && file !== undefined && role !== undefined) return shareSentence(shownFile(intent, file), recipient, `as ${role}`)
   if (action.action === "event.invite" && calendar !== undefined) return eventSentence("this event", recipient, calendar)
   return undefined
 }
@@ -117,7 +121,7 @@ const grantSentence = (intent: WorkspaceIntent, scope: WorkspaceGrantScope): Sen
     return whom === undefined ? undefined : mailSentence("any mail", whom, scope.targets.attachments === "none" ? "without attachments" : "with or without attachments")
   }
   if (recipient === undefined) return undefined
-  if (scope.action === "file.share" && file !== undefined) return shareSentence(readFact(intent, "file:name") ?? file, recipient, role === undefined ? "in any role" : `as ${role}`)
+  if (scope.action === "file.share" && file !== undefined) return shareSentence(shownFile(intent, file), recipient, role === undefined ? "in any role" : `as ${role}`)
   if (scope.action === "event.invite" && calendar !== undefined) return eventSentence("any event", recipient, calendar)
   return undefined
 }

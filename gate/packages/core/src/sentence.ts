@@ -8,6 +8,7 @@
  */
 import { Schema } from "effect"
 import { revealInvisible } from "./intent-schema"
+import { boundText } from "./render-model"
 
 export const SentencePart = Schema.Struct({
   text: Schema.String,
@@ -24,6 +25,15 @@ export const fact = (text: string): SentencePart => ({ kind: "fact", text: revea
 
 /** A fact the person can change along `axis`. */
 export const choice = (axis: string, text: string): SentencePart => ({ kind: "fact", axis, text: revealInvisible(text) })
+
+const maxName = 80
+
+/** A name a provider or a request gives freely, on one line in quotation marks it cannot close, so it never reads as words of the sentence. */
+export const quotedName = (name: string): string =>
+  `“${boundText(revealInvisible(name.replace(/[“”]/g, '"').replace(/[\s\u2028\u2029]+/g, " ")), maxName)}”`
+
+/** A free name in the sentence: as it is when it is one plain token, else in quotation marks. */
+export const shownName = (name: string): string => (/^[\w.:/@+-]{1,80}$/.test(name) ? name : quotedName(name))
 
 /** Writes a sentence: the literal text is its connecting words, each value a fact, a choice or more parts. */
 export const sentence = (words: TemplateStringsArray, ...values: ReadonlyArray<SentencePart | Sentence>): Sentence =>

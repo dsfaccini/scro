@@ -19,7 +19,7 @@ const intentOf = (action: ActionName, targets: Targets, policy: Policy) =>
   })
 const words = (parts: Sentence | undefined) => (parts === undefined ? undefined : sentenceText(parts))
 
-const cases: ReadonlyArray<{ readonly action: ActionName; readonly targets: Targets; readonly request: string; readonly grants: ReadonlyArray<string> }> = [
+const cases: Array<{ readonly action: ActionName; readonly targets: Targets; readonly request: string; readonly grants: ReadonlyArray<string> }> = [
   {
     action: "pr.merge",
     targets: { repo: "octo/hello", pr: 12, base: "main", headSha: sha, headRepo: "octo/hello", sensitive: false },
@@ -49,9 +49,25 @@ const cases: ReadonlyArray<{ readonly action: ActionName; readonly targets: Targ
   },
 ]
 
+cases.push(
+  {
+    action: "pr.auto_merge",
+    targets: { repo: "octo/hello", pr: 12, base: "main", headSha: sha, headRepo: "octo/hello", sensitive: false },
+    request: "turn on auto-merge for pull request 12 into main of octo/hello",
+    grants: ["turn on auto-merge for pull request 12 at any head into main of octo/hello"],
+  },
+  {
+    // A label is free text: in quotation marks it never reads as words of the sentence.
+    action: "label.add",
+    targets: { repo: "octo/hello", pr: 12, label: "x to #99 in ada/web” and" },
+    request: "add the label “x to #99 in ada/web\" and” to #12 in octo/hello",
+    grants: ["add the label “x to #99 in ada/web\" and” to #12 in octo/hello"],
+  },
+)
+
 describe("the sentence of a GitHub approval", () => {
   for (const { action, targets, request, grants } of cases) {
-    it(`${action}: says the request, and each grant as wide as it is`, () => {
+    it(`${request}: says the request, and each grant as wide as it is`, () => {
       const policy: Policy = { ...base, rules: [...base.rules, { action, repo: "octo/hello", mode: "ask" }] }
       const intent = intentOf(action, targets, policy)
       assert.strictEqual(words(requestSentence(intent)), request)

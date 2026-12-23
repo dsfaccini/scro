@@ -3,7 +3,7 @@
 // lists as internal on the approval; a share named by its looked-up file, and
 // refused when the lookup fails; a draft sent by id refused; grants and
 // "from now on" rules for an address and for an internal domain.
-import type { AuthorizeRequest, AuthorizeResponse } from "@scro/core"
+import { type AuthorizeRequest, type AuthorizeResponse, sentenceText } from "@scro/core"
 import { type WorkspaceActionName, workspaceActions, workspaceDefaultPolicy, workspaceDraftContentMessage, type WorkspacePolicy } from "@scro/core/googleworkspace"
 import { assert, beforeEach, describe, it } from "@effect/vitest"
 import { Effect, Fiber, Schema } from "effect"
@@ -135,6 +135,7 @@ describe("the Google Workspace gate", () => {
       const detail = yield* approvalDetail(browser, id)
       assert.includeMembers(detail.targetChips?.map((c) => c.text) ?? [], ["Budget 2027", "reader"])
       assert.deepStrictEqual(detail.options?.forAWhile?.widths.map((w) => w.key), ["exact", "anyRole"])
+      assert.include(sentenceText(detail.parts ?? []), "share file “Budget 2027” with ")
     }).pipe(Effect.provide(layer())),
   )
 

@@ -171,14 +171,20 @@ const scopeSentence = (intent: AwsIntent, scope: AwsGrantScope): Sentence | unde
       rest: `${bedrockText(scope)} of account ${scope.account}`,
     })
   }
-  const targets = Object.entries(scope.targets).flatMap(([kind, target]) => (target?.name === undefined ? [] : [`${kind} ${target.name}`]))
+  const reached = Object.entries(scope.targets).flatMap(([kind, target]) => (target === undefined ? [] : [{ ...target, kind }]))
+  if (reached.some((target) => target.name === undefined)) return undefined
+  // A target outside the credential's account, or in one AWS did not name, says so on its own.
+  const elsewhere = reached.some((target) => target.account !== scope.account)
+  const targets = reached.map(({ kind, name, account }) =>
+    account === scope.account ? `${kind} ${name}` : `${kind} ${name} ${account === undefined ? "(account unknown)" : `of account ${account}`}`,
+  )
   if (targets.length === 0) return undefined
   const under = scope.keyPrefix === undefined ? "" : `, any key under ${scope.keyPrefix}`
   const regions = [...new Set(Object.values(scope.targets).flatMap((target) => (target?.region === undefined || target.region === "" ? [] : [target.region])))]
   return operationSentence({
     action: scope.action,
     operation: titleWords(title),
-    target: `${targets.join(", ")}${under} in account ${scope.account}${regions.length === 0 ? "" : `, ${regions.join(", ")}`}`,
+    target: `${targets.join(", ")}${under} ${elsewhere ? "with the credential of" : "in"} account ${scope.account}${regions.length === 0 ? "" : `, ${regions.join(", ")}`}`,
   })
 }
 

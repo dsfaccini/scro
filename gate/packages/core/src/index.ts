@@ -387,6 +387,7 @@ export {
   fact,
   modelSentence,
   operationSentence,
+  quotedName,
   type OperationWords,
   reachSentence,
   ruleSentence,
@@ -396,6 +397,7 @@ export {
   SentencePart,
   sentenceText,
   sentenceVerbs,
+  shownName,
   titleSentence,
   titleWords,
 } from "./sentence"
