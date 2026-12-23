@@ -1320,6 +1320,19 @@ under `Authorization: Bearer {seam secret}` (`Cache-Control: no-store`):
 - `POST /v1/devices/session-end`, `POST /v1/devices/signout-everywhere`,
   `GET /v1/devices/revocations?after_seq=&limit=`, and
   `GET /v1/security-events?after_seq=&limit=`.
+- In the reverse direction (the proxy process calling `{SCRO_PROXY_GATE_URL}`
+  under `Authorization: Bearer {seam secret}`, `Cache-Control: no-store`):
+  `POST /v1/internal/security-events/wake` (strict `{}` JSON body capped at
+  256 bytes; returns `{"ok":true}`) and
+  `GET /v1/internal/security-events/destinations` (returns
+  `{"has_security_destination":<bool>}` indicating whether at least one
+  deliverable security notice destination exists — a retained non-staged
+  `notice_version = 0` Web Push subscription, a retained non-staged
+  `notice_version = 0` APNs registration when `SCRO_GATE_PUSH_RELAY_URL` is
+  configured, or `SCRO_GATE_NTFY_URL` — after running the same expired-row
+  pruning as the security-events poll, with no recipient URLs, counts, or
+  device identifiers). Both gate routes require only `SCRO_GATE_SEAM_SECRET`
+  (`503` when unset, `401` on bearer mismatch).
 
 Outside the fetch listener, the proxy process serves unauthenticated,
 `Cache-Control: no-store` capability discovery on the **vault listener** at

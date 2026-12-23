@@ -935,6 +935,16 @@ func (h *Handler) wakeGateSecurityEvents() {
 	}
 }
 
+func (h *Handler) hasSecurityDestination(ctx context.Context) bool {
+	if r, ok := h.o.Relay.(interface {
+		HasSecurityDestination(context.Context) (bool, bool)
+	}); ok {
+		has, ok := r.HasSecurityDestination(ctx)
+		return ok && has
+	}
+	return false
+}
+
 func cloneProjection(p devices.DevicesProjection) devices.DevicesProjection {
 	raw, _ := json.Marshal(p)
 	var out devices.DevicesProjection
@@ -1442,21 +1452,24 @@ func (h *Handler) handleAttemptStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if _, _, err := h.verifyLiveFenceUnfencedLocked(); err != nil {
+		h.mu.Unlock()
 		h.writeError(w, err)
 		return
 	}
 	att, _ := findPendingAttempt(&h.dev.state.Projection, attemptID)
 	if att == nil {
+		h.mu.Unlock()
 		h.writeError(w, &apiError{http.StatusNotFound, "not_found", "attempt not found"})
 		return
 	}
 	if err := h.verifyAttemptCeremonyProofLocked(hdr, att, raw, devices.ScopeDigestAttemptOp("device.attempt.read", h.dev.state.Projection.VaultID, attemptID)); err != nil {
+		h.mu.Unlock()
 		h.writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	actionable := isActionablePendingAttempt(*att, h.o.Now())
+	resp := map[string]any{
 		"attempt_id":           att.AttemptID,
 		"status":               att.Status,
 		"match_generation":     att.MatchGeneration,
@@ -1464,7 +1477,12 @@ func (h *Handler) handleAttemptStatus(w http.ResponseWriter, r *http.Request) {
 		"started_at":           att.StartedAt,
 		"recovery_eligible_at": att.RecoveryEligibleAt,
 		"expires_at":           att.ExpiresAt,
-	})
+	}
+	h.mu.Unlock()
+	if actionable {
+		resp["has_security_destination"] = h.hasSecurityDestination(r.Context())
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *Handler) handleAttemptCancel(w http.ResponseWriter, r *http.Request) {
@@ -1729,6 +1747,37 @@ func (h *Handler) handleAttemptClaim(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type pendingAttemptSummary struct {
+	AttemptID          string `json:"attempt_id"`
+	Status             string `json:"status"`
+	DeviceKind         string `json:"device_kind"`
+	Label              string `json:"label"`
+	StartedAt          string `json:"started_at"`
+	RecoveryEligibleAt string `json:"recovery_eligible_at"`
+	ExpiresAt          string `json:"expires_at"`
+	MatchClosed        bool   `json:"match_closed"`
+	CanConfirm         bool   `json:"can_confirm"`
+}
+
+func isActionablePendingAttempt(a devices.PendingAttempt, now time.Time) bool {
+	if a.Status != devices.AttemptStatusWaiting &&
+		a.Status != devices.AttemptStatusRecoveryReady &&
+		a.Status != devices.AttemptStatusConfirmed {
+		return false
+	}
+	exp, err := devices.ValidateUtcSeconds(a.ExpiresAt)
+	if err != nil || !now.Before(exp) {
+		return false
+	}
+	if a.Status == devices.AttemptStatusConfirmed && a.ClaimExpiresAt != nil {
+		ce, err := devices.ValidateUtcSeconds(*a.ClaimExpiresAt)
+		if err != nil || !now.Before(ce) {
+			return false
+		}
+	}
+	return true
+}
+
 func (h *Handler) handleDeviceList(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if h.dev == nil {
@@ -1742,6 +1791,41 @@ func (h *Handler) handleDeviceList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := h.dev.state.Projection
+	now := h.o.Now()
+	var callerDev *devices.KnownDevice
+	enforced := h.dev.isEnforced()
+	if enforced {
+		if cookie, ok := h.parseReadCookieV3(r); ok {
+			callerDev, _ = findKnownDevice(&p, cookie.DeviceID)
+		}
+	}
+	pending := []pendingAttemptSummary{}
+	for _, a := range p.PendingAttempts {
+		if !isActionablePendingAttempt(a, now) {
+			continue
+		}
+		canConfirm := (a.Status == devices.AttemptStatusWaiting || a.Status == devices.AttemptStatusRecoveryReady) && !a.MatchClosed
+		if enforced {
+			if callerDev == nil || callerDev.Status != devices.DeviceStatusKnown {
+				canConfirm = false
+			} else {
+				startedAt, serr := devices.ValidateUtcSeconds(a.StartedAt)
+				enrolledAt, eerr := devices.ValidateUtcSeconds(callerDev.EnrolledAt)
+				canConfirm = canConfirm && serr == nil && eerr == nil && !enrolledAt.IsZero() && enrolledAt.Before(startedAt) && callerDev.DeviceID != a.DeviceID
+			}
+		}
+		pending = append(pending, pendingAttemptSummary{
+			AttemptID:          a.AttemptID,
+			Status:             a.Status,
+			DeviceKind:         a.DeviceKind,
+			Label:              a.Label,
+			StartedAt:          a.StartedAt,
+			RecoveryEligibleAt: a.RecoveryEligibleAt,
+			ExpiresAt:          a.ExpiresAt,
+			MatchClosed:        a.MatchClosed,
+			CanConfirm:         canConfirm,
+		})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"vault_id":               p.VaultID,
 		"enforcement_mode":       p.EnforcementMode,
@@ -1749,6 +1833,7 @@ func (h *Handler) handleDeviceList(w http.ResponseWriter, r *http.Request) {
 		"global_signout_epoch":   p.GlobalSignoutEpoch,
 		"known_devices":          p.KnownDevices,
 		"blocked_devices":        p.BlockedDevices,
+		"pending_attempts":       pending,
 	})
 }
 
