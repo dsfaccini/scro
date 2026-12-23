@@ -17,6 +17,7 @@ const (
 	tokenMACDomain      = "egress-broker/v1/token"
 	passkeyMACDomain    = "egress-broker/v1/passkey"
 	jwtTrustMACDomain   = "scro/v1/jwt-trust"
+	pgTargetMACDomain   = "scro/v1/pg-target"
 	stateMACDomain      = "egress-broker/v1/state"
 )
 
@@ -48,6 +49,12 @@ func (p Passkey) MACMessage() ([]byte, error) {
 // and updated_at.
 func (jt JWTTrust) MACMessage() ([]byte, error) {
 	return macMessage(jwtTrustMACDomain, jt, nil, "mac", "created_at", "updated_at")
+}
+
+// MACMessage returns what the record MAC of pt covers: the domain, 0x00 and the
+// canonical record, which is pt's state.json encoding without mac.
+func (pt PGTarget) MACMessage() ([]byte, error) {
+	return macMessage(pgTargetMACDomain, pt, nil, "mac")
 }
 
 // MACMessage returns what the state MAC of st covers: the domain, 0x00 and the
@@ -89,6 +96,9 @@ func (st State) MACMessage() ([]byte, error) {
 	}
 	if len(st.JWTTrusts) > 0 {
 		canonical["jwt_trusts"] = macs(len(st.JWTTrusts), func(i int) []byte { return st.JWTTrusts[i].MAC })
+	}
+	if len(st.PGTargets) > 0 {
+		canonical["pg_targets"] = macs(len(st.PGTargets), func(i int) []byte { return st.PGTargets[i].MAC })
 	}
 	if st.ReviewDemo {
 		canonical["review_demo"] = true
@@ -177,6 +187,11 @@ func (st State) CheckRecords(m RecordMACer) error {
 			return err
 		}
 	}
+	for _, pt := range st.PGTargets {
+		if err := check("pg target "+pt.TargetID, pt.MACMessage, pt.MAC); err != nil {
+			return err
+		}
+	}
 	if st.StateMAC == nil {
 		if st.SetupOnly() {
 			return nil
@@ -221,4 +236,13 @@ func CheckJWTTrustMAC(v RecordVault, jt JWTTrust) error {
 		return err
 	}
 	return v.CheckRecordMAC(msg, jt.MAC)
+}
+
+// CheckPGTargetMAC verifies pt's record MAC against the unlocked vault.
+func CheckPGTargetMAC(v RecordVault, pt PGTarget) error {
+	msg, err := pt.MACMessage()
+	if err != nil {
+		return err
+	}
+	return v.CheckRecordMAC(msg, pt.MAC)
 }

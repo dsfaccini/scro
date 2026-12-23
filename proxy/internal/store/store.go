@@ -103,6 +103,9 @@ type State struct {
 	// (docs/design/jwt-trust.md §1). Empty is absent from state.json and the
 	// state MAC's canonical state.
 	JWTTrusts []JWTTrust `json:"jwt_trusts,omitempty"`
+	// PGTargets are the passkey-signed declarative PostgreSQL operation targets
+	// (pg.target.v1). Empty is absent from state.json and the state MAC's canonical state.
+	PGTargets []PGTarget `json:"pg_targets,omitempty"`
 	// SignedWhileLocked are the cancels and removals signed while the vault
 	// was locked, which the next unlock applies (C-cancel-while-locked). They
 	// lie outside the state MAC's canonical state, since no state MAC can be
@@ -391,6 +394,29 @@ func (s *Store) JWTTrusts() []JWTTrust {
 	return out
 }
 
+// PGTarget returns a copy of the PostgreSQL target record with targetID.
+func (s *Store) PGTarget(targetID string) (PGTarget, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, t := range s.state.PGTargets {
+		if t.TargetID == targetID {
+			return t.Clone(), true
+		}
+	}
+	return PGTarget{}, false
+}
+
+// PGTargets returns copies of every stored PostgreSQL target record.
+func (s *Store) PGTargets() []PGTarget {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]PGTarget, len(s.state.PGTargets))
+	for i, t := range s.state.PGTargets {
+		out[i] = t.Clone()
+	}
+	return out
+}
+
 // Update applies f to a copy of the state, validates the result, writes it to
 // state.json atomically and only then makes it current. If f, validation or the
 // write fails, the state is unchanged.
@@ -445,7 +471,7 @@ func (st State) Validate() error {
 		}
 	}
 	if st.VaultCheck == nil {
-		if len(st.Passkeys)+len(st.Credentials)+len(st.Tokens)+len(st.RetiredCredentialIDs)+len(st.SecurityChanges)+len(st.PasskeyOfferStatuses)+len(st.JWTTrusts)+len(st.SignedWhileLocked) > 0 || st.StateSeq != 0 || st.StateMAC != nil || st.ReviewDemo {
+		if len(st.Passkeys)+len(st.Credentials)+len(st.Tokens)+len(st.RetiredCredentialIDs)+len(st.SecurityChanges)+len(st.PasskeyOfferStatuses)+len(st.JWTTrusts)+len(st.PGTargets)+len(st.SignedWhileLocked) > 0 || st.StateSeq != 0 || st.StateMAC != nil || st.ReviewDemo {
 			return fail("records without a vault check")
 		}
 		return nil
@@ -533,6 +559,19 @@ func (st State) Validate() error {
 		if err := ValidateAzureIdentity(c.Azure); err != nil {
 			return fail("credential %q: %v", c.ID, err)
 		}
+		if err := ValidatePGPrincipal(c.PGPrincipal); err != nil {
+			return fail("credential %q: %v", c.ID, err)
+		}
+		if c.PGPrincipal != nil {
+			if c.Gate != "pg" || len(c.Allow) > 0 || len(c.Ask) > 0 || len(c.Inject) > 0 {
+				return fail("credential %q: pg_password credential must carry gate \"pg\" and zero HTTP allow/ask/inject rules", c.ID)
+			}
+		}
+		for _, in := range c.Inject {
+			if in.Scheme == SchemePGPassword {
+				return fail("credential %q: pg_password scheme cannot be used in HTTP inject rules", c.ID)
+			}
+		}
 	}
 	for i, id := range st.RetiredCredentialIDs {
 		if id == "" || i > 0 && st.RetiredCredentialIDs[i-1] >= id {
@@ -597,6 +636,9 @@ func (st State) Validate() error {
 			return fail("cloud job %q: %v", jt.ID, err)
 		}
 	}
+	if err := CheckPGTargets(st.PGTargets, st.Credentials); err != nil {
+		return fail("%v", err)
+	}
 	return nil
 }
 
@@ -642,7 +684,7 @@ func (p Passkey) Kind() string {
 // SetupOnly reports whether st is exactly what vault.setup writes: state_seq 1,
 // one passkey and nothing else. Only such a state may lack a state MAC.
 func (st State) SetupOnly() bool {
-	return st.VaultCheck != nil && st.StateSeq == 1 && len(st.Passkeys) == 1 && st.Passkeys[0].Recovery == nil && len(st.Credentials) == 0 && len(st.Tokens) == 0 && len(st.RetiredCredentialIDs) == 0 && len(st.SecurityChanges) == 0 && len(st.PasskeyOfferStatuses) == 0 && len(st.JWTTrusts) == 0 && !st.ReviewDemo
+	return st.VaultCheck != nil && st.StateSeq == 1 && len(st.Passkeys) == 1 && st.Passkeys[0].Recovery == nil && len(st.Credentials) == 0 && len(st.Tokens) == 0 && len(st.RetiredCredentialIDs) == 0 && len(st.SecurityChanges) == 0 && len(st.PasskeyOfferStatuses) == 0 && len(st.JWTTrusts) == 0 && len(st.PGTargets) == 0 && !st.ReviewDemo
 }
 
 // CredentialIDTaken reports why a new credential may not take id: a stored
@@ -683,6 +725,9 @@ func (st State) Clone() State {
 	}
 	for _, jt := range st.JWTTrusts {
 		out.JWTTrusts = append(out.JWTTrusts, jt.clone())
+	}
+	for _, pt := range st.PGTargets {
+		out.PGTargets = append(out.PGTargets, pt.Clone())
 	}
 	for _, x := range st.SignedWhileLocked {
 		out.SignedWhileLocked = append(out.SignedWhileLocked, x.clone())
@@ -728,6 +773,10 @@ func (c Credential) clone() Credential {
 	if c.Azure != nil {
 		a := *c.Azure
 		c.Azure = &a
+	}
+	if c.PGPrincipal != nil {
+		p := *c.PGPrincipal
+		c.PGPrincipal = &p
 	}
 	return c
 }

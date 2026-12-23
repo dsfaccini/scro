@@ -1199,6 +1199,9 @@ dialog.form-dialog[open]:not(.as-sheet) > .dialog-head {
   position: static;
   border-bottom: 1px solid var(--border);
 }
+#pg-target-dialog > .dialog-head {
+  gap: var(--space-2);
+}
 dialog.form-dialog[open]:not(.as-sheet) > form:not([hidden]) {
   display: flex;
   flex-direction: column;

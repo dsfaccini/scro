@@ -151,6 +151,35 @@ export const AuditReply = Schema.Struct({
 })
 export type AuditReply = typeof AuditReply.Type
 
+export const ActionExecutionItem = Schema.Struct({
+  actionId: Schema.String,
+  requestId: Schema.String,
+  gate: Schema.String,
+  agentId: Schema.String,
+  targetId: Schema.String,
+  targetRevision: Schema.Number,
+  operationId: Schema.String,
+  requestedRole: Schema.String,
+  resourceRef: Schema.String,
+  policyVersion: Schema.Number,
+  opSha256: Schema.String,
+  sqlRevision: Schema.String,
+  approvalId: Schema.NullOr(Schema.String),
+  state: Schema.String,
+  rowCount: Schema.NullOr(Schema.Number),
+  resultBytes: Schema.NullOr(Schema.Number),
+  durationMs: Schema.NullOr(Schema.Number),
+  refusalReason: Schema.NullOr(Schema.String),
+  authorizedAt: Schema.Number,
+  settledAt: Schema.NullOr(Schema.Number),
+})
+export type ActionExecutionItem = typeof ActionExecutionItem.Type
+
+export const ActionExecutionsReply = Schema.Struct({
+  items: Schema.Array(ActionExecutionItem),
+})
+export type ActionExecutionsReply = typeof ActionExecutionsReply.Type
+
 export const GrantIdRequest = Schema.Struct({ grantId: Schema.String })
 
 /**

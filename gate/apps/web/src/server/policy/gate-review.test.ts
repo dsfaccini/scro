@@ -29,7 +29,7 @@ describe("a gate's review as the policy page decodes it", () => {
       const browser = new TestBrowser()
       assert.strictEqual((yield* setUp(browser, newAuthenticator())).status, 200)
       const { gates } = yield* browser.get(getPolicy, "/api/policy").pipe(Effect.flatMap(decode(InForce)))
-      for (const gate of gates.filter((g) => g !== "github")) {
+      for (const gate of gates.filter((g) => g !== "github" && g !== "pg")) {
         const result = yield* review(browser, gate, (policy) => {
           const whole = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(policy)
           const rules = Schema.decodeUnknownSync(Schema.Array(Schema.Record(Schema.String, Schema.Unknown)))(whole["rules"])

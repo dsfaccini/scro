@@ -114,6 +114,9 @@ scro covers today:
 - **MCP servers** (`mcp`), for remote Streamable HTTP servers, deciding each
   JSON-RPC request by its action, such as calling a tool, reading a resource,
   or fetching a prompt.
+- **Named PostgreSQL operations** (`pg`, default off:
+  `SCRO_PROXY_PG_BROKER=on`), exposing enrolled views and `SECURITY DEFINER`
+  functions on `pg.scro.agent` with no database credentials on agent machines.
 - **API-key presets** for model providers and other services, such as OpenAI,
   Anthropic, and Tailscale. Direct LLM presets stay ungated by default; OpenAI,
   Anthropic, Gemini, and OpenRouter credentials can opt into the shared `llm`

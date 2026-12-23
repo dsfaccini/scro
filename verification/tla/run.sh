@@ -159,4 +159,21 @@ cp "$(dirname "$0")"/*.tla "$work_dir"
     for predicate in NoActiveBlockMachine NoActiveBlockSession NoLockVaultOptIn NoApprovalDelivered NoRetiredDecoy; do
         witness CanaryResponse 'Fault = "none"' "$predicate"
     done
+
+    check NamedActionCommit NamedActionCommitGuarded 'Fault = "none"' 0 'Model checking completed. No error has been found.' \
+        AtMostOneMutationPerApproval TenantAndBindingIsolation NoAuthorityAfterRevokeOrPolicyChange NoDBConnectionDuringHold TruthfulOutcomeUnderCrash
+    for fault in nonAtomicConsume autoRetryOnDrop; do
+        check NamedActionCommit "NamedActionCommit_$fault" "Fault = \"$fault\"" 12 \
+            'Error: Invariant AtMostOneMutationPerApproval is violated.' AtMostOneMutationPerApproval
+    done
+    for fault in callerTenantOverride skipRevisionCheck skipObjectDriftCheck; do
+        check NamedActionCommit "NamedActionCommit_$fault" "Fault = \"$fault\"" 12 \
+            'Error: Invariant TenantAndBindingIsolation is violated.' TenantAndBindingIsolation
+    done
+    witness NamedActionCommit 'Fault = "skipDispatchRecheck"' NoAuthorityAfterRevokeOrPolicyChange
+    witness NamedActionCommit 'Fault = "holdWithOpenConn"' NoDBConnectionDuringHold
+    witness NamedActionCommit 'Fault = "claimRefusedOnAmbiguousDrop"' TruthfulOutcomeUnderCrash
+    for predicate in WitnessHappyPathReadAndApprovedRetry WitnessConcurrentRevisionDriftConflict WitnessDisconnectDuringHoldPreservesApproval WitnessCrashPostSendReconcilesCommittedReceipt WitnessCrashPostSendInFlightReportsOutcomeUnknown; do
+        witness NamedActionCommit 'Fault = "none"' "$predicate"
+    done
 )

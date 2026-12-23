@@ -27,6 +27,7 @@ import { ApprovalSignals } from "./approvals/signals"
 import type { ApprovalRecordOf, ServedGate } from "./authorize/served-gate"
 import { type AnyGate, everyGate, Gates, type GateServices } from "./gate-registry"
 import { Audit, type AuditQuery, type AuditRecord } from "./audit"
+import { ActionExecutions } from "./authorize/action-executions"
 import { ApiError, respond } from "./http"
 import { protectedRead, readAuthenticatedJson } from "./sessions"
 
@@ -757,6 +758,32 @@ export const auditText = (record: Pick<AuditRecord, "kind" | "data" | "grant_id"
       return `did not track Hetzner server create for paired delete: ${text(data, "reason") ?? "ambiguous outcome"}`
     case "hetzner.paired_delete":
       return `deleted tracked Hetzner server ${text(data, "serverId") ?? ""} (${quotedField(data, "server") ?? ""}) under ${grant}`
+    case "action.outcome":
+    case "action.outcome_unknown": {
+      const state = text(data, "state") ?? "unknown"
+      const target = text(data, "targetId") ?? ""
+      const op = text(data, "operationId") ?? ""
+      const role = text(data, "requestedRole") ?? ""
+      const ref = text(data, "resourceRef") ?? ""
+      const pv = number(data, "policyVersion")
+      const opSha = text(data, "opSha256")
+      const sqlRev = text(data, "sqlRevision")
+      const rows = number(data, "rowCount")
+      const dur = number(data, "durationMs")
+      const refusal = text(data, "refusalReason")
+      const parts = [
+        `execution ${state}: ${target}/${op}`,
+        role ? `role ${role}` : "",
+        ref ? `ref ${ref}` : "",
+        pv !== undefined ? `policy v${pv}` : "",
+        opSha ? `op ${opSha.slice(0, 12)}` : "",
+        sqlRev ? `sql ${sqlRev}` : "",
+        rows !== undefined ? `${rows} ${rows === 1 ? "row" : "rows"}` : "",
+        dur !== undefined ? `${dur} ms` : "",
+        refusal ? `reason ${refusal}` : "",
+      ].filter(Boolean)
+      return parts.join(" · ")
+    }
     default:
       return record.kind
   }
@@ -814,6 +841,43 @@ export const listAudit = (request: Request) =>
           agents: yield* audit.agents,
           gates: yield* audit.gates,
           next: rows.length > limit ? (page.at(-1)?.id ?? null) : null,
+        })
+      }),
+    ),
+  )
+
+/** GET /api/history/executions: separate outcome receipts for `action.v1` calls. */
+export const listActionExecutions = (request: Request) =>
+  respond(
+    protectedRead(request, () =>
+      Effect.gen(function* () {
+        const params = new URL(request.url).searchParams
+        const limit = yield* parseLimit(params.get("limit"), defaultPageSize)
+        const executions = yield* ActionExecutions
+        const rows = yield* executions.listRecent(limit)
+        return Response.json({
+          items: rows.map((row) => ({
+            actionId: row.action_id,
+            requestId: row.request_id,
+            gate: row.gate,
+            agentId: row.agent_id,
+            targetId: row.target_id,
+            targetRevision: row.target_revision,
+            operationId: row.operation_id,
+            requestedRole: row.requested_role,
+            resourceRef: row.resource_ref,
+            policyVersion: row.policy_version,
+            opSha256: row.op_sha256,
+            sqlRevision: row.sql_revision,
+            approvalId: row.approval_id,
+            state: row.state,
+            rowCount: row.row_count,
+            resultBytes: row.result_bytes,
+            durationMs: row.duration_ms,
+            refusalReason: row.refusal_reason,
+            authorizedAt: row.authorized_at,
+            settledAt: row.settled_at,
+          })),
         })
       }),
     ),

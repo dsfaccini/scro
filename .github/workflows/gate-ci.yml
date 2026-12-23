@@ -47,6 +47,7 @@ on:
       - proxy/docs/testdata/approval_group.json
       - proxy/docs/testdata/r21-known-device-v1.json
       - proxy/docs/testdata/canary_events.json
+      - proxy/docs/testdata/action_v1.json
       - docs/testdata/notice_hpke.json
       # apps/web/test/r21-gate-integration.test.ts builds ./cmd/scro-proxy
       # (also covers internal/admin/assets/{vault,render-model}.js and internal/config/config.go).

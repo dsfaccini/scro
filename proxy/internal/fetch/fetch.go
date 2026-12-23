@@ -160,6 +160,8 @@ type Config struct {
 	// AzureTokens gets the access token of a fetch of the gate azure; nil
 	// refuses each one.
 	AzureTokens AzureTokens
+	// PGTargets serves GET /v1/pg-targets with seam bearer auth.
+	PGTargets PGTargets
 }
 
 // AzureTokens exchanges an Azure root for an access token.
@@ -332,6 +334,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case CredentialsPath:
 		h.serveCredentials(w, r)
+		return
+	case PGTargetsPath:
+		h.servePGTargets(w, r)
 		return
 	case TokenExpiriesPath:
 		h.serveTokenExpiries(w, r)

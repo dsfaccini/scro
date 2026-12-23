@@ -5,6 +5,7 @@ import {
   parseSignedText,
   policyRedactedContext,
   policyRedactedKey,
+  quoteSuppliedText,
   renderBounds,
   resolvePointer,
   revealInvisible,
@@ -340,7 +341,10 @@ export function GateApprovalDeciding({
           </p>
           <h1 className="approval-action">
             <ApprovalWords detail={detail} />
-            <code translate="no">{revealInvisible(detail.summary)}</code>
+            {detail.view[0]?.title !== detail.summary &&
+              quoteSuppliedText(detail.view[0]?.title ?? "") !== detail.summary && (
+                <code translate="no">{revealInvisible(detail.summary)}</code>
+              )}
           </h1>
           {detail.targetChips !== undefined && detail.targetChips.length > 0 && (
             <div className="entity-chips" aria-label="Verified targets">
@@ -408,7 +412,7 @@ export function GateApprovalDeciding({
             })
             if (resolved.length === 0) return []
             const allAgent = resolved.length > 0 && resolved.every(({ item }) => item.style === "agent")
-            const isPayloadSection = section.title === "What the request carries"
+            const isPayloadSection = section.title === "What the request carries" || section.title === "More fields"
             // Do not repeat the first section title already shown in the page heading.
             const title = i === 0 && section.title === detail.view[0]?.title ? undefined : revealInvisible(section.title)
             const written = isWrittenSection(section)

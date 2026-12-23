@@ -190,6 +190,10 @@ type Options struct {
 	// OnJWTTrustChanged is called after a jwt_trust is added, updated, or
 	// removed so the proxy ends live ephemeral tokens minted under it.
 	OnJWTTrustChanged func(trustID string)
+	// OnPGTargetChanged is called after a pg_target is added, updated, or removed.
+	OnPGTargetChanged func(targetID string)
+	// DisablePGTargetOffers disables /v1/pg-target-offers* (returning 503) when SCRO_PROXY_PG_BROKER is off.
+	DisablePGTargetOffers bool
 	// OnMCPOAuthStored is called after credential.add commits an mcp_oauth
 	// offer so the proxy seals pending RAM tokens into oauth_sessions.json
 	// and returns the validated harness callback redirect URL.
@@ -253,6 +257,8 @@ type Handler struct {
 	offers offerSlot
 	// machineOffers holds waiting 1-tap machine enrollment offers in memory.
 	machineOffers *machineOfferBox
+	// pgTargetOffers holds waiting pg.target.v1 enrollment offers in memory.
+	pgTargetOffers *PGTargetOfferBox
 	// hints sends the key hint's provider reads; nil without a HintClient.
 	hints *hintReader
 	// demo is the review demo's switch: an empty struct in every build but
@@ -337,6 +343,9 @@ func New(o Options) (*Handler, error) {
 		machineOffers: newMachineOfferBox(o.Now),
 		mux:           http.NewServeMux(),
 	}
+	if !o.DisablePGTargetOffers {
+		h.pgTargetOffers = NewPGTargetOfferBox(o.Now)
+	}
 	if o.Fence != nil {
 		dm, err := newDeviceManager(h, o)
 		if err != nil {
@@ -372,6 +381,8 @@ func New(o Options) (*Handler, error) {
 	h.mux.HandleFunc("GET /v1/tokens", h.readers(h.tokens))
 	h.mux.HandleFunc("GET /v1/jwt-trusts", h.readers(h.jwtTrusts))
 	h.mux.HandleFunc("POST /v1/jwt-trusts/check", h.readers(h.checkJWTTrust))
+	h.mux.HandleFunc("GET /v1/pg-targets", h.readers(h.pgTargetsList))
+	h.mux.HandleFunc("GET /v1/pg-target-offers/{offer_id}", h.readers(h.pgTargetOfferRead))
 	h.mux.HandleFunc("GET /v1/blocks", h.readers(h.blockList))
 	h.mux.HandleFunc("POST /v1/blocks", h.readers(h.blockStart))
 	h.mux.HandleFunc("GET /v1/canaries", h.readers(h.canariesRead))

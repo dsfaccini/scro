@@ -17,7 +17,7 @@ describe("the actions of a gate", () => {
       const browser = new TestBrowser()
       assert.strictEqual((yield* setUp(browser, newAuthenticator())).status, 200)
       const { gates } = yield* browser.get(getPolicy, "/api/policy").pipe(Effect.flatMap(decode(policyInForceOf(Schema.Unknown))))
-      const others = gates.filter((g) => g !== "github")
+      const others = gates.filter((g) => g !== "github" && g !== "pg")
       assert.isAbove(others.length, 0)
       for (const gate of others) {
         const reply = yield* laptop.get(`${agentPaths.actions}?gate=${gate}`)

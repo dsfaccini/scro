@@ -84,6 +84,9 @@ type Vault interface {
 // ErrVaultLocked is what Vault.OpenSecret returns when no window is open.
 var ErrVaultLocked = errors.New("vault locked")
 
+// ErrPGBrokerDisabled is what PGTargetOffer returns when SCRO_PROXY_PG_BROKER=off.
+var ErrPGBrokerDisabled = errors.New("PostgreSQL broker is disabled (SCRO_PROXY_PG_BROKER=off)")
+
 // Blocks tells which machines and runs of cloud jobs the person blocked.
 // *blocks.List implements it.
 type Blocks interface {
@@ -218,6 +221,18 @@ type Config struct {
 	OAuthAllowHost func(host string) bool
 	// OAuthAllowInsecureHTTP permits http:// upstream OAuth endpoints in unit tests only.
 	OAuthAllowInsecureHTTP bool
+	// PGTargetOffer validates and stores a pending pg.target.v1 enrollment offer
+	// from POST https://scro.agent/v1/pg-target-offers.
+	PGTargetOffer func(target store.PGTarget) (PGTargetOfferReply, error)
+}
+
+// PGTargetOfferReply is the non-secret offer receipt returned to the CLI.
+type PGTargetOfferReply struct {
+	OfferID        string    `json:"offer_id"`
+	Code           string    `json:"code"`
+	ContractSHA256 string    `json:"contract_sha256"`
+	ExpiresAt      time.Time `json:"expires_at"`
+	ReviewURL      string    `json:"review_url,omitempty"`
 }
 
 // Proxy is the proxy listener. Create it with New.

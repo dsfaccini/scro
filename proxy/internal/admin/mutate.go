@@ -376,6 +376,10 @@ func (h *Handler) apply(r *http.Request, a parsedAction, req *actionRequest, rea
 		resp, err = h.jwtTrustPut(a, body, req, signer)
 	case *jwtTrustRemoveAction:
 		err = h.jwtTrustRemove(a, body, req, signer)
+	case *pgTargetPutAction:
+		resp, err = h.pgTargetPut(a, body, req, signer)
+	case *pgTargetRemoveAction:
+		err = h.pgTargetRemove(a, body, req, signer)
 	case *blockLiftAction:
 		err = h.blockLift(a, body, req, signer)
 	default:
@@ -551,6 +555,8 @@ func checkSignerKind(kind string, signer store.Passkey) error {
 		return &apiError{http.StatusForbidden, "approves_only", "this passkey approves only; replacing the proxy CA needs a passkey that unlocks"}
 	case KindJWTTrustPut, KindJWTTrustRemove:
 		return &apiError{http.StatusForbidden, "approves_only", "this passkey approves only; managing cloud jobs needs a passkey that unlocks"}
+	case KindPGTargetPut, KindPGTargetRemove:
+		return &apiError{http.StatusForbidden, "approves_only", "this passkey approves only; managing PostgreSQL targets needs a passkey that unlocks"}
 	case KindBlockLift:
 		return &apiError{http.StatusForbidden, "approves_only", "this passkey approves only; lifting a block needs a passkey that unlocks"}
 	case KindTokenSetCanaryPolicy:
@@ -581,6 +587,8 @@ var widening = map[string]string{
 	KindCredentialReplace:   "replacing a credential",
 	KindCredentialSetRules:  "changing a credential's rules",
 	KindCredentialSetTokens: "giving a credential to a machine",
+	KindPGTargetPut:         "adding or changing a PostgreSQL target",
+	KindPGTargetRemove:      "removing a PostgreSQL target",
 }
 
 // checkPasskeyMAC refuses a signer whose record MAC fails (D76).
@@ -931,6 +939,9 @@ func (h *Handler) credentialPut(a parsedAction, body *credentialPutAction, req *
 	if err := checkStored(putCredentials(st.Credentials, cred)); err != nil {
 		return err
 	}
+	if err := checkPGTargetCreds(st.PGTargets, putCredentials(st.Credentials, cred)); err != nil {
+		return err
+	}
 	if err := checkNamesOnce(st.Tokens, putCredentials(st.Credentials, cred), cred.ID); err != nil {
 		return err
 	}
@@ -999,6 +1010,17 @@ func checkStored(creds []store.Credential) error {
 	}
 	if err := store.CheckPlaceholders(creds); err != nil {
 		return conflict("placeholder_taken", err.Error()+"; give each credential its own placeholder")
+	}
+	return nil
+}
+
+// checkPGTargetCreds refuses a credential change that breaks any enrolled
+// PostgreSQL target's Gate or PGPrincipal reference.
+func checkPGTargetCreds(targets []store.PGTarget, creds []store.Credential) error {
+	for _, t := range targets {
+		if err := store.CheckPGTargets([]store.PGTarget{t}, creds); err != nil {
+			return conflict("credential_in_use", fmt.Sprintf("credential is used by PostgreSQL target %s; remove or update the target first", t.TargetID))
+		}
 	}
 	return nil
 }
@@ -1189,6 +1211,11 @@ func (h *Handler) credentialDelete(a parsedAction, body *credentialDeleteAction,
 	idx := slices.IndexFunc(st.Credentials, func(c store.Credential) bool { return c.ID == body.ID })
 	if idx < 0 {
 		return &apiError{http.StatusNotFound, "not_found", "no credential with this id"}
+	}
+	for _, t := range st.PGTargets {
+		if t.Principals.ReadCredentialID == body.ID || t.Principals.ExecCredentialID == body.ID {
+			return conflict("credential_in_use", fmt.Sprintf("credential is used by PostgreSQL target %s; remove or update the target first", t.TargetID))
+		}
 	}
 	deleted := st.Credentials[idx]
 	var toks []store.Token

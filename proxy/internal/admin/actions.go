@@ -110,6 +110,10 @@ const (
 	// trusts (docs/design/jwt-trust.md §1). Both require an unlocks passkey.
 	KindJWTTrustPut    = "jwt_trust.put"
 	KindJWTTrustRemove = "jwt_trust.remove"
+	// KindPGTargetPut and KindPGTargetRemove manage passkey-signed PostgreSQL
+	// operation targets (pg.target.v1). Both require an unlocks passkey.
+	KindPGTargetPut    = "pg_target.put"
+	KindPGTargetRemove = "pg_target.remove"
 	// KindBlockLift lifts a block before its end; it needs an unlocks passkey.
 	KindBlockLift = audit.KindBlockLift
 )
@@ -205,9 +209,10 @@ type credentialFields struct {
 	// Placeholder is the credential's placeholder and Folder its folder;
 	// each is absent for none, so the canonical action of a put without
 	// them stays.
-	Placeholder string          `json:"placeholder,omitempty"`
-	Folder      string          `json:"folder,omitempty"`
-	MCPOAuth    *store.MCPOAuth `json:"mcp_oauth,omitempty"`
+	Placeholder string             `json:"placeholder,omitempty"`
+	Folder      string             `json:"folder,omitempty"`
+	MCPOAuth    *store.MCPOAuth    `json:"mcp_oauth,omitempty"`
+	PGPrincipal *store.PGPrincipal `json:"pg_principal,omitempty"`
 }
 
 // credential is the store.Credential record f describes, without its
@@ -225,6 +230,7 @@ func (f credentialFields) credential() store.Credential {
 		Placeholder: f.Placeholder,
 		Folder:      f.Folder,
 		MCPOAuth:    f.MCPOAuth,
+		PGPrincipal: f.PGPrincipal,
 	}
 }
 
@@ -540,6 +546,8 @@ var actionKinds = map[string]func() actionBody{
 	KindSecurityFinish:           func() actionBody { return &securityChangeAction{} },
 	KindJWTTrustPut:              func() actionBody { return &jwtTrustPutAction{} },
 	KindJWTTrustRemove:           func() actionBody { return &jwtTrustRemoveAction{} },
+	KindPGTargetPut:              func() actionBody { return &pgTargetPutAction{} },
+	KindPGTargetRemove:           func() actionBody { return &pgTargetRemoveAction{} },
 	KindBlockLift:                func() actionBody { return &blockLiftAction{} },
 	KindDeviceEnrollInitialStart: func() actionBody { return &deviceEnrollInitialStartAction{} },
 	KindDeviceEnrollStart:        func() actionBody { return &deviceEnrollStartAction{} },
@@ -798,7 +806,17 @@ func (a *credentialFields) check() error {
 	if !sha256HexPattern.MatchString(a.CiphertextSHA256) {
 		return errors.New("ciphertext_sha256 must be 64 lowercase hex digits")
 	}
-	if err := checkRules(a.Allow, a.Ask, a.Deny, a.Inject, a.Gate); err != nil {
+	if a.PGPrincipal != nil || a.Gate == "pg" {
+		if a.Gate != "pg" || a.PGPrincipal == nil {
+			return errors.New("pg_principal requires gate \"pg\" and gate \"pg\" requires pg_principal")
+		}
+		if a.PGPrincipal.DBUser == "" || (a.PGPrincipal.RoleKind != store.PGRoleRead && a.PGPrincipal.RoleKind != store.PGRoleExec) {
+			return errors.New("pg_principal requires non-empty db_user and role_kind read or exec")
+		}
+		if len(a.Allow) != 0 || len(a.Ask) != 0 || len(a.Inject) != 0 || a.Deny == nil || len(a.Deny) != 0 {
+			return errors.New("pg_principal credential must have empty allow, ask, deny, and inject lists")
+		}
+	} else if err := checkRules(a.Allow, a.Ask, a.Deny, a.Inject, a.Gate); err != nil {
 		return err
 	}
 	if a.Group != "" && !credentialIDPattern.MatchString(a.Group) {

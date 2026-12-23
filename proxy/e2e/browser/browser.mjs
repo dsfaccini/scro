@@ -58,6 +58,10 @@ const vaultRead = async (path) => {
   const cookie = (await context.cookies("https://broker.test")).map((c) => `${c.name}=${c.value}`).join("; ");
   return (await fetch(`http://127.0.0.1:62081${path}`, { headers: cookie ? { cookie } : {} })).json();
 };
+const safeFulfill = (route, response) =>
+  route.fulfill(response).catch((err) => {
+    if (!String(err).includes("Route is already handled")) throw err;
+  });
 // assigned matches a vault-assigned credential id of the preset (C149): its
 // name, "-" and 8 of the suffix alphabet, which has no 0, 1, l or o.
 const assigned = (preset) => new RegExp(`^${preset}-[a-kmnp-z2-9]{8}$`);
@@ -1283,7 +1287,7 @@ let untilUnlock = false;
 await page.route("https://broker.test/v1/status", async (route) => {
   const real = await vaultRead("/v1/status");
   if (untilUnlock && real.vault === "unlocked") statusPatch = null;
-  route.fulfill({ json: { ...real, ...statusPatch }, headers: { "cache-control": "no-store" } });
+  await safeFulfill(route, { json: { ...real, ...statusPatch }, headers: { "cache-control": "no-store" } });
 });
 const unverified = { passkeys_verified: false };
 async function lockVault() {
@@ -4341,8 +4345,9 @@ checks.agentsAudit = await settle(() => text("#audit-list li"), (t) => t.some((x
 expect("machines: the credential is back with the machines it had, and the audit log names the change", JSON.stringify(await usersOf()) === JSON.stringify(sharedBefore) && checks.agentsAudit.ok
   && checks.agentsAudit.last.some((x) => /Credential machines changed.*github-octo · given to laptop-aws · taken from laptop-codex/.test(x)), [await usersOf(), checks.agentsAudit.last.slice(0, 4)]);
 // With token.set_credentials off, the pencil menu has no such item.
-await page.route("https://broker.test/v1/status", async (route) => route.fulfill({
-  json: { ...(await vaultRead("/v1/status")), token_set_credentials: "off" }, headers: { "cache-control": "no-store" } }));
+const agentsOffBase = await vaultRead("/v1/status");
+await page.route("https://broker.test/v1/status", (route) => safeFulfill(route, {
+  json: { ...agentsOffBase, token_set_credentials: "off" }, headers: { "cache-control": "no-store" } }));
 await page.goto("about:blank");
 await page.goto("https://broker.test/#credentials");
 await page.waitForSelector(ghRow(SHARED));
@@ -5047,8 +5052,9 @@ expect("setup link: once the vault is set up the page says so, fills nothing and
   && checks.setupLinkLate.code === "", checks.setupLinkLate);
 
 // ---- the setup view, shown by a status that says setup is needed ----
-await page.route("https://broker.test/v1/status", async (route) => route.fulfill({
-  json: { ...(await vaultRead("/v1/status")), vault: "uninitialized", setup_needed: true, window_ends_at: null, passkeys: [] },
+const setupBase = await vaultRead("/v1/status");
+await page.route("https://broker.test/v1/status", (route) => safeFulfill(route, {
+  json: { ...setupBase, vault: "uninitialized", setup_needed: true, window_ends_at: null, passkeys: [] },
   headers: { "cache-control": "no-store" },
 }));
 await openLink("#setup=%3Cscript%3Ealert(1)%3C%2Fscript%3E");
@@ -5092,10 +5098,13 @@ expect("form draft: one saved 23 h 59 min ago is offered to resume, one saved 24
   /^Unsent passkey draft-check, saved /.test(checks.draftFresh[0] || "") && draftStale.ok && !draftStale.last.shown, [checks.draftFresh, draftStale.last]);
 
 // ---- a status whose state_seq went down, and a window cap below 24 h ----
-const stubStatus = (edit) => page.route("https://broker.test/v1/status", async (route) => route.fulfill({
-  json: { ...(await vaultRead("/v1/status")), ...edit },
-  headers: { "cache-control": "no-store" },
-}));
+const stubStatus = async (edit) => {
+  const base = await vaultRead("/v1/status");
+  return page.route("https://broker.test/v1/status", (route) => safeFulfill(route, {
+    json: { ...base, ...edit },
+    headers: { "cache-control": "no-store" },
+  }));
+};
 // The page keeps the highest state_seq this device saw, and warns when the proxy process reports a lower one.
 const seenSeq = Number(await page.evaluate(() => localStorage.getItem("scro.state_seq")));
 await stubStatus({ state_seq: seenSeq - 1 });
@@ -6271,6 +6280,105 @@ await page.click('#nav a[href="#vault"]');
   await page.goto("https://broker.test/#vault");
   await page.waitForSelector("#vault:not([hidden])", { timeout: 15000 });
   await checkMobile("vault-tabs-320");
+
+  // PG named-ops Vault #approval= (3-slot .lead-box, collapsed More fields & Arguments, Approve above fold on 390x844).
+  const pgRecordURL = `https://broker.test/v1/requests/${cases["approval-once"].model.request_id}`;
+  await page.route(pgRecordURL, (route) => route.fulfill({
+    json: {
+      gate: "pg",
+      agent_id: "laptop-claude",
+      credential_ids: ["pg-jobs-prod-retry-exec"],
+      method: "POST",
+      url: "https://pg.scro.agent/mcp/jobs-prod",
+      body_hmac: "0".repeat(64),
+      body_truncated: false,
+      held: true,
+      arrived_at: Date.now(),
+    },
+  }));
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open("#approval=apr_pgretry000000000");
+    await page.locator("#ceremony-approve").waitFor();
+    const hasMoreFields = await page.evaluate(() => [...document.querySelectorAll("details summary")].some((el) => el.textContent?.includes("More fields")));
+    expect("pg approval folds digest fields into More fields", hasMoreFields, hasMoreFields);
+    for (const scheme of SCHEMES) {
+      for (const [vname, wd, ht] of MOBILE_VIEWS) {
+        await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+        await page.setViewportSize({ width: wd, height: ht });
+        await page.waitForTimeout(100);
+        if (vname === "phone") {
+          const btnBottom = await page.evaluate(() => {
+            const btn = document.getElementById("ceremony-approve");
+            return btn ? btn.getBoundingClientRect().bottom : 9999;
+          });
+          expect(`pg approval primary button above fold (${scheme})`, btnBottom <= 844, btnBottom);
+        }
+        await page.screenshot({ path: `${out}/vault-pg-approval-${scheme}-${wd}x${ht}.png`, fullPage: false });
+      }
+    }
+    await checkMobile("ceremony-pg-approval");
+  } finally {
+    await page.unroute(pgRecordURL);
+  }
+
+  // PG named-ops Vault #pg-target=<offer_id> enrollment dialog (8-digit code, Tier-1 private-endpoint warning, Enroll button).
+  const pgOfferId = "pgOffer0123456789abcdA";
+  await page.route(`**/v1/pg-target-offers/${pgOfferId}`, (route) =>
+    safeFulfill(route, {
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        offer_id: pgOfferId,
+        code: "4821 9034",
+        contract_sha256: "2".repeat(64),
+        expires_at: "2099-01-01T00:00:00Z",
+        op_digests: { "job.status": "8".repeat(64), "job.retry": "3".repeat(64) },
+        target: {
+          schema: "pg.target.v1",
+          target_id: "jobs-prod",
+          target_revision: 1,
+          environment: "production",
+          endpoint: { host: "10.0.10.25", port: 5432, database: "appdb", allow_private_endpoint: true },
+          tls: { mode: "verify-full", server_name: "db.internal.example", ca_sha256: "1".repeat(64) },
+          auth: { method: "scram-sha-256", channel_binding: "require" },
+          principals: {
+            read_credential_id: "pg-jobs-prod-reader",
+            read_db_user: "scro_jobs_reader",
+            exec_credential_id: "pg-jobs-prod-retry-exec",
+            exec_db_user: "scro_jobs_retry_exec",
+          },
+          tenant_by_agent: { "laptop-claude": { tenant_id: "acme", display_name: "Acme" } },
+          operations: [
+            {
+              operation_id: "job.status",
+              kind: "read",
+              mcp_tool_name: "job_status",
+              sql_revision: "2026-12-22.1",
+              sql_template: "SELECT job_id, state FROM app_scro.v_jobs_status WHERE tenant_id = $1 AND job_id = $2",
+              target_object: { kind: "view", schema: "app_scro", name: "v_jobs_status", expected_owner: "app_owner", expected_object_sha256: "7".repeat(64) },
+              limits: { max_rows: 1, max_bytes: 4096, timeout_ms: 5000 },
+            },
+          ],
+        },
+      }),
+    }));
+  await page.goto("about:blank");
+  await page.goto(`https://broker.test/#pg-target=${pgOfferId}`);
+  await page.waitForSelector("#pg-target-dialog", { timeout: 15000 });
+  const pgWarnText = await page.textContent("#pg-target-private-warn");
+  expect("pg target warning banner shown", pgWarnText?.includes("Private endpoint enabled"), pgWarnText);
+  for (const scheme of SCHEMES) {
+    for (const [vname, wd, ht] of MOBILE_VIEWS) {
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+      await page.setViewportSize({ width: wd, height: ht });
+      await page.waitForTimeout(100);
+      await page.screenshot({ path: `${out}/vault-pg-target-${scheme}-${wd}x${ht}.png`, fullPage: false });
+    }
+  }
+  await checkMobile("ceremony-pg-target");
+  await page.unroute(`**/v1/pg-target-offers/${pgOfferId}`);
+  await page.keyboard.press("Escape");
 }
 
 // ---- the relay drops the gate's headers ----
