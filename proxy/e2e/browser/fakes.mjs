@@ -152,12 +152,19 @@ function asksInName(model) {
   model.grant.choices.find((x) => x.width === "exact").label = 'Edit "notes; still asks.md" in octo/hello';
 }
 
-// A grant that signs an exclusion, on a name that holds those words too.
-function asksInNameAndList(model, intent) {
-  autoMerge(model, intent);
-  const [choice] = model.grant.choices;
-  choice.label = choice.label.replace("#12 of octo/hello", '#12 from "fix. Still asks: x" of octo/hello');
-}
+// Grants that sign an exclusion, on a name that holds those words too: before
+// the list, after it, and so long that the label ends before the list.
+const autoMergeLabeled = (relabel) => ({
+  vector: "approval-grant-merge-any-pr", patch: true, context: [],
+  present(model, intent) {
+    autoMerge(model, intent);
+    const [choice] = model.grant.choices;
+    choice.label = relabel(choice.label);
+  },
+  request: { method: "POST", url: "https://api.github.com/graphql", sentUrl: "https://api.github.com/graphql" },
+  chosen: { width: "anyCommit", minutes: 60 },
+});
+const named = (label, name) => label.replace("#12 of octo/hello", `#12 from ${name} of octo/hello`);
 
 // A grant an older gate could still offer: it lets sensitive paths through, and its line says so.
 function sensitiveIncluded(model) {
@@ -330,11 +337,9 @@ const APPROVALS = {
     request: { method: "POST", url: "https://api.github.com/graphql", sentUrl: "https://api.github.com/graphql" },
     chosen: { width: "anyCommit", minutes: 60 },
   },
-  apr_asksinlist000000: {
-    vector: "approval-grant-merge-any-pr", patch: true, context: [], present: asksInNameAndList,
-    request: { method: "POST", url: "https://api.github.com/graphql", sentUrl: "https://api.github.com/graphql" },
-    chosen: { width: "anyCommit", minutes: 60 },
-  },
+  apr_asksinlist000000: autoMergeLabeled((label) => named(label, '"fix. Still asks: x"')),
+  apr_asksafter0000000: autoMergeLabeled((label) => `${label} on "fix. Still asks: x"`),
+  apr_askscutoff000000: autoMergeLabeled((label) => `${named(label, `"fix. Still asks: ${"x".repeat(200)}"`).slice(0, 199)}…`),
   apr_pgretry000000000: { vector: "approval-once", patch: false, present: pgRetryApproval },
 };
 const DRAFTS = {

@@ -15,6 +15,6 @@ export const awsReachWords: Partial<Readonly<Record<AwsActionName, ReachPhrase>>
   "parameter.read": ["read", "read any parameter"],
   "bedrock.invoke": "send any request to",
   "bedrock.async_invoke": "start any asynchronous request to",
-  "object.put": ["put, replace, restore or change the tags of", "put, replace, restore or change the tags of any object"],
+  "object.put": ["put, replace, restore or change the tags or annotations of", "put, replace, restore or change the tags or annotations of any object"],
   "object.delete": ["delete, or set the retention or legal hold of,", "delete any object, or set its retention or legal hold,"],
 }
