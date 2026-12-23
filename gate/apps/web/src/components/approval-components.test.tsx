@@ -664,6 +664,9 @@ describe("approval page components", () => {
       const html = page(detail({ waiting: false }))
       assert.include(html, "It stopped waiting. Approving lets one retry through within 15 min.")
       assert.notInclude(html, "It is waiting now.")
+      const timed = page(detail({ waiting: false }), withFacts, { _tag: "ForAWhile", key: "exact", minutes: 60 })
+      assert.include(timed, "It stopped waiting, so the agent has to try again.")
+      assert.notInclude(timed, "one retry")
     })
 
     const decided = (shown: ApprovalDetail, next: ApprovalDetail["agentPending"][number] | null = null) =>

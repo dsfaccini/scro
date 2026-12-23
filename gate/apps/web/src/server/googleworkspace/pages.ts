@@ -88,6 +88,10 @@ export const workspaceGrantReach = (scope: WorkspaceGrantScope): string => {
 export const workspaceGrantText = (scope: WorkspaceGrantScope): string =>
   scope.method === undefined ? `${scope.action}: ${workspaceGrantReach(scope)}` : revealInvisible(`${scope.action} (${scope.method}) on ${scope.resource ?? ""}`)
 
+/** A person the request reaches, marked when they are outside the account's own domains. */
+const shownPerson = (intent: WorkspaceIntent, address: string): string =>
+  intent.actions.some((a) => a.targets.recipient === address && a.party?.standing === "external") ? `${address} (external)` : address
+
 const mailSentence = (what: string, recipient: string, attachments: string): Sentence =>
   sentence`send ${choice("message", what)} to ${choice("recipient", recipient)}, ${choice("attachments", attachments)}`
 const shareSentence = (file: string, recipient: string, role: string): Sentence => sentence`share file ${fact(file)} with ${fact(recipient)} ${choice("role", role)}`
@@ -104,8 +108,9 @@ const shownFile = (intent: WorkspaceIntent, file: string) => {
 const requestSentence = (intent: WorkspaceIntent): Sentence | undefined => {
   const action = workspaceAskedAction(intent)
   if (action === undefined || intent.actions.length !== 1) return undefined
-  const { recipient, attachments, file, role, calendar } = action.targets
-  if (recipient === undefined) return undefined
+  const { attachments, file, role, calendar } = action.targets
+  if (action.targets.recipient === undefined) return undefined
+  const recipient = shownPerson(intent, action.targets.recipient)
   if (action.action === "mail.send") return mailSentence("this mail", recipient, attachments === "none" ? "without attachments" : "with attachments")
   if (action.action === "file.share" && file !== undefined && role !== undefined) return shareSentence(shownFile(intent, file), recipient, `as ${role}`)
   if (action.action === "event.invite" && calendar !== undefined) return eventSentence("this event", recipient, calendar)
@@ -114,7 +119,8 @@ const requestSentence = (intent: WorkspaceIntent): Sentence | undefined => {
 
 /** The approval sentence of a grant; a grant of one method on its targets reads as its reach. */
 const grantSentence = (intent: WorkspaceIntent, scope: WorkspaceGrantScope): Sentence | undefined => {
-  const { recipient, recipientDomain, file, role, calendar } = scope.targets
+  const { recipientDomain, file, role, calendar } = scope.targets
+  const recipient = scope.targets.recipient === undefined ? undefined : shownPerson(intent, scope.targets.recipient)
   if (scope.method !== undefined) return undefined
   if (scope.action === "mail.send") {
     const whom = recipient ?? (recipientDomain === undefined ? undefined : `anyone at ${recipientDomain}`)
@@ -127,12 +133,12 @@ const grantSentence = (intent: WorkspaceIntent, scope: WorkspaceGrantScope): Sen
 }
 
 /** The approval sentence of a mail rule, whose recipient and attachments the person picks each on its own. */
-const mailRuleSentence = (rule: WorkspaceRule): Sentence | undefined => {
+const mailRuleSentence = (intent: WorkspaceIntent, rule: WorkspaceRule): Sentence | undefined => {
   const { recipient, recipientDomain, attachments } = rule.when ?? {}
   if (rule.action !== "mail.send" || attachments === "some") return undefined
   return mailSentence(
     "any mail",
-    recipient ?? (recipientDomain === undefined ? "anyone" : `anyone at ${recipientDomain}`),
+    recipient !== undefined ? shownPerson(intent, recipient) : (recipientDomain === undefined ? "anyone" : `anyone at ${recipientDomain}`),
     attachments === undefined ? "with or without attachments" : "without attachments",
   )
 }
@@ -275,7 +281,7 @@ const workspaceOptions = (policy: WorkspacePolicy, intent: WorkspaceIntent) => {
     preselected: undefined,
     scopeAxes: runtimeAxes(policy, action, intent.request.account),
     drafts: workspaceStopAskingDrafts(policy, intent).map((draft) => ({
-      parts: mailRuleSentence(draft.rule) ?? ruleSentence(draft.rule.action, workspaceRuleReach(draft.rule)),
+      parts: mailRuleSentence(intent, draft.rule) ?? ruleSentence(draft.rule.action, workspaceRuleReach(draft.rule)),
       reach: draft.reach,
       chip: workspaceRuleChip(draft.rule) || draft.rule.action,
       may: workspaceRuleReach(draft.rule),

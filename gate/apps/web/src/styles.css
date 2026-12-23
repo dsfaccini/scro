@@ -2861,12 +2861,6 @@ a.list-row:active .list-title {
   font-size: var(--text-sm);
 }
 
-/* The decision */
-
-.decision {
-  border: 1px solid var(--card-edge);
-}
-
 /* Rejecting a proposal asks what to tell the agent, on a row of its own. */
 .reject-proposal {
   flex: 1 1 100%;
@@ -3280,8 +3274,9 @@ details.fold[open] > summary {
 }
 
 /* What the person just decided, one line at the top of the page they land on (C217). */
-/* C217's one line, also where a long target would wrap it, so the next request keeps Approve on the first screen. */
-.decided-line:not(:empty) {
+/* C217's one line, also where a long target would wrap it, so the next request keeps Approve on the first screen. Its room is there before its read lands. */
+.decided-line {
+  min-height: 1lh;
   margin-bottom: var(--space-4);
   font-size: 0.8125rem;
   font-weight: 500;
@@ -3707,16 +3702,6 @@ details.fold[open] > summary {
   font-weight: 500;
 }
 
-/* The decision: a hairline card, Approve green and 48 px tall, Deny outlined in red beside it. */
-.approval .decision {
-  border: 1px solid var(--card-edge);
-  padding: 6px var(--space-3);
-}
-
-.approval .decision > .stack-sm {
-  --stack-gap: 4px;
-}
-
 .approval .decision-buttons .btn {
   min-height: max(44px, 2.75rem);
   padding: var(--space-2) var(--space-3);
@@ -3825,6 +3810,7 @@ html:has(.ask) {
   display: inline-block;
   max-width: 100%;
   padding: 0 8px 0 9px;
+  border: 1px solid var(--control-border);
   border-radius: 9px;
   background: var(--surface);
   line-height: 1.36;
@@ -3872,7 +3858,7 @@ html:has(.ask) {
 @media (min-width: 45rem) {
   .ask-sentence {
     font-size: 1.875rem;
-    line-height: 1.5;
+    line-height: 1.6;
   }
 }
 

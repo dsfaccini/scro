@@ -77,7 +77,17 @@ describe("the sentence of a GitHub approval", () => {
     })
   }
 
-  it("writes none for a request with several actions or a new repository, so the page shows its title and summary", () => {
+  it("names a new repository and who can see it", () => {
+    const intent = intentOf("repo.create", { owner: "octo" }, base)
+    const facts = (visibility: string) => [
+      { key: "repo-create:repo", label: "Repository", value: "octo/fresh", code: true },
+      { key: "repo-create:visibility", label: "Visibility", value: visibility, code: false },
+    ]
+    assert.strictEqual(words(requestSentence({ ...intent, facts: facts("public") })), "create the public repository octo/fresh")
+    assert.isUndefined(requestSentence({ ...intent, facts: facts("unknown") }))
+  })
+
+  it("writes none for a request with several actions or a new repository it cannot name, so the page shows its title and summary", () => {
     assert.isUndefined(requestSentence(intentOf("repo.create", { repo: "octo/fresh" }, base)))
     const two = intentOf("pr.merge", { repo: "octo/hello", pr: 12, base: "main", headSha: sha }, base)
     assert.isUndefined(requestSentence({ ...two, actions: [...two.actions, ...two.actions] }))

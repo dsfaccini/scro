@@ -159,7 +159,9 @@ describe("the Google Workspace gate", () => {
       const guests = { id: "e1", summary: "Standup", attendees: [{ email: "bo@other.example" }] }
       testWorkspace.answer = () => ({ status: 200, stamp, body: utf8(JSON.stringify(guests)) })
       const { id } = yield* ask(browser, change)
-      assert.include((yield* approvalDetail(browser, id)).intent, "bo@other.example")
+      const invited = yield* approvalDetail(browser, id)
+      assert.include(invited.intent, "bo@other.example")
+      assert.include(sentenceText(invited.parts ?? []), "this event with bo@other.example (external) on calendar ")
     }).pipe(Effect.provide(layer())),
   )
 

@@ -34,7 +34,7 @@ const scopeSentence = (scope: Reach, operation: string, request = false): Senten
         : sentence`remove the label ${label} from ${item(targets.pr)} in ${repo}`
     }
     case "workflow.rerun": {
-      const event = scope.wholeRepo || scope.anyWorkflow === true || targets.event === undefined ? "" : ` started by ${revealInvisible(targets.event)}`
+      const event = scope.wholeRepo || scope.anyWorkflow === true || targets.event === undefined ? "" : ` started by ${revealInvisible(targets.event.replaceAll("_", " "))}`
       const workflow = scope.wholeRepo || scope.anyWorkflow === true || targets.workflow === undefined ? "any workflow" : targets.workflow
       const on =
         scope.wholeRepo || scope.anyRef === true
@@ -58,13 +58,20 @@ export const grantSentence = (scope: GrantScope): Sentence => scopeSentence(scop
 
 /**
  * The sentence of the request, once; `undefined` when it asks about several
- * actions, works through a comment command, or names no repo, so the page
+ * actions, works through a comment command, or misses what it would name, so the page
  * shows its title with the summary under it.
  */
 export const requestSentence = (intent: Intent): Sentence | undefined => {
   const action = askedAction(intent)
   if (action === undefined || intent.actions.length !== 1 || action.targets.command !== undefined || action.targets.bot !== undefined) return undefined
-  if (action.action === "repo.create" || action.targets.variable !== undefined) return undefined
+  if (action.action === "repo.create") {
+    const said = (key: string) => intent.facts.find((f) => f.key === key)?.value
+    const [repo, visibility] = [said("repo-create:repo"), said("repo-create:visibility")]
+    return repo === undefined || (visibility !== "public" && visibility !== "private" && visibility !== "internal")
+      ? undefined
+      : sentence`create the ${fact(visibility)} repository ${fact(shownName(repo))}`
+  }
+  if (action.targets.variable !== undefined) return undefined
   const scope = grantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 }, width: "exact" })
   if (scope === undefined) return undefined
   return scopeSentence(scope, titleWords(approvalTitle(intentOperationWords(intent), actions[action.action].description)), true)

@@ -82,6 +82,17 @@ const custom = "custom"
  * A word of the sentence. With more than one choice it opens the device's own
  * picker, a `<select>` laid over the word; with one it is plain text.
  */
+/** A long name breaks after a slash before it breaks inside a word. */
+const breakable = (text: string): ReactNode =>
+  /\S{25}/.test(text)
+    ? text.split(/(?<=\/)/).map((part, i) => (
+        <Fragment key={i}>
+          {i > 0 && <wbr />}
+          {part}
+        </Fragment>
+      ))
+    : text
+
 function Word({
   label,
   text,
@@ -98,12 +109,12 @@ function Word({
   /** A last choice that opens a field instead of picking. */
   readonly other?: { readonly text: string; readonly run: () => void }
 }) {
-  if (choices.length < 2 && other === undefined) return <b translate="no">{text}</b>
+  if (choices.length < 2 && other === undefined) return <b translate="no">{breakable(text)}</b>
   const selected = choices.findIndex((c) => c.selected)
   return (
     <span className="ask-word">
       <span aria-hidden="true">
-        <b translate="no">{text}</b>
+        <b translate="no">{breakable(text)}</b>
         <Icon name="chevron" />
       </span>
       <select
@@ -496,7 +507,7 @@ export function ApprovalDecision({
           )}
           <p className="muted">
             {gateName(detail.gate)}.{" "}
-            {detail.waiting ? "It is waiting now." : "It stopped waiting. Approving lets one retry through within 15 min."} Asked <Ago millis={detail.createdAt} />
+            {detail.waiting ? "It is waiting now." : pick._tag === "Once" ? "It stopped waiting. Approving lets one retry through within 15 min." : "It stopped waiting, so the agent has to try again."} Asked <Ago millis={detail.createdAt} />
             {instance !== null && (
               <>
                 {" "}
