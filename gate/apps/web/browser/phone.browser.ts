@@ -235,7 +235,9 @@ describe("phone layout", () => {
     })
     const read = /\/api\/approval\?id=apr_phone_merge/
     for (const sensitive of [false, true]) {
-      const detail = githubApproval(sensitive ? "apr_phone_merge_sensitive" : "apr_phone_merge", intentFor(sensitive))
+      const id = sensitive ? "apr_phone_merge_sensitive" : "apr_phone_merge"
+      // The sensitive one waits in an approval group, whose button joins the two at the screen's end.
+      const detail = { ...githubApproval(id, intentFor(sensitive)), group: sensitive ? [id, "apr_phone_merge_grouped"] : [] }
       await page.route(read, (route) => route.fulfill({ json: detail }))
       try {
         await page.goto(`${origin}/approvals/${detail.id}`)
@@ -248,6 +250,7 @@ describe("phone layout", () => {
         } else {
           await onFirstScreen(approve, "a PR merge with failed checks")
         }
+        assert.strictEqual(await page.getByRole("button", { name: "Review and approve all 2" }).count(), sensitive ? 1 : 0)
         assert.isTrue(await page.getByText("failure", { exact: true }).isVisible())
         assert.strictEqual(await page.getByRole("link", { name: "Open pull request 12 at a134ef9 on GitHub" }).getAttribute("href"), diff)
         const commit = page.locator("summary", { hasText: "Head commit" })
