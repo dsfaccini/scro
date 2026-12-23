@@ -1,0 +1,5 @@
+- C-mounted-data-startup [deploy] Wait for an opt-in verified writable data mount for a bounded time before proxy state initialization, and let each process read the one seam secret from either its environment value or a regular mode-0600 non-symlink file — late-mounted containers can start without a shell or exported secret.
+
+With a positive `SCRO_PROXY_DATA_DIR_WAIT_TIMEOUT`, the proxy process waits before initializing its data directory. `SCRO_PROXY_DATA_DIR_MOUNT_POINT` may name a mount root above the data directory; when unset, the data directory is the mount point. The proxy process verifies the mount is present and writable; startup fails when the configured wait expires. The wait is off by default.
+
+The proxy process accepts its seam secret from `SCRO_PROXY_SEAM_SECRET` or `SCRO_PROXY_SEAM_SECRET_FILE`; the gate process accepts the same secret from `SCRO_GATE_SEAM_SECRET` or `SCRO_GATE_SEAM_SECRET_FILE`. Each process uses one source, never both. A secret file is a regular mode-0600 file, not a symlink. Both processes read it at startup; changing it requires restarting both.

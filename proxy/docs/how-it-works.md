@@ -45,7 +45,7 @@ Commands, environment variables, headers and messages use the scro names.
 Strings that enter a signature keep the old ones, such as the crypto domain
 labels (`egress-broker/v1/…`, [`formats.md`](formats.md)). One gate process
 runs every gate: the proxy process reads its URL from `SCRO_PROXY_GATE_URL`
-and shares one seam secret with it, `SCRO_PROXY_SEAM_SECRET`. Each authorize
+and shares one seam secret with it. Each authorize
 call names the credential's gate; GitHub's id is `github`. A gate's
 read-through fetch settings are `SCRO_PROXY_GATE_{ID}_*`.
 

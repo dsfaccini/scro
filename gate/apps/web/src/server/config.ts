@@ -1,3 +1,5 @@
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs"
+import { isAbsolute } from "node:path"
 import { Config, ConfigProvider, Context, Effect, Layer, Option, Redacted, Schema } from "effect"
 
 export class InvalidWebConfig extends Schema.TaggedError<InvalidWebConfig>()("InvalidWebConfig", {
@@ -15,9 +17,9 @@ export interface WebConfigValues {
   readonly origin: string
   readonly databasePath: string
   /**
-   * The seam secret: the bearer token the proxy process sends on
-   * `/v1/authorize`, the proxy process's `SCRO_PROXY_SEAM_SECRET`. Unset,
-   * `/v1/authorize` answers 503 and the proxy process denies every request.
+   * The shared bearer token the proxy process sends on `/v1/authorize`.
+   * Without a seam secret, `/v1/authorize` answers 503 and the proxy process
+   * denies every request it sends there.
    */
   readonly seamSecret?: Redacted.Redacted<string>
   /** An ntfy topic URL that also receives approval notifications. */
@@ -95,6 +97,55 @@ const loopbackHosts: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[
 
 /** The proxy process refuses a shorter seam secret. */
 export const minSeamSecretLength = 32
+
+const maxSeamSecretFileBytes = 4096
+
+const readSeamSecretFile = (path: string): string => {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || (stat.mode & 0o7777) !== 0o600 || stat.size > maxSeamSecretFileBytes) {
+      throw new Error("invalid seam secret file metadata")
+    }
+    const bytes = Buffer.alloc(maxSeamSecretFileBytes + 1)
+    let size = 0
+    while (size < bytes.length) {
+      const read = readSync(fd, bytes, size, bytes.length - size, null)
+      if (read === 0) break
+      size += read
+    }
+    if (size > maxSeamSecretFileBytes) throw new Error("seam secret file is too large")
+    return bytes.toString("latin1", 0, size).replace(/\r?\n$/, "")
+  } finally {
+    closeSync(fd)
+  }
+}
+
+const loadSeamSecret = Effect.gen(function* () {
+  const value = yield* Config.option(Config.Redacted("SCRO_GATE_SEAM_SECRET"))
+  const file = yield* Config.option(Config.String("SCRO_GATE_SEAM_SECRET_FILE"))
+  // The default config provider treats empty strings as missing.
+  if (Option.isNone(file) && process.env.SCRO_GATE_SEAM_SECRET_FILE !== "") return value
+  if (Option.isSome(value) || process.env.SCRO_GATE_SEAM_SECRET === "") {
+    return yield* new InvalidWebConfig({ message: "Set only one of SCRO_GATE_SEAM_SECRET_FILE and SCRO_GATE_SEAM_SECRET" })
+  }
+  const path = Option.getOrElse(file, () => "")
+  if (!isAbsolute(path)) {
+    return yield* new InvalidWebConfig({ message: "SCRO_GATE_SEAM_SECRET_FILE must be an absolute path" })
+  }
+  const secret = yield* Effect.try({
+    try: () => readSeamSecretFile(path),
+    catch: () => new InvalidWebConfig({
+      message: `SCRO_GATE_SEAM_SECRET_FILE must name a readable regular mode-0600 file of at most ${maxSeamSecretFileBytes} bytes and must not be a symlink`,
+    }),
+  })
+  if (secret.length < minSeamSecretLength || secret.trim() !== secret || /[^ -~]/.test(secret)) {
+    return yield* new InvalidWebConfig({
+      message: `SCRO_GATE_SEAM_SECRET_FILE must contain at least ${minSeamSecretLength} printable ASCII characters without surrounding whitespace`,
+    })
+  }
+  return Option.some(Redacted.make(secret))
+})
 
 /**
  * Every variable named `CRAM_…`, the names from before cram became scro
@@ -187,7 +238,7 @@ export class WebConfig extends Context.Service<
       }
       const origin = yield* Config.String("SCRO_GATE_ORIGIN").pipe(Config.withDefault("http://localhost:3000"))
       const databasePath = yield* Config.String("SCRO_GATE_DATABASE").pipe(Config.withDefault("scro.db"))
-      const seamSecret = yield* Config.option(Config.Redacted("SCRO_GATE_SEAM_SECRET"))
+      const seamSecret = yield* loadSeamSecret
       const ntfyUrl = yield* Config.option(Config.String("SCRO_GATE_NTFY_URL"))
       // Empty is unset, as for SCRO_GATE_PROXY_CREDENTIAL_ID.
       const ntfyToken = Option.filter(yield* Config.option(Config.Redacted("SCRO_GATE_NTFY_TOKEN")), (token) => Redacted.value(token) !== "")

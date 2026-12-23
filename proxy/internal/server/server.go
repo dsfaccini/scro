@@ -112,13 +112,6 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	if cfg.HostedClaimSocket && cfg.HostedClaim == nil {
 		return errors.New("the hosted claim socket requires hosted claim setup")
 	}
-	if cfg.GatesFile != "" {
-		loaded, err := config.LoadGatesFile(cfg.GatesFile)
-		if err != nil {
-			return fmt.Errorf("SCRO_PROXY_GATES_FILE: %w", err)
-		}
-		cfg.Gates = loaded
-	}
 	if o.Clock == nil {
 		o.Clock = vault.SystemClock()
 	}
@@ -128,14 +121,46 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	}
 	logger := slog.New(slog.NewJSONHandler(logOut, nil))
 
-	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
-		return fmt.Errorf("data directory: %w", err)
+	var dataDir *os.File
+	if cfg.DataDirWaitTimeout > 0 {
+		mounted, gateProcess, err := waitForMountedDataDir(ctx, cfg, logger)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		dataDir = mounted
+		cfg.GateProcess = gateProcess
+		defer dataDir.Close()
+		if err := lockDataDirFile(dataDir); err != nil {
+			return err
+		}
+	} else if cfg.GateProcess != nil {
+		loaded, err := cfg.GateProcess.LoadSeamSecret("", "")
+		if err != nil {
+			return err
+		}
+		cfg.GateProcess = &loaded
 	}
-	dataDir, err := lockDataDir(cfg.DataDir)
-	if err != nil {
-		return err
+	if cfg.GatesFile != "" {
+		loaded, err := config.LoadGatesFile(cfg.GatesFile)
+		if err != nil {
+			return fmt.Errorf("SCRO_PROXY_GATES_FILE: %w", err)
+		}
+		cfg.Gates = loaded
 	}
-	defer dataDir.Close()
+	if dataDir == nil {
+		if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+			return fmt.Errorf("data directory: %w", err)
+		}
+		opened, err := lockDataDir(cfg.DataDir)
+		if err != nil {
+			return err
+		}
+		dataDir = opened
+		defer dataDir.Close()
+	}
 	if cfg.HostedClaim != nil {
 		if err := dataDir.Sync(); err != nil {
 			return fmt.Errorf("sync hosted vault data directory: %w", err)

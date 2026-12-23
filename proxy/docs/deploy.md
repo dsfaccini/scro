@@ -55,6 +55,8 @@ variable, the names from before the scro rename; the error names the new one.
 | `SCRO_PROXY_VAULT_TRUSTED_PROXY` | unset | the reverse proxy in front of the vault listener, one loopback or private IP address, e.g. Caddy's on the compose network. From that peer only, the vault listener takes the client address from the rightmost `X-Forwarded-For` entry; from any other it uses the connection's peer. A public address, a prefix or a name stops `serve` |
 | `SCRO_PROXY_VAULT_PRIVATE_APPROVAL_CIDR` | unset | permits direct approval links for authorized TLS peers in this private CIDR (RFC 1918, RFC 6598 or RFC 4193), once the vault has verified its passkeys. See [Direct private approvals](#direct-private-approvals). |
 | `SCRO_PROXY_DATA_DIR` | `/data` | `state.json`, `audit.jsonl`, `ca.key`, `ca.pem`, `read-cookie.key`, `blocks.json` |
+| `SCRO_PROXY_DATA_DIR_WAIT_TIMEOUT` | `0` | Linux startup wait for a writable vault data mount. A positive duration up to `10m` enables the wait. See [Mount the vault data before startup](#mount-the-vault-data-before-startup). |
+| `SCRO_PROXY_DATA_DIR_MOUNT_POINT` | `SCRO_PROXY_DATA_DIR` | Absolute mount point for the startup wait. Set it when the data directory is below the mount point. Requires a positive wait timeout. |
 | `SCRO_PROXY_PROXY_ADDR` / `SCRO_PROXY_VAULT_ADDR` / `SCRO_PROXY_FETCH_ADDR` | `:8080` / `:8081` / `127.0.0.1:8082` | listen addresses; a compose file sets `SCRO_PROXY_FETCH_ADDR=:8082` |
 | `SCRO_PROXY_SELF_ADDRS` | empty | this VM's public addresses, comma-separated IPs or CIDR prefixes (`203.0.113.7,2001:db8::/64`); blind tunnels never reach them |
 | `SCRO_PROXY_PROXY_TLS` | `true` | `false` only behind a private network or tunnel |
@@ -69,7 +71,8 @@ variable, the names from before the scro rename; the error names the new one.
 | `SCRO_PROXY_BREACH_CANARIES` | `off` | `on` enables calibrated CONNECT anomaly incidents, opt-in breach-detection canaries, `GET /v1/canaries`, `/v1/forwarder/canary-*`, and the Vault page's Breach detection and Security incidents UI. When `off` (the default), `serve` creates no `canary-meta.key`, `canaries.json`, or `security-incidents.json`, returns `404 breach_canaries_disabled` on canary routes and signed actions, returns `200 {"events":[]}` on `GET /v1/canary-events`, and hides canary UI. Authenticated `GET /v1/status` reports `breach_canaries_enabled`. Any value other than `on` or `off` stops `serve` |
 | `SCRO_PROXY_GATE_TIMEOUT` | `120s` | how long the proxy waits for an authorize answer or an agent host answer |
 | `SCRO_PROXY_GATE_URL` | unset | the gate process's base URL, the one gate process every gate runs in; `http` only for loopback, private or single-label hosts, or a name under `.internal`, such as `gate.railway.internal`. Unset: no gate process, and a request that would use a credential with a gate gets `503` |
-| `SCRO_PROXY_SEAM_SECRET` | — | the seam secret, at least 32 bytes, shared with the gate process (its `SCRO_GATE_SEAM_SECRET`); required with `SCRO_PROXY_GATE_URL`, refused without it |
+| `SCRO_PROXY_SEAM_SECRET` | unset | The seam secret, at least 32 bytes. Set exactly one seam secret source with `SCRO_PROXY_GATE_URL`. |
+| `SCRO_PROXY_SEAM_SECRET_FILE` | unset | Absolute path to a regular mode-`0600` file containing the seam secret. See [Read the seam secret from a file](#read-the-seam-secret-from-a-file). |
 | `SCRO_PROXY_AGENT_HOST` | unset | the agent host, e.g. `scro.agent`: the host agents use to reach the gate process's `/v1/agent/` endpoints; only with `SCRO_PROXY_GATE_URL` |
 | `SCRO_PROXY_GATES_FILE` | unset | absolute path to an env-style file holding the `SCRO_PROXY_GATE_*` fetch lists below; mutually exclusive with `SCRO_PROXY_GATE_*` in the environment. `SIGHUP` reloads it live without restarting the proxy process, keeping the previous lists if the file does not parse (C484) |
 | `SCRO_PROXY_GATE_{ID}_FETCH_PATHS` | empty (`hetzner`: `/v1/servers/*`; `route`: `/api/v2/device/*,/v1/servers/*` and the Polar item paths in `route.DefaultFetchPaths`; a value you set replaces them all; `azure`: the lookups its decisions need; never set for `slack`) | path globs the gate `{ID}` may `GET` through fetch; for `aws` each is `{service model}:{glob}`, such as `bedrock:/logging/modelinvocations` |
@@ -104,6 +107,38 @@ The person's phone or laptop reaches the vault page in one of two ways:
   ACME client)
   and set `SCRO_PROXY_VAULT_TLS_CERT` and `SCRO_PROXY_VAULT_TLS_KEY`. Publish
   `443:8081`. No other process sees the unlock body. Reload means restart.
+
+### Mount the vault data before startup
+
+For a Linux deployment where another process mounts the encrypted filesystem,
+set `SCRO_PROXY_DATA_DIR_WAIT_TIMEOUT` to a positive duration such as `2m`.
+Set `SCRO_PROXY_DATA_DIR_MOUNT_POINT` to the encrypted filesystem's mount point
+when it is above `SCRO_PROXY_DATA_DIR`. Give the proxy process access to
+`/proc` so it can identify the mount through the kernel's mount IDs. Create
+the data directory on the encrypted filesystem and give the proxy process
+permission to create, write and remove files there.
+
+The proxy process waits for the mount and probes writes before opening vault
+data or starting listeners. A writable directory on the underlying filesystem
+does not satisfy the wait. A missing seam secret file can arrive within the
+same timeout. On timeout, `serve` exits without initializing the vault. Leave
+the timeout at `0` to let `serve` create the data directory at startup.
+
+For a container policy that disables standard I/O, configure hosted claim
+setup with `SCRO_PROXY_HOSTED_CLAIM=on`. Pass the provisioner's claim hash,
+operation ID and expiry through `SCRO_PROXY_HOSTED_CLAIM_HASH`,
+`SCRO_PROXY_HOSTED_CLAIM_OPERATION` and `SCRO_PROXY_HOSTED_CLAIM_EXPIRES_AT`.
+The person uses the claim link to register their first passkey. The proxy
+process never logs a setup code in hosted claim mode.
+
+### Read the seam secret from a file
+
+Set `SCRO_PROXY_SEAM_SECRET_FILE` instead of `SCRO_PROXY_SEAM_SECRET` and
+give the gate process the same seam secret. Both processes accept a regular
+file with mode `0600`, no symlink at the file path, and up to 4096 bytes. Put
+at least 32 printable ASCII characters on one line, with no surrounding
+whitespace. A single final LF or CRLF is optional. Use a copy owned by each
+process's user when the processes run under different users.
 
 ## The unlock body carries the vault key
 
@@ -158,10 +193,9 @@ body.
   Each fetch `GET` leaves a `fetch.get` record and each AWS operation fetch a
   `fetch.call` record; a spike of them is the sign of
   a leaked seam secret.
-- On a leaked seam secret, set a new `SCRO_PROXY_SEAM_SECRET` on the proxy
-  process and the same value as `SCRO_GATE_SEAM_SECRET` on the gate process,
-  and restart both. That also rotates the
-  agent signature key, which derives from the same secret.
+- On a leaked seam secret, put the same new value in each process's
+  configured environment variable or seam secret file, then restart both.
+  This also rotates the agent signature key, which derives from the seam secret.
 - To end every browser's read cookie, stop the proxy process, delete
   `read-cookie.key` and start it: it writes a new key, and each browser
   taps a passkey once to list the vault again. Removing a passkey ends the

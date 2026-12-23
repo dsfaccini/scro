@@ -114,6 +114,7 @@ export const groups: Group[] = [
 				slug: 'deploy',
 				description:
 					'Pick a network model, public ports or a tailnet; what every model needs, what install hardens, where passkeys live, the custody transfer.',
+				omitFromSmall: ['Appendix: a late custody transfer'],
 			},
 			{
 				source: 'gate/docs/deploy/vm.md',
@@ -186,6 +187,7 @@ export const groups: Group[] = [
 					'Work on AWS',
 					'Work on Google Cloud',
 					'Work on Google Workspace',
+					'Work on Azure',
 					'Work on Cloudflare',
 					'Work on Railway',
 					'Work on Fly.io',

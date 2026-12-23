@@ -40,7 +40,8 @@ const (
 	oldPrefix = "CRAM_"
 
 	// MinSeamSecretLen is the shortest accepted seam secret, in bytes.
-	MinSeamSecretLen = 32
+	MinSeamSecretLen      = 32
+	maxDataDirWaitTimeout = 10 * time.Minute
 	// DefaultFetchGetPerMinute is a gate's fetch budget when
 	// SCRO_PROXY_GATE_{ID}_FETCH_GET_PER_MINUTE is unset (D117), but the gate
 	// railway's, railway.FetchPerMinute. The gate cloudflare's too: one
@@ -52,9 +53,13 @@ const (
 
 // Config is the proxy process's server settings.
 type Config struct {
-	DataDir   string
-	ProxyAddr string
-	AdminAddr string
+	DataDir string
+	// DataDirWaitTimeout requires DataDir to be writable on its mount before serve starts.
+	DataDirWaitTimeout time.Duration
+	// DataDirMountPoint names the late mount if it is above DataDir.
+	DataDirMountPoint string
+	ProxyAddr         string
+	AdminAddr         string
 	// HostedClaim enables hosted setup and binds the initial link.
 	HostedClaim *claim.Link `json:"-"`
 	// HostedClaimSocket exposes the local provisioner interface.
@@ -150,17 +155,24 @@ type Config struct {
 }
 
 // GateProcess is the gate process from SCRO_PROXY_GATE_URL,
-// SCRO_PROXY_SEAM_SECRET and SCRO_PROXY_AGENT_HOST.
+// SCRO_PROXY_SEAM_SECRET or SCRO_PROXY_SEAM_SECRET_FILE, and SCRO_PROXY_AGENT_HOST.
 type GateProcess struct {
 	// URL is the gate process's base URL; the proxy process calls
 	// {URL}/v1/authorize and forwards agent host calls to {URL}/v1/agent/.
 	URL *url.URL
 	// SeamSecret authenticates the proxy process to the gate process and the
 	// gate process to /v1/fetch, and keys the agent signature.
-	SeamSecret Secret
+	SeamSecret     Secret
+	seamSecretFile string
 	// AgentHost is the agent host, as "name:port". Empty means none.
 	AgentHost string
 }
+
+func (p GateProcess) String() string {
+	return fmt.Sprintf("{url=%s seam_secret=%s agent_host=%s}", p.URL, p.SeamSecret, p.AgentHost)
+}
+
+func (p GateProcess) GoString() string { return p.String() }
 
 // Gate is one gate's read-through fetch settings, from
 // SCRO_PROXY_GATE_{ID}_FETCH_QUERIES, _FETCH_PATHS, _FETCH_OPERATIONS,
@@ -235,10 +247,15 @@ func (c Config) String() string {
 	for i, p := range c.TrustedRouters {
 		routers[i] = p.String()
 	}
-	fmt.Fprintf(&b, "data_dir=%s proxy_addr=%s vault_addr=%s fetch_addr=%s vault_tls=%t vault_plaintext_private_network=%t proxy_tls=%t require_proxy_protocol_v2=%t trusted_routers=%s proxy_hosts=%s self_addrs=%s vault_origin=%s rp_id=%s ui_origin=%s vault_trusted_proxy=%s gate_timeout=%s max_window=%s max_token_ttl=%s token_set_credentials=%t passkey_offers=%t breach_canaries=%t pg_broker=%t",
-		c.DataDir, c.ProxyAddr, c.AdminAddr, c.FetchAddr, c.AdminTLSCert != "", c.AdminPlaintextPrivateNetwork, c.ProxyTLS, c.RequireProxyProtocolV2, strings.Join(routers, ","), strings.Join(c.ProxyHosts, ","), strings.Join(self, ","), c.AdminOrigin, c.RPID, c.UIOrigin, trusted, c.GateTimeout, c.MaxWindow, c.MaxTokenTTL, c.TokenSetCredentials, c.PasskeyOffers, c.BreachCanaries, c.PGBroker)
+	if c.DataDirWaitTimeout > 0 {
+		fmt.Fprintf(&b, "data_dir_wait_timeout=%s", c.DataDirWaitTimeout)
+	} else {
+		fmt.Fprintf(&b, "data_dir=%s", c.DataDir)
+	}
+	fmt.Fprintf(&b, " proxy_addr=%s vault_addr=%s fetch_addr=%s vault_tls=%t vault_plaintext_private_network=%t proxy_tls=%t require_proxy_protocol_v2=%t trusted_routers=%s proxy_hosts=%s self_addrs=%s vault_origin=%s rp_id=%s ui_origin=%s vault_trusted_proxy=%s gate_timeout=%s max_window=%s max_token_ttl=%s token_set_credentials=%t passkey_offers=%t breach_canaries=%t pg_broker=%t",
+		c.ProxyAddr, c.AdminAddr, c.FetchAddr, c.AdminTLSCert != "", c.AdminPlaintextPrivateNetwork, c.ProxyTLS, c.RequireProxyProtocolV2, strings.Join(routers, ","), strings.Join(c.ProxyHosts, ","), strings.Join(self, ","), c.AdminOrigin, c.RPID, c.UIOrigin, trusted, c.GateTimeout, c.MaxWindow, c.MaxTokenTTL, c.TokenSetCredentials, c.PasskeyOffers, c.BreachCanaries, c.PGBroker)
 	if p := c.GateProcess; p != nil {
-		fmt.Fprintf(&b, " gate_process={url=%s seam_secret=%s agent_host=%s}", p.URL, p.SeamSecret, p.AgentHost)
+		fmt.Fprintf(&b, " gate_process=%s", p)
 	} else {
 		b.WriteString(" gate_process=none")
 	}
@@ -317,6 +334,21 @@ func Parse(environ []string) (Config, error) {
 	var err error
 	if c.DataDir, err = parseDataDir(get("SCRO_PROXY_DATA_DIR", "/data")); err != nil {
 		fail("SCRO_PROXY_DATA_DIR", err)
+	}
+	if c.DataDirWaitTimeout, err = time.ParseDuration(get("SCRO_PROXY_DATA_DIR_WAIT_TIMEOUT", "0")); err != nil || c.DataDirWaitTimeout < 0 || c.DataDirWaitTimeout > maxDataDirWaitTimeout {
+		fail("SCRO_PROXY_DATA_DIR_WAIT_TIMEOUT", errors.New("must be a duration from 0 to 10m"))
+	}
+	if mountPoint, set := lookup("SCRO_PROXY_DATA_DIR_MOUNT_POINT"); set {
+		c.DataDirMountPoint, err = parseDataDir(mountPoint)
+		rel, relErr := filepath.Rel(c.DataDirMountPoint, c.DataDir)
+		switch {
+		case c.DataDirWaitTimeout <= 0:
+			fail("SCRO_PROXY_DATA_DIR_MOUNT_POINT", errors.New("requires a positive SCRO_PROXY_DATA_DIR_WAIT_TIMEOUT"))
+		case err != nil:
+			fail("SCRO_PROXY_DATA_DIR_MOUNT_POINT", err)
+		case relErr != nil || !filepath.IsLocal(rel):
+			fail("SCRO_PROXY_DATA_DIR_MOUNT_POINT", errors.New("must contain SCRO_PROXY_DATA_DIR"))
+		}
 	}
 	hosted := get("SCRO_PROXY_HOSTED_CLAIM", "off")
 	claimHash, hasClaimHash := lookup("SCRO_PROXY_HOSTED_CLAIM_HASH")
@@ -784,17 +816,19 @@ func parsePositiveDuration(v string) (time.Duration, error) {
 	return d, nil
 }
 
-// parseGateProcess reads SCRO_PROXY_GATE_URL, SCRO_PROXY_SEAM_SECRET and
-// SCRO_PROXY_AGENT_HOST. Without SCRO_PROXY_GATE_URL there is no gate process,
-// and the other two must be unset.
+// parseGateProcess consumes the gate URL, seam secret source and agent host.
 func parseGateProcess(lookup func(string) (string, bool)) (*GateProcess, []error) {
 	rawURL, hasURL := lookup("SCRO_PROXY_GATE_URL")
 	secret, hasSecret := lookup("SCRO_PROXY_SEAM_SECRET")
+	secretFile, hasSecretFile := lookup("SCRO_PROXY_SEAM_SECRET_FILE")
 	agentHost, hasAgentHost := lookup("SCRO_PROXY_AGENT_HOST")
 	var errs []error
 	if !hasURL {
 		if hasSecret {
 			errs = append(errs, errors.New("SCRO_PROXY_SEAM_SECRET: set only with SCRO_PROXY_GATE_URL"))
+		}
+		if hasSecretFile {
+			errs = append(errs, errors.New("SCRO_PROXY_SEAM_SECRET_FILE: set only with SCRO_PROXY_GATE_URL"))
 		}
 		if hasAgentHost {
 			errs = append(errs, errors.New("SCRO_PROXY_AGENT_HOST: set only with SCRO_PROXY_GATE_URL"))
@@ -806,8 +840,17 @@ func parseGateProcess(lookup func(string) (string, bool)) (*GateProcess, []error
 	if p.URL, err = parseGateURL(rawURL); err != nil {
 		errs = append(errs, fmt.Errorf("SCRO_PROXY_GATE_URL: %w", err))
 	}
-	if p.SeamSecret, err = parseSeamSecret(secret); err != nil {
-		errs = append(errs, fmt.Errorf("SCRO_PROXY_SEAM_SECRET: %w", err))
+	switch {
+	case hasSecretFile && hasSecret:
+		errs = append(errs, errors.New("SCRO_PROXY_SEAM_SECRET and SCRO_PROXY_SEAM_SECRET_FILE are mutually exclusive"))
+	case hasSecretFile:
+		if p.seamSecretFile, err = parseDataDir(secretFile); err != nil {
+			errs = append(errs, fmt.Errorf("SCRO_PROXY_SEAM_SECRET_FILE: %w", err))
+		}
+	default:
+		if p.SeamSecret, err = parseSeamSecret(secret); err != nil {
+			errs = append(errs, fmt.Errorf("SCRO_PROXY_SEAM_SECRET: %w", err))
+		}
 	}
 	if hasAgentHost {
 		if p.AgentHost, err = parseAgentHost(agentHost); err != nil {

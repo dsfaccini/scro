@@ -10,7 +10,8 @@ A credential may carry a gate, which its preset names (C4). For every
 request that matches that credential's allowlist, the proxy process asks the
 gate before it attaches the credential. One gate process runs every gate: the
 proxy process reads its base URL from `SCRO_PROXY_GATE_URL` and the seam
-secret from `SCRO_PROXY_SEAM_SECRET`. Credentials that carry the same gate may
+secret from `SCRO_PROXY_SEAM_SECRET` or `SCRO_PROXY_SEAM_SECRET_FILE`.
+Credentials that carry the same gate may
 form a credential group (proxy D106): when several members match one request,
 the proxy process offers them all in one call and the gate picks the one to
 attach. The byte-level formats are in `proxy/docs/formats.md` ("Request
@@ -985,8 +986,10 @@ facts against them (`gate/docs/design/vault-page-rendering.md` §2).
 
 The proxy process and the gate process run as two services in one compose
 file on one VM (`gate/deploy/compose.yml`). The proxy process reads
-`SCRO_PROXY_GATE_URL`, `SCRO_PROXY_SEAM_SECRET` and `SCRO_PROXY_AGENT_HOST`;
-the gate process reads the same seam secret as `SCRO_GATE_SEAM_SECRET`.
+`SCRO_PROXY_GATE_URL` and `SCRO_PROXY_AGENT_HOST`. The processes share one seam
+secret. Set `SCRO_PROXY_SEAM_SECRET` or `SCRO_PROXY_SEAM_SECRET_FILE` on the
+proxy process, and `SCRO_GATE_SEAM_SECRET` or `SCRO_GATE_SEAM_SECRET_FILE` on
+the gate process. See the [seam secret file format](deploy.md#read-the-seam-secret-from-a-file).
 
 ## 7. Vault state read
 
@@ -1342,7 +1345,7 @@ Non-HTTP named PostgreSQL operations use three seam endpoints when
 
 - `POST /v1/authorize-action` — proxy-to-gate authorization for `action.v1`
   payloads (`<= 64 KiB`, RFC 8785 canonical JSON, length-prefixed HMAC
-  `request_commitment` and `permit_hash` over `SCRO_PROXY_SEAM_SECRET`). Returns
+  `request_commitment` and `permit_hash` over the seam secret). Returns
   `ActionV1Decision` (`allow` or `deny`, optionally `pending_approval` with
   `approval_id` and `approval_url`).
 - `POST /v1/action-outcome` — records execution state transitions

@@ -67,6 +67,21 @@ Other ways to run it:
 - A GitHub fine-grained token per owner (`docs/getting-started.md`, "The
   GitHub tokens").
 
+### Mount the seam secret from a file
+
+For container deployments that mount the seam secret as a file, set
+`SCRO_GATE_SEAM_SECRET_FILE` to its absolute path inside the gate container.
+Leave `SCRO_GATE_SEAM_SECRET` unset. Mount a regular mode-`0600` file read-only
+and give its owner the UID the gate process runs as (`1000` in the gate
+image). The path must point directly to the file. The gate process refuses
+a symlink.
+
+Use the same secret in the proxy process through
+`SCRO_PROXY_SEAM_SECRET_FILE`. The file holds at least 32 printable ASCII
+characters with no surrounding whitespace. It can end in one LF or CRLF
+and is at most 4096 bytes including the line ending. Both processes read
+the secret at startup, so restart both after changing it.
+
 <!-- repo-only -->
 ## Notifications to the native app
 

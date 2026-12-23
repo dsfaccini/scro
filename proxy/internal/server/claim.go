@@ -15,11 +15,18 @@ func lockDataDir(dir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := lockDataDirFile(f); err != nil {
 		f.Close()
-		return nil, fmt.Errorf("lock vault data directory: %w", err)
+		return nil, err
 	}
 	return f, nil
+}
+
+func lockDataDirFile(f *os.File) error {
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("lock vault data directory: %w", err)
+	}
+	return nil
 }
 
 const hostedClaimSocket = "claim.sock"
