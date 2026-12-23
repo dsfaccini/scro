@@ -1,0 +1,128 @@
+import { readFileSync } from "node:fs"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import aws from "../../test/fixtures/attestation/aws.json"
+import azure from "../../test/fixtures/attestation/azure.json"
+import lowFirmware from "../../test/fixtures/attestation/low-firmware.json"
+import manifest from "../../test/fixtures/attestation/manifest.json"
+import signed from "../../test/fixtures/attestation/signed-negatives.json"
+import { verifyAttestation } from "./verify.js"
+
+const pinName = "SCRO_ATTEST_MANIFEST_KEY_SHA256"
+const pin = readFileSync(new URL("../../test/fixtures/attestation/manifest-key.sha256", import.meta.url), "utf8").trim()
+
+const verify = (bundle: object, releaseManifest: object = manifest) =>
+  verifyAttestation(JSON.stringify(bundle), JSON.stringify(releaseManifest))
+
+const flipByte = (value: string, offset: number, encoding: "base64" | "base64url" = "base64") => {
+  const bytes = Buffer.from(value, encoding)
+  const index = offset >= 0 ? offset : bytes.length + offset
+  bytes.writeUInt8(bytes.readUInt8(index) ^ 1, index)
+  return bytes.toString(encoding)
+}
+
+describe("offline attestation verification", () => {
+  beforeEach(() => {
+    vi.stubEnv(pinName, pin)
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(new Date("2026-12-01T00:00:00Z"))
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
+  })
+
+  it("passes the Microsoft-endorsed Azure evidence at the inclusive Genoa firmware floors", () => {
+    expect(verify(azure)).toMatchObject({ status: "pass", tier: "Endorsed", warnings: [] })
+  })
+
+  it("passes the AWS VLEK evidence at the inclusive Milan firmware floors", () => {
+    expect(verify(aws)).toMatchObject({ status: "pass", tier: "Attested", warnings: [] })
+  })
+
+  it("warns when Genoa firmware, SNP and microcode are below their floors", () => {
+    const result = verify(lowFirmware)
+    expect(result).toMatchObject({ status: "warn", tier: "Endorsed" })
+    expect(result.warnings).toEqual([
+      expect.stringMatching(/firmware.*AMD-SB-3020/i),
+      expect.stringMatching(/SNP.*AMD-SB-3020/i),
+      expect.stringMatching(/microcode.*AMD-SB-3027/i),
+    ])
+  })
+
+  it.each([
+    ["version 3", signed.versionThreeReport],
+    ["missing launch mitigation", signed.noLaunchMitigationReport],
+  ])("warns when the mitigations are unconfirmed due to %s", (_label, report) => {
+    expect(verify({ ...aws, report })).toMatchObject({
+      status: "warn",
+      tier: "Attested",
+      warnings: [expect.stringMatching(/AMD-SB-3020 mitigation/i)],
+    })
+  })
+
+  it.each([
+    ["changed SNP report byte", { ...aws, report: flipByte(aws.report, 4) }, /SNP report signature/i],
+    ["changed SNP signature padding", { ...aws, report: flipByte(aws.report, -1) }, /SNP report signature/i],
+    ["unapproved measurement", { ...aws, report: signed.wrongMeasurementReport }, /measurement/i],
+    ["unapproved host data", { ...aws, report: signed.wrongHostDataReport }, /host.?data/i],
+    ["changed CCE policy", { ...azure, ccePolicy: flipByte(azure.ccePolicy, 0) }, /CCE policy/i],
+    ["mismatched nonce", { ...azure, nonce: "different-nonce" }, /nonce/i],
+    [
+      "runtime data with the same nonce but different bytes",
+      { ...azure, runtimeData: Buffer.from(JSON.stringify({ nonce: azure.nonce, other: true })).toString("base64") },
+      /report.?data/i,
+    ],
+    [
+      "VCEK presented as AWS evidence under the pinned intermediate",
+      { ...aws, certificates: { ...aws.certificates, leaf: signed.vcekUnderAwsIntermediate } },
+      /VLEK signing key/i,
+    ],
+    [
+      "a VLEK from the wrong provider",
+      { ...aws, certificates: { ...aws.certificates, leaf: signed.wrongCspLeaf } },
+      /provider ID/i,
+    ],
+    [
+      "an endorsement certificate from a different TCB",
+      { ...aws, certificates: { ...aws.certificates, leaf: signed.wrongTcbLeaf } },
+      /certificate TCB/i,
+    ],
+    [
+      "a VCEK certificate from a different chip",
+      { ...azure, certificates: { ...azure.certificates, leaf: signed.wrongChipIdLeaf } },
+      /hardware ID/i,
+    ],
+    ["a certificate chain from the wrong trust roots", { ...aws, certificates: azure.certificates }, /release pins/i],
+    [
+      "an altered leaf certificate signature",
+      { ...aws, certificates: { ...aws.certificates, leaf: flipByte(aws.certificates.leaf, -1) } },
+      /certificate chain signatures/i,
+    ],
+    ["a signed MAA token from a different issuer", { ...azure, maaToken: signed.wrongMaaIssuer }, /issuer/i],
+    ["a signed MAA token for different report data", { ...azure, maaToken: signed.wrongMaaReportData }, /MAA claims.*SNP report/i],
+    ["a signed MAA token endorsing another measurement", { ...azure, maaToken: signed.wrongMaaEndorsement }, /MAA claims.*SNP report/i],
+  ])("rejects %s", (_label, evidence, message) => {
+    expect(verify(evidence)).toMatchObject({ status: "fail", message: expect.stringMatching(message) })
+  })
+
+  it("rejects an altered MAA signature", () => {
+    const [header, claims, signature] = azure.maaToken.split(".")
+    if (!header || !claims || !signature) throw new Error("Missing synthetic MAA token segment")
+    const maaToken = `${header}.${claims}.${flipByte(signature, 0, "base64url")}`
+    expect(verify({ ...azure, maaToken })).toMatchObject({ status: "fail", message: expect.stringMatching(/MAA.*signature/i) })
+  })
+
+  it.each([
+    ["expired", signed.expiredManifest, /expired|validity/i],
+    ["incorrectly signed", { ...manifest, signature: flipByte(manifest.signature, -1) }, /manifest.*signature/i],
+    ["validly signed by a different key", signed.untrustedManifest, /manifest.*pin|fingerprint/i],
+  ])("rejects a manifest that is %s", (_label, releaseManifest, message) => {
+    expect(verify(aws, releaseManifest)).toMatchObject({ status: "fail", message: expect.stringMatching(message) })
+  })
+
+  it("requires the manifest key pin from outside the bundle and manifest", () => {
+    vi.stubEnv(pinName, undefined)
+    expect(verify(aws)).toMatchObject({ status: "fail", message: expect.stringMatching(/SCRO_ATTEST_MANIFEST_KEY_SHA256/) })
+  })
+})

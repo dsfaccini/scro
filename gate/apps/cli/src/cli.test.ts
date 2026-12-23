@@ -1062,7 +1062,8 @@ describe("scro --json", () => {
         "setup google-workspace",
         "skill",
       ]
-      assert.deepStrictEqual([...table.map(([name]) => name), ...noReply].toSorted(), leafCommands(scro).toSorted())
+      // The attestation JSON test in attest.test.ts supplies a pinned fixture signing key.
+      assert.deepStrictEqual([...table.map(([name]) => name), "attest", ...noReply].toSorted(), leafCommands(scro).toSorted())
       for (const [name, args, reply] of table) {
         const result = yield* runCli({ url, machine: machine.layer() }, ...name.split(" "), ...args, "--json")
         const printed = result.out.join("\n")
