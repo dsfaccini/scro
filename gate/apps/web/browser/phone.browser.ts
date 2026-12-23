@@ -821,7 +821,7 @@ describe("phone layout", () => {
     assert.isTrue(overflow.ok, `${what} scrolls sideways (${overflow.scrollWidth} > ${overflow.innerWidth})`)
     assert.deepStrictEqual(await checkNoNestedInteractive(page), [], `${what} has nested interactive controls`)
     assert.deepStrictEqual(await checkInputFontSizes(page, 16), [], `${what} has input font-size < 16px`)
-    assert.deepStrictEqual(await checkDecisionScreen(page), [], what)
+    assert.strictEqual((await checkDecisionScreen(page)).join("\n"), "", what)
   }
 
   /** Asserts every visible interactive target meets 44x44px (allowing only narrow documented waivers). */

@@ -19,7 +19,7 @@ export const pickWord = async (page: Page, name: string, text: RegExp) => {
   const value = await select.locator("option").filter({ hasText: text }).first().getAttribute("value")
   assert.isNotNull(value, `${name} has no choice ${String(text)}`)
   await select.selectOption(value)
-  assert.deepStrictEqual(await checkDecisionScreen(page), [], `after ${name} became ${String(text)}`)
+  assert.strictEqual((await checkDecisionScreen(page)).join("\n"), "", `after ${name} became ${String(text)}`)
 }
 
 /** What the sentence says, without the choices behind its words. */
