@@ -247,7 +247,7 @@ export const cloudflareActions: Readonly<Record<CloudflareActionName, Cloudflare
   "credential.revoke": withCapReason(ask("Delete a token, service token, OAuth client, signing key or deploy hook", hour20), "Revoking credentials can break services relying on them, so grants stay capped at 1 h and 20 uses."),
   "app.secret_mint": withCapReason(ask("Mint a secret for one app's end users: Turnstile, Calls, RealtimeKit, Stream playback, MoQ, Workflows", hour20), "Minted app secrets work outside scro, so grants stay capped at 1 h and 20 uses."),
   "store.destroy": locked("Destroy a whole store irreversibly: a zone, KV namespace, account, Vectorize index, AI Search instance, Artifacts repo, Durable Objects"),
-  "spend.commit": ask("Commit spend: register, renew or transfer a domain, order certificates, turn Argo on"),
+  "spend.commit": ask("Commit spend: register, renew or transfer a domain, order certificates, turn Argo or Cache Reserve on"),
   "billing.write": deny("Change billing or subscriptions"),
   "user.write": deny("Change the user's own profile"),
   "write.other": withCapReason(ask("Any other operation the OpenAPI names, keyed by its operation id", hour20), "Unclassified operations have unknown impact, so grants stay capped at 1 h and 20 uses."),
