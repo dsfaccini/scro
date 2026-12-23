@@ -293,7 +293,7 @@ offer's code and checks it against the CLI's, then signs `credential.add`.
 --locked` of its environment, maps its hosts beside GitHub's in
 `SCRO_PROXY_TEST_UPSTREAM`, and puts both fakes' CAs in one file for
 `SCRO_PROXY_TEST_UPSTREAM_CA`. The fake checks each signature with botocore's
-own signer and accepts only its own fake key pair, so a request it verified
+own signer and accepts only the key pairs in its fixtures, so a request it verified
 was signed by the proxy process. Its `requests.jsonl` is what reached
 upstream: `stack.fakeAws.calls(operation, mark)`.
 
@@ -322,8 +322,9 @@ the agent's environment, the setup lines `scro import` printed, and the
 | 11 | boto3 `get_caller_identity` while the vault is locked, then after the unlock | `503 ServiceUnavailable`, `scro: vault locked`; after the unlock it goes out |
 | 12 | `aws s3api put-object` without `AWS_REQUEST_CHECKSUM_CALCULATION` | the proxy process refuses the `aws-chunked` body with its reason and the setup line to set |
 | 13 | AWS policy version 3 allows `secret.read` of `scro-e2e-secret` in the mapped account; `aws secretsmanager get-secret-value`, then the vault page's Replace seals the same key pair again, then twice more | allowed with no account check; after the Replace the credential stamp differs, the gate checks the account once (one verified `GetCallerIdentity` in the world's account) and the call stays allowed; the next call fetches nothing (C85) |
-| 14 | the Replace seals `other_account`'s key pair under `aws-main`; the same read twice; then the person's pair again | each read is denied without an approval, since an unmapped candidate rides none (C88): one `GetCallerIdentity` in `210987654321`, so the account-scoped allow does not match, and no `GetSecretValue` upstream; with the person's pair sealed again, one check in the world's account and the read is allowed |
-| 15 | — | no key of the fake, minted, vaulted or the other account's, in a proxy or gate log or the clients' output; no SigV4 `Authorization` part or client `User-Agent` value in a log |
+| 14 | seal `other_account`'s key pair under `aws-main` and try the same secret read and a caller identity read. Restore the person's pair and retry the secret read | one account check verifies the mismatch, so both reads are denied before policy evaluation. After the restore, the gate checks the account once and allows the secret read |
+| 15 | add credentials with distinct access key placeholders for the same account and a different account. Run `aws sts get-caller-identity` once with each placeholder | the proxy uses the credential each placeholder names, and the fake verifies its account |
+| 16 | — | no key of the fake, minted, vaulted or the other account's, in a proxy or gate log or the clients' output; no SigV4 `Authorization` part or client `User-Agent` value in a log |
 
 ## Google Cloud
 

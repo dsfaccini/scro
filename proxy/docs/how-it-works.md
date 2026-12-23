@@ -285,9 +285,10 @@ Deeper: [`ARCHITECTURE.md`](ARCHITECTURE.md), "Request path" and "Refusals".
   your tap decides.
 - **One holder per name:** the vault page refuses, before the tap, a change
   that gives a token a placeholder name another of its credentials holds.
-  Give one of them another name with **Edit placeholders**. Several GitHub tokens,
-  or several AWS keys, on one token may share their names: the gate picks
-  between them.
+  Give one of them another name with **Edit placeholders**. GitHub tokens
+  and AWS keys on one token may share their names. The setup lines export
+  the first holder's placeholder for a shared name. The GitHub gate picks
+  by owner. For AWS, give each key its own names to select it by placeholder.
 - **Edit credentials** under a machine's pencil adds or removes a credential. Adding
   one widens access, so the tap asks for a second confirmation. The
   machine picks up the new placeholder names at its next `scro run`, or with

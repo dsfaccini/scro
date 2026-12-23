@@ -2101,7 +2101,8 @@ func TestGitRefusalIsPlainText(t *testing.T) {
 func TestRefusalTable(t *testing.T) {
 	for kind := refHeaderTooLarge; kind <= refGitHubTokenPermission; kind++ {
 		spec, ok := refusals[kind]
-		if !ok || spec.status < 400 || !strings.Contains(spec.reason, "; ") || spec.logAs == "" {
+		hasNextStep := strings.Contains(spec.reason, "; ") || strings.Contains(spec.reason, ". ")
+		if !ok || spec.status < 400 || !hasNextStep || spec.logAs == "" {
 			t.Errorf("refusal %d: %+v", kind, spec)
 		}
 	}

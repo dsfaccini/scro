@@ -5,8 +5,9 @@
  * call's check of a candidate whose credential stamp the record does not
  * hold.
  *
- * An authorize call sees the policy in force without the credential map
- * entry of a candidate that is not mapped (`awsPolicyForCall`), so the
+ * A call is refused when the account check placed its credential stamp in
+ * another account. A call whose account could not be verified sees the
+ * policy without the candidate's credential map entry, so the
  * classifier, the evaluator, the grants and the lookups read its account as
  * unknown, and its asks open no approval. Fail closed: a check that fails,
  * times out, is interrupted or is answered with another stamp leaves the
@@ -31,6 +32,7 @@ import {
 } from "@scro/core/aws"
 import { Clock, Deferred, Duration, Effect, Exit, Option, Result, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
+import type { HeldBack } from "../authorize/served-gate"
 
 /**
  * The bound on an authorize call's account check: the fetch's own bound
@@ -126,7 +128,7 @@ const check = (store: AccountCheckStore, credential: string, stamp: string, acco
           : Option.isNone(after)
             ? "its record refused what the check read"
             : `the key pair is in account ${read.success.account}, not ${account}`
-      yield* Effect.logWarning(`account check: ${credential} is unmapped: ${why}`)
+      yield* Effect.logWarning(`account check: ${credential}: ${why}`)
     }
     return after
   })
@@ -139,17 +141,28 @@ const check = (store: AccountCheckStore, credential: string, stamp: string, acco
  * and is bounded by `accountCheckTimeout`. Concurrent calls for the same
  * credential and stamp share one check, and wait on it no longer than its
  * deadline; after a failed check the stamp stays unmapped without a fetch
- * for `accountCheckBackoffMillis` (spar-14 §3.2, spar-15 §2.3).
+ * for `accountCheckBackoffMillis` (spar-14 §3.2, spar-15 §2.3). A verified
+ * different account refuses the call.
  */
 const mapped = (store: AccountCheckStore, call: AuthorizeRequest, entry: CredentialAccount) =>
   Effect.gen(function* () {
     const stamp = call.credential_stamps[entry.credential]
     if (stamp === undefined) return false
+    const verdictOf = (state: AccountCheckState | undefined) =>
+      Effect.gen(function* () {
+        if (state?._tag === "Read" && state.stamp === stamp && state.account !== entry.account) {
+          return yield* Effect.fail<HeldBack>({
+            reason: "account-mismatch",
+            message: `scro: the key pair of ${entry.credential} is in account ${state.account}. The policy maps it to account ${entry.account}.\nMap ${entry.credential} to account ${state.account} on the policy page, or seal it again with a key pair from account ${entry.account}.`,
+          })
+        }
+        return accountCheckVerdict(state, stamp, entry.account, yield* Clock.currentTimeMillis)
+      })
     const state = Option.getOrUndefined(yield* store.find(entry.credential))
-    const verdict = accountCheckVerdict(state, stamp, entry.account, yield* Clock.currentTimeMillis)
+    const verdict = yield* verdictOf(state)
     if (verdict !== "Check") return verdict === "Mapped"
     const region = call.signing?.region
-    if (call.credential_ids.length !== 1 || region === undefined) return false
+    if (region === undefined) return false
     const key = `${entry.credential}\n${stamp}`
     const now = yield* Clock.currentTimeMillis
     const clear = (done: Deferred.Deferred<Option.Option<AccountCheckState>>) =>
@@ -170,33 +183,24 @@ const mapped = (store: AccountCheckStore, call: AuthorizeRequest, entry: Credent
         Effect.onExit((exit) => Effect.andThen(clear(done), Deferred.succeed(done, Exit.isSuccess(exit) ? exit.value : Option.none()))),
       )
     })
-    return Option.isSome(after) && accountCheckVerdict(after.value, stamp, entry.account, yield* Clock.currentTimeMillis) === "Mapped"
+    return (yield* verdictOf(Option.getOrUndefined(after))) === "Mapped"
   })
 
 /**
- * The policy in force as one authorize call sees it: without the credential
- * map entry of each candidate that is not mapped (C85).
+ * The policy in force as one authorize call sees it, with the selected
+ * candidate's account removed when it could not be verified (C85).
  */
 export const awsPolicyForCall = (
   call: AuthorizeRequest,
   policy: AwsPolicy,
-): Effect.Effect<AwsPolicy, never, SqlClient.SqlClient | AwsResolver> =>
+): Effect.Effect<AwsPolicy, HeldBack, SqlClient.SqlClient | AwsResolver> =>
   Effect.gen(function* () {
-    const entries = (policy.credentials ?? []).filter((c) => call.credential_ids.includes(c.credential))
-    if (entries.length === 0) return policy
+    const [credential] = call.credential_ids
+    if (call.credential_ids.length !== 1) return policy
+    const entry = policy.credentials?.find((c) => c.credential === credential)
+    if (entry === undefined) return policy
     const store = yield* makeAccountCheckStore
-    const unmapped = new Set<string>()
-    for (const entry of entries) {
-      if (!(yield* mapped(store, call, entry))) unmapped.add(entry.credential)
-    }
-    return withoutCredentials(policy, unmapped)
-  })
-
-/** The account the last account check of `credential` read the call's key pair in, if that check read one. */
-export const awsAccountRead = (call: AuthorizeRequest, credential: string): Effect.Effect<string | undefined, never, SqlClient.SqlClient> =>
-  Effect.gen(function* () {
-    const state = Option.getOrUndefined(yield* (yield* makeAccountCheckStore).find(credential))
-    return state?._tag === "Read" && state.stamp === call.credential_stamps[credential] ? state.account : undefined
+    return (yield* mapped(store, call, entry)) ? policy : withoutCredentials(policy, new Set([entry.credential]))
   })
 
 /**

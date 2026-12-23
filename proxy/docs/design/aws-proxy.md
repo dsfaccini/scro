@@ -522,6 +522,13 @@ export AWS_STS_REGIONAL_ENDPOINTS=regional
 plus `export AWS_ACCESS_KEY_ID=scro` and `export AWS_SECRET_ACCESS_KEY=scro`
 from `Env` (proxy D161).
 
+A machine token with several AWS credentials can export each under distinct
+placeholder names. Set the SDK's `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY` from the chosen credential's exported variables.
+See "Work on AWS" in `gate/skills/scro/SKILL.md` for the command and
+`proxy/docs/ARCHITECTURE.md` step 5 for when the access key ID selects a
+credential.
+
 - `AWS_CA_BUNDLE`, `AWS_DEFAULT_REGION` and `AWS_REGION`: as `sigv4.md` §6.
   `{region}` is filled from the credential's hosts; when they name several
   regions, the page prints neither region line and adds a comment saying to

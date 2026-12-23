@@ -33,7 +33,7 @@ import { expireApprovalIn, expireOverdueIn } from "../approvals/approvals"
 import type { ServedGate } from "../authorize/served-gate"
 import type { GateServices } from "../gate-registry"
 import { ApprovalNotices } from "../notify/approval-notices"
-import { awsAccountRead, awsPolicyForCall } from "./account-checks"
+import { awsPolicyForCall } from "./account-checks"
 import { awsActionText, awsPolicyDenyMessage, awsUnclassifiedMessage, denyAnswer } from "./answers"
 import { awsApprovalPages, awsGateId, awsPolicyPages, awsStores } from "./pages"
 import { withAwsLookups } from "./read-through"
@@ -76,12 +76,12 @@ export const awsGate: ServedGate<AwsGateTypes, GateServices> = {
     return (yield* (yield* awsStores.policies).current).policy
   }),
   policyFor: awsPolicyForCall,
-  unapprovable: (call, credential) =>
+  unapprovable: (_call, credential) =>
     Effect.gen(function* () {
       if (credential.account !== undefined) return undefined
       const { policy } = yield* (yield* awsStores.policies).current
       const mapped = policy.credentials?.find((c) => c.credential === credential.id)?.account
-      return awsUnapprovable(credential, mapped, yield* awsAccountRead(call, credential.id))
+      return awsUnapprovable(credential, mapped)
     }),
   signed: Effect.gen(function* () {
     return (yield* (yield* awsStores.policies).current).version !== null

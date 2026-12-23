@@ -298,8 +298,12 @@ and secret at hidden prompts: 1 tap (C221).
 | Bedrock API key | the preset injects only `sigv4` | the key pair, whose placeholder serves Bedrock |
 | instance role | no file | the key pair, then detach the role |
 
-- One AWS credential per token and host. A call with two AWS candidates is
-  denied (`gate/packages/core/src/aws/policy.ts`).
+- A machine token can hold AWS credentials with overlapping hosts. When
+  several match or the token holds another key under distinct names, the
+  access key ID must name the placeholder of a credential that matches the
+  request. Ask for a second key with distinct `--env` names and map
+  them to the AWS environment variables inside `scro run` ("Work on AWS"
+  in `gate/skills/scro/SKILL.md").
 - Prefer one region. With several, the setup lines drop `AWS_REGION`
   (`aws-proxy.md` §7).
 

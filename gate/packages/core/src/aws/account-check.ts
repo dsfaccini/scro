@@ -25,9 +25,9 @@
  *
  * A candidate is mapped (`accountCheckVerdict`) only while its credential
  * stamp is the one read and the account read is the one the credential map
- * gives it. Otherwise its account is unknown: it gets no grant, an
- * account-scoped `allow` does not match it, and an S3 lookup fails for want
- * of an expected bucket owner.
+ * gives it. The gate refuses a stamp read in a different account. When it
+ * cannot verify the account, an account-scoped `allow` does not match the
+ * unknown account and the candidate gets no grant or S3 lookup.
  */
 import { Result, Schema } from "effect"
 import { CredentialStamp } from "../authorize-request"
@@ -79,8 +79,8 @@ export const accountCheckBackoffMillis = 30_000
  * What an authorize call does at `now` about one candidate the credential
  * map gives `account`, whose credential stamp is `stamp`: `Mapped` and
  * `Unmapped` decide from the record, `Check` runs the account check first.
- * A key pair already read in another account stays unmapped without a fetch
- * until the person signs a new mapping, and one whose check failed stays
+ * A key pair already read in another account needs no new fetch until the
+ * person signs a new mapping. One whose check failed stays
  * unmapped without a fetch for `accountCheckBackoffMillis`.
  */
 export const accountCheckVerdict = (state: AccountCheckState | undefined, stamp: string, account: string, now: number): "Mapped" | "Unmapped" | "Check" => {

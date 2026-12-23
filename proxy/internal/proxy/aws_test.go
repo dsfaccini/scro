@@ -312,6 +312,162 @@ func TestAWSAuthorizeCall(t *testing.T) {
 	}
 }
 
+func TestAWSCredentialSelection(t *testing.T) {
+	const (
+		first  = "aws-first"
+		second = "aws-second"
+		one    = "scro-aws-first"
+		two    = "scro-aws-second"
+		keyID  = "AKIATESTSECONDKEYID1"
+		key    = "test-only-second-signing-key"
+		scope  = "/20261023/us-east-1/iam/aws4_request"
+		auth   = "AWS4-HMAC-SHA256 Credential="
+		fields = ", SignedHeaders=host;x-amz-date, Signature=00"
+	)
+	cases := []struct {
+		name                string
+		auth                []string
+		sharedName          string
+		legacy              bool
+		disjointHosts       bool
+		defaultPlaceholders bool
+		noNames             bool
+		otherToken          bool
+		legacyNonAWS        bool
+		want                string
+		refusal             refusal
+	}{
+		{name: "first placeholder", auth: []string{auth + one + scope + fields}, want: first},
+		{name: "second placeholder with reordered fields", auth: []string{
+			"AWS4-HMAC-SHA256 Signature=00,Credential=" + two + scope + ",\tSignedHeaders=host;x-amz-date",
+		}, want: second},
+		{name: "group with shared names", auth: []string{auth + two + scope + fields}, sharedName: "AWS_ACCESS_KEY_ID", want: second},
+		{name: "legacy singleton without authorization", legacy: true, want: first},
+		{name: "legacy singleton with a real-looking client key", auth: []string{auth + testAWSKeyID + scope + fields}, legacy: true, want: first},
+		{name: "legacy credentials without names on disjoint hosts", auth: []string{auth + "scro" + scope + fields}, disjointHosts: true, noNames: true, defaultPlaceholders: true, want: first},
+		{name: "disjoint hosts", auth: []string{auth + one + scope + fields}, disjointHosts: true, want: first},
+		{name: "placeholder of ineligible sibling", auth: []string{auth + two + scope + fields}, disjointHosts: true, refusal: refAWSCredentials},
+		{name: "unknown placeholder on disjoint hosts", auth: []string{auth + "scro-unknown" + scope + fields}, disjointHosts: true, refusal: refAWSCredentials},
+		{name: "ambiguous placeholder on disjoint hosts", auth: []string{auth + "scro" + scope + fields}, disjointHosts: true, defaultPlaceholders: true, refusal: refAWSCredentials},
+		{name: "shared access key name on disjoint hosts", auth: []string{auth + two + scope + fields}, disjointHosts: true, sharedName: "AWS_ACCESS_KEY_ID", want: first},
+		{name: "shared custom alias on disjoint hosts", auth: []string{auth + two + scope + fields}, disjointHosts: true, sharedName: "CUSTOM_AWS_KEY_ID", want: first},
+		{name: "only a shared secret name", auth: []string{auth + two + scope + fields}, disjointHosts: true, sharedName: "AWS_SECRET_ACCESS_KEY", refusal: refAWSCredentials},
+		{name: "only a shared session token name", auth: []string{auth + two + scope + fields}, disjointHosts: true, sharedName: "AWS_SESSION_TOKEN", refusal: refAWSCredentials},
+		{name: "other token's credential", auth: []string{auth + two + scope + fields}, otherToken: true, want: first},
+		{name: "mixed AWS and legacy non-AWS matches", auth: []string{auth + one + scope + fields}, legacyNonAWS: true, refusal: refSeveralCredentials},
+		{name: "unknown placeholder", auth: []string{auth + "scro-aws-unknown" + scope + fields}, refusal: refAWSCredentials},
+		{name: "missing authorization", refusal: refAWSCredentials},
+		{name: "repeated authorization", auth: []string{auth + one + scope + fields, auth + two + scope + fields}, refusal: refAWSCredentials},
+		{name: "repeated credential", auth: []string{auth + one + scope + ", Credential=" + two + scope + fields}, refusal: refAWSCredentials},
+		{name: "invalid scope", auth: []string{auth + one + "/not-a-scope" + fields}, refusal: refAWSCredentials},
+		{name: "duplicate effective placeholder", auth: []string{auth + "scro" + scope + fields}, sharedName: "AWS_ACCESS_KEY_ID", defaultPlaceholders: true, refusal: refAWSCredentials},
+		{name: "gate names a different credential", auth: []string{auth + two + scope + fields}, want: second, refusal: refGateUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, up := newAWSHarness(t)
+			up.setAnswer(func(w http.ResponseWriter) { w.WriteHeader(http.StatusOK) })
+			addSigV4(h, first, awsIAM)
+			if tc.disjointHosts {
+				addSigV4(h, second, awsSTS)
+			} else if !tc.legacy {
+				addSigV4(h, second, awsIAM)
+			}
+			stamps := map[string]string{}
+			h.state.mu.Lock()
+			if tc.otherToken {
+				tok := h.state.tokens[h.tokenID]
+				tok.Credentials = slices.DeleteFunc(tok.Credentials, func(id string) bool { return id == second })
+				h.state.tokens[h.tokenID] = tok
+			}
+			for i := range h.state.creds {
+				c := &h.state.creds[i]
+				switch c.ID {
+				case first:
+					c.Placeholder = one
+					c.Env = []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
+				case second:
+					c.Placeholder = two
+					c.Env = []string{"AWS_SECOND_ACCESS_KEY_ID", "AWS_SECOND_SECRET_ACCESS_KEY"}
+					h.state.secrets[second] = []byte(keyID + ":" + key)
+					if tc.legacyNonAWS {
+						c.Gate = ""
+						c.Inject[0].Scheme = store.SchemeBearer
+					}
+				default:
+					continue
+				}
+				if tc.sharedName != "" {
+					if !slices.Contains(c.Env, tc.sharedName) {
+						c.Env = append(c.Env, tc.sharedName)
+						slices.Sort(c.Env)
+					}
+					c.Group = "aws-group"
+				}
+				if tc.defaultPlaceholders {
+					c.Placeholder = ""
+				}
+				if tc.noNames {
+					c.Env = nil
+				}
+				c.Ciphertext = []byte(c.ID)
+				stamps[c.ID] = c.Stamp()
+			}
+			h.state.mu.Unlock()
+			if tc.refusal == refGateUnavailable {
+				h.setAuthorize(allowAs(first))
+			}
+			req := "GET / HTTP/1.1\r\nHost: {host}\r\n"
+			for _, auth := range tc.auth {
+				req += "Authorization: " + auth + "\r\n"
+			}
+			r := h.awsDo(awsIAM, req+"\r\n")
+			calls := h.authorizeCalls()
+			if tc.want == "" {
+				if len(calls) != 0 {
+					t.Fatal("an unresolved placeholder reached the gate")
+				}
+			} else {
+				if len(calls) != 1 {
+					t.Fatalf("authorize calls = %d, want one", len(calls))
+				}
+				call := calls[0].req
+				sentStamps, _ := call["credential_stamps"].(map[string]any)
+				if !sameIDs(call["credential_ids"], tc.want) || len(sentStamps) != 1 || sentStamps[tc.want] != stamps[tc.want] {
+					t.Fatalf("gate candidates = %v, stamps = %v, want %s and its stamp", call["credential_ids"], sentStamps, tc.want)
+				}
+				headers, _ := call["headers"].(map[string]any)
+				if _, has := headers["authorization"]; has {
+					t.Fatal("the client's Authorization reached the gate")
+				}
+			}
+			hits := up.received()
+			if tc.refusal != 0 {
+				checkAWSRefusal(t, awsIAM, r, tc.refusal)
+				h.state.mu.Lock()
+				opens := h.state.opens
+				h.state.mu.Unlock()
+				if len(hits) != 0 || opens != 0 {
+					t.Fatal("a refused request opened a credential or reached AWS")
+				}
+				return
+			}
+			if r.status != http.StatusOK || len(hits) != 1 {
+				t.Fatalf("status = %d, upstream hits = %d, body = %q", r.status, len(hits), r.body)
+			}
+			hit := hits[0]
+			id, secret := testAWSKeyID, testAWSSecret
+			if tc.want == second {
+				id, secret = keyID, key
+			}
+			signed := &http.Request{Method: hit.method, Host: awsIAM, RequestURI: hit.uri, Header: hit.header}
+			if err := sigv4check.Check(signed, []byte(hit.body), id, secret); err != nil {
+				t.Fatalf("the upstream request was not signed with %s: %v", tc.want, err)
+			}
+		})
+	}
+}
+
 // TestAWSSignsVectors sends each request of docs/testdata/sigv4.json through
 // the proxy process at the vectors' time, with the client's own signing
 // headers as placeholders, for the query, json, rest-json and S3 protocols.

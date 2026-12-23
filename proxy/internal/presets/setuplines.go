@@ -463,12 +463,9 @@ func NameHolder(tok store.Token, creds []store.Credential, name string, of store
 	return store.Credential{}, false
 }
 
-// GatePicks reports whether a and b carry one gate that picks between its
-// credentials itself, as the GitHub gate does by owner and the AWS gate by
-// account (D106): there the placeholder a request carries picks nothing, so
-// they may share a placeholder name. A Cloudflare, Google, Azure, Railway, Fly.io or
-// Slack request's placeholder picks the credential before the gate is asked
-// (C348, C331, docs/design/railway.md §7.1, docs/design/fly.md §5.1).
+// GatePicks reports whether a and b carry a gate that allows shared
+// placeholder names. GitHub selects by owner. AWS keeps shared names for
+// compatibility with existing setup lines (C-aws-placeholder-selection).
 func GatePicks(a, b store.Credential) bool {
 	return a.Gate != "" && a.Gate == b.Gate && a.Gate != cloudflare.Gate && !workspace.SealsRoot(a.Gate) && a.Gate != azure.Gate && a.Gate != railway.Gate && a.Gate != fly.Gate && a.Gate != slack.Gate
 }

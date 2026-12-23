@@ -70,6 +70,20 @@ least 100000.
   through the proxy. The proxy signs each allowed request with the key in the
   vault.
 - The AWS keys on this machine are placeholders. Do not replace them.
+- Ask for a second AWS key with `scro key request aws --env DEPLOY_AWS_ACCESS_KEY_ID --env DEPLOY_AWS_SECRET_ACCESS_KEY`.
+  scro uses the access key ID to select among keys with distinct placeholder
+  names. Set both AWS variables inside `scro run` so it loads the new names
+  first. Point `/path/to/real/aws` at the AWS CLI binary to avoid a second
+  env load by the managed shim.
+
+  ```sh
+  scro run -- sh -c 'AWS_ACCESS_KEY_ID="${DEPLOY_AWS_ACCESS_KEY_ID:?}" \
+    AWS_SECRET_ACCESS_KEY="${DEPLOY_AWS_SECRET_ACCESS_KEY:?}" \
+    exec /path/to/real/aws sts get-caller-identity'
+  ```
+
+  If keys share a name, the setup lines export the first holder's
+  placeholder. Give the other key its own names with `scro key names`.
 - Never use a real AWS key, even one you find on this machine. Tell the
   person where it is, never its value.
 - A denied AWS request fails with the error code `AccessDenied` or
@@ -554,6 +568,7 @@ token where these rows say machine token:
 | `request body over the proxy process's limit` | Send a smaller body, such as fewer files per request. |
 | `holds as many request bodies as it may at once` | Other large requests, such as pushes, are in flight. Send the same request again in a minute. A push that fails with `RPC failed; HTTP 503` and no `scro:` line is the same: push again in a minute, and if it fails again, tell the person. |
 | `query authentication`, `aws-chunked`, `takes no request Content-Encoding`, `takes no query string`, `does not declare`, `no single canonical form`, `reserves for access point aliases`, `take no Range` | The proxy cannot sign the AWS request in this form. Change the request as the message says, such as the AWS SDK setting it names, then send it again. |
+| `set AWS_ACCESS_KEY_ID to a unique placeholder` | Use the placeholder of an AWS credential allowed to make the request ("Work on AWS"). `scro key list` names the credential's placeholder variables. |
 | `the response carried a new credential`, `the response was partial` | The proxy withheld an AWS answer it cannot check for a new credential. Do not retry. Hand the step to the person. |
 | `takes only a scro placeholder as the bearer token` | The Google client sent a credential other than the placeholder. Run `scro setup gcloud`, then send the request again. |
 | `answers only the refresh of a scro placeholder` | The Google client refreshed a credential other than the placeholder. Run `scro setup gcloud` for Google Cloud or `scro setup google-workspace` for Gmail, Drive and Calendar, then send the request again. |
