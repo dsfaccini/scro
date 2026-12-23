@@ -1,4 +1,4 @@
-import { buildIntent, defaultPolicy, evaluate, type Intent, type IntentAction } from "@scro/core/github"
+import { buildIntent, defaultPolicy, evaluate, type Intent } from "@scro/core/github"
 import { readFileSync } from "node:fs"
 import { titleWords, ViewSection } from "@scro/core"
 import { assert, describe, it } from "@effect/vitest"
@@ -12,7 +12,7 @@ import { reads } from "../lib/reads"
 import { AfterDecisionSetting } from "./AfterDecisionSetting"
 import { AgentText } from "./AgentText"
 import { AgentBlockNotice } from "./AgentBlock"
-import { ApprovalDecision, DenyForm, widthWords } from "./ApprovalDecision"
+import { ApprovalDecision, DenyForm } from "./ApprovalDecision"
 import { ApprovalDecided, ApprovalDeciding, askContextLine } from "./ApprovalView"
 import { DecidedLine } from "./DecidedLine"
 import { AGENT_SECTION_HINT, GateApprovalDeciding } from "./GateApprovalView"
@@ -286,13 +286,6 @@ describe("approval page components", () => {
     assert.notInclude(html.slice(lookup), "<dt>Decision</dt>")
   })
 
-  /** A label a rule of the person's asks for; not a gate label, so the server offers every width. */
-  const labelAdd = (pr?: number): IntentAction => ({
-    action: "label.add",
-    mode: "ask",
-    targets: { repo: "octo/hello", label: "needs-design", ...(pr === undefined ? {} : { pr }) },
-  })
-
   const decision = (overrides: Partial<ApprovalDetail> = {}, props: Partial<Parameters<typeof ApprovalDecision>[0]> = {}) =>
     renderToStaticMarkup(<ApprovalDecision detail={detail(overrides)} pick={pickOnce} busy={false} onPick={noop} onApprove={noop} onDeny={noop} {...props} />)
   const denyForm = (overrides: Partial<ApprovalDetail> = {}, props: Partial<Parameters<typeof DenyForm>[0]> = {}) =>
@@ -394,25 +387,6 @@ describe("approval page components", () => {
     assert.include(html, `<dt>Why only once</dt><dd>${why}</dd>`)
     assert.notInclude(html, "<select")
     assert.notInclude(decision(), "Why only once")
-  })
-
-  it("persona-02 §4: say what each grant width covers", () => {
-    assert.strictEqual(widthWords(labelAdd(12), "exact"), "label needs-design on #12 in octo/hello")
-    assert.strictEqual(
-      widthWords(labelAdd(12), "anyPr"),
-      "label needs-design on any issue or PR in octo/hello, fork PRs and PRs opened later included",
-    )
-    assert.strictEqual(widthWords(labelAdd(12), "wholeRepo"), "anything in octo/hello")
-    const push: IntentAction = { action: "git.push", mode: "ask", targets: { repo: "octo/hello", branch: "feat", defaultBranch: "main" } }
-    assert.strictEqual(widthWords(push, "exact"), "branch feat in octo/hello")
-    const deleteComment: IntentAction = { action: "comment.delete", mode: "ask", targets: { repo: "octo/hello" } }
-    assert.strictEqual(widthWords(deleteComment, "exact"), "anything in octo/hello")
-    const dispatch: IntentAction = {
-      action: "workflow.dispatch",
-      mode: "ask",
-      targets: { repo: "octo/hello", ref: "main", workflow: "deploy.yml", inputs: '{"dry_run":"true"}' },
-    }
-    assert.strictEqual(widthWords(dispatch, "exact"), `workflow deploy.yml on ref main with inputs {"dry_run":"true"} in octo/hello`)
   })
 
   it("spar-07 H8: link GitHub's diff in the facts, and show a patch as code", () => {

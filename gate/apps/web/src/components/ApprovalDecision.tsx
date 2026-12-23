@@ -1,5 +1,4 @@
 import { formatInstanceScope, revealInvisible, sentenceText } from "@scro/core"
-import { type GrantWidth, grantTargetsFor, type IntentAction } from "@scro/core/github"
 import { hetznerNameMatchesPrefix, isValidHetznerPrefix } from "@scro/core/hetzner"
 import { Fragment, type ReactNode, useEffect, useId, useRef, useState } from "react"
 import { Ok } from "../lib/api"
@@ -24,7 +23,6 @@ import { machineFragment, postJson, vaultHref, httpVaultUrl } from "../lib/clien
 import { alwaysAllowHref, type BotCommand } from "../lib/draft"
 import { chipWords, endsAbout, otherUnit, parseDurationInput, spanWords } from "../lib/duration"
 import { gateName } from "../lib/gate-name"
-import { grantTargetText } from "../lib/grant-words"
 import type { ApprovalPick } from "../ui-flows/approval"
 import { DisplayHint } from "./AgentBlock"
 import { Icon } from "./icons"
@@ -216,21 +214,6 @@ function LastPick({ detail, pick, disabled, onPick }: { readonly detail: Approva
       {state === "failed" && <ErrorBanner>Couldn’t forget your last pick. Try again.</ErrorBanner>}
     </div>
   )
-}
-
-/**
- * What a grant of `width` covers, in words: `label lgtm on #12 in
- * octo/hello`, `label lgtm on any issue or PR in octo/hello, fork PRs and
- * PRs opened later included`, `anything in octo/hello`. An exact grant with
- * no targets covers anything in the repo, and says so.
- */
-export const widthWords = (action: IntentAction, width: GrantWidth): string => {
-  const repo = action.targets.repo ?? ""
-  const text = grantTargetText(grantTargetsFor(action, width))
-  if (text === "") return `anything in ${repo}`
-  return width === "anyPr"
-    ? `${text} on any issue or PR in ${repo}, fork PRs and PRs opened later included`
-    : `${text} in ${repo}`
 }
 
 /** How far a no reaches: this request, the same request for an hour, the machine, or every machine. */
