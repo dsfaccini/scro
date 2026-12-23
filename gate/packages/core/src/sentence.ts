@@ -56,11 +56,11 @@ export const sentenceLabel = (parts: Sentence): string => {
 /** The words a title of an operation opens with when it already reads as something to do. The vault page keeps the same list (`SENTENCE_VERBS`). */
 export const sentenceVerbs: ReadonlySet<string> = new Set(
   (
-    "abort accept activate add allocate approve archive assign associate attach begin buy cancel change clear close commit complete " +
+    "abort accept activate add allocate approve archive assign associate attach begin buy cancel change clear close comment commit complete " +
     "configure confirm convert copy create deactivate delete deploy deregister destroy detach disable disassociate dismiss download " +
     "edit enable encrypt execute export extend fetch finish fork generate get give import insert install invalidate invite invoke " +
     "issue join kick leave list lock make mark merge mint modify move open pass patch pause pin post publish purge push put query re-run " +
-    "read rebuild register reject release remove rename renew replace request rerun reset resize resolve restart restore resume " +
+    "read rebuild register reject release remove rename renew reopen replace request rerun reset resize resolve restart restore resume " +
     "retry revoke roll rotate run scale schedule search send set share sign start stop submit subscribe suspend swap sync tag take " +
     "terminate transfer trigger turn unarchive unassign undelete undeploy uninstall unlink unlock unmerge unpin unpublish unshare " +
     "unsubscribe update upgrade upload use validate verify watch withdraw write"

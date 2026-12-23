@@ -635,8 +635,8 @@ An estimate, for sizing; nothing here is built.
 | `gate/apps/web/src/server/authorize/flow.ts` | exclusion lookups before a grant or rule decides; a woken hold re-enters `decideCall` |
 | `gate/apps/web/src/server/approvals/`, `policy/` | the stored choice; settling on `approval.finish` and `policy.finish`, with context lines and audit rows; drafts name their approval |
 | `gate/apps/web/src/components/ApprovalDecision.tsx`, `routes/approvals.*` | the question, the three options, the sentences, the queue's grants in force |
-| `proxy/internal/admin/assets/app.js`, `render-model.js` | `chosen` preselects; the reach sentence; duration chips for the number fields; button names; Back to the approval page |
-| `proxy/docs/vault-relay.md`, `proxy/docs/testdata/render-model.json` | §3 step 2 (duration chips), §5.2 the grant offer's `chosen`, §1 the policy hand-off's return path; the vectors |
+| `proxy/internal/admin/assets/app.js`, `render-model.js` | `chosen` preselects; the reach sentence; a `<select>` in the sentence for the duration; button names; Back to the approval page |
+| `proxy/docs/vault-relay.md`, `proxy/docs/testdata/render-model.json` | §3 step 2 (the duration choices), §5.2 the grant offer's `chosen`, §1 the policy hand-off's return path; the vectors |
 | `gate/docs/actions.md`, `GLOSSARY.md`, the skill, `DECISIONS.md` | caps, widths, conditions, terms (§10), the agent line |
 
 ## 7. AWS, Google Cloud and Cloudflare

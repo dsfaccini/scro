@@ -407,7 +407,7 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
 
 - One stylesheet with light and dark tokens, components in `ui.tsx`, no
   Tailwind; the CSP has a nonce and no inline style (D65, D145, D170).
-- Approve green on the vault page; on the approval page Deny is grey beside
+- Approve blue on the vault page; on the approval page Deny is grey beside
   the one filled button, and red on its own screen (C-sentence-approval-form);
   red with a warning icon only for what gives access away (D171).
 - Attention is a word and an icon, never color alone; every page passes axe

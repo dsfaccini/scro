@@ -142,6 +142,11 @@ function unworded(model) {
   model.grant.choices.find((x) => x.width === "exact").label = "Do review.approve in octo/hello: on #12";
 }
 
+// A grant whose line opens with a verb and a comma, as "Create, change or delete …" does.
+function severalVerbs(model) {
+  model.grant.choices.find((x) => x.width === "exact").label = "Reopen, close or edit pull request 12 in octo/hello";
+}
+
 // A grant an older gate could still offer: it lets sensitive paths through, and its line says so.
 function sensitiveIncluded(model) {
   const choice = model.grant.choices[0];
@@ -293,6 +298,7 @@ const APPROVALS = {
   apr_unchosen00000000: { vector: "approval-grant", patch: true },
   apr_grant00000000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 } },
   apr_chosen0000000000: { vector: "approval-grant-merge-any-pr", patch: true, context: [...cases["approval-grant-merge-any-pr"].model.context, REPLACES, STAYS_DENIED] },
+  apr_severalverbs0000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 }, present: severalVerbs },
   apr_unworded00000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 }, present: unworded },
   apr_included00000000: { vector: "approval-grant-merge-any-pr", patch: true, context: [], present: sensitiveIncluded },
   apr_mismatch00000000: { vector: "approval-grant", patch: "request_id" },

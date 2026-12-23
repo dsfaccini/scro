@@ -163,8 +163,8 @@ describe("what an approval opens on", () => {
         }
       }
       for (const [key, text] of [
-        ["cloudflare worker.deploy anyOperation", "deploy any code to the Worker api"],
-        ["fly machine.write wholeApp", "create, change, start, stop or destroy any Machine, release or image in app you-proxy"],
+        ["cloudflare worker.deploy anyOperation", "deploy any code to, or delete any version or deployment of, the Worker api"],
+        ["fly machine.write wholeApp", "create, change, start, stop or destroy any Machine, release or image, or connect a repo whose pushes deploy, in app you-proxy"],
         ["fly machine.exec anyOperation", "run any command on the Machine e784079b449483 (you-proxy)"],
         ["azure secret.read anyInGroup", "read any secret in vault web-dev"],
       ] as const) assert.strictEqual(said.get(key), text)

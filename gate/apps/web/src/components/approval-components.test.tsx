@@ -365,7 +365,7 @@ describe("approval page components", () => {
     it("says why a page opens on a wider yes, only while that pick stands (C351)", () => {
       const wide = options(60)
       if (wide.forAWhile === null) return assert.fail("no grants")
-      const why = "A deploy sends several requests, so this covers its other steps."
+      const why = "A deploy sends several requests like this, so this covers those."
       const opens: ApprovalOptions = { ...wide, forAWhile: { ...wide.forAWhile, preselected: { key: "server", minutes: 60, why } } }
       assert.include(decision({ options: opens }, { pick }), why)
       assert.notInclude(decision({ options: opens }, { pick: { ...pick, minutes: 15 } }), why)

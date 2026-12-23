@@ -37,7 +37,7 @@ import type { CloudflareCallAction, CloudflareResolver } from "./lookup"
 import { type CloudflareCredential, cloudflareGrantCapFor, type CloudflarePolicy, type CloudflareRule, type CloudflareTargetKey } from "./policy"
 import { cloudflarePolicyChange } from "./policy-diff"
 import type { CloudflarePolicyEdit } from "./proposal"
-import { cloudflareReachWords, cloudflareTargetNames } from "./reach-words"
+import { cloudflareReachPhrase, cloudflareTargetNames } from "./reach-words"
 import type { CloudflareSignedAction } from "./recheck"
 
 /** The types the Cloudflare gate module is built on: its lookups go through `CloudflareResolver` (§8.4). */
@@ -158,7 +158,7 @@ const approval = (intent: CloudflareIntent): ReadonlyArray<ViewSection> => {
 const widthLabel = (scope: CloudflareGrantScope): string => {
   const { action, width, targets } = scope
   const resource = targets.resource ?? ""
-  const phrase = cloudflareReachWords[action]
+  const phrase = cloudflareReachPhrase(action, targets.resource)
   if (width === "exact") return "This operation on these targets only"
   if (width === "anyOperation" && !resource.startsWith("model/")) {
     return sentenceLabel(anySentence(action, phrase, `${namedTarget(cloudflareTargetNames, resource)}${targets.zone === undefined ? "" : ` (${targets.zone})`}`))

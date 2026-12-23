@@ -1515,7 +1515,7 @@ credential offers and credential requests in memory only.
   never holds a secret, a machine token, the setup code, the vault key or
   a PRF output (D154).
 - The look and the views (C462). A white page with hairline cards; "Confirm
-  sign-in" for a new device is green, a tap that deletes for good red and every other passkey tap blue,
+  sign-in" for a new device is green, a tap that deletes for good or stops a new device's sign-in red, and every other passkey tap blue,
   or black with the device's "Black passkey buttons" (`localStorage`). A dialog taller than about half
   the screen is a full-screen view, whose top left goes back and names the
   view below; `label-dialog` and a short passkey tap are sheets over a

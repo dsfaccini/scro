@@ -1,9 +1,9 @@
 /**
  * What a grant or a rule that covers any request of an action lets the agent
  * do, in words that go before its target: `deploy any code to` the Worker api.
- * Each covers the whole action (`actions.ts`), so it never says less than the
- * yes does. A pair adds the words for a
- * yes with no one target. An action with none reads `run any <action> operation on`.
+ * Write each from every operation the action takes, deletes included, and not from
+ * the action's description: the words must never say less than the yes allows.
+ * A pair adds the words for a yes with no one target. An action with none reads `run any <action> operation on`.
  */
 import type { ReachPhrase } from "../sentence"
 import type { CloudflareActionName } from "./actions"
@@ -23,19 +23,19 @@ export const cloudflareReachWords: Partial<Readonly<Record<CloudflareActionName,
   "kv.delete": ["delete any value from", "delete any KV value"],
   "r2.object_write": ["put or replace any object in", "put or replace any R2 object"],
   "r2.object_delete": ["delete any object from", "delete any R2 object"],
-  "r2.bucket_write": ["create or change any setting of", "create or change any R2 bucket's settings"],
+  "r2.bucket_write": ["create, or make any change to the settings, locks and migrations of,", "create any R2 bucket, or make any change to its settings, locks and migrations,"],
   "r2.bucket_delete": ["delete", "delete any empty R2 bucket"],
   "r2.lifecycle_write": ["change any lifecycle rule, which can delete objects, of", "change any R2 lifecycle rule, which can delete objects,"],
-  "queue.write": ["send, purge, change or delete anything in", "send, purge, change or delete anything in any queue"],
-  "worker.deploy": ["deploy any code to", "deploy any code to any Worker"],
+  "queue.write": ["change or delete, or send or purge any message of,", "make any change to any queue or its consumers, delete any queue, or send or purge any message,"],
+  "worker.deploy": ["deploy any code to, or delete any version or deployment of,", "deploy or delete any code of any Worker, Workflow or container, or get container registry credentials,"],
   "worker.preview": ["upload any preview, which runs with its bindings, of", "upload any preview, which runs with its bindings, of any Worker"],
   "worker.settings_write": ["change any setting or binding of", "change any setting or binding of any Worker"],
   "secret.write": "put or delete any secret of",
-  "worker.route_write": ["send any traffic to", "send any traffic to any Worker"],
+  "worker.route_write": ["make any change to the routes and domains of", "make any change to the routes and domains of any Worker"],
   "worker.delete": ["delete", "delete any Worker with no Durable Object"],
   "worker.tail": ["open or close any live log stream of", "open or close any live log stream"],
   "pages.deploy": ["deploy, retry or roll back anything on", "deploy, retry or roll back any Pages project"],
-  "pages.write": ["create or change any setting, variable or domain of", "create or change any Pages project, its variables or domains"],
+  "pages.write": ["make any change to the settings, variables, domains and code source of", "create or make any change to any Pages project, its variables, domains or code source"],
   "pages.delete": ["delete, or delete any deployment of,", "delete any Pages project or deployment"],
   "build.trigger": "trigger any build of",
   "zone.code_write": "change any code or HTML on every page of",
@@ -44,17 +44,17 @@ export const cloudflareReachWords: Partial<Readonly<Record<CloudflareActionName,
   "dns.settings_write": "change any DNS setting, nameservers included, of",
   "zone.write": "add, pause or change the plan or nameservers of",
   "zone.settings_write": ["change", "change any zone setting"],
-  "security.write": ["change", "change any protection"],
-  "ssl.write": "change any certificate of",
-  "traffic.write": "send any traffic elsewhere from",
+  "security.write": ["make any change to", "make any change to any protection, ruleset or firewall rule"],
+  "ssl.write": "make any change to any certificate or custom hostname of",
+  "traffic.write": "make any change to any redirect, load balancer, IP list or other traffic rule of",
   "email.routing_write": "change any email routing of",
-  "logs.export_write": "create or change any log export of",
-  "tunnel.write": ["create, change or delete", "create, change or delete any tunnel"],
-  "access.app_write": "create or change any Access app or policy of",
+  "logs.export_write": "make any change to any log export of",
+  "tunnel.write": ["make any change to, or delete,", "make any change to any tunnel, private route, virtual network or subnet, or delete one,"],
+  "access.app_write": ["make any change to the settings and policies of", "create or change any Access app, or make any change to any Access policy, portal or bookmark"],
   "access.revoke": "take away any access to",
-  "zerotrust.write": "change any Zero Trust setting of",
-  "network.write": "change any network routing of",
-  "account.write": "change any account setting of",
+  "zerotrust.write": "make any change to any Zero Trust setting or device of",
+  "network.write": "make any change to any network routing, network protection, DNS firewall or packet capture of",
+  "account.write": "make any change to any setting or alert of",
   "credential.revoke": "delete any credential of",
   "app.secret_mint": "mint any end-user secret for",
   "assets.upload": "start any asset upload for",
@@ -65,6 +65,7 @@ export const cloudflareReachWords: Partial<Readonly<Record<CloudflareActionName,
 /** The kinds of resource a target names, in words. */
 export const cloudflareTargetNames: Readonly<Record<string, string>> = {
   record: "the name",
+  registry: "the container registry",
   setting: "the setting",
   app: "the Access app",
   bucket: "the R2 bucket",
@@ -75,3 +76,10 @@ export const cloudflareTargetNames: Readonly<Record<string, string>> = {
   tunnel: "the tunnel",
   worker: "the Worker",
 }
+
+/**
+ * The words of `action` on `resource`. The deploy action also hands out a
+ * container registry's credentials, which no word about code would say.
+ */
+export const cloudflareReachPhrase = (action: CloudflareActionName, resource: string | undefined): ReachPhrase | undefined =>
+  action === "worker.deploy" && resource?.startsWith("registry/") === true ? "get push and pull credentials for" : cloudflareReachWords[action]

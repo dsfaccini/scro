@@ -11748,11 +11748,11 @@ function requestReview(c, rows) {
 // same list as the gate app's (gate/packages/core/src/sentence.ts); a gate
 // test compares the two.
 const SENTENCE_VERBS = new Set((
-  "abort accept activate add allocate approve archive assign associate attach begin buy cancel change clear close commit complete " +
+  "abort accept activate add allocate approve archive assign associate attach begin buy cancel change clear close comment commit complete " +
   "configure confirm convert copy create deactivate delete deploy deregister destroy detach disable disassociate dismiss download " +
   "edit enable encrypt execute export extend fetch finish fork generate get give import insert install invalidate invite invoke " +
   "issue join kick leave list lock make mark merge mint modify move open pass patch pause pin post publish purge push put query re-run " +
-  "read rebuild register reject release remove rename renew replace request rerun reset resize resolve restart restore resume " +
+  "read rebuild register reject release remove rename renew reopen replace request rerun reset resize resolve restart restore resume " +
   "retry revoke roll rotate run scale schedule search send set share sign start stop submit subscribe suspend swap sync tag take " +
   "terminate transfer trigger turn unarchive unassign undelete undeploy uninstall unlink unlock unmerge unpin unpublish unshare " +
   "unsubscribe update upgrade upload use validate verify watch withdraw write"
@@ -11840,7 +11840,7 @@ function grantWords(c, review, choice) {
   const words = short
     ? signedWords(c.model.gate, scope.action, { repo: scope.repo, ...scope.targets }, { wholeRepo: scope.wholeRepo === true }) : null;
   if (words) return { words, rest };
-  const [first] = reach.split(/\s/, 1);
+  const [first] = reach.split(/[\s,]/, 1);
   // "Do review.approve …" names no more than the action, so the request's title stays in view.
   if (first === "Do") return { words: [said(lowerFirst(reach))], rest, title: review.title };
   if (SENTENCE_VERBS.has(first.toLowerCase())) return { words: [said(lowerFirst(reach))], rest };

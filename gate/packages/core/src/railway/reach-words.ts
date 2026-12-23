@@ -1,9 +1,9 @@
 /**
  * What a grant or a rule that covers any request of an action lets the agent
  * do, in words that go before its target: `deploy any code to` the Worker api.
- * Each covers the whole action (`actions.ts`), so it never says less than the
- * yes does. A pair adds the words for a
- * yes with no one target. An action with none reads `run any <action> operation on`.
+ * Write each from every operation the action takes, deletes included, and not from
+ * the action's description: the words must never say less than the yes allows.
+ * A pair adds the words for a yes with no one target. An action with none reads `run any <action> operation on`.
  */
 import type { ReachPhrase } from "../sentence"
 import type { RailwayActionName } from "./actions"
@@ -19,7 +19,7 @@ export const railwayReachWords: Partial<Readonly<Record<RailwayActionName, Reach
   "service.deploy": ["deploy, redeploy or roll back anything on", "deploy, redeploy or roll back any service"],
   "deployment.control": "restart, stop, cancel or remove any deployment, or run any cron, of",
   "service.source_write": ["change any code source or command of", "change any service's code source or commands"],
-  "service.settings_write": ["change any setting but the code source of", "change any service setting but the code source"],
+  "service.settings_write": ["change any setting of, or disconnect the code source of,", "change any service setting, or disconnect any service's code source,"],
   "service.delete": ["delete", "delete any service with no volume"],
   "environment.write": ["create, rename or change", "create, rename or change any environment"],
   "environment.delete": ["delete", "delete any environment with no volume and no bucket"],
@@ -34,11 +34,11 @@ export const railwayReachWords: Partial<Readonly<Record<RailwayActionName, Reach
   "backup.delete": "delete any volume backup of",
   "database.write": "change any database cluster of",
   "project.write": ["create or change any setting of", "create or change any project"],
-  "template.write": "generate, clone, unpublish or delete any template of",
-  "sandbox.write": "create, destroy or checkpoint any sandbox of",
+  "template.write": "make any change to any template of",
+  "sandbox.write": ["make any change to", "make any change to any sandbox, checkpoint or sandbox template"],
   "sandbox.exec": ["run any command in", "run any command in any sandbox"],
-  "cloud_agent.write": "create, archive, sleep or delete any cloud agent of",
-  "cloud_agent.dispatch": "give any task to, answer or publish the work of any cloud agent of",
+  "cloud_agent.write": ["make any change to", "make any change to any cloud agent or its tasks"],
+  "cloud_agent.dispatch": ["give any task to, answer, fork, deploy or publish the work of", "give any task to, answer, fork, deploy or publish the work of any cloud agent"],
   "signal.write": "change any runtime flag of",
   "observability.write": "change any dashboard or monitor of",
   "notification.write": "create, change, delete or test any notification rule of",
@@ -48,7 +48,7 @@ export const railwayReachWords: Partial<Readonly<Record<RailwayActionName, Reach
   "email.routing_write": "change any email forwarding of",
   "workspace.write": ["change any setting of", "change any workspace setting"],
   "credential.revoke": ["delete", "delete any token, SSH key or session"],
-  "access.revoke": "remove any member, access group or invitation of",
+  "access.revoke": ["remove any member, access group, invitation or trusted domain of, or leave,", "remove any member, access group, invitation or trusted domain, or leave,"],
   "shell.service": ["open any shell on", "open any shell on any service"],
 }
 

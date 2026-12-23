@@ -89,7 +89,7 @@ const isWidth = Schema.is(RailwayGrantWidth)
 /** The width an upload's page opens on, and why: its rerun may send other files (§8.7). */
 const opensOn = (action: RailwayCallAction) => {
   const width = railwayPreselectedWidth(action)
-  return width === undefined ? undefined : { width, why: "This covers only this deploy sent again, even if its files changed." }
+  return width === undefined ? undefined : { width, why: "This covers any more uploads to this service, whatever their files." }
 }
 
 /** A width's chip and what its grant lets the agent do, after "may". */

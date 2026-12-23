@@ -899,6 +899,8 @@ await waitAuthorize(reviewURL, 1);
 await open("#approval=apr_unworded00000000");
 expect("approval grant: a grant whose line names only the action's id keeps the request's title in view beside it", /do review\.approve in octo\/hello: on #12/.test(await sentenceText())
   && (await text(".lead-box .sign-meta"))[0].startsWith("Submit an APPROVE review"), [await sentenceText(), await text(".lead-box .sign-meta")]);
+await open("#approval=apr_severalverbs0000");
+expect("approval grant: a line of several verbs is the sentence, whole", /^Let laptop-claude reopen, close or edit pull request 12 in octo\/hello until /.test(await sentenceText()), await sentenceText());
 await open("#approval=apr_grant00000000000");
 checks.approvalGrantFirstPhone = await atPhone("#ceremony-approve");
 expect("approval grant: exact target, action, duration and uses above the button", /^Let laptop-claude approve pull request 12 in octo\/hello until \S+.* up to \d+ times?$/.test(await sentenceText()),

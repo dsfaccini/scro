@@ -96,7 +96,7 @@ const isWidth = Schema.is(FlyGrantWidth)
 const opensOn = (action: FlyCallAction) => {
   const width = flyPreselectedWidth(action)
   if (width === undefined) return undefined
-  return { width, why: action.action === "machine.exec" ? "This covers the next commands on this Machine too." : "A deploy sends several requests, so this covers its other steps." }
+  return { width, why: action.action === "machine.exec" ? "This covers the next commands on this Machine too." : "A deploy sends several requests like this, so this covers those." }
 }
 
 /** A width's chip and what its grant lets the agent do, after "may". */

@@ -1,9 +1,9 @@
 /**
  * What a grant or a rule that covers any request of an action lets the agent
  * do, in words that go before its target: `deploy any code to` the Worker api.
- * Each covers the whole action (`actions.ts`), so it never says less than the
- * yes does. A pair adds the words for a
- * yes with no one target. An action with none reads `run any <action> operation on`.
+ * Write each from every operation the action takes, deletes included, and not from
+ * the action's description: the words must never say less than the yes allows.
+ * A pair adds the words for a yes with no one target. An action with none reads `run any <action> operation on`.
  */
 import type { ReachPhrase } from "../sentence"
 import type { GcpActionName } from "./actions"

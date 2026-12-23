@@ -47,6 +47,7 @@ import {
   parseCloudflareIntent,
   stripCloudflareModelPrefix,
   cloudflarePresenter,
+  cloudflareReachPhrase,
   cloudflareReachWords,
   cloudflareTargetNames,
 } from "@scro/core/cloudflare"
@@ -109,7 +110,7 @@ const opensOn = (action: CloudflareCallAction) => {
   const width = cloudflarePreselectedWidth(action)
   if (width === undefined) return undefined
   if (width === "exact") return { width, why: "It asks for its progress with more requests like this, so this covers them." }
-  return { width, why: action.action === "worker.tail" ? "Closing the log stream is a request too, so this covers it." : "A deploy sends several requests, so this covers its other steps." }
+  return { width, why: action.action === "worker.tail" ? "Closing the log stream is a request too, so this covers it." : "A deploy sends several requests like this, so this covers those." }
 }
 
 /** Whether the action runs a Workers AI model, whose sentence names the model on its own. */
@@ -160,7 +161,7 @@ const stopAskingChip = (reach: string, resource: string | undefined, zone: strin
 /** The asked action in words, for the approval sentence. */
 const operationIn = (intent: CloudflareIntent) => {
   const action = cloudflareAskedAction(intent)
-  return action === undefined ? undefined : operationOf(action, cloudflarePresenter.approval(intent), cloudflareIntentSummary(intent), cloudflareReachWords, cloudflareTargetNames)
+  return action === undefined ? undefined : operationOf(action, cloudflarePresenter.approval(intent), cloudflareIntentSummary(intent), { [action.action]: cloudflareReachPhrase(action.action, action.resource) }, cloudflareTargetNames)
 }
 
 /** The approval sentence of the request: its operation on its target. */
@@ -179,7 +180,7 @@ const cloudflareOptions = (policy: CloudflarePolicy, intent: CloudflareIntent) =
   return gateApprovalOptions({
     agentId: intent.agentId,
     action: action.action,
-    phrase: cloudflareReachWords[action.action],
+    phrase: cloudflareReachPhrase(action.action, action.resource),
     offer: cloudflareGrantOffer(policy, intent),
     capReason: cloudflareActions[action.action].capReason,
     width: (width) => widthWords(policy, intent.agentId, action, operationIn(intent), width),
@@ -196,7 +197,7 @@ const cloudflareOptions = (policy: CloudflarePolicy, intent: CloudflareIntent) =
               model: draft.rule.resource === undefined || draft.rule.resource === "model/*" ? "any model" : stripCloudflareModelPrefix(draft.rule.resource),
             }),
           }
-        : { parts: ruleSentence(action.action, cloudflareRuleReach(draft.rule), cloudflareReachWords[action.action], cloudflareTargetNames) }),
+        : { parts: ruleSentence(action.action, cloudflareRuleReach(draft.rule), cloudflareReachPhrase(action.action, draft.rule.resource), cloudflareTargetNames) }),
       anyOf: draft.anyOf,
       highImpact: cloudflareAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
     })),
