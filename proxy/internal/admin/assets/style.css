@@ -2154,7 +2154,7 @@ ul.edits .edit-removed .edit-sign { color: var(--destructive-text); font-weight:
 .sign-sentence strong { color: var(--foreground); font-weight: 600; }
 /* The time, a word the person can change: the select lies over it, so a tap opens the device's own picker. */
 .time-word { position: relative; display: inline-block; max-width: 100%; padding: 0 8px; border-radius: 9px; background: var(--border); }
-.time-word-caret { margin-inline-start: 4px; font-size: var(--text-sm); color: var(--muted-foreground); }
+.time-word-caret { margin-inline-start: 4px; font-size: 1em; color: var(--muted-foreground); }
 .time-word select { position: absolute; inset: 50% 0 auto; width: 100%; height: max(100%, var(--control)); min-height: var(--control); margin: 0; padding: 0; border: 0; opacity: 0; transform: translateY(-50%); }
 .time-word:has(select:focus-visible) { outline: 3px solid var(--ring); outline-offset: 2px; }
 .sign-notice { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
