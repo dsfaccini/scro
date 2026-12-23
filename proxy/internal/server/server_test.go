@@ -289,12 +289,16 @@ func TestRunFailsOnBadAdminTLSFiles(t *testing.T) {
 // passkey read, 503 before the first unlock (docs/seam.md §4, §5).
 func TestRunWiresSeamRoutes(t *testing.T) {
 	const seamSecret = "seam-secret-0123456789abcdef0123456789"
+	secretFile := filepath.Join(t.TempDir(), "seam")
+	if err := os.WriteFile(secretFile, []byte(seamSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg, err := config.Parse([]string{
 		"SCRO_PROXY_DATA_DIR=" + t.TempDir(),
 		"SCRO_PROXY_VAULT_ORIGIN=https://vault.example.com",
 		"SCRO_PROXY_UI_ORIGIN=https://scro.example.com",
 		"SCRO_PROXY_GATE_URL=http://127.0.0.1:9",
-		"SCRO_PROXY_SEAM_SECRET=" + seamSecret,
+		"SCRO_PROXY_SEAM_SECRET_FILE=" + secretFile,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -303,19 +307,21 @@ func TestRunWiresSeamRoutes(t *testing.T) {
 	ready := make(chan Addrs, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Run(ctx, cfg, Options{Log: io.Discard, Ready: func(a Addrs) { ready <- a }}) }()
+	logs := &syncBuffer{}
+	go func() { done <- Run(ctx, cfg, Options{Log: logs, Ready: func(a Addrs) { ready <- a }}) }()
+	var addrs Addrs
+	select {
+	case addrs = <-ready:
+	case err := <-done:
+		cancel()
+		t.Fatalf("Run returned before ready: %v", err)
+	}
 	defer func() {
 		cancel()
 		if err := <-done; err != nil {
 			t.Errorf("Run = %v", err)
 		}
 	}()
-	var addrs Addrs
-	select {
-	case addrs = <-ready:
-	case err := <-done:
-		t.Fatalf("Run returned before ready: %v", err)
-	}
 	do := func(method, url, auth string) (int, string) {
 		t.Helper()
 		req, err := http.NewRequest(method, url, strings.NewReader(`{}`))
@@ -373,5 +379,8 @@ func TestRunWiresSeamRoutes(t *testing.T) {
 		!strings.Contains(body, `"window_ends_at":null,"locked_by":null,"started_at":"`) ||
 		!strings.HasSuffix(body, `Z","state_seq":0,"audit_records":0,"vault_id":null,"security_changes":[],"blocks":[]}`+"\n") {
 		t.Errorf("fetch listener GET /v1/vault-state before setup = %d %s", code, body)
+	}
+	if strings.Contains(logs.String(), seamSecret) || strings.Contains(logs.String(), secretFile) {
+		t.Fatal("server logs exposed the seam secret or its file path")
 	}
 }

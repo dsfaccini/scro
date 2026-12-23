@@ -329,7 +329,8 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
 |---|---|---|
 | `SCRO_GATE_ORIGIN` | `http://localhost:3000` | The UI origin, over https outside localhost. Its host must not be the vault host or below it. |
 | `SCRO_GATE_DATABASE` | `scro.db` | SQLite file, relative to the working directory. |
-| `SCRO_GATE_SEAM_SECRET` | unset | The seam secret: the bearer the proxy process sends on `/v1/authorize`, the proxy process's `SCRO_PROXY_SEAM_SECRET`. At least 32 characters. Unset, `/v1/authorize` answers 503 and the proxy process denies everything. |
+| `SCRO_GATE_SEAM_SECRET` | unset | The shared bearer for `/v1/authorize` and read-through fetches. At least 32 characters. Set this variable or `SCRO_GATE_SEAM_SECRET_FILE` when configuring the fetch URL. Without a seam secret, `/v1/authorize` answers 503. |
+| `SCRO_GATE_SEAM_SECRET_FILE` | unset | The absolute path to the seam secret file, read at startup. See [Mount the seam secret from a file](../docs/deploy/README.md#mount-the-seam-secret-from-a-file). |
 | `SCRO_GATE_NTFY_URL` | unset | An ntfy topic URL that also gets every notification. Anyone who knows the topic can read it and post to it, so a post there that looks like scro's, such as an all clear, may not be. |
 | `SCRO_GATE_NTFY_TOKEN` | unset | An ntfy access token, sent as `Authorization: Bearer` with each post. Needs an https `SCRO_GATE_NTFY_URL`. On an ntfy server that lets only this token post to the topic, nobody else can post there. Empty is unset. |
 | `SCRO_GATE_PUSH_RELAY_URL` | `https://push.scro.dev` | The push relay, an HTTPS URL with no query or fragment (`docs/design/push-relay.md`). Each notice to an APNs device goes to its `/v1/send`. An override must accept the tokens issued to the app. Unset or empty uses the publisher's relay. `off` turns off registration and sending. |
@@ -337,7 +338,6 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
 | `SCRO_GATE_SESSION_IDLE` | `24h` | How long a session lasts without a request: hours, minutes and seconds such as `24h` or `1h30m`, from `1m` to `168h`, the session's 7-day end. Set it in `deploy/compose.local.yml` (C154). |
 | `PORT` | `3000` | Port for `start`. |
 | `SCRO_GATE_PROXY_FETCH_URL` | unset | The proxy process's fetch listener, e.g. `http://proxy:8082`: GitHub lookups and the passkey read. Unset, every GitHub lookup and every assertion check fails and the server warns once at startup. `http` only for a loopback, private or single-label host, or a name under `.internal`, such as `proxy.railway.internal`. |
-| `SCRO_GATE_SEAM_SECRET` | unset | The seam secret, the proxy process's `SCRO_PROXY_SEAM_SECRET`, at least 32 characters: the bearer on `/v1/authorize` and on every read-through fetch. Unset, `/v1/authorize` answers 503. Required with the fetch URL. |
 | `SCRO_GATE_PROXY_CREDENTIAL_ID` | unset | The proxy process's credential that lookups read with while the policy maps no credential (D185); a read-only one works. Unset or empty, they read with the proxy process's one GitHub credential, by the credential read (`proxy-credentials.ts`, C149). |
 
 An invalid combination stops the server at startup, and so does any variable

@@ -98,6 +98,9 @@ counter with no source this week is absent.
 | `arch` | enum `x64`, `arm64`, `other` | Node's `process.arch` in the gate process (`gate/apps/web/Dockerfile` runs Node) | Two common values |
 | `deployment` | enum `host-kit`, `compose`, `fly`, `railway`, `other` | `SCRO_GATE_DEPLOYMENT`, new: the host kit writes `host-kit`, `compose.yml` defaults to `compose`, `gate/deploy/fly/deploy.sh`'s gate configuration sets `fly`, `railway.md`'s gate service variables set `railway` | A packaging name |
 | `network` | enum `public`, `tailnet`, `unknown` | `SCRO_HOST_NETWORK`, which `compose.yml` would pass to the gate process (new line) | The network model's name |
+| `proxy_mount_wait` | flag | Proxy configuration: `SCRO_PROXY_DATA_DIR_WAIT_TIMEOUT` is positive | One bit; no mount path or timeout |
+| `proxy_seam_secret_file` | flag | Proxy configuration: `SCRO_PROXY_SEAM_SECRET_FILE` is set | One bit; no secret, file path or contents |
+| `gate_seam_secret_file` | flag | Gate configuration: `SCRO_GATE_SEAM_SECRET_FILE` is set | One bit; no secret, file path or contents |
 
 Not sent: the operating system, always Linux in the gate's image; the host's
 distribution, which the container cannot see and the host kit fixes at

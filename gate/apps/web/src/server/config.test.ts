@@ -1,3 +1,8 @@
+import { execFile } from "node:child_process"
+import { chmodSync, mkdtempDisposableSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { promisify } from "node:util"
 import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Effect, Layer, Redacted } from "effect"
 import { vi } from "vitest"
@@ -143,6 +148,94 @@ describe("WebConfig", () => {
     Effect.gen(function* () {
       const error = yield* Effect.flip(fromEnv(env))
       assert.strictEqual(error._tag, "InvalidWebConfig")
+    }),
+  )
+})
+
+describe("SCRO_GATE_SEAM_SECRET_FILE", () => {
+  const secret = "test-seam-secret-0123456789abcdef"
+
+  it.effect("loads the same redacted seam secret with no line ending, LF, or CRLF", () =>
+    Effect.gen(function* () {
+      using dir = mkdtempDisposableSync(join(tmpdir(), "scro-seam-secret-"))
+      const path = join(dir.path, "seam")
+      for (const ending of ["", "\n", "\r\n"]) {
+        writeFileSync(path, secret + ending, { mode: 0o600 })
+        const config = yield* fromEnv({ SCRO_GATE_SEAM_SECRET_FILE: path })
+        assert.strictEqual(config.seamSecret === undefined ? undefined : Redacted.value(config.seamSecret), secret)
+        assert.notInclude(String(config.seamSecret), secret)
+      }
+    }),
+  )
+
+  it.effect("refuses an unsafe or unreadable file and masks the configured path", () =>
+    Effect.gen(function* () {
+      using dir = mkdtempDisposableSync(join(tmpdir(), "scro-seam-secret-"))
+      const file = join(dir.path, secret)
+      const link = join(dir.path, "link")
+      writeFileSync(file, secret, { mode: 0o600 })
+      symlinkSync(file, link)
+      const refused = [link, dir.path, join(dir.path, "missing")]
+      if (process.platform !== "win32") {
+        const fifo = join(dir.path, "fifo")
+        yield* Effect.promise(() => promisify(execFile)("mkfifo", ["-m", "600", fifo]))
+        refused.push(fifo)
+      }
+      for (const path of refused) {
+        const error = yield* Effect.flip(fromEnv({ SCRO_GATE_SEAM_SECRET_FILE: path }))
+        assert.include(String(error), "SCRO_GATE_SEAM_SECRET_FILE must name a readable regular mode-0600 file")
+        assert.notInclude(String(error), path)
+      }
+      for (const mode of [0o400, 0o640, 0o1600]) {
+        chmodSync(file, mode)
+        const error = yield* Effect.flip(fromEnv({ SCRO_GATE_SEAM_SECRET_FILE: file }))
+        assert.include(String(error), "SCRO_GATE_SEAM_SECRET_FILE must name a readable regular mode-0600 file")
+        assert.notInclude(String(error), secret)
+      }
+    }),
+  )
+
+  it.effect("refuses malformed contents and caps the size without printing the secret", () =>
+    Effect.gen(function* () {
+      using dir = mkdtempDisposableSync(join(tmpdir(), "scro-seam-secret-"))
+      const path = join(dir.path, "seam")
+      const env = { SCRO_GATE_SEAM_SECRET_FILE: path }
+      for (const value of ["", "short", ` ${secret}`, `${secret}\n\n`, `${secret}\nextra`, `${secret}\0`, `${secret}é`]) {
+        writeFileSync(path, value, { mode: 0o600 })
+        const error = yield* Effect.flip(fromEnv(env))
+        assert.include(String(error), "printable ASCII characters without surrounding whitespace")
+        assert.notInclude(String(error), secret)
+      }
+      writeFileSync(path, secret.padEnd(4096, "x"))
+      yield* fromEnv(env)
+      writeFileSync(path, secret.padEnd(4096, "x") + "\n")
+      const error = yield* Effect.flip(fromEnv(env))
+      assert.include(String(error), "at most 4096 bytes")
+      assert.notInclude(String(error), secret)
+    }),
+  )
+
+  it.effect("refuses a relative or empty path and keeps the two settings exclusive", () =>
+    Effect.gen(function* () {
+      const relative = yield* Effect.flip(fromEnv({ SCRO_GATE_SEAM_SECRET_FILE: "seam" }))
+      assert.include(String(relative), "SCRO_GATE_SEAM_SECRET_FILE must be an absolute path")
+      vi.stubEnv("SCRO_GATE_SEAM_SECRET_FILE", "")
+      try {
+        const emptyFile = yield* Effect.flip(fromEnv({}))
+        assert.include(String(emptyFile), "SCRO_GATE_SEAM_SECRET_FILE must be an absolute path")
+      } finally {
+        vi.unstubAllEnvs()
+      }
+      for (const value of [secret, ""]) {
+        vi.stubEnv("SCRO_GATE_SEAM_SECRET", value)
+        try {
+          const error = yield* Effect.flip(fromEnv({ SCRO_GATE_SEAM_SECRET_FILE: "/seam", SCRO_GATE_SEAM_SECRET: value }))
+          assert.include(String(error), "Set only one of SCRO_GATE_SEAM_SECRET_FILE and SCRO_GATE_SEAM_SECRET")
+          assert.notInclude(String(error), secret)
+        } finally {
+          vi.unstubAllEnvs()
+        }
+      }
     }),
   )
 })

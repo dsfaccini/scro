@@ -6,8 +6,7 @@ import { runtime } from "./server/runtime"
 import { createNonce, robotsResponse, withSecurityHeaders } from "./server/security-headers"
 import { stopOnSignal } from "./server/shutdown"
 
-// Build the app at startup: open and migrate the database, and print a setup
-// code while no passkey exists. A failure here stops the server.
+// Load configuration and open and migrate the database before serving.
 await runtime.context()
 
 // The production build serves its client assets from here, so they get the

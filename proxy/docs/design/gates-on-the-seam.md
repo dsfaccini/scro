@@ -65,8 +65,9 @@ neither and their shape depends on the AWS classifier:
 
 ## 3. One gate process
 
-- The proxy process reads `SCRO_PROXY_GATE_URL`, `SCRO_PROXY_SEAM_SECRET` and
-  `SCRO_PROXY_AGENT_HOST`. `SCRO_PROXY_GATE_TIMEOUT` stays.
+- The proxy process reads `SCRO_PROXY_GATE_URL`, `SCRO_PROXY_AGENT_HOST` and
+  the seam secret from `SCRO_PROXY_SEAM_SECRET` or `SCRO_PROXY_SEAM_SECRET_FILE`.
+  `SCRO_PROXY_GATE_TIMEOUT` stays.
 - Per gate stay `SCRO_PROXY_GATE_{ID}_FETCH_QUERIES`, `_FETCH_PATHS` and
   `_FETCH_GET_PER_MINUTE`. GitHub's names do not change. `{ID}` must be a gate
   some preset names, or `serve` stops (D32).

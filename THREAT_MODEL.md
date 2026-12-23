@@ -20,7 +20,7 @@ releases; see [CHANGELOG.md](CHANGELOG.md).
 | Forwarder secrets (`scrofw_…`) and session secrets (`scrofw_s_…`) | Agent env file (`0600`) or forwarder RAM | Loopback-only credentials for the local token forwarder; session secrets may only narrow parent scope |
 | Policy versions, approvals, grants, and audit records | Gate SQLite database, proxy `audit.jsonl`, `state.json` MACs | Loosening policy or approving risky actions requires a fresh passkey signature from the vault origin |
 | Known-device keys, read cookies, and `admission.key` / `fence.json` | Browser IndexedDB / paired app; host-owned `/etc/scro-fence` (`0600` per role) and `/var/lib/scro-fence/fence.json` | Prevents unconfirmed synced-passkey sign-in and stale-backup rollback when R21 host fencing is active |
-| Seam secret (`SCRO_PROXY_SEAM_SECRET` / `SCRO_GATE_SEAM_SECRET`) | Proxy and gate process environments on the scro VM | Authenticates internal `/v1/authorize`, `/v1/fetch`, relay calls, and agent identity HMACs |
+| Seam secret (`SCRO_PROXY_SEAM_SECRET` / `SCRO_GATE_SEAM_SECRET`) | Proxy and gate process memory on the scro VM. Each process loads the secret at startup from its environment or the regular `0600` file named by `SCRO_PROXY_SEAM_SECRET_FILE` or `SCRO_GATE_SEAM_SECRET_FILE` | Authenticates internal `/v1/authorize`, `/v1/fetch`, relay calls, and agent identity HMACs |
 
 ## Trust boundaries
 

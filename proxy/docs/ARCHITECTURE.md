@@ -2411,8 +2411,9 @@ together with the gate PM.
 
 - A credential carries the gate of its preset in its record, under the
   record MAC (C4; `docs/formats.md` "Actions and challenges"). One gate
-  process runs every gate: `SCRO_PROXY_GATE_URL` is its base URL and
-  `SCRO_PROXY_SEAM_SECRET` the seam secret, at least 32 bytes. The authorize
+  process runs every gate: `SCRO_PROXY_GATE_URL` is its base URL. The proxy
+  process reads the seam secret, at least 32 bytes, from
+  `SCRO_PROXY_SEAM_SECRET` or `SCRO_PROXY_SEAM_SECRET_FILE`. The authorize
   call names the gate. Without a gate process a credential with a gate is
   still stored, and a request that would use it fails closed with `503`.
 - Per gate, `SCRO_PROXY_GATE_{ID}_FETCH_QUERIES`, `_FETCH_PATHS` and
