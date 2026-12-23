@@ -362,6 +362,16 @@ describe("approval page components", () => {
       assert.include(decision({ options: options(1440) }, { pick }), ">another time…</option>")
     })
 
+    it("says why a page opens on a wider yes, only while that pick stands (C351)", () => {
+      const wide = options(60)
+      if (wide.forAWhile === null) return assert.fail("no grants")
+      const why = "A deploy sends several requests, so this covers its other steps."
+      const opens: ApprovalOptions = { ...wide, forAWhile: { ...wide.forAWhile, preselected: { key: "server", minutes: 60, why } } }
+      assert.include(decision({ options: opens }, { pick }), why)
+      assert.notInclude(decision({ options: opens }, { pick: { ...pick, minutes: 15 } }), why)
+      assert.notInclude(decision({ options: opens }, { pick: { _tag: "Once" } }), why)
+    })
+
     it("offers the last pick to pick again or forget, and never picks it", () => {
       const with_ = options(1440)
       if (with_.forAWhile === null) return assert.fail("no grants")
@@ -649,6 +659,16 @@ describe("approval page components", () => {
       assert.isBelow(once.indexOf("which decides what runs in CI"), once.indexOf("Request details"))
       const picked = page(detail({ options: wide }), changes, { _tag: "ForAWhile", key: "anyPr", minutes: 60 })
       assert.include(said(picked), "You allow it now, but others like it still ask.")
+      // One notice says it all: no second line repeats what still asks.
+      assert.lengthOf(said(picked).match(/still asks?\b/gi) ?? [], 1)
+      const width = wide.forAWhile?.widths[0]
+      if (wide.forAWhile === null || width === undefined) return assert.fail("no grant")
+      const forks: ApprovalOptions = { ...wide, forAWhile: { ...wide.forAWhile, widths: [{ ...width, stillAsks: ["PRs that change CI, build or dependency files", "PRs from forks"] }] } }
+      const pick: ApprovalPick = { _tag: "ForAWhile", key: "anyPr", minutes: 60 }
+      const both = said(page(detail({ options: forks }), changes, pick))
+      assert.include(both, "You allow it now, but others like it, and ones from forks, still ask.")
+      assert.lengthOf(both.match(/still asks?\b/gi) ?? [], 1)
+      assert.include(said(page(detail({ options: forks }), withFacts, pick)), "Pull requests that change CI, build or dependency files, or come from forks, still ask.")
       assert.notInclude(page(detail({ options: wide })), "which decides what runs in CI")
     })
 
@@ -794,6 +814,74 @@ describe("another gate's approval (C74)", () => {
     assert.include(html, "<dt>Approval</dt><dd><code>apr_1</code></dd>")
     assert.notInclude(html, "not in the intent")
     assert.include(html, "Review and approve")
+  })
+
+  it("says supplied text once above two or more rows of it, and on the row when it is alone", () => {
+    const signed = JSON.stringify({ a: "one", b: "two", c: "three" })
+    const row = (key: string, supplied: boolean) => ({ ref: `/${key}`, label: supplied ? `Field ${key} (supplied text)` : `Field ${key}`, style: "plain" as const })
+    const page = (items: ReadonlyArray<ReturnType<typeof row>>) => renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={{
+          id: "apr_1",
+          gate: "aws",
+          agentId: "laptop",
+          status: "pending",
+          createdAt: 0,
+          waiting: false,
+          deniedUntil: null,
+          denyReason: null,
+          expiredBy: null,
+          blockedUntil: null,
+          intent: signed,
+          summary: "secret.read prod/db",
+          view: [{ title: "Request", items }],
+          grantAction: "secret.read",
+          grantCap: { minutes: 60, uses: 20 },
+          grantWidths: ["exact"],
+          noGrant: null,
+          options: {
+            once: "This request only",
+            forAWhile: {
+              label: "Requests like this",
+              widths: [{ key: "exact", chip: "This target", reach: "do secret.read (GetSecretValue) on prod/db", stillAsks: [] }],
+              durations: [60],
+              uses: 20,
+              usesNoun: "uses",
+              preselected: null,
+            },
+            stopAsking: null,
+          },
+          grant: null,
+          settledBy: null,
+          agentPending: [],
+          group: [],
+          repeatOf: null,
+          askContext: null,
+          next: null,
+          afterDecision: "next",
+          firstTime: { repos: [], agent: false },
+          previous: null,
+          sameAddressAsAgent: "no",
+          vaultUrl: null,
+        }}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+        pick={pickOnce}
+        onPick={noop}
+      />,
+    )
+    const two = said(page([row("a", true), row("b", false), row("c", true)]))
+    assert.lengthOf(two.match(/supplied text/gi) ?? [], 1)
+    assert.notInclude(two, "(supplied text)")
+    for (const text of ["Field a", "Field b", "Field c", "one", "two", "three"]) assert.include(two, text)
+    assert.isBelow(two.indexOf("Field b"), two.indexOf("Supplied text"))
+    assert.isBelow(two.indexOf("Supplied text"), two.indexOf("Field a"))
+    const one = said(page([row("a", true), row("b", false)]))
+    assert.include(one, "Field a (supplied text)")
+    assert.notInclude(one, "Field b (supplied text)")
   })
 
   it("deep-links credential id to the vault page when vaultUrl is set, and omits empty optional rows", () => {

@@ -448,19 +448,42 @@ interface ResolvedItem {
   readonly factKey: string | undefined
 }
 
-/** Items of the gate's presenter as rows of a label and a value. */
-function Items({
-  items,
-  hideLabel,
-  ...values
-}: {
+interface ItemsProps {
   readonly items: ReadonlyArray<ResolvedItem>
   /** A label its heading already says. */
   readonly hideLabel?: string | undefined
   readonly vaultUrl: string | null
   readonly truncatedNames: ReadonlySet<string>
   readonly inAgentSection?: boolean
-}) {
+}
+
+/** What ends the label of a value the request supplied, which scro did not check. */
+export const suppliedText = " (supplied text)"
+
+/** Items of the gate's presenter as rows of a label and a value. */
+function Items({
+  items,
+  hideLabel,
+  ...values
+}: ItemsProps) {
+  // Two or more rows of supplied text say so once, above them; a row on its own says it in its label.
+  const supplied = items.filter(({ item }) => item.label.endsWith(suppliedText))
+  if (supplied.length > 1) {
+    const others = items.filter((resolved) => !supplied.includes(resolved))
+    return (
+      <>
+        {others.length > 0 && <Items items={others} hideLabel={hideLabel} {...values} />}
+        <div className="approval-fact-group" role="group" aria-label="Supplied text">
+          <p className="muted small">Supplied text</p>
+          <FactRows items={supplied.map((resolved) => ({ ...resolved, item: { ...resolved.item, label: resolved.item.label.slice(0, -suppliedText.length) } }))} hideLabel={hideLabel} {...values} />
+        </div>
+      </>
+    )
+  }
+  return <FactRows items={items} hideLabel={hideLabel} {...values} />
+}
+
+function FactRows({ items, hideLabel, ...values }: ItemsProps) {
   return (
     <FactList>
       {items.map((resolved) => {

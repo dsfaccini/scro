@@ -249,9 +249,10 @@ export const ApprovalOptions = Schema.Struct({
       /**
        * The width the page opens with picked, at the cap: a Cloudflare
        * deploy's, tail's or D1 export's, whose later steps need the grant
-       * (C351, C379); `null` for "just once", as everywhere else.
+       * (C351, C379), and why it opens so; `null` for "just once", as
+       * everywhere else.
        */
-      preselected: Schema.NullOr(Schema.Struct({ key: Schema.String, minutes: Schema.Int })),
+      preselected: Schema.NullOr(Schema.Struct({ key: Schema.String, minutes: Schema.Int, why: Schema.optionalKey(Schema.String) })),
     }),
   ),
   /** Option 3, from now on: `Pushes to main, from now on`, and its reaches, narrowest first; `null` when no change would stop the asking. */

@@ -257,8 +257,8 @@ export const sensitiveChanges = (facts: ReadonlyArray<IntentFact>): { readonly k
   return { keys: new Set(found.map((f) => f.key)), changes: found }
 }
 
-/** The notice of `sensitiveChanges`: `widened` when the yes covers other pull requests too, which still ask. */
-export function SensitiveChange({ change, widened }: { readonly change: SensitiveFiles; readonly widened: boolean }) {
+/** The notice of `sensitiveChanges`: `widened` when the yes covers other pull requests too, of which those like it, and from `forks`, still ask. */
+export function SensitiveChange({ change, widened }: { readonly change: SensitiveFiles; readonly widened: { readonly forks: boolean } | null }) {
   const onlyCi = change.files.every((file) => /^\.github\/(?:workflows|actions)\//.test(file))
   return (
     <div className="ask-note">
@@ -273,7 +273,7 @@ export function SensitiveChange({ change, widened }: { readonly change: Sensitiv
         ))}
         {change.files.length > 0 && (onlyCi ? ", which decides what runs in CI." : ", which can decide what CI, a build or an install runs.")}
         {change.unchecked.length > 0 && ` scro did not check all of pull request ${change.pr}: ${change.unchecked.join(", ")}.`}
-        {widened && " You allow it now, but others like it still ask."}
+        {widened !== null && ` You allow it now, but others like it${widened.forks ? ", and ones from forks," : ""} still ask.`}
       </p>
     </div>
   )

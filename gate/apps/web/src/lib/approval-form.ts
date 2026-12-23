@@ -263,6 +263,29 @@ export const whoChoices = (detail: FormDetail, pick: ApprovalPick): { readonly t
 export const stillAsksOf = (options: ApprovalOptions | null, pick: ApprovalPick): ReadonlyArray<string> =>
   pickedWidth(options, pick)?.stillAsks ?? pickedReach(options, pick)?.stillAsks ?? []
 
+const ciStillAsks = "PRs that change CI, build or dependency files"
+const forkStillAsks = "PRs from forks"
+
+/**
+ * Whether the notice on a pull request that changes CI, build or dependency
+ * files says all the pick still asks for: others like it, and those from
+ * forks when `forks`. Then no other line does.
+ */
+export const stillAsksInNotice = (options: ApprovalOptions | null, pick: ApprovalPick): { readonly forks: boolean } | null => {
+  const still = stillAsksOf(options, pick)
+  return pick._tag === "ForAWhile" && still.includes(ciStillAsks) && still.every((text) => text === ciStillAsks || text === forkStillAsks)
+    ? { forks: still.includes(forkStillAsks) }
+    : null
+}
+
+/** What still asks, as one sentence. */
+export const stillAsksLine = (still: ReadonlyArray<string>): string => {
+  const [forks, ci] = [still.includes(forkStillAsks), still.includes(ciStillAsks)]
+  if (still.length !== Number(forks) + Number(ci)) return `Still asks: ${still.join(", ")}.`
+  if (!ci) return "Pull requests from forks still ask."
+  return forks ? "Pull requests that change CI, build or dependency files, or come from forks, still ask." : "Pull requests that change CI, build or dependency files still ask."
+}
+
 /** Whether a grant width also deletes what it created: Hetzner's name prefix. */
 export const isPairedDeleteWidth = (width: ForAWhileWidth | undefined): boolean => width?.prefixDefault !== undefined
 

@@ -3810,9 +3810,8 @@ html:has(.ask) {
   display: inline-block;
   max-width: 100%;
   padding: 0 8px 0 9px;
-  border: 1px solid var(--control-border);
   border-radius: 9px;
-  background: var(--surface);
+  background: var(--border);
   line-height: 1.36;
   vertical-align: baseline;
 }
@@ -3851,7 +3850,7 @@ html:has(.ask) {
 
 @media (hover: hover) {
   .ask-word:hover {
-    background: var(--surface-sunken);
+    background: color-mix(in srgb, var(--border) 88%, var(--text));
   }
 }
 

@@ -3,7 +3,7 @@ import { actionLabel, factNeedsAttention, type Intent, intentTargetLabel, reveal
 import { Link } from "@tanstack/react-router"
 import { type ReactNode, useEffect, useRef } from "react"
 import type { ApprovalDetail, ApprovalSummary, AskContext } from "../lib/approval-api"
-import { stillAsksOf } from "../lib/approval-form"
+import { stillAsksInNotice } from "../lib/approval-form"
 import { approvalStatus } from "../lib/approval-status"
 import { botCommandOf } from "../lib/draft"
 import { gateName } from "../lib/gate-name"
@@ -90,6 +90,7 @@ export function ApprovalDeciding({
   const open = shown.filter((fact) => factNeedsAttention(fact) || isDecisive(fact))
   const folded = [...shown.filter((fact) => !open.includes(fact)), ...facts.details]
 
+  const widened = stillAsksInNotice(detail.options, pick)
   return (
     <ApprovalDecision
       detail={detail}
@@ -117,10 +118,11 @@ export function ApprovalDeciding({
           </p>
         )
       }
+      stillAsksSaid={inNotice.changes.length > 0 && widened !== null}
       warnings={
         <>
           {inNotice.changes.map((change) => (
-            <SensitiveChange key={change.key} change={change} widened={pick._tag === "ForAWhile" && stillAsksOf(detail.options, pick).some((text) => text.includes("CI"))} />
+            <SensitiveChange key={change.key} change={change} widened={widened} />
           ))}
           <UnshownNotice facts={intent.facts} />
           <SameAddressNotice match={detail.sameAddressAsAgent} desktop={desktop} />

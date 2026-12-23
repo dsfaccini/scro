@@ -7,7 +7,7 @@ import { type ApprovalPage, type ApprovalPick } from "../ui-flows/approval"
 import { type DenyChoice, DenyConfirm, denyOnce } from "./ApprovalDecision"
 import { DecidedText } from "./DecidedLine"
 import { ApprovalDecided, ApprovalDeciding } from "./ApprovalView"
-import { GateApprovalDeciding, isWrittenSection } from "./GateApprovalView"
+import { GateApprovalDeciding, isWrittenSection, suppliedText } from "./GateApprovalView"
 import { StandingDenies } from "./StandingDenies"
 import { Banner, Button, ErrorBanner, Loading } from "./ui"
 
@@ -159,7 +159,7 @@ function Pending({
           ? section
           : {
               ...section,
-              items: section.items.map((item) => (item.style === "agent" ? { ...item, label: `${item.label} (supplied text)` } : item)),
+              items: section.items.map((item) => (item.style === "agent" ? { ...item, label: `${item.label}${suppliedText}` } : item)),
             }
       }),
     }

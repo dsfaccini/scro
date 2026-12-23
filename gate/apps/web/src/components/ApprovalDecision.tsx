@@ -14,6 +14,7 @@ import {
   pickedWidth,
   pickWidth,
   requestParts,
+  stillAsksLine,
   stillAsksOf,
   timeChoices,
   whoChoices,
@@ -78,10 +79,6 @@ const prefixErrorOf = (width: ForAWhileWidth | undefined, prefix: string | undef
 
 const custom = "custom"
 
-/**
- * A word of the sentence. With more than one choice it opens the device's own
- * picker, a `<select>` laid over the word; with one it is plain text.
- */
 /** A long name breaks after a slash before it breaks inside a word. */
 const breakable = (text: string): ReactNode =>
   /\S{25}/.test(text)
@@ -93,6 +90,10 @@ const breakable = (text: string): ReactNode =>
       ))
     : text
 
+/**
+ * A word of the sentence. With more than one choice it opens the device's own
+ * picker, a `<select>` laid over the word; with one it is plain text.
+ */
 function Word({
   label,
   text,
@@ -368,6 +369,7 @@ export function ApprovalDecision({
   context = null,
   also = null,
   warnings = null,
+  stillAsksSaid = false,
   facts = null,
   details = null,
 }: {
@@ -396,6 +398,8 @@ export function ApprovalDecision({
   /** What the sentence leaves out, such as the request's other actions. */
   readonly also?: ReactNode
   readonly warnings?: ReactNode
+  /** A warning already says what the pick still asks for. */
+  readonly stillAsksSaid?: boolean
   readonly facts?: ReactNode
   /** Everything else about the request, one tap away. */
   readonly details?: ReactNode
@@ -446,6 +450,8 @@ export function ApprovalDecision({
   const count = countChoices(options, pick)
   const who = whoChoices(detail, pick)
   const stillAsks = stillAsksOf(options, pick)
+  const preselected = options?.forAWhile?.preselected
+  const opensWider = pick._tag === "ForAWhile" && preselected?.key === pick.key && preselected.minutes === pick.minutes ? preselected.why : undefined
   const cap = options?.forAWhile == null || width === undefined ? null : widthCapOf(options.forAWhile, width).minutes
   const machine = pick._tag === "StopAsking" ? reach?.machines?.find((m) => m.reach === pick.machine) : undefined
   const times = count.count === 1 ? "1 time" : `${count.count} times`
@@ -564,7 +570,8 @@ export function ApprovalDecision({
           )}
           {warnings}
           {reach !== undefined && (reach.parts === undefined || reach.note !== undefined) && <p className="muted">{reach.note ?? machine?.sentence ?? reach.sentence}</p>}
-          {stillAsks.length > 0 && <p className="muted">Still asks: {stillAsks.join(", ")}.</p>}
+          {stillAsks.length > 0 && !stillAsksSaid && <p className="muted">{stillAsksLine(stillAsks)}</p>}
+          {opensWider !== undefined && <p className="muted">{opensWider}</p>}
         </div>
 
         {facts !== null && (
