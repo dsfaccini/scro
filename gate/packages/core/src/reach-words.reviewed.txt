@@ -32,8 +32,8 @@ aws object.delete
   s3 RenameObject
 
 aws object.put
-  says: put, replace, restore or change the tags of
-  says: put, replace, restore or change the tags of any object
+  says: put, replace, restore or change the tags or annotations of
+  says: put, replace, restore or change the tags or annotations of any object
   s3 AbortMultipartUpload
   s3 CompleteMultipartUpload
   s3 CopyObject
@@ -130,7 +130,7 @@ cloudflare access.app_write
   PUT /zones/{zone_id}/access/apps/{app_id}/settings
 
 cloudflare access.revoke
-  says: take away any access to
+  says: take away any access, or delete any user, MFA device or passkey, of
   DELETE /accounts/{account_id}/access/idp_federation_grants/{grant_id}
   DELETE /accounts/{account_id}/access/user_populations/{user_population_id}/users/{user_id}
   DELETE /accounts/{account_id}/access/users/{user_id}
@@ -145,7 +145,7 @@ cloudflare access.revoke
 
 cloudflare account.write
   says: change any setting, or create, change or delete any alert, of
-  says: change any account setting, or create, change or delete any alert,
+  says: create any account, change any account setting, or create, change or delete any alert,
   DELETE /accounts/{account_id}/alerting/v3/destinations/pagerduty
   DELETE /accounts/{account_id}/alerting/v3/destinations/webhooks/{webhook_id}
   DELETE /accounts/{account_id}/alerting/v3/policies/{policy_id}
@@ -203,8 +203,8 @@ cloudflare analytics.query
   POST /graphql
 
 cloudflare app.secret_mint
-  says: mint any end-user secret for, or change any widget, live stream, relay, participant or webhook of,
-  says: mint any end-user secret, or change any Turnstile widget, live stream, relay, meeting participant or stream webhook,
+  says: mint or rotate any end-user secret for, or create, change, start or delete any widget, call app, live stream, relay, participant or webhook of,
+  says: mint or rotate any end-user secret, or create, change, start or delete any Turnstile widget, call app, live stream, relay, meeting participant or stream webhook,
   DELETE /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/participants/{participant_id}
   DELETE /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/participants/{participant_id}/token
   GET /accounts/{account_id}/moq/relays/{relay_id}/tokens
@@ -233,13 +233,13 @@ cloudflare app.secret_mint
   PUT /accounts/{account_id}/stream/webhook
 
 cloudflare assets.upload
-  says: start any asset upload for
+  says: start any asset upload, and get its token, for
   GET /accounts/{account_id}/pages/projects/{project_name}/upload-token
   POST /accounts/{account_id}/workers/dispatch/namespaces/{dispatch_namespace}/scripts/{script_name}/assets-upload-session
   POST /accounts/{account_id}/workers/scripts/{script_name}/assets-upload-session
 
 cloudflare billing.write
-  says: change, pay or top up any billing or subscription of
+  says: start, change, cancel, delete, pay or top up any billing or subscription of
   DELETE /accounts/{account_id}/ai-gateway/billing/spending-limit
   DELETE /accounts/{account_id}/ai-gateway/billing/topup/config
   DELETE /accounts/{account_id}/billing/profile
@@ -274,7 +274,7 @@ cloudflare billing.write
   PUT /zones/{zone_id}/subscriptions
 
 cloudflare build.trigger
-  says: trigger any build of
+  says: trigger any build, which may deploy, of
   POST /accounts/{account_id}/builds/triggers/{trigger_uuid}/builds
   POST /pages/webhooks/deploy_hooks/{deploy_hook_id}
   POST /workers/builds/deploy_hooks/{deploy_hook_uuid}
@@ -322,7 +322,7 @@ cloudflare d1.write
   PUT /accounts/{account_id}/d1/database/{database_id}
 
 cloudflare data.read
-  says: read any stored data or log of
+  says: read or pull any stored data, message or log, or ask any AI search, of
   GET /accounts/{account_id}/ai-gateway/gateways/{gateway_id}/logs/{id}/request
   GET /accounts/{account_id}/ai-gateway/gateways/{gateway_id}/logs/{id}/response
   GET /accounts/{account_id}/email-security/investigate/{investigate_id}/preview
@@ -377,7 +377,7 @@ cloudflare dns.record_write
   PUT /zones/{zone_id}/dns_records/{dns_record_id}
 
 cloudflare dns.settings_write
-  says: change any DNS setting, nameservers included, of
+  says: change or delete any DNS setting, nameservers included, of
   DELETE /accounts/{account_id}/custom_ns/{custom_ns_id}
   DELETE /accounts/{account_id}/dns_settings/nameserver_sets/{nameserver_set_id}
   DELETE /accounts/{account_id}/dns_settings/views/{view_id}
@@ -412,7 +412,7 @@ cloudflare dns.settings_write
   PUT /zones/{zone_id}/secondary_dns/outgoing
 
 cloudflare email.routing_write
-  says: change any email routing of
+  says: change or delete any email routing of
   DELETE /accounts/{account_id}/email/routing/addresses/{destination_address_identifier}
   DELETE /zones/{zone_id}/email/routing/dns
   DELETE /zones/{zone_id}/email/routing/rules/{rule_identifier}
@@ -469,7 +469,7 @@ cloudflare logs.export_write
   PUT /zones/{zone_id}/logpush/jobs/{job_id}
 
 cloudflare network.write
-  says: create, change or delete any network route, protection, target, DNS firewall or packet capture of
+  says: create, change, delete or restart any route, tunnel, IP prefix, interconnect, connector, site, target, protection, monitoring rule, DNS firewall or capture of
   DELETE /accounts/{account_id}/addressing/address_maps/{address_map_id}
   DELETE /accounts/{account_id}/addressing/address_maps/{address_map_id}/accounts/{member_account_id}
   DELETE /accounts/{account_id}/addressing/address_maps/{address_map_id}/ips
@@ -634,8 +634,8 @@ cloudflare pages.deploy
   POST /accounts/{account_id}/pages/projects/{project_name}/deployments/{deployment_id}/rollback
 
 cloudflare pages.write
-  says: make any change to the settings, variables, domains and code source of
-  says: create or make any change to any Pages project, its variables, domains or code source
+  says: make any change to the settings, variables, domains, build cache and code source of
+  says: create or make any change to any Pages project, its variables, domains, build cache or code source
   DELETE /accounts/{account_id}/pages/projects/{project_name}/domains/{domain_name}
   DELETE /accounts/{account_id}/pages/projects/{project_name}/source
   PATCH /accounts/{account_id}/pages/projects/{project_name}
@@ -669,8 +669,8 @@ cloudflare r2.bucket_delete
   DELETE /accounts/{account_id}/r2/buckets/{bucket_name}
 
 cloudflare r2.bucket_write
-  says: create, or change or remove any setting, lock or migration of,
-  says: create any R2 bucket, or change or remove any bucket's settings, locks and migrations,
+  says: create, start any storage job on, or change or remove any setting, lock or migration of,
+  says: create any R2 bucket, start any storage job, or change or remove any bucket's settings, locks and migrations,
   DELETE /accounts/{account_id}/event_notifications/r2/{bucket_name}/configuration/queues/{queue_id}
   DELETE /accounts/{account_id}/r2/buckets/{bucket_name}/cors
   DELETE /accounts/{account_id}/r2/buckets/{bucket_name}/lock
@@ -777,7 +777,7 @@ cloudflare secret.write
 
 cloudflare security.write
   says: create, change or delete
-  says: create, change or delete any protection, ruleset or firewall rule
+  says: create, change or delete any protection, ruleset or firewall rule, or change or clear any Smart Shield cache or routing
   DELETE /accounts/{account_id}/firewall/access_rules/rules/{rule_id}
   DELETE /accounts/{account_id}/firewall/payload_logging/key
   DELETE /accounts/{account_id}/rulesets/{ruleset_id}
@@ -1004,7 +1004,7 @@ cloudflare traffic.write
 
 cloudflare tunnel.write
   says: make any change to, or delete,
-  says: make any change to any tunnel, private route, virtual network or subnet, or delete one,
+  says: create, change or delete any tunnel, private route, virtual network or subnet
   DELETE /accounts/{account_id}/cfd_tunnel/{tunnel_id}
   DELETE /accounts/{account_id}/cfd_tunnel/{tunnel_id}/configurations
   DELETE /accounts/{account_id}/cfd_tunnel/{tunnel_id}/connections
@@ -1046,8 +1046,8 @@ cloudflare worker.delete
   DELETE /accounts/{account_id}/workers/workers/{worker_id}
 
 cloudflare worker.deploy
-  says: deploy any code or delete any version, deployment or preview of
-  says: deploy or delete any code of any Worker, Workflow or container, or get container registry credentials,
+  says: deploy any code, change any setting or trigger, or delete any version, deployment or preview of
+  says: deploy or delete any code, or change any setting or trigger, of any Worker, Workflow or container, or get container registry credentials,
   DELETE /accounts/{account_id}/workers/scripts/{script_name}/deployments/{deployment_id}
   DELETE /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}
   DELETE /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}/deployments/{deployment_id}
@@ -1124,8 +1124,8 @@ cloudflare worker.tail
   POST /accounts/{account_id}/workers/scripts/{script_name}/tails
 
 cloudflare zerotrust.write
-  says: change or delete any Zero Trust setting or device, move or release any email, or run any device command, of
-  says: change or delete any Zero Trust setting or device, move or release any email, or run any device command,
+  says: change or delete any Zero Trust setting or device, move, release or preview any email, export or fix any finding, or run any device command, of
+  says: change or delete any Zero Trust setting or device, move, release or preview any email, export or fix any security finding, or run any device command,
   DELETE /accounts/{account_id}/browser-extension/config
   DELETE /accounts/{account_id}/cws/basic-auth-credentials/{credential_id}
   DELETE /accounts/{account_id}/cws/basic-auth-credentials/{credential_id}/secrets/{secret_id}
@@ -1396,7 +1396,7 @@ cloudflare zerotrust.write
   PUT /accounts/{account_id}/zt_risk_scoring/integrations/{integration_id}
 
 cloudflare zone.code_write
-  says: change any code or HTML on every page of
+  says: change any code or HTML on every page, or mint any preview token, of
   DELETE /accounts/{account_id}/custom_pages/assets/{asset_name}
   DELETE /zones/{zone_id}/custom_pages/assets/{asset_name}
   DELETE /zones/{zone_id}/snippets/snippet_rules
@@ -1457,7 +1457,7 @@ cloudflare zone.write
 
 fly app.write
   says: create, or make any change to any setting, build or deploy source of,
-  says: create any app, or make any change to any app's settings, builds, deploy source or remote builder,
+  says: create any app, deploy any template, delete any remote builder, or make any change to any app's settings, builds or deploy source,
   Apps_create
   mutation cancelBuild
   mutation createApp
@@ -1499,7 +1499,7 @@ fly machine.lease
 
 fly machine.write
   says: create, change, start, stop or destroy
-  says: create, change, start, stop or destroy any Machine, release or image, or connect a repo whose pushes deploy,
+  says: create, change, start, stop or destroy any Machine, release, build or image, or connect a repo whose pushes deploy,
   DELETE registry.fly.io/v2/{app}/blobs/{digest}
   Machines_cordon
   Machines_create
@@ -1559,8 +1559,8 @@ fly postgres.restore
   Postgres_restore
 
 fly postgres.write
-  says: make any change to anything, users and backups included, in
-  says: create any Postgres cluster, or make any change to any cluster's settings, databases, users, backups, extensions and attachments,
+  says: fork, or make any change to anything, users and backups included, in
+  says: create or fork any Postgres cluster, or make any change to any cluster's settings, databases, users, backups, extensions and attachments,
   DELETE api.fly.io/api/v1/postgres/{cluster}/attachments/{app}
   DELETE api.fly.io/api/v1/postgres/{cluster}/databases/{database}/extensions/{extension}
   DELETE api.fly.io/api/v1/postgresv2/{cluster}/attachments/{app}
@@ -1598,8 +1598,8 @@ fly postgres.write
   mutation revokePostgresClusterUserAccess
 
 fly secret.read
-  says: read
-  says: read any secret
+  says: read, or decrypt anything with,
+  says: read any secret, or decrypt anything with any secret key
   Secretkey_decrypt
 
 fly secret.write
@@ -1636,15 +1636,15 @@ fly volume.write
 
 gcp object.read
   says: read
-  says: read any object
+  says: read any object, file or artifact
   aiplatform.media.download
   aiplatform.projects.locations.agents.tasks.download
   aiplatform.projects.locations.agents.tasks.downloadArtifact
   aiplatform.projects.locations.publishers.files.download
 
 gcp object.write
-  says: write, restore or change the metadata of
-  says: write, restore or change the metadata of any object
+  says: write, restore or change the metadata, hold or retention of
+  says: write, restore or change the metadata, hold or retention of any object
   storage.objects.bulkRestore
   storage.objects.compose
   storage.objects.copy
@@ -1732,8 +1732,8 @@ gcp vertex.invoke
   aiplatform.publishers.models.streamGenerateContent
 
 railway access.revoke
-  says: remove any member, access group, invitation or trusted domain of, or leave,
-  says: remove any member, access group, invitation or trusted domain, or leave any project or workspace,
+  says: remove any member, access group, invitation, trusted domain or chat binding of, or leave,
+  says: remove any member, access group, invitation, trusted domain or chat binding, or leave any project or workspace,
   mutation accessGroupDelete
   mutation accessGroupMemberRemove
   mutation accessGroupProjectDetach
@@ -1769,8 +1769,8 @@ railway cloud_agent.dispatch
   mutation cloudAgentTaskRespond
 
 railway cloud_agent.write
-  says: change, archive, sleep, wake or delete, or cancel any task of,
-  says: create, change, archive, sleep, wake or delete any cloud agent, or cancel its tasks,
+  says: change, checkpoint, archive, sleep, wake or delete, or cancel any task of,
+  says: create, change, checkpoint, archive, sleep, wake or delete any cloud agent or checkpoint, or cancel any task,
   mutation cloudAgentArchive
   mutation cloudAgentCheckpointCreate
   mutation cloudAgentCheckpointDelete
@@ -1858,7 +1858,7 @@ railway edge.security_write
   mutation updateServiceEdgeRules
 
 railway email.routing_write
-  says: change any email forwarding of
+  says: change or remove any email forwarding of
   mutation railwayDomainEmailForwardingRemoveAll
   mutation railwayDomainEmailForwardingRuleCreate
   mutation railwayDomainEmailForwardingRuleDelete
@@ -1871,8 +1871,8 @@ railway environment.delete
   mutation environmentDelete
 
 railway environment.write
-  says: create, rename or change
-  says: create, rename or change any environment
+  says: create, copy, rename or change
+  says: create, copy, rename or change any environment
   mutation canvasViewMerge
   mutation environmentApplyChangeSet
   mutation environmentCreate
@@ -1909,7 +1909,7 @@ railway notification.write
   mutation webhookTest
 
 railway observability.write
-  says: change any dashboard or monitor of
+  says: create, change or remove any dashboard or monitor of
   mutation observabilityDashboardCreate
   mutation observabilityDashboardMonitorCreate
   mutation observabilityDashboardMonitorRemove
@@ -1934,8 +1934,8 @@ railway sandbox.exec
   mutation sandboxExec
 
 railway sandbox.write
-  says: change, checkpoint or destroy
-  says: create, change, checkpoint or destroy any sandbox, checkpoint or sandbox template
+  says: copy, change, checkpoint, publish or destroy
+  says: create, change, checkpoint, publish or destroy any sandbox, checkpoint or sandbox template
   mutation sandboxCheckpointCreate
   mutation sandboxCheckpointDelete
   mutation sandboxCheckpointRename
@@ -2009,7 +2009,7 @@ railway shell.service
   mutation generateShellToken
 
 railway signal.write
-  says: change any runtime flag of
+  says: create, change or delete any runtime flag of
   mutation signalCreate
   mutation signalDefaultSet
   mutation signalDelete
