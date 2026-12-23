@@ -403,3 +403,37 @@ func TestAssetsSelfContained(t *testing.T) {
 		}
 	}
 }
+
+// A vault that enforces known devices refuses a read without the device's proof, and one refused read ends the
+// page's load. So the page must know every route behind readers and approvalReaders.
+func TestPageSignsEveryProtectedRead(t *testing.T) {
+	source, err := os.ReadFile("admin.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := newEnv(t).get("/assets/app.js").Body.String()
+	_, body, found := strings.Cut(app, "function isProtectedVaultPath(")
+	if !found {
+		t.Fatal("app.js lacks isProtectedVaultPath")
+	}
+	body, _, _ = strings.Cut(body, "\n}\n")
+	literal := regexp.MustCompile(`return /(.+)/\.test\(pathname\);`).FindStringSubmatch(body)
+	if literal == nil {
+		t.Fatal("isProtectedVaultPath returns no path pattern")
+	}
+	signed := regexp.MustCompile(strings.ReplaceAll(literal[1], `\/`, "/"))
+	routes := regexp.MustCompile(`HandleFunc\("([A-Z]+) ([^"]+)", h\.(?:readers|approvalReaders)\(`).FindAllStringSubmatch(string(source), -1)
+	if len(routes) < 20 {
+		t.Fatalf("found %d protected routes in admin.go, want at least 20", len(routes))
+	}
+	for _, route := range routes {
+		method, path := route[1], route[2]
+		// The function names this one route apart: its siblings take no proof.
+		if method == "GET" && path == "/v1/passkey-offers" {
+			continue
+		}
+		if !signed.MatchString(path) {
+			t.Errorf("the vault page sends %s %s without the device's proof", method, path)
+		}
+	}
+}

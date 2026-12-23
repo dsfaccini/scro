@@ -50,6 +50,7 @@ const splitTargets: Readonly<Record<CloudflareSplit, CloudflareActionName | unde
   "force-delete": "store.destroy",
   "deleted-classes": "store.destroy",
   "zone-settings": "security.write",
+  "smart-shield": "spend.commit",
   "dns-batch": "dns.record_delete",
   "dns-scan-review": "dns.record_delete",
   "access-saas": "credential.mint",

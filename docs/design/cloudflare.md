@@ -771,7 +771,7 @@ the floor denies says so.
 |---|---|---|---|---|
 | `read` | allow | 1 h, 100 | Every `GET` no row below names; the reviewed `POST` reads (§8.2) | account, zone, resource |
 | `ai.invoke` | allow | 8 h, 50,000 (`anyModel`: 4 h, 10,000) | `ai/run`, `ai/run/{model_name+}`, the OpenAI-compatible hand rows; Browser Rendering's `browser-rendering/*` `POST`s | model |
-| `assets.upload` | allow | none | `assets-upload-session` for Workers and Workers for Platforms, Pages `upload-token`: each answers an upload token that writes content-addressed assets and nothing live (the pass routes carry the uploads) | worker, project |
+| `assets.upload` | allow | 15 min, 5 | `assets-upload-session` for Workers and Workers for Platforms, Pages `upload-token`: each answers an upload token that writes content-addressed assets and nothing live (the pass routes carry the uploads) | worker, project |
 | `cache.purge` | allow | 1 h, 100 | `purge_cache` naming only `files` or `tags` | zone |
 | `cache.purge_broad` | ask | 1 h, 20 | `purge_cache` with `purge_everything`, `hosts` or `prefixes`: every visitor's next request for them reaches the origin (R§11 e) | zone |
 | `analytics.query` | ask | 8 h, 200 | `POST /graphql` with `query` operations; `analytics_engine/sql`, `analytics/sql`. Loophole warning: answers can hold visitor addresses, paths and user agents (`firewallEventsAdaptive`, verified, R§6) | account, zone |

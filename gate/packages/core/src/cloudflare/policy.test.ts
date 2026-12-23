@@ -153,6 +153,33 @@ describe("grant caps", () => {
     assert.isTrue(Result.isFailure(Schema.decodeUnknownResult(CloudflarePolicy)({ rules: [], grantCaps: [{ action: "worker.deploy", cap: { minutes: 1441, uses: 5 } }] })))
     assert.isTrue(Result.isFailure(Schema.decodeUnknownResult(CloudflarePolicy)({ rules: [], grantCaps: [{ action: "r2.public_write", cap: { minutes: 1, uses: 1 } }] })))
   })
+
+  it.effect("scopes assets.upload anyOperation grants to account and Worker resource with a 15 min / 5 use cap", () =>
+    Effect.gen(function* () {
+      const action = yield* actionOf("assets.upload")
+      const other = (yield* actionsOf(authorize({ method: "POST", url: `${A}/workers/scripts/other/assets-upload-session`, body: { manifest: {} } })))[0]
+      if (other === undefined) return assert.fail("no other assets.upload")
+      const scope = cloudflareGrantScopeFor(cloudflareDefaultPolicy, {
+        agentId: "laptop",
+        action,
+        width: "anyOperation",
+        limit: { minutes: 15, uses: 5 },
+      })
+      assert.isTrue(Result.isSuccess(scope))
+      if (Result.isFailure(scope)) return
+      assert.deepStrictEqual(scope.success.targets, { account, resource: "worker/api" })
+      const grant: CloudflareGrant = { id: "g-assets", scope: scope.success, createdAt: 0, used: 0 }
+      assert.isTrue(cloudflareGrantCovers(cloudflareDefaultPolicy, grant, { agentId: "laptop", action, now: 1000 }))
+      assert.isFalse(cloudflareGrantCovers(cloudflareDefaultPolicy, grant, { agentId: "laptop", action: other, now: 1000 }))
+      const over = cloudflareGrantScopeFor(cloudflareDefaultPolicy, {
+        agentId: "laptop",
+        action,
+        width: "anyOperation",
+        limit: { minutes: 16, uses: 5 },
+      })
+      assert.isTrue(Result.isFailure(over) && over.failure.reason === "cap-exceeded")
+    }),
+  )
 })
 
 describe("rules", () => {

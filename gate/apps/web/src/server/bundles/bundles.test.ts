@@ -17,6 +17,7 @@
  * - `Now` grouping without duplicate `NowYes`, preserving two members sharing `(gate, action)`
  */
 import { assert, describe, it } from "@effect/vitest"
+import { cloudflareDefaultPolicy, type CloudflarePolicy } from "@scro/core/cloudflare"
 import { defaultPolicy, type Policy } from "@scro/core/github"
 import { Clock, Effect, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
@@ -27,6 +28,7 @@ import {
   newAuthenticator,
   nowRead,
   setUp,
+  signDraft,
   signPolicy,
   tap,
   TestBrowser,
@@ -37,6 +39,8 @@ import {
 import { ActivityReply } from "../../lib/activity-api"
 import { getActivity } from "../activity"
 import { sha256Base64Url } from "../crypto"
+import { createPolicyDraft } from "../policy/handlers"
+import { evaluateScopeMode } from "./floor"
 import { listSavedTemplates, removeSavedTemplate, revokeActiveBundle } from "./handlers"
 import { GrantBundles } from "./store"
 
@@ -407,6 +411,137 @@ describe("grant bundles", () => {
         now: yield* Clock.currentTimeMillis,
       })
       assert.lengthOf((yield* nowRead(browser)).allowed, 0)
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it("evaluates GitHub ~DEFAULT_BRANCH rules conservatively without collapsing ask rules to deny", () => {
+    const retargetMain = { action: "pr.retarget", repo: "octo/hello", wholeRepo: false, targets: { base: "main" } }
+    const retargetRelease = { action: "pr.retarget", repo: "octo/hello", wholeRepo: false, targets: { base: "release/1.0" } }
+    const retargetWholeRepo = { action: "pr.retarget", repo: "octo/hello", wholeRepo: true, targets: {} }
+    const pushMain = {
+      action: "git.push",
+      repo: "octo/hello",
+      wholeRepo: false,
+      anyCommit: true,
+      targets: { branch: "main", forced: false, sensitive: false },
+    }
+
+    assert.strictEqual(evaluateScopeMode("github", defaults, "laptop", retargetMain), "ask")
+    assert.strictEqual(evaluateScopeMode("github", defaults, "laptop", { ...retargetMain, targets: { base: "dev" } }), "ask")
+    assert.strictEqual(evaluateScopeMode("github", defaults, "laptop", pushMain), "ask")
+    assert.strictEqual(evaluateScopeMode("github", defaults, "laptop", retargetWholeRepo), "deny")
+
+    const denyDefaultRetarget: Policy = {
+      ...defaults,
+      rules: [...defaults.rules, { action: "pr.retarget", repo: "octo/hello", when: { base: "~DEFAULT_BRANCH" }, mode: "deny" }],
+    }
+    assert.strictEqual(evaluateScopeMode("github", denyDefaultRetarget, "laptop", retargetMain), "deny")
+
+    const denyReleaseRetarget: Policy = {
+      ...defaults,
+      rules: [...defaults.rules, { action: "pr.retarget", repo: "octo/hello", when: { base: "release/*" }, mode: "deny" }],
+    }
+    assert.strictEqual(evaluateScopeMode("github", denyReleaseRetarget, "laptop", retargetRelease), "deny")
+
+    const denyDefaultPush: Policy = {
+      ...defaults,
+      rules: [...defaults.rules, { action: "git.push", repo: "octo/hello", when: { branch: "~DEFAULT_BRANCH" }, mode: "deny" }],
+    }
+    assert.strictEqual(evaluateScopeMode("github", denyDefaultPush, "laptop", pushMain), "deny")
+
+    assert.strictEqual(
+      evaluateScopeMode("github", defaults, "laptop", { action: "repo.delete", repo: "octo/hello", wholeRepo: true, targets: {} }),
+      "deny",
+    )
+  })
+
+  it.effect("allows proposing, signing, and activating a pr.retarget bundle when ~DEFAULT_BRANCH is ask", () =>
+    Effect.gen(function* () {
+      const { phone, agent } = yield* setupWorld
+      const propRes = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "retarget-main",
+        members: [
+          {
+            gate: "github",
+            scope: { action: "pr.retarget", repo: "octo/hello", wholeRepo: false, targets: { base: "main" } },
+            defaultLimit: { minutes: 15, uses: 5 },
+            maxLimit: { minutes: 60, uses: 10 },
+          },
+        ],
+      })
+      assert.strictEqual(propRes.status, 201, JSON.stringify(propRes.body))
+      const prop = Schema.decodeUnknownSync(ProposalResp)(yield* readJson(propRes)).proposal
+      assert.strictEqual(Result.getOrThrow(yield* signProposal(phone, prop.id)).status, 200)
+
+      const actRes = yield* agentCall(agent, "POST", "/v1/agent/bundles/retarget-main/requests", {})
+      assert.strictEqual(actRes.status, 201, JSON.stringify(actRes.body))
+      const act = Schema.decodeUnknownSync(ActivationResp)(yield* readJson(actRes))
+      assert.strictEqual(Result.getOrThrow(yield* activateWith(phone, act.id)).status, 200)
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it.effect("bundles Cloudflare assets.upload alongside worker deploy steps within 15 min / 5 uses and rejects over-cap limits", () =>
+    Effect.gen(function* () {
+      const { browser, phone, agent } = yield* setupWorld
+      const account = "023e105f4ecef8ad9ca31a8372d0c353"
+      const cfPolicy: CloudflarePolicy = {
+        ...cloudflareDefaultPolicy,
+        rules: [
+          ...cloudflareDefaultPolicy.rules,
+          { action: "assets.upload", account, resource: "worker/api", mode: "ask" },
+        ],
+      }
+      const draft = yield* browser.post(createPolicyDraft, "/api/policy/drafts", {
+        gate: "cloudflare",
+        base: null,
+        policy: cfPolicy,
+      })
+      assert.strictEqual(draft.status, 200, JSON.stringify(draft.body))
+      assert.strictEqual((yield* signDraft(phone, draft, true)).status, 200)
+
+      const workerMember = (action: string, limit = { minutes: 15, uses: 5 }) => ({
+        gate: "cloudflare",
+        scope: {
+          action,
+          width: "anyOperation",
+          targets: { account, resource: "worker/api" },
+        },
+        defaultLimit: limit,
+        maxLimit: limit,
+      })
+
+      const overCap = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "cf-deploy-over",
+        members: [workerMember("assets.upload", { minutes: 16, uses: 5 })],
+      })
+      assert.strictEqual(overCap.status, 409)
+      assert.include(JSON.stringify(overCap.body), "exceeds its grant cap (15 min, 5 uses)")
+
+      const propRes = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "cf-deploy",
+        members: [
+          workerMember("assets.upload"),
+          workerMember("worker.deploy"),
+          workerMember("worker.settings_write"),
+          workerMember("worker.route_write"),
+        ],
+      })
+      assert.strictEqual(propRes.status, 201, JSON.stringify(propRes.body))
+      const prop = Schema.decodeUnknownSync(ProposalResp)(yield* readJson(propRes)).proposal
+      assert.strictEqual(Result.getOrThrow(yield* signProposal(phone, prop.id)).status, 200)
+
+      const actRes = yield* agentCall(agent, "POST", "/v1/agent/bundles/cf-deploy/requests", {})
+      assert.strictEqual(actRes.status, 201, JSON.stringify(actRes.body))
+      const act = Schema.decodeUnknownSync(ActivationResp)(yield* readJson(actRes))
+      assert.strictEqual(Result.getOrThrow(yield* activateWith(phone, act.id)).status, 200)
+
+      const now = yield* nowRead(browser)
+      const bundleRow = now.allowed.find((x) => x.kind === "bundle" && x.templateName === "cf-deploy")
+      assert.isDefined(bundleRow)
+      if (bundleRow?.kind === "bundle") {
+        assert.strictEqual(bundleRow.activeCount, 4)
+        assert.isTrue(bundleRow.members.some((m) => m.action === "assets.upload" && m.status === "active"))
+      }
     }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
   )
 })

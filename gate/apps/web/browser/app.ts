@@ -20,6 +20,7 @@ import { agentSignature } from "../src/server/agent/signature"
 import { sha256Base64Url } from "../src/server/crypto"
 import { commitChainGenesis } from "../src/server/device-proof"
 import type { ProxyPasskey } from "../src/server/proxy-passkeys"
+import { nextSecond } from "../test/next-second"
 import { SoftwareAuthenticator } from "../test/software-authenticator"
 
 export const secret = "browser-test-authorizer-secret-0123456789"
@@ -599,6 +600,7 @@ export const startServer = async (port: number, database: string) => {
   } finally {
     db.close()
   }
+  await nextSecond()
   return started
 }
 

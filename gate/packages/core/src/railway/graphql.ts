@@ -415,6 +415,26 @@ const stringList = (value: JsonValue | undefined, what: string): ReadonlyArray<s
   return value.map((v) => (typeof v === "string" ? v : refuse("bad-value", `${what} holds a value that is not a string`)))
 }
 
+const sandboxPublicDomains = (
+  value: JsonValue | undefined,
+  what: string,
+): ReadonlyArray<{ readonly port: number; readonly prefix?: string }> => {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value)) return refuse("bad-value", `${what} is not a list`)
+  return value.map((item) => {
+    if (!isJsonObject(item)) return refuse("bad-value", `${what} holds an item that is not an object`)
+    const port = member(item, "port")
+    if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+      return refuse("bad-value", `${what} holds an invalid port`)
+    }
+    const prefix = member(item, "prefix")
+    if (prefix !== undefined && prefix !== null && typeof prefix !== "string") {
+      return refuse("bad-value", `${what} holds a prefix that is not a string`)
+    }
+    return typeof prefix === "string" ? { port, prefix } : { port }
+  })
+}
+
 /** `workspace:{id}` or `project:{id}`, the owner a signal names. */
 const signalOwner = (value: JsonValue | undefined): { readonly level: RailwayLevel; readonly ids: NamedIds } => {
   if (typeof value !== "string") return { level: "project", ids: {} }
@@ -626,6 +646,13 @@ const mutationField = (b: Builder, name: string, row: MutationRow, args: JsonObj
       return one(row.action, member(input, "allEnvironments") === true ? targetsFor(row.action, row.level, { ...ids, environment: "*" }) : base)
     case "sandbox-variables": {
       one(row.action)
+      if (name === "sandboxCreate") {
+        const domains = sandboxPublicDomains(member(input, "publicDomains"), `${field}(input.publicDomains)`)
+        if (domains.length > 0) {
+          one("network.expose", targetsFor("network.expose", row.level, { ...ids, service: "" }))
+          b.findings.push({ kind: "sandbox-public-domains", domains })
+        }
+      }
       return addReferences(b, field, { ...base, service: "" }, [...mapValues(member(input, "variables")), ...mapValues(member(member(input, "template"), "variables"))])
     }
     case "agent-variables": {
