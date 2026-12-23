@@ -11911,6 +11911,14 @@ function sensitiveNotice(changes, { widened = false } = {}) {
     h("span", null, what, widened ? " You allow it now, but others like it still ask." : null));
 }
 
+// pullLink opens the signed pull request on GitHub; null for any other request.
+function pullLink(c, change) {
+  const targets = change.actions.length === 1 ? change.actions[0]?.targets : null;
+  if (c.model.gate !== "github" || !targets || !Number.isSafeInteger(targets.pr) || !/^(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/.test(targets.repo ?? "")) return null;
+  return h("a", { class: "pull-link", href: `https://github.com/${targets.repo}/pull/${targets.pr}`, target: "_blank", rel: "noopener noreferrer" },
+    `Open pull request ${targets.pr} on GitHub`);
+}
+
 const requestAction = (action) => action ? h("code", { class: "meta", translate: "no" }, breakable(action)) : null;
 
 const requestFactSources = new Map([["GitHub lookups", "from GitHub"], ["From the request", "from the request"]]);
@@ -12069,7 +12077,9 @@ function renderReady(c) {
     const reach = chosen ? grantControl(c, chosen, granted, sentence) : null;
     const sensitive = sensitiveChange(review.change);
     const foot = tapFoot(c, { denyHref });
-    const unsaid = review.facts.filter((f) => f.ref !== sensitive?.ref && !saidRow(c, review, f, words));
+    const pull = pullLink(c, review.change);
+    // The link names the pull request, so its row would say it again.
+    const unsaid = review.facts.filter((f) => f.ref !== sensitive?.ref && !(pull && f.ref === `${review.prefix}/targets/pr`) && !saidRow(c, review, f, words));
     const rawFacts = c.model.gate === "github"
       ? unsaid.filter((f) => !["/credential/id", "/credential/owner"].includes(f.ref))
       : unsaid;
@@ -12112,6 +12122,7 @@ function renderReady(c) {
         docsStack,
         moreFieldsRow,
         requestFacts(partitioned.groupedAgentRows, { inlineAgent: true, change: review.change, primarySection: review.primarySection }),
+        pull,
         checksFold(c)),
       gateLines(dedupedTier1Warnings),
       notesBar,
@@ -12185,7 +12196,7 @@ function renderGroup(c, notices) {
       requestFacts(facts),
       sameAddressNotice ? null : r.address,
       requestReviewNotes({ ...r, warnings }, ` for request ${i + 1}`),
-      h("div", { class: "member-links" },
+      h("div", { class: "member-links" }, pullLink(m, m.v.change),
         requestDetails(m, r, `ceremony-signed-${i + 1}`, `Details for request ${i + 1}`, { withChecks: true })));
   });
   const denyHref = rm.returnHref(status && status.ui_origin, "/approvals");

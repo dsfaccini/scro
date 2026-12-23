@@ -2190,6 +2190,7 @@ ul.edits .edit-removed .edit-sign { color: var(--destructive-text); font-weight:
 .sign-notice { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .sign-notice > [aria-hidden] { flex: none; color: var(--warn-fg); font-weight: 600; }
 .sign-meta { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+.pull-link { display: inline-flex; align-items: center; justify-self: start; min-height: var(--control); font-size: var(--text-sm); }
 .lead-box .meta, .group-summary .meta { overflow-wrap: anywhere; }
 .lead-meta-grid {
   display: flex;

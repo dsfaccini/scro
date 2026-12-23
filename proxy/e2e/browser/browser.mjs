@@ -422,8 +422,8 @@ expect("D1: everything else the passkey signs in a fold dialog above the button,
     && (trigger.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING));
 }), null);
 expect("approval once: the gate box", (await text(".gate-box h2")).includes("From the gate, not signed"), await text(".gate-box h2"));
-expect("approval once: quiet Deny on scro, which points to the approval on the gate",
-  JSON.stringify(await viewLinks()) === JSON.stringify(["https://scro.example/approvals/apr_once000000000000"]), await viewLinks());
+expect("approval once: the signed pull request on GitHub, and quiet Deny on scro, which points to the approval on the gate",
+  JSON.stringify(await viewLinks()) === JSON.stringify(["https://github.com/octo/hello/pull/12", "https://scro.example/approvals/apr_once000000000000"]), await viewLinks());
 expect("approval once: tap enabled", await enabled("#ceremony-approve"), null);
 checks.approvalOncePhone = await atPhone("#ceremony-approve");
 expect("D1: Approve with passkey on the phone's first screen <= 812px (C292 32px margin)", checks.approvalOncePhone.bottom !== null && checks.approvalOncePhone.bottom <= 812, checks.approvalOncePhone);
@@ -728,6 +728,7 @@ await open("#approvals=apr_groupa0000000000,apr_groupb0000000000");
 checks.group = await page.evaluate(() => ({
   title: document.getElementById("sign-sentence").textContent,
   notice: document.querySelector(".group-summary .sign-notice")?.textContent ?? "",
+  pulls: [...document.querySelectorAll(".group-member .pull-link")].map((e) => e.getAttribute("href")),
   members: [...document.querySelectorAll(".group-member > h2")].map((e) => e.textContent),
   checks: [...document.querySelectorAll(".group-member .checks-fold > summary")].map((e) => e.textContent),
   folds: [...document.querySelectorAll(".group-member dialog.fold-view-dialog")].filter((d) => !d.open).length,
@@ -738,6 +739,7 @@ checks.group = await page.evaluate(() => ({
 expect("group: the screen lists each request with its own checks and fold, the agent's address warning once, then one button and Deny on scro",
   checks.group.title === "Let laptop-claude merge 2 pull requests into main of octo/hello, each once" && JSON.stringify(checks.group.members) === JSON.stringify(["Pull request 12", "Pull request 13"])
   && checks.group.notice.includes("Pull requests 12 and 13 change files that decide what runs in CI.")
+  && JSON.stringify(checks.group.pulls) === JSON.stringify([12, 13].map((n) => `https://github.com/octo/hello/pull/${n}`))
   && checks.group.checks.length === 2 && checks.group.checks.every((t) => t === "Everything here matches the proxy's own record.")
   && checks.group.folds === 2 && checks.group.button === "Approve all 2 with passkey" && checks.group.denyHref === "https://scro.example/approvals" && checks.group.warnings === 1, checks.group);
 checks.groupSecondPhone = await atPhone("#ceremony-member-2");
@@ -933,6 +935,7 @@ expect("chosen: the approval page's pick, 4 h of 15 min to 24 h, and no other wi
 expect("chosen: exact grant reach and limits precede the button", /^Let laptop-claude merge any pull request into main of octo\/hello until \S+.* up to \d+ times?$/.test((await text("#sign-sentence"))[0])
   && /^Still asks: PRs that change CI, build or dependency files, PRs from forks\s*Approves this request now and creates the grant\.$/.test((await text("#grant-reach"))[0])
   && (await text(".sign-notice"))[0].endsWith("You allow it now, but others like it still ask.")
+  && (await text(".lead-box .pull-link"))[0] === "Open pull request 12 on GitHub"
   && /^Allow until ([^,]+, )?\S+( [AP]M)? with passkey$/.test((await text("#ceremony-approve"))[0]), [await text("#grant-reach"), await text("#ceremony-approve")]);
 checks.chosenPhone = await atPhone("#ceremony-approve");
 checks.chosenLinesOrder = await page.evaluate(() => {
