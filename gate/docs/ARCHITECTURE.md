@@ -268,10 +268,11 @@ agent and on the page.
   or narrows the new rule to beat a tie, and is offered only when it allows
   the request and still asks for its exclusions. A high-impact change
   (D177) is reviewed on the approval page before the hand-off. An
-  agent never picks an option (C192). The other ways to say no fold under
-  Deny: a note for the agent, "Deny, and don't ask me again for 1 h" and the
-  vault lock (C227). Below them a plain link, "Block laptop on the vault
-  page", opens the machine there (C-machine-block).
+  agent never picks an option (C192). Deny opens its own
+  screen (C-sentence-approval-form): a note for the agent, and a picker with
+  the other ways to say no, a deny that stands for 1 h, a block of the
+  machine and the vault lock. The last two open the vault page, where they
+  happen (C-machine-block).
 - Once the person decides, on the approval page or on the vault page, whose
   Back to scro goes to `/approvals/<id>/next`, the app goes on by itself: to
   the next request, the same agent's oldest other pending approval, else the

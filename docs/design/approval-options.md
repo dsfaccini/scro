@@ -1,5 +1,9 @@
 # Approval options
 
+The approval page now asks with one sentence whose words are the choices
+(C-sentence-approval-form); §6.1 and §6.2 describe it. §1 to §5 and §12 are the
+reasoning of the first design.
+
 The owner approved §12 as recommended (Q1 to Q12, 2026-11-26), with his
 additions of that day: a deny covers its request only (C188), "Stop asking
 for pushes outside your owners", a draft that edits the rule that decided,
@@ -230,124 +234,96 @@ grant made from the first ask of the day already is a session for one kind.
 
 ### 6.1 The options, in order
 
-The gate app's approval page (`/approvals/apr_…`) gets one question under the
-request, "How far should this approval reach?", with at most three plain
-choices, narrowest first:
+The gate app's approval page (`/approvals/apr_…`) is one sentence, "Let
+buildbox push to main of pydantic/pydantic-ai just once". Its last words are
+the option, narrowest first:
 
-1. **Only this request** ("Only this push", "Only this merge"). Selected when
-   the page opens, every time.
-2. **Requests like this, for a while** ("Pushes to main, for a while"). A
-   grant: duration, width and exclusions appear under it when picked.
-3. **Stop asking for these** ("Stop asking for pushes to main"). A policy
-   change: where, and exclusions, appear under it when picked.
+1. **just once**. Selected when the page opens, but for §6.3's exceptions.
+2. **until 18:40**: one of §6.3's durations, or a typed time. A grant. How
+   many uses it has follows as a word of its own.
+3. **from now on**. A policy change. Which machines it covers is a word of its
+   own (C-stop-asking-machine-reach).
 
-Then Approve and Deny, the same size, as today (`ApprovalDecision`), neither
-focused. Approve's label follows the choice: "Review and approve" (design
-review D6), "Review: approve for 4 h", "Review the policy change". "Deny with
-a reason" stays below, and the link "Block buildbox on the vault page"
-(C-machine-block).
+A word that names what the request reaches, such as its pull request, is a
+choice too when the action has a wider width. Picking a width that needs a
+grant while the sentence says "just once" also picks a time.
 
-An option the action cannot have is not shown (§6.4). With neither 2 nor 3,
-the question is not shown either, and the page is today's approve-once page.
+Then Deny and one filled button: "Review and approve", or "Review the policy
+change". A word with one choice is plain text, so an action with neither 2 nor
+3 shows a sentence with nothing to pick (§6.4).
 
 ### 6.2 The phone screens
 
-The gate app, first screen at 390 × 844, option 1 selected:
+The gate app, first screen at 390 × 844. `[…▾]` is a word to change:
 
 ```
 ┌──────────────────────────────────────┐
-│ ‹ Approvals                   1 of 3 │
-│ buildbox asks to                     │
-│ Push 2 commits to main               │
-│ pydantic/pydantic-ai                 │
-│ 3 files · no sensitive paths  More ▾ │
+│ Let buildbox merge                   │
+│ [pull request 12 ▾] into main of     │
+│ octo/hello [just once ▾]             │
+│ GitHub. It is waiting now. Asked     │
+│ 2 min ago.                           │
+│ ⚠ Pull request 12 changes            │
+│   .github/workflows/ci.yml, which    │
+│   decides what runs in CI.           │
+│ Files changed   3                    │
+│ Lines           +41 −7               │
+│ Open pull request 12 on GitHub       │
+│ › Request details                    │
 │                                      │
-│ How far should this approval reach?  │
-│ ◉ Only this push                     │
-│ ○ Pushes to main, for a while        │
-│ ○ Stop asking for pushes to main     │
-│                                      │
-│ [ Review and approve ]  [   Deny   ] │
-│ Deny with a reason ›                 │
-│ Block buildbox on the vault page ›   │
+│ [   Deny   ] [ Review and approve ]  │
 └──────────────────────────────────────┘
 ```
 
-Option 2 picked; it expands in place, and the buttons stay on the first
-screen, which `apps/web/browser/phone.browser.ts` asserts as it does for
-Approve today (gate D281):
+"any pull request" and a time picked:
 
 ```
-│ ◉ Pushes to main, for a while        │
-│   For  [15 min] [1 h] [■4 h] [8 h]   │
-│        [24 h] [Other]                │
-│   buildbox may push to main of       │
-│   pydantic/pydantic-ai without       │
-│   asking until about 18:40, up to    │
-│   250 pushes. Still asks: force      │
-│   pushes, pushes that change CI,     │
-│   build or dependency files.         │
-│   End it any time.                   │
-│   ☐ Let pushes that change those     │
-│     files through too                │
+│ Let buildbox merge                   │
+│ [any pull request ▾] into main of    │
+│ octo/hello [until 18:40 ▾] up to     │
+│ [20 times ▾]                         │
+│ Still asks: PRs that change CI,      │
+│ build or dependency files, PRs from  │
+│ forks.                               │
+```
+
+Deny opens its own screen, whose picker also holds a deny that stands for an
+hour, a block of the machine and the vault lock. The last two open the vault
+page:
+
+```
+│ Don't let buildbox merge pull        │
+│ request 12 into main of octo/hello   │
+│ [this time ▾]                        │
+│ Tell it what to do instead (optional)│
+│ [                                  ] │
 │                                      │
-│ [ Review: approve for 4 h ] [ Deny ] │
+│ [  Cancel  ] [        Deny         ] │
 ```
 
-Option 3 picked:
-
-```
-│ ◉ Stop asking for pushes to main     │
-│   Where [■pydantic-ai] [all pydantic]│
-│   Every agent may push to main of    │
-│   pydantic/pydantic-ai without       │
-│   asking. Force pushes and pushes    │
-│   that change CI, build or           │
-│   dependency files still ask.        │
-│   ⚠ A pushed commit can change what  │
-│   runs on push: …            (C36)   │
-│   You sign policy version 8.         │
-│                                      │
-│ [ Review the policy change ] [ Deny ]│
-```
-
-The vault page, opened by "Review: approve for 4 h", first screen (with the
-fold of design review D1):
+The vault page repeats the sentence from the signed values:
 
 ```
 ┌──────────────────────────────────────┐
-│ Approve for 4 h                      │
-│ buildbox · git.push to main of       │
-│ pydantic/pydantic-ai at 1a2b3c4      │
-│ ✓ 7 of 7 checks against the proxy    │
-│   process's record match             │
-│                                      │
-│ This tap also lets buildbox push to  │
-│ main of pydantic/pydantic-ai until   │
-│ about 18:40, up to 250 pushes.       │
-│ Still asks: force pushes, sensitive  │
-│ paths.                      Change › │
-│                                      │
-│ [ Approve for 4 h with passkey ]     │
+│ Let buildbox merge pull request 12   │
+│ into main of octo/hello, once        │
+│ ⚠ Pull request 12 changes            │
+│   .github/workflows/ci.yml, which    │
+│   decides what runs in CI.           │
+│ Open pull request 12 on GitHub       │
+│ ✓ Everything here matches the        │
+│   proxy's own record.                │
 │ Everything the passkey signs ›       │
+│ [ Approve once with passkey ]        │
+│ Deny on scro                         │
 └──────────────────────────────────────┘
 ```
 
-"Change" opens the duration chips of the grant picked on the approval page,
-in place of today's minutes and uses fields. It offers no other width and no
-approve once (C287): the lines under the sentence name that grant alone.
-After the tap the page
-shows the outcome and "Back to scro" only (item 3, design review F3). "Back
-to scro" leads to the approval page, `/approvals/apr_…`, not to the UI
-origin's root as it does today (`app.js`, the done view). There the page
-shows "Approved. buildbox may push to main of pydantic-ai without asking until
-18:40. End now" and "Next: pr.auto_merge on pydantic-ai#123", and it reads the
-approval again when it comes back into view, as C178's pages do after a
-hand-off.
-
-The approvals queue lists grants in force above the pending approvals, each
-with its sentence, its end, **End now** (the activity page's Revoke, which
-needs no passkey) and "Stop asking for these" (§6.6).
+With a grant, the sentence ends "until 18:40 up to 20 times", the button reads
+"Allow until 18:40 with passkey", and the person can change the time there. The
+page offers no other width and no approve once (C287): the lines under the
+sentence name that grant alone. After the tap the page shows the outcome and
+"Back to scro", which leads to `/approvals/<id>/next` (C217).
 
 ### 6.3 Defaults
 
@@ -372,10 +348,8 @@ needs no passkey) and "Stop asking for these" (§6.6).
   to 250 pushes"); the page sets the cap's uses and offers no field.
 - **Width: the narrowest that covers more than this request**, first in the
   row; a wider one is a second pick.
-- **Exclusions: on.** One the person may turn off is a checkbox, unticked,
-  with a short sensitive-paths note when checked (loophole badges and
-  warnings show on policy changes only, C-loophole-warnings-policy-only). The
-  others are fixed (§6.5).
+- **Exclusions: on, and fixed** (§6.5). A merge that changes CI still asks
+  each time, whatever grant the agent holds.
 - **Where, for option 3: this repo**, then the owner's repos (`owner/*`).
   No chip for `*`: a rule for every repo also reaches owners the policy does
   not list.
@@ -387,9 +361,9 @@ agent's text, as it builds the grant offer today (`grantOffer`).
 
 | Ask | Option 2 widths, narrowest first | Option 2 exclusions | Option 3 rule, before where-chips |
 |---|---|---|---|
-| `git.push` to the default branch | any commit to that branch (new width, §6.5) | `forced` (fixed); `sensitive` (on) | `git.push · R · branch ~DEFAULT_BRANCH, forced false, sensitive false · allow` |
-| `git.push` to `release/*` | today's: that branch at any commit (`exact`, since only the default branch pins) and the whole repo | `forced` (fixed, new); `sensitive` (on) | as above with `branch release/*` |
-| `pr.merge` | any PR into that base (`anyPr` keeping a known `base`) | `fork` (fixed); `sensitive` (on) | `pr.merge · R · base ~DEFAULT_BRANCH` (or `release/*` for a release base; or any non-default, non-release base with companion `ask` guards for `~DEFAULT_BRANCH` and `release/*`), `fork false, sensitive false · allow` |
+| `git.push` to the default branch | any commit to that branch (new width, §6.5) | `forced` (fixed); `sensitive` (fixed) | `git.push · R · branch ~DEFAULT_BRANCH, forced false, sensitive false · allow` |
+| `git.push` to `release/*` | today's: that branch at any commit (`exact`, since only the default branch pins) and the whole repo | `forced` (fixed, new); `sensitive` (fixed) | as above with `branch release/*` |
+| `pr.merge` | any PR into that base (`anyPr` keeping a known `base`) | `fork` (fixed); `sensitive` (fixed) | `pr.merge · R · base ~DEFAULT_BRANCH` (or `release/*` for a release base; or any non-default, non-release base with companion `ask` guards for `~DEFAULT_BRANCH` and `release/*`), `fork false, sensitive false · allow` |
 | `pr.auto_merge` | that PR at any head; any PR into that base | as `pr.merge` | as `pr.merge` |
 | `label.add` and `label.remove` of a label that is not an ask label, `branch.delete`, `pr.retarget`, `review.dismiss`, `comment.delete` | today's widths (`offeredGrantWidths`) | none | reusable rule, below (`release/*` base on `pr.retarget`; `author ~BOT` when dismissing a bot's review) |
 | `label.manage` of a label that is not an ask label | today's widths (`offeredGrantWidths`) | none | `label.manage · R · allow` plus companion `ask` guard on `label ~GATE_LABEL` (refused when the label itself is an ask label) |
