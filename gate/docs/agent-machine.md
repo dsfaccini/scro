@@ -537,3 +537,12 @@ step after enrollment rather than modifying policy from the CLI.
 `--rotate-canaries` rotates decoys and retires older tombstones;
 `--disable-canaries` and `--remove` unlink only unmodified receipt-matched files.
 `scro doctor` exposes no canary manifest or query flag.
+
+## Named PostgreSQL (`pg.scro.agent`)
+
+With `SCRO_PROXY_PG_BROKER=on`, enroll with `scro pg target put --file <path>`
+(`#pg-target=`) and connect with `scro mcp wrap --url
+https://pg.scro.agent/mcp/<target_id>`, which spawns no child and ignores PG
+env vars. Stdio `scro mcp wrap --name S -- CMD` scrubs `PGPASSWORD`,
+`PGPASSFILE`, `PGSERVICEFILE`, `DATABASE_URL`, and `POSTGRES_URL` unless
+`scro-`-prefixed.

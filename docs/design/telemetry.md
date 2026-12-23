@@ -193,7 +193,10 @@ fixed public list, so per action reveals no more than per category.
 
 Each joins the list with its feature: `persons` (C116),
 the approval outcome `restart` (`docs/design/upgrade-robustness.md` §3.1),
-lockdowns (`docs/design/recovery.md` §6.4).
+and lockdowns (`docs/design/recovery.md` §6.4).
+
+No counter is emitted while `SCRO_PROXY_PG_BROKER` is `off`; enabling it by
+default must add each counter's name, §2.1 type, source, and safety proof.
 
 ### 2.7 Never sent
 

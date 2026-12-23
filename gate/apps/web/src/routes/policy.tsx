@@ -16,6 +16,7 @@ import { HetznerPolicyPanel } from "../components/HetznerPolicyPanel"
 import { LlmPolicyPanel } from "../components/LlmPolicyPanel"
 import { McpPolicyPanel } from "../components/McpPolicyPanel"
 import { AzurePolicyPanel } from "../components/AzurePolicyPanel"
+import { PgPolicyPanel } from "../components/PgPolicyPanel"
 import { RailwayPolicyPanel } from "../components/RailwayPolicyPanel"
 import { GcpPolicyPanel } from "../components/GcpPolicyPanel"
 import { GoogleWorkspacePolicyPanel } from "../components/GoogleWorkspacePolicyPanel"
@@ -241,6 +242,8 @@ function PolicyPage() {
             <LlmPolicyPanel gatePick={gatePick} />
           ) : gate === "mcp" && inForce.gates.includes("mcp") ? (
             <McpPolicyPanel gatePick={gatePick} />
+          ) : gate === "pg" && inForce.gates.includes("pg") ? (
+            <PgPolicyPanel gatePick={gatePick} />
           ) : (
             <>
               {gatePick && <div className="policy-bar">{gatePick}</div>}

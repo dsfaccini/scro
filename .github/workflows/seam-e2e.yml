@@ -43,6 +43,17 @@ on:
       - gate/apps/web/src/server/hetzner/**
       - gate/apps/web/src/server/slack/**
       - gate/apps/web/src/server/mcp/**
+      - gate/apps/web/src/server/pg/**
+      - gate/apps/web/src/routes/v1/authorize-action.ts
+      - gate/apps/web/src/routes/v1/action-outcome.ts
+      - gate/apps/web/src/server/authorize/action-executions.ts
+      - gate/apps/web/src/server/authorize/authorize-action.ts
+      - gate/apps/web/src/server/proxy-pg-targets.ts
+      - proxy/internal/pgbroker/**
+      - proxy/internal/gate/action_v1.go
+      - proxy/internal/fetch/pg_targets.go
+      - proxy/internal/admin/pg_targets.go
+      - proxy/docs/testdata/action_v1.json
       - proxy/internal/mcp/**
       - proxy/internal/mcpoauth/**
       - proxy/internal/oauthcache/**

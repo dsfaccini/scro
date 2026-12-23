@@ -39,6 +39,9 @@ term to its scro term.
 | test upstream | A host the test build sends to a local address instead of its real one, verified against `SCRO_PROXY_TEST_UPSTREAM_CA`. |
 | autonomous rehearsal | A Vitest-free local run (`bun run rehearse` in `gate/`) that drives the real gate process, the proxy process test build, headless Chromium with a CDP virtual passkey across the UI origin and vault origin, and real provider CLIs against local test upstreams with zero real keys and no live mode (`gate/agent_docs/rehearse.md`). |
 | software authenticator | A WebAuthn authenticator in test code that produces real registration and assertion responses. |
+| named PostgreSQL operation | An enrolled read view or `SECURITY DEFINER` function exposed as an MCP tool on `pg.scro.agent`. |
+| `pg.target.v1` | The signed contract for a PostgreSQL target's TLS pin, `read`/`exec` roles, tenants, and operations. |
+| `action.v1` | The non-HTTP authorization and outcome seam contract binding approvals to target and revision digests. |
 
 ## Vault and passkeys
 

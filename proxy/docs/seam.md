@@ -1334,3 +1334,22 @@ it returns `200 {"events":[]}` so the gate poller stays idle with zero errors.
 When `on`, the proxy pokes
 `POST {SCRO_PROXY_GATE_URL}/v1/internal/canary-events/wake` with `{}` at most
 once per second. Shared vectors live in `proxy/docs/testdata/canary_events.json`.
+
+## Named PostgreSQL operations (`action.v1`)
+
+Non-HTTP named PostgreSQL operations use three seam endpoints when
+`SCRO_PROXY_PG_BROKER=on` (default `off`):
+
+- `POST /v1/authorize-action` — proxy-to-gate authorization for `action.v1`
+  payloads (`<= 64 KiB`, RFC 8785 canonical JSON, length-prefixed HMAC
+  `request_commitment` and `permit_hash` over `SCRO_PROXY_SEAM_SECRET`). Returns
+  `ActionV1Decision` (`allow` or `deny`, optionally `pending_approval` with
+  `approval_id` and `approval_url`).
+- `POST /v1/action-outcome` — records execution state transitions
+  (`succeeded`, `succeeded_reconciled`, `conflict`, `failed_safe`,
+  `refused_pre_exec`, `outcome_unknown`) and bounded row/byte/duration metrics.
+- `GET /v1/pg-targets` on the fetch listener (seam bearer auth; `503` while
+  locked) — returns non-secret `pg.target.v1` summaries and operation digests
+  for policy pinning and drift checks.
+
+Shared canonical test vectors live in `proxy/docs/testdata/action_v1.json`.

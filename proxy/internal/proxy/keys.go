@@ -491,7 +491,7 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 		if s.ephemeral || s.isSubsession {
 			return refuse(intakeRefusal{http.StatusForbidden, "forbidden", "pg target offers require a primary machine token"}, "")
 		}
-		if p.cfg.PGTargetOffer == nil {
+		if p.cfg.PGBroker == nil || p.cfg.PGTargetOffer == nil {
 			return refuse(intakeRefusal{http.StatusServiceUnavailable, "pg_broker_disabled", "PostgreSQL broker is disabled (SCRO_PROXY_PG_BROKER=off)"}, "")
 		}
 		var target store.PGTarget
@@ -777,6 +777,9 @@ func (p *Proxy) tokenReply(tok store.Token) tokenReplyBody {
 		var hosts []string
 		for _, r := range c.Allow {
 			hosts = append(hosts, r.Host)
+		}
+		if c.Gate == "pg" && p.cfg.PGBroker != nil {
+			hosts = append(hosts, "pg.scro.agent")
 		}
 		hosts = sortedUnique(hosts)
 		var updatedAt *time.Time

@@ -57,6 +57,7 @@ import { Route as ApiHistoryEndedRouteImport } from './routes/api/history/ended'
 import { Route as ApiHistoryExecutionsRouteImport } from './routes/api/history/executions'
 import { Route as ApiHistoryRequestsRouteImport } from './routes/api/history/requests'
 import { Route as ApiPasskeysIndexRouteImport } from './routes/api/passkeys/index'
+import { Route as ApiPgTargetsRouteImport } from './routes/api/pg/targets'
 import { Route as ApiPolicyIndexRouteImport } from './routes/api/policy/index'
 import { Route as ApiPolicyDiscoverRouteImport } from './routes/api/policy/discover'
 import { Route as ApiPolicyDraftsRouteImport } from './routes/api/policy/drafts'
@@ -342,6 +343,11 @@ const ApiPasskeysIndexRoute = ApiPasskeysIndexRouteImport.update({
   path: '/api/passkeys/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiPgTargetsRoute = ApiPgTargetsRouteImport.update({
+  id: '/api/pg/targets',
+  path: '/api/pg/targets',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiPolicyIndexRoute = ApiPolicyIndexRouteImport.update({
   id: '/api/policy/',
   path: '/api/policy/',
@@ -622,6 +628,7 @@ export interface FileRoutesByFullPath {
   '/api/history/ended': typeof ApiHistoryEndedRoute
   '/api/history/executions': typeof ApiHistoryExecutionsRoute
   '/api/history/requests': typeof ApiHistoryRequestsRoute
+  '/api/pg/targets': typeof ApiPgTargetsRoute
   '/api/policy/discover': typeof ApiPolicyDiscoverRoute
   '/api/policy/drafts': typeof ApiPolicyDraftsRoute
   '/api/policy/review': typeof ApiPolicyReviewRoute
@@ -716,6 +723,7 @@ export interface FileRoutesByTo {
   '/api/history/ended': typeof ApiHistoryEndedRoute
   '/api/history/executions': typeof ApiHistoryExecutionsRoute
   '/api/history/requests': typeof ApiHistoryRequestsRoute
+  '/api/pg/targets': typeof ApiPgTargetsRoute
   '/api/policy/discover': typeof ApiPolicyDiscoverRoute
   '/api/policy/drafts': typeof ApiPolicyDraftsRoute
   '/api/policy/review': typeof ApiPolicyReviewRoute
@@ -811,6 +819,7 @@ export interface FileRoutesById {
   '/api/history/ended': typeof ApiHistoryEndedRoute
   '/api/history/executions': typeof ApiHistoryExecutionsRoute
   '/api/history/requests': typeof ApiHistoryRequestsRoute
+  '/api/pg/targets': typeof ApiPgTargetsRoute
   '/api/policy/discover': typeof ApiPolicyDiscoverRoute
   '/api/policy/drafts': typeof ApiPolicyDraftsRoute
   '/api/policy/review': typeof ApiPolicyReviewRoute
@@ -907,6 +916,7 @@ export interface FileRouteTypes {
     | '/api/history/ended'
     | '/api/history/executions'
     | '/api/history/requests'
+    | '/api/pg/targets'
     | '/api/policy/discover'
     | '/api/policy/drafts'
     | '/api/policy/review'
@@ -1001,6 +1011,7 @@ export interface FileRouteTypes {
     | '/api/history/ended'
     | '/api/history/executions'
     | '/api/history/requests'
+    | '/api/pg/targets'
     | '/api/policy/discover'
     | '/api/policy/drafts'
     | '/api/policy/review'
@@ -1095,6 +1106,7 @@ export interface FileRouteTypes {
     | '/api/history/ended'
     | '/api/history/executions'
     | '/api/history/requests'
+    | '/api/pg/targets'
     | '/api/policy/discover'
     | '/api/policy/drafts'
     | '/api/policy/review'
@@ -1190,6 +1202,7 @@ export interface RootRouteChildren {
   ApiHistoryEndedRoute: typeof ApiHistoryEndedRoute
   ApiHistoryExecutionsRoute: typeof ApiHistoryExecutionsRoute
   ApiHistoryRequestsRoute: typeof ApiHistoryRequestsRoute
+  ApiPgTargetsRoute: typeof ApiPgTargetsRoute
   ApiPolicyDiscoverRoute: typeof ApiPolicyDiscoverRoute
   ApiPolicyDraftsRoute: typeof ApiPolicyDraftsRoute
   ApiPolicyReviewRoute: typeof ApiPolicyReviewRoute
@@ -1577,6 +1590,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPasskeysIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/pg/targets': {
+      id: '/api/pg/targets'
+      path: '/api/pg/targets'
+      fullPath: '/api/pg/targets'
+      preLoaderRoute: typeof ApiPgTargetsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/policy/': {
       id: '/api/policy/'
       path: '/api/policy'
@@ -1934,6 +1954,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiHistoryEndedRoute: ApiHistoryEndedRoute,
   ApiHistoryExecutionsRoute: ApiHistoryExecutionsRoute,
   ApiHistoryRequestsRoute: ApiHistoryRequestsRoute,
+  ApiPgTargetsRoute: ApiPgTargetsRoute,
   ApiPolicyDiscoverRoute: ApiPolicyDiscoverRoute,
   ApiPolicyDraftsRoute: ApiPolicyDraftsRoute,
   ApiPolicyReviewRoute: ApiPolicyReviewRoute,

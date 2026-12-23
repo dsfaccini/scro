@@ -1101,3 +1101,12 @@ any refreshed access token to a caller. All in-memory buffers are zeroed on
 `scro/v1/placeholder-canary\x00`. Raw decoy values are never persisted.
 `Token.CanaryPolicy` (`canary_policy`, omitted when empty/`"alert"`) is covered
 by `tokenMACDomain`.
+
+## Named PostgreSQL targets and `action.v1`
+
+`pg.target.v1` records stored in `state.json` are authenticated by record MAC
+under domain `"scro/v1/pg-target"`. Enrollment offers (`#pg-target=<offer_id>`)
+derive their 8-digit confirmation code from
+`SHA-256("scro/v1/pg-target-offer-code\x00" ‖ offer_id ‖ contract_sha256)`.
+`action.v1` canonical digests and HMAC commitments use RFC 8785 canonical JSON
+(`<= 64 KiB`) and `proxy/docs/testdata/action_v1.json`.

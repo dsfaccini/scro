@@ -90,7 +90,10 @@ These are the product. A change that weakens one is a bug, whatever else it fixe
 - Declare an interface in the package that consumes it.
 - Return errors; do not panic outside `main`.
 - Add a dependency only when the standard library lacks the feature. Write the
-  reason in `../decisions/`.
+  reason in `../decisions/`. Named PostgreSQL operations
+  (`internal/pgbroker/`, enabled only with `SCRO_PROXY_PG_BROKER=on`, default
+  `off`) use `github.com/jackc/pgx/v5` for PostgreSQL wire protocol, TLS
+  `verify-full`, and SCRAM-SHA-256 (`../decisions/pg-named-operations.md`).
 
 ## Workflow
 

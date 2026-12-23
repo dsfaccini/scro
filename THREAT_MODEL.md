@@ -208,9 +208,11 @@ vulnerabilities:
     a separate off-phone passkey and notification device.
 17. **Optional, default-off, or non-release flags.** Issues that depend on
     enabling default-off or test-only flags (`SCRO_PROXY_BREACH_CANARIES=on`,
-    `SCRO_PROXY_PASSKEY_OFFERS=on`, the `scrodemo` build tag, `--agent-user`
-    on the scro VM, or disabling TLS / admission fencing in manual Compose)
-    are evaluated against the documented guarantees of that specific mode.
+    `SCRO_PROXY_PG_BROKER=on`, `SCRO_PROXY_PASSKEY_OFFERS=on`, the `scrodemo`
+    build tag, `--agent-user` on the scro VM, or disabling TLS / admission
+    fencing in manual Compose) are evaluated against the documented guarantees
+    of that specific mode. Named PostgreSQL guarantees cover only brokered calls
+    on `pg.scro.agent`.
 18. **Planned controls not yet shipped.** Missing protections that are
     explicitly documented as planned (such as `scro-proxy lockdown`,
     `scro-proxy suspend`, recovery contacts, active recovery-passkey override

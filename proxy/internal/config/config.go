@@ -128,6 +128,9 @@ type Config struct {
 	// CONNECT anomaly incidents, canary outbox events, and Vault canary UI:
 	// true only with SCRO_PROXY_BREACH_CANARIES=on.
 	BreachCanaries bool
+	// PGBroker enables the built-in named PostgreSQL operations MCP broker on
+	// pg.scro.agent: true only with SCRO_PROXY_PG_BROKER=on (default off).
+	PGBroker bool
 	// GateProcess is the gate process every gate runs in. Nil without
 	// SCRO_PROXY_GATE_URL: a request that would use a credential with a gate
 	// then fails closed.
@@ -232,8 +235,8 @@ func (c Config) String() string {
 	for i, p := range c.TrustedRouters {
 		routers[i] = p.String()
 	}
-	fmt.Fprintf(&b, "data_dir=%s proxy_addr=%s vault_addr=%s fetch_addr=%s vault_tls=%t vault_plaintext_private_network=%t proxy_tls=%t require_proxy_protocol_v2=%t trusted_routers=%s proxy_hosts=%s self_addrs=%s vault_origin=%s rp_id=%s ui_origin=%s vault_trusted_proxy=%s gate_timeout=%s max_window=%s max_token_ttl=%s token_set_credentials=%t passkey_offers=%t breach_canaries=%t",
-		c.DataDir, c.ProxyAddr, c.AdminAddr, c.FetchAddr, c.AdminTLSCert != "", c.AdminPlaintextPrivateNetwork, c.ProxyTLS, c.RequireProxyProtocolV2, strings.Join(routers, ","), strings.Join(c.ProxyHosts, ","), strings.Join(self, ","), c.AdminOrigin, c.RPID, c.UIOrigin, trusted, c.GateTimeout, c.MaxWindow, c.MaxTokenTTL, c.TokenSetCredentials, c.PasskeyOffers, c.BreachCanaries)
+	fmt.Fprintf(&b, "data_dir=%s proxy_addr=%s vault_addr=%s fetch_addr=%s vault_tls=%t vault_plaintext_private_network=%t proxy_tls=%t require_proxy_protocol_v2=%t trusted_routers=%s proxy_hosts=%s self_addrs=%s vault_origin=%s rp_id=%s ui_origin=%s vault_trusted_proxy=%s gate_timeout=%s max_window=%s max_token_ttl=%s token_set_credentials=%t passkey_offers=%t breach_canaries=%t pg_broker=%t",
+		c.DataDir, c.ProxyAddr, c.AdminAddr, c.FetchAddr, c.AdminTLSCert != "", c.AdminPlaintextPrivateNetwork, c.ProxyTLS, c.RequireProxyProtocolV2, strings.Join(routers, ","), strings.Join(c.ProxyHosts, ","), strings.Join(self, ","), c.AdminOrigin, c.RPID, c.UIOrigin, trusted, c.GateTimeout, c.MaxWindow, c.MaxTokenTTL, c.TokenSetCredentials, c.PasskeyOffers, c.BreachCanaries, c.PGBroker)
 	if p := c.GateProcess; p != nil {
 		fmt.Fprintf(&b, " gate_process={url=%s seam_secret=%s agent_host=%s}", p.URL, p.SeamSecret, p.AgentHost)
 	} else {
@@ -447,6 +450,13 @@ func Parse(environ []string) (Config, error) {
 	case "", "off":
 	default:
 		fail("SCRO_PROXY_BREACH_CANARIES", errors.New("must be on or off"))
+	}
+	switch get("SCRO_PROXY_PG_BROKER", "off") {
+	case "on":
+		c.PGBroker = true
+	case "", "off":
+	default:
+		fail("SCRO_PROXY_PG_BROKER", errors.New("must be on or off"))
 	}
 	if v, ok := lookup("SCRO_PROXY_GATES_FILE"); ok {
 		if c.GatesFile, err = parseDataDir(v); err != nil {

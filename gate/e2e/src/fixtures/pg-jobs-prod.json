@@ -1,0 +1,137 @@
+{
+  "schema": "pg.target.v1",
+  "target_id": "jobs-prod",
+  "target_revision": 1,
+  "environment": "production",
+  "endpoint": {
+    "host": "127.0.0.1",
+    "port": 5432,
+    "database": "appdb",
+    "allow_private_endpoint": true
+  },
+  "tls": {
+    "mode": "verify-full",
+    "server_name": "pg.test.local",
+    "ca_pem": "__CA_PEM__",
+    "ca_sha256": "__CA_SHA256__"
+  },
+  "auth": {
+    "method": "scram-sha-256",
+    "channel_binding": "require"
+  },
+  "principals": {
+    "read_credential_id": "pg-jobs-prod-reader",
+    "read_db_user": "scro_jobs_reader",
+    "exec_credential_id": "pg-jobs-prod-retry-exec",
+    "exec_db_user": "scro_jobs_retry_exec"
+  },
+  "tenant_by_agent": {
+    "laptop-claude": { "tenant_id": "acme", "display_name": "Acme" }
+  },
+  "operations": [
+    {
+      "operation_id": "job.status",
+      "mcp_tool_name": "job_status",
+      "kind": "read",
+      "description": "Look up bounded status and revision for one job.",
+      "sql_revision": "2026-12-22.1",
+      "target_object": {
+        "kind": "view",
+        "schema": "app_scro",
+        "name": "v_jobs_status",
+        "expected_owner": "app_owner",
+        "expected_object_sha256": "__VIEW_STATUS_SHA256__"
+      },
+      "sql_template": "SELECT job_id, state, attempt, max_attempts, revision FROM app_scro.v_jobs_status WHERE tenant_id = $1 AND job_id = $2",
+      "param_order": ["$tenant_id", "job_id"],
+      "input_schema": {
+        "fields": [
+          { "name": "job_id", "type": "int64", "min": 1 }
+        ]
+      },
+      "output_schema": {
+        "cardinality": "zero_or_one",
+        "columns": [
+          { "name": "job_id", "type": "int64" },
+          { "name": "state", "type": "text", "max_len": 32 },
+          { "name": "attempt", "type": "int32" },
+          { "name": "max_attempts", "type": "int32" },
+          { "name": "revision", "type": "int64" }
+        ]
+      },
+      "limits": {
+        "max_rows": 1,
+        "max_bytes": 4096,
+        "timeout_ms": 3000,
+        "rate_per_minute": 60,
+        "rate_burst": 15
+      }
+    },
+    {
+      "operation_id": "job.retry",
+      "mcp_tool_name": "job_retry",
+      "kind": "mutation",
+      "description": "Enqueue one retry for a failed job at an expected revision.",
+      "sql_revision": "2026-12-22.1",
+      "target_object": {
+        "kind": "function",
+        "schema": "app_scro",
+        "name": "retry_failed_job",
+        "arg_types": ["text", "bigint", "bigint", "text"],
+        "expected_owner": "app_owner",
+        "require_security_definer": true,
+        "expected_search_path": "pg_catalog",
+        "expected_object_sha256": "__FN_RETRY_SHA256__"
+      },
+      "preflight": {
+        "read_operation_id": "job.status",
+        "key_map": { "job_id": "job_id" },
+        "require_row": true,
+        "revision_column": "revision",
+        "expected_revision_arg": "expected_revision",
+        "equals": { "state": "failed" },
+        "lt_columns": [["attempt", "max_attempts"]]
+      },
+      "idempotency": {
+        "lookup_sql": "SELECT status, job_id, previous_attempt, new_attempt, new_revision FROM app_scro.v_operation_receipts WHERE tenant_id = $1 AND operation_id = $2 AND idempotency_key = $3",
+        "lookup_view": {
+          "schema": "app_scro",
+          "name": "v_operation_receipts",
+          "expected_owner": "app_owner",
+          "expected_object_sha256": "__VIEW_RECEIPTS_SHA256__"
+        }
+      },
+      "approval_card": {
+        "resource_type": "job",
+        "resource_id_arg": "job_id",
+        "headline_template": "Retry failed job {arg.job_id} · {target.environment} / {tenant.display_name} · attempt {preflight.attempt} → {preflight.attempt_plus_1} · once"
+      },
+      "sql_template": "SELECT status, job_id, previous_attempt, new_attempt, new_revision FROM app_scro.retry_failed_job($1, $2, $3, $4)",
+      "param_order": ["$tenant_id", "job_id", "expected_revision", "$idempotency_key"],
+      "input_schema": {
+        "fields": [
+          { "name": "job_id", "type": "int64", "min": 1 },
+          { "name": "expected_revision", "type": "int64", "min": 1 },
+          { "name": "idempotency_key", "type": "token", "min_len": 16, "max_len": 64, "optional_client_token": true }
+        ]
+      },
+      "output_schema": {
+        "cardinality": "exact_one",
+        "status_column": "status",
+        "conflict_values": ["conflict", "precondition_failed"],
+        "columns": [
+          { "name": "status", "type": "text", "max_len": 32 },
+          { "name": "job_id", "type": "int64" },
+          { "name": "previous_attempt", "type": "int32" },
+          { "name": "new_attempt", "type": "int32" },
+          { "name": "new_revision", "type": "int64" }
+        ]
+      },
+      "limits": {
+        "max_rows": 1,
+        "max_bytes": 4096,
+        "timeout_ms": 5000
+      }
+    }
+  ]
+}

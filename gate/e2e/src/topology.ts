@@ -258,6 +258,7 @@ export interface TopologyOptions {
   readonly pushRelayUrl?: string
   readonly passkeyOffers?: boolean
   readonly breachCanaries?: boolean
+  readonly pgBroker?: boolean
   readonly adjustableClock?: boolean
   /** Vaulted GitHub tokens for `FakeGitHub` (default: starts one token if `github !== false`). */
   readonly githubTokens?: ReadonlyArray<string>
@@ -410,6 +411,7 @@ export const startTopology = async (options: TopologyOptions): Promise<RunningTo
         PROXY_FETCH_PORT: String(fetchPort),
         ...(options.passkeyOffers === true ? { SCRO_PROXY_PASSKEY_OFFERS: "on" } : {}),
         ...(options.breachCanaries === true ? { SCRO_PROXY_BREACH_CANARIES: "on" } : {}),
+        ...(options.pgBroker === true ? { SCRO_PROXY_PG_BROKER: "on" } : {}),
         ...(clockFile === undefined ? {} : { SCRO_PROXY_TEST_CLOCK_FILE: clockFile }),
       },
       cwd: repoRoot,

@@ -2850,3 +2850,14 @@ and serves root-key-authenticated `POST /v1/forwarder/canary-*` routes, which
 also require per-request ECDSA P-256 `X-Scro-Forwarder-Timestamp`,
 `X-Scro-Forwarder-Nonce`, and `X-Scro-Forwarder-Signature` headers (±300 s
 skew, bounded replay cache).
+
+## Named PostgreSQL operations (`internal/pgbroker`)
+
+`pg.scro.agent` is permanently reserved on the proxy listener. With
+`SCRO_PROXY_PG_BROKER=off` (default), requests fail closed with
+`503 SCRO_PG_UNAVAILABLE`. With `on`, `internal/pgbroker` serves Streamable
+HTTP MCP calls against passkey-enrolled `pg.target.v1` records stored in
+`state.json`. Every call uses a fresh `pgx.ConnectConfig` connection (no
+`pgxpool`), verifies role separation and `pg_catalog` view/function SHA-256
+digests, closes preflight connections before calling `POST /v1/authorize-action`,
+and clears in-memory rate/semaphore state on `Vault.OnClose`.
