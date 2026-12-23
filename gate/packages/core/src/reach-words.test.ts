@@ -3,8 +3,8 @@
 // `reach-words.reviewed.txt`. An operation that joins an action fails here
 // until someone reads the action's words against it (C-sentence-approval-form).
 //
-// Azure and the LLM gate are not here: they place a request by its type or its
-// body, so no table names their operations. Neither is a request that its body
+// Azure and the LLM gate are not here: code places a request by its type, its
+// path or its body, so no table names their operations. Neither is a request that its body
 // moves to another action, nor `read`, whose words hold for any read.
 import { describe, it } from "@effect/vitest"
 import { expect } from "vitest"
@@ -13,7 +13,7 @@ import { awsReachWords } from "./aws/reach-words"
 import { handRows } from "./cloudflare/hand-rows"
 import { cloudflareModel } from "./cloudflare/models.gen"
 import { operationAction } from "./cloudflare/operation-actions"
-import { cloudflareReachWords } from "./cloudflare/reach-words"
+import { cloudflareReachPhrase, cloudflareReachWords } from "./cloudflare/reach-words"
 import { machinesRows, mutationRows as flyMutations, registryRows, restRows, webRows } from "./fly/operation-actions"
 import { flyReachWords } from "./fly/reach-words"
 import { methodAction } from "./gcp/method-actions"
@@ -27,10 +27,10 @@ import type { ReachPhrase } from "./sentence"
 type Placed = readonly [operation: string, actions: ReadonlyArray<string>]
 
 const header = `Every operation of each action that has words of its own.
-A test compares this file with the tables. When it fails on an operation that joined an action:
-1. Read the action's words. They must name what the new operation does.
+A test compares this file with the tables. When it fails, for each action that changed:
+1. Read its words. They must name what each of its operations does, and nothing none of them does.
 2. If they do not, change them in the gate's reach-words.ts.
-3. Write this file again: bun run vitest run -u packages/core/src/reach-words.test.ts, in gate/.
+3. Write this file again: bun run vitest run packages/core/src/reach-words.test.ts -u, in gate/.
 `
 
 const reviewed = (gate: string, words: Partial<Readonly<Record<string, ReachPhrase>>>, placed: ReadonlyArray<Placed>): ReadonlyArray<string> =>
@@ -60,6 +60,8 @@ describe("the words of an action", () => {
       header,
       ...reviewed("aws", awsReachWords, aws),
       ...reviewed("cloudflare", cloudflareReachWords, cloudflare),
+      ...reviewed("cloudflare on a container registry,", { "worker.deploy": cloudflareReachPhrase("worker.deploy", "registry/r") }, cloudflare.filter(([operation]) => operation.includes("/containers/registries/"))),
+      ...reviewed("cloudflare on a secrets store,", { "secret.write": cloudflareReachPhrase("secret.write", "store/s") }, cloudflare.filter(([operation]) => operation.includes("/secrets_store/"))),
       ...reviewed("fly", flyReachWords, fly),
       ...reviewed("gcp", gcpReachWords, gcp),
       ...reviewed("railway", railwayReachWords, railway),

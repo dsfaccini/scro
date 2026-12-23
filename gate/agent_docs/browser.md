@@ -59,8 +59,8 @@ so no run leaves a server behind.
   The headless shell refuses notification permission and crashes on the
   Badging API in a worker, so the test prepends a recorder to `sw.js`.
 - `axe.browser.ts`: axe on every page state at phone and laptop size, light
-  and dark; it fails on any WCAG A or AA finding, CSP violation or page
-  error. Add a step when you add a page or a page state. It turns on reduced
+  and dark; it fails on any WCAG A or AA finding, CSP violation, page error or
+  approval screen that leaves its pattern (`checkDecisionScreen`). Add a step when you add a page or a page state. It turns on reduced
   motion, which stops the buttons' color transitions: axe reads a color
   mid-transition and reports contrast no settled page has.
 

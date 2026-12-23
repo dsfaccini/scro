@@ -19,6 +19,7 @@ export const pickWord = async (page: Page, name: string, text: RegExp) => {
   const value = await select.locator("option").filter({ hasText: text }).first().getAttribute("value")
   assert.isNotNull(value, `${name} has no choice ${String(text)}`)
   await select.selectOption(value)
+  assert.strictEqual(await page.locator(".ask .ask-foot").count(), 1, "the approval screen keeps the .ask its check reads")
   assert.strictEqual((await checkDecisionScreen(page)).join("\n"), "", `after ${name} became ${String(text)}`)
 }
 

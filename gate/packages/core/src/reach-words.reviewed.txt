@@ -1,8 +1,8 @@
 Every operation of each action that has words of its own.
-A test compares this file with the tables. When it fails on an operation that joined an action:
-1. Read the action's words. They must name what the new operation does.
+A test compares this file with the tables. When it fails, for each action that changed:
+1. Read its words. They must name what each of its operations does, and nothing none of them does.
 2. If they do not, change them in the gate's reach-words.ts.
-3. Write this file again: bun run vitest run -u packages/core/src/reach-words.test.ts, in gate/.
+3. Write this file again: bun run vitest run packages/core/src/reach-words.test.ts -u, in gate/.
 
 aws bedrock.async_invoke
   says: start any asynchronous request to
@@ -1454,6 +1454,19 @@ cloudflare zone.write
   POST /zones
   POST /zones/{zone_id}/hold
   PUT /zones/{zone_id}/activation_check
+
+cloudflare on a container registry, worker.deploy
+  says: get push and pull credentials for
+  POST /accounts/{account_id}/containers/registries/{domain}/credentials
+
+cloudflare on a secrets store, secret.write
+  says: put or delete any secret of, or delete,
+  DELETE /accounts/{account_id}/secrets_store/stores/{store_id}
+  DELETE /accounts/{account_id}/secrets_store/stores/{store_id}/secrets
+  DELETE /accounts/{account_id}/secrets_store/stores/{store_id}/secrets/{secret_id}
+  PATCH /accounts/{account_id}/secrets_store/stores/{store_id}/secrets/{secret_id}
+  POST /accounts/{account_id}/secrets_store/stores/{store_id}/secrets
+  POST /accounts/{account_id}/secrets_store/stores/{store_id}/secrets/{secret_id}/duplicate
 
 fly app.write
   says: create, or make any change to any setting, build or deploy source of,

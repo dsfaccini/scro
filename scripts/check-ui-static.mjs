@@ -290,16 +290,19 @@ function checkKnownVars(rel, setByScript = []) {
 }
 
 /**
- * Class names of patterns a redesign removed, with what replaced them. The
- * redesign of a page adds the names it removes, in the same commit.
+ * Class names of patterns a redesign removed, with its decision and what
+ * replaced them. The redesign of a page adds the names it removes, in the
+ * same commit.
  */
 const retired = [
   {
     names: /(?<![\w-])(?:approval-(?:aside|pending|question|reach)|count-row|decision-more|dof-[\w-]+|ent-[a-z]-(?:btn|chip)|last-pick|let-through-row|live-sentence|locked-note|option-(?:detail|warning)|other-duration|policy-(?:chip|inline)|secondary-(?:chip|group)|sentence-(?:kicker|panel)|stepper|still-asks-line|time-(?:chip|row))(?![\w-])/,
+    decision: "C-sentence-approval-form",
     instead: "on an approval, a choice is a word of the sentence (`Word` in ApprovalDecision.tsx) and a warning is an `AskNote`",
   },
   {
     names: /(?<![\w-])(?:approval-reach|grant-(?:card|change|limit|pill-(?:caret|icon)|warning))(?![\w-])/,
+    decision: "C-sentence-approval-form",
     instead: "the vault page's signing sentence says what a grant covers and holds its time picker (`grantControl` in app.js), and a warning has no box",
   },
 ]
@@ -310,9 +313,9 @@ function checkRetired(rel) {
   const code = (rel.endsWith(".css") ? stripCssComments(text) : text).split("\n")
   for (const [i, line] of code.entries()) {
     if (/^\s*(?:\/\/|\/?\*)/.test(line) && !rel.endsWith(".css")) continue
-    for (const { names, instead } of retired) {
+    for (const { names, decision, instead } of retired) {
       const name = line.match(names)
-      if (name) fail(full, i + 1, "retired-pattern", `\`${name[0]}\` was removed (C-sentence-approval-form): ${instead}`)
+      if (name) fail(full, i + 1, "retired-pattern", `\`${name[0]}\` was removed (${decision}): ${instead}`)
     }
   }
 }

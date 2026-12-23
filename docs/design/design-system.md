@@ -37,7 +37,7 @@ Vault approvals open with the signing sentence, which states the verified machin
 - **The Flat-Root-Tabs Rule.** Top-level tab views (`Now`, `Policy`, `Proposals` on Gate; `Vault`, `Credentials`, `Machines`, `Passkeys`, `Audit` on Vault) and standalone root/ceremony views (`Sign in`, `Onboarding`, `#setup`, Vault hand-off ceremonies) have no "back" stack. Switching between top-level tabs replaces history (`replace`) so swiping back from `Now` or a peer tab never bounces through prior tabs; only drill-downs (`/approvals/$id`, `/proposals/$id`, Menu views) and Vault push/fold views push onto the back stack.
 - A Vault hand-off that requires sign-in shows **Sign in with passkey** before the review. A successful read tap opens the review on the same URL.
 - **The Single-Token-Block Rule.** Each stylesheet defines one light `:root` block and one dark `@media (prefers-color-scheme: dark)` `:root` block, with zero raw hex/rgb/oklch literals outside them, zero `transition: all`, zero `100vh` (use `100dvh`), and named `--z-*` tokens. Each `var(--name)` names a property the stylesheet defines.
-- **The Text-Scale Rule.** A text size is a `--text-*` token, `inherit` or an `em`. A rule that needs a size of its own is a waiver with its reason in `checkTextScale` (`scripts/check-ui-static.mjs`).
+- **The Text-Scale Rule.** A text size is a `--text-*` token, `inherit`, an `em` or an input's `max(16px, 1rem)`. A rule that needs a size of its own is a waiver with its reason in `checkTextScale` (`scripts/check-ui-static.mjs`).
 
 ## Cross-surface parity matrix
 

@@ -20,12 +20,12 @@ Follow these standing rules for every non-trivial change to `gate/apps/web/src/`
 - Size every interactive touch target with a `px` floor (`max(44px, …)` or `px` variables) so device text-size scaling (`Small`) never shrinks targets below WCAG 2.2 AA 2.5.8 (`24px`) or scro's phone usability floor (`44px`).
 - Keep every mobile `<input>`, `<select>` and `<textarea>` at `font-size: max(16px, 1rem)` so iOS Safari never auto-zooms on focus.
 - Keep `docs/design/design-system.md` true to the built code in the same commit.
-- Build a screen that asks for a decision as `gate/apps/web/src/components/ApprovalDecision.tsx` does: the sentence, then warnings, facts and one fold, then two buttons at the screen's end.
+- Build a gate app screen that asks for a decision as `gate/apps/web/src/components/ApprovalDecision.tsx` does: the sentence, then warnings, facts and one fold, then two buttons at the screen's end.
 - When a UI check fails, change the page. Change the check only in the commit that changes the design rule it holds.
 - When you redesign a page, extend the checks in the same commit:
-  - add the class names you removed to `retired` in `scripts/check-ui-static.mjs`, with what replaced them;
+  - add the class names you removed to `retired` in `scripts/check-ui-static.mjs`, with the decision and what replaced them;
   - delete the page's "until the redesign of" waivers there;
-  - add a check of the page's pattern beside `checkDecisionScreen` in `scripts/browser-a11y-checks.mjs`, and call it where the browser suites call that one.
+  - add a check of the page's pattern beside `checkDecisionScreen` or `checkSigningReview` in `scripts/browser-a11y-checks.mjs`, and call it where the browser suites call those.
 
 ## Verification
 

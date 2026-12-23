@@ -198,10 +198,11 @@ export async function checkDecisionScreen(page) {
 
     const probe = document.createElement("div")
     document.body.appendChild(probe)
-    const solid = ["--accent-solid", "--allow-solid", "--deny-solid"].map((token) => {
+    const [accent, allow, deny] = ["--accent-solid", "--allow-solid", "--deny-solid"].map((token) => {
       probe.style.color = `var(${token})`
       return getComputedStyle(probe).color
     })
+    const solid = [accent, allow, deny]
     probe.remove()
     const filled = [...view.querySelectorAll("button, a, summary")].filter((el) => shown(el) && solid.includes(getComputedStyle(el).backgroundColor))
 
@@ -212,6 +213,10 @@ export async function checkDecisionScreen(page) {
     const [quiet, main] = buttons
     if (filled.length !== 1 || filled[0] !== main) {
       wrong.push(`the filled buttons are ${filled.map(name).join(", ") || "none"}; fill only the last button of .ask-buttons, and make any other a .ask-grey or an .ask-link`)
+    }
+    const denying = view.classList.contains("ask-no")
+    if (main && filled[0] === main && getComputedStyle(main).backgroundColor !== (denying ? deny : accent)) {
+      wrong.push(`${name(main)} has the wrong fill; the Deny screen's main button is --deny-solid (.ask-red), the approval's --accent-solid`)
     }
     if (buttons.length !== 2) {
       wrong.push(`.ask-buttons holds ${buttons.length} buttons; keep two, the way back or Deny then the main one, and put another choice in the sentence or on the Deny screen`)
@@ -226,14 +231,14 @@ export async function checkDecisionScreen(page) {
       wrong.push(`the buttons end ${Math.round(gap)}px above the screen's end; keep .ask-foot sticky at bottom: 0, the last child of .ask, with nothing after .ask on the page`)
     }
 
-    for (const el of view.querySelectorAll('fieldset, [aria-pressed], [role="radio"], [role="spinbutton"], input:is([type="radio"], [type="checkbox"], [type="range"], [type="number"])')) {
+    for (const el of view.querySelectorAll('select:not(.ask-word *), fieldset, [aria-pressed], [role="combobox"], [role="listbox"], [role="switch"], [role="radio"], [role="spinbutton"], input:is([type="radio"], [type="checkbox"], [type="range"], [type="number"])')) {
       if (shown(el)) wrong.push(`${name(el)} is a choice outside the sentence; make it a word with a picker (Word in ApprovalDecision.tsx)`)
     }
     // The calm strip for text a policy redacted keeps its box: it warns of nothing.
     for (const el of view.querySelectorAll(".ask-anchor > *, .ask-notes > :not(.is-calm)")) {
       if (!shown(el)) continue
-      const { borderTopWidth, borderLeftWidth, backgroundColor } = getComputedStyle(el)
-      if (parseFloat(borderTopWidth) > 0 || parseFloat(borderLeftWidth) > 0 || backgroundColor !== "rgba(0, 0, 0, 0)") {
+      const { borderTopWidth, borderRightWidth, borderBottomWidth, borderLeftWidth, backgroundColor } = getComputedStyle(el)
+      if ([borderTopWidth, borderRightWidth, borderBottomWidth, borderLeftWidth].some((width) => parseFloat(width) > 0) || backgroundColor !== "rgba(0, 0, 0, 0)") {
         wrong.push(`${name(el)} has a box; a line under the sentence is an icon and text (AskNote in ApprovalDecision.tsx)`)
       }
     }
@@ -248,17 +253,19 @@ export async function checkDecisionScreen(page) {
  * The vault page's review of an approval or an approval group
  * (C-sentence-approval-form): the signing sentence opens it, and the passkey
  * button is the only button beside the quiet link to Deny. Returns what is
- * wrong, each with what to do; empty on any other view.
+ * wrong, each with what to do; null on any other view.
  */
 export async function checkSigningReview(page) {
   return page.evaluate(() => {
     const tap = document.getElementById("ceremony-approve")
-    if (!/^#approvals?=/.test(location.hash) || !tap?.checkVisibility()) return []
+    if (!/^#approvals?=/.test(location.hash) || !tap?.checkVisibility()) return null
     const wrong = []
     const sentences = [...document.querySelectorAll("#ceremony-main .sign-sentence")]
     const [sentence] = sentences
-    if (sentences.length !== 1 || !sentence.checkVisibility() || !/^Let \S/.test(sentence.textContent)) {
-      wrong.push(`the review shows ${sentences.length} signing sentences; open it with one, built by sentenceOf in app.js from the signed values`)
+    if (sentences.length !== 1) {
+      wrong.push(`the review holds ${sentences.length} signing sentences; open it with one, built by sentenceOf in app.js from the signed values`)
+    } else if (!sentence.checkVisibility() || !/^Let \S/.test(sentence.textContent)) {
+      wrong.push(`the signing sentence is hidden or does not start with "Let": "${sentence.textContent.slice(0, 60)}"; build it with sentenceOf in app.js from the signed values`)
     } else if (sentence.parentElement.firstElementChild !== sentence) {
       wrong.push("something stands above the signing sentence in its section; put it under the sentence")
     }
