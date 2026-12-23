@@ -306,9 +306,10 @@ const retired = [
 
 function checkRetired(rel) {
   const { full, text } = read(rel)
-  const code = stripCssComments(text).split("\n")
+  // A `/*` in a script can sit in a string, such as a path pattern, so only whole comment lines count there.
+  const code = (rel.endsWith(".css") ? stripCssComments(text) : text).split("\n")
   for (const [i, line] of code.entries()) {
-    if (/^\s*\/\//.test(line)) continue
+    if (/^\s*(?:\/\/|\/?\*)/.test(line) && !rel.endsWith(".css")) continue
     for (const { names, instead } of retired) {
       const name = line.match(names)
       if (name) fail(full, i + 1, "retired-pattern", `\`${name[0]}\` was removed (C-sentence-approval-form): ${instead}`)
