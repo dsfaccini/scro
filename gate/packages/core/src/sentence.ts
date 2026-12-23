@@ -96,8 +96,8 @@ export type ReachPhrase = string | readonly [named: string, anywhere: string]
 /** What a yes to any request of `action` lets the agent do, and what joins its target: ` to`, ` of,` or nothing. */
 export const anyOperation = (action: string, phrase: ReachPhrase | undefined): { readonly operation: string; readonly joins: string } => {
   const named = phrase === undefined ? `run any ${action} operation on` : typeof phrase === "string" ? phrase : phrase[0]
-  // A comma that closes the operation goes with the words after it, not in the word the person picks.
-  const [, operation = named, joins = ""] = /^(.+?)((?: (?:at|from|in|for|of|on|over|to|with))?,?)$/.exec(named) ?? []
+  // The joining word stands outside the word the person picks, and a comma never stands alone after it.
+  const [, operation = named, joins = ""] = /^(.+?)( (?:at|from|in|for|of|on|over|to|with),?)?,?$/.exec(named) ?? []
   return { operation, joins }
 }
 
@@ -118,7 +118,7 @@ const joined = (operation: string, joins: string, target: string): Sentence =>
  */
 export const anySentence = (action: string, phrase: ReachPhrase | undefined, target: string): Sentence => {
   const place = /^any(?:thing| target) (.+)$/s.exec(target)?.[1] ?? (/^(?:account|app|org|zone) /.test(target) ? `in ${target}` : undefined)
-  if (phrase !== undefined && typeof phrase !== "string" && place !== undefined) return joined(phrase[1].replace(/,$/, ""), phrase[1].endsWith(",") ? "," : "", place)
+  if (phrase !== undefined && typeof phrase !== "string" && place !== undefined) return joined(phrase[1].replace(/,$/, ""), "", place)
   const { operation, joins } = anyOperation(action, phrase)
   // `read any log of` anything in an org is `read any log` in it.
   if (place !== undefined && joins === " of" && !/^(?:account|app|org|zone) /.test(target)) return joined(operation, "", place)
