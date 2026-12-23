@@ -1,5 +1,5 @@
 ---
-import { base as docsBase, iosAppStoreUrl, repoBlob, repoUrl, setupRoute } from '../../pages.ts';
+import { base as docsBase, repoBlob, repoUrl, setupRoute } from '../../pages.ts';
 import { legalLinks } from '../lib/legal-links.ts';
 
 export interface Props {
@@ -25,7 +25,6 @@ const legal = await legalLinks();
 			<h3>Product</h3>
 			<ul>
 				<li><a href={setupRoute}>Deploy scro</a></li>
-				<li><a href={iosAppStoreUrl} target="_blank" rel="noopener">iOS app (App Store)</a></li>
 				<li><a href={`${docsBase}/demo/`} {...docAttrs}>Interactive demo</a></li>
 				<li><a href={`${docsBase}/`} {...docAttrs}>Documentation</a></li>
 			</ul>
