@@ -668,6 +668,8 @@ describe("approval page components", () => {
       const both = said(page(detail({ options: forks }), changes, pick))
       assert.include(both, "You allow it now, but others like it, and ones from forks, still ask.")
       assert.lengthOf(both.match(/still asks?\b/gi) ?? [], 1)
+      const lasting: ApprovalOptions = { ...forks, stopAsking: { label: "Merges, from now on", reaches: [{ reach: "repo", chip: "octo/hello", sentence: "Changes your policy.", parts: [{ kind: "word", text: "merge any pull request" }], stillAsks: ["PRs from forks", "PRs that change CI, build or dependency files"], highImpact: false }] } }
+      assert.lengthOf(said(page(detail({ options: lasting }), changes, { _tag: "StopAsking", reach: "repo" })).match(/still asks?\b/gi) ?? [], 1)
       assert.include(said(page(detail({ options: forks }), withFacts, pick)), "Pull requests that change CI, build or dependency files, or come from forks, still ask.")
       assert.notInclude(page(detail({ options: wide })), "which decides what runs in CI")
     })

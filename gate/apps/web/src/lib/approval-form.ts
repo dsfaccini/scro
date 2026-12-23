@@ -273,7 +273,7 @@ const forkStillAsks = "PRs from forks"
  */
 export const stillAsksInNotice = (options: ApprovalOptions | null, pick: ApprovalPick): { readonly forks: boolean } | null => {
   const still = stillAsksOf(options, pick)
-  return pick._tag === "ForAWhile" && still.includes(ciStillAsks) && still.every((text) => text === ciStillAsks || text === forkStillAsks)
+  return still.includes(ciStillAsks) && still.every((text) => text === ciStillAsks || text === forkStillAsks)
     ? { forks: still.includes(forkStillAsks) }
     : null
 }

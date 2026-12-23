@@ -101,6 +101,12 @@ describe("the sentence of a GitHub approval", () => {
     assert.isUndefined(requestSentence({ ...intent, facts: facts("unknown") }))
   })
 
+  it("offers no \"from now on\" for a pull request that itself changes CI, build or dependency files", () => {
+    const merge = (sensitive: boolean) => intentOf("pr.merge", { repo: "octo/hello", pr: 12, base: "main", headSha: sha, headRepo: "octo/hello", sensitive }, base)
+    assert.isNull(approvalOptions(base, merge(true))?.stopAsking)
+    assert.isNotNull(approvalOptions(base, merge(false))?.stopAsking)
+  })
+
   it("names in full ink what a lasting merge rule covers", () => {
     const intent = intentOf("pr.merge", { repo: "octo/hello", pr: 12, base: "main", headSha: sha, headRepo: "octo/hello", sensitive: false }, base)
     const reach = approvalOptions(base, intent)?.stopAsking?.reaches[0]
