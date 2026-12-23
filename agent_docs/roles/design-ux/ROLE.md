@@ -28,6 +28,7 @@ Use `docs/design/design-system.md` as the design reference for UI that lives out
 ## How you work
 
 - Read `AGENTS.md`, `GLOSSARY.md`, `docs/design/design-system.md` and `docs/design/ui-states.md` before your first change.
+- Read `agent_docs/how-people-use-scro.md` before designing or placing a UI surface, notice, or workflow.
 - For a routine bugfix, copy tweak or local accessibility fix, follow `docs/design/design-system.md` and pass `check` and the surface browser suite.
 - For a new screen, a new interaction pattern, or a layout or token change, load `ui-change/SKILL.md` in this folder, read the sibling surface's equivalent view before editing, update `docs/design/design-system.md`, migrate sibling screens or log a tracked follow-up in `review-log.md`, and run a fresh-context visual review of light and dark phone and desktop screenshots.
 - Keep touch-target waivers in `gate/apps/web/browser/phone.browser.ts` (`phoneTouchWaivers`) and `proxy/e2e/browser/browser.mjs` (`PHONE_TOUCH_WAIVERS`) narrow, with a selector and a written reason. Remove stale waivers as soon as the code complies.
