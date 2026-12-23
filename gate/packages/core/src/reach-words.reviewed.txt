@@ -1,0 +1,2060 @@
+Every operation of each action that has words of its own.
+A test compares this file with the tables. When it fails on an operation that joined an action:
+1. Read the action's words. They must name what the new operation does.
+2. If they do not, change them in the gate's reach-words.ts.
+3. Write this file again: bun run vitest run -u packages/core/src/reach-words.test.ts, in gate/.
+
+aws bedrock.async_invoke
+  says: start any asynchronous request to
+  bedrock-runtime StartAsyncInvoke
+
+aws bedrock.invoke
+  says: send any request to
+  bedrock-runtime ApplyGuardrail
+  bedrock-runtime Converse
+  bedrock-runtime ConverseStream
+  bedrock-runtime CountTokens
+  bedrock-runtime InvokeGuardrailChecks
+  bedrock-runtime InvokeModel
+  bedrock-runtime InvokeModelWithBidirectionalStream
+  bedrock-runtime InvokeModelWithResponseStream
+
+aws object.delete
+  says: delete, or set the retention or legal hold of,
+  says: delete any object, or set its retention or legal hold,
+  s3 CopyObject
+  s3 CreateMultipartUpload
+  s3 DeleteObject
+  s3 DeleteObjects
+  s3 PutObject
+  s3 PutObjectLegalHold
+  s3 PutObjectRetention
+  s3 RenameObject
+
+aws object.put
+  says: put, replace, restore or change the tags of
+  says: put, replace, restore or change the tags of any object
+  s3 AbortMultipartUpload
+  s3 CompleteMultipartUpload
+  s3 CopyObject
+  s3 CreateMultipartUpload
+  s3 DeleteObjectAnnotation
+  s3 DeleteObjectTagging
+  s3 PutObject
+  s3 PutObjectAnnotation
+  s3 PutObjectTagging
+  s3 RenameObject
+  s3 RestoreObject
+  s3 UploadPart
+  s3 UploadPartCopy
+
+aws object.read
+  says: read
+  says: read any object
+  bedrock-runtime ApplyGuardrail
+  bedrock-runtime Converse
+  bedrock-runtime ConverseStream
+  bedrock-runtime CountTokens
+  bedrock-runtime InvokeGuardrailChecks
+  bedrock-runtime InvokeModel
+  bedrock-runtime InvokeModelWithBidirectionalStream
+  bedrock-runtime InvokeModelWithResponseStream
+  bedrock-runtime StartAsyncInvoke
+  s3 CopyObject
+  s3 GetObject
+  s3 GetObjectAnnotation
+  s3 GetObjectTorrent
+  s3 GetPart
+  s3 SelectObjectContent
+  s3 UploadPartCopy
+
+aws parameter.read
+  says: read
+  says: read any parameter
+  ssm GetParameter
+  ssm GetParameterHistory
+  ssm GetParameters
+  ssm GetParametersByPath
+
+aws secret.read
+  says: read
+  says: read any secret value
+  secretsmanager BatchGetSecretValue
+  secretsmanager GetSecretValue
+  ssm GetParameter
+  ssm GetParameters
+
+cloudflare access.app_delete
+  says: delete
+  says: delete any Access app
+  DELETE /accounts/{account_id}/access/apps/{app_id}
+  DELETE /zones/{zone_id}/access/apps/{app_id}
+
+cloudflare access.app_write
+  says: make any change to the settings and policies of
+  says: create or change any Access app, or create, change or delete any Access policy, portal, MCP server, bookmark, tag or custom page
+  DELETE /accounts/{account_id}/access/ai-controls/mcp/portals/{id}
+  DELETE /accounts/{account_id}/access/ai-controls/mcp/servers/{id}
+  DELETE /accounts/{account_id}/access/apps/{app_id}/policies/{policy_id}
+  DELETE /accounts/{account_id}/access/bookmarks/{bookmark_id}
+  DELETE /accounts/{account_id}/access/custom_pages/{custom_page_id}
+  DELETE /accounts/{account_id}/access/policies/{policy_id}
+  DELETE /accounts/{account_id}/access/tags/{tag_name}
+  DELETE /zones/{zone_id}/access/apps/{app_id}/policies/{policy_id}
+  PATCH /accounts/{account_id}/access/apps/{app_id}/settings
+  PATCH /zones/{zone_id}/access/apps/{app_id}/settings
+  POST /accounts/{account_id}/access/ai-controls/mcp/portals
+  POST /accounts/{account_id}/access/ai-controls/mcp/servers
+  POST /accounts/{account_id}/access/ai-controls/mcp/servers/{id}/sync
+  POST /accounts/{account_id}/access/apps
+  POST /accounts/{account_id}/access/apps/{app_id}/policies
+  POST /accounts/{account_id}/access/bookmarks/{bookmark_id}
+  POST /accounts/{account_id}/access/custom_pages
+  POST /accounts/{account_id}/access/custom_pages/validate
+  POST /accounts/{account_id}/access/policies
+  POST /accounts/{account_id}/access/tags
+  POST /zones/{zone_id}/access/apps
+  POST /zones/{zone_id}/access/apps/{app_id}/policies
+  PUT /accounts/{account_id}/access/ai-controls/mcp/portals/{id}
+  PUT /accounts/{account_id}/access/ai-controls/mcp/servers/{id}
+  PUT /accounts/{account_id}/access/apps/{app_id}
+  PUT /accounts/{account_id}/access/apps/{app_id}/policies/{policy_id}
+  PUT /accounts/{account_id}/access/apps/{app_id}/policies/{policy_id}/make_reusable
+  PUT /accounts/{account_id}/access/apps/{app_id}/settings
+  PUT /accounts/{account_id}/access/bookmarks/{bookmark_id}
+  PUT /accounts/{account_id}/access/custom_pages/{custom_page_id}
+  PUT /accounts/{account_id}/access/policies/{policy_id}
+  PUT /accounts/{account_id}/access/tags/{tag_name}
+  PUT /zones/{zone_id}/access/apps/{app_id}
+  PUT /zones/{zone_id}/access/apps/{app_id}/policies/{policy_id}
+  PUT /zones/{zone_id}/access/apps/{app_id}/settings
+
+cloudflare access.revoke
+  says: take away any access to
+  DELETE /accounts/{account_id}/access/idp_federation_grants/{grant_id}
+  DELETE /accounts/{account_id}/access/user_populations/{user_population_id}/users/{user_id}
+  DELETE /accounts/{account_id}/access/users/{user_id}
+  DELETE /accounts/{account_id}/access/users/{user_id}/mfa_authenticators/{authenticator_id}
+  DELETE /accounts/{account_id}/access/users/{user_id}/passkeys/{authenticator_id}
+  DELETE /accounts/{account_id}/members/{member_id}
+  PATCH /accounts/{account_id}/access/seats
+  POST /accounts/{account_id}/access/apps/{app_id}/revoke_tokens
+  POST /accounts/{account_id}/access/organizations/revoke_user
+  POST /zones/{zone_id}/access/apps/{app_id}/revoke_tokens
+  POST /zones/{zone_id}/access/organizations/revoke_user
+
+cloudflare account.write
+  says: change any setting, or create, change or delete any alert, of
+  says: change any account setting, or create, change or delete any alert,
+  DELETE /accounts/{account_id}/alerting/v3/destinations/pagerduty
+  DELETE /accounts/{account_id}/alerting/v3/destinations/webhooks/{webhook_id}
+  DELETE /accounts/{account_id}/alerting/v3/policies/{policy_id}
+  DELETE /accounts/{account_id}/alerting/v3/silences/{silence_id}
+  DELETE /accounts/{account_id}/logs/control/cmb/config
+  GET /accounts/{account_id}/alerting/v3/destinations/pagerduty/connect/{token_id}
+  POST /accounts
+  POST /accounts/{account_id}/alerting/v3/destinations/pagerduty/connect
+  POST /accounts/{account_id}/alerting/v3/destinations/webhooks
+  POST /accounts/{account_id}/alerting/v3/policies
+  POST /accounts/{account_id}/alerting/v3/policies/{policy_id}/email/unsubscribe
+  POST /accounts/{account_id}/alerting/v3/policies/{policy_id}/test
+  POST /accounts/{account_id}/alerting/v3/silences
+  POST /accounts/{account_id}/logs/control/cmb/config
+  PUT /accounts/{account_id}
+  PUT /accounts/{account_id}/alerting/v3/destinations/webhooks/{webhook_id}
+  PUT /accounts/{account_id}/alerting/v3/policies/{policy_id}
+  PUT /accounts/{account_id}/alerting/v3/silences
+
+cloudflare ai.invoke
+  says: send any AI or browser request to
+  POST /accounts/{account_id}/ai/run
+  POST /accounts/{account_id}/ai/run/{model_name+}
+  POST /accounts/{account_id}/ai/v1/chat/completions
+  POST /accounts/{account_id}/ai/v1/embeddings
+  POST /accounts/{account_id}/ai/websearch
+  POST /accounts/{account_id}/browser-rendering/accessibilityTree
+  POST /accounts/{account_id}/browser-rendering/content
+  POST /accounts/{account_id}/browser-rendering/crawl
+  POST /accounts/{account_id}/browser-rendering/devtools/browser
+  POST /accounts/{account_id}/browser-rendering/devtools/browser/{session_id}/live_view
+  POST /accounts/{account_id}/browser-rendering/json
+  POST /accounts/{account_id}/browser-rendering/links
+  POST /accounts/{account_id}/browser-rendering/markdown
+  POST /accounts/{account_id}/browser-rendering/pdf
+  POST /accounts/{account_id}/browser-rendering/scrape
+  POST /accounts/{account_id}/browser-rendering/screenshot
+  POST /accounts/{account_id}/browser-rendering/script
+  POST /accounts/{account_id}/browser-rendering/script/{session_id}
+  POST /accounts/{account_id}/browser-rendering/snapshot
+
+cloudflare analytics.query
+  says: query any analytics of
+  GET /accounts/{account_id}/analytics/sql
+  GET /accounts/{account_id}/analytics_engine/sql
+  POST /accounts/{account_id}/analytics/query/data-security/content-findings/top-n
+  POST /accounts/{account_id}/analytics/query/data-security/findings/summary
+  POST /accounts/{account_id}/analytics/query/data-security/findings/timeseries
+  POST /accounts/{account_id}/analytics/query/{dataset}/summary
+  POST /accounts/{account_id}/analytics/query/{dataset}/timeseries
+  POST /accounts/{account_id}/analytics/query/{dataset}/top-n
+  POST /accounts/{account_id}/analytics/sql
+  POST /accounts/{account_id}/analytics_engine/sql
+  POST /analytics/sql
+  POST /graphql
+
+cloudflare app.secret_mint
+  says: mint any end-user secret for, or change any widget, live stream, relay, participant or webhook of,
+  says: mint any end-user secret, or change any Turnstile widget, live stream, relay, meeting participant or stream webhook,
+  DELETE /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/participants/{participant_id}
+  DELETE /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/participants/{participant_id}/token
+  GET /accounts/{account_id}/moq/relays/{relay_id}/tokens
+  GET /accounts/{account_id}/workflows/{workflow_name}/instances/{instance_id}/subscribe/token
+  PATCH /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/participants/{participant_id}
+  POST /accounts/{account_id}/calls/apps
+  POST /accounts/{account_id}/calls/turn_keys
+  POST /accounts/{account_id}/challenges/widgets
+  POST /accounts/{account_id}/challenges/widgets/{sitekey}/rotate_secret
+  POST /accounts/{account_id}/moq/relays
+  POST /accounts/{account_id}/moq/relays/{relay_id}/tokens
+  POST /accounts/{account_id}/networkquality/token
+  POST /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/livestreams
+  POST /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/participants
+  POST /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/participants/{participant_id}/token
+  POST /accounts/{account_id}/stream/live_inputs
+  POST /accounts/{account_id}/stream/live_inputs/{live_input_identifier}/disable
+  POST /accounts/{account_id}/stream/live_inputs/{live_input_identifier}/enable
+  POST /accounts/{account_id}/stream/live_inputs/{live_input_identifier}/outputs
+  POST /accounts/{account_id}/stream/live_inputs/{live_input_identifier}/rotate_keys
+  POST /accounts/{account_id}/stream/{identifier}/token
+  PUT /accounts/{account_id}/challenges/widgets/{sitekey}
+  PUT /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/participants/{participant_id}
+  PUT /accounts/{account_id}/stream/live_inputs/{live_input_identifier}
+  PUT /accounts/{account_id}/stream/live_inputs/{live_input_identifier}/outputs/{output_identifier}
+  PUT /accounts/{account_id}/stream/webhook
+
+cloudflare assets.upload
+  says: start any asset upload for
+  GET /accounts/{account_id}/pages/projects/{project_name}/upload-token
+  POST /accounts/{account_id}/workers/dispatch/namespaces/{dispatch_namespace}/scripts/{script_name}/assets-upload-session
+  POST /accounts/{account_id}/workers/scripts/{script_name}/assets-upload-session
+
+cloudflare billing.write
+  says: change, pay or top up any billing or subscription of
+  DELETE /accounts/{account_id}/ai-gateway/billing/spending-limit
+  DELETE /accounts/{account_id}/ai-gateway/billing/topup/config
+  DELETE /accounts/{account_id}/billing/profile
+  DELETE /accounts/{account_id}/billing/spend-policies/{policy_id}
+  DELETE /accounts/{account_id}/subscriptions/{subscription_identifier}
+  DELETE /user/subscriptions/{identifier}
+  DELETE /zones/{zone_id}/subscription
+  DELETE /zones/{zone_id}/subscriptions
+  PATCH /accounts/{account_id}/billing/profile
+  POST /accounts/{account_id}/ai-gateway/billing/topup
+  POST /accounts/{account_id}/ai-gateway/billing/topup/config
+  POST /accounts/{account_id}/ai-gateway/billing/topup/eligibility
+  POST /accounts/{account_id}/ai-gateway/billing/topup/status
+  POST /accounts/{account_id}/billing/profile
+  POST /accounts/{account_id}/billing/profile/payment-method
+  POST /accounts/{account_id}/billing/spend-policies
+  POST /accounts/{account_id}/bulk/subscriptions
+  POST /accounts/{account_id}/client-secret
+  POST /accounts/{account_id}/pay-invoice
+  POST /accounts/{account_id}/subscriptions
+  POST /accounts/{account_id}/subscriptions/cancel-downgrade
+  POST /accounts/{account_id}/subscriptions/{subscription_identifier}/action/append
+  POST /accounts/{account_id}/subscriptions/{subscription_identifier}/cancel-reason
+  POST /user/subscriptions
+  POST /zones/{zone_id}/subscription
+  POST /zones/{zone_id}/subscriptions
+  PUT /accounts/{account_id}/billing/profile
+  PUT /accounts/{account_id}/billing/spend-policies/{policy_id}
+  PUT /accounts/{account_id}/subscriptions/{subscription_identifier}
+  PUT /user/subscriptions/{identifier}
+  PUT /zones/{zone_id}/subscription
+  PUT /zones/{zone_id}/subscriptions
+
+cloudflare build.trigger
+  says: trigger any build of
+  POST /accounts/{account_id}/builds/triggers/{trigger_uuid}/builds
+  POST /pages/webhooks/deploy_hooks/{deploy_hook_id}
+  POST /workers/builds/deploy_hooks/{deploy_hook_uuid}
+
+cloudflare cache.purge
+  says: purge any cached file or tag of
+  POST /zones/{zone_id}/environments/{environment_id}/purge_cache
+  POST /zones/{zone_id}/purge_cache
+
+cloudflare cache.purge_broad
+  says: purge any or all of the cache of
+
+cloudflare credential.revoke
+  says: delete any credential of
+  DELETE /accounts/{account_id}/access/service_tokens/{service_token_id}
+  DELETE /accounts/{account_id}/artifacts/namespaces/{namespace}/tokens/{id}
+  DELETE /accounts/{account_id}/builds/workers/{script_name}/deploy_hooks/{deploy_hook_uuid}
+  DELETE /accounts/{account_id}/moq/relays/{relay_id}/tokens/{jti}
+  DELETE /accounts/{account_id}/oauth_clients/{oauth_client_id}
+  DELETE /accounts/{account_id}/oauth_clients/{oauth_client_id}/rotate_secret
+  DELETE /accounts/{account_id}/stream/keys/{identifier}
+  DELETE /accounts/{account_id}/tokens/{token_id}
+  DELETE /user/tokens/{token_id}
+  DELETE /zones/{zone_id}/access/service_tokens/{service_token_id}
+
+cloudflare d1.delete
+  says: delete
+  says: delete any D1 database
+  DELETE /accounts/{account_id}/d1/database/{database_id}
+
+cloudflare d1.query
+  says: run any SQL, reads and writes, on
+  says: run any SQL, reads and writes, on any D1 database
+  POST /accounts/{account_id}/d1/database/{database_id}/query
+  POST /accounts/{account_id}/d1/database/{database_id}/raw
+
+cloudflare d1.write
+  says: create, change, import into or restore
+  says: create, change, import into or restore any D1 database
+  PATCH /accounts/{account_id}/d1/database/{database_id}
+  POST /accounts/{account_id}/d1/database
+  POST /accounts/{account_id}/d1/database/{database_id}/import
+  POST /accounts/{account_id}/d1/database/{database_id}/time_travel/restore
+  POST /accounts/{account_id}/d1/database/{database_id}/undelete
+  PUT /accounts/{account_id}/d1/database/{database_id}
+
+cloudflare data.read
+  says: read any stored data or log of
+  GET /accounts/{account_id}/ai-gateway/gateways/{gateway_id}/logs/{id}/request
+  GET /accounts/{account_id}/ai-gateway/gateways/{gateway_id}/logs/{id}/response
+  GET /accounts/{account_id}/email-security/investigate/{investigate_id}/preview
+  GET /accounts/{account_id}/email-security/investigate/{investigate_id}/raw
+  GET /accounts/{account_id}/images/v1/{image_id}/blob
+  GET /accounts/{account_id}/pcaps/{pcap_id}/download
+  GET /accounts/{account_id}/r2/buckets/{bucket_name}/objects
+  GET /accounts/{account_id}/r2/buckets/{bucket_name}/objects/{object_key+}
+  GET /accounts/{account_id}/storage/kv/namespaces/{namespace_id}/metadata/{key_name}
+  GET /accounts/{account_id}/storage/kv/namespaces/{namespace_id}/values/{key_name}
+  GET /accounts/{account_id}/workflows/{workflow_name}/instances/{instance_id}
+  GET /zones/{zone_id}/logs/rayids/{ray_id}
+  GET /zones/{zone_id}/logs/received
+  POST /accounts/{account_id}/agent-memory/namespaces/{namespace_name}/profiles/{profile_name}/summary
+  POST /accounts/{account_id}/ai-search/instances/{id}/chat/completions
+  POST /accounts/{account_id}/ai-search/instances/{id}/search
+  POST /accounts/{account_id}/ai-search/namespaces/{namespace}/instances/{id}/chat/completions
+  POST /accounts/{account_id}/ai-search/namespaces/{namespace}/instances/{id}/search
+  POST /accounts/{account_id}/ai-search/namespaces/{name}/chat/completions
+  POST /accounts/{account_id}/ai-search/namespaces/{name}/search
+  POST /accounts/{account_id}/autorag/rags/{id}/ai-search
+  POST /accounts/{account_id}/autorag/rags/{id}/search
+  POST /accounts/{account_id}/d1/database/{database_id}/export
+  POST /accounts/{account_id}/logs/explorer/query/sql
+  POST /accounts/{account_id}/queues/{queue_id}/messages/peek
+  POST /accounts/{account_id}/queues/{queue_id}/messages/preview
+  POST /accounts/{account_id}/queues/{queue_id}/messages/pull
+  POST /accounts/{account_id}/storage/kv/namespaces/{namespace_id}/bulk/get
+  POST /accounts/{account_id}/vectorize/indexes/{index_name}/get-by-ids
+  POST /accounts/{account_id}/vectorize/indexes/{index_name}/query
+  POST /accounts/{account_id}/vectorize/v2/indexes/{index_name}/get_by_ids
+  POST /accounts/{account_id}/vectorize/v2/indexes/{index_name}/query
+  POST /accounts/{account_id}/workers/durable_objects/namespaces/{id}/query/v2
+  POST /accounts/{account_id}/workers/observability/telemetry/query
+  POST /zones/{zone_id}/logs/explorer/query/sql
+
+cloudflare dns.record_delete
+  says: delete any DNS record at
+  says: delete any DNS record
+  DELETE /zones/{zone_id}/dns_records/{dns_record_id}
+
+cloudflare dns.record_write
+  says: create or change any DNS record at
+  says: create or change any DNS record
+  PATCH /zones/{zone_id}/dns_records/{dns_record_id}
+  POST /zones/{zone_id}/dns_records
+  POST /zones/{zone_id}/dns_records/batch
+  POST /zones/{zone_id}/dns_records/import
+  POST /zones/{zone_id}/dns_records/scan
+  POST /zones/{zone_id}/dns_records/scan/review
+  POST /zones/{zone_id}/dns_records/scan/trigger
+  PUT /zones/{zone_id}/dns_records/{dns_record_id}
+
+cloudflare dns.settings_write
+  says: change any DNS setting, nameservers included, of
+  DELETE /accounts/{account_id}/custom_ns/{custom_ns_id}
+  DELETE /accounts/{account_id}/dns_settings/nameserver_sets/{nameserver_set_id}
+  DELETE /accounts/{account_id}/dns_settings/views/{view_id}
+  DELETE /accounts/{account_id}/secondary_dns/acls/{acl_id}
+  DELETE /accounts/{account_id}/secondary_dns/peers/{peer_id}
+  DELETE /accounts/{account_id}/secondary_dns/tsigs/{tsig_id}
+  DELETE /zones/{zone_id}/dnssec
+  DELETE /zones/{zone_id}/secondary_dns/incoming
+  DELETE /zones/{zone_id}/secondary_dns/outgoing
+  PATCH /accounts/{account_id}/dns_settings
+  PATCH /accounts/{account_id}/dns_settings/nameserver_sets/{nameserver_set_id}
+  PATCH /accounts/{account_id}/dns_settings/views/{view_id}
+  PATCH /zones/{zone_id}/dns_settings
+  PATCH /zones/{zone_id}/dnssec
+  POST /accounts/{account_id}/custom_ns
+  POST /accounts/{account_id}/dns_settings/nameserver_sets
+  POST /accounts/{account_id}/dns_settings/views
+  POST /accounts/{account_id}/secondary_dns/acls
+  POST /accounts/{account_id}/secondary_dns/peers
+  POST /accounts/{account_id}/secondary_dns/tsigs
+  POST /zones/{zone_id}/secondary_dns/force_axfr
+  POST /zones/{zone_id}/secondary_dns/incoming
+  POST /zones/{zone_id}/secondary_dns/outgoing
+  POST /zones/{zone_id}/secondary_dns/outgoing/disable
+  POST /zones/{zone_id}/secondary_dns/outgoing/enable
+  POST /zones/{zone_id}/secondary_dns/outgoing/force_notify
+  PUT /accounts/{account_id}/secondary_dns/acls/{acl_id}
+  PUT /accounts/{account_id}/secondary_dns/peers/{peer_id}
+  PUT /accounts/{account_id}/secondary_dns/tsigs/{tsig_id}
+  PUT /zones/{zone_id}/custom_ns
+  PUT /zones/{zone_id}/secondary_dns/incoming
+  PUT /zones/{zone_id}/secondary_dns/outgoing
+
+cloudflare email.routing_write
+  says: change any email routing of
+  DELETE /accounts/{account_id}/email/routing/addresses/{destination_address_identifier}
+  DELETE /zones/{zone_id}/email/routing/dns
+  DELETE /zones/{zone_id}/email/routing/rules/{rule_identifier}
+  PATCH /accounts/{account_id}/email/routing/addresses/{destination_address_identifier}
+  PATCH /zones/{zone_id}/email/routing
+  PATCH /zones/{zone_id}/email/routing/dns
+  POST /accounts/{account_id}/email/routing/addresses
+  POST /accounts/{account_id}/email/routing/rules/plan
+  POST /zones/{zone_id}/email/routing/disable
+  POST /zones/{zone_id}/email/routing/dns
+  POST /zones/{zone_id}/email/routing/enable
+  POST /zones/{zone_id}/email/routing/rules
+  POST /zones/{zone_id}/email/routing/unlock
+  PUT /zones/{zone_id}/email/routing
+  PUT /zones/{zone_id}/email/routing/rules/catch_all
+  PUT /zones/{zone_id}/email/routing/rules/{rule_identifier}
+
+cloudflare kv.delete
+  says: delete any value from
+  says: delete any KV value
+  DELETE /accounts/{account_id}/storage/kv/namespaces/{namespace_id}/bulk
+  DELETE /accounts/{account_id}/storage/kv/namespaces/{namespace_id}/values/{key_name}
+  POST /accounts/{account_id}/storage/kv/namespaces/{namespace_id}/bulk/delete
+
+cloudflare kv.write
+  says: write any value to, create or rename
+  says: write any KV value, or create or rename any namespace,
+  POST /accounts/{account_id}/storage/kv/namespaces
+  PUT /accounts/{account_id}/storage/kv/namespaces/{namespace_id}
+  PUT /accounts/{account_id}/storage/kv/namespaces/{namespace_id}/bulk
+  PUT /accounts/{account_id}/storage/kv/namespaces/{namespace_id}/values/{key_name}
+
+cloudflare logs.export_write
+  says: create, change or delete any log export of
+  DELETE /accounts/{account_id}/logpush/jobs/{job_id}
+  DELETE /accounts/{account_id}/logpush/transformers/{transformer_id}
+  DELETE /zones/{zone_id}/logpush/jobs/{job_id}
+  POST /accounts/{account_id}/logpush/jobs
+  POST /accounts/{account_id}/logpush/ownership
+  POST /accounts/{account_id}/logpush/ownership/validate
+  POST /accounts/{account_id}/logpush/transformers
+  POST /accounts/{account_id}/logpush/transformers/preview
+  POST /accounts/{account_id}/logpush/validate/destination
+  POST /accounts/{account_id}/logpush/validate/destination/exists
+  POST /accounts/{account_id}/logpush/validate/origin
+  POST /zones/{zone_id}/logpush/jobs
+  POST /zones/{zone_id}/logpush/ownership
+  POST /zones/{zone_id}/logpush/ownership/validate
+  POST /zones/{zone_id}/logpush/validate/destination
+  POST /zones/{zone_id}/logpush/validate/destination/exists
+  POST /zones/{zone_id}/logpush/validate/origin
+  PUT /accounts/{account_id}/logpush/jobs/{job_id}
+  PUT /accounts/{account_id}/logpush/transformers/{transformer_id}
+  PUT /zones/{zone_id}/logpush/jobs/{job_id}
+
+cloudflare network.write
+  says: create, change or delete any network route, protection, target, DNS firewall or packet capture of
+  DELETE /accounts/{account_id}/addressing/address_maps/{address_map_id}
+  DELETE /accounts/{account_id}/addressing/address_maps/{address_map_id}/accounts/{member_account_id}
+  DELETE /accounts/{account_id}/addressing/address_maps/{address_map_id}/ips
+  DELETE /accounts/{account_id}/addressing/address_maps/{address_map_id}/ips/{ip_address}
+  DELETE /accounts/{account_id}/addressing/address_maps/{address_map_id}/zones
+  DELETE /accounts/{account_id}/addressing/address_maps/{address_map_id}/zones/{member_zone_id}
+  DELETE /accounts/{account_id}/addressing/prefixes/{prefix_id}
+  DELETE /accounts/{account_id}/addressing/prefixes/{prefix_id}/bgp/prefixes/{bgp_prefix_id}
+  DELETE /accounts/{account_id}/addressing/prefixes/{prefix_id}/bindings/{binding_id}
+  DELETE /accounts/{account_id}/addressing/prefixes/{prefix_id}/delegations/{delegation_id}
+  DELETE /accounts/{account_id}/cni/cnis/{cni}
+  DELETE /accounts/{account_id}/cni/interconnects/{icon}
+  DELETE /accounts/{account_id}/dns_firewall/{dns_firewall_id}
+  DELETE /accounts/{account_id}/infrastructure/targets/batch
+  DELETE /accounts/{account_id}/infrastructure/targets/{target_id}
+  DELETE /accounts/{account_id}/magic/advanced_dns_protection/configs/dns_protection/rules
+  DELETE /accounts/{account_id}/magic/advanced_dns_protection/configs/dns_protection/rules/{rule_id}
+  DELETE /accounts/{account_id}/magic/advanced_tcp_protection/configs/allowlist
+  DELETE /accounts/{account_id}/magic/advanced_tcp_protection/configs/allowlist/{prefix_id}
+  DELETE /accounts/{account_id}/magic/advanced_tcp_protection/configs/prefixes
+  DELETE /accounts/{account_id}/magic/advanced_tcp_protection/configs/prefixes/{prefix_id}
+  DELETE /accounts/{account_id}/magic/advanced_tcp_protection/configs/syn_protection/filters
+  DELETE /accounts/{account_id}/magic/advanced_tcp_protection/configs/syn_protection/filters/{filter_id}
+  DELETE /accounts/{account_id}/magic/advanced_tcp_protection/configs/syn_protection/rules
+  DELETE /accounts/{account_id}/magic/advanced_tcp_protection/configs/syn_protection/rules/{rule_id}
+  DELETE /accounts/{account_id}/magic/advanced_tcp_protection/configs/tcp_flow_protection/filters
+  DELETE /accounts/{account_id}/magic/advanced_tcp_protection/configs/tcp_flow_protection/filters/{filter_id}
+  DELETE /accounts/{account_id}/magic/advanced_tcp_protection/configs/tcp_flow_protection/rules
+  DELETE /accounts/{account_id}/magic/advanced_tcp_protection/configs/tcp_flow_protection/rules/{rule_id}
+  DELETE /accounts/{account_id}/magic/apps/{account_app_id}
+  DELETE /accounts/{account_id}/magic/bgp/filter_profiles/{profile_id}
+  DELETE /accounts/{account_id}/magic/cf1_sites/{cf1_site_id}
+  DELETE /accounts/{account_id}/magic/cf1_sites/{cf1_site_id}/ramps/{ramp_id}
+  DELETE /accounts/{account_id}/magic/connectors/{connector_id}
+  DELETE /accounts/{account_id}/magic/gre_tunnels/{gre_tunnel_id}
+  DELETE /accounts/{account_id}/magic/ipsec_tunnels/{ipsec_tunnel_id}
+  DELETE /accounts/{account_id}/magic/redundancy_groups/{redundancy_group_id}
+  DELETE /accounts/{account_id}/magic/routes
+  DELETE /accounts/{account_id}/magic/routes/{route_id}
+  DELETE /accounts/{account_id}/magic/sites/{site_id}
+  DELETE /accounts/{account_id}/magic/sites/{site_id}/acls/{acl_id}
+  DELETE /accounts/{account_id}/magic/sites/{site_id}/app_configs/{app_config_id}
+  DELETE /accounts/{account_id}/magic/sites/{site_id}/lans/{lan_id}
+  DELETE /accounts/{account_id}/magic/sites/{site_id}/netflow_config
+  DELETE /accounts/{account_id}/magic/sites/{site_id}/wans/{wan_id}
+  DELETE /accounts/{account_id}/mnm/config
+  DELETE /accounts/{account_id}/mnm/rules/{rule_id}
+  DELETE /accounts/{account_id}/pcaps/ownership/{ownership_id}
+  PATCH /accounts/{account_id}/addressing/address_maps/{address_map_id}
+  PATCH /accounts/{account_id}/addressing/prefixes/{prefix_id}
+  PATCH /accounts/{account_id}/addressing/prefixes/{prefix_id}/bgp/prefixes/{bgp_prefix_id}
+  PATCH /accounts/{account_id}/addressing/prefixes/{prefix_id}/bgp/status
+  PATCH /accounts/{account_id}/dns_firewall/{dns_firewall_id}
+  PATCH /accounts/{account_id}/dns_firewall/{dns_firewall_id}/reverse_dns
+  PATCH /accounts/{account_id}/magic/advanced_dns_protection/configs/dns_protection/rules/{rule_id}
+  PATCH /accounts/{account_id}/magic/advanced_tcp_protection/configs/allowlist/{prefix_id}
+  PATCH /accounts/{account_id}/magic/advanced_tcp_protection/configs/prefixes/{prefix_id}
+  PATCH /accounts/{account_id}/magic/advanced_tcp_protection/configs/syn_protection/filters/{filter_id}
+  PATCH /accounts/{account_id}/magic/advanced_tcp_protection/configs/syn_protection/rules/{rule_id}
+  PATCH /accounts/{account_id}/magic/advanced_tcp_protection/configs/tcp_flow_protection/filters/{filter_id}
+  PATCH /accounts/{account_id}/magic/advanced_tcp_protection/configs/tcp_flow_protection/rules/{rule_id}
+  PATCH /accounts/{account_id}/magic/advanced_tcp_protection/configs/tcp_protection_status
+  PATCH /accounts/{account_id}/magic/apps/{account_app_id}
+  PATCH /accounts/{account_id}/magic/cf1_sites/{cf1_site_id}
+  PATCH /accounts/{account_id}/magic/connectors/{connector_id}
+  PATCH /accounts/{account_id}/magic/sites/{site_id}
+  PATCH /accounts/{account_id}/magic/sites/{site_id}/acls/{acl_id}
+  PATCH /accounts/{account_id}/magic/sites/{site_id}/app_configs/{app_config_id}
+  PATCH /accounts/{account_id}/magic/sites/{site_id}/lans/{lan_id}
+  PATCH /accounts/{account_id}/magic/sites/{site_id}/netflow_config
+  PATCH /accounts/{account_id}/magic/sites/{site_id}/wans/{wan_id}
+  PATCH /accounts/{account_id}/mnm/config
+  PATCH /accounts/{account_id}/mnm/rules/{rule_id}
+  PATCH /accounts/{account_id}/mnm/rules/{rule_id}/advertisement
+  POST /accounts/{account_id}/addressing/address_maps
+  POST /accounts/{account_id}/addressing/address_maps/{address_map_id}/ips
+  POST /accounts/{account_id}/addressing/address_maps/{address_map_id}/zones
+  POST /accounts/{account_id}/addressing/loa_documents
+  POST /accounts/{account_id}/addressing/prefixes
+  POST /accounts/{account_id}/addressing/prefixes/{prefix_id}/bgp/prefixes
+  POST /accounts/{account_id}/addressing/prefixes/{prefix_id}/bindings
+  POST /accounts/{account_id}/addressing/prefixes/{prefix_id}/delegations
+  POST /accounts/{account_id}/addressing/prefixes/{prefix_id}/validate
+  POST /accounts/{account_id}/cni/cnis
+  POST /accounts/{account_id}/cni/interconnects
+  POST /accounts/{account_id}/dns_firewall
+  POST /accounts/{account_id}/infrastructure/targets
+  POST /accounts/{account_id}/infrastructure/targets/batch_delete
+  POST /accounts/{account_id}/infrastructure/targets/batch_tags
+  POST /accounts/{account_id}/magic/advanced_dns_protection/configs/dns_protection/rules
+  POST /accounts/{account_id}/magic/advanced_tcp_protection/configs/allowlist
+  POST /accounts/{account_id}/magic/advanced_tcp_protection/configs/prefixes
+  POST /accounts/{account_id}/magic/advanced_tcp_protection/configs/prefixes/bulk
+  POST /accounts/{account_id}/magic/advanced_tcp_protection/configs/syn_protection/filters
+  POST /accounts/{account_id}/magic/advanced_tcp_protection/configs/syn_protection/rules
+  POST /accounts/{account_id}/magic/advanced_tcp_protection/configs/tcp_flow_protection/filters
+  POST /accounts/{account_id}/magic/advanced_tcp_protection/configs/tcp_flow_protection/rules
+  POST /accounts/{account_id}/magic/apps
+  POST /accounts/{account_id}/magic/bgp/filter_profiles
+  POST /accounts/{account_id}/magic/cf1_sites
+  POST /accounts/{account_id}/magic/cf1_sites/{cf1_site_id}/ramps
+  POST /accounts/{account_id}/magic/connectors
+  POST /accounts/{account_id}/magic/connectors/{connector_id}/interrupts
+  POST /accounts/{account_id}/magic/gre_tunnels
+  POST /accounts/{account_id}/magic/ipsec_tunnels
+  POST /accounts/{account_id}/magic/redundancy_groups
+  POST /accounts/{account_id}/magic/routes
+  POST /accounts/{account_id}/magic/sites
+  POST /accounts/{account_id}/magic/sites/{site_id}/acls
+  POST /accounts/{account_id}/magic/sites/{site_id}/app_configs
+  POST /accounts/{account_id}/magic/sites/{site_id}/lans
+  POST /accounts/{account_id}/magic/sites/{site_id}/netflow_config
+  POST /accounts/{account_id}/magic/sites/{site_id}/wans
+  POST /accounts/{account_id}/mnm/config
+  POST /accounts/{account_id}/mnm/rules
+  POST /accounts/{account_id}/mnm/rules/bulk
+  POST /accounts/{account_id}/pcaps
+  POST /accounts/{account_id}/pcaps/ownership
+  POST /accounts/{account_id}/pcaps/ownership/validate
+  PUT /accounts/{account_id}/addressing/address_maps/{address_map_id}/accounts/{member_account_id}
+  PUT /accounts/{account_id}/addressing/address_maps/{address_map_id}/ips/{ip_address}
+  PUT /accounts/{account_id}/addressing/address_maps/{address_map_id}/zones/{member_zone_id}
+  PUT /accounts/{account_id}/cni/cnis/{cni}
+  PUT /accounts/{account_id}/cni/settings
+  PUT /accounts/{account_id}/infrastructure/targets/batch
+  PUT /accounts/{account_id}/infrastructure/targets/{target_id}
+  PUT /accounts/{account_id}/magic/apps/{account_app_id}
+  PUT /accounts/{account_id}/magic/bgp/filter_profiles/{profile_id}
+  PUT /accounts/{account_id}/magic/bgp/settings
+  PUT /accounts/{account_id}/magic/cf_interconnects
+  PUT /accounts/{account_id}/magic/cf_interconnects/{cf_interconnect_id}
+  PUT /accounts/{account_id}/magic/connectors/{connector_id}
+  PUT /accounts/{account_id}/magic/gre_tunnels
+  PUT /accounts/{account_id}/magic/gre_tunnels/{gre_tunnel_id}
+  PUT /accounts/{account_id}/magic/ipsec_tunnels
+  PUT /accounts/{account_id}/magic/ipsec_tunnels/{ipsec_tunnel_id}
+  PUT /accounts/{account_id}/magic/redundancy_groups/{redundancy_group_id}
+  PUT /accounts/{account_id}/magic/routes
+  PUT /accounts/{account_id}/magic/routes/{route_id}
+  PUT /accounts/{account_id}/magic/sites/{site_id}
+  PUT /accounts/{account_id}/magic/sites/{site_id}/acls/{acl_id}
+  PUT /accounts/{account_id}/magic/sites/{site_id}/app_configs/{app_config_id}
+  PUT /accounts/{account_id}/magic/sites/{site_id}/lans/{lan_id}
+  PUT /accounts/{account_id}/magic/sites/{site_id}/netflow_config
+  PUT /accounts/{account_id}/magic/sites/{site_id}/wans/{wan_id}
+  PUT /accounts/{account_id}/mnm/config
+  PUT /accounts/{account_id}/mnm/rules
+  PUT /accounts/{account_id}/mnm/rules/bulk
+  PUT /accounts/{account_id}/pcaps/{pcap_id}/stop
+
+cloudflare pages.delete
+  says: delete, or delete any deployment of,
+  says: delete any Pages project or deployment
+  DELETE /accounts/{account_id}/pages/projects/{project_name}
+  DELETE /accounts/{account_id}/pages/projects/{project_name}/deployments/{deployment_id}
+
+cloudflare pages.deploy
+  says: deploy, retry or roll back anything on
+  says: deploy, retry or roll back any Pages project
+  POST /accounts/{account_id}/pages/projects/{project_name}/deployments
+  POST /accounts/{account_id}/pages/projects/{project_name}/deployments/{deployment_id}/retry
+  POST /accounts/{account_id}/pages/projects/{project_name}/deployments/{deployment_id}/rollback
+
+cloudflare pages.write
+  says: make any change to the settings, variables, domains and code source of
+  says: create or make any change to any Pages project, its variables, domains or code source
+  DELETE /accounts/{account_id}/pages/projects/{project_name}/domains/{domain_name}
+  DELETE /accounts/{account_id}/pages/projects/{project_name}/source
+  PATCH /accounts/{account_id}/pages/projects/{project_name}
+  PATCH /accounts/{account_id}/pages/projects/{project_name}/domains/{domain_name}
+  POST /accounts/{account_id}/pages/projects
+  POST /accounts/{account_id}/pages/projects/{project_name}/domains
+  POST /accounts/{account_id}/pages/projects/{project_name}/purge_build_cache
+  POST /accounts/{account_id}/pages/projects/{project_name}/source
+
+cloudflare queue.write
+  says: change or delete, change any consumer of, or send, acknowledge or purge any message of,
+  says: create, change or delete any queue or consumer, or send, acknowledge or purge any message,
+  DELETE /accounts/{account_id}/queues/{queue_id}
+  DELETE /accounts/{account_id}/queues/{queue_id}/consumers/{consumer_id}
+  PATCH /accounts/{account_id}/queues/{queue_id}
+  POST /accounts/{account_id}/queues
+  POST /accounts/{account_id}/queues/{queue_id}/consumers
+  POST /accounts/{account_id}/queues/{queue_id}/messages
+  POST /accounts/{account_id}/queues/{queue_id}/messages/ack
+  POST /accounts/{account_id}/queues/{queue_id}/messages/batch
+  POST /accounts/{account_id}/queues/{queue_id}/messages/extend
+  POST /accounts/{account_id}/queues/{queue_id}/messages/preview/ack
+  POST /accounts/{account_id}/queues/{queue_id}/messages/purge
+  POST /accounts/{account_id}/queues/{queue_id}/purge
+  PUT /accounts/{account_id}/queues/{queue_id}
+  PUT /accounts/{account_id}/queues/{queue_id}/consumers/{consumer_id}
+
+cloudflare r2.bucket_delete
+  says: delete
+  says: delete any empty R2 bucket
+  DELETE /accounts/{account_id}/r2/buckets/{bucket_name}
+
+cloudflare r2.bucket_write
+  says: create, or change or remove any setting, lock or migration of,
+  says: create any R2 bucket, or change or remove any bucket's settings, locks and migrations,
+  DELETE /accounts/{account_id}/event_notifications/r2/{bucket_name}/configuration/queues/{queue_id}
+  DELETE /accounts/{account_id}/r2/buckets/{bucket_name}/cors
+  DELETE /accounts/{account_id}/r2/buckets/{bucket_name}/lock
+  DELETE /accounts/{account_id}/r2/buckets/{bucket_name}/sippy
+  PATCH /accounts/{account_id}/r2/buckets/{bucket_name}
+  POST /accounts/{account_id}/r2/buckets
+  POST /accounts/{account_id}/r2/buckets/{bucket_name}/jobs
+  PUT /accounts/{account_id}/event_notifications/r2/{bucket_name}/configuration/queues/{queue_id}
+  PUT /accounts/{account_id}/r2/buckets/{bucket_name}
+  PUT /accounts/{account_id}/r2/buckets/{bucket_name}/cors
+  PUT /accounts/{account_id}/r2/buckets/{bucket_name}/local-uploads
+  PUT /accounts/{account_id}/r2/buckets/{bucket_name}/lock
+  PUT /accounts/{account_id}/r2/buckets/{bucket_name}/sippy
+
+cloudflare r2.lifecycle_write
+  says: change any lifecycle rule, which can delete objects, of
+  says: change any R2 lifecycle rule, which can delete objects,
+  PUT /accounts/{account_id}/r2/buckets/{bucket_name}/lifecycle
+
+cloudflare r2.object_delete
+  says: delete any object from
+  says: delete any R2 object
+  DELETE /accounts/{account_id}/r2/buckets/{bucket_name}/objects
+  DELETE /accounts/{account_id}/r2/buckets/{bucket_name}/objects/{object_key+}
+
+cloudflare r2.object_write
+  says: put or replace any object in
+  says: put or replace any R2 object
+  PUT /accounts/{account_id}/r2/buckets/{bucket_name}/objects/{object_key+}
+
+cloudflare secret.read
+  says: read any configuration that holds a secret of
+  GET /accounts/{account_id}/access/apps
+  GET /accounts/{account_id}/access/apps/{app_id}
+  GET /accounts/{account_id}/access/identity_providers
+  GET /accounts/{account_id}/access/identity_providers/{identity_provider_id}
+  GET /accounts/{account_id}/ai-gateway/gateways/{gateway_id}/url/{provider}
+  GET /accounts/{account_id}/alerting/v3/policies/{policy_id}/email/unsubscribe
+  GET /accounts/{account_id}/challenges/widgets/{sitekey}
+  GET /accounts/{account_id}/logpush/datasets/{dataset_id}/fields
+  GET /accounts/{account_id}/logpush/datasets/{dataset_id}/jobs
+  GET /accounts/{account_id}/logpush/jobs
+  GET /accounts/{account_id}/logpush/jobs/{job_id}
+  GET /accounts/{account_id}/pay-per-crawl/terms/signature
+  GET /accounts/{account_id}/pcaps
+  GET /accounts/{account_id}/pcaps/ownership
+  GET /accounts/{account_id}/pcaps/{pcap_id}
+  GET /accounts/{account_id}/realtime/kit/{app_id}/livestreams
+  GET /accounts/{account_id}/realtime/kit/{app_id}/livestreams/{livestream_id}
+  GET /accounts/{account_id}/realtime/kit/{app_id}/livestreams/{livestream_id}/active-livestream-session
+  GET /accounts/{account_id}/realtime/kit/{app_id}/meetings
+  GET /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}
+  GET /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/active-livestream
+  GET /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/livestream
+  GET /accounts/{account_id}/realtime/kit/{app_id}/recordings
+  GET /accounts/{account_id}/realtime/kit/{app_id}/recordings/{recording_id}
+  GET /accounts/{account_id}/secondary_dns/tsigs
+  GET /accounts/{account_id}/secondary_dns/tsigs/{tsig_id}
+  GET /accounts/{account_id}/stream/live_inputs/{live_input_identifier}
+  GET /accounts/{account_id}/stream/live_inputs/{live_input_identifier}/outputs
+  GET /accounts/{account_id}/stream/webhook
+  GET /accounts/{account_id}/workers/observability/destinations
+  GET /accounts/{account_id}/workers/observability/destinations/{slug}
+  GET /zones/{zone_id}/access/apps
+  GET /zones/{zone_id}/access/apps/{app_id}
+  GET /zones/{zone_id}/access/identity_providers
+  GET /zones/{zone_id}/access/identity_providers/{identity_provider_id}
+  GET /zones/{zone_id}/leaked-credential-checks/detections
+  GET /zones/{zone_id}/leaked-credential-checks/detections/{detection_id}
+  GET /zones/{zone_id}/logpush/datasets/{dataset_id}/fields
+  GET /zones/{zone_id}/logpush/datasets/{dataset_id}/jobs
+  GET /zones/{zone_id}/logpush/jobs
+  GET /zones/{zone_id}/logpush/jobs/{job_id}
+  GET /zones/{zone_id}/origin_tls_client_auth
+  GET /zones/{zone_id}/origin_tls_client_auth/{certificate_id}
+  GET /zones/{zone_id}/secondary_dns/outgoing/status
+  GET /zones/{zone_id}/settings/ohttp-gateway
+  GET /zones/{zone_id}/settings/zaraz/workflow
+
+cloudflare secret.write
+  says: put or delete any secret of
+  says: put or delete any secret, or delete any secrets store,
+  DELETE /accounts/{account_id}/ai-search/tokens/{id}
+  DELETE /accounts/{account_id}/builds/tokens/{build_token_uuid}
+  DELETE /accounts/{account_id}/secrets_store/stores/{store_id}
+  DELETE /accounts/{account_id}/secrets_store/stores/{store_id}/secrets
+  DELETE /accounts/{account_id}/secrets_store/stores/{store_id}/secrets/{secret_id}
+  DELETE /accounts/{account_id}/vuln_scanner/credential_sets/{credential_set_id}/credentials/{credential_id}
+  DELETE /accounts/{account_id}/workers/dispatch/namespaces/{dispatch_namespace}/scripts/{script_name}/secrets/{secret_name}
+  DELETE /accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}
+  PATCH /accounts/{account_id}/secrets_store/stores/{store_id}/secrets/{secret_id}
+  PATCH /accounts/{account_id}/vuln_scanner/credential_sets/{credential_set_id}/credentials/{credential_id}
+  PATCH /accounts/{account_id}/workers/dispatch/namespaces/{dispatch_namespace}/scripts/{script_name}/secrets-bulk
+  PATCH /accounts/{account_id}/workers/scripts/{script_name}/secrets-bulk
+  POST /accounts/{account_id}/ai-search/tokens
+  POST /accounts/{account_id}/builds/tokens
+  POST /accounts/{account_id}/secrets_store/stores/{store_id}/secrets
+  POST /accounts/{account_id}/secrets_store/stores/{store_id}/secrets/{secret_id}/duplicate
+  POST /accounts/{account_id}/vuln_scanner/credential_sets/{credential_set_id}/credentials
+  PUT /accounts/{account_id}/ai-search/tokens/{id}
+  PUT /accounts/{account_id}/vuln_scanner/credential_sets/{credential_set_id}/credentials/{credential_id}
+  PUT /accounts/{account_id}/workers/dispatch/namespaces/{dispatch_namespace}/scripts/{script_name}/secrets
+  PUT /accounts/{account_id}/workers/scripts/{script_name}/secrets
+
+cloudflare security.write
+  says: create, change or delete
+  says: create, change or delete any protection, ruleset or firewall rule
+  DELETE /accounts/{account_id}/firewall/access_rules/rules/{rule_id}
+  DELETE /accounts/{account_id}/firewall/payload_logging/key
+  DELETE /accounts/{account_id}/rulesets/{ruleset_id}
+  DELETE /accounts/{account_id}/rulesets/{ruleset_id}/rules/{rule_id}
+  DELETE /accounts/{account_id}/rulesets/{ruleset_id}/versions/{ruleset_version}
+  DELETE /zones/{zone_id}/api_gateway/labels/user
+  DELETE /zones/{zone_id}/api_gateway/labels/user/{name}
+  DELETE /zones/{zone_id}/api_gateway/operations
+  DELETE /zones/{zone_id}/api_gateway/operations/labels
+  DELETE /zones/{zone_id}/api_gateway/operations/{operation_id}
+  DELETE /zones/{zone_id}/api_gateway/operations/{operation_id}/labels
+  DELETE /zones/{zone_id}/api_gateway/user_schemas/{schema_id}
+  DELETE /zones/{zone_id}/content-upload-scan/payloads/{expression_id}
+  DELETE /zones/{zone_id}/firewall/access_rules/rules/{rule_id}
+  DELETE /zones/{zone_id}/firewall/lockdowns/{lock_downs_id}
+  DELETE /zones/{zone_id}/firewall/payload_logging/key
+  DELETE /zones/{zone_id}/firewall/rules
+  DELETE /zones/{zone_id}/firewall/rules/{rule_id}
+  DELETE /zones/{zone_id}/firewall/ua_rules/{ua_rule_id}
+  DELETE /zones/{zone_id}/firewall/waf/overrides/{overrides_id}
+  DELETE /zones/{zone_id}/leaked-credential-checks/detections/{detection_id}
+  DELETE /zones/{zone_id}/managed_headers
+  DELETE /zones/{zone_id}/page_shield/policies/{policy_id}
+  DELETE /zones/{zone_id}/rate_limits/{rate_limit_id}
+  DELETE /zones/{zone_id}/rulesets/{ruleset_id}
+  DELETE /zones/{zone_id}/rulesets/{ruleset_id}/rules/{rule_id}
+  DELETE /zones/{zone_id}/rulesets/{ruleset_id}/versions/{ruleset_version}
+  DELETE /zones/{zone_id}/schema_validation/schemas/{schema_id}
+  DELETE /zones/{zone_id}/schema_validation/settings/operations/{operation_id}
+  DELETE /zones/{zone_id}/security-center/securitytxt
+  DELETE /zones/{zone_id}/smart_shield/healthchecks/{healthcheck_id}
+  DELETE /zones/{zone_id}/token_validation/config/{config_id}
+  DELETE /zones/{zone_id}/token_validation/rules/{rule_id}
+  PATCH /accounts/{account_id}/firewall/access_rules/rules/{rule_id}
+  PATCH /accounts/{account_id}/rulesets/{ruleset_id}/rules/{rule_id}
+  PATCH /accounts/{account_id}/security-center/insights/{issue_id}/classification
+  PATCH /zones/{zone_id}/api_gateway/discovery/operations
+  PATCH /zones/{zone_id}/api_gateway/discovery/operations/{discovery_id}
+  PATCH /zones/{zone_id}/api_gateway/labels/user/{name}
+  PATCH /zones/{zone_id}/api_gateway/operations/schema_validation
+  PATCH /zones/{zone_id}/api_gateway/settings/schema_validation
+  PATCH /zones/{zone_id}/api_gateway/user_schemas/{schema_id}
+  PATCH /zones/{zone_id}/content-upload-scan/payloads/{expression_id}
+  PATCH /zones/{zone_id}/firewall/access_rules/rules/{rule_id}
+  PATCH /zones/{zone_id}/firewall/rules
+  PATCH /zones/{zone_id}/firewall/rules/{rule_id}
+  PATCH /zones/{zone_id}/firewall/waf/packages/{package_id}
+  PATCH /zones/{zone_id}/firewall/waf/packages/{package_id}/groups/{group_id}
+  PATCH /zones/{zone_id}/firewall/waf/packages/{package_id}/rules/{rule_id}
+  PATCH /zones/{zone_id}/managed_headers
+  PATCH /zones/{zone_id}/rulesets/{ruleset_id}/rules/{rule_id}
+  PATCH /zones/{zone_id}/schema_validation/schemas/{schema_id}
+  PATCH /zones/{zone_id}/schema_validation/settings
+  PATCH /zones/{zone_id}/schema_validation/settings/operations
+  PATCH /zones/{zone_id}/security-center/insights/{issue_id}/classification
+  PATCH /zones/{zone_id}/smart_shield
+  PATCH /zones/{zone_id}/smart_shield/healthchecks/{healthcheck_id}
+  PATCH /zones/{zone_id}/token_validation/config/{config_id}
+  PATCH /zones/{zone_id}/token_validation/config/{config_id}/credentials
+  PATCH /zones/{zone_id}/token_validation/rules/bulk
+  PATCH /zones/{zone_id}/token_validation/rules/{rule_id}
+  POST /accounts/{account_id}/firewall/access_rules/rules
+  POST /accounts/{account_id}/rulesets
+  POST /accounts/{account_id}/rulesets/{ruleset_id}/rules
+  POST /accounts/{account_id}/security-center/insights/scans
+  POST /accounts/{account_id}/security-center/partners/{partner}/settings
+  POST /zones/{zone_id}/api_gateway/expression-template/fallthrough
+  POST /zones/{zone_id}/api_gateway/labels/user
+  POST /zones/{zone_id}/api_gateway/operations
+  POST /zones/{zone_id}/api_gateway/operations/item
+  POST /zones/{zone_id}/api_gateway/operations/labels
+  POST /zones/{zone_id}/api_gateway/operations/{operation_id}/labels
+  POST /zones/{zone_id}/api_gateway/user_schemas
+  POST /zones/{zone_id}/bot_management/feedback
+  POST /zones/{zone_id}/content-upload-scan/disable
+  POST /zones/{zone_id}/content-upload-scan/enable
+  POST /zones/{zone_id}/content-upload-scan/payloads
+  POST /zones/{zone_id}/firewall/access_rules/rules
+  POST /zones/{zone_id}/firewall/lockdowns
+  POST /zones/{zone_id}/firewall/rules
+  POST /zones/{zone_id}/firewall/ua_rules
+  POST /zones/{zone_id}/firewall/waf/overrides
+  POST /zones/{zone_id}/leaked-credential-checks
+  POST /zones/{zone_id}/leaked-credential-checks/detections
+  POST /zones/{zone_id}/page_shield/policies
+  POST /zones/{zone_id}/rate_limits
+  POST /zones/{zone_id}/rulesets
+  POST /zones/{zone_id}/rulesets/{ruleset_id}/rules
+  POST /zones/{zone_id}/schema_validation/schemas
+  POST /zones/{zone_id}/security-center/insights/scans
+  POST /zones/{zone_id}/smart_shield/cache_reserve_clear
+  POST /zones/{zone_id}/smart_shield/healthchecks
+  POST /zones/{zone_id}/token_validation/config
+  POST /zones/{zone_id}/token_validation/rules
+  POST /zones/{zone_id}/token_validation/rules/bulk
+  POST /zones/{zone_id}/token_validation/rules/preview
+  PUT /accounts/{account_id}/firewall/payload_logging/key
+  PUT /accounts/{account_id}/rulesets/phases/{ruleset_phase}/entrypoint
+  PUT /accounts/{account_id}/rulesets/{ruleset_id}
+  PUT /accounts/{account_id}/security-center/insights/{issue_id}/dismiss
+  PUT /accounts/{account_id}/security-center/state
+  PUT /zones/{zone_id}/api_gateway/configuration
+  PUT /zones/{zone_id}/api_gateway/labels/managed/{name}/resources/operation
+  PUT /zones/{zone_id}/api_gateway/labels/user/{name}
+  PUT /zones/{zone_id}/api_gateway/labels/user/{name}/resources/operation
+  PUT /zones/{zone_id}/api_gateway/operations/labels
+  PUT /zones/{zone_id}/api_gateway/operations/{operation_id}/labels
+  PUT /zones/{zone_id}/api_gateway/operations/{operation_id}/schema_validation
+  PUT /zones/{zone_id}/api_gateway/settings/schema_validation
+  PUT /zones/{zone_id}/bot_management
+  PUT /zones/{zone_id}/content-upload-scan/settings
+  PUT /zones/{zone_id}/firewall/lockdowns/{lock_downs_id}
+  PUT /zones/{zone_id}/firewall/payload_logging/key
+  PUT /zones/{zone_id}/firewall/rules
+  PUT /zones/{zone_id}/firewall/rules/{rule_id}
+  PUT /zones/{zone_id}/firewall/ua_rules/{ua_rule_id}
+  PUT /zones/{zone_id}/firewall/waf/overrides/{overrides_id}
+  PUT /zones/{zone_id}/leaked-credential-checks/detections/{detection_id}
+  PUT /zones/{zone_id}/page_shield
+  PUT /zones/{zone_id}/page_shield/policies/{policy_id}
+  PUT /zones/{zone_id}/rate_limits/{rate_limit_id}
+  PUT /zones/{zone_id}/rulesets/phases/{ruleset_phase}/entrypoint
+  PUT /zones/{zone_id}/rulesets/{ruleset_id}
+  PUT /zones/{zone_id}/schema_validation/settings
+  PUT /zones/{zone_id}/schema_validation/settings/operations/{operation_id}
+  PUT /zones/{zone_id}/security-center/insights/{issue_id}/dismiss
+  PUT /zones/{zone_id}/security-center/securitytxt
+  PUT /zones/{zone_id}/smart_shield/healthchecks/{healthcheck_id}
+  PUT /zones/{zone_id}/token_validation/config/{config_id}/credentials
+
+cloudflare ssl.write
+  says: create, change or delete any certificate, custom hostname or TLS setting of
+  DELETE /accounts/{account_id}/mtls_certificates/{mtls_certificate_id}
+  DELETE /certificates/{certificate_id}
+  DELETE /zones/{zone_id}/acm/custom_trust_store/{custom_origin_trust_store_id}
+  DELETE /zones/{zone_id}/client_certificates/{client_certificate_id}
+  DELETE /zones/{zone_id}/custom_certificates/{custom_certificate_id}
+  DELETE /zones/{zone_id}/custom_hostnames/fallback_origin
+  DELETE /zones/{zone_id}/custom_hostnames/{custom_hostname_id}
+  DELETE /zones/{zone_id}/custom_hostnames/{custom_hostname_id}/certificate_pack/{certificate_pack_id}/certificates/{certificate_id}
+  DELETE /zones/{zone_id}/hostnames/settings/{setting_id}/{hostname}
+  DELETE /zones/{zone_id}/keyless_certificates/{keyless_certificate_id}
+  DELETE /zones/{zone_id}/origin_tls_client_auth/hostnames/certificates/{certificate_id}
+  DELETE /zones/{zone_id}/origin_tls_client_auth/{certificate_id}
+  DELETE /zones/{zone_id}/ssl/certificate_packs/{certificate_pack_id}
+  PATCH /zones/{zone_id}/client_certificates/{client_certificate_id}
+  PATCH /zones/{zone_id}/custom_certificates/{custom_certificate_id}
+  PATCH /zones/{zone_id}/custom_hostnames/{custom_hostname_id}
+  PATCH /zones/{zone_id}/keyless_certificates/{keyless_certificate_id}
+  PATCH /zones/{zone_id}/ssl/certificate_packs/{certificate_pack_id}
+  PATCH /zones/{zone_id}/ssl/universal/settings
+  PATCH /zones/{zone_id}/ssl/verification/{certificate_pack_id}
+  POST /accounts/{account_id}/mtls_certificates
+  POST /certificates
+  POST /zones/{zone_id}/acm/custom_trust_store
+  POST /zones/{zone_id}/acm/total_tls
+  POST /zones/{zone_id}/custom_certificates
+  POST /zones/{zone_id}/custom_hostnames
+  POST /zones/{zone_id}/keyless_certificates
+  POST /zones/{zone_id}/origin_tls_client_auth
+  POST /zones/{zone_id}/origin_tls_client_auth/hostnames/certificates
+  POST /zones/{zone_id}/ssl/analyze
+  PUT /zones/{zone_id}/certificate_authorities/hostname_associations
+  PUT /zones/{zone_id}/custom_certificates/prioritize
+  PUT /zones/{zone_id}/custom_hostnames/fallback_origin
+  PUT /zones/{zone_id}/custom_hostnames/{custom_hostname_id}/certificate_pack/{certificate_pack_id}/certificates/{certificate_id}
+  PUT /zones/{zone_id}/hostnames/settings/{setting_id}/{hostname}
+  PUT /zones/{zone_id}/origin_tls_client_auth/hostnames
+  PUT /zones/{zone_id}/origin_tls_client_auth/settings
+
+cloudflare traffic.write
+  says: create, change or delete any redirect, load balancer, IP list or other traffic rule of
+  DELETE /accounts/{account_id}/load_balancers/monitor_groups/{monitor_group_id}
+  DELETE /accounts/{account_id}/load_balancers/monitors/{monitor_id}
+  DELETE /accounts/{account_id}/load_balancers/pools/{pool_id}
+  DELETE /accounts/{account_id}/load_balancers/{load_balancer_id}
+  DELETE /accounts/{account_id}/rules/lists/{list_id}
+  DELETE /accounts/{account_id}/rules/lists/{list_id}/items
+  DELETE /zones/{zone_id}/load_balancers/{load_balancer_id}
+  DELETE /zones/{zone_id}/pagerules/{pagerule_id}
+  DELETE /zones/{zone_id}/spectrum/apps/{app_id}
+  DELETE /zones/{zone_id}/waiting_rooms/{waiting_room_id}
+  DELETE /zones/{zone_id}/waiting_rooms/{waiting_room_id}/events/{event_id}
+  DELETE /zones/{zone_id}/waiting_rooms/{waiting_room_id}/rules/{rule_id}
+  PATCH /accounts/{account_id}/load_balancers/monitor_groups/{monitor_group_id}
+  PATCH /accounts/{account_id}/load_balancers/monitors/{monitor_id}
+  PATCH /accounts/{account_id}/load_balancers/pools
+  PATCH /accounts/{account_id}/load_balancers/pools/{pool_id}
+  PATCH /accounts/{account_id}/load_balancers/{load_balancer_id}
+  PATCH /zones/{zone_id}/load_balancers/{load_balancer_id}
+  PATCH /zones/{zone_id}/pagerules/{pagerule_id}
+  PATCH /zones/{zone_id}/waiting_rooms/settings
+  PATCH /zones/{zone_id}/waiting_rooms/{waiting_room_id}
+  PATCH /zones/{zone_id}/waiting_rooms/{waiting_room_id}/events/{event_id}
+  PATCH /zones/{zone_id}/waiting_rooms/{waiting_room_id}/rules/{rule_id}
+  POST /accounts/{account_id}/load_balancers
+  POST /accounts/{account_id}/load_balancers/monitor_groups
+  POST /accounts/{account_id}/load_balancers/monitors
+  POST /accounts/{account_id}/load_balancers/monitors/{monitor_id}/preview
+  POST /accounts/{account_id}/load_balancers/pools
+  POST /accounts/{account_id}/load_balancers/pools/{pool_id}/preview
+  POST /accounts/{account_id}/rules/lists
+  POST /accounts/{account_id}/rules/lists/{list_id}/items
+  POST /zones/{zone_id}/load_balancers
+  POST /zones/{zone_id}/pagerules
+  POST /zones/{zone_id}/spectrum/apps
+  POST /zones/{zone_id}/waiting_rooms
+  POST /zones/{zone_id}/waiting_rooms/preview
+  POST /zones/{zone_id}/waiting_rooms/{waiting_room_id}/events
+  POST /zones/{zone_id}/waiting_rooms/{waiting_room_id}/rules
+  PUT /accounts/{account_id}/load_balancers/monitor_groups/{monitor_group_id}
+  PUT /accounts/{account_id}/load_balancers/monitors/{monitor_id}
+  PUT /accounts/{account_id}/load_balancers/pools/{pool_id}
+  PUT /accounts/{account_id}/load_balancers/{load_balancer_id}
+  PUT /accounts/{account_id}/rules/lists/{list_id}
+  PUT /accounts/{account_id}/rules/lists/{list_id}/items
+  PUT /zones/{zone_id}/load_balancers/{load_balancer_id}
+  PUT /zones/{zone_id}/pagerules/{pagerule_id}
+  PUT /zones/{zone_id}/spectrum/apps/{app_id}
+  PUT /zones/{zone_id}/waiting_rooms/settings
+  PUT /zones/{zone_id}/waiting_rooms/{waiting_room_id}
+  PUT /zones/{zone_id}/waiting_rooms/{waiting_room_id}/events/{event_id}
+  PUT /zones/{zone_id}/waiting_rooms/{waiting_room_id}/rules
+
+cloudflare tunnel.write
+  says: make any change to, or delete,
+  says: make any change to any tunnel, private route, virtual network or subnet, or delete one,
+  DELETE /accounts/{account_id}/cfd_tunnel/{tunnel_id}
+  DELETE /accounts/{account_id}/cfd_tunnel/{tunnel_id}/configurations
+  DELETE /accounts/{account_id}/cfd_tunnel/{tunnel_id}/connections
+  DELETE /accounts/{account_id}/teamnet/routes/network/{ip_network_encoded}
+  DELETE /accounts/{account_id}/teamnet/routes/{route_id}
+  DELETE /accounts/{account_id}/teamnet/virtual_networks/{virtual_network_id}
+  DELETE /accounts/{account_id}/tunnels/{tunnel_id}/hostnames/{hostname_id}
+  DELETE /accounts/{account_id}/warp_connector/{tunnel_id}
+  DELETE /accounts/{account_id}/zerotrust/routes/hostname/{hostname_route_id}
+  DELETE /accounts/{account_id}/zerotrust/subnets/warp/{subnet_id}
+  PATCH /accounts/{account_id}/cfd_tunnel/{tunnel_id}
+  PATCH /accounts/{account_id}/teamnet/routes/network/{ip_network_encoded}
+  PATCH /accounts/{account_id}/teamnet/routes/{route_id}
+  PATCH /accounts/{account_id}/teamnet/virtual_networks/{virtual_network_id}
+  PATCH /accounts/{account_id}/tunnels/{tunnel_id}/hostnames/{hostname_id}
+  PATCH /accounts/{account_id}/warp_connector/{tunnel_id}
+  PATCH /accounts/{account_id}/zerotrust/routes/hostname/{hostname_route_id}
+  PATCH /accounts/{account_id}/zerotrust/subnets/cloudflare_source/{address_family}
+  PATCH /accounts/{account_id}/zerotrust/subnets/warp/{subnet_id}
+  POST /accounts/{account_id}/cfd_tunnel
+  POST /accounts/{account_id}/teamnet/routes
+  POST /accounts/{account_id}/teamnet/routes/network/{ip_network_encoded}
+  POST /accounts/{account_id}/teamnet/virtual_networks
+  POST /accounts/{account_id}/tunnels/{tunnel_id}/hostnames
+  POST /accounts/{account_id}/warp_connector
+  POST /accounts/{account_id}/zerotrust/routes/hostname
+  POST /accounts/{account_id}/zerotrust/subnets/warp
+  PUT /accounts/{account_id}/cfd_tunnel/{tunnel_id}/configurations
+  PUT /accounts/{account_id}/warp_connector/{tunnel_id}/configurations
+  PUT /accounts/{account_id}/warp_connector/{tunnel_id}/failover
+  PUT /accounts/{account_id}/zerotrust/subnets/initial_resolved_ip/{address_family}
+
+cloudflare worker.delete
+  says: delete
+  says: delete any Worker with no Durable Object
+  DELETE /accounts/{account_id}/workers/dispatch/namespaces/{dispatch_namespace}/scripts/{script_name}
+  DELETE /accounts/{account_id}/workers/scripts/{script_name}
+  DELETE /accounts/{account_id}/workers/services/{service_name}
+  DELETE /accounts/{account_id}/workers/workers/{worker_id}
+
+cloudflare worker.deploy
+  says: deploy any code or delete any version, deployment or preview of
+  says: deploy or delete any code of any Worker, Workflow or container, or get container registry credentials,
+  DELETE /accounts/{account_id}/workers/scripts/{script_name}/deployments/{deployment_id}
+  DELETE /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}
+  DELETE /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}/deployments/{deployment_id}
+  DELETE /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}
+  PATCH /accounts/{account_id}/containers/applications/{application_id}
+  PATCH /accounts/{account_id}/workers/workers/{worker_id}
+  PATCH /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}
+  PATCH /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}/deployments/latest
+  PATCH /accounts/{account_id}/workers/workers/{worker_id}/versions/latest
+  POST /accounts/{account_id}/containers/applications
+  POST /accounts/{account_id}/containers/applications/{application_id}/rollouts
+  POST /accounts/{account_id}/containers/registries/{domain}/credentials
+  POST /accounts/{account_id}/workers/scripts/{script_name}/deployments
+  POST /accounts/{account_id}/workers/scripts/{script_name}/versions
+  POST /accounts/{account_id}/workers/workers
+  POST /accounts/{account_id}/workers/workers/{worker_id}/previews
+  POST /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}/deployments
+  POST /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}/deployments/{deployment_id}/profile
+  POST /accounts/{account_id}/workers/workers/{worker_id}/versions
+  POST /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}/profile
+  PUT /accounts/{account_id}/triggers/{script_name}
+  PUT /accounts/{account_id}/workers/dispatch/namespaces/{dispatch_namespace}/scripts/{script_name}
+  PUT /accounts/{account_id}/workers/dispatch/namespaces/{dispatch_namespace}/scripts/{script_name}/content
+  PUT /accounts/{account_id}/workers/scripts/{script_name}
+  PUT /accounts/{account_id}/workers/scripts/{script_name}/content
+  PUT /accounts/{account_id}/workers/services/{service_name}/environments/{environment_name}/content
+  PUT /accounts/{account_id}/workers/workers/{worker_id}
+  PUT /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}
+  PUT /accounts/{account_id}/workflows/{workflow_name}
+
+cloudflare worker.preview
+  says: upload any preview, which runs with its bindings, of
+  says: upload any preview, which runs with its bindings, of any Worker
+  GET /accounts/{account_id}/workers/scripts/{script_name}/subdomain/edge-preview
+  GET /zones/{zone_id}/workers/edge-preview
+  POST /accounts/{account_id}/workers/scripts/{script_name}/edge-preview
+
+cloudflare worker.route_write
+  says: make any change to the routes and domains of
+  says: make any change to the routes and domains of any Worker
+  DELETE /accounts/{account_id}/workers/domains/records/{record_id}
+  DELETE /accounts/{account_id}/workers/domains/{domain_id}
+  DELETE /zones/{zone_id}/workers/routes/{route_id}
+  POST /accounts/{account_id}/workers/scripts/{script_name}/domains/changeset
+  POST /zones/{zone_id}/workers/routes
+  PUT /accounts/{account_id}/workers/domains
+  PUT /accounts/{account_id}/workers/scripts/{script_name}/domains/records
+  PUT /accounts/{account_id}/workers/scripts/{script_name}/routes
+  PUT /zones/{zone_id}/workers/routes/{route_id}
+
+cloudflare worker.settings_write
+  says: change any setting or binding of
+  says: change any setting or binding of any Worker
+  DELETE /accounts/{account_id}/workers/dispatch/namespaces/{dispatch_namespace}/scripts/{script_name}/tags/{tag}
+  DELETE /accounts/{account_id}/workers/scripts/{script_name}/subdomain
+  PATCH /accounts/{account_id}/workers/dispatch/namespaces/{dispatch_namespace}/scripts/{script_name}/settings
+  PATCH /accounts/{account_id}/workers/dispatch/namespaces/{dispatch_namespace}/scripts/{script_name}/tags/{tag}
+  PATCH /accounts/{account_id}/workers/scripts/{script_name}/script-settings
+  PATCH /accounts/{account_id}/workers/scripts/{script_name}/settings
+  PATCH /accounts/{account_id}/workers/services/{service_name}/environments/{environment_name}/settings
+  POST /accounts/{account_id}/workers/scripts/{script_name}/subdomain
+  PUT /accounts/{account_id}/workers/dispatch/namespaces/{dispatch_namespace}/scripts/{script_name}/tags
+  PUT /accounts/{account_id}/workers/dispatch/namespaces/{dispatch_namespace}/scripts/{script_name}/tags/{tag}
+  PUT /accounts/{account_id}/workers/scripts/{script_name}/schedules
+  PUT /accounts/{account_id}/workers/scripts/{script_name}/usage-model
+
+cloudflare worker.tail
+  says: open or close any live log stream of
+  says: open or close any live log stream
+  DELETE /accounts/{account_id}/pages/projects/{project_name}/deployments/{deployment_id}/tails/{tail_id}
+  DELETE /accounts/{account_id}/workers/scripts/{script_name}/tails/{id}
+  POST /accounts/{account_id}/pages/projects/{project_name}/deployments/{deployment_id}/tails
+  POST /accounts/{account_id}/workers/observability/telemetry/live-tail
+  POST /accounts/{account_id}/workers/scripts/{script_name}/tails
+
+cloudflare zerotrust.write
+  says: change or delete any Zero Trust setting or device, move or release any email, or run any device command, of
+  says: change or delete any Zero Trust setting or device, move or release any email, or run any device command,
+  DELETE /accounts/{account_id}/browser-extension/config
+  DELETE /accounts/{account_id}/cws/basic-auth-credentials/{credential_id}
+  DELETE /accounts/{account_id}/cws/basic-auth-credentials/{credential_id}/secrets/{secret_id}
+  DELETE /accounts/{account_id}/cws/deployments/{deployment_id}
+  DELETE /accounts/{account_id}/cws/domain-acls/{domain_acl_id}
+  DELETE /accounts/{account_id}/cws/policies/{policy_id}
+  DELETE /accounts/{account_id}/cws/policy-sets/{policy_set_id}
+  DELETE /accounts/{account_id}/cws/rego-metadata/{rego_metadata_id}
+  DELETE /accounts/{account_id}/cws/rego-modules/{rego_module_id}
+  DELETE /accounts/{account_id}/cws/tenant-structures/{structure_id}
+  DELETE /accounts/{account_id}/cws/tenant-structures/{structure_id}/nodes/{node_id}
+  DELETE /accounts/{account_id}/cws/workloads/{workload_id}
+  DELETE /accounts/{account_id}/data-security/posture/finding_types/{finding_type_id}
+  DELETE /accounts/{account_id}/data-security/posture/policies/{policy_id}
+  DELETE /accounts/{account_id}/data-security/posture/webhooks/{webhook_id}
+  DELETE /accounts/{account_id}/devices/deployment-groups/{group_id}
+  DELETE /accounts/{account_id}/devices/ip-profiles/{profile_id}
+  DELETE /accounts/{account_id}/devices/networks/{network_id}
+  DELETE /accounts/{account_id}/devices/physical-devices/{device_id}
+  DELETE /accounts/{account_id}/devices/policy/exclude
+  DELETE /accounts/{account_id}/devices/policy/fallback_domains
+  DELETE /accounts/{account_id}/devices/policy/{policy_id}
+  DELETE /accounts/{account_id}/devices/policy/{policy_id}/exclude
+  DELETE /accounts/{account_id}/devices/policy/{policy_id}/fallback_domains
+  DELETE /accounts/{account_id}/devices/posture/integration/{integration_id}
+  DELETE /accounts/{account_id}/devices/posture/{rule_id}
+  DELETE /accounts/{account_id}/devices/registrations
+  DELETE /accounts/{account_id}/devices/registrations/{registration_id}
+  DELETE /accounts/{account_id}/devices/settings
+  DELETE /accounts/{account_id}/dex/devices/dex_tests/{dex_test_id}
+  DELETE /accounts/{account_id}/dex/rules/{rule_id}
+  DELETE /accounts/{account_id}/dlp/custom_prompt_topics/{entry_id}
+  DELETE /accounts/{account_id}/dlp/data_classes/{data_class_id}
+  DELETE /accounts/{account_id}/dlp/data_tag_categories/{category_id}
+  DELETE /accounts/{account_id}/dlp/data_tag_categories/{category_id}/data_tags/{tag_id}
+  DELETE /accounts/{account_id}/dlp/datasets/{dataset_id}
+  DELETE /accounts/{account_id}/dlp/document_fingerprints/{document_fingerprint_id}
+  DELETE /accounts/{account_id}/dlp/email/rules/{rule_id}
+  DELETE /accounts/{account_id}/dlp/entries/integration/{entry_id}
+  DELETE /accounts/{account_id}/dlp/entries/predefined/{entry_id}
+  DELETE /accounts/{account_id}/dlp/entries/{entry_id}
+  DELETE /accounts/{account_id}/dlp/profiles/custom/{profile_id}
+  DELETE /accounts/{account_id}/dlp/profiles/integration/{profile_id}
+  DELETE /accounts/{account_id}/dlp/profiles/predefined/{profile_id}
+  DELETE /accounts/{account_id}/dlp/sensitivity_groups/{sensitivity_group_id}
+  DELETE /accounts/{account_id}/dlp/sensitivity_groups/{sensitivity_group_id}/levels/{sensitivity_level_id}
+  DELETE /accounts/{account_id}/dlp/settings
+  DELETE /accounts/{account_id}/dlp/validators/proximity_words/{validator_id}
+  DELETE /accounts/{account_id}/dlp/validators/worker/{validator_id}
+  DELETE /accounts/{account_id}/email-security/investigate/bulk/{job_id}
+  DELETE /accounts/{account_id}/email-security/settings/allow_policies/{policy_id}
+  DELETE /accounts/{account_id}/email-security/settings/block_senders/{pattern_id}
+  DELETE /accounts/{account_id}/email-security/settings/content_policies/{policy_id}
+  DELETE /accounts/{account_id}/email-security/settings/domains
+  DELETE /accounts/{account_id}/email-security/settings/domains/{domain_id}
+  DELETE /accounts/{account_id}/email-security/settings/impersonation_registry/{impersonation_registry_id}
+  DELETE /accounts/{account_id}/email-security/settings/sending_domain_restrictions/{sending_domain_restriction_id}
+  DELETE /accounts/{account_id}/email-security/settings/trusted_domains/{trusted_domain_id}
+  DELETE /accounts/{account_id}/email-security/settings/url_ignore_patterns/{pattern_id}
+  DELETE /accounts/{account_id}/gateway/certificates/{certificate_id}
+  DELETE /accounts/{account_id}/gateway/lists/{list_id}
+  DELETE /accounts/{account_id}/gateway/locations/{location_id}
+  DELETE /accounts/{account_id}/gateway/pacfiles/{pacfile_id}
+  DELETE /accounts/{account_id}/gateway/proxy_endpoints/{proxy_endpoint_id}
+  DELETE /accounts/{account_id}/gateway/rules/{rule_id}
+  DELETE /accounts/{account_id}/one/integrations/{id}
+  DELETE /accounts/{account_id}/zerotrust/region
+  DELETE /accounts/{account_id}/zt_risk_scoring/integrations/{integration_id}
+  PATCH /accounts/{account_id}/devices/deployment-groups/{group_id}
+  PATCH /accounts/{account_id}/devices/ip-profiles/{profile_id}
+  PATCH /accounts/{account_id}/devices/physical-devices/{device_id}
+  PATCH /accounts/{account_id}/devices/policy
+  PATCH /accounts/{account_id}/devices/policy/{policy_id}
+  PATCH /accounts/{account_id}/devices/posture/integration/{integration_id}
+  PATCH /accounts/{account_id}/devices/settings
+  PATCH /accounts/{account_id}/dex/rules/{rule_id}
+  PATCH /accounts/{account_id}/dlp/email/rules
+  PATCH /accounts/{account_id}/dlp/settings
+  PATCH /accounts/{account_id}/email-security/settings/allow_policies/{policy_id}
+  PATCH /accounts/{account_id}/email-security/settings/block_senders/{pattern_id}
+  PATCH /accounts/{account_id}/email-security/settings/content_policies/{policy_id}
+  PATCH /accounts/{account_id}/email-security/settings/domains/{domain_id}
+  PATCH /accounts/{account_id}/email-security/settings/impersonation_registry/{impersonation_registry_id}
+  PATCH /accounts/{account_id}/email-security/settings/sending_domain_restrictions/{sending_domain_restriction_id}
+  PATCH /accounts/{account_id}/email-security/settings/trusted_domains/{trusted_domain_id}
+  PATCH /accounts/{account_id}/email-security/settings/url_ignore_patterns/{pattern_id}
+  PATCH /accounts/{account_id}/gateway/configuration
+  PATCH /accounts/{account_id}/gateway/lists/{list_id}
+  PATCH /accounts/{account_id}/gateway/proxy_endpoints/{proxy_endpoint_id}
+  PATCH /accounts/{account_id}/gateway/rules
+  PATCH /accounts/{account_id}/gateway/rules/{rule_id}
+  PATCH /accounts/{account_id}/one/integrations/{id}
+  PATCH /accounts/{account_id}/zerotrust/connectivity_settings
+  PATCH /zones/{zone_id}/devices/policy/certificates
+  POST /accounts/{account_id}/browser-extension/config
+  POST /accounts/{account_id}/browser-extension/config/logs/extension-events/search
+  POST /accounts/{account_id}/browser-extension/config/logs/extension-events/timeseries
+  POST /accounts/{account_id}/cws/basic-auth-credentials
+  POST /accounts/{account_id}/cws/basic-auth-credentials/{credential_id}/secrets
+  POST /accounts/{account_id}/cws/deployments
+  POST /accounts/{account_id}/cws/domain-acls
+  POST /accounts/{account_id}/cws/policies
+  POST /accounts/{account_id}/cws/policy-sets
+  POST /accounts/{account_id}/cws/rego-metadata
+  POST /accounts/{account_id}/cws/rego-modules
+  POST /accounts/{account_id}/cws/tenant-structures
+  POST /accounts/{account_id}/cws/tenant-structures/{structure_id}/nodes
+  POST /accounts/{account_id}/cws/tenant-structures/{structure_id}/nodes/batch
+  POST /accounts/{account_id}/cws/workloads
+  POST /accounts/{account_id}/data-security/posture/content/export
+  POST /accounts/{account_id}/data-security/posture/finding_types
+  POST /accounts/{account_id}/data-security/posture/finding_types/validate
+  POST /accounts/{account_id}/data-security/posture/findings/export
+  POST /accounts/{account_id}/data-security/posture/findings/ignore
+  POST /accounts/{account_id}/data-security/posture/findings/unignore
+  POST /accounts/{account_id}/data-security/posture/findings/{finding_id}/instances/archive
+  POST /accounts/{account_id}/data-security/posture/findings/{finding_id}/instances/unarchive
+  POST /accounts/{account_id}/data-security/posture/findings/{finding_id}/reset_finding_severity
+  POST /accounts/{account_id}/data-security/posture/findings/{finding_id}/tune_finding_severity
+  POST /accounts/{account_id}/data-security/posture/findings/{storage_namespace_id}/instances/export
+  POST /accounts/{account_id}/data-security/posture/policies
+  POST /accounts/{account_id}/data-security/posture/remediations/jobs
+  POST /accounts/{account_id}/data-security/posture/remediations/jobs/export
+  POST /accounts/{account_id}/data-security/posture/webhooks
+  POST /accounts/{account_id}/data-security/posture/webhooks/evaluate
+  POST /accounts/{account_id}/data-security/posture/webhooks/jobs
+  POST /accounts/{account_id}/data-security/posture/webhooks/{webhook_id}/evaluate
+  POST /accounts/{account_id}/devices/deployment-groups
+  POST /accounts/{account_id}/devices/ip-profiles
+  POST /accounts/{account_id}/devices/networks
+  POST /accounts/{account_id}/devices/physical-devices/{device_id}/revoke
+  POST /accounts/{account_id}/devices/policy
+  POST /accounts/{account_id}/devices/posture
+  POST /accounts/{account_id}/devices/posture/integration
+  POST /accounts/{account_id}/devices/registrations/revoke
+  POST /accounts/{account_id}/devices/registrations/unrevoke
+  POST /accounts/{account_id}/devices/resilience/disconnect
+  POST /accounts/{account_id}/devices/revoke
+  POST /accounts/{account_id}/devices/unrevoke
+  POST /accounts/{account_id}/dex/commands
+  POST /accounts/{account_id}/dex/devices/dex_tests
+  POST /accounts/{account_id}/dex/notifications
+  POST /accounts/{account_id}/dex/rules
+  POST /accounts/{account_id}/dlp/custom_prompt_topics
+  POST /accounts/{account_id}/dlp/data_classes
+  POST /accounts/{account_id}/dlp/data_tag_categories
+  POST /accounts/{account_id}/dlp/data_tag_categories/{category_id}/data_tags
+  POST /accounts/{account_id}/dlp/datasets
+  POST /accounts/{account_id}/dlp/datasets/{dataset_id}/upload
+  POST /accounts/{account_id}/dlp/datasets/{dataset_id}/upload/{version}
+  POST /accounts/{account_id}/dlp/datasets/{dataset_id}/versions/{version}
+  POST /accounts/{account_id}/dlp/datasets/{dataset_id}/versions/{version}/entries/{entry_id}
+  POST /accounts/{account_id}/dlp/document_fingerprints
+  POST /accounts/{account_id}/dlp/document_fingerprints/{document_fingerprint_id}
+  POST /accounts/{account_id}/dlp/email/account_mapping
+  POST /accounts/{account_id}/dlp/email/rules
+  POST /accounts/{account_id}/dlp/entries
+  POST /accounts/{account_id}/dlp/entries/integration
+  POST /accounts/{account_id}/dlp/entries/predefined
+  POST /accounts/{account_id}/dlp/patterns/validate
+  POST /accounts/{account_id}/dlp/profiles/custom
+  POST /accounts/{account_id}/dlp/profiles/predefined
+  POST /accounts/{account_id}/dlp/profiles/predefined/{profile_id}/config
+  POST /accounts/{account_id}/dlp/sensitivity_groups
+  POST /accounts/{account_id}/dlp/sensitivity_groups/{sensitivity_group_id}/levels
+  POST /accounts/{account_id}/dlp/validators/proximity_words
+  POST /accounts/{account_id}/dlp/validators/worker
+  POST /accounts/{account_id}/email-security/investigate/bulk
+  POST /accounts/{account_id}/email-security/investigate/bulk/{job_id}/cancel
+  POST /accounts/{account_id}/email-security/investigate/move
+  POST /accounts/{account_id}/email-security/investigate/preview
+  POST /accounts/{account_id}/email-security/investigate/release
+  POST /accounts/{account_id}/email-security/investigate/{investigate_id}/move
+  POST /accounts/{account_id}/email-security/investigate/{investigate_id}/reclassify
+  POST /accounts/{account_id}/email-security/settings/allow_policies
+  POST /accounts/{account_id}/email-security/settings/allow_policies/batch
+  POST /accounts/{account_id}/email-security/settings/block_senders
+  POST /accounts/{account_id}/email-security/settings/block_senders/batch
+  POST /accounts/{account_id}/email-security/settings/content_policies
+  POST /accounts/{account_id}/email-security/settings/content_policies/batch
+  POST /accounts/{account_id}/email-security/settings/domains
+  POST /accounts/{account_id}/email-security/settings/domains/batch
+  POST /accounts/{account_id}/email-security/settings/impersonation_registry
+  POST /accounts/{account_id}/email-security/settings/sending_domain_restrictions
+  POST /accounts/{account_id}/email-security/settings/sending_domain_restrictions/batch
+  POST /accounts/{account_id}/email-security/settings/trusted_domains
+  POST /accounts/{account_id}/email-security/settings/trusted_domains/batch
+  POST /accounts/{account_id}/email-security/settings/url_ignore_patterns
+  POST /accounts/{account_id}/email-security/settings/url_ignore_patterns/batch
+  POST /accounts/{account_id}/email-security/submissions
+  POST /accounts/{account_id}/gateway
+  POST /accounts/{account_id}/gateway/audit_ssh_settings/rotate_seed
+  POST /accounts/{account_id}/gateway/certificates
+  POST /accounts/{account_id}/gateway/certificates/{certificate_id}/activate
+  POST /accounts/{account_id}/gateway/certificates/{certificate_id}/deactivate
+  POST /accounts/{account_id}/gateway/lists
+  POST /accounts/{account_id}/gateway/lists/upload
+  POST /accounts/{account_id}/gateway/locations
+  POST /accounts/{account_id}/gateway/pacfiles
+  POST /accounts/{account_id}/gateway/proxy_endpoints
+  POST /accounts/{account_id}/gateway/rules
+  POST /accounts/{account_id}/gateway/rules/{rule_id}/reset_expiration
+  POST /accounts/{account_id}/one/integrations
+  POST /accounts/{account_id}/one/integrations/{id}/pause
+  POST /accounts/{account_id}/one/integrations/{id}/resume
+  POST /accounts/{account_id}/zt_risk_scoring/integrations
+  POST /accounts/{account_id}/zt_risk_scoring/{user_id}/reset
+  PUT /accounts/{account_id}/browser-extension/config
+  PUT /accounts/{account_id}/cws/deployments/{deployment_id}
+  PUT /accounts/{account_id}/cws/domain-acls/{domain_acl_id}
+  PUT /accounts/{account_id}/cws/policies/{policy_id}
+  PUT /accounts/{account_id}/cws/policy-sets/{policy_set_id}
+  PUT /accounts/{account_id}/cws/rego-metadata/{rego_metadata_id}
+  PUT /accounts/{account_id}/cws/rego-modules/{rego_module_id}
+  PUT /accounts/{account_id}/cws/tenant-structures/{structure_id}
+  PUT /accounts/{account_id}/cws/tenant-structures/{structure_id}/nodes/{node_id}
+  PUT /accounts/{account_id}/cws/workloads/{workload_id}
+  PUT /accounts/{account_id}/data-security/posture/finding_types/{finding_type_id}
+  PUT /accounts/{account_id}/data-security/posture/policies/{policy_id}
+  PUT /accounts/{account_id}/data-security/posture/webhooks/{webhook_id}
+  PUT /accounts/{account_id}/devices/networks/{network_id}
+  PUT /accounts/{account_id}/devices/policy/exclude
+  PUT /accounts/{account_id}/devices/policy/fallback_domains
+  PUT /accounts/{account_id}/devices/policy/include
+  PUT /accounts/{account_id}/devices/policy/{policy_id}/exclude
+  PUT /accounts/{account_id}/devices/policy/{policy_id}/fallback_domains
+  PUT /accounts/{account_id}/devices/policy/{policy_id}/include
+  PUT /accounts/{account_id}/devices/posture/{rule_id}
+  PUT /accounts/{account_id}/devices/settings
+  PUT /accounts/{account_id}/dex/devices/dex_tests/{dex_test_id}
+  PUT /accounts/{account_id}/dlp/custom_prompt_topics/{entry_id}
+  PUT /accounts/{account_id}/dlp/data_classes/{data_class_id}
+  PUT /accounts/{account_id}/dlp/data_tag_categories/{category_id}
+  PUT /accounts/{account_id}/dlp/data_tag_categories/{category_id}/data_tags/{tag_id}
+  PUT /accounts/{account_id}/dlp/datasets/{dataset_id}
+  PUT /accounts/{account_id}/dlp/document_fingerprints/{document_fingerprint_id}
+  PUT /accounts/{account_id}/dlp/email/rules/{rule_id}
+  PUT /accounts/{account_id}/dlp/entries/custom/{entry_id}
+  PUT /accounts/{account_id}/dlp/entries/integration/{entry_id}
+  PUT /accounts/{account_id}/dlp/entries/predefined/{entry_id}
+  PUT /accounts/{account_id}/dlp/entries/{entry_id}
+  PUT /accounts/{account_id}/dlp/payload_log
+  PUT /accounts/{account_id}/dlp/profiles/custom/{profile_id}
+  PUT /accounts/{account_id}/dlp/profiles/predefined/{profile_id}
+  PUT /accounts/{account_id}/dlp/profiles/predefined/{profile_id}/config
+  PUT /accounts/{account_id}/dlp/sensitivity_groups/{sensitivity_group_id}
+  PUT /accounts/{account_id}/dlp/sensitivity_groups/{sensitivity_group_id}/level_order
+  PUT /accounts/{account_id}/dlp/sensitivity_groups/{sensitivity_group_id}/levels/{sensitivity_level_id}
+  PUT /accounts/{account_id}/dlp/settings
+  PUT /accounts/{account_id}/dlp/validators/proximity_words/{validator_id}
+  PUT /accounts/{account_id}/dlp/validators/worker/{validator_id}
+  PUT /accounts/{account_id}/email-security/settings/allow_policies/{policy_id}
+  PUT /accounts/{account_id}/email-security/settings/block_senders/{pattern_id}
+  PUT /accounts/{account_id}/email-security/settings/domains/{domain_id}
+  PUT /accounts/{account_id}/email-security/settings/trusted_domains/{trusted_domain_id}
+  PUT /accounts/{account_id}/gateway/apps/review_status
+  PUT /accounts/{account_id}/gateway/audit_ssh_settings
+  PUT /accounts/{account_id}/gateway/configuration
+  PUT /accounts/{account_id}/gateway/lists/{list_id}
+  PUT /accounts/{account_id}/gateway/locations/{location_id}
+  PUT /accounts/{account_id}/gateway/logging
+  PUT /accounts/{account_id}/gateway/pacfiles/{pacfile_id}
+  PUT /accounts/{account_id}/gateway/rules/{rule_id}
+  PUT /accounts/{account_id}/zerotrust/region
+  PUT /accounts/{account_id}/zt_risk_scoring/behaviors
+  PUT /accounts/{account_id}/zt_risk_scoring/behaviors/high_dlp
+  PUT /accounts/{account_id}/zt_risk_scoring/behaviors/{behavior_id}
+  PUT /accounts/{account_id}/zt_risk_scoring/integrations/{integration_id}
+
+cloudflare zone.code_write
+  says: change any code or HTML on every page of
+  DELETE /accounts/{account_id}/custom_pages/assets/{asset_name}
+  DELETE /zones/{zone_id}/custom_pages/assets/{asset_name}
+  DELETE /zones/{zone_id}/snippets/snippet_rules
+  DELETE /zones/{zone_id}/snippets/{snippet_name}
+  POST /accounts/{account_id}/custom_pages/assets
+  POST /accounts/{account_id}/custom_pages/preview_tokens
+  POST /zones/{zone_id}/custom_pages/assets
+  POST /zones/{zone_id}/custom_pages/preview_tokens
+  POST /zones/{zone_id}/settings/zaraz/publish
+  PUT /accounts/{account_id}/custom_pages/assets/{asset_name}
+  PUT /accounts/{account_id}/custom_pages/{identifier}
+  PUT /zones/{zone_id}/custom_pages/assets/{asset_name}
+  PUT /zones/{zone_id}/custom_pages/{identifier}
+  PUT /zones/{zone_id}/settings/zaraz/config
+  PUT /zones/{zone_id}/settings/zaraz/history
+  PUT /zones/{zone_id}/settings/zaraz/workflow
+  PUT /zones/{zone_id}/snippets/snippet_rules
+  PUT /zones/{zone_id}/snippets/{snippet_name}
+
+cloudflare zone.settings_write
+  says: change
+  says: change any zone setting
+  DELETE /zones/{zone_id}/settings/aegis
+  DELETE /zones/{zone_id}/settings/ohttp-gateway
+  DELETE /zones/{zone_id}/settings/origin_tls_compliance_modes
+  PATCH /zones/{zone_id}/settings
+  PATCH /zones/{zone_id}/settings/aegis
+  PATCH /zones/{zone_id}/settings/auto_origin_tls_kex
+  PATCH /zones/{zone_id}/settings/automatic_platform_optimization
+  PATCH /zones/{zone_id}/settings/binary_ast
+  PATCH /zones/{zone_id}/settings/csam_scanner_third_party
+  PATCH /zones/{zone_id}/settings/fonts
+  PATCH /zones/{zone_id}/settings/h2_prioritization
+  PATCH /zones/{zone_id}/settings/image_resizing
+  PATCH /zones/{zone_id}/settings/nel
+  PATCH /zones/{zone_id}/settings/origin_h2_max_streams
+  PATCH /zones/{zone_id}/settings/origin_max_http_version
+  PATCH /zones/{zone_id}/settings/origin_tls_compliance_modes
+  PATCH /zones/{zone_id}/settings/rum
+  PATCH /zones/{zone_id}/settings/speed_brain
+  PATCH /zones/{zone_id}/settings/ssl_automatic_mode
+  PATCH /zones/{zone_id}/settings/transformations_allowed_origins
+  PATCH /zones/{zone_id}/settings/transformations_c2pa
+  PATCH /zones/{zone_id}/settings/transformations_config
+  PATCH /zones/{zone_id}/settings/{setting_id}
+  PUT /zones/{zone_id}/settings/google-tag-gateway/config
+  PUT /zones/{zone_id}/settings/ohttp-gateway
+  PUT /zones/{zone_id}/settings/origin_tls_compliance_modes
+
+cloudflare zone.write
+  says: add, pause, hold, release, or change the type, plan or nameservers of
+  DELETE /zones/{zone_id}/hold
+  PATCH /zones/{zone_id}
+  PATCH /zones/{zone_id}/hold
+  POST /zones
+  POST /zones/{zone_id}/hold
+  PUT /zones/{zone_id}/activation_check
+
+fly app.write
+  says: create, or make any change to any setting, build or deploy source of,
+  says: create any app, or make any change to any app's settings, builds, deploy source or remote builder,
+  Apps_create
+  mutation cancelBuild
+  mutation createApp
+  mutation createTemplateDeployment
+  mutation deleteDeploymentSource
+  mutation deleteRemoteBuilder
+
+fly credential.revoke
+  says: delete any credential, membership, invitation, trust or WireGuard peer of
+  mutation deleteLimitedAccessToken
+  mutation deleteOrganizationInvitation
+  mutation deleteOrganizationMembership
+  mutation deleteThirdPartyConfiguration
+  mutation removeAllowedReplaySourceOrgs
+  mutation removeWireGuardPeer
+
+fly image.upload
+  says: upload any image layer to
+  says: upload any image layer
+  DELETE registry.fly.io/v2/{app}/blobs/uploads/{upload}
+  PATCH|PUT registry.fly.io/v2/{app}/blobs/uploads/{upload}
+  POST registry.fly.io/v2/{app}/blobs/uploads
+
+fly logs.read
+  says: read any log of
+  GET api.fly.io/api/v1/apps/{app}/logs
+
+fly machine.exec
+  says: run any command on
+  says: run any command on any Machine
+  Machines_exec
+
+fly machine.lease
+  says: take, release or wait on any lease of
+  says: take or release any Machine lease, or record any release status,
+  Machines_create_lease
+  Machines_release_lease
+  Machines_wait
+
+fly machine.write
+  says: create, change, start, stop or destroy
+  says: create, change, start, stop or destroy any Machine, release or image, or connect a repo whose pushes deploy,
+  DELETE registry.fly.io/v2/{app}/blobs/{digest}
+  Machines_cordon
+  Machines_create
+  Machines_delete
+  Machines_delete_metadata
+  Machines_reclaim_memory
+  Machines_restart
+  Machines_set_memory_limit
+  Machines_signal
+  Machines_start
+  Machines_stop
+  Machines_suspend
+  Machines_uncordon
+  Machines_update
+  Machines_update_metadata
+  Machines_update_metadata_deprecated
+  Machines_upsert_metadata
+  PATCH api.fly.io/api/v1/releases/{release}
+  POST api.fly.io/api/v1/builds
+  POST api.fly.io/api/v1/builds/finish
+  POST api.fly.io/api/v1/releases
+  PUT|DELETE registry.fly.io/v2/{app}/manifests/{reference}
+  mutation createBuild
+  mutation createRelease
+  mutation finishBuild
+  mutation saveDeploymentSource
+  mutation startBuild
+  mutation updateRelease
+
+fly network.write
+  says: add, change or remove any IP address or certificate of
+  App_Certificates_acme_create
+  App_Certificates_acme_delete
+  App_Certificates_custom_create
+  App_Certificates_custom_delete
+  App_Certificates_delete
+  App_IPAssignments_create
+  App_IPAssignments_delete
+  POST api.fly.io/api/v1/apps/{app}/egress_ips/{ip}/promote
+  mutation addCertificate
+  mutation allocateEgressIpAddress
+  mutation allocateIpAddress
+  mutation deleteCertificate
+  mutation releaseEgressIpAddress
+  mutation releaseIpAddress
+
+fly postgres.query
+  says: run any SQL, reads and writes, on
+  says: run any SQL, reads and writes, on any Postgres database
+  Postgres_databases_query
+
+fly postgres.restore
+  says: restore any backup over
+  says: restore any Postgres cluster from any backup
+  POST api.fly.io/api/v1/postgres/{cluster}/restore
+  POST api.fly.io/api/v1/postgresv2/{cluster}/restore
+  Postgres_restore
+
+fly postgres.write
+  says: make any change to anything, users and backups included, in
+  says: create any Postgres cluster, or make any change to any cluster's settings, databases, users, backups, extensions and attachments,
+  DELETE api.fly.io/api/v1/postgres/{cluster}/attachments/{app}
+  DELETE api.fly.io/api/v1/postgres/{cluster}/databases/{database}/extensions/{extension}
+  DELETE api.fly.io/api/v1/postgresv2/{cluster}/attachments/{app}
+  DELETE api.fly.io/api/v1/postgresv2/{cluster}/databases/{database}/extensions/{extension}
+  PATCH|DELETE api.fly.io/api/v1/postgres/{cluster}/users/{user}
+  PATCH|DELETE api.fly.io/api/v1/postgresv2/{cluster}/users/{user}
+  POST api.fly.io/api/v1/organizations/{org}/postgres
+  POST api.fly.io/api/v1/organizations/{org}/postgresv2
+  POST api.fly.io/api/v1/postgres/{cluster}/attachments
+  POST api.fly.io/api/v1/postgres/{cluster}/backups
+  POST api.fly.io/api/v1/postgres/{cluster}/databases
+  POST api.fly.io/api/v1/postgres/{cluster}/databases/{database}/extensions
+  POST api.fly.io/api/v1/postgres/{cluster}/users
+  POST api.fly.io/api/v1/postgresv2/{cluster}/attachments
+  POST api.fly.io/api/v1/postgresv2/{cluster}/backups
+  POST api.fly.io/api/v1/postgresv2/{cluster}/databases
+  POST api.fly.io/api/v1/postgresv2/{cluster}/databases/{database}/extensions
+  POST api.fly.io/api/v1/postgresv2/{cluster}/users
+  Postgres_attachments_create
+  Postgres_attachments_delete
+  Postgres_backups_create
+  Postgres_create
+  Postgres_databases_create
+  Postgres_extensions_disable
+  Postgres_extensions_enable
+  Postgres_fork
+  Postgres_maintenance_window_update
+  Postgres_users_create
+  Postgres_users_delete
+  Postgres_users_update_role
+  mutation createPostgresClusterDatabase
+  mutation createPostgresClusterUser
+  mutation detachPostgresCluster
+  mutation grantPostgresClusterUserAccess
+  mutation revokePostgresClusterUserAccess
+
+fly secret.read
+  says: read
+  says: read any secret
+  Secretkey_decrypt
+
+fly secret.write
+  says: set or remove
+  says: set or remove any secret or secret key
+  Secret_create
+  Secret_delete
+  Secretkey_delete
+  Secretkey_generate
+  Secretkey_set
+  Secrets_update
+  mutation setSecrets
+  mutation unsetSecrets
+
+fly secretkey.use
+  says: encrypt, sign or verify anything with
+  says: encrypt, sign or verify anything with any secret key
+  Secretkey_encrypt
+  Secretkey_sign
+  Secretkey_verify
+
+fly volume.delete
+  says: destroy
+  says: destroy any volume with snapshots kept
+  Volume_delete
+
+fly volume.write
+  says: create, change, extend, fork or snapshot
+  says: create, change, extend, fork or snapshot any volume
+  Volumes_create
+  Volumes_extend
+  Volumes_update
+  createVolumeSnapshot
+
+gcp object.read
+  says: read
+  says: read any object
+  aiplatform.media.download
+  aiplatform.projects.locations.agents.tasks.download
+  aiplatform.projects.locations.agents.tasks.downloadArtifact
+  aiplatform.projects.locations.publishers.files.download
+
+gcp object.write
+  says: write, restore or change the metadata of
+  says: write, restore or change the metadata of any object
+  storage.objects.bulkRestore
+  storage.objects.compose
+  storage.objects.copy
+  storage.objects.insert
+  storage.objects.move
+  storage.objects.patch
+  storage.objects.restore
+  storage.objects.rewrite
+  storage.objects.update
+
+gcp vertex.cache_write
+  says: create, change or delete any context cache of
+  aiplatform.projects.locations.cachedContents.create
+  aiplatform.projects.locations.cachedContents.delete
+  aiplatform.projects.locations.cachedContents.patch
+
+gcp vertex.data_read
+  says: read any data of
+  aiplatform.memoryBanks.memories.retrieve
+  aiplatform.memoryBanks.memories.retrieveProfiles
+  aiplatform.projects.locations.askContexts
+  aiplatform.projects.locations.asyncRetrieveContexts
+  aiplatform.projects.locations.augmentPrompt
+  aiplatform.projects.locations.exampleStores.fetchExamples
+  aiplatform.projects.locations.exampleStores.searchExamples
+  aiplatform.projects.locations.featureOnlineStores.featureViews.fetchFeatureValues
+  aiplatform.projects.locations.featureOnlineStores.featureViews.searchNearestEntities
+  aiplatform.projects.locations.featureOnlineStores.featureViews.streamingFetchFeatureValues
+  aiplatform.projects.locations.featurestores.entityTypes.readFeatureValues
+  aiplatform.projects.locations.featurestores.entityTypes.streamingReadFeatureValues
+  aiplatform.projects.locations.indexEndpoints.findNeighbors
+  aiplatform.projects.locations.indexEndpoints.readIndexDatapoints
+  aiplatform.projects.locations.memoryBanks.memories.retrieve
+  aiplatform.projects.locations.memoryBanks.memories.retrieveProfiles
+  aiplatform.projects.locations.reasoningEngines.memories.retrieve
+  aiplatform.projects.locations.reasoningEngines.memories.retrieveProfiles
+  aiplatform.projects.locations.retrieveContexts
+  aiplatform.reasoningEngines.memories.retrieve
+  aiplatform.reasoningEngines.memories.retrieveProfiles
+
+gcp vertex.invoke
+  says: send any request to
+  aiplatform.endpoints.chat.completions
+  aiplatform.endpoints.computeTokens
+  aiplatform.endpoints.countTokens
+  aiplatform.endpoints.generateContent
+  aiplatform.endpoints.predict
+  aiplatform.endpoints.predictLongRunning
+  aiplatform.endpoints.streamGenerateContent
+  aiplatform.projects.locations.endpoints.chat.completions
+  aiplatform.projects.locations.endpoints.computeTokens
+  aiplatform.projects.locations.endpoints.countTokens
+  aiplatform.projects.locations.endpoints.deployedModels.invoke.invoke
+  aiplatform.projects.locations.endpoints.directPredict
+  aiplatform.projects.locations.endpoints.directRawPredict
+  aiplatform.projects.locations.endpoints.explain
+  aiplatform.projects.locations.endpoints.generateContent
+  aiplatform.projects.locations.endpoints.invoke.invoke
+  aiplatform.projects.locations.endpoints.openapi.completions
+  aiplatform.projects.locations.endpoints.openapi.embeddings
+  aiplatform.projects.locations.endpoints.openapi.responses
+  aiplatform.projects.locations.endpoints.predict
+  aiplatform.projects.locations.endpoints.predictLongRunning
+  aiplatform.projects.locations.endpoints.rawPredict
+  aiplatform.projects.locations.endpoints.serverStreamingPredict
+  aiplatform.projects.locations.endpoints.streamGenerateContent
+  aiplatform.projects.locations.endpoints.streamRawPredict
+  aiplatform.projects.locations.publishers.models.batchEmbedContents
+  aiplatform.projects.locations.publishers.models.computeTokens
+  aiplatform.projects.locations.publishers.models.countTokens
+  aiplatform.projects.locations.publishers.models.embedContent
+  aiplatform.projects.locations.publishers.models.generateContent
+  aiplatform.projects.locations.publishers.models.invoke.invoke
+  aiplatform.projects.locations.publishers.models.predict
+  aiplatform.projects.locations.publishers.models.predictLongRunning
+  aiplatform.projects.locations.publishers.models.rawPredict
+  aiplatform.projects.locations.publishers.models.serverStreamingPredict
+  aiplatform.projects.locations.publishers.models.streamGenerateContent
+  aiplatform.projects.locations.publishers.models.streamRawPredict
+  aiplatform.publishers.models.computeTokens
+  aiplatform.publishers.models.countTokens
+  aiplatform.publishers.models.generateContent
+  aiplatform.publishers.models.predict
+  aiplatform.publishers.models.predictLongRunning
+  aiplatform.publishers.models.streamGenerateContent
+
+railway access.revoke
+  says: remove any member, access group, invitation or trusted domain of, or leave,
+  says: remove any member, access group, invitation or trusted domain, or leave any project or workspace,
+  mutation accessGroupDelete
+  mutation accessGroupMemberRemove
+  mutation accessGroupProjectDetach
+  mutation botScopeBindingRemove
+  mutation projectInvitationDelete
+  mutation projectLeave
+  mutation projectMemberRemove
+  mutation trustedDomainDelete
+  mutation workspaceLeave
+  mutation workspaceUserRemove
+
+railway account.activity
+  says: mark anything read or starred on
+  mutation notificationDeliveriesMarkAsRead
+  mutation projectFavoriteSet
+
+railway backup.delete
+  says: delete any volume backup of
+  mutation volumeInstanceBackupDelete
+
+railway bucket.write
+  says: create or change any bucket of
+  mutation bucketCreate
+  mutation bucketUpdate
+
+railway cloud_agent.dispatch
+  says: give any task to, answer, fork, deploy or publish the work of
+  says: give any task to, answer, fork, deploy or publish the work of any cloud agent
+  mutation cloudAgentDeploy
+  mutation cloudAgentFork
+  mutation cloudAgentTaskDispatch
+  mutation cloudAgentTaskPublish
+  mutation cloudAgentTaskRespond
+
+railway cloud_agent.write
+  says: change, archive, sleep, wake or delete, or cancel any task of,
+  says: create, change, archive, sleep, wake or delete any cloud agent, or cancel its tasks,
+  mutation cloudAgentArchive
+  mutation cloudAgentCheckpointCreate
+  mutation cloudAgentCheckpointDelete
+  mutation cloudAgentCreate
+  mutation cloudAgentDelete
+  mutation cloudAgentMarkSeen
+  mutation cloudAgentSessionRename
+  mutation cloudAgentSleep
+  mutation cloudAgentStateReport
+  mutation cloudAgentTaskCancel
+  mutation cloudAgentUnarchive
+  mutation cloudAgentWake
+  mutation devNewLandingTargetClear
+  mutation devNewLandingTargetSet
+
+railway credential.revoke
+  says: delete
+  says: delete any token, SSH key or session
+  mutation apiTokenDelete
+  mutation clearanceTokenRevoke
+  mutation loginSessionCancel
+  mutation projectTokenDelete
+  mutation sessionDelete
+  mutation sshPublicKeyDelete
+  mutation workspaceApiTokenDelete
+
+railway data.read
+  says: read any log, trace or output of
+  mutation cloudAgentTaskRecover
+
+railway database.write
+  says: change any managed database or cluster of
+  mutation cancelPitrHaWorkflow
+  mutation clearPitrHaWorkflowProgress
+  mutation disablePitrForHaCluster
+  mutation enablePitrForHaCluster
+  mutation serviceInstanceVulnRemediationDismiss
+  mutation serviceInstanceVulnRemediationPatchNow
+  mutation templateRevert
+
+railway deployment.control
+  says: restart, stop, cancel or remove any deployment, or run any cron, of
+  mutation deploymentCancel
+  mutation deploymentInstanceExecutionCreate
+  mutation deploymentRemove
+  mutation deploymentRestart
+  mutation deploymentStop
+
+railway dns.record_delete
+  says: delete
+  says: delete any DNS record
+  mutation railwayDomainDnsRecordDelete
+
+railway dns.record_write
+  says: create or change
+  says: create or change any DNS record
+  mutation railwayDomainDnsRecordCreate
+  mutation railwayDomainDnsRecordUpdate
+
+railway dns.settings_write
+  says: change any nameserver or renewal of
+  mutation railwayDomainNameserversSet
+  mutation railwayDomainUpdate
+
+railway domain.write
+  says: delete any domain or TCP proxy, or reissue any certificate, of
+  mutation customDomainDelete
+  mutation customDomainIssueCertificate
+  mutation serviceDomainDelete
+  mutation tcpProxyDelete
+
+railway edge.cache_write
+  says: change or purge any CDN cache of
+  mutation disableServiceCdn
+  mutation enableServiceCdn
+  mutation purgeServiceCache
+  mutation updateServiceEdgeConfig
+
+railway edge.security_write
+  says: change any edge rule or authentication of
+  mutation environmentClearanceDefaultUpdate
+  mutation projectClearanceDefaultUpdate
+  mutation serviceInstanceClearanceUpdate
+  mutation setServiceUnderAttackMode
+  mutation updateServiceEdgeRules
+
+railway email.routing_write
+  says: change any email forwarding of
+  mutation railwayDomainEmailForwardingRemoveAll
+  mutation railwayDomainEmailForwardingRuleCreate
+  mutation railwayDomainEmailForwardingRuleDelete
+  mutation railwayDomainEmailForwardingRuleSendTest
+  mutation railwayDomainEmailForwardingRuleUpdate
+
+railway environment.delete
+  says: delete
+  says: delete any environment with no volume and no bucket
+  mutation environmentDelete
+
+railway environment.write
+  says: create, rename or change
+  says: create, rename or change any environment
+  mutation canvasViewMerge
+  mutation environmentApplyChangeSet
+  mutation environmentCreate
+  mutation environmentIacPartialRelease
+  mutation environmentIacPartialTransfer
+  mutation environmentPatchCommit
+  mutation environmentPatchDismissFailure
+  mutation environmentPatchRestage
+  mutation environmentRename
+  mutation environmentStageChanges
+
+railway network.expose
+  says: open any port to the internet on
+  says: open any service port to the internet
+  mutation customDomainCreate
+  mutation customDomainUpdate
+  mutation serviceDomainCreate
+  mutation serviceDomainUpdate
+  mutation tcpProxyCreate
+
+railway network.write
+  says: change any private networking or static outbound IP of
+  mutation egressGatewayAssociationCreate
+  mutation egressGatewayAssociationsClear
+  mutation egressGatewayRollbackFromHA
+  mutation egressGatewayUpgradeToHA
+  mutation privateNetworkEndpointRename
+
+railway notification.write
+  says: create, change, delete or test any notification rule of
+  mutation notificationRuleCreate
+  mutation notificationRuleDelete
+  mutation notificationRuleUpdate
+  mutation webhookTest
+
+railway observability.write
+  says: change any dashboard or monitor of
+  mutation observabilityDashboardCreate
+  mutation observabilityDashboardMonitorCreate
+  mutation observabilityDashboardMonitorRemove
+  mutation observabilityDashboardMonitorUpdate
+  mutation observabilityDashboardReset
+  mutation observabilityDashboardUpdate
+
+railway project.write
+  says: create or change any setting of
+  says: create or claim any project, or change any project setting,
+  mutation projectClaim
+  mutation projectCreate
+  mutation projectFeatureFlagAdd
+  mutation projectFeatureFlagRemove
+  mutation projectScheduleDeleteCancel
+  mutation projectUpdate
+  mutation xAgentProjectClaim
+
+railway sandbox.exec
+  says: run any command in
+  says: run any command in any sandbox
+  mutation sandboxExec
+
+railway sandbox.write
+  says: change, checkpoint or destroy
+  says: create, change, checkpoint or destroy any sandbox, checkpoint or sandbox template
+  mutation sandboxCheckpointCreate
+  mutation sandboxCheckpointDelete
+  mutation sandboxCheckpointRename
+  mutation sandboxCreate
+  mutation sandboxDestroy
+  mutation sandboxHeartbeat
+  mutation sandboxTemplateBuild
+
+railway secret.read
+  says: read any variable or secret of
+  mutation environmentPreviewChangeSet
+
+railway service.create
+  says: create any service in
+  says: create any service
+  mutation dockerComposeImport
+  mutation githubRepoDeploy
+  mutation serviceCreate
+  mutation serviceDuplicate
+  mutation templateDeploy
+  mutation templateDeployV2
+
+railway service.delete
+  says: delete
+  says: delete any service with no volume
+  mutation serviceDelete
+
+railway service.deploy
+  says: deploy, redeploy, roll back or change the kind of anything on
+  says: deploy, redeploy, roll back or change the kind of any service
+  mutation deploymentApprove
+  mutation deploymentRedeploy
+  mutation deploymentRollback
+  mutation environmentPatchCommitStaged
+  mutation environmentTriggersDeploy
+  mutation environmentUnskipService
+  mutation serviceInstanceDeploy
+  mutation serviceInstanceDeployV2
+  mutation serviceInstanceRedeploy
+  mutation serviceKindUpdate
+
+railway service.settings_write
+  says: change any setting of, or disconnect the code source of,
+  says: change any service setting, or disconnect any service's code source,
+  mutation deploymentTriggerDelete
+  mutation serviceDisconnect
+  mutation serviceFeatureFlagAdd
+  mutation serviceFeatureFlagRemove
+  mutation serviceInstanceAutoDeployUpdate
+  mutation serviceInstanceAutoUpdateScheduleUpdate
+  mutation serviceInstanceAutoUpdateSnooze
+  mutation serviceInstanceAutoUpdateSnoozeClear
+  mutation serviceInstanceLimitsUpdate
+  mutation serviceInstanceUpdate
+  mutation serviceRemoveUpstreamUrl
+  mutation serviceUpdate
+
+railway service.source_write
+  says: change any code source or command of
+  says: change any service's code source or commands
+  mutation baseEnvironmentOverride
+  mutation deploymentTriggerCreate
+  mutation deploymentTriggerUpdate
+  mutation githubRepoUpdate
+  mutation serviceConnect
+  mutation templateServiceSourceEject
+
+railway shell.service
+  says: open any shell on
+  says: open any shell on any service
+  mutation generateShellToken
+
+railway signal.write
+  says: change any runtime flag of
+  mutation signalCreate
+  mutation signalDefaultSet
+  mutation signalDelete
+  mutation signalReplace
+  mutation signalRollback
+  mutation signalRuleSet
+  mutation signalRuleUnset
+
+railway telemetry.send
+  says: send any CLI usage event for
+  mutation cliAuthEventTrack
+  mutation cliEventTrack
+  mutation setupAgentEventTrack
+
+railway template.write
+  says: change, clone, unpublish or delete
+  says: generate, change, clone, unpublish or delete any template
+  mutation templateClone
+  mutation templateDelete
+  mutation templateGenerate
+  mutation templateUnpublish
+  mutation templateVolumeUpdate
+
+railway variable.write
+  says: set or delete any variable of
+  mutation sharedVariableConfigure
+  mutation variableCollectionUpsert
+  mutation variableDelete
+  mutation variableUpsert
+
+railway volume.restore
+  says: restore any volume backup or point in time of
+  mutation volumeInstanceBackupRestore
+  mutation volumeInstancePITRRestore
+
+railway volume.write
+  says: create, attach, detach, resize, change or back up any volume, or change any backup schedule, of
+  mutation volumeCreate
+  mutation volumeInstanceBackupCreate
+  mutation volumeInstanceBackupLock
+  mutation volumeInstanceBackupScheduleUpdate
+  mutation volumeInstanceUpdate
+  mutation volumeUpdate
+
+railway workspace.write
+  says: change any setting of
+  says: change any workspace setting
+  mutation workspaceUpdate
