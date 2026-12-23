@@ -5,7 +5,7 @@ import * as v from "./vault.js";
 import * as dk from "./device-key.js";
 import { qrMatrix, qrPath } from "./qr.js";
 import * as rm from "./render-model.js";
-import { addKeyFlow, changeCredentialsFlow, deviceEnrollFlow, deviceReviewFlow, handoffFlow, IllegalTransition } from "./ui-flows.js";
+import { addKeyFlow, admissionDisplayMessage, changeCredentialsFlow, createStartupRetryController, deviceEnrollFlow, deviceReviewFlow, handoffFlow, IllegalTransition, isTransientAdmissionError } from "./ui-flows.js";
 import {
   AWS_ENV, AZURE_ROOT_MAX, BUCKET, GATEWAY_PRESET, GIT_CREDENTIAL_LINES, GOOGLE_ROOT_MAX, LOCATION, REGION, VAULT, checkAzureRoot, checkGoogleRoot, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup,
   gatewayKeyHost, gatewayPlaceholder, hasTemplates, importFolder, namedServices, namesHost, offerParam, pairAws, paramError, paramValues, parseDotenv,
@@ -567,10 +567,13 @@ function showError(err, retry = null) {
     const seq = r21AuthorityWarningSeqs.get(err) ?? null;
     if (seq !== null && seq < statusAppliedSeq) return;
     r21ShownAuthorityWarningSeq = seq;
+    startupErrorShown = false;
+    const waitBox = $("startup-wait");
+    if (waitBox) waitBox.hidden = true;
   }
   let code;
   let text;
-  if (err instanceof PageError) [code, text] = [err.code, err.message];
+  if (err instanceof PageError) [code, text] = [err.code, err.code === "fence_admission_blocked" && err.status === 503 ? admissionDisplayMessage(err) : err.message];
   else if (err && (err.name === "NotAllowedError" || err.name === "AbortError")) [code, text] = ["passkey_cancelled", "the passkey prompt was cancelled or timed out. Nothing changed; try again."];
   else if (err && err.name === "InvalidStateError") [code, text] = ["passkey_exists", "this authenticator already holds a passkey for this vault. Use another device or security key."];
   else if (err && err.name) [code, text] = [err.name, err.message];
@@ -582,7 +585,7 @@ function showError(err, retry = null) {
     code === "fenced_journal_unexpected_tail";
   fill(box,
     h("p", null, h("strong", null, uncertainOutcome ? "No answer: " : "Not done: "), text ? `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}` : ""),
-    errorAction(code, retry, dialog),
+    errorAction(code, retry, dialog, err),
     h("details", { class: "error-details" }, h("summary", null, "Details"), h("p", { class: "code" }, h("code", { translate: "no" }, code))),
   );
   box.hidden = false;
@@ -615,9 +618,11 @@ function dialogErrorBox(dialog) {
 }
 
 // errorAction is the next step of an error with a known one, as a button: a
-// cancelled prompt's Try again, a locked vault's Unlock; null for none.
-function errorAction(code, retry, dialog) {
+// cancelled prompt's Try again, a startup admission wait's Retry, a locked
+// vault's Unlock; null for none.
+function errorAction(code, retry, dialog, err = null) {
   if (code === "passkey_cancelled" && retry) return h("p", null, h("button", { type: "button", onclick: retry }, "Try again"));
+  if (code === "fence_admission_blocked" && retry && isTransientAdmissionError(err)) return h("p", null, h("button", { type: "button", onclick: retry }, "Retry"));
   if (code === "vault_locked") {
     return h("p", null, h("button", { type: "button", onclick: () => {
       if (dialog) {
@@ -661,6 +666,7 @@ function keepNotice() {
 }
 
 function clearMessages() {
+  startupErrorShown = false;
   for (const box of document.querySelectorAll("#error, #notice, .dialog-error")) box.hidden = true;
 }
 
@@ -672,9 +678,96 @@ function isDedicatedR21OrCeremonyView() {
   return Boolean(ho || r21Review || r21Enroll || r21ResetViewShown || status?.enforcement_mode === "reset_pending");
 }
 
-function showDashboardError(err) {
+const startupRetry = createStartupRetryController();
+let startupRetryTimer = 0;
+let startupErrorShown = false;
+let openLinkedAfterStartup = false;
+
+function clearStartupWait() {
+  if (startupRetryTimer) {
+    clearTimeout(startupRetryTimer);
+    startupRetryTimer = 0;
+  }
+  startupRetry.reset();
+  openLinkedAfterStartup = false;
+  const waitBox = $("startup-wait");
+  if (waitBox) waitBox.hidden = true;
+  if (startupErrorShown) {
+    $("error").hidden = true;
+    startupErrorShown = false;
+  }
+}
+
+function renderStartupWait() {
+  const waitBox = $("startup-wait");
+  if (!waitBox) return;
+  fill(waitBox, h("p", null, h("strong", null, "Finishing startup… "), h("span", { class: "meta" }, "Retrying automatically.")));
+  waitBox.hidden = false;
+  if (startupErrorShown) {
+    $("error").hidden = true;
+    startupErrorShown = false;
+  }
+}
+
+function runStartupRefresh() {
+  const runLinked = openLinkedAfterStartup;
+  refresh()
+    .then(() => {
+      if (runLinked) openLinked();
+    })
+    .catch((err) => showDashboardError(err, { runOpenLinked: runLinked }));
+}
+
+function scheduleStartupRetryTick(delayMs) {
+  startupRetryTimer = setTimeout(() => {
+    startupRetryTimer = 0;
+    if (isDedicatedR21OrCeremonyView()) {
+      clearStartupWait();
+      listsWaiting = true;
+      return;
+    }
+    if (busy) {
+      scheduleStartupRetryTick(1000);
+      return;
+    }
+    runStartupRefresh();
+  }, delayMs);
+}
+
+function retryStartupLoad() {
+  const runLinked = openLinkedAfterStartup;
+  clearStartupWait();
+  openLinkedAfterStartup = runLinked;
+  renderStartupWait();
+  runStartupRefresh();
+}
+
+function handleTransientAdmissionFailure(err, { runOpenLinked = false } = {}) {
+  if (runOpenLinked) openLinkedAfterStartup = true;
+  if (startupRetry.state() === "exhausted" || startupRetryTimer) return;
+  const step = startupRetry.onTransientFailure();
+  if (step.action === "retry") {
+    renderStartupWait();
+    scheduleStartupRetryTick(step.delayMs);
+    return;
+  }
+  const waitBox = $("startup-wait");
+  if (waitBox) waitBox.hidden = true;
+  const exhaustedErr = new PageError(err.code, admissionDisplayMessage(err));
+  exhaustedErr.status = err.status;
+  exhaustedErr.body = err.body;
+  showError(exhaustedErr, retryStartupLoad);
+  startupErrorShown = true;
+}
+
+function showDashboardError(err, { runOpenLinked = false } = {}) {
   // Background dashboard reads must not focus the global error banner during an active ceremony/review/enrollment/reset view.
   if (isDedicatedR21OrCeremonyView()) return;
+  if (isTransientAdmissionError(err, { enforcementMode: status?.enforcement_mode ?? null, dedicatedView: false })) {
+    handleTransientAdmissionFailure(err, { runOpenLinked });
+    return;
+  }
+  clearStartupWait();
   showError(err);
 }
 
@@ -13987,16 +14080,24 @@ let listsWaiting = false;
 async function refresh() {
   if (!(await readVaultStatus())) return;
   renderStatus();
-  if (status.setup_needed) return;
+  if (status.setup_needed) {
+    clearStartupWait();
+    return;
+  }
   if (isDedicatedR21OrCeremonyView()) {
+    clearStartupWait();
     listsWaiting = true;
     return;
   }
   listsWaiting = false;
-  if (!canRead) return;
+  if (!canRead) {
+    clearStartupWait();
+    return;
+  }
   await loadOffers();
   await loadMachineOffers();
   if (isDedicatedR21OrCeremonyView()) {
+    clearStartupWait();
     listsWaiting = true;
     return;
   }
@@ -14007,11 +14108,13 @@ async function refresh() {
     : Promise.resolve({ incidents: [], policies: [], decoys: [], diagnostics: {} });
   const lists = await Promise.all([readList("/v1/credentials"), readList("/v1/tokens"), readList("/v1/jwt-trusts"), readList("/v1/blocks"), canaryPromise]);
   if (isDedicatedR21OrCeremonyView()) {
+    clearStartupWait();
     listsWaiting = true;
     return;
   }
   if (lists.includes(null)) {
     renderOverview();
+    clearStartupWait();
     return;
   }
   const [{ credentials, retired_credential_ids: retired }, { tokens }, { jwt_trusts: trusts, presets: trustPresets }, { blocks: blocksNow }, canariesNow] = lists;
@@ -14028,6 +14131,7 @@ async function refresh() {
   renderDrafts();
   await loadKeys();
   await refreshAudit();
+  clearStartupWait();
 }
 
 // L opens the same lock flow as the header's Lock button; locking still needs
@@ -16277,7 +16381,7 @@ function init() {
   });
   updateRulesSummary();
   readHandoff();
-  refresh().then(openLinked).catch(showDashboardError);
+  refresh().then(openLinked).catch((err) => showDashboardError(err, { runOpenLinked: true }));
   setInterval(() => {
     if (document.hidden) return;
     if (busy) {
@@ -16295,9 +16399,15 @@ function init() {
         pollOwnAttemptStatus(r21Enroll).catch(() => undefined);
       }
       if (isDedicatedR21OrCeremonyView()) {
+        clearStartupWait();
         listsWaiting = true;
         return;
       }
+      if (status?.enforcement_mode === "fenced" || status?.enforcement_mode === "reset_pending" || status?.setup_needed || !canRead) {
+        clearStartupWait();
+      }
+      if (startupRetry.state() === "waiting") return;
+      if (startupRetry.state() === "exhausted") return refresh();
       return Promise.all([loadOffers(), loadMachineOffers(), loadKeys(), loadBlocks()]);
     }).catch(showDashboardError);
   }, 15000);

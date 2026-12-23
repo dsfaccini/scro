@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { addKeyFlow, changeCredentialsFlow, handoffFlow, IllegalTransition, moves, pathTo, uiFlow } from "./assets/ui-flows.js";
+import { addKeyFlow, admissionDisplayMessage, changeCredentialsFlow, createStartupRetryController, handoffFlow, IllegalTransition, isTransientAdmissionError, moves, pathTo, STARTUP_ADMISSION_DELAYS_MS, uiFlow } from "./assets/ui-flows.js";
 
 const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
 const flows = [handoffFlow, addKeyFlow, changeCredentialsFlow];
@@ -225,4 +225,63 @@ test("llm gate Slice 2 Vault helpers and compact (i) disclosure invariants", asy
   assert.ok(app.includes("async function enableLlmGate(c, provider)"));
   // Offer review displays Gate: llm when offer carries gate.
   assert.ok(app.includes("o.gate === LLM_GATE"));
+});
+
+test("startup admission retry classifies only transient 503 fence_admission_blocked errors", () => {
+  const stagedMsg = "gate upstream absent or failed R21 staged admission";
+  assert.equal(isTransientAdmissionError({ code: "fence_admission_blocked", status: 503, message: stagedMsg }), true);
+  assert.equal(isTransientAdmissionError({ code: "fence_admission_blocked", status: 503, message: stagedMsg }, { enforcementMode: "staged" }), true);
+  assert.equal(isTransientAdmissionError({ code: "fence_admission_blocked", status: 503, message: stagedMsg }, { enforcementMode: "enforced" }), true);
+  assert.equal(isTransientAdmissionError({ code: "fence_admission_blocked", status: 503, message: "" }, { enforcementMode: "staged" }), true);
+
+  // Never retry client-side errors, non-503/4xx responses, or non-admission codes.
+  assert.equal(isTransientAdmissionError({ code: "fence_admission_blocked", message: stagedMsg }), false);
+  for (const status of [400, 401, 403, 409, 500, 502]) {
+    assert.equal(isTransientAdmissionError({ code: "fence_admission_blocked", status, message: stagedMsg }), false);
+  }
+  assert.equal(isTransientAdmissionError({ code: "vault_locked", status: 503, message: "locked" }), false);
+  assert.equal(isTransientAdmissionError({ code: "vault_not_set_up", status: 503, message: "vault is not set up" }), false);
+
+  // Never retry dedicated views or non-transient fence modes/messages.
+  assert.equal(isTransientAdmissionError({ code: "fence_admission_blocked", status: 503, message: stagedMsg }, { dedicatedView: true }), false);
+  for (const enforcementMode of ["fenced", "reset_pending", "uninitialized"]) {
+    assert.equal(isTransientAdmissionError({ code: "fence_admission_blocked", status: 503, message: stagedMsg }, { enforcementMode }), false);
+  }
+  for (const message of [
+    "vault is fenced; only defensive routes and static review shell are admitted",
+    "vault.unlock is closed in reset_pending",
+    "vault is uninitialized; only setup routes are admitted",
+    "unrecognized external fence mode",
+    "external fence unreadable",
+    "proxy mode/generation/vault_id/witness disagrees with staged fence",
+    "proxy does not match enforced external fence witness",
+  ]) {
+    assert.equal(isTransientAdmissionError({ code: "fence_admission_blocked", status: 503, message }), false, message);
+  }
+
+  // Plain display copy hides internal R21 jargon for transient startup blocks only.
+  const plain = admissionDisplayMessage({ code: "fence_admission_blocked", status: 503, message: stagedMsg });
+  assert.equal(plain, "the vault is still finishing startup. Wait a moment, then try again.");
+  assert.ok(!/R21/i.test(plain));
+  assert.equal(admissionDisplayMessage({ code: "fence_admission_blocked", status: 503, message: "vault is fenced and unavailable" }), "vault is fenced and unavailable");
+});
+
+test("startup retry controller is bounded and resets cleanly", () => {
+  assert.ok(STARTUP_ADMISSION_DELAYS_MS.length > 0);
+  assert.ok(STARTUP_ADMISSION_DELAYS_MS.every((d) => Number.isInteger(d) && d > 0));
+  const ctrl = createStartupRetryController([100, 200]);
+  assert.equal(ctrl.state(), "idle");
+  assert.deepEqual(ctrl.onTransientFailure(), { action: "retry", delayMs: 100, attempt: 1 });
+  assert.equal(ctrl.state(), "waiting");
+  assert.deepEqual(ctrl.onTransientFailure(), { action: "retry", delayMs: 200, attempt: 2 });
+  assert.deepEqual(ctrl.onTransientFailure(), { action: "exhausted", attempt: 2 });
+  assert.equal(ctrl.state(), "exhausted");
+  assert.deepEqual(ctrl.onTransientFailure(), { action: "exhausted", attempt: 2 });
+  ctrl.reset();
+  assert.equal(ctrl.state(), "idle");
+  assert.equal(ctrl.attempt(), 0);
+  assert.deepEqual(ctrl.onTransientFailure(), { action: "retry", delayMs: 100, attempt: 1 });
+
+  const html = readFileSync(new URL("./assets/index.html", import.meta.url), "utf8");
+  assert.match(html, /<div id="startup-wait" class="banner" role="status" hidden><\/div>/);
 });

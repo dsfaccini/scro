@@ -6381,6 +6381,145 @@ await page.click('#nav a[href="#vault"]');
   await page.keyboard.press("Escape");
 }
 
+// ---- transient post-unlock 503 fence_admission_blocked startup wait & recovery ----
+{
+  const stagedMsg = "gate upstream absent or failed R21 staged admission";
+  const waitPage = await context.newPage();
+  try {
+    let attempts = 0;
+    await waitPage.route("**/v1/passkey-offers", (route) => {
+      attempts += 1;
+      if (attempts <= 2) {
+        return safeFulfill(route, {
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "fence_admission_blocked", message: stagedMsg }),
+        });
+      }
+      return route.continue();
+    });
+    await waitPage.goto("https://broker.test/#vault");
+    await waitPage.waitForSelector("#startup-wait:not([hidden])", { timeout: 10000 });
+    const waitInfo = await waitPage.evaluate(() => {
+      const el = document.querySelector("#startup-wait");
+      const err = document.querySelector("#error");
+      return {
+        text: el?.textContent || "",
+        role: el?.getAttribute("role"),
+        className: el?.className || "",
+        errorHidden: Boolean(err?.hidden),
+      };
+    });
+    expect("startup wait: calm status banner shown without R21 jargon or red error",
+      waitInfo.text.includes("Finishing startup…") && !/R21/i.test(waitInfo.text)
+        && waitInfo.role === "status" && !waitInfo.className.includes("danger") && waitInfo.errorHidden,
+      waitInfo);
+    await waitPage.waitForSelector("#startup-wait[hidden]", { state: "attached", timeout: 15000 });
+    await waitPage.waitForSelector("#overview li", { timeout: 10000 });
+    const recovered = await waitPage.evaluate(() => ({
+      attempts: 0,
+      errorHidden: Boolean(document.querySelector("#error")?.hidden),
+      overviewText: document.querySelector("#overview")?.textContent || "",
+    }));
+    expect("startup wait: recovers automatically once admission opens",
+      attempts >= 3 && recovered.errorHidden && /Credentials/.test(recovered.overviewText),
+      { attempts, ...recovered });
+  } finally {
+    await waitPage.close();
+  }
+
+  // Persistent 503 past bounded window shows plain retryable message with Retry button.
+  const retryPage = await context.newPage();
+  try {
+    let blockOffers = true;
+    let attempts = 0;
+    let resolveNextAttempt = null;
+    await retryPage.clock.install();
+    await retryPage.route("**/v1/passkey-offers", (route) => {
+      attempts += 1;
+      if (resolveNextAttempt) {
+        const done = resolveNextAttempt;
+        resolveNextAttempt = null;
+        done();
+      }
+      if (blockOffers) {
+        return safeFulfill(route, {
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "fence_admission_blocked", message: stagedMsg }),
+        });
+      }
+      return route.continue();
+    });
+    await retryPage.goto("https://broker.test/#vault");
+    await retryPage.waitForSelector("#startup-wait:not([hidden])", { timeout: 10000 });
+    for (const ms of [1000, 2000, 4000, 8000, 8000, 8000, 8000, 8000]) {
+      if (await retryPage.locator("#error:not([hidden])").count()) break;
+      const sawAttempt = new Promise((resolve) => {
+        resolveNextAttempt = resolve;
+      });
+      await retryPage.clock.runFor(ms + 50);
+      await Promise.race([
+        sawAttempt,
+        retryPage.waitForSelector("#error:not([hidden])", { timeout: 5000 }).catch(() => null),
+      ]);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    await retryPage.waitForSelector("#error:not([hidden])", { timeout: 10000 });
+    const exhausted = await retryPage.evaluate(() => {
+      const err = document.querySelector("#error");
+      const mainText = err?.querySelector("p")?.textContent || "";
+      return {
+        waitHidden: Boolean(document.querySelector("#startup-wait")?.hidden),
+        mainText,
+        detailsText: err?.querySelector(".error-details")?.textContent || "",
+        retryButton: err?.querySelector("button")?.textContent || "",
+      };
+    });
+    expect("startup wait exhausted: plain retryable message without R21 jargon and Retry button",
+      exhausted.waitHidden && /still finishing startup/i.test(exhausted.mainText) && !/R21/i.test(exhausted.mainText)
+        && exhausted.detailsText.includes("fence_admission_blocked") && exhausted.retryButton === "Retry",
+      { attempts, ...exhausted });
+    blockOffers = false;
+    await retryPage.locator("#error button", { hasText: "Retry" }).click();
+    await retryPage.waitForSelector("#error[hidden]", { state: "attached", timeout: 10000 });
+    await retryPage.waitForSelector("#startup-wait[hidden]", { state: "attached", timeout: 10000 });
+    await retryPage.waitForSelector("#overview li", { timeout: 10000 });
+    expect("startup wait exhausted: Retry recovers cleanly", /Credentials/.test(await retryPage.textContent("#overview") || ""), attempts);
+  } finally {
+    await retryPage.close();
+  }
+
+  // Non-transient 403 and fenced 503 never enter startup wait or auto-retry.
+  for (const [label, statusCode, message] of [
+    ["403 fence_admission_blocked", 403, "forbidden"],
+    ["503 fenced message", 503, "vault is fenced; only defensive routes and static review shell are admitted"],
+  ]) {
+    const denyPage = await context.newPage();
+    try {
+      let hits = 0;
+      await denyPage.route("**/v1/passkey-offers", (route) => {
+        hits += 1;
+        return safeFulfill(route, {
+          status: statusCode,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "fence_admission_blocked", message }),
+        });
+      });
+      await denyPage.goto("https://broker.test/#vault");
+      await denyPage.waitForSelector("#error:not([hidden])", { timeout: 10000 });
+      await denyPage.waitForTimeout(1500);
+      const state = await denyPage.evaluate(() => ({
+        waitHidden: Boolean(document.querySelector("#startup-wait")?.hidden),
+        hasRetry: Boolean(document.querySelector("#error button")),
+      }));
+      expect(`startup wait skips retry on ${label}`, hits === 1 && state.waitHidden && !state.hasRetry, { hits, ...state });
+    } finally {
+      await denyPage.close();
+    }
+  }
+}
+
 // ---- the relay drops the gate's headers ----
 const cookies = await context.cookies();
 expect("no gate cookie reached the browser, only the vault's read cookie", cookies.every((c) => c.name === "__Host-scro-read"), cookies);

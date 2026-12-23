@@ -308,3 +308,51 @@ export const deviceReviewFlow = uiFlow("deviceReview", "loading", {
   alreadyEnded: {},
   refused: { retry: "loading" },
 });
+
+// Bounded exponential backoff delays for transient post-unlock / startup
+// HTTP 503 fence_admission_blocked responses during dashboard reads.
+export const STARTUP_ADMISSION_DELAYS_MS = Object.freeze([1000, 2000, 4000, 8000, 8000, 8000, 8000, 8000]);
+
+const NON_TRANSIENT_ADMISSION_RE = /fenced|reset_pending|uninitialized|unrecognized|external fence unreadable|disagrees with staged fence|does not match enforced/i;
+
+export function isTransientAdmissionError(err, { enforcementMode = null, dedicatedView = false } = {}) {
+  if (dedicatedView) return false;
+  if (!err || err.code !== "fence_admission_blocked" || err.status !== 503) return false;
+  if (enforcementMode === "fenced" || enforcementMode === "reset_pending" || enforcementMode === "uninitialized") return false;
+  if (typeof err.message === "string" && NON_TRANSIENT_ADMISSION_RE.test(err.message)) return false;
+  return true;
+}
+
+export function admissionDisplayMessage(err) {
+  if (isTransientAdmissionError(err)) {
+    return "the vault is still finishing startup. Wait a moment, then try again.";
+  }
+  return err && typeof err.message === "string" ? err.message : "";
+}
+
+// Explicit state machine for bounded startup admission retries:
+//   idle -> waiting -> waiting -> exhausted
+//   waiting | exhausted -> idle (on success or manual retry reset)
+export function createStartupRetryController(delaysMs = STARTUP_ADMISSION_DELAYS_MS) {
+  let state = "idle";
+  let attempt = 0;
+  return {
+    state: () => state,
+    attempt: () => attempt,
+    onTransientFailure() {
+      if (state === "exhausted") return { action: "exhausted", attempt };
+      if (attempt < delaysMs.length) {
+        const delayMs = delaysMs[attempt];
+        attempt += 1;
+        state = "waiting";
+        return { action: "retry", delayMs, attempt };
+      }
+      state = "exhausted";
+      return { action: "exhausted", attempt };
+    },
+    reset() {
+      state = "idle";
+      attempt = 0;
+    },
+  };
+}
