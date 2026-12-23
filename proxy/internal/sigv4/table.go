@@ -17,6 +17,7 @@ type Protocol string
 
 const (
 	ProtocolQuery    Protocol = "query"
+	ProtocolEC2      Protocol = "ec2"
 	ProtocolJSON     Protocol = "json"
 	ProtocolRestJSON Protocol = "rest-json"
 	ProtocolRestXML  Protocol = "rest-xml"
@@ -31,7 +32,7 @@ type Row struct {
 	SigningName string   `json:"signing_name"`
 	Region      string   `json:"region"`
 	Protocol    Protocol `json:"protocol"`
-	// APIVersion and XMLNamespace are set on query rows only.
+	// APIVersion and XMLNamespace are set on query and ec2 rows only.
 	APIVersion   string `json:"api_version,omitempty"`
 	XMLNamespace string `json:"xml_namespace,omitempty"`
 	// TargetPrefix and JSONVersion are set on json rows only.
@@ -113,6 +114,10 @@ func Lookup(host string) (Row, bool) {
 			return jsonRow("secretsmanager", r, "secretsmanager"), true
 		case "ssm":
 			return jsonRow("ssm", r, "AmazonSSM"), true
+		case "ec2":
+			return ec2Row(r), true
+		case "servicequotas":
+			return jsonRow("servicequotas", r, "ServiceQuotasV20190624"), true
 		case "s3":
 			return s3Row(r), true
 		}
@@ -130,6 +135,10 @@ func queryRow(service, region, version, namespace string) Row {
 
 func stsRow(region string) Row {
 	return queryRow("sts", region, "2011-06-15", "https://sts.amazonaws.com/doc/2011-06-15/")
+}
+
+func ec2Row(region string) Row {
+	return Row{ServiceModel: "ec2", SigningName: "ec2", Region: region, Protocol: ProtocolEC2, APIVersion: "2016-11-15", XMLNamespace: "http://ec2.amazonaws.com/doc/2016-11-15"}
 }
 
 func jsonRow(service, region, targetPrefix string) Row {
@@ -151,9 +160,11 @@ func (r Row) IsS3() bool {
 var serviceProtocols = map[string]Protocol{
 	"bedrock":         ProtocolRestJSON,
 	"bedrock-runtime": ProtocolRestJSON,
+	"ec2":             ProtocolEC2,
 	"iam":             ProtocolQuery,
 	"s3":              ProtocolRestXML,
 	"secretsmanager":  ProtocolJSON,
+	"servicequotas":   ProtocolJSON,
 	"ssm":             ProtocolJSON,
 	"sts":             ProtocolQuery,
 }

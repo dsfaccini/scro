@@ -93,8 +93,8 @@ scro covers today:
 
 - **GitHub** (`github`), deciding each REST, GraphQL, and git request by its
   action: a push, a merge, a repo delete.
-- **AWS** (`aws`), deciding each IAM, STS, Bedrock, Secrets Manager, SSM, and
-  S3 call by its action.
+- **AWS** (`aws`), deciding each IAM, STS, Bedrock, Secrets Manager, SSM, EC2,
+  Service Quotas, and S3 call by its action.
 - **Azure** (`azure`), for Resource Manager and Key Vault. The service
   principal stays in the vault and every access token in the proxy process;
   the machine holds only a placeholder.

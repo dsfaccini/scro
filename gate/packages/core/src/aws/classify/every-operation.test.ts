@@ -65,7 +65,12 @@ describe("every operation of the pinned models", () => {
         const reached = new Set<AwsActionName>()
         for (const fill of [requiredFill, fullFill()]) {
           for (const bodyTruncated of [false, true]) {
-            const read = readOf(model, op, fill, bodyTruncated)
+            const built = readOf(model, op, fill, bodyTruncated)
+            // Keep DryRun false so the full fill exercises each EC2 operation's primary row.
+            const read =
+              model.serviceModel === "ec2" && built.members["DryRun"] === true
+                ? { ...built, members: { ...built.members, DryRun: false } }
+                : built
             const name = `${id(model, op.name)}${fill.full ? " (full)" : ""}${bodyTruncated ? " (cut)" : ""}`
             const out = classifyAwsRead(read, call, { credentialAccount: "123456789012" })
             if (Result.isFailure(out)) {

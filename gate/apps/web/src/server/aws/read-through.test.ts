@@ -221,6 +221,8 @@ describe("the fake proxy refuses what the proxy process refuses", () => {
       }
       for (const entry of neverFetch) {
         const [model = "", op = ""] = entry.split(":")
+        // EC2 is not a query or json fetch service, so CheckFetchOperation refuses it before the floor check.
+        if (model === "ec2") continue
         const row = hosts[model]
         if (row === undefined) return assert.fail(`no host for ${entry}`)
         const status = yield* send(

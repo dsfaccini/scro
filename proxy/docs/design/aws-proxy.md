@@ -37,11 +37,11 @@ packages. "Inference" marks the rest.
    every table host but S3, an `x-amz-*` or `x-amzn-bedrock-*` header outside
    the declared headers or with a name that is not an HTTP token, a repeated
    declared header, a path or query with no single canonical form, any query
-   string on an IAM, STS, Secrets Manager or SSM host, and `range` or a
+   string on an IAM, STS, Secrets Manager, SSM, EC2 or Service Quotas host, and `range` or a
    conditional header on an IAM, STS or SSM host.
 4. **The authorize call gains `signing`**, from the table:
    `{"service", "region", "service_model"}`. The body travels as it does
-   today. The AWS gate's declared headers, 83 names and one prefix at the
+   today. The AWS gate's declared headers, 84 names and one prefix at the
    gate's botocore pin, come from the service models by a fixed rule.
 5. **Every AWS deny is checked against a byte template** per protocol:
    status 400 to 499 but 429, one content type, one of two codes, at most
@@ -68,7 +68,7 @@ packages. "Inference" marks the rest.
 ## 1. Scope
 
 In scope, as `aws-gate.md` §1: IAM, STS, the Bedrock control plane and
-runtime, Secrets Manager, SSM and S3 general-purpose buckets, in the `aws`
+runtime, Secrets Manager, SSM, EC2, Service Quotas and S3 general-purpose buckets, in the `aws`
 partition.
 
 Out of scope. These hosts stay out of the table, so a request to one goes
@@ -127,6 +127,8 @@ row. The client's own `Credential=` scope is never read.
 | `sts.{r}.amazonaws.com` | `sts` | `sts` | `{r}` | query, `2011-06-15` |
 | `secretsmanager.{r}.amazonaws.com` | `secretsmanager` | `secretsmanager` | `{r}` | json 1.1, target prefix `secretsmanager` |
 | `ssm.{r}.amazonaws.com` | `ssm` | `ssm` | `{r}` | json 1.1, target prefix `AmazonSSM` |
+| `ec2.{r}.amazonaws.com` | `ec2` | `ec2` | `{r}` | ec2, `2016-11-15` |
+| `servicequotas.{r}.amazonaws.com` | `servicequotas` | `servicequotas` | `{r}` | json 1.1, target prefix `ServiceQuotasV20190624` |
 | `s3.amazonaws.com`, `{b}.s3.amazonaws.com` | `s3` | `s3` | `us-east-1` | rest-xml |
 | `s3.{r}.amazonaws.com`, `{b}.s3.{r}.amazonaws.com` | `s3` | `s3` | `{r}` | rest-xml |
 
@@ -145,9 +147,10 @@ row. The client's own `Credential=` scope is never read.
   (verified).
 - **Protocol, API version, target prefix and JSON version** are each
   service's `metadata` in `service-2.json.gz`, the same in 1.42.63 and
-  1.43.123 (verified). The query rows also carry the `xmlNamespace`
+  1.43.123 (verified). The query and `ec2` rows also carry `api_version` and `xml_namespace`
   (`https://iam.amazonaws.com/doc/2010-05-08/`,
-  `https://sts.amazonaws.com/doc/2011-06-15/`, verified), which the deny
+  `https://sts.amazonaws.com/doc/2011-06-15/`,
+  `http://ec2.amazonaws.com/doc/2016-11-15/`, verified), which the deny
   template uses (section 10).
 - **`{r}`** is `^(us|eu|ap|sa|ca|me|af|il|mx)-[a-z]+-[0-9]+$`: the `aws`
   partition's `regionRegex` in `botocore/data/partitions.json`
@@ -225,7 +228,7 @@ names are sorted and the values trimmed, with runs of spaces collapsed.
   in a URL: it encodes with `quote(…, safe='-_.~')`, verified in its
   captures. (Form bodies are another matter: botocore sends `+` there, and
   the gate decodes it as a space, spar-11 §1 item 2.)
-- **No query string at all** on a query or json protocol host, not even a
+- **No query string at all** on a query, ec2 or json protocol host, not even a
   bare `?`. Those protocols put every parameter in the body (smithy
   [awsQuery](https://smithy.io/2.0/aws/protocols/aws-query-protocol.html):
   `POST` to the root URL, form body; [awsJson1_1](https://smithy.io/2.0/aws/protocols/aws-json-1_1-protocol.html):
@@ -295,7 +298,7 @@ request the proxy would not sign as given:
 | undeclared AWS header | a header named `x-amz-*` or `x-amzn-bedrock-*` that is not a declared header of the AWS gate and not one the proxy replaces (`x-amz-date`, `x-amz-content-sha256`, `x-amz-security-token`). `x-amz-user-agent` is dropped, as SDK metadata (section 10, item 5) | 400 |
 | repeated header | a forwarded or declared header, `x-amz-meta-*` included, that appears more than once, User-Agent aside (`errDuplicateHeader` in `internal/proxy/inject.go`, now reaching the prefix) | 400 |
 | reserved bucket | an S3 bucket name, the `{b}` label or a path-style first segment, raw or percent-decoded, in any case, that ends with a suffix S3 reserves for access point aliases, Object Lambda aliases, Multi-Region Access Points, directory buckets or table buckets (section 5, `sigv4.ReservedBucket`). These reach resources outside the table | 400 |
-| query on an RPC host | any query string on a query or json protocol host. Checked before the canonical form, so it keeps its own reason | 400 |
+| query on an RPC host | any query string on a query, ec2 or json protocol host. Checked before the canonical form, so it keeps its own reason | 400 |
 | no canonical form | a path or query the rules above refuse, or an S3 path that is not already canonical (section 5; `sigv4.CheckTarget`), or a forwarded or declared header value but `user-agent`'s outside printable ASCII, which the signer refuses (C33) | 400 |
 
 On a table host every refusal, the existing ones included, uses the
@@ -426,8 +429,8 @@ s3transfer, which switches to multipart at 8 MiB with 8 MiB parts
 | Member | Value |
 |---|---|
 | `Name`, `Gate` | `aws`, `aws` |
-| hosts, per region `{r}` the person picks | `bedrock-runtime.{r}`, `bedrock.{r}`, `sts.{r}`, `secretsmanager.{r}`, `ssm.{r}`, `s3.{r}`, each `.amazonaws.com`; once, `iam.amazonaws.com`; with `us-east-1`, also `s3.amazonaws.com`. Optionally, per bucket `{b}` the person names, `{b}.s3.{r}.amazonaws.com`, plus `{b}.s3.amazonaws.com` in `us-east-1` |
-| allow | `* /**` on the Bedrock and S3 hosts; `POST /` on the IAM, STS, Secrets Manager and SSM hosts |
+| hosts, per region `{r}` the person picks | `bedrock-runtime.{r}`, `bedrock.{r}`, `sts.{r}`, `secretsmanager.{r}`, `ssm.{r}`, `ec2.{r}`, `servicequotas.{r}`, `s3.{r}`, each `.amazonaws.com`; once, `iam.amazonaws.com`; with `us-east-1`, also `s3.amazonaws.com`. Optionally, per bucket `{b}` the person names, `{b}.s3.{r}.amazonaws.com`, plus `{b}.s3.amazonaws.com` in `us-east-1` |
+| allow | `* /**` on the Bedrock and S3 hosts; `POST /` on the IAM, STS, Secrets Manager, SSM, EC2 and Service Quotas hosts |
 | deny | `* /model/*/invoke-with-bidirectional-stream` on the runtime host: its input is an event stream whose events are signed one by one (`sigv4.md` §2), so the proxy cannot sign it |
 | inject | `sigv4` on every host |
 | `Env`, `Placeholder` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`; `scro` (section 11, #2) |
@@ -718,8 +721,10 @@ The mechanism; the shapes are `aws-gate.md` §8's lookups, plus the
     classifies that last one as `read`, but its answer is a fresh secret.
     `aws_floor.json` also lists the reads whose output holds a secret member
     (`ssm:DescribeAssociation`, `ssm:GetMaintenanceWindowTask`,
-    `ssm:GetPatchBaseline`, …) and the `sts:AssumeRole` family, 31 entries
-    at botocore 1.44.15, and `sigv4.NeverFetch` is the whole list;
+    `ssm:GetPatchBaseline`, …), the `sts:AssumeRole` family, and the 18 EC2
+    data-read and key-pair-mint operations (`ec2:CreateKeyPair`,
+    `ec2:GetPasswordData`, …), 49 entries at botocore 1.44.15, and
+    `sigv4.NeverFetch` is the whole list;
   - a subresource outside `acl`, `policy`, `policyStatus`,
     `publicAccessBlock` and `ownershipControls`, the S3 configuration reads
     `GET /{Bucket}?{key}` (`GetObjectAcl` adds the key path; verified in the
@@ -897,6 +902,7 @@ answers to `aws-gate.md` §9.
 >   | Protocol | `content_type` | `body` | `{code}` |
 >   |---|---|---|---|
 >   | query | `text/xml` | `<ErrorResponse xmlns="{xmlNamespace}"><Error><Type>Sender</Type><Code>{code}</Code><Message>{message}</Message></Error><RequestId>{request_id}</RequestId></ErrorResponse>` | `AccessDenied` or `ScroApprovalPending` |
+>   | ec2 | `text/xml` | `<Response><Errors><Error><Code>{code}</Code><Message>{message}</Message></Error></Errors><RequestID>{request_id}</RequestID></Response>` | `AccessDenied` or `ScroApprovalPending` |
 >   | json | `application/x-amz-json-{jsonVersion}` | a strict JSON object whose only members are the strings `__type` = `{code}` and `message` | `AccessDeniedException` or `ScroApprovalPending` |
 >   | rest-json | `application/json` | the same object | `AccessDeniedException` or `ScroApprovalPending` |
 >   | rest-xml | `application/xml` | `<Error><Code>{code}</Code><Message>{message}</Message><RequestId>{request_id}</RequestId></Error>` | `AccessDenied` or `ScroApprovalPending` |

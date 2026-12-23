@@ -79,6 +79,8 @@ export interface AwsActionFacts {
    * when the request also names one (spar-13 §1.2), and they get no grant.
    */
   readonly selectorKinds?: ReadonlyArray<AwsTargetKind>
+  /** An EC2 call with `DryRun=true`: AWS checks permissions only and mutates nothing. */
+  readonly dryRun?: true
 }
 
 export interface AwsClassifiedAction {
@@ -124,6 +126,23 @@ export type AwsFinding =
   | { readonly kind: "may-replace-object"; readonly bucket: string; readonly key: string; readonly where: string }
   /** An LLM inference request declaring high-risk built-in or remote tools; categories only, never raw names or URLs. */
   | { readonly kind: "llm-high-risk-tool"; readonly categories: ReadonlyArray<string>; readonly where: string }
+  /** An EC2 security group ingress (or rule update) naming `0.0.0.0/0` or `::/0`. */
+  | {
+      readonly kind: "public-ingress"
+      readonly cidr: "0.0.0.0/0" | "::/0"
+      readonly protocol?: string
+      readonly fromPort?: number
+      readonly toPort?: number
+      readonly where: string
+    }
+  /** An EC2 request carrying `UserData` (byte length only, never contents). */
+  | { readonly kind: "user-data-present"; readonly where: string; readonly bytes: number }
+  /** An EC2 block device mapping or network interface explicitly setting `DeleteOnTermination`. */
+  | { readonly kind: "delete-on-termination"; readonly enabled: boolean; readonly where: string }
+  /** An EC2 instance or launch template allowing IMDSv1 (`HttpTokens: optional`). */
+  | { readonly kind: "imds-v1-allowed"; readonly where: string }
+  /** An EC2 change that grants public AMI/snapshot access or disables public access block. */
+  | { readonly kind: "public-ami-or-snapshot"; readonly where: string }
 
 /** A secret member the request carries: where, and its byte length, never its value. */
 export interface SecretMemberLength {
@@ -585,20 +604,22 @@ const classify = (
     // A filtered read names no secret: only a rule whose secret condition is `*` matches it (§3).
     byKind.set("secret", [{ name: "*", account: { _tag: "Credential" }, region, where: "Filters" }])
   }
+  const ec2DryRun = service === "ec2" && members["DryRun"] === true
+  const effectivePrimary: AwsActionName = ec2DryRun ? "read" : primary
   if (service === "ssm" && (op.name === "GetParameter" || op.name === "GetParameters")) {
     // `/aws/reference/secretsmanager/{secret}`, in any case, returns the Secrets Manager secret (§3).
     const parameters = byKind.get("parameter") ?? []
-    if (parameters.length === 0) add(primary, {})
+    if (parameters.length === 0) add(effectivePrimary, {})
     for (const target of parameters) {
       const secret = afterPrefix(target.name, secretReferencePrefix)
       if (secret !== undefined) {
         add("secret.read", { secret: referencedSecret(secret, target, parameterVersions.get(target.where)) })
       } else {
-        add(primary, { parameter: target })
+        add(effectivePrimary, { parameter: target })
       }
     }
   } else {
-    for (const targets of fanOut(byKind)) add(primary, targets)
+    for (const targets of fanOut(byKind)) add(effectivePrimary, targets, ec2DryRun ? { dryRun: true } : {})
   }
   if (selectorKinds.size > 0) {
     actions.forEach((a, i) => {
@@ -764,14 +785,19 @@ const classify = (
   }
 
   // Passed roles (`passed-roles.ts`).
-  const passed = passedRoles[service][op.name]
+  const passed = ec2DryRun ? undefined : passedRoles[service][op.name]
   for (const path of passed?.roles ?? []) {
     for (const [value, where] of stringsAt(members, path)) {
       const role = toTarget({ path, kind: "role" }, value, where, region)
       if (role !== undefined) add("iam.pass_role", { role })
     }
   }
-  if (passed?.unplaced !== undefined) add("iam.pass_role", {}, { unplacedRole: passed.unplaced })
+  if (
+    passed?.unplaced !== undefined &&
+    (passed.whenPresent === undefined || valuesAt(members, passed.whenPresent).length > 0)
+  ) {
+    add("iam.pass_role", {}, { unplacedRole: passed.unplaced })
+  }
 
   // Findings: accounts, principals and grants anywhere in the request but its secret members.
   const other = (id: string): boolean => id !== "aws" && id !== options.credentialAccount
@@ -831,6 +857,83 @@ const classify = (
     const config = members["PublicAccessBlockConfiguration"]
     const flags = publicAccessBlockFlags.filter((f) => !(config !== undefined && isStruct(config) && config[f] === true))
     if (flags.length > 0) findings.push({ kind: "public-access-block-off", flags, where: "PublicAccessBlockConfiguration" })
+  }
+  if (service === "ec2") {
+    const pushPublicIngress = (cidr: string, where: string, rule: AwsStruct): void => {
+      if (cidr !== "0.0.0.0/0" && cidr !== "::/0") return
+      const protocol = typeof rule["IpProtocol"] === "string" ? rule["IpProtocol"] : undefined
+      const fromPort = typeof rule["FromPort"] === "number" ? rule["FromPort"] : undefined
+      const toPort = typeof rule["ToPort"] === "number" ? rule["ToPort"] : undefined
+      findings.push({
+        kind: "public-ingress",
+        cidr,
+        ...(protocol === undefined ? {} : { protocol }),
+        ...(fromPort === undefined ? {} : { fromPort }),
+        ...(toPort === undefined ? {} : { toPort }),
+        where,
+      })
+    }
+    if (op.name === "AuthorizeSecurityGroupIngress") {
+      if (typeof members["CidrIp"] === "string") pushPublicIngress(members["CidrIp"], "CidrIp", members)
+      const perms = members["IpPermissions"]
+      if (perms !== undefined && isList(perms)) {
+        perms.forEach((perm, i) => {
+          if (!isStruct(perm)) return
+          const ipRanges = perm["IpRanges"]
+          if (ipRanges !== undefined && isList(ipRanges)) {
+            ipRanges.forEach((r, j) => {
+              if (isStruct(r) && typeof r["CidrIp"] === "string") {
+                pushPublicIngress(r["CidrIp"], `IpPermissions[${i}].IpRanges[${j}].CidrIp`, perm)
+              }
+            })
+          }
+          const ipv6Ranges = perm["Ipv6Ranges"]
+          if (ipv6Ranges !== undefined && isList(ipv6Ranges)) {
+            ipv6Ranges.forEach((r, j) => {
+              if (isStruct(r) && typeof r["CidrIpv6"] === "string") {
+                pushPublicIngress(r["CidrIpv6"], `IpPermissions[${i}].Ipv6Ranges[${j}].CidrIpv6`, perm)
+              }
+            })
+          }
+        })
+      }
+    }
+    if (op.name === "ModifySecurityGroupRules") {
+      const updates = members["SecurityGroupRules"]
+      if (updates !== undefined && isList(updates)) {
+        updates.forEach((u, i) => {
+          const inner = isStruct(u) ? u["SecurityGroupRule"] : undefined
+          const rule = inner !== undefined && isStruct(inner) ? inner : undefined
+          if (rule === undefined) return
+          if (typeof rule["CidrIpv4"] === "string") {
+            pushPublicIngress(rule["CidrIpv4"], `SecurityGroupRules[${i}].SecurityGroupRule.CidrIpv4`, rule)
+          }
+          if (typeof rule["CidrIpv6"] === "string") {
+            pushPublicIngress(rule["CidrIpv6"], `SecurityGroupRules[${i}].SecurityGroupRule.CidrIpv6`, rule)
+          }
+        })
+      }
+    }
+    for (const s of lengths) {
+      if (s.where.includes("UserData")) findings.push({ kind: "user-data-present", where: s.where, bytes: s.bytes })
+    }
+    for (const node of nodes) {
+      if (node.member === "DeleteOnTermination" && typeof node.value === "boolean") {
+        findings.push({ kind: "delete-on-termination", enabled: node.value, where: node.where })
+      }
+      if (node.member === "HttpTokens" && node.value === "optional") {
+        findings.push({ kind: "imds-v1-allowed", where: node.where })
+      }
+      if (
+        (op.name === "ModifyImageAttribute" || op.name === "ModifySnapshotAttribute") &&
+        ((node.member === "Group" && node.value === "all") || (node.path === "UserGroups[]" && node.value === "all"))
+      ) {
+        findings.push({ kind: "public-ami-or-snapshot", where: node.where })
+      }
+    }
+    if (op.name === "DisableImageBlockPublicAccess" || op.name === "DisableSnapshotBlockPublicAccess") {
+      findings.push({ kind: "public-ami-or-snapshot", where: op.name })
+    }
   }
 
   const seen = new Set<string>()

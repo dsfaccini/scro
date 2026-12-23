@@ -60,8 +60,13 @@ const apiVersions: Readonly<Record<ServiceModelName, string>> = {
   "bedrock-runtime": "2023-09-30",
   secretsmanager: "2017-10-17",
   ssm: "2014-11-06",
+  ec2: "2016-11-15",
+  servicequotas: "2019-06-24",
   s3: "2006-03-01",
 }
+
+/** botocore's directory and boto3 client name when it differs from `endpointPrefix`. */
+const botocoreName = (model: ServiceModelName): string => (model === "servicequotas" ? "service-quotas" : model)
 
 /** The service reference file that holds each service model's operations. */
 const referenceService = (model: ServiceModelName): string => (model === "bedrock-runtime" ? "bedrock" : model)
@@ -77,6 +82,7 @@ const RawRef = Schema.Struct({
   shape: Schema.String,
   location: Schema.optionalKey(Schema.String),
   locationName: Schema.optionalKey(Schema.String),
+  queryName: Schema.optionalKey(Schema.String),
   idempotencyToken: Schema.optionalKey(Schema.Boolean),
   flattened: Schema.optionalKey(Schema.Boolean),
   xmlAttribute: Schema.optionalKey(Schema.Boolean),
@@ -237,9 +243,10 @@ const liveReference = (models: Readonly<Record<ServiceModelName, RawModel>>) =>
       const file = files.get(referenceService(model))
       if (file === undefined) return yield* Effect.die(new Error(`no service reference for ${model}`))
       const byMethod = new Map<string, ReadonlyArray<{ Name: string; Service: string }>>()
+      const boto = botocoreName(model)
       for (const op of file.Operations ?? []) {
         for (const sdk of op.SDK ?? []) {
-          if (sdk.Package !== "Boto3" || sdk.Name !== model) continue
+          if (sdk.Package !== "Boto3" || sdk.Name !== boto) continue
           if (byMethod.has(sdk.Method)) return yield* Effect.die(new Error(`two operations for ${model}.${sdk.Method}`))
           byMethod.set(sdk.Method, op.AuthorizedActions ?? [])
         }
@@ -286,6 +293,7 @@ const trimRef = (ref: RawRef): AwsMemberRef => ({
   shape: ref.shape,
   ...(ref.location === undefined ? {} : { location: ref.location }),
   ...(ref.locationName === undefined ? {} : { locationName: ref.locationName }),
+  ...(ref.queryName === undefined ? {} : { queryName: ref.queryName }),
   ...(ref.idempotencyToken === true ? { idempotencyToken: true } : {}),
   ...(ref.flattened === true ? { flattened: true } : {}),
   ...(ref.xmlAttribute === true ? { xmlAttribute: true } : {}),
@@ -495,7 +503,7 @@ const fetchModels = (version: string) =>
   Effect.gen(function* () {
     const out: Partial<Record<ServiceModelName, RawModel>> = {}
     for (const model of serviceModelNames) {
-      const url = `https://raw.githubusercontent.com/boto/botocore/${version}/botocore/data/${model}/${apiVersions[model]}/service-2.json`
+      const url = `https://raw.githubusercontent.com/boto/botocore/${version}/botocore/data/${botocoreName(model)}/${apiVersions[model]}/service-2.json`
       out[model] = yield* decode(RawModel, yield* getJson(url), url)
     }
     const all: Record<ServiceModelName, RawModel> = {
@@ -505,6 +513,8 @@ const fetchModels = (version: string) =>
       "bedrock-runtime": yield* present(out["bedrock-runtime"]),
       secretsmanager: yield* present(out.secretsmanager),
       ssm: yield* present(out.ssm),
+      ec2: yield* present(out.ec2),
+      servicequotas: yield* present(out.servicequotas),
       s3: yield* present(out.s3),
     }
     return all

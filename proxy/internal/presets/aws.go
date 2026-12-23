@@ -15,6 +15,8 @@ const (
 	awsSTS            = "sts.{r}.amazonaws.com"
 	awsSecretsManager = "secretsmanager.{r}.amazonaws.com"
 	awsSSM            = "ssm.{r}.amazonaws.com"
+	awsEC2            = "ec2.{r}.amazonaws.com"
+	awsServiceQuotas  = "servicequotas.{r}.amazonaws.com"
 	awsS3             = "s3.{r}.amazonaws.com"
 	// The global forms of the S3 hosts, which botocore addresses in
 	// us-east-1 and the vault page adds only with that region.
@@ -24,19 +26,20 @@ const (
 )
 
 // AWS returns the preset aws: per region the person picks, the Bedrock
-// runtime and control plane, STS, Secrets Manager, SSM and S3, plus IAM once
-// and, with us-east-1, S3's global host; per bucket the person names, its
-// virtual-hosted S3 host, for a client that ignores the path style scro setup aws
-// writes. Every host signs with sigv4 and carries the AWS gate, which
-// classifies each call. The secret is {access key id}:{secret access key}, a
-// long-term AKIA key pair (C31, C33). Each call returns fresh slices.
+// runtime and control plane, STS, Secrets Manager, SSM, EC2, Service Quotas
+// and S3, plus IAM once and, with us-east-1, S3's global host; per bucket the
+// person names, its virtual-hosted S3 host, for a client that ignores the path
+// style scro setup aws writes. Every host signs with sigv4 and carries the AWS
+// gate, which classifies each call. The secret is
+// {access key id}:{secret access key}, a long-term AKIA key pair (C31, C33).
+// Each call returns fresh slices.
 // https://docs.aws.amazon.com/IAM/latest/UserGuide/access-keys-admin-managed.html
 func AWS() Preset {
 	anyPath := func(host string) allowlist.Rule { return rule(host, anyMethod, "/**") }
-	// The Query and JSON protocols send every call as POST /, with the
+	// The Query, EC2 and JSON protocols send every call as POST /, with the
 	// operation in the body or x-amz-target, which the gate reads.
 	rootPost := func(host string) allowlist.Rule { return rule(host, post, "/") }
-	hosts := []string{awsRuntime, awsControl, awsIAM, awsSTS, awsSecretsManager, awsSSM, awsS3, awsS3Global, awsBucket, awsBucketGlobal}
+	hosts := []string{awsRuntime, awsControl, awsIAM, awsSTS, awsSecretsManager, awsSSM, awsEC2, awsServiceQuotas, awsS3, awsS3Global, awsBucket, awsBucketGlobal}
 	inject := make([]store.Injection, 0, len(hosts))
 	for _, h := range hosts {
 		inject = append(inject, store.Injection{Host: h, Scheme: store.SchemeSigV4})
@@ -47,6 +50,7 @@ func AWS() Preset {
 		Allow: []allowlist.Rule{
 			anyPath(awsRuntime), anyPath(awsControl),
 			rootPost(awsIAM), rootPost(awsSTS), rootPost(awsSecretsManager), rootPost(awsSSM),
+			rootPost(awsEC2), rootPost(awsServiceQuotas),
 			anyPath(awsS3), anyPath(awsS3Global), anyPath(awsBucket), anyPath(awsBucketGlobal),
 		},
 		Deny: []allowlist.Rule{

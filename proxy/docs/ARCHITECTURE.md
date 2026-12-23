@@ -603,7 +603,7 @@ header but those for this hop, `Expect` and `Accept-Encoding`, and skips
 the refusal of a header sent twice and of a method override.
 
 A credential with the gate `aws` also sends the AWS gate's declared headers
-(C5, C41, `docs/seam.md` §1): the 83 names in `internal/sigv4`
+(C5, C41, `docs/seam.md` §1): the 84 names in `internal/sigv4`
 `DeclaredNames` and every name under `x-amz-meta-`, pinned to
 `docs/testdata/aws_headers.json`. The gate sees them and `request_hash`
 covers them. On a host of the sigv4 host table an `x-amz-*` or
@@ -849,10 +849,10 @@ and `{b}` for a bucket name, whose patterns `host_params` serves
 (`sigv4.RegionPattern`, `sigv4.BucketPattern`). The vault page fills them in
 (`assets/dotenv.js` `fillPreset`, as `presets.Preset.Fill`, pinned by
 `testdata/host_templates.json`): per region, Bedrock runtime and control
-plane, STS, Secrets Manager, SSM and S3, IAM once, S3's global hosts only
+plane, STS, Secrets Manager, SSM, EC2, Service Quotas and S3, IAM once, S3's global hosts only
 with `us-east-1`, and per bucket its virtual-hosted host. `credential.put`
 sees only real hosts. It allows `* /**` on the Bedrock and S3 hosts and
-`POST /` on IAM, STS, Secrets Manager and SSM, and denies
+`POST /` on IAM, STS, Secrets Manager, SSM, EC2 and Service Quotas, and denies
 `* /model/*/invoke-with-bidirectional-stream` on the runtime host, whose
 events are signed one by one. Every host signs with `sigv4` and carries the
 AWS gate, and its secret is the key pair `{access key id}:{secret access key}`, which
@@ -2467,7 +2467,7 @@ together with the gate PM.
   shape names its service model. The URL names the host in lower case with
   no port, and its path and query must have one canonical form
   (`sigv4.CheckTarget`):
-  - query and json rows (IAM, STS, Secrets Manager, SSM): an operation fetch,
+  - query and json rows (IAM, STS, Secrets Manager, SSM, Service Quotas): an operation fetch,
     `POST /` with no query string. A query body is a strict form: `&`-separated
     `name=value` pairs, each name raw `A-Z a-z 0-9 - . _ ~` with no escape and
     once in any case, each value those and `%XX` escapes, one `Action` and one

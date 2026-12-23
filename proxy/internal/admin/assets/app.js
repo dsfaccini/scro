@@ -3036,6 +3036,8 @@ const SERVICE_TITLES = {
   sts: "STS",
   secretsmanager: "Secrets Manager",
   ssm: "SSM",
+  ec2: "EC2",
+  servicequotas: "Service Quotas",
   s3: "S3",
   // The preset gcp's: the Google host table, and its token host, which is no service.
   aiplatform: "Vertex AI",

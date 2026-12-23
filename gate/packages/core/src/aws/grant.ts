@@ -149,6 +149,7 @@ export const AwsActionFactsSchema = Schema.Struct({
   parameterFilters: Schema.optionalKey(Schema.Array(Schema.String)),
   parameterVersion: Schema.optionalKey(Schema.String),
   selectorKinds: Schema.optionalKey(Schema.Array(Schema.Literals(awsTargetKinds))),
+  dryRun: Schema.optionalKey(Schema.Literal(true)),
 })
 export type AwsActionFactsSchema = typeof AwsActionFactsSchema.Type
 

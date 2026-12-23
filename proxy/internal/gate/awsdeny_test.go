@@ -50,6 +50,8 @@ const (
 	stsHost     = "sts.eu-west-1.amazonaws.com"
 	secretsHost = "secretsmanager.us-east-1.amazonaws.com"
 	ssmHost     = "ssm.eu-west-1.amazonaws.com"
+	ec2Host     = "ec2.us-east-1.amazonaws.com"
+	sqHost      = "servicequotas.us-east-1.amazonaws.com"
 	runtimeHost = "bedrock-runtime.us-east-1.amazonaws.com"
 	bedrockHost = "bedrock.us-west-2.amazonaws.com"
 	s3Host      = "s3.us-east-1.amazonaws.com"
@@ -63,6 +65,11 @@ const (
 func queryBody(xmlns, code, xmlMessage, requestID string) string {
 	return `<ErrorResponse xmlns="` + xmlns + `"><Error><Type>Sender</Type><Code>` + code + `</Code><Message>` + xmlMessage +
 		`</Message></Error><RequestId>` + requestID + `</RequestId></ErrorResponse>`
+}
+
+func ec2Body(code, xmlMessage, requestID string) string {
+	return `<Response><Errors><Error><Code>` + code + `</Code><Message>` + xmlMessage +
+		`</Message></Error></Errors><RequestID>` + requestID + `</RequestID></Response>`
 }
 
 func restXMLBody(code, xmlMessage, requestID string) string {
@@ -102,7 +109,10 @@ func buildAWSDenies() awsDenyFile {
 		Accepted: []awsDenyCase{
 			ok("query AccessDenied", iamHost, 403, "text/xml", queryBody(iamXMLNS, "AccessDenied", denied, id), "AccessDenied", denied),
 			ok("query ScroApprovalPending, regional STS", stsHost, 403, "text/xml", queryBody(stsXMLNS, "ScroApprovalPending", pending, id), "ScroApprovalPending", pending),
+			ok("ec2 AccessDenied", ec2Host, 403, "text/xml", ec2Body("AccessDenied", denied, id), "AccessDenied", denied),
+			ok("ec2 ScroApprovalPending", ec2Host, 403, "text/xml", ec2Body("ScroApprovalPending", pending, id), "ScroApprovalPending", pending),
 			ok("json AccessDeniedException", secretsHost, 403, "application/x-amz-json-1.1", jsonBody("AccessDeniedException", denied), "AccessDeniedException", denied),
+			ok("json AccessDeniedException, servicequotas", sqHost, 403, "application/x-amz-json-1.1", jsonBody("AccessDeniedException", denied), "AccessDeniedException", denied),
 			ok("json ScroApprovalPending", ssmHost, 403, "application/x-amz-json-1.1", jsonBody("ScroApprovalPending", pending), "ScroApprovalPending", pending),
 			ok("rest-json AccessDeniedException, runtime", runtimeHost, 403, "application/json", jsonBody("AccessDeniedException", denied), "AccessDeniedException", denied),
 			ok("rest-json ScroApprovalPending, control plane", bedrockHost, 403, "application/json", jsonBody("ScroApprovalPending", pending), "ScroApprovalPending", pending),
@@ -125,6 +135,9 @@ func buildAWSDenies() awsDenyFile {
 			no("content type with charset", iamHost, 403, "text/xml; charset=utf-8", queryBody(iamXMLNS, "AccessDenied", denied, id), "content type not exactly the protocol's"),
 			no("no-gate deny", runtimeHost, 403, "text/plain", "scro: this gate process runs no gate aws", "text/plain, the no-gate deny"),
 			no("json code on a query host", iamHost, 403, "text/xml", queryBody(iamXMLNS, "AccessDeniedException", denied, id), "code of the other protocol family"),
+			no("query template on EC2 host", ec2Host, 403, "text/xml", queryBody("http://ec2.amazonaws.com/doc/2016-11-15", "AccessDenied", denied, id), "wrong EC2 XML error envelope"),
+			no("RequestId case on EC2 host", ec2Host, 403, "text/xml", strings.Replace(ec2Body("AccessDenied", denied, id), "RequestID", "RequestId", 2), "EC2 uses RequestID"),
+			no("json code on EC2 host", ec2Host, 403, "text/xml", ec2Body("AccessDeniedException", denied, id), "code of the other protocol family"),
 			no("query code on a json host", ssmHost, 403, "application/x-amz-json-1.1", jsonBody("AccessDenied", denied), "code of the other protocol family"),
 			no("another code", runtimeHost, 403, "application/json", jsonBody("ThrottlingException", denied), "code outside the two"),
 			no("extra JSON member", runtimeHost, 403, "application/json", `{"__type":"AccessDeniedException","message":"no","Message":"no"}`, "extra member"),
@@ -205,6 +218,8 @@ func TestAWSDenyVectors(t *testing.T) {
 		switch row.Protocol {
 		case sigv4.ProtocolQuery:
 			msg, _ = xmlTemplate(c.Body, `<ErrorResponse xmlns="`+row.XMLNamespace+`"><Error><Type>Sender</Type><Code>`, `</Message></Error><RequestId>`+file.RequestID+`</RequestId></ErrorResponse>`, "AccessDenied")
+		case sigv4.ProtocolEC2:
+			msg, _ = xmlTemplate(c.Body, `<Response><Errors><Error><Code>`, `</Message></Error></Errors><RequestID>`+file.RequestID+`</RequestID></Response>`, "AccessDenied")
 		case sigv4.ProtocolRestXML:
 			msg, _ = xmlTemplate(c.Body, `<Error><Code>`, `</Message><RequestId>`+file.RequestID+`</RequestId></Error>`, "AccessDenied")
 		default:

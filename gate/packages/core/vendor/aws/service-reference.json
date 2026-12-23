@@ -2,12 +2,14 @@
   "description": "The AWS service reference (https://servicereference.us-east-1.amazonaws.com), joined to the botocore service models by each operation's boto3 client and method, trimmed to the authorized actions and their access levels. Written by gate/packages/core/scripts/generate-aws-models.ts --refresh-service-reference.",
   "versions": {
     "bedrock": "v1.5",
+    "ec2": "v1.5",
     "iam": "v1.5",
     "s3": "v1.5",
     "s3-object-lambda": "v1.5",
     "s3express": "v1.5",
     "s3tables": "v1.5",
     "secretsmanager": "v1.5",
+    "servicequotas": "v1.5",
     "ssm": "v1.5",
     "sts": "v1.5"
   },
@@ -5662,6 +5664,6589 @@
         }
       ],
       "WriteGetObjectResponse": []
+    },
+    "ec2": {
+      "AcceptAddressTransfer": [
+        {
+          "service": "ec2",
+          "action": "AcceptAddressTransfer",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "AcceptCapacityReservationBillingOwnership": [
+        {
+          "service": "ec2",
+          "action": "AcceptCapacityReservationBillingOwnership",
+          "accessLevel": "Write"
+        }
+      ],
+      "AcceptReservedInstancesExchangeQuote": [
+        {
+          "service": "ec2",
+          "action": "AcceptReservedInstancesExchangeQuote",
+          "accessLevel": "Write"
+        }
+      ],
+      "AcceptTransitGatewayClientVpnAttachment": [
+        {
+          "service": "ec2",
+          "action": "AcceptTransitGatewayClientVpnAttachment",
+          "accessLevel": "Write"
+        }
+      ],
+      "AcceptTransitGatewayMulticastDomainAssociations": [
+        {
+          "service": "ec2",
+          "action": "AcceptTransitGatewayMulticastDomainAssociations",
+          "accessLevel": "Write"
+        }
+      ],
+      "AcceptTransitGatewayPeeringAttachment": [
+        {
+          "service": "ec2",
+          "action": "AcceptTransitGatewayPeeringAttachment",
+          "accessLevel": "Write"
+        }
+      ],
+      "AcceptTransitGatewaySseConnectAttachment": [
+        {
+          "service": "ec2",
+          "action": "AcceptTransitGatewaySseConnectAttachment",
+          "accessLevel": "Write"
+        }
+      ],
+      "AcceptTransitGatewayVpcAttachment": [
+        {
+          "service": "ec2",
+          "action": "AcceptTransitGatewayVpcAttachment",
+          "accessLevel": "Write"
+        }
+      ],
+      "AcceptVpcEndpointConnections": [
+        {
+          "service": "ec2",
+          "action": "AcceptVpcEndpointConnections",
+          "accessLevel": "Write"
+        }
+      ],
+      "AcceptVpcPeeringConnection": [
+        {
+          "service": "ec2",
+          "action": "AcceptVpcPeeringConnection",
+          "accessLevel": "Write"
+        }
+      ],
+      "AdvertiseByoipCidr": [
+        {
+          "service": "ec2",
+          "action": "AdvertiseByoipCidr",
+          "accessLevel": "Write"
+        }
+      ],
+      "AllocateAddress": [
+        {
+          "service": "ec2",
+          "action": "AllocateAddress",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "AllocateHosts": [
+        {
+          "service": "ec2",
+          "action": "AllocateHosts",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "AllocateIpamPoolCidr": [
+        {
+          "service": "ec2",
+          "action": "AllocateIpamPoolCidr",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "ApplySecurityGroupsToClientVpnTargetNetwork": [
+        {
+          "service": "ec2",
+          "action": "ApplySecurityGroupsToClientVpnTargetNetwork",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssignIpv6Addresses": [
+        {
+          "service": "ec2",
+          "action": "AssignIpv6Addresses",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssignPrivateIpAddresses": [
+        {
+          "service": "ec2",
+          "action": "AssignPrivateIpAddresses",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssignPrivateNatGatewayAddress": [
+        {
+          "service": "ec2",
+          "action": "AssignPrivateNatGatewayAddress",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssociateAddress": [
+        {
+          "service": "ec2",
+          "action": "AssociateAddress",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssociateApplicationStatusCheck": [
+        {
+          "service": "ec2",
+          "action": "AssociateApplicationStatusCheck",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssociateCapacityReservationBillingOwner": [
+        {
+          "service": "ec2",
+          "action": "AssociateCapacityReservationBillingOwner",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssociateClientVpnTargetNetwork": [
+        {
+          "service": "ec2",
+          "action": "AssociateClientVpnTargetNetwork",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssociateDhcpOptions": [
+        {
+          "service": "ec2",
+          "action": "AssociateDhcpOptions",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssociateEnclaveCertificateIamRole": [
+        {
+          "service": "ec2",
+          "action": "AssociateEnclaveCertificateIamRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssociateIamInstanceProfile": [
+        {
+          "service": "ec2",
+          "action": "AssociateIamInstanceProfile",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssociateInstanceEventWindow": [
+        {
+          "service": "ec2",
+          "action": "AssociateInstanceEventWindow",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssociateIpamByoasn": [
+        {
+          "service": "ec2",
+          "action": "AssociateIpamByoasn",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssociateIpamResourceDiscovery": [
+        {
+          "service": "ec2",
+          "action": "AssociateIpamResourceDiscovery",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "AssociateKmsKeyId": [],
+      "AssociateNatGatewayAddress": [
+        {
+          "service": "ec2",
+          "action": "AssociateNatGatewayAddress",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssociateNetworkingFlexCostAllocationPolicy": [],
+      "AssociateRouteServer": [
+        {
+          "service": "ec2",
+          "action": "AssociateRouteServer",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssociateRouteTable": [
+        {
+          "service": "ec2",
+          "action": "AssociateRouteTable",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssociateSecurityGroupVpc": [
+        {
+          "service": "ec2",
+          "action": "AssociateSecurityGroupVpc",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssociateSubnetCidrBlock": [
+        {
+          "service": "ec2",
+          "action": "AssociateSubnetCidrBlock",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssociateTransitGatewayMulticastDomain": [
+        {
+          "service": "ec2",
+          "action": "AssociateTransitGatewayMulticastDomain",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssociateTransitGatewayPolicyTable": [
+        {
+          "service": "ec2",
+          "action": "AssociateTransitGatewayPolicyTable",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssociateTransitGatewayRouteTable": [
+        {
+          "service": "ec2",
+          "action": "AssociateTransitGatewayRouteTable",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssociateTrunkInterface": [
+        {
+          "service": "ec2",
+          "action": "AssociateTrunkInterface",
+          "accessLevel": "Write"
+        }
+      ],
+      "AssociateVpcCidrBlock": [
+        {
+          "service": "ec2",
+          "action": "AssociateVpcCidrBlock",
+          "accessLevel": "Write"
+        }
+      ],
+      "AttachClassicLinkVpc": [
+        {
+          "service": "ec2",
+          "action": "AttachClassicLinkVpc",
+          "accessLevel": "Write"
+        }
+      ],
+      "AttachImageWatermark": [
+        {
+          "service": "ec2",
+          "action": "AttachImageWatermark",
+          "accessLevel": "Write"
+        }
+      ],
+      "AttachInternetGateway": [
+        {
+          "service": "ec2",
+          "action": "AttachInternetGateway",
+          "accessLevel": "Write"
+        }
+      ],
+      "AttachNetworkInterface": [
+        {
+          "service": "ec2",
+          "action": "AttachNetworkInterface",
+          "accessLevel": "Write"
+        }
+      ],
+      "AttachVerifiedAccessTrustProvider": [
+        {
+          "service": "ec2",
+          "action": "AttachVerifiedAccessTrustProvider",
+          "accessLevel": "Write"
+        }
+      ],
+      "AttachVolume": [
+        {
+          "service": "ec2",
+          "action": "AttachVolume",
+          "accessLevel": "Write"
+        }
+      ],
+      "AttachVpnGateway": [
+        {
+          "service": "ec2",
+          "action": "AttachVpnGateway",
+          "accessLevel": "Write"
+        }
+      ],
+      "AuthorizeClientVpnIngress": [
+        {
+          "service": "ec2",
+          "action": "AuthorizeClientVpnIngress",
+          "accessLevel": "Write"
+        }
+      ],
+      "AuthorizeSecurityGroupEgress": [
+        {
+          "service": "ec2",
+          "action": "AuthorizeSecurityGroupEgress",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "AuthorizeSecurityGroupIngress": [
+        {
+          "service": "ec2",
+          "action": "AuthorizeSecurityGroupIngress",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "BatchModifyIpamRoutingPolicyRegistrations": [
+        {
+          "service": "ec2",
+          "action": "BatchModifyIpamRoutingPolicyRegistrations",
+          "accessLevel": "Write"
+        }
+      ],
+      "BundleInstance": [
+        {
+          "service": "ec2",
+          "action": "BundleInstance",
+          "accessLevel": "Write"
+        }
+      ],
+      "CancelBundleTask": [
+        {
+          "service": "ec2",
+          "action": "CancelBundleTask",
+          "accessLevel": "Write"
+        }
+      ],
+      "CancelCapacityReservation": [
+        {
+          "service": "ec2",
+          "action": "CancelCapacityReservation",
+          "accessLevel": "Write"
+        }
+      ],
+      "CancelCapacityReservationFleets": [
+        {
+          "service": "ec2",
+          "action": "CancelCapacityReservationFleets",
+          "accessLevel": "Write"
+        }
+      ],
+      "CancelConversionTask": [
+        {
+          "service": "ec2",
+          "action": "CancelConversionTask",
+          "accessLevel": "Write"
+        }
+      ],
+      "CancelDeclarativePoliciesReport": [
+        {
+          "service": "ec2",
+          "action": "CancelDeclarativePoliciesReport",
+          "accessLevel": "Write"
+        }
+      ],
+      "CancelExportTask": [
+        {
+          "service": "ec2",
+          "action": "CancelExportTask",
+          "accessLevel": "Write"
+        }
+      ],
+      "CancelImageLaunchPermission": [
+        {
+          "service": "ec2",
+          "action": "CancelImageLaunchPermission",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "CancelImportTask": [
+        {
+          "service": "ec2",
+          "action": "CancelImportTask",
+          "accessLevel": "Write"
+        }
+      ],
+      "CancelReservedInstancesListing": [
+        {
+          "service": "ec2",
+          "action": "CancelReservedInstancesListing",
+          "accessLevel": "Write"
+        }
+      ],
+      "CancelSpotFleetRequests": [
+        {
+          "service": "ec2",
+          "action": "CancelSpotFleetRequests",
+          "accessLevel": "Write"
+        }
+      ],
+      "CancelSpotInstanceRequests": [
+        {
+          "service": "ec2",
+          "action": "CancelSpotInstanceRequests",
+          "accessLevel": "Write"
+        }
+      ],
+      "ConfirmProductInstance": [
+        {
+          "service": "ec2",
+          "action": "ConfirmProductInstance",
+          "accessLevel": "Write"
+        }
+      ],
+      "CopyFpgaImage": [
+        {
+          "service": "ec2",
+          "action": "CopyFpgaImage",
+          "accessLevel": "Write"
+        }
+      ],
+      "CopyImage": [
+        {
+          "service": "ec2",
+          "action": "CopyImage",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CopySnapshot": [
+        {
+          "service": "ec2",
+          "action": "CopySnapshot",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CopyVolumes": [
+        {
+          "service": "ec2",
+          "action": "CopyVolumes",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateApplicationStatusCheck": [
+        {
+          "service": "ec2",
+          "action": "CreateApplicationStatusCheck",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateCapacityManagerDataExport": [
+        {
+          "service": "ec2",
+          "action": "CreateCapacityManagerDataExport",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateCapacityReservation": [
+        {
+          "service": "ec2",
+          "action": "CreateCapacityReservation",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateCapacityReservationBySplitting": [
+        {
+          "service": "ec2",
+          "action": "CreateCapacityReservationBySplitting",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateCapacityReservationCancellationQuote": [
+        {
+          "service": "ec2",
+          "action": "CreateCapacityReservationCancellationQuote",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateCapacityReservationDateChangeQuote": [
+        {
+          "service": "ec2",
+          "action": "CreateCapacityReservationDateChangeQuote",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateCapacityReservationFleet": [
+        {
+          "service": "ec2",
+          "action": "CreateCapacityReservationFleet",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateCarrierGateway": [
+        {
+          "service": "ec2",
+          "action": "CreateCarrierGateway",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateClientVpnEndpoint": [
+        {
+          "service": "ec2",
+          "action": "CreateClientVpnEndpoint",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateClientVpnRoute": [
+        {
+          "service": "ec2",
+          "action": "CreateClientVpnRoute",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateCoipCidr": [
+        {
+          "service": "ec2",
+          "action": "CreateCoipCidr",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateCoipPool": [
+        {
+          "service": "ec2",
+          "action": "CreateCoipPool",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateCustomerGateway": [
+        {
+          "service": "ec2",
+          "action": "CreateCustomerGateway",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateDefaultSubnet": [
+        {
+          "service": "ec2",
+          "action": "CreateDefaultSubnet",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateDefaultVpc": [
+        {
+          "service": "ec2",
+          "action": "CreateDefaultVpc",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateDelegateMacVolumeOwnershipTask": [
+        {
+          "service": "ec2",
+          "action": "CreateDelegateMacVolumeOwnershipTask",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateDhcpOptions": [
+        {
+          "service": "ec2",
+          "action": "CreateDhcpOptions",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateEgressOnlyInternetGateway": [
+        {
+          "service": "ec2",
+          "action": "CreateEgressOnlyInternetGateway",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateFleet": [
+        {
+          "service": "ec2",
+          "action": "CreateFleet",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateFlowLogs": [
+        {
+          "service": "ec2",
+          "action": "CreateFlowLogs",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateFpgaImage": [
+        {
+          "service": "ec2",
+          "action": "CreateFpgaImage",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateImage": [
+        {
+          "service": "ec2",
+          "action": "CreateImage",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateImageUsageReport": [
+        {
+          "service": "ec2",
+          "action": "CreateImageUsageReport",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateInstanceConnectEndpoint": [
+        {
+          "service": "ec2",
+          "action": "CreateInstanceConnectEndpoint",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateInstanceEventWindow": [
+        {
+          "service": "ec2",
+          "action": "CreateInstanceEventWindow",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateInstanceExportTask": [
+        {
+          "service": "ec2",
+          "action": "CreateInstanceExportTask",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateInternetGateway": [
+        {
+          "service": "ec2",
+          "action": "CreateInternetGateway",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateInterruptibleCapacityReservationAllocation": [
+        {
+          "service": "ec2",
+          "action": "CreateInterruptibleCapacityReservationAllocation",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateIpam": [
+        {
+          "service": "ec2",
+          "action": "CreateIpam",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateIpamExternalResourceVerificationToken": [
+        {
+          "service": "ec2",
+          "action": "CreateIpamExternalResourceVerificationToken",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateIpamInternetRegistryAssociation": [
+        {
+          "service": "ec2",
+          "action": "CreateIpamInternetRegistryAssociation",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateIpamPolicy": [
+        {
+          "service": "ec2",
+          "action": "CreateIpamPolicy",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateIpamPool": [
+        {
+          "service": "ec2",
+          "action": "CreateIpamPool",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateIpamPrefixListResolver": [
+        {
+          "service": "ec2",
+          "action": "CreateIpamPrefixListResolver",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateIpamPrefixListResolverTarget": [
+        {
+          "service": "ec2",
+          "action": "CreateIpamPrefixListResolverTarget",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateIpamResourceDiscovery": [
+        {
+          "service": "ec2",
+          "action": "CreateIpamResourceDiscovery",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateIpamRoutingPolicyRegistration": [
+        {
+          "service": "ec2",
+          "action": "CreateIpamRoutingPolicyRegistration",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateIpamScope": [
+        {
+          "service": "ec2",
+          "action": "CreateIpamScope",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateKeyPair": [
+        {
+          "service": "ec2",
+          "action": "CreateKeyPair",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateLaunchTemplate": [
+        {
+          "service": "ec2",
+          "action": "CreateLaunchTemplate",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateLaunchTemplateVersion": [
+        {
+          "service": "ec2",
+          "action": "CreateLaunchTemplateVersion",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateLocalGatewayRoute": [
+        {
+          "service": "ec2",
+          "action": "CreateLocalGatewayRoute",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateLocalGatewayRouteTable": [
+        {
+          "service": "ec2",
+          "action": "CreateLocalGatewayRouteTable",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateLocalGatewayRouteTableVirtualInterfaceGroupAssociation": [
+        {
+          "service": "ec2",
+          "action": "CreateLocalGatewayRouteTableVirtualInterfaceGroupAssociation",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateLocalGatewayRouteTableVpcAssociation": [
+        {
+          "service": "ec2",
+          "action": "CreateLocalGatewayRouteTableVpcAssociation",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateLocalGatewayVirtualInterface": [
+        {
+          "service": "ec2",
+          "action": "CreateLocalGatewayVirtualInterface",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateLocalGatewayVirtualInterfaceGroup": [
+        {
+          "service": "ec2",
+          "action": "CreateLocalGatewayVirtualInterfaceGroup",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateMacSystemIntegrityProtectionModificationTask": [
+        {
+          "service": "ec2",
+          "action": "CreateMacSystemIntegrityProtectionModificationTask",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateManagedPrefixList": [
+        {
+          "service": "ec2",
+          "action": "CreateManagedPrefixList",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateMetricCategory": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateNatGateway": [
+        {
+          "service": "ec2",
+          "action": "CreateNatGateway",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateNetworkAcl": [
+        {
+          "service": "ec2",
+          "action": "CreateNetworkAcl",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateNetworkAclEntry": [
+        {
+          "service": "ec2",
+          "action": "CreateNetworkAclEntry",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateNetworkInsightsAccessScope": [
+        {
+          "service": "ec2",
+          "action": "CreateNetworkInsightsAccessScope",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateNetworkInsightsPath": [
+        {
+          "service": "ec2",
+          "action": "CreateNetworkInsightsPath",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateNetworkInterface": [
+        {
+          "service": "ec2",
+          "action": "CreateNetworkInterface",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateNetworkInterfacePermission": [
+        {
+          "service": "ec2",
+          "action": "CreateNetworkInterfacePermission",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "CreateNetworkingFlexCostAllocationPolicy": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreatePlacementGroup": [
+        {
+          "service": "ec2",
+          "action": "CreatePlacementGroup",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreatePublicIpv4Pool": [
+        {
+          "service": "ec2",
+          "action": "CreatePublicIpv4Pool",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateReplaceRootVolumeTask": [
+        {
+          "service": "ec2",
+          "action": "CreateReplaceRootVolumeTask",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateReservedInstancesListing": [
+        {
+          "service": "ec2",
+          "action": "CreateReservedInstancesListing",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateRestoreImageTask": [
+        {
+          "service": "ec2",
+          "action": "CreateRestoreImageTask",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateRoute": [
+        {
+          "service": "ec2",
+          "action": "CreateRoute",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateRouteServer": [
+        {
+          "service": "ec2",
+          "action": "CreateRouteServer",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateRouteServerEndpoint": [
+        {
+          "service": "ec2",
+          "action": "CreateRouteServerEndpoint",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateRouteServerPeer": [
+        {
+          "service": "ec2",
+          "action": "CreateRouteServerPeer",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateRouteTable": [
+        {
+          "service": "ec2",
+          "action": "CreateRouteTable",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateSecondaryNetwork": [
+        {
+          "service": "ec2",
+          "action": "CreateSecondaryNetwork",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateSecondaryNetworkAcl": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateSecondaryNetworkAclAssociation": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateSecondaryNetworkAclEntries": [],
+      "CreateSecondarySubnet": [
+        {
+          "service": "ec2",
+          "action": "CreateSecondarySubnet",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateSecurityGroup": [
+        {
+          "service": "ec2",
+          "action": "CreateSecurityGroup",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateSnapshot": [
+        {
+          "service": "ec2",
+          "action": "CreateSnapshot",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateSnapshots": [
+        {
+          "service": "ec2",
+          "action": "CreateSnapshots",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateSpotDatafeedSubscription": [
+        {
+          "service": "ec2",
+          "action": "CreateSpotDatafeedSubscription",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateStoreImageTask": [
+        {
+          "service": "ec2",
+          "action": "CreateStoreImageTask",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateSubnet": [
+        {
+          "service": "ec2",
+          "action": "CreateSubnet",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateSubnetCidrReservation": [
+        {
+          "service": "ec2",
+          "action": "CreateSubnetCidrReservation",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateTags": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateTrafficMirrorFilter": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTrafficMirrorFilter",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateTrafficMirrorFilterRule": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTrafficMirrorFilterRule",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateTrafficMirrorSession": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTrafficMirrorSession",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateTrafficMirrorTarget": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTrafficMirrorTarget",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateTransitGateway": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTransitGateway",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateTransitGatewayConnect": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTransitGatewayConnect",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateTransitGatewayConnectPeer": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTransitGatewayConnectPeer",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateTransitGatewayMeteringPolicy": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTransitGatewayMeteringPolicy",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateTransitGatewayMeteringPolicyEntry": [
+        {
+          "service": "ec2",
+          "action": "CreateTransitGatewayMeteringPolicyEntry",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateTransitGatewayMulticastDomain": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTransitGatewayMulticastDomain",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateTransitGatewayNetworkFunctionAttachment": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTransitGatewayNetworkFunctionAttachment",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateTransitGatewayPeeringAttachment": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTransitGatewayPeeringAttachment",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateTransitGatewayPolicyTable": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTransitGatewayPolicyTable",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateTransitGatewayPolicyTableEntry": [
+        {
+          "service": "ec2",
+          "action": "CreateTransitGatewayPolicyTableEntry",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateTransitGatewayPrefixListReference": [
+        {
+          "service": "ec2",
+          "action": "CreateTransitGatewayPrefixListReference",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateTransitGatewayRoute": [
+        {
+          "service": "ec2",
+          "action": "CreateTransitGatewayRoute",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateTransitGatewayRouteTable": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTransitGatewayRouteTable",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateTransitGatewayRouteTableAnnouncement": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTransitGatewayRouteTableAnnouncement",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateTransitGatewayVpcAttachment": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateTransitGatewayVpcAttachment",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateVerifiedAccessEndpoint": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateVerifiedAccessEndpoint",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateVerifiedAccessGroup": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateVerifiedAccessGroup",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateVerifiedAccessInstance": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateVerifiedAccessInstance",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateVerifiedAccessTrustProvider": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateVerifiedAccessTrustProvider",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateVirtualEdgeNetworkGateway": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateVirtualEdgeNetworkGatewayAllowedAdvertisement": [],
+      "CreateVirtualEdgeNetworkGatewayRouteTable": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateVirtualEdgeNetworkGatewayRouteTableAssociation": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateVirtualEdgeNetworkGatewayRoutes": [],
+      "CreateVirtualEdgeNetworkRouteServerPeer": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateVolume": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateVolume",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateVpc": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateVpc",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateVpcBlockPublicAccessExclusion": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateVpcBlockPublicAccessExclusion",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateVpcEncryptionControl": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateVpcEncryptionControl",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateVpcEndpoint": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateVpcEndpoint",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateVpcEndpointConnectionNotification": [
+        {
+          "service": "ec2",
+          "action": "CreateVpcEndpointConnectionNotification",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateVpcEndpointServiceConfiguration": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateVpcEndpointServiceConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateVpcPeeringConnection": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateVpcPeeringConnection",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateVpnConcentrator": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateVpnConcentrator",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateVpnConnection": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateVpnConnection",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateVpnConnectionRoute": [
+        {
+          "service": "ec2",
+          "action": "CreateVpnConnectionRoute",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateVpnGateway": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "CreateVpnGateway",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteApplicationStatusCheck": [
+        {
+          "service": "ec2",
+          "action": "DeleteApplicationStatusCheck",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteCapacityManagerDataExport": [
+        {
+          "service": "ec2",
+          "action": "DeleteCapacityManagerDataExport",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteCarrierGateway": [
+        {
+          "service": "ec2",
+          "action": "DeleteCarrierGateway",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteClientVpnEndpoint": [
+        {
+          "service": "ec2",
+          "action": "DeleteClientVpnEndpoint",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteClientVpnEndpointAuthorizationPolicy": [
+        {
+          "service": "ec2",
+          "action": "DeleteClientVpnEndpointAuthorizationPolicy",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteClientVpnRoute": [
+        {
+          "service": "ec2",
+          "action": "DeleteClientVpnRoute",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteCoipCidr": [
+        {
+          "service": "ec2",
+          "action": "DeleteCoipCidr",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteCoipPool": [
+        {
+          "service": "ec2",
+          "action": "DeleteCoipPool",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteCustomerGateway": [
+        {
+          "service": "ec2",
+          "action": "DeleteCustomerGateway",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteDhcpOptions": [
+        {
+          "service": "ec2",
+          "action": "DeleteDhcpOptions",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteEgressOnlyInternetGateway": [
+        {
+          "service": "ec2",
+          "action": "DeleteEgressOnlyInternetGateway",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteFleets": [
+        {
+          "service": "ec2",
+          "action": "DeleteFleets",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteFlowLogs": [
+        {
+          "service": "ec2",
+          "action": "DeleteFlowLogs",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteFpgaImage": [
+        {
+          "service": "ec2",
+          "action": "DeleteFpgaImage",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteImageUsageReport": [
+        {
+          "service": "ec2",
+          "action": "DeleteImageUsageReport",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteInstanceConnectEndpoint": [
+        {
+          "service": "ec2",
+          "action": "DeleteInstanceConnectEndpoint",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteInstanceEventWindow": [
+        {
+          "service": "ec2",
+          "action": "DeleteInstanceEventWindow",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteInternetGateway": [
+        {
+          "service": "ec2",
+          "action": "DeleteInternetGateway",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteIpam": [
+        {
+          "service": "ec2",
+          "action": "DeleteIpam",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteIpamExternalResourceVerificationToken": [
+        {
+          "service": "ec2",
+          "action": "DeleteIpamExternalResourceVerificationToken",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteIpamInternetRegistryAssociation": [
+        {
+          "service": "ec2",
+          "action": "DeleteIpamInternetRegistryAssociation",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteIpamPolicy": [
+        {
+          "service": "ec2",
+          "action": "DeleteIpamPolicy",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteIpamPool": [
+        {
+          "service": "ec2",
+          "action": "DeleteIpamPool",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteIpamPrefixListResolver": [
+        {
+          "service": "ec2",
+          "action": "DeleteIpamPrefixListResolver",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteIpamPrefixListResolverTarget": [
+        {
+          "service": "ec2",
+          "action": "DeleteIpamPrefixListResolverTarget",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteIpamResourceDiscovery": [
+        {
+          "service": "ec2",
+          "action": "DeleteIpamResourceDiscovery",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteIpamRoutingPolicyRegistration": [
+        {
+          "service": "ec2",
+          "action": "DeleteIpamRoutingPolicyRegistration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteIpamScope": [
+        {
+          "service": "ec2",
+          "action": "DeleteIpamScope",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteKeyPair": [
+        {
+          "service": "ec2",
+          "action": "DeleteKeyPair",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteLaunchTemplate": [
+        {
+          "service": "ec2",
+          "action": "DeleteLaunchTemplate",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteLaunchTemplateVersions": [
+        {
+          "service": "ec2",
+          "action": "DeleteLaunchTemplateVersions",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteLocalGatewayRoute": [
+        {
+          "service": "ec2",
+          "action": "DeleteLocalGatewayRoute",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteLocalGatewayRouteTable": [
+        {
+          "service": "ec2",
+          "action": "DeleteLocalGatewayRouteTable",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteLocalGatewayRouteTableVirtualInterfaceGroupAssociation": [
+        {
+          "service": "ec2",
+          "action": "DeleteLocalGatewayRouteTableVirtualInterfaceGroupAssociation",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteLocalGatewayRouteTableVpcAssociation": [
+        {
+          "service": "ec2",
+          "action": "DeleteLocalGatewayRouteTableVpcAssociation",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteLocalGatewayVirtualInterface": [
+        {
+          "service": "ec2",
+          "action": "DeleteLocalGatewayVirtualInterface",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteLocalGatewayVirtualInterfaceGroup": [
+        {
+          "service": "ec2",
+          "action": "DeleteLocalGatewayVirtualInterfaceGroup",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteManagedPrefixList": [
+        {
+          "service": "ec2",
+          "action": "DeleteManagedPrefixList",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteMetricCategory": [],
+      "DeleteNatGateway": [
+        {
+          "service": "ec2",
+          "action": "DeleteNatGateway",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteNetworkAcl": [
+        {
+          "service": "ec2",
+          "action": "DeleteNetworkAcl",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteNetworkAclEntry": [
+        {
+          "service": "ec2",
+          "action": "DeleteNetworkAclEntry",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteNetworkInsightsAccessScope": [
+        {
+          "service": "ec2",
+          "action": "DeleteNetworkInsightsAccessScope",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteNetworkInsightsAccessScopeAnalysis": [
+        {
+          "service": "ec2",
+          "action": "DeleteNetworkInsightsAccessScopeAnalysis",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteNetworkInsightsAnalysis": [
+        {
+          "service": "ec2",
+          "action": "DeleteNetworkInsightsAnalysis",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteNetworkInsightsPath": [
+        {
+          "service": "ec2",
+          "action": "DeleteNetworkInsightsPath",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteNetworkInterface": [
+        {
+          "service": "ec2",
+          "action": "DeleteNetworkInterface",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteNetworkInterfacePermission": [
+        {
+          "service": "ec2",
+          "action": "DeleteNetworkInterfacePermission",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DeleteNetworkingFlexCostAllocationPolicies": [],
+      "DeletePlacementGroup": [
+        {
+          "service": "ec2",
+          "action": "DeletePlacementGroup",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeletePublicIpv4Pool": [
+        {
+          "service": "ec2",
+          "action": "DeletePublicIpv4Pool",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteQueuedReservedInstances": [
+        {
+          "service": "ec2",
+          "action": "DeleteQueuedReservedInstances",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteRoute": [
+        {
+          "service": "ec2",
+          "action": "DeleteRoute",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteRouteServer": [
+        {
+          "service": "ec2",
+          "action": "DeleteRouteServer",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteRouteServerEndpoint": [
+        {
+          "service": "ec2",
+          "action": "DeleteRouteServerEndpoint",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteRouteServerPeer": [
+        {
+          "service": "ec2",
+          "action": "DeleteRouteServerPeer",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteRouteTable": [
+        {
+          "service": "ec2",
+          "action": "DeleteRouteTable",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteSecondaryNetwork": [
+        {
+          "service": "ec2",
+          "action": "DeleteSecondaryNetwork",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteSecondaryNetworkAcl": [],
+      "DeleteSecondaryNetworkAclAssociation": [],
+      "DeleteSecondaryNetworkAclEntries": [],
+      "DeleteSecondarySubnet": [
+        {
+          "service": "ec2",
+          "action": "DeleteSecondarySubnet",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteSecurityGroup": [
+        {
+          "service": "ec2",
+          "action": "DeleteSecurityGroup",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteSnapshot": [
+        {
+          "service": "ec2",
+          "action": "DeleteSnapshot",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteSpotDatafeedSubscription": [
+        {
+          "service": "ec2",
+          "action": "DeleteSpotDatafeedSubscription",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteSubnet": [
+        {
+          "service": "ec2",
+          "action": "DeleteSubnet",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteSubnetCidrReservation": [
+        {
+          "service": "ec2",
+          "action": "DeleteSubnetCidrReservation",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteTags": [
+        {
+          "service": "ec2",
+          "action": "DeleteTags",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "DeleteTrafficMirrorFilter": [
+        {
+          "service": "ec2",
+          "action": "DeleteTrafficMirrorFilter",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteTrafficMirrorFilterRule": [
+        {
+          "service": "ec2",
+          "action": "DeleteTrafficMirrorFilterRule",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteTrafficMirrorSession": [
+        {
+          "service": "ec2",
+          "action": "DeleteTrafficMirrorSession",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteTrafficMirrorTarget": [
+        {
+          "service": "ec2",
+          "action": "DeleteTrafficMirrorTarget",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteTransitGateway": [
+        {
+          "service": "ec2",
+          "action": "DeleteTransitGateway",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteTransitGatewayClientVpnAttachment": [
+        {
+          "service": "ec2",
+          "action": "DeleteTransitGatewayClientVpnAttachment",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteTransitGatewayConnect": [
+        {
+          "service": "ec2",
+          "action": "DeleteTransitGatewayConnect",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteTransitGatewayConnectPeer": [
+        {
+          "service": "ec2",
+          "action": "DeleteTransitGatewayConnectPeer",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteTransitGatewayMeteringPolicy": [
+        {
+          "service": "ec2",
+          "action": "DeleteTransitGatewayMeteringPolicy",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteTransitGatewayMeteringPolicyEntry": [
+        {
+          "service": "ec2",
+          "action": "DeleteTransitGatewayMeteringPolicyEntry",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteTransitGatewayMulticastDomain": [
+        {
+          "service": "ec2",
+          "action": "DeleteTransitGatewayMulticastDomain",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteTransitGatewayNetworkFunctionAttachment": [
+        {
+          "service": "ec2",
+          "action": "DeleteTransitGatewayNetworkFunctionAttachment",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteTransitGatewayPeeringAttachment": [
+        {
+          "service": "ec2",
+          "action": "DeleteTransitGatewayPeeringAttachment",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteTransitGatewayPolicyTable": [
+        {
+          "service": "ec2",
+          "action": "DeleteTransitGatewayPolicyTable",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteTransitGatewayPolicyTableEntry": [
+        {
+          "service": "ec2",
+          "action": "DeleteTransitGatewayPolicyTableEntry",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteTransitGatewayPrefixListReference": [
+        {
+          "service": "ec2",
+          "action": "DeleteTransitGatewayPrefixListReference",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteTransitGatewayRoute": [
+        {
+          "service": "ec2",
+          "action": "DeleteTransitGatewayRoute",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteTransitGatewayRouteTable": [
+        {
+          "service": "ec2",
+          "action": "DeleteTransitGatewayRouteTable",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteTransitGatewayRouteTableAnnouncement": [
+        {
+          "service": "ec2",
+          "action": "DeleteTransitGatewayRouteTableAnnouncement",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteTransitGatewayVpcAttachment": [
+        {
+          "service": "ec2",
+          "action": "DeleteTransitGatewayVpcAttachment",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteVerifiedAccessEndpoint": [
+        {
+          "service": "ec2",
+          "action": "DeleteVerifiedAccessEndpoint",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteVerifiedAccessGroup": [
+        {
+          "service": "ec2",
+          "action": "DeleteVerifiedAccessGroup",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteVerifiedAccessInstance": [
+        {
+          "service": "ec2",
+          "action": "DeleteVerifiedAccessInstance",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteVerifiedAccessTrustProvider": [
+        {
+          "service": "ec2",
+          "action": "DeleteVerifiedAccessTrustProvider",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteVirtualEdgeNetworkGateway": [],
+      "DeleteVirtualEdgeNetworkGatewayAllowedAdvertisement": [],
+      "DeleteVirtualEdgeNetworkGatewayRouteTable": [],
+      "DeleteVirtualEdgeNetworkGatewayRouteTableAssociation": [],
+      "DeleteVirtualEdgeNetworkGatewayRoutes": [],
+      "DeleteVirtualEdgeNetworkRouteServerPeer": [],
+      "DeleteVolume": [
+        {
+          "service": "ec2",
+          "action": "DeleteVolume",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteVpc": [
+        {
+          "service": "ec2",
+          "action": "DeleteVpc",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteVpcBlockPublicAccessExclusion": [
+        {
+          "service": "ec2",
+          "action": "DeleteVpcBlockPublicAccessExclusion",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteVpcEncryptionControl": [
+        {
+          "service": "ec2",
+          "action": "DeleteVpcEncryptionControl",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteVpcEndpointConnectionNotifications": [
+        {
+          "service": "ec2",
+          "action": "DeleteVpcEndpointConnectionNotifications",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteVpcEndpointServiceConfigurations": [
+        {
+          "service": "ec2",
+          "action": "DeleteVpcEndpointServiceConfigurations",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteVpcEndpoints": [
+        {
+          "service": "ec2",
+          "action": "DeleteVpcEndpoints",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteVpcPeeringConnection": [
+        {
+          "service": "ec2",
+          "action": "DeleteVpcPeeringConnection",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteVpnConcentrator": [
+        {
+          "service": "ec2",
+          "action": "DeleteVpnConcentrator",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteVpnConnection": [
+        {
+          "service": "ec2",
+          "action": "DeleteVpnConnection",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteVpnConnectionRoute": [
+        {
+          "service": "ec2",
+          "action": "DeleteVpnConnectionRoute",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteVpnGateway": [
+        {
+          "service": "ec2",
+          "action": "DeleteVpnGateway",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeprovisionByoipCidr": [
+        {
+          "service": "ec2",
+          "action": "DeprovisionByoipCidr",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeprovisionIpamByoasn": [
+        {
+          "service": "ec2",
+          "action": "DeprovisionIpamByoasn",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeprovisionIpamPoolCidr": [
+        {
+          "service": "ec2",
+          "action": "DeprovisionIpamPoolCidr",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeprovisionPublicIpv4PoolCidr": [
+        {
+          "service": "ec2",
+          "action": "DeprovisionPublicIpv4PoolCidr",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeregisterImage": [
+        {
+          "service": "ec2",
+          "action": "DeregisterImage",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeregisterInstanceEventNotificationAttributes": [
+        {
+          "service": "ec2",
+          "action": "DeregisterInstanceEventNotificationAttributes",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeregisterTransitGatewayMulticastGroupMembers": [
+        {
+          "service": "ec2",
+          "action": "DeregisterTransitGatewayMulticastGroupMembers",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeregisterTransitGatewayMulticastGroupSources": [
+        {
+          "service": "ec2",
+          "action": "DeregisterTransitGatewayMulticastGroupSources",
+          "accessLevel": "Write"
+        }
+      ],
+      "DescribeAccountAttributes": [
+        {
+          "service": "ec2",
+          "action": "DescribeAccountAttributes",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeAccountVpcEncryptionControl": [
+        {
+          "service": "ec2",
+          "action": "DescribeAccountVpcEncryptionControl",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeAddressTransfers": [
+        {
+          "service": "ec2",
+          "action": "DescribeAddressTransfers",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeAddresses": [
+        {
+          "service": "ec2",
+          "action": "DescribeAddresses",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeAddressesAttribute": [
+        {
+          "service": "ec2",
+          "action": "DescribeAddressesAttribute",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeAggregateIdFormat": [
+        {
+          "service": "ec2",
+          "action": "DescribeAggregateIdFormat",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeApplicationStatus": [
+        {
+          "service": "ec2",
+          "action": "DescribeApplicationStatus",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeApplicationStatusCheckAssociations": [
+        {
+          "service": "ec2",
+          "action": "DescribeApplicationStatusCheckAssociations",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeApplicationStatusChecks": [
+        {
+          "service": "ec2",
+          "action": "DescribeApplicationStatusChecks",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeAvailabilityZones": [
+        {
+          "service": "ec2",
+          "action": "DescribeAvailabilityZones",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeAwsNetworkPerformanceMetricSubscriptions": [
+        {
+          "service": "ec2",
+          "action": "DescribeAwsNetworkPerformanceMetricSubscriptions",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeBundleTasks": [
+        {
+          "service": "ec2",
+          "action": "DescribeBundleTasks",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeByoipCidrs": [
+        {
+          "service": "ec2",
+          "action": "DescribeByoipCidrs",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeCapacityBlockExtensionHistory": [
+        {
+          "service": "ec2",
+          "action": "DescribeCapacityBlockExtensionHistory",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeCapacityBlockExtensionOfferings": [
+        {
+          "service": "ec2",
+          "action": "DescribeCapacityBlockExtensionOfferings",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeCapacityBlockOfferings": [
+        {
+          "service": "ec2",
+          "action": "DescribeCapacityBlockOfferings",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeCapacityBlockStatus": [
+        {
+          "service": "ec2",
+          "action": "DescribeCapacityBlockStatus",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeCapacityBlocks": [
+        {
+          "service": "ec2",
+          "action": "DescribeCapacityBlocks",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeCapacityManagerDataExports": [
+        {
+          "service": "ec2",
+          "action": "DescribeCapacityManagerDataExports",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeCapacityReservationBillingRequests": [
+        {
+          "service": "ec2",
+          "action": "DescribeCapacityReservationBillingRequests",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeCapacityReservationCancellationQuotes": [
+        {
+          "service": "ec2",
+          "action": "DescribeCapacityReservationCancellationQuotes",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeCapacityReservationDateChangeQuotes": [
+        {
+          "service": "ec2",
+          "action": "DescribeCapacityReservationDateChangeQuotes",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeCapacityReservationFleets": [
+        {
+          "service": "ec2",
+          "action": "DescribeCapacityReservationFleets",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeCapacityReservationTopology": [
+        {
+          "service": "ec2",
+          "action": "DescribeCapacityReservationTopology",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeCapacityReservations": [
+        {
+          "service": "ec2",
+          "action": "DescribeCapacityReservations",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeCarrierGateways": [
+        {
+          "service": "ec2",
+          "action": "DescribeCarrierGateways",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeClassicLinkInstances": [
+        {
+          "service": "ec2",
+          "action": "DescribeClassicLinkInstances",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeClientVpnAuthorizationRules": [
+        {
+          "service": "ec2",
+          "action": "DescribeClientVpnAuthorizationRules",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeClientVpnConnections": [
+        {
+          "service": "ec2",
+          "action": "DescribeClientVpnConnections",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeClientVpnEndpoints": [
+        {
+          "service": "ec2",
+          "action": "DescribeClientVpnEndpoints",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeClientVpnRoutes": [
+        {
+          "service": "ec2",
+          "action": "DescribeClientVpnRoutes",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeClientVpnTargetNetworks": [
+        {
+          "service": "ec2",
+          "action": "DescribeClientVpnTargetNetworks",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeCoipPools": [
+        {
+          "service": "ec2",
+          "action": "DescribeCoipPools",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeConversionTasks": [
+        {
+          "service": "ec2",
+          "action": "DescribeConversionTasks",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeCustomerGateways": [
+        {
+          "service": "ec2",
+          "action": "DescribeCustomerGateways",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeDeclarativePoliciesReports": [
+        {
+          "service": "ec2",
+          "action": "DescribeDeclarativePoliciesReports",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeDhcpOptions": [
+        {
+          "service": "ec2",
+          "action": "DescribeDhcpOptions",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeEgressOnlyInternetGateways": [
+        {
+          "service": "ec2",
+          "action": "DescribeEgressOnlyInternetGateways",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeElasticGpus": [
+        {
+          "service": "ec2",
+          "action": "DescribeElasticGpus",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeExportImageTasks": [
+        {
+          "service": "ec2",
+          "action": "DescribeExportImageTasks",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeExportTasks": [
+        {
+          "service": "ec2",
+          "action": "DescribeExportTasks",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeFastLaunchImages": [
+        {
+          "service": "ec2",
+          "action": "DescribeFastLaunchImages",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeFastSnapshotRestores": [
+        {
+          "service": "ec2",
+          "action": "DescribeFastSnapshotRestores",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeFleetHistory": [
+        {
+          "service": "ec2",
+          "action": "DescribeFleetHistory",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeFleetInstances": [
+        {
+          "service": "ec2",
+          "action": "DescribeFleetInstances",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeFleets": [
+        {
+          "service": "ec2",
+          "action": "DescribeFleets",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeFlowLogs": [
+        {
+          "service": "ec2",
+          "action": "DescribeFlowLogs",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeFpgaImageAttribute": [
+        {
+          "service": "ec2",
+          "action": "DescribeFpgaImageAttribute",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeFpgaImages": [
+        {
+          "service": "ec2",
+          "action": "DescribeFpgaImages",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeHostReservationOfferings": [
+        {
+          "service": "ec2",
+          "action": "DescribeHostReservationOfferings",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeHostReservations": [
+        {
+          "service": "ec2",
+          "action": "DescribeHostReservations",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeHosts": [
+        {
+          "service": "ec2",
+          "action": "DescribeHosts",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeIamInstanceProfileAssociations": [
+        {
+          "service": "ec2",
+          "action": "DescribeIamInstanceProfileAssociations",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeIdFormat": [
+        {
+          "service": "ec2",
+          "action": "DescribeIdFormat",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeIdentityIdFormat": [
+        {
+          "service": "ec2",
+          "action": "DescribeIdentityIdFormat",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeImageAttribute": [
+        {
+          "service": "ec2",
+          "action": "DescribeImageAttribute",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeImageReferences": [
+        {
+          "service": "ec2",
+          "action": "DescribeImageReferences",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeImageUsageReportEntries": [
+        {
+          "service": "ec2",
+          "action": "DescribeImageUsageReportEntries",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeImageUsageReports": [
+        {
+          "service": "ec2",
+          "action": "DescribeImageUsageReports",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeImages": [
+        {
+          "service": "ec2",
+          "action": "DescribeImages",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeImportImageTasks": [
+        {
+          "service": "ec2",
+          "action": "DescribeImportImageTasks",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeImportSnapshotTasks": [
+        {
+          "service": "ec2",
+          "action": "DescribeImportSnapshotTasks",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeInstanceAttribute": [
+        {
+          "service": "ec2",
+          "action": "DescribeInstanceAttribute",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeInstanceConnectEndpoints": [
+        {
+          "service": "ec2",
+          "action": "DescribeInstanceConnectEndpoints",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeInstanceCreditSpecifications": [
+        {
+          "service": "ec2",
+          "action": "DescribeInstanceCreditSpecifications",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeInstanceEventNotificationAttributes": [
+        {
+          "service": "ec2",
+          "action": "DescribeInstanceEventNotificationAttributes",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeInstanceEventWindows": [
+        {
+          "service": "ec2",
+          "action": "DescribeInstanceEventWindows",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeInstanceImageMetadata": [
+        {
+          "service": "ec2",
+          "action": "DescribeInstanceImageMetadata",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeInstanceSqlHaHistoryStates": [
+        {
+          "service": "ec2",
+          "action": "DescribeInstanceSqlHaHistoryStates",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeInstanceSqlHaStates": [
+        {
+          "service": "ec2",
+          "action": "DescribeInstanceSqlHaStates",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeInstanceStatus": [
+        {
+          "service": "ec2",
+          "action": "DescribeInstanceStatus",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeInstanceTopology": [
+        {
+          "service": "ec2",
+          "action": "DescribeInstanceTopology",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeInstanceTypeOfferings": [
+        {
+          "service": "ec2",
+          "action": "DescribeInstanceTypeOfferings",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeInstanceTypes": [
+        {
+          "service": "ec2",
+          "action": "DescribeInstanceTypes",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeInstances": [
+        {
+          "service": "ec2",
+          "action": "DescribeInstances",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeInternetGateways": [
+        {
+          "service": "ec2",
+          "action": "DescribeInternetGateways",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeIpamByoasn": [
+        {
+          "service": "ec2",
+          "action": "DescribeIpamByoasn",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeIpamExternalResourceVerificationTokens": [
+        {
+          "service": "ec2",
+          "action": "DescribeIpamExternalResourceVerificationTokens",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeIpamInternetRegistryAssociations": [
+        {
+          "service": "ec2",
+          "action": "DescribeIpamInternetRegistryAssociations",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeIpamPolicies": [
+        {
+          "service": "ec2",
+          "action": "DescribeIpamPolicies",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeIpamPoolAllocations": [
+        {
+          "service": "ec2",
+          "action": "DescribeIpamPoolAllocations",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeIpamPools": [
+        {
+          "service": "ec2",
+          "action": "DescribeIpamPools",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeIpamPrefixListResolverTargets": [
+        {
+          "service": "ec2",
+          "action": "DescribeIpamPrefixListResolverTargets",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeIpamPrefixListResolvers": [
+        {
+          "service": "ec2",
+          "action": "DescribeIpamPrefixListResolvers",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeIpamResourceDiscoveries": [
+        {
+          "service": "ec2",
+          "action": "DescribeIpamResourceDiscoveries",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeIpamResourceDiscoveryAssociations": [
+        {
+          "service": "ec2",
+          "action": "DescribeIpamResourceDiscoveryAssociations",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeIpamScopes": [
+        {
+          "service": "ec2",
+          "action": "DescribeIpamScopes",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeIpams": [
+        {
+          "service": "ec2",
+          "action": "DescribeIpams",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeIpv6Pools": [
+        {
+          "service": "ec2",
+          "action": "DescribeIpv6Pools",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeKeyPairs": [
+        {
+          "service": "ec2",
+          "action": "DescribeKeyPairs",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeLaunchTemplateVersions": [
+        {
+          "service": "ec2",
+          "action": "DescribeLaunchTemplateVersions",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeLaunchTemplates": [
+        {
+          "service": "ec2",
+          "action": "DescribeLaunchTemplates",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeLocalGatewayRouteTableVirtualInterfaceGroupAssociations": [
+        {
+          "service": "ec2",
+          "action": "DescribeLocalGatewayRouteTableVirtualInterfaceGroupAssociations",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeLocalGatewayRouteTableVpcAssociations": [
+        {
+          "service": "ec2",
+          "action": "DescribeLocalGatewayRouteTableVpcAssociations",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeLocalGatewayRouteTables": [
+        {
+          "service": "ec2",
+          "action": "DescribeLocalGatewayRouteTables",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeLocalGatewayVirtualInterfaceGroups": [
+        {
+          "service": "ec2",
+          "action": "DescribeLocalGatewayVirtualInterfaceGroups",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeLocalGatewayVirtualInterfaces": [
+        {
+          "service": "ec2",
+          "action": "DescribeLocalGatewayVirtualInterfaces",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeLocalGateways": [
+        {
+          "service": "ec2",
+          "action": "DescribeLocalGateways",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeLockedSnapshots": [
+        {
+          "service": "ec2",
+          "action": "DescribeLockedSnapshots",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeMacHosts": [
+        {
+          "service": "ec2",
+          "action": "DescribeMacHosts",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeMacModificationTasks": [
+        {
+          "service": "ec2",
+          "action": "DescribeMacModificationTasks",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeManagedPrefixLists": [
+        {
+          "service": "ec2",
+          "action": "DescribeManagedPrefixLists",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeMetricCategories": [],
+      "DescribeMovingAddresses": [],
+      "DescribeNatGateways": [
+        {
+          "service": "ec2",
+          "action": "DescribeNatGateways",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeNetworkAcls": [
+        {
+          "service": "ec2",
+          "action": "DescribeNetworkAcls",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeNetworkInsightsAccessScopeAnalyses": [
+        {
+          "service": "ec2",
+          "action": "DescribeNetworkInsightsAccessScopeAnalyses",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeNetworkInsightsAccessScopes": [
+        {
+          "service": "ec2",
+          "action": "DescribeNetworkInsightsAccessScopes",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeNetworkInsightsAnalyses": [
+        {
+          "service": "ec2",
+          "action": "DescribeNetworkInsightsAnalyses",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeNetworkInsightsPaths": [
+        {
+          "service": "ec2",
+          "action": "DescribeNetworkInsightsPaths",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeNetworkInterfaceAttribute": [
+        {
+          "service": "ec2",
+          "action": "DescribeNetworkInterfaceAttribute",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeNetworkInterfacePermissions": [
+        {
+          "service": "ec2",
+          "action": "DescribeNetworkInterfacePermissions",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeNetworkInterfaces": [
+        {
+          "service": "ec2",
+          "action": "DescribeNetworkInterfaces",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeNetworkingFlexCostAllocationPolicies": [],
+      "DescribeNetworkingFlexCostAllocationPolicyAssociations": [],
+      "DescribeOutpostLags": [
+        {
+          "service": "ec2",
+          "action": "DescribeOutpostLags",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribePlacementGroups": [
+        {
+          "service": "ec2",
+          "action": "DescribePlacementGroups",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribePrefixLists": [
+        {
+          "service": "ec2",
+          "action": "DescribePrefixLists",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribePrincipalIdFormat": [
+        {
+          "service": "ec2",
+          "action": "DescribePrincipalIdFormat",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribePublicIpv4Pools": [
+        {
+          "service": "ec2",
+          "action": "DescribePublicIpv4Pools",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeRegions": [
+        {
+          "service": "ec2",
+          "action": "DescribeRegions",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeReplaceRootVolumeTasks": [
+        {
+          "service": "ec2",
+          "action": "DescribeReplaceRootVolumeTasks",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeReservedInstances": [
+        {
+          "service": "ec2",
+          "action": "DescribeReservedInstances",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeReservedInstancesListings": [
+        {
+          "service": "ec2",
+          "action": "DescribeReservedInstancesListings",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeReservedInstancesModifications": [
+        {
+          "service": "ec2",
+          "action": "DescribeReservedInstancesModifications",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeReservedInstancesOfferings": [
+        {
+          "service": "ec2",
+          "action": "DescribeReservedInstancesOfferings",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeRouteServerEndpoints": [
+        {
+          "service": "ec2",
+          "action": "DescribeRouteServerEndpoints",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeRouteServerPeers": [
+        {
+          "service": "ec2",
+          "action": "DescribeRouteServerPeers",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeRouteServers": [
+        {
+          "service": "ec2",
+          "action": "DescribeRouteServers",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeRouteTables": [
+        {
+          "service": "ec2",
+          "action": "DescribeRouteTables",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeScheduledInstanceAvailability": [
+        {
+          "service": "ec2",
+          "action": "DescribeScheduledInstanceAvailability",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeScheduledInstances": [
+        {
+          "service": "ec2",
+          "action": "DescribeScheduledInstances",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeSecondaryInterfaces": [
+        {
+          "service": "ec2",
+          "action": "DescribeSecondaryInterfaces",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeSecondaryNetworkAclAssociations": [],
+      "DescribeSecondaryNetworkAclEntries": [],
+      "DescribeSecondaryNetworkAcls": [],
+      "DescribeSecondaryNetworks": [
+        {
+          "service": "ec2",
+          "action": "DescribeSecondaryNetworks",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeSecondarySubnets": [
+        {
+          "service": "ec2",
+          "action": "DescribeSecondarySubnets",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeSecurityGroupReferences": [
+        {
+          "service": "ec2",
+          "action": "DescribeSecurityGroupReferences",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeSecurityGroupRules": [
+        {
+          "service": "ec2",
+          "action": "DescribeSecurityGroupRules",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeSecurityGroupVpcAssociations": [
+        {
+          "service": "ec2",
+          "action": "DescribeSecurityGroupVpcAssociations",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeSecurityGroups": [
+        {
+          "service": "ec2",
+          "action": "DescribeSecurityGroups",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeServiceLinkVirtualInterfaces": [
+        {
+          "service": "ec2",
+          "action": "DescribeServiceLinkVirtualInterfaces",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeSnapshotAttribute": [
+        {
+          "service": "ec2",
+          "action": "DescribeSnapshotAttribute",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeSnapshotTierStatus": [
+        {
+          "service": "ec2",
+          "action": "DescribeSnapshotTierStatus",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeSnapshots": [
+        {
+          "service": "ec2",
+          "action": "DescribeSnapshots",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeSpotDatafeedSubscription": [
+        {
+          "service": "ec2",
+          "action": "DescribeSpotDatafeedSubscription",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeSpotFleetInstances": [
+        {
+          "service": "ec2",
+          "action": "DescribeSpotFleetInstances",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeSpotFleetRequestHistory": [
+        {
+          "service": "ec2",
+          "action": "DescribeSpotFleetRequestHistory",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeSpotFleetRequests": [
+        {
+          "service": "ec2",
+          "action": "DescribeSpotFleetRequests",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeSpotInstanceRequests": [
+        {
+          "service": "ec2",
+          "action": "DescribeSpotInstanceRequests",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeSpotPriceHistory": [
+        {
+          "service": "ec2",
+          "action": "DescribeSpotPriceHistory",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeStaleSecurityGroups": [
+        {
+          "service": "ec2",
+          "action": "DescribeStaleSecurityGroups",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeStoreImageTasks": [
+        {
+          "service": "ec2",
+          "action": "DescribeStoreImageTasks",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeSubnets": [
+        {
+          "service": "ec2",
+          "action": "DescribeSubnets",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeTags": [
+        {
+          "service": "ec2",
+          "action": "DescribeTags",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeTrafficMirrorFilterRules": [
+        {
+          "service": "ec2",
+          "action": "DescribeTrafficMirrorFilterRules",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeTrafficMirrorFilters": [
+        {
+          "service": "ec2",
+          "action": "DescribeTrafficMirrorFilters",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeTrafficMirrorSessions": [
+        {
+          "service": "ec2",
+          "action": "DescribeTrafficMirrorSessions",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeTrafficMirrorTargets": [
+        {
+          "service": "ec2",
+          "action": "DescribeTrafficMirrorTargets",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeTransitGatewayAttachments": [
+        {
+          "service": "ec2",
+          "action": "DescribeTransitGatewayAttachments",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeTransitGatewayConnectPeers": [
+        {
+          "service": "ec2",
+          "action": "DescribeTransitGatewayConnectPeers",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeTransitGatewayConnects": [
+        {
+          "service": "ec2",
+          "action": "DescribeTransitGatewayConnects",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeTransitGatewayMeteringPolicies": [
+        {
+          "service": "ec2",
+          "action": "DescribeTransitGatewayMeteringPolicies",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeTransitGatewayMulticastDomains": [
+        {
+          "service": "ec2",
+          "action": "DescribeTransitGatewayMulticastDomains",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeTransitGatewayNetworkFunctionAttachments": [
+        {
+          "service": "ec2",
+          "action": "DescribeTransitGatewayNetworkFunctionAttachments",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeTransitGatewayPeeringAttachments": [
+        {
+          "service": "ec2",
+          "action": "DescribeTransitGatewayPeeringAttachments",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeTransitGatewayPolicyTables": [
+        {
+          "service": "ec2",
+          "action": "DescribeTransitGatewayPolicyTables",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeTransitGatewayRouteTableAnnouncements": [
+        {
+          "service": "ec2",
+          "action": "DescribeTransitGatewayRouteTableAnnouncements",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeTransitGatewayRouteTables": [
+        {
+          "service": "ec2",
+          "action": "DescribeTransitGatewayRouteTables",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeTransitGatewayVpcAttachments": [
+        {
+          "service": "ec2",
+          "action": "DescribeTransitGatewayVpcAttachments",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeTransitGateways": [
+        {
+          "service": "ec2",
+          "action": "DescribeTransitGateways",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeTrunkInterfaceAssociations": [
+        {
+          "service": "ec2",
+          "action": "DescribeTrunkInterfaceAssociations",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVerifiedAccessEndpoints": [
+        {
+          "service": "ec2",
+          "action": "DescribeVerifiedAccessEndpoints",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVerifiedAccessGroups": [
+        {
+          "service": "ec2",
+          "action": "DescribeVerifiedAccessGroups",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVerifiedAccessInstanceLoggingConfigurations": [
+        {
+          "service": "ec2",
+          "action": "DescribeVerifiedAccessInstanceLoggingConfigurations",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVerifiedAccessInstances": [
+        {
+          "service": "ec2",
+          "action": "DescribeVerifiedAccessInstances",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVerifiedAccessTrustProviders": [
+        {
+          "service": "ec2",
+          "action": "DescribeVerifiedAccessTrustProviders",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVirtualEdgeNetworkGatewayAllowedAdvertisements": [],
+      "DescribeVirtualEdgeNetworkGatewayRouteTableAssociations": [],
+      "DescribeVirtualEdgeNetworkGatewayRouteTableFib": [],
+      "DescribeVirtualEdgeNetworkGatewayRouteTableRib": [],
+      "DescribeVirtualEdgeNetworkGatewayRouteTables": [],
+      "DescribeVirtualEdgeNetworkGatewayRoutes": [],
+      "DescribeVirtualEdgeNetworkGateways": [],
+      "DescribeVirtualEdgeNetworkRouteServerPeers": [],
+      "DescribeVolumeAttribute": [
+        {
+          "service": "ec2",
+          "action": "DescribeVolumeAttribute",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVolumeStatus": [
+        {
+          "service": "ec2",
+          "action": "DescribeVolumeStatus",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVolumes": [
+        {
+          "service": "ec2",
+          "action": "DescribeVolumes",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVolumesModifications": [
+        {
+          "service": "ec2",
+          "action": "DescribeVolumesModifications",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVpcAttribute": [
+        {
+          "service": "ec2",
+          "action": "DescribeVpcAttribute",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVpcBlockPublicAccessExclusions": [
+        {
+          "service": "ec2",
+          "action": "DescribeVpcBlockPublicAccessExclusions",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVpcBlockPublicAccessOptions": [
+        {
+          "service": "ec2",
+          "action": "DescribeVpcBlockPublicAccessOptions",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVpcClassicLink": [
+        {
+          "service": "ec2",
+          "action": "DescribeVpcClassicLink",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVpcClassicLinkDnsSupport": [
+        {
+          "service": "ec2",
+          "action": "DescribeVpcClassicLinkDnsSupport",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVpcEncryptionControls": [
+        {
+          "service": "ec2",
+          "action": "DescribeVpcEncryptionControls",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVpcEndpointAssociations": [
+        {
+          "service": "ec2",
+          "action": "DescribeVpcEndpointAssociations",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVpcEndpointConnectionNotifications": [
+        {
+          "service": "ec2",
+          "action": "DescribeVpcEndpointConnectionNotifications",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVpcEndpointConnections": [
+        {
+          "service": "ec2",
+          "action": "DescribeVpcEndpointConnections",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVpcEndpointServiceConfigurations": [
+        {
+          "service": "ec2",
+          "action": "DescribeVpcEndpointServiceConfigurations",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVpcEndpointServicePermissions": [
+        {
+          "service": "ec2",
+          "action": "DescribeVpcEndpointServicePermissions",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVpcEndpointServices": [
+        {
+          "service": "ec2",
+          "action": "DescribeVpcEndpointServices",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVpcEndpoints": [
+        {
+          "service": "ec2",
+          "action": "DescribeVpcEndpoints",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVpcPeeringConnections": [
+        {
+          "service": "ec2",
+          "action": "DescribeVpcPeeringConnections",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVpcs": [
+        {
+          "service": "ec2",
+          "action": "DescribeVpcs",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVpnConcentrators": [
+        {
+          "service": "ec2",
+          "action": "DescribeVpnConcentrators",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVpnConnections": [
+        {
+          "service": "ec2",
+          "action": "DescribeVpnConnections",
+          "accessLevel": "List"
+        }
+      ],
+      "DescribeVpnGateways": [
+        {
+          "service": "ec2",
+          "action": "DescribeVpnGateways",
+          "accessLevel": "List"
+        }
+      ],
+      "DetachClassicLinkVpc": [
+        {
+          "service": "ec2",
+          "action": "DetachClassicLinkVpc",
+          "accessLevel": "Write"
+        }
+      ],
+      "DetachImageWatermark": [
+        {
+          "service": "ec2",
+          "action": "DetachImageWatermark",
+          "accessLevel": "Write"
+        }
+      ],
+      "DetachInternetGateway": [
+        {
+          "service": "ec2",
+          "action": "DetachInternetGateway",
+          "accessLevel": "Write"
+        }
+      ],
+      "DetachNetworkInterface": [
+        {
+          "service": "ec2",
+          "action": "DetachNetworkInterface",
+          "accessLevel": "Write"
+        }
+      ],
+      "DetachVerifiedAccessTrustProvider": [
+        {
+          "service": "ec2",
+          "action": "DetachVerifiedAccessTrustProvider",
+          "accessLevel": "Write"
+        }
+      ],
+      "DetachVolume": [
+        {
+          "service": "ec2",
+          "action": "DetachVolume",
+          "accessLevel": "Write"
+        }
+      ],
+      "DetachVpnGateway": [
+        {
+          "service": "ec2",
+          "action": "DetachVpnGateway",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableAddressTransfer": [
+        {
+          "service": "ec2",
+          "action": "DisableAddressTransfer",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableAllowedImagesSettings": [
+        {
+          "service": "ec2",
+          "action": "DisableAllowedImagesSettings",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableApplicationStatusCheckSuppression": [
+        {
+          "service": "ec2",
+          "action": "DisableApplicationStatusCheckSuppression",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableAwsNetworkPerformanceMetricSubscription": [
+        {
+          "service": "ec2",
+          "action": "DisableAwsNetworkPerformanceMetricSubscription",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableCapacityManager": [
+        {
+          "service": "ec2",
+          "action": "DisableCapacityManager",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableEbsEncryptionByDefault": [
+        {
+          "service": "ec2",
+          "action": "DisableEbsEncryptionByDefault",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableFastLaunch": [
+        {
+          "service": "ec2",
+          "action": "DisableFastLaunch",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableFastSnapshotRestores": [
+        {
+          "service": "ec2",
+          "action": "DisableFastSnapshotRestores",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableImage": [
+        {
+          "service": "ec2",
+          "action": "DisableImage",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableImageBlockPublicAccess": [
+        {
+          "service": "ec2",
+          "action": "DisableImageBlockPublicAccess",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DisableImageDeprecation": [
+        {
+          "service": "ec2",
+          "action": "DisableImageDeprecation",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableImageDeregistrationProtection": [
+        {
+          "service": "ec2",
+          "action": "DisableImageDeregistrationProtection",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableInstanceSqlHaStandbyDetections": [
+        {
+          "service": "ec2",
+          "action": "DisableInstanceSqlHaStandbyDetections",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableIpamOrganizationAdminAccount": [
+        {
+          "service": "ec2",
+          "action": "DisableIpamOrganizationAdminAccount",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableIpamPolicy": [
+        {
+          "service": "ec2",
+          "action": "DisableIpamPolicy",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableRouteServerPropagation": [
+        {
+          "service": "ec2",
+          "action": "DisableRouteServerPropagation",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableSerialConsoleAccess": [
+        {
+          "service": "ec2",
+          "action": "DisableSerialConsoleAccess",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableSnapshotBlockPublicAccess": [
+        {
+          "service": "ec2",
+          "action": "DisableSnapshotBlockPublicAccess",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DisableTransitGatewayRouteTablePropagation": [
+        {
+          "service": "ec2",
+          "action": "DisableTransitGatewayRouteTablePropagation",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableVgwRoutePropagation": [
+        {
+          "service": "ec2",
+          "action": "DisableVgwRoutePropagation",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableVpcClassicLink": [
+        {
+          "service": "ec2",
+          "action": "DisableVpcClassicLink",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableVpcClassicLinkDnsSupport": [
+        {
+          "service": "ec2",
+          "action": "DisableVpcClassicLinkDnsSupport",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisassociateAddress": [
+        {
+          "service": "ec2",
+          "action": "DisassociateAddress",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisassociateApplicationStatusCheck": [
+        {
+          "service": "ec2",
+          "action": "DisassociateApplicationStatusCheck",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisassociateCapacityReservationBillingOwner": [
+        {
+          "service": "ec2",
+          "action": "DisassociateCapacityReservationBillingOwner",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisassociateClientVpnTargetNetwork": [
+        {
+          "service": "ec2",
+          "action": "DisassociateClientVpnTargetNetwork",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisassociateEnclaveCertificateIamRole": [
+        {
+          "service": "ec2",
+          "action": "DisassociateEnclaveCertificateIamRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisassociateIamInstanceProfile": [
+        {
+          "service": "ec2",
+          "action": "DisassociateIamInstanceProfile",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisassociateInstanceEventWindow": [
+        {
+          "service": "ec2",
+          "action": "DisassociateInstanceEventWindow",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisassociateIpamByoasn": [
+        {
+          "service": "ec2",
+          "action": "DisassociateIpamByoasn",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisassociateIpamResourceDiscovery": [
+        {
+          "service": "ec2",
+          "action": "DisassociateIpamResourceDiscovery",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisassociateKmsKeyId": [],
+      "DisassociateNatGatewayAddress": [
+        {
+          "service": "ec2",
+          "action": "DisassociateNatGatewayAddress",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisassociateNetworkingFlexCostAllocationPolicy": [],
+      "DisassociateRouteServer": [
+        {
+          "service": "ec2",
+          "action": "DisassociateRouteServer",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisassociateRouteTable": [
+        {
+          "service": "ec2",
+          "action": "DisassociateRouteTable",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisassociateSecurityGroupVpc": [
+        {
+          "service": "ec2",
+          "action": "DisassociateSecurityGroupVpc",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisassociateSubnetCidrBlock": [
+        {
+          "service": "ec2",
+          "action": "DisassociateSubnetCidrBlock",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisassociateTransitGatewayMulticastDomain": [
+        {
+          "service": "ec2",
+          "action": "DisassociateTransitGatewayMulticastDomain",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisassociateTransitGatewayPolicyTable": [
+        {
+          "service": "ec2",
+          "action": "DisassociateTransitGatewayPolicyTable",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisassociateTransitGatewayRouteTable": [
+        {
+          "service": "ec2",
+          "action": "DisassociateTransitGatewayRouteTable",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisassociateTrunkInterface": [
+        {
+          "service": "ec2",
+          "action": "DisassociateTrunkInterface",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisassociateVpcCidrBlock": [
+        {
+          "service": "ec2",
+          "action": "DisassociateVpcCidrBlock",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableAddressTransfer": [
+        {
+          "service": "ec2",
+          "action": "EnableAddressTransfer",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableAllowedImagesSettings": [
+        {
+          "service": "ec2",
+          "action": "EnableAllowedImagesSettings",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableApplicationStatusCheckSuppression": [
+        {
+          "service": "ec2",
+          "action": "EnableApplicationStatusCheckSuppression",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableAwsNetworkPerformanceMetricSubscription": [
+        {
+          "service": "ec2",
+          "action": "EnableAwsNetworkPerformanceMetricSubscription",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableCapacityManager": [
+        {
+          "service": "ec2",
+          "action": "EnableCapacityManager",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableEbsEncryptionByDefault": [
+        {
+          "service": "ec2",
+          "action": "EnableEbsEncryptionByDefault",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableFastLaunch": [
+        {
+          "service": "ec2",
+          "action": "EnableFastLaunch",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableFastSnapshotRestores": [
+        {
+          "service": "ec2",
+          "action": "EnableFastSnapshotRestores",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableImage": [
+        {
+          "service": "ec2",
+          "action": "EnableImage",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableImageBlockPublicAccess": [
+        {
+          "service": "ec2",
+          "action": "EnableImageBlockPublicAccess",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "EnableImageDeprecation": [
+        {
+          "service": "ec2",
+          "action": "EnableImageDeprecation",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableImageDeregistrationProtection": [
+        {
+          "service": "ec2",
+          "action": "EnableImageDeregistrationProtection",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableInstanceSqlHaStandbyDetections": [
+        {
+          "service": "ec2",
+          "action": "EnableInstanceSqlHaStandbyDetections",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableIpamInternetRegistryAssociation": [
+        {
+          "service": "ec2",
+          "action": "EnableIpamInternetRegistryAssociation",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableIpamOrganizationAdminAccount": [
+        {
+          "service": "ec2",
+          "action": "EnableIpamOrganizationAdminAccount",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableIpamPolicy": [
+        {
+          "service": "ec2",
+          "action": "EnableIpamPolicy",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableReachabilityAnalyzerOrganizationSharing": [
+        {
+          "service": "ec2",
+          "action": "EnableReachabilityAnalyzerOrganizationSharing",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableRouteServerPropagation": [
+        {
+          "service": "ec2",
+          "action": "EnableRouteServerPropagation",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableSerialConsoleAccess": [
+        {
+          "service": "ec2",
+          "action": "EnableSerialConsoleAccess",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableSnapshotBlockPublicAccess": [
+        {
+          "service": "ec2",
+          "action": "EnableSnapshotBlockPublicAccess",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "EnableTransitGatewayRouteTablePropagation": [
+        {
+          "service": "ec2",
+          "action": "EnableTransitGatewayRouteTablePropagation",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableVgwRoutePropagation": [
+        {
+          "service": "ec2",
+          "action": "EnableVgwRoutePropagation",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableVolumeIO": [
+        {
+          "service": "ec2",
+          "action": "EnableVolumeIO",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableVpcClassicLink": [
+        {
+          "service": "ec2",
+          "action": "EnableVpcClassicLink",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableVpcClassicLinkDnsSupport": [
+        {
+          "service": "ec2",
+          "action": "EnableVpcClassicLinkDnsSupport",
+          "accessLevel": "Write"
+        }
+      ],
+      "ExportClientVpnClientCertificateRevocationList": [
+        {
+          "service": "ec2",
+          "action": "ExportClientVpnClientCertificateRevocationList",
+          "accessLevel": "Read"
+        }
+      ],
+      "ExportClientVpnClientConfiguration": [
+        {
+          "service": "ec2",
+          "action": "ExportClientVpnClientConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "ExportImage": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "ExportImage",
+          "accessLevel": "Write"
+        }
+      ],
+      "ExportTransitGatewayRoutes": [
+        {
+          "service": "ec2",
+          "action": "ExportTransitGatewayRoutes",
+          "accessLevel": "Write"
+        }
+      ],
+      "ExportVerifiedAccessInstanceClientConfiguration": [
+        {
+          "service": "ec2",
+          "action": "ExportVerifiedAccessInstanceClientConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetActiveVpnTunnelStatus": [
+        {
+          "service": "ec2",
+          "action": "GetActiveVpnTunnelStatus",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAllowedImagesSettings": [
+        {
+          "service": "ec2",
+          "action": "GetAllowedImagesSettings",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAssociatedEnclaveCertificateIamRoles": [
+        {
+          "service": "ec2",
+          "action": "GetAssociatedEnclaveCertificateIamRoles",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAssociatedIpv6PoolCidrs": [
+        {
+          "service": "ec2",
+          "action": "GetAssociatedIpv6PoolCidrs",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAwsNetworkPerformanceData": [
+        {
+          "service": "ec2",
+          "action": "GetAwsNetworkPerformanceData",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetCapacityManagerAttributes": [
+        {
+          "service": "ec2",
+          "action": "GetCapacityManagerAttributes",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetCapacityManagerMetricData": [
+        {
+          "service": "ec2",
+          "action": "GetCapacityManagerMetricData",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetCapacityManagerMetricDimensions": [
+        {
+          "service": "ec2",
+          "action": "GetCapacityManagerMetricDimensions",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetCapacityManagerMonitoredTagKeys": [
+        {
+          "service": "ec2",
+          "action": "GetCapacityManagerMonitoredTagKeys",
+          "accessLevel": "List"
+        }
+      ],
+      "GetCapacityManagerSupportabilityScores": [],
+      "GetCapacityReservationUsage": [
+        {
+          "service": "ec2",
+          "action": "GetCapacityReservationUsage",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetClientVpnEndpointAuthorizationPolicy": [
+        {
+          "service": "ec2",
+          "action": "GetClientVpnEndpointAuthorizationPolicy",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetCoipPoolUsage": [
+        {
+          "service": "ec2",
+          "action": "GetCoipPoolUsage",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetConsoleOutput": [
+        {
+          "service": "ec2",
+          "action": "GetConsoleOutput",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetConsoleScreenshot": [
+        {
+          "service": "ec2",
+          "action": "GetConsoleScreenshot",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetDeclarativePoliciesReportSummary": [
+        {
+          "service": "ec2",
+          "action": "GetDeclarativePoliciesReportSummary",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetDefaultCreditSpecification": [
+        {
+          "service": "ec2",
+          "action": "GetDefaultCreditSpecification",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetEbsDefaultKmsKeyId": [
+        {
+          "service": "ec2",
+          "action": "GetEbsDefaultKmsKeyId",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetEbsEncryptionByDefault": [
+        {
+          "service": "ec2",
+          "action": "GetEbsEncryptionByDefault",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetEnabledIpamPolicy": [
+        {
+          "service": "ec2",
+          "action": "GetEnabledIpamPolicy",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetFlowLogsIntegrationTemplate": [
+        {
+          "service": "ec2",
+          "action": "GetFlowLogsIntegrationTemplate",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetGroupsForCapacityReservation": [
+        {
+          "service": "ec2",
+          "action": "GetGroupsForCapacityReservation",
+          "accessLevel": "List"
+        }
+      ],
+      "GetHostReservationPurchasePreview": [
+        {
+          "service": "ec2",
+          "action": "GetHostReservationPurchasePreview",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetImageAncestry": [
+        {
+          "service": "ec2",
+          "action": "GetImageAncestry",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetImageBlockPublicAccessState": [
+        {
+          "service": "ec2",
+          "action": "GetImageBlockPublicAccessState",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetImageFindings": [
+        {
+          "service": "ec2",
+          "action": "GetImageFindings",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetInstanceMetadataDefaults": [
+        {
+          "service": "ec2",
+          "action": "GetInstanceMetadataDefaults",
+          "accessLevel": "List"
+        }
+      ],
+      "GetInstanceTpmEkPub": [
+        {
+          "service": "ec2",
+          "action": "GetInstanceTpmEkPub",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetInstanceTypesFromInstanceRequirements": [
+        {
+          "service": "ec2",
+          "action": "GetInstanceTypesFromInstanceRequirements",
+          "accessLevel": "List"
+        }
+      ],
+      "GetInstanceUefiData": [
+        {
+          "service": "ec2",
+          "action": "GetInstanceUefiData",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetIpamAddressHistory": [
+        {
+          "service": "ec2",
+          "action": "GetIpamAddressHistory",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetIpamDiscoveredAccounts": [
+        {
+          "service": "ec2",
+          "action": "GetIpamDiscoveredAccounts",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetIpamDiscoveredPublicAddresses": [
+        {
+          "service": "ec2",
+          "action": "GetIpamDiscoveredPublicAddresses",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetIpamDiscoveredResourceCidrs": [
+        {
+          "service": "ec2",
+          "action": "GetIpamDiscoveredResourceCidrs",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetIpamDiscoveredRoutes": [
+        {
+          "service": "ec2",
+          "action": "GetIpamDiscoveredRoutes",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetIpamInternetRegistryAssociationAsns": [
+        {
+          "service": "ec2",
+          "action": "GetIpamInternetRegistryAssociationAsns",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetIpamInternetRegistryAssociationCidrs": [
+        {
+          "service": "ec2",
+          "action": "GetIpamInternetRegistryAssociationCidrs",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetIpamPolicyAllocationRules": [
+        {
+          "service": "ec2",
+          "action": "GetIpamPolicyAllocationRules",
+          "accessLevel": "List"
+        }
+      ],
+      "GetIpamPolicyOrganizationTargets": [
+        {
+          "service": "ec2",
+          "action": "GetIpamPolicyOrganizationTargets",
+          "accessLevel": "List"
+        }
+      ],
+      "GetIpamPoolAllocations": [
+        {
+          "service": "ec2",
+          "action": "GetIpamPoolAllocations",
+          "accessLevel": "List"
+        }
+      ],
+      "GetIpamPoolCidrs": [
+        {
+          "service": "ec2",
+          "action": "GetIpamPoolCidrs",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetIpamPrefixListResolverRules": [
+        {
+          "service": "ec2",
+          "action": "GetIpamPrefixListResolverRules",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetIpamPrefixListResolverVersionEntries": [
+        {
+          "service": "ec2",
+          "action": "GetIpamPrefixListResolverVersionEntries",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetIpamPrefixListResolverVersions": [
+        {
+          "service": "ec2",
+          "action": "GetIpamPrefixListResolverVersions",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetIpamResourceCidrs": [
+        {
+          "service": "ec2",
+          "action": "GetIpamResourceCidrs",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetIpamRouteOriginAuthorizations": [
+        {
+          "service": "ec2",
+          "action": "GetIpamRouteOriginAuthorizations",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetIpamRouteProtectionFindings": [
+        {
+          "service": "ec2",
+          "action": "GetIpamRouteProtectionFindings",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetIpamRoutingPolicyRegistrationDeltas": [
+        {
+          "service": "ec2",
+          "action": "GetIpamRoutingPolicyRegistrationDeltas",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetIpamRoutingPolicyRegistrations": [
+        {
+          "service": "ec2",
+          "action": "GetIpamRoutingPolicyRegistrations",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetLaunchTemplateData": [
+        {
+          "service": "ec2",
+          "action": "GetLaunchTemplateData",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetManagedPrefixListAssociations": [
+        {
+          "service": "ec2",
+          "action": "GetManagedPrefixListAssociations",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetManagedPrefixListEntries": [
+        {
+          "service": "ec2",
+          "action": "GetManagedPrefixListEntries",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetManagedResourceVisibility": [
+        {
+          "service": "ec2",
+          "action": "GetManagedResourceVisibility",
+          "accessLevel": "List"
+        }
+      ],
+      "GetNetworkInsightsAccessScopeAnalysisFindings": [
+        {
+          "service": "ec2",
+          "action": "GetNetworkInsightsAccessScopeAnalysisFindings",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetNetworkInsightsAccessScopeContent": [
+        {
+          "service": "ec2",
+          "action": "GetNetworkInsightsAccessScopeContent",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetNetworkingFlexCostAllocationPolicyVersions": [],
+      "GetPasswordData": [
+        {
+          "service": "ec2",
+          "action": "GetPasswordData",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetReservedInstancesExchangeQuote": [
+        {
+          "service": "ec2",
+          "action": "GetReservedInstancesExchangeQuote",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetRouteServerAssociations": [
+        {
+          "service": "ec2",
+          "action": "GetRouteServerAssociations",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetRouteServerPropagations": [
+        {
+          "service": "ec2",
+          "action": "GetRouteServerPropagations",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetRouteServerRoutingDatabase": [
+        {
+          "service": "ec2",
+          "action": "GetRouteServerRoutingDatabase",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetSecurityGroupsForVpc": [
+        {
+          "service": "ec2",
+          "action": "GetSecurityGroupsForVpc",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetSerialConsoleAccessStatus": [
+        {
+          "service": "ec2",
+          "action": "GetSerialConsoleAccessStatus",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetSnapshotBlockPublicAccessState": [
+        {
+          "service": "ec2",
+          "action": "GetSnapshotBlockPublicAccessState",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetSpotPlacementScores": [
+        {
+          "service": "ec2",
+          "action": "GetSpotPlacementScores",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetSubnetCidrReservations": [
+        {
+          "service": "ec2",
+          "action": "GetSubnetCidrReservations",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetTransitGatewayAttachmentNatConfiguration": [
+        {
+          "service": "ec2",
+          "action": "GetTransitGatewayAttachmentNatConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetTransitGatewayAttachmentPropagations": [
+        {
+          "service": "ec2",
+          "action": "GetTransitGatewayAttachmentPropagations",
+          "accessLevel": "List"
+        }
+      ],
+      "GetTransitGatewayMeteringPolicyEntries": [
+        {
+          "service": "ec2",
+          "action": "GetTransitGatewayMeteringPolicyEntries",
+          "accessLevel": "List"
+        }
+      ],
+      "GetTransitGatewayMulticastDomainAssociations": [
+        {
+          "service": "ec2",
+          "action": "GetTransitGatewayMulticastDomainAssociations",
+          "accessLevel": "List"
+        }
+      ],
+      "GetTransitGatewayPolicyTableAssociations": [
+        {
+          "service": "ec2",
+          "action": "GetTransitGatewayPolicyTableAssociations",
+          "accessLevel": "List"
+        }
+      ],
+      "GetTransitGatewayPolicyTableEntries": [
+        {
+          "service": "ec2",
+          "action": "GetTransitGatewayPolicyTableEntries",
+          "accessLevel": "List"
+        }
+      ],
+      "GetTransitGatewayPrefixListReferences": [
+        {
+          "service": "ec2",
+          "action": "GetTransitGatewayPrefixListReferences",
+          "accessLevel": "List"
+        }
+      ],
+      "GetTransitGatewayRouteTableAssociations": [
+        {
+          "service": "ec2",
+          "action": "GetTransitGatewayRouteTableAssociations",
+          "accessLevel": "List"
+        }
+      ],
+      "GetTransitGatewayRouteTablePropagations": [
+        {
+          "service": "ec2",
+          "action": "GetTransitGatewayRouteTablePropagations",
+          "accessLevel": "List"
+        }
+      ],
+      "GetVerifiedAccessEndpointPolicy": [
+        {
+          "service": "ec2",
+          "action": "GetVerifiedAccessEndpointPolicy",
+          "accessLevel": "List"
+        }
+      ],
+      "GetVerifiedAccessEndpointTargets": [
+        {
+          "service": "ec2",
+          "action": "GetVerifiedAccessEndpointTargets",
+          "accessLevel": "List"
+        }
+      ],
+      "GetVerifiedAccessGroupPolicy": [
+        {
+          "service": "ec2",
+          "action": "GetVerifiedAccessGroupPolicy",
+          "accessLevel": "List"
+        }
+      ],
+      "GetVpcResourcesBlockingEncryptionEnforcement": [
+        {
+          "service": "ec2",
+          "action": "GetVpcResourcesBlockingEncryptionEnforcement",
+          "accessLevel": "List"
+        }
+      ],
+      "GetVpnConnectionDeviceSampleConfiguration": [
+        {
+          "service": "ec2",
+          "action": "GetVpnConnectionDeviceSampleConfiguration",
+          "accessLevel": "List"
+        }
+      ],
+      "GetVpnConnectionDeviceTypes": [
+        {
+          "service": "ec2",
+          "action": "GetVpnConnectionDeviceTypes",
+          "accessLevel": "List"
+        }
+      ],
+      "GetVpnTunnelReplacementStatus": [
+        {
+          "service": "ec2",
+          "action": "GetVpnTunnelReplacementStatus",
+          "accessLevel": "List"
+        }
+      ],
+      "ImportClientVpnClientCertificateRevocationList": [
+        {
+          "service": "ec2",
+          "action": "ImportClientVpnClientCertificateRevocationList",
+          "accessLevel": "Write"
+        }
+      ],
+      "ImportImage": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "ImportImage",
+          "accessLevel": "Write"
+        }
+      ],
+      "ImportInstance": [
+        {
+          "service": "ec2",
+          "action": "ImportInstance",
+          "accessLevel": "Write"
+        }
+      ],
+      "ImportKeyPair": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "ImportKeyPair",
+          "accessLevel": "Write"
+        }
+      ],
+      "ImportSnapshot": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "ImportSnapshot",
+          "accessLevel": "Write"
+        }
+      ],
+      "ImportVolume": [
+        {
+          "service": "ec2",
+          "action": "ImportVolume",
+          "accessLevel": "Write"
+        }
+      ],
+      "ListImagesInRecycleBin": [
+        {
+          "service": "ec2",
+          "action": "ListImagesInRecycleBin",
+          "accessLevel": "List"
+        }
+      ],
+      "ListSnapshotsInRecycleBin": [
+        {
+          "service": "ec2",
+          "action": "ListSnapshotsInRecycleBin",
+          "accessLevel": "List"
+        }
+      ],
+      "ListVolumesInRecycleBin": [
+        {
+          "service": "ec2",
+          "action": "ListVolumesInRecycleBin",
+          "accessLevel": "List"
+        }
+      ],
+      "LockSnapshot": [
+        {
+          "service": "ec2",
+          "action": "LockSnapshot",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyAccountVpcEncryptionControl": [
+        {
+          "service": "ec2",
+          "action": "ModifyAccountVpcEncryptionControl",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyAddressAttribute": [
+        {
+          "service": "ec2",
+          "action": "ModifyAddressAttribute",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyApplicationStatusCheck": [
+        {
+          "service": "ec2",
+          "action": "ModifyApplicationStatusCheck",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyAvailabilityZoneGroup": [
+        {
+          "service": "ec2",
+          "action": "ModifyAvailabilityZoneGroup",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyCapacityReservation": [
+        {
+          "service": "ec2",
+          "action": "ModifyCapacityReservation",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyCapacityReservationFleet": [
+        {
+          "service": "ec2",
+          "action": "ModifyCapacityReservationFleet",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyClientVpnEndpoint": [
+        {
+          "service": "ec2",
+          "action": "ModifyClientVpnEndpoint",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyClientVpnEndpointAuthorizationPolicy": [
+        {
+          "service": "ec2",
+          "action": "ModifyClientVpnEndpointAuthorizationPolicy",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyDefaultCreditSpecification": [
+        {
+          "service": "ec2",
+          "action": "ModifyDefaultCreditSpecification",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyEbsDefaultKmsKeyId": [
+        {
+          "service": "ec2",
+          "action": "ModifyEbsDefaultKmsKeyId",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyFleet": [
+        {
+          "service": "ec2",
+          "action": "ModifyFleet",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyFpgaImageAttribute": [
+        {
+          "service": "ec2",
+          "action": "ModifyFpgaImageAttribute",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyHosts": [
+        {
+          "service": "ec2",
+          "action": "ModifyHosts",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyIdFormat": [
+        {
+          "service": "ec2",
+          "action": "ModifyIdFormat",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyIdentityIdFormat": [
+        {
+          "service": "ec2",
+          "action": "ModifyIdentityIdFormat",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyImageAttribute": [
+        {
+          "service": "ec2",
+          "action": "ModifyImageAttribute",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyInstanceAttribute": [
+        {
+          "service": "ec2",
+          "action": "ModifyInstanceAttribute",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyInstanceCapacityReservationAttributes": [
+        {
+          "service": "ec2",
+          "action": "ModifyInstanceCapacityReservationAttributes",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyInstanceConnectEndpoint": [
+        {
+          "service": "ec2",
+          "action": "ModifyInstanceConnectEndpoint",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyInstanceCpuOptions": [
+        {
+          "service": "ec2",
+          "action": "ModifyInstanceCpuOptions",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyInstanceCreditSpecification": [
+        {
+          "service": "ec2",
+          "action": "ModifyInstanceCreditSpecification",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyInstanceEventStartTime": [
+        {
+          "service": "ec2",
+          "action": "ModifyInstanceEventStartTime",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyInstanceEventWindow": [
+        {
+          "service": "ec2",
+          "action": "ModifyInstanceEventWindow",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyInstanceMaintenanceOptions": [
+        {
+          "service": "ec2",
+          "action": "ModifyInstanceMaintenanceOptions",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyInstanceMetadataDefaults": [
+        {
+          "service": "ec2",
+          "action": "ModifyInstanceMetadataDefaults",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyInstanceMetadataOptions": [
+        {
+          "service": "ec2",
+          "action": "ModifyInstanceMetadataOptions",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyInstanceNetworkPerformanceOptions": [
+        {
+          "service": "ec2",
+          "action": "ModifyInstanceNetworkPerformanceOptions",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyInstancePlacement": [
+        {
+          "service": "ec2",
+          "action": "ModifyInstancePlacement",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyIpam": [
+        {
+          "service": "ec2",
+          "action": "ModifyIpam",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyIpamPolicyAllocationRules": [
+        {
+          "service": "ec2",
+          "action": "ModifyIpamPolicyAllocationRules",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyIpamPool": [
+        {
+          "service": "ec2",
+          "action": "ModifyIpamPool",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyIpamPoolAllocation": [
+        {
+          "service": "ec2",
+          "action": "ModifyIpamPoolAllocation",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyIpamPrefixListResolver": [
+        {
+          "service": "ec2",
+          "action": "ModifyIpamPrefixListResolver",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyIpamPrefixListResolverTarget": [
+        {
+          "service": "ec2",
+          "action": "ModifyIpamPrefixListResolverTarget",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyIpamResourceCidr": [
+        {
+          "service": "ec2",
+          "action": "ModifyIpamResourceCidr",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyIpamResourceDiscovery": [
+        {
+          "service": "ec2",
+          "action": "ModifyIpamResourceDiscovery",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyIpamRoutingPolicyRegistration": [
+        {
+          "service": "ec2",
+          "action": "ModifyIpamRoutingPolicyRegistration",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyIpamScope": [
+        {
+          "service": "ec2",
+          "action": "ModifyIpamScope",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyLaunchTemplate": [
+        {
+          "service": "ec2",
+          "action": "ModifyLaunchTemplate",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyLocalGatewayRoute": [
+        {
+          "service": "ec2",
+          "action": "ModifyLocalGatewayRoute",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyManagedPrefixList": [
+        {
+          "service": "ec2",
+          "action": "ModifyManagedPrefixList",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyManagedResourceVisibility": [
+        {
+          "service": "ec2",
+          "action": "ModifyManagedResourceVisibility",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyMetricCategory": [],
+      "ModifyNetworkInterfaceAttribute": [
+        {
+          "service": "ec2",
+          "action": "ModifyNetworkInterfaceAttribute",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyNetworkingFlexCostAllocationPolicy": [],
+      "ModifyPrivateDnsNameOptions": [
+        {
+          "service": "ec2",
+          "action": "ModifyPrivateDnsNameOptions",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyPublicIpDnsNameOptions": [
+        {
+          "service": "ec2",
+          "action": "ModifyPublicIpDnsNameOptions",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyReservedInstances": [
+        {
+          "service": "ec2",
+          "action": "ModifyReservedInstances",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyRouteServer": [
+        {
+          "service": "ec2",
+          "action": "ModifyRouteServer",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifySecurityGroupRules": [
+        {
+          "service": "ec2",
+          "action": "ModifySecurityGroupRules",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifySnapshotAttribute": [
+        {
+          "service": "ec2",
+          "action": "ModifySnapshotAttribute",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "ModifySnapshotTier": [
+        {
+          "service": "ec2",
+          "action": "ModifySnapshotTier",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifySpotFleetRequest": [
+        {
+          "service": "ec2",
+          "action": "ModifySpotFleetRequest",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifySubnetAttribute": [
+        {
+          "service": "ec2",
+          "action": "ModifySubnetAttribute",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyTrafficMirrorFilterNetworkServices": [
+        {
+          "service": "ec2",
+          "action": "ModifyTrafficMirrorFilterNetworkServices",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyTrafficMirrorFilterRule": [
+        {
+          "service": "ec2",
+          "action": "ModifyTrafficMirrorFilterRule",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyTrafficMirrorSession": [
+        {
+          "service": "ec2",
+          "action": "ModifyTrafficMirrorSession",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyTransitGateway": [
+        {
+          "service": "ec2",
+          "action": "ModifyTransitGateway",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyTransitGatewayAttachmentNatConfiguration": [
+        {
+          "service": "ec2",
+          "action": "ModifyTransitGatewayAttachmentNatConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyTransitGatewayMeteringPolicy": [
+        {
+          "service": "ec2",
+          "action": "ModifyTransitGatewayMeteringPolicy",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyTransitGatewayNetworkFunctionAttachment": [
+        {
+          "service": "ec2",
+          "action": "ModifyTransitGatewayNetworkFunctionAttachment",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyTransitGatewayPeeringAttachment": [],
+      "ModifyTransitGatewayPolicyTableEntry": [
+        {
+          "service": "ec2",
+          "action": "ModifyTransitGatewayPolicyTableEntry",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyTransitGatewayPrefixListReference": [
+        {
+          "service": "ec2",
+          "action": "ModifyTransitGatewayPrefixListReference",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyTransitGatewayVpcAttachment": [
+        {
+          "service": "ec2",
+          "action": "ModifyTransitGatewayVpcAttachment",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVerifiedAccessEndpoint": [
+        {
+          "service": "ec2",
+          "action": "ModifyVerifiedAccessEndpoint",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVerifiedAccessEndpointPolicy": [
+        {
+          "service": "ec2",
+          "action": "ModifyVerifiedAccessEndpointPolicy",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVerifiedAccessGroup": [
+        {
+          "service": "ec2",
+          "action": "ModifyVerifiedAccessGroup",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVerifiedAccessGroupPolicy": [
+        {
+          "service": "ec2",
+          "action": "ModifyVerifiedAccessGroupPolicy",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVerifiedAccessInstance": [
+        {
+          "service": "ec2",
+          "action": "ModifyVerifiedAccessInstance",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVerifiedAccessInstanceLoggingConfiguration": [
+        {
+          "service": "ec2",
+          "action": "ModifyVerifiedAccessInstanceLoggingConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVerifiedAccessTrustProvider": [
+        {
+          "service": "ec2",
+          "action": "ModifyVerifiedAccessTrustProvider",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVolume": [
+        {
+          "service": "ec2",
+          "action": "ModifyVolume",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVolumeAttribute": [
+        {
+          "service": "ec2",
+          "action": "ModifyVolumeAttribute",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVpcAttribute": [
+        {
+          "service": "ec2",
+          "action": "ModifyVpcAttribute",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVpcBlockPublicAccessExclusion": [
+        {
+          "service": "ec2",
+          "action": "ModifyVpcBlockPublicAccessExclusion",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVpcBlockPublicAccessOptions": [
+        {
+          "service": "ec2",
+          "action": "ModifyVpcBlockPublicAccessOptions",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVpcEncryptionControl": [
+        {
+          "service": "ec2",
+          "action": "ModifyVpcEncryptionControl",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVpcEndpoint": [
+        {
+          "service": "ec2",
+          "action": "ModifyVpcEndpoint",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVpcEndpointConnectionNotification": [
+        {
+          "service": "ec2",
+          "action": "ModifyVpcEndpointConnectionNotification",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVpcEndpointPayerResponsibility": [
+        {
+          "service": "ec2",
+          "action": "ModifyVpcEndpointPayerResponsibility",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVpcEndpointServiceConfiguration": [
+        {
+          "service": "ec2",
+          "action": "ModifyVpcEndpointServiceConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVpcEndpointServicePayerResponsibility": [
+        {
+          "service": "ec2",
+          "action": "ModifyVpcEndpointServicePayerResponsibility",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVpcEndpointServicePermissions": [
+        {
+          "service": "ec2",
+          "action": "ModifyVpcEndpointServicePermissions",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "ModifyVpcPeeringConnectionOptions": [
+        {
+          "service": "ec2",
+          "action": "ModifyVpcPeeringConnectionOptions",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVpcTenancy": [
+        {
+          "service": "ec2",
+          "action": "ModifyVpcTenancy",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVpnConnection": [
+        {
+          "service": "ec2",
+          "action": "ModifyVpnConnection",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVpnConnectionOptions": [
+        {
+          "service": "ec2",
+          "action": "ModifyVpnConnectionOptions",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVpnTunnelCertificate": [
+        {
+          "service": "ec2",
+          "action": "ModifyVpnTunnelCertificate",
+          "accessLevel": "Write"
+        }
+      ],
+      "ModifyVpnTunnelOptions": [
+        {
+          "service": "ec2",
+          "action": "ModifyVpnTunnelOptions",
+          "accessLevel": "Write"
+        }
+      ],
+      "MonitorInstances": [
+        {
+          "service": "ec2",
+          "action": "MonitorInstances",
+          "accessLevel": "Write"
+        }
+      ],
+      "MoveAddressToVpc": [],
+      "MoveByoipCidrToIpam": [
+        {
+          "service": "ec2",
+          "action": "MoveByoipCidrToIpam",
+          "accessLevel": "Write"
+        }
+      ],
+      "MoveCapacityReservationInstances": [
+        {
+          "service": "ec2",
+          "action": "MoveCapacityReservationInstances",
+          "accessLevel": "Write"
+        }
+      ],
+      "ProvisionByoipCidr": [
+        {
+          "service": "ec2",
+          "action": "ProvisionByoipCidr",
+          "accessLevel": "Write"
+        }
+      ],
+      "ProvisionIpamByoasn": [
+        {
+          "service": "ec2",
+          "action": "ProvisionIpamByoasn",
+          "accessLevel": "Write"
+        }
+      ],
+      "ProvisionIpamPoolCidr": [
+        {
+          "service": "ec2",
+          "action": "ProvisionIpamPoolCidr",
+          "accessLevel": "Write"
+        }
+      ],
+      "ProvisionPublicIpv4PoolCidr": [
+        {
+          "service": "ec2",
+          "action": "ProvisionPublicIpv4PoolCidr",
+          "accessLevel": "Write"
+        }
+      ],
+      "PurchaseCapacityBlock": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "PurchaseCapacityBlock",
+          "accessLevel": "Write"
+        }
+      ],
+      "PurchaseCapacityBlockExtension": [
+        {
+          "service": "ec2",
+          "action": "PurchaseCapacityBlockExtension",
+          "accessLevel": "Write"
+        }
+      ],
+      "PurchaseHostReservation": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "PurchaseHostReservation",
+          "accessLevel": "Write"
+        }
+      ],
+      "PurchaseReservedInstancesOffering": [
+        {
+          "service": "ec2",
+          "action": "PurchaseReservedInstancesOffering",
+          "accessLevel": "Write"
+        }
+      ],
+      "PurchaseScheduledInstances": [
+        {
+          "service": "ec2",
+          "action": "PurchaseScheduledInstances",
+          "accessLevel": "Write"
+        }
+      ],
+      "RebootInstances": [
+        {
+          "service": "ec2",
+          "action": "RebootInstances",
+          "accessLevel": "Write"
+        }
+      ],
+      "RegisterImage": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "RegisterImage",
+          "accessLevel": "Write"
+        }
+      ],
+      "RegisterInstanceEventNotificationAttributes": [
+        {
+          "service": "ec2",
+          "action": "RegisterInstanceEventNotificationAttributes",
+          "accessLevel": "Write"
+        }
+      ],
+      "RegisterTransitGatewayMulticastGroupMembers": [
+        {
+          "service": "ec2",
+          "action": "RegisterTransitGatewayMulticastGroupMembers",
+          "accessLevel": "Write"
+        }
+      ],
+      "RegisterTransitGatewayMulticastGroupSources": [
+        {
+          "service": "ec2",
+          "action": "RegisterTransitGatewayMulticastGroupSources",
+          "accessLevel": "Write"
+        }
+      ],
+      "RejectCapacityReservationBillingOwnership": [
+        {
+          "service": "ec2",
+          "action": "RejectCapacityReservationBillingOwnership",
+          "accessLevel": "Write"
+        }
+      ],
+      "RejectTransitGatewayClientVpnAttachment": [
+        {
+          "service": "ec2",
+          "action": "RejectTransitGatewayClientVpnAttachment",
+          "accessLevel": "Write"
+        }
+      ],
+      "RejectTransitGatewayMulticastDomainAssociations": [
+        {
+          "service": "ec2",
+          "action": "RejectTransitGatewayMulticastDomainAssociations",
+          "accessLevel": "Write"
+        }
+      ],
+      "RejectTransitGatewayPeeringAttachment": [
+        {
+          "service": "ec2",
+          "action": "RejectTransitGatewayPeeringAttachment",
+          "accessLevel": "Write"
+        }
+      ],
+      "RejectTransitGatewaySseConnectAttachment": [
+        {
+          "service": "ec2",
+          "action": "RejectTransitGatewaySseConnectAttachment",
+          "accessLevel": "Write"
+        }
+      ],
+      "RejectTransitGatewayVpcAttachment": [
+        {
+          "service": "ec2",
+          "action": "RejectTransitGatewayVpcAttachment",
+          "accessLevel": "Write"
+        }
+      ],
+      "RejectVpcEndpointConnections": [
+        {
+          "service": "ec2",
+          "action": "RejectVpcEndpointConnections",
+          "accessLevel": "Write"
+        }
+      ],
+      "RejectVpcPeeringConnection": [
+        {
+          "service": "ec2",
+          "action": "RejectVpcPeeringConnection",
+          "accessLevel": "Write"
+        }
+      ],
+      "ReleaseAddress": [
+        {
+          "service": "ec2",
+          "action": "ReleaseAddress",
+          "accessLevel": "Write"
+        }
+      ],
+      "ReleaseHosts": [
+        {
+          "service": "ec2",
+          "action": "ReleaseHosts",
+          "accessLevel": "Write"
+        }
+      ],
+      "ReleaseIpamPoolAllocation": [
+        {
+          "service": "ec2",
+          "action": "ReleaseIpamPoolAllocation",
+          "accessLevel": "Write"
+        }
+      ],
+      "ReplaceIamInstanceProfileAssociation": [
+        {
+          "service": "ec2",
+          "action": "ReplaceIamInstanceProfileAssociation",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "ReplaceImageCriteriaInAllowedImagesSettings": [
+        {
+          "service": "ec2",
+          "action": "ReplaceImageCriteriaInAllowedImagesSettings",
+          "accessLevel": "Write"
+        }
+      ],
+      "ReplaceImageInstanceTypeSpecification": [
+        {
+          "service": "ec2",
+          "action": "ReplaceImageInstanceTypeSpecification",
+          "accessLevel": "Write"
+        }
+      ],
+      "ReplaceNetworkAclAssociation": [
+        {
+          "service": "ec2",
+          "action": "ReplaceNetworkAclAssociation",
+          "accessLevel": "Write"
+        }
+      ],
+      "ReplaceNetworkAclEntry": [
+        {
+          "service": "ec2",
+          "action": "ReplaceNetworkAclEntry",
+          "accessLevel": "Write"
+        }
+      ],
+      "ReplaceRoute": [
+        {
+          "service": "ec2",
+          "action": "ReplaceRoute",
+          "accessLevel": "Write"
+        }
+      ],
+      "ReplaceRouteTableAssociation": [
+        {
+          "service": "ec2",
+          "action": "ReplaceRouteTableAssociation",
+          "accessLevel": "Write"
+        }
+      ],
+      "ReplaceTransitGatewayRoute": [
+        {
+          "service": "ec2",
+          "action": "ReplaceTransitGatewayRoute",
+          "accessLevel": "Write"
+        }
+      ],
+      "ReplaceVpnTunnel": [
+        {
+          "service": "ec2",
+          "action": "ReplaceVpnTunnel",
+          "accessLevel": "Write"
+        }
+      ],
+      "ReportInstanceStatus": [
+        {
+          "service": "ec2",
+          "action": "ReportInstanceStatus",
+          "accessLevel": "Write"
+        }
+      ],
+      "RequestSpotFleet": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "RequestSpotFleet",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "RequestSpotInstances": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "RequestSpotInstances",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "ResetAddressAttribute": [
+        {
+          "service": "ec2",
+          "action": "ResetAddressAttribute",
+          "accessLevel": "Write"
+        }
+      ],
+      "ResetEbsDefaultKmsKeyId": [
+        {
+          "service": "ec2",
+          "action": "ResetEbsDefaultKmsKeyId",
+          "accessLevel": "Write"
+        }
+      ],
+      "ResetFpgaImageAttribute": [
+        {
+          "service": "ec2",
+          "action": "ResetFpgaImageAttribute",
+          "accessLevel": "Write"
+        }
+      ],
+      "ResetImageAttribute": [
+        {
+          "service": "ec2",
+          "action": "ResetImageAttribute",
+          "accessLevel": "Write"
+        }
+      ],
+      "ResetInstanceAttribute": [
+        {
+          "service": "ec2",
+          "action": "ResetInstanceAttribute",
+          "accessLevel": "Write"
+        }
+      ],
+      "ResetNetworkInterfaceAttribute": [
+        {
+          "service": "ec2",
+          "action": "ResetNetworkInterfaceAttribute",
+          "accessLevel": "Write"
+        }
+      ],
+      "ResetSnapshotAttribute": [
+        {
+          "service": "ec2",
+          "action": "ResetSnapshotAttribute",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "RestoreAddressToClassic": [],
+      "RestoreImageFromRecycleBin": [
+        {
+          "service": "ec2",
+          "action": "RestoreImageFromRecycleBin",
+          "accessLevel": "Write"
+        }
+      ],
+      "RestoreManagedPrefixListVersion": [
+        {
+          "service": "ec2",
+          "action": "RestoreManagedPrefixListVersion",
+          "accessLevel": "Write"
+        }
+      ],
+      "RestoreSnapshotFromRecycleBin": [
+        {
+          "service": "ec2",
+          "action": "RestoreSnapshotFromRecycleBin",
+          "accessLevel": "Write"
+        }
+      ],
+      "RestoreSnapshotTier": [
+        {
+          "service": "ec2",
+          "action": "RestoreSnapshotTier",
+          "accessLevel": "Write"
+        }
+      ],
+      "RestoreVolumeFromRecycleBin": [
+        {
+          "service": "ec2",
+          "action": "RestoreVolumeFromRecycleBin",
+          "accessLevel": "Write"
+        }
+      ],
+      "RevokeClientVpnIngress": [
+        {
+          "service": "ec2",
+          "action": "RevokeClientVpnIngress",
+          "accessLevel": "Write"
+        }
+      ],
+      "RevokeSecurityGroupEgress": [
+        {
+          "service": "ec2",
+          "action": "RevokeSecurityGroupEgress",
+          "accessLevel": "Write"
+        }
+      ],
+      "RevokeSecurityGroupIngress": [
+        {
+          "service": "ec2",
+          "action": "RevokeSecurityGroupIngress",
+          "accessLevel": "Write"
+        }
+      ],
+      "RunInstances": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "RunInstances",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        }
+      ],
+      "RunScheduledInstances": [
+        {
+          "service": "ec2",
+          "action": "RunScheduledInstances",
+          "accessLevel": "Write"
+        }
+      ],
+      "SearchLocalGatewayRoutes": [
+        {
+          "service": "ec2",
+          "action": "SearchLocalGatewayRoutes",
+          "accessLevel": "List"
+        }
+      ],
+      "SearchTransitGatewayMulticastGroups": [
+        {
+          "service": "ec2",
+          "action": "SearchTransitGatewayMulticastGroups",
+          "accessLevel": "List"
+        }
+      ],
+      "SearchTransitGatewayRoutes": [
+        {
+          "service": "ec2",
+          "action": "SearchTransitGatewayRoutes",
+          "accessLevel": "List"
+        }
+      ],
+      "SendDiagnosticInterrupt": [
+        {
+          "service": "ec2",
+          "action": "SendDiagnosticInterrupt",
+          "accessLevel": "Write"
+        }
+      ],
+      "StartDeclarativePoliciesReport": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "StartDeclarativePoliciesReport",
+          "accessLevel": "Read"
+        }
+      ],
+      "StartInstances": [
+        {
+          "service": "ec2",
+          "action": "StartInstances",
+          "accessLevel": "Write"
+        }
+      ],
+      "StartNetworkInsightsAccessScopeAnalysis": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "StartNetworkInsightsAccessScopeAnalysis",
+          "accessLevel": "Write"
+        }
+      ],
+      "StartNetworkInsightsAnalysis": [
+        {
+          "service": "ec2",
+          "action": "CreateTags",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "ec2",
+          "action": "StartNetworkInsightsAnalysis",
+          "accessLevel": "Write"
+        }
+      ],
+      "StartVpcEndpointServicePrivateDnsVerification": [
+        {
+          "service": "ec2",
+          "action": "StartVpcEndpointServicePrivateDnsVerification",
+          "accessLevel": "Write"
+        }
+      ],
+      "StopInstances": [
+        {
+          "service": "ec2",
+          "action": "StopInstances",
+          "accessLevel": "Write"
+        }
+      ],
+      "TerminateClientVpnConnections": [
+        {
+          "service": "ec2",
+          "action": "TerminateClientVpnConnections",
+          "accessLevel": "Write"
+        }
+      ],
+      "TerminateInstances": [
+        {
+          "service": "ec2",
+          "action": "TerminateInstances",
+          "accessLevel": "Write"
+        }
+      ],
+      "UnassignIpv6Addresses": [
+        {
+          "service": "ec2",
+          "action": "UnassignIpv6Addresses",
+          "accessLevel": "Write"
+        }
+      ],
+      "UnassignPrivateIpAddresses": [
+        {
+          "service": "ec2",
+          "action": "UnassignPrivateIpAddresses",
+          "accessLevel": "Write"
+        }
+      ],
+      "UnassignPrivateNatGatewayAddress": [
+        {
+          "service": "ec2",
+          "action": "UnassignPrivateNatGatewayAddress",
+          "accessLevel": "Write"
+        }
+      ],
+      "UnlockSnapshot": [
+        {
+          "service": "ec2",
+          "action": "UnlockSnapshot",
+          "accessLevel": "Write"
+        }
+      ],
+      "UnmonitorInstances": [
+        {
+          "service": "ec2",
+          "action": "UnmonitorInstances",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateCapacityManagerMonitoredTagKeys": [
+        {
+          "service": "ec2",
+          "action": "UpdateCapacityManagerMonitoredTagKeys",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateCapacityManagerOrganizationsAccess": [
+        {
+          "service": "ec2",
+          "action": "UpdateCapacityManagerOrganizationsAccess",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateInterruptibleCapacityReservationAllocation": [
+        {
+          "service": "ec2",
+          "action": "UpdateInterruptibleCapacityReservationAllocation",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateSecurityGroupRuleDescriptionsEgress": [
+        {
+          "service": "ec2",
+          "action": "UpdateSecurityGroupRuleDescriptionsEgress",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateSecurityGroupRuleDescriptionsIngress": [
+        {
+          "service": "ec2",
+          "action": "UpdateSecurityGroupRuleDescriptionsIngress",
+          "accessLevel": "Write"
+        }
+      ],
+      "ValidateSecurityGroupQuotasForInterface": [
+        {
+          "service": "ec2",
+          "action": "ValidateSecurityGroupQuotasForInterface",
+          "accessLevel": "Read"
+        }
+      ],
+      "WithdrawByoipCidr": [
+        {
+          "service": "ec2",
+          "action": "WithdrawByoipCidr",
+          "accessLevel": "Write"
+        }
+      ]
+    },
+    "servicequotas": {
+      "AssociateServiceQuotaTemplate": [
+        {
+          "service": "servicequotas",
+          "action": "AssociateServiceQuotaTemplate",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateSupportCase": [
+        {
+          "service": "servicequotas",
+          "action": "CreateSupportCase",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteServiceQuotaIncreaseRequestFromTemplate": [
+        {
+          "service": "servicequotas",
+          "action": "DeleteServiceQuotaIncreaseRequestFromTemplate",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisassociateServiceQuotaTemplate": [
+        {
+          "service": "servicequotas",
+          "action": "DisassociateServiceQuotaTemplate",
+          "accessLevel": "Write"
+        }
+      ],
+      "GetAWSDefaultServiceQuota": [
+        {
+          "service": "servicequotas",
+          "action": "GetAWSDefaultServiceQuota",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAssociationForServiceQuotaTemplate": [
+        {
+          "service": "servicequotas",
+          "action": "GetAssociationForServiceQuotaTemplate",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetAutoManagementConfiguration": [
+        {
+          "service": "servicequotas",
+          "action": "GetAutoManagementConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetQuotaUtilizationReport": [
+        {
+          "service": "servicequotas",
+          "action": "GetQuotaUtilizationReport",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetRequestedServiceQuotaChange": [
+        {
+          "service": "servicequotas",
+          "action": "GetRequestedServiceQuotaChange",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetServiceQuota": [
+        {
+          "service": "servicequotas",
+          "action": "GetServiceQuota",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetServiceQuotaIncreaseRequestFromTemplate": [
+        {
+          "service": "servicequotas",
+          "action": "GetServiceQuotaIncreaseRequestFromTemplate",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListAWSDefaultServiceQuotas": [
+        {
+          "service": "servicequotas",
+          "action": "ListAWSDefaultServiceQuotas",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListRequestedServiceQuotaChangeHistory": [
+        {
+          "service": "servicequotas",
+          "action": "ListRequestedServiceQuotaChangeHistory",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListRequestedServiceQuotaChangeHistoryByQuota": [
+        {
+          "service": "servicequotas",
+          "action": "ListRequestedServiceQuotaChangeHistoryByQuota",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListServiceQuotaIncreaseRequestsInTemplate": [
+        {
+          "service": "servicequotas",
+          "action": "ListServiceQuotaIncreaseRequestsInTemplate",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListServiceQuotas": [
+        {
+          "service": "servicequotas",
+          "action": "ListServiceQuotas",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListServices": [
+        {
+          "service": "servicequotas",
+          "action": "ListServices",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListTagsForResource": [
+        {
+          "service": "servicequotas",
+          "action": "ListTagsForResource",
+          "accessLevel": "Read"
+        }
+      ],
+      "PutServiceQuotaIncreaseRequestIntoTemplate": [
+        {
+          "service": "servicequotas",
+          "action": "PutServiceQuotaIncreaseRequestIntoTemplate",
+          "accessLevel": "Write"
+        }
+      ],
+      "RequestServiceQuotaIncrease": [
+        {
+          "service": "servicequotas",
+          "action": "RequestServiceQuotaIncrease",
+          "accessLevel": "Write"
+        }
+      ],
+      "StartAutoManagement": [
+        {
+          "service": "servicequotas",
+          "action": "StartAutoManagement",
+          "accessLevel": "Write"
+        }
+      ],
+      "StartQuotaUtilizationReport": [
+        {
+          "service": "servicequotas",
+          "action": "StartQuotaUtilizationReport",
+          "accessLevel": "Read"
+        }
+      ],
+      "StopAutoManagement": [
+        {
+          "service": "servicequotas",
+          "action": "StopAutoManagement",
+          "accessLevel": "Write"
+        }
+      ],
+      "TagResource": [
+        {
+          "service": "servicequotas",
+          "action": "TagResource",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "UntagResource": [
+        {
+          "service": "servicequotas",
+          "action": "UntagResource",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "UpdateAutoManagement": [
+        {
+          "service": "servicequotas",
+          "action": "UpdateAutoManagement",
+          "accessLevel": "Write"
+        }
+      ]
     }
   }
 }
