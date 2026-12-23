@@ -363,6 +363,7 @@ describe("the intent and the approval view", () => {
         [{ method: "PATCH", url: `${Z}/argo/smart_routing`, body: { value: "on" } }, true],
         [shield({ smart_routing: { value: "on" } }), true],
         [shield({ cache_reserve: { value: "on" }, smart_tiered_cache: { value: "on" } }), true],
+        [{ method: "PATCH", url: Z, body: { plan: { id: "x" } } }, true],
         [registration, true],
         [shield({ smart_tiered_cache: { value: "on" } }), false],
       ] as const) {
