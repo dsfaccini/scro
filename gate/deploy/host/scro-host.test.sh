@@ -58,6 +58,133 @@ r21_bridge_controls() (
   echo "ok: R21 accepts the default bridge, explicit br-* and docker0 and refuses a wrong device or source"
 )
 
+# Exercise Gate health checks, R21 admission probing, wait_for_unlock ordering,
+# and boundary reporting without mutating host state.
+# shellcheck disable=SC2034,SC2317,SC2329
+r21_admission_controls() (
+  local kit=$1 fixture=$2 calls=$2/calls probe_count=0 gate_open=1 vault_open=1
+  local gate_body='' out=''
+  # shellcheck source=/dev/null
+  source "$kit"
+  mkdir -p "$fixture"
+  FENCE_STATE=$fixture/fence
+  mkdir -p "$FENCE_STATE"
+
+  curl() {
+    local arg sock='' url=''
+    while [[ $# -gt 0 ]]; do
+      case $1 in
+        --unix-socket) sock=$2; shift 2 ;;
+        -H|--max-time) shift 2 ;;
+        -fsS) shift ;;
+        *) url=$1; shift ;;
+      esac
+    done
+    if [[ -n $sock ]]; then
+      echo "$sock $url" >>"$calls"
+      probe_count=$((probe_count + 1))
+      case $sock in
+        */gate.sock) [[ $gate_open -eq 1 && ( $probe_count -ge 3 || ${fail_first:-0} -eq 0 ) ]] ;;
+        */vault.sock) [[ $vault_open -eq 1 ]] ;;
+        *) return 1 ;;
+      esac
+      return $?
+    fi
+    [[ -n $gate_body ]] && printf '%s\n' "$gate_body"
+  }
+  sleep() { :; }
+  log() { printf '==> %s\n' "$*"; }
+
+  gate_body='not-json'
+  ! wait_gate_ready http://127.0.0.1:3000/api/health 1 || fail "wait_gate_ready accepted non-JSON"
+  gate_body='{"ok":false,"version":"v0.13.0-rc.2"}'
+  ! wait_gate_ready http://127.0.0.1:3000/api/health 1 || fail "wait_gate_ready accepted ok=false"
+  gate_body='{"ok":true,"version":""}'
+  ! wait_gate_ready http://127.0.0.1:3000/api/health 1 || fail "wait_gate_ready accepted empty version"
+  gate_body='{"ok":true,"version":"v0.13.0-rc.2"}'
+  wait_gate_ready http://127.0.0.1:3000/api/health 1 || fail "wait_gate_ready refused healthy Gate"
+
+  # staged and enforced probe gate.sock /api/health and vault.sock /v1/presets.
+  for mode in staged enforced; do
+    printf '{"enforcement_mode":"%s"}\n' "$mode" >"$FENCE_STATE/fence.json"
+    : >"$calls"
+    gate_open=1 vault_open=1 probe_count=0 fail_first=0
+    r21_admission_open || fail "$mode admission should be open"
+    [[ $(cat "$calls") == $'/run/scro-ingress-fence/gate.sock http://localhost/api/health\n/run/scro-ingress-fence/vault.sock http://localhost/v1/presets' ]] ||
+      fail "unexpected $mode admission probes: $(cat "$calls")"
+    gate_open=0
+    ! r21_admission_open || fail "$mode admission accepted closed gate.sock"
+    gate_open=1 vault_open=0
+    ! r21_admission_open || fail "$mode admission accepted closed vault.sock"
+  done
+
+  # Transient staged block opens cleanly inside r21_admission_ready.
+  printf '{"enforcement_mode":"staged"}\n' >"$FENCE_STATE/fence.json"
+  gate_open=1 vault_open=1 probe_count=0 fail_first=1
+  r21_admission_ready 5 || fail "r21_admission_ready did not wait for transient staged block"
+
+  # Persistent block fails loudly without returning success.
+  gate_open=0 fail_first=0
+  if out=$( (r21_admission_ready 2) 2>&1 ); then
+    fail "r21_admission_ready succeeded while blocked"
+  fi
+  [[ $out == *"R21 fence admission did not open for proxy and gate within 2s"* ]] ||
+    fail "unexpected r21_admission_ready error: $out"
+
+  # uninitialized (and missing fence.json) probes gate.sock /api/health and vault.sock /v1/status.
+  rm -f "$FENCE_STATE/fence.json"
+  : >"$calls"
+  gate_open=1 vault_open=1
+  r21_admission_open || fail "uninitialized admission should be open"
+  [[ $(cat "$calls") == $'/run/scro-ingress-fence/gate.sock http://localhost/api/health\n/run/scro-ingress-fence/vault.sock http://localhost/v1/status' ]] ||
+    fail "unexpected uninitialized probes: $(cat "$calls")"
+
+  # fenced and reset_pending check only vault.sock /v1/status (gate origin stays closed).
+  for mode in fenced reset_pending; do
+    printf '{"enforcement_mode":"%s"}\n' "$mode" >"$FENCE_STATE/fence.json"
+    : >"$calls"
+    gate_open=0 vault_open=1
+    r21_admission_ready 2 >/dev/null || fail "$mode defensive route should be admitted"
+    [[ $(cat "$calls") == '/run/scro-ingress-fence/vault.sock http://localhost/v1/status' ]] ||
+      fail "unexpected $mode probes: $(cat "$calls")"
+  done
+
+  # Corrupt fence.json fails closed.
+  printf '{broken\n' >"$FENCE_STATE/fence.json"
+  ! r21_admission_open || fail "corrupt fence.json passed admission check"
+
+  # wait_for_unlock refuses to print the unlock URL when R21 admission is blocked.
+  printf '{"enforcement_mode":"staged"}\n' >"$FENCE_STATE/fence.json"
+  unset SCRO_HOST_SKIP_UNLOCK_WAIT
+  proxy_status_json() { echo '{"vault":"locked"}'; }
+  r21_tree() { return 0; }
+  env_get() { [[ $1 != SCRO_VAULT_HOST ]] || echo vault.example.test; }
+  gate_open=0
+  r21_admission_ready() { die "blocked"; }
+  if out=$( (wait_for_unlock) 2>&1 ); then
+    fail "wait_for_unlock printed unlock URL while admission was blocked: $out"
+  fi
+  [[ $out != *"unlock the vault:"* ]] || fail "wait_for_unlock leaked unlock URL while blocked: $out"
+
+  # r21_report_boundary reflects live admission state (used by check and status).
+  ufw_status() { echo "Status: active"; }
+  r21_web_firewall_ok() { return 0; }
+  r21_verify_running() { return 0; }
+  network() { echo public; }
+  gate_open=1 vault_open=1
+  out=$(r21_report_boundary 2>&1) || fail "r21_report_boundary failed while open: $out"
+  [[ $out == *"R21 admission: open (proxy and gate admitted)"* ]] || fail "unexpected boundary output: $out"
+  gate_open=0
+  if out=$(r21_report_boundary 2>&1); then
+    fail "r21_report_boundary passed while admission was blocked: $out"
+  fi
+  [[ $out == *"R21 admission: blocked (proxy or gate did not pass admission)"* ]] || fail "unexpected blocked output: $out"
+  printf '{"enforcement_mode":"fenced"}\n' >"$FENCE_STATE/fence.json"
+  out=$(r21_report_boundary 2>&1) || fail "r21_report_boundary failed while fenced with defensive route open: $out"
+  [[ $out == *"R21 admission: restricted (fenced; defensive routes open)"* ]] || fail "unexpected fenced output: $out"
+  echo "ok: R21 admission readiness gates unlock URL, waits cleanly, and reports check/status state"
+)
+
 # Exercise each inspect label lookup with real Docker metadata and inert callers.
 # The sourced kit calls the stubs below.
 # shellcheck disable=SC2034,SC2317,SC2329
@@ -936,6 +1063,7 @@ EOF
 out=$(reinstall) || fail "install failed: $out"
 first=$(ids)
 r21_bridge_controls "$kit"
+r21_admission_controls "$kit" "$t/r21-admission"
 inspect_label_controls "$kit" "$t/inspect-labels"
 (
   staged=$t/scro.new/gate/deploy

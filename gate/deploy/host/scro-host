@@ -870,6 +870,83 @@ wait_ready() {
   return 1
 }
 
+wait_gate_ready() {
+  local url=$1 limit=${2:-60} i body
+  for ((i = 0; i < limit; i++)); do
+    if body=$(curl -fsS --max-time 2 "$url" 2>/dev/null) &&
+      __H=$body python3 -c '
+import json, os, sys
+h = json.loads(os.environ["__H"])
+sys.exit(0 if isinstance(h, dict) and h.get("ok") is True and isinstance(h.get("version"), str) and bool(h.get("version")) else 1)
+' 2>/dev/null; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+r21_fence_mode() {
+  local path=$FENCE_STATE/fence.json
+  [[ -f $path ]] || { echo uninitialized; return 0; }
+  python3 -c '
+import json, sys
+try:
+    data = json.load(open(sys.argv[1]))
+    mode = data.get("enforcement_mode", "") if isinstance(data, dict) else ""
+    print(mode if isinstance(mode, str) else "")
+except Exception:
+    print("unreadable")
+' "$path"
+}
+
+r21_admission_probe() {
+  local sock=$1 path=$2
+  curl --unix-socket "$sock" -H "X-Forwarded-For: 127.0.0.1" -H "Accept: application/json" \
+    -fsS --max-time 3 "http://localhost$path" >/dev/null 2>&1
+}
+
+# Checks live pre-traffic admission through scro-ingress-fence without waiting.
+# In staged and enforced modes, probes both gate.sock /api/health and the
+# non-minimal vault.sock /v1/presets route so readiness matches the Vault SPA.
+r21_admission_open() {
+  local mode=${1:-$(r21_fence_mode)}
+  case $mode in
+    fenced|reset_pending)
+      r21_admission_probe /run/scro-ingress-fence/vault.sock /v1/status
+      ;;
+    staged|enforced)
+      r21_admission_probe /run/scro-ingress-fence/gate.sock /api/health &&
+        r21_admission_probe /run/scro-ingress-fence/vault.sock /v1/presets
+      ;;
+    uninitialized|"")
+      r21_admission_probe /run/scro-ingress-fence/gate.sock /api/health &&
+        r21_admission_probe /run/scro-ingress-fence/vault.sock /v1/status
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+r21_admission_ready() {
+  local limit=${1:-60} i mode
+  mode=$(r21_fence_mode)
+  for ((i = 0; i < limit; i++)); do
+    if r21_admission_open; then
+      if [[ $mode == fenced || $mode == reset_pending ]]; then
+        log "R21 vault is $mode; only defensive routes are admitted"
+      fi
+      return 0
+    fi
+    sleep 1
+  done
+  if [[ $mode == fenced || $mode == reset_pending ]]; then
+    die "R21 defensive vault route did not become ready within ${limit}s"
+  fi
+  die "R21 fence admission did not open for proxy and gate within ${limit}s"
+}
+
 # record_proxy_version: reads the running proxy's build id from the vault state read and records it in
 # deploy/versions.json against this tree's version if not already recorded.
 record_proxy_version() {
@@ -1011,6 +1088,11 @@ wait_for_unlock() {
   status=$(proxy_status_json 2>/dev/null) || return 0
   state=$(__S=$status python3 -c 'import json, os; print(json.loads(os.environ["__S"]).get("vault", ""))' 2>/dev/null) || return 0
   [[ $state == locked ]] || return 0
+  if r21_tree; then
+    r21_admission_ready
+  else
+    backend_ready gate 3000/api/health 0
+  fi
   vault=$(env_get SCRO_VAULT_HOST)
   url="https://$vault/#unlock=/"
   log "unlock the vault: $url"
@@ -1136,15 +1218,20 @@ apply_restart() {
       sleep 0.1
     done
     r21_sockets_ok "$gid" || die "R21 ingress did not create both owned Unix sockets"
+    r21_admission_ready
   fi
   start_caddy
   [[ $proxy_restarted -eq 0 ]] || wait_for_unlock
 }
 
 backend_ready() {
-  local svc=$1 path=$2 required=$3 ip
-  if ip=$(container_ip "$svc") && [[ -n $ip ]] && wait_ready "http://$ip:$path" 15; then
-    return
+  local svc=$1 path=$2 required=$3 limit=${4:-60} ip
+  if ip=$(container_ip "$svc") && [[ -n $ip ]]; then
+    if [[ $svc == gate ]]; then
+      wait_gate_ready "http://$ip:$path" "$limit" && return 0
+    else
+      wait_ready "http://$ip:$path" "$limit" && return 0
+    fi
   fi
   [[ $required == 0 ]] || die "$svc did not become ready, leaving ingress closed"
 }
@@ -2603,7 +2690,7 @@ print(f"seam: ok ({pending} pending approval(s), {held} held call(s))")
 }
 
 r21_report_boundary() {
-  local status
+  local status mode
   if ! status=$(ufw_status) || ! r21_web_firewall_ok "$(network)" "$status"; then
     echo "R21: UFW host Caddy policy failed verification" >&2
     return 1
@@ -2617,6 +2704,17 @@ r21_report_boundary() {
     echo "host Caddy: waiting for set-dns-token"
   else
     echo "host Caddy: active with the shipped Unix-socket routes"
+  fi
+  mode=$(r21_fence_mode)
+  if r21_admission_open "$mode"; then
+    if [[ $mode == fenced || $mode == reset_pending ]]; then
+      echo "R21 admission: restricted ($mode; defensive routes open)"
+    else
+      echo "R21 admission: open (proxy and gate admitted)"
+    fi
+  else
+    echo "R21 admission: blocked (proxy or gate did not pass admission)" >&2
+    return 1
   fi
 }
 
