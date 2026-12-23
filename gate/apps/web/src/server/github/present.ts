@@ -31,7 +31,7 @@ import {
 } from "@scro/core/github"
 import { unshownItem, unshownKey } from "@scro/core"
 import { agentTextSource, factSource, factSourceLabels, type FactSource } from "../../lib/github-fact-source"
-import { grantReach, grantStillAsks, stillAsksWords } from "../../lib/grant-words"
+import { grantReach, grantStillAsks } from "../../lib/grant-words"
 import { addedRules, changeLines, ruleLine, ruleLoopholes } from "../../lib/policy-view"
 import type { GithubGateTypes } from "./gate"
 
@@ -164,21 +164,15 @@ const exclusionLabels: Record<ExclusionKey, string> = {
   tagRun: "Covers reruns of runs on a tag",
 }
 
-const widthOfKey = (key: string): GrantWidth | undefined => {
-  const width = key.endsWith("AndSensitive") ? key.slice(0, -"AndSensitive".length) : key
-  return GrantWidth.literals.find((w) => w === width)
-}
+const widthOfKey = (key: string): GrantWidth | undefined => GrantWidth.literals.find((w) => w === key)
 
 export const githubPresenter: GatePresenter<GithubGateTypes> = {
   approval,
-  // The key is `grantChoiceKey`'s: a width, and whether the person lets sensitive paths through.
   grant: (_intent, key, scope) => {
     const width = widthOfKey(key)
-    const letsSensitive = key.endsWith("AndSensitive")
     const reach = grantReach(scope)
     const still = grantStillAsks(scope)
-    const included = letsSensitive ? `, ${stillAsksWords(scope.action, "sensitive")} included` : ""
-    const shownLabel = `${reach.charAt(0).toUpperCase()}${reach.slice(1)}${included}${still.length === 0 ? "" : `. Still asks: ${still.join(", ")}`}`
+    const shownLabel = `${reach.charAt(0).toUpperCase()}${reach.slice(1)}${still.length === 0 ? "" : `. Still asks: ${still.join(", ")}`}`
     // A target of the scope, by its name; an exclusion says what the grant does not cover.
     const targets = [...targetKeys, "fork" as const].flatMap((k): ReadonlyArray<ViewItem> => {
       if (!Object.hasOwn(scope.targets, k)) return []
@@ -188,7 +182,7 @@ export const githubPresenter: GatePresenter<GithubGateTypes> = {
     })
     return {
       label: boundText(shownLabel, renderBounds.label),
-      tone: width === undefined || letsSensitive ? "danger" : widthTones[width],
+      tone: width === undefined ? "danger" : widthTones[width],
       items: [
         { ref: "/action", label: "Action", style: "code" },
         { ref: "/agentId", label: "Machine name", style: "code" },

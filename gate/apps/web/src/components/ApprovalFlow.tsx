@@ -11,12 +11,12 @@ import { Ok } from "../lib/api"
 import { StopAskingReply } from "../lib/approval-api"
 import { approveGroupOnVault, approveOnVault, errorMessage, postJson, RequestFailed, returnMember, vaultHref } from "../lib/client"
 import { desktopClassHere } from "../lib/device"
+import { cameBackToFinished, markFinished, onReturnToFinished, stepBack } from "../lib/finished-approval"
 import { decided, reads } from "../lib/reads"
 import { type ApprovalPage, type ApprovalPick, approvalFlow, approvalReads, keepPick, keptPick } from "../ui-flows/approval"
 import { useApprovalReads, useUiFlow } from "../ui-flows/flow"
 import { useHandOff } from "../ui-flows/opening"
 
-/** The path this document loaded at, from its navigation entry; `""` where it has none, as on the server. */
 /** The address this document loaded, or `null` when the browser does not say. */
 const documentUrl = (): URL | null => {
   try {
@@ -101,9 +101,25 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
     if (pick !== undefined) keepPick(id, pick)
   }, [id, pick])
 
+  // Back or a swipe never lands on an approval the person already decided: the page goes one step further back.
+  const [passing] = useState(() => !openedHere.has(id) && cameBackToFinished(id))
+  useEffect(() => {
+    const list = () => void navigate({ to: "/approvals", replace: true })
+    let stop = passing ? stepBack(list) : undefined
+    const unlisten = onReturnToFinished(id, () => {
+      stop?.()
+      stop = stepBack(list)
+    })
+    return () => {
+      stop?.()
+      unlisten()
+    }
+  }, [id, passing, navigate])
+
   // After the person's decision the page goes on, as their setting says, and leaves no entry to come back to.
   useEffect(() => {
     if (page._tag !== "MovingOn") return
+    markFinished(page.detail.id)
     const search = { after: page.detail.id }
     void (page.to._tag === "Request"
       ? navigate({ to: "/approvals/$id", params: { id: page.to.id }, search, replace: true })
@@ -149,7 +165,9 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
     })
   }, [refresh, send, peek])
 
-  useEffect(load, [load])
+  useEffect(() => {
+    if (!passing) load()
+  }, [load, passing])
 
   const check = () => {
     refresh().catch(() => undefined)
@@ -189,7 +207,7 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
       const chosen =
         pick._tag === "ForAWhile" && width !== undefined
           ? {
-              width: pick.letThrough && width.letThrough !== null ? width.letThrough.key : width.key,
+              width: width.key,
               minutes: pick.minutes,
               ...(pick.uses === undefined ? {} : { uses: pick.uses }),
               ...(pick.audience === undefined ? {} : { audience: pick.audience }),
@@ -255,10 +273,9 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
     if (agentId !== undefined) lift.lift({ _tag: "Block", agentId, instanceId: blockedInstanceId })
   }
 
-  const pending = page._tag === "Deciding" || page._tag === "Denying" || page._tag === "PolicyReview"
   const waits = page._tag === "Loading" || page._tag === "Deciding" || page._tag === "Unreadable"
   return (
-    <Page width={pending ? "wide" : "narrow"}>
+    <Page>
       {after !== undefined && waits && <DecidedLine id={after} />}
       <div {...lift.root} className="flow">
         <LiftStatus lift={lift.state} onCheck={lift.check} />

@@ -3,6 +3,7 @@ import { actionLabel, factNeedsAttention, type Intent, intentTargetLabel, reveal
 import { Link } from "@tanstack/react-router"
 import { type ReactNode, useEffect, useRef } from "react"
 import type { ApprovalDetail, ApprovalSummary, AskContext } from "../lib/approval-api"
+import { stillAsksOf } from "../lib/approval-form"
 import { approvalStatus } from "../lib/approval-status"
 import { botCommandOf } from "../lib/draft"
 import { gateName } from "../lib/gate-name"
@@ -13,7 +14,6 @@ import type { ApprovalPick } from "../ui-flows/approval"
 import { ApprovalDecision, type DenyChoice } from "./ApprovalDecision"
 import { Icon } from "./icons"
 import {
-  AgentWaitIndicator,
   approvalFacts,
   FirstTime,
   IntentActions,
@@ -24,22 +24,19 @@ import {
   IntentFacts,
   IntentTitles,
   SameAddressNotice,
+  SensitiveChange,
+  sensitiveChanges,
   UnshownNotice,
 } from "./IntentView"
 import { QueueItem } from "./QueueItem"
-import { Ago, Badge, Button, Card, ErrorBanner, Hint } from "./ui"
+import { Ago, Badge, Button, Card, ErrorBanner } from "./ui"
 
 /**
- * A pending approval, rendered only from the canonical intent the passkey
- * signs: the `Deciding` and `Denying` states of the approval
- * page (docs/design/ui-states.md §4.2).
- *
- * A phone shows, in order: the summary (action, target, whether the agent is
- * waiting, the facts that decide most approvals, a link to the change on
- * GitHub, the text a bot reads, firsts), the decision, supporting facts, what
- * changed since the last approval, the request's actions, the other text
- * scro did not check, and the agent's other requests. Facts scro looked up come before any text it did
- * not check (D29). A laptop keeps the decision beside the rest, in view.
+ * A pending GitHub approval, rendered only from the canonical intent the
+ * passkey signs: the `Deciding` and `Denying` states of the approval page
+ * (docs/design/ui-states.md §4.2). `ApprovalDecision` holds the sentence and
+ * the buttons; this view gives it GitHub's warnings, facts and details. Facts
+ * scro looked up stand apart from text it did not check (D29).
  */
 export function ApprovalDeciding({
   detail,
@@ -79,187 +76,116 @@ export function ApprovalDeciding({
   const askedActions = intent.actions.filter((a) => a.mode === "ask")
   const asked = askedActions.length === 1 ? askedActions[0] : undefined
   const headline = askedActions[0] ?? intent.actions[0]
-  const more = (askedActions.length > 0 ? askedActions.length : intent.actions.length) - 1
+  const more = intent.actions.filter((a) => a !== headline)
   const others = detail.agentPending.filter((a) => a.id !== detail.id)
-  const status = approvalStatus(detail)
   const agent = revealInvisible(detail.agentId)
   const link = githubLink(intent)
   const facts = approvalFacts(intent.facts, link?.factKey, intent.agentText)
   const alwaysAllow = asked === undefined ? undefined : botCommandOf(asked)
   const { blockedUntil } = detail
   const instanceId = detail.instanceId ?? null
-  const displayHint = detail.displayHint ?? null
   const instanceBlockedUntil = detail.instanceBlockedUntil ?? null
-  const words = approvalWords(detail)
-  const isCommitDisclosure = (fact: Intent["facts"][number]) => fact.code && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(fact.value)
-  const visibleFacts = facts.summary.filter((fact) => factNeedsAttention(fact) || isCommitDisclosure(fact) || fact.key.startsWith("variable:"))
-  const calmSummaryFacts = facts.summary.filter((fact) => !factNeedsAttention(fact) && !isCommitDisclosure(fact) && !fact.key.startsWith("variable:"))
-  const subtitleParts = [
-    headline?.targets.repo ?? null,
-    headline?.targets.pr !== undefined ? `PR #${headline.targets.pr}` : null,
-    headline?.targets.branch ?? null,
-    headline?.targets.event !== undefined ? headline.targets.event.replaceAll("_", " ") : null,
-  ].filter((part): part is string => part !== null)
-  const compactSubtitle = subtitleParts.length > 0
-    ? subtitleParts.join(" · ")
-    : (headline === undefined ? revealInvisible(intent.request.url) : intentTargetLabel(headline, intent))
+  const inNotice = sensitiveChanges(intent.facts)
+  const shown = facts.summary.filter((fact) => !inNotice.keys.has(fact.key))
+  const open = shown.filter((fact) => factNeedsAttention(fact) || isDecisive(fact))
+  const folded = [...shown.filter((fact) => !open.includes(fact)), ...facts.details]
 
   return (
-    <div className="approval approval-pending">
-      <div className="approval-summary stack">
-        <header className="card approval-hero stack stack-sm">
-          <div className="approval-hero-top">
-            <div className="row">
-              <Badge tone={status.tone}>{status.badge}</Badge>
-            </div>
-            <AgentWaitIndicator waiting={detail.waiting} />
-          </div>
-          <p className="muted small">
-            from <code>{agent}</code>
-            {instanceId !== null && (() => {
-              const scope = formatInstanceScope(instanceId)
-              return (
-                <>
-                  {" "}
-                  · {scope.kind} <code translate="no">{revealInvisible(scope.short)}</code>
-                </>
-              )
-            })()}
-            {displayHint !== null && (
-              <>
-                {" "}
-                <DisplayHint hint={displayHint} />
-              </>
-            )}{" "}
-            · asked <Ago millis={detail.createdAt} />
-          </p>
-          <h1 className="approval-action">
-            {words === undefined ? (
-              <code>{headline === undefined ? intent.request.method : actionLabel(headline)}</code>
-            ) : (
-              <span>
-                {revealInvisible(words)} <code className="approval-action-id">{headline === undefined ? intent.request.method : actionLabel(headline)}</code>
+    <ApprovalDecision
+      detail={detail}
+      pick={pick}
+      busy={busy}
+      opening={opening}
+      error={error}
+      onPick={onPick}
+      onApprove={onApprove}
+      onApproveGroup={onApproveGroup}
+      onDeny={onDeny}
+      {...(alwaysAllow === undefined ? {} : { alwaysAllow })}
+      context={askContextLine(detail)}
+      also={
+        more.length === 0 ? null : (
+          <p>
+            The same request also does{" "}
+            {more.map((action, i) => (
+              <span key={i}>
+                {i > 0 && ", "}
+                <code>{actionLabel(action)}</code> on <code>{intentTargetLabel(action, intent)}</code>
               </span>
-            )}
-          </h1>
-          <div className="approval-subtitle-row">
-            <p className="approval-subtitle">{compactSubtitle}</p>
-            {calmSummaryFacts.length > 0 && (
-              <Hint label="Request metadata">
-                <ul className="hint-list">
-                  {calmSummaryFacts.map((fact) => (
-                    <li key={fact.key}>
-                      <strong>{revealInvisible(facts.label(fact))}:</strong> {revealInvisible(fact.value)}
-                    </li>
-                  ))}
-                </ul>
-              </Hint>
-            )}
-          </div>
-          {more > 0 && (
-            <p className="muted small">
-              And {more} more {more === 1 ? "action" : "actions"}, listed under “What the request does”.
-            </p>
+            ))}
+            .
+          </p>
+        )
+      }
+      warnings={
+        <>
+          {inNotice.changes.map((change) => (
+            <SensitiveChange key={change.key} change={change} widened={pick._tag === "ForAWhile" && stillAsksOf(detail.options, pick).some((text) => text.includes("CI"))} />
+          ))}
+          <UnshownNotice facts={intent.facts} />
+          <SameAddressNotice match={detail.sameAddressAsAgent} desktop={desktop} />
+          {blockedUntil !== null && (
+            <AgentBlockNotice agentId={detail.agentId} until={blockedUntil} busy={busy || opening} onLift={() => onLiftBlock(blockedUntil)} />
           )}
-          {!detail.waiting && (
-            <p className="hold-state">Stopped waiting · approves one retry for 15 min.</p>
+          {instanceId !== null && instanceBlockedUntil !== null && onLiftInstanceBlock !== undefined && (
+            <InstanceBlockNotice
+              instanceId={instanceId}
+              until={instanceBlockedUntil}
+              busy={busy || opening}
+              onLift={() => onLiftInstanceBlock(instanceId, instanceBlockedUntil)}
+            />
           )}
-          <IntentFacts facts={visibleFacts} label={facts.label} />
+          <FirstTime agentId={detail.agentId} firstTime={detail.firstTime} />
+        </>
+      }
+      facts={
+        <>
+          <IntentTitles intent={intent} label={facts.qualifyTargetLabel} />
+          <IntentBotText intent={intent} />
+          <IntentFacts facts={open} label={facts.label} />
           {link !== undefined && (
             <a className="github-link" href={link.url} target="_blank" rel="noopener noreferrer">
               {link.label}
               <Icon name="external" />
             </a>
           )}
-        </header>
-        <IntentTitles intent={intent} label={facts.qualifyTargetLabel} />
-        <IntentBotText intent={intent} />
-
-        <UnshownNotice facts={intent.facts} />
-        <SameAddressNotice match={detail.sameAddressAsAgent} desktop={desktop} />
-        {blockedUntil !== null && (
-          <AgentBlockNotice
-            agentId={detail.agentId}
-            until={blockedUntil}
-            busy={busy || opening}
-            onLift={() => onLiftBlock(blockedUntil)}
-          />
-        )}
-        {instanceId !== null && instanceBlockedUntil !== null && onLiftInstanceBlock !== undefined && (
-          <InstanceBlockNotice
-            instanceId={instanceId}
-            until={instanceBlockedUntil}
-            busy={busy || opening}
-            onLift={() => onLiftInstanceBlock(instanceId, instanceBlockedUntil)}
-          />
-        )}
-        <FirstTime agentId={detail.agentId} firstTime={detail.firstTime} />
-      </div>
-
-      <aside className="approval-aside stack" aria-label="Decision">
-        <ApprovalDecision
-          approvalId={detail.id}
-          gate={detail.gate}
-          noGrant={detail.noGrant}
-          agentId={detail.agentId}
-          instanceId={instanceId}
-          busy={busy}
-          opening={opening}
-          onApprove={onApprove}
-          onDeny={onDeny}
-          vaultUrl={detail.vaultUrl}
-          {...(alwaysAllow === undefined ? {} : { alwaysAllow })}
-          error={error}
-          options={detail.options}
-          context={askContextLine(detail)}
-          pick={pick}
-          onPick={onPick}
-        />
-        {detail.group.length > 1 && headline?.targets.repo !== undefined && (
-          <Card
-            className="stack stack-sm"
-            title={`Approval group of ${detail.group.length}`}
-            about="One passkey tap approves each of these requests once. The vault page lists each before the tap."
-          >
-            <p className="small">
-              <code>{actionLabel(headline)}</code> on <code>{headline.targets.repo}</code>
-            </p>
-            <Button disabled={busy || opening} onClick={onApproveGroup}>
-              Approve all {detail.group.length}
-            </Button>
-          </Card>
-        )}
-      </aside>
-
-      <div className="approval-details stack">
-        <IntentFactDetails facts={facts.details} label={facts.label} />
-        {detail.previous !== null && (
-          <IntentChanges approvedAt={detail.previous.approvedAt} changes={detail.previous.changes} />
-        )}
-        <IntentActions intent={intent} vaultUrl={detail.vaultUrl} />
-        <IntentAgentText intent={intent} />
-        {others.length > 0 && (
-          <Card
-            title={
-              <>
-                <code>{agent}</code> is also waiting on
-              </>
-            }
-            actions={<Badge tone="ask">{others.length} more</Badge>}
-          >
-            <ul className="list">
-              {others.map((approval) => (
-                <li key={approval.id}>
-                  <QueueItem approval={approval} />
-                </li>
-              ))}
-            </ul>
-          </Card>
-        )}
-      </div>
-    </div>
+        </>
+      }
+      details={
+        <>
+          <IntentFactDetails facts={folded} label={facts.label} />
+          {detail.previous !== null && <IntentChanges approvedAt={detail.previous.approvedAt} changes={detail.previous.changes} />}
+          <IntentActions intent={intent} vaultUrl={detail.vaultUrl} />
+          <IntentAgentText intent={intent} />
+          {others.length > 0 && (
+            <Card
+              title={
+                <>
+                  <code>{agent}</code> is also waiting on
+                </>
+              }
+              actions={<Badge tone="ask">{others.length} more</Badge>}
+            >
+              <ul className="list">
+                {others.map((approval) => (
+                  <li key={approval.id}>
+                    <QueueItem approval={approval} />
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
+        </>
+      }
+    />
   )
 }
+
+const commitId = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i
+
+/** The facts most merges and pushes are decided on, shown under the sentence; the calm rest is in the request details. */
+const isDecisive = (fact: Intent["facts"][number]): boolean =>
+  (fact.code && commitId.test(fact.value)) || fact.key.startsWith("variable:") || /:(?:files|lines|checks)$/.test(fact.key)
 
 /**
  * What the request does, in the words the vault page's first section opens

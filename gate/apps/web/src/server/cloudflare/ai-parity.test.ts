@@ -24,7 +24,7 @@ import { Effect, Fiber, Result } from "effect"
 import { A, account, fakeCloudflare } from "../../../../../packages/core/src/cloudflare/requests.fixture"
 import { cloudflareCall, testCloudflareGate, withCloudflareGate } from "../../../test/cloudflare-gate"
 import { newAuthenticator, pendingApprovals, setUp, signDraft, TestBrowser, TestWorld, worldLayer } from "../../../test/harness"
-import { buildComposableDofState } from "../../lib/approval-dof"
+import { saidOf } from "../../../test/sentence"
 import { chooseRoute, stopAskingRoute } from "../approvals/handlers"
 import { handlerFor } from "../authorize/flow"
 import { createPolicyDraft } from "../policy/handlers"
@@ -95,22 +95,14 @@ describe("Cloudflare ai.invoke composable server routes (#84)", () => {
       assert.isDefined(options?.scopeAxes?.find((a) => a.id === "model" && a.tone === "a" && a.observable?.dimension === "model"))
       assert.isDefined(options?.scopeAxes?.find((a) => a.id === "operation" && a.tone === "c"))
 
+      // The sentence of each grant names the model and the operations it covers; every rule covers any operation.
       if (options !== null) {
-        const exactDof = buildComposableDofState(options, "exact", false)
-        assert.strictEqual(exactDof?.kind, "cloudflare")
-        assert.isFalse(exactDof?.hasWhereAxis)
-        assert.deepStrictEqual(exactDof?.switches.map((s) => s.id), ["model"])
-        assert.deepStrictEqual(exactDof?.switches[0]?.options.map((o) => o.label), [model, "@cf/meta/*", "Any model"])
-        assert.strictEqual(exactDof?.secondary?.lockedActiveLabel, undefined)
-
-        const familyDof = buildComposableDofState(options, "modelFamily", false)
-        assert.strictEqual(familyDof?.secondary?.lockedActiveLabel, "Any ai.invoke op")
-
-        const anyDof = buildComposableDofState(options, "anyModel", false)
-        assert.strictEqual(anyDof?.secondary?.lockedActiveLabel, "Any ai.invoke op")
-
-        const policyDof = buildComposableDofState(options, "exact", true)
-        assert.strictEqual(policyDof?.secondary?.lockedActiveLabel, "Any ai.invoke op")
+        const says = saidOf("cloudflare", cloudflareApprovalPages, intent, options)
+        assert.deepStrictEqual(says.choices("exact", "model"), [model, "@cf/meta/*", "any model"])
+        for (const width of ["modelFamily", "anyModel"]) assert.include(says.width(width), "any ai.invoke operation")
+        assert.notInclude(says.width("exact"), "any ai.invoke operation")
+        assert.lengthOf(new Set(says.widths), 4)
+        assert.lengthOf(new Set(says.reaches), 3)
       }
 
       // Over-cap returns 409 (no silent clamping!).
@@ -146,10 +138,6 @@ describe("Cloudflare ai.invoke composable server routes (#84)", () => {
       assert.isUndefined(browserOpts?.scopeAxes?.find((a) => a.id === "model"))
       assert.deepStrictEqual(browserOpts?.forAWhile?.widths.map((w) => w.key), ["exact"])
       assert.deepStrictEqual(browserOpts?.stopAsking?.reaches.map((r) => r.reach), ["account"])
-      if (browserOpts !== null) {
-        assert.isNull(buildComposableDofState(browserOpts, "exact", false))
-      }
-
       // Yield cleanly (no leaked fibers).
       const pendingFib = yield* Effect.forkChild(Effect.void)
       yield* Fiber.join(pendingFib)

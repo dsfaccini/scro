@@ -3,7 +3,7 @@ import { quoteSuppliedText } from "@scro/core"
 import { Result } from "effect"
 import { useId, useMemo, useState } from "react"
 import type { ApprovalDetail, StopAskingReply } from "../lib/approval-api"
-import { type ApprovalPage, type ApprovalPick, pickOnce } from "../ui-flows/approval"
+import { type ApprovalPage, type ApprovalPick } from "../ui-flows/approval"
 import { type DenyChoice, DenyConfirm, denyOnce } from "./ApprovalDecision"
 import { DecidedText } from "./DecidedLine"
 import { ApprovalDecided, ApprovalDeciding } from "./ApprovalView"
@@ -87,7 +87,7 @@ export function ApprovalScreen({
       return <PolicyReview review={page.review} opening={opening} onSign={() => deciding.onSign(page.review)} onBack={deciding.onBack} />
     case "Denying":
       return page.readable ? (
-        <Pending detail={page.detail} error={null} busy opening={false} actions={deciding} desktop={desktop} pick={pickOnce} />
+        <Pending detail={page.detail} error={null} busy opening={false} actions={deciding} desktop={desktop} pick={page.pick} />
       ) : (
         <Unreadable error={null} busy onDeny={() => deciding.onDeny(denyOnce)} />
       )

@@ -383,6 +383,23 @@ export {
 } from "./proposal"
 export { type RecheckRules, recheckDifferenceWith, type SignedShape, standingDenyKeyWith } from "./recheck"
 export {
+  choice,
+  fact,
+  modelSentence,
+  operationSentence,
+  type OperationWords,
+  reachSentence,
+  ruleSentence,
+  scopeAxisId,
+  type Sentence,
+  sentence,
+  SentencePart,
+  sentenceText,
+  sentenceVerbs,
+  titleSentence,
+  titleWords,
+} from "./sentence"
+export {
   EntityChip,
   entityChipsFromAxes,
   isValidObservablePattern,

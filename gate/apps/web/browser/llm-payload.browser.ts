@@ -144,7 +144,7 @@ describe("LLM payload reader and payloadVisibility on phone (390×844)", () => {
     })
     const approvalId = await awsAsk(origin, call)
     await page.goto(`${origin}/approvals/${approvalId}`)
-    await page.getByRole("button", { name: "Approve" }).waitFor()
+    await page.getByRole("button", { name: "Review and approve" }).waitFor()
 
     // Collapsed default with named amber caveat in <summary>.
     const details = page.locator("details.payload-section-details")
@@ -155,23 +155,22 @@ describe("LLM payload reader and payloadVisibility on phone (390×844)", () => {
 
     // High-risk finding & scrubbed secret key remain visible outside above the decision;
     // the finding text itself emits only gate-computed categories (never raw tool names/URLs).
-    const findingCardText = (await page.getByRole("region", { name: "What scro found in the request" }).textContent()) ?? ""
+    const findingCardText = (await page.locator(".ask-notes").textContent()) ?? ""
     assert.include(findingCardText, "computer_use")
     assert.include(findingCardText, "remote MCP server (mcp_servers)")
     assert.notInclude(findingCardText, "computer_use_evil")
     assert.notInclude(findingCardText, "mcp.example")
-    const summaryBannerText = (await page.locator(".approval-summary").textContent()) ?? ""
+    const summaryBannerText = (await page.locator(".ask-notes").textContent()) ?? ""
     assert.include(summaryBannerText, "mcp_servers.authorization_token")
     assert.notInclude(summaryBannerText, "sk-hidden-token")
 
     // Collapsed "What the request carries" adds zero expanded payload height above the decision;
-    // verify the Approve button is rendered before the collapsible payload section in DOM order
-    // (on narrow 390px screens, extra #80 composable-scope chips + warning banners can push the button past 844px).
-    const approveBox = await page.getByRole("button", { name: "Approve" }).boundingBox()
+    // Approve stays on the first screen, in the bar at its end.
+    const approveBox = await page.getByRole("button", { name: "Review and approve" }).boundingBox()
     const detailsBox = await details.boundingBox()
     assert.isNotNull(approveBox)
     assert.isNotNull(detailsBox)
-    assert.isBelow((approveBox?.y ?? 999), (detailsBox?.y ?? 0))
+    assert.isAtMost((approveBox?.y ?? 999) + (approveBox?.height ?? 0), 844)
     console.log(`gate-llm-collapsed approve bottom=${((approveBox?.y ?? 0) + (approveBox?.height ?? 0)).toFixed(1)}px detailsTop=${(detailsBox?.y ?? 0).toFixed(1)}px`)
 
     await audit(page, "gate-llm-collapsed")
@@ -189,10 +188,9 @@ describe("LLM payload reader and payloadVisibility on phone (390×844)", () => {
     // Polish #1: pure-agent "What the request carries" drops repetitive "(supplied text)" suffixes;
     // mixed Request section keeps "(supplied text)" on User agent.
     assert.notInclude(expandedText, "(supplied text)")
-    const requestSection = page.getByRole("region", { name: "Request", exact: true })
-    assert.include((await requestSection.textContent()) ?? "", "(supplied text)")
-    // Polish #2: single dashed border on open .payload-disclosure-card.is-agent, zero nested .agent-section-card inside body.
-    assert.strictEqual(await page.locator(".card.payload-disclosure-card.is-agent").count(), 1)
+    assert.include((await page.locator(".ask-more-body").textContent()) ?? "", "(supplied text)")
+    // Polish #2: one section of unchecked text, with no box inside it.
+    assert.strictEqual(await page.locator(".payload-section-body.is-agent").count(), 1)
     assert.strictEqual(await page.locator(".payload-section-body .agent-section-card").count(), 0)
 
     const hintBox = await page.locator(".agent-section-hint-btn").boundingBox()
@@ -236,7 +234,7 @@ describe("LLM payload reader and payloadVisibility on phone (390×844)", () => {
     })
     const redactedId = await awsAsk(origin, converseCall)
     await page.goto(`${origin}/approvals/${redactedId}`)
-    await page.getByRole("button", { name: "Approve" }).waitFor()
+    await page.getByRole("button", { name: "Review and approve" }).waitFor()
     const summaryText = (await page.locator("summary.payload-section-summary").textContent()) ?? ""
     assert.include(summaryText, "redacted by policy")
     const fullText = (await page.locator("body").textContent()) ?? ""
@@ -312,14 +310,14 @@ describe("LLM payload reader and payloadVisibility on phone (390×844)", () => {
       await redactedLink.waitFor()
       redactedHref = await redactedLink.getAttribute("href")
       await redactedLink.click()
-      await page.getByRole("button", { name: "Approve" }).waitFor()
+      await page.getByRole("button", { name: "Review and approve" }).waitFor()
       const summaryText = (await page.locator("summary.payload-section-summary").textContent()) ?? ""
       assert.include(summaryText, "redacted by policy")
       const bodyText = (await page.locator("body").textContent()) ?? ""
       for (const sentinel of ["GCP_REDACTED_SYS_83", "GCP_REDACTED_USER_83", "x-gcp-mime-83", "GCP_URI_83", "GCP_FN_SENTINEL_83", "GCP_TOOL_SENTINEL_83"]) {
         assert.notInclude(bodyText, sentinel, `sentinel leaked in GCP redacted UI: ${sentinel}`)
       }
-      const findingText = (await page.getByRole("region", { name: "What scro found in the request" }).textContent()) ?? ""
+      const findingText = (await page.locator(".ask-notes").textContent()) ?? ""
       assert.include(findingText, "code_execution")
       await audit(page, "gcp-vertex-redacted-390")
       await shot(page, "gcp-vertex-redacted-390.png")
@@ -355,7 +353,7 @@ describe("LLM payload reader and payloadVisibility on phone (390×844)", () => {
       const summaryLink = page.locator(`a[href^='/approvals/apr_']:not([href='${redactedHref ?? ""}'])`, { hasText: /vertex\.invoke/ }).first()
       await summaryLink.waitFor()
       await summaryLink.click()
-      await page.getByRole("button", { name: "Approve" }).waitFor()
+      await page.getByRole("button", { name: "Review and approve" }).waitFor()
 
       const details = page.locator("details.payload-section-details")
       assert.strictEqual(await details.getAttribute("open"), null)
@@ -371,7 +369,7 @@ describe("LLM payload reader and payloadVisibility on phone (390×844)", () => {
       assert.include(expandedText, "Check the latest Vertex staging run.")
       assert.include(expandedText, "query_metrics")
       assert.notInclude(expandedText, "(supplied text)")
-      assert.strictEqual(await page.locator(".card.payload-disclosure-card.is-agent").count(), 1)
+      assert.strictEqual(await page.locator(".payload-section-body.is-agent").count(), 1)
       assert.strictEqual(await page.locator(".payload-section-body .agent-section-card").count(), 0)
       await audit(page, "gcp-vertex-summary-expanded-390")
       await shot(page, "gcp-vertex-summary-expanded-390.png")

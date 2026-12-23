@@ -5,7 +5,7 @@
  * read-through fetch, opens a "This request only" approval (no grant, no Stop
  * asking), and notifies the person.
  */
-import { approvalSchemas, EditConflict } from "@scro/core"
+import { approvalSchemas, EditConflict, fact, sentence, titleSentence } from "@scro/core"
 import {
   parseRouteIntent,
   routeApprovalContext,
@@ -57,6 +57,10 @@ const routeApprovalPages: ApprovalPages<RouteGateTypes, GateServices> = {
   grantText: () => "one request",
   grantContains: () => false,
   grantReach: () => "this request only",
+  requestSentence: (intent) => {
+    const summary = routeIntentSummary(intent)
+    return /^[A-Z]+ /.test(summary) ? sentence`send ${fact(summary)}` : titleSentence(summary)
+  },
   requestReach: (intent) => routeIntentSummary(intent),
   letsThrough: () => false,
   policyEnds: () => null,

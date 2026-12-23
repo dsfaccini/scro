@@ -43,6 +43,7 @@ import {
   workspaceSendCall,
   vaultOrigin,
 } from "./app"
+import { denyOpen, pickWord, says, word } from "./ask"
 
 const viewports = { phone: { width: 390, height: 844 }, laptop: { width: 1280, height: 800 } }
 const themes = ["light", "dark"] as const
@@ -315,11 +316,14 @@ describe("axe on every page", () => {
     await page.locator("a[href^='/approvals/apr_']").first().click()
     await button("Review and approve").waitFor()
     await audit("approval")
-    // The vault lock is one of the other ways to say no (in-force-now §3.2).
-    await page.locator("details.deny-more > summary").click()
-    assert.strictEqual(await vaultLock.getAttribute("href"), "https://vault.test")
-    await page.locator("details.deny-reason summary").click()
-    await audit("approval, other ways to say no, a note and the link to the machine")
+    // C-sentence-approval-form: the Deny screen holds the note, the block and the vault lock, the last two on the vault page.
+    await button("Deny").click()
+    await page.getByLabel("Tell it what to do instead (optional)").waitFor()
+    await audit("approval, Deny")
+    await word(page, "How far this goes").selectOption("stop")
+    assert.strictEqual(await page.getByRole("link", { name: "Go to the lock" }).getAttribute("href"), "https://vault.test")
+    await audit("approval, Deny, stop every agent")
+    await button("Cancel").click()
     // The vault page in a sheet over this page, as on an iPhone home-screen app (ui-states §4.1): the hand-off goes
     // nowhere, the page stays, and it learns the outcome from its own reads, with no tap. The vault page approves
     // with a grant for this target only, so the activity page lists one.
@@ -328,7 +332,7 @@ describe("axe on every page", () => {
     await openSheet(page, () => button("Review and approve").click())
     await closeSheet(page)
     // C-approval-page-return: back from the vault page, the page as it was, while its reads watch for the outcome.
-    await page.waitForFunction(() => document.querySelector<HTMLButtonElement>(".decision-buttons .btn-approve")?.disabled === false)
+    await page.waitForFunction(() => document.querySelector<HTMLButtonElement>(".ask-buttons .btn-primary")?.disabled === false)
     await audit("approval, back from the vault page")
     await vault.play(`#approval=${approvalId}`, { grant: "exact" })
     // C217: the decision moves on to the request that waits next, which starts with what the person just did.
@@ -352,7 +356,9 @@ describe("axe on every page", () => {
     // C-machine-block: the block is on the vault page. It denies what its machine has waiting, and Blocked shows it.
     await goto("/approvals", "Now")
     await page.locator("a[href^='/approvals/apr_']").first().click()
-    const toMachine = page.getByRole("link", { name: /^Block .* on the vault page$/ })
+    await button("Deny").click()
+    await word(page, "How far this goes").selectOption("block")
+    const toMachine = page.getByRole("link", { name: "Go to the block" })
     const machine = /#machine=([^&]+)&return=\/approvals\/apr_/.exec((await toMachine.getAttribute("href")) ?? "")?.[1] ?? ""
     const blockedAt = Date.now()
     vault.proxy.blocks = [{ agent_id: machine, instance_id: "", started_at: proxyTime(blockedAt), ends_at: proxyTime(blockedAt + 60 * 60_000) }]
@@ -402,8 +408,7 @@ describe("axe on every page", () => {
     const next = variableValue.replace("old.example.com", "new.example.net")
     const credential = "github-acme"
     const deny = async () => {
-      await button("Deny").click()
-      await page.getByRole("group", { name: "Deny this request?" }).getByRole("button", { name: "Deny", exact: true }).click()
+      await denyOpen(page)
       await page.locator(".decided-line", { hasText: "Last denied" }).waitFor()
     }
     const changeCall = authorizeCall("ci-runner", "PATCH", `${vars}/PACKAGE_CACHE`, JSON.stringify({ value: next }), credential)
@@ -495,7 +500,7 @@ describe("axe on every page", () => {
     assert.deepStrictEqual(found(), [])
   })
 
-  it("approval options: Allow at three lengths, the other ways to say no, pushes outside your owners from now on, and settling", async () => {
+  it("approval options: one sentence at three lengths, a deny for an hour, pushes outside your owners from now on, and settling", async () => {
     // A push to a contributor's fork goes out with its own token, which no owner maps; the map's other entries go,
     // so its repo's default branch reads with that token.
     const inForce = Schema.decodeUnknownSync(PolicyJson)(await page.evaluate(async () => (await fetch("/api/policy")).json()))
@@ -516,30 +521,26 @@ describe("axe on every page", () => {
     await linkTo(/ada\/web/).waitFor()
     await linkTo(/octo\/docs/).waitFor()
 
-    // in-force-now §3.2: Allow, one sentence at three lengths, "This request only" picked; Approve follows the pick.
+    // in-force-now §3.2: one sentence at three lengths, opening on just once; Approve follows the pick.
     await linkTo(/octo\/web/).click()
-    const question = page.getByRole("group", { name: "Allow" })
-    await question.waitFor()
     await button("Review and approve").waitFor()
-    await question.getByRole("group", { name: "For" }).getByRole("button", { name: "4 h", exact: true }).click()
-    await button(/^Review: allow until /).waitFor()
-    await page.locator(".live-sentence", { hasText: /until / }).waitFor()
-    await audit("approval, until a time, Pattern A controls")
-    await question.getByRole("group", { name: "For" }).getByRole("button", { name: "From now on", exact: true }).click()
+    assert.match(await says(page), / just once$/)
+    await pickWord(page, "How long", /^for 4 h/)
+    assert.match(await says(page), / until /)
+    await audit("approval, until a time")
+    await pickWord(page, "How long", /^from now on/)
     await button("Review the policy change").waitFor()
-    await page.getByText(/Changes your policy: every agent, not only /).first().waitFor()
+    await page.getByText(/^This changes your policy/).waitFor()
     await audit("approval, from now on")
-    await question.getByRole("group", { name: "For" }).getByRole("button", { name: "Once", exact: true }).click()
+    await pickWord(page, "How long", /^just once/)
     await button("Review and approve").waitFor()
     // owner feedback item 28: Deny covers this request; the standing deny is its own choice.
     const deniedPath = new URL(page.url()).pathname
-    await page.locator("details.deny-more > summary").click()
-    await button("Deny, and don't ask me again for 1 h").click()
-    await page.getByRole("group", { name: "Deny, and don't ask again for 1 h?" }).getByRole("button", { name: "Deny" }).click()
-    // C217: the deny moves on to the agent's next request, which opens on Once.
+    await denyOpen(page, "hour")
+    // C217: the deny moves on to the agent's next request, which opens on just once.
     await page.locator(".decided-line", { hasText: /^Last denied: label\.manage octo\/web/ }).waitFor()
     assert.notStrictEqual(new URL(page.url()).pathname, deniedPath)
-    assert.strictEqual(await question.getByRole("group", { name: "For" }).getByRole("button", { name: "Once", exact: true }).getAttribute("aria-pressed"), "true")
+    assert.match(await says(page), / just once$/)
     await audit("approval, the next request after a deny")
     await goto(deniedPath)
     await page.getByText(/^Denied\. The agent's next tries are denied without asking for an hour/).waitFor()
@@ -561,9 +562,7 @@ describe("axe on every page", () => {
     await saved
     await goto("/approvals", "Now")
     await linkTo(/octo\/docs/).click()
-    await button("Deny").click()
-    await audit("approval, Deny's second tap")
-    await page.getByRole("group", { name: "Deny this request?" }).getByRole("button", { name: "Deny" }).click()
+    await denyOpen(page)
     await page.locator(".decided-line", { hasText: /^Last denied: label\.manage octo\/docs/ }).waitFor()
     assert.strictEqual(new URL(page.url()).pathname, "/approvals")
     await linkTo(/ada\/web/).waitFor()
@@ -577,8 +576,8 @@ describe("axe on every page", () => {
     // Owner addition 2: a push to a fork's branch offers to stop asking for pushes outside the owners; signing it on
     // the vault page settles the waiting push.
     await linkTo(/ada\/web/).click()
-    await page.getByRole("group", { name: "For" }).getByRole("button", { name: "From now on", exact: true }).click()
-    await page.getByText(/^Changes your policy: every agent may push to a repo outside your owners, never forced,/).waitFor()
+    await pickWord(page, "How long", /^from now on/)
+    assert.match(await says(page), /^Let .+ push to .+ outside your owners.* from now on$/)
     assert.strictEqual(await page.getByText(/^List ada/).count(), 0)
     const approvalPath = new URL(page.url()).pathname
     await button("Review the policy change").click()

@@ -58,6 +58,17 @@ export interface ChosenGrant {
 }
 
 /**
+ * The offered width a stored choice names. An older version stored a width
+ * with a suffix when the person let CI, build and dependency files through;
+ * it reads as the same width without them, which the vault page shows before
+ * the tap, so the choice never turns into a silent approve once.
+ */
+const offeredWidthOf = (offer: GrantOffer, width: string): string | undefined => {
+  const without = width.replace(/AndSensitive$/, "")
+  return offer.choices.find((c) => c.width === width)?.width ?? offer.choices.find((c) => c.width === without)?.width
+}
+
+/**
  * The offer with the person's choice, which the vault page preselects: kept
  * only when the offer still holds that choice and its minutes fit the cap,
  * else approve once. Strictly omits `uses` so `v: 1` `RenderModel` keeps its
@@ -67,12 +78,13 @@ export const withChosen = (offer: GrantOffer | null, chosen: ChosenGrant | null)
   if (offer === null || chosen === null) return offer
   const audience: GrantAudience | undefined = chosen.audience ?? (offer.group !== undefined ? "group" : undefined)
   const audienceOk = audience !== "group" || offer.group !== undefined
-  const fits = offer.choices.some((c) => c.width === chosen.width) && chosen.minutes <= offer.cap.minutes && audienceOk
+  const width = offeredWidthOf(offer, chosen.width)
+  const fits = width !== undefined && chosen.minutes <= offer.cap.minutes && audienceOk
   return fits
     ? {
         ...offer,
         chosen: {
-          width: chosen.width,
+          width,
           minutes: chosen.minutes,
           ...(audience === undefined ? {} : { audience }),
         },

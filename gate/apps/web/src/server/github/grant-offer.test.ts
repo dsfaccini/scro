@@ -13,6 +13,8 @@ import {
   type Targets,
 } from "@scro/core/github"
 import { Result, Schema } from "effect"
+import { withChosen } from "../vault/grant-offer"
+import { approvalOptions } from "./approval-options"
 import { approvalContext, checkedGrant, grantOffer } from "./grant-offer"
 
 const shaA = "a".repeat(40)
@@ -52,17 +54,17 @@ const merge: Targets = { repo: "octo/hello", pr: 12, base: "main", headSha: shaB
 const rerun: Targets = { repo: "octo/hello", runId: 7, workflow: "ci.yml", event: "push", ref: "main", tagRun: false }
 
 const cases: ReadonlyArray<{ readonly what: string; readonly action: ActionName; readonly targets: Targets; readonly widths: ReadonlyArray<string> }> = [
-  { what: "a push to the default branch", action: "git.push", targets: push("octo/hello", "main"), widths: ["anyCommit", "anyCommitAndSensitive"] },
+  { what: "a push to the default branch", action: "git.push", targets: push("octo/hello", "main"), widths: ["anyCommit"] },
   {
     what: "a push to release/*",
     action: "git.push",
     targets: push("octo/hello", "release/2.x"),
-    widths: ["exact", "exactAndSensitive", "wholeRepo", "wholeRepoAndSensitive"],
+    widths: ["exact", "wholeRepo"],
   },
   { what: "a push to another branch a rule asks about", action: "git.push", targets: push("octo/hello", "feature/login"), widths: ["exact", "wholeRepo"] },
   { what: "a push to a contributor fork's branch", action: "git.push", targets: push("ada/hello", "fix-typo"), widths: ["exact", "wholeRepo"] },
-  { what: "a merge", action: "pr.merge", targets: merge, widths: ["anyPr", "anyPrAndSensitive"] },
-  { what: "an auto-merge", action: "pr.auto_merge", targets: merge, widths: ["anyCommit", "anyCommitAndSensitive", "anyPr", "anyPrAndSensitive"] },
+  { what: "a merge", action: "pr.merge", targets: merge, widths: ["anyPr"] },
+  { what: "an auto-merge", action: "pr.auto_merge", targets: merge, widths: ["anyCommit", "anyPr"] },
   { what: "a rerun of a branch run", action: "workflow.rerun", targets: rerun, widths: ["exact", "anyRef", "wholeRepo"] },
 ]
 
@@ -83,6 +85,38 @@ describe("the vault page's grant passes checkedGrant", () => {
       }
     })
   }
+
+  // An older version offered a grant that let a change to CI, build or dependency files through too, as `anyPrAndSensitive`.
+  it("C-sentence-approval-form: a choice an older version stored shows as the same grant without those files", () => {
+    const offer = grantOffer(policy, intentOf("pr.merge", merge))
+    if (offer === null) return assert.fail("no offer")
+    const shown = withChosen(offer, { width: "anyPrAndSensitive", minutes: 60 })
+    assert.deepStrictEqual(shown?.chosen, { width: "anyPr", minutes: 60 })
+    assert.isTrue(shown?.choices.every((choice) => choice.scope.includes('"sensitive":false')))
+    assert.isNull(withChosen(offer, { width: "wholeRepoAndSensitive", minutes: 60 })?.chosen ?? null)
+  })
+
+  it("C-sentence-approval-form: a grant signed on a vault page an older version opened still passes, as the page showed it", () => {
+    for (const [action, targets] of [["pr.merge", merge], ["git.push", push("octo/hello", "main")]] as const) {
+      const intent = intentOf(action, targets)
+      const scope = grantOffer(policy, intent)?.choices[0]?.scope
+      if (scope === undefined) return assert.fail("no choice")
+      const signed = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(Result.getOrThrow(parseCanonicalJson(scope)))
+      const { sensitive, ...kept } = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(signed.targets)
+      assert.isFalse(sensitive)
+      const older = Result.getOrThrow(canonicalJson({ ...signed, targets: kept, limit: { minutes: 60, uses: 100 } }))
+      const checked = checkedGrant(policy, intent, older)
+      if (Result.isFailure(checked)) return assert.fail(checked.failure)
+      assert.isFalse("sensitive" in checked.success.targets)
+    }
+  })
+
+  it("C-sentence-approval-form: a merge that changes CI files offers any pull request for a time, never from now on", () => {
+    const offered = (sensitive: boolean) => approvalOptions(policy, intentOf("pr.merge", { ...merge, sensitive }))
+    assert.isAtLeast(offered(false)?.stopAsking?.reaches.length ?? 0, 1)
+    assert.isNull(offered(true)?.stopAsking ?? null)
+    assert.deepStrictEqual(offered(true)?.forAWhile?.widths.map((w) => w.stillAsks), [["PRs that change CI, build or dependency files", "PRs from forks"]])
+  })
 
   it("a rerun's grants keep out a tag's run, and one that leaves it out is refused", () => {
     const intent = intentOf("workflow.rerun", rerun)

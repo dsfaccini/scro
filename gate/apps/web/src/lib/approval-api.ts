@@ -1,4 +1,4 @@
-import { EntityChip, ExpireReason, GrantAudience, GrantLimit, ScopeAxis, ViewSection } from "@scro/core"
+import { EntityChip, ExpireReason, GrantAudience, GrantLimit, ScopeAxis, SentencePart, ViewSection } from "@scro/core"
 import { Schema } from "effect"
 import { StandingDeny } from "./api"
 
@@ -109,6 +109,8 @@ export const ForAWhileWidth = Schema.Struct({
   chip: Schema.String,
   /** What the grant lets the agent do, after "may": `push to main of acme/web`. */
   reach: Schema.String,
+  /** The approval sentence of this width, after the machine's name; without it the page shows `reach`. */
+  parts: Schema.optionalKey(Schema.Array(SentencePart)),
   /** What still asks, one phrase each: `force pushes`. */
   stillAsks: Schema.Array(Schema.String),
   /** Optional per-width cap (e.g. `anyWorkflow` on `workflow.rerun` allows 24 h / 20 uses while other widths keep 1 h / 20). */
@@ -125,10 +127,6 @@ export const ForAWhileWidth = Schema.Struct({
   serverName: Schema.optionalKey(Schema.String),
   /** Pinned server details (e.g. `cx23, fsn1`) shown beside the warning-tone sentence. */
   pinnedDetails: Schema.optionalKey(Schema.String),
-  /** The same width with the optional exclusion let through, a checkbox with its warning; `null` when it has none. */
-  letThrough: Schema.NullOr(
-    Schema.Struct({ key: Schema.String, label: Schema.String, warning: Schema.String, stillAsks: Schema.Array(Schema.String) }),
-  ),
 })
 export type ForAWhileWidth = typeof ForAWhileWidth.Type
 
@@ -197,6 +195,12 @@ export const StopAskingReach = Schema.Struct({
   chip: Schema.String,
   /** What the change lets every agent do, one sentence. */
   sentence: Schema.String,
+  /** The approval sentence of this reach, after the machine's name; without it the page shows `sentence`. */
+  parts: Schema.optionalKey(Schema.Array(SentencePart)),
+  /** What still asks after the change, one phrase each. */
+  stillAsks: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** What the reach covers beyond the sentence, such as a target scro could not read. */
+  note: Schema.optionalKey(Schema.String),
   /** Only the person may make it (D177): the page shows the change before the vault page (§6.6). */
   highImpact: Schema.Boolean,
   /** Machine reach choices (`thisMachine` before `everyMachine`); omitted for policy edits that name no rule (e.g. `listOwner`). */
@@ -365,6 +369,8 @@ export const ApprovalDetail = Schema.Struct({
   intent: Schema.String,
   /** The intent in one line, the gate module's `intentSummary`. Never agent-written text. */
   summary: Schema.String,
+  /** The approval sentence of the request, after the machine's name; without it the page shows the title of `view` and the summary. */
+  parts: Schema.optionalKey(Schema.Array(SentencePart)),
   /** Optional scro-verified target chips matching the gate's Pattern A Scope axes. */
   targetChips: Schema.optionalKey(Schema.Array(EntityChip)),
   /** The gate's presenter sections over the intent: JSON Pointers the page resolves in `intent`, as the vault page does. */

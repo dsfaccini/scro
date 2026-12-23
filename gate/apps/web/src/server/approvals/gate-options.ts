@@ -7,7 +7,7 @@
  * classified action, never from the agent's text. GitHub's are
  * `../github/approval-options.ts`.
  */
-import { canScopeRuleToAgent, type GrantLimit, type GrantOffer, revealInvisible, type ScopeAxis } from "@scro/core"
+import { actionLabel, canScopeRuleToAgent, type GrantLimit, type GrantOffer, type OperationWords, revealInvisible, ruleSentence, type ScopeAxis, type Sentence, titleWords, type ViewSection } from "@scro/core"
 import type { ApprovalOptions, StopAskingMachineOption, StopAskingReach } from "../../lib/approval-api"
 
 /**
@@ -22,6 +22,21 @@ export const durationsUnder = (cap: number): ReadonlyArray<number> => {
   return [first, ...offered.filter((m) => m !== first)]
 }
 
+/**
+ * The words of an operation gate's one asked action: its title says the
+ * operation, and its summary, `d1.query on d1/app-db`, what it acts on.
+ * `undefined` when the summary names no target.
+ */
+export const operationOf = (
+  action: { readonly action: string; readonly operation?: string },
+  view: ReadonlyArray<ViewSection>,
+  summary: string,
+): OperationWords | undefined => {
+  const start = `${actionLabel(action)} on `
+  const title = view[0]?.title
+  return title === undefined || !summary.startsWith(start) ? undefined : { action: action.action, operation: titleWords(title), target: summary.slice(start.length) }
+}
+
 /** One "from now on" draft, in words. */
 export interface GateReachWords {
   readonly reach: StopAskingReach["reach"]
@@ -29,6 +44,8 @@ export interface GateReachWords {
   readonly chip: string
   /** What the rule lets every agent do, after "may": `do d1.query on d1/x in account 1a2b`. */
   readonly may: string
+  /** The approval sentence of this reach, where `ruleSentence` of the action has no words for it. */
+  readonly parts?: Sentence
   /** The targets scro could not read, which the rule leaves out. */
   readonly anyOf: ReadonlyArray<string>
   /** Only the person may make it: the approval page shows the change before the vault page. */
@@ -43,10 +60,12 @@ export interface GateReachWords {
  */
 export const gateApprovalOptions = (input: {
   readonly agentId: string
+  /** The asked action, which a draft's default sentence covers every operation of. */
+  readonly action: string
   readonly offer: GrantOffer | null
   readonly grantLabel?: string
   readonly capReason?: string | undefined
-  readonly width: (width: string) => { readonly chip: string; readonly reach: string; readonly cap?: GrantLimit; readonly tone?: "info" | "warning" | "danger" } | undefined
+  readonly width: (width: string) => { readonly chip: string; readonly reach: string; readonly parts?: Sentence; readonly cap?: GrantLimit; readonly tone?: "info" | "warning" | "danger" } | undefined
   readonly preselected: string | undefined
   readonly drafts: ReadonlyArray<GateReachWords>
   readonly scopeAxes?: ReadonlyArray<ScopeAxis> | undefined
@@ -64,10 +83,10 @@ export const gateApprovalOptions = (input: {
                   key: choice.width,
                   chip: words.chip,
                   reach: words.reach,
+                  ...(words.parts === undefined ? {} : { parts: words.parts }),
                   ...(words.cap === undefined ? {} : { cap: words.cap }),
                   ...(words.tone === undefined ? {} : { tone: words.tone }),
                   stillAsks: [],
-                  letThrough: null,
                 },
               ]
         })
@@ -111,6 +130,8 @@ export const gateApprovalOptions = (input: {
       reach: draft.reach,
       chip: draft.chip,
       sentence: everySentence,
+      parts: draft.parts ?? ruleSentence(input.action, draft.may),
+      ...(anyText === "" ? {} : { note: anyText.trim() }),
       highImpact: draft.highImpact,
       machines,
     }

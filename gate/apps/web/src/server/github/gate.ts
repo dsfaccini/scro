@@ -94,6 +94,7 @@ import { approvalOptions, notCoveredBy, requestReach, stopAskingFor } from "./ap
 import { type FrozenBranches, freeze, freezesFor, frozenDenial } from "./frozen-branches"
 import { approvalContext, checkedGrant, grantOffer, noGrant } from "./grant-offer"
 import { githubPresenter } from "./present"
+import { requestSentence } from "./sentence"
 import { ReadThrough } from "./read-through/resolver"
 
 /** The services the GitHub gate's edge needs. */
@@ -292,6 +293,7 @@ export const githubGate: ServedGate<GithubGateTypes, GithubGateServices> = {
       return grantCovers(policy, { id: "remembered", scope, createdAt: now, used: 0 }, { agentId: intent.agentId, action, now })
     },
     grantReach,
+    requestSentence,
     requestReach,
     options: approvalOptions,
     notCoveredBy,

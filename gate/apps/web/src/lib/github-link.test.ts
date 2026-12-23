@@ -23,7 +23,7 @@ describe("githubLink", () => {
   it("links a merge to its changes at the head commit it pins", () => {
     assert.deepStrictEqual(githubLink(intentFor("pr.merge", { repo: "octo/hello", pr: 12, base: "release/1.x", headSha: sha })), {
       url: `https://github.com/octo/hello/compare/release/1.x...${sha}`,
-      label: "Changes at aaaaaaa on GitHub",
+      label: "Open pull request 12 at aaaaaaa on GitHub",
     })
   })
 
@@ -85,7 +85,7 @@ describe("githubLink", () => {
     ]
     assert.deepStrictEqual(githubLink(intentFor("label.add", { repo: "octo/hello", pr: 2, label: "safe-to-test" }, facts)), {
       url: `https://github.com/octo/hello/compare/main...${sha}`,
-      label: "Changes at aaaaaaa on GitHub",
+      label: "Open pull request 2 at aaaaaaa on GitHub",
     })
   })
 })

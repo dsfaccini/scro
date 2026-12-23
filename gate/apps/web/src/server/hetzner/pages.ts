@@ -2,7 +2,7 @@
  * The Hetzner Cloud gate's stores and page hooks for approvals, grants,
  * policy and proposals.
  */
-import { approvalSchemas, entityChipsFromAxes, type GrantError, intentRequestBodyHmac } from "@scro/core"
+import { approvalSchemas, choice, entityChipsFromAxes, fact, type GrantError, intentRequestBodyHmac, type Sentence, sentence, titleWords } from "@scro/core"
 import {
   hetznerActions,
   applyHetznerEdits,
@@ -105,6 +105,21 @@ const grantReach = (scope: HetznerGrantScope): string => {
   return `send this exact create of Hetzner server ${scope.server} again`
 }
 
+const oneServer = (server: string): Sentence => sentence`create ${choice("server", `Hetzner server ${server}`)}`
+
+/** The approval sentence of a grant; `stillAsks` and the pinned details say what it keeps. */
+const grantSentence = (scope: HetznerGrantScope): Sentence =>
+  scope.width === "namePrefix" && scope.prefix !== undefined
+    ? sentence`create ${choice("server", `Hetzner servers named ${scope.prefix}*`)}`
+    : scope.action === "server.create"
+      ? oneServer(scope.server)
+      : [fact(grantReach(scope))]
+
+const requestSentence = (intent: HetznerIntent): Sentence => {
+  const action = hetznerAskedAction(intent)
+  return action?.action === "server.create" && action.server !== undefined ? oneServer(action.server) : [fact(titleWords(hetznerIntentSummary(intent)))]
+}
+
 const isWidth = Schema.is(HetznerGrantWidth)
 
 const widthWords = (
@@ -124,6 +139,7 @@ const widthWords = (
     return {
       chip: `Prefix (${scope.prefix}*)`,
       reach: grantReach(scope),
+      parts: grantSentence(scope),
       cap: widthCap,
       durations: durationsUnder(widthCap.minutes),
       uses: widthCap.uses,
@@ -137,6 +153,7 @@ const widthWords = (
   return {
     chip,
     reach: grantReach(scope),
+    parts: grantSentence(scope),
     cap: widthCap,
     durations: durationsUnder(widthCap.minutes),
     uses: widthCap.uses,
@@ -151,6 +168,7 @@ const hetznerOptions = (policy: HetznerPolicy, intent: HetznerIntent) => {
   const offer = hetznerGrantOffer(policy, intent)
   const base = gateApprovalOptions({
     agentId: intent.agentId,
+    action: action.action,
     offer,
     capReason: hetznerActions[action.action].capReason,
     ...(action.action === "server.create" ? { grantLabel: "Create servers" } : {}),
@@ -174,6 +192,7 @@ const hetznerOptions = (policy: HetznerPolicy, intent: HetznerIntent) => {
       cap: extra.cap,
       durations: extra.durations,
       uses: extra.uses,
+      stillAsks: action.action === "server.create" && w.key !== "namePrefix" ? ["a create with any other settings"] : w.stillAsks,
       ...(extra.tone === undefined ? {} : { tone: extra.tone }),
       ...(extra.prefixDefault === undefined ? {} : { prefixDefault: extra.prefixDefault }),
       ...(extra.serverName === undefined ? {} : { serverName: extra.serverName }),
@@ -252,6 +271,7 @@ export const hetznerApprovalPages: ApprovalPages<HetznerGateTypes, GateServices>
   grantText: hetznerGrantText,
   grantContains: hetznerGrantContains,
   grantReach,
+  requestSentence,
   requestReach: (intent) => hetznerIntentSummary(intent),
   letsThrough: hetznerLetsThrough,
   policyEnds: hetznerPolicyEnds,

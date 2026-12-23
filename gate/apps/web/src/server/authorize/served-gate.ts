@@ -32,6 +32,7 @@ import type {
   GrantOf,
   GrantOffer,
   Loophole,
+  Sentence,
 } from "@scro/core"
 import type { Effect, Option, Result, Schema } from "effect"
 import type { SqlClient } from "effect/sql"
@@ -304,6 +305,12 @@ export interface ApprovalPages<T extends GateTypes, R> {
   readonly notCoveredBy: (scope: T["grantScope"], intent: T["intent"]) => string | null
   /** Optional scro-verified structured target chips matching Pattern A Scope axes (`--ent-a-*`, `--ent-b-*`, `--ent-c-*`). */
   readonly targetChips?: (intent: T["intent"]) => ReadonlyArray<EntityChip>
+  /**
+   * The approval sentence of the request, after the machine's name; a gate
+   * without it, or one that answers `undefined`, shows the request's title and
+   * summary.
+   */
+  readonly requestSentence?: (intent: T["intent"]) => Sentence | undefined
   /** The approval page's three options (approval-options §6.1); `null` for approve once only. */
   readonly options: (policy: T["policy"], intent: T["intent"]) => ApprovalOptions | null
   /** The policy option 3 drafts at `reach`; `undefined` when it offers none there now. */

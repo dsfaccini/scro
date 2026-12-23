@@ -13,14 +13,12 @@ import {
   grantScopeFor,
   grantScopeOf,
   type Intent,
-  type IntentAction,
   noGrantReason,
   offeredGrantWidths,
   type Policy,
 } from "@scro/core/github"
 import { type ContextLine, contextLine, grantOfferGroup, groupOf, unshownContext } from "@scro/core"
 import { Result } from "effect"
-import { grantChoiceKey } from "../../lib/grant-words"
 import { checkedGrantWith, grantOfferWith } from "../vault/grant-offer"
 import { githubPresenter } from "./present"
 
@@ -30,33 +28,22 @@ export const askedAction = (intent: Intent) => {
   return asked.length === 1 ? asked[0] : undefined
 }
 
-/** One grant the vault page offers: a width, and the optional exclusions the person let through. */
-export interface GrantChoiceOf {
-  readonly key: string
+/** One grant a signed text may name: a width, and the optional exclusions it leaves out. */
+interface SignedChoice {
   readonly width: GrantWidth
   readonly letThrough: ReadonlyArray<ExclusionKey>
 }
 
 /**
- * The grants the page offers for `action`, narrowest first: each width
- * `offeredGrantWidths` names with every exclusion, then, right after it, the
- * same with the optional ones let through (approval-options §6.3), as
- * `grantChoiceKey` names them.
+ * The offer for `intent` under `policy`, narrowest first, each width with
+ * every exclusion (C-sentence-approval-form), or `null` when the policy allows no
+ * grant for it.
  */
-export const grantChoices = (policy: Policy, action: IntentAction): ReadonlyArray<GrantChoiceOf> => {
-  const { optional } = grantExclusions(action)
-  return offeredGrantWidths(policy, action).flatMap((width) => [
-    { key: grantChoiceKey(width, []), width, letThrough: [] },
-    ...(optional.length === 0 ? [] : [{ key: grantChoiceKey(width, optional), width, letThrough: optional }]),
-  ])
-}
-
-/** The offer for `intent` under `policy`, or `null` when the policy allows no grant for it. */
 export const grantOffer = (policy: Policy, intent: Intent): GrantOffer | null => {
   const action = askedAction(intent)
   if (action === undefined) return null
-  const choices = grantChoices(policy, action)
-  const caps = choices.map((c) => grantCapFor(policy, action.action, c.width))
+  const widths = offeredGrantWidths(policy, action)
+  const caps = widths.map((width) => grantCapFor(policy, action.action, width))
   const timed = caps.filter((c) => c !== "none")
   if (timed.length === 0) return null
   const cap = timed.reduce((acc, c) => ({
@@ -66,22 +53,19 @@ export const grantOffer = (policy: Policy, intent: Intent): GrantOffer | null =>
   return grantOfferWith({
     action: action.action,
     cap,
-    widths: choices.map((c) => c.key),
+    widths,
     group: grantOfferGroup("instanceId" in intent ? intent.instanceId : undefined),
-    scopeAt: (key, limit) => {
-      const choice = choices.find((c) => c.key === key)
-      return choice === undefined
-        ? undefined
-        : grantScopeOf({ agentId: intent.agentId, action, limit, width: choice.width, letThrough: choice.letThrough })
-    },
-    present: (key, scope) => githubPresenter.grant(intent, key, scope),
+    scopeAt: (width, limit) => grantScopeOf({ agentId: intent.agentId, action, limit, width }),
+    present: (width, scope) => githubPresenter.grant(intent, width, scope),
   })
 }
 
 /**
  * The grant the person signed, checked against the policy in force now: a
  * signed text that decodes as a grant scope and equals what `grantScopeFor`
- * builds for its limit at one of the widths.
+ * builds for its limit at one of the widths. A text that leaves out an
+ * optional exclusion still passes: a vault page opened on an older offer may
+ * have shown and signed it.
  */
 export const checkedGrant = (policy: Policy, intent: Intent, text: string): Result.Result<GrantScope, string> => {
   const action = askedAction(intent)
@@ -91,7 +75,7 @@ export const checkedGrant = (policy: Policy, intent: Intent, text: string): Resu
   return checkedGrantWith({
     text,
     scope: GrantScopeSchema,
-    widthsOf: (scope): ReadonlyArray<GrantChoiceOf & { readonly groupId?: string }> => {
+    widthsOf: (scope): ReadonlyArray<SignedChoice & { readonly groupId?: string }> => {
       if (scope.groupId !== undefined && scope.groupId !== expectedGroup) return []
       const widths: ReadonlyArray<GrantWidth> = scope.wholeRepo
         ? ["wholeRepo"]
@@ -104,7 +88,6 @@ export const checkedGrant = (policy: Policy, intent: Intent, text: string): Resu
               : ["exact", "anyPr"]
       return widths.flatMap((width) =>
         [[], optional].map((letThrough) => ({
-          key: grantChoiceKey(width, letThrough),
           width,
           letThrough,
           ...(scope.groupId === undefined ? {} : { groupId: scope.groupId }),

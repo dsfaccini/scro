@@ -1,0 +1,100 @@
+/**
+ * The approval sentence: "Let laptop merge pull request 12 into main of
+ * octo/hello just once". A gate writes what follows the machine's name as
+ * parts, for the request, for each grant width and for each "From now on"
+ * reach; the app adds who and how long. A part that names an axis is a word
+ * the person can change: the app offers that axis's words from the other
+ * widths, so a new service needs no page code of its own.
+ */
+import { Schema } from "effect"
+import { revealInvisible } from "./intent-schema"
+
+export const SentencePart = Schema.Struct({
+  text: Schema.String,
+  /** A connecting word is muted; a fact names what the request or the grant reaches. */
+  kind: Schema.Literals(["word", "fact"]),
+  /** The axis whose words the person may pick here. The same axis has the same id in every sentence of one approval. */
+  axis: Schema.optionalKey(Schema.NonEmptyString),
+})
+export type SentencePart = typeof SentencePart.Type
+export type Sentence = ReadonlyArray<SentencePart>
+
+/** A fact of the sentence, in full ink. */
+export const fact = (text: string): SentencePart => ({ kind: "fact", text: revealInvisible(text) })
+
+/** A fact the person can change along `axis`. */
+export const choice = (axis: string, text: string): SentencePart => ({ kind: "fact", axis, text: revealInvisible(text) })
+
+/** Writes a sentence: the literal text is its connecting words, each value a fact, a choice or more parts. */
+export const sentence = (words: TemplateStringsArray, ...values: ReadonlyArray<SentencePart | Sentence>): Sentence =>
+  words
+    .flatMap((text, i): Sentence => {
+      const value = values[i]
+      return [{ kind: "word", text }, ...(value === undefined ? [] : "text" in value ? [value] : value)]
+    })
+    .filter((part) => part.text !== "")
+
+/** The sentence as plain text. */
+export const sentenceText = (parts: Sentence): string => parts.map((part) => part.text).join("")
+
+/** The words a title of an operation opens with when it already reads as something to do. The vault page keeps the same list (`SENTENCE_VERBS`). */
+export const sentenceVerbs: ReadonlySet<string> = new Set(
+  (
+    "abort accept activate add allocate approve archive assign associate attach begin buy cancel change clear close commit complete " +
+    "configure confirm convert copy create deactivate delete deploy deregister detach disable disassociate dismiss download edit enable " +
+    "execute export extend fetch finish fork generate get give import insert install invalidate invite invoke issue join kick leave list lock make " +
+    "mark merge mint modify move open pass patch pause pin post publish purge push put query re-run read rebuild register reject release " +
+    "remove rename renew replace request rerun reset resize resolve restart restore resume retry revoke roll rotate run scale schedule search " +
+    "send set share sign start stop submit subscribe suspend swap sync tag take terminate transfer trigger turn unarchive unassign undelete " +
+    "undeploy uninstall unlink unlock unmerge unpin unpublish unshare unsubscribe update upgrade upload use validate verify watch withdraw write"
+  ).split(" "),
+)
+
+/**
+ * What a request does, from its title alone, to follow the machine's name:
+ * `Delete a Hetzner server` gives `delete a Hetzner server`, and an operation
+ * that names no verb first gives `run Machines update`.
+ */
+export const titleWords = (title: string): string => {
+  const [first = ""] = title.split(/[\s,]/, 1)
+  return sentenceVerbs.has(first.toLowerCase()) ? `${first.toLowerCase()}${title.slice(first.length)}` : `run ${title}`
+}
+
+/** The sentence of a request whose gate writes none: its title, as one word the person changes along `scope` when a grant offers more. */
+export const titleSentence = (title: string): Sentence => [choice(scopeAxisId, titleWords(title))]
+
+/** The axis of a sentence that names its whole reach in one word. */
+export const scopeAxisId = "scope"
+
+/** The sentence of a grant or a policy change whose gate writes none: its reach, whole. */
+export const reachSentence = (reach: string): Sentence => [choice(scopeAxisId, reach)]
+
+/** What an operation gate's request does: the operation in words, and what it acts on after `on`. */
+export interface OperationWords {
+  /** The gate's action, such as `d1.query`. */
+  readonly action: string
+  /** The one operation the request calls, from its title. */
+  readonly operation: string
+  readonly target: string
+}
+
+/** The sentence of an operation: `D1 query database on d1/app-db`; `any` reads as every operation of the action. */
+export const operationSentence = (words: OperationWords, reach: { readonly any?: boolean; readonly target?: string } = {}): Sentence =>
+  sentence`${choice("operation", reach.any === true ? `run any ${words.action} operation` : words.operation)} on ${choice("target", reach.target ?? words.target)}`
+
+/**
+ * The sentence of a rule from what it lets the agent do, `do d1.query on
+ * d1/app-db`: a rule names no operation, so it covers every one of the action.
+ */
+export const ruleSentence = (action: string, may: string): Sentence => {
+  const start = `do ${action} `
+  if (!may.startsWith(start)) return reachSentence(may)
+  const where = may.slice(start.length)
+  return where.startsWith("on ")
+    ? sentence`${choice("operation", `run any ${action} operation`)} on ${choice("target", where.slice(3))}`
+    : sentence`${choice("operation", `run any ${action} operation`)} ${choice("target", where)}`
+}
+
+/** The sentence of a request to a model: the operation, the model and where it runs, each the person's to widen; `rest` follows. */
+export const modelSentence = (words: { readonly operation: string; readonly model: string; readonly place?: string; readonly rest?: string }): Sentence =>
+  sentence`${choice("operation", words.operation)} on ${choice("model", words.model)}${words.place === undefined ? [] : sentence` ${choice("region", words.place)}`}${words.rest === undefined ? [] : [fact(words.rest)]}`

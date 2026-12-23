@@ -1,0 +1,290 @@
+/**
+ * The approval sentence as a form (C-sentence-approval-form): which words of
+ * it the person can change, and the pick each choice leads to. Pure over the
+ * options the gate offers: every choice is one of them, so the page needs no
+ * code of a gate's own.
+ */
+import { reachSentence, revealInvisible, type Sentence, type SentencePart, titleSentence } from "@scro/core"
+import type { GrantLimit } from "@scro/core"
+import type { ApprovalPick } from "../ui-flows/approval"
+import type { ApprovalDetail, ApprovalOptions, ForAWhileWidth, StopAskingReach } from "./approval-api"
+import { endsAbout, hasCustomDuration, spanWords, timeRowPresets } from "./duration"
+
+/** What the form reads of an approval. */
+export type FormDetail = Pick<ApprovalDetail, "agentId" | "instanceId" | "options" | "parts" | "summary" | "view">
+
+type ForAWhile = NonNullable<ApprovalOptions["forAWhile"]>
+
+/** A choice in one of the sentence's pickers: `pick` is what it leads to, `null` for one that is shown and not offered. */
+export interface FormChoice {
+  readonly text: string
+  readonly pick: ApprovalPick | null
+  readonly selected: boolean
+}
+
+/** One part of the sentence; with more than one choice it is a word the person can change. */
+export interface FormPart extends SentencePart {
+  readonly choices: ReadonlyArray<FormChoice>
+}
+
+/** The active width's effective cap (`minutes` + `uses`). */
+export const widthCapOf = (forAWhile: ForAWhile, width: ForAWhileWidth | undefined): GrantLimit =>
+  width?.cap ?? { minutes: Math.max(0, ...(width?.durations ?? forAWhile.durations)), uses: width?.uses ?? forAWhile.uses }
+
+/** The request in its gate's words, or its title when the gate writes none. */
+export const requestParts = (detail: Pick<FormDetail, "parts" | "summary" | "view">): Sentence => detail.parts ?? titleSentence(detail.view[0]?.title ?? detail.summary)
+
+/** A grant width in its gate's words, with the server name prefix the person typed, if any. */
+const widthParts = (width: ForAWhileWidth, prefix?: string): Sentence => {
+  const parts = width.parts ?? reachSentence(width.reach)
+  const { prefixDefault } = width
+  return prefixDefault === undefined || prefix === undefined
+    ? parts
+    : parts.map((part) => ({ ...part, text: part.text.replace(`${prefixDefault}*`, () => `${revealInvisible(prefix)}*`) }))
+}
+
+const reachParts = (reach: StopAskingReach): Sentence => reach.parts ?? reachSentence("do what this policy change allows")
+
+/** The width a timed pick names. */
+export const pickedWidth = (options: ApprovalOptions | null, pick: ApprovalPick): ForAWhileWidth | undefined =>
+  pick._tag === "ForAWhile" ? options?.forAWhile?.widths.find((w) => w.key === pick.key) : undefined
+
+/** The reach a "from now on" pick names. */
+export const pickedReach = (options: ApprovalOptions | null, pick: ApprovalPick): StopAskingReach | undefined =>
+  pick._tag === "StopAsking" ? options?.stopAsking?.reaches.find((r) => r.reach === pick.reach) : undefined
+
+/** The sentence after the machine's name, as the pick has it. */
+export const pickParts = (detail: FormDetail, pick: ApprovalPick): Sentence => {
+  const width = pickedWidth(detail.options, pick)
+  if (width !== undefined) return widthParts(width, pick._tag === "ForAWhile" ? pick.prefix : undefined)
+  const reach = pickedReach(detail.options, pick)
+  return reach === undefined ? requestParts(detail) : reachParts(reach)
+}
+
+const axisText = (parts: Sentence, axis: string): string | undefined => parts.find((p) => p.axis === axis)?.text
+
+/** How many of the sentence's changeable words `parts` keeps. */
+const kept = (parts: Sentence, current: Sentence): number => current.filter((p) => p.axis !== undefined && axisText(parts, p.axis) === p.text).length
+
+/** The candidate that keeps the most of the current words, the narrowest of equals: options come narrowest first. */
+const closest = <T,>(candidates: ReadonlyArray<T>, partsOf: (candidate: T) => Sentence, current: Sentence): T | undefined => {
+  let best: T | undefined
+  let score = -1
+  for (const candidate of candidates) {
+    const now = kept(partsOf(candidate), current)
+    if (now > score) {
+      best = candidate
+      score = now
+    }
+  }
+  return best
+}
+
+const withoutPolicyRule = /^(?:exact|anyWorkflow|wholeRepo)$/
+const isRerun = (widths: ReadonlyArray<ForAWhileWidth>): boolean => widths.some((w) => w.key === "anyRef" || w.key === "anyWorkflow")
+
+/** Why no rule can say what the pick says, in a few words; `null` when one can. */
+export const policyLocked = (options: ApprovalOptions, width: ForAWhileWidth | undefined): string | null => {
+  if (width === undefined || options.forAWhile === null) return null
+  if (isRerun(options.forAWhile.widths) && withoutPolicyRule.test(width.key)) {
+    return width.key === "wholeRepo" ? "a rule names its workflow" : "a rule covers any branch"
+  }
+  return width.key === "thread" ? "a rule cannot name one thread" : null
+}
+
+const groupOf = (options: ApprovalOptions) => (options.forAWhile?.group === undefined ? {} : { audience: "group" as const })
+
+/** The pick of `width`, which keeps the time, count and audience of `from` where the width's cap allows them. */
+export const pickWidth = (options: ApprovalOptions, width: ForAWhileWidth, from: ApprovalPick, minutes?: number): ApprovalPick => {
+  const { forAWhile } = options
+  if (forAWhile === null) return { _tag: "Once" }
+  const cap = widthCapOf(forAWhile, width)
+  const timed = from._tag === "ForAWhile" ? from : undefined
+  const wanted = minutes ?? timed?.minutes ?? (width.durations ?? forAWhile.durations)[0] ?? cap.minutes
+  const prefix = timed?.key === width.key ? (timed.prefix ?? width.prefixDefault) : width.prefixDefault
+  return {
+    _tag: "ForAWhile",
+    key: width.key,
+    minutes: Math.min(Math.max(1, wanted), cap.minutes),
+    ...(timed?.uses === undefined ? {} : { uses: Math.min(timed.uses, cap.uses) }),
+    ...(timed?.audience === undefined ? groupOf(options) : { audience: timed.audience }),
+    ...(prefix === undefined ? {} : { prefix }),
+  }
+}
+
+/** The pick of `reach` from now on, for this machine unless the person already picked every machine. */
+export const pickReach = (reach: StopAskingReach, from: ApprovalPick): ApprovalPick => {
+  const wanted = from._tag === "StopAsking" ? from.machine : undefined
+  const machine = reach.machines?.find((m) => m.reach === wanted) ?? reach.machines?.find((m) => m.reach === "thisMachine") ?? reach.machines?.[0]
+  return { _tag: "StopAsking", reach: reach.reach, ...(machine === undefined ? {} : { machine: machine.reach }) }
+}
+
+/** The width a time or a wider word leads to: the one closest to what the sentence says now. */
+const widthFor = (detail: FormDetail, pick: ApprovalPick): ForAWhileWidth | undefined =>
+  pickedWidth(detail.options, pick) ?? closest(detail.options?.forAWhile?.widths ?? [], widthParts, pickParts(detail, pick))
+
+/** Choices along an axis that the gate shows and does not offer, each with its reason. */
+const lockedChoices = (options: ApprovalOptions, axis: string, offered: ReadonlyArray<string>): ReadonlyArray<{ readonly text: string; readonly reason: string }> =>
+  (options.scopeAxes?.find((a) => a.id === axis)?.options ?? []).flatMap((option) =>
+    option.lockedReason === undefined || offered.some((text) => text.toLowerCase() === option.label.toLowerCase())
+      ? []
+      : [{ text: option.label, reason: option.lockedReason }],
+  )
+
+/** What the gate shows and does not offer for this request, for the request details. */
+export const notOffered = (detail: FormDetail): ReadonlyArray<{ readonly text: string; readonly reason: string }> => {
+  const { options } = detail
+  return options === null ? [] : (options.scopeAxes ?? []).flatMap((axis) => lockedChoices(options, axis.id, []))
+}
+
+/**
+ * The sentence with the choices of each word. A wider word picked while the
+ * yes is for once also picks a time, since a yes for once covers this request
+ * only; the request's own word, where no grant has it, goes back to once.
+ */
+export const formParts = (detail: FormDetail, pick: ApprovalPick): ReadonlyArray<FormPart> => {
+  const { options } = detail
+  const current = pickParts(detail, pick)
+  const request = requestParts(detail)
+  const widths = options?.forAWhile?.widths ?? []
+  const reaches = options?.stopAsking?.reaches ?? []
+  return current.map((part): FormPart => {
+    const { axis } = part
+    if (axis === undefined || options === null) return { ...part, choices: [] }
+    const wanted = (text: string): Sentence => current.map((p) => (p.axis === axis ? { ...p, text } : p))
+    const inMode: ReadonlyArray<Sentence> =
+      pick._tag === "StopAsking" ? reaches.map(reachParts) : [request, ...widths.map((w) => (w.key === (pick._tag === "ForAWhile" ? pick.key : "") ? current : widthParts(w)))]
+    const texts = [...new Set(inMode.flatMap((parts) => axisText(parts, axis) ?? []))]
+    if (texts.length < 2 && lockedChoices(options, axis, texts).length === 0) return { ...part, choices: [] }
+    const pickOf = (text: string): ApprovalPick | null => {
+      if (text === part.text) return pick
+      if (pick._tag === "StopAsking") {
+        const reach = closest(reaches.filter((r) => axisText(reachParts(r), axis) === text), reachParts, wanted(text))
+        return reach === undefined ? null : pickReach(reach, pick)
+      }
+      if (pick._tag === "Once" && axisText(request, axis) === text) return pick
+      const width = closest(widths.filter((w) => axisText(widthParts(w), axis) === text), widthParts, wanted(text))
+      if (width !== undefined) return pickWidth(options, width, pick)
+      return axisText(request, axis) === text ? { _tag: "Once" } : null
+    }
+    return {
+      ...part,
+      choices: [
+        ...texts.map((text) => ({ text, pick: pickOf(text), selected: text === part.text })),
+        ...lockedChoices(options, axis, texts).map(({ text }) => ({ text: `${text} (not offered)`, pick: null, selected: false })),
+      ],
+    }
+  })
+}
+
+/** The words for how long the yes lasts, and the other times to pick; `custom` says a time can be typed. */
+export const timeChoices = (
+  detail: FormDetail,
+  pick: ApprovalPick,
+  now: number = Date.now(),
+): { readonly text: string; readonly choices: ReadonlyArray<FormChoice>; readonly custom: boolean } => {
+  const { options } = detail
+  const text = pick._tag === "Once" ? "just once" : pick._tag === "ForAWhile" ? `until ${endsAbout(pick.minutes, now)}` : "from now on"
+  if (options === null) return { text, choices: [], custom: false }
+  const { forAWhile, stopAsking } = options
+  const width = widthFor(detail, pick)
+  const cap = forAWhile === null || width === undefined ? 0 : widthCapOf(forAWhile, width).minutes
+  const presets = cap === 0 ? [] : timeRowPresets(cap)
+  const minutes = pick._tag === "ForAWhile" ? pick.minutes : null
+  const times = minutes === null || presets.includes(minutes) ? presets : [...presets, minutes].sort((a, b) => a - b)
+  const locked = policyLocked(options, width)
+  const reach = closest(stopAsking?.reaches ?? [], reachParts, pickParts(detail, pick))
+  return {
+    text,
+    custom: cap > 0 && hasCustomDuration(cap),
+    choices: [
+      { text: "just once", pick: { _tag: "Once" }, selected: pick._tag === "Once" },
+      ...times.map((m): FormChoice =>
+        m > cap || width === undefined
+          ? { text: `for ${spanWords(m)} (the limit is ${spanWords(cap)})`, pick: null, selected: false }
+          : { text: `for ${spanWords(m)}, until ${endsAbout(m, now)}`, pick: pickWidth(options, width, pick, m), selected: m === minutes },
+      ),
+      ...(reach === undefined
+        ? []
+        : [
+            locked === null || pick._tag === "StopAsking"
+              ? { text: "from now on (changes your policy)", pick: pick._tag === "StopAsking" ? pick : pickReach(reach, pick), selected: pick._tag === "StopAsking" }
+              : { text: `from now on (${locked})`, pick: null, selected: false },
+          ]),
+    ],
+  }
+}
+
+const countSteps: ReadonlyArray<number> = [1, 5, 10, 20, 50, 100, 200, 500]
+
+/** How many uses the grant has, and the other counts under its cap; no choices for a yes without a time. */
+export const countChoices = (options: ApprovalOptions | null, pick: ApprovalPick): { readonly count: number; readonly choices: ReadonlyArray<FormChoice> } => {
+  const width = pickedWidth(options, pick)
+  if (options === null || options.forAWhile === null || width === undefined || pick._tag !== "ForAWhile") return { count: 1, choices: [] }
+  const cap = widthCapOf(options.forAWhile, width).uses
+  const count = pick.uses ?? cap
+  const counts = [...new Set([...countSteps.filter((n) => n < cap), cap, count])].sort((a, b) => a - b)
+  return { count, choices: counts.map((n) => ({ text: String(n), pick: { ...pick, uses: n }, selected: n === count })) }
+}
+
+/**
+ * Who the yes covers: the machine; for a grant to one session of it, that
+ * session or all of the machine; for a policy change, this machine or every one.
+ */
+export const whoChoices = (detail: FormDetail, pick: ApprovalPick): { readonly text: string; readonly choices: ReadonlyArray<FormChoice> } => {
+  const agent = revealInvisible(detail.agentId)
+  const group = detail.options?.forAWhile?.group
+  if (pick._tag === "ForAWhile") {
+    if (group === undefined) return { text: detail.instanceId == null ? agent : `all of ${agent}`, choices: [] }
+    const machine = pick.audience === "machine"
+    const session = `${agent} (${group.label})`
+    return {
+      text: machine ? `all of ${agent}` : session,
+      choices: [
+        { text: session, pick: { ...pick, audience: "group" }, selected: !machine },
+        { text: `all of ${agent}`, pick: { ...pick, audience: "machine" }, selected: machine },
+      ],
+    }
+  }
+  const reach = pickedReach(detail.options, pick)
+  if (reach === undefined || pick._tag !== "StopAsking") return { text: agent, choices: [] }
+  const machine = reach.machines?.find((m) => m.reach === pick.machine) ?? reach.machines?.at(-1)
+  const words = (m: NonNullable<StopAskingReach["machines"]>[number]) => (m.reach === "thisMachine" ? agent : "every machine")
+  return {
+    text: machine === undefined ? "every machine" : words(machine),
+    choices:
+      (reach.machines?.length ?? 0) < 2
+        ? []
+        : (reach.machines ?? []).map((m) => ({ text: words(m), pick: { _tag: "StopAsking", reach: pick.reach, machine: m.reach }, selected: m.reach === machine?.reach })),
+  }
+}
+
+/** What the pick still asks for, one phrase each. */
+export const stillAsksOf = (options: ApprovalOptions | null, pick: ApprovalPick): ReadonlyArray<string> =>
+  pickedWidth(options, pick)?.stillAsks ?? pickedReach(options, pick)?.stillAsks ?? []
+
+/** Whether a grant width also deletes what it created: Hetzner's name prefix. */
+export const isPairedDeleteWidth = (width: ForAWhileWidth | undefined): boolean => width?.prefixDefault !== undefined
+
+const axisNames: ReadonlyMap<string, string> = new Map([
+  ["attachments", "Attachments"],
+  ["branch", "Which branches"],
+  ["does", "What it does"],
+  ["event", "Which events"],
+  ["message", "Which mail"],
+  ["model", "Which models"],
+  ["operation", "Which operations"],
+  ["place", "Where"],
+  ["pr", "Which ones"],
+  ["recipient", "To whom"],
+  ["ref", "On which branches"],
+  ["region", "Where it runs"],
+  ["repo", "Which repos"],
+  ["role", "Which roles"],
+  ["server", "Which servers"],
+  ["target", "On what"],
+  ["workflow", "Which workflows"],
+])
+
+/** What a picker of the sentence chooses, for a screen reader. */
+export const axisName = (axis: string): string => axisNames.get(axis) ?? "What it covers"

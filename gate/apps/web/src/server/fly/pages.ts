@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { approvalSchemas, entityChipsFromAxes, type GrantError, type ScopeAxis } from "@scro/core"
+import { approvalSchemas, entityChipsFromAxes, type GrantError, operationSentence, type OperationWords, type ScopeAxis } from "@scro/core"
 import {
   flyActions,
   applyFlyEdits,
@@ -39,9 +39,10 @@ import {
   flyStopAskingDrafts,
   isFlyHighImpact,
   parseFlyIntent,
+  flyPresenter,
 } from "@scro/core/fly"
 import { Effect, Result, Schema } from "effect"
-import { gateApprovalOptions } from "../approvals/gate-options"
+import { gateApprovalOptions, operationOf } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
 import { flyRuleLoopholes } from "../../lib/policy-view"
@@ -90,22 +91,41 @@ export const flyGrantText = (scope: FlyGrantScope): string => {
 const isWidth = Schema.is(FlyGrantWidth)
 
 /** A width's chip and what its grant lets the agent do, after "may". */
-const widthWords = (agentId: string, action: FlyCallAction, width: string) => {
+const widthWords = (agentId: string, action: FlyCallAction, operation: OperationWords | undefined, width: string) => {
   if (!isWidth(width)) return undefined
   const scope = flyGrantScopeOf({ agentId, action, width, limit: { minutes: 1, uses: 1 } })
   const chip = width === "wholeApp" ? "Whole app" : width === "anyOperation" ? "Any operation" : "This operation"
-  return scope === undefined ? undefined : { chip, reach: `do ${flyGrantText(scope)}` }
+  if (scope === undefined) return undefined
+  const { app } = scope.targets
+  const parts =
+    operation === undefined
+      ? undefined
+      : operationSentence(operation, { any: width !== "exact", ...(width === "wholeApp" && app !== undefined ? { target: `anything in app ${app}` } : {}) })
+  return { chip, reach: `do ${flyGrantText(scope)}`, ...(parts === undefined ? {} : { parts }) }
 }
 
 /** The approval page's options: this request, until a time on the vault page's offer, or from now on (`gate-parity.md` G1, G2). */
+/** The asked action in words, for the approval sentence. */
+const operationIn = (intent: FlyIntent) => {
+  const action = flyAskedAction(intent)
+  return action === undefined ? undefined : operationOf(action, flyPresenter.approval(intent), flyIntentSummary(intent))
+}
+
+/** The approval sentence of the request: its operation on its target. */
+const requestSentence = (intent: FlyIntent) => {
+  const operation = operationIn(intent)
+  return operation === undefined ? undefined : operationSentence(operation)
+}
+
 const flyOptions = (policy: FlyPolicy, intent: FlyIntent) => {
   const action = flyAskedAction(intent)
   if (action === undefined) return null
   return gateApprovalOptions({
     agentId: intent.agentId,
+    action: action.action,
     offer: flyGrantOffer(policy, intent),
     capReason: flyActions[action.action].capReason,
-    width: (width) => widthWords(intent.agentId, action, width),
+    width: (width) => widthWords(intent.agentId, action, operationIn(intent), width),
     preselected: flyPreselectedWidth(action),
     scopeAxes: flyRuntimeAxes(intent),
     drafts: flyStopAskingDrafts(policy, intent).map((draft) => ({
@@ -171,6 +191,7 @@ export const flyApprovalPages: ApprovalPages<FlyGateTypes, GateServices> = {
   grantText: flyGrantText,
   grantContains: flyGrantContains,
   grantReach: (scope) => `do ${flyGrantText(scope)}`,
+  requestSentence,
   requestReach: (intent) => `do ${flyIntentSummary(intent)}`,
   letsThrough: flyLetsThrough,
   policyEnds: flyPolicyEnds,

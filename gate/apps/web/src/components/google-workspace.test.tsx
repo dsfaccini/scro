@@ -1,7 +1,7 @@
 // What the app shows of the Google Workspace gate: a send's two switches over
 // grants and "from now on" rules, the message open under the decision, and
 // the internal domains a person edits.
-import { type AuthorizeRequest, canonicalJson } from "@scro/core"
+import { type AuthorizeRequest, canonicalJson, sentenceText } from "@scro/core"
 import {
   buildWorkspaceIntent,
   classifyWorkspaceCall,
@@ -19,9 +19,9 @@ import { Effect, Result } from "effect"
 import { renderToStaticMarkup } from "react-dom/server"
 import { call, found, realRequests, resolver, send } from "../../../../packages/core/src/googleworkspace/requests.fixture"
 import type { ApprovalDetail } from "../lib/approval-api"
-import { buildDofSwitches, buildMailSwitches, switchIsGrantOnly } from "../lib/approval-dof"
+import { formParts, notOffered, pickParts, timeChoices } from "../lib/approval-form"
 import { workspaceApprovalPages, workspaceTargetChips } from "../server/googleworkspace/pages"
-import { pickOnce } from "../ui-flows/approval"
+import { type ApprovalPick, pickOnce } from "../ui-flows/approval"
 import { GateApprovalDeciding } from "./GateApprovalView"
 import { domainsToAdd, InternalDomainsCard } from "./InternalDomainsCard"
 
@@ -39,47 +39,53 @@ const intentOf = (request: AuthorizeRequest, policy: WorkspacePolicy = workspace
 const noop = () => undefined
 const optionsOf = (policy: WorkspacePolicy, intent: WorkspaceIntent) => workspaceApprovalPages.options(policy, intent) ?? assert.fail("no options")
 
-/** Each option as `label=target`, `*` on the active one and `!` on a locked one. */
-const shown = (switches: ReturnType<typeof buildMailSwitches>) =>
-  (switches ?? []).map((s) => s.options.map((o) => `${o.active ? "*" : ""}${o.label}${o.lockedReason === undefined ? `=${o.widthKey ?? ""}` : "!"}`))
+/** The words of a send's sentence with the grant `key` picked, each with its choices: `*` the selected, `!` one not offered. */
+const words = (policy: WorkspacePolicy, intent: WorkspaceIntent, key?: string) => {
+  const parts = workspaceApprovalPages.requestSentence?.(intent)
+  const detail = { agentId: "laptop", instanceId: null, summary: "", view: [], options: optionsOf(policy, intent), ...(parts === undefined ? {} : { parts }) }
+  const pick: ApprovalPick = key === undefined ? pickOnce : { _tag: "ForAWhile", key, minutes: 15 }
+  return {
+    detail,
+    pick,
+    choices: Object.fromEntries(
+      formParts(detail, pick).flatMap((p) => (p.axis === undefined || p.choices.length === 0 ? [] : [[p.axis, p.choices.map((c) => `${c.selected ? "*" : ""}${c.text}${c.pick === null ? "!" : ""}`)]])),
+    ),
+  }
+}
 
-describe("a send's switches", () => {
-  it.effect("pair the recipient with the attachments, and lock a domain that is not internal", () =>
+describe("a send's sentence", () => {
+  it.effect("offers the recipient and the attachments, and says why a domain that is not internal is not offered", () =>
     Effect.gen(function* () {
-      const outside = optionsOf(workspaceDefaultPolicy, yield* intentOf(call(send())))
-      assert.deepStrictEqual(shown(buildMailSwitches(outside, "exact")), [
-        ["*ana@example.com=exact", "Anyone at example.com!"],
-        ["*None=exact", "Any=anyAttachments"],
-      ])
+      const outside = words(workspaceDefaultPolicy, yield* intentOf(call(send())), "exact")
+      assert.deepStrictEqual(outside.choices, {
+        message: ["this mail", "*any mail"],
+        recipient: ["*ana@example.com", "Anyone at example.com (not offered)!"],
+        attachments: ["*without attachments", "with or without attachments"],
+      })
+      assert.lengthOf(notOffered(outside.detail), 1)
       // An outsider's domain is never offered, nor is it one to list as internal.
-      const stranger = optionsOf(workspaceDefaultPolicy, yield* intentOf(call(send({ to: [{ address: "eve@evil.example" }] }))))
-      assert.deepStrictEqual(shown(buildMailSwitches(stranger, "exact")), [["*None=exact", "Any=anyAttachments"]])
-      const inside = optionsOf(internal, yield* intentOf(call(send()), internal))
-      assert.deepStrictEqual(shown(buildMailSwitches(inside, "internalDomain")), [
-        ["ana@example.com=exact", "*Anyone at example.com=internalDomain"],
-        ["*None=internalDomain", "Any=internalDomainAnyAttachments"],
-      ])
+      const stranger = words(workspaceDefaultPolicy, yield* intentOf(call(send({ to: [{ address: "eve@evil.example" }] }))), "exact")
+      assert.isUndefined(stranger.choices.recipient)
+      const inside = words(internal, yield* intentOf(call(send()), internal), "internalDomain")
+      assert.deepStrictEqual(inside.choices.recipient, ["ana@example.com", "*anyone at example.com"])
     }),
   )
 
-  it.effect("lock None on a message that has attachments", () =>
+  it.effect("offers no yes without attachments on a message that has some", () =>
     Effect.gen(function* () {
-      const options = optionsOf(internal, yield* intentOf(call(send({ attachments: [attachment] })), internal))
-      assert.deepStrictEqual(shown(buildMailSwitches(options, "anyAttachments")), [
-        ["*ana@example.com=anyAttachments", "Anyone at example.com=internalDomainAnyAttachments"],
-        ["None!", "*Any=anyAttachments"],
-      ])
+      const { choices } = words(internal, yield* intentOf(call(send({ attachments: [attachment] })), internal), "anyAttachments")
+      assert.isFalse((choices.attachments ?? []).some((c) => c.includes("without attachments") && !c.includes("with or without") && !c.endsWith("!")))
+      assert.isTrue((choices.recipient ?? []).some((c) => c === "anyone at example.com"))
     }),
   )
 
-  it.effect("are a role switch on a share, which no lasting rule names", () =>
+  it.effect("offers any role on a share for a time, and says that a lasting rule covers any role", () =>
     Effect.gen(function* () {
-      const options = optionsOf(workspaceDefaultPolicy, yield* intentOf(call(realRequests["file.share"])))
-      assert.isNull(buildMailSwitches(options, "exact"))
-      if (options.forAWhile === null) return assert.fail("no grant")
-      const [only, ...rest] = buildDofSwitches(options.forAWhile, "exact", options.scopeAxes)
-      assert.deepStrictEqual([only?.label, only?.options.map((o) => o.label), rest], ["Role", ["As reader", "Any role"], []])
-      assert.isTrue(switchIsGrantOnly(options.scopeAxes))
+      const share = words(workspaceDefaultPolicy, yield* intentOf(call(realRequests["file.share"])), "exact")
+      assert.strictEqual(Object.keys(share.choices).length, 1)
+const always = timeChoices(share.detail, share.pick).choices.at(-1)?.pick
+      if (always == null) return assert.fail("no rule offered")
+      assert.include(sentenceText(pickParts(share.detail, always)), "in any role but owner")
     }),
   )
 })

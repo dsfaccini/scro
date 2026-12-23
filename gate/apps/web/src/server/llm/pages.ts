@@ -1,7 +1,7 @@
 /**
  * Stores and page hooks for the opt-in shared direct LLM gate (`llm`).
  */
-import { approvalSchemas, entityChipsFromAxes, type GrantError, resolveScopeAxis, type ScopeAxis } from "@scro/core"
+import { approvalSchemas, choice, entityChipsFromAxes, fact, type GrantError, modelSentence, resolveScopeAxis, type ScopeAxis, type Sentence, sentence, titleWords } from "@scro/core"
 import {
   applyLlmEdits,
   checkedLlmGrant,
@@ -41,6 +41,7 @@ import {
   llmScopeAxes,
   llmStopAskingDrafts,
   parseLlmIntent,
+  llmPresenter,
 } from "@scro/core/llm"
 import { Effect, Result, Schema } from "effect"
 import { llmRuleLoopholes } from "../../lib/policy-view"
@@ -79,9 +80,20 @@ export const llmGrantText = (scope: LlmGrantScope): string => {
 
 const isWidth = Schema.is(LlmGrantWidth)
 
-const widthWords = (policy: LlmPolicy, agentId: string, action: LlmCallAction, width: string) => {
+/** The approval sentence of a request, a grant or a rule: the operation, the model and its provider. */
+const llmSentence = (operation: string, model: string | undefined, provider: string): Sentence =>
+  model === undefined ? sentence`${choice("operation", operation)} on ${fact(provider)}` : modelSentence({ operation, model, rest: ` on ${provider}` })
+
+const operationWordsOf = (intent: LlmIntent): string => titleWords(llmPresenter.approval(intent)[0]?.title ?? "")
+
+const requestSentence = (intent: LlmIntent): Sentence | undefined => {
+  const action = llmAskedAction(intent)
+  return action === undefined ? undefined : llmSentence(operationWordsOf(intent), isLlmModelAction(action) ? action.model : undefined, action.provider)
+}
+
+const widthWords = (policy: LlmPolicy, intent: LlmIntent, action: LlmCallAction, width: string) => {
   if (!isWidth(width)) return undefined
-  const scope = llmGrantScopeOf({ agentId, action, width, limit: { minutes: 1, uses: 1 } })
+  const scope = llmGrantScopeOf({ agentId: intent.agentId, action, width, limit: { minutes: 1, uses: 1 } })
   if (scope === undefined) return undefined
   const cap = llmGrantCapFor(policy, action.action, width)
   const chip =
@@ -95,6 +107,11 @@ const widthWords = (policy: LlmPolicy, agentId: string, action: LlmCallAction, w
   return {
     chip,
     reach: `do ${llmGrantText(scope)}`,
+    parts: llmSentence(
+      width === "exact" ? operationWordsOf(intent) : `run any ${action.action} operation`,
+      width === "anyModel" ? "any model" : scope.targets.model,
+      scope.targets.provider,
+    ),
     ...(cap === "none" ? {} : { cap }),
     ...(width === "modelFamily" || width === "anyModel" ? { tone: "warning" as const } : {}),
   }
@@ -147,15 +164,21 @@ const llmOptions = (policy: LlmPolicy, intent: LlmIntent) => {
   if (action === undefined) return null
   return gateApprovalOptions({
     agentId: intent.agentId,
+    action: action.action,
     offer: llmGrantOffer(policy, intent),
     capReason: llmActions[action.action].capReason,
-    width: (width) => widthWords(policy, intent.agentId, action, width),
+    width: (width) => widthWords(policy, intent, action, width),
     preselected: undefined,
     scopeAxes: llmRuntimeAxes(policy, intent),
     drafts: llmStopAskingDrafts(policy, intent).map((draft) => ({
       reach: draft.reach,
       chip: stopAskingChip(draft.reach, draft.rule.model, draft.rule.provider ?? action.provider),
       may: llmRuleReach(draft.rule),
+      parts: llmSentence(
+        `run any ${action.action} operation`,
+        draft.rule.model === "*" || (draft.rule.model === undefined && isLlmModelAction(action)) ? "any known model" : draft.rule.model,
+        draft.rule.provider ?? "any provider",
+      ),
       anyOf: draft.anyOf,
       highImpact: llmAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
     })),
@@ -208,6 +231,7 @@ export const llmApprovalPages: ApprovalPages<LlmGateTypes, GateServices> = {
   grantText: llmGrantText,
   grantContains: llmGrantContains,
   grantReach: (scope) => `do ${llmGrantText(scope)}`,
+  requestSentence,
   requestReach: (intent) => `do ${llmIntentSummary(intent)}`,
   letsThrough: llmLetsThrough,
   policyEnds: llmPolicyEnds,

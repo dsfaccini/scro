@@ -1,6 +1,6 @@
 import { buildIntent, defaultPolicy, evaluate, type Intent, type IntentAction } from "@scro/core/github"
 import { readFileSync } from "node:fs"
-import { ViewSection } from "@scro/core"
+import { titleWords, ViewSection } from "@scro/core"
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
@@ -11,14 +11,13 @@ import type { ApprovalDetail, ApprovalOptions } from "../lib/approval-api"
 import { reads } from "../lib/reads"
 import { AfterDecisionSetting } from "./AfterDecisionSetting"
 import { AgentText } from "./AgentText"
-import { AgentBlockNotice, BlockMachineLink, StopEveryAgent } from "./AgentBlock"
-import { ApprovalDecision, endsAbout, typedMinutes, widthWords } from "./ApprovalDecision"
-import { durationsUnder } from "../server/approvals/gate-options"
+import { AgentBlockNotice } from "./AgentBlock"
+import { ApprovalDecision, DenyForm, widthWords } from "./ApprovalDecision"
 import { ApprovalDecided, ApprovalDeciding, askContextLine } from "./ApprovalView"
 import { DecidedLine } from "./DecidedLine"
 import { AGENT_SECTION_HINT, GateApprovalDeciding } from "./GateApprovalView"
 import { approvalFacts, FirstTime, IntentActions, IntentAgentText, IntentChanges, IntentFactDetails, IntentFacts, IntentTitles, SameAddressNotice, UnshownNotice } from "./IntentView"
-import { pickOnce } from "../ui-flows/approval"
+import { type ApprovalPick, pickOnce } from "../ui-flows/approval"
 
 const sha = "a".repeat(40)
 
@@ -44,6 +43,49 @@ const intent = buildIntent({
 
 const noop = () => undefined
 const testRouter = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ["/"] }) })
+
+const detail = (overrides: Partial<ApprovalDetail> = {}): ApprovalDetail => ({
+  id: "apr_1",
+  gate: "github",
+  agentId: "laptop",
+  status: "pending",
+  createdAt: 0,
+  waiting: true,
+  deniedUntil: null,
+  denyReason: null,
+  expiredBy: null,
+  blockedUntil: null,
+  intent: "",
+  summary: "label.add octo/hello#12 lgtm",
+  view: [],
+  grantAction: "label.add",
+  grantCap: { minutes: 60, uses: 20 },
+  grantWidths: ["exact"],
+  noGrant: null,
+  options: null,
+  grant: null,
+  settledBy: null,
+  agentPending: [],
+  group: [],
+  repeatOf: null,
+  askContext: null,
+  next: null,
+  afterDecision: "next",
+  firstTime: { repos: ["octo/hello"], agent: false },
+  previous: null,
+  sameAddressAsAgent: "no",
+  vaultUrl: null,
+  ...overrides,
+})
+
+/** What the page says: its text without tags, icons and the choices behind each word. */
+const said = (html: string) =>
+  html
+    .replace(/<select[^]*?<\/select>/g, "")
+    .replace(/<svg[^]*?<\/svg>/g, "")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&#x27;/g, "'")
+    .replace(/\s+/g, " ")
 
 describe("approval page components", () => {
   it("show the classified action and its targets, revealing invisible characters", () => {
@@ -251,147 +293,107 @@ describe("approval page components", () => {
     targets: { repo: "octo/hello", label: "needs-design", ...(pr === undefined ? {} : { pr }) },
   })
 
-  it("D6: hand approve off to the vault page as Review and approve, which offers the grant, with deny as large as approve", () => {
-    const withCap = renderToStaticMarkup(
-      <ApprovalDecision
-        approvalId="apr_1"
-        noGrant={null}
-        agentId="laptop"
-        busy={false}
-        onApprove={noop}
-        onDeny={noop}
-        vaultUrl={null}
-      />,
+  const decision = (overrides: Partial<ApprovalDetail> = {}, props: Partial<Parameters<typeof ApprovalDecision>[0]> = {}) =>
+    renderToStaticMarkup(<ApprovalDecision detail={detail(overrides)} pick={pickOnce} busy={false} onPick={noop} onApprove={noop} onDeny={noop} {...props} />)
+  const denyForm = (overrides: Partial<ApprovalDetail> = {}, props: Partial<Parameters<typeof DenyForm>[0]> = {}) =>
+    renderToStaticMarkup(
+      <DenyForm detail={detail(overrides)} busy={false} opening={false} error={null} reach="once" note="" onReach={noop} onNote={noop} onCancel={noop} onDeny={noop} {...props} />,
     )
-    // The UI origin preselects no grant: the person picks it on the vault page, as part of what is signed.
-    assert.notInclude(withCap, "<legend>Approve for</legend>")
-    assert.notInclude(withCap, 'type="radio"')
+
+  it("D6: hands approve off to the vault page as Review and approve, with Deny before it at the same size, and picks no grant", () => {
+    const html = decision()
     assert.match(
-      withCap,
-      /<div class="decision-buttons"><button type="button" class="btn btn-approve btn-lg">Review and approve<\/button><button type="button" class="btn btn-deny btn-lg"><svg[^]*?<\/svg>Deny<\/button><\/div>/,
+      html,
+      /<div class="ask-buttons"><button type="button" class="btn btn-secondary btn-lg ask-grey">Deny<\/button><button type="button" class="btn btn-primary btn-lg">Review and approve<\/button><\/div>/,
     )
-    assert.include(withCap, "<summary>Other ways to say no</summary>")
-    // A plain deny covers this request; the standing deny is its own choice below the buttons.
-    assert.include(withCap, "</svg>Deny</button></div>")
-    assert.include(withCap, ">Deny, and don&#x27;t ask me again for 1 h</button>")
-
-    const noCap = renderToStaticMarkup(
-      <ApprovalDecision approvalId="apr_1" noGrant={null} agentId="laptop" busy={false} onApprove={noop} onDeny={noop} vaultUrl={null} />,
-    )
-    // Without a grant, approving means once: no line says so.
-    assert.notInclude(noCap, "through once")
-    assert.include(noCap, ">Review and approve</button>")
-    assert.notInclude(noCap, ">Approve")
+    assert.include(said(html), "just once")
+    assert.notInclude(html, "through once")
+    assert.lengthOf(html.match(/btn-primary/g) ?? [], 1)
   })
 
-  it("R6: a failed hand-off's error sits at the decision, under its buttons, which still offer the same approval", () => {
-    const html = renderToStaticMarkup(
-      <ApprovalDecision approvalId="apr_1" noGrant={null} agentId="laptop" busy={false} onApprove={noop} onDeny={noop} vaultUrl={null} error="scro did not answer." />,
-    )
+  it("R6: a failed hand-off's error sits at the decision, beside its buttons, which still offer the same approval", () => {
+    const html = decision({}, { error: "scro did not answer." })
     assert.include(html, ">Review and approve</button>")
-    assert.isBelow(html.indexOf("decision-buttons"), html.indexOf("scro did not answer."))
+    assert.isAbove(html.indexOf("scro did not answer."), html.indexOf('class="ask-foot"'))
   })
 
-  describe("For, under a grant picked (approval-options §6.3)", () => {
-    const grant = (cap: number): ApprovalOptions => ({
+  it("C-sentence-approval-form: Deny's own screen says what is denied, with Cancel where Deny was and the red button beside it", () => {
+    const html = denyForm({ parts: [{ kind: "word", text: "add the label " }, { kind: "fact", text: "lgtm" }] })
+    assert.include(said(html), "Don’t let laptop add the label lgtm this time")
+    assert.include(html, '<option value="hour">until ')
+    assert.include(html, "Tell it what to do instead (optional)")
+    assert.match(html, /<div class="ask-buttons"><button type="button" class="btn btn-secondary btn-lg ask-grey">Cancel<\/button><button type="button" class="btn btn-secondary btn-lg ask-red">Deny<\/button><\/div>/)
+    const hour = denyForm({}, { reach: "hour" })
+    assert.match(hour, />Deny until [^<]+<\/button>/)
+    assert.include(hour, "scro denies it without asking you.")
+    assert.match(denyForm({}, { busy: true }), /disabled="">Denying…<\/button>/)
+    assert.include(denyForm({}, { error: "scro did not answer." }), "scro did not answer.")
+    assert.include(denyForm({ group: ["apr_1", "apr_2", "apr_3"] }), "The other 2 requests like it keep waiting.")
+  })
+
+  it("C-sentence-approval-form: the block and the vault lock are ways to say no, on the vault page, and offer no deny here", () => {
+    const vaultUrl = "https://vault.example.com"
+    const block = denyForm({ vaultUrl }, { reach: "block" })
+    assert.include(said(block), "Don’t let laptop do anything for 1 h")
+    assert.include(block, 'href="https://vault.example.com/#machine=laptop&amp;return=/approvals/apr_1">Go to the block</a>')
+    const stop = denyForm({ vaultUrl }, { reach: "stop" })
+    assert.include(stop, '<a class="btn btn-lg ask-red" href="https://vault.example.com" target="_blank" rel="noopener noreferrer">Go to the lock</a>')
+    assert.include(stop, "Every agent waits until you unlock it with a passkey.")
+    for (const html of [block, stop]) assert.notInclude(html, ">Deny</button>")
+    const unlinked = denyForm()
+    assert.notInclude(unlinked, 'value="block"')
+    assert.include(unlinked, "To stop every agent, lock the vault, with Lock on the vault page.")
+  })
+
+  describe("a time picked (approval-options §6.3)", () => {
+    const options = (cap: number): ApprovalOptions => ({
       once: "This request only",
       forAWhile: {
         label: "Requests like this",
-        widths: [{ key: "server", chip: "Creates of bltest-vm", reach: "create bltest-vm", stillAsks: [], letThrough: null }],
-        durations: durationsUnder(cap),
+        widths: [{ key: "server", chip: "Creates of bltest-vm", reach: "create bltest-vm", stillAsks: ["servers in another project"] }],
+        durations: [cap],
         uses: 20,
         usesNoun: "uses",
         preselected: null,
       },
       stopAsking: null,
     })
-    const row = (cap: number, minutes: number) => {
-      const html = renderToStaticMarkup(
-        <ApprovalDecision
-          approvalId="apr_1"
-          noGrant={null}
-          agentId="laptop"
-          busy={false}
-          onApprove={noop}
-          onDeny={noop}
-          vaultUrl={null}
-          options={grant(cap)}
-          pick={{ _tag: "ForAWhile", key: "server", minutes, letThrough: false }}
-          onPick={noop}
-        />,
-      )
-      const [, group = ""] = /<div class="time-row" role="group" aria-label="For">([^]*?)<\/div>/.exec(html) ?? []
-      return {
-        html,
-        chips: [...group.matchAll(/<button[^>]*>([^]*?)<\/button>/g)].map((m) =>
-          (m[1] ?? "").replace(/<svg[^]*?<\/svg>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(),
-        ),
-        pressed: [...group.matchAll(/aria-pressed="true"[^>]*>([^]*?)<\/button>/g)].map((m) =>
-          (m[1] ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(),
-        )[0],
-      }
-    }
+    const pick: ApprovalPick = { _tag: "ForAWhile", key: "server", minutes: 60 }
 
-    it("prints the cap, locks presets over the cap, and shows Other only when the cap reaches past quick presets", () => {
-      assert.deepStrictEqual(row(60, 60).chips, ["Once", "15 min", "1 h", "4 h", "24 h"])
-      assert.deepStrictEqual(row(15, 15).chips, ["Once", "15 min", "1 h", "4 h", "24 h"])
-      assert.deepStrictEqual(row(90, 60).chips, ["Once", "15 min", "1 h", "90 min", "4 h", "24 h", "Other"])
-      assert.deepStrictEqual(row(1440, 240).chips, ["Once", "15 min", "1 h", "4 h", "24 h", "Other"])
-      assert.strictEqual(row(60, 15).pressed, "15 min")
-      assert.include(row(60, 60).html, "limit 1 h")
-      assert.include(row(1440, 240).html, "limit 24 h")
-      assert.notInclude(row(60, 60).html, ">Other</button>")
-      assert.notInclude(row(15, 15).html, ">Other</button>")
+    it("says until when, how many times and what still asks, and lists the longer times as over the limit", () => {
+      const html = decision({ options: options(60) }, { pick })
+      assert.match(said(html), /Let laptop create bltest-vm until [^ ]+( [AP]M)? up to 20 times/)
+      assert.include(html, "Still asks: servers in another project.")
+      assert.match(html, /<option value="\d" disabled="">for 24 h \(the limit is 1 h\)<\/option>/)
+      assert.notInclude(html, "another time…")
+      assert.include(decision({ options: options(1440) }, { pick }), ">another time…</option>")
     })
 
-    it("turns Other into its field in place for a typed time the chips lack, supporting unit strings and clock end times", () => {
-      const long = row(1440, 90)
-      assert.include(long.chips, "Once")
-      assert.isUndefined(long.pressed)
-      assert.match(long.html, /aria-label="For how many hours \(or HH:MM end time\), at most 24 h"[^>]*value="1.5"\/><span class="other-unit">h<\/span>/)
-      assert.notInclude(row(1440, 240).html, "<input inputMode")
+    it("offers the last pick to pick again or forget, and never picks it", () => {
+      const with_ = options(1440)
+      if (with_.forAWhile === null) return assert.fail("no grants")
+      const remembered = { ...with_, forAWhile: { ...with_.forAWhile, rememberedPick: { key: "server", minutes: 120, uses: 5, signedAt: 0, kind: "k" } } }
+      const html = decision({ options: remembered })
+      assert.include(said(html), "you picked Creates of bltest-vm for 2 h, up to 5 times.")
+      assert.include(html, ">Pick it again</button>")
+      assert.include(html, ">Forget it</button>")
+      assert.include(said(html), "just once")
+      assert.notInclude(decision({ options: remembered }, { pick: { ...pick, minutes: 120, uses: 5 } }), "Pick it again")
     })
 
-    it("reads a typed time, and refuses one over the cap by naming the cap", () => {
-      assert.deepStrictEqual(typedMinutes("37", 60), { _tag: "Minutes", minutes: 37 })
-      assert.deepStrictEqual(typedMinutes(" 1,5 ", 1440), { _tag: "Minutes", minutes: 90 })
-      assert.deepStrictEqual(typedMinutes("24", 1440), { _tag: "Minutes", minutes: 1440 })
-      assert.deepStrictEqual(typedMinutes("24.001", 1440), { _tag: "Refused", error: "At most 24 h." })
-      assert.deepStrictEqual(typedMinutes("", 60), { _tag: "Empty" })
-      assert.deepStrictEqual(typedMinutes("61", 60), { _tag: "Refused", error: "At most 1 h." })
-      assert.deepStrictEqual(typedMinutes("25", 1440), { _tag: "Refused", error: "At most 24 h." })
-      assert.deepStrictEqual(typedMinutes("0", 60), { _tag: "Refused", error: "Type a number of minutes, at most 1 h." })
-      assert.deepStrictEqual(typedMinutes("-3", 1440), { _tag: "Refused", error: "Type a number of hours, at most 24 h." })
-    })
-
-    it("names the day of an end that is not today", () => {
-      const evening = new Date(2026, 11, 12, 22, 30).getTime()
-      assert.notMatch(endsAbout(60, evening), /Dec/)
-      assert.match(endsAbout(240, evening), /13 Dec|Dec 13/)
+    it("says that a grant of a machine with instances covers them all", () => {
+      const html = decision({ agentId: "ci", instanceId: "jwt:ci:repo:acme/web:push", options: options(60) }, { pick })
+      assert.include(said(html), "Let all of ci create bltest-vm")
+      assert.include(said(decision({ options: options(60) }, { pick })), "Let laptop create bltest-vm")
     })
   })
 
-  it("persona-02 §4: offer no grant that could only repeat this request, and say why", () => {
-    const merge = renderToStaticMarkup(
-      <ApprovalDecision
-        approvalId="apr_1"
-        noGrant="a pr.merge grant pins this commit, so it could only let this same change through again, which approving once does"
-        agentId="laptop"
-        busy={false}
-        onApprove={noop}
-        onDeny={noop}
-        vaultUrl={null}
-      />,
-    )
-    assert.include(merge, "Once only")
-    assert.include(
-      merge,
-      "a pr.merge grant pins this commit, so it could only let this same change through again, which approving once does.",
-    )
-    const capNone = renderToStaticMarkup(
-      <ApprovalDecision approvalId="apr_1" noGrant={null} agentId="laptop" busy={false} onApprove={noop} onDeny={noop} vaultUrl={null} />,
-    )
-    assert.notInclude(capNone, "No grant")
+  it("persona-02 §4: offer no grant that could only repeat this request, and say why in the details", () => {
+    const why = "a pr.merge grant pins this commit, so it could only let this same change through again, which approving once does"
+    const html = decision({ noGrant: why })
+    assert.include(html, `<dt>Why only once</dt><dd>${why}</dd>`)
+    assert.notInclude(html, "<select")
+    assert.notInclude(decision(), "Why only once")
   })
 
   it("persona-02 §4: say what each grant width covers", () => {
@@ -464,69 +466,10 @@ describe("approval page components", () => {
   })
 
   it("persona-03 §4: offer to always allow a bot command on its repo, as a draft rule to sign", () => {
-    const html = renderToStaticMarkup(
-      <ApprovalDecision
-        approvalId="apr_1"
-        noGrant={null}
-        agentId="laptop"
-        busy={false}
-        onApprove={noop}
-        onDeny={noop}
-        vaultUrl={null}
-        alwaysAllow={{ repo: "octo/hello", bot: "@coderabbitai", command: "review" }}
-      />,
-    )
+    const html = decision({}, { alwaysAllow: { repo: "octo/hello", bot: "@coderabbitai", command: "review" } })
     assert.include(html, 'href="/policy?repo=octo%2Fhello&amp;bot=%40coderabbitai&amp;command=review"')
     assert.include(html, "Always allow <code>@coderabbitai review</code> on <code>octo/hello</code>")
-    assert.include(html, "any other text to the bot still asks")
-  })
-
-  it("names the machine name on an instance's for-a-while choice, since the grant covers every instance of it", () => {
-    const options: ApprovalOptions = {
-      once: "This request only",
-      forAWhile: {
-        label: "Requests like this",
-        widths: [{ key: "exact", chip: "This target", reach: "do secret.read on prod/db", stillAsks: [], letThrough: null }],
-        durations: [60],
-        uses: 20,
-        usesNoun: "uses",
-        preselected: null,
-      },
-      stopAsking: null,
-    }
-    const decision = (instanceId: string | null) =>
-      renderToStaticMarkup(
-        <ApprovalDecision
-          approvalId="apr_1"
-          noGrant={null}
-          agentId="ci"
-          instanceId={instanceId}
-          busy={false}
-          onApprove={noop}
-          onDeny={noop}
-          vaultUrl={null}
-          options={options}
-          pick={{ _tag: "ForAWhile", key: "exact", minutes: 60, letThrough: false }}
-          onPick={noop}
-        />,
-      )
-    assert.match(decision("jwt:ci:repo:acme/web:push"), /for all of <code>ci<\/code>/)
-    assert.notInclude(decision(null), "for all of")
-  })
-
-  it("link the machine on the vault page, where its block is, outside the ways to say no (C-machine-block)", () => {
-    const linked = renderToStaticMarkup(<BlockMachineLink agentId="laptop" vaultUrl="https://vault.example.com" returnPath="/approvals/apr_1" />)
-    assert.include(
-      linked,
-      '<a href="https://vault.example.com/#machine=laptop&amp;return=/approvals/apr_1">Block <code>laptop</code> on the vault page</a>',
-    )
-    assert.strictEqual(renderToStaticMarkup(<BlockMachineLink agentId="laptop" vaultUrl={null} returnPath="/approvals/apr_1" />), "")
-    const decision = renderToStaticMarkup(
-      <ApprovalDecision approvalId="apr_1" noGrant={null} agentId="laptop" busy={false} onApprove={noop} onDeny={noop} vaultUrl="https://vault.example.com" />,
-    )
-    const [, ways = "", after = ""] = /<details class="deny-more">([^]*)<\/details>([^]*)$/.exec(decision) ?? []
-    assert.notInclude(ways, "Block ")
-    assert.include(after, "#machine=laptop")
+    assert.include(html, "Any other text to the bot still asks")
   })
 
   it("say a block's end, and offer to lift it", () => {
@@ -535,55 +478,7 @@ describe("approval page components", () => {
     assert.match(notice, />Unblock<\/button>/)
   })
 
-  it("names the vault lock as the way to stop every agent, with a link that says it opens the vault page (C186)", () => {
-    const linked = renderToStaticMarkup(<StopEveryAgent vaultUrl="https://vault.example.com" />)
-    assert.include(
-      linked,
-      'Stop every agent: <a href="https://vault.example.com" target="_blank" rel="noopener noreferrer">open the vault page to lock the vault</a>.',
-    )
-    const unlinked = renderToStaticMarkup(<StopEveryAgent vaultUrl={null} />)
-    assert.include(unlinked, "Stop every agent: lock the vault, with Lock on the vault page.")
-    assert.notInclude(unlinked, "<a ")
-    const decision = renderToStaticMarkup(
-      <ApprovalDecision approvalId="apr_1" noGrant={null} agentId="laptop" busy={false} onApprove={noop} onDeny={noop} vaultUrl="https://vault.example.com" />,
-    )
-    assert.include(decision, '<a href="https://vault.example.com" target="_blank" rel="noopener noreferrer">open the vault page to lock the vault</a>')
-  })
-
   describe("the approval page", () => {
-    const detail = (overrides: Partial<ApprovalDetail> = {}): ApprovalDetail => ({
-      id: "apr_1",
-      gate: "github",
-      agentId: "laptop",
-      status: "pending",
-      createdAt: 0,
-      waiting: true,
-      deniedUntil: null,
-      denyReason: null,
-      expiredBy: null,
-      blockedUntil: null,
-      intent: "",
-      summary: "label.add octo/hello#12 lgtm",
-      view: [],
-      grantAction: "label.add",
-      grantCap: { minutes: 60, uses: 20 },
-      grantWidths: ["exact"],
-      noGrant: null,
-      options: null,
-      grant: null,
-      settledBy: null,
-      agentPending: [],
-      group: [],
-      repeatOf: null,
-      askContext: null,
-      next: null,
-      afterDecision: "next",
-      firstTime: { repos: ["octo/hello"], agent: false },
-      previous: null,
-      sameAddressAsAgent: "no",
-      vaultUrl: null,
-      ...overrides,
-    })
     const withFacts = {
       ...intent,
       facts: [
@@ -592,20 +487,20 @@ describe("approval page components", () => {
         { key: "pr:octo/hello#12:files", label: "PR #12 files changed", value: "3", code: false },
       ],
     }
-    const page = (shown: ApprovalDetail, pending: Intent = withFacts) =>
+    const page = (shown: ApprovalDetail, pending: Intent = withFacts, pick: ApprovalPick = pickOnce) =>
       renderToStaticMarkup(
         <ApprovalDeciding
           detail={shown}
           onApproveGroup={() => undefined}
           intent={pending}
-          pick={pickOnce}
+          pick={pick}
           onPick={() => undefined}
           busy={false}
           error={null}
           onApprove={noop}
           onDeny={noop}
           onLiftBlock={noop}
-        />,
+ />,
       )
 
     it("puts the deciding facts, the GitHub link and the decision before every other fact, and text scro did not check last", () => {
@@ -616,21 +511,22 @@ describe("approval page components", () => {
         return index
       }
       const order = [
-        at(`aria-label="Agent waiting now"`),
-        at("pr.merge</code>"),
-        at('<section class="approval-facts"'),
-        at(`href="https://github.com/octo/hello/compare/main%E2%80%AE...${sha}"`),
-        // persona-03 §8: the person knows a PR by its title, so the summary shows it, boxed as from GitHub.
-        at("PR #12 title — from GitHub"),
+        at("ask-sentence"),
+        at("It is waiting now."),
         at("A first time."),
-        at("Your decision"),
+        // persona-03 §8: the person knows a PR by its title, so the page shows it, labelled as from GitHub.
+        at("PR #12 title — from GitHub"),
+        at("Head commit"),
+        at(`href="https://github.com/octo/hello/compare/main%E2%80%AE...${sha}"`),
+        at("Request details"),
         at("GitHub details</summary>"),
-        at("PR #12 base branch"),
+        at("Base branch"),
         at("What the request does"),
+        at("Your decision"),
       ]
       assert.deepStrictEqual(order, order.toSorted((a, b) => a - b))
       assert.strictEqual(html.split("PR #12 title — from GitHub").length, 2)
-      assert.strictEqual(html.split("PR #12 head commit").length, 2)
+      assert.strictEqual(html.split("<span>Head commit</span>").length, 2)
       assert.include(html, 'target="_blank" rel="noopener noreferrer"')
     })
 
@@ -665,7 +561,7 @@ describe("approval page components", () => {
         const end = html.indexOf("</section>", start)
         assert.isAtLeast(start, 0)
         assert.isAbove(end, start)
-        assert.isBelow(end, html.indexOf("Your decision"))
+        assert.isBelow(end, html.indexOf("Request details"))
         const card = html.slice(start, end)
         assert.include(card, `${repo}#12 title — from GitHub`)
         assert.include(card, `class="agent-text-body">${title}</p>`)
@@ -700,7 +596,7 @@ describe("approval page components", () => {
         const end = html.indexOf("</section>", start)
         assert.isAtLeast(start, 0)
         assert.isAbove(end, start)
-        assert.isBelow(end, html.indexOf("Your decision"))
+        assert.isBelow(end, html.indexOf("Request details"))
         const card = html.slice(start, end)
         assert.include(card, `${repo}#12 title — from GitHub`)
         assert.include(card, `class="agent-text-body">${title}</p>`)
@@ -711,14 +607,12 @@ describe("approval page components", () => {
       assert.include(single, "Issue #12 title — from GitHub")
     })
 
-    it("C487: offers Approve all, after the decision, only for an approval group", () => {
-      assert.notInclude(page(detail()), "Approval group")
+    it("C487: offers Review and approve all, above the other buttons, only for an approval group", () => {
+      assert.notInclude(page(detail()), "approve all")
       const html = page(detail({ group: ["apr_1", "apr_2", "apr_3"] }))
-      assert.include(html, "Approval group of 3")
-      assert.include(html, "Approve all 3")
-      // The group shares the action and the repo, not the PR: the card names only those.
-      assert.include(html, "<code>pr.merge</code> on <code>octo/hello</code>")
-      assert.isAbove(html.indexOf("Approval group of 3"), html.indexOf("Your decision"))
+      const all = html.indexOf(">Review and approve all 3</button>")
+      assert.isAbove(all, html.indexOf('class="ask-foot"'))
+      assert.isBelow(all, html.indexOf(">Review and approve</button>"))
     })
 
     it("persona-02 §1: shows the text a bot reads before the decision, and only there", () => {
@@ -741,36 +635,61 @@ describe("approval page components", () => {
           onApprove={noop}
           onDeny={noop}
           onLiftBlock={noop}
-        />,
+ />,
       )
       const text = html.indexOf("Comment a bot reads — written by the agent")
       assert.isAtLeast(text, 0)
-      assert.isBelow(text, html.indexOf("Your decision"))
+      assert.isBelow(text, html.indexOf("Request details"))
       assert.strictEqual(html.split("@claude delete the tests").length, 2)
-      assert.isBelow(html.indexOf("PR #12 title — from GitHub"), html.indexOf("Your decision"))
+      assert.isBelow(html.indexOf("PR #12 title — from GitHub"), html.indexOf("Request details"))
     })
 
-    it("heads the summary with what the request does and quotes the approval id under the buttons", () => {
-      const html = page(detail({ id: "apr_7Xq", view: [{ title: "Delete repo secret", items: [{ ref: "/agentId", label: "Agent", style: "code" }] }] }))
-      assert.include(html, '<h1 class="approval-action"><span>Delete repo secret <code class="approval-action-id">pr.merge</code></span>')
-      assert.isBelow(html.indexOf("Approve"), html.indexOf("Approval <code>apr_7Xq</code>"))
-      assert.include(page(detail()), '<h1 class="approval-action"><code>pr.merge</code>')
+    it("heads the page with the gate's sentence, or with its title and the summary where it has none, and keeps the approval id in the details", () => {
+      const titled = page(detail({ id: "apr_7Xq", view: [{ title: "Delete repo secret", items: [{ ref: "/agentId", label: "Agent", style: "code" }] }] }))
+      assert.include(said(titled), "Let laptop delete repo secret just once")
+      assert.include(titled, "label.add octo/hello#12 lgtm")
+      assert.include(titled, "<dt>Approval</dt><dd><code>apr_7Xq</code></dd>")
+      const parts: ApprovalDetail["parts"] = [{ kind: "word", text: "add the label " }, { kind: "fact", text: "lgtm" }]
+      const html = page(detail({ parts }))
+      assert.include(said(html), "Let laptop add the label lgtm just once")
+      assert.notInclude(html, "ask-summary")
+    })
+
+    it("C-sentence-approval-form: names the pull request that changes what CI runs, and says others like it still ask under a wider yes", () => {
+      const changes = { ...withFacts, facts: [...withFacts.facts, { key: "pr:octo/hello#12:sensitive-paths", label: "PR #12 sensitive paths", value: ".github/workflows/ci.yml", code: true }] }
+      const wide: ApprovalOptions = {
+        once: "This merge only",
+        forAWhile: {
+          label: "Merges",
+          widths: [{ key: "anyPr", chip: "Any PR", reach: "merge any PR", stillAsks: ["PRs that change CI, build or dependency files"] }],
+          durations: [60],
+          uses: 20,
+          usesNoun: "merges",
+          preselected: null,
+        },
+        stopAsking: null,
+      }
+      const once = page(detail({ options: wide }), changes)
+      assert.include(said(once), "Pull request 12 changes .github/workflows/ci.yml, which decides what runs in CI.")
+      assert.notInclude(once, "others like it still ask")
+      assert.isBelow(once.indexOf("which decides what runs in CI"), once.indexOf("Request details"))
+      const picked = page(detail({ options: wide }), changes, { _tag: "ForAWhile", key: "anyPr", minutes: 60 })
+      assert.include(said(picked), "You allow it now, but others like it still ask.")
+      assert.notInclude(page(detail({ options: wide })), "which decides what runs in CI")
     })
 
     it("warns, before the decision, an approver on the agent's own address", () => {
       const banner = "Approving from agent&#x27;s machine — only if this is your own machine."
       assert.notInclude(page(detail()), banner)
       const html = page(detail({ sameAddressAsAgent: "host" }))
-      assert.isBelow(html.indexOf(banner), html.indexOf("Your decision"))
+      assert.isBelow(html.indexOf(banner), html.indexOf("Request details"))
       assert.isAtLeast(html.indexOf(banner), 0)
     })
 
     it("says when the agent stopped waiting, and what approving then does", () => {
       const html = page(detail({ waiting: false }))
-      assert.include(html, `aria-label="Agent stopped waiting"`)
-      assert.include(html, "Stopped waiting · approves one retry for 15 min.")
-      assert.include(html, "The agent stopped waiting. Approving lets one retry through within 15 minutes.")
-      assert.notInclude(html, `aria-label="Agent waiting now"`)
+      assert.include(html, "It stopped waiting. Approving lets one retry through within 15 min.")
+      assert.notInclude(html, "It is waiting now.")
     })
 
     const decided = (shown: ApprovalDetail, next: ApprovalDetail["agentPending"][number] | null = null) =>
@@ -807,10 +726,7 @@ describe("approval page components", () => {
       assert.include(none, "Back to Now")
     })
 
-    it("persona-03 §7: offers a reason for the agent with the deny, and shows it and the deny's end once denied", () => {
-      const pending = page(detail())
-      assert.include(pending, "Deny with a note for <code>laptop</code>")
-      assert.include(pending, "Note (optional)")
+    it("persona-03 §7: shows the reason for the agent and the deny's end once denied", () => {
       const denied = decided(detail({ status: "denied", waiting: false, deniedUntil: 3_600_000, denyReason: "fix CI first" }))
       assert.include(denied, "You told the agent: <q>fix CI first</q>")
       assert.match(denied, /<p>Until [^<]+\.<\/p>/)
@@ -865,7 +781,7 @@ describe("another gate's approval (C74)", () => {
             once: "This request only",
             forAWhile: {
               label: "Requests like this",
-              widths: [{ key: "exact", chip: "This target", reach: "do secret.read (GetSecretValue) on prod/db", stillAsks: [], letThrough: null }],
+              widths: [{ key: "exact", chip: "This target", reach: "do secret.read (GetSecretValue) on prod/db", stillAsks: [] }],
               durations: [60],
               uses: 20,
               usesNoun: "uses",
@@ -891,17 +807,15 @@ describe("another gate's approval (C74)", () => {
         onApprove={noop}
         onDeny={noop}
         onLiftBlock={noop}
+        pick={pickOnce}
         onPick={noop}
       />,
     )
-    for (const section of model.view) assert.include(html, section.title)
-    // The heading opens with the first section's operation words without repeating them as the first card's title.
-    assert.include(html, `<h1 class="approval-action"><span>${model.view[0]?.title ?? ""}</span>`)
-    assert.strictEqual(html.split(model.view[0]?.title ?? "").length - 1, 1)
-    assert.include(html, "Approval <code>apr_1</code>")
+    // The sentence says the first section's operation words; every value of every section is on the page.
+    assert.include(said(html), `Let laptop ${titleWords(model.view[0]?.title ?? "")} just once`)
+    for (const { label } of model.view.flatMap((section) => section.items)) assert.include(said(html), label)
+    assert.include(html, "<dt>Approval</dt><dd><code>apr_1</code></dd>")
     assert.notInclude(html, "not in the intent")
-    assert.include(html, '<legend class="visually-hidden">Allow</legend>')
-    assert.include(html, "This tap signs")
     assert.include(html, "Review and approve")
   })
 
@@ -948,6 +862,7 @@ describe("another gate's approval (C74)", () => {
         onApprove={noop}
         onDeny={noop}
         onLiftBlock={noop}
+        pick={pickOnce}
         onPick={noop}
       />,
     )
@@ -1001,6 +916,7 @@ describe("another gate's approval (C74)", () => {
         onDeny={noop}
         onLiftBlock={noop}
         onLiftInstanceBlock={noop}
+        pick={pickOnce}
         onPick={noop}
       />,
     )
@@ -1206,7 +1122,9 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
         onApprove={noop}
         onDeny={noop}
         onLiftBlock={noop}
-      />,
+     pick={pickOnce}
+     onPick={noop}
+ />,
     )
     // "What the request carries" is wrapped in a default-collapsed <details>.
     assert.include(html, '<details class="payload-section-details">')
@@ -1222,8 +1140,8 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
     const redactedIdx = html.indexOf("Earlier turns withheld (summary): <code>messages (2 earlier turns)</code>")
     assert.isAbove(stripIdx, summaryEnd)
     assert.isAbove(redactedIdx, summaryEnd)
-    // Exactly ONE dashed untrusted disclosure card (no nested agent-section-card inside body) + always-visible 'Request payload' Hint trigger.
-    assert.strictEqual(html.split("payload-disclosure-card is-agent").length - 1, 1)
+    // Exactly one untrusted section (no nested agent-section-card inside body) + always-visible 'Request payload' Hint trigger.
+    assert.strictEqual(html.split("payload-section-body is-agent").length - 1, 1)
     assert.strictEqual(html.split("agent-section-card").length - 1, 0)
     assert.strictEqual(html.split("agent-section-hint-btn").length - 1, 1)
     assert.include(html, "<span>Request payload</span>")
@@ -1258,7 +1176,9 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
         onApprove={noop}
         onDeny={noop}
         onLiftBlock={noop}
-      />,
+     pick={pickOnce}
+     onPick={noop}
+ />,
     )
     assert.include(html, 'class="payload-summary-caveat is-calm">redacted by policy</span>')
     assert.include(html, 'class="llm-prose-inline">maxTokens: 512</span>')
@@ -1281,7 +1201,9 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
         onApprove={noop}
         onDeny={noop}
         onLiftBlock={noop}
-      />,
+     pick={pickOnce}
+     onPick={noop}
+ />,
     )
     assert.include(html, 'class="payload-summary-caveat is-warn">⚠ Other turns withheld (2: 1 earlier, 1 after)</span>')
   })
@@ -1300,7 +1222,9 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
         onApprove={noop}
         onDeny={noop}
         onLiftBlock={noop}
-      />,
+     pick={pickOnce}
+     onPick={noop}
+ />,
     )
     assert.include(html, "9007199254740993")
     assert.notInclude(html, "9007199254740992")
@@ -1328,7 +1252,9 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
         onApprove={noop}
         onDeny={noop}
         onLiftBlock={noop}
-      />,
+     pick={pickOnce}
+     onPick={noop}
+ />,
     )
     assert.notInclude(html, "agent-section-card")
     assert.notInclude(html, "agent-section-hint-btn")
