@@ -31,6 +31,15 @@ CLI_JOBS = (
     "registry (darwin-x64)",
 )
 IMAGE_JOBS = ("publish (proxy)", "publish (gate)")
+LEGACY_CLI_JOBS = (
+    "npm",
+    "pypi",
+    "github-release",
+    "registry (linux-x64, ubuntu-latest)",
+    "registry (linux-arm64, ubuntu-24.04-arm)",
+    "registry (darwin-arm64, macos-15)",
+    "registry (darwin-x64, macos-15-intel)",
+)
 
 
 def extract_gate_job(workflow_text: str) -> str:
@@ -168,6 +177,9 @@ class VerifyRcGateWorkflowTest(unittest.TestCase):
         self.assertIn("type=semver,pattern={{major}}.{{minor}},enable=${{ needs.verify-rc-gate.outputs.is_rc != 'true' }}", images_text)
         self.assertIn("type=raw,value=latest,enable=${{ needs.verify-rc-gate.outputs.is_rc != 'true' }}", images_text)
         self.assertIn("type=raw,value=rc,enable=${{ needs.verify-rc-gate.outputs.is_rc == 'true' }}", images_text)
+        self.assertIn("name: install (${{ matrix.platform }})", cli_text)
+        self.assertIn("name: registry (${{ matrix.platform }})", cli_text)
+        self.assertIn("name: publish (${{ matrix.image }})", images_text)
 
     def test_non_tag_push_and_dispatch_pass_without_api(self) -> None:
         def boom(path: str, allow_404: bool = False):
@@ -287,6 +299,38 @@ class VerifyRcGateWorkflowTest(unittest.TestCase):
                     }
                     with self.assertRaises(SystemExit):
                         self.mod.verify(make_env(), fake_getter(routes))
+
+    def test_legacy_registry_job_names_accepted(self) -> None:
+        routes = make_fixture()
+        routes[f"/repos/{REPO}/actions/runs/101/jobs?filter=latest&per_page=100"] = {
+            "jobs": [{"name": name, "status": "completed", "conclusion": "success"} for name in LEGACY_CLI_JOBS]
+        }
+        out = self.mod.verify(make_env(), fake_getter(routes))
+        self.assertEqual(out["rc_tag"], "v0.12.2-rc.1")
+
+    def test_unlisted_registry_suffix_and_duplicate_failure_rejected(self) -> None:
+        key = f"/repos/{REPO}/actions/runs/101/jobs?filter=latest&per_page=100"
+        routes = make_fixture()
+        routes[key] = {
+            "jobs": [
+                {
+                    "name": "registry (linux-x64, evil-runner)" if n == "registry (linux-x64)" else n,
+                    "status": "completed",
+                    "conclusion": "success",
+                }
+                for n in CLI_JOBS
+            ]
+        }
+        with self.assertRaises(SystemExit):
+            self.mod.verify(make_env(), fake_getter(routes))
+
+        routes = make_fixture()
+        routes[key] = {
+            "jobs": [{"name": n, "status": "completed", "conclusion": "success"} for n in CLI_JOBS]
+            + [{"name": "registry (linux-x64, ubuntu-latest)", "status": "completed", "conclusion": "failure"}]
+        }
+        with self.assertRaises(SystemExit):
+            self.mod.verify(make_env(), fake_getter(routes))
 
     def test_staging_status_checks(self) -> None:
         status_key = f"/repos/{REPO}/commits/{TARGET_SHA}/statuses?per_page=100"

@@ -103,6 +103,12 @@ jobs:
               "publish (proxy)",
               "publish (gate)",
           )
+          LEGACY_JOB_ALIASES: dict[str, tuple[str, ...]] = {
+              "registry (linux-x64)": ("registry (linux-x64, ubuntu-latest)",),
+              "registry (linux-arm64)": ("registry (linux-arm64, ubuntu-24.04-arm)",),
+              "registry (darwin-arm64)": ("registry (darwin-arm64, macos-15)",),
+              "registry (darwin-x64)": ("registry (darwin-x64, macos-15-intel)",),
+          }
           STAGING_CHECK_NAME = "rc-staging-smoke"
           STAGING_STATUS_CONTEXT = "scro/rc-staging-smoke"
 
@@ -235,18 +241,19 @@ jobs:
                       f"/repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100",
                       item_key="jobs",
                   )
-                  by_name = {
-                      j.get("name"): j
-                      for j in jobs
-                      if isinstance(j, dict) and isinstance(j.get("name"), str)
-                  }
-                  missing = [
-                      name
-                      for name in required_jobs
-                      if name not in by_name
-                      or by_name[name].get("status") != "completed"
-                      or by_name[name].get("conclusion") != "success"
-                  ]
+                  jobs_by_name: dict[str, list[dict]] = {}
+                  for j in jobs:
+                      if isinstance(j, dict) and isinstance(j.get("name"), str):
+                          jobs_by_name.setdefault(j["name"], []).append(j)
+                  missing: list[str] = []
+                  for name in required_jobs:
+                      accepted = (name, *LEGACY_JOB_ALIASES.get(name, ()))
+                      matched = [j for candidate in accepted for j in jobs_by_name.get(candidate, ())]
+                      if not matched or not all(
+                          j.get("status") == "completed" and j.get("conclusion") == "success"
+                          for j in matched
+                      ):
+                          missing.append(name)
                   if not missing:
                       return True, ""
                   last_reason = f"{workflow_file} run {run_id} missing successful jobs: {', '.join(missing)}"
@@ -542,6 +549,7 @@ jobs:
           retention-days: 1
 
   install:
+    name: install (${{ matrix.platform }})
     needs: [verify-rc-gate, build]
     strategy:
       fail-fast: false
@@ -776,6 +784,7 @@ jobs:
   # The published version, from the registries, on each platform: after a tag's
   # publish, or on a dispatch with registry_version.
   registry:
+    name: registry (${{ matrix.platform }})
     needs: [verify-rc-gate, build, npm, pypi]
     if: >-
       !cancelled() && needs.verify-rc-gate.result == 'success' && needs.build.result == 'success' &&
