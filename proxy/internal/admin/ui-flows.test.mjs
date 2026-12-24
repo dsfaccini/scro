@@ -263,6 +263,10 @@ test("startup admission retry classifies only transient 503 fence_admission_bloc
   const plain = admissionDisplayMessage({ code: "fence_admission_blocked", status: 503, message: stagedMsg });
   assert.equal(plain, "the vault is still finishing startup. Wait a moment, then try again.");
   assert.ok(!/R21/i.test(plain));
+  for (const stopped of ["refresh", "action"]) {
+    const words = admissionDisplayMessage({ code: "fence_admission_blocked", status: 503, message: stagedMsg }, stopped);
+    assert.ok(words && !/R21|startup/i.test(words), words);
+  }
   assert.equal(admissionDisplayMessage({ code: "fence_admission_blocked", status: 503, message: "vault is fenced and unavailable" }), "vault is fenced and unavailable");
 });
 

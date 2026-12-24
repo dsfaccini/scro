@@ -560,8 +560,9 @@ function openFormDialog() {
 // showError leads with what went wrong in words, then the next step as a
 // button where there is one, and keeps the proxy process's error code under
 // Details, for a bug report or the docs (F18). retry runs the failed flow
-// again: a cancelled passkey prompt offers it as Try again.
-function showError(err, retry = null) {
+// again: a cancelled passkey prompt offers it as Try again. said replaces the
+// error's own words, and lead the "Not done: " before them.
+function showError(err, retry = null, { said = null, lead = null } = {}) {
   if (err instanceof Cancelled) return;
   const dialog = openFormDialog();
   const box = (dialog && dialogErrorBox(dialog)) || $("error");
@@ -575,20 +576,22 @@ function showError(err, retry = null) {
   }
   let code;
   let text;
-  if (err instanceof PageError) [code, text] = [err.code, err.code === "fence_admission_blocked" && err.status === 503 ? admissionDisplayMessage(err) : err.message];
+  if (err instanceof PageError) [code, text] = [err.code, err.code === "fence_admission_blocked" && err.status === 503 ? admissionDisplayMessage(err, "action") : err.message];
   else if (err && (err.name === "NotAllowedError" || err.name === "AbortError")) [code, text] = ["passkey_cancelled", "the passkey prompt was cancelled or timed out. Nothing changed; try again."];
   else if (err && err.name === "InvalidStateError") [code, text] = ["passkey_exists", "this authenticator already holds a passkey for this vault. Use another device or security key."];
   else if (err && err.name) [code, text] = [err.name, err.message];
   else [code, text] = ["error", String(err)];
+  if (said) text = said;
   const uncertainOutcome =
     code === "no_answer" ||
     code === "request_outcome_uncertain" ||
     code === "fence_uncertain" ||
     code === "fenced_journal_unexpected_tail";
   fill(box,
-    h("p", null, h("strong", null, uncertainOutcome ? "No answer: " : "Not done: "), text ? `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}` : ""),
+    h("p", null, h("strong", null, lead || (uncertainOutcome ? "No answer: " : "Not done: ")), text ? `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}` : ""),
     errorAction(code, retry, dialog, err),
-    h("details", { class: "error-details" }, h("summary", null, "Details"), h("p", { class: "code" }, h("code", { translate: "no" }, code))),
+    h("details", { class: "error-details" }, h("summary", null, "Details"), h("p", { class: "code" }, h("code", { translate: "no" }, code)),
+      code === "fence_admission_blocked" ? h("p", { class: "code", translate: "no" }, err.message) : null),
   );
   box.hidden = false;
   // Keep focus on an invalid field (inside an open dialog or a page form); role="alert" still announces the error (V12).
@@ -682,8 +685,18 @@ function isDedicatedR21OrCeremonyView() {
 
 const startupRetry = createStartupRetryController();
 let startupRetryTimer = 0;
+// startupErrorShown: #error says only that the page is not loaded or not up to
+// date, which a refresh may hide. Any other message there is the person's to read, such as
+// an action that was not done.
 let startupErrorShown = false;
 let openLinkedAfterStartup = false;
+// dashboardLoaded: a refresh drew the views' lists. From then on the page says
+// nothing about startup, and a refused read is tried again quietly.
+let dashboardLoaded = false;
+// waitAsked: the person's own action or Retry started the refresh, so a loaded
+// page tells them too that it is not up to date.
+let waitAsked = false;
+const NOT_UP_TO_DATE = "Not up to date: ";
 
 function clearStartupWait() {
   if (startupRetryTimer) {
@@ -692,30 +705,40 @@ function clearStartupWait() {
   }
   startupRetry.reset();
   openLinkedAfterStartup = false;
-  const waitBox = $("startup-wait");
-  if (waitBox) waitBox.hidden = true;
+  waitAsked = false;
+  hideStartupMessages();
+}
+
+// hideStartupMessages hides what the startup wait itself shows, and no other
+// message.
+function hideStartupMessages() {
+  $("startup-wait").hidden = true;
   if (startupErrorShown) {
     $("error").hidden = true;
     startupErrorShown = false;
   }
 }
 
+// renderStartupWait says that the page waits, unless another message is on
+// screen or the page is loaded and nobody asked.
 function renderStartupWait() {
+  hideStartupMessages();
+  if (!$("error").hidden || (dashboardLoaded && !waitAsked)) return;
   const waitBox = $("startup-wait");
-  if (!waitBox) return;
-  fill(waitBox, h("p", null, h("strong", null, "Finishing startup… "), h("span", { class: "meta" }, "Retrying automatically.")));
+  fill(waitBox, h("p", null, h("strong", null, dashboardLoaded ? "This page is not up to date yet. " : "Finishing startup… "), h("span", { class: "meta" }, "Retrying automatically.")));
   waitBox.hidden = false;
-  if (startupErrorShown) {
-    $("error").hidden = true;
-    startupErrorShown = false;
-  }
+}
+
+function dashboardDrawn() {
+  if (!dashboardLoaded) hideStartupMessages();
+  dashboardLoaded = true;
 }
 
 function runStartupRefresh() {
   const runLinked = openLinkedAfterStartup;
   refresh()
-    .then(() => {
-      if (runLinked) openLinked();
+    .then((read) => {
+      if (runLinked && read) openLinked();
     })
     .catch((err) => showDashboardError(err, { runOpenLinked: runLinked }));
 }
@@ -740,37 +763,51 @@ function retryStartupLoad() {
   const runLinked = openLinkedAfterStartup;
   clearStartupWait();
   openLinkedAfterStartup = runLinked;
+  waitAsked = true;
   renderStartupWait();
   runStartupRefresh();
 }
 
 function handleTransientAdmissionFailure(err, { runOpenLinked = false } = {}) {
   if (runOpenLinked) openLinkedAfterStartup = true;
-  if (startupRetry.state() === "exhausted" || startupRetryTimer) return;
+  if (startupRetryTimer) {
+    renderStartupWait();
+    return;
+  }
   const step = startupRetry.onTransientFailure();
   if (step.action === "retry") {
     renderStartupWait();
     scheduleStartupRetryTick(step.delayMs);
     return;
   }
-  const waitBox = $("startup-wait");
-  if (waitBox) waitBox.hidden = true;
-  const exhaustedErr = new PageError(err.code, admissionDisplayMessage(err));
-  exhaustedErr.status = err.status;
-  exhaustedErr.body = err.body;
-  showError(exhaustedErr, retryStartupLoad);
+  $("startup-wait").hidden = true;
+  // The page's poll keeps trying, so this can wait until nothing else is on screen.
+  if (openFormDialog() || !$("error").hidden) return;
+  showError(err, retryStartupLoad, dashboardLoaded
+    ? { said: admissionDisplayMessage(err, "refresh"), lead: NOT_UP_TO_DATE }
+    : { said: admissionDisplayMessage(err) });
   startupErrorShown = true;
 }
 
-function showDashboardError(err, { runOpenLinked = false } = {}) {
+// acted: the person's action before this read is done, so the read's failure is
+// not the action's.
+function showDashboardError(err, { runOpenLinked = false, acted = false } = {}) {
   // Background dashboard reads must not focus the global error banner during an active ceremony/review/enrollment/reset view.
-  if (isDedicatedR21OrCeremonyView()) return;
+  if (isDedicatedR21OrCeremonyView()) {
+    // The views load once that view closes.
+    clearStartupWait();
+    listsWaiting = true;
+    return;
+  }
   if (isTransientAdmissionError(err, { enforcementMode: status?.enforcement_mode ?? null, dedicatedView: false })) {
+    if (acted) waitAsked = true;
     handleTransientAdmissionFailure(err, { runOpenLinked });
     return;
   }
   clearStartupWait();
-  showError(err);
+  const stale = acted && !r21AuthorityWarningSeqs.has(err);
+  showError(err, null, { lead: stale ? NOT_UP_TO_DATE : null });
+  startupErrorShown = stale;
 }
 
 // run wraps a form handler: one flow at a time, buttons disabled while it runs.
@@ -783,15 +820,17 @@ function run(flow, { refreshAfter = true } = {}) {
     document.body.classList.add("busy");
     setBusyNotes(true);
     clearMessages();
+    let acted = false;
     try {
       await flow(ev);
+      acted = true;
     } catch (err) {
       showError(err, () => wrapped(ev));
     } finally {
       busy = false;
       document.body.classList.remove("busy");
       setBusyNotes(false);
-      if (refreshAfter) refresh().catch(showDashboardError);
+      if (refreshAfter) refresh().catch((err) => showDashboardError(err, { acted }));
     }
   };
   return wrapped;
@@ -2293,7 +2332,7 @@ async function replaceCA() {
       ["After the tap", "Run the CA command on direct machines and the forwarder refresh on forwarded ones, then restart long-running clients."],
     ],
   });
-  await refresh();
+  await refreshAfterAction();
   await showCACommandDialog(true);
 }
 
@@ -2396,13 +2435,11 @@ async function saveJwtTrust(ev) {
   if (form.control_sub.value.trim()) action.control_sub = form.control_sub.value.trim();
   await signed(action);
   $("jwt-trust-dialog").close();
-  await refresh();
   notice(`Saved cloud job ${action.id}.`);
 }
 
 async function removeJwtTrust(trust) {
   await signed({ kind: "jwt_trust.remove", id: trust.id }, { title: `Remove ${trust.id}` });
-  await refresh();
   notice(`Removed cloud job ${trust.id}.`);
 }
 
@@ -2943,7 +2980,6 @@ async function applyPresetAskUpdate(c, preset) {
     needsUnlocks: WIDENING["credential.set_rules"],
   });
   notice(`Applied ${preset.title}'s ask rules to ${c.id}.`);
-  await refresh();
 }
 
 // presetSocketUpdatePrompt offers on stored credential c's row the rules with
@@ -2969,7 +3005,6 @@ async function applyPresetSocketUpdate(c, { preset, rules }) {
     danger: diff.danger.length > 0,
   });
   notice(`Applied ${preset.title}'s rules to ${c.id}.`);
-  await refresh();
 }
 
 // actionMintWarnings are the mint note warnings of action, for each credential
@@ -5718,7 +5753,8 @@ async function mintToken(ev) {
   if (offer) {
     activeMachineOffer = null;
     $("token-dialog").close();
-    await loadMachineOffers();
+    machineOffers = machineOffers.filter((o) => o.offer_id !== offer.offer_id);
+    renderMachineOffers();
     notice(`${res.agent_id} enrolled (${v.keyTierLabel(res.key_tier) || res.key_tier}). The machine finishes setup on its own.`);
     return;
   }
@@ -7411,7 +7447,6 @@ function renderSecurityIncidents() {
           contextRows: [["Machine", inc.agent_id], ["Signal", kindLabel]],
         });
         notice(`Acknowledged incident for ${inc.agent_id}.`);
-        await refreshCanaries();
       }),
     }, "Acknowledge");
     return h("li", { class: `incident-card${acked ? " is-acked" : ""}`, "data-incident-id": inc.incident_id },
@@ -7496,7 +7531,7 @@ async function rotateTokenCanaries() {
     contextRows: [["Machine name", t.agent_id]],
   });
   notice(`Retired enrolled breach canaries for ${machineName(t)}.`);
-  await refreshCanaries();
+  await refreshAfterAction({ read: refreshCanaries });
   if ($("canary-policy-dialog").open) openCanaryPolicyDialog(t);
 }
 
@@ -8589,7 +8624,6 @@ async function openPGTargetOffer(offerId) {
             await signed({ kind: "pg_target.put", offer_id: offer.offer_id, target: t }, { needsUnlocks: true });
             dlg.close();
             dlg.remove();
-            await refresh();
             notice(`Enrolled PostgreSQL target ${t.target_id}.`);
           }),
         }, "Enroll with passkey"))));
@@ -12757,7 +12791,7 @@ function selectTab(hash) {
   history.replaceState({ layer: 0, boot: BOOT_ID }, "", hash);
   $("notice").hidden = true;
   showView();
-  if (!ho && listsWaiting) refresh().catch(showError);
+  if (!ho && listsWaiting) refresh().catch(showDashboardError);
   window.scrollTo(0, 0);
 }
 
@@ -14227,8 +14261,7 @@ async function readVault() {
     }
     throw err;
   }
-  await refresh();
-  openLinked();
+  if (await refreshAfterAction({ runOpenLinked: true })) openLinked();
 }
 
 // listsWaiting: the views' lists were left out of the first refresh while a
@@ -14237,29 +14270,36 @@ async function readVault() {
 // views show.
 let listsWaiting = false;
 
+// refresh reads the status, then the views' lists. It returns false when a
+// newer status read overtook its own, so it read nothing.
 async function refresh() {
-  if (!(await readVaultStatus())) return;
+  if (!(await readVaultStatus())) {
+    // A newer status read overtook this one, so it read nothing: a wait in
+    // progress still needs its next try.
+    if ((startupRetry.state() === "waiting" || !$("startup-wait").hidden) && !startupRetryTimer) scheduleStartupRetryTick(1000);
+    return false;
+  }
   renderStatus();
   if (status.setup_needed) {
     clearStartupWait();
-    return;
+    return true;
   }
   if (isDedicatedR21OrCeremonyView()) {
     clearStartupWait();
     listsWaiting = true;
-    return;
+    return true;
   }
   listsWaiting = false;
   if (!canRead) {
     clearStartupWait();
-    return;
+    return true;
   }
   await loadOffers();
   await loadMachineOffers();
   if (isDedicatedR21OrCeremonyView()) {
     clearStartupWait();
     listsWaiting = true;
-    return;
+    return true;
   }
   await loadPresets();
   renderChoices();
@@ -14270,12 +14310,12 @@ async function refresh() {
   if (isDedicatedR21OrCeremonyView()) {
     clearStartupWait();
     listsWaiting = true;
-    return;
+    return true;
   }
   if (lists.includes(null)) {
     renderOverview();
     clearStartupWait();
-    return;
+    return true;
   }
   const [{ credentials, retired_credential_ids: retired }, { tokens }, { jwt_trusts: trusts, presets: trustPresets }, { blocks: blocksNow }, canariesNow] = lists;
   retiredIds = retired || [];
@@ -14289,9 +14329,24 @@ async function refresh() {
   renderJwtTrusts();
   showLinkedMachine();
   renderDrafts();
+  dashboardDrawn();
   await loadKeys();
   await refreshAudit();
   clearStartupWait();
+  return true;
+}
+
+// refreshAfterAction runs read inside a flow whose action is done, for what the
+// flow shows next. A read that fails is the page's to report, never the
+// action's failure, and this returns false.
+async function refreshAfterAction({ read = refresh, runOpenLinked = false } = {}) {
+  try {
+    await read();
+    return true;
+  } catch (err) {
+    showDashboardError(err, { runOpenLinked, acted: true });
+    return false;
+  }
 }
 
 // L opens the same lock flow as the header's Lock button; locking still needs
@@ -15977,7 +16032,6 @@ async function startStagedInitialEnroll() {
     approveLabel: "Enroll browser",
   });
   notice("Staged browser enrollment started.");
-  await refresh();
 }
 
 async function submitFenceResetEnroll(resetCodeRaw) {
@@ -16287,7 +16341,6 @@ async function signOutEverywhereVault() {
     { title: "Sign out everywhere", intro: "Ends sessions on both origins and cancels pending sign-ins.", danger: true, approveLabel: "Sign out everywhere" },
   );
   notice("Signed out everywhere.");
-  await refresh();
 }
 
 let unlockChips = null;
@@ -16591,14 +16644,14 @@ function init() {
     if (l?.kind === "setup") {
       history.replaceState(null, "", location.pathname + location.search);
       linked = l;
-      refresh().then(openLinked).catch(showError);
+      refresh().then(openLinked).catch((err) => showDashboardError(err, { runOpenLinked: true }));
       return;
     }
     if (l && (l.kind === "machine" || l.kind === "machine-offer" || l.kind === "pg-target" || LINKED_VIEW[l.kind] === "#credentials")) {
       history.replaceState(null, "", LINKED_VIEW[l.kind]);
       linked = l;
       readHandoff();
-      if (listsWaiting) refresh().then(openLinked).catch(showError);
+      if (listsWaiting) refresh().then(openLinked).catch((err) => showDashboardError(err, { runOpenLinked: true }));
       else openLinked();
       return;
     }

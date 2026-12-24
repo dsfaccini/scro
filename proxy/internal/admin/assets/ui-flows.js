@@ -323,10 +323,17 @@ export function isTransientAdmissionError(err, { enforcementMode = null, dedicat
   return true;
 }
 
-export function admissionDisplayMessage(err) {
-  if (isTransientAdmissionError(err)) {
-    return "the vault is still finishing startup. Wait a moment, then try again.";
-  }
+// What a transient refusal stopped: the page's first load, a refresh of the
+// loaded page, or the person's own action. The action's words stay true after
+// the vault answers again, since they stay on screen until the person acts.
+const ADMISSION_WORDS = Object.freeze({
+  startup: "the vault is still finishing startup. Wait a moment, then try again.",
+  refresh: "this page could not refresh. Wait a moment, then try again.",
+  action: "the vault was not ready for this. Wait a moment, then try again.",
+});
+
+export function admissionDisplayMessage(err, stopped = "startup") {
+  if (isTransientAdmissionError(err)) return ADMISSION_WORDS[stopped];
   return err && typeof err.message === "string" ? err.message : "";
 }
 
