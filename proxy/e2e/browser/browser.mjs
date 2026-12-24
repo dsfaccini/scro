@@ -6918,6 +6918,131 @@ await page.click('#nav a[href="#vault"]');
   }
 }
 
+// ---- a removed row leaves at once ----
+{
+  const json = (body, status = 200) => ({ status, contentType: "application/json", body: JSON.stringify(body) });
+  const names = ["zz-spare-a", "zz-spare-b"];
+  const kinds = [
+    { what: "machine", hash: "#tokens", path: "/v1/tokens", lastRead: "/v1/tokens", list: "tokens", rows: "#token-list", count: "#token-count", like: (real, name) => ({ ...real, id: `${real.id.slice(0, -1)}${name.at(-1)}`, agent_id: name }),
+      remove: () => page.click(`#token-list button[aria-label="Revoke ${names[0]}"]`) },
+    { what: "cloud job", hash: "#cloud-jobs", path: "/v1/jwt-trusts", lastRead: "/v1/machine-offers", list: "jwt_trusts", rows: "#jwt-trust-list", count: "#jwt-trust-count",
+      like: (_, id) => ({ id, agent_id: id, credentials: [], issuer: "https://token.actions.githubusercontent.com", claims: {}, sub_prefix: "", ttl_s: 900, profile: "", runs: [] }),
+      remove: () => page.click(`#jwt-trust-list button[aria-label="Remove ${names[0]}"]`) },
+    { what: "credential", hash: "#credentials", path: "/v1/credentials", lastRead: "/v1/credentials", list: "credentials", rows: "#credential-list", count: null, like: ({ folder, ...real }, id) => ({ ...real, id }),
+      remove: async () => {
+        const row = page.locator("#credential-list > li").filter({ has: page.getByText(names[0], { exact: true }) });
+        await row.locator(".row-menu > summary").click();
+        await row.locator("button", { hasText: "Delete" }).click();
+      } },
+  ];
+  for (const k of kinds) {
+    const real = await vaultRead(k.path);
+    let removed = false;
+    let answer = json({});
+    let sent = 0;
+    let holding = false;
+    let held = [];
+    const release = () => {
+      holding = false;
+      for (const { go } of held.splice(0)) go();
+    };
+    // A held read answers what the server held when the read began.
+    const intercept = async (route) => {
+      const req = route.request();
+      const path = new URL(req.url()).pathname;
+      if (req.method() === "POST" && path === "/v1/actions") {
+        sent += 1;
+        if (answer === null) return route.abort();
+        if (answer.status === 200) removed = true;
+        return safeFulfill(route, answer);
+      }
+      if (req.method() !== "GET") return route.continue();
+      let reply = null;
+      if (path === k.path) {
+        const items = real[k.list] || [];
+        reply = json({ ...real, [k.list]: [...items, ...names.slice(removed ? 1 : 0).map((n) => k.like(items[0] || {}, n))] });
+      }
+      if (holding) await new Promise((go) => held.push({ path, go }));
+      return reply ? safeFulfill(route, reply) : route.fallback();
+    };
+    const state = () => page.evaluate(({ rows, count, gone }) => {
+      const list = document.querySelector(rows);
+      const active = document.activeElement;
+      const shown = (id) => (document.getElementById(id).hidden ? null : document.getElementById(id).textContent);
+      return {
+        listed: list.textContent.includes(gone),
+        rows: list.querySelectorAll("li:not(.folder-row)").length,
+        count: count ? document.querySelector(count).textContent : null,
+        notice: shown("notice"),
+        error: shown("error"),
+        focus: (active.closest("li")?.textContent || active.id || active.tagName).slice(0, 80),
+      };
+    }, { rows: k.rows, count: k.count, gone: names[0] });
+    const tapped = async (approve = true) => {
+      await k.remove();
+      await page.waitForSelector("#tap[open]");
+      if (approve) await page.click("#tap-approve");
+      else await page.keyboard.press("Escape");
+      await page.waitForSelector("#tap:not([open])", { state: "attached" });
+    };
+    const idle = () => settle(() => page.evaluate(() => document.body.classList.contains("busy")), (b) => !b);
+    await page.route("**/v1/**", intercept);
+    try {
+      await page.goto("about:blank");
+      await page.goto(`https://broker.test/${k.hash}`);
+      await page.waitForFunction(({ rows, name }) => document.querySelector(rows).textContent.includes(name), { rows: k.rows, name: names[0] });
+      await page.waitForLoadState("networkidle");
+      const before = await state();
+      for (const [how, reply] of [["refused", json({ error: "conflict", message: "the change was refused" }, 409)], ["unanswered", null]]) {
+        answer = reply;
+        await tapped();
+        await settle(async () => (await state()).error, Boolean);
+        const kept = await state();
+        expect(`remove: a ${how} removal leaves the ${k.what} listed`, kept.listed && kept.rows === before.rows && kept.notice === null, kept);
+        await idle();
+        await page.waitForLoadState("networkidle");
+      }
+      answer = json({});
+      const already = sent;
+      holding = true;
+      await tapped(false);
+      await idle();
+      const cancelled = await state();
+      expect(`remove: a cancelled removal sends nothing and leaves the ${k.what} listed`, cancelled.listed && sent === already, cancelled);
+      // The refresh after the cancel reads its lists before the removal; its last read answers after it.
+      const answered = new Set();
+      const older = await settle(async () => {
+        const at = held.findIndex((r) => r.path !== k.lastRead);
+        if (at >= 0) {
+          const [read] = held.splice(at, 1);
+          answered.add(read.path);
+          read.go();
+        }
+        return held.some((r) => r.path === k.lastRead) && (k.lastRead === k.path || answered.has(k.path));
+      }, Boolean);
+      await page.waitForTimeout(200);
+      await tapped();
+      await settle(async () => (await state()).notice, Boolean);
+      const gone = await state();
+      expect(`remove: the ${k.what} leaves the list and its count with the answer, before any read`,
+        !gone.listed && gone.rows === before.rows - 1 && (!k.count || Number(gone.count) === Number(before.count) - 1) && /revoked|Removed|deleted/.test(gone.notice || ""), { before, gone });
+      expect(`remove: the focus moves to the row after the ${k.what}`, gone.focus.includes(names[1]), gone);
+      await page.evaluate(({ rows, name }) => {
+        window.cameBack = false;
+        new MutationObserver(() => { window.cameBack ||= document.querySelector(rows).textContent.includes(name); }).observe(document.querySelector(rows), { childList: true, subtree: true });
+      }, { rows: k.rows, name: names[0] });
+      release();
+      await page.waitForTimeout(300);
+      await page.waitForLoadState("networkidle");
+      const later = { ...(await state()), cameBack: await page.evaluate(() => window.cameBack) };
+      expect(`remove: an older read never brings the ${k.what} back, and the focus stays`, older.ok && !later.listed && !later.cameBack && later.focus.includes(names[1]), later);
+    } finally {
+      release();
+      await page.unroute("**/v1/**", intercept);
+    }
+  }
+}
+
 // ---- the relay drops the gate's headers ----
 const cookies = await context.cookies();
 expect("no gate cookie reached the browser, only the vault's read cookie", cookies.every((c) => c.name === "__Host-scro-read"), cookies);

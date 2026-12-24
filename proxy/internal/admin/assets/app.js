@@ -478,6 +478,19 @@ async function attachActionDeviceProof(action, nonceB64u, payload, { vaultIdOver
   });
 }
 
+// changesConfirmed counts the changes the server confirmed to this page, so a
+// read can tell that its answer may be older than one.
+let changesConfirmed = 0;
+
+// readCurrent runs read again until no change was confirmed while it ran.
+async function readCurrent(read) {
+  for (;;) {
+    const before = changesConfirmed;
+    const answer = await read();
+    if (before === changesConfirmed) return answer;
+  }
+}
+
 async function api(method, path, body, { cookieFree = false, noRedirect = false } = {}) {
   const init = {
     method,
@@ -540,6 +553,7 @@ async function api(method, path, body, { cookieFree = false, noRedirect = false 
     err.body = data;
     throw err;
   }
+  if (method !== "GET" && path !== "/v1/challenges") changesConfirmed += 1;
   if (noRedirect && (!jsonOk || !data || typeof data !== "object" || Array.isArray(data))) {
     throw new PageError(
       "request_outcome_uncertain",
@@ -1962,7 +1976,44 @@ async function signed(action, { extra = {}, contextRows = [], dangerRows = [], d
   );
   const payload = { action, nonce: ch.nonce, assertion: assertionJSON(cred), ...extra };
   await attachActionDeviceProof(action, ch.nonce, payload);
-  return api("POST", "/v1/actions", payload);
+  const done = await api("POST", "/v1/actions", payload);
+  dropRemoved(action);
+  return done;
+}
+
+// dropRemoved takes what a confirmed action removed out of its list at once.
+// The refresh after the action reads the rest.
+function dropRemoved(action) {
+  if (action.kind === "token.revoke") {
+    keepListFocus("token-list", () => renderTokens(tokens.filter((t) => t.id !== action.id)));
+  } else if (action.kind === "jwt_trust.remove") {
+    jwtTrusts = jwtTrusts.filter((t) => t.id !== action.id);
+    keepListFocus("jwt-trust-list", renderJwtTrusts);
+  } else if (action.kind === "credential.delete") {
+    keepListFocus("credential-list", () => renderCredentials(credentials.filter((c) => c.id !== action.id)));
+  }
+}
+
+// keepListFocus draws a list again without losing the focus inside it: it
+// stays on the same control, or moves to the row that took its place, or to
+// the view's Add button once the list is empty.
+function keepListFocus(id, draw) {
+  const el = $(id);
+  const active = document.activeElement;
+  const controls = () => [...el.querySelectorAll("button, summary")];
+  const nameOf = (control) => control.getAttribute("aria-label") || control.textContent;
+  const rows = () => [...el.querySelectorAll("li:not(.folder-row)")];
+  const inside = active !== null && el.contains(active);
+  const name = inside ? nameOf(active) : "";
+  const nth = inside ? controls().filter((c) => nameOf(c) === name).indexOf(active) : -1;
+  const row = inside ? rows().indexOf(active.closest("li")) : -1;
+  draw();
+  if (!inside || el.contains(document.activeElement)) return;
+  const left = rows();
+  const next = controls().filter((c) => nameOf(c) === name)[nth]
+    || left[Math.min(Math.max(row, 0), left.length - 1)]?.querySelector("button")
+    || [...el.closest(".view").querySelectorAll(".view-head .fab")].find((b) => !b.hidden);
+  next?.focus({ preventScroll: true });
 }
 
 async function setup(ev) {
@@ -6070,7 +6121,7 @@ function renderBlocks() {
 // browser changed.
 async function loadBlocks() {
   if (canRead === false || !status || status.setup_needed) return;
-  const read = await readList("/v1/blocks");
+  const read = await readCurrent(() => readList("/v1/blocks"));
   if (!read) return;
   blocks = read.blocks;
   renderBlocks();
@@ -8404,7 +8455,7 @@ async function loadOffers() {
   if (!hasReadStatus(status) || status.setup_needed) {
     offers = [];
   } else {
-    const list = (await api("GET", "/v1/passkey-offers")).offers;
+    const list = (await readCurrent(() => api("GET", "/v1/passkey-offers"))).offers;
     offers = await Promise.all(list.map(async (o) => ({
       ...o,
       code: v.offerCode(await v.offerChallenge(v.fromB64u(o.offer_id), v.fromB64u(o.public_key), o.unwrap_key ? v.fromB64u(o.unwrap_key) : undefined)),
@@ -8507,7 +8558,7 @@ async function loadMachineOffers() {
   if (!hasReadStatus(status) || status.setup_needed) {
     machineOffers = [];
   } else {
-    const read = await readList("/v1/machine-offers");
+    const read = await readCurrent(() => readList("/v1/machine-offers"));
     const list = read ? (read.offers || []) : [];
     machineOffers = await Promise.all(list.map(async (o) => ({
       ...o,
@@ -14292,24 +14343,20 @@ async function refresh() {
     clearStartupWait();
     return true;
   }
-  await loadOffers();
-  await loadMachineOffers();
+  const readLists = () => Promise.all([
+    readList("/v1/credentials"),
+    readList("/v1/tokens"),
+    readList("/v1/jwt-trusts"),
+    readList("/v1/blocks"),
+    breachCanariesEnabled() ? readList("/v1/canaries") : { incidents: [], policies: [], decoys: [], diagnostics: {} },
+  ]);
+  const [lists] = await readCurrent(() => Promise.all([readLists(), loadPresets(), loadOffers(), loadMachineOffers()]));
   if (isDedicatedR21OrCeremonyView()) {
     clearStartupWait();
     listsWaiting = true;
     return true;
   }
-  await loadPresets();
   renderChoices();
-  const canaryPromise = breachCanariesEnabled()
-    ? readList("/v1/canaries")
-    : Promise.resolve({ incidents: [], policies: [], decoys: [], diagnostics: {} });
-  const lists = await Promise.all([readList("/v1/credentials"), readList("/v1/tokens"), readList("/v1/jwt-trusts"), readList("/v1/blocks"), canaryPromise]);
-  if (isDedicatedR21OrCeremonyView()) {
-    clearStartupWait();
-    listsWaiting = true;
-    return true;
-  }
   if (lists.includes(null)) {
     renderOverview();
     clearStartupWait();
@@ -14322,14 +14369,13 @@ async function refresh() {
   blocks = blocksNow;
   canaryState = canariesNow || { incidents: [], policies: [], decoys: [], diagnostics: {} };
   renderSecurityIncidents();
-  renderCredentials(credentials);
-  renderTokens(tokens);
-  renderJwtTrusts();
+  keepListFocus("credential-list", () => renderCredentials(credentials));
+  keepListFocus("token-list", () => renderTokens(tokens));
+  keepListFocus("jwt-trust-list", renderJwtTrusts);
   showLinkedMachine();
   renderDrafts();
   dashboardDrawn();
-  await loadKeys();
-  await refreshAudit();
+  await Promise.all([loadKeys(), refreshAudit()]);
   clearStartupWait();
   return true;
 }
