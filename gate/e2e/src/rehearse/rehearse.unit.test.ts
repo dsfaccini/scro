@@ -4,10 +4,19 @@
  * isolation, Tier 2 `--reuse-build` rejection, secret redaction, seeded RNG,
  * and CLI flag parsing without starting browsers or Go builds.
  */
+import { EventEmitter } from "node:events"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
+import { localMacVitestDefaults } from "../../../vitest.workers.mjs"
+import {
+  createPostActionCredentialWaiter,
+  navigateAndWaitForResponse,
+  type RehearsalPageLike,
+  type RehearsalRequestLike,
+  type RehearsalResponseLike,
+} from "./browser"
 import { parseCliArgs } from "./cli"
 import { buildCleanChildEnv, detectIsolationTier, runPreflight, verifyPreflightSentinel } from "./preflight"
 import { SecretRedactor } from "./redact"
@@ -175,5 +184,219 @@ describe("rehearse secret redaction, seeded RNG, and CLI parsing", () => {
         "not-a-repo",
       ]),
     ).toThrow(/owner\/repo/)
+  })
+})
+
+class FakePage implements RehearsalPageLike {
+  private readonly emitter = new EventEmitter()
+  private readonly frame = {}
+  gotoImpl: () => Promise<void> = async () => undefined
+
+  on(event: "request", listener: (req: RehearsalRequestLike) => void): void
+  on(event: "response", listener: (res: RehearsalResponseLike) => void): void
+  on(event: "framenavigated", listener: (frame: unknown) => void): void
+  on(
+    event: "request" | "response" | "framenavigated",
+    listener:
+      | ((req: RehearsalRequestLike) => void)
+      | ((res: RehearsalResponseLike) => void)
+      | ((frame: unknown) => void),
+  ): void {
+    this.emitter.on(event, listener)
+  }
+
+  off(event: "request", listener: (req: RehearsalRequestLike) => void): void
+  off(event: "response", listener: (res: RehearsalResponseLike) => void): void
+  off(event: "framenavigated", listener: (frame: unknown) => void): void
+  off(
+    event: "request" | "response" | "framenavigated",
+    listener:
+      | ((req: RehearsalRequestLike) => void)
+      | ((res: RehearsalResponseLike) => void)
+      | ((frame: unknown) => void),
+  ): void {
+    this.emitter.off(event, listener)
+  }
+
+  listenerCount(event: string): number {
+    return this.emitter.listenerCount(event)
+  }
+
+  mainFrame(): unknown {
+    return this.frame
+  }
+
+  async goto(_url: string): Promise<void> {
+    await this.gotoImpl()
+  }
+
+  emitRequest(method: string, url: string): RehearsalRequestLike {
+    const req: RehearsalRequestLike = { method: () => method, url: () => url }
+    this.emitter.emit("request", req)
+    return req
+  }
+
+  emitResponse(req: RehearsalRequestLike, status: number, body: string): RehearsalResponseLike {
+    const res: RehearsalResponseLike = {
+      url: () => req.url(),
+      request: () => req,
+      status: () => status,
+      ok: () => status >= 200 && status < 300,
+      text: async () => body,
+    }
+    this.emitter.emit("response", res)
+    return res
+  }
+
+  emitFrameNavigated(frame: unknown = this.frame): void {
+    this.emitter.emit("framenavigated", frame)
+  }
+}
+
+describe("rehearse remote-https response waiters", () => {
+  const vaultOrigin = "https://vault.example.test"
+  const gateOrigin = "https://gate.example.test"
+
+  it("ignores stale pre-store and in-flight /v1/credentials responses and resolves with the post-store list", async () => {
+    const page = new FakePage()
+    const waiter = createPostActionCredentialWaiter({
+      page,
+      vaultOrigin,
+      credentialId: "github-new",
+      timeoutMs: 250,
+    })
+    try {
+      // Pre-store response finishes before POST /v1/actions.
+      const preReq = page.emitRequest("GET", `${vaultOrigin}/v1/credentials`)
+      page.emitResponse(preReq, 200, JSON.stringify({ credentials: [] }))
+
+      // Another pre-store GET started before POST /v1/actions stays in flight.
+      const inFlightPreReq = page.emitRequest("GET", `${vaultOrigin}/v1/credentials`)
+
+      // POST /v1/actions succeeds.
+      const actionReq = page.emitRequest("POST", `${vaultOrigin}/v1/actions`)
+      page.emitResponse(actionReq, 200, JSON.stringify({ ok: true }))
+
+      // Stale in-flight pre-store response returns [] after POST /v1/actions.
+      page.emitResponse(inFlightPreReq, 200, JSON.stringify({ credentials: [] }))
+
+      // Overlapping post-action refresh returns [] before the stored list arrives.
+      const overlapPostReq = page.emitRequest("GET", `${vaultOrigin}/v1/credentials`)
+      page.emitResponse(overlapPostReq, 200, JSON.stringify({ credentials: [] }))
+
+      const waitPromise = waiter.wait()
+
+      // Final post-store refresh returns the stored credential.
+      const postReq = page.emitRequest("GET", `${vaultOrigin}/v1/credentials`)
+      page.emitResponse(
+        postReq,
+        200,
+        JSON.stringify({
+          credentials: [{ id: "github-new", gate: "github", placeholder: "scro-github-new" }],
+        }),
+      )
+
+      const list = await waitPromise
+      expect(list?.credentials).toEqual([{ id: "github-new", gate: "github", placeholder: "scro-github-new" }])
+      expect(page.listenerCount("request")).toBe(0)
+      expect(page.listenerCount("response")).toBe(0)
+    } finally {
+      waiter.dispose()
+    }
+  })
+
+  it("returns a post-store list missing the id on timeout, and undefined when only stale responses arrived", async () => {
+    const missingPage = new FakePage()
+    const missingWaiter = createPostActionCredentialWaiter({
+      page: missingPage,
+      vaultOrigin,
+      credentialId: "github-missing",
+      timeoutMs: 30,
+    })
+    try {
+      const actionReq = missingPage.emitRequest("POST", `${vaultOrigin}/v1/actions`)
+      missingPage.emitResponse(actionReq, 200, "{}")
+      const postReq = missingPage.emitRequest("GET", `${vaultOrigin}/v1/credentials`)
+      missingPage.emitResponse(postReq, 200, JSON.stringify({ credentials: [] }))
+      const result = await missingWaiter.wait()
+      expect(result).toEqual({ credentials: [] })
+    } finally {
+      missingWaiter.dispose()
+    }
+
+    const staleOnlyPage = new FakePage()
+    const staleOnlyWaiter = createPostActionCredentialWaiter({
+      page: staleOnlyPage,
+      vaultOrigin,
+      credentialId: "github-new",
+      timeoutMs: 30,
+    })
+    try {
+      const preReq = staleOnlyPage.emitRequest("GET", `${vaultOrigin}/v1/credentials`)
+      staleOnlyPage.emitResponse(preReq, 200, JSON.stringify({ credentials: [] }))
+      const actionReq = staleOnlyPage.emitRequest("POST", `${vaultOrigin}/v1/actions`)
+      staleOnlyPage.emitResponse(actionReq, 200, "{}")
+      const result = await staleOnlyWaiter.wait()
+      expect(result).toBeUndefined()
+    } finally {
+      staleOnlyWaiter.dispose()
+    }
+  })
+
+  it("waits for a post-navigation /api/waiting response in navigateAndWaitForResponse", async () => {
+    const page = new FakePage()
+    const staleReq = page.emitRequest("GET", `${gateOrigin}/api/waiting`)
+    page.gotoImpl = async () => {
+      // Stale response from the previous page arrives before navigation commits.
+      page.emitResponse(staleReq, 200, JSON.stringify({ items: [] }))
+      page.emitFrameNavigated()
+      const freshReq = page.emitRequest("GET", `${gateOrigin}/api/waiting`)
+      page.emitResponse(freshReq, 200, JSON.stringify({ items: [{ kind: "approval", approval: { id: "apr_123" } }] }))
+    }
+
+    const res = await navigateAndWaitForResponse({
+      page,
+      url: `${gateOrigin}/approvals`,
+      origin: gateOrigin,
+      pathname: "/api/waiting",
+      method: "GET",
+      timeoutMs: 250,
+    })
+    expect(res).toBeDefined()
+    expect(await res?.text()).toContain("apr_123")
+    expect(page.listenerCount("framenavigated")).toBe(0)
+    expect(page.listenerCount("request")).toBe(0)
+    expect(page.listenerCount("response")).toBe(0)
+  })
+})
+
+describe("localMacVitestDefaults", () => {
+  it("defaults to single worker without file parallelism on local macOS", () => {
+    expect(localMacVitestDefaults("darwin", {})).toEqual({ maxWorkers: 1, fileParallelism: false })
+    expect(localMacVitestDefaults("darwin", { CI: "" })).toEqual({ maxWorkers: 1, fileParallelism: false })
+    expect(localMacVitestDefaults("darwin", { VITEST_MAX_WORKERS: "1" })).toEqual({
+      maxWorkers: 1,
+      fileParallelism: false,
+    })
+    expect(localMacVitestDefaults("darwin", { VITEST_MAX_WORKERS: "3" })).toEqual({ maxWorkers: 3 })
+    expect(localMacVitestDefaults("darwin", { VITEST_MAX_WORKERS: "0" })).toEqual({
+      maxWorkers: 1,
+      fileParallelism: false,
+    })
+    expect(localMacVitestDefaults("darwin", { VITEST_MAX_WORKERS: "-2" })).toEqual({
+      maxWorkers: 1,
+      fileParallelism: false,
+    })
+    expect(localMacVitestDefaults("darwin", { VITEST_MAX_WORKERS: "abc" })).toEqual({
+      maxWorkers: 1,
+      fileParallelism: false,
+    })
+  })
+
+  it("leaves Linux and CI unchanged", () => {
+    expect(localMacVitestDefaults("linux", {})).toEqual({})
+    expect(localMacVitestDefaults("linux", { VITEST_MAX_WORKERS: "2" })).toEqual({})
+    expect(localMacVitestDefaults("darwin", { CI: "true" })).toEqual({})
+    expect(localMacVitestDefaults("darwin", { CI: "1", VITEST_MAX_WORKERS: "2" })).toEqual({})
   })
 })
