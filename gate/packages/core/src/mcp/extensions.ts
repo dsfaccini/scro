@@ -96,7 +96,8 @@ export const extractMcpClientCapabilities = (
   return next
 }
 
-const approvalIdPattern = /\b(apr_[A-Za-z0-9_-]{4,64})\b/
+/** No `\b` at the end: an id can end in `-`, and `\b` would cut it off. */
+const approvalIdPattern = /\b(apr_[A-Za-z0-9_-]{4,64})/
 
 /** Extracts the first `apr_…` approval id from a gate message, if present. */
 export const extractMcpApprovalId = (text: string): string | undefined => approvalIdPattern.exec(text)?.[1]
