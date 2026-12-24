@@ -56,6 +56,7 @@ export class Desktop {
 	private readonly clock: HTMLElement;
 	private readonly sheet: HTMLElement;
 	private showing: 'gate' | 'vault' | null = null;
+	private switchRaf = 0;
 
 	constructor(terminal: HTMLElement, private readonly base: string) {
 		this.gateFrame = el('iframe', 'frame frame-gate');
@@ -126,6 +127,7 @@ export class Desktop {
 		const fit = () => {
 			this.root.classList.toggle('narrow', narrow.matches);
 			if (narrow.matches) this.setDevice('iphone');
+			else this.syncNotices();
 		};
 		narrow.addEventListener('change', fit);
 		this.setDevice(embedded ? 'iphone' : 'mac');
@@ -160,9 +162,33 @@ export class Desktop {
 		if (homeDate) homeDate.textContent = now.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
 	}
 
+	private noticeHost(): HTMLElement {
+		return this.deviceNow === 'iphone' && !this.root.classList.contains('narrow') ? this.phoneNotices : this.notices;
+	}
+
+	private syncNotices() {
+		const target = this.noticeHost();
+		const other = target === this.phoneNotices ? this.notices : this.phoneNotices;
+		while (other.firstChild) target.append(other.firstChild);
+	}
+
 	setDevice(device: Device) {
+		const changed = this.root.dataset.device !== undefined && this.root.dataset.device !== device;
+		if (changed) {
+			this.root.dataset.switching = 'true';
+			window.cancelAnimationFrame(this.switchRaf);
+		}
 		this.root.dataset.device = device;
 		for (const b of this.toggle.querySelectorAll<HTMLElement>('.toggle-option')) b.setAttribute('aria-checked', String(b.dataset.device === device));
+		this.syncNotices();
+		if (changed) {
+			// Commit the target device geometry with transitions disabled before re-enabling them.
+			void this.root.offsetWidth;
+			this.switchRaf = window.requestAnimationFrame(() => {
+				this.switchRaf = 0;
+				delete this.root.dataset.switching;
+			});
+		}
 	}
 
 	get deviceNow(): Device {
@@ -181,7 +207,7 @@ export class Desktop {
 
 	/** A scro notification; resolves when the person clicks it. */
 	notify(notice: Notice): Promise<void> {
-		const host = this.deviceNow === 'iphone' && !this.root.classList.contains('narrow') ? this.phoneNotices : this.notices;
+		const host = this.noticeHost();
 		const img = el('img', 'notice-icon');
 		img.src = `${this.base}/scro-icon.svg`;
 		img.alt = '';
