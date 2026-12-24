@@ -43,7 +43,7 @@ aws ec2.data_read
 
 aws ec2.instance_write
   says: start, stop, reboot, terminate, monitor or copy the disk of, or change any setting, startup script, security group or IAM role of,
-  says: start, launch with any code, stop, reboot, terminate, monitor, copy the disk of or change any instance, its startup script, security groups or IAM role, change any event window or Instance Connect endpoint, or create, change or delete any fleet, Spot request or launch template
+  says: start, launch with any code, stop, reboot, terminate, monitor, copy the disk of or change any instance, its startup script, security groups or IAM role, change any event window or Instance Connect endpoint, cancel any bundle task, or create, change or delete any fleet, Spot request or launch template
   ec2 AssociateIamInstanceProfile
   ec2 BundleInstance
   ec2 CancelBundleTask

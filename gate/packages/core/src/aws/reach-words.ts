@@ -25,7 +25,7 @@ export const awsReachWords: Partial<Readonly<Record<AwsActionName, ReachPhrase>>
   ],
   "ec2.instance_write": [
     "start, stop, reboot, terminate, monitor or copy the disk of, or change any setting, startup script, security group or IAM role of,",
-    "start, launch with any code, stop, reboot, terminate, monitor, copy the disk of or change any instance, its startup script, security groups or IAM role, change any event window or Instance Connect endpoint, or create, change or delete any fleet, Spot request or launch template",
+    "start, launch with any code, stop, reboot, terminate, monitor, copy the disk of or change any instance, its startup script, security groups or IAM role, change any event window or Instance Connect endpoint, cancel any bundle task, or create, change or delete any fleet, Spot request or launch template",
   ],
   "ec2.network_write": [
     "attach any IP address, public ones included, or any network interface to, or route any traffic through",

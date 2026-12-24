@@ -5,8 +5,8 @@
  * /docs/demo/, and of the second. The other runs open the homepage. The
  * store-a-key screen types itself in; on the phone a press skips ahead. It
  * fails on any console error or warning, which includes every request the
- * fake backend has no answer for, and checks the terminal's lines and the end
- * card.
+ * fake backend has no answer for, and on an approval screen that leaves its
+ * pattern, and checks the terminal's lines and the end card.
  *
  *   bun run build && bun scripts/demo-browser.ts [out dir]
  *
@@ -17,6 +17,7 @@
 import { existsSync, mkdirSync, readdirSync, renameSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { type BrowserContext, chromium, type FrameLocator, type Locator, type Page } from 'playwright-core';
+import { checkDecisionScreen } from '../../scripts/browser-a11y-checks.mjs';
 
 const dist = resolve(import.meta.dir, '../dist');
 const out = process.argv[2] === undefined ? null : resolve(process.argv[2]);
@@ -150,6 +151,14 @@ async function storeKey(r: Run, skip = false) {
 	await backToTerminal(r);
 }
 
+/** Fails when the approval or Deny screen in the demo's window leaves its pattern, as the gate's own browser tests do. */
+async function patternHolds(r: Run, label: string) {
+	const frame = await (await r.page.locator('.frame-gate').elementHandle())?.contentFrame();
+	if (!frame) throw new Error(`${r.name}: no gate window on the ${label} approval`);
+	const wrong = await checkDecisionScreen({ mouse: r.page.mouse, evaluate: frame.evaluate.bind(frame) });
+	if (wrong.length) throw new Error(`${r.name}, ${label}: ${wrong.join('\n')}`);
+}
+
 /** An approval: the notification, the approval page, the option, then the vault page's tap, or Deny. */
 async function decide(r: Run, label: string, how: { readonly grant?: string; readonly deny?: boolean } = {}) {
 	await clickNotice(r);
@@ -163,9 +172,11 @@ async function decide(r: Run, label: string, how: { readonly grant?: string; rea
 		const choice = await time.locator('option').filter({ hasText: `for ${how.grant},` }).first().getAttribute('value');
 		await time.selectOption(choice);
 	}
+	await patternHolds(r, label);
 	await r.shot(`${label}-approval`);
 	if (how.deny) {
 		await page.getByRole('button', { name: 'Deny', exact: true }).click();
+		await patternHolds(r, `${label} deny`);
 		await page.locator('.ask-no').getByRole('button', { name: 'Deny', exact: true }).click();
 		await r.shot(`${label}-denied`);
 		await backToTerminal(r);
