@@ -18,10 +18,19 @@ import {
   type RehearsalResponseLike,
 } from "./browser"
 import { parseCliArgs } from "./cli"
+import { approvalIdIn } from "./helpers"
 import { buildCleanChildEnv, detectIsolationTier, runPreflight, verifyPreflightSentinel } from "./preflight"
 import { SecretRedactor } from "./redact"
 import { parseRemoteSmokeArgs } from "./remote-github-smoke"
 import { SeededRng } from "./types"
+
+describe("approvalIdIn", () => {
+  it("reads the whole approval id, one that ends in - included", () => {
+    expect(approvalIdIn("(approval apr_AAAAAAAAAAAAAAA-); run scro approval wait apr_AAAAAAAAAAAAAAA-, then")).toBe("apr_AAAAAAAAAAAAAAA-")
+    expect(approvalIdIn("(approval apr_AAAAAAAAAAAAAAAA)")).toBe("apr_AAAAAAAAAAAAAAAA")
+    expect(approvalIdIn("no approval")).toBeUndefined()
+  })
+})
 
 describe("rehearse preflight and isolation", () => {
   it("passes the built-in sentinel self-test (rejects sentinel env and credential file)", () => {
