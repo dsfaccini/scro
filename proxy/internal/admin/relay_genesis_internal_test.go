@@ -7,6 +7,7 @@ import (
 )
 
 func TestGateGenesisAdmissionMatchesFenceLag1(t *testing.T) {
+	t.Parallel()
 	vaultID := devices.SHA256Hex([]byte("v-relay-lag1"))
 	otherVault := devices.SHA256Hex([]byte("v-relay-other"))
 	w0 := devices.SHA256Hex([]byte("rw0"))

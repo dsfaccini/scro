@@ -56,6 +56,7 @@ func (e *env) passkeyKinds() map[string]string {
 // passkey.add or passkey.remove (C2). The last passkey that unlocks cannot be
 // removed.
 func TestApprovesOnlyPasskey(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 600)
@@ -137,6 +138,7 @@ func TestApprovesOnlyPasskey(t *testing.T) {
 // or a credential more reach (C275). Each kind gets 403 approves_only,
 // changes nothing, and succeeds from the passkey that unlocks.
 func TestApprovesOnlyCannotWiden(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -207,6 +209,7 @@ func TestApprovesOnlyCannotWiden(t *testing.T) {
 // record from before, without the member, keeps its record MAC and takes
 // either.
 func TestBackupEligibleRecorded(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -242,6 +245,7 @@ func TestBackupEligibleRecorded(t *testing.T) {
 // as an earlier build stored it, keeps its record MAC and takes an assertion
 // with BE set or clear.
 func TestBackupEligibleOlderRecord(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	vaultKey := softpasskey.NewVaultKey()
 	first := e.newPasskey(vaultKey)
@@ -298,6 +302,7 @@ func mustJSONString(t *testing.T, v any) []byte {
 // empty member is not an absent one, and vault.setup refuses a first passkey
 // that approves only, at the challenge already.
 func TestPasskeyKindMembers(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	vaultKey := softpasskey.NewVaultKey()
 	p := e.newPasskey(vaultKey)
@@ -331,6 +336,7 @@ func TestPasskeyKindMembers(t *testing.T) {
 // stays while locked. A record a state.json writer added is never in it (C2).
 // GET /v1/status's passkeys_verified says whether it is set.
 func TestVerifiedPasskeys(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	listed := func() ([]string, bool) {
 		t.Helper()
@@ -396,6 +402,7 @@ func (e *env) windowEnd() string {
 // vault and a window past its end are refused, and audit verify takes the
 // record.
 func TestVaultExtend(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 600)

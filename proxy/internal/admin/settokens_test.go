@@ -76,6 +76,7 @@ func (e *env) tokenUses(id string, want ...string) {
 // takes it from others. Only their credential lists and record MACs change,
 // under one state_seq step and one audit record.
 func TestCredentialSetTokens(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -138,6 +139,7 @@ func TestCredentialSetTokens(t *testing.T) {
 // each token sorted, once and with a well-formed stamp, at the challenge
 // already.
 func TestCredentialSetTokensForm(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -177,6 +179,7 @@ func TestCredentialSetTokensForm(t *testing.T) {
 // an action whose challenge came before. No token changes and no record is
 // written.
 func TestCredentialSetTokensStale(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(e *env, p passkey, id string){
 		"its credentials changed": func(e *env, p passkey, id string) {
 			e.mustAct(setCredentials(id, "mistral"), p.cred, nil, nil)
@@ -254,6 +257,7 @@ func TestCredentialSetTokensStale(t *testing.T) {
 // refuses: a second holder of a placeholder name, a Railway one too, and,
 // with SCRO_PROXY_TOKEN_SET_CREDENTIALS=off, the change.
 func TestCredentialSetTokensRefused(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -303,6 +307,7 @@ func TestCredentialSetTokensRefused(t *testing.T) {
 // a set_tokens that only takes the credential from tokens, and none that
 // gives it to one (C275, C486).
 func TestCredentialSetTokensApprovesOnly(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -325,6 +330,7 @@ func TestCredentialSetTokensApprovesOnly(t *testing.T) {
 
 // TestTokenStampRead: GET /v1/tokens serves the store's token stamp.
 func TestTokenStampRead(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 3600)

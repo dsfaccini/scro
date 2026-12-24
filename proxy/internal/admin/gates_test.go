@@ -11,6 +11,7 @@ import (
 // TestGateRules checks the three refusals of C4 over two gates, which the
 // built-in presets do not have yet.
 func TestGateRules(t *testing.T) {
+	t.Parallel()
 	g := gateRules{
 		hosts: map[string]string{"api.github.com:443": "github", "github.com:443": "github", "sts.amazonaws.com:443": "aws"},
 		gates: []string{"aws", "github"},
@@ -67,6 +68,7 @@ func TestGateRules(t *testing.T) {
 // hosts carry gate fly, Slack's two carry gate slack, and those are the gates. The preset aws's two global hosts are its only hosts that are not
 // templates.
 func TestPresetGates(t *testing.T) {
+	t.Parallel()
 	if strings.Join(presetGates.gates, ",") != "aws,azure,cloudflare,fly,gcp,github,googleworkspace,hetzner,llm,mcp,railway,slack" || len(presetGates.hosts) != 25 {
 		t.Fatalf("presetGates = %+v", presetGates)
 	}
@@ -92,6 +94,7 @@ func TestPresetGates(t *testing.T) {
 // TestCheckAzure checks that azure_oauth, the Azure host table and the gate
 // azure go together.
 func TestCheckAzure(t *testing.T) {
+	t.Parallel()
 	inj := func(host string, scheme store.Scheme) store.Injection {
 		return store.Injection{Host: host, Scheme: scheme}
 	}
@@ -117,6 +120,7 @@ func TestCheckAzure(t *testing.T) {
 
 // TestCheckSigV4 checks the injection rules of docs/design/aws-proxy.md §6.
 func TestCheckSigV4(t *testing.T) {
+	t.Parallel()
 	inj := func(pairs ...string) []store.Injection {
 		var out []store.Injection
 		for i := 0; i < len(pairs); i += 2 {
@@ -154,6 +158,7 @@ func TestCheckSigV4(t *testing.T) {
 }
 
 func TestCheckLlmGate(t *testing.T) {
+	t.Parallel()
 	allow := func(hosts ...string) []allowlist.Rule {
 		var out []allowlist.Rule
 		for _, h := range hosts {
@@ -198,6 +203,7 @@ func TestCheckLlmGate(t *testing.T) {
 }
 
 func TestCheckMCPGateAndSchemes(t *testing.T) {
+	t.Parallel()
 	allow := func(host string) []allowlist.Rule {
 		return []allowlist.Rule{{Host: host, Methods: []string{"*"}, Path: "/**"}}
 	}

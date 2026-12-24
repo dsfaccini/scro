@@ -8,6 +8,7 @@ import (
 )
 
 func TestBreachCanariesDisabledFailsClosed(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	// newEnv leaves Options.Canaries untyped nil (default off).
 	pk, _ := e.setUp()

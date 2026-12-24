@@ -250,7 +250,7 @@ describe("nested confined session enforcement in run.ts", () => {
       https_proxy: "http://box1:scrofw_s_active@localhost:49100",
     }
     const layer = Layer.succeed(AgentMachine, { home, cwd: home, etc: "/etc", env })
-    const selfLayer = SelfCommand.layer
+    const selfLayer = Layer.succeed(SelfCommand, SelfCommand.of({ argv: ["bun", "--config=/dev/null", "--no-env-file", join(import.meta.dirname, "..", "bin.ts")] }))
 
     // Even without SCRO_CONFINEMENT_ACTIVE, hidden env + readable ca.pem + session URL detects active sandbox.
     const disableRes = await Effect.runPromise(

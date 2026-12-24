@@ -207,10 +207,34 @@ defaults:
     working-directory: gate
 
 jobs:
-  e2e:
+  e2e-shard:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: scenarios
+            files: "src/scenarios.test.ts"
+            needs_uv: false
+            needs_cf: false
+            needs_chromium: false
+          - shard: cloud-a
+            files: "src/fly.test.ts src/cloudflare.test.ts src/pg-named-ops.test.ts src/intake.test.ts src/mcp-harnesses.test.ts"
+            needs_uv: false
+            needs_cf: true
+            needs_chromium: false
+          - shard: cloud-b
+            files: "src/gcp.test.ts src/railway.test.ts src/aws.test.ts src/breach-canaries.test.ts src/mcp-oauth.test.ts"
+            needs_uv: true
+            needs_cf: false
+            needs_chromium: true
+          - shard: core
+            files: "src/slack.test.ts src/canary.test.ts src/confinement.test.ts src/hw-identity.test.ts src/keys.test.ts src/mcp.test.ts src/native-vault-fixture.test.ts src/passkey-offer.test.ts src/r21-old-image-rollback.test.ts src/r21-seam-controls.test.ts src/two-owners.test.ts"
+            needs_uv: true
+            needs_cf: false
+            needs_chromium: false
     steps:
       - uses: actions/checkout@v7
         with:
@@ -221,46 +245,72 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: gate/package.json
-      # This job's Go build cache and the Go toolchain, as in proxy-ci.yml.
       - id: go
         run: echo "version=$(sed -n 's/^go //p' ../proxy/go.mod)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6
         with:
+          path: ${{ runner.tool_cache }}/go/${{ steps.go.outputs.version }}
+          key: go-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.version }}
+      - uses: actions/cache@v6
+        with:
           path: |
+            ~/go/pkg/mod
             ~/.cache/go-build
-            ${{ runner.tool_cache }}/go/${{ steps.go.outputs.version }}
-          key: go-seam-e2e-${{ hashFiles('proxy/go.mod', 'proxy/**/*.go', 'proxy/internal/admin/assets/**') }}
-          restore-keys: go-seam-e2e-
+          key: go-seam-e2e-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proxy/go.mod', 'proxy/go.sum') }}
+          restore-keys: go-seam-e2e-build-${{ runner.os }}-${{ runner.arch }}-
       - uses: actions/setup-go@v7
         with:
           go-version-file: proxy/go.mod
           cache: false
-      # The agent runs with PATH=/usr/bin:/bin.
-      - name: Install gh
-        run: test -x /usr/bin/gh || { sudo apt-get update && sudo apt-get install -y gh; }
-      - run: /usr/bin/gh --version
-      # railway.test.ts and fly.test.ts trace the CLIs' connect calls with strace.
-      - name: Install strace
-        run: command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
-      # confinement.test.ts runs real bwrap sandboxes on Linux.
-      - name: Install bubblewrap
-        run: command -v bwrap || { sudo apt-get update && sudo apt-get install -y bubblewrap; }
-      # breach-canaries.test.ts runs ripgrep in its isolated temp-HOME CLI sweep.
-      - name: Install ripgrep
-        run: command -v rg || { sudo apt-get update && sudo apt-get install -y ripgrep; }
-      # The fake AWS and the fake Google, and their clients' environments
-      # (proxy/e2e/fake-aws, C78; proxy/e2e/fake-google). Stack.start syncs each.
+      # The agent runs with PATH=/usr/bin:/bin (gh), railway/fly trace with strace,
+      # confinement runs real bwrap, and breach-canaries runs ripgrep.
+      - name: Install system tools
+        run: |
+          missing=()
+          test -x /usr/bin/gh || missing+=(gh)
+          command -v strace >/dev/null || missing+=(strace)
+          command -v bwrap >/dev/null || missing+=(bubblewrap)
+          command -v rg >/dev/null || missing+=(ripgrep)
+          if [ ${#missing[@]} -gt 0 ]; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q --no-install-recommends "${missing[@]}"
+          fi
+          /usr/bin/gh --version
+      # The fake AWS, fake Google, and Slack Python SDK clients use uv.
       - uses: astral-sh/setup-uv@v10.3.0
+        if: matrix.needs_uv
         with:
           version: "0.13.5"
       - run: bun install --frozen-lockfile
-      # cf and Wrangler at the versions e2e/cloudflare-clients pins, for
-      # cloudflare.test.ts, which installs them itself when run alone.
+      # cf and Wrangler at the versions e2e/cloudflare-clients pins, for cloudflare.test.ts.
       - name: Install cf and Wrangler
+        if: matrix.needs_cf
         run: bun install --frozen-lockfile --cwd e2e/cloudflare-clients
       # mcp-oauth.test.ts drives the vault offer page in headless Chromium.
+      - uses: actions/cache@v6
+        if: matrix.needs_chromium
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/scro/chromium-fonts
+          key: chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gate/scripts/headless-chromium.sh') }}
       - name: Install headless Chromium
+        if: matrix.needs_chromium
         run: scripts/headless-chromium.sh
-      - run: bun run e2e
+      - name: Run seam e2e (${{ matrix.shard }})
+        run: bunx vitest run --config e2e/vitest.config.ts ${{ matrix.files }}
         env:
           SCRO_PROXY_DIR: ${{ github.workspace }}/proxy
+
+  e2e:
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    needs: e2e-shard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all shards passed
+        working-directory: .
+        run: |
+          if [ "${{ needs.e2e-shard.result }}" != "success" ]; then
+            echo "seam e2e shards result: ${{ needs.e2e-shard.result }}" >&2
+            exit 1
+          fi

@@ -17,7 +17,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dsfaccini/scro/proxy/internal/ca"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -61,10 +60,7 @@ func (up *rwUpstream) received() []upstreamHit {
 // railway, which the harness's gate process allows by default.
 func newRailwayHarness(t *testing.T) (*harness, *rwUpstream) {
 	t.Helper()
-	upCA, err := ca.LoadOrCreate(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	upCA := sharedUpstreamCA(t)
 	up := &rwUpstream{}
 	srv := httptest.NewUnstartedServer(up)
 	srv.TLS = &tls.Config{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) { return upCA.Leaf(hello.ServerName) }}
@@ -134,6 +130,7 @@ func checkRailwayRefusal(t *testing.T, r result, kind refusal, up bool) {
 // that carries no credential header, as the CLI's public template read,
 // gets the token's one Railway credential (C93, docs/design/railway.md §7.1).
 func TestRailwayCredential(t *testing.T) {
+	t.Parallel()
 	h, up := newRailwayHarness(t)
 	for i, head := range []string{"Authorization: Bearer " + rwWorkspace + "\r\nContent-Type: application/json\r\n", "Content-Type: application/json\r\n"} {
 		r := h.rwDo("POST", railway.GraphQLPath, head, rwQuery)
@@ -168,6 +165,7 @@ func TestRailwayCredential(t *testing.T) {
 // header while no credential, or two, hold the name, is refused before the
 // gate (docs/design/railway.md §7.1).
 func TestRailwaySeveralCredentials(t *testing.T) {
+	t.Parallel()
 	h, up := newRailwayHarness(t)
 	rw := presets.Railway()
 	h.state.mu.Lock()
@@ -235,6 +233,7 @@ func TestRailwaySeveralCredentials(t *testing.T) {
 // the up route 400 with {"message"}, the shapes the CLI prints
 // (docs/design/railway.md §7.2).
 func TestRailwayRefusals(t *testing.T) {
+	t.Parallel()
 	h, up := newRailwayHarness(t)
 	// No socket on a host whose credentials carry a gate: the WebSocket
 	// subscriptions. No allow rule: the internal endpoint, the login flow.
@@ -253,6 +252,7 @@ func TestRailwayRefusals(t *testing.T) {
 // reaches the agent verbatim; one outside it fails closed, in the route's
 // shape too.
 func TestRailwayGateDeny(t *testing.T) {
+	t.Parallel()
 	h, up := newRailwayHarness(t)
 	const apr = "apr_0123456789abcdef"
 	deny := func(status int, b []byte) func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
@@ -297,6 +297,7 @@ type rwVector struct {
 // rule, which internal/gate TestRailwayDenyVectors runs, and the proxy
 // process's own refusals on backboard.railway.com as it writes them.
 func TestRailwayVectors(t *testing.T) {
+	t.Parallel()
 	const path = "../../docs/testdata/railway_denies.json"
 	const apr = "apr_0123456789abcdef"
 	gql, upURL := "https://"+rwHost+railway.GraphQLPath, "https://"+rwHost+rwUp+"?serviceId=&message=deploy"

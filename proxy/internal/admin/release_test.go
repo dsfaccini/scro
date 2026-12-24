@@ -35,6 +35,7 @@ func putSimpleCred(t *testing.T, e *env, vaultKey []byte, signer *softpasskey.Cr
 // state MACs, writes token.release_credentials, leaves other tokens untouched,
 // and locks the vault if audit append fails.
 func TestReleaseCredentials(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	hp := e.runHappyPath()
 	first := hp.second
@@ -110,6 +111,7 @@ func TestReleaseCredentials(t *testing.T) {
 //   - an approves-only passkey may sign a token.set_credentials that only
 //     removes credentials, and cannot sign one that adds any.
 func TestSetCredentialsRequestAndApprovesOnly(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 600)

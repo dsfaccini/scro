@@ -129,6 +129,7 @@ func readFile(t *testing.T, path string) []byte {
 // a possession finds no offer; a passkey.add that names an offer without an
 // unwrap key is refused at the challenge.
 func TestPasskeyOffersOff(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 600)
@@ -159,6 +160,7 @@ func TestPasskeyOffersOff(t *testing.T) {
 // POST /v1/verify-assertion and changes that need no vault key and widen
 // nothing, and cannot unlock, add or remove a passkey.
 func TestPasskeyOffer(t *testing.T) {
+	t.Parallel()
 	e, first, vaultKey := newOffersEnv(t)
 	if _, resp := e.do("GET", "/v1/status", nil); resp["passkey_offers"] != true {
 		t.Fatalf("status passkey_offers = %v, want true", resp["passkey_offers"])
@@ -281,6 +283,7 @@ func TestPasskeyOffer(t *testing.T) {
 
 // TestPasskeyOfferRules: what opening, possession and the add refuse.
 func TestPasskeyOfferRules(t *testing.T) {
+	t.Parallel()
 	e, first, _ := newOffersEnv(t)
 
 	// Opening.
@@ -381,6 +384,7 @@ func TestPasskeyOfferRules(t *testing.T) {
 // and a restart close an offer, pending or possessed; a closed offer is never
 // listed or added, and frees the slot.
 func TestPasskeyOfferCloses(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(e *env, first passkey){
 		"expiry": func(e *env, _ passkey) { e.clock.Advance(10 * time.Minute) },
 		"signed lock": func(e *env, first passkey) {

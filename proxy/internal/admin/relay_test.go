@@ -104,6 +104,7 @@ func jsonAnswer(status int, body string) http.HandlerFunc {
 
 // The vault listener holds a relayed call longer than the relay waits.
 func TestRelayDeadlineAboveTimeout(t *testing.T) {
+	t.Parallel()
 	if admin.RelayDeadline <= gate.RelayTimeout || gate.RelayTimeout <= 15*time.Second {
 		t.Fatalf("relay deadline %s, timeout %s: want deadline > timeout > 15 s", admin.RelayDeadline, gate.RelayTimeout)
 	}
@@ -112,6 +113,7 @@ func TestRelayDeadlineAboveTimeout(t *testing.T) {
 // A name not on the list answers 404 and reaches nothing: production's ten
 // names are each a ceremony's begin or finish, never a prefix or a guess.
 func TestRelayRefusesNamesNotListed(t *testing.T) {
+	t.Parallel()
 	g := newFakeGate(t, jsonAnswer(200, `{}`))
 	e := newRelayEnv(t, g, 0, admin.RelayNames...)
 	for _, name := range []string{"facts", "approval", "x", "approval.begin.x", "signin", "passkey.add", "Approval.begin", "unblock.begin", "unblock.finish"} {
@@ -127,6 +129,7 @@ func TestRelayRefusesNamesNotListed(t *testing.T) {
 }
 
 func TestRelayNoGateProcess(t *testing.T) {
+	t.Parallel()
 	e := newRelayEnv(t, nil, 0, "signin.begin")
 	rec := e.post("/v1/relay/signin.begin", "application/json", []byte(`{}`), nil)
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"no_gate_process"`) {
@@ -138,6 +141,7 @@ func TestRelayNoGateProcess(t *testing.T) {
 // and the browser's content type only, and answers with the gate process's
 // status and body under the vault page's headers and none of the gate's.
 func TestRelayForwards(t *testing.T) {
+	t.Parallel()
 	g := newFakeGate(t, jsonAnswer(201, `{"facts": not parsed`))
 	e := newRelayEnv(t, g, 0, "signin.begin")
 	body := []byte(`{"id": "ap_1", not JSON either`)
@@ -204,6 +208,7 @@ func TestRelayForwards(t *testing.T) {
 
 // The gate's status is relayed, a refusal included.
 func TestRelayGateStatus(t *testing.T) {
+	t.Parallel()
 	g := newFakeGate(t, jsonAnswer(404, `{"error":"no such approval"}`))
 	e := newRelayEnv(t, g, 0, "signin.begin")
 	rec := e.post("/v1/relay/signin.begin", "application/json", []byte(`{}`), nil)
@@ -215,6 +220,7 @@ func TestRelayGateStatus(t *testing.T) {
 // Request and response bounds, content types, a timeout and a dead gate
 // process all fail closed, and nothing the gate answered reaches the browser.
 func TestRelayBounds(t *testing.T) {
+	t.Parallel()
 	big := strings.Repeat("a", gate.MaxRelayResponseBytes+1)
 	tests := []struct {
 		name        string

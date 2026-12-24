@@ -14,6 +14,7 @@ import (
 // preset's token is refused once it opens, whoever sends it. A bot's and a
 // user's token share one machine token.
 func TestCredentialPutSlack(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)

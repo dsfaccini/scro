@@ -31,6 +31,7 @@ func (h *harness) setCredentials(creds ...store.Credential) {
 // credential gates when a login header holds a value that is no placeholder,
 // and no login header holds a placeholder.
 func TestCarriesOwnLogin(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	asked := store.Credential{
 		ID:     "asked",
@@ -109,6 +110,7 @@ func TestCarriesOwnLogin(t *testing.T) {
 // default, holds placeholderWord, so a stale or another host's placeholder
 // built from it stays on the credential path.
 func TestPresetPlaceholdersAreWords(t *testing.T) {
+	t.Parallel()
 	values := []string{presets.DefaultPlaceholder}
 	for _, p := range presets.All() {
 		values = append(values, p.PlaceholderValue(), p.PlaceholderValue()+"-a1b2c3d4")
@@ -125,6 +127,7 @@ func TestPresetPlaceholdersAreWords(t *testing.T) {
 // and tunnelled for any other; a host a gate or ask rules cover is
 // terminated for every token.
 func TestUngatedHostTunnelsForOtherTokens(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.state.mu.Lock()
 	tok := h.state.tokens[h.tokenID]
@@ -160,6 +163,7 @@ func TestUngatedHostTunnelsForOtherTokens(t *testing.T) {
 // headers, outside the allow rules too, with no gate asked and with the
 // vault locked; a placeholder still gets the vaulted secret.
 func TestOwnLoginGoesUntouched(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.state.mu.Lock()
 	creds := slices.DeleteFunc(h.state.creds, func(c store.Credential) bool { return c.Gate != "" || c.ID == "github-alt" })
@@ -221,6 +225,7 @@ func TestOwnLoginGoesUntouched(t *testing.T) {
 // never does. A vault lock ends the token, so an own login on a connection
 // still open is refused.
 func TestOwnLoginOnAnEphemeralToken(t *testing.T) {
+	t.Parallel()
 	h, ephTok, et := newEphemeralHarness(t)
 	h.state.mu.Lock()
 	creds := slices.DeleteFunc(h.state.creds, func(c store.Credential) bool { return c.Gate != "" || c.ID == "github-alt" })

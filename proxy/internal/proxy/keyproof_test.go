@@ -98,6 +98,7 @@ func hostNameOf(hp string) string {
 }
 
 func TestKeyProofEnforcedAndReplayBlocked(t *testing.T) {
+	t.Parallel()
 	priv, spki := generateP256Key(t)
 	otherPriv, _ := generateP256Key(t)
 	h := newHarness(t, func(cfg *Config) {
@@ -176,6 +177,7 @@ func TestKeyProofEnforcedAndReplayBlocked(t *testing.T) {
 }
 
 func TestKeyProofSessionClaimsAttenuationAndGroupBlocks(t *testing.T) {
+	t.Parallel()
 	priv, spki := generateP256Key(t)
 	blockDir := t.TempDir()
 	bl, err := blocks.Open(blockDir, time.Now)
@@ -298,6 +300,7 @@ func TestKeyProofSessionClaimsAttenuationAndGroupBlocks(t *testing.T) {
 }
 
 func TestHTTP2ConnectMultiplexingWithSingleKeyProof(t *testing.T) {
+	t.Parallel()
 	priv, spki := generateP256Key(t)
 	h := newHarness(t, func(cfg *Config) {
 		cfg.TLS = true
@@ -418,6 +421,7 @@ func (f *fakeEnrollHandler) ServeEnrollHTTP(w http.ResponseWriter, r *http.Reque
 }
 
 func TestKeyProofAncestorBlockAndProxyEnroll(t *testing.T) {
+	t.Parallel()
 	priv, spki := generateP256Key(t)
 	enroll := &fakeEnrollHandler{}
 	blk, err := blocks.Open(t.TempDir(), func() time.Time { return time.Now() })

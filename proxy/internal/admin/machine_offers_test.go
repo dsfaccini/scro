@@ -44,6 +44,7 @@ func signOfferPossession(t *testing.T, priv *ecdsa.PrivateKey, challenge []byte,
 }
 
 func TestMachineOffersEnrollmentAndBlocks(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 600)

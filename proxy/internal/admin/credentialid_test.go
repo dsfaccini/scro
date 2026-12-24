@@ -24,6 +24,7 @@ func setCredentialLabel(id, label string) map[string]any {
 // that replaces says so and keeps the id. Deleting a credential retires its
 // id for good, through a lock and a restart.
 func TestCredentialIDsNeverReused(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -104,6 +105,7 @@ func TestCredentialIDsNeverReused(t *testing.T) {
 // sealed secret, the credential stamp and updated_at, and a put that
 // replaces keeps it and may not carry one. The state MAC covers it.
 func TestCredentialLabel(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	status, resp := e.act(setCredentialLabel("openai-x8k2m4pq", "work"), first.cred, nil, nil)

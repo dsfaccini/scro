@@ -79,6 +79,7 @@ func apiHits(up *googleUpstream) []googleHit {
 // refreshes both placeholders at the token host, and neither placeholder works
 // on the other's hosts.
 func TestWorkspaceBesideGCP(t *testing.T) {
+	t.Parallel()
 	h, up := newWorkspaceHarness(t)
 	for _, placeholder := range []string{gcpPlaceholder, wsPlaceholder} {
 		if r := h.awsDo(gcpToken, refreshRequest(placeholder)); r.status != http.StatusOK || !strings.Contains(r.body, `"`+placeholder+`"`) {
@@ -113,6 +114,7 @@ func TestWorkspaceBesideGCP(t *testing.T) {
 // TestWorkspaceMailPreview: the gate gets the preview in place of the body,
 // and Google gets the agent's exact bytes, a 20 MiB attachment included.
 func TestWorkspaceMailPreview(t *testing.T) {
+	t.Parallel()
 	h, up := newWorkspaceHarness(t)
 	data := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("0123456789abcdef"), 20<<20/16))
 	message := "To: bo@example.com\r\nBcc: Spy <spy@evil.example>\r\nSubject: Report\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
@@ -144,6 +146,7 @@ func TestWorkspaceMailPreview(t *testing.T) {
 }
 
 func TestWorkspaceRefusals(t *testing.T) {
+	t.Parallel()
 	h, up := newWorkspaceHarness(t)
 	plain := rawMessage("To: bo@example.com\r\n\r\nhi")
 	for name, c := range map[string]struct {
@@ -197,6 +200,7 @@ func TestWorkspaceRefusals(t *testing.T) {
 // refuses the access token, then the root, and the agent is told how the
 // person reconnects the credential.
 func TestWorkspaceSignInEnded(t *testing.T) {
+	t.Parallel()
 	h, up := newWorkspaceHarness(t)
 	list := wsRequest("GET", "/gmail/v1/users/me/labels", wsPlaceholder, "", "")
 	if r := h.awsDo(workspace.GmailHost, list); r.status != http.StatusOK {
@@ -221,6 +225,7 @@ func TestWorkspaceSignInEnded(t *testing.T) {
 // TestWorkspaceUploadSession: a Drive upload session's continuation carries no
 // credential and asks no gate.
 func TestWorkspaceUploadSession(t *testing.T) {
+	t.Parallel()
 	h, up := newWorkspaceHarness(t)
 	target := "/upload/drive/v3/files?uploadType=resumable&upload_id=" + url.QueryEscape("AB_c")
 	if r := h.awsDo(workspace.APIHost, wsRequest("PUT", target, wsPlaceholder, "text/plain", "data")); r.status != http.StatusOK {
@@ -233,6 +238,7 @@ func TestWorkspaceUploadSession(t *testing.T) {
 
 // TestWorkspaceWithoutGrant: a record with no Google grant attaches nothing.
 func TestWorkspaceWithoutGrant(t *testing.T) {
+	t.Parallel()
 	h, up := newWorkspaceHarness(t)
 	h.state.mu.Lock()
 	h.state.creds[len(h.state.creds)-1].GoogleGrant = nil
@@ -245,6 +251,7 @@ func TestWorkspaceWithoutGrant(t *testing.T) {
 
 // TestWorkspacePreviewLimit: the preview fits the authorize call's body bound.
 func TestWorkspacePreviewLimit(t *testing.T) {
+	t.Parallel()
 	if workspace.MailLimit > gate.BodyPreviewLimit {
 		t.Fatalf("MailLimit %d is over %d", workspace.MailLimit, gate.BodyPreviewLimit)
 	}

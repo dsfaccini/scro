@@ -67,6 +67,7 @@ func writeLegacyP256CA(t *testing.T, dir string, now time.Time) {
 // keeps stored credentials and capability tokens intact, writes a verifiable
 // audit record, and refuses while locked or from an approves-only passkey.
 func TestCAReplace(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	writeLegacyP256CA(t, e.dir, e.clock.Now())
 	e.open()
@@ -176,6 +177,7 @@ func TestCAReplace(t *testing.T) {
 }
 
 func TestStatusCoherentAcrossSubjectRotation(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := e.clock.Now()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

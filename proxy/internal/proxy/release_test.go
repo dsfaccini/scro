@@ -14,6 +14,7 @@ import (
 // release-aware refusals, GET /v1/setup-lines credentials list, and
 // POST /v1/credential-requests by ids with --release (docs/design/credential-prompts.md §4, §5).
 func TestCredentialReleasesAndChangeRequests(t *testing.T) {
+	t.Parallel()
 	h, box, _ := newKeysHarness(t)
 	h.state.mu.Lock()
 	ts := presets.Tailscale()
