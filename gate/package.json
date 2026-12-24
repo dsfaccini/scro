@@ -6,7 +6,7 @@
   "workspaces": ["packages/*", "apps/*", "e2e", "scripts/canary"],
   "scripts": {
     "check": "bun run typecheck && bun run lint && node ../scripts/check-ui-static.mjs --surface gate && bun run test",
-    "typecheck": "bun run --workspaces --parallel typecheck",
+    "typecheck": "bun run --workspaces typecheck",
     "lint": "oxlint --deny-warnings",
     "test": "vitest run",
     "e2e": "vitest run --config e2e/vitest.config.ts",

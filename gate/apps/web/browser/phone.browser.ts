@@ -428,6 +428,7 @@ describe("phone layout", () => {
     await page.goto("about:blank")
     const initial = Promise.withResolvers<void>()
     const prepared = Promise.withResolvers<void>()
+    const refreshed = Promise.withResolvers<void>()
     let reads = 0
     await page.route(approvalRead, async (route) => {
       const first = ++reads === 1
@@ -445,16 +446,22 @@ describe("phone layout", () => {
         await initial.promise
       }
       await route.fulfill({ response, body })
+      if (!first) refreshed.resolve()
     })
     try {
       await page.goto(approvalUrl.href)
       const bound = AbortSignal.timeout(30_000)
-      bound.addEventListener("abort", () => prepared.reject(bound.reason), { once: true })
+      bound.addEventListener("abort", () => {
+        prepared.reject(bound.reason)
+        refreshed.reject(bound.reason)
+      }, { once: true })
       await prepared.promise
       await page.locator('[data-flow="approval"][data-state="Loading"]').waitFor()
       await page.evaluate(() => window.dispatchEvent(new Event("pageshow")))
       assert.strictEqual(reads, 1)
       initial.resolve()
+      await refreshed.promise
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
       await pickWord(page, "How long", /^for 1 h/)
       const offered = await choices(page, "How long")
       assert.isFalse(offered.some((text) => text.startsWith("for 2 h")))

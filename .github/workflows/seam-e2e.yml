@@ -308,6 +308,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Verify all shards passed
+        working-directory: .
         run: |
           if [ "${{ needs.e2e-shard.result }}" != "success" ]; then
             echo "seam e2e shards result: ${{ needs.e2e-shard.result }}" >&2
