@@ -325,6 +325,11 @@ export function Hint({
   const leaving = useRef<ReturnType<typeof setTimeout>>(undefined)
   const [state, setState] = useState<HintState>("closed")
   const send = (event: HintEvent) => setState((current) => nextHint(current, event))
+  /** Closes the hint. The keyboard's focus goes from the text that hides to its button, which first shows it. */
+  const close = () => {
+    if (document.activeElement === body.current) button.current?.focus({ preventScroll: true })
+    setState("closed")
+  }
 
   useEffect(() => {
     if (state === "closed") return
@@ -335,7 +340,7 @@ export function Hint({
       if (event.key === "Escape") {
         event.preventDefault()
         event.stopPropagation()
-        setState("closed")
+        close()
       }
     }
     document.addEventListener("pointerdown", outside)
@@ -359,7 +364,7 @@ export function Hint({
       const { top, bottom, left, width } = from.getBoundingClientRect()
       const { clientWidth, clientHeight } = document.documentElement
       const onScreen = width > 0 && bottom >= 0 && top <= clientHeight
-      if (seen && !onScreen) return setState("closed")
+      if (seen && !onScreen) return close()
       seen = onScreen
       const place = [top, bottom, left, clientWidth, clientHeight, text.scrollHeight].join()
       if (place !== placed) placeHint(from, text)
