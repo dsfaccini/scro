@@ -6592,6 +6592,457 @@ await page.click('#nav a[href="#vault"]');
   }
 }
 
+// ---- the startup wait beside other messages, and over a loaded page ----
+{
+  const blocked = {
+    status: 503,
+    contentType: "application/json",
+    body: JSON.stringify({ error: "fence_admission_blocked", message: "gate upstream absent or failed R21 staged admission" }),
+  };
+  const waitingMachine = {
+    offer_id: Buffer.alloc(16, 1).toString("base64url"),
+    public_key: Buffer.alloc(65, 2).toString("base64url"),
+    secret_sha256: Buffer.alloc(32, 3).toString("base64url"),
+    key_tier: "forwarder",
+    agent_id: "build-box",
+    expires_at: new Date(Date.now() + 600000).toISOString(),
+  };
+  // startupPage opens a page whose reads of the paths in `down` answer the
+  // startup 503, with one waiting machine whose Dismiss answers `dismiss`.
+  async function startupPage(down, { clock = false, dismiss = blocked } = {}) {
+    const p = await context.newPage();
+    const net = { down: new Set(down), hits: {}, dismissed: false };
+    if (clock) await p.clock.install();
+    await p.route("**/v1/**", (route) => {
+      const path = new URL(route.request().url()).pathname;
+      net.hits[path] = (net.hits[path] || 0) + 1;
+      if (route.request().method() === "DELETE") {
+        net.dismissed = dismiss.status === 200;
+        return safeFulfill(route, dismiss);
+      }
+      if (net.down.has(path)) return safeFulfill(route, blocked);
+      if (path === "/v1/machine-offers") {
+        return safeFulfill(route, { status: 200, contentType: "application/json", body: JSON.stringify({ offers: net.dismissed ? [] : [waitingMachine] }) });
+      }
+      return route.continue();
+    });
+    await p.goto("https://broker.test/#tokens");
+    return { p, net };
+  }
+  // boxes reads the page's message boxes as the person sees them.
+  const boxes = (p) => p.evaluate(() => {
+    const seen = (id) => {
+      const el = document.getElementById(id);
+      return el.checkVisibility() ? el.textContent.replace(/\s+/g, " ").trim() : null;
+    };
+    return { error: seen("error"), wait: seen("startup-wait"), machines: document.querySelectorAll("#token-list > li").length };
+  });
+  const startupWords = /finishing startup/i;
+  const dismissMachine = (p) => p.locator("#machine-offer-list button", { hasText: "Dismiss" }).click();
+  const reread = async (p, net, path) => {
+    const before = net.hits[path] || 0;
+    const { ok } = await settle(async () => net.hits[path] || 0, (n) => n > before);
+    await p.waitForTimeout(300);
+    return ok;
+  };
+  // retries runs the page's fake clock until done holds, one retry at a time.
+  const retries = async (p, done) => {
+    for (let i = 0; i < 60; i++) {
+      if (await done()) return true;
+      await p.clock.runFor(4100);
+      await p.waitForTimeout(100);
+    }
+    return false;
+  };
+  const bothSizes = async (p, name) => {
+    if (!keepShots) return;
+    for (const [vname, wd, ht] of VIEWS) {
+      await p.setViewportSize({ width: wd, height: ht });
+      await p.waitForTimeout(100);
+      await p.screenshot({ path: `${out}/${name}-${vname}.png` });
+    }
+    await p.setViewportSize({ width: 1280, height: 900 });
+  };
+
+  // An action refused during startup, then its refresh refused, then a refresh that works.
+  {
+    const { p, net } = await startupPage([]);
+    try {
+      await p.waitForSelector("#token-list > li");
+      await p.waitForSelector("#machine-offer-list button");
+      net.down.add("/v1/credentials");
+      const refused = reread(p, net, "/v1/credentials");
+      await dismissMachine(p);
+      await p.waitForSelector("#error:not([hidden])");
+      await refused;
+      const during = await boxes(p);
+      await bothSizes(p, "startup-action-refused");
+      const details = await p.evaluate(() => [...document.querySelectorAll("#error .error-details .code")].map((el) => el.textContent));
+      expect("startup wait: Details names the code and the server's own message", details.join() === "fence_admission_blocked,gate upstream absent or failed R21 staged admission", details);
+      expect("startup wait: a refused action and a refused refresh show one box, the action's",
+        /^Not done: /.test(during.error || "") && during.wait === null && !startupWords.test(during.error), during);
+      net.down.clear();
+      const recovered = await reread(p, net, "/v1/audit");
+      const after = await boxes(p);
+      expect("startup wait: once the page refreshed, the person still reads that their action was not done",
+        recovered && /^Not done: /.test(after.error || "") && after.wait === null && !startupWords.test(after.error), { recovered, ...after });
+      await bothSizes(p, "startup-action-recovered");
+    } finally {
+      await p.close();
+    }
+  }
+
+  // A read that fails after the lists are drawn.
+  {
+    const { p, net } = await startupPage(["/v1/audit"]);
+    try {
+      await p.waitForSelector("#token-list > li");
+      const failedAgain = await reread(p, net, "/v1/audit");
+      const loaded = await boxes(p);
+      await bothSizes(p, "startup-late-read");
+      expect("startup wait: a late read that fails leaves no startup text over the loaded page, and retries",
+        failedAgain && loaded.machines > 0 && loaded.wait === null && loaded.error === null, { failedAgain, ...loaded });
+      net.down.clear();
+      const { ok, last } = await settle(() => p.locator("#audit-list > li").count(), (n) => n > 0);
+      expect("startup wait: the late read's retry fills the page", ok, last);
+    } finally {
+      await p.close();
+    }
+  }
+
+  // The same read, refused through the last retry.
+  {
+    const { p, net } = await startupPage(["/v1/audit"], { clock: true });
+    try {
+      await p.waitForSelector("#token-list > li");
+      await retries(p, async () => (await boxes(p)).error !== null);
+      const spent = { ...(await boxes(p)), details: await p.locator("#error .error-details").textContent() };
+      await bothSizes(p, "startup-late-read-spent");
+      expect("startup wait: after the last retry a loaded page says it is not up to date, not that the vault starts",
+        /^Not up to date: /.test(spent.error || "") && /failed R21 staged admission/.test(spent.details) && !startupWords.test(spent.error) && spent.wait === null, spent);
+      net.down.clear();
+      await p.locator("#error button", { hasText: "Retry" }).click();
+      const { ok, last } = await settle(async () => ({ ...(await boxes(p)), audit: await p.locator("#audit-list > li").count() }), (b) => b.audit > 0 && b.error === null && b.wait === null);
+      expect("startup wait: Retry on a loaded page refreshes it and clears the message", ok, last);
+    } finally {
+      await p.close();
+    }
+  }
+
+  // An unrelated error during the wait: the retries neither join nor replace it, through the last one.
+  {
+    const { p, net } = await startupPage(["/v1/credentials"], {
+      clock: true,
+      dismiss: { status: 409, contentType: "application/json", body: JSON.stringify({ error: "offer_gone", message: "this offer was already answered" }) },
+    });
+    try {
+      await p.waitForSelector("#startup-wait:not([hidden])");
+      await p.waitForSelector("#machine-offer-list button");
+      const refused = reread(p, net, "/v1/credentials");
+      await dismissMachine(p);
+      await p.waitForSelector("#error:not([hidden])");
+      await refused;
+      await p.clock.runFor(2100);
+      await p.waitForTimeout(300);
+      const during = await boxes(p);
+      expect("startup wait: an unrelated error stays the only box", /already answered/.test(during.error || "") && during.wait === null, during);
+      // The first read, the action's refresh, the retries, and the poll after the last one.
+      const past = await retries(p, async () => net.hits["/v1/credentials"] > 12);
+      const spent = await boxes(p);
+      expect("startup wait: the last retry does not replace an unrelated error", past && /already answered/.test(spent.error || "") && spent.wait === null, { spent, reads: net.hits["/v1/credentials"] });
+      net.down.clear();
+      await p.clock.runFor(16000);
+      const { ok, last } = await settle(() => boxes(p), (b) => b.machines > 0);
+      expect("startup wait: the page loads and the unrelated error stays", ok && /already answered/.test(last.error || "") && last.wait === null, last);
+    } finally {
+      await p.close();
+    }
+  }
+
+  // A retry whose status read a newer one overtakes still ends the wait.
+  {
+    const { p, net } = await startupPage(["/v1/credentials"], { clock: true });
+    try {
+      await p.waitForSelector("#startup-wait:not([hidden])");
+      net.down.clear();
+      let release = null;
+      await p.route("**/v1/status", async (route) => {
+        if (release) return route.fallback();
+        await new Promise((resolve) => { release = resolve; });
+        return route.fallback();
+      });
+      await p.clock.runFor(1100);
+      const held = await settle(async () => release !== null, Boolean);
+      const newer = p.waitForResponse((r) => new URL(r.url()).pathname === "/v1/status");
+      await p.clock.runFor(15000);
+      await newer;
+      await p.waitForTimeout(300);
+      release?.();
+      await p.waitForTimeout(300);
+      for (let i = 0; i < 10; i++) {
+        await p.clock.runFor(3100);
+        await p.waitForTimeout(100);
+      }
+      const after = await boxes(p);
+      expect("startup wait: a retry overtaken by a newer status read is tried again", held.ok && after.machines > 0 && after.wait === null && after.error === null, after);
+      await bothSizes(p, "startup-overtaken");
+    } finally {
+      await p.close();
+    }
+  }
+
+  // The same, for the read that the person's Retry starts.
+  {
+    const { p, net } = await startupPage(["/v1/audit"], { clock: true });
+    try {
+      await p.waitForSelector("#token-list > li");
+      await retries(p, async () => (await boxes(p)).error !== null);
+      let release = null;
+      await p.route("**/v1/status", async (route) => {
+        if (release) return route.fallback();
+        await new Promise((resolve) => { release = resolve; });
+        return route.fallback();
+      });
+      net.down.clear();
+      await p.locator("#error button", { hasText: "Retry" }).click();
+      const held = await settle(async () => release !== null, Boolean);
+      const newer = p.waitForResponse((r) => new URL(r.url()).pathname === "/v1/status");
+      await p.clock.runFor(15000);
+      await newer;
+      await p.waitForTimeout(300);
+      release?.();
+      await p.waitForTimeout(300);
+      await p.clock.runFor(1100);
+      const { ok, last } = await settle(async () => ({ ...(await boxes(p)), audit: await p.locator("#audit-list > li").count() }), (b) => b.audit > 0 && b.wait === null);
+      expect("startup wait: a Retry overtaken by a newer status read is tried again", held.ok && ok, last);
+    } finally {
+      await p.close();
+    }
+  }
+
+  // A done action whose refresh is refused: the page says both, and its last Retry only refreshes.
+  {
+    const { p, net } = await startupPage([], { clock: true, dismiss: { status: 200, contentType: "application/json", body: "{}" } });
+    try {
+      await p.waitForSelector("#token-list > li");
+      await p.waitForSelector("#machine-offer-list button");
+      let deletes = 0;
+      p.on("request", (req) => { if (req.method() === "DELETE") deletes += 1; });
+      net.down.add("/v1/credentials");
+      const refused = reread(p, net, "/v1/credentials");
+      await dismissMachine(p);
+      await refused;
+      const during = { ...(await boxes(p)), notice: await p.evaluate(() => (document.getElementById("notice").hidden ? null : document.getElementById("notice").textContent)) };
+      await bothSizes(p, "startup-action-done");
+      expect("startup wait: a done action whose refresh is refused reads as done, on a page not up to date yet",
+        /dismissed/.test(during.notice || "") && during.error === null && /not up to date yet/.test(during.wait || ""), during);
+      await retries(p, async () => (await boxes(p)).error !== null);
+      const spent = await boxes(p);
+      net.down.clear();
+      await p.locator("#error button", { hasText: "Retry" }).click();
+      const { ok, last } = await settle(() => boxes(p), (b) => b.error === null && b.wait === null);
+      expect("startup wait: after the last retry its Retry refreshes and never repeats the action", /^Not up to date: /.test(spent.error || "") && ok && deletes === 1, { spent, last, deletes });
+    } finally {
+      await p.close();
+    }
+  }
+
+  // An action that was done, whose own refresh is refused, never reads as not done.
+  {
+    await context.clearCookies({ name: "__Host-scro-read" });
+    await page.goto("about:blank");
+    await page.goto("https://broker.test/#credentials");
+    await page.waitForSelector("#read-needed:not([hidden])");
+    let refusing = true;
+    let refusals = 0;
+    await page.route("**/v1/credentials", (route) => {
+      if (!refusing) return route.fallback();
+      refusals += 1;
+      return safeFulfill(route, blocked);
+    });
+    await page.click("#read-button");
+    await page.waitForSelector("#tap[open]");
+    await page.click("#tap-approve");
+    await settle(async () => refusals, (n) => n > 0);
+    await page.waitForTimeout(300);
+    const during = await page.evaluate(() => ({ error: document.getElementById("error").hidden ? null : document.getElementById("error").textContent, wait: !document.getElementById("startup-wait").hidden }));
+    expect("startup wait: a signed action whose refresh is refused is not called not done", refusals > 0 && during.error === null, during);
+    refusing = false;
+    const { ok, last } = await settle(() => page.evaluate(() => ({ rows: document.querySelectorAll("#credential-list > li").length, view: document.getElementById("credentials").checkVisibility(), hash: location.hash, unread: document.body.classList.contains("unread"), wait: !document.getElementById("startup-wait").hidden })), (v) => v.rows > 0 && !v.wait, 15000);
+    expect("startup wait: the lists load once the signed action's refresh works", ok, last);
+    await page.unroute("**/v1/credentials");
+  }
+}
+
+// ---- breach detection: a done action reads as done ----
+{
+  const reply = (body) => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+  const status = await vaultRead("/v1/status");
+  const at = new Date().toISOString();
+  const incident = { incident_id: "inc-1", kind: "placeholder", surface: "request", agent_id: "laptop-claude", hit_count: 1, first_occurred_at: at, last_occurred_at: at, disposition: "alerted" };
+  const intercept = async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    if (req.method() === "POST" && (path === "/v1/actions" || path === "/v1/blocks")) return safeFulfill(route, reply({}));
+    if (path === "/v1/canaries") return safeFulfill(route, reply({ incidents: [incident], policies: [], decoys: [], diagnostics: {} }));
+    if (path === "/v1/status") return safeFulfill(route, reply({ ...status, breach_canaries_enabled: true }));
+    return route.continue();
+  };
+  const outcome = async () => {
+    await settle(() => page.evaluate(() => !document.getElementById("notice").hidden || !document.getElementById("error").hidden), Boolean);
+    await settle(() => page.evaluate(() => document.body.classList.contains("busy")), (b) => !b);
+    return page.evaluate(() => ({ notice: document.getElementById("notice").textContent, error: document.getElementById("error").hidden ? null : document.getElementById("error").textContent }));
+  };
+  await page.route("**/v1/**", intercept);
+  try {
+    await page.goto("about:blank");
+    await page.goto("https://broker.test/#tokens");
+    await page.waitForSelector("#security-incident-list button");
+    await page.locator("#security-incident-list button", { hasText: "Block machine" }).click();
+    const blockedOne = await outcome();
+    expect("breach detection: Block machine on an incident reads as done", blockedOne.error === null && /^Blocked laptop-claude/.test(blockedOne.notice), blockedOne);
+    await page.waitForLoadState("networkidle");
+    const row = page.locator("#token-list > li").first();
+    await row.locator(".row-menu > summary").click();
+    await row.locator("button", { hasText: "Breach detection" }).click();
+    await page.locator("#canary-policy-form input[name=canary_policy]:not(:checked)").first().check({ force: true });
+    await page.locator("#canary-policy-form button[type=submit]").click();
+    await page.waitForSelector("#tap[open]");
+    await page.click("#tap-approve");
+    await page.waitForSelector("#canary-policy-dialog:not([open])", { state: "attached" });
+    const saved = await outcome();
+    expect("breach detection: a saved policy reads as done", saved.error === null && /breach detection set to/.test(saved.notice), saved);
+    await page.waitForLoadState("networkidle");
+  } finally {
+    await page.unroute("**/v1/**", intercept);
+  }
+}
+
+// ---- a removed row leaves at once ----
+{
+  const json = (body, status = 200) => ({ status, contentType: "application/json", body: JSON.stringify(body) });
+  const names = ["zz-spare-a", "zz-spare-b"];
+  const kinds = [
+    { what: "machine", hash: "#tokens", path: "/v1/tokens", lastRead: "/v1/tokens", list: "tokens", rows: "#token-list", count: "#token-count", like: (real, name) => ({ ...real, id: `${real.id.slice(0, -1)}${name.at(-1)}`, agent_id: name }),
+      remove: () => page.click(`#token-list button[aria-label="Revoke ${names[0]}"]`) },
+    { what: "cloud job", hash: "#cloud-jobs", path: "/v1/jwt-trusts", lastRead: "/v1/machine-offers", list: "jwt_trusts", rows: "#jwt-trust-list", count: "#jwt-trust-count",
+      like: (_, id) => ({ id, agent_id: id, credentials: [], issuer: "https://token.actions.githubusercontent.com", claims: {}, sub_prefix: "", ttl_s: 900, profile: "", runs: [] }),
+      remove: () => page.click(`#jwt-trust-list button[aria-label="Remove ${names[0]}"]`) },
+    { what: "credential", hash: "#credentials", path: "/v1/credentials", lastRead: "/v1/credentials", list: "credentials", rows: "#credential-list", count: null, like: ({ folder, ...real }, id) => ({ ...real, id }),
+      remove: async () => {
+        const row = page.locator("#credential-list > li").filter({ has: page.getByText(names[0], { exact: true }) });
+        await row.locator(".row-menu > summary").click();
+        await row.locator("button", { hasText: "Delete" }).click();
+      } },
+  ];
+  for (const k of kinds) {
+    const real = await vaultRead(k.path);
+    let removed = false;
+    let answer = json({});
+    let sent = 0;
+    let holding = false;
+    let held = [];
+    const release = () => {
+      holding = false;
+      for (const { go } of held.splice(0)) go();
+    };
+    // A held read answers what the server held when the read began.
+    const intercept = async (route) => {
+      const req = route.request();
+      const path = new URL(req.url()).pathname;
+      if (req.method() === "POST" && path === "/v1/actions") {
+        sent += 1;
+        if (answer === null) return route.abort();
+        if (answer.status === 200) removed = true;
+        return safeFulfill(route, answer);
+      }
+      if (req.method() !== "GET") return route.continue();
+      let reply = null;
+      if (path === k.path) {
+        const items = real[k.list] || [];
+        reply = json({ ...real, [k.list]: [...items, ...names.slice(removed ? 1 : 0).map((n) => k.like(items[0] || {}, n))] });
+      }
+      if (holding) await new Promise((go) => held.push({ path, go }));
+      return reply ? safeFulfill(route, reply) : route.fallback();
+    };
+    const state = () => page.evaluate(({ rows, count, gone }) => {
+      const list = document.querySelector(rows);
+      const active = document.activeElement;
+      const shown = (id) => (document.getElementById(id).hidden ? null : document.getElementById(id).textContent);
+      return {
+        listed: list.textContent.includes(gone),
+        rows: list.querySelectorAll("li:not(.folder-row)").length,
+        count: count ? document.querySelector(count).textContent : null,
+        notice: shown("notice"),
+        error: shown("error"),
+        focus: (active.closest("li")?.textContent || active.id || active.tagName).slice(0, 80),
+      };
+    }, { rows: k.rows, count: k.count, gone: names[0] });
+    const tapped = async (approve = true) => {
+      await k.remove();
+      await page.waitForSelector("#tap[open]");
+      if (approve) await page.click("#tap-approve");
+      else await page.keyboard.press("Escape");
+      await page.waitForSelector("#tap:not([open])", { state: "attached" });
+    };
+    const idle = () => settle(() => page.evaluate(() => document.body.classList.contains("busy")), (b) => !b);
+    await page.route("**/v1/**", intercept);
+    try {
+      await page.goto("about:blank");
+      await page.goto(`https://broker.test/${k.hash}`);
+      await page.waitForFunction(({ rows, name }) => document.querySelector(rows).textContent.includes(name), { rows: k.rows, name: names[0] });
+      await page.waitForLoadState("networkidle");
+      const before = await state();
+      for (const [how, reply] of [["refused", json({ error: "conflict", message: "the change was refused" }, 409)], ["unanswered", null]]) {
+        answer = reply;
+        await tapped();
+        await settle(async () => (await state()).error, Boolean);
+        const kept = await state();
+        expect(`remove: a ${how} removal leaves the ${k.what} listed`, kept.listed && kept.rows === before.rows && kept.notice === null, kept);
+        await idle();
+        await page.waitForLoadState("networkidle");
+      }
+      answer = json({});
+      const already = sent;
+      holding = true;
+      await tapped(false);
+      await idle();
+      const cancelled = await state();
+      expect(`remove: a cancelled removal sends nothing and leaves the ${k.what} listed`, cancelled.listed && sent === already, cancelled);
+      // The refresh after the cancel reads its lists before the removal; its last read answers after it.
+      const answered = new Set();
+      const older = await settle(async () => {
+        const at = held.findIndex((r) => r.path !== k.lastRead);
+        if (at >= 0) {
+          const [read] = held.splice(at, 1);
+          answered.add(read.path);
+          read.go();
+        }
+        return held.some((r) => r.path === k.lastRead) && (k.lastRead === k.path || answered.has(k.path));
+      }, Boolean);
+      await page.waitForTimeout(200);
+      await tapped();
+      await settle(async () => (await state()).notice, Boolean);
+      const gone = await state();
+      expect(`remove: the ${k.what} leaves the list and its count with the answer, before any read`,
+        !gone.listed && gone.rows === before.rows - 1 && (!k.count || Number(gone.count) === Number(before.count) - 1) && /revoked|Removed|deleted/.test(gone.notice || ""), { before, gone });
+      expect(`remove: the focus moves to the row after the ${k.what}`, gone.focus.includes(names[1]), gone);
+      await page.evaluate(({ rows, name }) => {
+        window.cameBack = false;
+        new MutationObserver(() => { window.cameBack ||= document.querySelector(rows).textContent.includes(name); }).observe(document.querySelector(rows), { childList: true, subtree: true });
+      }, { rows: k.rows, name: names[0] });
+      release();
+      await page.waitForTimeout(300);
+      await page.waitForLoadState("networkidle");
+      const later = { ...(await state()), cameBack: await page.evaluate(() => window.cameBack) };
+      expect(`remove: an older read never brings the ${k.what} back, and the focus stays`, older.ok && !later.listed && !later.cameBack && later.focus.includes(names[1]), later);
+    } finally {
+      release();
+      await page.unroute("**/v1/**", intercept);
+    }
+  }
+}
+
 // ---- the relay drops the gate's headers ----
 const cookies = await context.cookies();
 expect("no gate cookie reached the browser, only the vault's read cookie", cookies.every((c) => c.name === "__Host-scro-read"), cookies);

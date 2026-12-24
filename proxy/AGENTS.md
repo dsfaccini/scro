@@ -34,6 +34,7 @@ Go is at `~/.local/go/bin`. Put it on `PATH`.
 - `make e2e` — end-to-end tests with the real `gh` and `git` through the proxy process.
 - `make browser` — the vault page's gate ceremonies in headless Chromium with a
   virtual passkey, plus axe (`e2e/browser/`). Needs node and bun; `check` never runs it.
+  Its `make lint-assets` step finds calls in the vault page's JS to names nothing defines.
 - `make build-test build-testkit` — the test build and `scro-proxy-testkit` for
   cross-repo end-to-end runs (`agent_docs/local-e2e.md`). Never ship the test build.
 - `make fake-aws` — the self-test of the fake AWS (`e2e/fake-aws/README.md`).

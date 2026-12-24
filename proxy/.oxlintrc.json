@@ -1,0 +1,7 @@
+{
+  "$schema": "./e2e/browser/node_modules/oxlint/configuration_schema.json",
+  "plugins": [],
+  "categories": { "correctness": "off" },
+  "env": { "browser": true, "es2024": true },
+  "rules": { "no-undef": "error" }
+}
