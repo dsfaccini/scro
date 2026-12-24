@@ -57,6 +57,7 @@ declare module "*scripts/browser-a11y-checks.mjs" {
     readonly active?: string
   }
 
+  export function checkHints(page: Page): Promise<ReadonlyArray<string>>
   export function checkNoHorizontalOverflow(page: Page): Promise<OverflowResult>
   export function checkInputFontSizes(page: Page, minPx?: number): Promise<ReadonlyArray<SmallInput>>
   export function checkTouchTargets(

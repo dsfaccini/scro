@@ -1,0 +1,3 @@
+- C-hint-beside-button [ui] An info hint's explanation opens beside its button, under or over it, as wide as its text needs up to 36rem and inside the screen, whatever holds the button — a person reads it in full wherever a hint is placed.
+
+Changes where C136's explanation opens: `placeHint` in `gate/apps/web/src/components/ui.tsx` places a popover, so no parent narrows, cuts off or covers it. A browser without popovers shows it as a fixed box in the same place. An explanation taller than its room scrolls and takes the keyboard's focus. `checkHints` in `scripts/browser-a11y-checks.mjs` opens every hint on each page state that `gate/apps/web/browser/axe.browser.ts` audits; `phone.browser.ts` squeezes one into a narrow box.

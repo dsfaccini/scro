@@ -60,9 +60,12 @@ so no run leaves a server behind.
   Badging API in a worker, so the test prepends a recorder to `sw.js`.
 - `axe.browser.ts`: axe on every page state at phone and laptop size, light
   and dark; it fails on any WCAG A or AA finding, CSP violation, page error or
-  approval screen that leaves its pattern (`checkDecisionScreen`). Add a step when you add a page or a page state. It turns on reduced
-  motion, which stops the buttons' color transitions: axe reads a color
-  mid-transition and reports contrast no settled page has.
+  approval screen that is missing or leaves its pattern (`auditAsk`,
+  `checkDecisionScreen`). It also opens each hint, at 320 px too, and fails on
+  one too small to read, cut off or covered (`checkHints`). Add a step when you
+  add a page or a page state. It turns on reduced motion, which stops the
+  buttons' color transitions: axe reads a color mid-transition and reports
+  contrast no settled page has.
 
 ## Write a one-off script
 

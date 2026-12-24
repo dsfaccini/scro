@@ -1,5 +1,5 @@
 import type { Mode } from "@scro/core"
-import { type ComponentProps, type ReactNode, useEffect, useId, useRef, useState } from "react"
+import { type ComponentProps, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { formatTime, timeAgo } from "../lib/time"
 import { Icon, type IconName } from "./icons"
 
@@ -266,12 +266,40 @@ export const nextHint = (state: HintState, event: HintEvent): HintState => {
 }
 
 /**
+ * Puts a hint's explanation under its button, or over it where only that side
+ * has the room, within the screen's edges that `.hint-body`'s `scroll-margin`
+ * keeps clear. One too tall for its side scrolls, and takes focus so that the
+ * keyboard scrolls it. Set through the CSSOM: the CSP blocks a `style`
+ * attribute in the page's HTML.
+ */
+const placeHint = (button: HTMLElement, body: HTMLElement) => {
+  const gap = 4
+  const at = button.getBoundingClientRect()
+  const { clientWidth, clientHeight } = document.documentElement
+  const style = getComputedStyle(body)
+  const above = at.top - gap - parseFloat(style.scrollMarginTop)
+  const below = clientHeight - at.bottom - gap - parseFloat(style.scrollMarginBottom)
+  const height = body.scrollHeight + body.offsetHeight - body.clientHeight
+  const over = height > below && above > below
+  const room = over ? above : below
+  body.style.maxHeight = `${room}px`
+  body.style.top = `${over ? at.top - gap - Math.min(height, above) : at.bottom + gap}px`
+  body.style.left = `${Math.max(parseFloat(style.scrollMarginLeft), Math.min(at.left, clientWidth - parseFloat(style.scrollMarginRight) - body.offsetWidth))}px`
+  const names = { tabindex: "0", role: "group", "aria-label": button.getAttribute("aria-label") ?? "" }
+  for (const [name, value] of Object.entries(names)) {
+    if (height > room) body.setAttribute(name, value)
+    else body.removeAttribute(name)
+  }
+}
+
+/**
  * An explanation behind an info button, for text a person reads only when
  * they want it (C130). Hover or focus shows it; a tap or click pins it open
  * until the next tap, Escape or a tap outside, so it opens on a touch screen,
- * which has no hover. It opens over the page, under the element that holds
- * the hint and as wide as it: put the hint directly in the paragraph it
- * explains, never in a `<label>`, and give it only text, code and links.
+ * which has no hover. It opens over the page beside the button, as wide as
+ * its text needs, whatever holds the hint. Put the hint directly in the
+ * paragraph it explains, never in a `<label>`, and give it only text, code
+ * and links.
  * Never put a warning the person must read before signing in a hint. Not a
  * `Field`'s `hint`, the line always shown under its control.
  */
@@ -292,9 +320,16 @@ export function Hint({
 }) {
   const id = useId()
   const root = useRef<HTMLSpanElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const body = useRef<HTMLSpanElement>(null)
   const leaving = useRef<ReturnType<typeof setTimeout>>(undefined)
   const [state, setState] = useState<HintState>("closed")
   const send = (event: HintEvent) => setState((current) => nextHint(current, event))
+  /** Closes the hint. The keyboard's focus goes from the text that hides to its button, which first shows it. */
+  const close = () => {
+    if (document.activeElement === body.current) button.current?.focus({ preventScroll: true })
+    setState("closed")
+  }
 
   useEffect(() => {
     if (state === "closed") return
@@ -305,7 +340,7 @@ export function Hint({
       if (event.key === "Escape") {
         event.preventDefault()
         event.stopPropagation()
-        setState("closed")
+        close()
       }
     }
     document.addEventListener("pointerdown", outside)
@@ -315,6 +350,39 @@ export function Hint({
       document.removeEventListener("keydown", escape, true)
     }
   }, [state])
+
+  const open = state !== "closed"
+  useLayoutEffect(() => {
+    const [from, text] = [button.current, body.current]
+    if (!open || from === null || text === null) return
+    // A browser without popovers, such as Safari 16, shows it as a fixed box, on its z-index.
+    const popovers = "showPopover" in HTMLElement.prototype
+    if (popovers) text.showPopover()
+    let seen = false
+    let placed = ""
+    const follow = () => {
+      const { top, bottom, left, width } = from.getBoundingClientRect()
+      const { clientWidth, clientHeight } = document.documentElement
+      const onScreen = width > 0 && bottom >= 0 && top <= clientHeight
+      if (seen && !onScreen) return close()
+      seen = onScreen
+      const place = [top, bottom, left, clientWidth, clientHeight, text.scrollHeight].join()
+      if (place !== placed) placeHint(from, text)
+      placed = place
+    }
+    follow()
+    window.addEventListener("scroll", follow, true)
+    window.addEventListener("resize", follow)
+    // A refresh can move the button with no scroll or resize. Safari stops a scroll by arrow key while animation
+    // frames run and when a write lands during it, so this is a timer, and it writes only a new place.
+    const moved = setInterval(follow, 100)
+    return () => {
+      window.removeEventListener("scroll", follow, true)
+      window.removeEventListener("resize", follow)
+      clearInterval(moved)
+      if (popovers) text.hidePopover()
+    }
+  }, [open])
 
   useEffect(() => () => clearTimeout(leaving.current), [])
 
@@ -340,10 +408,11 @@ export function Hint({
       }}
     >
       <button
+        ref={button}
         type="button"
         className={cx("hint-button", trigger !== undefined && "hint-button-labeled", buttonClass)}
         aria-label={label}
-        aria-expanded={state !== "closed"}
+        aria-expanded={open}
         aria-controls={id}
         onFocus={() => send("focus")}
         onClick={() => send("tap")}
@@ -351,7 +420,7 @@ export function Hint({
         <Icon name={icon} />
         {trigger}
       </button>
-      <span id={id} className="hint-body" hidden={state === "closed"}>
+      <span ref={body} id={id} className="hint-body" popover="manual" hidden={!open}>
         {children}
       </span>
     </span>

@@ -26,13 +26,15 @@ import type { ReachPhrase } from "./sentence"
 /** An operation, as a person reads it, and the actions the tables place it in. */
 type Placed = readonly [operation: string, actions: ReadonlyArray<string>]
 
+const steps = `For each action that changed:
+1. Read its words, the "says" lines. They must name what each of its operations does, and nothing none of them does.
+2. If they do not, change them in the gate's reach-words.ts.
+3. Write reach-words.reviewed.txt again: bun run vitest run packages/core/src/reach-words.test.ts -u, in gate/.
+`
+
 const header = `The operations the gate's tables place in each action that has words of its own.
 Not here: Azure, the LLM gate, the action read, and a request that its body moves to another action. An action with no operation below gets its requests only that way.
-A test compares this file with the tables. When it fails, for each action that changed:
-1. Read its words. They must name what each of its operations does, and nothing none of them does.
-2. If they do not, change them in the gate's reach-words.ts.
-3. Write this file again: bun run vitest run packages/core/src/reach-words.test.ts -u, in gate/.
-`
+A test fails when this file and the tables differ. ${steps}`
 
 const reviewed = (gate: string, words: Partial<Readonly<Record<string, ReachPhrase>>>, placed: ReadonlyArray<Placed>): ReadonlyArray<string> =>
   Object.entries(words)
@@ -67,6 +69,6 @@ describe("the words of an action", () => {
       ...reviewed("gcp", gcpReachWords, gcp),
       ...reviewed("railway", railwayReachWords, railway),
     ].join("\n")
-    await expect(text).toMatchFileSnapshot("./reach-words.reviewed.txt")
+    await expect(text, `An action's words or operations changed. ${steps}`).toMatchFileSnapshot("./reach-words.reviewed.txt")
   })
 })
