@@ -73,6 +73,7 @@ func (e *env) readIntake(id []byte) (int, map[string]any) {
 // an assertion over its own challenge, either passkey kind may sign, and
 // neither writes the intake to disk.
 func TestIntakeOpenAndCancel(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 3600)
@@ -145,6 +146,7 @@ func TestIntakeOpenAndCancel(t *testing.T) {
 
 // An intake action needs an unlocked vault and a public key that is a P-256 point.
 func TestIntakeOpenRefusals(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	status, resp := e.act(intakeOpen(newPoint(t)), first.cred, nil, nil)
@@ -175,6 +177,7 @@ func TestIntakeOpenRefusals(t *testing.T) {
 // The read serves an uploaded intake's upload and the uploading token's agent
 // id and agent addr; a closed or unknown intake gets 404.
 func TestIntakeRead(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 3600)
@@ -198,6 +201,7 @@ func TestIntakeRead(t *testing.T) {
 // A vault lock, by the page, locally or by the window's end, closes the
 // intake, and a new unlock does not bring it back.
 func TestIntakeClosesOnLock(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	for name, lock := range map[string]func(){
@@ -234,6 +238,7 @@ func entry(credentialID string, index int, envName string) map[string]any {
 // entry's placeholder and the setup lines (D163): the credential's own
 // placeholder in the D163 shape, else the preset's (C93). One seal per intake.
 func TestIntakeSeal(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -305,6 +310,7 @@ func TestIntakeSeal(t *testing.T) {
 // name; with two regions across the sealed AWS credentials, the region
 // lines are left out.
 func TestIntakeSealAWS(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		regions [][]string
 		region  string
@@ -350,6 +356,7 @@ func TestIntakeSealAWS(t *testing.T) {
 // item's env. Each comes at the challenge, before any tap. A host of a preset
 // with a gate stays refused (D134, C11).
 func TestIntakeSealRefusals(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -419,6 +426,7 @@ func TestIntakeSealRefusals(t *testing.T) {
 // An intake that closes between the challenge and the tap refuses the
 // action, and nothing is stored.
 func TestIntakeSealAfterClose(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -441,6 +449,7 @@ func TestIntakeSealAfterClose(t *testing.T) {
 // docs/testdata/vectors.json does not hold; internal/admin/intake.test.mjs
 // reproduces them in vault.js. The challenge route builds the same bytes.
 func TestIntakeCanonicalForms(t *testing.T) {
+	t.Parallel()
 	nonce := make([]byte, 56)
 	for i := range nonce {
 		nonce[i] = byte(i)

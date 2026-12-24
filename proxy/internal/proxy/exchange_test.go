@@ -98,6 +98,7 @@ func signTestES256JWT(t *testing.T, key *ecdsa.PrivateKey, hdr, claims map[strin
 // byte for byte, whatever the vault holds, and the request log has the
 // reason.
 func TestUnverifiedJWTGetsOneAnswer(t *testing.T) {
+	t.Parallel()
 	down := httptest.NewTLSServer(http.NotFoundHandler())
 	defer down.Close()
 	jwks := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -149,6 +150,7 @@ func TestUnverifiedJWTGetsOneAnswer(t *testing.T) {
 }
 
 func TestOIDCExchangeAndTwoTierAttribution(t *testing.T) {
+	t.Parallel()
 	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -325,6 +327,7 @@ func TestOIDCExchangeAndTwoTierAttribution(t *testing.T) {
 // TestExchangeBodyDeadline: an exchange request whose body never arrives is
 // closed at the exchange read deadline, before any JWT is checked.
 func TestExchangeBodyDeadline(t *testing.T) {
+	t.Parallel()
 	defer func(d time.Duration) { exchangeReadTimeout = d }(exchangeReadTimeout)
 	exchangeReadTimeout = 300 * time.Millisecond
 	h := newHarness(t, func(cfg *Config) { cfg.JWTExchanger = &testExchanger{} })
@@ -352,6 +355,7 @@ func TestExchangeBodyDeadline(t *testing.T) {
 // the new one, so filling the table cannot lock a new client out. IPv6
 // addresses in one /64 share a bucket.
 func TestExchangeRateLimiterEvictsLRU(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	l := newExchangeRateLimiter(func() time.Time { return now })
 	addr := func(i int) netip.Addr { return netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}) }
@@ -395,6 +399,7 @@ func TestExchangeRateLimiterEvictsLRU(t *testing.T) {
 // credentials to any host but the agent host is refused 407 without spending
 // the pre-verification limiter; agent host CONNECTs still spend it.
 func TestExchangeLimiterSpendsOnlyOnTheAgentHost(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, func(cfg *Config) { cfg.JWTExchanger = &testExchanger{} })
 	auth := basicAuth("x", "oidc:x")
 	for i := range 3 * exchangeBurst {
@@ -422,6 +427,7 @@ func TestExchangeLimiterSpendsOnlyOnTheAgentHost(t *testing.T) {
 // exchange gets a 407 that names what is wrong, and never one that says to
 // exchange a new JWT, which a workload would repeat for good.
 func TestExchangeCONNECTWithoutUsableJWT(t *testing.T) {
+	t.Parallel()
 	on := newHarness(t, func(cfg *Config) { cfg.JWTExchanger = &testExchanger{} })
 	off := newHarness(t, func(cfg *Config) { cfg.JWTExchanger = nil })
 	for name, tc := range map[string]struct {
@@ -486,6 +492,7 @@ func (h *harness) agentHostAs(user, token string) (*tls.Conn, *bufio.Reader) {
 // ephemeral_token_forbidden on every intake route and every key write route;
 // a persistent token on the same routes does not.
 func TestEphemeralTokenRefusedOnOnboardingWrites(t *testing.T) {
+	t.Parallel()
 	h, ephTok, et := newEphemeralHarness(t)
 	paths := []string{
 		intakePrefix + "key", intakePrefix + "upload", intakePrefix + "result",
@@ -512,6 +519,7 @@ func TestEphemeralTokenRefusedOnOnboardingWrites(t *testing.T) {
 // token's call carries none and keeps the v3 signature; a client-sent
 // X-Scro-Instance-Id never reaches the gate process.
 func TestAgentCallInstanceID(t *testing.T) {
+	t.Parallel()
 	h, ephTok, et := newEphemeralHarness(t)
 	call := func(user, token string) agentCall {
 		t.Helper()
@@ -573,6 +581,7 @@ func (e ephemeralTokens) Token(id string) (store.Token, bool, error) {
 // connection, on a new one, as a carried socket's close reason and during a
 // handshake.
 func TestEndedEphemeralTokenSaysExchange(t *testing.T) {
+	t.Parallel()
 	lock := func(by string) func(*harness, *jwttrust.EphemeralStore) {
 		return func(h *harness, s *jwttrust.EphemeralStore) {
 			h.state.mu.Lock()
@@ -676,6 +685,7 @@ func TestEndedEphemeralTokenSaysExchange(t *testing.T) {
 // TestExchangeRefusalSaysNextStep: a refused exchange says what the workload
 // does next.
 func TestExchangeRefusalSaysNextStep(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		setup func(*harness)
 		want  string

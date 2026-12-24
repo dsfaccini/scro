@@ -33,6 +33,8 @@ export type CloudflareSplit =
   | "access-saas"
   /** `smart_routing` or `cache_reserve` in the body → `spend.commit`. */
   | "smart-shield"
+  /** A `plan` in the body adds `spend.commit`. */
+  | "zone-plan"
   /** A GraphQL `mutation` or `subscription` → `Unclassified`. */
   | "graphql"
 
@@ -195,6 +197,7 @@ export const operationRules: ReadonlyArray<Rule> = [
   r("dns.record_delete", ["DELETE"], re(`${Z}/dns_records/${P}$`)),
   r("dns.record_write", "write", re(`${Z}/dns_records(/|$)`)),
   r("dns.settings_write", "write", re(`(${Z}/(dnssec|dns_settings|secondary_dns|custom_ns)|${A}/(dns_settings|secondary_dns|custom_ns))(/|$)`)),
+  r("zone.write", ["PATCH"], re(`^/zones/${P}$`), "zone-plan"),
   r("zone.write", "write", re(`^/zones(/${P}(/activation_check|/hold)?)?$`)),
   r("zone.code_write", "write", re(`${Z}/(snippets|settings/zaraz|custom_pages)(/|$)`)),
   r("zone.code_write", "write", re(`${A}/custom_pages(/|$)`)),

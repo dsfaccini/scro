@@ -424,7 +424,7 @@ describe("ConfinementLease.tla deterministic schedule replays", () => {
         SCRO_CONFINEMENT_ACTIVE: "1",
       },
     })
-    const selfLayer = SelfCommand.layer
+    const selfLayer = Layer.succeed(SelfCommand, SelfCommand.of({ argv: ["bun", "--config=/dev/null", "--no-env-file", join(import.meta.dirname, "..", "bin.ts")] }))
 
     const escape = await Effect.runPromise(
       runWithEnvFile(["/usr/bin/true"], undefined, undefined, { confinement: "none" }).pipe(

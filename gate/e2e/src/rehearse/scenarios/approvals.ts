@@ -23,7 +23,6 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { DatabaseSync } from "node:sqlite"
 import { Schema } from "effect"
 import { cloudflareHost, cloudflareWorld } from "../../fake-cloudflare"
 import { repoRoot } from "../../paths"
@@ -31,11 +30,13 @@ import { run, waitFor } from "../../processes"
 import { startTopology, toolEnv } from "../../topology"
 import { gateOrigin, RehearsalBrowser } from "../browser"
 import {
+  approvalIdIn,
   assertNoRawSecretLeaks,
   assertProxyTunnelHosts,
   connectAgentMachine,
   connectionsPreloadPath,
   createIsolatedAgentEnv,
+  openGateDatabase,
   readSetupCode,
   runScro,
 } from "../helpers"
@@ -347,7 +348,7 @@ export const approvalsScenario: RehearsalScenario = {
       }
 
       // 3e. Expire the active D1 grant in disposable SQLite -> next compatible D1 query MUST open a new prompt.
-      const db = new DatabaseSync(join(work, "scro.db"))
+      const db = openGateDatabase(work)
       try {
         const expired = db
           .prepare("UPDATE grants SET expires_at = 0 WHERE approval_id = ?")
@@ -385,7 +386,7 @@ export const approvalsScenario: RehearsalScenario = {
         expectCondition(elapsedMs >= 48_000 && elapsedMs <= 65_000, "real-time 50s hold elapsed", "48000..65000 ms", `${elapsedMs} ms`)
         const combined = timedOut.stdout + timedOut.stderr
         expectCondition(combined.includes("9428"), "timeout refusal carries code 9428", "9428", ctx.redact(combined))
-        const matchId = /\b(apr_[A-Za-z0-9_-]+)\b/.exec(combined)?.[1]
+        const matchId = approvalIdIn(combined)
         expectCondition(matchId !== undefined, "timeout refusal names approval ID", "apr_...", ctx.redact(combined))
         const approvalId = matchId ?? ""
         seenApprovals.add(approvalId)

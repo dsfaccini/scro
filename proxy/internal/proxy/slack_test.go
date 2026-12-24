@@ -64,6 +64,7 @@ func checkSlackRefusal(t *testing.T, r result, host string, kind refusal, holds 
 // the user's token, so the gate slack sees one candidate, with the query and
 // body as sent; a request that carries neither is refused.
 func TestSlackCredential(t *testing.T) {
+	t.Parallel()
 	h, up := newSlackHarness(t)
 	const form = "channel=C0EXAMPLE1&text=hi"
 	for i, s := range []struct{ host, method, target, placeholder, body, cred, secret string }{
@@ -96,6 +97,7 @@ func TestSlackCredential(t *testing.T) {
 // TestSlackUpload: the upload URL authorizes an upload, so it goes to Slack
 // with neither the token nor the placeholder, and with no gate call.
 func TestSlackUpload(t *testing.T) {
+	t.Parallel()
 	h, up := newSlackHarness(t)
 	r := h.flyDo(slack.FilesHost, "POST", "/upload/v1/CwABAAAA", "Authorization: Bearer "+slackBot+"\r\nContent-Type: application/octet-stream\r\n", "file bytes")
 	hits := up.received()
@@ -110,6 +112,7 @@ func TestSlackUpload(t *testing.T) {
 // TestSlackRefusals: the floor, whose deny segments cover each method below
 // them and whose refusals say why, and the proxy process's own refusals.
 func TestSlackRefusals(t *testing.T) {
+	t.Parallel()
 	h, up := newSlackHarness(t)
 	auth := "Authorization: Bearer " + slackBot + "\r\n"
 	for method, why := range map[string]string{
@@ -138,6 +141,7 @@ func TestSlackRefusals(t *testing.T) {
 // TestSlackGateDeny: a deny of the gate slack reaches the agent verbatim; one
 // outside its host's shape fails closed.
 func TestSlackGateDeny(t *testing.T) {
+	t.Parallel()
 	h, up := newSlackHarness(t)
 	auth := "Authorization: Bearer " + slackBot + "\r\n"
 	ask := string(slack.ErrorBody(slack.CodeApprovalPending, "scro: message.post to #general is waiting for approval (approval apr_1)."))
@@ -176,6 +180,7 @@ type slackVector struct {
 // refuses, which internal/gate TestSlackDenyVectors runs, and the proxy
 // process's own refusals on Slack's hosts as it writes them.
 func TestSlackVectors(t *testing.T) {
+	t.Parallel()
 	const path = "../../docs/testdata/slack_denies.json"
 	post, file := "https://"+slack.APIHost+"/api/chat.postMessage", "https://"+slack.FilesHost+"/files-pri/T0EXAMPLE1-F0EXAMPLE1/report.pdf"
 	vec := func(name, u string, status int, pending bool, body []byte) slackVector {

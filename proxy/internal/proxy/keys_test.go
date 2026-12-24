@@ -126,6 +126,7 @@ func offerJSON(id []byte, preset string, extra map[string]any, enc, ct []byte) s
 // process itself; the sender's agent id, token and address recorded; nothing
 // reaches the gate process.
 func TestKeyRoutes(t *testing.T) {
+	t.Parallel()
 	h, box, pk := newKeysHarness(t)
 	r := h.intakePost("GET", "/v1/seal-key", "")
 	var skReply struct {
@@ -211,6 +212,7 @@ func TestKeyRoutes(t *testing.T) {
 // TestKeyRouteRefusals: each route's method, the query string, strict bodies,
 // an unknown preset, an offer's proposals checked against its preset.
 func TestKeyRouteRefusals(t *testing.T) {
+	t.Parallel()
 	h, _, pk := newKeysHarness(t)
 	id := bytes.Repeat([]byte{2}, keybox.IDSize)
 	enc, ct, _ := vault.SealToKey(pk, vault.OfferInfo(id, "cloudflare"), []byte("cf_x"))
@@ -248,6 +250,7 @@ func TestKeyRouteRefusals(t *testing.T) {
 // regions and names its Google root, which the box keeps for the vault
 // page; no other offer names one.
 func TestGoogleRootOffer(t *testing.T) {
+	t.Parallel()
 	h, box, pk := newKeysHarness(t)
 	id := bytes.Repeat([]byte{4}, keybox.IDSize)
 	enc, ct, _ := vault.SealToKey(pk, vault.OfferInfo(id, "gcp"), []byte(`{"type":"authorized_user"}`))
@@ -275,6 +278,7 @@ func TestGoogleRootOffer(t *testing.T) {
 // account and scopes of its sign-in, and never cloud-platform; a gcp offer
 // names neither.
 func TestGoogleWorkspaceOffer(t *testing.T) {
+	t.Parallel()
 	h, box, pk := newKeysHarness(t)
 	id := bytes.Repeat([]byte{5}, keybox.IDSize)
 	enc, ct, _ := vault.SealToKey(pk, vault.OfferInfo(id, "google-workspace"), []byte(`{"type":"authorized_user"}`))
@@ -309,6 +313,7 @@ func TestGoogleWorkspaceOffer(t *testing.T) {
 // TestAzureRootOffer: an offer of the preset azure carries its Key Vaults as
 // regions, or none, and names its Azure root; no other offer names one.
 func TestAzureRootOffer(t *testing.T) {
+	t.Parallel()
 	h, box, pk := newKeysHarness(t)
 	id := bytes.Repeat([]byte{4}, keybox.IDSize)
 	enc, ct, _ := vault.SealToKey(pk, vault.OfferInfo(id, "azure"), []byte(`{"tenant_id":"x"}`))
@@ -358,6 +363,7 @@ func customOffer(change func(map[string]any)) map[string]any {
 // form's rules before the phone hears of it, and by the check route that
 // scro add-key calls before it reads the key (C297).
 func TestCustomOffer(t *testing.T) {
+	t.Parallel()
 	h, box, pk := newKeysHarness(t)
 	id := bytes.Repeat([]byte{3}, keybox.IDSize)
 	enc, ct, err := vault.SealToKey(pk, vault.OfferInfo(id, presets.Custom), []byte("pw_x"))
@@ -432,6 +438,7 @@ func TestCustomOffer(t *testing.T) {
 // POST /v1/credential-offers/check and POST /v1/credential-offers, and pass
 // the "mcp" preset name to CheckOfferOverlap.
 func TestStaticMCPKeyOffer(t *testing.T) {
+	t.Parallel()
 	var overlapPreset string
 	h, box, pk := newKeysHarness(t)
 	prev := h.proxy.cfg.Keys.(testKeys)
@@ -542,6 +549,7 @@ func TestStaticMCPKeyOffer(t *testing.T) {
 // which replace the preset's, checked by D150 and C204 at the offer and by
 // the check route with the preset, before scro add-key reads the key.
 func TestPresetOfferNames(t *testing.T) {
+	t.Parallel()
 	h, box, pk := newKeysHarness(t)
 	id := bytes.Repeat([]byte{5}, keybox.IDSize)
 	enc, ct, err := vault.SealToKey(pk, vault.OfferInfo(id, "gemini"), []byte("AIza_x"))
@@ -582,6 +590,7 @@ func TestPresetOfferNames(t *testing.T) {
 // credentials in order, stored and deleted, with hosts only and in-memory
 // upstream status, and never leaks secrets, paths, deny rules or other tokens.
 func TestTokenRoute(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	setNow := func(t time.Time) { h.mu.Lock(); h.now = t; h.mu.Unlock() }
@@ -696,6 +705,7 @@ func TestTokenRoute(t *testing.T) {
 // TestAgentsRoute: GET /v1/agents lists the stored tokens' agent ids, sorted
 // and unique, only while unlocked, and never reaches the gate process.
 func TestAgentsRoute(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newKeysHarness(t)
 	h.state.mu.Lock()
 	h.state.tokens["tok-b"] = store.Token{ID: "tok-b", AgentID: "zebra"}
@@ -736,6 +746,7 @@ func TestAgentsRoute(t *testing.T) {
 // GET /v1/token, GET /v1/agents, credential offers, authorize calls and the
 // agent host signature, and deduplicates with any lowercase token of the same name.
 func TestStoredCapitalizedAgentID(t *testing.T) {
+	t.Parallel()
 	h, box, pk := newKeysHarness(t)
 	h.state.mu.Lock()
 	tok := h.state.tokens[h.tokenID]
@@ -809,6 +820,7 @@ func TestStoredCapitalizedAgentID(t *testing.T) {
 // POST /v1/credential-offers accepts a replace offer with no add fields and
 // does not consume an open request-key of the same preset.
 func TestReplaceOfferRoute(t *testing.T) {
+	t.Parallel()
 	h, box, pk := newKeysHarness(t)
 	h.state.mu.Lock()
 	ts := presets.TypeSafe()
@@ -870,6 +882,7 @@ func TestReplaceOfferRoute(t *testing.T) {
 }
 
 func TestLlmOfferGateValidation(t *testing.T) {
+	t.Parallel()
 	h, box, pk := newKeysHarness(t)
 	call := func(method, path, body string) result {
 		t.Helper()

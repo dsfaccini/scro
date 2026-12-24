@@ -13,6 +13,7 @@ import (
 // prefix and of the guard's own ranges, the address on either side of each,
 // and three addresses of every /16.
 func TestNoProxy(t *testing.T) {
+	t.Parallel()
 	entries := NoProxy()
 	if len(entries) < 3 || entries[0] != "localhost" || entries[1] != "::1" {
 		t.Fatalf("NoProxy() = %v, want localhost, ::1, then prefixes", entries)

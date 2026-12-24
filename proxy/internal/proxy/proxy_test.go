@@ -31,7 +31,6 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
-	"github.com/dsfaccini/scro/proxy/internal/ca"
 	"github.com/dsfaccini/scro/proxy/internal/config"
 	"github.com/dsfaccini/scro/proxy/internal/gate"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
@@ -290,10 +289,7 @@ func newHarness(t *testing.T, opts ...func(*Config)) *harness {
 	t.Helper()
 	h := &harness{t: t, now: time.Date(2026, 10, 23, 12, 0, 0, 0, time.UTC), logs: &syncBuffer{}, authorize: allowAuthorize}
 
-	upstreamCA, err := ca.LoadOrCreate(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	upstreamCA := sharedUpstreamCA(t)
 	upLeaf, err := upstreamCA.Leaf("api.github.com")
 	if err != nil {
 		t.Fatal(err)
@@ -320,10 +316,7 @@ func newHarness(t *testing.T, opts ...func(*Config)) *harness {
 		t.Fatal(err)
 	}
 
-	brokerCA, err := ca.LoadOrCreate(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	brokerCA := sharedBrokerCA(t)
 	h.brokerRoots = x509.NewCertPool()
 	h.brokerRoots.AddCert(brokerCA.Certificate())
 
@@ -617,6 +610,7 @@ func (h *harness) get(path string, header http.Header) result {
 }
 
 func TestAllowPathInjectsAndForwardsOnlyForwardedHeaders(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	conn, br := h.terminated(h.ghHost)
 	hdr := http.Header{
@@ -659,6 +653,7 @@ func TestAllowPathInjectsAndForwardsOnlyForwardedHeaders(t *testing.T) {
 // credential with no gate; with a gate, neither upstream nor the gate sees
 // them, so the seam's header set is unchanged (D23).
 func TestProviderHeadersOnlyWithoutGate(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	provider := http.Header{
 		"Anthropic-Version":           {"2023-06-01"},
@@ -702,6 +697,7 @@ func TestProviderHeadersOnlyWithoutGate(t *testing.T) {
 // TestNoCredentialHeaderForwarded: neither list names a header that carries a
 // credential.
 func TestNoCredentialHeaderForwarded(t *testing.T) {
+	t.Parallel()
 	h := http.Header{}
 	h.Set("TypeSafe-Danger-Zone-Images", "true")
 	for _, name := range []string{"Authorization", "Proxy-Authorization", "Cookie", "X-Api-Key", "X-Goog-Api-Key", "Api-Key"} {
@@ -714,6 +710,7 @@ func TestNoCredentialHeaderForwarded(t *testing.T) {
 }
 
 func TestNoUserAgentAddsNone(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	conn, br := h.terminated(h.ghHost)
 	r := raw(t, conn, br, "GET /user HTTP/1.1\r\nHost: "+h.ghHost+"\r\n\r\n")
@@ -726,6 +723,7 @@ func TestNoUserAgentAddsNone(t *testing.T) {
 }
 
 func TestUserAgentLinesJoined(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	conn, br := h.terminated(h.ghHost)
 	r := raw(t, conn, br, "GET /user HTTP/1.1\r\nHost: "+h.ghHost+"\r\nUser-Agent: pydantic-ai/1\r\nuser-agent: google-genai-sdk/2\r\n\r\n")
@@ -738,6 +736,7 @@ func TestUserAgentLinesJoined(t *testing.T) {
 }
 
 func TestKeepAliveCallsGatePerRequest(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	conn, br := h.terminated(h.ghHost)
 	for i := 0; i < 2; i++ {
@@ -773,6 +772,7 @@ func TestKeepAliveCallsGatePerRequest(t *testing.T) {
 // member of the call but the body and the credential stamps, held while the
 // gate holds the call (docs/seam.md §5).
 func TestAuthorizeKeepsRequestRecord(t *testing.T) {
+	t.Parallel()
 	table := requests.New(nil, 0)
 	h := newHarness(t, func(c *Config) { c.Requests = table })
 	var held requests.Entry
@@ -799,6 +799,7 @@ func TestAuthorizeKeepsRequestRecord(t *testing.T) {
 }
 
 func TestDenyPassesThroughVerbatim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.setAuthorize(func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
 		io.WriteString(w, `{"decision":"deny","status":451,"content_type":"application/problem+json","body":"{\"title\":\"no\"}","pending_approval":false}`)
@@ -822,6 +823,7 @@ func TestDenyPassesThroughVerbatim(t *testing.T) {
 // connection during the authorize call aborts that call, and nothing goes
 // upstream or opens a credential afterwards.
 func TestClientGoneCancelsAuthorize(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	received, aborted := make(chan struct{}), make(chan struct{})
 	h.setAuthorize(func(w http.ResponseWriter, r *http.Request, req map[string]any) {
@@ -857,6 +859,7 @@ func TestClientGoneCancelsAuthorize(t *testing.T) {
 }
 
 func TestGateFailuresFailClosed(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(w http.ResponseWriter, r *http.Request, req map[string]any){
 		"status 500": func(w http.ResponseWriter, _ *http.Request, _ map[string]any) { w.WriteHeader(500) },
 		"bad json":   func(w http.ResponseWriter, _ *http.Request, _ map[string]any) { io.WriteString(w, "{") },
@@ -903,6 +906,7 @@ func TestGateFailuresFailClosed(t *testing.T) {
 // TestNoGateProcessFailsClosed: without a gate process, a credential with a
 // gate is refused with 503 and a credential without one still works.
 func TestNoGateProcessFailsClosed(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, func(c *Config) { c.GateProcess = nil })
 	r := h.get("/gated/x", nil)
 	if r.status != http.StatusServiceUnavailable || len(h.hits()) != 0 || h.state.opens != 0 ||
@@ -918,6 +922,7 @@ func TestNoGateProcessFailsClosed(t *testing.T) {
 }
 
 func TestLockedVault(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.state.setUnlocked(false)
 	for _, path := range []string{"/gated/x", "/user"} {
@@ -932,6 +937,7 @@ func TestLockedVault(t *testing.T) {
 }
 
 func TestVaultLocksBeforeOpen(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.setAuthorize(func(w http.ResponseWriter, r *http.Request, req map[string]any) {
 		h.state.setUnlocked(false)
@@ -944,6 +950,7 @@ func TestVaultLocksBeforeOpen(t *testing.T) {
 }
 
 func TestRecordMACFailure(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.state.badMAC["github-main"] = true
 	if r := h.get("/user", nil); r.status != http.StatusServiceUnavailable || len(h.hits()) != 0 {
@@ -966,6 +973,7 @@ func TestRecordMACFailure(t *testing.T) {
 }
 
 func TestLockedTokenReachesOnlyBlindTunnels(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.state.setUnlocked(false)
 	// CONNECT itself succeeds with an unverified token; every request inside is 503.
@@ -980,6 +988,7 @@ func TestLockedTokenReachesOnlyBlindTunnels(t *testing.T) {
 }
 
 func TestCapabilityToken(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	otherID, otherSecret, _ := store.NewTokenSecret()
 	cases := map[string]string{
@@ -1074,6 +1083,7 @@ func (h *harness) setToken(edit func(*store.Token)) {
 // CONNECT that carries its secret and agent id, while the vault is unlocked,
 // and then works from that address only.
 func TestFirstUseBinds(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.setToken(func(tok *store.Token) { tok.BindFirstUse = true })
 	_, otherSecret, _ := store.NewTokenSecret()
@@ -1121,6 +1131,7 @@ func TestFirstUseBinds(t *testing.T) {
 // TestRetryAfter407OnSameConnection is libcurl's anyauth: a CONNECT without
 // credentials, then the retry with them on the connection the 407 kept open.
 func TestRetryAfter407OnSameConnection(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	conn, resp := h.connect(h.ghHost, "")
 	if resp.StatusCode != http.StatusProxyAuthRequired || resp.Close || resp.Header.Get("Proxy-Authenticate") != `Basic realm="scro"` {
@@ -1163,6 +1174,7 @@ func TestRetryAfter407OnSameConnection(t *testing.T) {
 }
 
 func TestTokenExpiresDuringKeepAlive(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	conn, br := h.terminated(h.ghHost)
 	if r := raw(t, conn, br, "GET /user HTTP/1.1\r\nHost: "+h.ghHost+"\r\n\r\n"); r.status != 200 {
@@ -1178,6 +1190,7 @@ func TestTokenExpiresDuringKeepAlive(t *testing.T) {
 }
 
 func TestMatching(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	for path, want := range map[string]string{
 		"/orgs/x":              "no credential allows GET /orgs/x: no allow rule matches",
@@ -1198,6 +1211,7 @@ func TestMatching(t *testing.T) {
 }
 
 func TestTokenCredentialListResolvesOverlap(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.state.mu.Lock()
 	tok := h.state.tokens[h.tokenID]
@@ -1213,6 +1227,7 @@ func TestTokenCredentialListResolvesOverlap(t *testing.T) {
 }
 
 func TestParsingRejections(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	cases := map[string]struct {
 		req    string
@@ -1241,6 +1256,7 @@ func TestParsingRejections(t *testing.T) {
 }
 
 func TestChunkedBodyIsBufferedAndSentWithLength(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	conn, br := h.terminated(h.ghHost)
 	r := raw(t, conn, br, "POST /repos/o/r HTTP/1.1\r\nHost: "+h.ghHost+"\r\nTransfer-Encoding: chunked\r\nExpect: 100-continue\r\n\r\n")
@@ -1257,6 +1273,7 @@ func TestChunkedBodyIsBufferedAndSentWithLength(t *testing.T) {
 }
 
 func TestRedirectReturnedNotFollowed(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	r := h.get("/redirect", nil)
 	if r.status != http.StatusFound || r.header.Get("Location") != "https://"+h.ghHost+"/repos/o/r/elsewhere" {
@@ -1268,6 +1285,7 @@ func TestRedirectReturnedNotFollowed(t *testing.T) {
 }
 
 func TestScrubsSecretFromResponse(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	r := h.get("/echo", nil)
 	if r.status != 200 {
@@ -1285,6 +1303,7 @@ func TestScrubsSecretFromResponse(t *testing.T) {
 // body through bufio.Writer.ReadFrom, which a flush during the read corrupts
 // unless writeUpstream hides it.
 func TestHTTP10BodyIntact(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	secret := string(h.secretMain)
 	h.mu.Lock()
@@ -1308,6 +1327,7 @@ func TestHTTP10BodyIntact(t *testing.T) {
 }
 
 func TestAgentHost(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	conn, br := h.terminated(agentHostName + ":443")
 	r := raw(t, conn, br, "POST /v1/agent/requests?x=1 HTTP/1.1\r\nHost: "+agentHostName+"\r\nContent-Type: application/json\r\n"+
@@ -1358,6 +1378,7 @@ func TestAgentHost(t *testing.T) {
 }
 
 func TestAgentHostRelaysBodyAfterHeaders(t *testing.T) {
+	t.Parallel()
 	const reply = `{"approvals":[]}`
 	sendBody := make(chan struct{})
 	gateServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1406,6 +1427,7 @@ func TestAgentHostRelaysBodyAfterHeaders(t *testing.T) {
 // TestAgentSignatureVector pins the v3 agent signature construction of
 // docs/formats.md; the expected values were computed outside Go.
 func TestAgentSignatureVector(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		instance, addr, creds, want string
 	}{
@@ -1420,6 +1442,7 @@ func TestAgentSignatureVector(t *testing.T) {
 }
 
 func TestSNIMismatchAbortsHandshake(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	conn, resp := h.connect(h.ghHost, basicAuth(agentID, h.token))
 	if resp.StatusCode != 200 {
@@ -1454,6 +1477,7 @@ func startEcho(t *testing.T) string {
 }
 
 func TestBlindTunnel(t *testing.T) {
+	t.Parallel()
 	echo := startEcho(t)
 	_, echoPort, _ := net.SplitHostPort(echo)
 	loopbackIsPublic := func(c *Config) {
@@ -1503,6 +1527,7 @@ func TestBlindTunnel(t *testing.T) {
 }
 
 func TestPublicAddr(t *testing.T) {
+	t.Parallel()
 	for addr, want := range map[string]bool{
 		"140.82.112.6": true, "2606:4700::1111": true,
 		"127.0.0.1": false, "10.1.2.3": false, "172.16.0.1": false, "192.168.1.1": false,
@@ -1521,6 +1546,7 @@ func TestPublicAddr(t *testing.T) {
 }
 
 func TestProxyListenerOnlyCONNECT(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	conn, err := tls.Dial("tcp", h.proxyAddr, &tls.Config{RootCAs: h.brokerRoots})
 	if err != nil {
@@ -1534,6 +1560,7 @@ func TestProxyListenerOnlyCONNECT(t *testing.T) {
 }
 
 func TestPlainTCPListener(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, func(c *Config) { c.TLS = false })
 	conn, err := net.Dial("tcp", h.proxyAddr)
 	if err != nil {
@@ -1548,6 +1575,7 @@ func TestPlainTCPListener(t *testing.T) {
 }
 
 func TestInject(t *testing.T) {
+	t.Parallel()
 	secret := []byte("s3cret")
 	now := time.Date(2026, 10, 23, 12, 0, 0, 0, time.UTC)
 	cases := []struct {
@@ -1614,6 +1642,7 @@ func TestInject(t *testing.T) {
 // client's own signing headers, and returns the signature in Authorization;
 // only S3 gets x-amz-content-sha256, the body's hash.
 func TestInjectSigV4(t *testing.T) {
+	t.Parallel()
 	secret := []byte("AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
 	now := time.Date(2026, 10, 23, 12, 0, 0, 0, time.UTC)
 	const body = "Action=GetRole&Version=2010-05-08&RoleName=r"
@@ -1646,6 +1675,7 @@ func TestInjectSigV4(t *testing.T) {
 }
 
 func TestScrubReaderAcrossReads(t *testing.T) {
+	t.Parallel()
 	secret := []byte("ghp_abcdefghijklmnop")
 	in := "start " + string(secret) + " middle " + string(secret) + string(secret) + " end ghp_abc"
 	for _, size := range []int{1, 2, 3, 7, 1 << 10} {
@@ -1677,6 +1707,7 @@ func (c *chunkReader) Read(p []byte) (int, error) {
 }
 
 func TestMethodMustBeExactUppercase(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	for _, c := range []struct{ target, host, path string }{
 		{h.ghHost, h.ghHost, "/repos/o/r/pulls/1/reviews"},
@@ -1703,6 +1734,7 @@ func TestMethodMustBeExactUppercase(t *testing.T) {
 }
 
 func TestBlindTunnelRefusesSelfAddrs(t *testing.T) {
+	t.Parallel()
 	echo := startEcho(t)
 	_, echoPort, _ := net.SplitHostPort(echo)
 	resolver := fakeResolver{"public.test": netip.MustParseAddr("127.0.0.1"), "vault.example.com": netip.MustParseAddr("127.0.0.1")}
@@ -1740,6 +1772,7 @@ func TestBlindTunnelRefusesSelfAddrs(t *testing.T) {
 }
 
 func TestUndecodedContentEncodingIs502(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	// Without Range the transport asks for gzip and decodes it; the scrub sees plaintext.
 	r := h.get("/repos/o/r/gzip", nil)
@@ -1758,6 +1791,7 @@ func TestUndecodedContentEncodingIs502(t *testing.T) {
 }
 
 func TestScrubsInjectedWireForm(t *testing.T) {
+	t.Parallel()
 	t.Run("token", func(t *testing.T) {
 		h := newHarness(t)
 		r := h.get("/echo", nil)
@@ -1787,6 +1821,7 @@ func TestScrubsInjectedWireForm(t *testing.T) {
 }
 
 func TestWireForms(t *testing.T) {
+	t.Parallel()
 	secret := []byte("s3cret")
 	for scheme, want := range map[store.Scheme][]string{
 		store.SchemeBearer: {"Bearer s3cret", "s3cret"},
@@ -1829,6 +1864,7 @@ func sameIDs(v any, ids ...string) bool {
 }
 
 func TestCredentialGroupGatePicks(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.setAuthorize(allowAs("github-alice"))
 	r := h.get("/grouped/x", nil)
@@ -1863,6 +1899,7 @@ func TestCredentialGroupGatePicks(t *testing.T) {
 }
 
 func TestCredentialGroupOneMatchSendsOneCandidate(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	if r := h.get("/alice-only/x", nil); r.status != 200 {
 		t.Fatalf("status %d %q", r.status, r.body)
@@ -1876,6 +1913,7 @@ func TestCredentialGroupOneMatchSendsOneCandidate(t *testing.T) {
 }
 
 func TestCredentialGroupAllowFailuresFailClosed(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(w http.ResponseWriter, r *http.Request, req map[string]any){
 		"non-candidate": allowAs("github-main"),
 		"no credential_id": func(w http.ResponseWriter, _ *http.Request, req map[string]any) {
@@ -1903,6 +1941,7 @@ func TestCredentialGroupAllowFailuresFailClosed(t *testing.T) {
 // TestDeny200ShapesRelayed: a deny with status 200 in a deny shape reaches the
 // agent as the gate wrote it; upstream is not contacted (D111).
 func TestDeny200ShapesRelayed(t *testing.T) {
+	t.Parallel()
 	report := "000eunpack ok\n" + "002cng refs/heads/main scro: needs approval\n" + "0000"
 	for name, tc := range map[string]struct{ path, contentType, body string }{
 		"graphql": {"/graphql", "application/json", `{"errors":[{"message":"scro: needs approval"}]}`},
@@ -1926,6 +1965,7 @@ func TestDeny200ShapesRelayed(t *testing.T) {
 }
 
 func TestDeny200OutsideShapesFailsClosed(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.setAuthorize(func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
 		io.WriteString(w, `{"decision":"deny","status":200,"content_type":"application/json","body":"{\"errors\":[{\"message\":\"no\"}]}","pending_approval":false}`)
@@ -1943,6 +1983,7 @@ func TestDeny200OutsideShapesFailsClosed(t *testing.T) {
 // the kind's status, names the proxy process, and never carries the query string;
 // a POST to /graphql gets the GraphQL error shape with status 200 (D115).
 func TestRefusalsAreJSON(t *testing.T) {
+	t.Parallel()
 	type tc struct {
 		kind  refusal
 		host  string // CONNECT host; "" is the GitHub host
@@ -2080,6 +2121,7 @@ func TestRefusalsAreJSON(t *testing.T) {
 // TestGitRefusalIsPlainText: a refusal on a git smart HTTP route is
 // text/plain, which git prints as "remote:" lines (D123).
 func TestGitRefusalIsPlainText(t *testing.T) {
+	t.Parallel()
 	for _, path := range []string{"/o/r.git/info/refs?service=git-upload-pack", "/o/r.git/git-upload-pack", "/o/r.git/git-receive-pack"} {
 		h := newHarness(t)
 		h.state.setUnlocked(false)
@@ -2099,6 +2141,7 @@ func TestGitRefusalIsPlainText(t *testing.T) {
 // TestRefusalTable: every refusal kind has a status and a reason that says
 // what to do.
 func TestRefusalTable(t *testing.T) {
+	t.Parallel()
 	for kind := refHeaderTooLarge; kind <= refGitHubTokenPermission; kind++ {
 		spec, ok := refusals[kind]
 		hasNextStep := strings.Contains(spec.reason, "; ") || strings.Contains(spec.reason, ". ")
@@ -2117,6 +2160,7 @@ func TestRefusalTable(t *testing.T) {
 // so a reworded message fails here, not in an agent that no longer recognizes
 // it. A phrase with "…" holds its parts in that order.
 func TestSkillProxyMessages(t *testing.T) {
+	t.Parallel()
 	skill, err := os.ReadFile("../../../gate/skills/scro/SKILL.md")
 	if err != nil {
 		t.Fatal(err)
@@ -2191,6 +2235,7 @@ func (h *harness) setPlaceholder(id, placeholder string) {
 // request carries; a match with a gate keeps D106, and the placeholder never
 // reaches upstream or the log (docs/design/import-and-mint.md §1).
 func TestPlaceholderPicksCredential(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	// github-main injects token, github-alt bearer; both allow /overlap/**.
 	h.setPlaceholder("github-main", "ph-main-7f3a")
@@ -2249,6 +2294,7 @@ func TestPlaceholderPicksCredential(t *testing.T) {
 
 // TestCarried: where each injection scheme reads the placeholder.
 func TestCarried(t *testing.T) {
+	t.Parallel()
 	basic := store.Injection{Scheme: store.SchemeBasic, Name: "api"}
 	header := store.Injection{Scheme: store.SchemeHeader, Name: "x-api-key"}
 	bearer := store.Injection{Scheme: store.SchemeBearer}

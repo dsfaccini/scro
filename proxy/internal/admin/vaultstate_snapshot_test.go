@@ -18,7 +18,6 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/admin"
 	"github.com/dsfaccini/scro/proxy/internal/audit"
 	"github.com/dsfaccini/scro/proxy/internal/blocks"
-	"github.com/dsfaccini/scro/proxy/internal/ca"
 	"github.com/dsfaccini/scro/proxy/internal/devices"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/testing/softpasskey"
@@ -129,7 +128,7 @@ func newR21BlockSnapshotEnvWithHooks(t *testing.T, hooks *admin.R21TestHooks) (*
 		t.Fatal(err)
 	}
 	hb.inner = bl
-	caObj, err := ca.LoadOrCreate(e.dataDir, e.clock.Now)
+	caObj, err := loadAdminTestCA(t, e.dataDir, e.clock.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,6 +239,7 @@ func startBlockR21(t *testing.T, e *r21Env, sr setupResult, readCookie, vaultBin
 // VaultStateSnapshot cannot observe post-lift counters paired with the pre-lift
 // block or stale FenceSeq.
 func TestVaultStateSnapshotHeldBlockLiftAtomic(t *testing.T) {
+	t.Parallel()
 	e, hb, ctlAudit, sr, readCookie, vbID := newR21BlockSnapshotEnv(t)
 
 	if rec := startBlockR21(t, e, sr, readCookie, vbID, "laptop"); rec.Code != http.StatusOK {
@@ -344,6 +344,7 @@ func TestVaultStateSnapshotHeldBlockLiftAtomic(t *testing.T) {
 // VaultStateSnapshot cannot observe a newly started block paired with the
 // pre-start AuditRecords when audit.Append succeeds.
 func TestVaultStateSnapshotHeldBlockStartAtomic(t *testing.T) {
+	t.Parallel()
 	e, hb, ctlAudit, sr, readCookie, vbID := newR21BlockSnapshotEnv(t)
 	pre := e.h.VaultStateSnapshot(ctlAudit.Records)
 	if len(pre.Blocks) != 0 || pre.BlocksRev != "0" {
@@ -408,6 +409,7 @@ func TestVaultStateSnapshotHeldBlockStartAtomic(t *testing.T) {
 // narrowing holds without an audit record). All existing ordering/counter
 // fields remain identical before and after.
 func TestVaultStateSnapshotBlockStartAuditFailureEqualCounters(t *testing.T) {
+	t.Parallel()
 	e, _, ctlAudit, sr, readCookie, vbID := newR21BlockSnapshotEnv(t)
 	before := e.h.VaultStateSnapshot(ctlAudit.Records)
 	if len(before.Blocks) != 0 || before.BlocksRev != "0" {
@@ -464,6 +466,7 @@ func TestVaultStateSnapshotBlockStartAuditFailureEqualCounters(t *testing.T) {
 // the in-flight snapshot never pairs Vault="unlocked" with post-expiry
 // AuditRecords.
 func TestVaultStateSnapshotHeldVaultExpiryBoundary(t *testing.T) {
+	t.Parallel()
 	// Direction A: expiry held inside vault.expire audit.Append.
 	t.Run("held_expiry_audit_append", func(t *testing.T) {
 		e, _, ctlAudit, _, _, _ := newR21BlockSnapshotEnv(t)
@@ -582,6 +585,7 @@ func TestVaultStateSnapshotHeldVaultExpiryBoundary(t *testing.T) {
 // coherent with the committed StateSeq, no mutation-intent.json dangles, and a
 // retry succeeds cleanly.
 func TestVaultStateSnapshotHeldFailedBlockLiftCoherent(t *testing.T) {
+	t.Parallel()
 	e, hb, ctlAudit, sr, readCookie, vbID := newR21BlockSnapshotEnv(t)
 	if rec := startBlockR21(t, e, sr, readCookie, vbID, "laptop"); rec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/blocks failed: %d %s", rec.Code, rec.Body.String())
@@ -675,6 +679,7 @@ func TestVaultStateSnapshotHeldFailedBlockLiftCoherent(t *testing.T) {
 // live-Fence verification and subsequent R21 actions succeed, and an
 // unverifiable Fence CAS fails closed into ModeFenced / fence_uncertain.
 func TestR21BindFirstUseAndReleaseCredentialsFenceCommit(t *testing.T) {
+	t.Parallel()
 	var failCAS bool
 	hooks := &admin.R21TestHooks{
 		OnAmbiguousCAS: func() error {
@@ -814,6 +819,7 @@ func TestR21BindFirstUseAndReleaseCredentialsFenceCommit(t *testing.T) {
 // (B) When a pending C289 security change, a block, and the Vault window share
 // the exact same expiry instant, all three flip together at that instant.
 func TestVaultStateSnapshotSimultaneousDeadlineBoundary(t *testing.T) {
+	t.Parallel()
 	e, _, ctlAudit, sr, readCookie, vbID := newR21BlockSnapshotEnv(t)
 
 	// Add a second unlocking passkey so a third passkey.add enters C289 pending security_changes.
@@ -947,6 +953,7 @@ func TestVaultStateSnapshotSimultaneousDeadlineBoundary(t *testing.T) {
 // fail closed with 503 blocks_uncertain, and makes a subsequent block.lift fail
 // closed with 503 before advancing StateSeq or FenceSeq.
 func TestVaultStateSnapshotAndAdminBlockEndpointsFailClosedOnUncertain(t *testing.T) {
+	t.Parallel()
 	e, hb, ctlAudit, sr, readCookie, vbID := newR21BlockSnapshotEnv(t)
 	if rec := startBlockR21(t, e, sr, readCookie, vbID, "laptop"); rec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/blocks failed: %d %s", rec.Code, rec.Body.String())
@@ -1031,6 +1038,7 @@ func TestVaultStateSnapshotAndAdminBlockEndpointsFailClosedOnUncertain(t *testin
 // between an Err() check and an Active() call to return HTTP 200 with the
 // conservative admission union.
 func TestAdminBlockListAtomicAgainstConcurrentUncertainWrite(t *testing.T) {
+	t.Parallel()
 	e, hb, _, sr, readCookie, vbID := newR21BlockSnapshotEnv(t)
 
 	getBlocks := func() *httptest.ResponseRecorder {

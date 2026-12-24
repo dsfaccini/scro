@@ -14,6 +14,7 @@ import (
 )
 
 func TestParseAcceptedGitHubPermissions(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		values []string
@@ -41,6 +42,7 @@ func TestParseAcceptedGitHubPermissions(t *testing.T) {
 }
 
 func TestGitHubMissingPermission(t *testing.T) {
+	t.Parallel()
 	setup := func(t *testing.T, gateName string) *harness {
 		t.Helper()
 		h := newHarness(t)

@@ -12,6 +12,7 @@ import (
 )
 
 func TestLlmPresetsStayUngatedAndExcludedFromGatedHosts(t *testing.T) {
+	t.Parallel()
 	gated := presets.GatedHosts()
 	for _, p := range []presets.Preset{presets.OpenAI(), presets.Anthropic(), presets.Gemini(), presets.OpenRouter()} {
 		if p.Gate != "" {
@@ -30,6 +31,7 @@ func TestLlmPresetsStayUngatedAndExcludedFromGatedHosts(t *testing.T) {
 }
 
 func TestLlmExtraHeaders(t *testing.T) {
+	t.Parallel()
 	extra := extraHeaders(llm.Gate, false)
 	for _, want := range []string{"anthropic-version", "anthropic-beta", "openai-organization", "x-goog-upload-protocol", "x-openrouter-title"} {
 		if !slices.Contains(extra.names, want) {
@@ -39,6 +41,7 @@ func TestLlmExtraHeaders(t *testing.T) {
 }
 
 func TestLlmGateBlocksWebSocketUpgrade(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.state.mu.Lock()
 	h.state.creds = append(h.state.creds, store.Credential{

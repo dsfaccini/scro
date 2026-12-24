@@ -120,6 +120,7 @@ var requestWaits = map[string]struct {
 // TestAuthorityEndsWhileRequestWaits: a request whose token or credential
 // ends while it waits gets the refusal a new request gets, and goes nowhere.
 func TestAuthorityEndsWhileRequestWaits(t *testing.T) {
+	t.Parallel()
 	edit := func(edit func(*store.Credential)) func(*harness, string) {
 		return func(h *harness, id string) { h.editCredential(id, edit) }
 	}
@@ -200,6 +201,7 @@ func TestAuthorityEndsWhileRequestWaits(t *testing.T) {
 // TestRevokeWhileGatedBodyArrives: the gate is not asked about a request whose
 // token ended while its body arrived.
 func TestRevokeWhileGatedBodyArrives(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.setAuthorize(func(w http.ResponseWriter, r *http.Request, req map[string]any) {
 		t.Error("the gate was asked")
@@ -215,6 +217,7 @@ func TestRevokeWhileGatedBodyArrives(t *testing.T) {
 // cancels the call the gate holds and refuses the request at once. The same
 // request goes through once the vault is unlocked.
 func TestWindowClosesWhileGateHolds(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.setAuthorize(func(_ http.ResponseWriter, r *http.Request, _ map[string]any) {
 		h.lockVault()
@@ -241,6 +244,7 @@ func TestWindowClosesWhileGateHolds(t *testing.T) {
 // TestAuthorityEndsWhileRequestWaits for the ways only an ephemeral token
 // ends.
 func TestEphemeralTokenEndsWhileRequestWaits(t *testing.T) {
+	t.Parallel()
 	for wait, w := range requestWaits {
 		for name, c := range map[string]struct {
 			end  func(*harness, *jwttrust.EphemeralStore)
@@ -275,6 +279,7 @@ func TestEphemeralTokenEndsWhileRequestWaits(t *testing.T) {
 // TestRequestAfterUnlock: a new request goes through after a lock and an
 // unlock, on a connection from before the lock too.
 func TestRequestAfterUnlock(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	conn, br := h.terminated(h.ghHost)
 	for range 2 {
@@ -288,6 +293,7 @@ func TestRequestAfterUnlock(t *testing.T) {
 // TestAuthorityEndsWhileSocketConnects: a WebSocket handshake whose token
 // or window ended while the proxy process connected goes nowhere.
 func TestAuthorityEndsWhileSocketConnects(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		end  func(h *harness)
 		kind refusal
@@ -314,6 +320,7 @@ func TestAuthorityEndsWhileSocketConnects(t *testing.T) {
 // TestRevokeWhileGoogleIssuesToken: a token revoked while Google issues the
 // access token attaches none.
 func TestRevokeWhileGoogleIssuesToken(t *testing.T) {
+	t.Parallel()
 	h, up := newGoogleHarness(t)
 	up.onToken = h.revokeToken
 	r := h.awsDo(gcpVertex, "POST /v1beta1/projects/p/locations/us-central1/publishers/google/models/gemini:generateContent HTTP/1.1\r\nHost: {host}\r\n"+
@@ -330,6 +337,7 @@ func TestRevokeWhileGoogleIssuesToken(t *testing.T) {
 // ends the request, and upstream never gets the body's end. One revoked
 // while the gate decides sends nothing.
 func TestRevokeWhileBodyStreams(t *testing.T) {
+	t.Parallel()
 	head := "PATCH /v2/shop/blobs/uploads/u1 HTTP/1.1\r\nHost: " + fly.RegistryHost + "\r\nAuthorization: Basic " +
 		base64.StdEncoding.EncodeToString([]byte("x:"+flyOrg)) + "\r\nTransfer-Encoding: chunked\r\n\r\n"
 	refused := func(t *testing.T, r result) {
@@ -414,6 +422,7 @@ func (zeros) Read(p []byte) (int, error) {
 // streamed body reads the refusal, not a reset connection. A reset is a
 // race, hence the rounds.
 func TestStreamRefusalReachesSendingClient(t *testing.T) {
+	t.Parallel()
 	for range 8 {
 		h, up := newFlyHarness(t)
 		h.proxy.streamRecheck = 0
@@ -448,6 +457,7 @@ func TestStreamRefusalReachesSendingClient(t *testing.T) {
 // TestShutdownWhileGateHoldsStream: a streamed request the gate holds when
 // the proxy process stops gets a 503, also while its client sends.
 func TestShutdownWhileGateHoldsStream(t *testing.T) {
+	t.Parallel()
 	h, _ := newFlyHarness(t)
 	asked := make(chan struct{})
 	h.setAuthorize(func(_ http.ResponseWriter, r *http.Request, _ map[string]any) {
@@ -481,6 +491,7 @@ func TestShutdownWhileGateHoldsStream(t *testing.T) {
 // TestAuthorityEndsWhileAgentHostBodyArrives: an agent host request whose
 // token ended or whose vault locked while its body arrived does nothing.
 func TestAuthorityEndsWhileAgentHostBodyArrives(t *testing.T) {
+	t.Parallel()
 	var box *intake.Box
 	h := newHarness(t, func(c *Config) {
 		var err error
@@ -530,6 +541,7 @@ func TestAuthorityEndsWhileAgentHostBodyArrives(t *testing.T) {
 // TestBodyStalls: a body that stops arriving ends its request, whichever
 // route reads it; one that keeps moving, however slowly, goes upstream.
 func TestBodyStalls(t *testing.T) {
+	t.Parallel()
 	gh, _ := newIntakeHarness(t)
 	keys, _, _ := newKeysHarness(t)
 	fl, _ := newFlyHarness(t)

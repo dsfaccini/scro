@@ -16,6 +16,7 @@ import (
 // and credential.add refuse a shared name at the challenge, before a tap,
 // and write no audit record.
 func TestSeveralRailwayCredentials(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -62,6 +63,7 @@ func TestSeveralRailwayCredentials(t *testing.T) {
 // one's placeholder; under names of its own it does not. The GitHub gate
 // picks between its credentials itself, so two may share a name.
 func TestOfferOverlapPlaceholderGates(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)

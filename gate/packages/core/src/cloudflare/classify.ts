@@ -666,6 +666,15 @@ const smartShield = (b: Builder): void => {
   if (other || !paid) add(b, "security.write")
 }
 
+// ---------------------------------------------------------------- a zone's plan
+
+/** A zone edit: one that names a plan, or whose body is not read, also commits spend. */
+const zoneEdit = (b: Builder): void => {
+  const body = cutBody(b, false) ? undefined : json(b)
+  add(b, "zone.write")
+  if (body === undefined || !isJsonObject(body) || Object.hasOwn(body, "plan")) add(b, "spend.commit")
+}
+
 // ---------------------------------------------------------------- zone settings
 
 const bulkSettings = "/zones/{zone_id}/settings"
@@ -1150,6 +1159,8 @@ const primary = (b: Builder, base: CloudflareActionName, split: CloudflareSplit 
       return purge(b, base)
     case "zone-settings":
       return zoneSettings(b)
+    case "zone-plan":
+      return zoneEdit(b)
     case "smart-shield":
       return smartShield(b)
     case "dns-batch":

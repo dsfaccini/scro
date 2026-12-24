@@ -8,6 +8,7 @@ import (
 // TestOfferTransition: the passkey offer state machine accepts exactly
 // pending→possessed, possessed→added, and close from pending or possessed.
 func TestOfferTransition(t *testing.T) {
+	t.Parallel()
 	legal := map[[2]uint8]offerState{
 		{uint8(offerPending), uint8(offerPossess)}: offerPossessed,
 		{uint8(offerPossessed), uint8(offerAdd)}:   offerAdded,

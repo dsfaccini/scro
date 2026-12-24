@@ -22,6 +22,7 @@ import (
 )
 
 func TestJWTTrustLifecycleAndUnlocksGate(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 600)
@@ -134,6 +135,7 @@ func pinOrg(org string) func(map[string]any) {
 // sub_prefix, on any issuer, and a put that would replace a stored trust with
 // such a one; a pinned trust passes both.
 func TestJWTTrustPinningAtPutAndCheck(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	checker := &stubTrustChecker{}
 	e.jwtTrustChecker = checker
@@ -182,6 +184,7 @@ func TestJWTTrustPinningAtPutAndCheck(t *testing.T) {
 // capability token from token.mint, a legacy mixed-case one included, and a
 // token.mint or token.replace may not take a JWT trust's agent id.
 func TestJWTTrustAgentIDConflict(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 600)
@@ -250,6 +253,7 @@ func TestJWTTrustAgentIDConflict(t *testing.T) {
 // and ends the live ephemeral tokens minted under that trust, and leaves
 // every other trust and its tokens as they were.
 func TestCredentialDeleteDropsItFromJWTTrusts(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	eph := jwttrust.NewEphemeralStore(e.clock.Now)
 	e.onJWTTrustChanged = func(id string) { eph.RevokeTrust(id) }

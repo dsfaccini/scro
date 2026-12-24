@@ -19,7 +19,6 @@ import (
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/azure"
-	"github.com/dsfaccini/scro/proxy/internal/ca"
 	"github.com/dsfaccini/scro/proxy/internal/gate"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
@@ -115,10 +114,7 @@ func (r azureResolver) LookupNetIP(ctx context.Context, network, host string) ([
 // Resource Manager, my-vault and the token host, a client secret root.
 func newAzureHarness(t *testing.T) (*harness, *azureUpstream) {
 	t.Helper()
-	aCA, err := ca.LoadOrCreate(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	aCA := sharedUpstreamCA(t)
 	up := &azureUpstream{}
 	srv := httptest.NewUnstartedServer(up)
 	srv.TLS = &tls.Config{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) { return aCA.Leaf(hello.ServerName) }}
@@ -198,6 +194,7 @@ func formPost(path, body string) string {
 }
 
 func TestAzureTokenEndpointAnswer(t *testing.T) {
+	t.Parallel()
 	h, up := newAzureHarness(t)
 	const armScope = "https://management.core.windows.net//.default"
 	for _, scope := range []string{armScope, "https://management.azure.com/.default", "https://vault.azure.net/.default"} {
@@ -240,6 +237,7 @@ func TestAzureTokenEndpointAnswer(t *testing.T) {
 }
 
 func TestAzureAttachesTokenAndScrubs(t *testing.T) {
+	t.Parallel()
 	h, up := newAzureHarness(t)
 	arm := "GET " + azureSubscription + "/resourcegroups?api-version=2022-12-01 HTTP/1.1\r\nHost: {host}\r\n" + azureBearer +
 		"CommandName: group list\r\nParameterSetName: --debug\r\nx-ms-client-request-id: r-1\r\nx-ms-other: dropped\r\n\r\n"
@@ -279,6 +277,7 @@ func TestAzureAttachesTokenAndScrubs(t *testing.T) {
 // TestAzureBodyPreview: the gate gets the first 1 MiB of a template, and is
 // told when that is not all of it.
 func TestAzureBodyPreview(t *testing.T) {
+	t.Parallel()
 	h, _ := newAzureHarness(t)
 	for _, size := range []int{gate.AzureBodyPreviewLimit, gate.AzureBodyPreviewLimit + 1} {
 		h.awsDo(azure.ARMHost, "PUT "+azureSubscription+"/x?api-version=1 HTTP/1.1\r\nHost: {host}\r\n"+azureBearer+
@@ -294,6 +293,7 @@ func TestAzureBodyPreview(t *testing.T) {
 }
 
 func TestAzureRefusals(t *testing.T) {
+	t.Parallel()
 	h, up := newAzureHarness(t)
 	get := func(query, headers string) result {
 		return h.awsDo(azure.ARMHost, "GET "+azureSubscription+query+" HTTP/1.1\r\nHost: {host}\r\n"+headers+"\r\n")
@@ -326,6 +326,7 @@ func TestAzureRefusals(t *testing.T) {
 // TestAzureLockDuringExchange: a lock while Entra answers drops the token, and
 // nothing goes to Azure.
 func TestAzureLockDuringExchange(t *testing.T) {
+	t.Parallel()
 	h, up := newAzureHarness(t)
 	up.set(func(up *azureUpstream) { up.onToken = h.proxy.DropAzureTokens })
 	r := h.awsDo(azure.ARMHost, "GET "+azureSubscription+" HTTP/1.1\r\nHost: {host}\r\n"+azureBearer+"\r\n")
@@ -338,6 +339,7 @@ func TestAzureLockDuringExchange(t *testing.T) {
 // TestAzureUncredentialed: the first request of a Key Vault client carries no
 // token, and gets the vault's own challenge.
 func TestAzureUncredentialed(t *testing.T) {
+	t.Parallel()
 	h, up := newAzureHarness(t)
 	r := h.awsDo(azureVaultHost, "GET /secrets/db?api-version=7.4 HTTP/1.1\r\nHost: {host}\r\n\r\n")
 	if r.status != http.StatusUnauthorized || !strings.Contains(r.header.Get("WWW-Authenticate"), "vault.azure.net") || len(h.authorizeCalls()) != 0 || len(up.received(azure.TokenHost)) != 0 {
@@ -349,6 +351,7 @@ func TestAzureUncredentialed(t *testing.T) {
 // name is refused with the way to add it; any other request there goes as a
 // blind tunnel would carry it.
 func TestAzureUnnamedVault(t *testing.T) {
+	t.Parallel()
 	h, up := newAzureHarness(t)
 	get := func(auth string) result {
 		return h.awsDo(azureOtherVault, "GET /secrets/db?api-version=7.4 HTTP/1.1\r\nHost: {host}\r\n"+auth+"X-Own: kept\r\n\r\n")
@@ -382,6 +385,7 @@ func TestAzureUnnamedVault(t *testing.T) {
 // TestAzureHostsTunnelForOtherTokens: a token that may use no azure credential
 // gets a blind tunnel to Azure's hosts.
 func TestAzureHostsTunnelForOtherTokens(t *testing.T) {
+	t.Parallel()
 	h, _ := newAzureHarness(t)
 	h.state.mu.Lock()
 	tok := h.state.tokens[h.tokenID]
@@ -401,6 +405,7 @@ func TestAzureHostsTunnelForOtherTokens(t *testing.T) {
 }
 
 func TestAzureMintGuard(t *testing.T) {
+	t.Parallel()
 	h, up := newAzureHarness(t)
 	do := func(method, path string) result {
 		return h.awsDo(azure.ARMHost, method+" "+azureSubscription+path+"?api-version=1 HTTP/1.1\r\nHost: {host}\r\n"+azureBearer+"Content-Length: 0\r\n\r\n")

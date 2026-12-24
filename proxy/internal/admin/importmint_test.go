@@ -24,6 +24,7 @@ import (
 // credential, or another item of the same put_many, holds is refused
 // (docs/design/import-and-mint.md §1, §3).
 func TestCredentialPlaceholderAndFolder(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -138,6 +139,7 @@ func setFolder(folder string, ids ...string) map[string]any {
 // a folder, or out with "", with one tap while unlocked, and changes nothing
 // else of their records.
 func TestCredentialSetFolder(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	status, resp := e.act(setFolder("folder-1", "openai"), first.cred, nil, nil)
@@ -208,6 +210,7 @@ func TestCredentialSetFolder(t *testing.T) {
 // its secret hash included. The proxy listener checks the new CIDRs on the
 // next request.
 func TestTokenLabelAndCIDRs(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -311,6 +314,7 @@ func TestTokenLabelAndCIDRs(t *testing.T) {
 // GET /v1/status reports the port of SCRO_PROXY_PROXY_ADDR, which the setup
 // lines print.
 func TestStatusProxyPort(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.proxyPort = 8443
 	e.open()
@@ -323,6 +327,7 @@ func TestStatusProxyPort(t *testing.T) {
 // GET /v1/status reports the proxy CA's subject hash, which names it in the
 // agent machine's SSL_CERT_DIR, "" for none.
 func TestStatusCAHash(t *testing.T) {
+	t.Parallel()
 	for _, want := range []string{"", "a34fd6f2"} {
 		e := newEnv(t)
 		e.staticCA = true
@@ -337,6 +342,7 @@ func TestStatusCAHash(t *testing.T) {
 
 // GET /v1/status reports the setup lines' NO_PROXY entries, [] for none.
 func TestStatusNoProxy(t *testing.T) {
+	t.Parallel()
 	for _, want := range [][]string{nil, {"localhost", "::1", "10.0.0.0/8"}} {
 		e := newEnv(t)
 		e.noProxy = want
@@ -360,6 +366,7 @@ func TestStatusNoProxy(t *testing.T) {
 // while unlocked and keeps the rest of the record; GET /v1/tokens serves them,
 // [] for none, and renewal keeps them (C179).
 func TestTokenAlerts(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	setAlerts := func(id string, alerts any) map[string]any {

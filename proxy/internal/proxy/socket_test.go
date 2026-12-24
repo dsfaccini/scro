@@ -207,6 +207,7 @@ func (h *harness) waitClosed(closed chan [][]byte) {
 // the socket and its close and carries no frame (docs/design/websocket.md
 // §13 items 1, 8 and 9).
 func TestSocketCarries(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.socketRoute("github-main", "/socket/**")
 	h.setPlaceholder("github-main", "scro-main-placeholder")
@@ -274,6 +275,7 @@ func TestSocketCarries(t *testing.T) {
 // TestSocketHandshakeVariants: header names in any case, Connection with
 // another token beside upgrade, and Upgrade in any case open a socket.
 func TestSocketHandshakeVariants(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.socketRoute("github-main", "/socket/**")
 	h.serveSocket(nil)
@@ -298,6 +300,7 @@ func TestSocketHandshakeVariants(t *testing.T) {
 // client scrubbed, as any answer does, the health record counts it, and the
 // connection keeps serving (§13 item 2).
 func TestSocketAnswerNot101(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.socketRoute("github-main", "/socket/**")
 	h.serveSocket(func(r *http.Request) string {
@@ -323,6 +326,7 @@ func TestSocketAnswerNot101(t *testing.T) {
 // TestSocketBadAnswer: each 101 that is not one the proxy process carries is
 // refused with 502 and both connections close (§13 item 3).
 func TestSocketBadAnswer(t *testing.T) {
+	t.Parallel()
 	accept := "Sec-WebSocket-Accept: " + wsframe.AcceptKey(wsKey) + "\r\n"
 	for name, c := range map[string]struct{ offer, answer string }{
 		"wrong accept":           {answer: "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + wsframe.AcceptKey("x") + "\r\n"},
@@ -358,6 +362,7 @@ func TestSocketBadAnswer(t *testing.T) {
 // TestSocketHandshakeRefusals: each refusal of the handshake answers with its
 // kind before the proxy process opens the secret or dials (§13 item 4).
 func TestSocketHandshakeRefusals(t *testing.T) {
+	t.Parallel()
 	base := func(lines ...string) string {
 		return "GET /socket/a HTTP/1.1\r\nHost: {host}\r\n" + strings.Join(lines, "\r\n") + "\r\n\r\n"
 	}
@@ -453,6 +458,7 @@ func TestSocketHandshakeRefusals(t *testing.T) {
 // TestSocketPlainGET: a plain GET on a socket route goes as any request: a
 // GET rule serves it, and a WEBSOCKET rule alone does not.
 func TestSocketPlainGET(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.socketRoute("github-main", "/socket/**")
 	if r := h.get("/socket/plain", nil); r.status != refusals[refNotAllowed].status || !strings.Contains(r.body, "no allow rule matches") {
@@ -469,6 +475,7 @@ func TestSocketPlainGET(t *testing.T) {
 // TestSocketCloses: each end of the socket's authority closes it with its
 // close frame, and every end frees its slot (§13 items 5 and 7).
 func TestSocketCloses(t *testing.T) {
+	t.Parallel()
 	lock := func(by string) func(h *harness) {
 		return func(h *harness) {
 			h.state.mu.Lock()
@@ -573,6 +580,7 @@ func shutdownPromptly(h *harness) {
 // TestSocketPeerEnds: either side's end closes the other, and a frame the
 // proxy process does not carry closes the socket with 1002 (§13 item 7).
 func TestSocketPeerEnds(t *testing.T) {
+	t.Parallel()
 	open := func(t *testing.T) (*harness, *wsClient, chan struct{}, chan [][]byte) {
 		h := newHarness(t)
 		h.socketRoute("github-main", "/socket/**")
@@ -632,6 +640,7 @@ func TestSocketPeerEnds(t *testing.T) {
 // TestSocketCloseReasons: each close frame the proxy process sends holds,
 // with "scro: ", at most 123 bytes and the phrase the agent skill keys on.
 func TestSocketCloseReasons(t *testing.T) {
+	t.Parallel()
 	phrases := map[socketCause][]string{
 		causeVaultRestarted:    {"vault locked: scro restarted"},
 		causeVaultWindowEnded:  {"vault locked: its unlock window ended"},
@@ -672,6 +681,7 @@ func TestSocketCloseReasons(t *testing.T) {
 
 // TestSocketLimitsFree: every way a socket ends frees its slot, under -race.
 func TestSocketLimitsFree(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.socketRoute("github-main", "/socket/**")
 	h.serveSocket(nil)
@@ -747,6 +757,7 @@ func TestSocketPumpMemory(t *testing.T) {
 // reaches the client unscrubbed (docs/design/websocket.md §5). This pins
 // the gap; a scrub across messages would hold back the end of each message.
 func TestSocketSecretSplitAcrossMessagesNotCaught(t *testing.T) {
+	t.Parallel()
 	secret := []byte("sk-0123456789abcdefghijklmnopqrstuvwxyz")
 	half := len(secret) / 2
 	var src, out bytes.Buffer
@@ -805,6 +816,7 @@ func (h *harness) fakeSocketTimers() (fire func(), set func() []time.Time) {
 // TestSocketExpiryTimer: the token's expiry closes a socket by its own timer,
 // set for the token's expiry, with no tick of the checks.
 func TestSocketExpiryTimer(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.socketRoute("github-main", "/socket/**")
 	h.serveSocket(nil)
@@ -872,6 +884,7 @@ func (h *harness) lockVault() {
 // while the proxy process ends the socket, the client gets that frame alone,
 // and the log names the provider as the side that closed.
 func TestSocketOneCloseFrame(t *testing.T) {
+	t.Parallel()
 	var hook atomic.Pointer[func()]
 	h := newHarness(t, withCloseHook(&hook))
 	h.socketRoute("github-main", "/socket/**")
@@ -925,6 +938,7 @@ func TestSocketOneCloseFrame(t *testing.T) {
 // TestSocketCloseFrameDeadline: a provider connection whose close takes
 // longer than the close frame's deadline leaves that frame on time.
 func TestSocketCloseFrameDeadline(t *testing.T) {
+	t.Parallel()
 	var hook atomic.Pointer[func()]
 	h := newHarness(t, withCloseHook(&hook))
 	h.socketRoute("github-main", "/socket/**")
@@ -948,6 +962,7 @@ func TestSocketCloseFrameDeadline(t *testing.T) {
 // provider answers the handshake, the client gets the refusal the checks
 // give, not a 101, and the provider's connection closes.
 func TestSocketRoundTripRecheck(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		act  func(h *harness)
 		kind refusal
@@ -995,6 +1010,7 @@ func TestSocketRoundTripRecheck(t *testing.T) {
 // word, and not for a word that holds the marker, nor for the placeholder
 // of a credential the token does not hold.
 func TestSocketPlaceholderWord(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.socketRoute("github-main", "/socket/**")
 	h.setPlaceholder("github-alt", "sk-held-placeholder")
@@ -1037,6 +1053,7 @@ func TestSocketPlaceholderWord(t *testing.T) {
 // secret: GitHub, AWS, GCP and its pass route, Azure, Cloudflare with and without a
 // gate, Railway, Fly, Hetzner and Slack.
 func TestSocketGatedHosts(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		host, path, gate string
 		scheme           store.Scheme

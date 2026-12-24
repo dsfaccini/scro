@@ -40,6 +40,7 @@ func (h *harness) block() {
 const blockedText = "the person blocked your requests until 2026-10-23 13:00 UTC; stop work through scro and tell the person"
 
 func TestBlockedMachine(t *testing.T) {
+	t.Parallel()
 	blocks := &testBlocks{}
 	h := newHarness(t, func(cfg *Config) { cfg.Blocks = blocks })
 	for _, path := range []string{"/user", "/gated/x", "/nowhere"} {
@@ -69,6 +70,7 @@ func TestBlockedMachine(t *testing.T) {
 
 // TestBlockedRun: a run's block stops that run and no other.
 func TestBlockedRun(t *testing.T) {
+	t.Parallel()
 	h, _ := newEphemeralTokenHarness(t)
 	blocks := &testBlocks{}
 	h.proxy.cfg.Blocks = blocks
@@ -86,6 +88,7 @@ func TestBlockedRun(t *testing.T) {
 
 // TestBlockWhileRequestWaits: a block stops the requests under way.
 func TestBlockWhileRequestWaits(t *testing.T) {
+	t.Parallel()
 	for wait, w := range requestWaits {
 		t.Run(wait, func(t *testing.T) {
 			h := newHarness(t, func(cfg *Config) { cfg.Blocks = &testBlocks{} })
@@ -102,6 +105,7 @@ func TestBlockWhileRequestWaits(t *testing.T) {
 
 // TestBlockWhileSocketCarries: a block closes an open socket.
 func TestBlockWhileSocketCarries(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, func(cfg *Config) { cfg.Blocks = &testBlocks{} })
 	h.socketRoute("github-main", "/socket/**")
 	h.serveSocket(nil)
@@ -120,6 +124,7 @@ func TestBlockWhileSocketCarries(t *testing.T) {
 // A block's end is rounded up to the minute, so an agent that retries at the
 // time it read is past it; a token's expiry, which has passed, is not.
 func TestBlockEndRoundsUp(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 10, 23, 13, 0, 37, 0, time.UTC)
 	for _, c := range []struct {
 		got, want string
@@ -139,6 +144,7 @@ func TestBlockEndRoundsUp(t *testing.T) {
 // ErrUncertain: an ambiguous unsynced or corrupt Start blocks immediately and
 // closes live sockets, and an ambiguous unsynced Lift keeps blocking (never widens).
 func TestBlockedUncertainAdmissionAndSocketRecheck(t *testing.T) {
+	t.Parallel()
 	unsyncedRenameFail := func(path string, data []byte) error {
 		tmp := path + ".unsynced.tmp"
 		if err := os.WriteFile(tmp, data, 0o600); err != nil {

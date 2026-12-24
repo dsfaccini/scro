@@ -26,7 +26,6 @@ import (
 
 	"github.com/dsfaccini/scro/proxy/internal/admin"
 	"github.com/dsfaccini/scro/proxy/internal/audit"
-	"github.com/dsfaccini/scro/proxy/internal/ca"
 	"github.com/dsfaccini/scro/proxy/internal/config"
 	"github.com/dsfaccini/scro/proxy/internal/devices"
 	"github.com/dsfaccini/scro/proxy/internal/gate"
@@ -402,7 +401,7 @@ func (e *r21Env) open(hooks *admin.R21TestHooks) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	caObj, err := ca.LoadOrCreate(e.dataDir, e.clock.Now)
+	caObj, err := loadAdminTestCA(e.t, e.dataDir, e.clock.Now)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -639,6 +638,7 @@ func (e *r21Env) doAtomicR21SetupKind(deviceKind string) setupResult {
 }
 
 func TestR21HealthAndAtomicSetupAndOptionAExhaustionAndStop(t *testing.T) {
+	t.Parallel()
 	e := newR21Env(t, nil)
 
 	// 1. Health endpoint with X-Scro-Admission-Nonce -> X-Scro-Admission-Ack
@@ -887,6 +887,7 @@ func TestR21HealthAndAtomicSetupAndOptionAExhaustionAndStop(t *testing.T) {
 }
 
 func TestR21FencedColdStartVerifierCheckAndExternalFenceReviewAndStop(t *testing.T) {
+	t.Parallel()
 	e := newR21Env(t, nil)
 	sr := e.doAtomicR21Setup()
 
@@ -1131,6 +1132,7 @@ func (e *r21Env) issueScopedDenyAuth(approvalID, ceremonyID string, pk *softpass
 }
 
 func TestR21SeamCommitLinearizationClass2PermitAndReconcile(t *testing.T) {
+	t.Parallel()
 	e := newR21Env(t, nil)
 	sr := e.doAtomicR21Setup()
 	e.unlockVault(sr)
@@ -1434,6 +1436,7 @@ func TestR21SeamCommitLinearizationClass2PermitAndReconcile(t *testing.T) {
 // (3) SeamCommitAbortIfAbsent checks expected_current_generation + commit_class/op_kind BEFORE any CAS (zero Proxy mutation on stale gen or wrong op);
 // (4) SeamCheckLiveCommit requires original persisted (session_hash, session_binding_id) and counters, refusing a substituted live session.
 func TestR21SeamProducerAuthorityRetryAbortAndSessionBinding(t *testing.T) {
+	t.Parallel()
 	e := newR21Env(t, nil)
 	sr := e.doAtomicR21Setup()
 	e.unlockVault(sr)
@@ -1859,6 +1862,7 @@ func TestR21SeamProducerAuthorityRetryAbortAndSessionBinding(t *testing.T) {
 // vault.unlock, passkey.add, credential.put, locked unfenced approves-only passkey.remove,
 // locked unfenced security.cancel, overlay-only rollback detection, and crash recovery before Fence CAS.
 func TestR21LegacyEnforcedMutationsAndLockedDefensesAndCrashRecovery(t *testing.T) {
+	t.Parallel()
 	e := newR21Env(t, nil)
 	sr := e.doAtomicR21Setup()
 
@@ -2096,6 +2100,7 @@ func TestR21LegacyEnforcedMutationsAndLockedDefensesAndCrashRecovery(t *testing.
 // (1) corrupt external Fence on startup fails closed leaving corrupt Fence & local stores untouched (zero overwrite!);
 // (2) legitimate legacy staged migration writes staged.bootstrap intent BEFORE devices.json and recovers cleanly after crash!
 func TestR21CorruptFenceRefusedAndStagedBootstrapCrashRecovery(t *testing.T) {
+	t.Parallel()
 	// Helper to build a legacy pre-R21 dataDir with state.json ONLY (no devices.json, no fence.json)
 	makeLegacyDir := func() (*r21Env, []byte) {
 		e := newR21Env(t, nil)
@@ -2191,7 +2196,7 @@ func TestR21CorruptFenceRefusedAndStagedBootstrapCrashRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	caObj, _ := ca.LoadOrCreate(eStaged.dataDir, eStaged.clock.Now)
+	caObj, _ := loadAdminTestCA(t, eStaged.dataDir, eStaged.clock.Now)
 	v := vault.New(st.Snapshot().VaultCheck, eStaged.clock, nil)
 	_, err = admin.New(admin.Options{
 		Store: st, Vault: v, Audit: al,
@@ -2236,6 +2241,7 @@ func TestR21CorruptFenceRefusedAndStagedBootstrapCrashRecovery(t *testing.T) {
 // (3) Restarting Proxy after a post-reset mutation at fence_seq = S+1 boots cleanly unfenced (head.GenesisFenceSeq archive check);
 // (4) Gen-1 -> Gen-2 retained commit retry conflict (409) and retained gen-1 gap replay with 1->2 GenerationBoundary.
 func TestR21PostResetRestartAtSPlus1AndFencedDefensePrechecksAndCooldownDedup(t *testing.T) {
+	t.Parallel()
 	e := newR21Env(t, nil)
 	sr := e.doAtomicR21Setup()
 	e.unlockVault(sr)
@@ -2620,6 +2626,7 @@ func mustJSONBytes(t *testing.T, v any) []byte {
 // tampered local verifier (403 passkey_verifier_mismatch), lost-begin retry + real PRF unwrap -> Step B,
 // and post-commit replay refusal (409 not_reset_pending).
 func TestR21ResetEnrollChallengeV5Controls(t *testing.T) {
+	t.Parallel()
 	e := newR21Env(t, nil)
 	sr := e.doAtomicR21Setup()
 	e.unlockVault(sr)
@@ -2864,6 +2871,7 @@ func TestR21ResetEnrollChallengeV5Controls(t *testing.T) {
 //	proved request_digest, refusing missing proof / changed body / swapped op with ZERO mutation, while
 //	exact positive and authorized lost-reply replay from stored receipt succeed!
 func TestR21Class2SigninAndPushPhase3ProofAndBodyBinding(t *testing.T) {
+	t.Parallel()
 	e := newR21Env(t, nil)
 	sr := e.doAtomicR21Setup()
 	e.unlockVault(sr)
@@ -3267,6 +3275,7 @@ func (u *uncertainAdminStore) DurableSnapshot() (store.State, error) {
 // (vault.reset_enroll) AND POST /v1/actions (vault.reset_enroll) MUST fail closed 503 fence_uncertain
 // with ZERO challenge, ZERO wrapped_vault_keys, ZERO cookie, and ZERO Fence transition.
 func TestR21OperatorResetDurabilityUncertaintyAndProjectionChecks(t *testing.T) {
+	t.Parallel()
 	e := newR21Env(t, nil)
 	sr := e.doAtomicR21Setup()
 	e.unlockVault(sr)
@@ -3324,7 +3333,7 @@ func TestR21OperatorResetDurabilityUncertaintyAndProjectionChecks(t *testing.T) 
 
 	// Build a Handler backed by uncertainAdminStore: Snapshot() matches rpFence, DurableSnapshot() toggles uncertain!
 	uStore := &uncertainAdminStore{Store: e.st}
-	caObj, err := ca.LoadOrCreate(e.dataDir, e.clock.Now)
+	caObj, err := loadAdminTestCA(e.t, e.dataDir, e.clock.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3494,6 +3503,7 @@ func persistMutatedProjection(
 }
 
 func TestR21FirstSetupGenesisReconcileAboveGapAndCorruption(t *testing.T) {
+	t.Parallel()
 	reconcileReq := func(vaultID, gen, contig string, entries []map[string]any) []byte {
 		if entries == nil {
 			entries = []map[string]any{}
@@ -3728,6 +3738,7 @@ func TestR21FirstSetupGenesisReconcileAboveGapAndCorruption(t *testing.T) {
 }
 
 func TestR21SeamCommitResolveSeq1AndFetchRoute(t *testing.T) {
+	t.Parallel()
 	resolveBody := func(vaultID, commitID, class, op, gen, mode string) []byte {
 		raw, _ := json.Marshal(map[string]any{
 			"vault_id":                    vaultID,
@@ -3880,6 +3891,7 @@ func TestR21SeamCommitResolveSeq1AndFetchRoute(t *testing.T) {
 }
 
 func TestR21DirectProxyRelayPostHealthLinearizationAndHeldProbeCut(t *testing.T) {
+	t.Parallel()
 	e := newR21Env(t, nil)
 	sr := e.doAtomicR21Setup()
 	f1, err := e.fence.Read()
@@ -3944,7 +3956,7 @@ func TestR21DirectProxyRelayPostHealthLinearizationAndHeldProbeCut(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	caObj, err := ca.LoadOrCreate(e.dataDir, e.clock.Now)
+	caObj, err := loadAdminTestCA(e.t, e.dataDir, e.clock.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -4052,6 +4064,7 @@ func TestR21DirectProxyRelayPostHealthLinearizationAndHeldProbeCut(t *testing.T)
 //	gen="1" at GlobalSignoutEpoch="2", exact post-health witness admits cleanly
 //	while stale witness fails closed 502.
 func TestR21DirectProxyRelayStagedPostHealthAndEnforcedEpoch2(t *testing.T) {
+	t.Parallel()
 	e := newR21Env(t, nil)
 	// Seed a legacy pre-R21 vault with a primary unlocking passkey and recovery passkey (C268)
 	// so opening admin.New bootstraps into real ModeStaged (gen="0", epoch="1").
@@ -4187,7 +4200,7 @@ func TestR21DirectProxyRelayStagedPostHealthAndEnforcedEpoch2(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	caObj, err := ca.LoadOrCreate(e.dataDir, e.clock.Now)
+	caObj, err := loadAdminTestCA(e.t, e.dataDir, e.clock.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -4415,6 +4428,7 @@ func TestR21DirectProxyRelayStagedPostHealthAndEnforcedEpoch2(t *testing.T) {
 //   - Native iOS ES256 requires device_id=kd.DeviceID and live (drv, epoch) matching req/pa/Projection;
 //   - Scope/proof mismatches fail closed with zero state mutation; exact lost-reply retries replay 200.
 func TestR21SigninFinishBrowserES384AndNativeES256WireParity(t *testing.T) {
+	t.Parallel()
 	e := newR21Env(t, nil)
 	sr := e.doAtomicR21Setup()
 	e.unlockVault(sr)
@@ -5007,6 +5021,7 @@ func TestR21SigninFinishBrowserES384AndNativeES256WireParity(t *testing.T) {
 // regression where every enforced POST /v1/relay/*.begin failed live with
 // 403 device_proof_invalid.
 func TestRelayBeginAndReadersProofBindJSONBody(t *testing.T) {
+	t.Parallel()
 	e := newR21Env(t, nil)
 	sr := e.doAtomicR21Setup()
 	e.unlockVault(sr)
@@ -5071,6 +5086,7 @@ func TestRelayBeginAndReadersProofBindJSONBody(t *testing.T) {
 }
 
 func TestDeviceListPendingAttemptsAndNoticeDestination(t *testing.T) {
+	t.Parallel()
 	e := newR21Env(t, nil)
 	sr := e.doAtomicR21Setup()
 

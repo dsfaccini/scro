@@ -16,7 +16,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dsfaccini/scro/proxy/internal/ca"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
@@ -35,10 +34,8 @@ import (
 //     hosts and per-sandbox envd hosts (sandbox.e2b.app, 49983-sbx1.e2b.app)
 //     are blind-tunneled with their own headers untouched and no X-API-Key.
 func TestE2BPresetEndToEnd(t *testing.T) {
-	upCA, err := ca.LoadOrCreate(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
+	upCA := sharedUpstreamCA(t)
 	const (
 		apiHost      = "api.e2b.app"
 		envdHost     = "sandbox.e2b.app"

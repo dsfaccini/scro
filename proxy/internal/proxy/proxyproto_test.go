@@ -48,6 +48,7 @@ func encodeRouterProxyV2(t *testing.T, src, dst net.Addr) []byte {
 }
 
 func TestReadProxyV2Header(t *testing.T) {
+	t.Parallel()
 	tcp := func(ip string, port int) *net.TCPAddr {
 		return &net.TCPAddr{IP: net.ParseIP(ip), Port: port}
 	}
@@ -182,6 +183,7 @@ func TestReadProxyV2Header(t *testing.T) {
 }
 
 func TestProxyNewRejectsInvalidTrustedRouters(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	bad := [][]netip.Prefix{
 		nil,
@@ -262,6 +264,7 @@ func readConnectResponse(t *testing.T, br *bufio.Reader) *http.Response {
 }
 
 func TestProxyProtocolV2Integration(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, func(c *Config) {
 		c.RequireProxyProtocolV2 = true
 		c.TrustedRouters = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
@@ -503,6 +506,7 @@ func TestProxyProtocolV2Integration(t *testing.T) {
 }
 
 func TestProxyProtocolV2RejectsNeverLeakRawBytes(t *testing.T) {
+	t.Parallel()
 	var logs syncBuffer
 	h := newHarness(t, func(c *Config) {
 		c.RequireProxyProtocolV2 = true

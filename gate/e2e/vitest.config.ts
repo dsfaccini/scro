@@ -1,5 +1,5 @@
 import { defineConfig } from "vitest/config"
-import { releaseSmoke } from "./src/paths"
+import { releaseSmoke } from "./src/paths.ts"
 
 // `bun run e2e` at the repo root. Not part of `bun run check`: it needs the
 // proxy process source (agent_docs/e2e.md).

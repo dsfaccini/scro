@@ -39,6 +39,7 @@ func tokenView(t *testing.T, e *env, id string) map[string]any {
 // the record and state MACs written again and a token.bind audit record; the
 // person sets it back to wait for its next use with one signed token.set_cidrs.
 func TestFirstUseBinding(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	hp := e.runHappyPath()
 	first := hp.second
@@ -151,6 +152,7 @@ func TestFirstUseBinding(t *testing.T) {
 // C159: connections that race to be a token's first use bind it once; each
 // gets the token as the one that won left it.
 func TestFirstUseBindRace(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	hp := e.runHappyPath()
 	minted := e.mustAct(firstUseMint(), hp.second.cred, nil, nil)
@@ -182,6 +184,7 @@ func TestFirstUseBindRace(t *testing.T) {
 
 // C159: a failed audit append binds nothing and locks the vault (D52).
 func TestFirstUseBindAuditFailure(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	hp := e.runHappyPath()
 	minted := e.mustAct(firstUseMint(), hp.second.cred, nil, nil)

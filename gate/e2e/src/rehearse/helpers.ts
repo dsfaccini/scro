@@ -7,6 +7,7 @@
  */
 import { existsSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { Schema } from "effect"
 import { repoRoot, scroBinary, toolPath } from "../paths"
 import { run, type RunResult, waitFor } from "../processes"
@@ -30,6 +31,16 @@ export const readSetupCode = (proxyLogPath: string): string => {
     throw new RehearsalAssertionError("fresh setup_code missing from proxy.log", "26-char base32 setup_code", "not found")
   }
   return code
+}
+
+/** The first approval id in a command's output. An id can end in `-`, where `\b` does not match. */
+export const approvalIdIn = (output: string): string | undefined => /\bapr_[A-Za-z0-9_-]+/.exec(output)?.[0]
+
+/** Opens the running gate process's database. A write waits up to 5 s for the gate's own, instead of failing with "database is locked". */
+export const openGateDatabase = (workDir: string): DatabaseSync => {
+  const db = new DatabaseSync(join(workDir, "scro.db"))
+  db.exec("PRAGMA busy_timeout = 5000")
+  return db
 }
 
 /** Builds a verified, isolated child environment for an agent machine home. */
