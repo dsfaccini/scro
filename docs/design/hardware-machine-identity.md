@@ -100,7 +100,8 @@ then signs a canonical NUL-delimited message under domain
    page, selects the credentials and lifetime, and signs `token.mint` (carrying
    `offer`, `public_key`, `key_tier`, and `secret_sha256`), or `token.replace`
    (adding `revokes` matching `replace_token_id` for the same machine), with
-   one passkey tap.
+   one passkey tap. For a replacement, the form starts from the old token
+   and shows its machine name (C-replacement-prefill).
 7. The CLI polls `POST /v1/machine-offers/status` with its status key; once
    admitted, the endpoint returns metadata only
    (`{state, token_id, agent_id, expires_at, ca_sha256, proxy_host, proxy_port}`

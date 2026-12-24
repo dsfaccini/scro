@@ -124,11 +124,12 @@ test("V22: ask rules are preserved across drafts, live summary, Edit-secret repl
 
 test("V20/V21/O4-a: no nested button in presetAskUpdatePrompt, no Dismiss in change-creds, direct-WebAuthn key glyph only", () => {
   const style = readFileSync(new URL("./assets/style.css", import.meta.url), "utf8");
-  const rowCred = /const row = \(c\) => h\("li", null,[\s\S]*?\n  \);/.exec(app);
+  const rowCred = /const row = \(c\) => \{\n[\s\S]*?\n  \};/.exec(app);
   assert.ok(rowCred, "renderCredentials row");
-  const openBtn = /h\("button", \{ type: "button", class: "item-main row-open"[\s\S]*?\),\n    h\("div", \{ class: "item-actions/.exec(rowCred[0]);
+  const openBtn = /h\("button", \{ type: "button", class: "item-main row-open"[\s\S]*?\),\n[^\n]*\n      h\("div", \{ class: "item-actions/.exec(rowCred[0]);
   assert.ok(openBtn && !openBtn[0].includes("presetAskUpdatePrompt"), "presetAskUpdatePrompt must not nest inside button.row-open");
   assert.ok(rowCred[0].includes("presetAskUpdatePrompt(c)"), "presetAskUpdatePrompt must still render inside credential li");
+  assert.ok(openBtn && !/^\s+copy,/m.test(openBtn[0]), "Copy id must not nest inside button.row-open");
 
   const ccReady = /function renderChangeCredsReady\(c\) \{[\s\S]*?\n\}/.exec(app);
   assert.ok(ccReady && !ccReady[0].includes('"Dismiss"') && ccReady[0].includes('foldDialog("cc-signed"'), "change-creds drops Dismiss and uses foldDialog");

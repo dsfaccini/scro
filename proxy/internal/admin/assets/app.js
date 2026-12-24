@@ -5740,6 +5740,9 @@ async function mintToken(ev) {
   const credentials = [...form.querySelectorAll("input[name=credential]:checked")].map((i) => i.value);
   const ttl = mintField.checked();
   if (ttl === null) throw new Cancelled();
+  if (offer && offer.replace_token_id && !offer.replaced) {
+    throw new PageError("not_found", `token ${offer.replace_token_id} is gone, so nothing was enrolled. ${REPLACED_GONE}`);
+  }
   const firstUse = !offer && cidrMode(form) === "first-use";
   markField(form.cidrs, "token-cidrs-error", "");
   let cidrs = [];
@@ -5831,6 +5834,24 @@ function updateAgainSubmit() {
 // form from, or null for a plain mint (C142).
 let againToken = null;
 
+// fillFromToken fills the mint form with what a token that replaces t keeps:
+// its machine name, label, alerts (C179) and the credentials still stored. The
+// lifetime does not carry over. It returns the credential ids it ticked, and
+// those no longer stored.
+function fillFromToken(t) {
+  const f = $("token-form");
+  f.agent.value = t.agent_id;
+  f.label.value = t.label || "";
+  for (const box of f.querySelectorAll("input[name=credential]")) box.checked = t.credentials.includes(box.value);
+  syncFolders($("token-credentials"));
+  mintTTLPicked = false;
+  mintAlerts = [...t.alerts_s];
+  updateMintLifetime();
+  checkAgentId();
+  const kept = t.credentials.filter((id) => credentials.some((c) => c.id === id));
+  return { kept, gone: t.credentials.filter((id) => !kept.includes(id)) };
+}
+
 // mintAgain opens the mint form prefilled from stored token t, from this
 // page's own token list: agent id, label, source CIDRs and the credentials
 // still stored. The lifetime starts as in any mint: the one last used for
@@ -5840,25 +5861,15 @@ function mintAgainDirect(t) {
   openTokenDialog();
   againToken = t;
   const f = $("token-form");
-  f.agent.value = t.agent_id;
-  f.label.value = t.label || "";
+  const { kept, gone } = fillFromToken(t);
   // A token its first use bound mints again to bind at the new one's (C159).
   const firstUse = t.bind_first_use || Boolean(t.bound_at);
   setCidrMode(f, firstUse ? "first-use" : "cidrs");
   f.cidrs.value = firstUse ? "" : (t.source_cidrs.length ? t.source_cidrs : ANY_ADDRESS).join("\n");
-  for (const box of f.querySelectorAll("input[name=credential]")) box.checked = t.credentials.includes(box.value);
-  syncFolders($("token-credentials"));
-  // A form draft's lifetime does not carry over; the token's alerts do (C179).
-  mintTTLPicked = false;
-  mintAlerts = [...t.alerts_s];
-  updateMintLifetime();
   updateCidrWarning();
-  checkAgentId();
   $("token-draft-note").hidden = true;
   // The note names what the new token gets as prefilled, since a ticked
   // credential may sit in a folded folder below.
-  const kept = t.credentials.filter((id) => credentials.some((c) => c.id === id));
-  const gone = t.credentials.filter((id) => !kept.includes(id));
   fill($("token-again-note"), h("strong", null, "Prefilled from token ", mono(t.id), ` for ${t.agent_id}. `),
     "As prefilled, the new token gets ", ...(kept.length ? ["the credentials ", mono(kept.join(", "))] : [NO_CREDENTIALS.charAt(0).toLowerCase() + NO_CREDENTIALS.slice(1)]),
     " and works from ", firstUse ? FIRST_USE : h("span", { translate: "no" }, cidrNodes(t.source_cidrs.length ? t.source_cidrs : ANY_ADDRESS)), ".",
@@ -5937,7 +5948,7 @@ function openLinked() {
       if (!found) {
         showError(new PageError("not_found", "this machine enrollment expired or was already completed"));
       } else {
-        openMachineOffer(found);
+        openMachineOffer(found).catch(showError);
       }
     }
   } else if (l.kind === "renew" && status.vault !== "unlocked" && !status.setup_needed) {
@@ -6838,14 +6849,15 @@ function aboutHint(label, ...body) {
 
 // copyButton copies what text() returns at the tap. Its label turns to
 // Copied inside the button, which keeps its width, so nothing moves; a
-// failure shows in the status beside it.
-function copyButton(label, text) {
+// failure shows in the status beside it. With a tip, the button shows only its
+// icon, and label is its accessible name.
+function copyButton(label, text, { tip = "", failed = "Not copied: open the fold below and select it." } = {}) {
   const words = h("span", { class: "copy-words" },
-    h("span", { class: "copy-idle" }, icon("icon-copy"), label),
-    h("span", { class: "copy-done", "aria-hidden": "true" }, icon("icon-copied"), "Copied"));
+    h("span", { class: "copy-idle" }, icon("icon-copy"), tip ? null : label),
+    h("span", { class: "copy-done", "aria-hidden": "true" }, icon("icon-copied"), tip ? null : "Copied"));
   const state = h("p", { class: "sr-only", role: "status" });
   let timer = 0;
-  const button = h("button", { type: "button", class: "copy-button", onclick: async () => {
+  const button = h("button", { type: "button", class: tip ? "icon-button copy-button" : "copy-button", ...(tip ? { "aria-label": label, "data-tip": tip } : {}), onclick: async () => {
     clearTimeout(timer);
     let ok = true;
     try {
@@ -6855,7 +6867,7 @@ function copyButton(label, text) {
     }
     button.classList.toggle("copied", ok);
     state.className = ok ? "sr-only" : "hint";
-    state.textContent = ok ? "Copied" : "Not copied: open the fold below and select it.";
+    state.textContent = ok ? "Copied" : failed;
     timer = setTimeout(() => {
       button.classList.remove("copied");
       state.className = "sr-only";
@@ -8581,11 +8593,42 @@ function renderMachineOffers() {
       uncheckedText(rm.reveal(o.agent_id), "Proposed name scro did not check"),
       h("p", { class: "hint" }, `Enroll only if your terminal shows code ${o.code}. Expires ${fmtTime(o.expires_at)}.`)),
     h("div", { class: "item-actions" },
-      h("button", { type: "button", class: "small", disabled: !unlocked, onclick: () => openMachineOffer(o) }, "Enroll"),
+      h("button", { type: "button", class: "small", disabled: !unlocked, onclick: run(() => openMachineOffer(o), { refreshAfter: false }) }, "Enroll"),
       h("button", { type: "button", class: "secondary small", onclick: run(() => dismissMachineOffer(o)) }, "Dismiss")))));
 }
 
-function openMachineOffer(offer) {
+// REPLACED_GONE says how to go on when the token an offer replaces is no longer stored.
+const REPLACED_GONE = "It was revoked or replaced. Stop setup on the machine, then run it again without --replace.";
+
+// replacementNodes fills the mint form from the token offer replaces, and says
+// what the new token keeps before the person enrolls it. A replacement keeps
+// the old token's machine name: the proxy process refuses any other.
+function replacementNodes(offer) {
+  const old = offer.replaced;
+  if (!old) return [h("p", { class: "danger-text", role: "alert" }, h("strong", null, "Token ", mono(offer.replace_token_id), " is gone. "), REPLACED_GONE)];
+  const { kept, gone } = fillFromToken(old);
+  return [
+    h("p", null, "Replaces token ", mono(old.id), ` for ${old.agent_id}. As prefilled, the new token `,
+      ...(kept.length ? [`keeps ${count(kept.length, "credential")}: `, mono(kept.join(", "))] : ["has no credentials"]), ".",
+      ...(gone.length ? [" No longer stored, so left out: ", mono(gone.join(", ")), "."] : []),
+      " It works from any address with the machine's key."),
+    offer.agent_id === old.agent_id.toLowerCase() ? null
+      : h("p", null, "The machine proposes the name ", mono(offer.agent_id), ". A replacement keeps the old name."),
+  ];
+}
+
+// openMachineOffer reads the lists again before it fills the form from the
+// token an offer replaces: the page may have read them before that token
+// changed. mintToken refuses the offer when the form was not filled from it.
+async function openMachineOffer(waiting) {
+  let offer = waiting;
+  if (waiting.replace_token_id) {
+    const lists = await Promise.all([readList("/v1/tokens"), readList("/v1/credentials")]);
+    if (lists.includes(null)) return;
+    renderTokens(lists[0].tokens);
+    renderCredentials(lists[1].credentials);
+    offer = { ...waiting, replaced: tokens.find((t) => t.id === waiting.replace_token_id) };
+  }
   activeMachineOffer = offer;
   againToken = null;
   fillTokenDialog(null);
@@ -8594,12 +8637,11 @@ function openMachineOffer(offer) {
   checkAgentId();
   $("token-forwarder-hint").hidden = true;
   $("token-where").hidden = true;
-  $("token-cidrs-field").hidden = true;
   const note = $("token-offer-note");
   fill(note,
     h("p", null, h("strong", null, "Code "), h("span", { class: "mono offer-code", translate: "no" }, offer.code), " · Key custody (reported): ", h("span", { class: "badge outline" }, v.keyTierLabel(offer.key_tier) || offer.key_tier)),
-    h("p", null, "Confirm this 8-digit code matches your terminal and verify the proposed machine name below before tapping. No secret leaves the machine."),
-    offer.replace_token_id ? h("p", null, "Replaces existing token ", mono(offer.replace_token_id), ".") : null);
+    h("p", null, `Confirm this 8-digit code matches your terminal${offer.replaced ? "" : " and verify the proposed machine name below"} before tapping. No secret leaves the machine.`),
+    ...(offer.replace_token_id ? replacementNodes(offer) : []));
   note.hidden = false;
   f.querySelector("button[type=submit]").textContent = offer.replace_token_id ? "Enroll and replace old token" : "Enroll machine";
   showDialog($("token-dialog"));
@@ -13895,27 +13937,33 @@ function renderCredentialList({ announce = false } = {}) {
   const searching = query.length > 0;
   const shown = searching ? credentialMatches(presetCache, credentials, query) : credentials;
   // A label is a note that decides nothing, so the id is always beside it (C149).
-  const row = (c) => h("li", null,
-    h("button", { type: "button", class: "item-main row-open", onclick: () => credentialInfo(c) },
-      h("span", { class: "row-mark", "aria-hidden": "true" }, icon("icon-key")),
-      h("span", { class: "row-text" },
-        h("span", { class: "item-title mono credential-id", translate: "no" }, c.id),
-        h("span", { class: "meta" }, serviceOf(c), c.label ? h("span", { class: "label-chip credential-label" }, c.label) : null),
-        keyHint(c),
-        skippedGate(c) ? h("span", { class: "meta warn-text" }, "Skips the gate ", mono(skippedGate(c).gate), ". Edit rules or Edit secret stores it with the gate.") : null)),
-    h("div", { class: "item-actions icon-actions" },
-      rowMenu(`Edit ${c.id}`, [
-        ...(setCredentialsOn() ? [["Machines that use it", () => openAgentsDialog(c)]] : []),
-        [c.label ? "Edit label" : "Add a label", () => openCredentialLabelDialog(c)],
-        ["Edit rules", () => openRulesDialog(c)],
-        ["Edit placeholders", () => openEnvDialog(c)],
-        ["Edit secret", () => openCredentialDialog(c)],
-        ["Delete", run(() => deleteCredential(c.id)), { danger: true, disabled: locked }],
-      ]),
-      h("button", { type: "button", class: "icon-button", "aria-label": `Move ${c.id} to a folder`, "data-tip": "Folder", onclick: () => openFolderDialog(null, c.id) }, icon("icon-folder"))),
-    presetAskUpdatePrompt(c),
-    presetSocketUpdatePrompt(c),
-  );
+  const row = (c) => {
+    const [copy, copyState] = copyButton(`Copy ${c.id}`, () => c.id, { tip: "Copy id", failed: "Not copied: open the credential and select its id." });
+    return h("li", null,
+      h("button", { type: "button", class: "item-main row-open", onclick: () => credentialInfo(c) },
+        h("span", { class: "row-mark", "aria-hidden": "true" }, icon("icon-key")),
+        h("span", { class: "row-text" },
+          h("span", { class: "item-title mono credential-id", translate: "no" }, c.id),
+          h("span", { class: "meta" }, serviceOf(c), c.label ? h("span", { class: "label-chip credential-label" }, c.label) : null),
+          keyHint(c),
+          skippedGate(c) ? h("span", { class: "meta warn-text" }, "Skips the gate ", mono(skippedGate(c).gate), ". Edit rules or Edit secret stores it with the gate.") : null)),
+      // A sibling of the row's open button, so a copy opens nothing.
+      h("div", { class: "item-actions icon-actions" },
+        copy,
+        rowMenu(`Edit ${c.id}`, [
+          ...(setCredentialsOn() ? [["Machines that use it", () => openAgentsDialog(c)]] : []),
+          [c.label ? "Edit label" : "Add a label", () => openCredentialLabelDialog(c)],
+          ["Edit rules", () => openRulesDialog(c)],
+          ["Edit placeholders", () => openEnvDialog(c)],
+          ["Edit secret", () => openCredentialDialog(c)],
+          ["Delete", run(() => deleteCredential(c.id)), { danger: true, disabled: locked }],
+        ]),
+        h("button", { type: "button", class: "icon-button", "aria-label": `Move ${c.id} to a folder`, "data-tip": "Folder", onclick: () => openFolderDialog(null, c.id) }, icon("icon-folder"))),
+      copyState,
+      presetAskUpdatePrompt(c),
+      presetSocketUpdatePrompt(c),
+    );
+  };
   // Credentials sit under their folder, collapsed (or expanded while filtering), and loose ones come last.
   const { folders, loose } = byFolder(shown);
   fill($("credential-list"), ...(shown.length ? [
