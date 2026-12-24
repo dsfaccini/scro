@@ -121,6 +121,10 @@ describe("axe on every page", () => {
         }
       }
     }
+    const cramped = await page
+      .locator("li.list-row")
+      .evaluateAll((rows) => rows.filter((row) => getComputedStyle(row).borderLeftWidth !== "0px" && parseFloat(getComputedStyle(row).paddingTop) < 8).map((row) => row.textContent))
+    if (cramped.length > 0) problems.push(`cards with no space above their text on ${state}: ${JSON.stringify(cramped)}`)
     for (const viewport of [{ width: 320, height: 568 }, viewports.laptop, viewports.phone]) {
       await page.setViewportSize(viewport)
       problems.push(...(await checkHints(page)).map((problem) => `${problem}, on ${state}, ${viewport.width}px`))

@@ -3639,7 +3639,7 @@ details.fold[open] > summary {
 .now-section .list > li,
 .proposal-list > li,
 .card-list > li {
-  padding: 0 var(--space-3);
+  padding-inline: var(--space-3);
   border: 1px solid var(--card-edge);
   border-radius: 18px;
   background: var(--surface);
