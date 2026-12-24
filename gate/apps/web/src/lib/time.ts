@@ -17,10 +17,10 @@ export const timeAgo = (millis: number, now: number = Date.now()): string => {
   return days === 1 ? "1 day ago" : `${days} days ago`
 }
 
-/** A clock time, "18:40", with the day when it is not today: "27 Nov, 18:40". */
+/** A clock time as the person's locale writes it, "18:40" or "6:40 PM", with the day when it is not today: "27 Nov, 18:40". */
 export const clockTime = (millis: number, now: number = Date.now()): string => {
   const date = new Date(millis)
   return date.toDateString() === new Date(now).toDateString()
-    ? date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
-    : date.toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+    ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+    : date.toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })
 }

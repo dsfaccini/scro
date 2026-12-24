@@ -63,7 +63,7 @@ reads about 300 words over three screens to do what the agent already knew
 |---|---|---|---|---|
 | 1. Take credentials off | `scro release-key ID…` | nothing | nothing: no tap | the released ids and the env names gone, at once |
 | 2. Several changes, one prompt | `scro request-key ID… --release ID…` | a notice, then one screen with the boxes set (§5.2) | `token.set_credentials` with `request`, a passkey that unlocks (C275) | the token's new list, once the person signs; the env file rewritten |
-| 3. A denied route, once | none: the agent sends the request | a notice, the approval page, the vault page's approval with the device looked up (§6.3) | the approval, "This request only", either passkey kind | the upstream answer of the held request, or `apr_…` for `scro wait` |
+| 3. A denied route, once | none: the agent sends the request | a notice, the approval page, the vault page's approval with the device looked up (§6.3) | the approval, "just once", either passkey kind | the upstream answer of the held request, or `apr_…` for `scro wait` |
 
 The denied route needs ask rules and four additions to them (§6.2).
 
@@ -297,7 +297,7 @@ An ask-rule list sits beside allow and deny: a request that matches
 an ask rule waits for a tap on the approval page, as gated requests do.
 
 **They cover the mechanism, not this case.** Once the route is an ask rule,
-the request holds, the person gets a notice, and "This request only" lets
+the request holds, the person gets a notice, and "just once" lets
 exactly that request through: allow once. The prototype ran it on the real
 vault page: the proxy process held the request, the gate process (a fake)
 opened the approval, and the vault page's checks against the request record
@@ -323,7 +323,7 @@ passed, 7 of 7 (§7). Four things ask rules must add for this case:
    `route`): the intent is the agent, the credential, the method, the URL as
    sent, the body HMAC and the ask rule matched. The gate process opens the
    approval, the notice, the Now row and the approval page, as for GitHub.
-   It classifies nothing, so it offers only "This request only": no grant,
+   It classifies nothing, so it offers only "just once": no grant,
    no Stop asking. Hold 90 s, as GitHub's.
 4. **A lookup, else unreviewable.** A device id, `nX7kq2CNTRL`, does not tell
    the test box from the scro VM's node. The ask rule names a lookup the
@@ -339,7 +339,7 @@ passed, 7 of 7 (§7). Four things ask rules must add for this case:
 ### 6.3 What the person sees and signs
 
 The notice, `zeppelin-claude asks to delete Tailscale device bltest`; the gate
-app's approval page with "This request only"; then the vault page, from the
+app's approval page with "just once"; then the vault page, from the
 prototype:
 
 ```

@@ -4,7 +4,7 @@
  * the vault page, the policy page, the proposals pages and the agent API
  * serve its records beside GitHub's and AWS's.
  */
-import { approvalSchemas, entityChipsFromAxes, type GrantError, resolveScopeAxis, type ScopeAxis } from "@scro/core"
+import { anyOperation, approvalSchemas, entityChipsFromAxes, type GrantError, modelSentence, operationSentence, resolveScopeAxis, type ScopeAxis, type Sentence, titleWords } from "@scro/core"
 import {
   gcpActions,
   applyGcpEdits,
@@ -43,9 +43,11 @@ import {
   parseGcpIntent,
   vertexInvokeGrantSentence,
   vertexMethodShort,
+  gcpPresenter,
+  gcpReachWords,
 } from "@scro/core/gcp"
 import { Effect, Result, Schema } from "effect"
-import { gateApprovalOptions } from "../approvals/gate-options"
+import { gateApprovalOptions, operationOf } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
 import { gcpRuleLoopholes } from "../../lib/policy-view"
@@ -171,11 +173,45 @@ export const gcpTargetChips = (intent: GcpIntent) => {
 }
 
 /** The approval page's options: this request, until a time on the vault page's offer, or from now on (`gate-parity.md` G1, G2). */
+/** The approval sentence of a Vertex AI request or grant: the method, the model and the location, each on its own. */
+const vertexSentence = (intent: GcpIntent, scope: GcpGrantScope): Sentence => {
+  const asked = gcpAskedAction(intent)
+  const { model, endpoint, location, project } = scope.targets
+  const named = asked?.targets.model ?? model
+  const where = asked?.targets.location ?? location
+  const title = gcpPresenter.approval(intent)[0]?.title
+  return modelSentence({
+    ...(scope.operationMatch === "anyAction" || title === undefined ? anyOperation(scope.action, gcpReachWords[scope.action]) : { operation: titleWords(title) }),
+    model: scope.modelMatch === "any" ? "any model" : (named ?? (endpoint === undefined ? gcpResourceText(scope.resource, false) : `endpoint ${endpoint}`)),
+    place: scope.locationMatch === "any" ? "in any location" : where === undefined ? "in this location" : `in ${where}`,
+    ...(project === undefined ? {} : { rest: ` of project ${project}` }),
+  })
+}
+
+/** The asked action in words, for the approval sentence. */
+const operationIn = (intent: GcpIntent) => {
+  const action = gcpAskedAction(intent)
+  return action === undefined ? undefined : operationOf(action, gcpPresenter.approval(intent), gcpIntentSummary(intent), gcpReachWords)
+}
+
+/** The approval sentence of the request: its operation on its target. */
+const requestSentence = (intent: GcpIntent) => {
+  const operation = operationIn(intent)
+  const action = gcpAskedAction(intent)
+  if (operation === undefined || action === undefined) return undefined
+  if (!isVertexComposableAction(action.action)) return operationSentence(operation)
+  const scope = gcpGrantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 }, width: "exact" })
+  return scope === undefined ? undefined : vertexSentence(intent, scope)
+}
+
 const gcpOptions = (policy: GcpPolicy, intent: GcpIntent) => {
   const action = gcpAskedAction(intent)
   if (action === undefined) return null
+  const operation = operationIn(intent)
   return gateApprovalOptions({
     agentId: intent.agentId,
+    action: action.action,
+    phrase: gcpReachWords[action.action],
     offer: gcpGrantOffer(policy, intent),
     capReason: gcpActions[action.action].capReason,
     width: (width) => {
@@ -184,9 +220,11 @@ const gcpOptions = (policy: GcpPolicy, intent: GcpIntent) => {
       if (scope === undefined) return undefined
       const cap = gcpGrantCapFor(policy, action.action, width)
       const reach = isVertexComposableAction(action.action) ? `run ${vertexInvokeGrantSentence(intent, scope)}` : `do ${gcpGrantText(scope)}`
+      const parts = isVertexComposableAction(action.action) ? vertexSentence(intent, scope) : operation === undefined ? undefined : operationSentence(operation)
       return {
         chip: gcpWidthChip(width),
         reach,
+        ...(parts === undefined ? {} : { parts }),
         ...(cap === "none" ? {} : { cap }),
         ...(width === "exact" ? {} : { tone: "warning" as const }),
       }
@@ -197,6 +235,16 @@ const gcpOptions = (policy: GcpPolicy, intent: GcpIntent) => {
       reach: draft.reach,
       chip: draft.reach === "project" ? "whole project" : gcpRuleChip(draft.rule),
       may: gcpRuleReach(draft.rule),
+      ...(isVertexComposableAction(draft.rule.action) && draft.rule.resource === undefined && draft.rule.when?.endpoint === undefined
+        ? {
+            parts: modelSentence({
+              ...anyOperation(action.action, gcpReachWords[action.action]),
+              model: draft.rule.when?.model ?? "any model",
+              place: draft.rule.location === undefined ? "in any location" : `in ${draft.rule.location}`,
+              ...(draft.rule.project === undefined ? {} : { rest: ` of project ${draft.rule.project}` }),
+            }),
+          }
+        : {}),
       anyOf: draft.anyOf,
       highImpact: gcpAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
     })),
@@ -235,6 +283,7 @@ export const gcpApprovalPages: ApprovalPages<GcpGateTypes, GateServices> = {
   grantText: gcpGrantText,
   grantContains: gcpGrantContains,
   grantReach: (scope) => `do ${gcpGrantText(scope)}`,
+  requestSentence,
   requestReach: (intent) => `do ${gcpIntentSummary(intent)}`,
   letsThrough: gcpLetsThrough,
   policyEnds: gcpPolicyEnds,

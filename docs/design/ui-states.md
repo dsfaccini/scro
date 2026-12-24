@@ -378,7 +378,7 @@ stateDiagram-v2
   Loading --> Unreadable: Read, intent unreadable
   Loading --> Failed: read failed
   Failed --> Loading: Try again
-  Deciding --> Deciding: Review and approve or Approve all, back from the vault page, the watch on
+  Deciding --> Deciding: Review and approve, one or all, back from the vault page, the watch on
   Deciding --> Denying: Deny
   Loading --> MovingOn: Read, decided, at /approvals/id/next
   Deciding --> Decided: Read, decided elsewhere
@@ -401,7 +401,7 @@ stateDiagram-v2
 | State | Shows | Today |
 |---|---|---|
 | Loading | "Loading" | as designed |
-| Deciding | what the request does, on which target, whether the agent waits, the decision (Approve and Deny the same size), "A first time", the same-address warning and "Not shown here" when they apply; back from the vault page, the same, every control usable, while the watch reads the approval (`handedOffAt`) | built (C180): "Review and approve" (D6); below the decision, "Approve all" for the request's approval group (C487); the decision unchanged and disabled from the tap until the page is back in view (C218); no hand-off view of its own (C-approval-page-return) |
+| Deciding | the sentence, whether the agent waits, the warnings, such as "A first time", the same-address warning and "Not shown here", when they apply, the facts, then Deny and Review and approve; Deny opens its own screen (C-sentence-approval-form); back from the vault page, the same, every control usable, while the watch reads the approval (`handedOffAt`) | built (C180): "Review and approve" (D6); above it, "Review and approve all N" for the request's approval group (C487); the decision unchanged and disabled from the tap until the page is back in view (C218); no hand-off view of its own (C-approval-page-return) |
 | Denying | the decision disabled, "Denying…" | built (C180) |
 | Decided | the badge first, then what it covered (the grant), with the `approvalStatus` line only where the badge does not say it all (C506), and "Next: `label.manage` from ci-runner" when the agent has another pending approval, else "Back to approvals"; nothing else of the decision | built (C180, C192): the grant in force with **End now**, and what settled the approval; "Next" names the next request, of any agent, and only while the setting after a decision opens it (C217) |
 | MovingOn | "Approved `label.manage octo/web`.", one line, while the page replaces itself with the next request, or with the approvals list when none waits or the setting says Show the list; there it stays at the top as "Last approved: `label.manage octo/web`" (C506), `?after=<id>`, read from the server and linked to the approval | built (C217) |
@@ -448,7 +448,7 @@ stateDiagram-v2
 | reading | "Loading the vault…" | show only the generic vault status while reading the hand-off |
 | readFirst | "Sign in to the vault" and **Sign in with passkey** | explain the 30-day vault read and the separate approval tap. Cancellation leaves sign-in available. An expired sign-in removes the old review and protected status banners from the page. A successful read tap fetches the review again for the same hand-off fragment and reads fresh vault status |
 | unlockFirst | "First, unlock the vault", the window, "Unlock for 1 d", then "you approve on this page: two passkey taps in all" | as designed (C178) |
-| ready | first screen: what the request does, on which target; "7 of 7 checks against the proxy process's record match" (red and open when one fails); the grant choice; the verb's button. Below, one fold, "Everything the passkey signs" (D1) | built (C180, C192): the grant's reach in one sentence with **Change** right above the button, which names it; the offer's `chosen` preselected; Approve within 844 px of the approval-once vector, the gate's warning lines on the first screen and its whole box in the fold; after a tap refused because the agent changed the request, "The agent changed this request meanwhile, so nothing was approved. Check it, then approve again." at the top, focused (R6); an approval group lists each member's lines and fold in turn before one button, "Approve all N with passkey" (C487), and after such a refusal says "The agent changed one of these requests meanwhile, so nothing was approved. Check them, then approve again." |
+| ready | first screen: the signing sentence (C-sentence-approval-form); "Everything here matches the proxy's own record." (in red, with the count, and open when a check fails); the verb's button. Below, one fold, "Everything the passkey signs" (D1) | built (C180, C192): the grant's reach in the sentence, its time a word to change there, and its end on the button; the offer's `chosen` preselected; Approve within 844 px of the approval-once vector, the gate's warning lines on the first screen and its whole box in the fold; after a tap refused because the agent changed the request, "The agent changed this request meanwhile, so nothing was approved. Check it, then approve again." at the top, focused (R6); an approval group lists each member's lines and fold in turn before one button, "Approve all N with passkey" (C487), and after such a refusal says "The agent changed one of these requests meanwhile, so nothing was approved. Check them, then approve again." |
 | prompting | the button disabled, "Follow your device's passkey prompt." | `busy` |
 | ready after a cancel | under the button: "The passkey prompt was cancelled. Nothing was signed." and **Try again** | built (C180), the verb's button the way to try again; a tap only a passkey that unlocks may make (a policy version, Unfreeze) says no such passkey answered and names the ones that unlock |
 | finishing | "Signing…" | `busy` |
@@ -727,7 +727,7 @@ stateDiagram-v2
 ```
 
 Two rules of the approved design meet here, and the model says which
-applies when: "Only this request" is selected on every open (Q3), and a sheet
+applies when: "just once" is selected on every open (Q3), and a sheet
 closed without a tap shows the page "as it was, choice kept" (§6.11 of
 approval-options). Entering `Deciding` from `Loading` starts at `Once`, or
 at the width the gate preselects (C351); coming back from the vault page

@@ -4,7 +4,7 @@
  * the vault page, the policy page, the proposals pages and the agent API
  * serve its records beside the other gates'.
  */
-import { approvalSchemas, boundText, type EntityChip, type GrantError, resolveScopeAxis, revealInvisible, type ScopeAxis } from "@scro/core"
+import { approvalSchemas, boundText, choice, type EntityChip, fact, type GrantError, resolveScopeAxis, revealInvisible, ruleSentence, type ScopeAxis, type Sentence, sentence, shownName } from "@scro/core"
 import {
   applyWorkspaceEdits,
   checkedWorkspaceGrant,
@@ -48,6 +48,7 @@ import {
   workspaceRuleChip,
   workspaceRuleReach,
   workspaceStopAskingDrafts,
+  type WorkspaceRule,
 } from "@scro/core/googleworkspace"
 import { Effect, Result, Schema } from "effect"
 import { workspaceRuleLoopholes } from "../../lib/policy-view"
@@ -86,6 +87,61 @@ export const workspaceGrantReach = (scope: WorkspaceGrantScope): string => {
 /** What a Google Workspace grant covers in one line: its action, then whom and what. */
 export const workspaceGrantText = (scope: WorkspaceGrantScope): string =>
   scope.method === undefined ? `${scope.action}: ${workspaceGrantReach(scope)}` : revealInvisible(`${scope.action} (${scope.method}) on ${scope.resource ?? ""}`)
+
+/** A person the request reaches, marked when they are outside the account's own domains. */
+const shownPerson = (intent: WorkspaceIntent, address: string): string =>
+  intent.actions.some((a) => a.targets.recipient === address && a.party?.standing === "external") ? `${address} (external)` : address
+
+const mailSentence = (what: string, recipient: string, attachments: string): Sentence =>
+  sentence`send ${choice("message", what)} to ${choice("recipient", recipient)}, ${choice("attachments", attachments)}`
+const shareSentence = (file: string, recipient: string, role: string): Sentence => sentence`share file ${fact(file)} with ${fact(recipient)} ${choice("role", role)}`
+const eventSentence = (what: string, recipient: string, calendar: string): Sentence =>
+  sentence`create or change ${choice("event", what)} with ${fact(recipient)} on calendar ${fact(calendar)}`
+
+/** The file by the name Google gives it, else by its id. */
+const shownFile = (intent: WorkspaceIntent, file: string) => {
+  const name = intent.facts.find((f) => f.key === "file:name")?.value
+  return name === undefined ? file : shownName(name)
+}
+
+/** The approval sentence of the request; a request to several people shows its title and summary instead. */
+const requestSentence = (intent: WorkspaceIntent): Sentence | undefined => {
+  const action = workspaceAskedAction(intent)
+  if (action === undefined || intent.actions.length !== 1) return undefined
+  const { attachments, file, role, calendar } = action.targets
+  if (action.targets.recipient === undefined) return undefined
+  const recipient = shownPerson(intent, action.targets.recipient)
+  if (action.action === "mail.send") return mailSentence("this mail", recipient, attachments === "none" ? "without attachments" : "with attachments")
+  if (action.action === "file.share" && file !== undefined && role !== undefined) return shareSentence(shownFile(intent, file), recipient, `as ${role}`)
+  if (action.action === "event.invite" && calendar !== undefined) return eventSentence("this event", recipient, calendar)
+  return undefined
+}
+
+/** The approval sentence of a grant; a grant of one method on its targets reads as its reach. */
+const grantSentence = (intent: WorkspaceIntent, scope: WorkspaceGrantScope): Sentence | undefined => {
+  const { recipientDomain, file, role, calendar } = scope.targets
+  const recipient = scope.targets.recipient === undefined ? undefined : shownPerson(intent, scope.targets.recipient)
+  if (scope.method !== undefined) return undefined
+  if (scope.action === "mail.send") {
+    const whom = recipient ?? (recipientDomain === undefined ? undefined : `anyone at ${recipientDomain}`)
+    return whom === undefined ? undefined : mailSentence("any mail", whom, scope.targets.attachments === "none" ? "without attachments" : "with or without attachments")
+  }
+  if (recipient === undefined) return undefined
+  if (scope.action === "file.share" && file !== undefined) return shareSentence(shownFile(intent, file), recipient, role === undefined ? "in any role" : `as ${role}`)
+  if (scope.action === "event.invite" && calendar !== undefined) return eventSentence("any event", recipient, calendar)
+  return undefined
+}
+
+/** The approval sentence of a mail rule, whose recipient and attachments the person picks each on its own. */
+const mailRuleSentence = (intent: WorkspaceIntent, rule: WorkspaceRule): Sentence | undefined => {
+  const { recipient, recipientDomain, attachments } = rule.when ?? {}
+  if (rule.action !== "mail.send" || attachments === "some") return undefined
+  return mailSentence(
+    "any mail",
+    recipient !== undefined ? shownPerson(intent, recipient) : (recipientDomain === undefined ? "anyone" : `anyone at ${recipientDomain}`),
+    attachments === undefined ? "with or without attachments" : "without attachments",
+  )
+}
 
 const widthChip = (action: WorkspaceAction, width: WorkspaceGrantWidth): string => {
   const domain = action.targets.recipientDomain ?? ""
@@ -212,16 +268,20 @@ const workspaceOptions = (policy: WorkspacePolicy, intent: WorkspaceIntent) => {
   if (action === undefined) return null
   return gateApprovalOptions({
     agentId: intent.agentId,
+    action: action.action,
     offer: workspaceGrantOffer(policy, intent),
     capReason: workspaceActions[action.action].capReason,
     width: (width) => {
       if (!isWorkspaceGrantWidth(width)) return undefined
       const scope = workspaceGrantScopeOf(policy, { agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 }, width })
-      return scope === undefined ? undefined : { chip: widthChip(action, width), reach: workspaceGrantReach(scope) }
+      if (scope === undefined) return undefined
+      const parts = grantSentence(intent, scope)
+      return { chip: widthChip(action, width), reach: workspaceGrantReach(scope), ...(parts === undefined ? {} : { parts }) }
     },
     preselected: undefined,
     scopeAxes: runtimeAxes(policy, action, intent.request.account),
     drafts: workspaceStopAskingDrafts(policy, intent).map((draft) => ({
+      parts: mailRuleSentence(intent, draft.rule) ?? ruleSentence(draft.rule.action, workspaceRuleReach(draft.rule)),
       reach: draft.reach,
       chip: workspaceRuleChip(draft.rule) || draft.rule.action,
       may: workspaceRuleReach(draft.rule),
@@ -263,6 +323,7 @@ export const workspaceApprovalPages: ApprovalPages<WorkspaceGateTypes, GateServi
   grantText: workspaceGrantText,
   grantContains: workspaceGrantContains,
   grantReach: workspaceGrantReach,
+  requestSentence,
   requestReach: (intent) => `do ${workspaceIntentSummary(intent)}`,
   letsThrough: workspaceLetsThrough,
   policyEnds: workspacePolicyEnds,

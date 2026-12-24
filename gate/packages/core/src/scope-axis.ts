@@ -2,10 +2,10 @@
  * Gate-owned declarative `ScopeAxis` descriptors shared across multi-entity
  * gates (`#69` Part 2).
  *
- * Each gate module declares the scope axes it supports using Pattern A's calm
+ * Each gate module declares the scope axes it supports using the calm
  * non-semantic entity palette (`a` = blue/indigo, `b` = teal, `c` = violet/slate).
- * The web app renders both Pattern A scope controls and §10 verified target
- * chips directly from these descriptors — zero hardcoded per-gate color maps.
+ * The web app renders §10 verified target chips directly from these
+ * descriptors — zero hardcoded per-gate color maps.
  *
  * `observable` is the `#76` (`product-principles.md` #11) forward-compatibility
  * hook: high-cardinality dimensions (models, regions/locations, buckets, apps,
@@ -19,14 +19,14 @@
  */
 import { Schema } from "effect"
 
-/** Non-semantic Pattern A entity color token (never red, green, or amber). */
+/** Non-semantic entity color token (never red, green, or amber). */
 export const ScopeAxisTone = Schema.Literals(["a", "b", "c"])
 export type ScopeAxisTone = typeof ScopeAxisTone.Type
 
 /**
  * Placement hint for phone-width (`390px`) layout:
- * - `primary`: full-width Pattern A segmented switch (at most 2 per approval).
- * - `secondary`: compact inline chip-toggle row (`>= 44px` tap target).
+ * - `primary`: an axis most approvals turn on (at most 2 per approval).
+ * - `secondary`: a further axis.
  */
 export const ScopeAxisPlacement = Schema.Literals(["primary", "secondary"])
 export type ScopeAxisPlacement = typeof ScopeAxisPlacement.Type
@@ -78,7 +78,7 @@ export const ScopeAxis = Schema.Struct({
 export type ScopeAxis = typeof ScopeAxis.Type
 
 /**
- * A scro-verified structured target chip colored to match its Pattern A Scope
+ * A scro-verified structured target chip colored to match its scope
  * axis (`--ent-a-*`, `--ent-b-*`, `--ent-c-*`). Never populated from untrusted
  * agent text or free-text payload fields (D29). `plain` and `warning` state a
  * fact no axis covers, such as who sees a message.

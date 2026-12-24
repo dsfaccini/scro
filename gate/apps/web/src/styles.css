@@ -81,27 +81,19 @@
   --agent-fg: #5537b8;
   --agent-soft: #f4f1fd;
   --agent-border: #8c74e0;
-  /* Non-semantic entity tints for Pattern A approval reach (never red, green or amber). */
+  /* Non-semantic entity tints for verified targets on Now (never red, green or amber). */
   --ent-a-bg: #e8edfd;
   --ent-a-fg: #2240a8;
   --ent-a-border: #3858c8;
-  --ent-a-on-bg: #2240a8;
-  --ent-a-on-fg: #ffffff;
   --ent-b-bg: #e2f4f1;
   --ent-b-fg: #0e5d56;
   --ent-b-border: #17756d;
-  --ent-b-on-bg: #0e5d56;
-  --ent-b-on-fg: #ffffff;
   --ent-c-bg: #f1ecff;
   --ent-c-fg: #4c2d9a;
   --ent-c-border: #6d4cc4;
-  --ent-c-on-bg: #5230a8;
-  --ent-c-on-fg: #ffffff;
   --ent-t-bg: #ebeef3;
   --ent-t-fg: #2f3744;
   --ent-t-border: #667080;
-  --ent-t-on-bg: #2f3744;
-  --ent-t-on-fg: #ffffff;
   --disabled-bg: #eef0f3;
   --disabled-fg: #535d6c;
   --disabled-border: #767f8c;
@@ -158,27 +150,19 @@
     --agent-fg: #bcadff;
     --agent-soft: #1d1830;
     --agent-border: #7d6bc7;
-    /* Non-semantic entity tints for Pattern A approval reach (never red, green or amber). */
+    /* Non-semantic entity tints for verified targets on Now (never red, green or amber). */
     --ent-a-bg: #1c264a;
     --ent-a-fg: #a8beff;
     --ent-a-border: #7893e6;
-    --ent-a-on-bg: #a8beff;
-    --ent-a-on-fg: #0e1630;
     --ent-b-bg: #143330;
     --ent-b-fg: #8ae0d7;
     --ent-b-border: #4db8ad;
-    --ent-b-on-bg: #8ae0d7;
-    --ent-b-on-fg: #08211f;
     --ent-c-bg: #261e3d;
     --ent-c-fg: #cab8ff;
     --ent-c-border: #9a80e8;
-    --ent-c-on-bg: #cab8ff;
-    --ent-c-on-fg: #1b1230;
     --ent-t-bg: #222833;
     --ent-t-fg: #cfd6e2;
     --ent-t-border: #7c8694;
-    --ent-t-on-bg: #cfd6e2;
-    --ent-t-on-fg: #14181e;
     --disabled-bg: #1a1f27;
     --disabled-fg: #9aa5b5;
     --disabled-border: #7c8694;
@@ -1425,16 +1409,6 @@ strong {
 }
 
 /* Collapsible "What the request carries" section on Gate */
-.card.payload-disclosure-card {
-  padding: 0;
-  overflow: hidden;
-}
-
-.card.payload-disclosure-card.is-agent:has(> .payload-section-details[open]) {
-  border: 1px dashed var(--agent-border);
-  background: var(--agent-soft);
-}
-
 .payload-section-details {
   min-width: 0;
 }
@@ -1989,12 +1963,6 @@ a.list-row:active .list-title {
 .list-row > .btn,
 .list-row > .overview-icon {
   align-self: flex-start;
-}
-
-/* A true line of context above the approval question, such as a repeat of an approved request (C226). */
-.decision-context {
-  margin: 0;
-  font-size: var(--text-sm);
 }
 
 /* The Now page (C226): each row is one sentence, which opens its details; its end line under it, its one button beside it. */
@@ -2745,84 +2713,10 @@ a.list-row:active .list-title {
   gap: var(--space-3);
 }
 
-.approval-summary {
-  --stack-gap: var(--space-3);
-}
-
 @media (min-width: 64rem) {
   .approval {
     gap: var(--space-4);
   }
-
-  .approval-summary {
-    --stack-gap: var(--space-4);
-  }
-
-  .approval-pending {
-    grid-template-columns: minmax(0, 1fr) 24rem;
-    grid-template-rows: auto 1fr;
-    grid-template-areas:
-      "summary decision"
-      "details decision";
-    align-items: start;
-    gap: var(--space-5);
-  }
-
-  .approval-pending > .approval-summary {
-    grid-area: summary;
-  }
-
-  .approval-pending > .approval-details {
-    grid-area: details;
-  }
-
-  .approval-aside {
-    grid-area: decision;
-    position: sticky;
-    top: var(--space-4);
-  }
-}
-
-.approval-aside .card {
-  padding: var(--space-4);
-}
-
-/* Whether the agent's request waits on this approval now. */
-.approval-hero-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
-.wait-hint {
-  margin-inline-start: auto;
-  flex-shrink: 0;
-}
-
-.wait-hint-live {
-  color: var(--allow-fg);
-  background: var(--allow-soft);
-}
-
-.wait-hint-stopped {
-  color: var(--muted);
-  background: var(--surface-sunken);
-}
-
-@media (hover: hover) {
-  .wait-hint-live:hover {
-    background: color-mix(in srgb, var(--allow-fg) 16%, var(--allow-soft));
-  }
-
-  .wait-hint-stopped:hover {
-    background: var(--border);
-  }
-}
-
-.hold-state {
-  font-size: var(--text-sm);
-  color: var(--muted);
 }
 
 .hold-live {
@@ -2916,10 +2810,6 @@ a.list-row:active .list-title {
   height: 1em;
 }
 
-.main:has(.approval-pending) {
-  padding-top: 4px;
-}
-
 .approval-hero {
   padding: 5px var(--space-3);
   --stack-gap: 2px;
@@ -2967,30 +2857,8 @@ a.list-row:active .list-title {
   letter-spacing: -0.02em;
 }
 
-/* The action id beside the operation words, smaller, so the two share the heading's first line. */
-.approval-action .approval-action-id {
-  font-size: var(--text-sm);
-  font-weight: 500;
-  color: var(--muted);
-}
-
-.approval-target {
-  font-size: var(--text-base);
-  font-weight: 600;
-}
-
-.approval-target code {
-  font-size: 1em;
-}
-
 .first-time {
   font-size: var(--text-sm);
-}
-
-/* The decision */
-
-.decision {
-  border: 1px solid var(--card-edge);
 }
 
 /* Rejecting a proposal asks what to tell the agent, on a row of its own. */
@@ -3022,64 +2890,6 @@ a.list-row:active .list-title {
 
 .decision-buttons .btn {
   padding-inline: var(--space-3);
-}
-
-/* "How far should this approval reach?": three choices, and the picked one's choices in place (approval-options §6.1). */
-.approval-question {
-  display: grid;
-  gap: var(--space-1);
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.approval-question legend {
-  padding: 0;
-  font-weight: 600;
-}
-
-.approval-question .choice {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: 32px;
-}
-
-.option-detail {
-  display: grid;
-  gap: var(--space-1);
-}
-
-.option-detail p {
-  margin: 0;
-}
-
-.option-detail .chips {
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-
-.option-detail .chips .btn {
-  min-height: 32px;
-}
-
-.option-warning {
-  display: block;
-}
-
-.option-warning-box {
-  padding: var(--space-2) var(--space-3);
-  background: var(--ask-soft);
-  border: 1px solid var(--ask-border);
-  border-radius: var(--radius);
-  color: var(--ask-fg);
-}
-
-.prefix-editor .prefix-input {
-  min-height: 44px;
-  font-size: max(16px, 1rem);
-  font-family: var(--font-mono);
-  border: 1px solid var(--border-input);
 }
 
 /* Hetzner rule form editor (design-system.md: >= 44px phone targets, >= 16px inputs, >= 3:1 borders). */
@@ -3157,29 +2967,6 @@ a.list-row:active .list-title {
 
 .policy-json-fold > .field {
   margin-top: var(--space-2);
-}
-
-.decision-more {
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--border);
-}
-
-/* "Always allow this bot command": a link to a draft rule, under the decision. */
-.always-allow {
-  font-size: var(--text-sm);
-}
-
-/* Deny with a reason: folded under the buttons, so Deny stays beside Approve. */
-details.deny-reason > summary {
-  display: flex;
-  align-items: center;
-  min-height: var(--tap);
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-
-details.deny-reason[open] > summary {
-  margin-bottom: var(--space-2);
 }
 
 /* Activity: compact phone-first shared filter bar above Requests, Ended, and Audit log. */
@@ -3487,8 +3274,9 @@ details.fold[open] > summary {
 }
 
 /* What the person just decided, one line at the top of the page they land on (C217). */
-/* C217's one line, also where a long target would wrap it, so the next request keeps Approve on the first screen. */
-.decided-line:not(:empty) {
+/* C217's one line, also where a long target would wrap it, so the next request keeps Approve on the first screen. Its room is there before its read lands. */
+.decided-line {
+  min-height: 1lh;
   margin-bottom: var(--space-4);
   font-size: 0.8125rem;
   font-weight: 500;
@@ -3910,33 +3698,7 @@ details.fold[open] > summary {
   font-weight: 500;
 }
 
-.approval .approval-action .approval-action-id {
-  padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  background: var(--surface-sunken);
-  font-size: var(--text-xs);
-  font-weight: 400;
-}
-
-.approval .approval-target {
-  font-weight: 500;
-}
-
 .approval .github-link {
-  font-weight: 500;
-}
-
-/* The decision: a hairline card, Approve green and 48 px tall, Deny outlined in red beside it. */
-.approval .decision {
-  border: 1px solid var(--card-edge);
-  padding: 6px var(--space-3);
-}
-
-.approval .decision > .stack-sm {
-  --stack-gap: 4px;
-}
-
-.approval .approval-question legend {
   font-weight: 500;
 }
 
@@ -3951,101 +3713,480 @@ details.fold[open] > summary {
   border-radius: 10px;
 }
 
-/* "Other" turned into its field on the For chips row: a picked chip's pill with the number and its unit inside, the pill carrying the focus ring (C-grant-duration-choices). */
-/* The For row's chips take the ghost chip's own 8 px sides and a 4 px gap, so 15 min to 24 h and the field, up to 5 characters, fit one row at 390 px; a narrower screen wraps the row. */
-.option-detail .durations {
-  gap: var(--space-1);
+/* ---- The approval screen (C-sentence-approval-form) ---- */
+
+/* The buttons stand at the screen's end on a phone, however short the request, and over the request while it scrolls. */
+@media (width < 45rem) {
+  body:has(.ask) {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .page:has(.ask) {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .flow:has(> .ask),
+  .ask {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .ask-body {
+    flex: 1;
+  }
 }
 
-.option-detail .durations .btn {
-  padding-inline: var(--space-2);
+.page:has(.ask) {
+  padding-top: var(--space-4);
+  padding-bottom: 0;
 }
 
-/* The number sits at the field's end, so the pill's start needs only 4 px. */
-.option-detail .chips .other-duration {
-  gap: var(--space-1);
-  padding-inline-start: var(--space-1);
-  cursor: text;
+html:has(.ask) {
+  scroll-padding-bottom: 10rem;
 }
 
-.option-detail .chips .other-duration:active {
-  opacity: 1;
+.ask {
+  gap: 0;
+  font-size: var(--text-md);
 }
 
-.other-duration:has(input:focus-visible) {
+.ask-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  min-width: 0;
+  padding-bottom: var(--space-5);
+}
+
+.ask p,
+.ask dl,
+.ask h2 {
+  margin: 0;
+}
+
+.ask-anchor,
+.ask-notes,
+.ask-facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.ask-notes:empty {
+  display: none;
+}
+
+/* Connecting words are muted, facts are in full ink. */
+.ask-sentence {
+  margin: 0;
+  color: var(--muted);
+  font-size: 1.5rem;
+  font-weight: 500;
+  letter-spacing: -0.018em;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.ask-sentence:focus {
+  outline: none;
+}
+
+.ask-sentence b {
+  color: var(--text);
+  font-weight: 500;
+}
+
+/* A word the person can change: the select lies over it, so a tap opens the device's own picker. */
+.ask-word {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  padding: 0 8px 0 9px;
+  border-radius: 9px;
+  background: var(--border);
+  line-height: 1.36;
+  vertical-align: baseline;
+}
+
+.ask-word .icon {
+  width: 15px;
+  height: 15px;
+  margin-inline-start: 3px;
+  color: var(--muted);
+  transform: rotate(90deg);
+  vertical-align: -1px;
+}
+
+.ask-word select {
+  position: absolute;
+  inset: -6px 0;
+  width: 100%;
+  height: calc(100% + 12px);
+  min-height: var(--tap);
+  margin: 0;
+  border: 0;
+  opacity: 0;
+  font-size: 16px;
+  appearance: none;
+  cursor: pointer;
+}
+
+.ask-word:has(select:focus-visible) {
   outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
 
-/* A refused time is not the pick: the pill drops the picked fill and takes the danger border, as an invalid field does. */
-.option-detail .chips .other-duration:has(input[aria-invalid="true"]) {
-  background: var(--surface);
-  color: var(--text);
-  border-color: var(--deny-border-strong);
+.ask-word:has(select:disabled) {
+  opacity: 0.6;
 }
 
-.other-duration input {
-  min-height: 0;
+@media (hover: hover) {
+  .ask-word:hover {
+    background: color-mix(in srgb, var(--border) 88%, var(--text));
+  }
+}
+
+@media (min-width: 45rem) {
+  .ask-sentence {
+    font-size: 1.875rem;
+    line-height: 1.6;
+  }
+}
+
+/* Notes and warnings: an icon and words in the warning color, and no box. */
+.ask-note,
+.ask .banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
   padding: 0;
   border: 0;
   border-radius: 0;
-  background: transparent;
+  background: none;
+  color: var(--ask-fg);
+  font-size: inherit;
+}
+
+.ask .banner-danger {
+  color: var(--deny-fg);
+}
+
+.ask-note > .icon,
+.ask .banner > .icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+}
+
+.ask-note > p,
+.ask .banner > p {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: none;
+  overflow-wrap: anywhere;
+}
+
+.ask .banner .banner-title {
   color: inherit;
-  caret-color: currentColor;
-  text-align: end;
+  font-weight: 500;
 }
 
-/* The field is as wide as its text, 3 to 5 characters, whatever the font: `size` alone gives each font its own width. */
-.other-duration input[size="3"] {
-  width: 3ch;
+.ask .banner strong {
+  font-weight: 500;
 }
 
-.other-duration input[size="4"] {
-  width: 4ch;
+.ask .banner > .hint,
+.ask .same-address-strip > .hint {
+  align-self: center;
+  margin-block: -12px;
 }
 
-.other-duration input[size="5"] {
-  width: 5ch;
+.ask .same-address-strip {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: inherit;
 }
 
-.other-duration input:focus-visible {
-  outline: none;
+.ask .same-address-strip > p {
+  flex: 1;
 }
 
-.other-unit {
-  opacity: 0.85;
+/* Facts carry no fill: there is nothing to tap. */
+.ask .approval-facts {
+  gap: var(--space-2);
+  padding: 0;
+  background: none;
+  font-size: inherit;
+  line-height: 1.45;
 }
 
-/* ---- Pattern A approval reach UI ---- */
-
-.approval-pending {
-  gap: 6px;
+.ask .approval-facts .approval-fact-row {
+  --fact-label-width: min(40%, 11rem);
+  grid-template-columns: var(--fact-label-width) minmax(0, 1fr);
 }
 
-.approval-pending > .approval-summary,
-.approval-pending > .approval-aside {
-  --stack-gap: 6px;
+.ask .approval-fact-row.attention dt,
+.ask .approval-fact-row.attention dd {
+  font-weight: 500;
 }
 
-.approval-pending .approval-summary .agent-text-compact {
-  padding: 6px 10px;
+.ask .facts {
+  gap: var(--space-2);
 }
 
-.approval-subtitle-row {
+.ask .fact:not(.variable-fact),
+.ask-list {
+  display: grid;
+  grid-template-columns: min(40%, 11rem) minmax(0, 1fr);
+  gap: var(--space-2) var(--space-3);
+  padding: 0;
+  border: 0;
+}
+
+.ask .fact dt,
+.ask-list dt {
+  color: var(--muted);
+  font-size: inherit;
+  overflow-wrap: anywhere;
+}
+
+.ask .fact:has(> dt > .visually-hidden:only-child) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ask .fact:has(> dt > .visually-hidden:only-child) dt {
+  position: absolute;
+}
+
+.ask .fact dd,
+.ask-list dd {
+  min-width: 0;
+  margin: 0;
+  font-size: inherit;
+  overflow-wrap: anywhere;
+}
+
+.ask .agent-text-inline {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.ask-section {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.ask-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.ask-section h2,
+.ask .card h2 {
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+/* Text scro did not check keeps its label and its color, without a box. */
+.ask .agent-text {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.ask .card {
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.ask .payload-section-details {
+  padding: 0;
+}
+
+.ask-link,
+.ask .github-link {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 0.35em;
+  min-height: var(--tap);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 500;
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .ask-link:hover,
+  .ask .github-link:hover {
+    text-decoration: underline;
+  }
+}
+
+.ask-always {
   display: flex;
   align-items: center;
   gap: var(--space-1);
+}
+
+.ask code,
+.ask pre {
+  font-size: 0.9em;
+}
+
+.ask .llm-prose-inline,
+.ask .llm-prose-pre,
+.ask .agent-section-value,
+.ask .agent-text-inline {
+  font-size: inherit;
+}
+
+.ask .agent-section-hint-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.ask-link:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.ask-last-actions {
+  display: flex;
+  gap: var(--space-5);
+}
+
+.ask-more > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--tap);
+  color: var(--accent);
+  font-weight: 500;
+  list-style: none;
+  cursor: pointer;
+}
+
+.ask-more > summary::before,
+.ask-more > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ask-more > summary .icon {
+  width: 16px;
+  height: 16px;
+  transition: transform 0.15s;
+}
+
+.ask-more[open] > summary .icon {
+  transform: rotate(90deg);
+}
+
+.ask-more-body {
+  display: grid;
+  gap: var(--space-5);
+  padding-top: var(--space-2);
   min-width: 0;
 }
 
-.approval-subtitle {
-  min-width: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-sm);
-  color: var(--muted);
+.ask textarea,
+.ask input[type="text"] {
+  width: 100%;
+  min-height: 50px;
+  padding: 10px 14px;
+  border: 1px solid var(--border-input);
+  border-radius: 12px;
+  background: transparent;
+  font-size: max(16px, 1rem);
+}
+
+/* The decision: Deny, then the one filled button. */
+.ask-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: var(--z-sticky);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0 calc(-1 * var(--gutter));
+  padding: var(--space-3) var(--gutter) calc(var(--space-4) + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.ask-buttons {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ask-foot .btn {
+  min-height: 50px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  font-size: var(--text-md);
+  font-weight: 500;
+}
+
+.ask-foot .ask-grey {
+  border-color: transparent;
+  background: var(--border);
+  color: var(--text);
+}
+
+.ask-foot .ask-red {
+  border-color: transparent;
+  background: var(--deny-solid);
+  color: var(--on-deny);
+}
+
+@media (min-width: 45rem) {
+  .ask-foot {
+    margin-inline: 0;
+    padding-inline: 0;
+  }
+
+  .ask-buttons {
+    grid-template-columns: repeat(2, minmax(11rem, max-content));
+  }
+
+  .ask-foot > .btn {
+    align-self: flex-start;
+    min-width: calc(22rem + 10px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ask-more > summary .icon {
+    transition: none;
+  }
 }
 
 .hint-list {
@@ -4062,47 +4203,6 @@ details.fold[open] > summary {
 
 .hint-list strong {
   font-weight: 600;
-}
-
-/* Live signed sentence hero */
-.sentence-panel {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  padding: 5px 10px;
-  background: var(--surface-sunken);
-  display: grid;
-  gap: 1px;
-}
-
-.sentence-panel.is-policy {
-  background: var(--ask-soft);
-  border-color: var(--ask-border);
-}
-
-.sentence-kicker {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  font-size: var(--text-xs);
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.sentence-panel.is-policy .sentence-kicker {
-  color: var(--ask-fg);
-}
-
-.live-sentence {
-  margin: 0;
-  font-size: var(--text-base);
-  line-height: 1.4;
-  font-weight: 500;
-  color: var(--text);
-  overflow-wrap: anywhere;
 }
 
 .ent {
@@ -4150,137 +4250,6 @@ details.fold[open] > summary {
   border-color: var(--ask-border);
 }
 
-.ent-policy {
-  background: var(--ask-soft);
-  color: var(--ask-fg);
-  border-color: var(--ask-border);
-}
-
-.sentence-panel.is-policy .ent-policy {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  font-weight: 500;
-}
-
-.still-asks-line {
-  margin: 0;
-  font-size: var(--text-xs);
-  line-height: 1.3;
-  color: var(--muted);
-}
-
-.sentence-panel.is-policy .still-asks-line {
-  color: var(--ask-fg);
-}
-
-/* Remembered pick bar */
-.last-pick {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  border: 1px dashed var(--control-border);
-  border-radius: var(--radius);
-  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
-  font-size: var(--text-sm);
-  color: var(--muted);
-  background: var(--surface);
-  flex-wrap: wrap;
-}
-
-.last-pick-text {
-  min-width: 0;
-  flex: 1 1 10rem;
-  line-height: 1.3;
-}
-
-.last-pick-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  flex-shrink: 0;
-}
-
-.last-pick-actions .btn {
-  min-height: var(--tap);
-  padding-inline: var(--space-3);
-}
-
-/* DoF segmented switches */
-.dof-stack {
-  display: grid;
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.dof-stack > legend {
-  padding: 0;
-  margin: 0;
-}
-
-.dof-group {
-  min-width: 0;
-  display: grid;
-  gap: 2px;
-  position: relative;
-}
-
-.dof-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  min-height: 18px;
-}
-
-.dof-label {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  color: var(--text);
-}
-
-.dof-swatch {
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
-  flex-shrink: 0;
-}
-
-.dof-swatch-a {
-  background: var(--ent-a-border);
-}
-
-.dof-swatch-b {
-  background: var(--ent-b-border);
-}
-
-.dof-swatch-c {
-  background: var(--ent-c-border);
-}
-
-.dof-swatch-t {
-  background: var(--ent-t-border);
-}
-
-.dof-swatch-p {
-  background: var(--ask-border);
-}
-
-.dof-cap-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  font-size: var(--text-sm);
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
 .seg-group {
   display: grid;
   grid-auto-flow: column;
@@ -4289,15 +4258,6 @@ details.fold[open] > summary {
   border-radius: var(--radius);
   overflow: hidden;
   background: var(--surface);
-}
-
-.seg-group.seg-wrap {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-  border: 0;
-  background: transparent;
-  overflow: visible;
 }
 
 .seg-btn {
@@ -4323,31 +4283,10 @@ details.fold[open] > summary {
   border-right: 0;
 }
 
-.seg-group.seg-wrap .seg-btn {
-  flex: 1 1 auto;
-  border: 1px solid var(--control-border);
-  border-radius: var(--radius);
-}
-
 @media (hover: hover) {
   .seg-btn:not(.is-locked):not([aria-pressed="true"]):hover {
     background: var(--surface-sunken);
   }
-}
-
-.seg-btn.ent-a-btn[aria-pressed="true"] {
-  background: var(--ent-a-on-bg);
-  color: var(--ent-a-on-fg);
-}
-
-.seg-btn.ent-b-btn[aria-pressed="true"] {
-  background: var(--ent-b-on-bg);
-  color: var(--ent-b-on-fg);
-}
-
-.seg-btn.ent-c-btn[aria-pressed="true"] {
-  background: var(--ent-c-on-bg);
-  color: var(--ent-c-on-fg);
 }
 
 .entity-chips {
@@ -4385,138 +4324,6 @@ details.fold[open] > summary {
   min-height: var(--tap);
 }
 
-.secondary-toggle-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  padding-top: 2px;
-}
-
-.secondary-group {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.secondary-label {
-  font-size: var(--text-xs);
-}
-
-.secondary-chip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  min-height: var(--tap);
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--control-border);
-  background: var(--surface);
-  color: var(--text);
-  font: inherit;
-  font-size: var(--text-sm);
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.secondary-chip.ent-c-chip[aria-pressed="true"] {
-  background: var(--ent-c-on-bg);
-  color: var(--ent-c-on-fg);
-  border-color: var(--ent-c-on-bg);
-}
-
-.secondary-chip.ent-p-chip[aria-pressed="true"] {
-  background: var(--ask-soft);
-  color: var(--ask-fg);
-  border-color: var(--ask-border);
-  font-weight: 600;
-}
-
-.secondary-chip.ent-c-chip.is-locked-on {
-  border-style: dashed;
-  background: var(--ent-c-bg);
-  color: var(--ent-c-fg);
-  border-color: var(--ent-c-border);
-  cursor: not-allowed;
-}
-
-.seg-btn.ent-t-btn[aria-pressed="true"] {
-  background: var(--ent-t-on-bg);
-  color: var(--ent-t-on-fg);
-}
-
-.seg-btn.ent-p-btn[aria-pressed="true"] {
-  background: var(--ask-soft);
-  color: var(--ask-fg);
-  border-color: var(--ask-border);
-  font-weight: 600;
-}
-
-.seg-badge {
-  display: inline-block;
-  font-size: var(--text-xs);
-  font-weight: 600;
-  padding: 0 5px;
-  border-radius: 5px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  border: 1px solid var(--ent-a-border);
-  white-space: nowrap;
-}
-
-.seg-btn[aria-pressed="true"] .seg-badge {
-  background: color-mix(in srgb, currentColor 18%, transparent);
-  color: inherit;
-  border-color: currentColor;
-}
-
-/* Time row chips */
-.time-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-}
-
-.time-chip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  min-width: var(--tap);
-  min-height: var(--tap);
-  padding: 0 9px;
-  border: 1px solid var(--control-border);
-  border-radius: var(--radius-pill);
-  background: var(--surface);
-  color: var(--text);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  font-variant-numeric: tabular-nums;
-}
-
-@media (hover: hover) {
-  .time-chip:not(.is-locked):not([aria-pressed="true"]):hover {
-    background: var(--surface-sunken);
-  }
-}
-
-.time-chip[aria-pressed="true"] {
-  background: var(--ent-t-on-bg);
-  color: var(--ent-t-on-fg);
-  border-color: var(--ent-t-on-bg);
-}
-
-.time-chip-limit {
-  font-size: var(--text-xs);
-  opacity: 0.85;
-  font-weight: 500;
-}
-
 @keyframes policy-border-shimmer {
   0%,
   100% {
@@ -4527,19 +4334,6 @@ details.fold[open] > summary {
     border-color: var(--ask-fg);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--ask-border) 28%, transparent);
   }
-}
-
-.time-chip.policy-chip:not(.is-locked) {
-  border-color: var(--ask-border);
-  color: var(--ask-fg);
-  animation: policy-border-shimmer 2.8s ease-in-out infinite;
-}
-
-.time-chip.policy-chip[aria-pressed="true"] {
-  background: var(--ask-soft);
-  color: var(--ask-fg);
-  border-color: var(--ask-border);
-  font-weight: 600;
 }
 
 .is-locked {
@@ -4561,159 +4355,6 @@ details.fold[open] > summary {
   flex-shrink: 0;
 }
 
-/* Custom duration / clock time pill */
-.time-row .other-duration {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-height: var(--tap);
-  padding: 0 var(--space-3);
-  border: 1px solid var(--ent-t-border);
-  border-radius: var(--radius-pill);
-  background: var(--ent-t-bg);
-  color: var(--ent-t-fg);
-  cursor: text;
-}
-
-.time-row .other-duration:has(input[aria-invalid="true"]) {
-  background: var(--surface);
-  color: var(--text);
-  border-color: var(--deny-border-strong);
-}
-
-.time-row .other-duration input {
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: inherit;
-  font-size: max(16px, 1rem);
-  text-align: end;
-}
-
-.time-row .other-duration input[size="6"] {
-  width: 6ch;
-}
-
-.time-row .other-duration input[size="7"] {
-  width: 7ch;
-}
-
-.time-row .other-duration input[size="8"] {
-  width: 8ch;
-}
-
-.time-row .other-duration input:focus-visible {
-  outline: none;
-}
-
-/* Count stepper */
-.count-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  justify-content: space-between;
-}
-
-.stepper {
-  display: inline-flex;
-  align-items: center;
-  border: 1px solid var(--control-border);
-  border-radius: var(--radius-pill);
-  background: var(--surface);
-  overflow: hidden;
-}
-
-.stepper button {
-  min-width: var(--tap);
-  min-height: var(--tap);
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  font-size: var(--text-lg);
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
-@media (hover: hover) {
-  .stepper button:hover:not(:disabled) {
-    background: var(--surface-sunken);
-  }
-}
-
-.stepper button:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-
-.stepper output {
-  min-width: 2.8ch;
-  text-align: center;
-  font-size: max(16px, 1rem);
-  font-weight: 600;
-  padding: 0 var(--space-2);
-  font-variant-numeric: tabular-nums;
-}
-
-/* Policy-change inline controls under From now on (no outer box: No-Nested-Boxes Rule) */
-.policy-inline {
-  display: grid;
-  gap: var(--space-2);
-  padding: 0;
-  font-size: var(--text-sm);
-}
-
-.policy-inline p {
-  margin: 0;
-}
-
-/* Action tooltip for locked controls and quick actions (viewport-safe, CSP-safe) */
-.locked-note {
-  display: grid;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--control-border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--text);
-  font-size: var(--text-sm);
-  line-height: 1.4;
-}
-
-.locked-note-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-
-.locked-note-actions .btn {
-  min-height: max(44px, 2.75rem);
-}
-
-.let-through-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--tap);
-  padding: var(--space-1) var(--space-3);
-  border: 1px solid var(--control-border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  font-size: var(--text-sm);
-  cursor: pointer;
-}
-
-.let-through-row input[type="checkbox"] {
-  width: 20px;
-  height: 20px;
-  flex-shrink: 0;
-}
-
 .check-setting {
   display: flex;
   align-items: center;
@@ -4729,21 +4370,4 @@ details.fold[open] > summary {
   height: 20px;
   flex-shrink: 0;
   accent-color: var(--accent);
-}
-
-.approval-no-grant-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  flex-wrap: wrap;
-  font-size: var(--text-sm);
-  color: var(--muted);
-}
-
-@media (max-width: 26rem) {
-  .approval-question .seg-btn,
-  .approval-question .time-chip {
-    padding-inline: var(--space-2);
-    font-size: var(--text-sm);
-  }
 }

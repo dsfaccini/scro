@@ -1,13 +1,13 @@
 /**
  * The approval page's options for a gate other than GitHub
  * (`docs/design/approval-options.md` §6.1, §7; `docs/design/gate-parity.md`
- * G1, G2): "This request only"; "Requests like this, until 18:40", a grant
+ * G1, G2): "just once"; "Requests like this, until 18:40", a grant
  * over the vault page's offer; and "Requests like this, from now on", a
  * policy change at each reach the gate drafts. Each is built from the
  * classified action, never from the agent's text. GitHub's are
  * `../github/approval-options.ts`.
  */
-import { canScopeRuleToAgent, type GrantLimit, type GrantOffer, revealInvisible, type ScopeAxis } from "@scro/core"
+import { actionLabel, canScopeRuleToAgent, type GrantLimit, type GrantOffer, namedTarget, type OperationWords, type ReachPhrase, revealInvisible, ruleSentence, type ScopeAxis, type Sentence, titleWords, type ViewSection } from "@scro/core"
 import type { ApprovalOptions, StopAskingMachineOption, StopAskingReach } from "../../lib/approval-api"
 
 /**
@@ -22,6 +22,23 @@ export const durationsUnder = (cap: number): ReadonlyArray<number> => {
   return [first, ...offered.filter((m) => m !== first)]
 }
 
+/**
+ * The words of an operation gate's one asked action: its title says the
+ * operation, and its summary, `d1.query on d1/app-db`, what it acts on.
+ * `undefined` when the summary names no target.
+ */
+export const operationOf = (
+  action: { readonly action: string; readonly operation?: string },
+  view: ReadonlyArray<ViewSection>,
+  summary: string,
+  phrases: Readonly<Partial<Record<string, ReachPhrase>>> = {},
+  names: Readonly<Record<string, string>> = {},
+): OperationWords | undefined => {
+  const start = `${actionLabel(action)} on `
+  const title = view[0]?.title
+  return title === undefined || !summary.startsWith(start) ? undefined : { action: action.action, operation: titleWords(title), target: namedTarget(names, summary.slice(start.length)), any: phrases[action.action] }
+}
+
 /** One "from now on" draft, in words. */
 export interface GateReachWords {
   readonly reach: StopAskingReach["reach"]
@@ -29,6 +46,8 @@ export interface GateReachWords {
   readonly chip: string
   /** What the rule lets every agent do, after "may": `do d1.query on d1/x in account 1a2b`. */
   readonly may: string
+  /** The approval sentence of this reach, where `ruleSentence` of the action has no words for it. */
+  readonly parts?: Sentence
   /** The targets scro could not read, which the rule leaves out. */
   readonly anyOf: ReadonlyArray<string>
   /** Only the person may make it: the approval page shows the change before the vault page. */
@@ -39,15 +58,19 @@ export interface GateReachWords {
  * The options of one approval; `null` when it offers neither a grant nor a
  * policy change, so the page approves once only. `width` gives each offered
  * width its chip and what the grant lets the agent do; `preselected` is the
- * width the page opens with picked, at the cap.
+ * width the page opens with picked, at the cap, and why.
  */
 export const gateApprovalOptions = (input: {
   readonly agentId: string
+  /** The asked action, which a draft's default sentence covers every operation of. */
+  readonly action: string
+  /** What a yes to any request of the action lets the agent do. */
+  readonly phrase?: ReachPhrase | undefined
   readonly offer: GrantOffer | null
   readonly grantLabel?: string
   readonly capReason?: string | undefined
-  readonly width: (width: string) => { readonly chip: string; readonly reach: string; readonly cap?: GrantLimit; readonly tone?: "info" | "warning" | "danger" } | undefined
-  readonly preselected: string | undefined
+  readonly width: (width: string) => { readonly chip: string; readonly reach: string; readonly parts?: Sentence; readonly cap?: GrantLimit; readonly tone?: "info" | "warning" | "danger" } | undefined
+  readonly preselected: { readonly width: string; readonly why: string } | undefined
   readonly drafts: ReadonlyArray<GateReachWords>
   readonly scopeAxes?: ReadonlyArray<ScopeAxis> | undefined
 }): ApprovalOptions | null => {
@@ -64,10 +87,10 @@ export const gateApprovalOptions = (input: {
                   key: choice.width,
                   chip: words.chip,
                   reach: words.reach,
+                  ...(words.parts === undefined ? {} : { parts: words.parts }),
                   ...(words.cap === undefined ? {} : { cap: words.cap }),
                   ...(words.tone === undefined ? {} : { tone: words.tone }),
                   stillAsks: [],
-                  letThrough: null,
                 },
               ]
         })
@@ -82,7 +105,7 @@ export const gateApprovalOptions = (input: {
           usesNoun: "uses",
           ...(input.capReason === undefined ? {} : { capReason: input.capReason }),
           ...(offer.group === undefined ? {} : { group: offer.group }),
-          preselected: widths.some((w) => w.key === input.preselected) && input.preselected !== undefined ? { key: input.preselected, minutes: offer.cap.minutes } : null,
+          preselected: input.preselected !== undefined && widths.some((w) => w.key === input.preselected?.width) ? { key: input.preselected.width, minutes: offer.cap.minutes, why: input.preselected.why } : null,
         }
   const shownAgent = revealInvisible(input.agentId)
   const reaches = input.drafts.map((draft) => {
@@ -111,6 +134,8 @@ export const gateApprovalOptions = (input: {
       reach: draft.reach,
       chip: draft.chip,
       sentence: everySentence,
+      parts: draft.parts ?? ruleSentence(input.action, draft.may, input.phrase),
+      ...(anyText === "" ? {} : { note: anyText.trim() }),
       highImpact: draft.highImpact,
       machines,
     }

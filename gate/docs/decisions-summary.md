@@ -279,7 +279,7 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
   D252, C190).
 - Exclusions `forced`, `sensitive`, `fork`, `tagRun` as `false` targets:
   fixed for force pushes, fork PRs and reruns of a tag's run, sensitive paths
-  kept out unless the person lets them through; an unknown fact never
+  of a merge or a default-branch push (C-sentence-approval-form); an unknown fact never
   covers, and a rule naming one is at most `ask` (C190, C230, C251).
 - Caps: 24 h and 100 uses for the actions a person does all day, 250 uses
   for `git.push`; 1 h and 20 uses for approving reviews, reruns, tags,
@@ -407,16 +407,17 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
 
 - One stylesheet with light and dark tokens, components in `ui.tsx`, no
   Tailwind; the CSP has a nonce and no inline style (D65, D145, D170).
-- Approve green, deny red, equal and side by side; red with a warning icon
-  only for what gives access away (D171).
+- Approve blue on the vault page; on the approval page Deny is grey beside
+  the one filled button, and red on its own screen (C-sentence-approval-form);
+  red with a warning icon only for what gives access away (D171).
 - Attention is a word and an icon, never color alone; every page passes axe
   (WCAG A and AA) at phone and laptop size, light and dark, in CI (D174,
   D299→D300).
 - Installable on a phone's home screen for iOS Web Push (D175).
-- Approval page: a summary (action, target, waiting now, deciding facts, PR
-  title, GitHub link, firsts), then the decision, then every fact and the
-  text the gate did not check. On a phone Approve is on the first screen; on a
-  laptop the decision is a sticky column (D29, D139, D172→D211, D173→D211, D276, D281).
+- Approval page: the sentence whose words are the choices, waiting now,
+  warnings, deciding facts, PR title and GitHub link, then every fact and the
+  text the gate did not check in a fold, with the buttons at the bottom of the
+  screen (C-sentence-approval-form, D29, D139, D172→D211, D173→D211, D276, D281).
 - Facts: files, lines, sensitive paths (one list, submodules included), CI at
   the pinned head; the GitHub link is the compare at that head; a PR of at
   most 300 lines shows its patch (D139, D140, D212, D228, D294).

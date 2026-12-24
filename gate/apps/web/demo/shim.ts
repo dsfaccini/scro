@@ -48,12 +48,29 @@ window.navigation?.addEventListener("navigate", (event) => {
   host.leave(window, to.href)
 })
 
-// The demo records a run for each duration chip at the cap count, not for a
-// typed time or lowered count, so the approval page hides Other and the count
-// stepper: every control it shows plays as picked.
+// The demo records a run for each listed time at the most uses, not for a
+// typed time or fewer uses, so the approval page offers neither here: every
+// choice it shows plays as picked. A browser that lists a hidden option in its
+// own picker still offers "another time…", so picking it changes nothing.
 const recordedOnly = new CSSStyleSheet()
-recordedOnly.replaceSync('[role="group"][aria-label="For"] > .time-chip-other, .count-row { display: none; }')
+recordedOnly.replaceSync(`
+  .ask-word option[value="custom"] { display: none; }
+  .ask-word:has(select[aria-label="How many times"]) { pointer-events: none; background: none; box-shadow: none; }
+  .ask-word:has(select[aria-label="How many times"]) svg { display: none; }
+`)
 document.adoptedStyleSheets = [...document.adoptedStyleSheets, recordedOnly]
+let picked = ""
+window.addEventListener("focusin", ({ target }) => { if (target instanceof HTMLSelectElement) picked = target.value }, true)
+window.addEventListener("change", (event) => {
+  const { target } = event
+  if (!(target instanceof HTMLSelectElement)) return
+  if (target.value !== "custom") {
+    picked = target.value
+    return
+  }
+  event.stopImmediatePropagation()
+  target.value = picked
+}, true)
 
 // The demo never asks the viewer's browser to allow notifications for the
 // docs site: the app's notifications are the demo page's own. Turn on then

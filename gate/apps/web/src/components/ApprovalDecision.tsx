@@ -1,28 +1,33 @@
-import { type GrantWidth, grantTargetsFor, type IntentAction, revealInvisible } from "@scro/core/github"
+import { formatInstanceScope, revealInvisible, sentenceText } from "@scro/core"
 import { hetznerNameMatchesPrefix, isValidHetznerPrefix } from "@scro/core/hetzner"
-import { type ReactNode, useEffect, useId, useRef, useState } from "react"
+import { Fragment, type ReactNode, useEffect, useId, useRef, useState } from "react"
 import { Ok } from "../lib/api"
-import type { ApprovalOptions, ForAWhileWidth, RememberedPickHint } from "../lib/approval-api"
+import type { ApprovalDetail, ForAWhileWidth } from "../lib/approval-api"
 import {
-  buildComposableDofState,
-  buildDofSwitches,
-  buildMailSwitches,
+  axisName,
+  countChoices,
+  type FormChoice,
+  formParts,
   isPairedDeleteWidth,
-  policyEligibility,
-  slackPolicyReach,
+  notOffered,
+  pickedReach,
+  pickedWidth,
+  pickWidth,
+  requestParts,
+  stillAsksLine,
+  stillAsksOf,
+  timeChoices,
+  whoChoices,
   widthCapOf,
-  switchIsGrantOnly,
-} from "../lib/approval-dof"
-import { postJson } from "../lib/client"
+} from "../lib/approval-form"
+import { machineFragment, postJson, vaultHref, httpVaultUrl } from "../lib/client"
 import { alwaysAllowHref, type BotCommand } from "../lib/draft"
-import { chipWords, endsAbout, hasCustomDuration, otherUnit, parseDurationInput, spanWords, timeRowPresets } from "../lib/duration"
-import { grantTargetText } from "../lib/grant-words"
-import { type ApprovalPick } from "../ui-flows/approval"
-import { BlockMachineLink, StopEveryAgent } from "./AgentBlock"
+import { chipWords, endsAbout, otherUnit, parseDurationInput, spanWords } from "../lib/duration"
+import { gateName } from "../lib/gate-name"
+import type { ApprovalPick } from "../ui-flows/approval"
+import { DisplayHint } from "./AgentBlock"
 import { Icon } from "./icons"
-import { Button, ErrorBanner, Field, Hint } from "./ui"
-
-export { chipWords, endsAbout, otherUnit }
+import { Ago, Button, ErrorBanner, Field, Hint } from "./ui"
 
 /**
  * A deny: what to tell the agent, empty for nothing, and whether it stands,
@@ -36,12 +41,13 @@ export interface DenyChoice {
 /** A deny of this request only, with nothing for the agent. */
 export const denyOnce: DenyChoice = { reason: "", standing: false }
 
-const large: { readonly size: "lg" } = { size: "lg" }
+/** The minutes a standing deny and a block last. */
+const standingMinutes = 60
 
 /**
- * The second tap a deny takes: the question, with Deny under it. The tapped
- * deny turns into Cancel in place, so a double tap or a shaky thumb lands on
- * Cancel, and this Deny sits below every button the page had.
+ * The second tap a deny of an unreadable approval takes: the question, with
+ * Deny under it. The tapped deny turns into Cancel in place, so a double tap
+ * or a shaky thumb lands on Cancel.
  */
 export function DenyConfirm({ question, busy, onConfirm }: { readonly question: string; readonly busy: boolean; readonly onConfirm: () => void }) {
   return (
@@ -56,31 +62,11 @@ export function DenyConfirm({ question, busy, onConfirm }: { readonly question: 
   )
 }
 
-/** A time typed under "Other": its minutes, nothing yet, or why it is refused, which names the cap. */
-export const typedMinutes = (
-  text: string,
-  cap: number,
-  now: number = Date.now(),
-): { readonly _tag: "Minutes"; readonly minutes: number } | { readonly _tag: "Empty" } | { readonly _tag: "Refused"; readonly error: string } => {
-  const parsed = parseDurationInput(text, cap, { allowClock: true, now })
-  return parsed._tag === "Minutes" ? { _tag: "Minutes", minutes: parsed.minutes } : parsed
-}
+/** Approve's label, which follows the pick (approval-options §6.1). */
+export const approveWords = (pick: ApprovalPick): string => (pick._tag === "StopAsking" ? "Review the policy change" : "Review and approve")
 
-/** Approve's label, which follows the pick (approval-options §6.1, in-force-now §3.2). */
-export const approveWords = (pick: ApprovalPick): string => {
-  switch (pick._tag) {
-    case "Once":
-      return "Review and approve"
-    case "ForAWhile":
-      return `Review: allow until ${endsAbout(pick.minutes)}`
-    case "StopAsking":
-      return "Review the policy change"
-  }
-}
-
-/** Short date for the remembered-pick bar: e.g. `26 Nov`. */
-const shortDate = (millis: number): string =>
-  new Date(millis).toLocaleDateString(undefined, { day: "numeric", month: "short" })
+/** Short date for the remembered pick: e.g. `26 Nov`. */
+const shortDate = (millis: number): string => new Date(millis).toLocaleDateString(undefined, { day: "numeric", month: "short" })
 
 const prefixErrorOf = (width: ForAWhileWidth | undefined, prefix: string | undefined): string | null => {
   if (width?.prefixDefault === undefined || prefix === undefined) return null
@@ -91,1220 +77,586 @@ const prefixErrorOf = (width: ForAWhileWidth | undefined, prefix: string | undef
   return null
 }
 
-interface LockedNote {
-  readonly id: string
-  readonly text: string
-  readonly actions: ReadonlyArray<{ readonly label: string; readonly run: () => void }>
-}
+const custom = "custom"
+
+/** A long name breaks after a slash before it breaks inside a word. */
+const breakable = (text: string): ReactNode =>
+  /\S{25}/.test(text)
+    ? text.split(/(?<=\/)/).map((part, i) => (
+        <Fragment key={i}>
+          {i > 0 && <wbr />}
+          {part}
+        </Fragment>
+      ))
+    : text
 
 /**
- * Pattern A Time presets + optional custom duration/clock field + conditional `From now on`.
- * - Prints the active width's limit in the header (`limit 1 h ⓘ` or `limit 24 h ⓘ`).
- * - Shows presets above the cap as dashed/locked (`aria-disabled="true"`), never changing the pick on tap.
- * - Renders the custom input ONLY when `hasCustomDuration(cap)` (dropped when cap equals the largest quick preset).
- * - Omits timed duration chips completely when `forAWhile === null` (`tag.push`, `workflow.dispatch`, etc.).
+ * A word of the sentence. With more than one choice it opens the device's own
+ * picker, a `<select>` laid over the word; with one it is plain text.
  */
-function TimePresets({
-  options,
-  pick,
-  activeWidth,
-  widthCap,
-  onPickOnce,
-  onSelectMinutes,
-  onPickPolicy,
-  onLockedNote,
-  onSwitchToWidth,
-  noGrant,
-  busy,
+function Word({
+  label,
+  text,
+  choices,
+  disabled,
+  onPick,
+  other,
 }: {
-  readonly options: ApprovalOptions
-  readonly pick: ApprovalPick
-  readonly activeWidth: ForAWhileWidth | undefined
-  readonly widthCap: { readonly minutes: number; readonly uses: number } | null
-  readonly onPickOnce: () => void
-  readonly onSelectMinutes: (minutes: number) => void
-  readonly onPickPolicy: () => void
-  readonly onLockedNote: (note: LockedNote | null) => void
-  readonly onSwitchToWidth: (widthKey: string) => void
-  readonly noGrant: string | null
-  readonly busy: boolean
+  readonly label: string
+  readonly text: string
+  readonly choices: ReadonlyArray<FormChoice>
+  readonly disabled: boolean
+  readonly onPick: (pick: ApprovalPick) => void
+  /** A last choice that opens a field instead of picking. */
+  readonly other?: { readonly text: string; readonly run: () => void }
 }) {
-  const { forAWhile } = options
-  const cap = widthCap?.minutes ?? 0
-  const unit = otherUnit(cap || 60)
-  const allowCustom = forAWhile !== null && cap > 0 && hasCustomDuration(cap)
-  const offeredDurations = activeWidth?.durations ?? forAWhile?.durations ?? []
-  const presets = forAWhile !== null && cap > 0 ? timeRowPresets(cap, offeredDurations) : []
-  const currentMinutes = pick._tag === "ForAWhile" ? pick.minutes : null
-  const customActive = allowCustom && currentMinutes !== null && !presets.includes(currentMinutes)
-  const [typed, setTyped] = useState<string | null>(
-    customActive && currentMinutes !== null ? String(currentMinutes / unit.minutes) : null,
-  )
-  const [error, setError] = useState<string | null>(null)
-  const field = useRef<HTMLInputElement>(null)
-  const tapped = useRef(false)
-  const errorId = useId()
-  const opened = typed !== null
-
-  useEffect(() => {
-    if (opened && tapped.current) field.current?.focus()
-    tapped.current = false
-  }, [opened])
-
-  const closeOther = () => {
-    setTyped(null)
-    setError(null)
-  }
-
-  const eligibility = policyEligibility(options, activeWidth?.key ?? null)
-  const capReason = forAWhile?.capReason ?? null
-
+  if (choices.length < 2 && other === undefined) return <b translate="no">{breakable(text)}</b>
+  const selected = choices.findIndex((c) => c.selected)
   return (
-    <div className="dof-group">
-      <div className="dof-head">
-        <span className="dof-label">
-          <span className={`dof-swatch ${pick._tag === "StopAsking" ? "dof-swatch-p" : "dof-swatch-t"}`} aria-hidden="true" />
-          Time
-        </span>
-        <span className="dof-cap-meta">
-          {forAWhile !== null && cap > 0 ? (
-            <>
-              <span>limit {spanWords(cap)}</span>
-              {capReason !== null && (
-                <Hint label="About this time limit">{capReason}</Hint>
-              )}
-            </>
-          ) : (
-            <>
-              <span>Once only</span>
-              {noGrant !== null && (
-                <Hint label="Why no timed grant is offered">{noGrant}</Hint>
-              )}
-            </>
-          )}
-        </span>
-      </div>
-
-      <div className="time-row" role="group" aria-label="For">
-        <button
-          type="button"
-          className="time-chip"
-          disabled={busy}
-          aria-pressed={pick._tag === "Once"}
-          onClick={() => {
-            closeOther()
-            onLockedNote(null)
-            onPickOnce()
-          }}
-        >
-          Once
-        </button>
-
-        {presets.map((m) => {
-          const over = m > cap
-          const lab = chipWords(m)
-          if (over) {
-            const note: LockedNote = {
-              id: `preset-${m}`,
-              text: `${lab} exceeds the ${spanWords(cap)} limit.${capReason !== null ? ` ${capReason}` : ""} Current pick unchanged.`,
-              actions: [
-                {
-                  label: `Use ${spanWords(cap)}`,
-                  run: () => {
-                    closeOther()
-                    onLockedNote(null)
-                    onSelectMinutes(cap)
-                  },
-                },
-                ...(eligibility.eligible
-                  ? [
-                      {
-                        label: "Switch to From now on",
-                        run: () => {
-                          closeOther()
-                          onLockedNote(null)
-                          onPickPolicy()
-                        },
-                      },
-                    ]
-                  : []),
-              ],
-            }
-            return (
-              <button
-                key={m}
-                type="button"
-                className="time-chip is-locked"
-                aria-disabled="true"
-                onClick={() => onLockedNote(note)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault()
-                    onLockedNote(note)
-                  }
-                }}
-              >
-                <Icon name="lock" />
-                {lab}
-              </button>
-            )
+    <span className="ask-word">
+      <span aria-hidden="true">
+        <b translate="no">{breakable(text)}</b>
+        <Icon name="chevron" />
+      </span>
+      <select
+        aria-label={label}
+        disabled={disabled}
+        value={String(selected)}
+        onChange={(event) => {
+          if (event.target.value === custom) {
+            other?.run()
+            return
           }
-          const active = !opened && pick._tag === "ForAWhile" && pick.minutes === m
-          return (
-            <button
-              key={m}
-              type="button"
-              className="time-chip"
-              disabled={busy}
-              aria-pressed={active}
-              onClick={() => {
-                closeOther()
-                onLockedNote(null)
-                onSelectMinutes(m)
-              }}
-            >
-              {lab}
-            </button>
-          )
-        })}
+          const picked = choices[Number(event.target.value)]
+          if (picked !== undefined && picked.pick !== null) onPick(picked.pick)
+        }}
+      >
+        {choices.map((choice, i) => (
+          <option key={i} value={i} disabled={choice.pick === null}>
+            {choice.text}
+          </option>
+        ))}
+        {other !== undefined && <option value={custom}>{other.text}</option>}
+      </select>
+    </span>
+  )
+}
 
-        {allowCustom && (
-          typed === null ? (
-            <button
-              type="button"
-              className="time-chip time-chip-other"
-              disabled={busy}
-              aria-pressed={false}
-              onClick={() => {
-                onLockedNote(null)
-                tapped.current = true
-                const seed = currentMinutes ?? Math.min(cap, offeredDurations[0] ?? cap)
-                setTyped(String(seed / unit.minutes))
-                if (pick._tag !== "ForAWhile") onSelectMinutes(seed)
-              }}
-            >
-              Other
-            </button>
-          ) : (
-            <label className="other-duration">
-              <input
-                ref={field}
-                inputMode="text"
-                autoComplete="off"
-                size={Math.min(8, Math.max(6, typed.length))}
-                aria-label={`For how many ${unit.name} (or HH:MM end time), at most ${chipWords(cap)}`}
-                placeholder={unit.word}
-                value={typed}
-                {...(error === null ? {} : { "aria-invalid": true, "aria-describedby": errorId })}
-                onChange={(event) => {
-                  const text = event.target.value
-                  setTyped(text)
-                  const parsed = parseDurationInput(text, cap, { allowClock: true })
-                  setError(parsed._tag === "Refused" ? parsed.error : null)
-                  if (parsed._tag === "Minutes") {
-                    onSelectMinutes(parsed.minutes)
-                  }
-                }}
-                onBlur={() => {
-                  const parsed = parseDurationInput(typed, cap, { allowClock: true })
-                  if (parsed._tag === "Empty" || (parsed._tag === "Minutes" && presets.includes(parsed.minutes))) {
-                    closeOther()
-                  }
-                }}
-              />
-              <span className="other-unit">{unit.word}</span>
-            </label>
-          )
-        )}
-
-        {options.stopAsking !== null &&
-          (eligibility.eligible ? (
-            <button
-              type="button"
-              className="time-chip policy-chip"
-              disabled={busy}
-              aria-pressed={pick._tag === "StopAsking"}
-              onClick={() => {
-                closeOther()
-                onLockedNote(null)
-                onPickPolicy()
-              }}
-            >
-              From now on
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="time-chip policy-chip is-locked"
-              aria-disabled="true"
-              onClick={() =>
-                onLockedNote({
-                  id: "policy-locked",
-                  text: eligibility.reason,
-                  actions:
-                    eligibility.switchToKey !== undefined && eligibility.switchLabel !== undefined
-                      ? [
-                          {
-                            label: eligibility.switchLabel,
-                            run: () => {
-                              const key = eligibility.switchToKey
-                              if (key === undefined) return
-                              onLockedNote(null)
-                              onSwitchToWidth(key)
-                            },
-                          },
-                        ]
-                      : [],
-                })
-              }
-            >
-              <Icon name="lock" />
-              From now on
-            </button>
-          ))}
-      </div>
-
-      {error !== null && (
-        <p className="field-error" id={errorId} role="alert">
-          <Icon name="alert" />
-          <span>{error}</span>
-        </p>
+/** The field a typed time takes: a number, a span such as `2h30m`, or the clock time the yes ends. */
+function OtherTime({ cap, minutes, disabled, onMinutes }: { readonly cap: number; readonly minutes: number; readonly disabled: boolean; readonly onMinutes: (minutes: number) => void }) {
+  const unit = otherUnit(cap)
+  const [typed, setTyped] = useState(String(minutes / unit.minutes))
+  const field = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    field.current?.focus()
+    field.current?.select()
+  }, [])
+  const parsed = parseDurationInput(typed, cap, { allowClock: true })
+  return (
+    <Field
+      label={`For how many ${unit.name}, or until what time`}
+      hint={`Such as 2 or 18:40, at most ${chipWords(cap)}.`}
+      error={parsed._tag === "Refused" ? parsed.error : undefined}
+    >
+      {(control) => (
+        <input
+          {...control}
+          ref={field}
+          type="text"
+          autoComplete="off"
+          disabled={disabled}
+          value={typed}
+          onChange={(event) => {
+            setTyped(event.target.value)
+            const next = parseDurationInput(event.target.value, cap, { allowClock: true })
+            if (next._tag === "Minutes") onMinutes(next.minutes)
+          }}
+        />
       )}
+    </Field>
+  )
+}
+
+/** A line under the sentence with an icon: a warning, or what a wider yes does. */
+export function AskNote({ children, className = "" }: { readonly children: ReactNode; readonly className?: string }) {
+  return (
+    <div className={`ask-note ${className}`.trim()}>
+      <Icon name="alert" />
+      <p>{children}</p>
     </div>
   )
 }
 
 /**
- * Pattern A approval decision panel:
- * 1. Optional remembered-pick bar (`Last (<date>): ... [Apply] [Forget]`). Never preselected.
- * 2. Live signed sentence card (`THIS TAP SIGNS`) with calm non-semantic entity highlights + `Still asks:`.
- * 3. 0–2 color-linked DoF segmented switches (locked widths stay visible, dashed, with tooltip reason).
- *    Hetzner `namePrefix` shows an editable prefix input and warning-tone paired-delete clause.
- * 4. Omnipresent Time row with dynamic limit, custom duration only past presets, and animated warm-amber `From now on`.
- * 5. Choosable Count stepper when a timed grant is active.
+ * The pick the person signed last for this kind of request, to apply with one
+ * tap or forget. Never preselected.
  */
-function PatternAQuestion({
-  gate,
-  options,
-  pick,
-  agentId,
-  instanceId,
-  noGrant,
-  busy,
-  onPick,
-}: {
-  readonly gate: string
-  readonly options: ApprovalOptions
-  readonly pick: ApprovalPick
-  readonly agentId: string
-  readonly instanceId: string | null
-  readonly noGrant: string | null
-  readonly busy: boolean
-  readonly onPick: (pick: ApprovalPick) => void
-}) {
-  const { forAWhile, stopAsking } = options
-  const agent = revealInvisible(agentId)
-  const group = forAWhile?.group
-  const firstWidth = forAWhile?.widths[0]
-  const [lastWidthKey, setLastWidthKey] = useState<string | null>(null)
-  const isPolicy = pick._tag === "StopAsking"
-  const activeWidthKey =
-    pick._tag === "ForAWhile"
-      ? pick.key
-      : pick._tag === "StopAsking"
-        ? (lastWidthKey ?? slackPolicyReach(options, pick.reach)?.reach ?? forAWhile?.widths.find((w) => w.key === "anyRef")?.key ?? firstWidth?.key ?? "")
-        : (firstWidth?.key ?? "")
-  const composableKey = pick._tag === "StopAsking" ? pick.reach : activeWidthKey
-  const composable = buildComposableDofState(options, composableKey, isPolicy)
-  const activeWidth = forAWhile?.widths.find((w) => w.key === activeWidthKey) ?? firstWidth
-  const widthCap = forAWhile !== null ? widthCapOf(forAWhile, activeWidth) : null
-  const activeUses = pick._tag === "ForAWhile" ? (pick.uses ?? widthCap?.uses ?? 1) : 1
-  const activePrefix =
-    pick._tag === "ForAWhile" && activeWidth?.prefixDefault !== undefined
-      ? (pick.prefix ?? activeWidth.prefixDefault)
-      : undefined
-  const prefixError = prefixErrorOf(activeWidth, activePrefix)
-  const audience =
-    pick._tag === "ForAWhile"
-      ? (pick.audience ?? (group !== undefined ? "group" : undefined))
-      : group !== undefined
-        ? "group"
-        : undefined
-  const activeLetThrough = pick._tag === "ForAWhile" && pick.letThrough ? (activeWidth?.letThrough ?? null) : null
-  const stillAsks = activeLetThrough === null ? (activeWidth?.stillAsks ?? []) : activeLetThrough.stillAsks
-
-  const activeReach = pick._tag === "StopAsking" ? stopAsking?.reaches.find((r) => r.reach === pick.reach) : undefined
-  const activeMachine =
-    pick._tag !== "StopAsking" || activeReach?.machines === undefined
-      ? undefined
-      : (activeReach.machines.find((m) => m.reach === pick.machine) ?? activeReach.machines[activeReach.machines.length - 1])
-
-  const [lockedNote, setLockedNote] = useState<LockedNote | null>(null)
-  const [forgotten, setForgotten] = useState(false)
-  const [forgetError, setForgetError] = useState<string | null>(null)
-  const [forgetting, setForgetting] = useState(false)
-
-  const policyPick = pick._tag === "StopAsking" && stopAsking !== null ? { reaches: stopAsking.reaches, reach: pick.reach } : undefined
-  const mailSwitches = composable !== null || (forAWhile === null && !isPolicy) ? null : buildMailSwitches(options, isPolicy ? pick.reach : (activeWidth?.key ?? ""))
-  const switches =
-    composable !== null
-      ? composable.switches
-      : mailSwitches !== null
-        ? mailSwitches
-        : forAWhile === null || (isPolicy && switchIsGrantOnly(options.scopeAxes))
-          ? []
-          : buildDofSwitches(forAWhile, activeWidth?.key ?? "", options.scopeAxes, policyPick)
-  const placeInSwitches = switches.some((sw) => sw.options.some((o) => o.reachKey !== undefined))
-  const remembered: RememberedPickHint | null =
-    !forgotten && forAWhile?.rememberedPick != null ? forAWhile.rememberedPick : null
-  const rememberedWidth =
-    remembered === null ? undefined : forAWhile?.widths.find((w) => w.key === remembered.key)
-  const rememberedCap =
-    remembered !== null && forAWhile !== null && rememberedWidth !== undefined
-      ? widthCapOf(forAWhile, rememberedWidth)
-      : null
-  const rememberedUses =
-    remembered !== null && rememberedCap !== null
-      ? Math.min(Math.max(1, remembered.uses), rememberedCap.uses)
-      : null
-
-  const selectWidth = (nextKey: string) => {
-    if (forAWhile === null) return
-    const nextWidth = forAWhile.widths.find((w) => w.key === nextKey)
-    if (nextWidth === undefined) return
-    const nextCap = widthCapOf(forAWhile, nextWidth)
-    const nextDurations = nextWidth.durations ?? forAWhile.durations
-    setLastWidthKey(nextWidth.key)
-    const nextMinutes =
-      pick._tag === "ForAWhile"
-        ? Math.min(pick.minutes, nextCap.minutes)
-        : Math.min(nextDurations[0] ?? nextCap.minutes, nextCap.minutes)
-    const nextUses = pick._tag === "ForAWhile" && pick.uses !== undefined ? Math.min(pick.uses, nextCap.uses) : undefined
-    onPick({
-      _tag: "ForAWhile",
-      key: nextWidth.key,
-      minutes: nextMinutes,
-      ...(nextUses === undefined ? {} : { uses: nextUses }),
-      letThrough: false,
-      ...(group === undefined ? {} : { audience: audience ?? "group" }),
-      ...(nextWidth.prefixDefault === undefined ? {} : { prefix: nextWidth.prefixDefault }),
-    })
+function LastPick({ detail, pick, disabled, onPick }: { readonly detail: ApprovalDetail; readonly pick: ApprovalPick; readonly disabled: boolean; readonly onPick: (pick: ApprovalPick) => void }) {
+  const [state, setState] = useState<"shown" | "forgetting" | "forgotten" | "failed">("shown")
+  const { options } = detail
+  const remembered = options?.forAWhile?.rememberedPick
+  const width = options?.forAWhile?.widths.find((w) => w.key === remembered?.key)
+  if (state === "forgotten" || options === null || options.forAWhile === null || remembered == null || width === undefined) return null
+  const cap = widthCapOf(options.forAWhile, width)
+  const uses = Math.min(Math.max(1, remembered.uses), cap.uses)
+  const minutes = Math.min(remembered.minutes, cap.minutes)
+  if (pick._tag === "ForAWhile" && pick.key === width.key && pick.minutes === minutes && pick.uses === uses) return null
+  const forget = () => {
+    setState("forgetting")
+    postJson("/api/remembered-picks/forget", { gate: detail.gate, agentId: detail.agentId, kind: remembered.kind }, Ok)
+      .then(() => setState("forgotten"))
+      .catch(() => setState("failed"))
   }
-
-  const selectMinutes = (minutes: number) => {
-    if (forAWhile === null || activeWidth === undefined) return
-    const cap = widthCapOf(forAWhile, activeWidth)
-    const clamped = Math.min(Math.max(1, minutes), cap.minutes)
-    const nextUses = pick._tag === "ForAWhile" && pick.uses !== undefined ? Math.min(pick.uses, cap.uses) : undefined
-    onPick({
-      _tag: "ForAWhile",
-      key: activeWidth.key,
-      minutes: clamped,
-      ...(nextUses === undefined ? {} : { uses: nextUses }),
-      letThrough: pick._tag === "ForAWhile" ? pick.letThrough : false,
-      ...(group === undefined ? {} : { audience: audience ?? "group" }),
-      ...(activePrefix === undefined ? {} : { prefix: activePrefix }),
-    })
-  }
-
-  const selectUses = (uses: number) => {
-    if (forAWhile === null || activeWidth === undefined || pick._tag !== "ForAWhile") return
-    const cap = widthCapOf(forAWhile, activeWidth)
-    const clamped = Math.min(Math.max(1, uses), cap.uses)
-    onPick({ ...pick, uses: clamped })
-  }
-
-  const selectReach = (reachKey: string) => {
-    const targetReach = stopAsking?.reaches.find((r) => r.reach === reachKey)
-    if (targetReach === undefined) return
-    const nextMachine =
-      pick._tag === "StopAsking"
-        ? (targetReach.machines?.find((m) => m.reach === pick.machine)?.reach ??
-          targetReach.machines?.find((m) => m.reach === "everyMachine")?.reach)
-        : targetReach.machines?.find((m) => m.reach === "everyMachine")?.reach
-    if (composable !== null) {
-      setLastWidthKey(composable.widthKeyFor(composable.model, composable.where, "any"))
-    } else {
-      setLastWidthKey(targetReach.reach)
-    }
-    onPick({
-      _tag: "StopAsking",
-      reach: targetReach.reach,
-      ...(nextMachine === undefined ? {} : { machine: nextMachine }),
-    })
-  }
-
-  const pickPolicy = () => {
-    if (composable !== null) {
-      const desiredReach = composable.reachKeyFor(composable.model, composable.where)
-      const matched = stopAsking?.reaches.find((r) => r.reach === desiredReach) ?? stopAsking?.reaches[0]
-      if (matched === undefined) return
-      setLastWidthKey(activeWidthKey)
-      const defaultMachine = matched.machines?.find((m) => m.reach === "everyMachine")?.reach
-      onPick({
-        _tag: "StopAsking",
-        reach: matched.reach,
-        ...(defaultMachine === undefined ? {} : { machine: defaultMachine }),
-      })
-      return
-    }
-    const samePlace = slackPolicyReach(options, activeWidthKey)
-    const firstReach = samePlace ?? stopAsking?.reaches[0]
-    if (firstReach === undefined) return
-    if (activeWidth !== undefined) setLastWidthKey(samePlace?.reach ?? activeWidth.key)
-    const defaultMachine = firstReach.machines?.find((m) => m.reach === "everyMachine")?.reach
-    onPick({
-      _tag: "StopAsking",
-      reach: firstReach.reach,
-      ...(defaultMachine === undefined ? {} : { machine: defaultMachine }),
-    })
-  }
-
-  const forgetRemembered = () => {
-    if (remembered === null || forgetting) return
-    setForgetting(true)
-    setForgetError(null)
-    postJson("/api/remembered-picks/forget", { gate, agentId, kind: remembered.kind }, Ok)
-      .then(() => {
-        setForgotten(true)
-        setForgetting(false)
-      })
-      .catch(() => {
-        setForgetError("Couldn't forget your last pick. Try again.")
-        setForgetting(false)
-      })
-  }
-
-  const pairedDelete = pick._tag === "ForAWhile" && isPairedDeleteWidth(activeWidth)
-  const usesLabel = forAWhile?.usesNoun ?? "uses"
-
   return (
-    <fieldset className="dof-stack approval-question" disabled={busy}>
-      <legend className="visually-hidden">Allow</legend>
+    <div className="ask-last" role="region" aria-label="Last pick">
+      <p>
+        On {shortDate(remembered.signedAt)} you picked {width.chip} for {spanWords(minutes)}, {uses === 1 ? "once" : `up to ${uses} times`}.
+      </p>
+      <div className="ask-last-actions">
+        <button type="button" className="ask-link" disabled={disabled} onClick={() => {
+            const again = pickWidth(options, width, { _tag: "Once" }, minutes)
+            onPick(again._tag === "ForAWhile" ? { ...again, uses } : again)
+          }}>
+          Pick it again
+        </button>
+        <button type="button" className="ask-link" disabled={disabled || state === "forgetting"} onClick={forget}>
+          Forget it
+        </button>
+      </div>
+      {state === "failed" && <ErrorBanner>Couldn’t forget your last pick. Try again.</ErrorBanner>}
+    </div>
+  )
+}
 
-      {remembered !== null && forAWhile !== null && rememberedWidth !== undefined && rememberedCap !== null && rememberedUses !== null && (
-        <div className="last-pick" role="region" aria-label="Last pick">
-          <span className="last-pick-text">
-            Last ({shortDate(remembered.signedAt)}): <strong>{rememberedWidth.chip}</strong> · {spanWords(remembered.minutes)} · {rememberedUses} {rememberedUses === 1 ? "use" : usesLabel}
-          </span>
-          <span className="last-pick-actions">
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => {
-                setLockedNote(null)
-                onPick({
-                  _tag: "ForAWhile",
-                  key: rememberedWidth.key,
-                  minutes: Math.min(remembered.minutes, rememberedCap.minutes),
-                  uses: rememberedUses,
-                  letThrough: false,
-                  ...(group === undefined ? {} : { audience: "group" }),
-                  ...(rememberedWidth.prefixDefault === undefined ? {} : { prefix: rememberedWidth.prefixDefault }),
-                })
+/** How far a no reaches: this request, the same request for an hour, the machine, or every machine. */
+export type NoReach = "once" | "hour" | "block" | "stop"
+
+/**
+ * The Deny screen: the request's sentence as its no, whose last word says how
+ * far it reaches. Cancel stands where Deny was, so a double tap denies
+ * nothing. A block and the vault lock happen on the vault page.
+ */
+export function DenyForm({
+  detail,
+  busy,
+  opening,
+  error,
+  reach,
+  note,
+  onReach,
+  onNote,
+  onCancel,
+  onDeny,
+}: {
+  readonly detail: ApprovalDetail
+  readonly busy: boolean
+  readonly opening: boolean
+  readonly error: string | null
+  readonly reach: NoReach
+  readonly note: string
+  readonly onReach: (reach: NoReach) => void
+  readonly onNote: (note: string) => void
+  readonly onCancel: () => void
+  readonly onDeny: (choice: DenyChoice) => void
+}) {
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    window.scrollTo({ top: 0 })
+    heading.current?.focus({ preventScroll: true })
+  }, [])
+  const held = busy || opening
+  const agent = revealInvisible(detail.agentId)
+  const vaultUrl = httpVaultUrl(detail.vaultUrl) === null ? null : detail.vaultUrl
+  const until = `until ${endsAbout(standingMinutes)}`
+  const words: Record<NoReach, { readonly chip: string; readonly option: string }> = {
+    once: { chip: "this time", option: "this time" },
+    hour: { chip: until, option: `${until}, without asking me` },
+    block: { chip: "do anything for 1 h", option: "do anything for 1 h" },
+    stop: { chip: "do anything, nor any other machine", option: "do anything, nor any other machine" },
+  }
+  const reaches: ReadonlyArray<NoReach> = vaultUrl === null ? ["once", "hour"] : ["once", "hour", "block", "stop"]
+  const others = detail.group.length - 1
+  const denies = reach === "once" || reach === "hour"
+  return (
+    <div className="approval ask ask-no">
+      <div className="ask-body">
+        <h1 className="ask-sentence" ref={heading} tabIndex={-1}>
+          Don’t let <b translate="no">{agent}</b>{" "}
+          {denies && (
+            <>
+              {requestParts(detail).map((part, i) => (part.kind === "fact" ? <b key={i} translate="no">{part.text}</b> : <Fragment key={i}>{part.text}</Fragment>))}{" "}
+            </>
+          )}
+          <span className="ask-word">
+            <span aria-hidden="true">
+              <b>{words[reach].chip}</b>
+              <Icon name="chevron" />
+            </span>
+            <select
+              aria-label="How far this goes"
+              disabled={held}
+              value={reach}
+              onChange={(event) => {
+                const next = reaches.find((r) => r === event.target.value)
+                if (next !== undefined) onReach(next)
               }}
             >
-              Apply
-            </Button>
-            <Button size="sm" variant="ghost" disabled={busy || forgetting} onClick={forgetRemembered}>
-              Forget
-            </Button>
+              {reaches.map((r) => (
+                <option key={r} value={r}>
+                  {words[r].option}
+                </option>
+              ))}
+            </select>
           </span>
-          {forgetError !== null && (
-            <p className="field-error" role="alert">
-              <Icon name="alert" />
-              <span>{forgetError}</span>
+        </h1>
+        {reach === "hour" && <p className="muted">If it tries this again before then, scro denies it without asking you.</p>}
+        {reach === "block" && <p className="muted">You block it on the vault page. This request is denied too.</p>}
+        {reach === "stop" && <AskNote>You lock the vault on the vault page. Every agent waits until you unlock it with a passkey.</AskNote>}
+        {vaultUrl === null && <p className="muted">To stop every agent, lock the vault, with Lock on the vault page.</p>}
+        {denies && others > 0 && <p className="muted">{others === 1 ? "The other request like it keeps waiting." : `The other ${others} requests like it keep waiting.`}</p>}
+        {denies && (
+          <Field label="Tell it what to do instead (optional)">
+            {(control) => (
+              <textarea {...control} rows={4} maxLength={500} disabled={held} {...(detail.gate === "github" ? { placeholder: "Fix CI first, then ask again" } : {})} value={note} onChange={(event) => onNote(event.target.value)} />
+            )}
+          </Field>
+        )}
+        {error !== null && <ErrorBanner>{error}</ErrorBanner>}
+      </div>
+      <div className="ask-foot">
+        <div className="ask-buttons">
+          <Button size="lg" className="ask-grey" disabled={held} onClick={onCancel}>
+            Cancel
+          </Button>
+          {denies || vaultUrl === null ? (
+            <Button size="lg" className="ask-red" disabled={held} onClick={() => onDeny({ reason: note, standing: reach === "hour" })}>
+              {busy ? "Denying…" : reach === "hour" ? `Deny ${until}` : "Deny"}
+            </Button>
+          ) : reach === "block" ? (
+            <a className="btn btn-lg ask-red" href={vaultHref(vaultUrl, machineFragment(detail.agentId, `/approvals/${detail.id}`))}>
+              Go to the block
+            </a>
+          ) : (
+            <a className="btn btn-lg ask-red" href={vaultUrl} target="_blank" rel="noopener noreferrer">
+              Go to the lock
+            </a>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Approve or deny one approval, of any gate (C-sentence-approval-form). The
+ * sentence says what a yes covers, and each word the person can change is a
+ * picker in it; under it stand the warnings, the facts, then the request
+ * details. "Review and approve" hands off to the vault page, which shows what
+ * the passkey signs (C3, C287): this origin never asks the passkey. Deny opens
+ * its own screen, and the picks survive the way back.
+ */
+export function ApprovalDecision({
+  detail,
+  pick,
+  busy,
+  opening = false,
+  error = null,
+  onPick,
+  onApprove,
+  onApproveGroup,
+  onDeny,
+  alwaysAllow,
+  context = null,
+  also = null,
+  warnings = null,
+  stillAsksSaid = false,
+  facts = null,
+  details = null,
+}: {
+  readonly detail: ApprovalDetail
+  readonly pick: ApprovalPick
+  /** A deny runs: every control disabled. */
+  readonly busy: boolean
+  /**
+   * A tap set off for the vault page and the page has not come back: every
+   * control disabled and nothing else changes, so nothing invites a second tap (C218).
+   */
+  readonly opening?: boolean
+  /** A failed deny or hand-off. */
+  readonly error?: string | null
+  readonly onPick: (pick: ApprovalPick) => void
+  /** Opens the vault page for this approval. */
+  readonly onApprove: () => void
+  /** Opens the vault page for the approval group, each request once (C487). */
+  readonly onApproveGroup?: () => void
+  /** Deny this request, or for an hour, with what to tell the agent. */
+  readonly onDeny: (choice: DenyChoice) => void
+  /** A bot command this approval asks for, which the person may always allow on its repo with a rule. */
+  readonly alwaysAllow?: BotCommand
+  /** Why the request asks although something like it was decided before, only when true (in-force-now §3.2). */
+  readonly context?: ReactNode
+  /** What the sentence leaves out, such as the request's other actions. */
+  readonly also?: ReactNode
+  readonly warnings?: ReactNode
+  /** A warning already says what the pick still asks for. */
+  readonly stillAsksSaid?: boolean
+  readonly facts?: ReactNode
+  /** Everything else about the request, one tap away. */
+  readonly details?: ReactNode
+}) {
+  const [denying, setDenying] = useState(false)
+  const [noReach, setNoReach] = useState<NoReach>("once")
+  const [note, setNote] = useState("")
+  const [otherTime, setOtherTime] = useState(false)
+  const [picked, setPicked] = useState(false)
+  const denyButton = useRef<HTMLButtonElement>(null)
+  const cancelled = useRef(false)
+  const factsId = useId()
+  useEffect(() => {
+    if (!denying && cancelled.current) denyButton.current?.focus()
+    cancelled.current = denying
+  }, [denying])
+
+  if (denying) {
+    return (
+      <DenyForm
+        detail={detail}
+        busy={busy}
+        opening={opening}
+        error={error}
+        reach={noReach}
+        note={note}
+        onReach={setNoReach}
+        onNote={setNote}
+        onCancel={() => setDenying(false)}
+        onDeny={onDeny}
+      />
+    )
+  }
+
+  const { options } = detail
+  const held = busy || opening
+  const choose = (next: ApprovalPick) => {
+    setPicked(true)
+    if (next._tag !== "ForAWhile") setOtherTime(false)
+    onPick(next)
+  }
+  const width = pickedWidth(options, pick)
+  const reach = pickedReach(options, pick)
+  const prefix = pick._tag === "ForAWhile" ? (pick.prefix ?? width?.prefixDefault) : undefined
+  const prefixError = prefixErrorOf(width, prefix)
+  const parts = formParts(detail, pick)
+  const time = timeChoices(detail, pick)
+  const count = countChoices(options, pick)
+  const who = whoChoices(detail, pick)
+  const stillAsks = stillAsksOf(options, pick)
+  const preselected = options?.forAWhile?.preselected
+  const opensWider = pick._tag === "ForAWhile" && preselected?.key === pick.key && preselected.minutes === pick.minutes ? preselected.why : undefined
+  const cap = options?.forAWhile == null || width === undefined ? null : widthCapOf(options.forAWhile, width).minutes
+  const machine = pick._tag === "StopAsking" ? reach?.machines?.find((m) => m.reach === pick.machine) : undefined
+  const times = count.count === 1 ? "1 time" : `${count.count} times`
+  const spoken = `Let ${who.text} ${sentenceText(parts)} ${time.text}${count.choices.length === 0 ? "" : ` up to ${times}`}`
+  const customTime = () => {
+    const first = pick._tag === "ForAWhile" ? null : time.choices.find((c) => c.pick?._tag === "ForAWhile")?.pick
+    if (first != null) onPick(first)
+    setOtherTime(true)
+  }
+  const instance = detail.instanceId == null ? null : formatInstanceScope(detail.instanceId)
+  const locked = notOffered(detail)
+  const noTime = options?.forAWhile == null ? detail.noGrant : null
+  const capReason = options?.forAWhile?.capReason ?? null
+
+  return (
+    <div className="approval ask">
+      <div className="ask-body">
+        <div className="ask-anchor">
+          <h1 className="ask-sentence">
+            Let <Word label="Who" text={who.text} choices={who.choices} disabled={held} onPick={choose} />{" "}
+            {parts.map((part, i) =>
+              part.kind === "word" ? (
+                <Fragment key={i}>{part.text}</Fragment>
+              ) : (
+                <Word key={i} label={axisName(part.axis ?? "")} text={part.text} choices={part.choices} disabled={held} onPick={choose} />
+              ),
+            )}{" "}
+            <Word
+              label="How long"
+              text={time.text}
+              choices={time.choices}
+              disabled={held}
+              onPick={(next) => {
+                setOtherTime(false)
+                choose(next)
+              }}
+              {...(time.custom ? { other: { text: "another time…", run: customTime } } : {})}
+            />
+            {count.choices.length > 0 && (
+              <>
+                {" up to "}
+                <Word
+                  label="How many times"
+                  text={times}
+                  choices={count.choices.map((c) => ({ ...c, text: c.text === "1" ? "1 time" : `${c.text} times` }))}
+                  disabled={held}
+                  onPick={choose}
+                />
+              </>
+            )}
+          </h1>
+          <p className="visually-hidden" role="status">
+            {picked ? spoken : ""}
+          </p>
+          {detail.parts === undefined && (
+            <p className="ask-summary">
+              <code translate="no">{revealInvisible(detail.summary)}</code>
             </p>
           )}
-        </div>
-      )}
-
-      {/* Live signed sentence hero */}
-      <div className={`sentence-panel${isPolicy ? " is-policy" : ""}`} aria-live="polite">
-        <div className="sentence-kicker">
-          <span>{isPolicy ? "Policy change" : "This tap signs"}</span>
-          <span>
-            {isPolicy
-              ? activeMachine?.chip ?? "Every machine"
-              : pick._tag === "Once"
-                ? "1 use"
-                : `up to ${activeUses} ${activeUses === 1 ? "use" : usesLabel}`}
-          </span>
-        </div>
-
-        <p className="live-sentence">
-          {pick._tag === "Once" && (
-            <>
-              <code>{agent}</code> may do{" "}
-              <span className="ent ent-t">
-                {options.once.toLowerCase().replace(/\s+only$/, "")} once
-              </span>
-              .
-            </>
-          )}
-          {pick._tag === "ForAWhile" && activeWidth !== undefined && (
-            <>
-              {group !== undefined && audience !== "machine" ? (
-                <span>{group.label}</span>
-              ) : (
-                <code>{agent}</code>
-              )}{" "}
-              may{" "}
-              {composable !== null ? (
-                <>
-                  run{" "}
-                  <span className={`ent ent-${composable.opTone}`}>
-                    {composable.op === "exact"
-                      ? composable.exactOp
-                      : `any ${composable.action} ${composable.kind === "vertex" ? "method" : "op"}`}
-                  </span>{" "}
-                  on{" "}
-                  <span className={`ent ent-${composable.modelTone}`}>
-                    {composable.hasModelAxis
-                      ? composable.model === "any"
-                        ? "any model"
-                        : composable.model === "baseModel"
-                          ? composable.kind === "cloudflare" || composable.kind === "llm"
-                            ? (composable.baseModelName ?? "")
-                            : `${composable.baseModelName ?? ""} (any region prefix)`
-                          : (composable.modelName ?? "this model")
-                      : `${composable.kind === "vertex" ? "endpoint" : "guardrail"} ${composable.secondaryTargetName ?? ""}`}
-                  </span>
-                  {composable.bucketText !== "" && (
-                    <>
-                      {" "}
-                      to <code>{composable.keyPrefix ? activeWidth.reach.split(" to ")[1]?.split(" in ")[0] ?? composable.bucketText : composable.bucketText}</code>
-                    </>
-                  )}
-                  {composable.hasWhereAxis && (
-                    <>
-                      {" "}
-                      <span className={`ent ent-${composable.whereTone}`}>
-                        {composable.where === "any" ? `in any ${composable.whereKind}` : `in ${composable.whereName}`}
-                      </span>
-                    </>
-                  )}
-                  {composable.scopeValue !== "" && (
-                    <>
-                      {" "}
-                      {composable.kind === "cloudflare" ? "in" : composable.kind === "llm" ? "on" : "of"} {composable.scopeWord} <code>{composable.scopeValue}</code>
-                    </>
-                  )}{" "}
-                  <span className="ent ent-t">until {endsAbout(pick.minutes)}</span>
-                  {group !== undefined ? (
-                    audience === "machine" ? (
-                      <>
-                        {" "}
-                        for all of <code>{agent}</code>
-                      </>
-                    ) : null
-                  ) : (
-                    instanceId !== null && (
-                      <>
-                        {" "}
-                        for all of <code>{agent}</code>
-                      </>
-                    )
-                  )}
-                  .
-                </>
-              ) : pairedDelete ? (
-                <>
-                  <span className="ent ent-b">
-                    create Hetzner servers matching <code>{activePrefix ?? activeWidth.prefixDefault ?? "prefix-"}*</code>
-                  </span>{" "}
-                  <span className="ent ent-t">until {endsAbout(pick.minutes)}</span>
-                  .{" "}
-                  <span className="ent ent-policy">
-                    Also deletes only servers this grant created (
-                    {activeWidth.pinnedDetails !== undefined ? `${activeWidth.pinnedDetails}, ` : ""}
-                    up to {activeUses} {usesLabel}, until {endsAbout(pick.minutes)}).
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span className="ent ent-b">{activeWidth.reach}</span>{" "}
-                  <span className="ent ent-t">until {endsAbout(pick.minutes)}</span>
-                  {group !== undefined ? (
-                    audience === "machine" ? (
-                      <>
-                        {" "}
-                        for all of <code>{agent}</code>
-                      </>
-                    ) : null
-                  ) : (
-                    instanceId !== null && (
-                      <>
-                        {" "}
-                        for all of <code>{agent}</code>
-                      </>
-                    )
-                  )}
-                  .
-                </>
-              )}
-            </>
-          )}
-          {pick._tag === "StopAsking" && activeReach !== undefined && (
-            <>
-              <span className="ent ent-policy">
-                {activeReach.highImpact
-                  ? (activeMachine?.sentence ?? activeReach.sentence)
-                  : (activeMachine?.sentence ?? activeReach.sentence).replace(/\s+until you change it back(?=\.|$)/i, "")}
-              </span>
-            </>
-          )}
-        </p>
-
-        {pick._tag === "Once" && <p className="still-asks-line">Every other request asks again.</p>}
-        {pick._tag === "ForAWhile" && stillAsks.length > 0 && (
-          <p className="still-asks-line">Still asks: {stillAsks.join(", ")}.</p>
-        )}
-        {pick._tag === "StopAsking" && (
-          <p className="still-asks-line">
-            {activeReach?.highImpact
-              ? "Only you can make this change. You read it next, then sign it with your passkey."
-              : "Permanent policy change until you change it back."}
+          <p className="muted">
+            {gateName(detail.gate)}.{" "}
+            {detail.waiting ? "It is waiting now." : pick._tag === "Once" ? "It stopped waiting. Approving lets one retry through within 15 min." : "It stopped waiting, so the agent has to try again."} Asked <Ago millis={detail.createdAt} />
+            {instance !== null && (
+              <>
+                {" "}
+                by {instance.kind} <code translate="no">{revealInvisible(instance.short)}</code>
+              </>
+            )}
+            {detail.displayHint != null && detail.displayHint !== "" && (
+              <>
+                {" "}
+                <DisplayHint hint={detail.displayHint} />
+              </>
+            )}
+            .
           </p>
-        )}
-      </div>
-
-      {/* 0–2 Color-linked DoF switches */}
-      {switches.map((sw) => (
-        <div key={sw.id} className="dof-group">
-          <div className="dof-head">
-            <span className="dof-label">
-              <span className={`dof-swatch dof-swatch-${sw.tone}`} aria-hidden="true" />
-              {sw.label}
-            </span>
-          </div>
-            <div
-              className={`seg-group${sw.options.length > 2 ? " seg-wrap" : ""}`}
-              role="group"
-              aria-label={sw.label}
-            >
-              {sw.options.map((opt) => {
-                if (opt.lockedReason !== undefined || (opt.widthKey === undefined && opt.reachKey === undefined)) {
-                  const reason = opt.lockedReason ?? "This option is not offered."
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      className={`seg-btn ent-${sw.tone}-btn is-locked`}
-                      aria-disabled="true"
-                      onClick={() =>
-                        setLockedNote({
-                          id: `${sw.id}-${opt.id}`,
-                          text: reason,
-                          actions: [],
-                        })
-                      }
-                    >
-                      <Icon name="lock" />
-                      <span>{opt.label}</span>
-                    </button>
-                  )
-                }
-                const targetWidthKey = opt.widthKey
-                const targetReachKey = opt.reachKey
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    className={`seg-btn ent-${sw.tone}-btn`}
-                    disabled={busy}
-                    aria-pressed={opt.active}
-                    onClick={() => {
-                      setLockedNote(null)
-                      if (isPolicy && targetReachKey !== undefined) {
-                        selectReach(targetReachKey)
-                      } else if (targetWidthKey !== undefined) {
-                        selectWidth(targetWidthKey)
-                      }
-                    }}
-                  >
-                    <span>{opt.label}</span>
-                    {opt.badge !== undefined && <span className="seg-badge">{opt.badge}</span>}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-        ))}
-
-      {/* Compact secondary chip-toggles for composable Operation / Output key & Machine (keeps <= 2 primary segmented switches on phone) */}
-      {composable !== null && (composable.secondary !== null || (isPolicy && activeReach?.machines !== undefined && activeReach.machines.length > 1)) && (
-        <div className="secondary-toggle-row">
-          {composable.secondary !== null && (
-            <div className="secondary-group" role="group" aria-label={composable.secondary.label}>
-              <span className="dof-label secondary-label">
-                <span className={`dof-swatch dof-swatch-${composable.secondary.tone}`} aria-hidden="true" />
-                {composable.secondary.label}
-              </span>
-              {composable.secondary.lockedActiveLabel !== undefined ? (
-                <button
-                  type="button"
-                  className={`secondary-chip ent-${composable.secondary.tone}-chip is-locked-on`}
-                  aria-disabled="true"
-                  aria-pressed="true"
-                  onClick={() =>
-                    setLockedNote({
-                      id: "composable-secondary-locked",
-                      text: composable.secondary?.lockedActiveReason ?? "Locked on widened scopes.",
-                      actions: [],
-                    })
-                  }
-                >
-                  <Icon name="lock" />
-                  <span>{composable.secondary.lockedActiveLabel}</span>
-                </button>
-              ) : (
-                composable.secondary.options.map((opt) => {
-                  const targetKey = opt.widthKey
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      className={`secondary-chip ent-${composable.secondary?.tone ?? "c"}-chip`}
-                      disabled={busy}
-                      aria-pressed={opt.active}
-                      onClick={() => {
-                        setLockedNote(null)
-                        if (targetKey !== undefined) selectWidth(targetKey)
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  )
-                })
-              )}
-            </div>
-          )}
-          {isPolicy && activeReach?.machines !== undefined && activeReach.machines.length > 1 && (
-            <div className="secondary-group" role="group" aria-label="Which machines">
-              {activeReach.machines.map((m) => (
-                <button
-                  key={m.reach}
-                  type="button"
-                  className="secondary-chip ent-p-chip"
-                  disabled={busy}
-                  aria-pressed={(activeMachine?.reach ?? "everyMachine") === m.reach}
-                  onClick={() => onPick({ _tag: "StopAsking", reach: activeReach.reach, machine: m.reach })}
-                >
-                  {m.chip}
-                </button>
-              ))}
-            </div>
-          )}
+          {also}
+          {context !== null && <p>{context}</p>}
         </div>
-      )}
 
-      {/* Editable Hetzner server name prefix input */}
-      {pick._tag === "ForAWhile" && activeWidth?.prefixDefault !== undefined && (
-        <div className="prefix-editor">
+        {otherTime && cap !== null && pick._tag === "ForAWhile" && (
+          <OtherTime key={cap} cap={cap} minutes={pick.minutes} disabled={held} onMinutes={(minutes) => choose({ ...pick, minutes })} />
+        )}
+        {prefix !== undefined && pick._tag === "ForAWhile" && (
           <Field
             label="Server name prefix"
-            hint={activeWidth.serverName !== undefined ? `Must match ${activeWidth.serverName} and end with -.` : "Ends with -."}
+            hint={width?.serverName === undefined ? "Ends with -." : `Must match ${width.serverName} and end with -.`}
             error={prefixError ?? undefined}
           >
             {(control) => (
               <input
                 {...control}
-                className="prefix-input"
                 type="text"
                 autoComplete="off"
                 autoCapitalize="none"
                 spellCheck={false}
-                value={activePrefix ?? activeWidth.prefixDefault}
+                disabled={held}
+                value={prefix}
                 onChange={(event) => onPick({ ...pick, prefix: event.target.value })}
               />
             )}
           </Field>
-        </div>
-      )}
-
-      {/* Optional session/group/run audience when instanceId is group-scoped */}
-      {forAWhile !== null && pick._tag === "ForAWhile" && group !== undefined && (
-        <div className="dof-group">
-          <div className="dof-head">
-            <span className="dof-label">
-              <span className="dof-swatch dof-swatch-b" aria-hidden="true" />
-              Scope
-            </span>
-          </div>
-          <div className="seg-group" role="group" aria-label="Scope">
-            <button
-              type="button"
-              className="seg-btn ent-b-btn"
-              disabled={busy}
-              aria-pressed={audience !== "machine"}
-              onClick={() => onPick({ ...pick, audience: "group" })}
-            >
-              {group.label}
-            </button>
-            <button
-              type="button"
-              className="seg-btn ent-b-btn"
-              disabled={busy}
-              aria-pressed={audience === "machine"}
-              onClick={() => onPick({ ...pick, audience: "machine" })}
-            >
-              All of {agent}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Omnipresent Time row (omits timed presets when forAWhile === null) */}
-      <TimePresets
-        key={`${activeWidth?.key ?? "none"}:${widthCap?.minutes ?? 0}`}
-        options={options}
-        pick={pick}
-        activeWidth={activeWidth}
-        widthCap={widthCap}
-        onPickOnce={() => onPick({ _tag: "Once" })}
-        onSelectMinutes={selectMinutes}
-        onPickPolicy={pickPolicy}
-        onLockedNote={setLockedNote}
-        onSwitchToWidth={selectWidth}
-        noGrant={noGrant}
-        busy={busy}
-      />
-
-      {/* Tooltip / inline reason for locked controls */}
-      {lockedNote !== null && (
-        <div className="locked-note" role="status" aria-live="polite">
-          <p>{lockedNote.text}</p>
-          <div className="locked-note-actions">
-            {lockedNote.actions.map((action) => (
-              <Button key={action.label} size="sm" variant="primary" onClick={action.run}>
-                {action.label}
-              </Button>
-            ))}
-            <Button size="sm" variant="ghost" onClick={() => setLockedNote(null)}>
-              Dismiss
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {/* Optional exclusion let-through checkbox (no loophole warning on approval view) */}
-      {pick._tag === "ForAWhile" && activeWidth?.letThrough != null && (
-        <label className="let-through-row">
-          <input
-            type="checkbox"
-            checked={pick.letThrough}
-            onChange={(event) => onPick({ ...pick, letThrough: event.target.checked })}
-          />
-          <span>{activeWidth.letThrough.label}</span>
-        </label>
-      )}
-
-      {/* Choosable Count stepper inline when timed grant is active */}
-      {pick._tag === "ForAWhile" && widthCap !== null && widthCap.uses > 1 && (
-        <div className="count-row">
-          <span className="dof-label">
-            <span className="dof-swatch dof-swatch-t" aria-hidden="true" />
-            Count
-          </span>
-          <div className="stepper" role="group" aria-label="Count">
-            <button
-              type="button"
-              aria-label="Decrease count"
-              disabled={busy || activeUses <= 1}
-              onClick={() => selectUses(activeUses - (activeUses > 20 ? 10 : activeUses > 5 ? 5 : 1))}
-            >
-              −
-            </button>
-            <output aria-live="polite">{activeUses}</output>
-            <button
-              type="button"
-              aria-label="Increase count"
-              disabled={busy || activeUses >= widthCap.uses}
-              onClick={() => selectUses(activeUses + (activeUses >= 20 ? 10 : activeUses >= 5 ? 5 : 1))}
-            >
-              +
-            </button>
-          </div>
-          <span className="dof-cap-meta">
-            limit {widthCap.uses} {usesLabel}
-          </span>
-        </div>
-      )}
-
-      {/* Conditional From now on reach & machine reach (composable gates and Slack pick the place in the switches above) */}
-      {composable === null && pick._tag === "StopAsking" && stopAsking !== null && activeReach !== undefined && (
-        <div className="policy-inline" data-option="stop-asking">
-          {mailSwitches === null && stopAsking.reaches.length > 1 && !placeInSwitches && (
-            <div className="seg-group seg-wrap" role="group" aria-label="Where">
-              {stopAsking.reaches.map((r) => (
-                <button
-                  key={r.reach}
-                  type="button"
-                  className="seg-btn ent-p-btn"
-                  disabled={busy}
-                  aria-pressed={r.reach === pick.reach}
-                  onClick={() => {
-                    const nextMachine =
-                      r.machines?.find((m) => m.reach === pick.machine)?.reach ??
-                      r.machines?.find((m) => m.reach === "everyMachine")?.reach
-                    onPick({
-                      _tag: "StopAsking",
-                      reach: r.reach,
-                      ...(nextMachine === undefined ? {} : { machine: nextMachine }),
-                    })
-                  }}
-                >
-                  {r.chip}
-                </button>
-              ))}
-            </div>
-          )}
-          {activeReach.machines !== undefined && activeReach.machines.length > 1 && (
-            <div className="seg-group" role="group" aria-label="Which machines">
-              {activeReach.machines.map((m) => (
-                <button
-                  key={m.reach}
-                  type="button"
-                  className="seg-btn ent-p-btn"
-                  disabled={busy}
-                  aria-pressed={(activeMachine?.reach ?? "everyMachine") === m.reach}
-                  onClick={() => onPick({ _tag: "StopAsking", reach: activeReach.reach, machine: m.reach })}
-                >
-                  {m.chip}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-    </fieldset>
-  )
-}
-
-/**
- * What a grant of `width` covers, in words: `label lgtm on #12 in
- * octo/hello`, `label lgtm on any issue or PR in octo/hello, fork PRs and
- * PRs opened later included`, `anything in octo/hello`. An exact grant with
- * no targets covers anything in the repo, and says so.
- */
-export const widthWords = (action: IntentAction, width: GrantWidth): string => {
-  const repo = action.targets.repo ?? ""
-  const text = grantTargetText(grantTargetsFor(action, width))
-  if (text === "") return `anything in ${repo}`
-  return width === "anyPr"
-    ? `${text} on any issue or PR in ${repo}, fork PRs and PRs opened later included`
-    : `${text} in ${repo}`
-}
-
-/**
- * Approve or deny one approval (D26, spar 3.2), compact enough to sit near
- * the top of a phone screen. "Review and approve" hands off to the vault
- * page, which shows what the passkey signs and the grant picked here, if
- * any (C3, C287); the only button labelled Approve is the vault page's,
- * which signs (D6). This origin never asks the passkey. Deny stays here: it
- * only narrows access. Approve and deny are the same size.
- */
-export function ApprovalDecision({
-  approvalId,
-  gate = "github",
-  noGrant,
-  agentId,
-  instanceId = null,
-  busy,
-  opening = false,
-  onApprove,
-  onDeny,
-  vaultUrl,
-  alwaysAllow,
-  error = null,
-  options = null,
-  pick = { _tag: "Once" },
-  onPick,
-  context = null,
-}: {
-  /** The gate id owning this approval (`github`, `aws`, `cloudflare`, etc.). */
-  readonly gate?: string
-  /** Why the action gets no grant, when it is the action and not the cap. */
-  readonly noGrant: string | null
-  readonly agentId: string
-  /** The proxy-verified instance id, when present. */
-  readonly instanceId?: string | null
-  /** A deny runs: every control disabled, Deny reads "Denying…". */
-  readonly busy: boolean
-  /**
-   * A tap set off for the vault page and the page has not come back: every
-   * control disabled and nothing else changes, so the pressed button stays
-   * where it is with its words and nothing invites a second tap (C218).
-   */
-  readonly opening?: boolean
-  /** The approval's id, which the person can quote to an agent. */
-  readonly approvalId: string
-  /** Opens the vault page for this approval. */
-  readonly onApprove: () => void
-  /** Deny this request, or for an hour, with what to tell the agent. */
-  readonly onDeny: (choice: DenyChoice) => void
-  /** The vault page, for the vault lock and the machine's block; `null` when scro is not told it. */
-  readonly vaultUrl: string | null
-  /** A bot command this approval asks for, which the person may always allow on its repo with a rule. */
-  readonly alwaysAllow?: BotCommand
-  /** A failed deny or hand-off. */
-  readonly error?: string | null
-  /** The approval question's options; `null` for approve once only. */
-  readonly options?: ApprovalOptions | null
-  readonly pick?: ApprovalPick
-  readonly onPick?: (pick: ApprovalPick) => void
-  /** One line of context above the choice, only when true, so a repeat is never a surprise (in-force-now §3.2). */
-  readonly context?: ReactNode
-}) {
-  const headingId = useId()
-  const [reason, setReason] = useState("")
-  const [noteError, setNoteError] = useState<string | null>(null)
-  const noteRef = useRef<HTMLTextAreaElement>(null)
-  const [asking, setAsking] = useState<"buttons" | "note" | "hour" | null>(null)
-
-  const selectedWidth = pick._tag === "ForAWhile" ? options?.forAWhile?.widths.find((w) => w.key === pick.key) : undefined
-  const activePrefix =
-    pick._tag === "ForAWhile" && selectedWidth?.prefixDefault !== undefined
-      ? (pick.prefix ?? selectedWidth.prefixDefault)
-      : undefined
-  const invalidPrefix = prefixErrorOf(selectedWidth, activePrefix) !== null
-
-  const size = pick._tag === "Once" ? large : {}
-  const held = busy || opening
-  const deny = (choice: DenyChoice) => {
-    setAsking(null)
-    onDeny(choice)
-  }
-  const cancel = (buttonSize: { readonly size?: "sm" | "lg" }) => (
-    <Button {...buttonSize} disabled={held} onClick={() => setAsking(null)}>
-      Cancel
-    </Button>
-  )
-
-  return (
-    <section className="card decision" aria-labelledby={headingId}>
-      <div className="stack stack-sm">
-        <h2 id={headingId} className="visually-hidden">
-          Your decision
-        </h2>
-        {context !== null && <p className="decision-context">{context}</p>}
-        {options !== null && onPick !== undefined && (
-          <PatternAQuestion
-            gate={gate}
-            options={options}
-            pick={pick}
-            agentId={agentId}
-            instanceId={instanceId}
-            noGrant={noGrant}
-            busy={held}
-            onPick={onPick}
-          />
         )}
-        <div className="decision-buttons">
-          <Button variant="approve" {...size} disabled={held || invalidPrefix} aria-busy={opening || undefined} onClick={onApprove}>
-            {approveWords(pick)}
-          </Button>
-          {asking === "buttons" ? (
-            cancel(size)
-          ) : (
-            <Button variant="deny" {...size} icon="x" disabled={held} onClick={() => setAsking("buttons")}>
-              {busy ? "Denying…" : "Deny"}
-            </Button>
+        <LastPick detail={detail} pick={pick} disabled={held} onPick={choose} />
+
+        <div className="ask-notes">
+          {reach !== undefined && (
+            <AskNote className="ask-policy">
+              {reach.highImpact
+                ? "This changes your policy. Only you can make this change. You read it next, then sign it."
+                : "This changes your policy until you change it back."}
+            </AskNote>
           )}
+          {pick._tag === "ForAWhile" && isPairedDeleteWidth(width) && (
+            <AskNote>Also deletes the servers this grant created{width?.pinnedDetails === undefined ? "" : ` (${width.pinnedDetails})`}, and no others.</AskNote>
+          )}
+          {warnings}
+          {reach !== undefined && (reach.parts === undefined || reach.note !== undefined) && <p className="muted">{reach.note ?? machine?.sentence ?? reach.sentence}</p>}
+          {stillAsks.length > 0 && !stillAsksSaid && <p className="muted">{stillAsksLine(stillAsks)}</p>}
+          {opensWider !== undefined && <p className="muted">{opensWider}</p>}
         </div>
-        {asking === "buttons" && <DenyConfirm question="Deny this request?" busy={held} onConfirm={() => deny({ reason, standing: false })} />}
-        {error !== null && <ErrorBanner>{error}</ErrorBanner>}
-        {/* Below the buttons, so Approve stays on a phone's first screen (persona-03 §8). */}
-        <p className="muted small">
-          Approval <code>{approvalId}</code>
-        </p>
-        {options === null && noGrant !== null && (
-          <p className="approval-no-grant-row">
-            <span>Once only</span>
-            <Hint label="Why no timed grant is offered">{noGrant}.</Hint>
-          </p>
+
+        {facts !== null && (
+          <section className="ask-facts" aria-label="About this request" id={factsId}>
+            {facts}
+          </section>
         )}
         {alwaysAllow !== undefined && (
-          <p className="always-allow">
-            <a href={alwaysAllowHref(alwaysAllow)}>
-              Always allow{" "}
-              <code>
-                {revealInvisible(alwaysAllow.bot)} {revealInvisible(alwaysAllow.command)}
-              </code>{" "}
-              on <code>{alwaysAllow.repo}</code>
+          <div className="ask-always">
+            <a className="ask-link" href={alwaysAllowHref(alwaysAllow)}>
+              <span>
+                Always allow{" "}
+                <code>
+                  {revealInvisible(alwaysAllow.bot)} {revealInvisible(alwaysAllow.command)}
+                </code>{" "}
+                on <code>{alwaysAllow.repo}</code>
+              </span>
             </a>
-            <span className="muted small"> A draft rule you review and sign; any other text to the bot still asks.</span>
-          </p>
+            <Hint label="About always allowing this">It opens a draft rule you review and sign. Any other text to the bot still asks.</Hint>
+          </div>
         )}
-        {/* in-force-now §3.2: the other ways to say no, closed until tapped, below the buttons. */}
-        <details className="deny-more">
-          <summary>Other ways to say no</summary>
-          <div className="decision-more">
-            <details className="deny-reason">
-              <summary>
-                Deny with a note for <code>{revealInvisible(agentId)}</code>
-              </summary>
-              <div className="stack stack-sm">
-                <Field
-                  label="Note (optional)"
-                  hint="The agent reads it with your deny. Say what to do instead, such as “fix CI first”."
-                  error={noteError ?? undefined}
-                >
-                  {(control) => (
-                    <textarea
-                      {...control}
-                      ref={noteRef}
-                      rows={2}
-                      maxLength={500}
-                      value={reason}
-                      onChange={(event) => {
-                        setReason(event.target.value)
-                        if (noteError !== null) setNoteError(null)
-                      }}
-                    />
-                  )}
-                </Field>
-                {asking === "note" ? (
-                  cancel({})
-                ) : (
-                  <Button
-                    variant="deny"
-                    icon="x"
-                    disabled={held}
-                    onClick={() => {
-                      if (reason.trim() === "") {
-                        setNoteError("Write a note for the agent first, or use Deny above.")
-                        noteRef.current?.focus()
-                        noteRef.current?.scrollIntoView({ block: "center" })
-                        return
-                      }
-                      setNoteError(null)
-                      setAsking("note")
-                    }}
-                  >
-                    Deny with this note
-                  </Button>
-                )}
-                {asking === "note" && <DenyConfirm question="Deny with this note?" busy={held} onConfirm={() => deny({ reason, standing: false })} />}
-              </div>
-            </details>
-            {asking === "hour" ? (
-              cancel({ size: "sm" })
-            ) : (
-              <Button variant="ghost" size="sm" disabled={held} onClick={() => setAsking("hour")}>
-                Deny, and don't ask me again for 1 h
-              </Button>
-            )}
-            {asking === "hour" && (
-              <DenyConfirm question="Deny, and don't ask again for 1 h?" busy={held} onConfirm={() => deny({ reason, standing: true })} />
-            )}
-            <StopEveryAgent vaultUrl={vaultUrl} />
+
+        <details className="ask-more">
+          <summary>
+            <Icon name="chevron" />
+            Request details
+          </summary>
+          <div className="ask-more-body">
+            <dl className="ask-list">
+              <dt>Approval</dt>
+              <dd>
+                <code>{detail.id}</code>
+              </dd>
+              {width !== undefined && (
+                <>
+                  <dt>The grant</dt>
+                  <dd>{revealInvisible(width.reach)}</dd>
+                </>
+              )}
+              {reach !== undefined && (
+                <>
+                  <dt>The policy change</dt>
+                  <dd>{revealInvisible(machine?.sentence ?? reach.sentence)}</dd>
+                </>
+              )}
+              {noTime !== null && (
+                <>
+                  <dt>Why only once</dt>
+                  <dd>{noTime}</dd>
+                </>
+              )}
+              {capReason !== null && (
+                <>
+                  <dt>Time limit</dt>
+                  <dd>{capReason}</dd>
+                </>
+              )}
+              {locked.map(({ text, reason }) => (
+                <Fragment key={text}>
+                  <dt>Not offered: {text}</dt>
+                  <dd>{reason}</dd>
+                </Fragment>
+              ))}
+            </dl>
+            {details}
           </div>
         </details>
-        <BlockMachineLink agentId={agentId} vaultUrl={vaultUrl} returnPath={`/approvals/${approvalId}`} />
       </div>
-    </section>
+
+      <div className="ask-foot" role="group" aria-label="Your decision">
+        {error !== null && <ErrorBanner>{error}</ErrorBanner>}
+        {onApproveGroup !== undefined && detail.group.length > 1 && pick._tag === "Once" && (
+          <Button size="lg" className="ask-grey" disabled={held} onClick={onApproveGroup}>
+            Review and approve all {detail.group.length}
+          </Button>
+        )}
+        <div className="ask-buttons">
+          <Button size="lg" className="ask-grey" ref={denyButton} disabled={held} onClick={() => setDenying(true)}>
+            Deny
+          </Button>
+          <Button size="lg" variant="primary" disabled={held || prefixError !== null} aria-busy={opening || undefined} onClick={onApprove}>
+            {approveWords(pick)}
+          </Button>
+        </div>
+      </div>
+    </div>
   )
 }

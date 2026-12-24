@@ -102,19 +102,16 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
     `IntentActions`, agent text, and changes since the last approval;
     `IntentBotText`, the bot texts, which the summary shows above the
     decision),
-    `ApprovalDecision` (Pattern A decision panel: optional remembered-pick bar
-    with Apply/Forget, live `THIS TAP SIGNS` sentence with calm non-semantic
-    entity tints and `Still asks:`, 0–2 color-linked Degrees of Freedom (DoF)
-    switches with locked options explained via tooltip, omnipresent Time row
-    with dynamic limit, custom duration/clock input only past quick presets,
-    conditional animated warm-amber `From now on` with machine reach, choosable
-    count stepper, approve, deny, and "Other ways to say no": a note, the
-    standing deny and the vault lock; each deny takes a second tap,
-    `DenyConfirm` below the buttons, while the tapped deny turns into Cancel
-    (C282); one line of context above "Allow" when true, such as a repeat),
-    `AgentBlock`
-    (`BlockMachineLink`, below "Other ways to say no", which opens the machine
-    on the vault page, `AgentBlockNotice` with Unblock, `StopEveryAgent`, the
+    `ApprovalDecision` (the sentence of C-sentence-approval-form:
+    `lib/approval-form.ts` builds its words and each word's choices from the
+    gate's parts, for the request, a grant width or a "From now on" reach;
+    `Word` lays a native `<select>` over a word with more than one choice;
+    then the last signed pick with "Pick it again" and "Forget it", what still
+    asks, and the buttons; `DenyForm`, the Deny screen, whose picker holds the
+    standing deny, the block and the vault lock, with Cancel where Deny stood
+    (C282); `DenyConfirm`, the second tap of a deny when the approval cannot
+    be read),
+    `AgentBlock` (`AgentBlockNotice` with Unblock, `StopEveryAgent`, the
     vault lock line),
     `QueueItem` (with `ListTitle`, a PR's title from GitHub on one quoted
     line).
@@ -148,14 +145,21 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
     once the person approved a request (`approvedOnce` in `GET
     /api/approvals`) while fewer than two unlock (`backupPasskeyDue`, C155).
   - `ApprovalView` lays out the approval page from the detail and the parsed
-    intent: summary (`ApprovalWords`, the operation words the vault page's
-    first section opens with, the approval id beside the agent, deciding facts,
-    GitHub link from `lib/github-link.ts`, firsts), the decision, the
-    approval group's "Approve all" card when `detail.group` names one, then
-    the details. On a phone that is the order on screen,
-    so Approve is on the first screen; at 64rem the decision moves into a
-    sticky column. `bun run browser` checks Approve's place at 390×844
-    (`agent_docs/browser.md`).
+    intent, in one column: the sentence, when the machine asked, the warnings
+    (such as the pull requests that change CI, from `IntentView`'s
+    `sensitiveChanges`), the deciding facts, the GitHub link from
+    `lib/github-link.ts`, Request details in a fold, and the buttons at the
+    bottom. "Review and approve all N" stands above them while the approval
+    group in `detail.group` waits and the sentence is as it opened. `bun run
+    browser` checks at 390×844 that the sentence, the warnings and the buttons
+    are on the first screen (`agent_docs/browser.md`).
+  - `lib/finished-approval.ts` marks a decided approval in the tab, and
+    `ApprovalFlow` steps back past it when Back lands there.
+- A gate's `ApprovalPages` (`src/server/approvals/gate-options.ts`) writes the
+  sentence: `requestSentence` for the request, and `parts` beside each width's
+  and reach's words, with `@scro/core`'s `sentence`, `fact` and `choice`. Use
+  the same axis id for the same thing in all three. A gate that writes none
+  gets a sentence from its title and each reach.
 - `src/routes/api/**`: server routes. Each one adapts a handler with `route()`
   from `src/server/runtime.ts`.
 - `src/server/`: handlers and services. No React.

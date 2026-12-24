@@ -10,6 +10,7 @@ import { A } from "../../../../../packages/core/src/cloudflare/requests.fixture"
 import { cloudflareCall, withCloudflareGate, testCloudflareGate } from "../../../test/cloudflare-gate"
 import { approvalDetail, approve, newAuthenticator, pendingApprovals, setUp, signDraft, TestBrowser, TestWorld, worldLayer } from "../../../test/harness"
 import { GateApprovalDeciding } from "../../components/GateApprovalView"
+import { pickOnce } from "../../ui-flows/approval"
 import { StopAskingReply } from "../../lib/approval-api"
 import { chooseRoute, stopAskingRoute } from "../approvals/handlers"
 import { handlerFor } from "../authorize/flow"
@@ -65,13 +66,10 @@ describe("a Cloudflare approval's options", () => {
         ],
       )
       const html = renderToStaticMarkup(
-        <GateApprovalDeciding detail={detail} busy={false} error={null} onApprove={noop} onDeny={noop} onLiftBlock={noop} onPick={noop} />,
+        <GateApprovalDeciding detail={detail} busy={false} error={null} onApprove={noop} onDeny={noop} onLiftBlock={noop} pick={pickOnce} onPick={noop} />,
       )
-      assert.include(html, '<legend class="visually-hidden">Allow</legend>')
-      assert.include(html, "This tap signs")
-      assert.match(html, /this request once/)
-      assert.match(html, /class="time-chip" aria-pressed="true">Once<\/button>/)
-      assert.include(html, ">From now on</button>")
+      assert.match(html, /<option value="0" selected="">just once<\/option>/)
+      assert.include(html, ">from now on (")
       assert.notInclude(html, "allow later")
     }).pipe(Effect.provide(layer())),
   )

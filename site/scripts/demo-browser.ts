@@ -156,15 +156,17 @@ async function decide(r: Run, label: string, how: { readonly grant?: string; rea
 	const page = gate(r);
 	await page.getByRole('button', { name: /^Review|^Deny$/ }).first().waitFor({ timeout: 10_000 });
 	await settled(r);
-	if ((await page.getByRole('button', { name: /from now on/i }).count()) > 0)
+	if ((await page.getByRole('option', { name: /^from now on \(changes/ }).count()) > 0)
 		throw new Error(`${r.name}: the ${label} approval offers a policy change, which the demo does not record`);
 	if (how.grant !== undefined) {
-		await page.getByRole('button', { name: how.grant, exact: true }).click();
+		const time = page.getByRole('combobox', { name: 'How long' });
+		const choice = await time.locator('option').filter({ hasText: `for ${how.grant},` }).first().getAttribute('value');
+		await time.selectOption(choice);
 	}
 	await r.shot(`${label}-approval`);
 	if (how.deny) {
 		await page.getByRole('button', { name: 'Deny', exact: true }).click();
-		await page.getByRole('button', { name: /^Deny/ }).last().click();
+		await page.locator('.ask-no').getByRole('button', { name: 'Deny', exact: true }).click();
 		await r.shot(`${label}-denied`);
 		await backToTerminal(r);
 		return;
@@ -440,6 +442,57 @@ async function checkDelayedHandshakeAndDocs() {
 	return 'delayed-handshake-and-docs: ok';
 }
 
+async function checkDeviceSwitch(r: Run) {
+	await r.page.locator('.tui-box-ready').waitFor({ timeout: 20_000 });
+	// Closed Mac -> iPhone: vault/gate frames stay hidden behind the lock screen.
+	await r.page.getByRole('radio', { name: 'iPhone' }).click();
+	const closedIphone = await r.page.evaluate(() => {
+		const vaultFrame = document.querySelector('.frame-vault');
+		const gateFrame = document.querySelector('.frame-gate');
+		return {
+			vaultVis: vaultFrame ? getComputedStyle(vaultFrame).visibility : '',
+			gateVis: gateFrame ? getComputedStyle(gateFrame).visibility : '',
+		};
+	});
+	if (closedIphone.vaultVis !== 'hidden' || closedIphone.gateVis !== 'hidden') {
+		throw new Error(`${r.name}: closed iPhone exposed frames (${JSON.stringify(closedIphone)})`);
+	}
+	// Closed iPhone -> Mac: no phantom visible window flashing off the top.
+	const phantom = await r.page.evaluate(() => {
+		const btn = document.querySelector<HTMLButtonElement>('.toggle-option[data-device="mac"]');
+		btn?.click();
+		const dev = document.querySelector('.device');
+		if (!dev) return { op: -1, vis: 'missing', top: -1 };
+		const s = getComputedStyle(dev);
+		return { op: Number(s.opacity), vis: s.visibility, top: dev.getBoundingClientRect().top };
+	});
+	if (phantom.op > 0 || phantom.vis === 'visible') {
+		throw new Error(`${r.name}: closed iPhone->Mac flashed device (${JSON.stringify(phantom)})`);
+	}
+	await r.page.waitForTimeout(100);
+	// Live notification reparents between desktop and iPhone containers.
+	await send(r);
+	await r.page.locator('.keynote-copy').click({ timeout: 20_000 });
+	await r.page.locator('.notice.in').waitFor({ timeout: 20_000 });
+	if ((await r.page.locator('.notices .notice').count()) !== 1) throw new Error(`${r.name}: notice did not start in .notices`);
+	await r.page.getByRole('radio', { name: 'iPhone' }).click();
+	if ((await r.page.locator('.phone-notices .notice').count()) !== 1) throw new Error(`${r.name}: notice did not reparent to .phone-notices`);
+	await r.page.getByRole('radio', { name: 'Mac' }).click();
+	if ((await r.page.locator('.notices .notice').count()) !== 1) throw new Error(`${r.name}: notice did not reparent back to .notices`);
+	// Open vault sheet: switching iPhone -> Mac keeps device in-bounds (no translateY(-50%) jump).
+	await clickNotice(r);
+	await vault(r).locator('#key-paste').waitFor({ timeout: 10_000 });
+	await r.page.getByRole('radio', { name: 'iPhone' }).click();
+	await r.page.waitForTimeout(100);
+	const openTop = await r.page.evaluate(() => {
+		document.querySelector<HTMLButtonElement>('.toggle-option[data-device="mac"]')?.click();
+		const dev = document.querySelector('.device');
+		return dev ? dev.getBoundingClientRect().top : -1;
+	});
+	if (openTop < 0) throw new Error(`${r.name}: open vault iPhone->Mac jumped off-screen (top=${openTop})`);
+}
+
+runs.push(open('switch', { viewport: { width: 1440, height: 900 }, path: '/docs/demo/' }).then((r) => finish(r, checkDeviceSwitch)));
 runs.push(open('home-desktop', { viewport: { width: 1440, height: 900 }, path: '/' }).then((r) => finish(r, checkHomepageModal)));
 runs.push(open('home-phone', { viewport: { width: 390, height: 844 }, path: '/', mobile: true }).then((r) => finish(r, checkHomepageModal)));
 runs.push(checkDelayedHandshakeAndDocs());

@@ -1,5 +1,5 @@
 /** The Slack gate's stores and page hooks for approvals, grants, policy and proposals. */
-import { approvalSchemas, boundText, type EntityChip, entityChipsFromAxes, type GrantError } from "@scro/core"
+import { approvalSchemas, boundText, choice, fact, type EntityChip, entityChipsFromAxes, type GrantError, type Sentence, sentence, titleWords } from "@scro/core"
 import {
   applySlackEdits,
   checkedSlackGrant,
@@ -42,6 +42,8 @@ import {
   slackStopAskingDrafts,
   type SlackStopAskingReach,
   slackWidthCapFor,
+  slackPresenter,
+  slackActionReach,
 } from "@scro/core/slack"
 import { Effect, Result, Schema } from "effect"
 import type { ApprovalOptions } from "../../lib/approval-api"
@@ -88,13 +90,54 @@ const chipOf = (scope: SlackGrantScope, place: string): string => {
   }
 }
 
+const anyPublicPlace = " in any public channel"
+
+const threadPlace = (place: string): string => `this thread of ${place}`
+
+/** The approval sentence of a grant: what it does, then where. */
+const grantSentence = (scope: SlackGrantScope, place: string): Sentence => {
+  const does = scope.postAndEdit === true ? "post and edit messages" : slackActionReach[scope.action]
+  switch (scope.width) {
+    case "thread":
+      return sentence`${choice("does", "reply")} in ${choice("place", threadPlace(place))}`
+    case "method":
+      return [choice("does", slackGrantReach(scope, place))]
+    case "anyPublic":
+    case "anyPublicPostEdit":
+      return sentence`${choice("does", does)} in ${choice("place", "any public channel")}`
+    case "conversation":
+    case "conversationPostEdit":
+    case "conversationBroadcast":
+    case "conversationPostEditBroadcast":
+      return sentence`${choice("does", scope.broadcast === true ? `${does}, group notifications included,` : does)} in ${choice("place", place)}`
+  }
+}
+
+/** The approval sentence of the request: its title, with the conversation of a message on its own. */
+const requestSentence = (intent: SlackIntent): Sentence | undefined => {
+  const action = slackAskedAction(intent)
+  const title = slackPresenter.approval(intent)[0]?.title
+  if (action === undefined || title === undefined) return undefined
+  return action.action === "message.post" && slackIntentPlace(intent) !== undefined
+    ? sentence`${choice("does", "post this message")} in ${choice("place", action.targets.thread === undefined ? chipPlace(intent) : threadPlace(chipPlace(intent)))}`
+    : [choice("does", titleWords(title))]
+}
+
+/** The approval sentence of a rule: what it does and where, with what the place must stay. */
+const ruleParts = (may: string, place: string): Sentence => {
+  const at = may.indexOf(` in ${place}`)
+  if (at === -1) return may.endsWith(anyPublicPlace) ? sentence`${choice("does", may.slice(0, -anyPublicPlace.length))} in ${choice("place", "any public channel")}` : [choice("does", may)]
+  const rest = may.slice(at + 4 + place.length)
+  return sentence`${choice("does", may.slice(0, at))} in ${choice("place", place)}${rest === "" ? [] : [fact(rest)]}`
+}
+
 const widthWords = (policy: SlackPolicy, intent: SlackIntent, action: SlackCallAction, width: string) => {
   if (!isWidth(width)) return undefined
   const cap = slackWidthCapFor(policy, action.action, width)
   const scope = cap === "none" ? undefined : slackGrantScopeOf({ agentId: intent.agentId, action, width, limit: cap })
   return cap === "none" || scope === undefined
     ? undefined
-    : { chip: chipOf(scope, chipPlace(intent)), reach: slackGrantReach(scope, slackIntentPlace(intent)), cap }
+    : { chip: chipOf(scope, chipPlace(intent)), reach: slackGrantReach(scope, slackIntentPlace(intent)), parts: grantSentence(scope, chipPlace(intent)), cap }
 }
 
 const reachChips: Readonly<Record<Exclude<SlackStopAskingReach, "conversation">, string>> = {
@@ -111,6 +154,7 @@ const options = (policy: SlackPolicy, intent: SlackIntent): ApprovalOptions | nu
   const place = slackIntentPlace(intent)
   const base = gateApprovalOptions({
     agentId: intent.agentId,
+    action: action.action,
     offer: slackGrantOffer(policy, intent),
     capReason: slackActions[action.action].capReason,
     width: (width) => widthWords(policy, intent, action, width),
@@ -120,6 +164,7 @@ const options = (policy: SlackPolicy, intent: SlackIntent): ApprovalOptions | nu
       reach: draft.reach,
       chip: draft.reach === "conversation" ? chipPlace(intent) : reachChips[draft.reach],
       may: slackRuleReach(draft.rule, place),
+      parts: ruleParts(slackRuleReach(draft.rule, place), chipPlace(intent)),
       anyOf: draft.anyOf,
       highImpact: slackAgentProposalIssue(policy, draft.policy) !== undefined,
     })),
@@ -190,6 +235,7 @@ export const slackApprovalPages: ApprovalPages<SlackGateTypes, GateServices> = {
   grantText: (scope) => slackGrantReach(scope, undefined),
   grantContains: slackGrantContains,
   grantReach: (scope) => slackGrantReach(scope, undefined),
+  requestSentence,
   requestReach: (intent) => slackFact(intent, "summary") ?? null,
   letsThrough: slackLetsThrough,
   policyEnds: slackPolicyEnds,

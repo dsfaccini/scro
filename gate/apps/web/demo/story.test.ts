@@ -123,7 +123,7 @@ type Decision = string
 /** One run: the person's decision at each approval, in story order; a deny ends the story. */
 type Decisions = Readonly<Record<string, Decision>>
 
-const grantWidths = ["anyCommit", "anyCommitAndSensitive"]
+const grantWidths = ["anyCommit"]
 const grantMinutes = [15, 60, 240, 480, 1440]
 const pushGrants = grantWidths.flatMap((w) => grantMinutes.map((m) => `${w}:${m}`))
 
@@ -259,7 +259,7 @@ const play = (decisions: Decisions) => {
         yield* frame(`${name}:asked`)
         const detail = yield* browser.get(getApproval, `/api/approval?id=${id}`)
         const options = Schema.decodeUnknownSync(DetailOptions)(detail.body).options
-        const choices = [null, ...(options?.forAWhile?.widths ?? []).flatMap((w) => [w.key, ...(w.letThrough === null ? [] : [w.letThrough.key])].flatMap((key) => (options?.forAWhile?.durations ?? []).map((minutes) => ({ width: key, minutes }))))]
+        const choices = [null, ...(options?.forAWhile?.widths ?? []).flatMap((w) => (options?.forAWhile?.durations ?? []).map((minutes) => ({ width: w.key, minutes })))]
         for (const chosen of choices) {
           post[`/api/approvals/choose ${chosen === null ? "once" : `${chosen.width}:${chosen.minutes}`}`] = store(yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId: id, chosen }))
           relay[`approval.begin ${chosen === null ? "once" : `${chosen.width}:${chosen.minutes}`}`] = store(yield* vaultCall("approval.begin", { approval_id: id }))
@@ -333,7 +333,7 @@ const DetailOptions = Schema.Struct({
     Schema.Struct({
       forAWhile: Schema.NullOr(
         Schema.Struct({
-          widths: Schema.Array(Schema.Struct({ key: Schema.String, letThrough: Schema.NullOr(Schema.Struct({ key: Schema.String })) })),
+          widths: Schema.Array(Schema.Struct({ key: Schema.String })),
           durations: Schema.Array(Schema.Number),
           uses: Schema.Number,
         }),

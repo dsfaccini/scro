@@ -29,8 +29,8 @@
  * and an auto-merge; `anyPr` keeps a merge's or auto-merge's known base
  * without the PR. Each such grant carries its exclusions as targets set to
  * `false` (`grantExclusions`): a push grant never covers a force push, a
- * merge grant never a PR from a fork, and both keep out sensitive paths
- * unless the person let them through. Every rerun grant keeps out a rerun of
+ * merge grant never a PR from a fork, and both keep out sensitive paths, but
+ * for a grant signed when the page could still let them through. Every rerun grant keeps out a rerun of
  * a tag's run. A fact the gate could not read is not `false`, so the grant
  * does not cover the request.
  *
@@ -206,8 +206,8 @@ const isMerge = (action: ActionName): boolean => action === "pr.merge" || action
 
 /**
  * The exclusions a grant for this action carries (approval-options §6.5):
- * `fixed` always, `optional` unless the person lets them through, with the
- * loophole warning beside the choice. Every push grant keeps out force
+ * `fixed` always, `optional` in every grant the page offers now; a grant
+ * signed before may have let them through. Every push grant keeps out force
  * pushes, and one to the default branch or `release/*` sensitive paths too;
  * a merge or auto-merge grant keeps out PRs from forks and sensitive paths;
  * a rerun grant keeps out a rerun of a tag's run, which can publish the

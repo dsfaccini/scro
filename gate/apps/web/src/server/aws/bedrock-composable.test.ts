@@ -22,7 +22,7 @@ import { Hex } from "effect/encoding"
 import { call as testCall } from "../../../../../packages/core/src/aws/read/test-call"
 import { awsAccount, awsPolicy, testAws, testAwsGate, withAwsGate } from "../../../test/aws-gate"
 import { newAuthenticator, pendingApprovals, setUp, signDraft, TestBrowser, TestWorld, worldLayer } from "../../../test/harness"
-import { buildBedrockDofState } from "../../lib/approval-dof"
+import { saidOf } from "../../../test/sentence"
 import { chooseRoute, stopAskingRoute } from "../approvals/handlers"
 import { handlerFor } from "../authorize/flow"
 import { createPolicyDraft } from "../policy/handlers"
@@ -105,6 +105,12 @@ describe("AWS Bedrock composable server routes (#69 Part 2a)", () => {
       const options = awsApprovalPages.options?.(policy, intent) ?? null
       assert.isNotNull(options)
       assert.strictEqual(options?.forAWhile?.widths.length, 7)
+      if (options !== null) {
+        const says = saidOf("aws", awsApprovalPages, intent, options)
+        assert.lengthOf(new Set(says.widths), 7)
+        assert.lengthOf(new Set(says.reaches), 6)
+        assert.isAtLeast(says.choices("exact", "model").length, 3)
+      }
 
       // Zero "whole account" mislabel in any Stop-asking chip or sentence.
       for (const reach of options?.stopAsking?.reaches ?? []) {
@@ -156,10 +162,9 @@ describe("AWS Bedrock composable server routes (#69 Part 2a)", () => {
       assert.isNotNull(options)
       assert.deepStrictEqual(options?.forAWhile?.widths.map((w) => w.key), ["exact", "exactAnyOp", "exactAnyRegion"])
       if (options !== null) {
-        const dof = buildBedrockDofState(options, "exact", false)
-        assert.isNotNull(dof)
-        assert.isFalse(dof?.hasModelAxis)
-        assert.deepStrictEqual(dof?.switches.map((s) => s.id), ["region"])
+        const says = saidOf("aws", awsApprovalPages, intent, options)
+        assert.deepStrictEqual(says.choices("exact", "model"), [])
+        assert.lengthOf(says.choices("exact", "region"), 2)
       }
     }).pipe(Effect.provide(layer())),
   )

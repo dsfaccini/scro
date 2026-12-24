@@ -32,13 +32,15 @@ import {
   type ViewItem,
   type ViewSection,
 } from "../render-model"
+import { anySentence, namedTarget, sentenceLabel } from "../sentence"
 import { railwayActions } from "./actions"
 import { type RailwayGrant, railwayGrantIssue, type RailwayGrantScope, railwayGrantScopeOf, type RailwayGrantWidth, railwayGrantWidthsFor } from "./grant"
-import { type RailwayIntent, type RailwayIntentAction, railwayIntentAction } from "./intent"
+import { type RailwayIntent, type RailwayIntentAction, railwayIntentAction, railwayIntentSummary } from "./intent"
 import type { RailwayCallAction, RailwayResolver } from "./lookup"
 import { type RailwayCredential, railwayGrantCapFor, type RailwayPolicy, type RailwayRule, type RailwayTargetKey } from "./policy"
 import { railwayPolicyChange } from "./policy-diff"
 import type { RailwayPolicyEdit } from "./proposal"
+import { railwayReachWords, railwayTargetNames } from "./reach-words"
 import type { RailwaySignedAction } from "./recheck"
 
 /** The types the Railway gate module is built on: its lookups go through `RailwayResolver` (§8.3). */
@@ -146,16 +148,13 @@ const approval = (intent: RailwayIntent): ReadonlyArray<ViewSection> => {
   ])
 }
 
-const widthLabels: Readonly<Record<RailwayGrantWidth, string>> = {
-  exact: "This field on these targets only",
-  anyOperation: "Any request of this action on these targets",
-}
-
 /** One grant choice at `width`. */
-const grant = (_intent: RailwayIntent, width: string, scope: RailwayGrantScope): GrantPresentation => {
+const grant = (intent: RailwayIntent, width: string, scope: RailwayGrantScope): GrantPresentation => {
   const targets = Object.keys(scope.targets).toSorted()
+  const summary = railwayIntentSummary(intent)
+  const where = summary.startsWith(`${scope.action} `) ? summary.slice(scope.action.length + 1).replace(/^on /, "").replace(/^in /, "anything in ") : "these targets"
   return {
-    label: width === "anyOperation" ? widthLabels.anyOperation : widthLabels.exact,
+    label: width === "anyOperation" ? sentenceLabel(anySentence(scope.action, railwayReachWords[scope.action], namedTarget(railwayTargetNames, where))) : "This field on these targets only",
     tone: width === "anyOperation" ? "warning" : "info",
     items: [
       code("/action", "Action"),

@@ -1,4 +1,4 @@
-- C-pattern-a-approval-ui [ui] Approval decisions use Pattern A (live signed sentence, non-semantic entity tints, 0–2 linked switches, compact 24px/44px info hints, 1-line subtitle, animated warm-amber From now on, count stepper) and one unified duration rule across Gate and Vault — so a tap's reach is readable at a glance before signing.
+- C-pattern-a-approval-ui [ui] Approval decisions use Pattern A (live signed sentence, non-semantic entity tints, 0–2 linked switches, compact 24px/44px info hints, 1-line subtitle, animated warm-amber From now on, count stepper) and one unified duration rule across Gate and Vault — so a tap's reach is readable at a glance before signing. (superseded by C-sentence-approval-form)
 
 Partly supersedes C227 (and notes the explicit exception for Hetzner paired delete's required `"only servers this grant created"` warning clause).
 

@@ -4,7 +4,7 @@
  * the vault page, the policy page, the proposals pages and the agent API
  * serve its records beside GitHub's and AWS's.
  */
-import { approvalSchemas, entityChipsFromAxes, type GrantError, revealInvisible } from "@scro/core"
+import { approvalSchemas, entityChipsFromAxes, type GrantError, operationSentence, revealInvisible } from "@scro/core"
 import {
   azureActions,
   applyAzureEdits,
@@ -39,9 +39,11 @@ import {
   azureScopeAxesFor,
   azureStopAskingDrafts,
   parseAzureIntent,
+  azurePresenter,
+  azureReachWords,
 } from "@scro/core/azure"
 import { Effect, Result, Schema } from "effect"
-import { gateApprovalOptions } from "../approvals/gate-options"
+import { gateApprovalOptions, operationOf } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
 import { azureRuleLoopholes } from "../../lib/policy-view"
@@ -66,17 +68,20 @@ export const azureStores = {
   proposals: makeProposalStore(azureGateId, { policy: policyJson, edits: editsJson }),
 }
 
-/** What an Azure grant covers in one line. */
-export const azureGrantText = (scope: AzureGrantScope): string => {
+/** What an Azure grant acts on, with the place it is in. */
+const grantTarget = (scope: AzureGrantScope): string => {
   const { subscription, resourceGroup, vault } = scope.place
   const place =
     vault !== undefined
       ? ` in vault ${vault}`
       : `${resourceGroup === undefined ? "" : ` in resource group ${resourceGroup}`}${subscription === undefined ? "" : ` of subscription ${subscription}`}`
-  const operation = scope.rbacOperation === undefined ? "any operation" : scope.rbacOperation
   const resource = scope.width === "anyInGroup" ? "anything" : scope.resource === undefined ? "any resource of its type" : azureResourceText(scope.resource, false)
-  return revealInvisible(`${scope.action} (${operation}) on ${resource}${place}`)
+  return `${resource}${place}`
 }
+
+/** What an Azure grant covers in one line. */
+export const azureGrantText = (scope: AzureGrantScope): string =>
+  revealInvisible(`${scope.action} (${scope.rbacOperation ?? "any operation"}) on ${grantTarget(scope)}`)
 
 const isAzureWidth = Schema.is(AzureGrantWidth)
 
@@ -103,18 +108,37 @@ export const azureTargetChips = (intent: AzureIntent) => {
 }
 
 /** The approval page's options: this request, until a time on the vault page's offer, or from now on (`gate-parity.md` G1, G2). */
+/** The asked action in words, for the approval sentence. */
+const operationIn = (intent: AzureIntent) => {
+  const action = azureAskedAction(intent)
+  return action === undefined ? undefined : operationOf(action, azurePresenter.approval(intent), azureIntentSummary(intent), azureReachWords)
+}
+
+/** The approval sentence of the request: its operation on its target. */
+const requestSentence = (intent: AzureIntent) => {
+  const operation = operationIn(intent)
+  return operation === undefined ? undefined : operationSentence(operation)
+}
+
 const azureOptions = (policy: AzurePolicy, intent: AzureIntent) => {
   const action = azureAskedAction(intent)
   if (action === undefined) return null
+  const operation = operationIn(intent)
   return gateApprovalOptions({
     agentId: intent.agentId,
+    action: action.action,
+    phrase: azureReachWords[action.action],
     offer: azureGrantOffer(policy, intent),
     capReason: azureActions[action.action].capReason,
     width: (width) => {
       if (!isAzureWidth(width)) return undefined
       const scope = azureGrantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 }, width })
       if (scope === undefined) return undefined
-      return { chip: azureWidthChip(width), reach: `do ${azureGrantText(scope)}`, ...(width === "exact" ? {} : { tone: "warning" as const }) }
+      return { chip: azureWidthChip(width), reach: `do ${azureGrantText(scope)}`,
+        ...(operation === undefined
+          ? {}
+          : { parts: operationSentence(operation, { any: scope.rbacOperation === undefined, ...(width === "exact" ? {} : { target: grantTarget(scope) }) }) }),
+        ...(width === "exact" ? {} : { tone: "warning" as const }) }
     },
     preselected: undefined,
     scopeAxes: azureScopeAxesFor(action.targets),
@@ -160,6 +184,7 @@ export const azureApprovalPages: ApprovalPages<AzureGateTypes, GateServices> = {
   grantText: azureGrantText,
   grantContains: azureGrantContains,
   grantReach: (scope) => `do ${azureGrantText(scope)}`,
+  requestSentence,
   requestReach: (intent) => `do ${azureIntentSummary(intent)}`,
   letsThrough: azureLetsThrough,
   policyEnds: azurePolicyEnds,

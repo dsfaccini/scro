@@ -13,6 +13,7 @@ import { type Browser, chromium, type Page } from "playwright-core"
 import { afterAll, assert, beforeAll, describe, it } from "vitest"
 import { checkNoHorizontalOverflow, checkNoNestedInteractive, checkTouchTargets } from "../../../../scripts/browser-a11y-checks.mjs"
 import { authorizeCall, freePort, holdAuthorize, signIn, startServer, stopServer, type VaultPlayer } from "./app"
+import { choices, pickWord, says } from "./ask"
 
 const phone = { width: 390, height: 844 }
 const wcag = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
@@ -80,12 +81,8 @@ describe("the Slack gate on a phone", () => {
   const openApproval = async (text: RegExp) => {
     await page.goto(`${origin}/approvals`)
     await page.locator("a[href^='/approvals/apr_']", { hasText: text }).first().click()
-    await page.getByRole("button", { name: /approve|^Review: allow/i }).waitFor()
+    await page.getByRole("button", { name: "Review and approve", exact: true }).waitFor()
   }
-  const group = (name: string) => page.getByRole("group", { name, exact: true })
-  const fromNowOn = () => group("For").getByRole("button", { name: "From now on", exact: true })
-  const sentence = () => page.locator(".live-sentence").innerText()
-
   it("opens a reply in a public channel with this request only, and offers where and which actions", async () => {
     holdAuthorize(
       origin,
@@ -100,38 +97,28 @@ describe("the Slack gate on a phone", () => {
     await openApproval(/release-notes/)
     const text = await page.locator("main").innerText()
     for (const shown of ["Public channel · 214 members", "Release 2.4 is out. Notes: the changelog ⟨https://docs.example/2.4⟩", "Weekly update"]) assert.include(text, shown)
-    const pressed = (name: string) => group("Conversation").getByRole("button", { name, exact: true }).getAttribute("aria-pressed")
-    assert.include(await sentence(), "this request once")
-    assert.strictEqual(await group("For").getByRole("button", { name: "Once", exact: true }).getAttribute("aria-pressed"), "true")
+    assert.include(await says(page), "post this message in this thread of #release-notes just once")
     await check("slack-post-390")
 
-    await group("Conversation").getByRole("button", { name: "Any public channel" }).click()
-    await group("Action").getByRole("button", { name: "Post and edit" }).click()
-    assert.strictEqual(await pressed("Any public channel"), "true")
-    assert.include(await sentence(), "any public channel")
+    await pickWord(page, "Where", /^any public channel/)
+    await pickWord(page, "What it does", /edit/)
+    assert.include(await says(page), "in any public channel until ")
     await check("slack-post-any-public-390")
 
-    await group("For").getByRole("button", { name: "From now on", exact: true }).click()
-    assert.strictEqual(await pressed("Any public channel"), "true")
-    assert.include(await sentence(), "in any public channel")
-    assert.strictEqual(await group("Action").getByRole("button", { name: "Post and edit" }).getAttribute("aria-disabled"), "true")
-    assert.strictEqual(await group("Where").count(), 0)
-    await group("Conversation").getByRole("button", { name: "#release-notes" }).click()
-    assert.strictEqual(await pressed("#release-notes"), "true")
-    assert.include(await sentence(), "in #release-notes while it is a public channel")
-    assert.strictEqual(await fromNowOn().getAttribute("aria-pressed"), "true")
+    // A rule covers posting and editing, and says so; where it applies stays the person's to pick.
+    await pickWord(page, "How long", /^from now on/)
+    assert.match(await says(page), /in any public channel from now on$/)
+    await pickWord(page, "Where", /^#release-notes/)
+    assert.match(await says(page), /in #release-notes while it is a public channel from now on$/)
     await check("slack-post-from-now-on-390")
 
-    await group("For").getByRole("button", { name: "1 h", exact: true }).click()
-    assert.strictEqual(await pressed("#release-notes"), "true")
-    await group("Conversation").getByRole("button", { name: "This thread" }).click()
-    assert.strictEqual(await group("Action").getByRole("button", { name: "Post and edit" }).getAttribute("aria-disabled"), "true")
-    assert.strictEqual(await fromNowOn().getAttribute("aria-disabled"), "true")
-    await fromNowOn().click({ force: true })
-    await page.getByText("A rule cannot name one thread.").waitFor()
+    // A rule cannot name one thread, so the thread offers a time only.
+    await pickWord(page, "How long", /^just once/)
+    await pickWord(page, "How long", /^for 1 h/)
+    await pickWord(page, "Where", /thread/)
+    assert.include(await says(page), "in this thread of #release-notes until ")
+    assert.isTrue((await choices(page, "How long")).some((text) => /^from now on \(.+\)!$/.test(text)))
     await check("slack-post-thread-390")
-    await page.getByRole("button", { name: "Switch to #release-notes" }).click()
-    assert.strictEqual(await pressed("#release-notes"), "true")
   })
 
   it("opens a post to a shared channel that notifies everyone with this request only, and warns of both", async () => {
@@ -140,9 +127,9 @@ describe("the Slack gate on a phone", () => {
     const text = await page.locator("main").innerText()
     assert.include(text, "Shared with another company")
     assert.include(text, "Everyone in the channel or in a user group")
-    const warned = await page.locator(".approval-hero .ent-warning").allInnerTexts()
-    assert.deepStrictEqual(warned.map((chip) => /Shared with another company|Notifies a group/.exec(chip)?.[0]), ["Shared with another company", "Notifies a group"])
-    assert.include(await sentence(), "this request once")
+    const warned = await page.locator(".ask-notes .ask-note").allInnerTexts()
+    for (const warning of ["Shared with another company", "Notifies a group"]) assert.isTrue(warned.some((text) => text.includes(warning)), warning)
+    assert.match(await says(page), / just once$/)
     await check("slack-post-shared-390")
   })
 

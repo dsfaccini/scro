@@ -28,21 +28,21 @@ const linkFor = (intent: Intent, action: IntentAction): GithubLink | undefined =
       action.action.startsWith("pr.") ||
       action.action.startsWith("review.") ||
       factValue(intent, `pr:${repo}#${pr}:head`) !== undefined
-    if (!pullRequest) return { url: `${site}/issues/${pr}`, label: `#${pr} on GitHub` }
+    if (!pullRequest) return { url: `${site}/issues/${pr}`, label: `Open #${pr} on GitHub` }
     const head = headSha ?? factValue(intent, `pr:${repo}#${pr}:head`)
     // The compare scro read the PR's patch from, pinned to the base branch head too (spar-07 H8).
     const factKey = `pr:${repo}#${pr}:diff`
     const diff = factValue(intent, factKey)
     if (head !== undefined && commit.test(head) && diff?.startsWith(`${site}/compare/`) && diff.endsWith(`...${head}`)) {
-      return { url: diff, label: `Changes at ${head.slice(0, 7)} on GitHub`, factKey }
+      return { url: diff, label: `Open pull request ${pr} at ${head.slice(0, 7)} on GitHub`, factKey }
     }
     const into = base ?? factValue(intent, `pr:${repo}#${pr}:base`)
     if (head === undefined || !commit.test(head) || into === undefined) {
-      return { url: `${site}/pull/${pr}`, label: `PR #${pr} on GitHub` }
+      return { url: `${site}/pull/${pr}`, label: `Open pull request ${pr} on GitHub` }
     }
     return {
       url: `${site}/compare/${pathOf(into)}...${head}`,
-      label: `Changes at ${head.slice(0, 7)} on GitHub`,
+      label: `Open pull request ${pr} at ${head.slice(0, 7)} on GitHub`,
     }
   }
   const { workflow, ref } = action.targets

@@ -4,7 +4,7 @@ import { clockTime } from "./time"
 export const APPROVAL_DURATION_PRESETS: ReadonlyArray<number> = [15, 60, 240]
 
 /** All standard preset chips that may appear on an approval Time row (including locked over-cap chips). */
-export const APPROVAL_DISPLAY_PRESETS: ReadonlyArray<number> = [15, 60, 240, 1440]
+export const APPROVAL_DISPLAY_PRESETS: ReadonlyArray<number> = [15, 60, 240, 480, 1440]
 
 /** Unit multipliers for human duration strings, in minutes. */
 const DURATION_UNITS: ReadonlyMap<string, number> = new Map([

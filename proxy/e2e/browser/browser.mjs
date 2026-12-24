@@ -322,6 +322,12 @@ async function open(hash) {
   await page.waitForTimeout(400);
 }
 const text = (sel) => page.evaluate((s) => [...document.querySelectorAll(s)].map((e) => e.textContent.replace(/\s+/g, " ").trim()), sel);
+// The signing sentence as it reads on screen, without its picker's options.
+const sentenceText = () => page.evaluate(() => {
+  const el = document.getElementById("sign-sentence").cloneNode(true);
+  for (const x of el.querySelectorAll("select, .time-word-caret")) x.remove();
+  return el.textContent.replace(/\s+/g, " ").trim();
+});
 const visible = (sel) => page.evaluate((s) => { const e = document.querySelector(s); return Boolean(e && !e.hidden && (e.offsetParent !== null || (getComputedStyle(e).position === "fixed" && e.checkVisibility()))); }, sel);
 const enabled = (sel) => page.evaluate((s) => { const e = document.querySelector(s); return Boolean(e && !e.disabled); }, sel);
 async function approve() {
@@ -367,7 +373,7 @@ const signInCopy = "This lets this browser read the vault and review requests fo
 const expiredNotice = "Your vault sign-in expired. Sign in again to review this request.";
 async function checkApprovalSignIn(name) {
   const tree = await page.locator("body").ariaSnapshot();
-  const review = "#ceremony-approve, #ceremony-signed, .signed-box, .checks-list, .check-box, .gate-box, .banner.warn";
+  const review = "#ceremony-approve, #ceremony-signed, .signed-box, .checks-list, .check-box, .gate-box, .banner.warn, .same-network-warn";
   expect(`${name}: the sign-in copy is visible at phone width`,
     await page.locator("#ceremony-title").isVisible() && (await text("#ceremony-title"))[0] === "Sign in to the vault"
     && await page.locator("#ceremony-main > p.hint").isVisible() && (await text("#ceremony-main > p.hint"))[0] === signInCopy
@@ -406,7 +412,7 @@ expect("first public approval: the resumed review heading has focus",
 await page.setViewportSize({ width: 1280, height: 900 });
 checks.onceChecks = await text(".checks-list li");
 expect("approval once: every record check matches", checks.onceChecks.length === 7 && (await page.locator(".checks-list li.ok").count()) === 7, checks.onceChecks);
-expect("D1: the record checks in one line, folded", (await text(".checks-fold > summary"))[0] === "7 of 7 checks match the proxy's record"
+expect("D1: the record checks in one line, folded", (await text(".checks-fold > summary"))[0] === "Everything here matches the proxy's own record."
   && !(await page.evaluate(() => document.querySelector(".checks-fold").open)), await text(".checks-fold > summary"));
 expect("approval once: the same-address amber warning from the record",
   (await text(".ceremony-notes > summary")).some((t) => /Same network — approve only if you started this/.test(t))
@@ -422,15 +428,15 @@ expect("D1: everything else the passkey signs in a fold dialog above the button,
     && (trigger.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING));
 }), null);
 expect("approval once: the gate box", (await text(".gate-box h2")).includes("From the gate, not signed"), await text(".gate-box h2"));
-expect("approval once: quiet Deny on scro escape link points to approval on gate",
-  JSON.stringify(await viewLinks()) === JSON.stringify(["https://scro.example/approvals/apr_once000000000000"]), await viewLinks());
+expect("approval once: the signed pull request on GitHub, and quiet Deny on scro, which points to the approval on the gate",
+  JSON.stringify(await viewLinks()) === JSON.stringify(["https://github.com/octo/hello/pull/12", "https://scro.example/approvals/apr_once000000000000"]), await viewLinks());
 expect("approval once: tap enabled", await enabled("#ceremony-approve"), null);
 checks.approvalOncePhone = await atPhone("#ceremony-approve");
 expect("D1: Approve with passkey on the phone's first screen <= 812px (C292 32px margin)", checks.approvalOncePhone.bottom !== null && checks.approvalOncePhone.bottom <= 812, checks.approvalOncePhone);
 const fullHead = JSON.parse(cases["approval-once"].model.signed.change).actions[0].targets.headSha;
 const onceSummary = (await text(".lead-box"))[0];
 expect("approval once: verified source, target, short head, and risks before the tap",
-  ["laptop-claude", "Merge a PR", "pr.merge", "octo/hello", "12", "main", fullHead.slice(0, 12), "3 files", ".github/workflows/ci.yml", "(from GitHub)"]
+  ["Let laptop-claude merge pull request 12 into main of octo/hello, once", "Pull request 12 changes .github/workflows/ci.yml, which decides what runs in CI.", "pr.merge", fullHead.slice(0, 12), "3 files", "(from GitHub)"]
     .every((value) => onceSummary.includes(value)) && !onceSummary.includes(fullHead)
   && (await text("#ceremony-approve"))[0] === "Approve once with passkey"
   && (await page.locator(".approval-reach").count()) === 0, onceSummary);
@@ -549,7 +555,7 @@ expect("approval once: the gate verified the assertion over its own digest", las
 expect("approval once: the done view asks for no second passkey, and links only the page after the approval (C217)",
   !/second passkey/.test(r.done.join()) && JSON.stringify(await viewLinks()) === JSON.stringify(["https://scro.example/approvals/apr_once000000000000/next"]), [r.done, await viewLinks()]);
 checks.onceDone = await page.evaluate(() => ({ signed: document.querySelectorAll("#ceremony .signed-box, #ceremony .check-box, #ceremony .gate-box").length,
-  warning: document.querySelectorAll("#ceremony .banner.danger, #ceremony .banner.warn").length, tap: document.querySelectorAll("#ceremony-approve").length, text: document.getElementById("ceremony").textContent }));
+  warning: document.querySelectorAll("#ceremony .banner.danger, #ceremony .banner.warn, #ceremony .same-network-warn").length, tap: document.querySelectorAll("#ceremony-approve").length, text: document.getElementById("ceremony").textContent }));
 expect("F3: the done view holds the outcome alone, with no signed row, warning or tap, and no null", checks.onceDone.signed === 0 && checks.onceDone.warning === 0
   && checks.onceDone.tap === 0 && !/\bnull\b/.test(checks.onceDone.text), checks.onceDone);
 checks.mergeAnswer = await merge;
@@ -694,13 +700,13 @@ for (const [id, method] of [["apr_routepost0000000", "POST"], ["apr_routedelete0
       const notes = document.querySelector("details.ceremony-notes");
       const notesSummary = notes?.querySelector("summary")?.textContent ?? "";
       const tap = document.getElementById("ceremony-approve");
-      return { facts, title: lead.querySelector("h2").firstChild.textContent,
+      return { facts, title: lead.querySelector("h2").textContent,
         detailsClosed: document.getElementById("ceremony-signed")?.open === false,
         attributedTarget: [...lead.querySelectorAll(".agent-text-inline .sr-only")].map((note) => note.textContent),
         warningBeforeTap: Boolean(notes && notesSummary.includes("Not shown: the body") && tap && (notes.compareDocumentPosition(tap) & Node.DOCUMENT_POSITION_FOLLOWING)) };
     });
-    expect(`${name}: fixed heading, signed method and destination visible with Details closed on a phone`,
-      review.title === "API request" && review.detailsClosed && JSON.stringify(review.facts) === JSON.stringify([
+    expect(`${name}: the sentence, signed method and destination visible with Details closed on a phone`,
+      review.title === `Let laptop-claude send a ${method} request to api.example.test, once` && review.detailsClosed && JSON.stringify(review.facts) === JSON.stringify([
         { label: "Method", value: method, visible: true },
         { label: "Destination", value: "https://api.example.test/v1/widgets/fixture?mode=preview", visible: true },
       ]), review);
@@ -719,19 +725,28 @@ const groupURLs = [mergeURL, mergeURL.replace("/pulls/12/", "/pulls/13/")];
 const groupAnswers = groupURLs.map((u) => agent("PUT", u, '{"merge_method":"squash"}'));
 await waitAuthorize(groupURLs[0], 1);
 await waitAuthorize(groupURLs[1], 0);
+await open("#approvals=apr_groupa0000000000,apr_groupc0000000000");
+checks.groupMixed = { sentence: (await text("#sign-sentence"))[0], members: await text(".group-member .review-facts") };
+expect("group: merges into two branches name no branch in the sentence, and each member shows its own",
+  checks.groupMixed.sentence.endsWith(" in octo/hello, once for each of these 2 requests") && !/main|release|pull request 1\d/.test(checks.groupMixed.sentence)
+  && checks.groupMixed.members[0].includes("main") && checks.groupMixed.members[1].includes("release/1.0"), checks.groupMixed);
 await open("#approvals=apr_groupa0000000000,apr_groupb0000000000");
 checks.group = await page.evaluate(() => ({
-  title: document.getElementById("ceremony-title").textContent,
+  title: document.getElementById("sign-sentence").textContent,
+  notice: document.querySelector(".group-summary .sign-notice")?.textContent ?? "",
+  pulls: [...document.querySelectorAll(".group-member .pull-link")].map((e) => e.getAttribute("href")),
   members: [...document.querySelectorAll(".group-member > h2")].map((e) => e.textContent),
   checks: [...document.querySelectorAll(".group-member .checks-fold > summary")].map((e) => e.textContent),
   folds: [...document.querySelectorAll(".group-member dialog.fold-view-dialog")].filter((d) => !d.open).length,
   button: document.getElementById("ceremony-approve")?.textContent,
   denyHref: document.querySelector(".ceremony-foot > .row > a.deny-escape")?.getAttribute("href") || null,
-  warnings: [...document.querySelectorAll("#ceremony .banner.warn[role=alert]")].filter((e) => /^Same network as the agent\./.test(e.textContent)).length,
+  warnings: [...document.querySelectorAll("#ceremony .same-network-warn[role=alert]")].filter((e) => /^⚠Same network as the agent\./.test(e.textContent)).length,
 }));
 expect("group: the screen lists each request with its own checks and fold, the agent's address warning once, then one button and Deny on scro",
-  checks.group.title === "Approve 2 requests" && JSON.stringify(checks.group.members) === JSON.stringify(["Pull request #12", "Pull request #13"])
-  && checks.group.checks.length === 2 && checks.group.checks.every((t) => t === "7 of 7 checks match the proxy's record")
+  checks.group.title === "Let laptop-claude merge 2 pull requests into main of octo/hello, each once" && JSON.stringify(checks.group.members) === JSON.stringify(["Pull request 12", "Pull request 13"])
+  && checks.group.notice.includes("Pull requests 12 and 13 change files that decide what runs in CI.")
+  && JSON.stringify(checks.group.pulls) === JSON.stringify([12, 13].map((n) => `https://github.com/octo/hello/pull/${n}`))
+  && checks.group.checks.length === 2 && checks.group.checks.every((t) => t === "Everything here matches the proxy's own record.")
   && checks.group.folds === 2 && checks.group.button === "Approve all 2 with passkey" && checks.group.denyHref === "https://scro.example/approvals" && checks.group.warnings === 1, checks.group);
 checks.groupSecondPhone = await atPhone("#ceremony-member-2");
 const groupReview = await text(".group-member .review-facts");
@@ -869,7 +884,7 @@ const reviewOnce = agent("POST", reviewURL, '{"event":"APPROVE"}');
 await waitAuthorize(reviewURL, 0);
 await open("#approval=apr_unchosen00000000");
 expect("C287: approve once picked on the approval page: no grant to pick here, and the button approves once",
-  (await page.locator("#grant-change, #grant-lines, input[name=grant-minutes]").count()) === 0 && (await text("#ceremony-approve"))[0] === "Approve once with passkey",
+  (await page.locator("#grant-minutes, #grant-lines").count()) === 0 && (await text("#ceremony-approve"))[0] === "Approve once with passkey",
   await text("#ceremony-approve"));
 const onceReady = await settle(async () => ({ tap: await enabled("#ceremony-approve") }), (s) => s.tap);
 expect("C287: approve once: tap enabled", onceReady.ok, onceReady.last);
@@ -881,16 +896,21 @@ expect("C287: approve once: the held request got its answer", /approved once/.te
 // ---- approval with the grant chosen on the approval page ----
 const review = agent("POST", reviewURL, '{"event":"APPROVE"}');
 await waitAuthorize(reviewURL, 1);
+await open("#approval=apr_unworded00000000");
+expect("approval grant: a grant whose line names only the action's id keeps the request's title in view beside it", /do review\.approve in octo\/hello: on #12/.test(await sentenceText())
+  && (await text(".lead-box .sign-meta"))[0].startsWith("Submit an APPROVE review"), [await sentenceText(), await text(".lead-box .sign-meta")]);
+await open("#approval=apr_severalverbs0000");
+expect("approval grant: a line of several verbs is the sentence, whole", /^Let laptop-claude reopen, close or edit pull request 12 in octo\/hello until /.test(await sentenceText()), await sentenceText());
+await open("#approval=apr_asksinname000000");
+expect("approval grant: a name that holds \"still asks\" cuts nothing from the sentence", /^Let laptop-claude edit "notes; still asks\.md" in octo\/hello until /.test(await sentenceText()), await sentenceText());
 await open("#approval=apr_grant00000000000");
 checks.approvalGrantFirstPhone = await atPhone("#ceremony-approve");
-expect("approval grant: exact target, action, duration and uses above the button", /Do review\.approve in octo\/hello: on #12.*laptop-claude · 1 h · up to \d+ uses? · ends/.test((await text("#grant-reach"))[0]),
-  await text("#grant-reach"));
-expect("approval-options §6.2: the durations fold behind Change", !(await page.evaluate(() => document.getElementById("grant-change").open)), null);
+expect("approval grant: exact target, action, duration and uses above the button", /^Let laptop-claude approve pull request 12 at any head in octo\/hello until \S+.* up to \d+ times?$/.test(await sentenceText()),
+  await sentenceText());
 await capture("ceremony-grant-collapsed");
-await page.click("#grant-change > summary");
 // approval-options §6.3: durations under the cap and the cap, uses the cap's; the 1 h cap leaves 15 min and 1 h. No other width (C287).
-checks.grantDurations = await page.locator("input[name=grant-minutes]").evaluateAll((els) => els.map((e) => e.value));
-expect("approval grant: Change offers the durations under the cap and no other width", JSON.stringify(checks.grantDurations) === JSON.stringify(["15", "60"])
+checks.grantDurations = await page.locator("#sign-sentence #grant-minutes option").evaluateAll((els) => els.map((e) => e.value));
+expect("approval grant: the time in the sentence is a picker of the durations under the cap, and of no other width", JSON.stringify(checks.grantDurations) === JSON.stringify(["15", "60"])
   && (await page.locator("input[name=grant]").count()) === 0, checks.grantDurations);
 expect("approval grant: the button names the reach", /^Allow until ([^,]+, )?\S+( [AP]M)? with passkey$/.test((await text("#ceremony-approve"))[0]), await text("#ceremony-approve"));
 // The grant's digest is computed after the rows render; the tap waits for it.
@@ -901,7 +921,7 @@ expect("approval grant: tap enabled", grantReady.ok, grantReady.last);
 checks.approvalGrantPhone = await atPhone("#ceremony-approve");
 await capture("approval-grant");
 r = await approve();
-expect("approval grant: done names the grant", /Allowed until .*: Do review\.approve in octo\/hello: on #12/.test(r.done.join()) && !r.error, r);
+expect("approval grant: done names the grant", /Allowed until .*: Approve pull request 12 at any head in octo\/hello/.test(r.done.join()) && !r.error, r);
 expect("approval grant: the gate got the vector's grant and verified the digest", lastFinish()?.ok === true && lastFinish()?.grant === cases["approval-grant"].grant, lastFinish());
 checks.reviewAnswer = await review;
 expect("approval grant: the held request got its answer", /approved with a grant/.test(checks.reviewAnswer), checks.reviewAnswer);
@@ -909,20 +929,27 @@ expect("approval grant: the held request got its answer", /approved with a grant
 // ---- approval with the grant chosen on the approval page (approval-options §6.9) ----
 const chosenMerge = agent("PUT", mergeURL, '{"merge_method":"squash"}');
 await waitAuthorize(mergeURL, 1);
+await open("#approval=apr_included00000000");
+checks.included = { sentence: await sentenceText(), reach: (await text("#grant-reach"))[0], notice: (await text(".sign-notice"))[0] };
+expect("chosen: a grant that lets sensitive paths through says so in the sentence, and says nothing of them still asks",
+  checks.included.sentence.includes("PRs that change CI, build or dependency files included") && /^Pull requests from forks still ask\./.test(checks.included.reach)
+  && !checks.included.notice.includes("still ask"), checks.included);
 await open("#approval=apr_chosen0000000000");
 checks.chosen = await page.evaluate(() => ({
   widths: document.querySelectorAll("input[name=grant]").length,
-  minutes: document.querySelector("input[name=grant-minutes]:checked")?.value,
-  durations: [...document.querySelectorAll("input[name=grant-minutes]")].map((e) => e.value),
+  minutes: document.querySelector("#grant-minutes")?.value,
+  durations: [...document.querySelectorAll("#grant-minutes option")].map((e) => e.value),
 }));
 expect("chosen: the approval page's pick, 4 h of 15 min to 24 h, and no other width", checks.chosen.widths === 0 && checks.chosen.minutes === "240"
-  && JSON.stringify(checks.chosen.durations) === JSON.stringify(["15", "60", "240", "480", "1440"]), checks.chosen);
-expect("chosen: exact grant reach and limits precede the button", /Merge any PR into main of octo\/hello\. Still asks: PRs that change CI, build or dependency files, PRs from forks.*laptop-claude · 4 h · up to \d+ uses? · ends/.test((await text("#grant-reach"))[0])
-  && (await text("#grant-reach"))[0].startsWith("Approves this request once and creates this grant.")
+  && JSON.stringify(checks.chosen.durations) === JSON.stringify(["15", "60", "240", "480", "1440", "custom"]), checks.chosen);
+expect("chosen: exact grant reach and limits precede the button", /^Let laptop-claude merge any pull request into main of octo\/hello until \S+.* up to \d+ times?$/.test(await sentenceText())
+  && /^Approves this request now and creates the grant\.$/.test((await text("#grant-reach"))[0])
+  && (await text(".sign-notice"))[0].endsWith("You allow it now, but others like it, and ones from forks, still ask.")
+  && (await text(".lead-box .pull-link"))[0] === "Open pull request 12 on GitHub"
   && /^Allow until ([^,]+, )?\S+( [AP]M)? with passkey$/.test((await text("#ceremony-approve"))[0]), [await text("#grant-reach"), await text("#ceremony-approve")]);
 checks.chosenPhone = await atPhone("#ceremony-approve");
 checks.chosenLinesOrder = await page.evaluate(() => {
-  const [sentence, lines, button] = ["grant-change", "grant-lines", "ceremony-approve"].map((id) => document.getElementById(id));
+  const [sentence, lines, button] = ["grant-minutes", "grant-lines", "ceremony-approve"].map((id) => document.getElementById(id));
   return Boolean(sentence && lines && button && sentence.compareDocumentPosition(lines) & Node.DOCUMENT_POSITION_FOLLOWING
     && lines.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING);
 });
@@ -934,6 +961,19 @@ expect("C243, C286: what the chosen grant ends and the denies that stay, one lin
   ]) && checks.chosenLinesOrder && !checks.chosenFoldLabels.some((l) => l.startsWith("Replaces") || l.startsWith("Stays denied")),
   [await text("#grant-lines li"), checks.chosenLinesOrder, checks.chosenFoldLabels]);
 await capture("approval-chosen");
+// The time is the device's own picker; a typed time keeps the cap, and a time over it keeps the pick.
+const [sentenceBefore, buttonBefore] = [await sentenceText(), (await text("#ceremony-approve"))[0]];
+await page.selectOption("#grant-minutes", "15");
+const sentenceAt15 = await sentenceText();
+expect("chosen: another time rewrites the sentence and the button", sentenceAt15 !== sentenceBefore && (await text("#ceremony-approve"))[0] !== buttonBefore
+  && (await page.evaluate(() => document.activeElement?.id !== "grant-minutes-custom")), [sentenceBefore, sentenceAt15]);
+await page.selectOption("#grant-minutes", "custom");
+await page.fill("#grant-minutes-custom", "25h");
+expect("chosen: a typed time over the cap says so and keeps the pick", /^At most 24 h/.test((await text("#grant-minutes-error"))[0]) && await sentenceText() === sentenceAt15, await text("#grant-minutes-error"));
+await page.fill("#grant-minutes-custom", "2h");
+expect("chosen: a typed time is the grant's", await sentenceText() !== sentenceAt15 && !(await visible("#grant-minutes-error")), await sentenceText());
+await page.selectOption("#grant-minutes", "240");
+expect("chosen: a listed time puts the typed one away", !(await visible("#grant-minutes-custom")), null);
 const chosenReady = await settle(async () => ({ tap: await enabled("#ceremony-approve") }), (s) => s.tap);
 expect("chosen: tap enabled", chosenReady.ok, chosenReady.last);
 r = await approve();
@@ -944,6 +984,17 @@ await chosenMerge;
 const autoMergeURL = "https://api.github.com/graphql";
 const autoMerge = agent("POST", autoMergeURL, JSON.stringify({ query: 'mutation { enablePullRequestAutoMerge(input:{pullRequestId:"PR_test"}) { clientMutationId } }' }));
 await waitAuthorize(autoMergeURL, 0);
+const leavesAsking = "Pull requests that change CI, build or dependency files, or come from forks, still ask.";
+for (const [id, where, sentence] of [
+  ["apr_asksinlist000000", "before the list", 'turn on auto-merge for #12 from "fix. Still asks: x" of octo/hello at any head until '],
+  ["apr_asksafter0000000", "after the list", 'turn on auto-merge for #12 of octo/hello at any head. Still asks: PRs that change CI, build or dependency files, PRs from forks on "fix. Still asks: x" until '],
+  ["apr_askscutoff000000", "in a line too long for the list", 'turn on auto-merge for #12 from "fix. Still asks: xxx'],
+]) {
+  await open(`#approval=${id}`);
+  const [said, reach] = [await sentenceText(), await text("#grant-reach")];
+  expect(`auto-merge grant: a name that holds "still asks" ${where} cuts nothing from the sentence, and the signed targets say what still asks`,
+    said.startsWith(`Let laptop-claude ${sentence}`) && (id !== "apr_askscutoff000000" || said.includes("x… until ")) && reach[0].startsWith(leavesAsking), [said, reach]);
+}
 await open("#approval=apr_automerge0000000");
 const autoMergeReview = await page.evaluate(() => {
   const request = document.querySelector(".lead-box .review-facts");
@@ -952,7 +1003,7 @@ const autoMergeReview = await page.evaluate(() => {
   const tap = document.getElementById("ceremony-approve");
   return {
     request: request.textContent,
-    reach: document.getElementById("grant-reach").textContent,
+    reach: document.getElementById("sign-sentence").textContent,
     grantedBase: base?.querySelector("dd").textContent,
     beforeTap: Boolean(base?.checkVisibility() && (base.compareDocumentPosition(tap) & Node.DOCUMENT_POSITION_FOLLOWING)),
   };
@@ -4287,10 +4338,13 @@ await capture("credential-agents-tap");
 await page.check("#tap label.confirm input");
 await page.click("#tap-approve");
 await page.waitForSelector("#notice:not([hidden])", { timeout: 15000 });
-checks.agentsAdded = { notice: (await text("#notice"))[0], users: await usersOf() };
+// The browser sends a closed dialog's close event, which drops the draft from the view, with the next frame.
+await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done())));
+checks.agentsAdded = { notice: (await text("#notice"))[0], users: await usersOf(),
+  drafts: await page.locator(`#credential-drafts button:has-text("Resume choosing the machines for ${SHARED}")`).count() };
 expect("machines: one tap gives the credential to both tokens, and the notice says when they get its placeholder names",
   JSON.stringify(checks.agentsAdded.users) === JSON.stringify([...sharedBefore, "laptop-codex", "laptop-import"].sort()) && /GH_TOKEN at their next scro run/.test(checks.agentsAdded.notice)
-  && !(await page.locator(`#credential-drafts button:has-text("Resume choosing the machines for ${SHARED}")`).count()), checks.agentsAdded);
+  && checks.agentsAdded.drafts === 0, checks.agentsAdded);
 await page.click(`${ghRow(SHARED)} .row-open`);
 await page.waitForSelector("#info-dialog[open]");
 checks.agentsInfo = (await page.evaluate(() => {
