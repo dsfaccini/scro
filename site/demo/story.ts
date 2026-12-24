@@ -274,11 +274,11 @@ function gitRejected(answer: AgentAnswer, ref: string) {
 
 /** What the person tapped for the push: once, or a grant of its duration. */
 function grantWords(decision: string) {
-	const [width, minutes] = decision.split(':');
+	const [, minutes] = decision.split(':');
 	if (minutes === undefined) return 'the push to main';
 	const m = Number(minutes);
 	const time = m % 60 === 0 ? `${m / 60} h` : `${m} min`;
-	return `the push to main, with a ${time} grant on pushes to main${width === 'anyCommitAndSensitive' ? ' that lets CI and dependency files through' : ''}`;
+	return `the push to main, with a ${time} grant on pushes to main`;
 }
 
 function finish(s: Story, outcome: Outcome) {

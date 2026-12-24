@@ -21,7 +21,7 @@ import { noReads, onReturn, type Reads, type Transition, uiFlow, watchSince } fr
 // (C238).
 //
 // The approval question's pick (approval-options §6.1, ui-states.md §4.12)
-// rides Deciding and PolicyReview: "This request only" on every open, or the
+// rides Deciding and PolicyReview: "just once" on every open, or the
 // width the gate preselects (a Cloudflare deploy's, C351); the pick this tab
 // kept for the approval when its page loads again, as on the way back from
 // the vault page or a reload; and the pick kept when a hand-off comes back
@@ -36,13 +36,12 @@ import { noReads, onReturn, type Reads, type Transition, uiFlow, watchSince } fr
 /** The option of the approval question the person picked, with what they chose under it. */
 export type ApprovalPick =
   | { readonly _tag: "Once" }
-  /** A grant: the offer's choice `key`, its minutes, optional choosable `uses`, whether the optional exclusion is let through, and optional audience. */
+  /** A grant: the offer's choice `key`, its minutes, optional choosable `uses`, and optional audience. */
   | {
       readonly _tag: "ForAWhile"
       readonly key: string
       readonly minutes: number
       readonly uses?: number | undefined
-      readonly letThrough: boolean
       readonly audience?: GrantAudience | undefined
       readonly prefix?: string | undefined
     }
@@ -50,7 +49,7 @@ export type ApprovalPick =
 
 export const pickOnce: ApprovalPick = { _tag: "Once" }
 
-/** The pick the page opens with: "This request only", or the width the gate preselects at the cap. */
+/** The pick the page opens with: "just once", or the width the gate preselects at the cap. */
 export const openingPick = (options: ApprovalOptions | null): ApprovalPick => {
   const preselected = options?.forAWhile?.preselected
   const audience: GrantAudience | undefined = options?.forAWhile?.group !== undefined ? "group" : undefined
@@ -60,7 +59,6 @@ export const openingPick = (options: ApprovalOptions | null): ApprovalPick => {
         _tag: "ForAWhile",
         key: preselected.key,
         minutes: preselected.minutes,
-        letThrough: false,
         ...(audience === undefined ? {} : { audience }),
       }
 }
@@ -74,7 +72,7 @@ export const pickHolds = (options: ApprovalOptions | null, pick: ApprovalPick): 
     case "Once":
       return true
     case "ForAWhile": {
-      const width = options?.forAWhile?.widths.find((w) => w.key === pick.key && (!pick.letThrough || w.letThrough !== null))
+      const width = options?.forAWhile?.widths.find((w) => w.key === pick.key)
       if (width === undefined || options?.forAWhile == null) return false
       const maxMinutes = width.cap?.minutes ?? capMinutes(width.durations ?? options.forAWhile.durations)
       const maxUses = width.cap?.uses ?? width.uses ?? options.forAWhile.uses
@@ -95,7 +93,11 @@ export const pickHolds = (options: ApprovalOptions | null, pick: ApprovalPick): 
   }
 }
 
-/** A pick as this tab keeps it for one approval across a load of the page: the option and its minutes, uses, width or reach. */
+/**
+ * A pick as this tab keeps it for one approval across a load of the page: the option and its
+ * minutes, uses, width or reach. An older page also kept whether the grant let CI, build and dependency files through;
+ * such a pick opens as the same grant without them.
+ */
 const KeptPick = Schema.Union([
   Schema.Struct({ _tag: Schema.Literal("Once") }),
   Schema.Struct({
@@ -103,7 +105,6 @@ const KeptPick = Schema.Union([
     key: Schema.String,
     minutes: Schema.Int,
     uses: Schema.optionalKey(Schema.Int),
-    letThrough: Schema.Boolean,
     audience: Schema.optionalKey(GrantAudience),
     prefix: Schema.optionalKey(Schema.String),
   }),
@@ -155,8 +156,8 @@ export type ApprovalPage =
   | { readonly _tag: "Deciding"; readonly detail: ApprovalDetail; readonly error: string | null; readonly pick: ApprovalPick; readonly handedOffAt: number | null }
   /** A high-impact "Stop asking": the drafted change, read here before the vault page signs it (approval-options §6.6); `handedOffAt` as in Deciding. */
   | { readonly _tag: "PolicyReview"; readonly detail: ApprovalDetail; readonly pick: ApprovalPick; readonly review: StopAskingReply; readonly handedOffAt: number | null }
-  /** `readable` says where a failed deny goes back to. */
-  | { readonly _tag: "Denying"; readonly detail: ApprovalDetail; readonly readable: boolean }
+  /** `readable` says where a failed deny goes back to, with the pick it had. */
+  | { readonly _tag: "Denying"; readonly detail: ApprovalDetail; readonly readable: boolean; readonly pick: ApprovalPick }
   /** Approved, used, denied or expired: the outcome and the next step. `next` is the next request when the setting opens it. */
   | { readonly _tag: "Decided"; readonly detail: ApprovalDetail; readonly next: ApprovalSummary | null }
   /** Decided by the person's own decision: the outcome in one line while the page leaves for `to`. */
@@ -271,7 +272,7 @@ const step = (page: ApprovalPage, event: ApprovalPageEvent): ApprovalPage | unde
         case "HandOffFailed":
           return { ...page, error: event.message }
         case "Deny":
-          return { _tag: "Denying", detail: page.detail, readable: true }
+          return { _tag: "Denying", detail: page.detail, readable: true, pick: page.pick }
         case "WatchEnded":
           return page.handedOffAt === null ? undefined : { ...page, handedOffAt: null }
         default:
@@ -294,11 +295,11 @@ const step = (page: ApprovalPage, event: ApprovalPageEvent): ApprovalPage | unde
     case "Denying":
       // A read the page started before the deny may answer while it runs.
       if (event._tag === "Read") return event.detail.status === "pending" ? { ...page, detail: event.detail } : movedOn(event.detail, event.readable)
-      if (event._tag === "DenyFailed") return screenOf(page.detail, page.readable, event.message)
+      if (event._tag === "DenyFailed") return screenOf(page.detail, page.readable, event.message, page.pick)
       return undefined
     case "Unreadable":
       if (event._tag === "Read") return screenOf(event.detail, false, page.error)
-      if (event._tag === "Deny") return { _tag: "Denying", detail: page.detail, readable: false }
+      if (event._tag === "Deny") return { _tag: "Denying", detail: page.detail, readable: false, pick: pickOnce }
       return undefined
     case "Decided":
       return event._tag === "Read" && event.detail.status !== "pending" ? screenOf(event.detail, event.readable, null) : undefined

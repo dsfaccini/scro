@@ -67,8 +67,8 @@ describe("approval-options: the options of a merge", () => {
       assert.strictEqual(options?.once, "This merge only")
       assert.strictEqual(options?.forAWhile?.label, "Merges into main")
       assert.deepStrictEqual(options?.forAWhile?.durations, [240, 15, 60, 480, 1440])
-      assert.deepStrictEqual(options?.forAWhile?.widths.map((w) => [w.key, w.reach, w.letThrough?.key]), [
-        ["anyPr", "merge any PR into main of octo/hello", "anyPrAndSensitive"],
+      assert.deepStrictEqual(options?.forAWhile?.widths.map((w) => [w.key, w.reach, w.stillAsks]), [
+        ["anyPr", "merge any PR into main of octo/hello", ["PRs that change CI, build or dependency files", "PRs from forks"]],
       ])
       assert.strictEqual(options?.stopAsking?.label, "Merges into main, from now on")
       assert.strictEqual(
@@ -91,6 +91,10 @@ describe("approval-options: the options of a merge", () => {
       const [id = ""] = yield* pendingApprovals(browser)
       const refused = yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId: id, chosen: { width: "wholeRepo", minutes: 60 } })
       assert.strictEqual(refused.status, 409)
+      // An older version's page still open on the phone: a clear refusal, never another grant.
+      const removed = yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId: id, chosen: { width: "anyPrAndSensitive", minutes: 60 } })
+      assert.strictEqual(removed.status, 409)
+      assert.isNull(Result.getOrThrow(yield* begin("approval.begin", { approval_id: id })).model.grant?.chosen ?? null)
       const over = yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId: id, chosen: { width: "anyPr", minutes: 1441 } })
       assert.strictEqual(over.status, 409)
       const chosen = { width: "anyPr", minutes: 240 }

@@ -6,6 +6,7 @@
  * text. Option 2 lists the vault page's grant offer; option 3 the drafts of
  * `stopAskingDrafts`, which the page shows only when they allow the request.
  */
+import { choice, fact, reachSentence, type Sentence, sentence } from "@scro/core"
 import {
   actions,
   agentProposalIssue,
@@ -25,6 +26,7 @@ import {
   type GrantWidth,
   type Intent,
   type IntentAction,
+  offeredGrantWidths,
   type Policy,
   type Rule,
   revealInvisible,
@@ -35,7 +37,8 @@ import {
 import type { ApprovalOptions, ForAWhileWidth, StopAskingMachineOption, StopAskingReach } from "../../lib/approval-api"
 import { grantReach, grantStillAsks, stillAsksWords } from "../../lib/grant-words"
 import { durationsUnder } from "../approvals/gate-options"
-import { askedAction, grantChoices, grantOffer } from "./grant-offer"
+import { askedAction, grantOffer } from "./grant-offer"
+import { grantSentence } from "./sentence"
 
 /** The request's kind, in the plural: `pushes to main`, `merges into main`; `undefined` for an action the options name generically. */
 const kindWords = (action: IntentAction): string | undefined => {
@@ -98,31 +101,18 @@ const widthChip = (action: IntentAction, width: GrantWidth): string => {
 
 const forAWhile = (policy: Policy, action: IntentAction, offer: GrantOffer): ApprovalOptions["forAWhile"] => {
   const offered = new Set(offer.choices.map((c) => c.width))
-  const choices = grantChoices(policy, action).filter((c) => offered.has(c.key))
-  const scopeAt = (choice: (typeof choices)[number]) =>
-    grantScopeOf({ agentId: "", action, limit: offer.cap, width: choice.width, letThrough: choice.letThrough })
-  const widths = choices.flatMap((choice): ReadonlyArray<ForAWhileWidth> => {
-    const scope = scopeAt(choice)
-    if (choice.letThrough.length > 0 || scope === undefined) return []
-    const wider = choices.find((c) => c.width === choice.width && c.letThrough.length > 0)
-    const widerScope = wider === undefined ? undefined : scopeAt(wider)
-    const widthCap = grantCapFor(policy, action.action, choice.width)
+  const widths = offeredGrantWidths(policy, action).filter((width) => offered.has(width)).flatMap((width): ReadonlyArray<ForAWhileWidth> => {
+    const scope = grantScopeOf({ agentId: "", action, limit: offer.cap, width })
+    if (scope === undefined) return []
+    const widthCap = grantCapFor(policy, action.action, width)
     return [
       {
-        key: choice.key,
-        chip: widthChip(action, choice.width),
+        key: width,
+        chip: widthChip(action, width),
         reach: grantReach(scope),
+        parts: grantSentence(scope),
         stillAsks: grantStillAsks(scope),
         ...(widthCap === "none" ? {} : { cap: widthCap }),
-        letThrough:
-          wider === undefined || widerScope === undefined
-            ? null
-            : {
-                key: wider.key,
-                label: `Let ${wider.letThrough.map((key) => stillAsksWords(action.action, key)).join(" and ")} through too`,
-                stillAsks: grantStillAsks(widerScope),
-                warning: "Sensitive paths change what runs in CI and what gets built.",
-              },
       },
     ]
   })
@@ -184,12 +174,31 @@ const ruleReach = (rule: Rule): string => {
   }
 }
 
+/** The approval sentence of a rule: the action, then the repo or owner it reaches, which the person can widen. */
+const ruleParts = (rule: Rule): Sentence => {
+  const repo = choice("repo", rule.repo.endsWith("/*") ? `every ${rule.repo.slice(0, -2)} repo` : rule.repo)
+  const ref = (value: string | undefined) => fact(value === undefined ? "any branch" : value === defaultBranchToken ? "the default branch" : value)
+  switch (rule.action) {
+    case "git.push":
+      return sentence`push to ${ref(rule.when?.branch)} of ${repo}`
+    case "pr.merge":
+      return sentence`merge ${fact("any pull request")} into ${ref(rule.when?.base)} of ${repo}`
+    case "pr.auto_merge":
+      return sentence`turn on auto-merge for ${fact("any pull request")} into ${ref(rule.when?.base)} of ${repo}`
+  }
+  const words = ruleReach(rule)
+  const where = rule.repo.endsWith("/*") ? `every ${rule.repo.slice(0, -2)} repo` : rule.repo
+  const at = words.lastIndexOf(where)
+  return at === -1 ? reachSentence(words) : [fact(words.slice(0, at)), repo, ...(at + where.length === words.length ? [] : [fact(words.slice(at + where.length))])]
+}
+
 const reachOf = (policy: Policy, draft: StopAskingDraft, owner: string, agentId: string): StopAskingReach => {
   const highImpact = agentProposalIssue(policy, draft.policy)?._tag === "HighImpact"
   if (draft.reach === "listOwner") {
     return {
       reach: draft.reach,
       chip: `list ${owner}`,
+      parts: sentence`write in ${fact(owner)} as in your other owners, pushes included`,
       sentence: `List ${owner} as your owner: every agent may then write there as on your other owners, pushes included.`,
       highImpact,
     }
@@ -198,6 +207,8 @@ const reachOf = (policy: Policy, draft: StopAskingDraft, owner: string, agentId:
     return {
       reach: draft.reach,
       chip: "outside your owners",
+      parts: sentence`push to ${fact("any repo outside your owners")}, never forced`,
+      stillAsks: ["a push to a default branch or release/*"],
       sentence:
         "Changes your policy: every agent may push to a repo outside your owners, never forced, until you change it back. A push to its default branch or release/* still asks.",
       highImpact,
@@ -209,7 +220,7 @@ const reachOf = (policy: Policy, draft: StopAskingDraft, owner: string, agentId:
   const reachWords = rule === null ? "do this" : ruleReach(rule)
   const stillText = still.length === 0 ? "" : ` Still asks: ${still.join(", ")}.`
   const shownAgent = revealInvisible(agentId)
-  const sentence = `Changes your policy: every agent, not only ${shownAgent}, may ${reachWords} until you change it back.${stillText}`
+  const change = `Changes your policy: every agent, not only ${shownAgent}, may ${reachWords} until you change it back.${stillText}`
   const machines: ReadonlyArray<StopAskingMachineOption> = [
     ...(canScopeRuleToAgent(agentId)
       ? [
@@ -223,13 +234,15 @@ const reachOf = (policy: Policy, draft: StopAskingDraft, owner: string, agentId:
     {
       reach: "everyMachine" as const,
       chip: "Every machine",
-      sentence,
+      sentence: change,
     },
   ]
   return {
     reach: draft.reach,
     chip: draft.reach === "owner" ? `all of ${owner}` : (rule?.repo ?? ""),
-    sentence,
+    sentence: change,
+    ...(rule === null ? {} : { parts: ruleParts(rule) }),
+    ...(still.length === 0 ? {} : { stillAsks: still }),
     highImpact,
     machines,
   }
@@ -259,7 +272,7 @@ export const stopAskingFor = (
 export const requestReach = (intent: Intent): string | null => {
   const action = askedAction(intent)
   if (action === undefined || action.targets.repo === undefined) return null
-  const scope = grantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 }, width: "exact", letThrough: [] })
+  const scope = grantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 }, width: "exact" })
   return scope === undefined ? null : grantReach(scope)
 }
 

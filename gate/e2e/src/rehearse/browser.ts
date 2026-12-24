@@ -1194,7 +1194,6 @@ export class RehearsalBrowser {
     readonly approvalId: string
     readonly decision: "approve" | "deny"
     readonly mode?: "once" | "grant"
-    readonly grantWidthLabel?: string
     readonly expectedText?: ReadonlyArray<string>
   }): Promise<void> {
     await this.page.goto(`${this.gateOriginUrl}/approvals/${encodeURIComponent(input.approvalId)}`)
@@ -1203,7 +1202,7 @@ export class RehearsalBrowser {
       const denyBtn = this.page.getByRole("button", { name: /^Deny$/i }).first()
       await denyBtn.waitFor()
       await denyBtn.click()
-      const confirmDeny = this.page.locator(".confirm").getByRole("button", { name: /^Deny$/i })
+      const confirmDeny = this.page.locator(".ask-no").getByRole("button", { name: /^Deny$/i })
       await confirmDeny.waitFor()
       const [denyRes] = await Promise.all([
         this.page.waitForResponse((res) => res.request().method() === "POST" && res.url().includes("/deny")),
@@ -1214,34 +1213,17 @@ export class RehearsalBrowser {
       return
     }
 
-    const forGroup = this.page.getByRole("group", { name: "For" })
-    if (input.mode === "once") {
-      const onceChip = forGroup.getByRole("button", { name: "Once", exact: true })
-      const handoffReady = this.page.getByRole("button", { name: /^Review:|review and approve|approve.*on.*vault/i })
-      await Promise.race([onceChip.waitFor(), handoffReady.waitFor()])
-      if ((await onceChip.count()) > 0 && (await onceChip.isVisible())) {
-        await onceChip.click()
-      }
-    } else if (input.mode === "grant") {
-      await forGroup.waitFor()
-      const grantChip = forGroup.locator("button.time-chip:not(.is-locked):not(.policy-chip):not(.time-chip-other)").filter({
-        hasNotText: /^Once$/,
-      }).first()
-      await grantChip.waitFor()
-      await grantChip.click()
-      if (input.grantWidthLabel !== undefined) {
-        const changeBtn = this.page.getByText("Change what it covers", { exact: true })
-        if ((await changeBtn.count()) > 0 && (await changeBtn.isVisible())) {
-          await changeBtn.click()
-        }
-        const widthChip = this.page.getByRole("button", { name: input.grantWidthLabel, exact: true })
-        await widthChip.waitFor()
-        await widthChip.click()
-      }
+    const handoffBtn = this.page.getByRole("button", { name: /^Review and approve$/i })
+    await handoffBtn.waitFor()
+    // The time is plain text, not a select, when the approval offers only "just once".
+    const time = this.page.getByRole("combobox", { name: "How long", exact: true })
+    if (input.mode === "grant" || (input.mode === "once" && (await time.count()) > 0)) {
+      const wanted = input.mode === "grant" ? /^for / : /^just once/
+      await time.selectOption(await time.locator("option:not([disabled])").filter({ hasText: wanted }).first().getAttribute("value"))
+      const picked = (await time.locator("option:checked").textContent()) ?? ""
+      expectCondition(wanted.test(picked), `approval time for "${input.mode}"`, String(wanted), picked)
     }
 
-    const handoffBtn = this.page.getByRole("button", { name: /^Review:|review and approve|approve.*on.*vault/i })
-    await handoffBtn.waitFor()
     const [beginRes] = await Promise.all([this.waitForPost("/v1/relay/approval.begin"), handoffBtn.click()])
     await this.page.waitForURL((url) => url.origin === this.vaultOriginUrl && url.hash.startsWith("#approval="))
     if (beginRes.status() === 401) {

@@ -3,7 +3,7 @@
 // lists as internal on the approval; a share named by its looked-up file, and
 // refused when the lookup fails; a draft sent by id refused; grants and
 // "from now on" rules for an address and for an internal domain.
-import type { AuthorizeRequest, AuthorizeResponse } from "@scro/core"
+import { type AuthorizeRequest, type AuthorizeResponse, sentenceText } from "@scro/core"
 import { type WorkspaceActionName, workspaceActions, workspaceDefaultPolicy, workspaceDraftContentMessage, type WorkspacePolicy } from "@scro/core/googleworkspace"
 import { assert, beforeEach, describe, it } from "@effect/vitest"
 import { Effect, Fiber, Schema } from "effect"
@@ -135,6 +135,7 @@ describe("the Google Workspace gate", () => {
       const detail = yield* approvalDetail(browser, id)
       assert.includeMembers(detail.targetChips?.map((c) => c.text) ?? [], ["Budget 2027", "reader"])
       assert.deepStrictEqual(detail.options?.forAWhile?.widths.map((w) => w.key), ["exact", "anyRole"])
+      assert.include(sentenceText(detail.parts ?? []), "share file “Budget 2027” with ")
     }).pipe(Effect.provide(layer())),
   )
 
@@ -158,7 +159,9 @@ describe("the Google Workspace gate", () => {
       const guests = { id: "e1", summary: "Standup", attendees: [{ email: "bo@other.example" }] }
       testWorkspace.answer = () => ({ status: 200, stamp, body: utf8(JSON.stringify(guests)) })
       const { id } = yield* ask(browser, change)
-      assert.include((yield* approvalDetail(browser, id)).intent, "bo@other.example")
+      const invited = yield* approvalDetail(browser, id)
+      assert.include(invited.intent, "bo@other.example")
+      assert.include(sentenceText(invited.parts ?? []), "this event with bo@other.example (external) on calendar ")
     }).pipe(Effect.provide(layer())),
   )
 

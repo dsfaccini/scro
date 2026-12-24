@@ -12,48 +12,22 @@ import axe from "axe-core"
 import { type Browser, chromium, type Locator, type Page } from "playwright-core"
 import { afterAll, assert, beforeAll, describe, inject, it } from "vitest"
 import { Result, Schema } from "effect"
-import { awsGrantOffer, awsPresenter, awsRuleChip, awsRuleReach, awsScopeAxesForAction, awsStopAskingDrafts, awsAskedAction, bedrockInvokeWidthCaps, type AwsIntent, type AwsPolicy, awsDefaultPolicy, awsIntentSummary } from "@scro/core/aws"
-import { entityChipsFromAxes, resolveScopeAxis } from "@scro/core"
-import {
-  aiInvokeWidthCaps,
-  cloudflareAskedAction,
-  cloudflareDefaultPolicy,
-  cloudflareGrantOffer,
-  cloudflareIntentSummary,
-  cloudflareModelAxis,
-  cloudflareModelFamily,
-  cloudflareOperationAxis,
-  cloudflarePresenter,
-  cloudflareRuleReach,
-  cloudflareScopeAxesForAction,
-  cloudflareStopAskingDrafts,
-  type CloudflareIntent,
-  type CloudflarePolicy,
-  stripCloudflareModelPrefix,
-} from "@scro/core/cloudflare"
-import { gcpAskedAction, gcpDefaultPolicy, gcpGrantCapFor, gcpGrantOffer, gcpIntentSummary, gcpPresenter, gcpRuleChip, gcpRuleReach, gcpScopeAxesForAction, gcpStopAskingDrafts, type GcpIntent, type GcpPolicy, vertexInvokeWidthCaps, vertexMethodShort } from "@scro/core/gcp"
-import {
-  llmActions,
-  llmAskedAction,
-  llmDefaultPolicy,
-  llmGrantCapFor,
-  llmGrantOffer,
-  type LlmIntent,
-  llmIntentSummary,
-  llmModelAxis,
-  llmOperationAxis,
-  type LlmPolicy,
-  llmPresenter,
-  llmProviderAxis,
-  llmRuleReach,
-  llmScopeAxes,
-  llmStopAskingDrafts,
-} from "@scro/core/llm"
+import { type AwsIntent, type AwsPolicy, awsDefaultPolicy, awsIntentSummary, awsPresenter } from "@scro/core/aws"
+import type { Sentence, ViewSection } from "@scro/core"
+import { type CloudflareIntent, type CloudflarePolicy, cloudflareDefaultPolicy, cloudflareIntentSummary, cloudflarePresenter } from "@scro/core/cloudflare"
+import { gcpDefaultPolicy, gcpGrantCapFor, type GcpIntent, gcpIntentSummary, type GcpPolicy, gcpPresenter } from "@scro/core/gcp"
+import { llmDefaultPolicy, type LlmIntent, llmIntentSummary, type LlmPolicy, llmPresenter } from "@scro/core/llm"
 import { buildIntent, canonicalJson, defaultPolicy, evaluate, type Intent, intentSummary } from "@scro/core/github"
 import { buildPgIntentFromAction, pgIntentSummary, pgPresenter } from "@scro/core/pg"
-import type { ApprovalDetail } from "../src/lib/approval-api"
+import type { ApprovalDetail, ApprovalOptions } from "../src/lib/approval-api"
 import { approvalOptions } from "../src/server/github/approval-options"
 import { githubPresenter } from "../src/server/github/present"
+import { requestSentence } from "../src/server/github/sentence"
+import { awsApprovalPages } from "../src/server/aws/pages"
+import { cloudflareApprovalPages } from "../src/server/cloudflare/pages"
+import { gcpApprovalPages } from "../src/server/gcp/pages"
+import { llmApprovalPages } from "../src/server/llm/pages"
+import { choices, denyOpen, pickWord, says, word } from "./ask"
 import { observeBrowserFailure } from "./failure-artifacts.mjs"
 import {
   checkActiveFocusNotObscured,
@@ -90,11 +64,36 @@ const phone = { width: 390, height: 844 }
 const firstScreenMargin = 32
 
 const githubPolicy = defaultPolicy(["acme"])
+/** `parts` as the server sends it: the gate's sentence, or none. */
+const partsOf = (parts: Sentence | undefined) => (parts === undefined ? {} : { parts })
 const githubApproval = (id: string, intent: Intent): ApprovalDetail => ({
+  ...partsOf(requestSentence(intent)),
   id, gate: "github", agentId: intent.agentId, status: "pending", createdAt: Date.now(), waiting: true,
   deniedUntil: null, denyReason: null, expiredBy: null, blockedUntil: null,
   intent: Result.getOrThrow(canonicalJson(intent)), summary: intentSummary(intent), view: githubPresenter.approval(intent),
   grantAction: null, grantCap: null, grantWidths: [], noGrant: null, options: approvalOptions(githubPolicy, intent),
+  grant: null, settledBy: null, agentPending: [], group: [], repeatOf: null, askContext: null, next: null,
+  afterDecision: "next", firstTime: { repos: [], agent: false }, sameAddressAsAgent: "no", previous: null, vaultUrl: vaultOrigin,
+})
+
+/** A pending approval of another gate, with the sentence, the options and the sections its server sends. */
+const gateApproval = <Policy, GateIntent extends { readonly agentId: string }>(
+  id: string,
+  gate: string,
+  pages: {
+    readonly options: (policy: Policy, intent: GateIntent) => ApprovalOptions | null
+    readonly requestSentence?: (intent: GateIntent) => Sentence | undefined
+    readonly targetChips?: (intent: GateIntent) => ApprovalDetail["targetChips"]
+  },
+  policy: Policy,
+  intent: GateIntent,
+  shown: { readonly summary: string; readonly view: ReadonlyArray<ViewSection> },
+): ApprovalDetail => ({
+  id, gate, agentId: intent.agentId, status: "pending", createdAt: Date.now(), waiting: false,
+  deniedUntil: null, denyReason: null, expiredBy: null, blockedUntil: null,
+  intent: Result.getOrThrow(canonicalJson(intent)), ...shown, targetChips: pages.targetChips?.(intent) ?? [],
+  ...partsOf(pages.requestSentence?.(intent)),
+  grantAction: null, grantCap: null, grantWidths: [], noGrant: null, options: pages.options(policy, intent),
   grant: null, settledBy: null, agentPending: [], group: [], repeatOf: null, askContext: null, next: null,
   afterDecision: "next", firstTime: { repos: [], agent: false }, sameAddressAsAgent: "no", previous: null, vaultUrl: vaultOrigin,
 })
@@ -190,7 +189,7 @@ describe("phone layout", () => {
     await page.goto(`${origin}/approvals`)
     await page.locator("a[href^='/approvals/apr_']").first().click()
     await page.getByText("A first time. Read this one closely.").waitFor()
-    await page.getByRole("heading", { name: /bot\.invoke/ }).waitFor()
+    await page.locator(".ask-summary", { hasText: "bot.invoke" }).waitFor()
     await onFirstScreen(page.getByRole("button", { name: "Review and approve", exact: true }), "a GitHub approval")
     await fitsWidth("a GitHub approval")
     assert.deepStrictEqual(errors, [])
@@ -201,9 +200,9 @@ describe("phone layout", () => {
     holdAuthorize(origin, call, held.signal)
     await page.goto(`${origin}/approvals`)
     await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
-    const question = page.getByRole("group", { name: "Allow" })
-    await question.getByRole("group", { name: "For" }).getByRole("button", { name: "4 h", exact: true }).click()
-    await onFirstScreen(page.getByRole("button", { name: /^Review: allow until / }), "an approval with a grant picked")
+    await pickWord(page, "How long", /^for 4 h/)
+    assert.match(await says(page), /until .+ up to \d+ times$/)
+    await onFirstScreen(page.getByRole("button", { name: "Review and approve", exact: true }), "an approval with a grant picked")
     await fitsWidth("an approval with a grant picked")
     await checkTargets("an approval with a grant picked")
     assert.deepStrictEqual(errors, [])
@@ -243,16 +242,14 @@ describe("phone layout", () => {
         await approve.waitFor()
         if (sensitive) {
           await page.evaluate(() => document.fonts.ready)
-          const warning = await page.locator(".approval-fact-paths.attention").getByText(path, { exact: true }).boundingBox()
-          const decision = await approve.boundingBox()
-          assert.isBelow((warning?.y ?? Infinity) + (warning?.height ?? 0), decision?.y ?? 0)
-          assert.isAtMost((decision?.y ?? Infinity) + (decision?.height ?? 0), phone.height)
+          await onFirstScreen(page.locator(".ask-note", { hasText: "Pull request 12 changes" }).getByText(path, { exact: true }), "the notice of a changed workflow")
+          await onFirstScreen(approve, "a PR merge that changes a workflow")
         } else {
           await onFirstScreen(approve, "a PR merge with failed checks")
         }
         assert.isTrue(await page.getByText("failure", { exact: true }).isVisible())
-        assert.strictEqual(await page.getByRole("link", { name: "Changes at a134ef9 on GitHub" }).getAttribute("href"), diff)
-        const commit = page.locator("summary", { hasText: "PR #12 head commit" })
+        assert.strictEqual(await page.getByRole("link", { name: "Open pull request 12 at a134ef9 on GitHub" }).getAttribute("href"), diff)
+        const commit = page.locator("summary", { hasText: "Head commit" })
         const full = page.getByText(headSha, { exact: true }).first()
         assert.isFalse(await full.isVisible())
         await commit.press("Enter")
@@ -302,7 +299,7 @@ describe("phone layout", () => {
       const warning = await page.locator(".approval-fact-paths.attention").getByText(path, { exact: true }).boundingBox()
       const decision = await approve.boundingBox()
       assert.isBelow((warning?.y ?? Infinity) + (warning?.height ?? 0), decision?.y ?? 0)
-      assert.isTrue(await page.getByRole("button", { name: "Request metadata" }).isVisible())
+      assert.isTrue(await page.getByText("Request details", { exact: true }).isVisible())
       const link = page.getByRole("link", { name: "Changes up to aaaaaaa on GitHub" })
       assert.strictEqual(await link.getAttribute("href"), `https://github.com/${repo}/compare/${base}...${sha}`)
       await fitsWidth("a push with a sensitive workflow path")
@@ -315,62 +312,59 @@ describe("phone layout", () => {
   it("C-approval-page-return: Other refuses a time over the cap; back from the vault page and after a reload, the page as the person left it", async () => {
     await page.goto(`${origin}/approvals`)
     await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
-    const question = page.getByRole("group", { name: "Allow" })
-    const durations = question.getByRole("group", { name: "For" })
-    await durations.getByRole("button", { name: "4 h", exact: true }).click()
-    const chipTexts = (await durations.getByRole("button").allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim())
-    assert.deepStrictEqual(chipTexts, ["Once", "15 min", "1 h", "4 h", "24 h", "Other", "From now on"])
-    await durations.getByRole("button", { name: "Other" }).click()
+    await pickWord(page, "How long", /^for 4 h/)
+    const times = (await choices(page, "How long")).map((text) => text.replace(/,.*/, ""))
+    assert.deepStrictEqual(times, ["just once", "for 15 min", "for 1 h", "for 4 h", "for 8 h", "for 24 h", "from now on (changes your policy)", "another time…"])
+    await pickWord(page, "How long", /^another time/)
     const field = page.getByLabel(/^For how many hours/)
     assert.isTrue(await field.evaluate((element) => element === document.activeElement))
     await field.fill("6")
-    const approve = page.locator(".decision-buttons .btn-approve")
-    const sixHours = await approve.innerText()
-    const sentenceBefore = await page.locator(".live-sentence").innerText()
-    await field.fill("30")
-    await page.getByText("At most 24 h.").waitFor()
-    assert.strictEqual(await approve.innerText(), sixHours)
-    assert.strictEqual(await page.locator(".live-sentence").innerText(), sentenceBefore)
-    assert.isFalse(await approve.isDisabled())
-    await field.fill("23.75")
-    const twentyThreeHours = await approve.innerText()
-    const twentyThreeSentence = await page.locator(".live-sentence").innerText()
-    await field.fill("30.25")
-    await page.getByText("At most 24 h.").waitFor()
-    assert.strictEqual(await approve.innerText(), twentyThreeHours)
-    assert.strictEqual(await page.locator(".live-sentence").innerText(), twentyThreeSentence)
+    const approve = page.locator(".ask-buttons .btn-primary")
+    const sixHours = await says(page)
+    for (const [over, under] of [["30", "6"], ["30.25", "23.75"]] as const) {
+      await field.fill(under)
+      const before = await says(page)
+      await field.fill(over)
+      await page.getByText("At most 24 h.", { exact: true }).waitFor()
+      assert.strictEqual(await says(page), before)
+      assert.isFalse(await approve.isDisabled())
+    }
     await field.fill("6")
-    await fitsWidth("an approval with Other open")
+    await fitsWidth("an approval with another time open")
 
     // Back from the vault page without a tap: the page as it was, every control usable, the pick changeable.
     await openSheet(page, () => approve.click())
     await closeSheet(page)
-    await page.waitForFunction(() => document.querySelector<HTMLButtonElement>(".decision-buttons .btn-approve")?.disabled === false)
+    await page.waitForFunction(() => document.querySelector<HTMLButtonElement>(".ask-buttons .btn-primary")?.disabled === false)
     assert.strictEqual(await field.inputValue(), "6")
     assert.strictEqual(await page.locator(".handed-off").count(), 0)
-    await durations.getByRole("button", { name: "1 h" }).click()
+    await pickWord(page, "How long", /^for 1 h/)
     assert.strictEqual(await field.count(), 0)
-    assert.notStrictEqual(await approve.innerText(), sixHours)
+    assert.notStrictEqual(await says(page), sixHours)
 
-    // A reload of the approval's page keeps the pick; an open from the list starts at Once (approval-options §6.3).
+    // A reload of the approval's page keeps the pick; an open from the list starts at just once (approval-options §6.3).
+    const selected = () => word(page, "How long").locator("option:checked").textContent()
     await page.reload()
-    await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", pressed: true }).waitFor()
-    // An open from a notification, which a home-screen app can load in this same tab, starts at Once too, and drops its mark.
+    await word(page, "How long").waitFor()
+    assert.match((await selected()) ?? "", /^for 1 h/)
+    // An open from a notification, which a home-screen app can load in this same tab, starts at just once too, and drops its mark.
     const approvalPath = new URL(page.url()).pathname
     await page.goto(`${origin}${approvalPath}?from=notification`)
     await page.getByRole("button", { name: "Review and approve", exact: true }).waitFor()
+    assert.strictEqual(await selected(), "just once")
     assert.notInclude(page.url(), "from=notification")
-    await durations.getByRole("button", { name: "4 h", exact: true }).click()
+    await pickWord(page, "How long", /^for 4 h/)
     await page.reload()
-    await page.getByRole("group", { name: "For" }).getByRole("button", { name: "4 h", pressed: true }).waitFor()
-    // Through a sign-in too: the mark rides the return path, and the page after it opens with Once.
+    await word(page, "How long").waitFor()
+    assert.match((await selected()) ?? "", /^for 4 h/)
+    // Through a sign-in too: the mark rides the return path, and the page after it opens with just once.
     await page.context().clearCookies()
     await page.goto(`${origin}${approvalPath}?from=notification`)
     await page.waitForURL((url) => url.pathname === "/login")
     assert.strictEqual(new URL(page.url()).searchParams.get("next"), `${approvalPath}?from=notification`)
     assert.strictEqual(await signIn(page, origin, vault, `${approvalPath}?from=notification`), approvalPath)
     await page.getByRole("button", { name: "Review and approve", exact: true }).waitFor()
-    assert.strictEqual(await durations.getByRole("button", { name: "Once", exact: true }).getAttribute("aria-pressed"), "true")
+    assert.strictEqual(await selected(), "just once")
     assert.notInclude(page.url(), "from=notification")
     await page.goto(`${origin}/approvals`)
     await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
@@ -401,14 +395,16 @@ describe("phone layout", () => {
       })
       await page.goto(`${origin}/approvals`)
       await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
-      await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", exact: true }).click()
-      await page.getByRole("group", { name: "For" }).getByRole("button", { name: "Other" }).click()
+      await pickWord(page, "How long", /^for 1 h/)
+      await pickWord(page, "How long", /^another time/)
       await page.getByLabel(/^For how many hours/).fill("0.5")
       durations = [60, 15]
       diagnostics.record({ event: "dispatch pageshow", durations })
       await page.evaluate(() => window.dispatchEvent(new Event("pageshow")))
-      await page.getByText("limit 1 h", { exact: true }).waitFor()
-      assert.strictEqual(await page.getByRole("group", { name: "For" }).getByRole("button", { name: "Other" }).count(), 0)
+      await page.getByText("at most 1 h.").waitFor()
+      const offered = await choices(page, "How long")
+      assert.isFalse(offered.includes("another time…"))
+      assert.isTrue(offered.includes("for 4 h (the limit is 1 h)!"))
       assert.deepStrictEqual(errors, [])
     } catch (error) {
       const root = process.env["SCRO_BROWSER_FAILURE_DIR"]
@@ -459,11 +455,10 @@ describe("phone layout", () => {
       await page.evaluate(() => window.dispatchEvent(new Event("pageshow")))
       assert.strictEqual(reads, 1)
       initial.resolve()
-      await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", exact: true }).click()
-      const durations = page.getByRole("group", { name: "For" })
-      await durations.getByRole("button", { name: /1 h/ }).waitFor()
-      assert.strictEqual(await durations.getByRole("button", { name: "2 h", exact: true }).count(), 0)
-      assert.isTrue(await durations.getByRole("button", { name: "15 min", exact: true }).isVisible())
+      await pickWord(page, "How long", /^for 1 h/)
+      const offered = await choices(page, "How long")
+      assert.isFalse(offered.some((text) => text.startsWith("for 2 h")))
+      assert.isTrue(offered.some((text) => text.startsWith("for 15 min") && !text.endsWith("!")))
       assert.strictEqual(reads, 2)
     } finally {
       initial.resolve()
@@ -502,8 +497,8 @@ describe("phone layout", () => {
         await page.goto(`${origin}/approvals`)
         await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
         await page.locator('[data-flow="approval"][data-event="Read"]').waitFor()
-        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", exact: true }).click()
-        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "Other" }).click()
+        await pickWord(page, "How long", /^for 1 h/)
+        await pickWord(page, "How long", /^another time/)
         await page.getByLabel(/^For how many hours/).fill("0.5")
 
         hold = true
@@ -532,8 +527,8 @@ describe("phone layout", () => {
         }, returnEvent)
         assert.strictEqual(reads, countBeforeReturn)
         older.resolve()
-        await page.getByText("limit 1 h", { exact: true }).waitFor()
-        assert.strictEqual(await page.getByRole("group", { name: "For" }).getByRole("button", { name: "Other" }).count(), 0)
+        await page.getByText("at most 1 h.").waitFor()
+        assert.isFalse((await choices(page, "How long")).includes("another time…"))
         assert.strictEqual(reads, countBeforeReturn + 1)
       } finally {
         older.resolve()
@@ -572,7 +567,7 @@ describe("phone layout", () => {
   it("C217, C218: the tapped Review and approve stays put until the page leaves; after the approval, the next request starts with it in one line and Approve on the first screen", async () => {
     await page.goto(`${origin}/approvals`)
     await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
-    await page.getByRole("group", { name: "Allow" }).waitFor()
+    await word(page, "How long").waitFor()
     const approved = new URL(page.url()).pathname.split("/").at(-1) ?? ""
     // C218: from the tap until the page leaves, the pressed button keeps its words and its place, disabled, and nothing
     // else invites a tap; the hand-off shows only once the page is back. `beforeunload`, as the navigation to the vault
@@ -586,29 +581,35 @@ describe("phone layout", () => {
     await vault.play(`#approval=${approved}`)
     await closeSheet(page)
     await page.locator(".decided-line", { hasText: /^Last approved: label\.manage / }).waitFor({ timeout: 10_000 })
-    await page.getByRole("heading", { name: /bot\.invoke/ }).waitFor()
+    await page.locator(".ask-summary", { hasText: "bot.invoke" }).waitFor()
     assert.strictEqual(new URL(page.url()).searchParams.get("after"), approved)
     // C292: the next request shows once its own read answers, so nothing above Approve moves after it shows.
     await onFirstScreen(page.getByRole("button", { name: "Review and approve", exact: true }), "the next request")
     await fitsWidth("the next request")
 
-    // C282: a deny takes a second tap below the buttons; a double tap where Deny was lands on Cancel. Before the tap
-    // nothing of it is on the page, and its question never moves Approve.
-    assert.strictEqual(await page.locator(".decision .confirm").count(), 0)
-    const approveBefore = await page.getByRole("button", { name: "Review and approve", exact: true }).boundingBox()
+    // C282, C-sentence-approval-form: Deny opens its own screen, where Cancel stands in Deny's place, so a double tap denies nothing.
     const denyBox = await page.getByRole("button", { name: "Deny", exact: true }).boundingBox()
     if (denyBox === null) return assert.fail("no Deny")
     const spot = { x: denyBox.x + denyBox.width / 2, y: denyBox.y + denyBox.height - 2 }
     await page.touchscreen.tap(spot.x, spot.y)
     await page.touchscreen.tap(spot.x, spot.y)
-    await page.getByRole("button", { name: "Deny", exact: true }).waitFor()
-    assert.strictEqual(await page.getByRole("group", { name: "Deny this request?" }).count(), 0)
+    await page.getByRole("button", { name: "Review and approve", exact: true }).waitFor()
+    assert.strictEqual(await page.locator(".ask-no").count(), 0)
     await page.touchscreen.tap(spot.x, spot.y)
-    const confirmDeny = page.getByRole("group", { name: "Deny this request?" }).getByRole("button", { name: "Deny" })
-    assert.isAbove((await confirmDeny.boundingBox())?.y ?? 0, denyBox.y + denyBox.height)
-    assert.isFalse(await page.getByRole("button", { name: "Review and approve", exact: true }).isDisabled())
-    assert.deepStrictEqual(await page.getByRole("button", { name: "Review and approve", exact: true }).boundingBox(), approveBefore)
-    await fitsWidth("Deny's second tap")
+    await page.locator(".ask-no").waitFor()
+    assert.match(await says(page), /^Don’t let laptop-claude .+ this time$/)
+    const confirmDeny = page.locator(".ask-no").getByRole("button", { name: "Deny", exact: true })
+    assert.isAbove((await confirmDeny.boundingBox())?.x ?? 0, denyBox.x + denyBox.width)
+    // The way back keeps what the person chose and typed.
+    await word(page, "How far this goes").selectOption("hour")
+    await page.getByLabel("Tell it what to do instead (optional)").fill("Use the queue")
+    await fitsWidth("the Deny screen")
+    await checkTargets("the Deny screen")
+    await page.getByRole("button", { name: "Cancel", exact: true }).click()
+    await page.getByRole("button", { name: "Deny", exact: true }).click()
+    assert.strictEqual(await page.getByLabel("Tell it what to do instead (optional)").inputValue(), "Use the queue")
+    assert.strictEqual(await word(page, "How far this goes").inputValue(), "hour")
+    await word(page, "How far this goes").selectOption("once")
 
     // The last one decided: Now says nothing waits.
     await confirmDeny.click()
@@ -616,6 +617,37 @@ describe("phone layout", () => {
     await page.locator(".decided-line", { hasText: /^Last denied: bot\.invoke / }).waitFor()
     await fitsWidth("the list after the last decision")
     assert.deepStrictEqual(errors, [])
+  })
+
+  it("C-sentence-approval-form: Back after an approval passes over it to the list, also when the tab opened on it", async () => {
+    const labelCall = authorizeCall("laptop-claude", "POST", "https://api.github.com/repos/acme/widgets/labels", JSON.stringify({ name: "back-past", color: "00ff00" }))
+    for (const openedOn of ["the list", "the approval"]) {
+      const hold = new AbortController()
+      const tab = await page.context().newPage()
+      try {
+        holdAuthorize(origin, labelCall, hold.signal)
+        await tab.goto(`${origin}/approvals`)
+        const link = tab.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first()
+        await link.waitFor()
+        const path = (await link.getAttribute("href")) ?? ""
+        const id = path.split("/").at(-1) ?? ""
+        // A tab a link opens has nothing behind the approval, as one a notification opens does.
+        const [own] = openedOn === "the list"
+          ? [tab, await link.click()]
+          : await Promise.all([page.context().waitForEvent("page"), tab.evaluate((url) => void window.open(url, "_blank", "noopener"), path)])
+        await own.getByRole("button", { name: "Review and approve", exact: true }).waitFor()
+        await vault.play(`#approval=${id}`)
+        await own.goto(`${origin}/approvals/${id}/next`)
+        await own.getByText("Nothing is waiting for you.").or(own.locator(".decided-line")).first().waitFor()
+        await own.goBack()
+        await own.waitForURL(`${origin}/approvals`)
+        await own.getByRole("heading", { name: "Now" }).waitFor()
+        if (own !== tab) await own.close()
+      } finally {
+        hold.abort()
+        await tab.close()
+      }
+    }
   })
 
   it("reads the decided outcome after a deny commits with a pending reply held", async () => {
@@ -652,7 +684,7 @@ describe("phone layout", () => {
       const old: unknown = JSON.parse(await prepared.promise)
       assert.isTrue(old !== null && typeof old === "object" && "status" in old && old.status === "pending")
       await page.getByRole("button", { name: "Deny", exact: true }).click()
-      const confirm = page.getByRole("group", { name: "Deny this request?" }).getByRole("button", { name: "Deny" })
+      const confirm = page.locator(".ask-no").getByRole("button", { name: "Deny", exact: true })
       await page.evaluate(() => {
         const fetchFromPage = window.fetch
         Reflect.set(window, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -752,24 +784,31 @@ describe("phone layout", () => {
 
   /** The decision as the page shows it: the approve button's words and place, what is disabled, and whether it says it was handed off. */
   const decision = () => {
-    const approve = document.querySelector<HTMLButtonElement>(".decision-buttons .btn-approve")
+    const approve = document.querySelector<HTMLButtonElement>(".ask-buttons .btn-primary")
     const box = approve?.getBoundingClientRect()
     return {
       text: approve?.textContent ?? null,
       place: box === undefined ? null : [box.x, box.y, box.width, box.height],
       disabled: approve?.disabled ?? null,
       busy: approve?.getAttribute("aria-busy") ?? null,
-      denyDisabled: document.querySelector<HTMLButtonElement>(".decision-buttons .btn-deny")?.disabled ?? null,
+      denyDisabled: document.querySelector<HTMLButtonElement>(".ask-buttons .ask-grey")?.disabled ?? null,
       handedOff: document.querySelector(".handed-off") !== null,
     }
   }
 
-  /** `button` ends on the phone's first screen with `firstScreenMargin` to spare, once the page's fonts are in. */
-  const onFirstScreen = async (button: Locator, what: string) => {
+  /**
+   * `shown` ends on the phone's first screen, once the page's fonts are in: an approval's button in the bar at the
+   * screen's end, its text above that bar, and anything else with `firstScreenMargin` to spare.
+   */
+  const onFirstScreen = async (shown: Locator, what: string) => {
     await page.evaluate(() => document.fonts.ready)
-    const box = await button.boundingBox()
-    if (box === null) return assert.fail(`${what}: the button has no box`)
-    assert.isAtMost(box.y + box.height, phone.height - firstScreenMargin, `${what}: the button's bottom edge`)
+    const box = await shown.boundingBox()
+    if (box === null) return assert.fail(`${what}: no box`)
+    const foot = page.locator(".ask-foot")
+    const bar = (await foot.count()) === 0 ? null : await foot.boundingBox()
+    const inBar = await shown.evaluate((element) => element.closest(".ask-foot") !== null)
+    const end = inBar ? phone.height : (bar?.y ?? phone.height - firstScreenMargin)
+    assert.isAtMost(box.y + box.height, end, `${what}: the bottom edge`)
   }
 
   /** The page scrolls only vertically at the phone's width, with no nested interactive controls or <16px inputs. */
@@ -836,7 +875,8 @@ describe("phone layout", () => {
     await mapAwsCredential(page, origin, vault)
     const id = await awsAsk(origin, awsAuthorizeCall("laptop-claude", "secretsmanager GetSecretValue"))
     await page.goto(`${origin}/approvals/${id}`)
-    await page.getByRole("heading", { name: /secret\.read/ }).first().waitFor()
+    await page.locator(".ask-sentence").waitFor()
+    assert.match(await says(page), /^Let laptop-claude .+ just once$/)
     await onFirstScreen(page.getByRole("button", { name: "Review and approve", exact: true }), "the AWS approval")
     await fitsWidth("the AWS approval")
 
@@ -867,9 +907,8 @@ describe("phone layout", () => {
     holdAuthorize(origin, workspaceSendCall("laptop-claude"), held.signal)
     await page.goto(`${origin}/approvals`)
     await page.locator("a[href^='/approvals/apr_']", { hasText: /mail\.send/ }).first().click()
-    await page.getByRole("heading", { name: /mail\.send/ }).first().waitFor()
-    assert.isTrue(await page.getByRole("heading", { name: "mail.send to ana@example.com, external (+1 external)" }).isVisible())
-    await onFirstScreen(page.getByText("Bcc eve@evil.example · external"), "a send's external recipient")
+    await page.locator(".ask-sentence").waitFor()
+    await onFirstScreen(page.locator("main").getByText("eve@evil.example").first(), "a send's external recipient")
     await onFirstScreen(page.getByRole("button", { name: "Review and approve", exact: true }), "a Gmail send")
     assert.isTrue(await page.getByText("Please check the travel line before Friday.").last().isVisible())
     await fitsWidth("a Gmail send")
@@ -919,14 +958,15 @@ describe("phone layout", () => {
   })
 
   it("an invitation shows its title, time and text, a file delete names the file, and a send to one address offers a grant", async () => {
-    const open = async (call: object, action: string, heading: RegExp) => {
+    const open = async (call: object, action: string, sentence: RegExp) => {
       holdAuthorize(origin, call, held.signal)
       await page.goto(`${origin}/approvals`)
       await page.locator("a[href^='/approvals/apr_']", { hasText: action, hasNotText: "eve@evil.example" }).first().click()
-      await page.getByRole("heading", { name: heading }).first().waitFor()
+      await page.locator(".ask-sentence").waitFor()
+      assert.match(await says(page), sentence)
     }
-    await open(workspaceInviteCall("invite-agent"), "event.invite", /event\.invite/)
-    await onFirstScreen(page.getByText("Guest bo@other.example · external"), "an invitation's external guest")
+    await open(workspaceInviteCall("invite-agent"), "event.invite", /^Let invite-agent .+ just once$/)
+    await onFirstScreen(page.locator("main").getByText("bo@other.example").first(), "an invitation's external guest")
     await onFirstScreen(page.getByRole("button", { name: "Review and approve", exact: true }), "an invitation")
     assert.isTrue(await page.getByText("2027-01-12 09:00 UTC", { exact: true }).last().isVisible())
     assert.isTrue(await page.getByText("Please bring your numbers.").last().isVisible())
@@ -934,15 +974,15 @@ describe("phone layout", () => {
     await checkTargets("an invitation")
     await shoot("googleworkspace-invitation-390x844.png")
 
-    await open(workspaceDeleteCall("delete-agent"), "file.delete", /file\.delete/)
-    await onFirstScreen(page.locator(".entity-chip", { hasText: "Budget 2027" }), "the name of the file to delete")
+    await open(workspaceDeleteCall("delete-agent"), "file.delete", /^Let delete-agent .+ just once$/)
+    await onFirstScreen(page.locator("main").getByText("Budget 2027").first(), "the name of the file to delete")
     await onFirstScreen(page.getByRole("button", { name: "Review and approve", exact: true }), "a file delete")
     await fitsWidth("a file delete")
     await checkTargets("a file delete")
     await shoot("googleworkspace-file-delete-390x844.png")
 
-    await open(workspaceSendCall("grant-agent", []), "mail.send", /mail\.send to ana@example\.com/)
-    await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", exact: true }).click()
+    await open(workspaceSendCall("grant-agent", []), "mail.send", /^Let grant-agent send this mail to ana@example\.com/)
+    await pickWord(page, "How long", /^for 1 h/)
     await fitsWidth("a send with a grant picked")
     await checkTargets("a send with a grant picked")
     await shoot("googleworkspace-send-grant-390x844.png")
@@ -1226,16 +1266,15 @@ describe("phone layout", () => {
       holdAuthorize(origin, authorizeCall(agentId, "POST", "https://api.github.com/repos/acme/widgets/labels", JSON.stringify({ name: "wanted" })), held.signal)
       await page.goto(`${origin}/approvals`)
       await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
-      await page.getByRole("group", { name: "Allow" }).waitFor()
+      await word(page, "How long").waitFor()
     }
     await openLabelAsk("laptop-claude")
-    await page.getByText("Other ways to say no").click()
-    await page.getByRole("button", { name: "Deny, and don't ask me again for 1 h" }).click()
-    await page.getByRole("group", { name: "Deny, and don't ask again for 1 h?" }).getByRole("button", { name: "Deny" }).click()
+    await denyOpen(page, "hour")
     await page.locator(".decided-line", { hasText: /^Last denied: label\.manage / }).waitFor()
 
     await openLabelAsk("buildbox")
-    await page.getByRole("group", { name: "For" }).getByRole("button", { name: "From now on", exact: true }).click()
+    await pickWord(page, "How long", /^from now on/)
+    await pickWord(page, "Who", /^every machine/)
     await page.getByRole("button", { name: "Review the policy change" }).click()
     const denies = page.locator(".diff-held")
     await denies.getByText("Held by your denies").waitFor()
@@ -1246,7 +1285,7 @@ describe("phone layout", () => {
     await denies.getByText(/^Ended\. laptop-claude's next try asks you\.$/).waitFor()
     assert.isFalse(await sign.isDisabled())
     await page.getByRole("button", { name: "Back", exact: true }).click()
-    await page.getByRole("group", { name: "Allow" }).waitFor()
+    await word(page, "How long").waitFor()
     assert.deepStrictEqual(errors, [])
   })
 
@@ -1330,7 +1369,7 @@ describe("phone layout", () => {
     await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Policy" }).click()
     assert.strictEqual(await page.getByText("Loading…").count(), 0)
 
-    // Pattern A: workflow.rerun DoF switching, dynamic cap, locked From now on, count stepper, compact tooltip, 390px + 320px reflow.
+    // A rerun: two words to widen, a cap of each grant's own, a rule only for what it can name, the last pick, 390 px and 320 px.
     {
       const repo = "acme/widgets"
       const url = `https://api.github.com/repos/${repo}/actions/runs/42/rerun`
@@ -1351,109 +1390,53 @@ describe("phone layout", () => {
         agentText: [],
         credential: { id: "github-main", owner: "acme" },
       })
-      const base = githubApproval("apr_pattern_a_rerun", intent)
+      const base = githubApproval("apr_rerun_words", intent)
+      if (base.options === null || base.options.forAWhile === null) return assert.fail("a rerun offers no grant")
       const detail: ApprovalDetail = {
         ...base,
         options: {
-          once: "This request only",
-          forAWhile: {
-            label: "Requests like this",
-            widths: [
-              { key: "exact", chip: "This workflow on #482", reach: "rerun CI Review started by pull_request_review on #482 of acme/widgets", stillAsks: ["reruns of runs on a tag"], cap: { minutes: 60, uses: 20 }, letThrough: null },
-              { key: "anyWorkflow", chip: "Any workflow on #482", reach: "rerun any workflow on #482 of acme/widgets", stillAsks: ["reruns of runs on a tag"], cap: { minutes: 1440, uses: 20 }, letThrough: null },
-              { key: "anyRef", chip: "This workflow on any branch", reach: "rerun CI Review started by pull_request_review on any branch of acme/widgets", stillAsks: ["reruns of runs on a tag"], cap: { minutes: 60, uses: 20 }, letThrough: null },
-              { key: "wholeRepo", chip: "Any rerun", reach: "rerun any workflow in acme/widgets", stillAsks: ["reruns of runs on a tag"], cap: { minutes: 60, uses: 20 }, letThrough: null },
-            ],
-            durations: [60, 15],
-            uses: 20,
-            usesNoun: "uses",
-            capReason: "Reruns can repeat side-effecting workflows.",
-            rememberedPick: { key: "anyRef", minutes: 60, uses: 5, kind: "workflow.rerun:anyRef", signedAt: Date.now() - 86_400_000 },
-            preselected: null,
-          },
-          stopAsking: {
-            label: "Requests like this, from now on",
-            reaches: [
-              {
-                reach: "repo",
-                chip: "acme/widgets",
-                sentence: "Changes your policy: every agent may rerun CI Review on any branch of acme/widgets until you change it back.",
-                highImpact: true,
-                machines: [
-                  { reach: "thisMachine", chip: "Only build-runner", sentence: "Changes your policy: only build-runner may rerun CI Review on any branch of acme/widgets until you change it back." },
-                  { reach: "everyMachine", chip: "Every machine", sentence: "Changes your policy: every agent may rerun CI Review on any branch of acme/widgets until you change it back." },
-                ],
-              },
-            ],
-          },
+          ...base.options,
+          forAWhile: { ...base.options.forAWhile, rememberedPick: { key: "anyRef", minutes: 60, uses: 5, kind: "workflow.rerun:anyRef", signedAt: Date.now() - 86_400_000 } },
         },
       }
-      const routePattern = /\/api\/approval\?id=apr_pattern_a_rerun$/
+      const routePattern = /\/api\/approval\?id=apr_rerun_words$/
       await page.route(routePattern, (route) => route.fulfill({ json: detail }))
       try {
-        await page.goto(`${origin}/approvals/apr_pattern_a_rerun`)
-        await page.getByRole("group", { name: "Workflow" }).waitFor()
-        // Always opens on Once even with a remembered pick.
-        assert.strictEqual(await page.getByRole("group", { name: "For" }).getByRole("button", { name: "Once", exact: true }).getAttribute("aria-pressed"), "true")
-        const rememberedBar = page.getByRole("region", { name: "Last pick" })
-        await rememberedBar.waitFor()
-        assert.include(await rememberedBar.innerText(), "5 uses")
-        const rememberedShotsDir = process.env["SCRO_REMEMBERED_SHOTS_DIR"]
-        if (rememberedShotsDir !== undefined && rememberedShotsDir !== "") {
-          mkdirSync(rememberedShotsDir, { recursive: true })
-          await page.emulateMedia({ colorScheme: "light" })
-          await page.screenshot({ path: join(rememberedShotsDir, "last-pick-before-apply-390x844.png"), fullPage: true })
-        }
-        // Apply restores width, duration, and count.
-        await rememberedBar.getByRole("button", { name: "Apply", exact: true }).click()
-        assert.strictEqual(await page.getByRole("group", { name: "Workflow" }).getByRole("button", { name: "CI Review" }).getAttribute("aria-pressed"), "true")
-        assert.strictEqual(await page.getByRole("group", { name: "Target" }).getByRole("button", { name: "Any branch" }).getAttribute("aria-pressed"), "true")
-        assert.strictEqual(await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", exact: true }).getAttribute("aria-pressed"), "true")
-        assert.strictEqual(await page.getByRole("group", { name: "Count" }).locator("output").innerText(), "5")
-        assert.include((await page.locator(".sentence-kicker").innerText()).toLowerCase(), "up to 5 uses")
-        if (rememberedShotsDir !== undefined && rememberedShotsDir !== "") {
-          await page.screenshot({ path: join(rememberedShotsDir, "last-pick-after-apply-390x844.png"), fullPage: true })
-        }
-        // Reset back to Once so the width-switching checks below start from the default state.
-        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "Once", exact: true }).click()
-        // Compact 24px visual tooltip trigger with >= 44px phone hit target (::after).
-        const hintMetrics = await page.locator(".hint-button").first().evaluate((el) => {
-          const rect = el.getBoundingClientRect()
-          const after = getComputedStyle(el, "::after")
-          return { w: rect.width, h: rect.height, aw: parseFloat(after.width), ah: parseFloat(after.height) }
-        })
-        assert.isAtMost(hintMetrics.w, 26, "compact tooltip visual width")
-        assert.isAtMost(hintMetrics.h, 26, "compact tooltip visual height")
-        assert.isAtLeast(hintMetrics.aw, 44, "tooltip touch hit width")
-        assert.isAtLeast(hintMetrics.ah, 44, "tooltip touch hit height")
-        // Switch Workflow -> Any workflow updates dynamic cap to 24 h.
-        await page.getByRole("group", { name: "Workflow" }).getByRole("button", { name: /Any workflow/ }).click()
-        await page.getByText("limit 24 h", { exact: true }).waitFor()
-        // From now on is locked on ephemeral PR scope; clicking opens tooltip with quick switch.
-        const lockedPolicy = page.getByRole("group", { name: "For" }).getByRole("button", { name: "From now on" })
-        assert.strictEqual(await lockedPolicy.getAttribute("aria-disabled"), "true")
-        await lockedPolicy.click({ force: true })
-        await page.getByRole("button", { name: "Switch to any branch" }).click()
-        await page.getByText("limit 1 h", { exact: true }).waitFor()
-        // Count stepper updates live signed sentence (20 -> 15 in steps of 5).
-        await page.getByRole("button", { name: "Decrease count" }).click()
-        assert.include(await page.locator(".sentence-kicker").innerText(), "15 USES")
-        // Now From now on is unlocked and enables machine reach toggle.
-        assert.isNull(await lockedPolicy.getAttribute("aria-disabled"))
-        await lockedPolicy.click()
-        await page.getByRole("group", { name: "Which machines" }).waitFor()
-        await fitsWidth("Pattern A workflow.rerun at 390px")
-        await checkTargets("Pattern A workflow.rerun at 390px")
+        await page.goto(`${origin}/approvals/apr_rerun_words`)
+        // Always opens on just once, even with a last pick.
+        const lastPick = page.getByRole("region", { name: "Last pick" })
+        await lastPick.waitFor()
+        assert.match(await says(page), /^Let build-runner rerun ci-review\.yml started by pull request review on pull request 482 of acme\/widgets just once$/)
+        assert.include(await lastPick.innerText(), "up to 5 times")
+        // Picking it again restores the reach, the time and the count.
+        await lastPick.getByRole("button", { name: "Pick it again", exact: true }).click()
+        assert.match(await says(page), /rerun ci-review\.yml started by pull request review on any branch of acme\/widgets until .+ up to 5 times$/)
+        assert.strictEqual(await lastPick.count(), 0)
+        await pickWord(page, "How long", /^just once/)
+        // One word at a time, and a grant narrower than any rule offers no rule.
+        await pickWord(page, "Which workflows", /^any workflow/)
+        assert.match(await says(page), /rerun any workflow on pull request 482 of acme\/widgets until /)
+        assert.isTrue((await choices(page, "How long")).some((text) => /^from now on \(.+\)!$/.test(text)))
+        await pickWord(page, "How many times", /^10 times/)
+        assert.match(await says(page), /up to 10 times$/)
+        await pickWord(page, "Which workflows", /^ci-review\.yml/)
+        await pickWord(page, "On which branches", /^any branch/)
+        await pickWord(page, "How long", /^from now on/)
+        assert.match(await says(page), /^Let build-runner rerun .+ from now on$/)
+        await pickWord(page, "Who", /^every machine/)
+        assert.match(await says(page), /^Let every machine rerun /)
+        await fitsWidth("a rerun from now on at 390px")
+        await checkTargets("a rerun from now on at 390px")
         await page.setViewportSize({ width: 320, height: 640 })
-        await fitsWidth("Pattern A workflow.rerun at 320px")
+        await fitsWidth("a rerun from now on at 320px")
         await page.setViewportSize(phone)
       } finally {
         await page.unroute(routePattern)
       }
     }
 
-    // Pattern A AWS Bedrock composable scopes (#69 Part 2a): 390x844 layout, touch targets, axe WCAG 2.2 AA,
-    // locked Operation chip when widened, Stop-asking honesty (zero "whole account"), and guardrail-only (no Model axis).
+    // Model requests of each gate: 390x844 layout, touch targets, axe WCAG 2.2 AA, and a sentence that says any
+    // operation once a word is widened, never "whole account", and no model on a guardrail alone.
     {
       const account = "123456789012"
       const shotsDir = process.env["SCRO_CF_SHOTS_DIR"] ?? process.env["SCRO_BEDROCK_SHOTS_DIR"]
@@ -1531,96 +1514,8 @@ describe("phone layout", () => {
         agentText: [],
         documents: [],
       })
-      const widthChips: Readonly<Record<string, string>> = {
-        exact: "This target",
-        exactAnyOp: "Any op",
-        exactAnyRegion: "Any region",
-        baseModel: "Base model",
-        baseModelAnyRegion: "Base model, any region",
-        anyModel: "Any model",
-        anyModelAnyRegion: "Any model, any region",
-      }
-      const makeBedrockDetail = (id: string, intent: AwsIntent): ApprovalDetail => {
-        const offer = awsGrantOffer(bPolicy, intent)
-        const action = awsAskedAction(intent)
-        const drafts = awsStopAskingDrafts(bPolicy, intent)
-        const caps: Readonly<Record<string, { readonly minutes: number; readonly uses: number }>> = bedrockInvokeWidthCaps
-        return {
-          id,
-          gate: "aws",
-          agentId: intent.agentId,
-          status: "pending",
-          createdAt: Date.now(),
-          waiting: false,
-          deniedUntil: null,
-          denyReason: null,
-          expiredBy: null,
-          blockedUntil: null,
-          intent: Result.getOrThrow(canonicalJson(intent)),
-          summary: awsIntentSummary(intent),
-          targetChips: (() => {
-            const action = awsAskedAction(intent)
-            if (action === undefined) return []
-            const chips: Array<{ readonly tone: "a" | "b" | "c"; readonly label: string; readonly text: string }> = []
-            if (action.targets.model !== undefined) chips.push({ tone: "a", label: "Model", text: action.targets.model.name })
-            else if (action.targets.guardrail !== undefined) chips.push({ tone: "a", label: "Guardrail", text: action.targets.guardrail.name })
-            const region = action.targets.model?.region ?? action.targets.guardrail?.region ?? intent.request.signing?.region
-            if (region !== undefined && region !== "") chips.push({ tone: "b", label: "Region", text: region })
-            chips.push({ tone: "c", label: "Operation", text: intent.request.operation })
-            return chips
-          })(),
-          view: awsPresenter.approval(intent),
-          grantAction: offer?.action ?? null,
-          grantCap: offer?.cap ?? null,
-          grantWidths: offer?.choices.map((c) => c.width) ?? [],
-          noGrant: null,
-          options: offer === null || action === undefined ? null : {
-            once: "This request only",
-            forAWhile: {
-              label: "Requests like this",
-              widths: offer.choices.map((c) => ({
-                key: c.width,
-                chip: widthChips[c.width] ?? c.width,
-                reach: `run ${c.label}`,
-                stillAsks: [],
-                ...(caps[c.width] === undefined ? {} : { cap: caps[c.width] }),
-                tone: c.tone,
-                letThrough: null,
-              })),
-              durations: [240, 15, 60, 480],
-              uses: offer.cap.uses,
-              usesNoun: "uses",
-              capReason: "Synchronous Bedrock inference runs per request without modifying resources, so grants stay capped at 8 h and 50,000 uses (tighter when widened across models or regions).",
-              preselected: null,
-            },
-            stopAsking: drafts.length === 0 ? null : {
-              label: "Requests like this, from now on",
-              reaches: drafts.map((d) => ({
-                reach: d.reach,
-                chip: awsRuleChip(d.rule),
-                sentence: `Changes your policy: every agent, not only ${intent.agentId}, may ${awsRuleReach(d.rule)} until you change it back.`,
-                highImpact: false,
-                machines: [
-                  { reach: "thisMachine" as const, chip: `Only ${intent.agentId}`, sentence: `Changes your policy: only ${intent.agentId} may ${awsRuleReach(d.rule)} until you change it back.` },
-                  { reach: "everyMachine" as const, chip: "Every machine", sentence: `Changes your policy: every agent, not only ${intent.agentId}, may ${awsRuleReach(d.rule)} until you change it back.` },
-                ],
-              })),
-            },
-          },
-          grant: null,
-          settledBy: null,
-          agentPending: [],
-          group: [],
-          repeatOf: null,
-          askContext: null,
-          next: null,
-          afterDecision: "next",
-          firstTime: { repos: [], agent: false },
-          sameAddressAsAgent: "no",
-          previous: null,
-          vaultUrl: vaultOrigin,
-        }
-      }
+      const makeBedrockDetail = (id: string, intent: AwsIntent): ApprovalDetail =>
+        gateApproval(id, "aws", awsApprovalPages, bPolicy, intent, { summary: awsIntentSummary(intent), view: awsPresenter.approval(intent) })
 
       const modelDetail = makeBedrockDetail("apr_bedrock_model", makeModelIntent("global.amazon.ergo-1.0"))
       const guardrailDetail = makeBedrockDetail("apr_bedrock_guardrail", makeGuardrailIntent("gr-prod-1"))
@@ -1652,24 +1547,7 @@ describe("phone layout", () => {
         agentText: [],
         documents: [],
       }
-      const s3Detail: ApprovalDetail = {
-        ...modelDetail,
-        id: "apr_aws_s3",
-        intent: Result.getOrThrow(canonicalJson(s3Intent)),
-        summary: awsIntentSummary(s3Intent),
-        targetChips: [
-          ...entityChipsFromAxes(awsScopeAxesForAction("object.put"), {
-            bucket: "my-bucket",
-            region: "us-east-1",
-            operation: "PutObject",
-          }),
-        ],
-        view: awsPresenter.approval(s3Intent),
-        options: null,
-        grantAction: "object.put",
-        grantCap: { minutes: 60, uses: 50 },
-        grantWidths: ["exact", "keyPrefix"],
-      }
+      const s3Detail: ApprovalDetail = { ...makeBedrockDetail("apr_aws_s3", s3Intent), options: null }
       const vPolicy: GcpPolicy = {
         ...gcpDefaultPolicy,
         rules: [...gcpDefaultPolicy.rules, { action: "vertex.invoke", project: "p1", mode: "ask" }],
@@ -1700,103 +1578,7 @@ describe("phone layout", () => {
         facts: [],
         agentText: [],
       }
-      const vertexOffer = gcpGrantOffer(vPolicy, vertexIntent)
-      const vertexAction = gcpAskedAction(vertexIntent)
-      const vertexDrafts = gcpStopAskingDrafts(vPolicy, vertexIntent)
-      const vertexWidthChips: Readonly<Record<string, string>> = {
-        exact: "This target",
-        exactAnyOp: "Any method",
-        exactAnyLocation: "Any location",
-        anyModel: "Any model",
-        anyModelAnyLocation: "Any model, any location",
-      }
-      const vertexCaps: Readonly<Record<string, { readonly minutes: number; readonly uses: number }>> = vertexInvokeWidthCaps
-      const vertexDetail: ApprovalDetail = {
-        id: "apr_gcp_vertex",
-        gate: "gcp",
-        agentId: vertexIntent.agentId,
-        status: "pending",
-        createdAt: Date.now(),
-        waiting: false,
-        deniedUntil: null,
-        denyReason: null,
-        expiredBy: null,
-        blockedUntil: null,
-        intent: Result.getOrThrow(canonicalJson(vertexIntent)),
-        summary: gcpIntentSummary(vertexIntent),
-        targetChips: [
-          ...entityChipsFromAxes(gcpScopeAxesForAction("vertex.invoke", { hasModel: true }), {
-            model: "google/gemini-2.5-flash",
-            location: "us-central1",
-            operation: vertexMethodShort("aiplatform.projects.locations.publishers.models.generateContent"),
-          }),
-        ],
-        view: gcpPresenter.approval(vertexIntent),
-        grantAction: vertexOffer?.action ?? null,
-        grantCap: vertexOffer?.cap ?? null,
-        grantWidths: vertexOffer?.choices.map((c) => c.width) ?? [],
-        noGrant: null,
-        options:
-          vertexOffer === null || vertexAction === undefined
-            ? null
-            : {
-                once: "This request only",
-                forAWhile: {
-                  label: "Requests like this",
-                  widths: vertexOffer.choices.map((c) => ({
-                    key: c.width,
-                    chip: vertexWidthChips[c.width] ?? c.width,
-                    reach: `run ${c.label}`,
-                    stillAsks: [],
-                    ...(vertexCaps[c.width] === undefined ? {} : { cap: vertexCaps[c.width] }),
-                    tone: c.tone,
-                    letThrough: null,
-                  })),
-                  durations: [240, 15, 60, 480],
-                  uses: vertexOffer.cap.uses,
-                  usesNoun: "uses",
-                  capReason: "Vertex AI inference runs per request without modifying resources, so grants stay capped at 8 h and 50,000 uses (tighter when widened across models or locations).",
-                  preselected: null,
-                },
-                stopAsking:
-                  vertexDrafts.length === 0
-                    ? null
-                    : {
-                        label: "Requests like this, from now on",
-                        reaches: vertexDrafts.map((d) => ({
-                          reach: d.reach,
-                          chip: gcpRuleChip(d.rule),
-                          sentence: `Changes your policy: every agent, not only ${vertexIntent.agentId}, may ${gcpRuleReach(d.rule)} until you change it back.`,
-                          highImpact: false,
-                          machines: [
-                            {
-                              reach: "thisMachine" as const,
-                              chip: `Only ${vertexIntent.agentId}`,
-                              sentence: `Changes your policy: only ${vertexIntent.agentId} may ${gcpRuleReach(d.rule)} until you change it back.`,
-                            },
-                            {
-                              reach: "everyMachine" as const,
-                              chip: "Every machine",
-                              sentence: `Changes your policy: every agent, not only ${vertexIntent.agentId}, may ${gcpRuleReach(d.rule)} until you change it back.`,
-                            },
-                          ],
-                        })),
-                      },
-                scopeAxes: [...gcpScopeAxesForAction("vertex.invoke", { hasModel: true })],
-              },
-        grant: null,
-        settledBy: null,
-        agentPending: [],
-        group: [],
-        repeatOf: null,
-        askContext: null,
-        next: null,
-        afterDecision: "next",
-        firstTime: { repos: [], agent: false },
-        sameAddressAsAgent: "no",
-        previous: null,
-        vaultUrl: vaultOrigin,
-      }
+      const vertexDetail = gateApproval("apr_gcp_vertex", "gcp", gcpApprovalPages, vPolicy, vertexIntent, { summary: gcpIntentSummary(vertexIntent), view: gcpPresenter.approval(vertexIntent) })
       assert.deepStrictEqual(gcpGrantCapFor(vPolicy, "vertex.invoke", "anyModelAnyLocation"), { minutes: 60, uses: 2_000 })
       const modelRoute = /\/api\/approval\?id=apr_bedrock_model$/
       const guardrailRoute = /\/api\/approval\?id=apr_bedrock_guardrail$/
@@ -1834,126 +1616,7 @@ describe("phone layout", () => {
         facts: [],
         agentText: [],
       }
-      const cfAiOffer = cloudflareGrantOffer(cfPolicy, cfAiIntent)
-      const cfAiAction = cloudflareAskedAction(cfAiIntent)
-      const cfAiDrafts = cloudflareStopAskingDrafts(cfPolicy, cfAiIntent)
-      const cfFamily = cloudflareModelFamily(`model/${cfModel}`)
-      const cfAiCaps: Readonly<Record<string, { readonly minutes: number; readonly uses: number }>> = aiInvokeWidthCaps
-      const cfAiDetail: ApprovalDetail = {
-        id: "apr_cf_ai",
-        gate: "cloudflare",
-        agentId: cfAiIntent.agentId,
-        status: "pending",
-        createdAt: Date.now(),
-        waiting: false,
-        deniedUntil: null,
-        denyReason: null,
-        expiredBy: null,
-        blockedUntil: null,
-        intent: Result.getOrThrow(canonicalJson(cfAiIntent)),
-        summary: cloudflareIntentSummary(cfAiIntent),
-        targetChips: [
-          ...entityChipsFromAxes(cloudflareScopeAxesForAction("ai.invoke", { hasModel: true }), {
-            model: cfModel,
-            operation: "scro:ai-chat-completions",
-          }),
-        ],
-        view: cloudflarePresenter.approval(cfAiIntent),
-        grantAction: cfAiOffer?.action ?? null,
-        grantCap: cfAiOffer?.cap ?? null,
-        grantWidths: cfAiOffer?.choices.map((c) => c.width) ?? [],
-        noGrant: null,
-        options:
-          cfAiOffer === null || cfAiAction === undefined
-            ? null
-            : {
-                once: "This request only",
-                forAWhile: {
-                  label: "Requests like this",
-                  widths: cfAiOffer.choices.map((c) => ({
-                    key: c.width,
-                    chip:
-                      c.width === "modelFamily" && cfFamily !== undefined
-                        ? stripCloudflareModelPrefix(cfFamily)
-                        : c.width === "anyModel"
-                          ? "Any model"
-                          : c.width === "anyOperation"
-                            ? "Any operation"
-                            : "This operation",
-                    reach:
-                      c.width === "exact"
-                        ? `do ai.invoke (scro:ai-chat-completions) on model/${cfModel} in account ${cfAccount}`
-                        : c.width === "anyOperation"
-                          ? `do ai.invoke (any ai.invoke op) on model/${cfModel} in account ${cfAccount}`
-                          : c.width === "modelFamily"
-                            ? `do ai.invoke (any ai.invoke op) on ${cfFamily ?? `model/${cfModel}`} in account ${cfAccount}`
-                            : `do ai.invoke (any ai.invoke op) on any model in account ${cfAccount}`,
-                    stillAsks: [],
-                    ...(cfAiCaps[c.width] === undefined ? {} : { cap: cfAiCaps[c.width] }),
-                    ...(c.width === "modelFamily" || c.width === "anyModel" ? { tone: "warning" as const } : {}),
-                    letThrough: null,
-                  })),
-                  durations: [240, 15, 60, 480],
-                  uses: cfAiOffer.cap.uses,
-                  usesNoun: "uses",
-                  capReason: "Workers AI inference runs per request, capped at 8 h / 50,000 uses (4 h / 10,000 uses across any model).",
-                  preselected: null,
-                },
-                stopAsking: {
-                  label: "Requests like this, from now on",
-                  reaches: cfAiDrafts.map((d) => ({
-                    reach: d.reach,
-                    chip:
-                      d.reach === "anyModel"
-                        ? "Any model"
-                        : d.rule.resource !== undefined
-                          ? stripCloudflareModelPrefix(d.rule.resource)
-                          : "This model",
-                    sentence: `Changes your policy: every agent may ${cloudflareRuleReach(d.rule)} until you change it back.`,
-                    highImpact: false,
-                    machines: [
-                      {
-                        reach: "thisMachine",
-                        chip: `Only ${cfAiIntent.agentId}`,
-                        sentence: `Changes your policy: only ${cfAiIntent.agentId} may ${cloudflareRuleReach(d.rule)} until you change it back.`,
-                      },
-                      {
-                        reach: "everyMachine",
-                        chip: "Every machine",
-                        sentence: `Changes your policy: every agent may ${cloudflareRuleReach(d.rule)} until you change it back.`,
-                      },
-                    ],
-                  })),
-                },
-                scopeAxes: [
-                  resolveScopeAxis(cloudflareModelAxis, {
-                    options: [
-                      { id: "exact", label: cfModel, active: true },
-                      ...(cfFamily === undefined ? [] : [{ id: "modelFamily", label: stripCloudflareModelPrefix(cfFamily), active: false }]),
-                      { id: "any", label: "Any model", active: false },
-                    ],
-                  }),
-                  resolveScopeAxis(cloudflareOperationAxis, {
-                    options: [
-                      { id: "exact", label: "scro:ai-chat-completions", active: true, widthKey: "exact" },
-                      { id: "any", label: "Any ai.invoke op", active: false, widthKey: "anyOperation" },
-                    ],
-                  }),
-                ],
-              },
-        grant: null,
-        settledBy: null,
-        agentPending: [],
-        group: [],
-        repeatOf: null,
-        askContext: null,
-        next: null,
-        afterDecision: "next",
-        firstTime: { repos: [], agent: false },
-        sameAddressAsAgent: "no",
-        previous: null,
-        vaultUrl: vaultOrigin,
-      }
+      const cfAiDetail = gateApproval("apr_cf_ai", "cloudflare", cloudflareApprovalPages, cfPolicy, cfAiIntent, { summary: cloudflareIntentSummary(cfAiIntent), view: cloudflarePresenter.approval(cfAiIntent) })
       const cfBrowserIntent: CloudflareIntent = {
         version: 3,
         agentId: "laptop-claude",
@@ -1979,74 +1642,7 @@ describe("phone layout", () => {
         facts: [],
         agentText: [],
       }
-      const cfBrowserOffer = cloudflareGrantOffer(cfPolicy, cfBrowserIntent)
-      const cfBrowserDrafts = cloudflareStopAskingDrafts(cfPolicy, cfBrowserIntent)
-      const cfBrowserDetail: ApprovalDetail = {
-        id: "apr_cf_browser",
-        gate: "cloudflare",
-        agentId: cfBrowserIntent.agentId,
-        status: "pending",
-        createdAt: Date.now(),
-        waiting: false,
-        deniedUntil: null,
-        denyReason: null,
-        expiredBy: null,
-        blockedUntil: null,
-        intent: Result.getOrThrow(canonicalJson(cfBrowserIntent)),
-        summary: cloudflareIntentSummary(cfBrowserIntent),
-        targetChips: [
-          ...entityChipsFromAxes(cloudflareScopeAxesForAction("ai.invoke", { hasModel: false }), {
-            operation: "brapi-post_Content",
-          }),
-        ],
-        view: cloudflarePresenter.approval(cfBrowserIntent),
-        grantAction: cfBrowserOffer?.action ?? null,
-        grantCap: cfBrowserOffer?.cap ?? null,
-        grantWidths: cfBrowserOffer?.choices.map((c) => c.width) ?? [],
-        noGrant: null,
-        options:
-          cfBrowserOffer === null
-            ? null
-            : {
-                once: "This request only",
-                forAWhile: {
-                  label: "Requests like this",
-                  widths: cfBrowserOffer.choices.map((c) => ({
-                    key: c.width,
-                    chip: "This operation",
-                    reach: `do ${c.label}`,
-                    stillAsks: [],
-                    letThrough: null,
-                  })),
-                  durations: [240, 15, 60, 480],
-                  uses: cfBrowserOffer.cap.uses,
-                  usesNoun: "uses",
-                  preselected: null,
-                },
-                stopAsking: {
-                  label: "Requests like this, from now on",
-                  reaches: cfBrowserDrafts.map((d) => ({
-                    reach: d.reach,
-                    chip: "whole account",
-                    sentence: `Changes your policy: every agent may ${cloudflareRuleReach(d.rule)} until you change it back.`,
-                    highImpact: false,
-                  })),
-                },
-                scopeAxes: [cloudflareOperationAxis],
-              },
-        grant: null,
-        settledBy: null,
-        agentPending: [],
-        group: [],
-        repeatOf: null,
-        askContext: null,
-        next: null,
-        afterDecision: "next",
-        firstTime: { repos: [], agent: false },
-        sameAddressAsAgent: "no",
-        previous: null,
-        vaultUrl: vaultOrigin,
-      }
+      const cfBrowserDetail = gateApproval("apr_cf_browser", "cloudflare", cloudflareApprovalPages, cfPolicy, cfBrowserIntent, { summary: cloudflareIntentSummary(cfBrowserIntent), view: cloudflarePresenter.approval(cfBrowserIntent) })
       const cfAiRoute = /\/api\/approval\?id=apr_cf_ai$/
       const cfBrowserRoute = /\/api\/approval\?id=apr_cf_browser$/
       const llmAskPolicy: LlmPolicy = {
@@ -2085,124 +1681,7 @@ describe("phone layout", () => {
         ],
         agentText: [],
       }
-      const llmOrOffer = llmGrantOffer(llmAskPolicy, llmOrIntent)
-      const llmOrAction = llmAskedAction(llmOrIntent)
-      const llmOrDrafts = llmStopAskingDrafts(llmAskPolicy, llmOrIntent)
-      const llmOrDetail: ApprovalDetail = {
-        id: "apr_llm_invoke",
-        gate: "llm",
-        agentId: llmOrIntent.agentId,
-        status: "pending",
-        createdAt: Date.now(),
-        waiting: false,
-        deniedUntil: null,
-        denyReason: null,
-        expiredBy: null,
-        blockedUntil: null,
-        intent: Result.getOrThrow(canonicalJson(llmOrIntent)),
-        summary: llmIntentSummary(llmOrIntent),
-        targetChips: [
-          ...entityChipsFromAxes(llmScopeAxes, {
-            model: llmOrModel,
-            provider: "openrouter",
-            operation: "openrouter:chat.completions.create",
-          }),
-        ],
-        view: llmPresenter.approval(llmOrIntent),
-        grantAction: llmOrOffer?.action ?? null,
-        grantCap: llmOrOffer?.cap ?? null,
-        grantWidths: llmOrOffer?.choices.map((c) => c.width) ?? [],
-        noGrant: null,
-        options:
-          llmOrOffer === null || llmOrAction === undefined
-            ? null
-            : {
-                once: "This request only",
-                forAWhile: {
-                  label: "Requests like this",
-                  widths: llmOrOffer.choices.map((c) => {
-                    const cap = llmGrantCapFor(llmAskPolicy, "llm.invoke", c.width)
-                    return {
-                      key: c.width,
-                      chip:
-                        c.width === "modelFamily"
-                          ? "anthropic/*"
-                          : c.width === "anyModel"
-                            ? "Any model"
-                            : c.width === "anyOperation"
-                              ? "Any llm.invoke op"
-                              : "This operation",
-                      reach:
-                        c.width === "exact"
-                          ? `do llm.invoke (openrouter:chat.completions.create) on ${llmOrModel} on openrouter`
-                          : c.width === "anyOperation"
-                            ? `do llm.invoke (any llm.invoke op) on ${llmOrModel} on openrouter`
-                            : c.width === "modelFamily"
-                              ? "do llm.invoke (any llm.invoke op) on anthropic/* on openrouter"
-                              : "do llm.invoke (any llm.invoke op) on any model on openrouter",
-                      stillAsks: [],
-                      ...(cap === "none" ? {} : { cap }),
-                      ...(c.width === "modelFamily" || c.width === "anyModel" ? { tone: "warning" as const } : {}),
-                      letThrough: null,
-                    }
-                  }),
-                  durations: [240, 15, 60, 480],
-                  uses: llmOrOffer.cap.uses,
-                  usesNoun: "uses",
-                  capReason: llmActions["llm.invoke"].capReason ?? null,
-                  preselected: null,
-                },
-                stopAsking: {
-                  label: "Requests like this, from now on",
-                  reaches: llmOrDrafts.map((d) => ({
-                    reach: d.reach,
-                    chip: d.reach === "anyModel" ? "Any model" : d.reach === "modelFamily" ? "anthropic/*" : llmOrModel,
-                    sentence: `Changes your policy: every agent, not only laptop, may ${llmRuleReach(d.rule)} until you change it back.`,
-                    highImpact: false,
-                    machines: [
-                      {
-                        reach: "thisMachine" as const,
-                        chip: "Only laptop",
-                        sentence: `Changes your policy: only laptop may ${llmRuleReach(d.rule)} until you change it back.`,
-                      },
-                      {
-                        reach: "everyMachine" as const,
-                        chip: "Every machine",
-                        sentence: `Changes your policy: every agent, not only laptop, may ${llmRuleReach(d.rule)} until you change it back.`,
-                      },
-                    ],
-                  })),
-                },
-                scopeAxes: [
-                  resolveScopeAxis(llmModelAxis, {
-                    options: [
-                      { id: "exact", label: llmOrModel, active: true },
-                      { id: "modelFamily", label: "anthropic/*", active: false },
-                      { id: "any", label: "Any model", active: false },
-                    ],
-                  }),
-                  llmProviderAxis,
-                  resolveScopeAxis(llmOperationAxis, {
-                    options: [
-                      { id: "exact", label: "openrouter:chat.completions.create", active: true, widthKey: "exact" },
-                      { id: "any", label: "Any llm.invoke op", active: false, widthKey: "anyOperation" },
-                    ],
-                  }),
-                ],
-              },
-        grant: null,
-        settledBy: null,
-        agentPending: [],
-        group: [],
-        repeatOf: null,
-        askContext: null,
-        next: null,
-        afterDecision: "next",
-        firstTime: { repos: [], agent: false },
-        sameAddressAsAgent: "no",
-        previous: null,
-        vaultUrl: vaultOrigin,
-      }
+      const llmOrDetail = gateApproval("apr_llm_invoke", "llm", llmApprovalPages, llmAskPolicy, llmOrIntent, { summary: llmIntentSummary(llmOrIntent), view: llmPresenter.approval(llmOrIntent) })
       const llmToolIntent: LlmIntent = {
         version: 3,
         agentId: "laptop",
@@ -2244,45 +1723,7 @@ describe("phone layout", () => {
         ],
         agentText: [],
       }
-      const llmToolDetail: ApprovalDetail = {
-        id: "apr_llm_tool",
-        gate: "llm",
-        agentId: llmToolIntent.agentId,
-        status: "pending",
-        createdAt: Date.now(),
-        waiting: false,
-        deniedUntil: null,
-        denyReason: null,
-        expiredBy: null,
-        blockedUntil: null,
-        intent: Result.getOrThrow(canonicalJson(llmToolIntent)),
-        summary: llmIntentSummary(llmToolIntent),
-        targetChips: [
-          ...entityChipsFromAxes(llmScopeAxes, {
-            model: "claude-sonnet-4",
-            provider: "anthropic",
-            operation: "anthropic:messages.create",
-          }),
-        ],
-        view: llmPresenter.approval(llmToolIntent),
-        grantAction: "llm.tool_invoke",
-        grantCap: { minutes: 60, uses: 20 },
-        grantWidths: ["exact", "anyOperation"],
-        noGrant: null,
-        options: null,
-        grant: null,
-        settledBy: null,
-        agentPending: [],
-        group: [],
-        repeatOf: null,
-        askContext: null,
-        next: null,
-        afterDecision: "next",
-        firstTime: { repos: [], agent: false },
-        sameAddressAsAgent: "no",
-        previous: null,
-        vaultUrl: vaultOrigin,
-      }
+      const llmToolDetail: ApprovalDetail = { ...gateApproval("apr_llm_tool", "llm", llmApprovalPages, llmAskPolicy, llmToolIntent, { summary: llmIntentSummary(llmToolIntent), view: llmPresenter.approval(llmToolIntent) }), options: null }
       const llmInvokeRoute = /\/api\/approval\?id=apr_llm_invoke$/
       const llmToolRoute = /\/api\/approval\?id=apr_llm_tool$/
       await page.route(modelRoute, (route) => route.fulfill({ json: modelDetail }))
@@ -2297,25 +1738,18 @@ describe("phone layout", () => {
         await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
         await page.setViewportSize(phone)
         await page.goto(`${origin}/approvals/apr_bedrock_model`)
-        await page.getByRole("group", { name: "Model" }).waitFor()
-        await page.getByRole("group", { name: "Region" }).waitFor()
-        // Narrow exact timed grant
-        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", exact: true }).click()
-        await page.getByRole("group", { name: "Operation" }).getByRole("button", { name: "Converse", exact: true }).waitFor()
-        assert.include(await page.locator(".live-sentence").innerText(), "Converse")
+        await word(page, "Which models").waitFor()
+        await pickWord(page, "How long", /^for 1 h/)
+        assert.match(await says(page), /^Let laptop-claude run Converse on global\.amazon\.ergo-1\.0 in us-east-1/)
         await fitsWidth("Bedrock narrow exact at 390px")
         await checkTargets("Bedrock narrow exact at 390px")
         await runAxe("Bedrock narrow exact light")
         await saveShot("01-bedrock-exact-light-390x844.png")
 
-        // baseModel + anyRegion -> Operation visibly flips to locked "Any bedrock.invoke op"
-        await page.getByRole("group", { name: "Model" }).getByRole("button", { name: "amazon.ergo-1.0", exact: true }).click()
-        await page.getByRole("group", { name: "Region" }).getByRole("button", { name: "Any region" }).click()
-        const lockedOp = page.getByRole("group", { name: "Operation" }).getByRole("button", { name: /Any bedrock\.invoke op/ })
-        assert.strictEqual(await lockedOp.getAttribute("aria-disabled"), "true")
-        assert.include(await page.locator(".live-sentence").innerText(), "any bedrock.invoke op")
-        assert.include(await page.locator(".live-sentence").innerText(), "amazon.ergo-1.0 (any region prefix)")
-        assert.include(await page.locator(".live-sentence").innerText(), "in any region")
+        // A wider model and region cover any operation, and the sentence says so.
+        await pickWord(page, "Which models", /^amazon\.ergo-1\.0/)
+        await pickWord(page, "Where it runs", /any region/)
+        assert.match(await says(page), /send any request to amazon\.ergo-1\.0 .*in any region/)
         await fitsWidth("Bedrock baseModel+anyRegion at 390px")
         await checkTargets("Bedrock baseModel+anyRegion at 390px")
         await runAxe("Bedrock baseModel+anyRegion light")
@@ -2326,24 +1760,10 @@ describe("phone layout", () => {
         await saveShot("02b-bedrock-basemodel-anyregion-dark-390x844.png")
         await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
 
-        // From now on preserves Model & Region axes, honest text, zero "whole account"
-        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "From now on", exact: true }).click()
-        await page.getByRole("group", { name: "Which machines" }).waitFor()
-        const bodyText = (await page.locator("main").innerText()).toLowerCase()
-        assert.notInclude(bodyText, "whole account")
-        // PR #80 polish: Stop-asking sentence does not repeat "until you change it back." right above the footer.
-        const amberText = await page.locator(".sentence-panel.is-policy").innerText()
-        assert.strictEqual((amberText.match(/until you change it back/gi) ?? []).length, 1, `expected single occurrence in amber card, got: ${amberText}`)
-        assert.include(await page.locator(".live-sentence").innerText(), "amazon.ergo-1.0 (any region prefix)")
-        assert.include(await page.locator(".live-sentence").innerText(), "in any region")
-        assert.strictEqual(
-          await page.getByRole("group", { name: "Model" }).getByRole("button", { name: "amazon.ergo-1.0", exact: true }).getAttribute("aria-pressed"),
-          "true",
-        )
-        assert.strictEqual(
-          await page.getByRole("group", { name: "Region" }).getByRole("button", { name: "Any region" }).getAttribute("aria-pressed"),
-          "true",
-        )
+        // From now on keeps the model and the region, and says honestly what it covers.
+        await pickWord(page, "How long", /^from now on/)
+        assert.notInclude((await page.locator("main").innerText()).toLowerCase(), "whole account")
+        assert.match(await says(page), /amazon\.ergo-1\.0 .*in any region.* from now on$/)
         await fitsWidth("Bedrock From now on at 390px")
         await checkTargets("Bedrock From now on at 390px")
         await runAxe("Bedrock From now on light")
@@ -2351,10 +1771,10 @@ describe("phone layout", () => {
 
         // Guardrail-only ApplyGuardrail omits Model axis completely
         await page.goto(`${origin}/approvals/apr_bedrock_guardrail`)
-        await page.getByRole("group", { name: "Region" }).waitFor()
-        assert.strictEqual(await page.getByRole("group", { name: "Model" }).count(), 0)
-        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", exact: true }).click()
-        assert.include(await page.locator(".live-sentence").innerText(), "guardrail gr-prod-1")
+        await word(page, "Where it runs").waitFor()
+        assert.strictEqual(await word(page, "Which models").count(), 0)
+        await pickWord(page, "How long", /^for 1 h/)
+        assert.include(await says(page), "gr-prod-1")
         await fitsWidth("Bedrock guardrail-only at 390px")
         await checkTargets("Bedrock guardrail-only at 390px")
         await runAxe("Bedrock guardrail-only light")
@@ -2406,29 +1826,24 @@ describe("phone layout", () => {
 
         // GCP vertex.invoke composable scopes (#69 Part 2b) at 390x844
         await page.goto(`${origin}/approvals/apr_gcp_vertex`)
-        await page.getByRole("group", { name: "Model" }).waitFor()
-        await page.getByRole("group", { name: "Location" }).waitFor()
-        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", exact: true }).click()
-        assert.include(await page.locator(".live-sentence").innerText(), "generateContent")
+        await word(page, "Which models").waitFor()
+        await pickWord(page, "How long", /^for 1 h/)
+        assert.include(await says(page), "google/gemini-2.5-flash in us-central1 of project p1")
         await fitsWidth("GCP vertex.invoke exact at 390px")
         await checkTargets("GCP vertex.invoke exact at 390px")
         await runAxe("GCP vertex.invoke exact light")
         await saveShot("06-gcp-vertex-exact-light-390x844.png")
 
-        await page.getByRole("group", { name: "Model" }).getByRole("button", { name: "Any model" }).click()
-        await page.getByRole("group", { name: "Location" }).getByRole("button", { name: "Any location" }).click()
-        const lockedMethod = page.getByRole("group", { name: "Operation" }).getByRole("button", { name: /Any vertex\.invoke method/ })
-        assert.strictEqual(await lockedMethod.getAttribute("aria-disabled"), "true")
-        assert.include(await page.locator(".live-sentence").innerText(), "any vertex.invoke method")
-        assert.include(await page.locator(".live-sentence").innerText(), "any model")
-        assert.include(await page.locator(".live-sentence").innerText(), "in any location")
+        await pickWord(page, "Which models", /^any model/)
+        await pickWord(page, "Where it runs", /^in any location/)
+        assert.include(await says(page), "send any request to any model in any location")
         await fitsWidth("GCP vertex.invoke anyModel+anyLocation at 390px")
         await checkTargets("GCP vertex.invoke anyModel+anyLocation at 390px")
         await runAxe("GCP vertex.invoke anyModel+anyLocation light")
         await saveShot("07-gcp-vertex-anymodel-anyloc-light-390x844.png")
 
-        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "From now on", exact: true }).click()
-        await page.getByRole("group", { name: "Which machines" }).waitFor()
+        await pickWord(page, "How long", /^from now on/)
+        await word(page, "Who").waitFor()
         const gcpBody = (await page.locator("main").innerText()).toLowerCase()
         assert.notInclude(gcpBody, "whole project")
         assert.notInclude(gcpBody, "whole account")
@@ -2437,48 +1852,41 @@ describe("phone layout", () => {
         await runAxe("GCP vertex.invoke From now on light")
         await saveShot("08-gcp-vertex-stop-asking-light-390x844.png")
 
-        // AWS S3 object.put on shared ScopeAxis target chips at 390x844
+        // AWS S3 object.put, whose bucket the page names, at 390x844
         await page.goto(`${origin}/approvals/apr_aws_s3`)
-        await page.locator(".entity-chips").first().waitFor()
-        assert.include(await page.locator(".entity-chips").first().innerText(), "my-bucket")
-        await fitsWidth("AWS S3 target chips at 390px")
-        await runAxe("AWS S3 target chips light")
+        await page.locator(".ask-sentence").waitFor()
+        assert.include(await page.locator("main").innerText(), "my-bucket")
+        await fitsWidth("AWS S3 approval at 390px")
+        await runAxe("AWS S3 approval light")
         await saveShot("09-aws-s3-target-chips-light-390x844.png")
 
         // Cloudflare Workers AI composable scopes (#84) at 390x844
         await page.goto(`${origin}/approvals/apr_cf_ai`)
-        await page.getByRole("group", { name: "Model" }).waitFor()
-        assert.include(await page.locator(".entity-chips").first().innerText(), cfModel)
-        assert.notInclude(await page.locator(".entity-chips").first().innerText(), `model/${cfModel}`)
-        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", exact: true }).click()
-        assert.include(await page.locator(".live-sentence").innerText(), "scro:ai-chat-completions")
+        await word(page, "Which models").waitFor()
+        await pickWord(page, "How long", /^for 1 h/)
+        assert.include(await says(page), cfModel)
+        assert.notInclude(await says(page), `model/${cfModel}`)
         await fitsWidth("Cloudflare ai.invoke exact at 390px")
         await checkTargets("Cloudflare ai.invoke exact at 390px")
         await runAxe("Cloudflare ai.invoke exact light")
         await saveShot("10-cloudflare-ai-exact-light-390x844.png")
 
-        await page.getByRole("group", { name: "Model" }).getByRole("button", { name: "@cf/meta/*", exact: true }).click()
-        const cfLockedOp = page.getByRole("group", { name: "Operation" }).getByRole("button", { name: /Any ai\.invoke op/ })
-        assert.strictEqual(await cfLockedOp.getAttribute("aria-disabled"), "true")
-        assert.include(await page.locator(".live-sentence").innerText(), "any ai.invoke op")
-        assert.include(await page.locator(".live-sentence").innerText(), "@cf/meta/*")
-        assert.notInclude(await page.locator(".live-sentence").innerText(), "any region prefix")
+        await pickWord(page, "Which models", /^@cf\/meta\/\*/)
+        assert.include(await says(page), "send any AI or browser request to @cf/meta/*")
         await fitsWidth("Cloudflare ai.invoke modelFamily at 390px")
         await checkTargets("Cloudflare ai.invoke modelFamily at 390px")
         await runAxe("Cloudflare ai.invoke modelFamily light")
         await saveShot("11-cloudflare-ai-family-light-390x844.png")
 
-        await page.getByRole("group", { name: "Model" }).getByRole("button", { name: "Any model", exact: true }).click()
-        assert.strictEqual(await cfLockedOp.getAttribute("aria-disabled"), "true")
-        assert.include(await page.locator(".live-sentence").innerText(), "any ai.invoke op")
-        assert.include(await page.locator(".live-sentence").innerText(), "any model")
+        await pickWord(page, "Which models", /^any model/)
+        assert.include(await says(page), "send any AI or browser request to any model")
         await fitsWidth("Cloudflare ai.invoke anyModel at 390px")
         await checkTargets("Cloudflare ai.invoke anyModel at 390px")
         await runAxe("Cloudflare ai.invoke anyModel light")
         await saveShot("12-cloudflare-ai-anymodel-light-390x844.png")
 
-        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "From now on", exact: true }).click()
-        await page.getByRole("group", { name: "Which machines" }).waitFor()
+        await pickWord(page, "How long", /^from now on/)
+        await word(page, "Who").waitFor()
         const cfBody = (await page.locator("main").innerText()).toLowerCase()
         assert.notInclude(cfBody, "whole account")
         await fitsWidth("Cloudflare ai.invoke From now on at 390px")
@@ -2488,9 +1896,8 @@ describe("phone layout", () => {
 
         // Non-model Cloudflare /browser-rendering/* omits Model axis completely at 390x844.
         await page.goto(`${origin}/approvals/apr_cf_browser`)
-        await page.getByRole("group", { name: "For" }).waitFor()
-        assert.strictEqual(await page.getByRole("group", { name: "Model" }).count(), 0)
-        assert.include(await page.locator(".entity-chips").first().innerText(), "brapi-post_Content")
+        await word(page, "How long").waitFor()
+        assert.strictEqual(await word(page, "Which models").count(), 0)
         await fitsWidth("Cloudflare browser-rendering at 390px")
         await checkTargets("Cloudflare browser-rendering at 390px")
         await runAxe("Cloudflare browser-rendering light")
@@ -2506,19 +1913,16 @@ describe("phone layout", () => {
         await saveShot("15-llm-policy-light-390x844.png")
 
         await page.goto(`${origin}/approvals/apr_llm_invoke`)
-        await page.getByRole("group", { name: "Model" }).waitFor()
-        assert.include(await page.locator(".entity-chips").first().innerText(), llmOrModel)
-        await page.getByRole("group", { name: "For" }).getByRole("button", { name: "1 h", exact: true }).click()
+        await word(page, "Which models").waitFor()
+        await pickWord(page, "How long", /^for 1 h/)
+        assert.include(await says(page), llmOrModel)
         await fitsWidth("Direct LLM invoke exact at 390px")
         await checkTargets("Direct LLM invoke exact at 390px")
         await runAxe("Direct LLM invoke exact light")
         await saveShot("16-llm-invoke-openrouter-light-390x844.png")
 
-        await page.getByRole("group", { name: "Model" }).getByRole("button", { name: "anthropic/*", exact: true }).click()
-        const llmLockedOp = page.getByRole("group", { name: "Operation" }).getByRole("button", { name: /Any llm\.invoke op/ })
-        assert.strictEqual(await llmLockedOp.getAttribute("aria-disabled"), "true")
-        assert.include(await page.locator(".live-sentence").innerText(), "any llm.invoke op")
-        assert.include(await page.locator(".live-sentence").innerText(), "anthropic/*")
+        await pickWord(page, "Which models", /^anthropic\/\*/)
+        assert.match(await says(page), /send any request to anthropic\/\*/)
         await fitsWidth("Direct LLM invoke modelFamily at 390px")
         await checkTargets("Direct LLM invoke modelFamily at 390px")
         await runAxe("Direct LLM invoke modelFamily light")

@@ -270,14 +270,12 @@ const detailOf = <T extends GateTypes>(
         if (hit === undefined) continue
         const rememberedScope = yield* Schema.decodeEffect(gate.pages.grantScopeJson)(hit.scope).pipe(Effect.option)
         if (Option.isNone(rememberedScope)) continue
-        // Exclusions the person let through are never remembered: match the base width key only.
-        const baseKey = choice.width.endsWith("AndSensitive") ? choice.width.slice(0, -"AndSensitive".length) : choice.width
-        const offeredWidth = rawOptions.forAWhile.widths.find((w) => w.key === baseKey)
+        const offeredWidth = rawOptions.forAWhile.widths.find((w) => w.key === choice.width)
         if (offeredWidth === undefined) continue
         const maxMinutes = offeredWidth.cap?.minutes ?? offer?.cap.minutes ?? rememberedScope.value.limit.minutes
         const maxUses = offeredWidth.cap?.uses ?? offeredWidth.uses ?? offer?.cap.uses ?? rawOptions.forAWhile.uses
         candidates.push({
-          key: baseKey,
+          key: choice.width,
           minutes: Math.min(rememberedScope.value.limit.minutes, maxMinutes),
           uses: Math.max(1, Math.min(rememberedScope.value.limit.uses, maxUses)),
           kind: hit.kind,
@@ -309,6 +307,10 @@ const detailOf = <T extends GateTypes>(
       ...(() => {
         const targetChips = gate.pages.targetChips?.(record.intent)
         return targetChips === undefined || targetChips.length === 0 ? {} : { targetChips }
+      })(),
+      ...(() => {
+        const parts = gate.pages.requestSentence?.(record.intent)
+        return parts === undefined ? {} : { parts }
       })(),
       view: gate.module.present.approval(record.intent),
       grantAction: offer?.action ?? null,
@@ -409,8 +411,7 @@ export const chooseRoute = (request: Request) =>
             const policy = yield* gate.policy
             const offer = gate.pages.grantOffer(policy, record.intent, chosen)
             const opts = gate.pages.options(policy, record.intent)
-            const baseWidth = chosen.width.endsWith("AndSensitive") ? chosen.width.slice(0, -"AndSensitive".length) : chosen.width
-            const widthCap = opts?.forAWhile?.widths.find((w) => w.key === chosen.width || w.key === baseWidth)?.cap ?? offer?.cap
+            const widthCap = opts?.forAWhile?.widths.find((w) => w.key === chosen.width)?.cap ?? offer?.cap
             const audienceOk = chosen.audience !== "group" || offer?.group !== undefined
             const usesOk =
               chosen.uses === undefined ||

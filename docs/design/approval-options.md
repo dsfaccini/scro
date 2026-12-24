@@ -1,5 +1,9 @@
 # Approval options
 
+The approval page now asks with one sentence whose words are the choices
+(C-sentence-approval-form); §6.1 and §6.2 describe it. The other sections are the
+first design and use its words, such as "Requests like this, for a while".
+
 The owner approved §12 as recommended (Q1 to Q12, 2026-11-26), with his
 additions of that day: a deny covers its request only (C188), "Stop asking
 for pushes outside your owners", a draft that edits the rule that decided,
@@ -230,124 +234,96 @@ grant made from the first ask of the day already is a session for one kind.
 
 ### 6.1 The options, in order
 
-The gate app's approval page (`/approvals/apr_…`) gets one question under the
-request, "How far should this approval reach?", with at most three plain
-choices, narrowest first:
+The gate app's approval page (`/approvals/apr_…`) is one sentence, "Let
+buildbox push to main of pydantic/pydantic-ai just once". Its last words are
+the option, narrowest first:
 
-1. **Only this request** ("Only this push", "Only this merge"). Selected when
-   the page opens, every time.
-2. **Requests like this, for a while** ("Pushes to main, for a while"). A
-   grant: duration, width and exclusions appear under it when picked.
-3. **Stop asking for these** ("Stop asking for pushes to main"). A policy
-   change: where, and exclusions, appear under it when picked.
+1. **just once**. Selected when the page opens, but for §6.3's exceptions.
+2. **until 18:40**: one of §6.3's durations, or a typed time. A grant. How
+   many uses it has follows as a word of its own.
+3. **from now on**. A policy change. Which machines it covers is a word of its
+   own (C-stop-asking-machine-reach).
 
-Then Approve and Deny, the same size, as today (`ApprovalDecision`), neither
-focused. Approve's label follows the choice: "Review and approve" (design
-review D6), "Review: approve for 4 h", "Review the policy change". "Deny with
-a reason" stays below, and the link "Block buildbox on the vault page"
-(C-machine-block).
+A word that names what the request reaches, such as its pull request, is a
+choice too when the action has a wider width. Picking a width that needs a
+grant while the sentence says "just once" also picks a time.
 
-An option the action cannot have is not shown (§6.4). With neither 2 nor 3,
-the question is not shown either, and the page is today's approve-once page.
+Then Deny and one filled button: "Review and approve", or "Review the policy
+change". A word with one choice is plain text, so an action with neither 2 nor
+3 shows a sentence with nothing to pick (§6.4).
 
 ### 6.2 The phone screens
 
-The gate app, first screen at 390 × 844, option 1 selected:
+The gate app, first screen at 390 × 844. `[…▾]` is a word to change:
 
 ```
 ┌──────────────────────────────────────┐
-│ ‹ Approvals                   1 of 3 │
-│ buildbox asks to                     │
-│ Push 2 commits to main               │
-│ pydantic/pydantic-ai                 │
-│ 3 files · no sensitive paths  More ▾ │
+│ Let buildbox merge                   │
+│ [pull request 12 ▾] into main of     │
+│ octo/hello [just once ▾]             │
+│ GitHub. It is waiting now. Asked     │
+│ 2 min ago.                           │
+│ ⚠ Pull request 12 changes            │
+│   .github/workflows/ci.yml, which    │
+│   decides what runs in CI.           │
+│ Files changed   3                    │
+│ Lines           +41 −7               │
+│ Open pull request 12 on GitHub       │
+│ › Request details                    │
 │                                      │
-│ How far should this approval reach?  │
-│ ◉ Only this push                     │
-│ ○ Pushes to main, for a while        │
-│ ○ Stop asking for pushes to main     │
-│                                      │
-│ [ Review and approve ]  [   Deny   ] │
-│ Deny with a reason ›                 │
-│ Block buildbox on the vault page ›   │
+│ [   Deny   ] [ Review and approve ]  │
 └──────────────────────────────────────┘
 ```
 
-Option 2 picked; it expands in place, and the buttons stay on the first
-screen, which `apps/web/browser/phone.browser.ts` asserts as it does for
-Approve today (gate D281):
+"any pull request" and a time picked:
 
 ```
-│ ◉ Pushes to main, for a while        │
-│   For  [15 min] [1 h] [■4 h] [8 h]   │
-│        [24 h] [Other]                │
-│   buildbox may push to main of       │
-│   pydantic/pydantic-ai without       │
-│   asking until about 18:40, up to    │
-│   250 pushes. Still asks: force      │
-│   pushes, pushes that change CI,     │
-│   build or dependency files.         │
-│   End it any time.                   │
-│   ☐ Let pushes that change those     │
-│     files through too                │
+│ Let buildbox merge                   │
+│ [any pull request ▾] into main of    │
+│ octo/hello [until 18:40 ▾] up to     │
+│ [20 times ▾]                         │
+│ Pull requests that change CI, build  │
+│ or dependency files, or come from    │
+│ forks, still ask.                    │
+```
+
+Deny opens its own screen, whose picker also holds a deny that stands for an
+hour, a block of the machine and the vault lock. The last two open the vault
+page:
+
+```
+│ Don't let buildbox merge pull        │
+│ request 12 into main of octo/hello   │
+│ [this time ▾]                        │
+│ Tell it what to do instead (optional)│
+│ [                                  ] │
 │                                      │
-│ [ Review: approve for 4 h ] [ Deny ] │
+│ [  Cancel  ] [        Deny         ] │
 ```
 
-Option 3 picked:
-
-```
-│ ◉ Stop asking for pushes to main     │
-│   Where [■pydantic-ai] [all pydantic]│
-│   Every agent may push to main of    │
-│   pydantic/pydantic-ai without       │
-│   asking. Force pushes and pushes    │
-│   that change CI, build or           │
-│   dependency files still ask.        │
-│   ⚠ A pushed commit can change what  │
-│   runs on push: …            (C36)   │
-│   You sign policy version 8.         │
-│                                      │
-│ [ Review the policy change ] [ Deny ]│
-```
-
-The vault page, opened by "Review: approve for 4 h", first screen (with the
-fold of design review D1):
+The vault page repeats the sentence from the signed values:
 
 ```
 ┌──────────────────────────────────────┐
-│ Approve for 4 h                      │
-│ buildbox · git.push to main of       │
-│ pydantic/pydantic-ai at 1a2b3c4      │
-│ ✓ 7 of 7 checks against the proxy    │
-│   process's record match             │
-│                                      │
-│ This tap also lets buildbox push to  │
-│ main of pydantic/pydantic-ai until   │
-│ about 18:40, up to 250 pushes.       │
-│ Still asks: force pushes, sensitive  │
-│ paths.                      Change › │
-│                                      │
-│ [ Approve for 4 h with passkey ]     │
+│ Let buildbox merge pull request 12   │
+│ into main of octo/hello, once        │
+│ ⚠ Pull request 12 changes            │
+│   .github/workflows/ci.yml, which    │
+│   decides what runs in CI.           │
+│ Open pull request 12 on GitHub       │
+│ ✓ Everything here matches the        │
+│   proxy's own record.                │
 │ Everything the passkey signs ›       │
+│ [ Approve once with passkey ]        │
+│ Deny on scro                         │
 └──────────────────────────────────────┘
 ```
 
-"Change" opens the duration chips of the grant picked on the approval page,
-in place of today's minutes and uses fields. It offers no other width and no
-approve once (C287): the lines under the sentence name that grant alone.
-After the tap the page
-shows the outcome and "Back to scro" only (item 3, design review F3). "Back
-to scro" leads to the approval page, `/approvals/apr_…`, not to the UI
-origin's root as it does today (`app.js`, the done view). There the page
-shows "Approved. buildbox may push to main of pydantic-ai without asking until
-18:40. End now" and "Next: pr.auto_merge on pydantic-ai#123", and it reads the
-approval again when it comes back into view, as C178's pages do after a
-hand-off.
-
-The approvals queue lists grants in force above the pending approvals, each
-with its sentence, its end, **End now** (the activity page's Revoke, which
-needs no passkey) and "Stop asking for these" (§6.6).
+With a grant, the sentence ends "until 18:40 up to 20 times", the button reads
+"Allow until 18:40 with passkey", and the person can change the time there. The
+page offers no other width and no approve once (C287): the lines under the
+sentence name that grant alone. After the tap the page shows the outcome and
+"Back to scro", which leads to `/approvals/<id>/next` (C217).
 
 ### 6.3 Defaults
 
@@ -361,21 +337,19 @@ needs no passkey) and "Stop asking for these" (§6.6).
   reflex path, notification → Review and approve → tap, approves one request.
   A remembered wide choice would make option 2 the reflex.
 - **Duration: 4 h**, choices 15 min, 1 h, 4 h, 8 h and 24 h, those under the
-  action's grant cap, the cap itself, and Other, a typed time up to the cap:
+  action's grant cap, the cap itself, and "another time…", a typed time up to the cap:
   minutes under a cap of 1 h or less, hours above; one over the cap is
   refused with the cap named. Under a cap shorter than 4 h the default is
   1 h, or the cap when it is shorter still; 15 min is the default only when
-  it is the cap. The row shows whenever the option is picked, even with one
-  chip (C-grant-duration-choices). 4 h is a block of work, so
+  it is the cap (C-grant-duration-choices). A time over the cap is listed and
+  cannot be picked. 4 h is a block of work, so
   a kind the person grants costs one or two taps a day.
-- **Uses are a runaway bound, not a choice.** The sentence states them ("up
-  to 250 pushes"); the page sets the cap's uses and offers no field.
+- **Uses start at the cap,** a runaway bound. The person can lower them in the
+  sentence (C-choosable-grant-count).
 - **Width: the narrowest that covers more than this request**, first in the
   row; a wider one is a second pick.
-- **Exclusions: on.** One the person may turn off is a checkbox, unticked,
-  with a short sensitive-paths note when checked (loophole badges and
-  warnings show on policy changes only, C-loophole-warnings-policy-only). The
-  others are fixed (§6.5).
+- **Exclusions: on, and fixed** (§6.5). A merge that changes CI still asks
+  each time, whatever grant the agent holds.
 - **Where, for option 3: this repo**, then the owner's repos (`owner/*`).
   No chip for `*`: a rule for every repo also reaches owners the policy does
   not list.
@@ -387,9 +361,9 @@ agent's text, as it builds the grant offer today (`grantOffer`).
 
 | Ask | Option 2 widths, narrowest first | Option 2 exclusions | Option 3 rule, before where-chips |
 |---|---|---|---|
-| `git.push` to the default branch | any commit to that branch (new width, §6.5) | `forced` (fixed); `sensitive` (on) | `git.push · R · branch ~DEFAULT_BRANCH, forced false, sensitive false · allow` |
-| `git.push` to `release/*` | today's: that branch at any commit (`exact`, since only the default branch pins) and the whole repo | `forced` (fixed, new); `sensitive` (on) | as above with `branch release/*` |
-| `pr.merge` | any PR into that base (`anyPr` keeping a known `base`) | `fork` (fixed); `sensitive` (on) | `pr.merge · R · base ~DEFAULT_BRANCH` (or `release/*` for a release base; or any non-default, non-release base with companion `ask` guards for `~DEFAULT_BRANCH` and `release/*`), `fork false, sensitive false · allow` |
+| `git.push` to the default branch | any commit to that branch (new width, §6.5) | `forced` (fixed); `sensitive` (fixed) | `git.push · R · branch ~DEFAULT_BRANCH, forced false, sensitive false · allow` |
+| `git.push` to `release/*` | today's: that branch at any commit (`exact`, since only the default branch pins) and the whole repo | `forced` (fixed, new); `sensitive` (fixed) | as above with `branch release/*` |
+| `pr.merge` | any PR into that base (`anyPr` keeping a known `base`) | `fork` (fixed); `sensitive` (fixed) | `pr.merge · R · base ~DEFAULT_BRANCH` (or `release/*` for a release base; or any non-default, non-release base with companion `ask` guards for `~DEFAULT_BRANCH` and `release/*`), `fork false, sensitive false · allow` |
 | `pr.auto_merge` | that PR at any head; any PR into that base | as `pr.merge` | as `pr.merge` |
 | `label.add` and `label.remove` of a label that is not an ask label, `branch.delete`, `pr.retarget`, `review.dismiss`, `comment.delete` | today's widths (`offeredGrantWidths`) | none | reusable rule, below (`release/*` base on `pr.retarget`; `author ~BOT` when dismissing a bot's review) |
 | `label.manage` of a label that is not an ask label | today's widths (`offeredGrantWidths`) | none | `label.manage · R · allow` plus companion `ask` guard on `label ~GATE_LABEL` (refused when the label itself is an ask label) |
@@ -410,7 +384,7 @@ would otherwise widen into a sensitive class (a non-`v*` tag push or delete
 covering `v*`, `label.manage` covering `~GATE_LABEL`, or a stacked feature
 merge covering `~DEFAULT_BRANCH` or `release/*`), the draft carries companion
 `ask` guard rules when the current policy does not already allow them, and the
-option's "Still asks" line names each guard after verifying it against the
+option's "still ask" line names each guard after verifying it against the
 drafted policy. The gate offers option 3 only when the draft, evaluated on
 this request, gives `allow`: a narrower `ask` the person wrote, or a tie,
 would leave it asking, and then the option is not shown.
@@ -661,8 +635,8 @@ An estimate, for sizing; nothing here is built.
 | `gate/apps/web/src/server/authorize/flow.ts` | exclusion lookups before a grant or rule decides; a woken hold re-enters `decideCall` |
 | `gate/apps/web/src/server/approvals/`, `policy/` | the stored choice; settling on `approval.finish` and `policy.finish`, with context lines and audit rows; drafts name their approval |
 | `gate/apps/web/src/components/ApprovalDecision.tsx`, `routes/approvals.*` | the question, the three options, the sentences, the queue's grants in force |
-| `proxy/internal/admin/assets/app.js`, `render-model.js` | `chosen` preselects; the reach sentence; duration chips for the number fields; button names; Back to the approval page |
-| `proxy/docs/vault-relay.md`, `proxy/docs/testdata/render-model.json` | §3 step 2 (duration chips), §5.2 the grant offer's `chosen`, §1 the policy hand-off's return path; the vectors |
+| `proxy/internal/admin/assets/app.js`, `render-model.js` | `chosen` preselects; the reach sentence; a `<select>` in the sentence for the duration; button names; Back to the approval page |
+| `proxy/docs/vault-relay.md`, `proxy/docs/testdata/render-model.json` | §3 step 2 (the duration choices), §5.2 the grant offer's `chosen`, §1 the policy hand-off's return path; the vectors |
 | `gate/docs/actions.md`, `GLOSSARY.md`, the skill, `DECISIONS.md` | caps, widths, conditions, terms (§10), the agent line |
 
 ## 7. AWS, Google Cloud and Cloudflare

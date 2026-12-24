@@ -1,5 +1,5 @@
 import type { Mode } from "@scro/core"
-import { type ButtonHTMLAttributes, type ReactNode, useEffect, useId, useRef, useState } from "react"
+import { type ComponentProps, type ReactNode, useEffect, useId, useRef, useState } from "react"
 import { formatTime, timeAgo } from "../lib/time"
 import { Icon, type IconName } from "./icons"
 
@@ -24,7 +24,7 @@ export function Button({
   children,
   type = "button",
   ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & {
+}: ComponentProps<"button"> & {
   readonly variant?: ButtonVariant
   readonly size?: "sm" | "lg"
   readonly block?: boolean

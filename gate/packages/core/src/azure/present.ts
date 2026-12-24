@@ -25,6 +25,7 @@ import {
   type ViewItem,
   type ViewSection,
 } from "../render-model"
+import { anySentence, sentenceLabel } from "../sentence"
 import { truncatedContext, truncatedItem, unshownContext, unshownItem } from "../unshown"
 import { azureActions } from "./actions"
 import { type AzureAction, type AzureTargetKind } from "./classify"
@@ -42,6 +43,7 @@ import type { AzureResolver } from "./lookup"
 import { type AzureCredential, azureGrantCapFor, type AzurePolicy, type AzureRule } from "./policy"
 import { azurePolicyChange } from "./policy-diff"
 import type { AzurePolicyEdit } from "./proposal"
+import { azureReachWords } from "./reach-words"
 import type { AzureSignedAction } from "./recheck"
 
 /** The types the Azure gate module is built on. */
@@ -211,7 +213,7 @@ const grantSentence = (width: AzureGrantWidth, scope: AzureGrantScope): string =
     case "anyOfType":
       return `This operation on any ${oneOf(typeOf(scope.rbacOperation ?? "").split("/").at(-1) ?? "resource")} in ${place}`
     case "anyInGroup":
-      return `Any ${scope.action} in ${place}`
+      return sentenceLabel(anySentence(scope.action, azureReachWords[scope.action], `anything in ${place}`))
   }
 }
 

@@ -1,7 +1,7 @@
 /**
  * The MCP gate's stores and page hooks for approvals, grants, policy and proposals.
  */
-import { approvalSchemas, entityChipsFromAxes, type GrantError } from "@scro/core"
+import { approvalSchemas, choice, entityChipsFromAxes, type GrantError, scopeAxisId, type Sentence, titleWords } from "@scro/core"
 import {
   applyMcpEdits,
   checkedMcpGrant,
@@ -76,6 +76,9 @@ const grantReach = (scope: McpGrantScope): string => {
   return `fetch MCP prompt ${scope.target} on ${scope.credential}`
 }
 
+/** The approval sentence of the request: the tool, resource or prompt it reaches, as its narrowest grant names it. */
+const requestSentence = (intent: McpIntent): Sentence => [choice(scopeAxisId, titleWords(mcpIntentSummary(intent)))]
+
 const isWidth = Schema.is(McpGrantWidth)
 
 const widthWords = (policy: McpPolicy, agentId: string, action: McpCallAction, width: string) => {
@@ -107,6 +110,7 @@ const mcpOptions = (policy: McpPolicy, intent: McpIntent) => {
   const offer = mcpGrantOffer(policy, intent)
   const base = gateApprovalOptions({
     agentId: intent.agentId,
+    action: action.action,
     offer,
     capReason: mcpActions[action.action].capReason,
     width: (width) => widthWords(policy, intent.agentId, action, width),
@@ -181,6 +185,7 @@ export const mcpApprovalPages: ApprovalPages<McpGateTypes, GateServices> = {
   grantText: mcpGrantText,
   grantContains: mcpGrantContains,
   grantReach,
+  requestSentence,
   requestReach: (intent) => mcpIntentSummary(intent),
   letsThrough: mcpLetsThrough,
   policyEnds: mcpPolicyEnds,

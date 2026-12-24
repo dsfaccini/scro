@@ -167,8 +167,8 @@ at the provider too, unless the vault holds that same key.
   job within 15 minutes of approving.
 - The approval names the run, such as `jwt:web-deploy:run:RUN_ID`, where
   `RUN_ID` is the number in the run's address on GitHub. To stop the cloud
-  job, follow the approval's link **Block … on the vault page** to the cloud
-  job, tap its block icon, then **Block for 1 h**: it blocks every run for an
+  job, tap **Deny**, change **this time** to **do anything for 1 h** and tap
+  **Go to the block**. On the vault page, tap the cloud job's block icon, then **Block for 1 h**: it blocks every run for an
   hour. While runs are connected or blocked, the dialog asks under **What to
   block** for **Every run** or one run, named by its display hint or
   `run:RUN_ID`; a run's block covers its re-runs. Lifting a block early

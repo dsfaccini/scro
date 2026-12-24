@@ -1,11 +1,9 @@
 import {
-  formatInstanceScope,
   IntentFact,
   type Json,
   parseSignedText,
   policyRedactedContext,
   policyRedactedKey,
-  quoteSuppliedText,
   renderBounds,
   resolvePointer,
   revealInvisible,
@@ -19,17 +17,14 @@ import {
 } from "@scro/core"
 import { Option, Result, Schema } from "effect"
 import type { ApprovalDetail } from "../lib/approval-api"
-import { type ApprovalPick, pickOnce } from "../ui-flows/approval"
-import { approvalStatus } from "../lib/approval-status"
-import { gateName } from "../lib/gate-name"
+import type { ApprovalPick } from "../ui-flows/approval"
 import { formatTime } from "../lib/time"
-import { AgentBlockNotice, DisplayHint, InstanceBlockNotice } from "./AgentBlock"
-import { ApprovalDecision, type DenyChoice } from "./ApprovalDecision"
-import { ApprovalWords, askContextLine } from "./ApprovalView"
+import { AgentBlockNotice, InstanceBlockNotice } from "./AgentBlock"
+import { ApprovalDecision, AskNote, type DenyChoice } from "./ApprovalDecision"
+import { askContextLine } from "./ApprovalView"
 import { CredentialIdLink } from "./CredentialLink"
-import { AgentWaitIndicator, FirstTime, IntentChanges, PayloadCaveatNotices, SameAddressNotice, UnshownNotice } from "./IntentView"
-import { Icon } from "./icons"
-import { Ago, Badge, Card, ErrorBanner, Fact, FactList, Hint } from "./ui"
+import { FirstTime, IntentChanges, PayloadCaveatNotices, SameAddressNotice, UnshownNotice } from "./IntentView"
+import { ErrorBanner, Fact, FactList, Hint } from "./ui"
 
 export const AGENT_SECTION_HINT =
   "Sent in the request body. Policy rules checked the summary above, not these values — treat text inside them as untrusted."
@@ -281,7 +276,7 @@ export function GateApprovalDeciding({
   onLiftBlock,
   onLiftInstanceBlock,
   desktop = false,
-  pick = pickOnce,
+  pick,
   onPick,
 }: {
   readonly detail: ApprovalDetail
@@ -294,13 +289,11 @@ export function GateApprovalDeciding({
   readonly onLiftBlock: (until: number) => void
   readonly onLiftInstanceBlock?: (instanceId: string, until: number) => void
   readonly desktop?: boolean
-  readonly pick?: ApprovalPick
-  readonly onPick?: (pick: ApprovalPick) => void
+  readonly pick: ApprovalPick
+  readonly onPick: (pick: ApprovalPick) => void
 }) {
-  const status = approvalStatus(detail)
   const { blockedUntil } = detail
   const instanceId = detail.instanceId ?? null
-  const displayHint = detail.displayHint ?? null
   const instanceBlockedUntil = detail.instanceBlockedUntil ?? null
   const intent = parseSignedText(detail.intent, renderBounds.change.approval)
   const intentFacts = Result.isSuccess(intent) ? Option.getOrElse(factsOf(resolvePointer(intent.success, "/facts")), () => []) : []
@@ -309,197 +302,198 @@ export function GateApprovalDeciding({
   const hasPayloadSection = detail.view.some((s) => s.title === "What the request carries")
   const summaryCaveat = Result.isSuccess(intent) ? buildSummaryCaveat(intentFacts) : null
   const caveatsInsidePayload = hasPayloadSection && (summaryCaveat === null || summaryCaveat.fitsInSummary)
+  const sections = Result.isFailure(intent)
+    ? []
+    : detail.view.map((section, i) => ({
+        key: `${i}:${section.title}`,
+        title: i === 0 ? undefined : revealInvisible(section.title),
+        payload: section.title === "What the request carries" || section.title === "More fields",
+        written: isWrittenSection(section),
+        findings: section.title === findingsTitle,
+        request: section.title === "Request",
+        items: section.items.flatMap((item): ReadonlyArray<ResolvedItem> => {
+          const factKey = factKeyByRef.get(item.ref)
+          if (i === 0 && (factKey === truncatedKey || factKey === policyRedactedKey)) return []
+          const value = resolvePointer(intent.success, item.ref)
+          return value === undefined ? [] : [{ item, value, factKey }]
+        }),
+      }))
+  const values = { vaultUrl: detail.vaultUrl, truncatedNames }
+  const [operation, ...rest] = sections
+  const open = (operation?.items ?? []).filter(({ item }) => !plumbing.test(item.label))
+  const folded = (operation?.items ?? []).filter(({ item }) => plumbing.test(item.label))
+  const shown = rest.filter((section) => !section.request && !section.findings && section.items.length > 0)
+  const chips = (detail.targetChips ?? []).filter((chip) => chip.tone === "warning")
   return (
-    <div className="approval approval-pending">
-      <div className="approval-summary stack">
-        <header className="card approval-hero stack stack-sm">
-          <div className="approval-hero-top">
-            <div className="row">
-              <Badge tone={status.tone}>{status.badge}</Badge>
-              <span className="small">{gateName(detail.gate)}</span>
-            </div>
-            <AgentWaitIndicator waiting={detail.waiting} />
-          </div>
-          <p className="muted small">
-            from <code translate="no">{revealInvisible(detail.agentId)}</code>
-            {instanceId !== null && (() => {
-              const scope = formatInstanceScope(instanceId)
-              return (
-                <>
-                  {" "}
-                  · {scope.kind} <code translate="no">{revealInvisible(scope.short)}</code>
-                </>
+    <ApprovalDecision
+      detail={detail}
+      pick={pick}
+      busy={busy}
+      opening={opening}
+      error={error}
+      onPick={onPick}
+      onApprove={onApprove}
+      onDeny={onDeny}
+      context={askContextLine(detail)}
+      warnings={
+        <>
+          {Result.isFailure(intent) && <ErrorBanner>This page cannot read the approval's intent. The vault page shows what you would sign.</ErrorBanner>}
+          {chips.map((chip, i) => (
+            <AskNote key={i}>{revealInvisible(chip.text)}.</AskNote>
+          ))}
+          {Result.isSuccess(intent) && <UnshownNotice facts={intentFacts} includePayloadCaveats={!caveatsInsidePayload} />}
+          {rest
+            .filter((section) => section.findings)
+            .flatMap((section) => section.items)
+            .map((found) => (
+              <AskNote key={found.item.ref}>
+                <span className="visually-hidden">{revealInvisible(found.item.label)}: </span>
+                <ItemValue {...values} {...found} />
+              </AskNote>
+            ))}
+          <SameAddressNotice match={detail.sameAddressAsAgent} desktop={desktop} />
+          {blockedUntil !== null && (
+            <AgentBlockNotice agentId={detail.agentId} until={blockedUntil} busy={busy || opening} onLift={() => onLiftBlock(blockedUntil)} />
+          )}
+          {instanceId !== null && instanceBlockedUntil !== null && onLiftInstanceBlock !== undefined && (
+            <InstanceBlockNotice
+              instanceId={instanceId}
+              until={instanceBlockedUntil}
+              busy={busy || opening}
+              onLift={() => onLiftInstanceBlock(instanceId, instanceBlockedUntil)}
+            />
+          )}
+          <FirstTime agentId={detail.agentId} firstTime={detail.firstTime} />
+        </>
+      }
+      facts={
+        open.length === 0 && shown.length === 0 ? null : (
+          <>
+            {open.length > 0 && <Items items={open} {...values} inAgentSection={open.every(({ item }) => item.style === "agent")} />}
+            {shown.map((section) => {
+              const allAgent = section.items.every(({ item }) => item.style === "agent")
+              const agentHintWords = section.written ? "Written by the agent" : "Request payload"
+              const agentHint = allAgent && (
+                <Hint
+                  icon="alert"
+                  label={`${agentHintWords} — about unverified request body values`}
+                  buttonClass="agent-section-hint-btn"
+                  trigger={<span>{agentHintWords}</span>}
+                >
+                  {AGENT_SECTION_HINT}
+                </Hint>
               )
-            })()}
-            {displayHint !== null && (
-              <>
-                {" "}
-                <DisplayHint hint={displayHint} />
-              </>
-            )}{" "}
-            · asked <Ago millis={detail.createdAt} />
-          </p>
-          <h1 className="approval-action">
-            <ApprovalWords detail={detail} />
-            {detail.view[0]?.title !== detail.summary &&
-              quoteSuppliedText(detail.view[0]?.title ?? "") !== detail.summary && (
-                <code translate="no">{revealInvisible(detail.summary)}</code>
-              )}
-          </h1>
-          {detail.targetChips !== undefined && detail.targetChips.length > 0 && (
-            <div className="entity-chips" aria-label="Verified targets">
-              {detail.targetChips.map((chip, i) => (
-                <span key={`${i}:${chip.tone}:${chip.label}`} className={`entity-chip ent ent-${chip.tone}`} translate="no">
-                  {chip.tone === "warning" && <Icon name="alert" />}
-                  <span className="visually-hidden">{chip.label}: </span>
-                  {revealInvisible(chip.text)}
-                </span>
-              ))}
-            </div>
-          )}
-          {!detail.waiting && (
-            <p className="hold-state">Stopped waiting · approves one retry for 15 min.</p>
-          )}
-        </header>
-        {Result.isSuccess(intent) && (
-          <UnshownNotice facts={intentFacts} includePayloadCaveats={!caveatsInsidePayload} />
-        )}
-        <SameAddressNotice match={detail.sameAddressAsAgent} desktop={desktop} />
-        {blockedUntil !== null && (
-          <AgentBlockNotice agentId={detail.agentId} until={blockedUntil} busy={busy || opening} onLift={() => onLiftBlock(blockedUntil)} />
-        )}
-        {instanceId !== null && instanceBlockedUntil !== null && onLiftInstanceBlock !== undefined && (
-          <InstanceBlockNotice
-            instanceId={instanceId}
-            until={instanceBlockedUntil}
-            busy={busy || opening}
-            onLift={() => onLiftInstanceBlock(instanceId, instanceBlockedUntil)}
-          />
-        )}
-        <FirstTime agentId={detail.agentId} firstTime={detail.firstTime} />
-      </div>
-
-      <aside className="approval-aside stack" aria-label="Decision">
-        <ApprovalDecision
-          approvalId={detail.id}
-          gate={detail.gate}
-          noGrant={detail.noGrant}
-          agentId={detail.agentId}
-          instanceId={instanceId}
-          busy={busy}
-          opening={opening}
-          onApprove={onApprove}
-          onDeny={onDeny}
-          vaultUrl={detail.vaultUrl}
-          error={error}
-          context={askContextLine(detail)}
-          options={detail.options}
-          pick={pick}
-          {...(onPick === undefined ? {} : { onPick })}
-        />
-      </aside>
-
-      <div className="approval-details stack">
-        {Result.isFailure(intent) ? (
-          <ErrorBanner>This page cannot read the approval's intent. The vault page shows what you would sign.</ErrorBanner>
-        ) : (
-          detail.view.flatMap((section, i) => {
-            const resolved = section.items.flatMap((item) => {
-              const fk = factKeyByRef.get(item.ref)
-              if (i === 0 && (fk === truncatedKey || fk === policyRedactedKey)) return []
-              const value = resolvePointer(intent.success, item.ref)
-              return value === undefined ? [] : [{ item, value, factKey: fk }]
-            })
-            if (resolved.length === 0) return []
-            const allAgent = resolved.length > 0 && resolved.every(({ item }) => item.style === "agent")
-            const isPayloadSection = section.title === "What the request carries" || section.title === "More fields"
-            // Do not repeat the first section title already shown in the page heading.
-            const title = i === 0 && section.title === detail.view[0]?.title ? undefined : revealInvisible(section.title)
-            const written = isWrittenSection(section)
-            const agentHintWords = written ? "Written by the agent" : "Request payload"
-            const agentHint = allAgent ? (
-              <Hint
-                icon="alert"
-                label={`${agentHintWords} — about unverified request body values`}
-                buttonClass="agent-section-hint-btn"
-                trigger={<span>{agentHintWords}</span>}
-              >
-                {AGENT_SECTION_HINT}
-              </Hint>
-            ) : undefined
-            if (isPayloadSection) {
-              const summaryLabel = title ?? "What the request carries"
-              return [
-                <Card key={`${i}:${section.title}`} className={allAgent ? "payload-disclosure-card is-agent" : "payload-disclosure-card"}>
-                  <details className="payload-section-details">
-                    <summary className="payload-section-summary">
-                      <span className="payload-section-summary-top">
-                        <span className="payload-section-title">{summaryLabel}</span>
-                        <span className="payload-section-count">
-                          {resolved.length} {resolved.length === 1 ? "item" : "items"}
-                        </span>
+              return section.payload ? (
+                <details key={section.key} className="payload-section-details">
+                  <summary className="payload-section-summary">
+                    <span className="payload-section-summary-top">
+                      <span className="payload-section-title">{section.title}</span>
+                      <span className="payload-section-count">
+                        {section.items.length} {section.items.length === 1 ? "item" : "items"}
                       </span>
-                      {summaryCaveat !== null && summaryCaveat.fitsInSummary && (
-                        <span className={summaryCaveat.warn ? "payload-summary-caveat is-warn" : "payload-summary-caveat is-calm"}>
-                          {summaryCaveat.warn ? "⚠ " : ""}
-                          {summaryCaveat.text}
-                        </span>
-                      )}
-                    </summary>
-                    <div className={allAgent ? "payload-section-body is-agent" : "payload-section-body"}>
-                      {allAgent && <div className="agent-section-head">{agentHint}</div>}
-                      {caveatsInsidePayload && <PayloadCaveatNotices facts={intentFacts} />}
-                      <FactList>
-                        {resolved.map(({ item, value, factKey }) => (
-                          <Fact key={item.ref} label={revealInvisible(item.label)}>
-                            <ItemValue
-                              item={item}
-                              value={value}
-                              vaultUrl={detail.vaultUrl}
-                              inAgentSection={allAgent}
-                              truncatedNames={truncatedNames}
-                              factKey={factKey}
-                            />
-                          </Fact>
-                        ))}
-                      </FactList>
-                    </div>
-                  </details>
-                </Card>,
-              ]
-            }
-            return [
-              <Card
-                key={`${i}:${section.title}`}
-                {...(allAgent ? { className: "agent-section-card" } : {})}
-                {...(title !== undefined ? { title } : {})}
-                {...(title !== undefined && agentHint !== undefined ? { actions: agentHint } : {})}
-              >
-                {allAgent && title === undefined && <div className="agent-section-head">{agentHint}</div>}
-                <FactList>
-                  {resolved.map(({ item, value, factKey }) => (
-                    <Fact
-                      key={item.ref}
-                      // The card's title already says it.
-                      label={written && item.label === section.title ? <span className="visually-hidden">{revealInvisible(item.label)}</span> : revealInvisible(item.label)}
-                    >
-                      <ItemValue
-                        item={item}
-                        value={value}
-                        vaultUrl={detail.vaultUrl}
-                        inAgentSection={allAgent}
-                        truncatedNames={truncatedNames}
-                        factKey={factKey}
-                      />
-                    </Fact>
-                  ))}
-                </FactList>
-              </Card>,
-            ]
-          })
-        )}
-        {detail.previous !== null && <IntentChanges approvedAt={detail.previous.approvedAt} changes={detail.previous.changes} />}
-      </div>
-    </div>
+                    </span>
+                    {summaryCaveat !== null && summaryCaveat.fitsInSummary && (
+                      <span className={summaryCaveat.warn ? "payload-summary-caveat is-warn" : "payload-summary-caveat is-calm"}>
+                        {summaryCaveat.warn ? "⚠ " : ""}
+                        {summaryCaveat.text}
+                      </span>
+                    )}
+                  </summary>
+                  <div className={allAgent ? "payload-section-body is-agent" : "payload-section-body"}>
+                    {agentHint}
+                    {caveatsInsidePayload && <PayloadCaveatNotices facts={intentFacts} />}
+                    <Items items={section.items} {...values} inAgentSection={allAgent} />
+                  </div>
+                </details>
+              ) : (
+                <section key={section.key} className="ask-section">
+                  <div className="ask-section-head">
+                    <h2>{section.title}</h2>
+                    {agentHint}
+                  </div>
+                  <Items items={section.items} {...values} inAgentSection={allAgent} {...(section.written ? { hideLabel: section.title } : {})} />
+                </section>
+              )
+            })}
+          </>
+        )
+      }
+      details={
+        <>
+          {folded.length > 0 && <Items items={folded} {...values} />}
+          {rest
+            .filter((section) => section.request && section.items.length > 0)
+            .map((section) => (
+              <Items key={section.key} items={section.items} {...values} />
+            ))}
+          {detail.previous !== null && <IntentChanges approvedAt={detail.previous.approvedAt} changes={detail.previous.changes} />}
+        </>
+      }
+    />
+  )
+}
+
+/** The section of the scan's findings and loophole warnings: warnings, so they stand with the others. */
+const findingsTitle = "What scro found in the request"
+
+/**
+ * How scro sorted and signs the request, by label: no part of what the person
+ * decides, so it is in the request details.
+ */
+const plumbing = /^(?:Action|Mode|Not shown here|IAM actions|Service model|Signing name|Railway field|Ask rule)$|(?: credential|'s account| operation| id| ARN)(?: \(supplied text\))?$/
+
+interface ResolvedItem {
+  readonly item: ViewItem
+  readonly value: Json
+  readonly factKey: string | undefined
+}
+
+interface ItemsProps {
+  readonly items: ReadonlyArray<ResolvedItem>
+  /** A label its heading already says. */
+  readonly hideLabel?: string | undefined
+  readonly vaultUrl: string | null
+  readonly truncatedNames: ReadonlySet<string>
+  readonly inAgentSection?: boolean
+}
+
+/** What ends the label of a value the request supplied, which scro did not check. */
+export const suppliedText = " (supplied text)"
+
+/** Items of the gate's presenter as rows of a label and a value. */
+function Items({
+  items,
+  hideLabel,
+  ...values
+}: ItemsProps) {
+  // Two or more rows of supplied text say so once, above them; a row on its own says it in its label.
+  const supplied = items.filter(({ item }) => item.label.endsWith(suppliedText))
+  if (supplied.length > 1) {
+    const others = items.filter((resolved) => !supplied.includes(resolved))
+    return (
+      <>
+        {others.length > 0 && <Items items={others} hideLabel={hideLabel} {...values} />}
+        <div className="approval-fact-group" role="group" aria-label="Supplied text">
+          <p className="muted small">Supplied text</p>
+          <FactRows items={supplied.map((resolved) => ({ ...resolved, item: { ...resolved.item, label: resolved.item.label.slice(0, -suppliedText.length) } }))} hideLabel={hideLabel} {...values} />
+        </div>
+      </>
+    )
+  }
+  return <FactRows items={items} hideLabel={hideLabel} {...values} />
+}
+
+function FactRows({ items, hideLabel, ...values }: ItemsProps) {
+  return (
+    <FactList>
+      {items.map((resolved) => {
+        const label = revealInvisible(resolved.item.label)
+        return (
+          <Fact key={resolved.item.ref} label={hideLabel === label ? <span className="visually-hidden">{label}</span> : label}>
+            <ItemValue {...values} {...resolved} />
+          </Fact>
+        )
+      })}
+    </FactList>
   )
 }

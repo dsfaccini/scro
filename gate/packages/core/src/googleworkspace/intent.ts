@@ -19,6 +19,7 @@ import { canonicalJson } from "../intent"
 import { actionLabel, AgentText, IntentFact, IntentRequestV3, intentVersion, parseIntentWith, quoteSuppliedText, revealInvisible, stripInvisible } from "../intent-schema"
 import { Mode } from "../mode"
 import { boundText, loopholeText } from "../render-model"
+import { quotedName } from "../sentence"
 import { unshownFact } from "../unshown"
 import { type WorkspaceActionName, workspaceActions } from "./actions"
 import { type WorkspaceAction, type WorkspaceClassification, type WorkspaceFinding, workspaceTargetKinds } from "./classify"
@@ -356,16 +357,13 @@ export const workspaceLeadAction = (intent: WorkspaceIntent): number => {
 
 const maxName = 80
 
-/** A name Google or the request gives, on one line in quotation marks it cannot close. */
-const quoted = (name: string): string => `“${boundText(revealInvisible(name.replace(/[“”]/g, '"').replace(/[\s\u2028\u2029]+/g, " ")), maxName)}”`
-
 /** The file and the event of a request by the names Google gave them, and a new event by the title the request sets. */
 const intentNames = (intent: WorkspaceIntent): { readonly file?: string; readonly event?: string } => {
   const value = (key: string) => intent.facts.find((f) => f.key === key)?.value
   const file = value("file:name")
   const event = value("event:summary") ?? value("open:summary")
   const start = value("event:start") ?? value("open:start")
-  return { ...(file === undefined ? {} : { file: quoted(file) }), ...(event === undefined ? {} : { event: `${quoted(event)}${start === undefined ? "" : ` (${boundText(start, maxName)})`}` }) }
+  return { ...(file === undefined ? {} : { file: quotedName(file) }), ...(event === undefined ? {} : { event: `${quotedName(event)}${start === undefined ? "" : ` (${boundText(start, maxName)})`}` }) }
 }
 
 /** The other actions of a request, counted by whom they reach: ` (+1 external, 2 internal)`. */

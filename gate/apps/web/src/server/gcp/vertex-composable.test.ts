@@ -33,7 +33,7 @@ import { call as testAwsCall } from "../../../../../packages/core/src/aws/read/t
 import { awsAccount, awsPolicy, testAws } from "../../../test/aws-gate"
 import { gcpGate } from "./gate"
 import { newAuthenticator, pendingApprovals, runOutHold, setUp, signDraft, TestBrowser, TestWorld, worldLayer } from "../../../test/harness"
-import { buildComposableDofState } from "../../lib/approval-dof"
+import { saidOf } from "../../../test/sentence"
 import { chooseRoute, stopAskingRoute } from "../approvals/handlers"
 import { handlerFor } from "../authorize/flow"
 import { awsTargetChips } from "../aws/pages"
@@ -120,16 +120,13 @@ describe("GCP vertex.invoke composable server routes (#69 Part 2b)", () => {
       assert.isDefined(options?.scopeAxes?.find((a) => a.id === "model" && a.observable?.dimension === "model"))
       assert.isDefined(options?.scopeAxes?.find((a) => a.id === "location" && a.observable?.dimension === "location"))
 
-      // Composable DoF state locks Operation to Any vertex.invoke method on widened widths and in From now on.
+      // The sentence of each grant names its model, location and operations, and no two say the same.
       if (options !== null) {
-        const exactDof = buildComposableDofState(options, "exact", false)
-        assert.strictEqual(exactDof?.kind, "vertex")
-        assert.deepStrictEqual(exactDof?.switches.map((s) => s.id), ["model", "location"])
-        assert.strictEqual(exactDof?.secondary?.lockedActiveLabel, undefined)
-        const widenedDof = buildComposableDofState(options, "anyModel", false)
-        assert.strictEqual(widenedDof?.secondary?.lockedActiveLabel, "Any vertex.invoke method")
-        const policyDof = buildComposableDofState(options, "exact", true)
-        assert.strictEqual(policyDof?.secondary?.lockedActiveLabel, "Any vertex.invoke method")
+        const says = saidOf("gcp", gcpApprovalPages, intent, options)
+        assert.lengthOf(says.choices("exact", "model"), 2)
+        assert.lengthOf(says.choices("exact", "region"), 2)
+        assert.lengthOf(new Set(says.widths), 5)
+        assert.lengthOf(new Set(says.reaches), 4)
       }
 
       // Over-cap returns 409 (no silent clamping!).

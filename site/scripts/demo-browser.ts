@@ -156,15 +156,17 @@ async function decide(r: Run, label: string, how: { readonly grant?: string; rea
 	const page = gate(r);
 	await page.getByRole('button', { name: /^Review|^Deny$/ }).first().waitFor({ timeout: 10_000 });
 	await settled(r);
-	if ((await page.getByRole('button', { name: /from now on/i }).count()) > 0)
+	if ((await page.getByRole('option', { name: /^from now on \(changes/ }).count()) > 0)
 		throw new Error(`${r.name}: the ${label} approval offers a policy change, which the demo does not record`);
 	if (how.grant !== undefined) {
-		await page.getByRole('button', { name: how.grant, exact: true }).click();
+		const time = page.getByRole('combobox', { name: 'How long' });
+		const choice = await time.locator('option').filter({ hasText: `for ${how.grant},` }).first().getAttribute('value');
+		await time.selectOption(choice);
 	}
 	await r.shot(`${label}-approval`);
 	if (how.deny) {
 		await page.getByRole('button', { name: 'Deny', exact: true }).click();
-		await page.getByRole('button', { name: /^Deny/ }).last().click();
+		await page.locator('.ask-no').getByRole('button', { name: 'Deny', exact: true }).click();
 		await r.shot(`${label}-denied`);
 		await backToTerminal(r);
 		return;

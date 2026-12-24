@@ -1,0 +1,211 @@
+import { choice, fact, type Sentence, sentence, sentenceText } from "@scro/core"
+import { assert, describe, it } from "vitest"
+import { reachedPicks, wrongSelections } from "../../test/approval-picks"
+import type { ApprovalPick } from "../ui-flows/approval"
+import type { ApprovalOptions, ForAWhileWidth } from "./approval-api"
+import { countChoices, type FormDetail, formParts, isPairedDeleteWidth, notOffered, pickParts, pickWidth, stillAsksOf, timeChoices, whoChoices, widthCapOf } from "./approval-form"
+
+const once: ApprovalPick = { _tag: "Once" }
+const width = (key: string, parts: Sentence, extra: Partial<ForAWhileWidth> = {}): ForAWhileWidth => ({ key, chip: key, reach: sentenceText(parts), parts, stillAsks: [], ...extra })
+const grants = (widths: ReadonlyArray<ForAWhileWidth>, extra: Partial<NonNullable<ApprovalOptions["forAWhile"]>> = {}): NonNullable<ApprovalOptions["forAWhile"]> => ({
+  label: "Requests like this",
+  widths,
+  durations: [240, 60, 1440],
+  uses: 100,
+  usesNoun: "uses",
+  preselected: null,
+  ...extra,
+})
+const detail = (parts: Sentence | undefined, options: ApprovalOptions | null, extra: Partial<FormDetail> = {}): FormDetail => ({
+  agentId: "laptop",
+  instanceId: null,
+  summary: "the summary",
+  view: [{ title: "Merge a pull request", items: [] }],
+  options,
+  ...(parts === undefined ? {} : { parts }),
+  ...extra,
+})
+
+/** What the sentence says, then each word's choices as `text`, `*text` for the selected and `text!` for one not offered. */
+const words = (d: FormDetail, pick: ApprovalPick) => ({
+  says: sentenceText(pickParts(d, pick)),
+  choices: Object.fromEntries(
+    formParts(d, pick).flatMap((p) => (p.axis === undefined || p.choices.length === 0 ? [] : [[p.axis, p.choices.map((c) => `${c.selected ? "*" : ""}${c.text}${c.pick === null ? "!" : ""}`)]])),
+  ),
+})
+/** The pick that choosing `text` for `axis` leads to. */
+const choosing = (d: FormDetail, pick: ApprovalPick, axis: string, text: string) =>
+  formParts(d, pick).find((p) => p.axis === axis)?.choices.find((c) => c.text === text)?.pick
+
+const mergeOf = (pr: string) => sentence`merge ${choice("pr", pr)} into ${fact("main")} of ${fact("octo/hello")}`
+const merge = detail(mergeOf("pull request 12"), {
+  once: "This merge only",
+  forAWhile: grants([width("anyPr", mergeOf("any pull request"), { stillAsks: ["PRs from forks"] })]),
+  stopAsking: {
+    label: "Merges into main, from now on",
+    reaches: (["octo/hello", "every octo repo"] as const).map((repo, i) => ({
+      reach: i === 0 ? "repo" : "owner",
+      chip: repo,
+      parts: sentence`merge any pull request into ${fact("main")} of ${choice("repo", repo)}`,
+      sentence: `every agent may merge into ${repo}`,
+      stillAsks: ["PRs from forks"],
+      highImpact: true,
+      machines: [
+        { reach: "thisMachine", chip: "Only laptop", sentence: "only laptop" },
+        { reach: "everyMachine", chip: "Every machine", sentence: "every machine" },
+      ],
+    })),
+  },
+})
+
+const rerunOf = (workflow: string, ref: string) => sentence`rerun ${choice("workflow", workflow)} on ${choice("ref", ref)}`
+const rerun = detail(rerunOf("ci.yml", "#12"), {
+  once: "",
+  forAWhile: grants([
+    width("exact", rerunOf("ci.yml", "#12"), { cap: { minutes: 1440, uses: 20 } }),
+    width("anyWorkflow", rerunOf("any workflow", "#12"), { cap: { minutes: 60, uses: 5 } }),
+    width("anyRef", rerunOf("ci.yml", "any branch"), { cap: { minutes: 60, uses: 20 } }),
+    width("wholeRepo", rerunOf("any workflow", "any branch"), { cap: { minutes: 60, uses: 20 } }),
+  ]),
+  stopAsking: { label: "", reaches: [{ reach: "repo", chip: "", sentence: "rerun ci.yml on any branch", highImpact: true }] },
+})
+
+const postOf = (place: string) => sentence`post in ${choice("place", place)}`
+const slack = detail(postOf("this thread"), {
+  once: "",
+  forAWhile: grants([width("thread", postOf("this thread")), width("conversation", postOf("#general"))]),
+  stopAsking: { label: "", reaches: [{ reach: "conversation", chip: "", parts: postOf("#general"), sentence: "", highImpact: true }] },
+})
+
+const sendOf = (to: string) => sentence`send ${choice("recipient", to)}`
+const mail = detail(sendOf("ana@example.com"), {
+  once: "",
+  forAWhile: grants([width("exact", sendOf("ana@example.com"))]),
+  stopAsking: null,
+  scopeAxes: [{ id: "recipient", label: "Recipient", targetSlot: "recipient", tone: "a", appliesToGrant: true, appliesToStopAsking: true, options: [{ id: "domain", active: false, label: "Anyone at example.com", lockedReason: "example.com is not internal." }] }],
+})
+
+const plain = detail(undefined, { once: "", forAWhile: grants([{ key: "all", chip: "All", reach: "do anything in shop", stillAsks: [] }]), stopAsking: null })
+
+const serverOf = (server: string) => sentence`create ${choice("server", server)}`
+const prefixed = width("namePrefix", serverOf("servers named bltest-*"), { prefixDefault: "bltest-", serverName: "bltest-7f3a", cap: { minutes: 1440, uses: 5 } })
+const hetzner = detail(serverOf("server bltest-7f3a"), { once: "", forAWhile: grants([width("exact", serverOf("server bltest-7f3a")), prefixed]), stopAsking: null })
+
+describe("the sentence of an approval as a form (C-sentence-approval-form)", () => {
+  it("offers this pull request or any, and any one picks a time", () => {
+    assert.deepStrictEqual(words(merge, once), { says: "merge pull request 12 into main of octo/hello", choices: { pr: ["*pull request 12", "any pull request"] } })
+    const wide = choosing(merge, once, "pr", "any pull request")
+    assert.deepStrictEqual(wide, { _tag: "ForAWhile", key: "anyPr", minutes: 240 })
+    if (wide == null) return
+    assert.strictEqual(words(merge, wide).says, "merge any pull request into main of octo/hello")
+    // No grant names one pull request, so the way back is a yes for once.
+    assert.deepStrictEqual(choosing(merge, wide, "pr", "pull request 12"), once)
+    assert.deepStrictEqual(stillAsksOf(merge.options, wide), ["PRs from forks"])
+    assert.deepStrictEqual(stillAsksOf(merge.options, once), [])
+  })
+
+  it("offers from now on for this machine unless the person picks every machine, and keeps that across repos", () => {
+    const always = timeChoices(merge, once).choices.at(-1)
+    assert.strictEqual(always?.text, "from now on (changes your policy)")
+    assert.deepStrictEqual(always?.pick, { _tag: "StopAsking", reach: "repo", machine: "thisMachine" })
+    if (always?.pick == null) return
+    assert.deepStrictEqual(words(merge, always.pick).choices, { repo: ["*octo/hello", "every octo repo"] })
+    assert.deepStrictEqual(whoChoices(merge, always.pick).choices.map((c) => c.text), ["laptop", "every machine"])
+    const everyone: ApprovalPick = { _tag: "StopAsking", reach: "repo", machine: "everyMachine" }
+    assert.strictEqual(whoChoices(merge, everyone).text, "every machine")
+    assert.deepStrictEqual(choosing(merge, everyone, "repo", "every octo repo"), { _tag: "StopAsking", reach: "owner", machine: "everyMachine" })
+  })
+
+  it("leaves out a time and from now on where the gate offers none, and shows a time over the cap as not offered", () => {
+    assert.deepStrictEqual(timeChoices(detail(undefined, null), once), { text: "just once", choices: [], custom: false })
+    const d = detail(mergeOf("pull request 12"), { once: "", forAWhile: grants([width("exact", mergeOf("pull request 12"))], { durations: [60, 15] }), stopAsking: null })
+    const times = timeChoices(d, once)
+    assert.isFalse(times.custom)
+    assert.deepStrictEqual(times.choices.map((c) => [c.text.replace(/,.*/, ""), c.pick !== null]), [
+      ["just once", true],
+      ["for 15 min", true],
+      ["for 1 h", true],
+      ["for 4 h (the limit is 1 h)", false],
+      ["for 8 h (the limit is 1 h)", false],
+      ["for 24 h (the limit is 1 h)", false],
+    ])
+    assert.isTrue(timeChoices(merge, once).custom)
+  })
+
+  it("lists a typed time with the others", () => {
+    const typed: ApprovalPick = { _tag: "ForAWhile", key: "anyPr", minutes: 37 }
+    assert.match(timeChoices(merge, typed).choices.find((c) => c.selected)?.text ?? "", /^for 37 min, until /)
+  })
+
+  it("moves one word at a time across two axes, and clamps the time and the count to the new cap", () => {
+    const exact: ApprovalPick = { _tag: "ForAWhile", key: "exact", minutes: 1440, uses: 20 }
+    assert.deepStrictEqual(choosing(rerun, exact, "workflow", "any workflow"), { _tag: "ForAWhile", key: "anyWorkflow", minutes: 60, uses: 5 })
+    assert.deepStrictEqual(choosing(rerun, { _tag: "ForAWhile", key: "anyRef", minutes: 60 }, "workflow", "any workflow"), { _tag: "ForAWhile", key: "wholeRepo", minutes: 60 })
+    // Only a rule for any branch exists, so only that width leads to one.
+    const always = (key: string) => timeChoices(rerun, { _tag: "ForAWhile", key, minutes: 60 }).choices.at(-1)
+    assert.deepStrictEqual([always("exact")?.text, always("exact")?.pick], ["from now on (a rule covers any branch)", null])
+    assert.isNull(always("anyWorkflow")?.pick)
+    assert.deepStrictEqual([always("wholeRepo")?.text, always("wholeRepo")?.pick], ["from now on (a rule names its workflow)", null])
+    assert.isNotNull(always("anyRef")?.pick)
+  })
+
+  it("never offers a rule for one Slack thread", () => {
+    const always = (key: string) => timeChoices(slack, { _tag: "ForAWhile", key, minutes: 60 }).choices.at(-1)
+    assert.isNull(always("thread")?.pick)
+    assert.deepStrictEqual(always("conversation")?.pick, { _tag: "StopAsking", reach: "conversation" })
+  })
+
+  it("shows a word the gate locks as not offered, with its reason in the details", () => {
+    assert.deepStrictEqual(words(mail, once).choices, { recipient: ["*ana@example.com", "Anyone at example.com (not offered)!"] })
+    assert.deepStrictEqual(notOffered(mail), [{ text: "Anyone at example.com", reason: "example.com is not internal." }])
+  })
+
+  it("says the title where a gate writes no sentence, and offers its grants as whole phrases", () => {
+    assert.strictEqual(words(plain, once).says, "merge a pull request")
+    const timed = timeChoices(plain, once).choices[1]?.pick
+    if (timed == null) return assert.fail("no time")
+    assert.strictEqual(words(plain, timed).says, "do anything in shop")
+  })
+
+  it("names the server prefix the person typed, as typed", () => {
+    const wide = choosing(hetzner, once, "server", "servers named bltest-*")
+    assert.deepStrictEqual(wide, { _tag: "ForAWhile", key: "namePrefix", minutes: 240, prefix: "bltest-" })
+    assert.strictEqual(words(hetzner, { _tag: "ForAWhile", key: "namePrefix", minutes: 60, prefix: "bl$&-" }).says, "create servers named bl$&-*")
+    assert.isTrue(isPairedDeleteWidth(prefixed))
+    assert.isFalse(isPairedDeleteWidth(hetzner.options?.forAWhile?.widths[0]))
+  })
+
+  it("offers counts up to the cap, at the cap until the person picks one", () => {
+    const pick: ApprovalPick = { _tag: "ForAWhile", key: "anyPr", minutes: 60 }
+    const counts = countChoices(merge.options, pick)
+    assert.strictEqual(counts.count, 100)
+    assert.deepStrictEqual(counts.choices.map((c) => c.text), ["1", "5", "10", "20", "50", "100"])
+    assert.deepStrictEqual(counts.choices[3]?.pick, { ...pick, uses: 20 })
+    assert.deepStrictEqual(countChoices(merge.options, once).choices, [])
+  })
+
+  it("covers this session of a machine, or all of it, and says when a grant covers every instance", () => {
+    const timed: ApprovalPick = { _tag: "ForAWhile", key: "anyPr", minutes: 60 }
+    if (merge.options === null || merge.options.forAWhile === null) return assert.fail("no options")
+    const grouped: ApprovalOptions = { ...merge.options, forAWhile: { ...merge.options.forAWhile, group: { id: "g", label: "this session" } } }
+    const [only] = grouped.forAWhile?.widths ?? []
+    if (only === undefined) return assert.fail("no width")
+    const pick = pickWidth(grouped, only, once)
+    assert.deepStrictEqual(pick, { _tag: "ForAWhile", key: "anyPr", minutes: 240, audience: "group" })
+    const who = whoChoices({ ...merge, options: grouped }, pick)
+    assert.deepStrictEqual(who.choices.map((c) => [c.text, c.selected]), [["laptop (this session)", true], ["all of laptop", false]])
+    assert.strictEqual(whoChoices({ ...merge, instanceId: "jwt:ci:repo:acme/web:push" }, timed).text, "all of laptop")
+    assert.strictEqual(whoChoices(merge, timed).text, "laptop")
+    assert.deepStrictEqual(widthCapOf(grants([only]), undefined), { minutes: 1440, uses: 100 })
+  })
+
+  it("selects one choice of each word, and choosing it again changes nothing", () => {
+    const grouped: FormDetail = merge.options?.forAWhile == null ? assert.fail("no grants") : { ...merge, options: { ...merge.options, forAWhile: { ...merge.options.forAWhile, group: { id: "g", label: "this session" } } } }
+    for (const [name, d] of Object.entries({ merge, grouped, rerun, slack, mail, plain, hetzner })) {
+      assert.isTrue(reachedPicks(d).some(({ pick }) => pick._tag === "ForAWhile" && pick.uses !== undefined), `${name}: no count reached`)
+      assert.deepStrictEqual(wrongSelections(d), [], name)
+    }
+    const reached = (d: FormDetail) => new Set(reachedPicks(d).flatMap(({ words: shown }) => shown.map(({ word }) => word)))
+    assert.deepStrictEqual([...reached(grouped)].toSorted(), ["count", "pr", "repo", "time", "who"])
+  })
+})

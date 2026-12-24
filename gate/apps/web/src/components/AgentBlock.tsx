@@ -1,32 +1,7 @@
 import { formatInstanceScope, revealInvisible } from "@scro/core"
-import { httpVaultUrl, machineFragment, vaultHref } from "../lib/client"
+import { httpVaultUrl } from "../lib/client"
 import { formatTime } from "../lib/time"
 import { Banner, Button } from "./ui"
-
-/**
- * The plain link under a decision to the machine or cloud job on the vault
- * page, where its lock icon blocks it for an hour. It is no answer to the
- * request, so it stands outside the ways to say no.
- */
-export function BlockMachineLink({
-  agentId,
-  vaultUrl,
-  returnPath,
-}: {
-  readonly agentId: string
-  readonly vaultUrl: string | null
-  /** This page, for the vault page's way back. */
-  readonly returnPath: string
-}) {
-  if (vaultUrl === null) return null
-  return (
-    <p className="muted small">
-      <a href={vaultHref(vaultUrl, machineFragment(agentId, returnPath))}>
-        Block <code>{revealInvisible(agentId)}</code> on the vault page
-      </a>
-    </p>
-  )
-}
 
 /** An agent block in force: until when, and Unblock, early, with a passkey. */
 export function AgentBlockNotice({

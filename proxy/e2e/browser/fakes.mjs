@@ -137,6 +137,46 @@ function autoMerge(model, intent) {
     { ref: "/targets/pr", label: "Pull request", style: "plain" });
 }
 
+// A grant of an action the gate has no words for: its line names the action's id.
+function unworded(model) {
+  model.grant.choices.find((x) => x.width === "exact").label = "Do review.approve in octo/hello: on #12";
+}
+
+// A grant whose line opens with a verb and a comma, as "Create, change or delete …" does.
+function severalVerbs(model) {
+  model.grant.choices.find((x) => x.width === "exact").label = "Reopen, close or edit pull request 12 in octo/hello";
+}
+
+// A grant that signs no exclusion, on a name that holds the words that open the list of what still asks.
+function asksInName(model) {
+  model.grant.choices.find((x) => x.width === "exact").label = 'Edit "notes; still asks.md" in octo/hello';
+}
+
+// Grants that sign an exclusion, on a name that holds those words too: before
+// the list, after it, and so long that the label ends before the list.
+const autoMergeLabeled = (relabel) => ({
+  vector: "approval-grant-merge-any-pr", patch: true, context: [],
+  present(model, intent) {
+    autoMerge(model, intent);
+    const [choice] = model.grant.choices;
+    choice.label = relabel(choice.label);
+  },
+  request: { method: "POST", url: "https://api.github.com/graphql", sentUrl: "https://api.github.com/graphql" },
+  chosen: { width: "anyCommit", minutes: 60 },
+});
+const named = (label, name) => label.replace("#12 of octo/hello", `#12 from ${name} of octo/hello`);
+
+// A grant an older gate could still offer: it lets sensitive paths through, and its line says so.
+function sensitiveIncluded(model) {
+  const choice = model.grant.choices[0];
+  model.grant.choices = [choice];
+  const scope = JSON.parse(choice.scope);
+  delete scope.targets.sensitive;
+  choice.scope = jcs(scope);
+  choice.label = "Merge any PR into main of octo/hello, PRs that change CI, build or dependency files included. Still asks: PRs from forks";
+  choice.view = choice.view.filter((item) => item.ref !== "/targets/sensitive");
+}
+
 function cloudflareProposal(model) {
   const base = JSON.parse(model.base.change);
   const next = JSON.parse(model.signed.change);
@@ -277,12 +317,17 @@ const APPROVALS = {
   apr_unchosen00000000: { vector: "approval-grant", patch: true },
   apr_grant00000000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 } },
   apr_chosen0000000000: { vector: "approval-grant-merge-any-pr", patch: true, context: [...cases["approval-grant-merge-any-pr"].model.context, REPLACES, STAYS_DENIED] },
+  apr_severalverbs0000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 }, present: severalVerbs },
+  apr_unworded00000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 }, present: unworded },
+  apr_asksinname000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 }, present: asksInName },
+  apr_included00000000: { vector: "approval-grant-merge-any-pr", patch: true, context: [], present: sensitiveIncluded },
   apr_mismatch00000000: { vector: "approval-grant", patch: "request_id" },
   apr_gone000000000000: { vector: "approval-once", patch: false },
   apr_invalid000000000: { vector: "pointer-outside", patch: false },
   // An approval group (C487): merges of PR 12 and PR 13 into main of octo/hello by one agent.
   apr_groupa0000000000: { vector: "approval-once", patch: true },
   apr_groupb0000000000: { vector: "approval-once", patch: true, pr: 13, head: "1207abc071230000000000000000000000000000" },
+  apr_groupc0000000000: { vector: "approval-once", patch: true, pr: 13, head: "1207abc071230000000000000000000000000000", base: "release/1.0" },
   apr_commenta00000000: commentEdit(211),
   apr_commentb00000000: commentEdit(222),
   apr_commentc00000000: commentEdit(233),
@@ -292,6 +337,9 @@ const APPROVALS = {
     request: { method: "POST", url: "https://api.github.com/graphql", sentUrl: "https://api.github.com/graphql" },
     chosen: { width: "anyCommit", minutes: 60 },
   },
+  apr_asksinlist000000: autoMergeLabeled((label) => named(label, '"fix. Still asks: x"')),
+  apr_asksafter0000000: autoMergeLabeled((label) => `${label} on "fix. Still asks: x"`),
+  apr_askscutoff000000: autoMergeLabeled((label) => `${named(label, `"fix. Still asks: ${"x".repeat(200)}"`).slice(0, 199)}…`),
   apr_pgretry000000000: { vector: "approval-once", patch: false, present: pgRetryApproval },
 };
 const DRAFTS = {
@@ -323,11 +371,13 @@ function approvalModel(id) {
     if (a.pr) {
       intent.actions[0].targets.pr = a.pr;
       intent.actions[0].targets.headSha = a.head;
+      if (a.base) intent.actions[0].targets.base = a.base;
       for (const fact of intent.facts) {
         fact.key = fact.key.replace("#12:", `#${a.pr}:`);
         fact.label = fact.label.replace("PR #12", `PR #${a.pr}`);
         if (fact.key.endsWith(":head")) fact.value = a.head;
-        if (fact.key.endsWith(":sensitive")) fact.value = ".github/workflows/release.yml";
+        if (a.base && fact.key.endsWith(":base")) fact.value = a.base;
+        if (fact.key.endsWith(":sensitive-paths")) fact.value = ".github/workflows/release.yml";
       }
       for (const k of ["sentUrl", "url"]) intent.request[k] = intent.request[k].replace("/pulls/12/", `/pulls/${a.pr}/`);
       model.signed.change = jcs(intent);

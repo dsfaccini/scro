@@ -177,7 +177,7 @@ function signedFactTarget(key: string): {
 
 const detailOnly: ReadonlySet<string> = new Set(["base", "default-head", "labels", "diff", "check-counts", "operation"])
 
-/** The banner and the primary GitHub link already show their signed facts. */
+/** The facts the page shows open and folded, with their labels; the banner and the GitHub link already show theirs. */
 export function approvalFacts(
   facts: ReadonlyArray<IntentFact>,
   diffKey: string | undefined,
@@ -211,7 +211,14 @@ export function approvalFacts(
     const rows = factNeedsAttention(fact) || !detailOnly.has(factName(fact.key)) ? summary : details
     rows.push(fact)
   }
+  // The sentence names the one pull request or issue the facts are about, so their labels need not.
+  const only = [...reposBySubject.values()].reduce((count, repos) => count + repos.size, 0) === 1
   const label = (fact: IntentFact) => {
+    const prefix = signedFactTarget(fact.key)?.numbered?.prefix
+    if (only && prefix !== undefined && fact.label.startsWith(`${prefix} `)) {
+      const rest = fact.label.slice(prefix.length + 1)
+      return rest.charAt(0).toUpperCase() + rest.slice(1)
+    }
     const qualified = qualifyTargetLabel(fact)
     if (qualified !== fact.label) return qualified
     const targets = byLabel.get(fact.label)
@@ -220,6 +227,56 @@ export function approvalFacts(
       : fact.label
   }
   return { summary, details, label, qualifyTargetLabel }
+}
+
+const lookupFailed = "could not be looked up"
+
+/** Files of one pull request that decide what CI, a build or a dependency install runs. */
+export interface SensitiveFiles {
+  readonly key: string
+  readonly pr: string
+  readonly files: ReadonlyArray<string>
+  /** What the lookup says it did not check, such as renamed files' old paths. */
+  readonly unchecked: ReadonlyArray<string>
+}
+
+const uncheckedLine = /^(?:\d+ renamed: old paths not checked|only the first \d+ of \d+ files checked)$/
+
+/**
+ * The pull requests that change CI, build or dependency files, from the
+ * signed facts, and those facts' keys: one notice says what their rows would.
+ * A fact with no list of files, such as a failed lookup, keeps its row.
+ */
+export const sensitiveChanges = (facts: ReadonlyArray<IntentFact>): { readonly keys: ReadonlySet<string>; readonly changes: ReadonlyArray<SensitiveFiles> } => {
+  const found = facts.flatMap((fact): ReadonlyArray<SensitiveFiles> => {
+    const pr = /^pr:[^:#]+#(\d+):sensitive-paths$/.exec(fact.key)?.[1]
+    const lines = fact.value.split("\n")
+    return pr === undefined || !fact.code || !factNeedsAttention(fact) || fact.value === lookupFailed ? []
+      : [{ key: fact.key, pr, files: lines.filter((line) => !uncheckedLine.test(line)), unchecked: lines.filter((line) => uncheckedLine.test(line)) }]
+  })
+  return { keys: new Set(found.map((f) => f.key)), changes: found }
+}
+
+/** The notice of `sensitiveChanges`: `widened` when the yes covers other pull requests too, of which those like it, and from `forks`, still ask. */
+export function SensitiveChange({ change, widened }: { readonly change: SensitiveFiles; readonly widened: { readonly forks: boolean } | null }) {
+  const onlyCi = change.files.every((file) => /^\.github\/(?:workflows|actions)\//.test(file))
+  return (
+    <div className="ask-note">
+      <Icon name="alert" />
+      <p>
+        {change.files.length > 0 && `Pull request ${change.pr} changes `}
+        {change.files.map((file, i) => (
+          <span key={file}>
+            {i > 0 && ", "}
+            <code translate="no">{revealInvisible(file)}</code>
+          </span>
+        ))}
+        {change.files.length > 0 && (onlyCi ? ", which decides what runs in CI." : ", which can decide what CI, a build or an install runs.")}
+        {change.unchecked.length > 0 && ` scro did not check all of pull request ${change.pr}: ${change.unchecked.join(", ")}.`}
+        {widened !== null && ` You allow it now, but others like it${widened.forks ? ", and ones from forks," : ""} still ask.`}
+      </p>
+    </div>
+  )
 }
 
 function FactValue({ fact }: { readonly fact: IntentFact }) {
@@ -318,26 +375,6 @@ export function IntentFactDetails({ facts, label }: ApprovalFactsProps) {
         </FactList>
       </details>
     </Card>
-  )
-}
-
-/**
- * Compact top-right waiting indicator for the approval card. Distinct icon
- * and color for waiting vs stopped-waiting, with the full explanation in a
- * Hint popover on hover or tap.
- */
-export function AgentWaitIndicator({ waiting }: { readonly waiting: boolean }) {
-  return (
-    <Hint
-      label={waiting ? "Agent waiting now" : "Agent stopped waiting"}
-      icon={waiting ? "wait-live" : "wait-stopped"}
-      className="wait-hint"
-      buttonClass={waiting ? "wait-hint-live" : "wait-hint-stopped"}
-    >
-      {waiting
-        ? "Agent waiting now — approving lets the held request go through right away."
-        : "The agent stopped waiting. Approving lets one retry through within 15 minutes."}
-    </Hint>
   )
 }
 
