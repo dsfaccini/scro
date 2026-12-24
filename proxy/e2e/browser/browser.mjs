@@ -6874,6 +6874,50 @@ await page.click('#nav a[href="#vault"]');
   }
 }
 
+// ---- breach detection: a done action reads as done ----
+{
+  const reply = (body) => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+  const status = await vaultRead("/v1/status");
+  const at = new Date().toISOString();
+  const incident = { incident_id: "inc-1", kind: "placeholder", surface: "request", agent_id: "laptop-claude", hit_count: 1, first_occurred_at: at, last_occurred_at: at, disposition: "alerted" };
+  const intercept = async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    if (req.method() === "POST" && (path === "/v1/actions" || path === "/v1/blocks")) return safeFulfill(route, reply({}));
+    if (path === "/v1/canaries") return safeFulfill(route, reply({ incidents: [incident], policies: [], decoys: [], diagnostics: {} }));
+    if (path === "/v1/status") return safeFulfill(route, reply({ ...status, breach_canaries_enabled: true }));
+    return route.continue();
+  };
+  const outcome = async () => {
+    await settle(() => page.evaluate(() => !document.getElementById("notice").hidden || !document.getElementById("error").hidden), Boolean);
+    await settle(() => page.evaluate(() => document.body.classList.contains("busy")), (b) => !b);
+    return page.evaluate(() => ({ notice: document.getElementById("notice").textContent, error: document.getElementById("error").hidden ? null : document.getElementById("error").textContent }));
+  };
+  await page.route("**/v1/**", intercept);
+  try {
+    await page.goto("about:blank");
+    await page.goto("https://broker.test/#tokens");
+    await page.waitForSelector("#security-incident-list button");
+    await page.locator("#security-incident-list button", { hasText: "Block machine" }).click();
+    const blockedOne = await outcome();
+    expect("breach detection: Block machine on an incident reads as done", blockedOne.error === null && /^Blocked laptop-claude/.test(blockedOne.notice), blockedOne);
+    await page.waitForLoadState("networkidle");
+    const row = page.locator("#token-list > li").first();
+    await row.locator(".row-menu > summary").click();
+    await row.locator("button", { hasText: "Breach detection" }).click();
+    await page.locator("#canary-policy-form input[name=canary_policy]:not(:checked)").first().check({ force: true });
+    await page.locator("#canary-policy-form button[type=submit]").click();
+    await page.waitForSelector("#tap[open]");
+    await page.click("#tap-approve");
+    await page.waitForSelector("#canary-policy-dialog:not([open])", { state: "attached" });
+    const saved = await outcome();
+    expect("breach detection: a saved policy reads as done", saved.error === null && /breach detection set to/.test(saved.notice), saved);
+    await page.waitForLoadState("networkidle");
+  } finally {
+    await page.unroute("**/v1/**", intercept);
+  }
+}
+
 // ---- the relay drops the gate's headers ----
 const cookies = await context.cookies();
 expect("no gate cookie reached the browser, only the vault's read cookie", cookies.every((c) => c.name === "__Host-scro-read"), cookies);

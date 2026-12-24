@@ -7430,7 +7430,6 @@ function renderSecurityIncidents() {
       onclick: run(async () => {
         await api("POST", "/v1/blocks", { agent_id: inc.agent_id, instance_id: "" });
         notice(`Blocked ${inc.agent_id} for 1 hour.`);
-        await refreshLists();
       }),
     }, "Block machine (1 h)");
     const lockBtn = h("button", {
@@ -7521,7 +7520,6 @@ async function saveCanaryPolicy() {
   });
   $("canary-policy-dialog").close();
   notice(`${machineName(t)} breach detection set to ${CANARY_POLICY_LABELS[policy] || policy}.`);
-  await refreshLists();
 }
 
 async function rotateTokenCanaries() {

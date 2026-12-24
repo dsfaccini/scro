@@ -1,6 +1,6 @@
 export PATH := $(HOME)/.local/go/bin:$(PATH)
 
-.PHONY: check check-release build build-test build-testkit e2e test-js browser fake-aws fake-google
+.PHONY: check check-release build build-test build-testkit e2e test-js browser lint-assets fake-aws fake-google
 
 # The packages with a file tagged scrodemo, the review demo's build
 # (docs/design/native-app.md §8.3); check vets and tests them with the tag.
@@ -58,9 +58,14 @@ e2e: build
 # Caddy (e2e/browser/). Needs node, bun, curl and openssl; check never runs it.
 BROWSER_OUT ?= $(CURDIR)/e2e/browser/out
 
-browser: build-test build-testkit
-	cd e2e/browser && bun install --frozen-lockfile
+browser: build-test build-testkit lint-assets
 	e2e/browser/run.sh $(BROWSER_OUT)
+
+# A call in the vault page's JS to a name nothing defines fails only when a
+# person reaches it, so oxlint looks for those.
+lint-assets:
+	cd e2e/browser && bun install --frozen-lockfile
+	e2e/browser/node_modules/.bin/oxlint -c .oxlintrc.json internal/admin/assets
 
 # The fake AWS of the 5c joint e2e, straight to the fake with no proxy
 # (e2e/fake-aws/README.md). Needs uv; check never runs it.
