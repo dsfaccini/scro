@@ -823,7 +823,7 @@ the floor denies says so.
 | `credential.revoke` | ask | 1 h, 20 | Token, service token, OAuth client, signing key and deploy hook deletes: a removal hands out nothing (C34) | account |
 | `app.secret_mint` | ask | 1 h, 20 | Turnstile widget create and `rotate_secret`, Calls apps and TURN keys, RealtimeKit participant tokens and livestreams, Stream signed playback tokens (§7.2), Stream live input writes (each answers its stream keys) and the Stream webhook secret, MoQ relays and their tokens, Workflows subscribe tokens, the network quality token: each secret reaches one app's end users, not the account | resource |
 | `store.destroy` | **locked** | none | Zone `DELETE`; KV namespace `DELETE`; account `DELETE`; Vectorize index `DELETE`; AI Search instance `DELETE`; Artifacts repo `DELETE`; Secrets Store `DELETE` with `force`; a Worker `DELETE` with `force` or of a Worker that implements Durable Objects; a deploy whose `migrations` carry `deleted_classes`: each destroys a whole store irreversibly (C34, R§11 b) | resource |
-| `spend.commit` | ask, H | none | Registrar registrations, renewals and transfers (not the sandbox), certificate pack orders, Argo smart routing or Cache Reserve on, by their own route or in a `PATCH …/smart_shield` | account, zone |
+| `spend.commit` | ask, H | none | Registrar registrations, renewals and transfers (not the sandbox), certificate pack orders, a change of Argo smart routing or Cache Reserve, by its own route or in a `PATCH …/smart_shield`. Loophole warning: it can start a charge on the account | account, zone |
 | `billing.write` | deny | none | The floor's billing and subscription routes (C99, C317), the Stripe setup intent and AI Gateway top-ups | account, zone |
 | `user.write` | deny | none | `PATCH /user`: the person's own profile, outside any account (C99) | — |
 | `write.other` | ask | 1 h, 20 | Any other operation in the OpenAPI, keyed `write.other:{operationId}` | the names it carries |
@@ -878,6 +878,8 @@ Locks follow `gate/AGENTS.md` "Locking an action":
   domain's traffic or mail elsewhere. Narrower: one zone, one record name
   or a name prefix such as `record/dev-*`, or `recordType`.
 - `analytics.query`: visitor addresses.
+- `spend.commit`: a charge on the account. Narrower: one zone, which leaves
+  domain registrations out, since those name no zone.
 - `email.routing_write`, `logs.export_write`, `tunnel.write`,
   `r2.public_write`, `security.write`, `zone.code_write`,
   `access.app_write`: each names what it exposes.

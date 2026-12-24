@@ -355,6 +355,27 @@ describe("the intent and the approval view", () => {
     }),
   )
 
+  it.effect("warns of a charge on the requests of spend.commit, and on no Smart Shield change that is not one", () =>
+    Effect.gen(function* () {
+      const shield = (body: object) => ({ method: "PATCH", url: `${Z}/smart_shield`, body })
+      const registration = { method: "POST", url: `${A}/registrar/registrations`, body: { domain_name: "example.dev" } }
+      for (const [sent, warns] of [
+        [{ method: "PATCH", url: `${Z}/argo/smart_routing`, body: { value: "on" } }, true],
+        [shield({ smart_routing: { value: "on" } }), true],
+        [shield({ cache_reserve: { value: "on" }, smart_tiered_cache: { value: "on" } }), true],
+        [registration, true],
+        [shield({ smart_tiered_cache: { value: "on" } }), false],
+      ] as const) {
+        const shown = cloudflarePresenter.approval(yield* intentOf(authorize(sent))).flatMap((section) => section.items).map((item) => item.label)
+        assert.strictEqual(shown.includes("Loophole warning: spend.commit"), warns, JSON.stringify(sent))
+      }
+      // The narrower rule the warning names.
+      const oneZone = withRules([{ action: "spend.commit", zone: "example.com", mode: "allow" }])
+      assert.strictEqual((yield* decide(oneZone, authorize({ method: "PATCH", url: `${Z}/argo/smart_routing`, body: { value: "on" } }))).mode, "allow")
+      assert.strictEqual((yield* decide(oneZone, authorize(registration))).mode, "ask")
+    }),
+  )
+
   it.effect("names each DNS batch item's omitted fields alongside its displayed record", () =>
     Effect.gen(function* () {
       const intent = yield* intentOf(authorize({
