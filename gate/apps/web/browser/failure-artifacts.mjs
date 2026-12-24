@@ -60,9 +60,12 @@ export function observeBrowserFailure(context, approvalRead) {
             if (!(snapshot instanceof HTMLElement)) throw new Error("missing document at failure")
             snapshot.dataset.visibilityState = document.visibilityState
             snapshot.querySelectorAll("script, input[type=hidden]").forEach((element) => element.remove())
-            const other = root.querySelector(".other-duration input")
-            const copy = snapshot.querySelector(".other-duration input")
-            if (other instanceof HTMLInputElement && copy !== null) copy.setAttribute("value", other.value)
+            // A clone keeps no typed text: copy an approval's, such as another time.
+            const typed = ".ask input[type=text]"
+            const copies = snapshot.querySelectorAll(typed)
+            root.querySelectorAll(typed).forEach((input, i) => {
+              if (input instanceof HTMLInputElement) copies[i]?.setAttribute("value", input.value)
+            })
             return snapshot.outerHTML
           }, undefined, { timeout: 2500 }).then((dom) => write(`tab-${tab}.html`, dom)),
         )

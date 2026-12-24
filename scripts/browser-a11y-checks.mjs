@@ -179,3 +179,102 @@ export async function checkActiveFocusNotObscured(page, stickySelectors = [".top
     return { ok: true }
   }, stickySelectors)
 }
+
+/**
+ * The approval screen and its Deny screen (C-sentence-approval-form): the
+ * buttons at the screen's end, one of them filled, and no choice, box or
+ * folded warning outside the sentence's pattern. Returns what is wrong, each
+ * with what to do; empty on any other page.
+ */
+export async function checkDecisionScreen(page) {
+  // A button under the pointer has its hover fill.
+  await page.mouse.move(0, 0)
+  return page.evaluate(async () => {
+    const view = document.querySelector(".ask")
+    if (!view) return []
+    const wrong = []
+    // A color read mid-transition matches no token.
+    await Promise.all(document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished.catch(() => undefined)))
+    const shown = (el) => el.checkVisibility({ visibilityProperty: true }) && el.getBoundingClientRect().width > 1
+    const name = (el) => `"${(el.textContent || el.getAttribute("aria-label") || el.className).trim().slice(0, 40)}"`
+
+    const probe = document.createElement("div")
+    document.body.appendChild(probe)
+    const [accent, allow, deny] = ["--accent-solid", "--allow-solid", "--deny-solid"].map((token) => {
+      probe.style.color = `var(${token})`
+      return getComputedStyle(probe).color
+    })
+    const solid = [accent, allow, deny]
+    probe.remove()
+    const filled = [...view.querySelectorAll("button, a, summary")].filter((el) => shown(el) && solid.includes(getComputedStyle(el).backgroundColor))
+
+    const bar = view.querySelector(".ask-foot")
+    const row = bar?.querySelector(".ask-buttons")
+    if (!bar || !row) return ["the approval screen has no .ask-foot with .ask-buttons; put its buttons there"]
+    const buttons = [...row.children].filter(shown)
+    const [quiet, main] = buttons
+    if (filled.length !== 1 || filled[0] !== main) {
+      wrong.push(`the filled buttons are ${filled.map(name).join(", ") || "none"}; fill only the last button of .ask-buttons, and make any other a .ask-grey or an .ask-link`)
+    }
+    const denying = view.classList.contains("ask-no")
+    if (main && filled[0] === main && getComputedStyle(main).backgroundColor !== (denying ? deny : accent)) {
+      wrong.push(`${name(main)} has the wrong fill; the Deny screen's main button is --deny-solid (.ask-red), the approval's --accent-solid`)
+    }
+    if (buttons.length !== 2) {
+      wrong.push(`.ask-buttons holds ${buttons.length} buttons; keep two, the way back or Deny then the main one, and put another choice in the sentence or on the Deny screen`)
+    } else {
+      const [a, b] = [quiet.getBoundingClientRect(), main.getBoundingClientRect()]
+      if (Math.abs(a.top - b.top) > 1 || Math.abs(a.bottom - b.bottom) > 1 || a.right > b.left) {
+        wrong.push(`${name(quiet)} and ${name(main)} do not stand side by side at one height; keep .ask-buttons a row of two equal cells`)
+      }
+    }
+    const gap = window.innerHeight - bar.getBoundingClientRect().bottom
+    if (window.matchMedia("(width < 45rem)").matches && Math.abs(gap) > 1) {
+      wrong.push(`the buttons end ${Math.round(gap)}px above the screen's end; keep .ask-foot sticky at bottom: 0, the last child of .ask, with nothing after .ask on the page`)
+    }
+
+    for (const el of view.querySelectorAll('select:not(.ask-word *), fieldset, [aria-pressed], [role="combobox"], [role="listbox"], [role="switch"], [role="radio"], [role="spinbutton"], input:is([type="radio"], [type="checkbox"], [type="range"], [type="number"]), .ask-body .btn')) {
+      if (shown(el)) wrong.push(`${name(el)} is a choice outside the sentence; make it a word with a picker (Word in ApprovalDecision.tsx), or an .ask-link when it picks nothing`)
+    }
+    // The calm strip for text a policy redacted keeps its box: it warns of nothing.
+    for (const el of view.querySelectorAll(".ask-anchor > *, .ask-notes > :not(.is-calm), .ask-body > p, :is(.ask-note, .banner, .same-address-strip):not(.is-calm)")) {
+      if (!shown(el)) continue
+      const { borderTopWidth, borderRightWidth, borderBottomWidth, borderLeftWidth, backgroundColor } = getComputedStyle(el)
+      if ([borderTopWidth, borderRightWidth, borderBottomWidth, borderLeftWidth].some((width) => parseFloat(width) > 0) || backgroundColor !== "rgba(0, 0, 0, 0)") {
+        wrong.push(`${name(el)} has a box; a line under the sentence is an icon and text (AskNote in ApprovalDecision.tsx)`)
+      }
+    }
+    for (const el of view.querySelectorAll(".ask-more :is(.ask-note, .banner-warning, .banner-danger)")) {
+      wrong.push(`the warning ${name(el)} is inside Request details; pass it as ApprovalDecision's \`warnings\`, which always show`)
+    }
+    return wrong
+  })
+}
+
+/**
+ * The vault page's review of an approval or an approval group
+ * (C-sentence-approval-form): the signing sentence opens it, and the passkey
+ * button is the only button beside the quiet link to Deny. Returns what is
+ * wrong, each with what to do; null on any other view.
+ */
+export async function checkSigningReview(page) {
+  return page.evaluate(() => {
+    const tap = document.getElementById("ceremony-approve")
+    if (!/^#approvals?=/.test(location.hash) || !tap?.checkVisibility()) return null
+    const wrong = []
+    const sentences = [...document.querySelectorAll("#ceremony-main .sign-sentence")]
+    const [sentence] = sentences
+    if (sentences.length !== 1) {
+      wrong.push(`the review holds ${sentences.length} signing sentences; open it with one, built by sentenceOf in app.js from the signed values`)
+    } else if (!sentence.checkVisibility() || !/^Let \S/.test(sentence.textContent)) {
+      wrong.push(`the signing sentence is hidden or does not start with "Let": "${sentence.textContent.slice(0, 60)}"; build it with sentenceOf in app.js from the signed values`)
+    } else if (sentence.parentElement.firstElementChild !== sentence) {
+      wrong.push("something stands above the signing sentence in its section; put it under the sentence")
+    }
+    const row = tap.parentElement
+    if (row.firstElementChild !== tap || row.querySelectorAll("button").length !== 1) {
+      wrong.push("the passkey button is not the first and only button of its row; make any other action a link, as tapFoot in app.js does")
+    }
+    return wrong
+  })
+}

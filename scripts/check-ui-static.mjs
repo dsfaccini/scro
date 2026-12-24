@@ -224,12 +224,99 @@ function checkMarkup(rel) {
   }
 }
 
-function walkTsx(relDir) {
+function walkScripts(relDir) {
   const root = path.join(repoRoot, relDir)
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
     const rel = path.join(relDir, entry.name)
-    if (entry.isDirectory()) walkTsx(rel)
-    else if (entry.name.endsWith(".tsx") && !entry.name.endsWith(".test.tsx")) checkMarkup(rel)
+    if (entry.isDirectory()) walkScripts(rel)
+    else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
+      checkMarkup(rel)
+      checkRetired(rel)
+    }
+  }
+}
+
+/** Every `property: value` in a stylesheet, with its line and its rule's selector on one line. */
+function declarations(text, property) {
+  const clean = stripCssComments(text)
+  const found = []
+  for (const m of clean.matchAll(new RegExp(`(?<![\\w-])${property}\\s*:\\s*([^;}]+)`, "g"))) {
+    const open = clean.lastIndexOf("{", m.index)
+    const start = Math.max(...["{", "}", ";"].map((c) => clean.lastIndexOf(c, open - 1))) + 1
+    found.push({
+      line: clean.slice(0, m.index).split("\n").length,
+      selector: clean.slice(start, open).trim().replace(/\s+/g, " "),
+      value: m[1].trim(),
+    })
+  }
+  return found
+}
+
+/**
+ * Text sizes come from the stylesheet's `--text-*` scale. `inherit`, `em`, 0
+ * and the 16px input floor are free. `waivers` maps a selector to the reason
+ * it has a size of its own; a waiver nothing uses fails.
+ */
+function checkTextScale(rel, waivers) {
+  const { full, text } = read(rel)
+  const scale = /^(?:var\(--text-[\w-]+\)|inherit|0|[\d.]+em|max\(16px, 1rem\))$/
+  const shorthand = /^inherit$|var\(--text-[\w-]+\)/
+  const used = new Set()
+  const sizes = [
+    ...declarations(text, "font-size").filter(({ value }) => !scale.test(value)),
+    ...declarations(text, "font").filter(({ value }) => !shorthand.test(value)),
+  ]
+  for (const { line, selector, value } of sizes) {
+    if (Object.hasOwn(waivers, selector)) {
+      used.add(selector)
+      continue
+    }
+    fail(full, line, "text-scale", `\`${selector}\` sets the text size ${value}; use the nearest var(--text-*) of this file's :root`)
+  }
+  for (const selector of Object.keys(waivers)) {
+    if (!used.has(selector)) fail(full, 1, "text-scale", `no rule needs the waiver for \`${selector}\`; remove it from scripts/check-ui-static.mjs`)
+  }
+}
+
+/** A `var(--name)` without a fallback names a property the stylesheet defines, or `setByScript` lists. */
+function checkKnownVars(rel, setByScript = []) {
+  const { full, text } = read(rel)
+  const clean = stripCssComments(text)
+  const known = new Set([...setByScript, ...[...clean.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1])])
+  for (const m of clean.matchAll(/var\(\s*(--[\w-]+)\s*\)/g)) {
+    if (known.has(m[1])) continue
+    fail(full, clean.slice(0, m.index).split("\n").length, "unknown-token", `${m[1]} is not defined, so the browser drops the declaration; use a token of this file's :root or define it there`)
+  }
+}
+
+/**
+ * Class names of patterns a redesign removed, with its decision and what
+ * replaced them. The redesign of a page adds the names it removes, in the
+ * same commit.
+ */
+const retired = [
+  {
+    names: /(?<![\w-])(?:approval-(?:aside|pending|question|reach)|count-row|decision-more|dof-[\w-]+|ent-[a-z]-(?:btn|chip)|last-pick|let-through-row|live-sentence|locked-note|option-(?:detail|warning)|other-duration|policy-(?:chip|inline)|secondary-(?:chip|group)|sentence-(?:kicker|panel)|stepper|still-asks-line|time-(?:chip|row))(?![\w-])/,
+    decision: "C-sentence-approval-form",
+    instead: "on an approval, a choice is a word of the sentence (`Word` in ApprovalDecision.tsx) and a warning is an `AskNote`",
+  },
+  {
+    names: /(?<![\w-])(?:approval-reach|grant-(?:card|change|limit|pill-(?:caret|icon)|warning))(?![\w-])/,
+    decision: "C-sentence-approval-form",
+    instead: "the vault page's signing sentence says what a grant covers and holds its time picker (`grantControl` in app.js), and a warning has no box",
+  },
+]
+
+function checkRetired(rel) {
+  const { full, text } = read(rel)
+  // A `/*` in a script can sit in a string, such as a path pattern, so only whole comment lines count there.
+  const code = (rel.endsWith(".css") ? stripCssComments(text) : text).split("\n")
+  for (const [i, line] of code.entries()) {
+    if (/^\s*(?:\/\/|\/?\*)/.test(line) && !rel.endsWith(".css")) continue
+    for (const { names, decision, instead } of retired) {
+      const name = line.match(names)
+      if (name) fail(full, i + 1, "retired-pattern", `\`${name[0]}\` was removed (${decision}): ${instead}`)
+    }
   }
 }
 
@@ -275,7 +362,19 @@ if (surface === "all" || surface === "gate") {
     },
     z: sharedZ,
   })
-  walkTsx("gate/apps/web/src")
+  checkTextScale("gate/apps/web/src/styles.css", {
+    'html[data-text-size="small"]': "the person's text size",
+    'html[data-text-size="large"]': "the person's text size",
+    'html[data-text-size="larger"]': "the person's text size",
+    ".nav-count": "a count in a fixed badge",
+    ".side-nav a": "until the redesign of the menu",
+    ".decided-line": "until the redesign of Now",
+    ".ask-sentence": "the sentence is the approval screen's title",
+    ".ask-word select": "the invisible picker over a word; 16px stops iOS from zooming",
+  })
+  checkKnownVars("gate/apps/web/src/styles.css")
+  checkRetired("gate/apps/web/src/styles.css")
+  walkScripts("gate/apps/web/src")
 }
 
 if (surface === "all" || surface === "proxy") {
@@ -312,6 +411,24 @@ if (surface === "all" || surface === "proxy") {
     z: sharedZ,
   })
   checkMarkup("proxy/internal/admin/assets/index.html")
+  checkTextScale("proxy/internal/admin/assets/style.css", {
+    'html[data-text-size="small"]': "the person's text size",
+    'html[data-text-size="large"]': "the person's text size",
+    'html[data-text-size="larger"]': "the person's text size",
+    ".brand-name": "the wordmark",
+    "#ceremony-approve, #tap-approve, #key-store, #cc-save, #device-confirm-tap, #device-recover-tap, #device-review-read-tap, #device-stop-tap": "the passkey buttons",
+    "#ceremony-unlock, #unlock-button, #setup-form button[type=submit]": "the full-width buttons that open a passkey tap",
+    ".same-network-warn": "a warning with a 14px floor",
+    "button.sheet-close": "the close glyph",
+    "#token-list .item-title": "until the redesign of Credentials",
+    ".bundle-member-head": "a signed line with a 14px floor",
+    ".gate-lines": "a warning with a 14px floor",
+    ".gate-lines .facts-dl dt, .gate-lines .facts-dl dd": "a warning with a 14px floor",
+    ".match-code": "a code the person compares",
+    ".code-input": "a code the person types",
+  })
+  checkKnownVars("proxy/internal/admin/assets/style.css", ["--left", "--slot"])
+  for (const file of ["style.css", "app.js", "index.html"]) checkRetired(`proxy/internal/admin/assets/${file}`)
 }
 
 if (surface === "all" || surface === "site") {

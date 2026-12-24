@@ -3702,6 +3702,7 @@ details.fold[open] > summary {
   font-weight: 500;
 }
 
+/* The policy review's buttons, until its redesign. */
 .approval .decision-buttons .btn {
   min-height: max(44px, 2.75rem);
   padding: var(--space-2) var(--space-3);
