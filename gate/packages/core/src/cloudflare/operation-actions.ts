@@ -112,6 +112,7 @@ export const operationRules: ReadonlyArray<Rule> = [
   r("spend.commit", "write", re(`${A}/registrar/(registrations|domain-transfer)(/|$)`)),
   r("spend.commit", ["POST"], re(`${Z}/ssl/certificate_packs/order$`)),
   r("spend.commit", ["PATCH"], re(`${Z}/argo/smart_routing$`)),
+  r("spend.commit", ["PATCH"], re(`${Z}/cache/cache_reserve$`)),
   // ------------------------------------------------ whole stores (§8.5 store.destroy)
   r("store.destroy", ["DELETE"], re(`^/zones/${P}$`)),
   r("store.destroy", ["DELETE"], re(`^/accounts/${P}$`)),

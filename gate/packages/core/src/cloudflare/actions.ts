@@ -248,7 +248,7 @@ export const cloudflareActions: Readonly<Record<CloudflareActionName, Cloudflare
   "app.secret_mint": withCapReason(ask("Mint a secret for one app's end users: Turnstile, Calls, RealtimeKit, Stream playback, MoQ, Workflows", hour20), "Minted app secrets work outside scro, so grants stay capped at 1 h and 20 uses."),
   "store.destroy": locked("Destroy a whole store irreversibly: a zone, KV namespace, account, Vectorize index, AI Search instance, Artifacts repo, Durable Objects"),
   "spend.commit": loophole(
-    ask("Commit spend: register, renew or transfer a domain, order certificates, turn Argo on"),
+    ask("Commit spend: register, renew or transfer a domain, order certificates, turn Argo or Cache Reserve on"),
     "It can start a charge on the account: a domain, a certificate, Argo or Cache Reserve.",
     "Scope the rule to one zone, which leaves domain registrations out.",
   ),

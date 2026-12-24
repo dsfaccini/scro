@@ -818,6 +818,15 @@ describe("the dogfood's requests", () => {
   })
 })
 
+describe("Cache Reserve", () => {
+  it("asks as spend.commit when it is set directly, and as no spend when it is read or cleared", () => {
+    const cacheReserve = `${Z}/cache/cache_reserve`
+    for (const value of ["on", "off"]) assert.deepStrictEqual(actionsOf({ method: "PATCH", url: cacheReserve, body: { value } }), ["spend.commit"])
+    assert.deepStrictEqual(actionsOf({ method: "GET", url: cacheReserve }), ["read"])
+    assert.deepStrictEqual(actionsOf({ method: "POST", url: `${cacheReserve}_clear` }), ["write.other"])
+  })
+})
+
 describe("smart_shield spend split", () => {
   it("classifies smart_routing and cache_reserve as spend.commit, leaves other members security.write, and fails closed on unread bodies", () => {
     assert.deepStrictEqual(actionsOf({ method: "PATCH", url: `${Z}/smart_shield`, body: { smart_routing: { value: "on" } } }), ["spend.commit"])
