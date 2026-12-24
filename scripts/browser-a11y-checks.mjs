@@ -187,6 +187,8 @@ export async function checkActiveFocusNotObscured(page, stickySelectors = [".top
  * with what to do; empty on any other page.
  */
 export async function checkDecisionScreen(page) {
+  // A button under the pointer has its hover fill.
+  await page.mouse.move(0, 0)
   return page.evaluate(async () => {
     const view = document.querySelector(".ask")
     if (!view) return []
@@ -231,11 +233,11 @@ export async function checkDecisionScreen(page) {
       wrong.push(`the buttons end ${Math.round(gap)}px above the screen's end; keep .ask-foot sticky at bottom: 0, the last child of .ask, with nothing after .ask on the page`)
     }
 
-    for (const el of view.querySelectorAll('select:not(.ask-word *), fieldset, [aria-pressed], [role="combobox"], [role="listbox"], [role="switch"], [role="radio"], [role="spinbutton"], input:is([type="radio"], [type="checkbox"], [type="range"], [type="number"])')) {
-      if (shown(el)) wrong.push(`${name(el)} is a choice outside the sentence; make it a word with a picker (Word in ApprovalDecision.tsx)`)
+    for (const el of view.querySelectorAll('select:not(.ask-word *), fieldset, [aria-pressed], [role="combobox"], [role="listbox"], [role="switch"], [role="radio"], [role="spinbutton"], input:is([type="radio"], [type="checkbox"], [type="range"], [type="number"]), .ask-body .btn')) {
+      if (shown(el)) wrong.push(`${name(el)} is a choice outside the sentence; make it a word with a picker (Word in ApprovalDecision.tsx), or an .ask-link when it picks nothing`)
     }
     // The calm strip for text a policy redacted keeps its box: it warns of nothing.
-    for (const el of view.querySelectorAll(".ask-anchor > *, .ask-notes > :not(.is-calm)")) {
+    for (const el of view.querySelectorAll(".ask-anchor > *, .ask-notes > :not(.is-calm), .ask-body > p, :is(.ask-note, .banner, .same-address-strip):not(.is-calm)")) {
       if (!shown(el)) continue
       const { borderTopWidth, borderRightWidth, borderBottomWidth, borderLeftWidth, backgroundColor } = getComputedStyle(el)
       if ([borderTopWidth, borderRightWidth, borderBottomWidth, borderLeftWidth].some((width) => parseFloat(width) > 0) || backgroundColor !== "rgba(0, 0, 0, 0)") {
