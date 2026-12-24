@@ -15,13 +15,14 @@ import { access, lstat, mkdir, open, readdir, readFile, readlink, unlink } from 
 import { basename, dirname, join, relative, resolve, sep } from "node:path"
 import { Effect, Option, Result, Schema } from "effect"
 import { ConfinementModeSchema, writeConfinementConfig, writeConfinementConfigUnlocked } from "../confinement/config"
+import { materializeCaBundle } from "../confinement/env-extract"
 import { writeAtomically } from "../intake/rewrite"
 import { isDisqualifiedCanaryPath } from "./canary-paths"
 import { displayPath } from "../intake/source"
 import { ensureCertDir } from "../keys/cert-dir"
 import { envFileText, envLockOwnerPrefix, gitCredentialLines, isForwarderUrl, isSetupLine, proxyAgentId, proxyUrlOf, withEnvPublicationLock, writeEnvFile } from "../keys/env-file"
 import { caLines } from "../keys/setup-proxy"
-import { openTrustedEnvFile, prepareSetupDirectory, setupTrustMessage, verifySetupFile } from "../keys/setup-trust"
+import { hasGroupWritableBundle, openTrustedEnvFile, prepareSetupDirectory, setupTrustMessage, verifySetupFile } from "../keys/setup-trust"
 import { agentEnvFile, envFilePath, setupEnvFile } from "../run"
 
 export const userHomeHelperArg = "__forwarder-user-home"
@@ -168,6 +169,10 @@ export const buildRotatedEnvBody = (envText: string | undefined, forwarderLine: 
   const tail = kept.length > 0 ? kept : caLines
   return envFileText(forwarderLine, tail)
 }
+
+/** For ops that never read `ca-bundle.pem`: one its group can write waits for `write-setup-home` to rebuild it. */
+const prepareForwarderSetup = (home: string, create = false) =>
+  prepareSetupDirectory(home, create, undefined, { replacesBundle: true })
 
 const rotationEnv = async (home: string, agent: string, dir: string) => {
   await verifySetupFile(home, envFilePath(home))
@@ -366,7 +371,10 @@ export const executeUserHomeOp = async (
 ): Promise<UserHomeResponse> => {
   try {
     if (req.op === "read-setup-env") {
-      await prepareSetupDirectory(req.home)
+      const dir = await prepareForwarderSetup(req.home)
+      // write-setup-home refuses an env file it cannot trust or read an endpoint from: refuse it here, before setup changes anything.
+      const inspected = dir === undefined ? undefined : await inspectHomeDirectEndpoints(req.home, dir)
+      if (inspected?.ok === false) return inspected
       await verifySetupFile(req.home, envFilePath(req.home))
       const envPath = await Effect.runPromise(setupEnvFile(req.home, req.agent))
       const exists = await verifySetupFile(req.home, envPath)
@@ -380,11 +388,12 @@ export const executeUserHomeOp = async (
       return await inspectHomeDirectEndpoints(req.home, dir)
     }
     if (req.op === "release-env-lock") {
-      const dir = await prepareSetupDirectory(req.home)
+      const dir = await prepareForwarderSetup(req.home)
       if (dir === undefined) return { ok: true }
       return await releaseOwnedEnvLock(req.home, dir, req.lockOwner)
     }
-    const dir = await prepareSetupDirectory(req.home, true)
+    const prepare = req.op === "write-setup-home" ? prepareForwarderSetup : prepareSetupDirectory
+    const dir = await prepare(req.home, true)
     if (dir === undefined) throw new Error("Could not create ~/.config/scro")
     switch (req.op) {
       case "write-ca-certs": {
@@ -461,7 +470,7 @@ export const executeUserHomeOp = async (
           Effect.tryPromise({
             try: async (): Promise<UserHomeResponse> => {
               await hooks?.afterEnvLock?.()
-              const verifiedDir = await prepareSetupDirectory(req.home, true)
+              const verifiedDir = await prepareForwarderSetup(req.home, true)
               if (verifiedDir === undefined) {
                 return { ok: false, error: "Could not create ~/.config/scro" }
               }
@@ -517,6 +526,18 @@ export const executeUserHomeOp = async (
                 }
               }
               wroteCerts = true
+              // Built from the system roots and the CA just written: nothing the group wrote carries over.
+              if (await hasGroupWritableBundle(verifiedDir)) {
+                try {
+                  await materializeCaBundle(req.home)
+                } catch (error) {
+                  return {
+                    ok: false,
+                    code: "partial-write",
+                    error: `wrote ${caDisplay} and ${certsDisplay}, but could not rebuild ca-bundle.pem: ${error instanceof Error ? error.message : String(error)}`,
+                  }
+                }
+              }
               await Effect.runPromise(
                 writeEnv(selectedPath, req.envBody).pipe(Effect.mapError((m) => new Error(m))),
               )

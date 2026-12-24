@@ -66,7 +66,7 @@ import {
 import { pickInactiveCanaryPaths } from "./canary-paths"
 import { sendForwarderCanaryRequest } from "./canary-report"
 import { keyTierDisplayName, makeProxyEnrollFetch, openMachineOffer, waitForMachineOffer } from "./enroll"
-import { createMachineKey, type KeyTier, loadMachineSigner, type StoredKeyFile, writeMachineKeyFile } from "./keys"
+import { createMachineKey, type KeyTier, loadMachineSigner, type StoredKeyFile, tokenIdFromCapabilityToken, writeMachineKeyFile } from "./keys"
 import { startForwarderServer } from "./server"
 import {
   agentRecordPath,
@@ -657,9 +657,11 @@ export class ForwarderSystem extends Context.Service<
     readonly copyBinary: (src: string, dest: string, targetUser: OsUserInfo) => Effect.Effect<boolean, string>
     readonly writeStoreJson: (path: string, value: unknown, mode: number, owner: FileOwner) => Effect.Effect<void, string>
     readonly writeRootFile: (path: string, content: string, mode: number) => Effect.Effect<void, string>
+    /** Runs `req` as `user` with the helper in `helperPath`, by default the installed binary. */
     readonly runUserHome: (
       user: OsUserInfo,
       req: UserHomeRequest,
+      helperPath?: string,
     ) => Effect.Effect<UserHomeSuccess, UserHomeFailure>
     readonly chown: (path: string, uid: number, gid: number) => Effect.Effect<void, string>
     readonly chmod: (path: string, mode: number) => Effect.Effect<void, string>
@@ -714,7 +716,7 @@ export class ForwarderSystem extends Context.Service<
         }),
       writeStoreJson: (path, value, mode, owner) => writeJsonAtomically(path, value, mode, owner),
       writeRootFile: (path, content, mode) => writeTextAtomically(path, content, mode, { uid: 0, gid: 0 }),
-      runUserHome: (user, req) => runUserHomeHelperProcess(paths.binaryPath, user, req),
+      runUserHome: (user, req, helperPath = paths.binaryPath) => runUserHomeHelperProcess(helperPath, user, req),
       chown: (path, uid, gid) =>
         Effect.tryPromise({
           try: () => chown(path, uid, gid),
@@ -2420,13 +2422,40 @@ export const setupForwarder = (input: {
 
     if (enroll) {
       // Preflight-first: stage Secure Enclave helper (on macOS) and prepare local key material before opening any remote offer.
-      const proposedAgent = (input.agent ?? defaultEnrolledAgentId()).toLowerCase()
+      // The vault lets a replacement keep only the old token's machine name, so check the paths of that name.
+      const replaced = input.replace === undefined
+        ? undefined
+        : (yield* listAgentRecords(sys.paths.storeDir)).find((r) => (r.token_id ?? tokenIdFromCapabilityToken(r.token)) === input.replace)
+      const proposedAgent = (input.agent ?? replaced?.agent_id ?? defaultEnrolledAgentId()).toLowerCase()
       const preExisting = yield* readAgentRecord(sys.paths.storeDir, proposedAgent)
       if (preExisting !== undefined && preExisting.user !== input.user) {
         return yield* new UsageError({
           message: `refused: machine ${proposedAgent} is already forwarded for OS user ${preExisting.user}. Remove it first with sudo scro setup forwarder --user ${preExisting.user} --agent ${proposedAgent} --remove`,
         })
       }
+      // The vault revokes the --replace token once the person accepts the offer: refuse before it opens.
+      if (existingForwarderUser !== undefined) {
+        const uidMin = sys.platform === "linux" ? yield* readLinuxUidMin() : 500
+        const fwUserErr = validateExistingForwarderUser(existingForwarderUser, sys.platform, uidMin)
+        if (fwUserErr !== undefined) return yield* new UsageError({ message: `refused: ${fwUserErr}` })
+      }
+      if (yield* Effect.promise(() => lstat(sys.paths.binaryPath).then(() => true, () => false))) {
+        const installedErr = yield* sys.checkRootPath(sys.paths.binaryPath)
+        if (installedErr !== undefined) return yield* new UsageError({ message: `refused: ${installedErr}` })
+      }
+      // Taken and released: held, it would block every other setup while the person decides.
+      yield* Effect.scoped(lockForwarderSetup)
+      // The installed binary may be missing or older, so this one, checked above, runs the helper.
+      yield* sys
+        .runUserHome(targetUser, { op: "read-setup-env", home: targetUser.home, agent: proposedAgent }, sys.execPath())
+        .pipe(
+          Effect.mapError(
+            (failure) =>
+              new UsageError({
+                message: `No enrollment was opened and no token was revoked: could not inspect ${input.user}'s env file: ${failure.message}`,
+              }),
+          ),
+        )
       const stagedSeLib = yield* stageDarwinSecureEnclaveLib(targetUser)
       let enrollFetch: ReturnType<typeof makeProxyEnrollFetch> | undefined
       if (enrollProxyEndpoint !== undefined && input.caSha256 !== undefined) {

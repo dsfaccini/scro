@@ -5,6 +5,7 @@
  */
 import { execFile } from "node:child_process"
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { createServer as createHttpServer } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import { connect, createServer as createTcpServer, Socket } from "node:net"
 import { tmpdir, userInfo } from "node:os"
@@ -3787,6 +3788,121 @@ describe("scro setup forwarder and scro doctor forwarder checks", () => {
           rmSync(home, { recursive: true, force: true })
           rmSync(sys.root, { recursive: true, force: true })
         }
+      }).pipe(Effect.scoped),
+    )
+
+    it.effect("setup --enroll --replace refuses before it opens an offer, and accepts a 0664 ca-bundle.pem", () =>
+      Effect.gen(function* () {
+        const home = mkdtempSync(join(tmpdir(), "scro-fw-enroll-home-"))
+        const scroDir = join(home, ".config", "scro")
+        const bundle = join(scroDir, "ca-bundle.pem")
+        const caPath = join(scroDir, "ca.pem")
+        mkdirSync(scroDir, { recursive: true, mode: 0o700 })
+        const writeBundle = (mode: number) => {
+          rmSync(bundle, { force: true })
+          writeFileSync(bundle, "a CA the group added\n")
+          chmodSync(bundle, mode)
+        }
+        const requests: Array<string> = []
+        const vault = createHttpServer((req, res) => {
+          requests.push(`${req.method} ${req.url}`)
+          res.writeHead(409).end(JSON.stringify({ message: "stub vault stops here" }))
+        })
+        yield* Effect.promise(() => new Promise<void>((done) => vault.listen(0, "127.0.0.1", done)))
+        const address = vault.address()
+        const port = typeof address === "object" && address !== null ? address.port : 0
+        const scroUser = { name: "scro", group: "scro", uid: 499, gid: 499, shell: "/usr/sbin/nologin", home: "/nonexistent" }
+        const checked = new Set<string>()
+        const sys = makeTestForwarderSystem({
+          platform: "linux",
+          users: { agent: { name: "agent", group: "agent", uid: 1000, gid: 1000, groups: ["agent"], home }, scro: scroUser },
+          runUserHomeOverride: (_user, req) => {
+            if (req.op === "read-setup-env") checked.add(req.agent)
+            return undefined
+          },
+        })
+        yield* Effect.addFinalizer(() => Effect.sync(() => {
+          vault.close()
+          rmSync(home, { recursive: true, force: true })
+          rmSync(sys.root, { recursive: true, force: true })
+        }))
+        // A record an older CLI wrote names its token id only inside the token.
+        const replacedId = "AAECAwQFBgc"
+        yield* writeTestStore(sys.paths, { "old-box": "agent" })
+        const record = yield* readAgentRecord(sys.paths.storeDir, "old-box")
+        writeFileSync(agentRecordPath(sys.paths.storeDir, "old-box"), JSON.stringify({ ...record, token: `scro_${replacedId}_${"s".repeat(43)}` }))
+        const enroll = runCli({ url: "http://127.0.0.1:9", forwarderSystem: sys.layer },
+          "setup", "forwarder", "--enroll", "--user", "agent", "--vault", `http://127.0.0.1:${port}`, "--replace", replacedId)
+        const refusedBeforeOffer = (reason: RegExp) =>
+          Effect.gen(function* () {
+            const refused = yield* enroll
+            assert.strictEqual(refused.code, 1)
+            assert.match(refused.err.join("\n"), reason)
+            assert.deepStrictEqual(requests, [], "no request reached the vault")
+          })
+
+        writeBundle(0o666)
+        yield* refusedBeforeOffer(/No enrollment was opened.*ca-bundle\.pem grants write permission/)
+        rmSync(bundle)
+        symlinkSync("elsewhere.pem", bundle)
+        yield* refusedBeforeOffer(/ca-bundle\.pem must be a regular file/)
+        writeBundle(0o664)
+        writeFileSync(caPath, "x")
+        chmodSync(caPath, 0o664)
+        yield* refusedBeforeOffer(/ca\.pem grants write permission/)
+        rmSync(caPath)
+        const sibling = join(scroDir, "env.other")
+        writeFileSync(sibling, "export HTTPS_PROXY=$(cat elsewhere)\n", { mode: 0o600 })
+        yield* refusedBeforeOffer(/could not determine proxy endpoint in .*env\.other/)
+        rmSync(sibling)
+        const setupLock = join(sys.paths.baseDir, ".setup-lock")
+        mkdirSync(setupLock)
+        yield* refusedBeforeOffer(/Another token forwarder setup may be running/)
+        rmSync(setupLock, { recursive: true })
+        sys.users.set("scro", { ...scroUser, shell: "/bin/bash" })
+        yield* refusedBeforeOffer(/refused: .*scro/)
+        sys.users.set("scro", scroUser)
+
+        const opened = yield* enroll
+        assert.include(opened.err.join("\n"), "stub vault stops here")
+        assert.deepStrictEqual(requests, ["GET /v1/machine-offers/challenge"])
+        assert.isFalse(existsSync(setupLock), "no lock is held while the person decides")
+        assert.deepStrictEqual([...checked], ["old-box"], "checks the files of the replaced token's machine name")
+        assert.strictEqual(statSync(bundle).mode & 0o777, 0o664, "the preflight leaves the bundle as it is")
+      }).pipe(Effect.scoped),
+    )
+
+    it.effect("setup rebuilds a 0664 ca-bundle.pem from the system roots and the new CA", () =>
+      Effect.gen(function* () {
+        const home = mkdtempSync(join(tmpdir(), "scro-fw-bundle-home-"))
+        const scroDir = join(home, ".config", "scro")
+        const bundle = join(scroDir, "ca-bundle.pem")
+        mkdirSync(scroDir, { recursive: true, mode: 0o700 })
+        writeFileSync(bundle, "a CA the group added\n")
+        chmodSync(bundle, 0o664)
+        const ca = testProxyCA(["IP:127.0.0.1"])
+        const [leaf] = ca.leaves
+        if (leaf === undefined) return assert.fail("no leaf")
+        const listener = yield* serveProxyTLS(leaf, ca.pem)
+        const sys = makeTestForwarderSystem({
+          platform: "linux",
+          users: {
+            agent: { name: "agent", group: "agent", uid: 1000, gid: 1000, groups: ["agent"], home },
+            scro: { name: "scro", group: "scro", uid: 499, gid: 499, shell: "/usr/sbin/nologin", home: "/nonexistent" },
+          },
+        })
+        yield* Effect.addFinalizer(() => Effect.sync(() => {
+          rmSync(home, { recursive: true, force: true })
+          rmSync(sys.root, { recursive: true, force: true })
+        }))
+        const line = `https://old-box:${tokenA}@127.0.0.1:${listener.port} ca-sha256=${ca.sha256}`
+        const done = yield* runCli({ url: "http://127.0.0.1:9", forwarderSystem: sys.layer, keys: scriptedKeys({ stdin: line }).layer },
+          "setup", "forwarder", "--user", "agent", "--stdin")
+        assert.strictEqual(done.code, 0, done.err.join("\n"))
+        assert.strictEqual(statSync(bundle).mode & 0o777, 0o644)
+        const text = readFileSync(bundle, "utf8")
+        assert.isTrue(text.endsWith(ca.pem))
+        assert.notInclude(text, "a CA the group added")
       }).pipe(Effect.scoped),
     )
 

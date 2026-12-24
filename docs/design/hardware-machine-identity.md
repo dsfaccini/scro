@@ -72,9 +72,11 @@ then signs a canonical NUL-delimited message under domain
 
 `sudo scro setup forwarder --enroll --user NAME (--vault URL | --proxy HOST:PORT --ca-sha256 HEX) [--agent ID] [--replace TOKEN_ID]`:
 
-1. Runs local root/sudo/group preflight checks and, on macOS, stages the
-   root-owned `libscro_se.dylib` helper before creating key material or opening
-   any remote offer.
+1. Runs local root/sudo/group preflight checks, checks the forwarder's OS user
+   and `NAME`'s `~/.config/scro` files (C-enroll-preflight) and, on macOS,
+   stages the root-owned `libscro_se.dylib` helper before creating key material
+   or opening any remote offer. Without `--agent`, `--replace` takes the
+   machine name of the stored record with that token id.
 2. Requests a fresh challenge from `GET /v1/machine-offers/challenge` on the
    vault listener — or, when `--proxy HOST:PORT --ca-sha256 HEX` is used on
    machines (such as Tailnet `tag:agent` hosts) that cannot reach `:443`, over
