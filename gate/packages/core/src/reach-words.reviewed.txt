@@ -777,7 +777,7 @@ cloudflare secret.write
 
 cloudflare security.write
   says: create, change or delete
-  says: create, change or delete any protection, ruleset or firewall rule, or change or clear any Smart Shield cache or routing
+  says: create, change or delete any protection, ruleset, firewall rule or Smart Shield health check, or change or clear any Smart Shield cache
   DELETE /accounts/{account_id}/firewall/access_rules/rules/{rule_id}
   DELETE /accounts/{account_id}/firewall/payload_logging/key
   DELETE /accounts/{account_id}/rulesets/{ruleset_id}
@@ -907,6 +907,16 @@ cloudflare security.write
   PUT /zones/{zone_id}/security-center/securitytxt
   PUT /zones/{zone_id}/smart_shield/healthchecks/{healthcheck_id}
   PUT /zones/{zone_id}/token_validation/config/{config_id}/credentials
+
+cloudflare spend.commit
+  says: buy, transfer or change the registration of, order any certificate for, or turn Argo or Cache Reserve on or off for,
+  says: buy, transfer or change any domain registration, order any certificate, or turn Argo or Cache Reserve on or off,
+  PATCH /accounts/{account_id}/registrar/registrations/{domain_name}
+  PATCH /zones/{zone_id}/argo/smart_routing
+  PATCH /zones/{zone_id}/cache/cache_reserve
+  POST /accounts/{account_id}/registrar/registrations
+  POST /accounts/{account_id}/registrar/registrations/{domain_name}/transfer-in
+  POST /zones/{zone_id}/ssl/certificate_packs/order
 
 cloudflare ssl.write
   says: create, change or delete any certificate, custom hostname or TLS setting of
@@ -1899,7 +1909,7 @@ railway environment.write
 
 railway network.expose
   says: open any port to the internet on
-  says: open any service port to the internet
+  says: open any port of any service or sandbox to the internet
   mutation customDomainCreate
   mutation customDomainUpdate
   mutation serviceDomainCreate
@@ -1947,8 +1957,8 @@ railway sandbox.exec
   mutation sandboxExec
 
 railway sandbox.write
-  says: copy, change, checkpoint, publish or destroy
-  says: create, change, checkpoint, publish or destroy any sandbox, checkpoint or sandbox template
+  says: copy, change, checkpoint or destroy
+  says: create, change, checkpoint or destroy any sandbox, checkpoint or sandbox template
   mutation sandboxCheckpointCreate
   mutation sandboxCheckpointDelete
   mutation sandboxCheckpointRename
