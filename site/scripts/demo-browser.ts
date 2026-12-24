@@ -5,8 +5,8 @@
  * /docs/demo/, and of the second. The other runs open the homepage. The
  * store-a-key screen types itself in; on the phone a press skips ahead. It
  * fails on any console error or warning, which includes every request the
- * fake backend has no answer for, and on an approval screen that leaves its
- * pattern, and checks the terminal's lines and the end card.
+ * fake backend has no answer for, and on an approval or Deny screen that
+ * leaves its pattern, and checks the terminal's lines and the end card.
  *
  *   bun run build && bun scripts/demo-browser.ts [out dir]
  *
