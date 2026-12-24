@@ -1,6 +1,7 @@
 /** The approval page's sentence and its Deny screen, as a person works them (C-sentence-approval-form). */
 import type { Page } from "playwright-core"
 import { assert } from "vitest"
+import { checkDecisionScreen } from "../../../../scripts/browser-a11y-checks.mjs"
 
 /** The picker behind a word of the sentence, by its accessible name, such as "How long". */
 export const word = (page: Page, name: string) => page.getByRole("combobox", { name, exact: true })
@@ -11,13 +12,15 @@ export const choices = (page: Page, name: string): Promise<ReadonlyArray<string>
     .locator("option")
     .evaluateAll((options) => options.map((o) => `${o.textContent}${o instanceof HTMLOptionElement && o.disabled ? "!" : ""}`))
 
-/** Picks the choice whose text `text` matches. */
+/** Picks the choice whose text `text` matches. No pick moves the buttons from the screen's end. */
 export const pickWord = async (page: Page, name: string, text: RegExp) => {
   const select = word(page, name)
   await select.waitFor()
   const value = await select.locator("option").filter({ hasText: text }).first().getAttribute("value")
   assert.isNotNull(value, `${name} has no choice ${String(text)}`)
   await select.selectOption(value)
+  assert.strictEqual(await page.locator(".ask .ask-foot").count(), 1, "the approval screen keeps the .ask its check reads")
+  assert.strictEqual((await checkDecisionScreen(page)).join("\n"), "", `after ${name} became ${String(text)}`)
 }
 
 /** What the sentence says, without the choices behind its words. */

@@ -31,6 +31,7 @@ import { choices, denyOpen, pickWord, says, word } from "./ask"
 import { observeBrowserFailure } from "./failure-artifacts.mjs"
 import {
   checkActiveFocusNotObscured,
+  checkDecisionScreen,
   checkHints,
   checkInputFontSizes,
   checkNoHorizontalOverflow,
@@ -305,7 +306,9 @@ describe("phone layout", () => {
     })
     const read = /\/api\/approval\?id=apr_phone_merge/
     for (const sensitive of [false, true]) {
-      const detail = githubApproval(sensitive ? "apr_phone_merge_sensitive" : "apr_phone_merge", intentFor(sensitive))
+      const id = sensitive ? "apr_phone_merge_sensitive" : "apr_phone_merge"
+      // The sensitive one waits in an approval group, whose button joins the two at the screen's end.
+      const detail = { ...githubApproval(id, intentFor(sensitive)), group: sensitive ? [id, "apr_phone_merge_grouped"] : [] }
       await page.route(read, (route) => route.fulfill({ json: detail }))
       try {
         await page.goto(`${origin}/approvals/${detail.id}`)
@@ -318,6 +321,7 @@ describe("phone layout", () => {
         } else {
           await onFirstScreen(approve, "a PR merge with failed checks")
         }
+        assert.strictEqual(await page.getByRole("button", { name: "Review and approve all 2" }).count(), sensitive ? 1 : 0)
         assert.isTrue(await page.getByText("failure", { exact: true }).isVisible())
         assert.strictEqual(await page.getByRole("link", { name: "Open pull request 12 at a134ef9 on GitHub" }).getAttribute("href"), diff)
         const commit = page.locator("summary", { hasText: "Head commit" })
@@ -889,12 +893,16 @@ describe("phone layout", () => {
     assert.isAtMost(box.y + box.height, end, `${what}: the bottom edge`)
   }
 
-  /** The page scrolls only vertically at the phone's width, with no nested interactive controls or <16px inputs. */
+  /**
+   * The page scrolls only vertically at the phone's width, with no nested interactive controls or <16px inputs, and an
+   * approval keeps its screen's pattern.
+   */
   const fitsWidth = async (what: string) => {
     const overflow = await checkNoHorizontalOverflow(page)
     assert.isTrue(overflow.ok, `${what} scrolls sideways (${overflow.scrollWidth} > ${overflow.innerWidth})`)
     assert.deepStrictEqual(await checkNoNestedInteractive(page), [], `${what} has nested interactive controls`)
     assert.deepStrictEqual(await checkInputFontSizes(page, 16), [], `${what} has input font-size < 16px`)
+    assert.strictEqual((await checkDecisionScreen(page)).join("\n"), "", what)
   }
 
   /** Asserts every visible interactive target meets 44x44px (allowing only narrow documented waivers). */

@@ -14,6 +14,7 @@ import { Schema } from "effect"
 import { type Browser, chromium, type Page } from "playwright-core"
 import { afterAll, assert, beforeAll, describe, inject, it } from "vitest"
 import {
+  checkDecisionScreen,
   checkHints,
   checkInputFontSizes,
   checkNoHorizontalOverflow,
@@ -98,6 +99,7 @@ describe("axe on every page", () => {
         await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })
         const themeEdge = await checkThemeColorMatchesTopEdge(page, theme)
         if (!themeEdge.ok) problems.push(`theme-color mismatch on ${state}, ${size}, ${theme}: ${JSON.stringify(themeEdge)}`)
+        for (const wrong of await checkDecisionScreen(page)) problems.push(`${state}, ${size}, ${theme}: ${wrong}`)
         // Evaluated through the DevTools protocol, which the CSP does not block, as a script tag would be.
         if (!(await page.evaluate(() => "axe" in window))) {
           await page.evaluate(axe.source)
