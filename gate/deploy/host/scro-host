@@ -1201,6 +1201,8 @@ apply_restart() {
     fi
     record_proxy_version
   fi
+  # Agents use the proxy's own listener, so their route waits for neither the web origins nor the unlock.
+  [[ -z ${FINISH_PROXY_IMAGE:-} ]] || restore_agent_route "$FINISH_PROXY_IMAGE" "$FINISH_GATE_IMAGE"
   if [[ $r21 == 1 ]]; then
     local model vault gate trust bridge gid i
     model=$(r21_model)
@@ -1234,6 +1236,27 @@ backend_ready() {
     fi
   fi
   [[ $required == 0 ]] || die "$svc did not become ready, leaving ingress closed"
+}
+
+# restore_agent_route PROXY_IMAGE GATE_IMAGE: ends the agent update notice once the running proxy and
+# gate use these images and pass their health checks.
+restore_agent_route() {
+  local proxy_id gate_id
+  proxy_id=$(compose ps -q proxy)
+  gate_id=$(compose ps -q gate)
+  [[ $(docker inspect -f '{{.Image}}' "$proxy_id") == "$1" &&
+     $(docker inspect -f '{{.Image}}' "$gate_id") == "$2" ]] ||
+    die "the running proxy and gate must match the selected images before restoring the agent route"
+  agent_route_ready || die "the running proxy and gate must pass their health checks before restoring the agent route"
+  python3 "$KIT/upgrade-notice.py" finish "$proxy_id"
+}
+
+# agent_route_ready: the proxy and gate behind the agent route both answer their health checks.
+agent_route_ready() {
+  local proxy_ip gate_ip
+  proxy_ip=$(container_ip proxy) && [[ -n $proxy_ip ]] &&
+    gate_ip=$(container_ip gate) && [[ -n $gate_ip ]] &&
+    wait_ready "http://$proxy_ip:8081/v1/status" && wait_gate_ready "http://$gate_ip:3000/api/health" 15
 }
 
 # start_scro [ARGS...]: builds, with ARGS, the images whose build inputs changed, then starts or
@@ -2237,7 +2260,7 @@ cmd_upgrade() {
       setup_audit
       # --apply promoted this tree's images to :local; an older kit's --apply built :local directly.
       record_images "$SCRO"
-      local proxy_id gate_id image_refs proxy_image gate_image
+      local proxy_id image_refs proxy_image gate_image
       proxy_id=$(compose ps -q proxy)
       image_refs=$(SCRO_IMAGE_TAG=local compose config --format json | python3 -c '
 import json, sys
@@ -2256,15 +2279,14 @@ print(s["proxy"]["image"], s["gate"]["image"])
           die "the installed services are still running. Fix the agent update notice, then run sudo scro-host upgrade --finish"
       fi
       trap 'printf "scro-host: upgrade interrupted. Resume with sudo %q upgrade --finish %q %q, or roll back with sudo scro-host upgrade --rollback\n" "$KIT/scro-host" "${2:-}" "$SCRO" >&2' EXIT
+      FINISH_PROXY_IMAGE=$proxy_image FINISH_GATE_IMAGE=$gate_image
       apply_restart
-      cmd_status
-      proxy_id=$(compose ps -q proxy)
-      gate_id=$(compose ps -q gate)
-      [[ $(docker inspect -f '{{.Image}}' "$proxy_id") == "$proxy_image" &&
-         $(docker inspect -f '{{.Image}}' "$gate_id") == "$gate_image" ]] ||
-        die "the running proxy and gate must match the selected images before restoring the agent route"
-      python3 "$KIT/upgrade-notice.py" finish "$proxy_id"
       trap - EXIT
+      # An unlock advances the fence witness, and Gate follows on its next 5 s poll.
+      if r21_tree; then
+        (r21_admission_ready 15) || true
+      fi
+      cmd_status || die "the selected images run and agents reach the proxy again, but a status check above failed. Fix it, then run sudo scro-host status"
       if [[ -f $old/gate/deploy/compose.yml ]]; then
         log "upgraded. The previous tree, without its deploy/.env, is in $old"
       else

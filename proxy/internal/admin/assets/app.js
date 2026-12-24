@@ -571,6 +571,20 @@ function openFormDialog() {
   return [...document.querySelectorAll("dialog.form-dialog")].find((d) => d.open) || null;
 }
 
+// UNCERTAIN_CODES are the errors after which a change may be stored: the page
+// lost the answer, so it never says Not done.
+const UNCERTAIN_CODES = new Set([
+  "no_answer",
+  "request_outcome_uncertain",
+  "fence_uncertain",
+  "fence_upstream_closed",
+  "fenced_journal_unexpected_tail",
+]);
+
+function errorLead(code) {
+  return UNCERTAIN_CODES.has(code) ? "No answer: " : "Not done: ";
+}
+
 // showError leads with what went wrong in words, then the next step as a
 // button where there is one, and keeps the proxy process's error code under
 // Details, for a bug report or the docs (F18). retry runs the failed flow
@@ -596,13 +610,8 @@ function showError(err, retry = null, { said = null, lead = null } = {}) {
   else if (err && err.name) [code, text] = [err.name, err.message];
   else [code, text] = ["error", String(err)];
   if (said) text = said;
-  const uncertainOutcome =
-    code === "no_answer" ||
-    code === "request_outcome_uncertain" ||
-    code === "fence_uncertain" ||
-    code === "fenced_journal_unexpected_tail";
   fill(box,
-    h("p", null, h("strong", null, lead || (uncertainOutcome ? "No answer: " : "Not done: ")), text ? `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}` : ""),
+    h("p", null, h("strong", null, lead || errorLead(err?.code)), text ? `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}` : ""),
     errorAction(code, retry, dialog, err),
     h("details", { class: "error-details" }, h("summary", null, "Details"), h("p", { class: "code" }, h("code", { translate: "no" }, code)),
       code === "fence_admission_blocked" ? h("p", { class: "code", translate: "no" }, err.message) : null),
@@ -11009,7 +11018,7 @@ function renderHandoffSignIn(c) {
     } catch (err) {
       if (!live()) return;
       c.error = err?.name === "NotAllowedError" ? promptError(err) : refusalText(err);
-      showStepError(c, error.id);
+      showStepError(c, error.id, err?.code);
       if (err instanceof PageError && err.code === "bad_nonce") {
         ch = null;
         await prepare();
@@ -12668,7 +12677,7 @@ function renderHandoffDone(c) {
 // with Start again, which begins a new ceremony (R6).
 function renderFailed(c) {
   const box = h("div", { id: "ceremony-error", class: "banner danger", role: "alert", tabindex: "-1" },
-    h("p", null, h("strong", null, "Not done: "), c.error),
+    h("p", null, h("strong", null, errorLead(c.errorCode)), c.error),
     c.errorCode ? h("details", { class: "error-details" }, h("summary", null, "Details"), h("p", { class: "code" }, h("code", { translate: "no" }, c.errorCode))) : null);
   // A group finish may stop partway (vault-relay.md §3): Back to scro leads to the members still pending.
   const back = c.handoff.kind === "approvals" && status ? backHref(c) : null;
@@ -12771,6 +12780,7 @@ function renderUnlockStep(c) {
       if (err instanceof PageError && err.code === "not_locked") return again("unlocked");
       if (err instanceof Cancelled) return;
       c.error = err && err.name === "NotAllowedError" ? promptError(err) : refusalText(err);
+      c.errorCode = err?.code ?? null;
       sendHandoff("unlockFailed");
       return;
     }
@@ -12786,13 +12796,13 @@ function renderUnlockStep(c) {
 
 // showUnlockError shows why the unlock failed under its button.
 function showUnlockError(c) {
-  showStepError(c, "ceremony-unlock-error");
+  showStepError(c, "ceremony-unlock-error", c.errorCode);
 }
 
 // showStepError shows why the step's tap failed in its error box.
-function showStepError(c, id) {
+function showStepError(c, id, code = null) {
   const box = $(id);
-  fill(box, h("p", null, h("strong", null, "Not done: "), c.error));
+  fill(box, h("p", null, h("strong", null, errorLead(code)), c.error));
   box.hidden = false;
   // Keep focus on an invalid field (inside an open dialog or a page form); role="alert" still announces the error (V12).
   const active = document.activeElement;
@@ -15448,7 +15458,7 @@ function openDeviceReview(frag) {
     ) {
       return;
     }
-    setReviewState("refused", { error: err instanceof Error ? err.message : String(err) });
+    setReviewState("refused", { error: err instanceof Error ? err.message : String(err), errorCode: err?.code });
   });
 }
 
@@ -15564,7 +15574,7 @@ async function loadScopedReview(flow) {
       return;
     }
     if (!res.ok || !res.data) {
-      setReviewState("refused", { error: res.data?.message || res.data?.error || `status ${res.status}` });
+      setReviewState("refused", { error: res.data?.message || res.data?.error || `status ${res.status}`, errorCode: res.data?.error });
       return;
     }
     const applied = flow.ctrl.applySignedInReview(requestToken, res.data);
@@ -15653,7 +15663,7 @@ async function runPasskeyOnlyReviewRead() {
       setReviewState("cancelled", { error: "The passkey prompt was cancelled." });
       return;
     }
-    setReviewState("refused", { error: err instanceof Error ? err.message : String(err) });
+    setReviewState("refused", { error: err instanceof Error ? err.message : String(err), errorCode: err?.code });
   }
 }
 
@@ -15752,7 +15762,7 @@ async function submitKnownDeviceConfirm() {
         return;
       }
     }
-    setReviewState("refused", { error: err instanceof Error ? err.message : String(err) });
+    setReviewState("refused", { error: err instanceof Error ? err.message : String(err), errorCode: err?.code });
   }
 }
 
@@ -15827,7 +15837,7 @@ async function submitDefensiveStop() {
       triggerReviewFencedFallback({ force: true });
       return;
     }
-    setReviewState("refused", { error: err instanceof Error ? err.message : String(err) });
+    setReviewState("refused", { error: err instanceof Error ? err.message : String(err), errorCode: err?.code });
   }
 }
 
@@ -15992,7 +16002,7 @@ function renderDeviceReview() {
     showFromTop(title);
     return;
   }
-  title.textContent = state === "alreadyEnded" ? "Sign-in already ended" : "Could not open review";
+  title.textContent = state === "alreadyEnded" ? "Sign-in already ended" : UNCERTAIN_CODES.has(data.errorCode) ? "No answer" : "Could not open review";
   fill(main,
     h("div", { class: "card" },
       h("div", { class: state === "refused" ? "banner danger" : "banner", role: "status" },
@@ -16196,17 +16206,11 @@ async function submitFenceResetEnroll(resetCodeRaw) {
     };
     await attachActionDeviceProof(action, ch.nonce, payload);
     if (!sameResetAuthority()) return;
-    const uncertainStepBCodes = new Set([
-      "request_outcome_uncertain",
-      "no_answer",
-      "fence_uncertain",
-      "fenced_journal_unexpected_tail",
-    ]);
     let finishRes;
     try {
       finishRes = await api("POST", "/v1/actions", payload, { noRedirect: true });
     } catch (err) {
-      if (err instanceof PageError && uncertainStepBCodes.has(err.code)) {
+      if (err instanceof PageError && UNCERTAIN_CODES.has(err.code)) {
         r21ResetInFlight = false;
         retireEarlierStatusReads();
         await readVaultStatus().then((ok) => { if (ok) renderStatus(); }).catch(() => undefined);

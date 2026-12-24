@@ -1305,6 +1305,18 @@ expect("R6: a cancelled prompt says so under the button, which stays to try agai
   checks.cancelledTap.error === "No passkey that unlocks answered: the prompt was cancelled or timed out, or this device holds only a passkey that approves only. Only a passkey that unlocks can unfreeze a branch: scro-proxy-testkit. Nothing was signed."
   && checks.cancelledTap.tap && checks.cancelledTap.below, checks.cancelledTap);
 await capture("tap-cancelled");
+// A finish whose connection dropped may have landed: No answer, never Not done.
+await page.route("**/v1/relay/*.finish", (route) => safeFulfill(route, {
+  status: 502,
+  contentType: "application/json",
+  body: JSON.stringify({ error: "fence_upstream_closed", message: "the connection to scro closed before it answered. A change you made may be stored: check before you try again" }),
+}), { times: 1 });
+await page.click("#ceremony-approve");
+await page.waitForSelector("#ceremony-restart", { timeout: 15000 });
+checks.droppedFinish = (await text("#ceremony-error > p"))[0];
+expect("a finish whose connection dropped says No answer", /^No answer: .*may be stored: check before you try again/i.test(checks.droppedFinish), checks.droppedFinish);
+await page.click("#ceremony-restart");
+await page.waitForSelector("#ceremony-approve:not([disabled])", { timeout: 15000 });
 // A refused finish: why, under the button, its code under Details, and Start again, which begins a new ceremony.
 await fetch("http://127.0.0.1:62787/fake/passkeys-unavailable", { method: "POST" });
 await page.click("#ceremony-approve");
@@ -6687,6 +6699,27 @@ await page.click('#nav a[href="#vault"]');
       expect("startup wait: once the page refreshed, the person still reads that their action was not done",
         recovered && /^Not done: /.test(after.error || "") && after.wait === null && !startupWords.test(after.error), { recovered, ...after });
       await bothSizes(p, "startup-action-recovered");
+    } finally {
+      await p.close();
+    }
+  }
+
+  // The connection dropped after the action was sent, so it may have landed.
+  {
+    const { p } = await startupPage([], { dismiss: {
+      status: 502,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "fence_upstream_closed", message: "the connection to scro closed before it answered. A change you made may be stored: check before you try again" }),
+    } });
+    try {
+      await p.waitForSelector("#machine-offer-list button");
+      await dismissMachine(p);
+      await p.waitForSelector("#error:not([hidden])");
+      const dropped = await boxes(p);
+      const buttons = await p.locator("#error button").count();
+      expect("a connection that dropped after an action was sent shows No answer and offers no Retry",
+        /^No answer: .*may be stored: check before you try again/.test(dropped.error || "") && buttons === 0, { ...dropped, buttons });
+      await bothSizes(p, "action-dropped-after-send");
     } finally {
       await p.close();
     }
