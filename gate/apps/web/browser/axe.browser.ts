@@ -78,7 +78,7 @@ describe("axe on every page", () => {
   let vault: VaultPlayer
 
   /** Runs axe on the page as it stands at each size and theme; records what it finds. */
-  const audit = async (state: string) => {
+  const audit = async (state: string, asks = false) => {
     await page.waitForLoadState("load")
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     // No hover state from the last click.
@@ -99,6 +99,7 @@ describe("axe on every page", () => {
         await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })
         const themeEdge = await checkThemeColorMatchesTopEdge(page, theme)
         if (!themeEdge.ok) problems.push(`theme-color mismatch on ${state}, ${size}, ${theme}: ${JSON.stringify(themeEdge)}`)
+        if (asks && (await page.locator(".ask .ask-foot").count()) !== 1) problems.push(`no approval screen on ${state}, ${size}, ${theme}`)
         for (const wrong of await checkDecisionScreen(page)) problems.push(`${state}, ${size}, ${theme}: ${wrong}`)
         // Evaluated through the DevTools protocol, which the CSP does not block, as a script tag would be.
         if (!(await page.evaluate(() => "axe" in window))) {
@@ -133,6 +134,9 @@ describe("axe on every page", () => {
     }
     await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
   }
+
+  /** Audits a state that asks for a decision; one with no approval screen for `checkDecisionScreen` to read is a problem. */
+  const auditAsk = (state: string) => audit(state, true)
 
   /** The problems found since the last call. */
   const found = () => problems.splice(0)
@@ -335,14 +339,14 @@ describe("axe on every page", () => {
 
     await page.locator("a[href^='/approvals/apr_']").first().click()
     await button("Review and approve").waitFor()
-    await audit("approval")
+    await auditAsk("approval")
     // C-sentence-approval-form: the Deny screen holds the note, the block and the vault lock, the last two on the vault page.
     await button("Deny").click()
     await page.getByLabel("Tell it what to do instead (optional)").waitFor()
-    await audit("approval, Deny")
+    await auditAsk("approval, Deny")
     await word(page, "How far this goes").selectOption("stop")
     assert.strictEqual(await page.getByRole("link", { name: "Go to the lock" }).getAttribute("href"), "https://vault.test")
-    await audit("approval, Deny, stop every agent")
+    await auditAsk("approval, Deny, stop every agent")
     await button("Cancel").click()
     // The vault page in a sheet over this page, as on an iPhone home-screen app (ui-states §4.1): the hand-off goes
     // nowhere, the page stays, and it learns the outcome from its own reads, with no tap. The vault page approves
@@ -353,7 +357,7 @@ describe("axe on every page", () => {
     await closeSheet(page)
     // C-approval-page-return: back from the vault page, the page as it was, while its reads watch for the outcome.
     await page.waitForFunction(() => document.querySelector<HTMLButtonElement>(".ask-buttons .btn-primary")?.disabled === false)
-    await audit("approval, back from the vault page")
+    await auditAsk("approval, back from the vault page")
     await vault.play(`#approval=${approvalId}`, { grant: "exact" })
     // C217: the decision moves on to the request that waits next, which starts with what the person just did.
     await page.waitForURL((url) => url.pathname.startsWith("/approvals/apr_") && url.pathname !== approvalPath && url.searchParams.get("after") === approvalId, {
@@ -361,7 +365,7 @@ describe("axe on every page", () => {
     })
     await page.locator(".decided-line", { hasText: /^Last approved: label\.manage / }).waitFor()
     await button("Review and approve").waitFor()
-    await audit("approval, the next request after an approval")
+    await auditAsk("approval, the next request after an approval")
     // F3: the decided approval, opened by its address, shows the outcome in place of the decision and its warnings,
     // and its next step is the request that waits.
     await page.locator(".decided-line a").click()
@@ -444,7 +448,7 @@ describe("axe on every page", () => {
     await page.getByText("GitHub value → requested value", { exact: true }).waitFor()
     const hosts = page.locator(".variable-hosts.attention")
     assert.include(await hosts.innerText(), "new.example.net")
-    await audit("variable approval, change")
+    await auditAsk("variable approval, change")
 
     for (const tab of await tabs.getByRole("tab").all()) {
       const box = await tab.boundingBox()
@@ -486,7 +490,7 @@ describe("axe on every page", () => {
     await unset.getByRole("tab", { name: "Value now" }).click()
     assert.strictEqual(await value.innerText(), "not set")
     assert.isTrue(await absent.isVisible())
-    await audit("variable approval, unset current value")
+    await auditAsk("variable approval, unset current value")
     await deny()
 
     // The fake GitHub listener answers 502 for variable lookups it does not recognize.
@@ -515,7 +519,7 @@ describe("axe on every page", () => {
     await showNew.click()
     assert.strictEqual(await value.innerText(), next)
     await warningBeforeDecision()
-    await audit("variable approval, unavailable current value")
+    await auditAsk("variable approval, unavailable current value")
     await deny()
     assert.deepStrictEqual(found(), [])
   })
@@ -547,11 +551,11 @@ describe("axe on every page", () => {
     assert.match(await says(page), / just once$/)
     await pickWord(page, "How long", /^for 4 h/)
     assert.match(await says(page), / until /)
-    await audit("approval, until a time")
+    await auditAsk("approval, until a time")
     await pickWord(page, "How long", /^from now on/)
     await button("Review the policy change").waitFor()
     await page.getByText(/^This changes your policy/).waitFor()
-    await audit("approval, from now on")
+    await auditAsk("approval, from now on")
     await pickWord(page, "How long", /^just once/)
     await button("Review and approve").waitFor()
     // owner feedback item 28: Deny covers this request; the standing deny is its own choice.
@@ -561,7 +565,7 @@ describe("axe on every page", () => {
     await page.locator(".decided-line", { hasText: /^Last denied: label\.manage octo\/web/ }).waitFor()
     assert.notStrictEqual(new URL(page.url()).pathname, deniedPath)
     assert.match(await says(page), / just once$/)
-    await audit("approval, the next request after a deny")
+    await auditAsk("approval, the next request after a deny")
     await goto(deniedPath)
     await page.getByText(/^Denied\. The agent's next tries are denied without asking for an hour/).waitFor()
     await audit("approval, denied for an hour")
@@ -648,7 +652,7 @@ describe("axe on every page", () => {
     const id = await awsAsk(origin, awsAuthorizeCall("laptop", "secretsmanager GetSecretValue"))
     await goto(`/approvals/${id}`)
     await button("Review and approve").waitFor()
-    await audit("AWS approval")
+    await auditAsk("AWS approval")
     await button("Review and approve").click()
     await vault.complete(page, `/approvals/${id}/next`)
     await page.locator(".decided-line", { hasText: /^Last approved: secret\.read / }).waitFor()
@@ -691,7 +695,7 @@ describe("axe on every page", () => {
     await goto("/approvals")
     await page.locator("a[href^='/approvals/apr_']", { hasText: /mail\.send/ }).first().click()
     await button("Review and approve").waitFor()
-    await audit("Gmail send")
+    await auditAsk("Gmail send")
     await goto("/policy?gate=googleworkspace")
     const domains = page.getByRole("region", { name: "Internal domains" })
     await domains.waitFor()
