@@ -38,6 +38,8 @@ demo's (`story.ts`). The `gh` and `git` lines follow those tools' formats.
 - `vault-shim.js` gives the vault page a `navigator.credentials` whose `get`
   shows the demo's Touch ID or Face ID sheet and returns a dummy assertion.
   No WebAuthn runs. The fake backend checks no signature.
+- `vault-shim.js` gives the vault page a `localStorage` that `main.ts` holds
+  in memory, so a reload or Play again starts over.
 - The shims hand a page's navigation out of its frame (the Navigation API,
   with a `load` fallback) to `main.ts`, which shows the other page.
 - The demo records no policy change, so `backend.ts` drops the "from now on"
@@ -70,11 +72,12 @@ bun scripts/demo-browser.ts [dir]   # the whole story in headless Chrome
 and pages.
 
 `demo-browser.ts` plays the whole story on a Mac, on the iPhone beside the
-terminal, on a 390×844 phone, and twice with a deny: of the first approval
-and of the second. It fails on any console error, warning or failed request, which
-includes every read the fake backend has no answer for, and on an approval or
-Deny screen that `checkDecisionScreen` finds off its pattern. With a directory
-it writes a screenshot of each beat and a recording of the Mac run.
+terminal, on a 390×844 phone, twice with a deny: of the first approval and of
+the second, and once started over with a reload. It fails on any console
+error, warning or failed request, which includes every read the fake backend
+has no answer for, and on an approval or Deny screen that
+`checkDecisionScreen` finds off its pattern. With a directory it writes a
+screenshot of each beat and a recording of the Mac run.
 
 ## Motion and frames
 
