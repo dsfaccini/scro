@@ -254,6 +254,24 @@ describe("grants", () => {
     }),
   )
 
+  it.effect("a rule or a grant for zone.write alone lets a zone's pause through and still asks for its plan", () =>
+    Effect.gen(function* () {
+      const pause = authorize({ method: "PATCH", url: Z, body: { paused: true } })
+      const plan = authorize({ method: "PATCH", url: Z, body: { plan: { id: "x" } } })
+      const rule = (action: "zone.write" | "spend.commit", mode: "allow" | "deny"): CloudflareRule => ({ action, zone: "example.com", mode })
+      assert.strictEqual((yield* decide(withRules([rule("zone.write", "allow")]), pause)).mode, "allow")
+      assert.strictEqual((yield* decide(withRules([rule("zone.write", "allow")]), plan)).mode, "ask")
+      assert.strictEqual((yield* decide(withRules([rule("zone.write", "allow"), rule("spend.commit", "allow")]), plan)).mode, "allow")
+      assert.strictEqual((yield* decide(withRules([rule("spend.commit", "deny")]), plan)).mode, "deny")
+      assert.strictEqual((yield* decide(withRules([rule("spend.commit", "deny")]), pause)).mode, "ask")
+      const [action] = yield* actionsOf(pause)
+      if (action === undefined) return assert.fail("no action")
+      const grant = grantOf(action, "exact")
+      assert.deepStrictEqual(yield* covered(grant, pause), [{ id: "g1", count: 1 }])
+      assert.strictEqual(yield* covered(grant, plan), undefined)
+    }),
+  )
+
   it.effect("anyOperation on a container application covers its PATCH and its rollout, and no other application", () =>
     Effect.gen(function* () {
       const modify = authorize({ method: "PATCH", url: `${A}/containers/applications/app1`, body: { configuration: { image: "registry.cloudflare.com/a/app:2" } } })
@@ -363,6 +381,7 @@ describe("the intent and the approval view", () => {
         [{ method: "PATCH", url: `${Z}/argo/smart_routing`, body: { value: "on" } }, true],
         [shield({ smart_routing: { value: "on" } }), true],
         [shield({ cache_reserve: { value: "on" }, smart_tiered_cache: { value: "on" } }), true],
+        [{ method: "PATCH", url: Z, body: { plan: { id: "x" } } }, true],
         [registration, true],
         [shield({ smart_tiered_cache: { value: "on" } }), false],
       ] as const) {

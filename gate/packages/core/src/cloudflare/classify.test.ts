@@ -827,6 +827,20 @@ describe("Cache Reserve", () => {
   })
 })
 
+describe("a zone's plan", () => {
+  it("asks as spend.commit beside zone.write when an edit names a plan or its body is not read", () => {
+    const edit = (body: object) => actionsOf({ method: "PATCH", url: Z, body })
+    for (const plan of [{ id: "e592fd9519420ba7405e1307bff33214" }, {}, null]) assert.deepStrictEqual(edit({ plan }), ["zone.write", "spend.commit"])
+    assert.deepStrictEqual(edit({ paused: true, plan: { id: "x" } }), ["zone.write", "spend.commit"])
+    for (const body of [{}, { paused: true }, { vanity_name_servers: ["ns1.example.com"] }]) assert.deepStrictEqual(edit(body), ["zone.write"])
+    assert.deepStrictEqual(actionsOf({ method: "PATCH", url: Z }), ["zone.write", "spend.commit"])
+    const cut = classified({ method: "PATCH", url: Z, body: '{"paused":tr', headers: { "content-type": "application/json" }, truncated: true })
+    assert.deepStrictEqual(cut.actions.map((a) => a.action), ["zone.write", "spend.commit"])
+    assert.deepStrictEqual(cut.findings, [{ kind: "body-not-read" }])
+    assert.deepStrictEqual(actionsOf({ method: "GET", url: Z }), ["read"])
+  })
+})
+
 describe("smart_shield spend split", () => {
   it("classifies smart_routing and cache_reserve as spend.commit, leaves other members security.write, and fails closed on unread bodies", () => {
     assert.deepStrictEqual(actionsOf({ method: "PATCH", url: `${Z}/smart_shield`, body: { smart_routing: { value: "on" } } }), ["spend.commit"])
