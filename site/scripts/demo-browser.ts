@@ -1,8 +1,9 @@
 /**
  * Runs the demo's whole story in headless Chrome against the built site
  * (dist/), as a viewer would: on a Mac, on the iPhone beside the terminal,
- * on a phone, and twice with a deny: of the first approval, opened at
- * /docs/demo/, and of the second. The other runs open the homepage. The
+ * on a phone, twice with a deny: of the first approval, opened at
+ * /docs/demo/, and of the second, and once started over with a reload, as
+ * Play again does. The other runs open the homepage. The
  * store-a-key screen types itself in; on the phone a press skips ahead. It
  * fails on any console error or warning, which includes every request the
  * fake backend has no answer for, and on an approval or Deny screen that
@@ -136,6 +137,7 @@ async function storeKey(r: Run, skip = false) {
 	await clickNotice(r);
 	const paste = vault(r).locator('#key-paste');
 	await paste.waitFor({ timeout: 10_000 });
+	if (await vault(r).locator('#state-warning').isVisible()) throw new Error(`${r.name}: the vault page warns of a state rollback`);
 	if (skip) await press(r, vault(r).locator('#key-dialog-title'));
 	await r.page.waitForFunction(
 		(key) => document.querySelector<HTMLIFrameElement>('.frame-vault')?.contentDocument?.querySelector<HTMLInputElement>('#key-paste')?.value === key,
@@ -291,6 +293,18 @@ runs.push(
 			await r.page.locator('.endcard.in').waitFor({ timeout: 30_000 });
 			await expectText(r, ['! [remote rejected]']);
 			await r.shot('end');
+		}),
+	),
+);
+
+runs.push(
+	open('replay', { viewport: { width: 1280, height: 800 }, path: '/docs/demo/' }).then((r) =>
+		finish(r, async () => {
+			await storeKey(r);
+			await r.page.reload({ waitUntil: 'load' });
+			await storeKey(r);
+			await send(r);
+			await decide(r, 'secret');
 		}),
 	),
 );

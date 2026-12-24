@@ -52,6 +52,25 @@ function recordOf(answer: Answer, records: Map<string, unknown>) {
 	});
 }
 
+/**
+ * The vault page's `localStorage`, which ends with this page. The browser's own
+ * outlives it: the vault page would compare a replayed story's state with the
+ * last one's and warn of a rollback.
+ */
+function vaultStorage() {
+	const items = new Map<string, string>();
+	return {
+		get length() {
+			return items.size;
+		},
+		key: (n: number) => [...items.keys()][n] ?? null,
+		getItem: (key: string) => items.get(key) ?? null,
+		setItem: (key: string, value: string) => void items.set(key, value),
+		removeItem: (key: string) => void items.delete(key),
+		clear: () => items.clear(),
+	};
+}
+
 async function start() {
 	const mount = document.getElementById('demo');
 	if (mount === null) return;
@@ -172,6 +191,7 @@ async function start() {
 				return answer;
 			},
 			leave,
+			vaultStorage: vaultStorage(),
 			passkey: (_frame: Window) => desk.passkey('vault.scro.example.com'),
 			// What the store-a-key screen types in by itself (demo/vault-shim.js).
 			typing: { label: 'release notes', key: fakeKey },

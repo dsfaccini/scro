@@ -3,11 +3,14 @@
 // The page runs in an iframe of the demo page, the host. The shim sends the
 // page's /v1/ requests to the host's fake backend, its passkey prompts to the
 // host's simulated Touch ID or Face ID, and its way back to scro to the host.
+// Its localStorage lives in the host, so a reload of the demo starts over.
 // No real WebAuthn runs: the host's backend checks no assertion. It types the
 // store-a-key screen's label and key in by itself, so the viewer only clicks.
 
 const host = window.parent !== window ? window.parent.scroDemo : undefined;
 if (!host) throw new Error("the demo's vault page runs only in the demo page");
+
+Object.defineProperty(window, "localStorage", { configurable: true, value: host.vaultStorage });
 
 const pageFetch = window.fetch.bind(window);
 window.fetch = async (input, init) => {
