@@ -18,6 +18,7 @@ import (
 // asked, asked again, answered once the token uses a credential of the
 // preset; an offer of the preset answers it; nothing reaches the gate process.
 func TestRequestRoutes(t *testing.T) {
+	t.Parallel()
 	h, _, pk := newKeysHarness(t)
 	r := h.intakePost("POST", "/v1/credential-requests", `{"preset":"typesafe"}`)
 	var asked struct {
@@ -69,6 +70,7 @@ func TestRequestRoutes(t *testing.T) {
 // preset built from them, never the agent's text, and asking again names the
 // page anew.
 func TestRequestSecretPage(t *testing.T) {
+	t.Parallel()
 	h, box, _ := newKeysHarness(t)
 	const params = `{"permissions":[{"key":"dns","type":"edit"},{"key":"82e64a83756745bbbb1c9c2701bf816b","type":"read"}]}`
 	want, err := presets.Cloudflare().RequestSecretPage([]byte(params))
@@ -94,6 +96,7 @@ func TestRequestSecretPage(t *testing.T) {
 // TestRequestRouteRefusals: strict bodies, an unknown preset, secret page
 // params the preset refuses, an unknown request, the method.
 func TestRequestRouteRefusals(t *testing.T) {
+	t.Parallel()
 	h, box, _ := newKeysHarness(t)
 	id := bytes.Repeat([]byte{2}, keybox.IDSize)
 	tooLarge := `{"preset":"cloudflare","secret_page":{"permissions":[` + strings.TrimSuffix(strings.Repeat(`{"key":"`+strings.Repeat("a", 64)+`","type":"read"},`, 60), ",") + `]}}`
@@ -127,6 +130,7 @@ func TestRequestRouteRefusals(t *testing.T) {
 // the placeholder a request carries picks among Railway credentials
 // (docs/design/railway.md §7.1).
 func TestRequestRailwaySecond(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newKeysHarness(t)
 	rw := presets.Railway()
 	h.state.mu.Lock()
@@ -151,6 +155,7 @@ func TestRequestRailwaySecond(t *testing.T) {
 // names. A name another credential of the token holds is refused, and so is
 // an ask for names the token already has.
 func TestRequestNamed(t *testing.T) {
+	t.Parallel()
 	h, _, pk := newKeysHarness(t)
 	cf := presets.Cloudflare()
 	h.state.mu.Lock()
@@ -221,6 +226,7 @@ func TestRequestNamed(t *testing.T) {
 // token does not use, names it has, a name another credential holds and an
 // empty list are refused; asking again names the names anew.
 func TestNamesRequest(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newKeysHarness(t)
 	cf, ts := presets.Cloudflare(), presets.TypeSafe()
 	h.state.mu.Lock()

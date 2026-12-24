@@ -16,6 +16,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
 import { Effect, Layer } from "effect"
+import { TestConsole } from "effect/testing"
 import { afterEach, describe, expect, it } from "vitest"
 import { buildSeatbeltArgs, buildSeatbeltProfile, resolveBwrapBinary, SEATBELT_BINARY } from "./index"
 import { createMachineKey, writeMachineKeyFile } from "./../forwarder/keys"
@@ -223,13 +224,21 @@ describe("native OS confinement smoke", () => {
         `fs.writeFileSync(${JSON.stringify(resultFile)}, JSON.stringify(out))`,
       ].join("\n")
 
-      const runRes = await Effect.runPromise(
-        runWithEnvFile([process.execPath, "-e", probeScript], undefined, "smoke", { confinement: "sandbox" }).pipe(
+      const cliBin = join(import.meta.dirname, "..", "bin.ts")
+      const selfLayer = Layer.succeed(SelfCommand, SelfCommand.of({ argv: ["bun", "--config=/dev/null", "--no-env-file", cliBin] }))
+      const { runRes, runErrors } = await Effect.runPromise(
+        Effect.gen(function* () {
+          const res = yield* runWithEnvFile([process.execPath, "-e", probeScript], undefined, "smoke", { confinement: "sandbox" })
+          const errs = (yield* TestConsole.errorLines).map(String)
+          return { runRes: res, runErrors: errs }
+        }).pipe(
           Effect.provide(Layer.succeed(AgentMachine, { home, cwd: wtRepo, etc: "/etc", env: { HOME: home, PATH: process.env["PATH"] ?? "/usr/bin:/bin" } })),
-          Effect.provide(SelfCommand.layer),
+          Effect.provide(selfLayer),
+          Effect.provide(TestConsole.layer),
         ),
       )
       expect(runRes).toEqual({ _tag: "Exited", code: 0 })
+      expect(runErrors.join("\n")).not.toMatch(/init-forks|Expected worker/)
 
       const report = JSON.parse(await readFile(resultFile, "utf8"))
       expect(report.parentEnvHidden).toBe(true)
@@ -254,22 +263,28 @@ describe("native OS confinement smoke", () => {
       expect(listed.sessions.length).toBe(0)
 
       // cwd === HOME keeps HOME read-only and ~/.config/scro hidden.
-      const homeCheck = await Effect.runPromise(
-        runWithEnvFile(
-          [
-            process.execPath,
-            "-e",
-            `const fs=require("node:fs"); if(fs.existsSync(${JSON.stringify(join(scroDir, "env"))})) process.exit(11); try{fs.writeFileSync(${JSON.stringify(join(home, "bad.txt"))},"x"); process.exit(12)}catch{process.exit(0)}`,
-          ],
-          undefined,
-          undefined,
-          { confinement: "sandbox" },
-        ).pipe(
+      const { homeCheck, homeErrors } = await Effect.runPromise(
+        Effect.gen(function* () {
+          const res = yield* runWithEnvFile(
+            [
+              process.execPath,
+              "-e",
+              `const fs=require("node:fs"); if(fs.existsSync(${JSON.stringify(join(scroDir, "env"))})) process.exit(11); try{fs.writeFileSync(${JSON.stringify(join(home, "bad.txt"))},"x"); process.exit(12)}catch{process.exit(0)}`,
+            ],
+            undefined,
+            undefined,
+            { confinement: "sandbox" },
+          )
+          const errs = (yield* TestConsole.errorLines).map(String)
+          return { homeCheck: res, homeErrors: errs }
+        }).pipe(
           Effect.provide(Layer.succeed(AgentMachine, { home, cwd: home, etc: "/etc", env: { HOME: home, PATH: process.env["PATH"] ?? "/usr/bin:/bin" } })),
-          Effect.provide(SelfCommand.layer),
+          Effect.provide(selfLayer),
+          Effect.provide(TestConsole.layer),
         ),
       )
       expect(homeCheck).toEqual({ _tag: "Exited", code: 0 })
+      expect(homeErrors.join("\n")).not.toMatch(/init-forks|Expected worker/)
     },
     30_000,
   )

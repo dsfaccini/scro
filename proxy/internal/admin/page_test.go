@@ -49,6 +49,7 @@ func checkSecurityHeaders(t *testing.T, path string, rec *httptest.ResponseRecor
 }
 
 func TestPageServedWithSecurityHeaders(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	rec := e.get("/")
 	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "text/html; charset=utf-8" {
@@ -88,6 +89,7 @@ func TestPageServedWithSecurityHeaders(t *testing.T) {
 }
 
 func TestRobotsTxt(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	rec := e.get("/robots.txt")
 	if rec.Code != http.StatusOK {
@@ -105,6 +107,7 @@ func TestRobotsTxt(t *testing.T) {
 // The page preloads every module app.js reaches through its imports, so the
 // browser fetches them beside app.js instead of a round trip after it.
 func TestPagePreloadsEveryModule(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	page := e.get("/").Body.String()
 	preloaded := map[string]bool{}
@@ -154,6 +157,7 @@ func (e *env) getWith(path, acceptEncoding string) *httptest.ResponseRecorder {
 // The page and its assets go out gzipped to a browser that takes gzip, the
 // same bytes once decompressed; API answers never do.
 func TestPageAssetsGzipped(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, p := range []string{"/", "/assets/app.js", "/assets/style.css", "/assets/vault.js"} {
 		plain := e.get(p)
@@ -198,6 +202,7 @@ func TestPageAssetsGzipped(t *testing.T) {
 }
 
 func TestPresetsRoute(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	rec := e.get("/v1/presets")
 	if rec.Code != http.StatusOK {
@@ -253,6 +258,7 @@ func hostParams(p presets.Preset) map[string]string {
 // GET /v1/status lists the gates as a sorted array, [] without a gate
 // process, and carries no authorizers or authorizer_dashboards member.
 func TestStatusGates(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		gates []string
 		want  string
@@ -275,6 +281,7 @@ func TestStatusGates(t *testing.T) {
 // The vault origin publishes no related-origins list, so no other origin
 // can use the vault's RP ID (C3), and its CSP lets no page start a worker.
 func TestNoWebAuthnRelatedOrigins(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, path := range []string{"/.well-known/webauthn", "/.well-known/webauthn/"} {
 		rec := e.get(path)
@@ -290,6 +297,7 @@ func TestNoWebAuthnRelatedOrigins(t *testing.T) {
 
 // GET /v1/status reports SCRO_PROXY_UI_ORIGIN, "" when unset.
 func TestStatusUIOrigin(t *testing.T) {
+	t.Parallel()
 	for _, ui := range []string{"", "https://scro.example.com"} {
 		e := newEnv(t)
 		e.uiOrigin = ui
@@ -359,6 +367,7 @@ const pullLink = "href: `https://github.com/${targets.repo}/pull/${targets.pr}`,
 // The page loads nothing from another origin and runs no inline code, so the
 // CSP above holds without exceptions.
 func TestAssetsSelfContained(t *testing.T) {
+	t.Parallel()
 	entries, err := os.ReadDir("assets")
 	if err != nil {
 		t.Fatal(err)
@@ -407,6 +416,7 @@ func TestAssetsSelfContained(t *testing.T) {
 // A vault that enforces known devices refuses a read without the device's proof, and one refused read ends the
 // page's load. So the page must know every route behind readers and approvalReaders.
 func TestPageSignsEveryProtectedRead(t *testing.T) {
+	t.Parallel()
 	source, err := os.ReadFile("admin.go")
 	if err != nil {
 		t.Fatal(err)

@@ -24,6 +24,7 @@ func recoveryAction(kind string, p passkey) map[string]any {
 }
 
 func TestRecoveryRoleDelay(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, key := e.setUp()
 	e.unlock(first, 3600)
@@ -81,6 +82,7 @@ func TestRecoveryRoleDelay(t *testing.T) {
 }
 
 func TestRecoveryRolePreservesPendingOfferAndCooldown(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -119,6 +121,7 @@ func TestRecoveryRolePreservesPendingOfferAndCooldown(t *testing.T) {
 }
 
 func TestRecoveryStatusRequiresVerifiedPasskey(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, key := e.setUp()
 	e.unlock(first, 3600)
@@ -186,6 +189,7 @@ func TestRecoveryStatusRequiresVerifiedPasskey(t *testing.T) {
 }
 
 func TestRecoveryRoleRequiresDeviceBoundPRF(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, key := e.setUp()
 	e.unlock(first, 3600)
@@ -225,6 +229,7 @@ func TestRecoveryRoleRequiresDeviceBoundPRF(t *testing.T) {
 }
 
 func TestRecoveryCancelBeforeFinish(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, key := e.setUp()
 	e.unlock(first, 3600)
@@ -250,6 +255,7 @@ func TestRecoveryCancelBeforeFinish(t *testing.T) {
 }
 
 func TestLockedRecoveryProof(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, key := e.setUp()
 	e.unlock(first, 3600)

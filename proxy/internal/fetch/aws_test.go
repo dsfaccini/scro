@@ -139,12 +139,27 @@ func (up *awsUpstream) setAnswer(f func(w http.ResponseWriter)) {
 
 // startAWSUpstream serves up over TLS with a leaf per host name from a CA it
 // adds to roots, and returns its address.
+var (
+	sharedAWSCAOnce sync.Once
+	sharedAWSCA     *ca.CA
+	sharedAWSCAErr  error
+)
+
 func startAWSUpstream(t *testing.T, up *awsUpstream, roots *x509.CertPool) string {
 	t.Helper()
-	awsCA, err := ca.LoadOrCreate(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
+	sharedAWSCAOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "scro-fetch-test-awsca-*")
+		if err != nil {
+			sharedAWSCAErr = err
+			return
+		}
+		sharedAWSCA, sharedAWSCAErr = ca.LoadOrCreate(dir, nil)
+		_ = os.RemoveAll(dir)
+	})
+	if sharedAWSCAErr != nil {
+		t.Fatal(sharedAWSCAErr)
 	}
+	awsCA := sharedAWSCA
 	srv := httptest.NewUnstartedServer(up)
 	srv.TLS = &tls.Config{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) { return awsCA.Leaf(hello.ServerName) }}
 	srv.StartTLS()

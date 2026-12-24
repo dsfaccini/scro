@@ -62,6 +62,7 @@ func llmItems(t *testing.T, vaultKey []byte) []bulkItem {
 }
 
 func TestCredentialPutMany(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -125,6 +126,7 @@ func must(b []byte, err error) []byte {
 // TestCredentialPutManyAllOrNothing: a failure in any item stores nothing,
 // writes no audit record and leaves state_seq.
 func TestCredentialPutManyAllOrNothing(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	ghCT, _ := vault.SealCredential(vaultKey, "github-main", []byte("ghp_x"))
@@ -222,6 +224,7 @@ func TestCredentialPutManyAllOrNothing(t *testing.T) {
 // TestCredentialPutManyRejects: what the action itself must hold, refused at
 // the challenge already.
 func TestCredentialPutManyRejects(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 600)
@@ -274,6 +277,7 @@ func TestCredentialPutManyRejects(t *testing.T) {
 // TestCredentialPutManyBodyCap: credential.put_many may exceed the 64 KiB cap
 // of every other kind, up to 512 KiB.
 func TestCredentialPutManyBodyCap(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 600)
@@ -300,6 +304,7 @@ func TestCredentialPutManyBodyCap(t *testing.T) {
 // TestCredentialPutManyVector: the action and ciphertexts of
 // docs/testdata/vectors.json, which the vault page reproduces, apply as they are.
 func TestCredentialPutManyVector(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile("../../docs/testdata/vectors.json")
 	if err != nil {
 		t.Fatal(err)

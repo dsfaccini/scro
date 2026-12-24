@@ -21,7 +21,6 @@
  */
 import { mkdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { DatabaseSync } from "node:sqlite"
 import { Schema } from "effect"
 import { hetznerHost } from "../../fake-hetzner"
 import { owner, viewerLogin } from "../../fake-github/world"
@@ -34,6 +33,7 @@ import {
   assertProxyTunnelHosts,
   connectAgentMachine,
   createIsolatedAgentEnv,
+  openGateDatabase,
   readSetupCode,
   runScro,
 } from "../helpers"
@@ -53,6 +53,7 @@ export const expectedPolicyGates: ReadonlyArray<string> = [
   "slack",
   "llm",
   "mcp",
+  "pg",
 ]
 
 const GenericRulesPolicy = Schema.Struct({
@@ -233,7 +234,7 @@ export const policyMatrixScenario: RehearsalScenario = {
         action: "sign",
         expectFinishStatus: 410,
         beforeFinish: async (begin) => {
-          const db = new DatabaseSync(join(work, "scro.db"))
+          const db = openGateDatabase(work)
           try {
             const updated = db
               .prepare("UPDATE ceremonies SET expires_at = 0 WHERE id = ? AND kind = 'policy'")

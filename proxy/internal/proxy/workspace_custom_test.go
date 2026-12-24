@@ -30,6 +30,7 @@ func addCustom(h *harness, path string, inj store.Injection) {
 // www.googleapis.com attaches there as on any host, alone and beside a
 // credential of either Google gate.
 func TestCustomCredentialOnWorkspaceHost(t *testing.T) {
+	t.Parallel()
 	bearer := store.Injection{Scheme: store.SchemeBearer}
 	key := store.Injection{Scheme: store.SchemeHeader, Name: "x-goog-api-key"}
 	for name, c := range map[string]struct {
@@ -83,6 +84,7 @@ func TestCustomCredentialOnWorkspaceHost(t *testing.T) {
 // TestWorkspacePlaceholderBesideCustom: a Google Workspace placeholder takes
 // the gate googleworkspace whatever another credential's rules cover.
 func TestWorkspacePlaceholderBesideCustom(t *testing.T) {
+	t.Parallel()
 	h, up := newWorkspaceHarness(t)
 	addCustom(h, "/**", store.Injection{Scheme: store.SchemeBearer})
 	if r := h.awsDo(workspace.APIHost, wsRequest("GET", "/drive/v3/files", wsPlaceholder, "", "")); r.status != http.StatusOK {
@@ -98,6 +100,7 @@ func TestWorkspacePlaceholderBesideCustom(t *testing.T) {
 // Workspace host refuse a token that may not use their credential, as on any
 // host.
 func TestCustomAskRulesKeepWorkspaceHostTerminated(t *testing.T) {
+	t.Parallel()
 	h, up := newGoogleHarness(t)
 	addCustom(h, "/**", store.Injection{Scheme: store.SchemeBearer})
 	h.state.mu.Lock()

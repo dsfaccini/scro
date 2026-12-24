@@ -10,6 +10,7 @@ import (
 // that setting on the agent machine; nor does one under a name no
 // placeholder may take (C204).
 func TestSealResultSkipsSetupNames(t *testing.T) {
+	t.Parallel()
 	a := &credentialPutManyAction{
 		Credentials: []putManyItem{{credentialFields: credentialFields{ID: "c", Placeholder: "scro-c"}}},
 		Intake:      &putManyIntake{},

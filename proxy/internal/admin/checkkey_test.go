@@ -34,6 +34,7 @@ func (s *stubKeyChecker) Check(_ context.Context, in keycheck.Input) keycheck.Re
 // page sealed, passes the secret and any answered request's secret page to the
 // KeyChecker, and never logs the secret.
 func TestCheckKey(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	stub := &stubKeyChecker{res: keycheck.Result{Status: keycheck.StatusOK, Summary: "Valid GitHub token."}}
 	e.keyChecker = stub

@@ -19,7 +19,6 @@ import (
 	"testing"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
-	"github.com/dsfaccini/scro/proxy/internal/ca"
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -65,10 +64,7 @@ func (up *cfUpstream) received() []upstreamHit {
 // placeholder cfGatedPlaceholder, is stored for setToken to add.
 func newCloudflareHarness(t *testing.T) (*harness, *cfUpstream) {
 	t.Helper()
-	upCA, err := ca.LoadOrCreate(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	upCA := sharedUpstreamCA(t)
 	up := &cfUpstream{}
 	srv := httptest.NewUnstartedServer(up)
 	srv.TLS = &tls.Config{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) { return upCA.Leaf(hello.ServerName) }}
@@ -138,6 +134,7 @@ func checkCloudflareRefusal(t *testing.T, r result, kind refusal) {
 // that may use a credential on the host and while the vault is open; any
 // other route gets the credential.
 func TestCloudflarePassRoutes(t *testing.T) {
+	t.Parallel()
 	h, up := newCloudflareHarness(t)
 	const jwt = "eyJ.upload.token"
 	for _, target := range []string{
@@ -174,6 +171,7 @@ func TestCloudflarePassRoutes(t *testing.T) {
 // TestCloudflareEncodedSlash: a KV key's %2F passes in its segment and goes
 // upstream as sent; a deny rule holds when a %2F stands for its "/".
 func TestCloudflareEncodedSlash(t *testing.T) {
+	t.Parallel()
 	h, up := newCloudflareHarness(t)
 	key := cfAcct + "/storage/kv/namespaces/0f2ac74b498b48028cb68387c421e279/values/dir%2Fkey"
 	if r := h.cfDo("GET", key, "", ""); r.status != http.StatusOK || up.received()[0].uri != key {
@@ -187,6 +185,7 @@ func TestCloudflareEncodedSlash(t *testing.T) {
 // gate; any other cf-*, tus-* or upload-* header and an R2 key header are
 // refused; a Content-Encoding passes only on an R2 object put.
 func TestCloudflareHeaders(t *testing.T) {
+	t.Parallel()
 	h, up := newCloudflareHarness(t)
 	put := cfAcct + "/r2/buckets/assets/objects/dir/page.html"
 	r := h.cfDo("PUT", put, "Content-Type: text/html\r\nContent-Encoding: gzip\r\nCache-Control: max-age=60\r\nContent-Disposition: inline\r\n"+
@@ -231,6 +230,7 @@ func TestCloudflareHeaders(t *testing.T) {
 // TestCloudflareGateDeny: a deny of the gate cloudflare in Cloudflare's
 // envelope reaches the agent verbatim; one outside it fails closed.
 func TestCloudflareGateDeny(t *testing.T) {
+	t.Parallel()
 	h, up := newCloudflareHarness(t)
 	h.setToken(func(tok *store.Token) { tok.Credentials = []string{"cloudflare-gated"} })
 	body := cloudflare.ErrorBody(cloudflare.CodeApprovalPending, "scro: dns.record_delete on api.example.com is waiting for approval (approval apr_0123456789abcdef)",
@@ -256,6 +256,7 @@ func TestCloudflareGateDeny(t *testing.T) {
 // not, the one whose placeholder the request carries is the one candidate,
 // so the gate cloudflare sees one; with none carried the request is refused.
 func TestCloudflarePlaceholderPick(t *testing.T) {
+	t.Parallel()
 	h, up := newCloudflareHarness(t)
 	h.setToken(func(tok *store.Token) { tok.Credentials = []string{"cloudflare-main", "cloudflare-gated"} })
 	if r := h.cfDo("GET", "/client/v4/zones", "", ""); r.status != http.StatusOK || len(h.authorizeCalls()) != 0 ||
@@ -279,6 +280,7 @@ func TestCloudflarePlaceholderPick(t *testing.T) {
 // placeholder reaches its own credential: the ungated one attaches with no
 // gate call, the gated one after the gate allows it as the one candidate.
 func TestCloudflareGatedBesideUngated(t *testing.T) {
+	t.Parallel()
 	h, up := newCloudflareHarness(t)
 	cf := presets.Cloudflare()
 	if cf.Gate != cloudflare.Gate {
@@ -321,6 +323,7 @@ type cfVector struct {
 // rule, which internal/gate TestCloudflareDenyVectors runs, and the proxy
 // process's own refusals on api.cloudflare.com as it writes them.
 func TestCloudflareVectors(t *testing.T) {
+	t.Parallel()
 	const path = "../../docs/testdata/cloudflare_denies.json"
 	const apr = "apr_0123456789abcdef"
 	vec := func(name string, status int, body []byte) cfVector {

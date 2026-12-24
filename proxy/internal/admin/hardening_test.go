@@ -42,6 +42,7 @@ func (e *env) appendPasskey(p passkey) {
 // cannot sign an access change while unlocked, nor passkey.remove while
 // locked, and its presence refuses the unlock (D76).
 func TestAppendedPasskeyCannotSign(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 600)
@@ -79,6 +80,7 @@ func TestAppendedPasskeyCannotSign(t *testing.T) {
 // TestSetupPasskeyMACCheckedAtFirstUnlock: the proxy process stores the page's MAC at
 // setup and refuses the first unlock when it does not verify (D76).
 func TestSetupPasskeyMACCheckedAtFirstUnlock(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	vaultKey := []byte("0123456789abcdef0123456789abcdef")
 	first := e.newPasskey(vaultKey)
@@ -106,6 +108,7 @@ func unwrapKey(t *testing.T, p passkey) []byte {
 // GitHub preset's gate, whether or not a gate process is configured, and no
 // member opts out (C4). A credential on another host may carry no gate.
 func TestGateOnGitHubHost(t *testing.T) {
+	t.Parallel()
 	for name, configured := range map[string][]string{"no gate process": nil, "gate process configured": {"github", "second"}} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnvWith(t, configured)
@@ -183,6 +186,7 @@ func (e *env) stateSeq() uint64 {
 // MAC binds it to the records; a state.json whose records, state_seq or state
 // MAC were changed outside the admin API is refused at unlock (D82).
 func TestStateRollbackRefusedAtUnlock(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	if got := e.stateSeq(); got != 1 {
@@ -252,6 +256,7 @@ func TestStateRollbackRefusedAtUnlock(t *testing.T) {
 // TestLocalLock: the local lock records vault.lock with no passkey id, does
 // nothing on a vault that is not unlocked, and locks even when the append fails.
 func TestLocalLock(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 600)
@@ -279,6 +284,7 @@ func TestLocalLock(t *testing.T) {
 // TestLocalLockDuringUnlock: a local lock that arrives while an admin unlock
 // is in flight waits for it, so the vault ends locked.
 func TestLocalLockDuringUnlock(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	inUnlock, release := make(chan struct{}), make(chan struct{})
@@ -321,6 +327,7 @@ func TestLocalLockDuringUnlock(t *testing.T) {
 // member of a group carries the same one (D106); store.CheckGroups tests
 // members with two gates, which the presets do not have.
 func TestCredentialGroupPut(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 600)
@@ -376,6 +383,7 @@ func TestCredentialGroupPut(t *testing.T) {
 // TestOtherPresetsHaveNoGate: every preset other than GitHub and AWS is
 // stored as it comes, with no gate, even with gates configured (C4).
 func TestOtherPresetsHaveNoGate(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 600)

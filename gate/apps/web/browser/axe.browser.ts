@@ -78,7 +78,8 @@ describe("axe on every page", () => {
 
   /** Runs axe on the page as it stands at each size and theme; records what it finds. */
   const audit = async (state: string) => {
-    await page.waitForLoadState("networkidle")
+    await page.waitForLoadState("load")
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     // No hover state from the last click.
     await page.mouse.move(0, 0)
     const nested = await checkNoNestedInteractive(page)
@@ -99,14 +100,23 @@ describe("axe on every page", () => {
         if (!themeEdge.ok) problems.push(`theme-color mismatch on ${state}, ${size}, ${theme}: ${JSON.stringify(themeEdge)}`)
         for (const wrong of await checkDecisionScreen(page)) problems.push(`${state}, ${size}, ${theme}: ${wrong}`)
         // Evaluated through the DevTools protocol, which the CSP does not block, as a script tag would be.
-        await page.evaluate(axe.source)
+        if (!(await page.evaluate(() => "axe" in window))) {
+          await page.evaluate(axe.source)
+        }
+        // Dark mode only alters CSS color tokens, so full WCAG runs on light and color-contrast runs on dark;
+        // heading-order is viewport- and theme-independent so it runs once per state.
         const results = decodeResults(
-          await page.evaluate(`axe.run(document, { runOnly: { type: "tag", values: ${JSON.stringify(wcag)} } })`),
+          theme === "light"
+            ? await page.evaluate(`axe.run(document, { runOnly: { type: "tag", values: ${JSON.stringify(wcag)} } })`)
+            : await page.evaluate(`axe.run(document, { runOnly: { type: "rule", values: ["color-contrast"] } })`),
         )
-        const headings = decodeResults(
-          await page.evaluate(`axe.run(document, { runOnly: { type: "rule", values: ["heading-order"] } })`),
-        )
-        for (const v of [...results.violations, ...headings.violations]) {
+        const headingViolations =
+          size === "phone" && theme === "light"
+            ? decodeResults(
+                await page.evaluate(`axe.run(document, { runOnly: { type: "rule", values: ["heading-order"] } })`),
+              ).violations
+            : []
+        for (const v of [...results.violations, ...headingViolations]) {
           const nodes = v.nodes.map((n) => `${n.target.join(" ")}: ${n.failureSummary ?? ""}`.replaceAll("\n", " "))
           problems.push(`axe ${v.id} on ${state}, ${size}, ${theme}: ${v.help}\n  ${nodes.join("\n  ")}`)
         }

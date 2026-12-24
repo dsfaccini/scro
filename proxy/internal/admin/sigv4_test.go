@@ -46,6 +46,7 @@ func awsPut(id string, ciphertext []byte) map[string]any {
 // hosts of the sigv4 host table and gate aws, and refuses a secret that is no
 // long-term key pair once it opens, and every injection or gate the table rules out.
 func TestCredentialPutSigV4(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 600)
@@ -134,6 +135,7 @@ func awsPreset() presets.Preset {
 // the preset aws (C31, amending C11), checks its secret as credential.put
 // does once it opens, and still never replaces one that carries a gate.
 func TestCredentialPutManyAWS(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 600)
@@ -196,6 +198,7 @@ func TestCredentialPutManyAWS(t *testing.T) {
 // item refuse a bucket host whose bucket ends with a suffix S3 reserves for
 // another kind of resource (docs/design/aws-proxy.md §5).
 func TestPutRefusesReservedBuckets(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, bucket := range []string{"photos-s3alias", "photos--ol-s3", "photos--x-s3", "photos--table-s3"} {
 		for _, host := range []string{bucket + ".s3.amazonaws.com", bucket + ".s3.eu-west-1.amazonaws.com"} {

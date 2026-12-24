@@ -6,6 +6,6 @@ export default defineConfig({
   test: {
     ...localMacVitestDefaults(),
     name: "rehearse-unit",
-    include: ["src/rehearse/**/*.unit.test.ts"],
+    include: ["src/**/*.unit.test.ts"],
   },
 })

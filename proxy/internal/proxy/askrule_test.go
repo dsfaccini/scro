@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
-	"github.com/dsfaccini/scro/proxy/internal/ca"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
@@ -27,10 +26,8 @@ import (
 //   - a stored credential whose route is in Deny (pre-upgrade) stays denied
 //     and never reaches the gate.
 func TestAskRulesRouteToGenericGate(t *testing.T) {
-	upCA, err := ca.LoadOrCreate(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
+	upCA := sharedUpstreamCA(t)
 	var upMu sync.Mutex
 	var lastAuth string
 	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -258,12 +258,15 @@ const usedPhoneWaivers = new Set();
 const keepShots = !process.env.CI;
 /** The captures that showed the review of an approval, so the check of its pattern ran. */
 const signingReviews = new Set();
+const nextPaint = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 async function capture(name) {
-  for (const scheme of SCHEMES) {
-    for (const [vname, wd, ht] of VIEWS) {
+  const nested = await checkNoNestedInteractive(page);
+  expect(`no nested interactive ${name}`, nested.length === 0, nested);
+  for (const [vname, wd, ht] of VIEWS) {
+    await page.setViewportSize({ width: wd, height: ht });
+    for (const scheme of SCHEMES) {
       await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
-      await page.setViewportSize({ width: wd, height: ht });
-      await page.waitForTimeout(150);
+      await nextPaint();
       if (keepShots) {
         const file = `${out}/${name}-${vname}-${scheme}.png`;
         // A full-screen view covers the screen only: a full-page shot would show the page under it.
@@ -271,29 +274,33 @@ async function capture(name) {
         await page.screenshot({ path: file, fullPage: !view });
         shots.push(file);
       }
-      const fit = await checkNoHorizontalOverflow(page);
-      expect(`no horizontal scroll ${name} ${vname}`, fit.ok, fit);
-      const nested = await checkNoNestedInteractive(page);
-      expect(`no nested interactive ${name} ${vname} ${scheme}`, nested.length === 0, nested);
-      const smallInputs = await checkInputFontSizes(page, 16);
-      expect(`inputs >= 16px ${name} ${vname} ${scheme}`, smallInputs.length === 0, smallInputs);
       const themeMatch = await checkThemeColorMatchesTopEdge(page, scheme);
       expect(`theme-color matches top-edge ${name} ${vname} ${scheme}`, themeMatch.ok, themeMatch);
-      const focusOk = await checkActiveFocusNotObscured(page, [".top-edge", ".fab", ".ceremony-foot > .row"]);
-      expect(`active focus not obscured ${name} ${vname} ${scheme}`, focusOk.ok, focusOk);
       const review = await checkSigningReview(page);
       if (review !== null) signingReviews.add(name);
       expect(`signing review ${name} ${vname} ${scheme}`, review === null || review.length === 0, review);
-      if (vname === "phone") {
-        const tt = await checkTouchTargets(page, { minSize: 43.5, waivers: PHONE_TOUCH_WAIVERS });
-        for (const w of tt.usedWaivers) usedPhoneWaivers.add(w);
-        expect(`touch targets >= 44px ${name} phone ${scheme}`, tt.failures.length === 0, tt.failures);
+      if (scheme === "light") {
+        const fit = await checkNoHorizontalOverflow(page);
+        expect(`no horizontal scroll ${name} ${vname}`, fit.ok, fit);
+        const smallInputs = await checkInputFontSizes(page, 16);
+        expect(`inputs >= 16px ${name} ${vname} ${scheme}`, smallInputs.length === 0, smallInputs);
+        const focusOk = await checkActiveFocusNotObscured(page, [".top-edge", ".fab", ".ceremony-foot > .row"]);
+        expect(`active focus not obscured ${name} ${vname} ${scheme}`, focusOk.ok, focusOk);
+        if (vname === "phone") {
+          const tt = await checkTouchTargets(page, { minSize: 43.5, waivers: PHONE_TOUCH_WAIVERS });
+          for (const w of tt.usedWaivers) usedPhoneWaivers.add(w);
+          expect(`touch targets >= 44px ${name} phone ${scheme}`, tt.failures.length === 0, tt.failures);
+        }
       }
       if (!(await page.evaluate(() => Boolean(window.axe)))) {
         await cdp.send("Page.setBypassCSP", { enabled: true });
         await page.evaluate(axeSource);
       }
-      const res = await page.evaluate(() => window.axe.run(document, { runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"] }));
+      // Dark mode only alters CSS color tokens, so full WCAG + best-practice runs on light
+      // and color-contrast runs on dark.
+      const res = scheme === "light"
+        ? await page.evaluate(() => window.axe.run(document, { runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"] }))
+        : await page.evaluate(() => window.axe.run(document, { runOnly: { type: "rule", values: ["color-contrast"] } }));
       for (const v of res.violations) (axeFindings[`${name} ${vname} ${scheme}`] ||= []).push(`${v.id}: ${v.nodes.map((x) => x.target.join(" ")).join(" | ")}`);
     }
   }
@@ -6270,25 +6277,29 @@ await page.click('#nav a[href="#vault"]');
 {
   const MOBILE_VIEWS = [["phone", 390, 844], ["phone320", 320, 640]];
   async function checkMobile(name) {
-    for (const scheme of SCHEMES) {
-      for (const [vname, wd, ht] of MOBILE_VIEWS) {
+    const nested = await checkNoNestedInteractive(page);
+    expect(`mobile no nested interactive ${name}`, nested.length === 0, nested);
+    for (const [vname, wd, ht] of MOBILE_VIEWS) {
+      await page.setViewportSize({ width: wd, height: ht });
+      for (const scheme of SCHEMES) {
         await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
-        await page.setViewportSize({ width: wd, height: ht });
-        await page.waitForTimeout(100);
-        const fit = await checkNoHorizontalOverflow(page);
-        expect(`mobile no horizontal scroll ${name} ${vname} ${scheme}`, fit.ok, fit);
-        const nested = await checkNoNestedInteractive(page);
-        expect(`mobile no nested interactive ${name} ${vname} ${scheme}`, nested.length === 0, nested);
-        const smallInputs = await checkInputFontSizes(page, 16);
-        expect(`mobile inputs >= 16px ${name} ${vname} ${scheme}`, smallInputs.length === 0, smallInputs);
-        const tt = await checkTouchTargets(page, { minSize: 43.5, waivers: PHONE_TOUCH_WAIVERS });
-        for (const w of tt.usedWaivers) usedPhoneWaivers.add(w);
-        expect(`mobile touch targets >= 44px ${name} ${vname} ${scheme}`, tt.failures.length === 0, tt.failures);
+        await nextPaint();
+        if (scheme === "light") {
+          const fit = await checkNoHorizontalOverflow(page);
+          expect(`mobile no horizontal scroll ${name} ${vname} ${scheme}`, fit.ok, fit);
+          const smallInputs = await checkInputFontSizes(page, 16);
+          expect(`mobile inputs >= 16px ${name} ${vname} ${scheme}`, smallInputs.length === 0, smallInputs);
+          const tt = await checkTouchTargets(page, { minSize: 43.5, waivers: PHONE_TOUCH_WAIVERS });
+          for (const w of tt.usedWaivers) usedPhoneWaivers.add(w);
+          expect(`mobile touch targets >= 44px ${name} ${vname} ${scheme}`, tt.failures.length === 0, tt.failures);
+        }
         if (!(await page.evaluate(() => Boolean(window.axe)))) {
           await cdp.send("Page.setBypassCSP", { enabled: true });
           await page.evaluate(axeSource);
         }
-        const res = await page.evaluate(() => window.axe.run(document, { runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"] }));
+        const res = scheme === "light"
+          ? await page.evaluate(() => window.axe.run(document, { runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"] }))
+          : await page.evaluate(() => window.axe.run(document, { runOnly: { type: "rule", values: ["color-contrast"] } }));
         for (const v of res.violations) (axeFindings[`mobile ${name} ${vname} ${scheme}`] ||= []).push(`${v.id}: ${v.nodes.map((x) => x.target.join(" ")).join(" | ")}`);
       }
     }

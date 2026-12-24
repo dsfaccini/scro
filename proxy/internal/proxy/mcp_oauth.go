@@ -284,7 +284,7 @@ const agentMcpAuthorizePath = "/v1/agent/mcp/authorize"
 var (
 	stdioSlugNonAlnum  = regexp.MustCompile(`[^a-z0-9._-]+`)
 	stdioSlugTrimEdges = regexp.MustCompile(`^[-._]+|[-._]+$`)
-	approvalIDRegexp   = regexp.MustCompile(`\b(apr_[A-Za-z0-9_-]{4,64})\b`)
+	approvalIDRegexp   = regexp.MustCompile(`\b(apr_[A-Za-z0-9_-]{4,64})`) // no \b at the end: it would cut an id's last "-"
 	approvalURLRegexp  = regexp.MustCompile(`https?://[^\s)"'\]]+/approvals/apr_[A-Za-z0-9_-]{4,64}`)
 	credIDRegexp       = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 	sha256HexRegexp    = regexp.MustCompile(`^[0-9a-f]{64}$`)

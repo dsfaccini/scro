@@ -3,7 +3,8 @@
   "compilerOptions": {
     "typeRoots": ["./node_modules/@types", "../node_modules/@types", "../apps/cli/node_modules/@types"],
     "types": ["node", "bun"],
-    "allowJs": true
+    "allowJs": true,
+    "allowImportingTsExtensions": true
   },
   "include": ["src", "vitest.config.ts"]
 }

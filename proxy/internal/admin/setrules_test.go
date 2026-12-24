@@ -29,6 +29,7 @@ func setRules(id string, allow, deny []allowlist.Rule, inject []store.Injection)
 // credential stamp, the gate, group, placeholder names, placeholder, folder
 // and label; it computes the record MAC again and moves updated_at.
 func TestCredentialSetRules(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -182,6 +183,7 @@ func TestReplaceBeforeGate(t *testing.T) {
 // carry, and only into a group whose members share it. It never changes a
 // gate, and an empty gate member, which would remove one, is not its form.
 func TestSetRulesGate(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -240,6 +242,7 @@ func TestSetRulesGate(t *testing.T) {
 // rejected. Once gated "llm", passing any non-empty gate (including "llm") is
 // rejected, and omitting gate keeps "llm".
 func TestSetRulesLlmGate(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)

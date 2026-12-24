@@ -13,7 +13,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dsfaccini/scro/proxy/internal/ca"
 	"github.com/dsfaccini/scro/proxy/internal/config"
 	"github.com/dsfaccini/scro/proxy/internal/hetzner"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
@@ -25,10 +24,8 @@ import (
 // "hetzner", deny rules refuse directly in Hetzner's error envelope without
 // hitting the gate, and allowed calls attach the bearer token.
 func TestHetznerGateRouting(t *testing.T) {
-	upCA, err := ca.LoadOrCreate(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
+	upCA := sharedUpstreamCA(t)
 	var upMu sync.Mutex
 	var lastAuth string
 	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -131,10 +128,8 @@ func TestHetznerGateRouting(t *testing.T) {
 // non-JSON 201) to /v1/hetzner/create-outcome, and returns the exact upstream
 // body unchanged to the client.
 func TestHetznerCreateOutcomeReporting(t *testing.T) {
-	upCA, err := ca.LoadOrCreate(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
+	upCA := sharedUpstreamCA(t)
 	var upMu sync.Mutex
 	upStatus := http.StatusCreated
 	upBody := `{"server":{"id":512,"name":"bltest-7f3a","server_type":{"name":"cx23"},"location":{"name":"fsn1"}}}`

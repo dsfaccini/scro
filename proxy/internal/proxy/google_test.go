@@ -16,7 +16,6 @@ import (
 	"testing"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
-	"github.com/dsfaccini/scro/proxy/internal/ca"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
@@ -124,10 +123,7 @@ func (r googleResolver) LookupNetIP(ctx context.Context, network, host string) (
 // gcpPlaceholder.
 func newGoogleHarness(t *testing.T) (*harness, *googleUpstream) {
 	t.Helper()
-	gCA, err := ca.LoadOrCreate(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	gCA := sharedUpstreamCA(t)
 	up := &googleUpstream{}
 	srv := httptest.NewUnstartedServer(up)
 	srv.TLS = &tls.Config{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) { return gCA.Leaf(hello.ServerName) }}
@@ -215,6 +211,7 @@ func refreshRequest(placeholder string) string {
 }
 
 func TestGoogleTokenEndpointAnswer(t *testing.T) {
+	t.Parallel()
 	h, up := newGoogleHarness(t)
 	r := h.awsDo(gcpToken, refreshRequest(gcpPlaceholder))
 	if r.status != http.StatusOK || r.header.Get("Content-Type") != "application/json" {
@@ -246,6 +243,7 @@ func TestGoogleTokenEndpointAnswer(t *testing.T) {
 // TestGoogleHostsTunnelForOtherTokens: a token that may use no gcp credential
 // gets a blind tunnel to Google's hosts, as before any was stored.
 func TestGoogleHostsTunnelForOtherTokens(t *testing.T) {
+	t.Parallel()
 	h, _ := newGoogleHarness(t)
 	h.state.mu.Lock()
 	tok := h.state.tokens[h.tokenID]
@@ -271,6 +269,7 @@ func TestGoogleHostsTunnelForOtherTokens(t *testing.T) {
 }
 
 func TestGoogleAnonymousRequestGoesWithoutCredential(t *testing.T) {
+	t.Parallel()
 	h, up := newGoogleHarness(t)
 	r := h.awsDo(gcpStorage, "GET /chrome-for-testing-public/x.zip HTTP/1.1\r\nHost: {host}\r\nRange: bytes=0-9\r\n\r\n")
 	if r.status != http.StatusOK {
@@ -283,6 +282,7 @@ func TestGoogleAnonymousRequestGoesWithoutCredential(t *testing.T) {
 }
 
 func TestGoogleAttachesTokenAndScrubs(t *testing.T) {
+	t.Parallel()
 	h, up := newGoogleHarness(t)
 	req := "POST /v1beta1/projects/p/locations/us-central1/publishers/google/models/gemini:generateContent HTTP/1.1\r\nHost: {host}\r\n" +
 		"Authorization: Bearer " + gcpPlaceholder + "\r\nContent-Type: application/json\r\nX-Goog-User-Project: p\r\n" +
@@ -326,6 +326,7 @@ func TestGoogleAttachesTokenAndScrubs(t *testing.T) {
 }
 
 func TestGoogleRefusals(t *testing.T) {
+	t.Parallel()
 	h, up := newGoogleHarness(t)
 	get := func(path, extra string) result {
 		return h.awsDo(gcpStorage, "GET "+path+" HTTP/1.1\r\nHost: {host}\r\n"+extra+"\r\n")
@@ -353,6 +354,7 @@ func TestGoogleRefusals(t *testing.T) {
 // TestGoogleStorageEncodedSlash: a Cloud Storage object name holding "/"
 // travels as %2F in one segment and reaches the gate as sent (C336).
 func TestGoogleStorageEncodedSlash(t *testing.T) {
+	t.Parallel()
 	h, up := newGoogleHarness(t)
 	r := h.awsDo(gcpStorage, "GET /storage/v1/b/bkt/o/dir%2Fa.txt?alt=media HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer "+gcpPlaceholder+"\r\n\r\n")
 	if r.status != http.StatusOK {
@@ -371,6 +373,7 @@ func TestGoogleStorageEncodedSlash(t *testing.T) {
 }
 
 func TestGoogleMintGuard(t *testing.T) {
+	t.Parallel()
 	h, up := newGoogleHarness(t)
 	up.mu.Lock()
 	up.answer = func(w http.ResponseWriter) {
@@ -401,6 +404,7 @@ func TestGoogleMintGuard(t *testing.T) {
 }
 
 func TestGoogleUploadSession(t *testing.T) {
+	t.Parallel()
 	h, up := newGoogleHarness(t)
 	r := h.awsDo(gcpStorage, "PUT /resumable/upload/storage/v1/b/bkt/o?uploadType=resumable&upload_id=ADPy HTTP/1.1\r\nHost: {host}\r\n"+
 		"Authorization: Bearer "+gcpPlaceholder+"\r\nContent-Range: bytes 0-2/3\r\nContent-Length: 3\r\n\r\nabc")

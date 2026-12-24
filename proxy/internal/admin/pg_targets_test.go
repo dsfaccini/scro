@@ -81,6 +81,7 @@ func samplePGTarget(t *testing.T, readCred, execCred string) store.PGTarget {
 }
 
 func TestPGTargetsLockedAndDisabledFailClosed(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	pk, _ := e.setUp()
 	e.unlock(pk, 600)
@@ -134,6 +135,7 @@ func TestPGTargetsLockedAndDisabledFailClosed(t *testing.T) {
 }
 
 func TestPGTargetReferentialIntegrityOnCredentialDelete(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	pk, vaultKey := e.setUp()
 	e.unlock(pk, 600)

@@ -94,6 +94,7 @@ func (e *env) expectDemoStartupRefusal() {
 }
 
 func TestReviewDemoEnrollmentFailureClosesOffer(t *testing.T) {
+	t.Parallel()
 	for _, lock := range []bool{false, true} {
 		name := "sealing error"
 		if lock {
@@ -141,6 +142,7 @@ func TestReviewDemoEnrollmentFailureClosesOffer(t *testing.T) {
 }
 
 func TestReviewDemoOfferExpiresBeforeAdmissionAudit(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	publisher, _ := e.setUp()
 	e.unlock(publisher, 3600)
@@ -170,6 +172,7 @@ func TestReviewDemoOfferExpiresBeforeAdmissionAudit(t *testing.T) {
 }
 
 func TestReviewDemoAdmissionKeepsInstantAcrossAudit(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	publisher, _ := e.setUp()
 	e.unlock(publisher, 3600)
@@ -214,6 +217,7 @@ func TestReviewDemoAdmissionKeepsInstantAcrossAudit(t *testing.T) {
 }
 
 func TestReviewDemoRefusesRestartAfterFailedEvictionWrite(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, int(admin.DefaultMaxWindow/time.Second))
@@ -260,6 +264,7 @@ func TestReviewDemoRefusesRestartAfterFailedEvictionWrite(t *testing.T) {
 }
 
 func TestReviewDemoRefusesRestartWithoutEnrollmentHistory(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 3600)
@@ -301,6 +306,7 @@ func (e *env) servedVaultKey(credentialID []byte) (wrapped, unwrapKey []byte) {
 // record. Past 20 passkeys that joined through the switch the oldest go, and
 // no other passkey does.
 func TestReviewDemoAcceptsAppOffers(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, int(admin.DefaultMaxWindow/time.Second))
@@ -394,6 +400,7 @@ func TestReviewDemoAcceptsAppOffers(t *testing.T) {
 // the switch unlocks and reads the vault and signs nothing else, also after
 // a restart. The vault's own passkeys sign as before.
 func TestReviewDemoPasskeyOnlyUnlocksAndReads(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -450,6 +457,7 @@ func TestReviewDemoPasskeyOnlyUnlocksAndReads(t *testing.T) {
 // restart. It reads the signer as the gate process does. The publisher's
 // passkey finishes every ceremony.
 func TestReviewDemoPasskeyFinishesOnlySignInAndApprovals(t *testing.T) {
+	t.Parallel()
 	g := newFakeGate(t, jsonAnswer(http.StatusOK, `{"ok":true}`))
 	e := newRelayEnv(t, g, 5*time.Second, admin.RelayNames...)
 	first, _ := e.setUp()
@@ -524,6 +532,7 @@ func TestReviewDemoPasskeyFinishesOnlySignInAndApprovals(t *testing.T) {
 // 10 an hour. An add it refuses leaves the offer possessed, on the vault
 // page, and says when to offer again.
 func TestReviewDemoPacesAdds(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 7200)
@@ -558,6 +567,7 @@ func TestReviewDemoPacesAdds(t *testing.T) {
 // join within the hour; the 21st waits until the oldest has been on the list
 // an hour.
 func TestReviewDemoKeepsNewApps(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	joinedAt := e.clock.Now()
@@ -597,6 +607,7 @@ func TestReviewDemoKeepsNewApps(t *testing.T) {
 // SCRO_PROXY_DEMO_HOST is the vault origin's host; refused, it leaves the
 // app's offer to the vault page.
 func TestReviewDemoSwitchOnlyOnTheDemoHost(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 3600)
@@ -625,6 +636,7 @@ func TestReviewDemoSwitchOnlyOnTheDemoHost(t *testing.T) {
 // offer, which unlocks; the testkit's, which approves only, waits for the
 // vault page as before.
 func TestReviewDemoLeavesTheTestkitOffer(t *testing.T) {
+	t.Parallel()
 	e, _, _ := newOffersEnv(t)
 	e.acceptAppOffers()
 	o := e.mustOffer("canary")
@@ -642,6 +654,7 @@ func TestReviewDemoLeavesTheTestkitOffer(t *testing.T) {
 // close-offer commit must both advance fence.json atomically instead of
 // diverging and fencing/locking the vault.
 func TestReviewDemoAdmitAndCloseAdvanceStagedR21Fence(t *testing.T) {
+	t.Parallel()
 	t.Run("admit advances staged fence and stays unlocked", func(t *testing.T) {
 		e, owner, key := stagedNativeOfferEnv(t)
 		front := e.nativeOfferEnv()

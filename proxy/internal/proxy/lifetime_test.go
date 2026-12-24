@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
-	"github.com/dsfaccini/scro/proxy/internal/ca"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
@@ -25,10 +24,7 @@ import (
 // one provider, whose requests the counter counts.
 func newMintHarness(t *testing.T) (*harness, *atomic.Int32) {
 	t.Helper()
-	upCA, err := ca.LoadOrCreate(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	upCA := sharedUpstreamCA(t)
 	var hits atomic.Int32
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
@@ -70,6 +66,7 @@ func newMintHarness(t *testing.T) (*harness, *atomic.Int32) {
 // upstream only with a lifetime the proxy process read and found within the
 // lifetime cap, gated credential or not (docs/design/websocket.md §8.1).
 func TestLifetimeCap(t *testing.T) {
+	t.Parallel()
 	const path = "/v1/realtime/client_secrets"
 	h, hits := newMintHarness(t)
 	for name, c := range map[string]struct {
@@ -145,6 +142,7 @@ func refusalMessage(t *testing.T, r result) string {
 // over SIP or scro cannot read it; OpenAI's WebRTC call routes go upstream,
 // and its SIP call routes are denied.
 func TestSIPCall(t *testing.T) {
+	t.Parallel()
 	const path = "/v1/live/sessions"
 	h, hits := newMintHarness(t)
 	for name, c := range map[string]struct {
@@ -202,6 +200,7 @@ func TestSIPCall(t *testing.T) {
 // reason and what to do instead; a deny rule with no note, or one a person
 // wrote, refuses as before.
 func TestDenyNoteRefusal(t *testing.T) {
+	t.Parallel()
 	h, _ := newMintHarness(t)
 	h.state.mu.Lock()
 	for i := range h.state.creds {

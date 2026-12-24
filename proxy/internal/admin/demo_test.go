@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dsfaccini/scro/proxy/internal/ca"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/keycheck"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
@@ -33,6 +32,7 @@ import (
 // SCRO_DEMO_VAULT_FIXTURE set to a path it writes them there for the demo's
 // fake backend (site/scripts/build-demo.ts).
 func TestDemoVault(t *testing.T) {
+	t.Parallel()
 	const secret = "sk-proj-DEMO-not-a-real-key"
 	e := newEnvWith(t, []string{"github"})
 	e.uiOrigin = "https://scro.example.com"
@@ -168,7 +168,7 @@ func checkPageReads(t *testing.T, reads map[string]any) {
 // models for key and refuses any other.
 func fakeOpenAI(t *testing.T, key string) *keycheck.Checker {
 	t.Helper()
-	upstream, err := ca.LoadOrCreate(t.TempDir(), time.Now)
+	upstream, err := loadAdminTestCA(t, t.TempDir(), time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

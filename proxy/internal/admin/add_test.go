@@ -51,6 +51,7 @@ func (e *env) sealKey() []byte {
 // ciphertext. The seal key is served only while unlocked, and a seal opens
 // only for the credential id it names.
 func TestCredentialAdd(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	_, resp := e.do("GET", "/v1/status", nil)
@@ -139,6 +140,7 @@ func TestCredentialAdd(t *testing.T) {
 // credential.add that names it, only on the hosts of the offer's preset, and
 // the offer moves to stored with what was stored; a lock closes it.
 func TestCredentialAddOffer(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 3600)
@@ -238,6 +240,7 @@ func TestCredentialAddOffer(t *testing.T) {
 // the offer view serves for the vault page to show; credential.add stores
 // the key only when it is that root.
 func TestCredentialAddGoogleRootOffer(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 3600)
@@ -294,6 +297,7 @@ func TestCredentialAddGoogleRootOffer(t *testing.T) {
 // and client id beside it, which the setup lines print; credential.replace
 // moves both to the new root's.
 func TestCredentialAddAzureRootOffer(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 3600)
@@ -353,6 +357,7 @@ func TestCredentialAddAzureRootOffer(t *testing.T) {
 // on its hosts; the offer view carries them for the vault page to show in
 // red, and its title is its first host.
 func TestCredentialAddCustomOffer(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 3600)
@@ -407,6 +412,7 @@ func TestCredentialAddCustomOffer(t *testing.T) {
 }
 
 func TestCredentialAddActionOff(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.setCredentialsOff = true
 	e.open()
@@ -444,6 +450,7 @@ func (e *env) tryAct(action map[string]any, signer *softpasskey.Credential, extr
 // and verifying in the audit log; CheckOfferOverlap catches placeholder clashes
 // while respecting GatePicks.
 func TestCredentialReplaceOffer(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 3600)
@@ -533,6 +540,7 @@ func TestCredentialReplaceOffer(t *testing.T) {
 // gate "llm" exposes gate in GET /v1/credential-offers and rejects a
 // credential.add whose gate does not match the offer's gate.
 func TestCredentialAddLlmOfferGate(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 3600)
