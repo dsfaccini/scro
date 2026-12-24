@@ -24,12 +24,13 @@ $ gh pr merge 4 -R e2e-owner/widgets --merge --match-head-commit 040404040404040
 
 `gh` waits while the gate holds the request. Your phone shows **scro:
 approval needed**, `pr.merge e2e-owner/widgets#4 base main`. The approval page
-opens with one sentence that says what you allow. Below it stands what the gate
-looked up on GitHub (PR #4 files changed `1`, lines `+3 −1`, sensitive paths
-`none`, CI `success` at the pinned head), and the PR title, marked as supplied
-text, which the gate did not check. A merge gets no grant: one would pin this
-head, which approving once already does. You tap **Review and approve** and
-confirm with your passkey, and `gh` exits 0. One merge reached GitHub.
+opens with one sentence that says what you allow. Below it stand the PR title,
+marked as text from GitHub that the gate did not check, and what the gate looked
+up on GitHub (files changed `1`, lines `+3 −1`, CI `success` at the pinned
+head). **Request details** holds the rest, such as sensitive paths `none`. A
+merge gets no grant: one would pin this head, which approving once already does.
+You tap **Review and approve** and confirm with your passkey, and `gh` exits 0.
+One merge reached GitHub.
 
 The same page for a push to `main`, on a phone:
 

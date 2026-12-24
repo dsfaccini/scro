@@ -21,8 +21,8 @@ aws bedrock.invoke
   bedrock-runtime InvokeModelWithResponseStream
 
 aws ec2.data_read
-  says: read any password, console, launch settings or UEFI data of
-  says: read any instance's password, console, launch settings or UEFI data, any launch template, Spot request, bundle task or import task, or any VPN or Verified Access configuration, secrets included,
+  says: read, secrets included, any password, console, startup script, launch settings or firmware data of
+  says: read, secrets included, any instance's password, console, startup script, launch settings or firmware data, any launch template, Spot request, bundle task or import task, or any VPN or Verified Access configuration
   ec2 DescribeBundleTasks
   ec2 DescribeConversionTasks
   ec2 DescribeImportImageTasks
@@ -42,8 +42,8 @@ aws ec2.data_read
   ec2 GetVpnConnectionDeviceSampleConfiguration
 
 aws ec2.instance_write
-  says: start, stop, reboot, terminate, bundle or monitor, or change any setting or IAM role of,
-  says: start, launch, stop, reboot, terminate, bundle or monitor any instance, change any instance's settings or IAM role, create, change, cancel or delete any fleet, Spot request or launch template, or change any event window or Instance Connect endpoint
+  says: start, stop, reboot, terminate, monitor or copy the disk of, or change any setting, startup script, security group or IAM role of,
+  says: start, launch with any code, stop, reboot, terminate, monitor, copy the disk of or change any instance, its startup script, security groups or IAM role, change any event window or Instance Connect endpoint, or create, change or delete any fleet, Spot request or launch template
   ec2 AssociateIamInstanceProfile
   ec2 BundleInstance
   ec2 CancelBundleTask
@@ -95,8 +95,8 @@ aws ec2.key_pair_write
   ec2 ImportKeyPair
 
 aws ec2.network_write
-  says: attach any IP address or network interface to, or route any traffic through
-  says: create, change, attach, detach or delete any VPC, subnet, security group, network ACL, route, gateway, network interface, Elastic IP, flow log or Verified Access trust provider, or create or change any VPN connection
+  says: attach any IP address, public ones included, or any network interface to, or route any traffic through
+  says: open any port to the internet, create, change or delete any VPC, subnet, security group, network ACL, route, internet or NAT gateway, network interface, Elastic IP, flow log or Verified Access trust provider, create or change any VPN connection, and read the keys these return
   ec2 AllocateAddress
   ec2 AssignIpv6Addresses
   ec2 AssignPrivateIpAddresses
@@ -162,8 +162,8 @@ aws ec2.network_write
   ec2 UpdateSecurityGroupRuleDescriptionsIngress
 
 aws ec2.policy_write
-  says: change who may use
-  says: share any machine image, snapshot, network interface or endpoint service with anyone, or stop sharing it, change any machine image's settings, or turn the block on public machine images or snapshots on or off
+  says: share with anyone, or stop sharing,
+  says: share with anyone, the public included, or stop sharing any machine image, snapshot, network interface or endpoint service, change any machine image's settings, or turn the block on public images or snapshots on or off
   ec2 CancelImageLaunchPermission
   ec2 CreateNetworkInterfacePermission
   ec2 DeleteNetworkInterfacePermission
@@ -178,8 +178,8 @@ aws ec2.policy_write
   ec2 ResetSnapshotAttribute
 
 aws ec2.storage_write
-  says: attach any volume to, detach any volume from, or create any machine image of
-  says: create, attach, detach, change, copy, import, export, archive, restore or delete any volume, snapshot or machine image, or import any instance
+  says: attach any volume to, detach any volume from, or reboot and create any machine image of
+  says: create, attach, detach, change, copy, import, export to S3, archive, restore or delete any volume, snapshot or machine image, or create any instance from an imported disk
   ec2 AttachVolume
   ec2 CopyImage
   ec2 CopySnapshot
