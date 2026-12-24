@@ -379,6 +379,51 @@ func TestAgentMcpAuthorizeVaultWideCollision(t *testing.T) {
 	}
 }
 
+// pendingApprovalTexts are approval ids as a gate's message names them. An id
+// can end in any base64url character.
+var pendingApprovalTexts = []struct{ id, text string }{
+	{"apr_real1234", "pending apr_real1234."},
+	{"apr_AAAAAAAAAAAAAAA-", "waiting for approval (approval apr_AAAAAAAAAAAAAAA-)"},
+	{"apr_AAAAAAAAAAAAAAA_", "waiting for approval (approval apr_AAAAAAAAAAAAAAA_)"},
+	{"apr_AAAAAAAAAAAAAAA-", "run scro approval wait apr_AAAAAAAAAAAAAAA-, then retry"},
+	{"apr_AAAAAAAAAAAAAAA-", "pending apr_AAAAAAAAAAAAAAA-."},
+	{"apr_AAAAAAAAAAAAAAAA", "pending apr_AAAAAAAAAAAAAAAA; retry"},
+}
+
+func pendingApprovalBody(id, text string) string {
+	return `{"jsonrpc":"2.0","id":2,"result":{"isError":true,"content":[{"type":"text","text":"scro: ` + text +
+		` Open https://real-gate.example/approvals/` + id + `"}]}}`
+}
+
+func TestAgentMcpAuthorizeNamesTheWholeApproval(t *testing.T) {
+	h := newHarness(t)
+	approvalID, idText := "", ""
+	h.setAuthorize(func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"decision":         "deny",
+			"status":           200,
+			"content_type":     "application/json",
+			"body":             pendingApprovalBody(approvalID, idText),
+			"pending_approval": true,
+		})
+	})
+	for _, tc := range pendingApprovalTexts {
+		approvalID, idText = tc.id, tc.text
+		status, body := postAgentMcpAuthorize(t, h, h.tokenID, `{"serverName":"demo-stdio","rawJsonRpcBody":"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"deploy\"}}"}`)
+		var reply agentMcpAuthReply
+		if err := json.Unmarshal([]byte(body), &reply); err != nil || status != http.StatusOK {
+			t.Fatalf("%q: authorize = (%d, %q), %v", tc.text, status, body, err)
+		}
+		if !reply.PendingApproval || reply.ApprovalID != tc.id {
+			t.Errorf("%q: approvalId = %q, want %q", tc.text, reply.ApprovalID, tc.id)
+		}
+		if want := "https://real-gate.example/approvals/" + tc.id; reply.ApprovalURL != want {
+			t.Errorf("%q: approvalUrl = %q, want %q", tc.text, reply.ApprovalURL, want)
+		}
+	}
+}
+
 func TestMCPPendingApprovalHeadersAuthenticatedAndStripped(t *testing.T) {
 	const mcpHost = "mcp-hdr.example"
 	upCA, err := ca.LoadOrCreate(t.TempDir(), nil)
@@ -422,6 +467,7 @@ func TestMCPPendingApprovalHeadersAuthenticatedAndStripped(t *testing.T) {
 	h.state.mu.Unlock()
 
 	var pending bool
+	approvalID, idText := "", ""
 	h.setAuthorize(func(w http.ResponseWriter, _ *http.Request, body map[string]any) {
 		if pending {
 			w.Header().Set("Content-Type", "application/json")
@@ -429,7 +475,7 @@ func TestMCPPendingApprovalHeadersAuthenticatedAndStripped(t *testing.T) {
 				"decision":         "deny",
 				"status":           200,
 				"content_type":     "application/json",
-				"body":             `{"jsonrpc":"2.0","id":2,"result":{"isError":true,"content":[{"type":"text","text":"scro: pending apr_real1234. Open https://real-gate.example/approvals/apr_real1234"}]}}`,
+				"body":             pendingApprovalBody(approvalID, idText),
 				"pending_approval": true,
 			})
 			return
@@ -461,24 +507,27 @@ func TestMCPPendingApprovalHeadersAuthenticatedAndStripped(t *testing.T) {
 
 	// 2. Gate-authenticated pending approval sets Scro-Approval-Id and Scro-Approval-Url.
 	pending = true
-	tc2, br2 := h.terminated(mcpHost + ":443")
-	defer tc2.Close()
-	req2, _ := http.NewRequest(http.MethodPost, "https://mcp-hdr.example/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"deploy"}}`))
-	req2.Host = "mcp-hdr.example"
-	req2.Header.Set("Content-Type", "application/json")
-	if err := req2.Write(tc2); err != nil {
-		t.Fatal(err)
-	}
-	resp2, err := http.ReadResponse(br2, req2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = io.ReadAll(resp2.Body)
-	resp2.Body.Close()
-	if got := resp2.Header.Get("Scro-Approval-Id"); got != "apr_real1234" {
-		t.Fatalf("Scro-Approval-Id = %q, want apr_real1234", got)
-	}
-	if got := resp2.Header.Get("Scro-Approval-Url"); got != "https://real-gate.example/approvals/apr_real1234" {
-		t.Fatalf("Scro-Approval-Url = %q, want https://real-gate.example/approvals/apr_real1234", got)
+	for _, tc := range pendingApprovalTexts {
+		approvalID, idText = tc.id, tc.text
+		tc2, br2 := h.terminated(mcpHost + ":443")
+		defer tc2.Close()
+		req2, _ := http.NewRequest(http.MethodPost, "https://mcp-hdr.example/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"deploy"}}`))
+		req2.Host = "mcp-hdr.example"
+		req2.Header.Set("Content-Type", "application/json")
+		if err := req2.Write(tc2); err != nil {
+			t.Fatal(err)
+		}
+		resp2, err := http.ReadResponse(br2, req2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.ReadAll(resp2.Body)
+		resp2.Body.Close()
+		if got := resp2.Header.Get("Scro-Approval-Id"); got != tc.id {
+			t.Errorf("%q: Scro-Approval-Id = %q, want %q", tc.text, got, tc.id)
+		}
+		if got, want := resp2.Header.Get("Scro-Approval-Url"), "https://real-gate.example/approvals/"+tc.id; got != want {
+			t.Errorf("%q: Scro-Approval-Url = %q, want %q", tc.text, got, want)
+		}
 	}
 }
