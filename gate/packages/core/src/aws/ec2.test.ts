@@ -8,13 +8,15 @@ import { Effect, Result } from "effect"
 import { Base64, Base64Url } from "effect/encoding"
 import { utf8 } from "../digest"
 import type { AuthorizeRequest } from "../authorize-request"
-import { awsActions, neverFetchRows } from "./actions"
+import { ruleSentence } from "../sentence"
+import { type AwsActionName, awsActionNames, awsActions, neverFetchRows } from "./actions"
 import { classifyAwsCall } from "./classify"
 import { awsFactsCovered } from "./grant"
 import { buildAwsIntent, findingText, gatherAwsIntent, triggeredLoopholes } from "./intent"
 import { awsCallActions, awsDefaultPolicy, type AwsPolicy, evaluateAws } from "./policy"
 import { awsPresenter } from "./present"
 import { type ReadableCall, readAwsCall } from "./read"
+import { awsReachWords } from "./reach-words"
 
 const encodeBody = (text: string): string => Base64Url.encode(utf8(text))
 const encodeBase64 = (text: string): string => Base64.encode(utf8(text))
@@ -412,5 +414,18 @@ describe("Service Quotas classification", () => {
       sqCall("ListServiceQuotas", {}, { body_b64: encodeBody('{"ServiceCode":"ec2","ServiceCode":"s3"}') }),
     )
     assert.isTrue(Result.isFailure(dup))
+  })
+
+  it("has words of its own for each EC2 action, on an instance and in an account", () => {
+    const said = (action: AwsActionName, where: string) =>
+      ruleSentence(action, `do ${action} on ${where}`, awsReachWords[action])
+        .map((part) => part.text)
+        .join("")
+    for (const action of awsActionNames.filter((name) => name.startsWith("ec2."))) assert.isDefined(awsReachWords[action], action)
+    assert.strictEqual(
+      said("ec2.storage_write", "arn:aws:ec2:us-east-1:123456789012:instance/i-1"),
+      "attach any volume to, detach any volume from, or create any machine image of arn:aws:ec2:us-east-1:123456789012:instance/i-1",
+    )
+    assert.strictEqual(said("ec2.key_pair_write", "any target in account 123456789012"), "import or delete any SSH key pair in account 123456789012")
   })
 })
