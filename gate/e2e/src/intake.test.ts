@@ -550,6 +550,8 @@ describe("scro import seals what the person keeps through an intake, and rewrite
         "sts.us-east-1.amazonaws.com",
         "secretsmanager.us-east-1.amazonaws.com",
         "ssm.us-east-1.amazonaws.com",
+        "ec2.us-east-1.amazonaws.com",
+        "servicequotas.us-east-1.amazonaws.com",
         "s3.us-east-1.amazonaws.com",
         "s3.amazonaws.com",
       ].map((host) => [host, "sigv4"]),

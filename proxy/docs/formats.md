@@ -619,6 +619,7 @@ AWS, for a call whose `signing` is not null (`internal/gate` `checkAWSDeny`):
   | Protocol | `content_type` | `body` | `{code}` |
   |---|---|---|---|
   | query | `text/xml` | `<ErrorResponse xmlns="{xmlNamespace}"><Error><Type>Sender</Type><Code>{code}</Code><Message>{message}</Message></Error><RequestId>{request_id}</RequestId></ErrorResponse>` | `AccessDenied`, `ScroApprovalPending` |
+  | ec2 | `text/xml` | `<Response><Errors><Error><Code>{code}</Code><Message>{message}</Message></Error></Errors><RequestID>{request_id}</RequestID></Response>` | `AccessDenied`, `ScroApprovalPending` |
   | json | `application/x-amz-json-{jsonVersion}` | an object the canonical-action parser accepts, whose only members are the strings `__type` = `{code}` and `message` | `AccessDeniedException`, `ScroApprovalPending` |
   | rest-json | `application/json` | the same object | `AccessDeniedException`, `ScroApprovalPending` |
   | rest-xml | `application/xml` | `<Error><Code>{code}</Code><Message>{message}</Message><RequestId>{request_id}</RequestId></Error>` | `AccessDenied`, `ScroApprovalPending` |

@@ -655,7 +655,7 @@ test("fillPreset fills the preset aws as the proxy process does", () => {
   for (const c of templateVectors.fills) {
     assert.deepEqual(fillPreset(p, c.values, c.services), { allow: c.allow, deny: c.deny, inject: c.inject }, JSON.stringify([c.values, c.services]));
   }
-  assert.deepEqual(presetServices(p), ["bedrock-runtime", "bedrock", "iam", "sts", "secretsmanager", "ssm", "s3"]);
+  assert.deepEqual(presetServices(p), ["bedrock-runtime", "bedrock", "iam", "sts", "secretsmanager", "ssm", "ec2", "servicequotas", "s3"]);
   assert.equal(templateService("{b}.s3.{r}.amazonaws.com"), "s3");
 });
 

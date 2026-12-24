@@ -615,6 +615,9 @@ func awsErrorBody(row sigv4.Row, status int, msg string) (contentType string, bo
 	case sigv4.ProtocolQuery:
 		return "text/xml", []byte(`<ErrorResponse xmlns="` + row.XMLNamespace + `"><Error><Type>` + typ + `</Type><Code>` + code +
 			`</Code><Message>` + xmlText(msg) + `</Message></Error></ErrorResponse>`)
+	case sigv4.ProtocolEC2:
+		return "text/xml", []byte(`<Response><Errors><Error><Code>` + code +
+			`</Code><Message>` + xmlText(msg) + `</Message></Error></Errors></Response>`)
 	case sigv4.ProtocolRestXML:
 		return "application/xml", []byte(`<Error><Code>` + code + `</Code><Message>` + xmlText(msg) + `</Message></Error>`)
 	}

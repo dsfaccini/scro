@@ -92,7 +92,7 @@ machine token. Stage 2 starts with Cloudflare if both client workflows in
   no 64 MiB cap (GLOSSARY "stream route"). The body-limit work that
   `docs/ghcr-preset.md` option D counts as a cost is built.
 - **ECR is outside the AWS gate.** The sigv4 host table lists IAM, STS,
-  Bedrock, Secrets Manager, SSM and S3, not `api.ecr.{r}.amazonaws.com` or
+  Bedrock, Secrets Manager, SSM, EC2, Service Quotas and S3, not `api.ecr.{r}.amazonaws.com` or
   `{account}.dkr.ecr.{r}.amazonaws.com` (`proxy/internal/sigv4/table.go`),
   and a host joins it only with a gate that classifies its service
   (GLOSSARY "sigv4 host table"). So `aws ecr get-login-password` reaches

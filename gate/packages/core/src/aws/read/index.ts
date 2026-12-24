@@ -77,11 +77,12 @@ const truncated = (where: string): never =>
 
 const formContentTypes = ["application/x-www-form-urlencoded", "application/x-www-form-urlencoded; charset=utf-8"]
 
-/** `query` (IAM, STS): `Action=` names the operation, `Version=` the model's `apiVersion`. */
-const readQuery = (model: AwsServiceModel, call: ReadableCall, url: CallUrl, body: Uint8Array): AwsReadCall => {
-  rpcUrl(url, call.method, "query")
+/** `query` (IAM, STS) and `ec2` (EC2): `Action=` names the operation, `Version=` the model's `apiVersion`. */
+const readQuery = (model: AwsServiceModel, call: ReadableCall, url: CallUrl, body: Uint8Array, ec2 = false): AwsReadCall => {
+  const protocol = ec2 ? "ec2" : "query"
+  rpcUrl(url, call.method, protocol)
   if (!formContentTypes.includes(call.headers["content-type"] ?? "")) {
-    refuse("content-type", "a query protocol body is application/x-www-form-urlencoded")
+    refuse("content-type", `a ${protocol} protocol body is application/x-www-form-urlencoded`)
   }
   if (call.body_truncated) truncated(model.serviceModel)
   const tree = formTree(parseForm(body))
@@ -97,7 +98,8 @@ const readQuery = (model: AwsServiceModel, call: ReadableCall, url: CallUrl, bod
   if (version.value !== model.apiVersion) refuse("version-mismatch", `${op.name}: Version= is not ${model.apiVersion}`)
   tree.children.delete("Action")
   tree.children.delete("Version")
-  const members = op.input === undefined ? noInput(op, tree.children.size) : structFromForm(model, op.input.shape, tree, op.name)
+  const members =
+    op.input === undefined ? noInput(op, tree.children.size) : structFromForm(model, op.input.shape, tree, op.name, ec2)
   return done(model, op, members)
 }
 
@@ -284,6 +286,8 @@ const read = (call: ReadableCall, models: ReadonlyArray<AwsServiceModel>): AwsRe
   switch (protocol) {
     case "query":
       return readQuery(model, call, url, body)
+    case "ec2":
+      return readQuery(model, call, url, body, true)
     case "json":
       return readJson(model, call, url, body)
     case "rest-json":

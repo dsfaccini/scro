@@ -237,3 +237,44 @@ func (r *Relay) WakeCanaryEvents(ctx context.Context) {
 		_ = resp.Body.Close()
 	}
 }
+
+// HasSecurityDestination asks Gate whether at least one security notice
+// destination (Web Push, APNs, or ntfy) is configured. It returns (false, false)
+// on any error, timeout, non-200 status, or malformed reply so callers never
+// claim a notice went out when Gate could not confirm one.
+func (r *Relay) HasSecurityDestination(ctx context.Context) (bool, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	u := r.base
+	u.Path += "/v1/internal/security-events/destinations"
+	u.RawPath = ""
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return false, false
+	}
+	req.Header.Set("Authorization", "Bearer "+r.secret.Reveal())
+	resp, err := r.http.Do(req)
+	if err != nil {
+		return false, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return false, false
+	}
+	if mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return false, false
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		return false, false
+	}
+	var out struct {
+		HasSecurityDestination *bool `json:"has_security_destination"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil || out.HasSecurityDestination == nil {
+		return false, false
+	}
+	return *out.HasSecurityDestination, true
+}

@@ -35,6 +35,7 @@ import { owner } from "./fake-github/world"
 import { computeAdmissionAck } from "../../apps/web/src/server/health"
 import { isCanonicalB64u } from "../../apps/web/src/server/proxy-devices"
 import { VaultState } from "../../apps/web/src/server/proxy-vault-state"
+import { nextSecond } from "../../apps/web/test/next-second"
 import { run } from "./processes"
 import { type RunningTopology, startTopology } from "./topology"
 import { VaultActions } from "./vault-actions"
@@ -311,9 +312,7 @@ export class Stack {
       }
       await stack.#restart("gate", { SCRO_GATE_ADMISSION_KEY_FILE: keyPath })
       await ready()
-      // An agent signature's timestamp is in whole seconds, and the gate process refuses one from
-      // before it started (`agent/signature.ts`), so a `scro` call in the second it started gets 503.
-      await new Promise((resolve) => setTimeout(resolve, 1000 - (Date.now() % 1000)))
+      await nextSecond()
       await signIn(browser, phone)
       await signFirstPolicy(
         browser,

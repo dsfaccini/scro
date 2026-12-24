@@ -797,3 +797,22 @@ export const wakeSecurityEvents = (request: Request) =>
     }
     return wakeJson(200, { ok: true })
   })
+
+/**
+ * `GET /v1/internal/security-events/destinations`:
+ * Seam-secret-authenticated check returning only whether at least one security
+ * notice destination (Web Push, APNs, or ntfy) is currently configured.
+ */
+export const securityEventsDestinations = (request: Request) =>
+  Effect.gen(function* () {
+    const config = yield* WebConfig
+    if (config.seamSecret === undefined) {
+      return wakeJson(503, { error: "seam_unconfigured" })
+    }
+    if (!bearerMatches(request.headers.get("authorization"), config.seamSecret)) {
+      return wakeJson(401, { error: "unauthorized" })
+    }
+    const recipients = yield* currentRecipients
+    const hasDeliverable = recipients.some((r) => r._tag !== "Apns" || config.pushRelayUrl !== undefined)
+    return wakeJson(200, { has_security_destination: hasDeliverable })
+  })

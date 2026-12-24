@@ -771,7 +771,7 @@ the floor denies says so.
 |---|---|---|---|---|
 | `read` | allow | 1 h, 100 | Every `GET` no row below names; the reviewed `POST` reads (§8.2) | account, zone, resource |
 | `ai.invoke` | allow | 8 h, 50,000 (`anyModel`: 4 h, 10,000) | `ai/run`, `ai/run/{model_name+}`, the OpenAI-compatible hand rows; Browser Rendering's `browser-rendering/*` `POST`s | model |
-| `assets.upload` | allow | none | `assets-upload-session` for Workers and Workers for Platforms, Pages `upload-token`: each answers an upload token that writes content-addressed assets and nothing live (the pass routes carry the uploads) | worker, project |
+| `assets.upload` | allow | 15 min, 5 | `assets-upload-session` for Workers and Workers for Platforms, Pages `upload-token`: each answers an upload token that writes content-addressed assets and nothing live (the pass routes carry the uploads) | worker, project |
 | `cache.purge` | allow | 1 h, 100 | `purge_cache` naming only `files` or `tags` | zone |
 | `cache.purge_broad` | ask | 1 h, 20 | `purge_cache` with `purge_everything`, `hosts` or `prefixes`: every visitor's next request for them reaches the origin (R§11 e) | zone |
 | `analytics.query` | ask | 8 h, 200 | `POST /graphql` with `query` operations; `analytics_engine/sql`, `analytics/sql`. Loophole warning: answers can hold visitor addresses, paths and user agents (`firewallEventsAdaptive`, verified, R§6) | account, zone |
@@ -805,7 +805,7 @@ the floor denies says so.
 | `dns.record_delete` | ask, H | 1 h, 20 | `dns_records/{dns_record_id}` `DELETE`; the batch's deletes; `scan/review` rejects | zone, record |
 | `dns.settings_write` | ask, H | 15 min, 5 | `dnssec` `PATCH` and `DELETE`, zone and account `dns_settings`, secondary DNS, custom nameservers: they change who answers for the zone | zone |
 | `zone.write` | ask, H | 15 min, 5 | `/zones` `POST`, zone `PATCH` (pause, plan, vanity nameservers), activation check | zone |
-| `zone.settings_write` | ask | 1 h, 20 | `settings/**` items §8.3 does not send to `security.write`; caching, Argo tiered cache, waiting rooms, speed | zone |
+| `zone.settings_write` | ask | 1 h, 20 | `settings/**` items §8.3 does not send to `security.write` | zone |
 | `security.write` | ask, H | 15 min, 5 | Rulesets, firewall, WAF, rate limits, bot management, Page Shield, API Shield, and the protection settings of §8.3: each can turn a protection off | zone, account |
 | `ssl.write` | ask | 1 h, 20 | Custom certificates (their body holds a private key), certificate packs, keyless, custom hostnames, mTLS certificates, Origin CA certificates (`/certificates` `POST`: it serves only someone who controls the origin or the DNS, which the gate already asks for, R§11 c) | zone |
 | `traffic.write` | ask, H | 15 min, 5 | Load balancers, pools and monitors, Spectrum, page rules, redirect lists, origin rules: they send a zone's traffic elsewhere | zone, account |
@@ -823,7 +823,7 @@ the floor denies says so.
 | `credential.revoke` | ask | 1 h, 20 | Token, service token, OAuth client, signing key and deploy hook deletes: a removal hands out nothing (C34) | account |
 | `app.secret_mint` | ask | 1 h, 20 | Turnstile widget create and `rotate_secret`, Calls apps and TURN keys, RealtimeKit participant tokens and livestreams, Stream signed playback tokens (§7.2), Stream live input writes (each answers its stream keys) and the Stream webhook secret, MoQ relays and their tokens, Workflows subscribe tokens, the network quality token: each secret reaches one app's end users, not the account | resource |
 | `store.destroy` | **locked** | none | Zone `DELETE`; KV namespace `DELETE`; account `DELETE`; Vectorize index `DELETE`; AI Search instance `DELETE`; Artifacts repo `DELETE`; Secrets Store `DELETE` with `force`; a Worker `DELETE` with `force` or of a Worker that implements Durable Objects; a deploy whose `migrations` carry `deleted_classes`: each destroys a whole store irreversibly (C34, R§11 b) | resource |
-| `spend.commit` | ask, H | none | Registrar registrations, renewals and transfers (not the sandbox), certificate pack orders, Argo smart routing on | account, zone |
+| `spend.commit` | ask, H | none | Registrar registrations, renewals and transfers (not the sandbox), certificate pack orders, a change of Argo smart routing or Cache Reserve, by its own route or in a `PATCH …/smart_shield`. Loophole warning: it can start a charge on the account | account, zone |
 | `billing.write` | deny | none | The floor's billing and subscription routes (C99, C317), the Stripe setup intent and AI Gateway top-ups | account, zone |
 | `user.write` | deny | none | `PATCH /user`: the person's own profile, outside any account (C99) | — |
 | `write.other` | ask | 1 h, 20 | Any other operation in the OpenAPI, keyed `write.other:{operationId}` | the names it carries |
@@ -878,6 +878,8 @@ Locks follow `gate/AGENTS.md` "Locking an action":
   domain's traffic or mail elsewhere. Narrower: one zone, one record name
   or a name prefix such as `record/dev-*`, or `recordType`.
 - `analytics.query`: visitor addresses.
+- `spend.commit`: a charge on the account. Narrower: one zone, which leaves
+  domain registrations out, since those name no zone.
 - `email.routing_write`, `logs.export_write`, `tunnel.write`,
   `r2.public_write`, `security.write`, `zone.code_write`,
   `access.app_write`: each names what it exposes.

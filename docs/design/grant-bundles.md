@@ -97,7 +97,7 @@ Exact existing contracts this design builds on (verified at `d4756175`):
 |---|---|---|
 | Gate registry | `gate/apps/web/src/server/gates.ts` (`servedGates`, `gates`), `gate-registry.ts` (`Gates`) | 13 served gates: `github`, `aws`, `gcp`, `googleworkspace`, `azure`, `cloudflare`, `railway`, `fly`, `hetzner`, `slack`, `llm`, `mcp`, `route`. Cross-gate validation looks up each member's `ServedGate` by `gateIdPattern` (`^[a-z][a-z0-9]{0,31}$`). |
 | Gate module interface | `gate/packages/core/src/gate-module.ts` (`GateModule`, `GateTypes`) | Each module owns `rules.meta(action)`, `defaultPolicy`, `coveringGrants`, `present`, `standingDenyKey`. |
-| Policy evaluator & caps | `gate/packages/core/src/policy.ts` (`evaluateActionWorkWith`, `grantCapForWith`, `grantCapCeiling`, `ActionMeta.locked`, `ActionMeta.loophole`, `ActionMeta.widthCaps`) | Locked actions are always `deny`. `grantCapForWith` returns `"none"` for locked actions and built-in `"none"` actions (e.g. Cloudflare `assets.upload`, which has `defaultMode: "allow"` and `grantCap: "none"`). |
+| Policy evaluator & caps | `gate/packages/core/src/policy.ts` (`evaluateActionWorkWith`, `grantCapForWith`, `grantCapCeiling`, `ActionMeta.locked`, `ActionMeta.loophole`, `ActionMeta.widthCaps`) | Locked actions are always `deny`. `grantCapForWith` returns `"none"` for locked actions and built-in `"none"` actions (e.g. GitHub `account.activity`, which has `defaultMode: "allow"` and `grantCap: "none"`). |
 | Grant bounds & spending | `gate/packages/core/src/grant.ts` (`GrantLimit`, `GrantCap`, `fitsCap`, `groupOf`, `grantGroupMatches`, `grantGroupContains`, `grantExpiresAt`, `grantStatus`) | Bundle activations mint real rows in `grants`, so `flow.ts` (`spendGrants`), `grant-store.ts` (`use`), and `groupOf(instance_id)` work unchanged at match time. |
 | Grant widths per gate | `github`: `exact`, `anyCommit`, `anyPr`, `anyWorkflow`, `anyRef`, `wholeRepo`; `aws`: `exact`, `keyPrefix`; `cloudflare`: `exact`, `anyOperation`, `modelFamily`, `anyModel`; `fly`: `exact`, `anyOperation`, `wholeApp`; `gcp`: `exact`; `googleworkspace`: `exact`, `anyAttachments`, `internalDomain`, `internalDomainAnyAttachments`, `anyRole`; `azure`: `exact`, `anyOfType`, `anyInGroup`; `hetzner`: `server`, `namePrefix` (excluded in v1); `mcp`: `tool`, `uri`, `uriPrefix`, `prompt`; `railway`: `exact`, `anyOperation`; `slack`: `thread`, `conversation`, `conversationPostEdit`, `anyPublic`, `anyPublicPostEdit`, `conversationBroadcast`, `conversationPostEditBroadcast`, `method`; `route`: `none` (excluded). | Each member's `scope` validates against its own gate's codec minus `agentId`/`groupId`/`limit`. |
 | GitHub exclusions & high-impact | `gate/packages/core/src/github/actions.ts` (`exclusionKeys = ["forced", "sensitive", "fork", "tagRun"]`, `highImpactActions`, `highImpactPushBranches`, `isHighImpact`); `gate/packages/core/src/github/grant.ts` (`grantExclusions`, `highImpactPush`, `onlyThePerson`, `grantLoophole`) | Fixed exclusions (`forced`, `fork`, `tagRun`) are mandatory. Optional `sensitive` defaults to `false`; dropping it requires explicit opt-in and sets `highImpact: true`. |
@@ -432,20 +432,40 @@ Every floor is enforced at all applicable lifecycle stages:
 | Standing policy `allow` rule | Log-scan: **skip + report**; explicit spec: allow with notice if `grantCap !== "none"` | Permitted (annotated) | Mark `disposition: "already_allowed"`, do not mint redundant grant; refuse `409 already_allowed` if all members are already allowed | `evaluateWith` → `allow` |
 | `exclusions` (`forced`, `sensitive`, `fork`, `tagRun`) | Fixed always set `false`; `sensitive: false` unless `--allow-sensitive` (sets `highImpact: true`) | Schema + `grantExclusions` check | Schema + `grantExclusions` check | `grantCovers`: unknown fact ≠ `false` → keeps asking |
 
-### Example: Cloudflare `assets.upload` (`grantCap = "none"`)
+### Example: `grantCap = "none"` action vs Cloudflare `assets.upload`
 
-In `gate/packages/core/src/cloudflare/actions.ts`, `"assets.upload"` has
-`defaultMode: "allow"` and `grantCap: "none"`.
-- If a user runs `scro bundle propose publish-site --from-logs` over a deploy
-  history containing `assets.upload`, `worker.deploy`, `worker.settings_write`,
-  and `worker.route_write`:
-  - `assets.upload` is **not** added to `members`.
-  - The CLI reports it explicitly in `excluded` (and on stderr/stdout table):
-    `cloudflare assets.upload — skipped: grantCap is none (currently allowed by policy; no grant needed)`.
-  - If the person had tightened `assets.upload` to `ask` or `deny`, or if the
-    caller explicitly passed `--member cloudflare:assets.upload`, `propose`
-    fails closed with exit code `3` and reports:
-    `cloudflare assets.upload cannot be bundled: grantCap is none`.
+Cloudflare `assets.upload` carries a timed cap of `15 min, 5 uses`
+(`C-cloudflare-assets-upload-grant-cap`), matching `worker.deploy`,
+`worker.settings_write`, `worker.route_write`, and `pages.deploy`, so a Worker
+or Pages deploy bundle can include `assets.upload` (scoped to `account` and
+`resource` `worker/<name>`, `worker/<namespace>/<name>`, or `project/<name>`)
+when a policy tightens it to `ask`.
+
+For an action that still has `defaultMode: "allow"` and `grantCap: "none"`
+(such as GitHub `account.activity`):
+- If a user runs `scro bundle propose <name> --from-logs` over a history
+  containing that action in `allow` mode:
+  - It is **not** added to `members`.
+  - The CLI reports it explicitly in `skipped` and prints on stderr:
+    `skipped: <gate> <action> — grantCap is none (currently allowed by policy; no grant needed)`.
+- If the person had tightened it to `ask` or `deny`, `collectMembersFromLogs`
+  emits `<gate> <action> cannot be bundled: grantCap is none` in
+  `violations[].message`, and `propose` fails closed with exit code `3`
+  (prefixing stderr lines with `refused: <gate> <action> — `). If the caller
+  explicitly passed `--member` for it, `validateTemplateMember` rejects it with
+  `<gate> <action> cannot be bundled: grantCap is none.`, printed on stderr
+  with the `refused: ` prefix.
+
+### Note on GitHub `~DEFAULT_BRANCH` rules (`evaluateScopeMode`)
+
+When `evaluateScopeMode` evaluates a GitHub grant scope without a resolved
+`defaultBranch` and encounters `Indeterminate` on `defaultBranch` (such as
+`pr.retarget` against `when: { base: "~DEFAULT_BRANCH" }`), it evaluates both
+possibilities (target matches `defaultBranch` and target does not) without
+external I/O and returns `strictestMode`. This keeps `ask` rules as `ask`
+instead of collapsing them to `deny`, while real `~DEFAULT_BRANCH: deny` rules
+and missing non-`defaultBranch` targets (such as `wholeRepo: true` without
+`base`) stay `deny`.
 
 ### Note on policy changes after activation (`policy-ends.ts`)
 
@@ -866,7 +886,7 @@ Consistent with `gate/apps/cli/src/cli.ts` (`waitExitCodes`, `canExitCodes`):
 
 ### 10.4 JSON output notes
 
-- `scro bundle propose --json` emits `{ proposal: { id, name, baseVersion, status, highImpact, members, url }, skipped: [{ gate, action, reason }] }` — `skipped` explicitly lists every logged `grantCap = "none"` `allow` action (such as Cloudflare `assets.upload`).
+- `scro bundle propose --json` emits `{ proposal: { id, name, baseVersion, status, highImpact, members, url }, skipped: [{ gate, action, reason }] }` — `skipped` explicitly lists every logged `grantCap = "none"` `allow` action (such as GitHub `account.activity`).
 - On failure due to policy floors, stderr names each offending `(gate, action, reason)` and `--json` emits `{ error, violations: [{ gate, action, code, message }] }`.
 
 ---
@@ -918,8 +938,8 @@ properties checked (or why direct SQLite transactional tests cover them):
 1. **Unit, schema & vector tests (`bun run check` in `gate/`, `make check` in `proxy/`):**
    - Core bundle schema validation across all 8 policy-bearing gates, rejecting
      `route`, Hetzner `namePrefix`, duplicate members, missing fixed GitHub
-     exclusions, `locked`, `grantCap = "none"` (including Cloudflare
-     `assets.upload`), and limit overrides above `grantCap`.
+     exclusions, `locked`, `grantCap = "none"` (including GitHub
+     `account.activity`), and limit overrides above `grantCap`.
    - Render-model vectors added to `proxy/docs/testdata/render-model.json` via
      `gate/apps/web/scripts/render-model-vectors.ts` (valid + every invalid
      reason), validated identically by TypeScript and
@@ -929,9 +949,9 @@ properties checked (or why direct SQLite transactional tests cover them):
      `PRAGMA foreign_key_check` errors.
    - `policy-ends.ts` test verifying a tightening or loosening policy version
      properly ends bundle-minted grants (which have `approval_id = NULL`).
-   - `propose --from-logs` test over Cloudflare deploy logs containing
-     `assets.upload` verifying explicit skip reporting (and hard refusal when
-     `assets.upload` is set to `ask` or passed via `--member`).
+   - `collectMembersFromLogs` unit test over logs containing a
+     `grantCap = "none"` `allow` action (GitHub `account.activity`) verifying
+     explicit skip reporting and `no_grant_cap` refusal when set to `ask`.
    - Standing deny + `high-impact` + `loosening` confirmation enforcement tests
      (server-side refusals when checkboxes are false).
    - Tamper tests: name squatting without `baseVersion`, `loophole`/`highImpact`

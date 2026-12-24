@@ -48,7 +48,9 @@ const templateOf = (host: string): ErrorTemplate => {
 const hosts = [
   "iam.amazonaws.com",
   "sts.eu-west-1.amazonaws.com",
+  "ec2.us-east-1.amazonaws.com",
   "secretsmanager.us-east-1.amazonaws.com",
+  "servicequotas.us-east-1.amazonaws.com",
   "bedrock-runtime.us-east-1.amazonaws.com",
   "my-bucket.s3.eu-west-1.amazonaws.com",
 ]
@@ -102,6 +104,15 @@ const refusal = (host: string, deny: Pick<DenyShape, "status" | "content_type" |
         body,
         `<ErrorResponse xmlns="${template.xmlNamespace}"><Error><Type>Sender</Type><Code>`,
         `</Error><RequestId>${requestId}</RequestId></ErrorResponse>`,
+        "AccessDenied",
+      )
+      break
+    case "ec2":
+      want = "text/xml"
+      message = xmlMessage(
+        body,
+        "<Response><Errors><Error><Code>",
+        `</Error></Errors><RequestID>${requestId}</RequestID></Response>`,
         "AccessDenied",
       )
       break
@@ -182,8 +193,10 @@ describe("templateDeny", () => {
 
   it("pairs the deny code with the protocol and gives the ask refusal its own", () => {
     assert.include(answer("iam.amazonaws.com", "x").body, "<Code>AccessDenied</Code>")
+    assert.include(answer("ec2.us-east-1.amazonaws.com", "x").body, "<Code>AccessDenied</Code>")
     assert.include(answer("my-bucket.s3.eu-west-1.amazonaws.com", "x").body, "<Code>AccessDenied</Code>")
     assert.include(answer("ssm.eu-west-1.amazonaws.com", "x").body, `"__type":"AccessDeniedException"`)
+    assert.include(answer("servicequotas.us-east-1.amazonaws.com", "x").body, `"__type":"AccessDeniedException"`)
     assert.include(answer("bedrock.us-west-2.amazonaws.com", "x").body, `"__type":"AccessDeniedException"`)
     for (const host of hosts) assert.include(answer(host, "x", 403, true).body, approvalPendingCode)
   })

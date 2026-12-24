@@ -30,7 +30,7 @@ check:
 # page's UI flows against their tables (docs/design/ui-states.md §5.3).
 test-js:
 	node ../scripts/check-ui-static.mjs --surface proxy
-	node --test internal/admin/vault.test.mjs internal/admin/intake.test.mjs internal/admin/dotenv.test.mjs internal/admin/render-model.test.mjs internal/admin/ui-flows.test.mjs internal/admin/qr.test.mjs
+	node --test internal/admin/vault.test.mjs internal/admin/intake.test.mjs internal/admin/dotenv.test.mjs internal/admin/render-model.test.mjs internal/admin/ui-flows.test.mjs internal/admin/devices-ui.test.mjs internal/admin/qr.test.mjs
 
 # -tags= keeps a GOFLAGS -tags out of the release build.
 build:

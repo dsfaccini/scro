@@ -101,9 +101,10 @@ const actionFactLabels: Readonly<Record<keyof AwsIntentAction["facts"], string>>
   parameterFilters: "Parameter filter",
   parameterVersion: "Parameter version or label",
   selectorKinds: "Also picked by a selector, unnamed",
+  dryRun: "Dry run (permission check only)",
 }
 
-const scalarFacts = ["createsOnly", "unplacedRole", "bypassesGovernance", "decrypts", "versionId", "versionStage", "recursive", "parameterVersion"] as const
+const scalarFacts = ["createsOnly", "unplacedRole", "bypassesGovernance", "decrypts", "versionId", "versionStage", "recursive", "parameterVersion", "dryRun"] as const
 
 const targetItems = (base: string, targets: AwsGrantScopeTargets, prefix: string): ReadonlyArray<ViewItem> =>
   awsTargetKinds.flatMap((kind): ReadonlyArray<ViewItem> => {

@@ -1,5 +1,6 @@
 import { choice, fact, type Sentence, sentence, sentenceText } from "@scro/core"
 import { assert, describe, it } from "vitest"
+import { reachedPicks, wrongSelections } from "../../test/approval-picks"
 import type { ApprovalPick } from "../ui-flows/approval"
 import type { ApprovalOptions, ForAWhileWidth } from "./approval-api"
 import { countChoices, type FormDetail, formParts, isPairedDeleteWidth, notOffered, pickParts, pickWidth, stillAsksOf, timeChoices, whoChoices, widthCapOf } from "./approval-form"
@@ -57,6 +58,39 @@ const merge = detail(mergeOf("pull request 12"), {
   },
 })
 
+const rerunOf = (workflow: string, ref: string) => sentence`rerun ${choice("workflow", workflow)} on ${choice("ref", ref)}`
+const rerun = detail(rerunOf("ci.yml", "#12"), {
+  once: "",
+  forAWhile: grants([
+    width("exact", rerunOf("ci.yml", "#12"), { cap: { minutes: 1440, uses: 20 } }),
+    width("anyWorkflow", rerunOf("any workflow", "#12"), { cap: { minutes: 60, uses: 5 } }),
+    width("anyRef", rerunOf("ci.yml", "any branch"), { cap: { minutes: 60, uses: 20 } }),
+    width("wholeRepo", rerunOf("any workflow", "any branch"), { cap: { minutes: 60, uses: 20 } }),
+  ]),
+  stopAsking: { label: "", reaches: [{ reach: "repo", chip: "", sentence: "rerun ci.yml on any branch", highImpact: true }] },
+})
+
+const postOf = (place: string) => sentence`post in ${choice("place", place)}`
+const slack = detail(postOf("this thread"), {
+  once: "",
+  forAWhile: grants([width("thread", postOf("this thread")), width("conversation", postOf("#general"))]),
+  stopAsking: { label: "", reaches: [{ reach: "conversation", chip: "", parts: postOf("#general"), sentence: "", highImpact: true }] },
+})
+
+const sendOf = (to: string) => sentence`send ${choice("recipient", to)}`
+const mail = detail(sendOf("ana@example.com"), {
+  once: "",
+  forAWhile: grants([width("exact", sendOf("ana@example.com"))]),
+  stopAsking: null,
+  scopeAxes: [{ id: "recipient", label: "Recipient", targetSlot: "recipient", tone: "a", appliesToGrant: true, appliesToStopAsking: true, options: [{ id: "domain", active: false, label: "Anyone at example.com", lockedReason: "example.com is not internal." }] }],
+})
+
+const plain = detail(undefined, { once: "", forAWhile: grants([{ key: "all", chip: "All", reach: "do anything in shop", stillAsks: [] }]), stopAsking: null })
+
+const serverOf = (server: string) => sentence`create ${choice("server", server)}`
+const prefixed = width("namePrefix", serverOf("servers named bltest-*"), { prefixDefault: "bltest-", serverName: "bltest-7f3a", cap: { minutes: 1440, uses: 5 } })
+const hetzner = detail(serverOf("server bltest-7f3a"), { once: "", forAWhile: grants([width("exact", serverOf("server bltest-7f3a")), prefixed]), stopAsking: null })
+
 describe("the sentence of an approval as a form (C-sentence-approval-form)", () => {
   it("offers this pull request or any, and any one picks a time", () => {
     assert.deepStrictEqual(words(merge, once), { says: "merge pull request 12 into main of octo/hello", choices: { pr: ["*pull request 12", "any pull request"] } })
@@ -104,17 +138,6 @@ describe("the sentence of an approval as a form (C-sentence-approval-form)", () 
   })
 
   it("moves one word at a time across two axes, and clamps the time and the count to the new cap", () => {
-    const of = (workflow: string, ref: string) => sentence`rerun ${choice("workflow", workflow)} on ${choice("ref", ref)}`
-    const rerun = detail(of("ci.yml", "#12"), {
-      once: "",
-      forAWhile: grants([
-        width("exact", of("ci.yml", "#12"), { cap: { minutes: 1440, uses: 20 } }),
-        width("anyWorkflow", of("any workflow", "#12"), { cap: { minutes: 60, uses: 5 } }),
-        width("anyRef", of("ci.yml", "any branch"), { cap: { minutes: 60, uses: 20 } }),
-        width("wholeRepo", of("any workflow", "any branch"), { cap: { minutes: 60, uses: 20 } }),
-      ]),
-      stopAsking: { label: "", reaches: [{ reach: "repo", chip: "", sentence: "rerun ci.yml on any branch", highImpact: true }] },
-    })
     const exact: ApprovalPick = { _tag: "ForAWhile", key: "exact", minutes: 1440, uses: 20 }
     assert.deepStrictEqual(choosing(rerun, exact, "workflow", "any workflow"), { _tag: "ForAWhile", key: "anyWorkflow", minutes: 60, uses: 5 })
     assert.deepStrictEqual(choosing(rerun, { _tag: "ForAWhile", key: "anyRef", minutes: 60 }, "workflow", "any workflow"), { _tag: "ForAWhile", key: "wholeRepo", minutes: 60 })
@@ -127,31 +150,17 @@ describe("the sentence of an approval as a form (C-sentence-approval-form)", () 
   })
 
   it("never offers a rule for one Slack thread", () => {
-    const of = (place: string) => sentence`post in ${choice("place", place)}`
-    const slack = detail(of("this thread"), {
-      once: "",
-      forAWhile: grants([width("thread", of("this thread")), width("conversation", of("#general"))]),
-      stopAsking: { label: "", reaches: [{ reach: "conversation", chip: "", parts: of("#general"), sentence: "", highImpact: true }] },
-    })
     const always = (key: string) => timeChoices(slack, { _tag: "ForAWhile", key, minutes: 60 }).choices.at(-1)
     assert.isNull(always("thread")?.pick)
     assert.deepStrictEqual(always("conversation")?.pick, { _tag: "StopAsking", reach: "conversation" })
   })
 
   it("shows a word the gate locks as not offered, with its reason in the details", () => {
-    const of = (to: string) => sentence`send ${choice("recipient", to)}`
-    const mail = detail(of("ana@example.com"), {
-      once: "",
-      forAWhile: grants([width("exact", of("ana@example.com"))]),
-      stopAsking: null,
-      scopeAxes: [{ id: "recipient", label: "Recipient", targetSlot: "recipient", tone: "a", appliesToGrant: true, appliesToStopAsking: true, options: [{ id: "domain", active: false, label: "Anyone at example.com", lockedReason: "example.com is not internal." }] }],
-    })
     assert.deepStrictEqual(words(mail, once).choices, { recipient: ["*ana@example.com", "Anyone at example.com (not offered)!"] })
     assert.deepStrictEqual(notOffered(mail), [{ text: "Anyone at example.com", reason: "example.com is not internal." }])
   })
 
   it("says the title where a gate writes no sentence, and offers its grants as whole phrases", () => {
-    const plain = detail(undefined, { once: "", forAWhile: grants([{ key: "all", chip: "All", reach: "do anything in shop", stillAsks: [] }]), stopAsking: null })
     assert.strictEqual(words(plain, once).says, "merge a pull request")
     const timed = timeChoices(plain, once).choices[1]?.pick
     if (timed == null) return assert.fail("no time")
@@ -159,9 +168,6 @@ describe("the sentence of an approval as a form (C-sentence-approval-form)", () 
   })
 
   it("names the server prefix the person typed, as typed", () => {
-    const of = (server: string) => sentence`create ${choice("server", server)}`
-    const prefixed = width("namePrefix", of("servers named bltest-*"), { prefixDefault: "bltest-", serverName: "bltest-7f3a", cap: { minutes: 1440, uses: 5 } })
-    const hetzner = detail(of("server bltest-7f3a"), { once: "", forAWhile: grants([width("exact", of("server bltest-7f3a")), prefixed]), stopAsking: null })
     const wide = choosing(hetzner, once, "server", "servers named bltest-*")
     assert.deepStrictEqual(wide, { _tag: "ForAWhile", key: "namePrefix", minutes: 240, prefix: "bltest-" })
     assert.strictEqual(words(hetzner, { _tag: "ForAWhile", key: "namePrefix", minutes: 60, prefix: "bl$&-" }).says, "create servers named bl$&-*")
@@ -191,5 +197,15 @@ describe("the sentence of an approval as a form (C-sentence-approval-form)", () 
     assert.strictEqual(whoChoices({ ...merge, instanceId: "jwt:ci:repo:acme/web:push" }, timed).text, "all of laptop")
     assert.strictEqual(whoChoices(merge, timed).text, "laptop")
     assert.deepStrictEqual(widthCapOf(grants([only]), undefined), { minutes: 1440, uses: 100 })
+  })
+
+  it("selects one choice of each word, and choosing it again changes nothing", () => {
+    const grouped: FormDetail = merge.options?.forAWhile == null ? assert.fail("no grants") : { ...merge, options: { ...merge.options, forAWhile: { ...merge.options.forAWhile, group: { id: "g", label: "this session" } } } }
+    for (const [name, d] of Object.entries({ merge, grouped, rerun, slack, mail, plain, hetzner })) {
+      assert.isTrue(reachedPicks(d).some(({ pick }) => pick._tag === "ForAWhile" && pick.uses !== undefined), `${name}: no count reached`)
+      assert.deepStrictEqual(wrongSelections(d), [], name)
+    }
+    const reached = (d: FormDetail) => new Set(reachedPicks(d).flatMap(({ words: shown }) => shown.map(({ word }) => word)))
+    assert.deepStrictEqual([...reached(grouped)].toSorted(), ["count", "pr", "repo", "time", "who"])
   })
 })

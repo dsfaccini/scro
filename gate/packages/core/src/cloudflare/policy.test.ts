@@ -153,6 +153,33 @@ describe("grant caps", () => {
     assert.isTrue(Result.isFailure(Schema.decodeUnknownResult(CloudflarePolicy)({ rules: [], grantCaps: [{ action: "worker.deploy", cap: { minutes: 1441, uses: 5 } }] })))
     assert.isTrue(Result.isFailure(Schema.decodeUnknownResult(CloudflarePolicy)({ rules: [], grantCaps: [{ action: "r2.public_write", cap: { minutes: 1, uses: 1 } }] })))
   })
+
+  it.effect("scopes assets.upload anyOperation grants to account and Worker resource with a 15 min / 5 use cap", () =>
+    Effect.gen(function* () {
+      const action = yield* actionOf("assets.upload")
+      const other = (yield* actionsOf(authorize({ method: "POST", url: `${A}/workers/scripts/other/assets-upload-session`, body: { manifest: {} } })))[0]
+      if (other === undefined) return assert.fail("no other assets.upload")
+      const scope = cloudflareGrantScopeFor(cloudflareDefaultPolicy, {
+        agentId: "laptop",
+        action,
+        width: "anyOperation",
+        limit: { minutes: 15, uses: 5 },
+      })
+      assert.isTrue(Result.isSuccess(scope))
+      if (Result.isFailure(scope)) return
+      assert.deepStrictEqual(scope.success.targets, { account, resource: "worker/api" })
+      const grant: CloudflareGrant = { id: "g-assets", scope: scope.success, createdAt: 0, used: 0 }
+      assert.isTrue(cloudflareGrantCovers(cloudflareDefaultPolicy, grant, { agentId: "laptop", action, now: 1000 }))
+      assert.isFalse(cloudflareGrantCovers(cloudflareDefaultPolicy, grant, { agentId: "laptop", action: other, now: 1000 }))
+      const over = cloudflareGrantScopeFor(cloudflareDefaultPolicy, {
+        agentId: "laptop",
+        action,
+        width: "anyOperation",
+        limit: { minutes: 16, uses: 5 },
+      })
+      assert.isTrue(Result.isFailure(over) && over.failure.reason === "cap-exceeded")
+    }),
+  )
 })
 
 describe("rules", () => {
@@ -325,6 +352,27 @@ describe("the intent and the approval view", () => {
       const before = cloudflarePresenter.approval(intent)[0]?.items.find((item) => item.ref === "/actions/0/before/content")
       assert.strictEqual(before?.label, "Current record from Cloudflare: content")
       assert.strictEqual(before?.style, "code")
+    }),
+  )
+
+  it.effect("warns of a charge on the requests of spend.commit, and on no Smart Shield change that is not one", () =>
+    Effect.gen(function* () {
+      const shield = (body: object) => ({ method: "PATCH", url: `${Z}/smart_shield`, body })
+      const registration = { method: "POST", url: `${A}/registrar/registrations`, body: { domain_name: "example.dev" } }
+      for (const [sent, warns] of [
+        [{ method: "PATCH", url: `${Z}/argo/smart_routing`, body: { value: "on" } }, true],
+        [shield({ smart_routing: { value: "on" } }), true],
+        [shield({ cache_reserve: { value: "on" }, smart_tiered_cache: { value: "on" } }), true],
+        [registration, true],
+        [shield({ smart_tiered_cache: { value: "on" } }), false],
+      ] as const) {
+        const shown = cloudflarePresenter.approval(yield* intentOf(authorize(sent))).flatMap((section) => section.items).map((item) => item.label)
+        assert.strictEqual(shown.includes("Loophole warning: spend.commit"), warns, JSON.stringify(sent))
+      }
+      // The narrower rule the warning names.
+      const oneZone = withRules([{ action: "spend.commit", zone: "example.com", mode: "allow" }])
+      assert.strictEqual((yield* decide(oneZone, authorize({ method: "PATCH", url: `${Z}/argo/smart_routing`, body: { value: "on" } }))).mode, "allow")
+      assert.strictEqual((yield* decide(oneZone, authorize(registration))).mode, "ask")
     }),
   )
 

@@ -158,3 +158,58 @@ func TestInspectGateHealthValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestHasSecurityDestination(t *testing.T) {
+	var status int
+	var contentType string
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/internal/security-events/destinations" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.Error(w, "bad path", http.StatusNotFound)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer "+testSecret {
+			t.Errorf("Authorization = %q, want seam secret", got)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if contentType != "" {
+			w.Header().Set("Content-Type", contentType)
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	cfg, err := config.Parse([]string{"SCRO_PROXY_VAULT_ORIGIN=https://vault.example.com", "SCRO_PROXY_GATE_URL=" + srv.URL, "SCRO_PROXY_SEAM_SECRET=" + testSecret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRelay(*cfg.GateProcess, "https://vault.example.com", 0, srv.Client())
+
+	for _, tc := range []struct {
+		name        string
+		status      int
+		contentType string
+		body        string
+		wantHas     bool
+		wantOK      bool
+	}{
+		{"true", http.StatusOK, "application/json; charset=utf-8", `{"has_security_destination":true}`, true, true},
+		{"false", http.StatusOK, "application/json", `{"has_security_destination":false}`, false, true},
+		{"missing field", http.StatusOK, "application/json", `{}`, false, false},
+		{"non-boolean field", http.StatusOK, "application/json", `{"has_security_destination":"yes"}`, false, false},
+		{"non-json content type", http.StatusOK, "text/plain", `{"has_security_destination":true}`, false, false},
+		{"404 older gate", http.StatusNotFound, "application/json", `{"error":"not_found"}`, false, false},
+		{"500 error", http.StatusInternalServerError, "application/json", `{"error":"internal"}`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, contentType, body = tc.status, tc.contentType, tc.body
+			has, ok := r.HasSecurityDestination(context.Background())
+			if has != tc.wantHas || ok != tc.wantOK {
+				t.Fatalf("HasSecurityDestination() = (%v, %v), want (%v, %v)", has, ok, tc.wantHas, tc.wantOK)
+			}
+		})
+	}
+}

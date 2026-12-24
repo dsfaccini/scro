@@ -112,6 +112,8 @@ export const serviceTargets: Readonly<Record<ServiceModelName, ReadonlyArray<Tar
   ],
   "bedrock-runtime": [m("modelId", "model"), m("guardrailIdentifier", "guardrail")],
   secretsmanager: [m("SecretId", "secret"), m("SecretIdList", "secret")],
+  ec2: [m("InstanceId", "instance"), m("InstanceIds", "instance")],
+  servicequotas: [],
   ssm: [
     m("DocumentName", "document"),
     m("InstanceIds", "instance"),
@@ -176,6 +178,8 @@ export const operationTargets: Readonly<Record<ServiceModelName, Readonly<Record
   secretsmanager: {
     CreateSecret: [m("Name", "secret")],
   },
+  ec2: {},
+  servicequotas: {},
   ssm: {
     CreateActivation: [m("IamRole", "role")],
     CreateAssociation: ssmAssociationTargets,

@@ -15,6 +15,7 @@ import * as cloudflareRequests from "../../../../../packages/core/src/cloudflare
 import * as flyRequests from "../../../../../packages/core/src/fly/requests.fixture"
 import * as railwayLookups from "../../../../../packages/core/src/railway/lookup.fixture"
 import { realRequests as railwayRequests } from "../../../../../packages/core/src/railway/real-requests.fixture"
+import { wrongSelections } from "../../../test/approval-picks"
 import type { ApprovalOptions } from "../../lib/approval-api"
 import { openingPick } from "../../ui-flows/approval"
 import { azureApprovalPages } from "../azure/pages"
@@ -146,6 +147,15 @@ describe("what an approval opens on", () => {
         assert.strictEqual(pick.minutes, Math.max(...(options?.forAWhile?.durations ?? [])), kind)
       }
       assert.deepStrictEqual(wider, Object.fromEntries(Object.entries(allowed).map(([kind, { width }]) => [kind, width])))
+    }),
+  )
+
+  it.effect("selects one choice of each word at every pick, and choosing it again changes nothing", () =>
+    Effect.gen(function* () {
+      for (const { kind, options, once } of yield* opened) {
+        const detail = { agentId: "laptop", instanceId: null, options, summary: kind, view: [], ...(once === undefined ? {} : { parts: once }) }
+        assert.deepStrictEqual(wrongSelections(detail), [], kind)
+      }
     }),
   )
 

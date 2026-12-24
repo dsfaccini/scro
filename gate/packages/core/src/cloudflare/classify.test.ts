@@ -817,3 +817,51 @@ describe("the dogfood's requests", () => {
     assert.deepInclude(routeRead, { action: "read", resource: "worker/scro-dogfood-worker" })
   })
 })
+
+describe("Cache Reserve", () => {
+  it("asks as spend.commit when it is set directly, and as no spend when it is read or cleared", () => {
+    const cacheReserve = `${Z}/cache/cache_reserve`
+    for (const value of ["on", "off"]) assert.deepStrictEqual(actionsOf({ method: "PATCH", url: cacheReserve, body: { value } }), ["spend.commit"])
+    assert.deepStrictEqual(actionsOf({ method: "GET", url: cacheReserve }), ["read"])
+    assert.deepStrictEqual(actionsOf({ method: "POST", url: `${cacheReserve}_clear` }), ["write.other"])
+  })
+})
+
+describe("smart_shield spend split", () => {
+  it("classifies smart_routing and cache_reserve as spend.commit, leaves other members security.write, and fails closed on unread bodies", () => {
+    assert.deepStrictEqual(actionsOf({ method: "PATCH", url: `${Z}/smart_shield`, body: { smart_routing: { value: "on" } } }), ["spend.commit"])
+    assert.deepStrictEqual(actionsOf({ method: "PATCH", url: `${Z}/smart_shield`, body: { cache_reserve: { value: "on" } } }), ["spend.commit"])
+    assert.deepStrictEqual(actionsOf({ method: "PATCH", url: `${Z}/smart_shield`, body: { smart_routing: { value: "off" } } }), ["spend.commit"])
+    assert.deepStrictEqual(actionsOf({ method: "PATCH", url: `${Z}/smart_shield`, body: { smart_tiered_cache: { value: "on" } } }), ["security.write"])
+    assert.deepStrictEqual(actionsOf({ method: "PATCH", url: `${Z}/smart_shield`, body: {} }), ["security.write"])
+    assert.deepStrictEqual(
+      [...actionsOf({ method: "PATCH", url: `${Z}/smart_shield`, body: { smart_routing: { value: "on" }, regional_tiered_cache: { value: "on" } } })].toSorted(),
+      ["security.write", "spend.commit"],
+    )
+
+    const cut = classified({
+      method: "PATCH",
+      url: `${Z}/smart_shield`,
+      body: '{"smart_routing":{"value":"o',
+      headers: { "content-type": "application/json" },
+      truncated: true,
+    })
+    assert.deepStrictEqual(cut.actions.map((a) => a.action).toSorted(), ["security.write", "spend.commit"])
+    assert.deepStrictEqual(cut.findings, [{ kind: "body-not-read" }])
+
+    for (const bad of ["[]", "null"]) {
+      assert.strictEqual(
+        refused({ method: "PATCH", url: `${Z}/smart_shield`, body: bad, headers: { "content-type": "application/json" } }),
+        "bad-value",
+      )
+    }
+
+    assert.deepStrictEqual(
+      actionsOf({ method: "PATCH", url: `${Z}/smart_shield` }).toSorted(),
+      ["security.write", "spend.commit"],
+    )
+
+    assert.deepStrictEqual(actionsOf({ method: "GET", url: `${Z}/smart_shield` }), ["read"])
+    assert.deepStrictEqual(actionsOf({ method: "POST", url: `${Z}/smart_shield/cache_reserve_clear` }), ["security.write"])
+  })
+})
