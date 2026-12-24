@@ -188,10 +188,10 @@ The page, before the tap:
    keep the chosen audience (`"group"` or `"machine"`, defaulting to `"group"`
    when `chosen.audience` is omitted); `"group"` adds `"groupId": grant.group.id`
    to the signed grant scope so the grant covers only that session group. The
-   target, actions, duration and use limit appear before the tap. "Change
-   duration" shows a chip for 15 min, 1 h, 4 h, 8 h and 24 h under the cap, the
-   cap itself and the chosen minutes, which the approval page may have typed;
-   its uses are the cap's (approval-options §6.3). The button names the pick:
+   target, actions, duration and use limit appear before the tap. The time
+   in the sentence is a `<select>` of 15 min, 1 h, 4 h, 8 h and 24 h under the
+   cap, the cap itself and the chosen minutes, which the approval page may have
+   typed, with "another time…" to type one; its uses are the cap's (approval-options §6.3). The button names the pick:
    "Allow until 18:40 with passkey", with the day when the end is not today.
 3. Builds the grant: `null` to approve once; otherwise the chosen choice's
    `scope`, parsed, with `limit: {minutes, uses}` added (and `groupId` added

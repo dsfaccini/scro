@@ -1,4 +1,5 @@
 import { Icon } from "./icons"
+import { Hint } from "./ui"
 
 /** Who wrote the text, as far as scro knows. */
 export type TextSource = "agent" | "github" | "request-or-github"
@@ -35,7 +36,7 @@ export function AgentText({
   readonly source?: TextSource
   /** Code, such as a patch: monospace, each line as written. */
   readonly code?: boolean
-  /** One short text near the top of a page, such as a PR title: the note shrinks to the label line. */
+  /** One short text near the top of a page, such as a PR title: the note is in a hint beside the label. */
   readonly compact?: boolean
 }) {
   const { from, note } = sources[source]
@@ -44,10 +45,10 @@ export function AgentText({
       <p className="agent-text-label">
         <Icon name="agent" />
         {label} — {from}
+        {compact && <Hint label="About this text">{note}</Hint>}
       </p>
       {!compact && <p className="agent-text-note">{note}</p>}
       {code ? <pre className="agent-text-body agent-text-code">{text}</pre> : <p className="agent-text-body">{text}</p>}
-      {compact && <p className="agent-text-note">{note}</p>}
     </section>
   )
 }

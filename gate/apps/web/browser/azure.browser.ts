@@ -97,9 +97,9 @@ describe("the Azure gate on a phone", () => {
       const link = page.locator("a[href^='/approvals/apr_']", { hasText: /template\.deploy/ }).first()
       await link.waitFor()
       await link.click()
-      await page.getByRole("button", { name: "Approve" }).waitFor()
+      await page.getByRole("button", { name: "Review and approve" }).waitFor()
       const text = (await page.locator("main").textContent()) ?? ""
-      for (const shown of ["Deploy template", "Open to any address", "upload-batch", "network.expose", "code.run"]) assert.include(text, shown)
+      for (const shown of ["deploy template", "Open to any address", "upload-batch", "network.expose", "code.run"]) assert.include(text, shown)
       await check(page, "approval")
     } finally {
       held.abort()
@@ -135,7 +135,7 @@ describe("the Azure gate's network rule on a phone", () => {
       const link = page.locator("a[href^='/approvals/apr_']", { hasText: /network\.expose/ }).first()
       await link.waitFor()
       await link.click()
-      await page.getByRole("button", { name: "Approve" }).waitFor()
+      await page.getByRole("button", { name: "Review and approve" }).waitFor()
       assert.include((await page.locator("main").textContent()) ?? "", "destinationportrange: 22")
       await check(page, "network-rule")
     } finally {

@@ -352,6 +352,10 @@ var providerKeyPages = map[string]bool{
 // in a new tab, to docs/how-it-works.md. Nothing is loaded from it.
 const docsOrigin = "https://github.com"
 
+// pullLink is the one place app.js names GitHub: the link to the signed pull
+// request, opened in a new tab (C-sentence-approval-form). Nothing is loaded from it.
+const pullLink = "href: `https://github.com/${targets.repo}/pull/${targets.pr}`, target: \"_blank\", rel: \"noopener noreferrer\""
+
 // The page loads nothing from another origin and runs no inline code, so the
 // CSP above holds without exceptions.
 func TestAssetsSelfContained(t *testing.T) {
@@ -367,6 +371,12 @@ func TestAssetsSelfContained(t *testing.T) {
 		data, err := os.ReadFile(filepath.Join("assets", ent.Name()))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if ent.Name() == "app.js" {
+			if n := bytes.Count(data, []byte(pullLink)); n != 1 {
+				t.Errorf("app.js holds the pull request link %d times, want 1", n)
+			}
+			data = bytes.Replace(data, []byte(pullLink), nil, 1)
 		}
 		for _, m := range external.FindAll(data, -1) {
 			named := ent.Name() == "app.js" && providerKeyPages[string(m)] ||

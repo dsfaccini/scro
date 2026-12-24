@@ -29,6 +29,7 @@ import {
   type ViewItem,
   type ViewSection,
 } from "../render-model"
+import { anyOperation, anySentence, modelSentence, namedTarget, sentenceLabel } from "../sentence"
 import { cloudflareActions } from "./actions"
 import { type CloudflareGrant, cloudflareGrantIssue, type CloudflareGrantScope, cloudflareGrantScopeOf, type CloudflareGrantWidth, cloudflareGrantWidthsFor } from "./grant"
 import { type CloudflareIntent, type CloudflareIntentAction, cloudflareIntentAction } from "./intent"
@@ -36,6 +37,7 @@ import type { CloudflareCallAction, CloudflareResolver } from "./lookup"
 import { type CloudflareCredential, cloudflareGrantCapFor, type CloudflarePolicy, type CloudflareRule, type CloudflareTargetKey } from "./policy"
 import { cloudflarePolicyChange } from "./policy-diff"
 import type { CloudflarePolicyEdit } from "./proposal"
+import { cloudflareReachPhrase, cloudflareTargetNames } from "./reach-words"
 import type { CloudflareSignedAction } from "./recheck"
 
 /** The types the Cloudflare gate module is built on: its lookups go through `CloudflareResolver` (§8.4). */
@@ -152,26 +154,23 @@ const approval = (intent: CloudflareIntent): ReadonlyArray<ViewSection> => {
   ])
 }
 
-const widthLabels: Readonly<Record<CloudflareGrantWidth, string>> = {
-  exact: "This operation on these targets only",
-  anyOperation: "Any request of this action on this resource",
-  modelFamily: "Any ai.invoke op on this model family",
-  anyModel: "Any ai.invoke op on any model",
+/** A choice's label, from its scope only: what any request it covers does, in words. */
+const widthLabel = (scope: CloudflareGrantScope): string => {
+  const { action, width, targets } = scope
+  const resource = targets.resource ?? ""
+  const phrase = cloudflareReachPhrase(action, targets.resource)
+  if (width === "exact") return "This operation on these targets only"
+  if (width === "anyOperation" && !resource.startsWith("model/")) {
+    return sentenceLabel(anySentence(action, phrase, `${namedTarget(cloudflareTargetNames, resource)}${targets.zone === undefined ? "" : ` (${targets.zone})`}`))
+  }
+  return sentenceLabel(modelSentence({ ...anyOperation(action, phrase), model: width === "anyModel" ? "any model" : resource.replace(/^model\//, "") }))
 }
 
 /** One grant choice at `width`. */
 const grant = (_intent: CloudflareIntent, width: string, scope: CloudflareGrantScope): GrantPresentation => {
   const targets = Object.keys(scope.targets).toSorted()
-  const labelText =
-    width === "modelFamily"
-      ? widthLabels.modelFamily
-      : width === "anyModel"
-        ? widthLabels.anyModel
-        : width === "anyOperation"
-          ? widthLabels.anyOperation
-          : widthLabels.exact
   return {
-    label: labelText,
+    label: widthLabel(scope),
     tone: width === "exact" ? "info" : "warning",
     items: [
       code("/action", "Action"),

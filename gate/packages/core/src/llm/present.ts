@@ -24,14 +24,16 @@ import {
   type ViewItem,
   type ViewSection,
 } from "../render-model"
+import { anyOperation, modelSentence, sentenceLabel } from "../sentence"
 import { policyRedactedContext, truncatedContext, unshownContext, unshownItem } from "../unshown"
 import { llmActions } from "./actions"
 import type { LlmCallAction } from "./classify"
-import { type LlmGrant, llmGrantIssue, type LlmGrantScope, llmGrantScopeOf, type LlmGrantWidth, llmGrantWidthsFor } from "./grant"
+import { type LlmGrant, llmGrantIssue, type LlmGrantScope, llmGrantScopeOf, llmGrantWidthsFor } from "./grant"
 import { type LlmIntent, type LlmIntentAction, llmIntentAction } from "./intent"
 import { type LlmCredential, llmGrantCapFor, type LlmPolicy, type LlmRule } from "./policy"
 import { llmPolicyChange } from "./policy-diff"
 import type { LlmPolicyEdit } from "./proposal"
+import { llmReachWords } from "./reach-words"
 import type { LlmSignedAction } from "./recheck"
 
 export interface LlmGateTypes extends GateTypes {
@@ -123,25 +125,16 @@ const approval = (intent: LlmIntent): ReadonlyArray<ViewSection> => {
   ])
 }
 
-const widthLabels: Readonly<Record<LlmGrantWidth, string>> = {
-  exact: "This operation on this model only",
-  anyOperation: "Any op of this action on this model",
-  modelFamily: "Any llm.invoke op on this vendor family",
-  anyModel: "Any llm.invoke op on any model",
-}
+/** A choice's label, from its scope only: what any request it covers does, in words. */
+const widthLabel = ({ action, width, targets }: LlmGrantScope): string =>
+  width === "exact"
+    ? "This operation on this model only"
+    : sentenceLabel(modelSentence({ ...anyOperation(action, llmReachWords[action]), model: width === "anyModel" ? "any model" : (targets.model ?? "any model"), rest: ` on ${targets.provider}` }))
 
 const grant = (_intent: LlmIntent, width: string, scope: LlmGrantScope): GrantPresentation => {
   const targets = Object.keys(scope.targets).toSorted()
-  const labelText =
-    width === "modelFamily"
-      ? widthLabels.modelFamily
-      : width === "anyModel"
-        ? widthLabels.anyModel
-        : width === "anyOperation"
-          ? widthLabels.anyOperation
-          : widthLabels.exact
   return {
-    label: labelText,
+    label: widthLabel(scope),
     tone: width === "exact" ? "info" : "warning",
     items: [
       code("/action", "Action"),

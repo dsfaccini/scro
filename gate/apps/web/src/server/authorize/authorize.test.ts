@@ -769,7 +769,7 @@ describe("authorize: grants", () => {
       const [id = ""] = yield* pendingApprovals(browser)
       const detail = yield* approvalDetail(browser, id)
       assert.deepStrictEqual(detail.grantCap, { minutes: 1440, uses: 100 })
-      assert.deepStrictEqual(detail.grantWidths, ["anyPr", "anyPrAndSensitive"])
+      assert.deepStrictEqual(detail.grantWidths, ["anyPr"])
       assert.strictEqual((yield* approve(browser, phone, id, { minutes: 240, uses: 100, width: "anyPr" })).status, 200)
       assert.strictEqual((yield* Fiber.join(held)).decision, "allow")
       // Another PR into main goes through; one whose head is in a fork asks.
@@ -1093,7 +1093,7 @@ describe("authorize: facts for the approval page", () => {
       const { browser, phone } = yield* signedIn
       const held = yield* Effect.forkChild(brokerCall(gitPush("main", shaA)))
       const [id = ""] = yield* pendingApprovals(browser)
-      assert.deepStrictEqual((yield* approvalDetail(browser, id)).grantWidths, ["anyCommit", "anyCommitAndSensitive"])
+      assert.deepStrictEqual((yield* approvalDetail(browser, id)).grantWidths, ["anyCommit"])
       assert.strictEqual((yield* approve(browser, phone, id, { minutes: 240, uses: 250, width: "anyCommit" })).status, 200)
       assert.strictEqual((yield* Fiber.join(held)).decision, "allow")
       assert.strictEqual((yield* brokerCall(gitPush("main", shaB))).decision, "allow")

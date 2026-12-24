@@ -102,7 +102,7 @@ describe("the Cloudflare gate", () => {
       )
       // The approval page opens with the deploy's grant picked at the cap; the vault page shows what the page stored (C287).
       const { options } = yield* approvalDetail(browser, id)
-      assert.deepStrictEqual(options?.forAWhile?.preselected, { key: "anyOperation", minutes: 15 })
+      assert.deepStrictEqual(options?.forAWhile?.preselected, { key: "anyOperation", minutes: 15, why: "A deploy sends several requests like this, so this covers those." })
       const unpicked = yield* begin("approval.begin", { approval_id: id })
       if (unpicked._tag !== "Success") return assert.fail("approval.begin refused")
       assert.isNull(unpicked.success.model.grant?.chosen ?? null)

@@ -1,7 +1,7 @@
 /**
  * Stores and page hooks for the `pg` gate.
  */
-import { approvalSchemas } from "@scro/core"
+import { approvalSchemas, titleSentence } from "@scro/core"
 import {
   applyPgEdits,
   parsePgIntent,
@@ -70,6 +70,7 @@ export const pgApprovalPages: ApprovalPages<PgGateTypes, GateServices> = {
   grantContains: (outer, inner) =>
     outer.targetId === inner.targetId && outer.operationId === inner.operationId,
   grantReach: (scope) => `run ${scope.operationId} on ${scope.targetId}`,
+  requestSentence: (intent) => titleSentence(pgIntentSummary(intent)),
   requestReach: (intent) => pgIntentSummary(intent),
   letsThrough: () => false,
   policyEnds: () => null,

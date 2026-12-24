@@ -1,5 +1,9 @@
 # In force now
 
+The approval page and the vault page now show one sentence whose words are the
+choices, and Deny opens its own screen (C-sentence-approval-form). The drawings
+and labels below show the earlier layout.
+
 How the person sees, and ends, what they have let their agents do beyond the
 policy. The owner approved §9's Q1 to Q13 as recommended on 2026-11-26
 (C226). §11 is the build order and what each step built.

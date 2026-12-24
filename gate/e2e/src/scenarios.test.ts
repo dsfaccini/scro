@@ -687,7 +687,7 @@ describe("gh and git through the proxy process and the gate process", () => {
     const approval = await nextApproval()
     const intent = Result.getOrThrow(parseIntent(approval.intent))
     expect(intent.actions.map((a) => [a.action, a.mode, a.targets.branch])).toEqual([["git.push", "ask", "release/e2e"]])
-    expect((await approvalDetail(stack.browser, approval.id)).grantWidths).toEqual(["exact", "exactAndSensitive", "wholeRepo", "wholeRepoAndSensitive"])
+    expect((await approvalDetail(stack.browser, approval.id)).grantWidths).toEqual(["exact", "wholeRepo"])
     expect(pushes()).toHaveLength(0)
     await approveOnce(stack.browser, stack.phone, approval.id, { width: "wholeRepo", limit: { minutes: 60, uses: 10 } })
     const first = await pushing

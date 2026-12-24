@@ -2,6 +2,6 @@
 
 Partly supersedes C36, C278 and C287:
 - Vault page approval ceremonies (`approval.begin` via `approvalContext`) no longer emit `grantLoopholeContext` lines.
-- Approval decision views drop the `loophole` badge and loophole text on let-through exclusions; `Now → Allowed for now` drops `LoopholeWarnings` from live timed grants.
+- `Now → Allowed for now` drops `LoopholeWarnings` from live timed grants.
 - Policy-change views keep loophole warnings intact: `PolicyView`, `ProposalEdits`, `AwsPolicyPanel`, `JsonPolicyPanel`, `ReviewAndSign`, `vault/policy.ts` (`policy.begin`), and `scro policy show` (C401).
 - Existing signed `loophole:<action>` facts inside non-GitHub intent payloads remain unchanged to preserve canonical intent bytes and `proxy/docs/testdata/render-model.json` vectors.

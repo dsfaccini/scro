@@ -49,7 +49,7 @@ and nothing on the approval page ends the asking.
 | Configuration reads | `read` allow | `read` allow | `read` allow | `read` allow (C349) | `read` allow (`railway.md` §8.5) | none |
 | Stored data reads | a repo's files are `read`, allow | `object.read`, `secret.read`, `parameter.read`, `ssm.data_read` ask (`aws-gate.md` "Data reads") | `object.read`, `vertex.data_read` ask (`google-cloud.md` §4.3) | `data.read`, `d1.query`, `analytics.query`, `secret.read` ask (C349, `cloudflare.md` §5) | `data.read`, `secret.read` ask (`railway.md` §8.5) | deliberate: a repo's files are the agent's work; a bucket, store or database holds production data. Challenged for D1: Q2 |
 | Hold | 90 s | 0: answers at once (`aws-gate.md` Summary, item 5) | 90 s | 50 s, `cf` gives up at 60 s (C352) | 50 s (`railway.md` §7.3) | deliberate, client timeouts |
-| This request only | yes | yes | yes | yes | yes | none |
+| Just once | yes | yes | yes | yes | yes | none |
 | Until 18:40 (a grant, picked on the approval page) | yes (C192, C227) | yes | yes | yes; the deploy's, Worker settings', Worker route's, tail's and D1 export's picked at the cap (C351, C379, C519) | yes; `railway up`'s picked, `exact` for 15 min (C407) | built: G1 |
 | From now on (Stop asking) | yes (C192) | this resource or named target, the account (C518) | this resource (not ephemeral Vertex caches), the project (C518) | this resource or zone (and DNS record type), the account (C518) | this service, environment or project (C407) | built: G2 |
 | Always allow a bot command | yes (D277) | — | — | — | — | GitHub semantics only |

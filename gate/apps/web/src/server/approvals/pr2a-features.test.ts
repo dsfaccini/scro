@@ -333,11 +333,11 @@ describe("remembered picks (7-day expiry, never preselect, End/deny/block/Forget
   it.effect("remembers newest grant per kind without preselecting option 2, forgets on Forget, End, deny, and after 7 days", () =>
     Effect.gen(function* () {
       const { browser, phone } = yield* signedIn
-      // Approve merge #12 with anyPr, 120 min (and let sensitive through -> remembered under base key `anyPr`!).
+      // Approve merge #12 with anyPr, 120 min.
       const h1 = yield* Effect.forkChild(brokerCall(merge(12)))
       const [id1 = ""] = yield* pendingApprovals(browser)
-      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId: id1, chosen: { width: "anyPrAndSensitive", minutes: 120 } })).status, 200)
-      assert.strictEqual((yield* approve(browser, phone, id1, { width: "anyPrAndSensitive", minutes: 120, uses: 100 })).status, 200)
+      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId: id1, chosen: { width: "anyPr", minutes: 120 } })).status, 200)
+      assert.strictEqual((yield* approve(browser, phone, id1, { width: "anyPr", minutes: 120, uses: 100 })).status, 200)
       assert.strictEqual((yield* Fiber.join(h1)).decision, "allow")
 
       // Listed on session-only GET /api/remembered-picks.

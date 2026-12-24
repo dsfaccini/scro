@@ -29,6 +29,7 @@ import {
   type ViewItem,
   type ViewSection,
 } from "../render-model"
+import { anySentence, namedTarget, sentenceLabel } from "../sentence"
 import { flyActions } from "./actions"
 import { type FlyGrant, flyGrantIssue, type FlyGrantScope, flyGrantScopeOf, type FlyGrantWidth, flyGrantWidthsFor } from "./grant"
 import { type FlyIntent, type FlyIntentAction, flyIntentAction } from "./intent"
@@ -36,6 +37,7 @@ import type { FlyCallAction, FlyResolver } from "./lookup"
 import { type FlyCredential, flyGrantCapFor, type FlyPolicy, type FlyRule, type FlyTargetKey } from "./policy"
 import { flyPolicyChange } from "./policy-diff"
 import type { FlyPolicyEdit } from "./proposal"
+import { flyReachWords, flyTargetNames } from "./reach-words"
 import type { FlySignedAction } from "./recheck"
 
 /** The types the Fly gate module is built on: its lookups go through `FlyResolver` (§6.3). */
@@ -124,17 +126,18 @@ const approval = (intent: FlyIntent): ReadonlyArray<ViewSection> => {
   ])
 }
 
-const widthLabels: Readonly<Record<FlyGrantWidth, string>> = {
-  exact: "This operation on these targets only",
-  anyOperation: "Any request of this action on this resource",
-  wholeApp: "Any request of this action on this app",
+/** A choice's label, from its scope only: what any request it covers does, in words. */
+const widthLabel = ({ action, width, targets }: FlyGrantScope): string => {
+  if (width === "exact") return "This operation on these targets only"
+  const app = targets.app ?? "any app"
+  return sentenceLabel(anySentence(action, flyReachWords[action], width === "wholeApp" ? `anything in app ${app}` : `${namedTarget(flyTargetNames, targets.resource ?? "")} (${app})`))
 }
 
 /** One grant choice at `width`. */
 const grant = (_intent: FlyIntent, width: string, scope: FlyGrantScope): GrantPresentation => {
   const targets = Object.keys(scope.targets).toSorted()
   return {
-    label: width === "wholeApp" ? widthLabels.wholeApp : width === "anyOperation" ? widthLabels.anyOperation : widthLabels.exact,
+    label: widthLabel(scope),
     tone: width === "exact" ? "info" : "warning",
     items: [
       code("/action", "Action"),

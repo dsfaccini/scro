@@ -1,5 +1,9 @@
 # Approval scopes
 
+The approval page and the vault page now show one sentence whose words are the
+choices, and Deny opens its own screen (C-sentence-approval-form). The drawings
+and labels below show the earlier layout.
+
 How the approval page offers every reach of a yes that makes sense, and how
 it remembers the one the person picks. Nothing here is built. It awaits the
 owner's answers to §10, Q1 to Q8; Q1 would revise C227, Q4 C192, and Q7

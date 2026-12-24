@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { approvalSchemas, entityChipsFromAxes, type GrantError, type ScopeAxis } from "@scro/core"
+import { approvalSchemas, ruleSentence, entityChipsFromAxes, type GrantError, operationSentence, type OperationWords, type ScopeAxis } from "@scro/core"
 import {
   railwayActions,
   applyRailwayEdits,
@@ -40,10 +40,13 @@ import {
   railwayScopeAxes,
   railwayStopAskingDrafts,
   type RailwayStopAskingReach,
+  railwayPresenter,
+  railwayReachWords,
+  railwayTargetNames,
 } from "@scro/core/railway"
 import { Effect, Result, Schema } from "effect"
 import { railwayRuleLoopholes } from "../../lib/policy-view"
-import { gateApprovalOptions } from "../approvals/gate-options"
+import { gateApprovalOptions, operationOf } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
 import type { ApprovalPages, PolicyPages } from "../authorize/served-gate"
@@ -83,30 +86,56 @@ export const railwayGrantText = (scope: RailwayGrantScope): string => {
 
 const isWidth = Schema.is(RailwayGrantWidth)
 
+/** The width an upload's page opens on, and why: its rerun may send other files (§8.7). */
+const opensOn = (action: RailwayCallAction) => {
+  const width = railwayPreselectedWidth(action)
+  return width === undefined ? undefined : { width, why: "This covers any more uploads to this service, whatever their files." }
+}
+
 /** A width's chip and what its grant lets the agent do, after "may". */
-const widthWords = (agentId: string, action: RailwayCallAction, width: string) => {
+const widthWords = (agentId: string, action: RailwayCallAction, operation: OperationWords | undefined, width: string) => {
   if (!isWidth(width)) return undefined
   const scope = railwayGrantScopeOf({ agentId, action, width, limit: { minutes: 1, uses: 1 } })
-  return scope === undefined ? undefined : { chip: width === "anyOperation" ? "Any request" : "This field", reach: `do ${railwayGrantText(scope)}` }
+  return scope === undefined ? undefined : {
+    chip: width === "anyOperation" ? "Any request" : "This field",
+    reach: `do ${railwayGrantText(scope)}`,
+    ...(operation === undefined ? {} : { parts: operationSentence(operation, { any: width === "anyOperation" }) }),
+  }
 }
 
 const reachChips: Readonly<Record<RailwayStopAskingReach, string>> = { service: "this service", environment: "this environment", project: "whole project" }
 
 /** The approval page's options: this request, until a time on the vault page's offer, or from now on (`gate-parity.md` G1, G2). */
+/** The asked action in words, for the approval sentence. */
+const operationIn = (intent: RailwayIntent) => {
+  const action = railwayAskedAction(intent)
+  return action === undefined ? undefined : operationOf(action, railwayPresenter.approval(intent), railwayIntentSummary(intent), railwayReachWords, railwayTargetNames)
+}
+
+/** The approval sentence of the request: its operation on its target. */
+const requestSentence = (intent: RailwayIntent) => {
+  const operation = operationIn(intent)
+  return operation === undefined ? undefined : operationSentence(operation)
+}
+
 const railwayOptions = (policy: RailwayPolicy, intent: RailwayIntent) => {
   const action = railwayAskedAction(intent)
   if (action === undefined) return null
   return gateApprovalOptions({
     agentId: intent.agentId,
+    action: action.action,
+    phrase: railwayReachWords[action.action],
     offer: railwayGrantOffer(policy, intent),
     capReason: railwayActions[action.action].capReason,
-    width: (width) => widthWords(intent.agentId, action, width),
-    preselected: railwayPreselectedWidth(action),
+    width: (width) => widthWords(intent.agentId, action, operationIn(intent), width),
+    preselected: opensOn(action),
     scopeAxes: railwayRuntimeAxes(intent),
     drafts: railwayStopAskingDrafts(policy, intent).map((draft) => ({
       reach: draft.reach,
       chip: reachChips[draft.reach],
       may: railwayRuleReach(draft.rule),
+      // A rule on an environment's own actions acts on the environment, not on something in it.
+      parts: ruleSentence(action.action, railwayRuleReach(draft.rule).replace(/^(do environment\.\w+) in environment /, "$1 on environment "), railwayReachWords[action.action], railwayTargetNames),
       anyOf: draft.anyOf,
       highImpact: railwayAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
     })),
@@ -167,6 +196,7 @@ export const railwayApprovalPages: ApprovalPages<RailwayGateTypes, GateServices>
   grantText: railwayGrantText,
   grantContains: railwayGrantContains,
   grantReach: (scope) => `do ${railwayGrantText(scope)}`,
+  requestSentence,
   requestReach: (intent) => `do ${railwayIntentSummary(intent)}`,
   letsThrough: railwayLetsThrough,
   policyEnds: railwayPolicyEnds,

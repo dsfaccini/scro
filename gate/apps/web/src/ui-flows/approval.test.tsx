@@ -74,12 +74,6 @@ const options: ApprovalOptions = {
         chip: "Any PR",
         reach: "merge any PR into main of octo/hello",
         stillAsks: ["PRs that change CI, build or dependency files", "PRs from forks"],
-        letThrough: {
-          key: "anyPrAndSensitive",
-          label: "Let PRs that change CI, build or dependency files through too",
-          warning: "A merge runs what the PR changed.",
-          stillAsks: ["PRs from forks"],
-        },
       },
     ],
     durations: [240, 60, 480, 1440],
@@ -109,7 +103,7 @@ const pending = detail({ options })
 const approved = detail({ status: "approved", waiting: false })
 /** Another agent's request that waits: the next request. */
 const waitingNext = { id: "apr_bbbbbbbbbbbbbbbb", gate: "github", summary: "label.add octo/hello#13 lgtm", title: null, createdAt: 1, waiting: true }
-const forAWhile: ApprovalPick = { _tag: "ForAWhile", key: "anyPr", minutes: 240, letThrough: false }
+const forAWhile: ApprovalPick = { _tag: "ForAWhile", key: "anyPr", minutes: 240 }
 const review: StopAskingReply = {
   standingDenies: [],
   draftId: "d1",
@@ -125,7 +119,7 @@ const states: { readonly [K in ApprovalPage["_tag"]]: Extract<ApprovalPage, { re
   Loading: { _tag: "Loading", moveOn: false, kept: null },
   Deciding: { _tag: "Deciding", detail: pending, error: null, pick: pickOnce, handedOffAt: null },
   PolicyReview: { _tag: "PolicyReview", detail: pending, pick: { _tag: "StopAsking", reach: "repo" }, review, handedOffAt: null },
-  Denying: { _tag: "Denying", detail: pending, readable: true },
+  Denying: { _tag: "Denying", detail: pending, pick: pickOnce, readable: true },
   Decided: { _tag: "Decided", detail: approved, next: null },
   MovingOn: { _tag: "MovingOn", detail: approved, to: { _tag: "List" } },
   Unreadable: { _tag: "Unreadable", detail: pending, error: null },
@@ -248,7 +242,7 @@ describe("the approval page's flow (ui-states §4.2)", () => {
   })
 
   it("a failed deny of an unreadable approval goes back to it, with the error", () => {
-    const back = approvalFlow.next({ _tag: "Denying", detail: pending, readable: false }, events.DenyFailed)
+    const back = approvalFlow.next({ _tag: "Denying", detail: pending, pick: pickOnce, readable: false }, events.DenyFailed)
     assert.deepStrictEqual(back, { _tag: "Unreadable", detail: pending, error: "scro did not answer." })
   })
 
@@ -271,6 +265,12 @@ describe("the approval page's flow (ui-states §4.2)", () => {
     for (const tag of ["Loading", "Denying", "Failed", "MovingOn"] as const) assert.deepStrictEqual(approvalReads(states[tag]), { _tag: "None" })
   })
 
+  it("C-sentence-approval-form: a failed deny goes back to the approval with the pick the person had made", () => {
+    const denying = approvalFlow.next({ ...states.Deciding, pick: forAWhile }, events.Deny)
+    const back = denying === undefined ? undefined : approvalFlow.next(denying, events.DenyFailed)
+    assert.deepStrictEqual(back, { ...states.Deciding, pick: forAWhile, error: "scro did not answer." })
+  })
+
   it("C-approval-page-return: a load of the page opens with the pick this tab kept, while the options hold it", () => {
     const store = new Map<string, string>()
     globalThis.sessionStorage = {
@@ -289,6 +289,9 @@ describe("the approval page's flow (ui-states §4.2)", () => {
     assert.isNull(keptPick("apr_bbbbbbbbbbbbbbbb"))
     store.set(`scro.approval-pick.${pending.id}`, '{"_tag":"ForAWhile","key":"anyPr"}')
     assert.isNull(keptPick(pending.id))
+    // A tab an older version left open kept a wider pick: it opens as the same pick without what that let through.
+    store.set(`scro.approval-pick.${pending.id}`, '{"_tag":"ForAWhile","key":"anyPr","minutes":37,"letThrough":true}')
+    assert.deepStrictEqual(keptPick(pending.id), { ...forAWhile, minutes: 37 })
     const loading: ApprovalPage = { _tag: "Loading", moveOn: false, kept: { ...forAWhile, minutes: 37 } }
     const opened = approvalFlow.next(loading, events["Read pending"])
     assert.deepStrictEqual(opened?._tag === "Deciding" ? opened.pick : undefined, { ...forAWhile, minutes: 37 })
@@ -315,7 +318,7 @@ describe("the approval page's flow (ui-states §4.2)", () => {
     if (options.forAWhile === null) return assert.fail("no grant option")
     const deploy = detail({ options: { ...options, forAWhile: { ...options.forAWhile, preselected: { key: "anyPr", minutes: 1440 } } } })
     const opened = approvalFlow.next(states.Loading, { _tag: "Read", detail: deploy, readable: true })
-    assert.deepStrictEqual(opened?._tag === "Deciding" ? opened.pick : undefined, { _tag: "ForAWhile", key: "anyPr", minutes: 1440, letThrough: false })
+    assert.deepStrictEqual(opened?._tag === "Deciding" ? opened.pick : undefined, { _tag: "ForAWhile", key: "anyPr", minutes: 1440 })
     const once = opened === undefined ? undefined : approvalFlow.next(opened, { _tag: "Pick", pick: pickOnce })
     const reread = once === undefined ? undefined : approvalFlow.next(once, { _tag: "Read", detail: deploy, readable: true })
     assert.deepStrictEqual(reread?._tag === "Deciding" ? reread.pick : undefined, pickOnce)
@@ -389,36 +392,19 @@ describe("the approval page's screens (ui-states §5.3, R5, R6)", () => {
     assert.notMatch(html, approveButton)
   })
 
-  it("Deciding: Pattern A Allow with Once picked, live signed sentence, DoF switches, and conditional From now on; Approve follows the pick", () => {
+  it("Deciding: the sentence with just once picked; what still asks and Approve follow the pick", () => {
     const html = screen(states.Deciding)
-    assert.include(html, '<legend class="visually-hidden">Allow</legend>')
-    assert.include(html, "This tap signs")
-    assert.match(html, /this merge once/)
-    assert.match(html, /class="time-chip" aria-pressed="true">Once<\/button>/)
-    assert.include(html, ">From now on</button>")
+    assert.include(html, '<h1 class="ask-sentence">Let ')
+    assert.match(html, /<option value="0" selected="">just once<\/option>/)
+    assert.include(html, ">from now on (changes your policy)</option>")
+    assert.include(html, ">Review and approve</button>")
+    assert.notInclude(html, "still ask")
     const granted = screen({ ...states.Deciding, pick: forAWhile })
-    assert.match(granted, />Review: allow until ([^<]*, )?\d\d?:\d\d( [AP]M)?<\/button>/)
-    assert.include(granted, "Still asks: PRs that change CI, build or dependency files, PRs from forks.")
-    assert.notInclude(granted, "End it any time on Now.")
     assert.include(granted, "merge any PR into main of octo/hello")
-    assert.include(granted, "limit 100 merges")
-    // With more than one width, Pattern A renders a color-linked Scope switch directly below the sentence.
-    const widened: ApprovalOptions =
-      options.forAWhile === null
-        ? options
-        : {
-            ...options,
-            forAWhile: {
-              ...options.forAWhile,
-              widths: [...options.forAWhile.widths, { key: "wholeRepo", chip: "Anything in the repo", reach: "merge any PR of octo/hello", stillAsks: [], letThrough: null }],
-            },
-          }
-    const wide = screen({ _tag: "Deciding", detail: detail({ options: widened }), error: null, pick: forAWhile, handedOffAt: null })
-    assert.include(wide, 'aria-label="Scope"')
-    assert.include(wide, "Anything in the repo")
-    const letThrough = screen({ ...states.Deciding, pick: { ...forAWhile, letThrough: true } })
-    assert.include(letThrough, "Still asks: PRs from forks.")
-    assert.notInclude(letThrough, "A merge runs what the PR changed.")
+    assert.match(granted, /<b translate="no">until [^<]+<\/b>/)
+    assert.include(granted, '<b translate="no">100 times</b>')
+    assert.include(granted, "Pull requests that change CI, build or dependency files, or come from forks, still ask.")
+    assert.include(granted, ">Review and approve</button>")
     const stop = screen({ ...states.Deciding, pick: { _tag: "StopAsking", reach: "owner" } })
     assert.include(stop, ">Review the policy change</button>")
     assert.include(stop, "every octo repo until you change it back.")
@@ -452,8 +438,8 @@ describe("the approval page's screens (ui-states §5.3, R5, R6)", () => {
     assert.strictEqual(screen(handedOff), before)
     assert.notInclude(before, "Open the vault page again")
     assert.notInclude(before, "This page updates itself.")
-    assert.match(before, /<fieldset class="dof-stack approval-question">/)
+    assert.match(before, /<h1 class="ask-sentence">/)
     const denying = screen(states.Denying)
-    assert.match(denying, /disabled=""><svg[^]*?<\/svg>Denying…<\/button>/)
+    assert.match(denying, /disabled="">Deny<\/button>/)
   })
 })

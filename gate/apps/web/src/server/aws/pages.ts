@@ -5,7 +5,7 @@
  * pages and the agent API serve AWS records beside GitHub's. Step 10's
  * `aws/gate.ts` spreads `awsStores` and these hooks into its `ServedGate`.
  */
-import { approvalSchemas, entityChipsFromAxes, type GrantError, resolveScopeAxis, type ScopeAxis } from "@scro/core"
+import { anyOperation, approvalSchemas, entityChipsFromAxes, type GrantError, modelSentence, operationSentence, type ReachPhrase, resolveScopeAxis, type ScopeAxis, type Sentence, titleWords } from "@scro/core"
 import {
   awsActions,
   applyAwsEdits,
@@ -46,6 +46,9 @@ import {
   isAwsHighImpact,
   isBedrockComposableAction,
   parseAwsIntent,
+  awsPresenter,
+  type AwsRule,
+  awsReachWords,
 } from "@scro/core/aws"
 import { Effect, Result, Schema } from "effect"
 import { gateApprovalOptions } from "../approvals/gate-options"
@@ -142,6 +145,67 @@ const awsWidthChip = (width: AwsGrantWidth): string => {
   }
 }
 
+const bedrockText = (scope: AwsGrantScope): string => {
+  const { bucket, key } = scope.targets
+  if (scope.action !== "bedrock.async_invoke" || bucket?.name === undefined) return ""
+  if (scope.keyPrefix !== undefined) return ` writing to s3://${bucket.name}/${scope.keyPrefix}`
+  return key?.name === undefined ? ` writing to bucket ${bucket.name}` : ` writing to s3://${bucket.name}/${key.name}`
+}
+
+/** The approval sentence of a request or a grant: a Bedrock one names the model and the region on their own. */
+const scopeSentence = (intent: AwsIntent, scope: AwsGrantScope): Sentence | undefined => {
+  const title = awsPresenter.approval(intent)[0]?.title
+  if (title === undefined) return undefined
+  if (isBedrockComposableAction(scope.action)) {
+    const m = effectiveMatchers(scope)
+    const model = awsAskedAction(intent)?.targets.model?.name ?? scope.targets.model?.name
+    const region = scope.targets.model?.region ?? scope.targets.guardrail?.region ?? scope.targets.bucket?.region ?? intent.request.signing?.region
+    return modelSentence({
+      ...(m.operationMatch === "anyAction" ? anyOperation(scope.action, awsReachWords[scope.action]) : { operation: titleWords(title) }),
+      model:
+        m.modelMatch === "any"
+          ? "any model"
+          : m.modelMatch === "baseModel"
+            ? `${scope.baseModel ?? ""} (any region prefix)`
+            : (model ?? (scope.targets.guardrail?.name === undefined ? "no model" : `guardrail ${scope.targets.guardrail.name}`)),
+      place: m.regionMatch === "any" ? "in any region" : region === undefined ? "in this region" : `in ${region}`,
+      rest: `${bedrockText(scope)} of account ${scope.account}`,
+    })
+  }
+  const reached = Object.entries(scope.targets).flatMap(([kind, target]) => (target === undefined ? [] : [{ ...target, kind }]))
+  if (reached.some((target) => target.name === undefined)) return undefined
+  // A target outside the credential's account, or in one AWS did not name, says so on its own.
+  const elsewhere = reached.some((target) => target.account !== scope.account)
+  const targets = reached.map(({ kind, name, account }) =>
+    account === scope.account ? `${kind} ${name}` : `${kind} ${name} ${account === undefined ? "(account unknown)" : `of account ${account}`}`,
+  )
+  if (targets.length === 0) return undefined
+  const under = scope.keyPrefix === undefined ? "" : `, any key under ${scope.keyPrefix}`
+  const regions = [...new Set(Object.values(scope.targets).flatMap((target) => (target?.region === undefined || target.region === "" ? [] : [target.region])))]
+  return operationSentence({
+    action: scope.action,
+    operation: titleWords(title),
+    target: `${targets.join(", ")}${under} ${elsewhere ? "with the credential of" : "in"} account ${scope.account}${regions.length === 0 ? "" : `, ${regions.join(", ")}`}`,
+  })
+}
+
+/** The approval sentence of a Bedrock rule, which names no operation. */
+const bedrockRuleSentence = (rule: AwsRule, phrase: ReachPhrase | undefined): Sentence => {
+  const { model, baseModel, guardrail, bucket } = rule.when ?? {}
+  return modelSentence({
+    ...anyOperation(rule.action, phrase),
+    model: model ?? (baseModel !== undefined ? `${baseModel} (any region prefix)` : guardrail !== undefined ? `guardrail ${guardrail}` : "any model"),
+    place: rule.region === undefined ? "in any region" : `in ${rule.region}`,
+    rest: `${bucket === undefined ? "" : ` writing to bucket ${bucket}`}${rule.account === undefined ? "" : ` of account ${rule.account}`}`,
+  })
+}
+
+const requestSentence = (intent: AwsIntent): Sentence | undefined => {
+  const action = awsAskedAction(intent)
+  const scope = action === undefined ? undefined : awsGrantScopeOf({ agentId: intent.agentId, action, width: "exact", limit: { minutes: 1, uses: 1 } })
+  return scope === undefined ? undefined : scopeSentence(intent, scope)
+}
+
 /** A width's chip, cap and what its grant lets the agent do, after "may". */
 const widthWords = (policy: AwsPolicy, intent: AwsIntent, action: AwsCallAction, width: string) => {
   if (!isWidth(width)) return undefined
@@ -149,9 +213,11 @@ const widthWords = (policy: AwsPolicy, intent: AwsIntent, action: AwsCallAction,
   if (scope === undefined) return undefined
   const cap = awsGrantCapFor(policy, action.action, width)
   const reach = isBedrockComposableAction(action.action) ? `run ${bedrockGrantSentence(intent, scope)}` : `do ${awsGrantText(scope)}`
+  const parts = scopeSentence(intent, scope)
   return {
     chip: awsWidthChip(width),
     reach,
+    ...(parts === undefined ? {} : { parts }),
     ...(cap === "none" ? {} : { cap }),
     ...(width === "exact" ? {} : { tone: "warning" as const }),
   }
@@ -159,7 +225,7 @@ const widthWords = (policy: AwsPolicy, intent: AwsIntent, action: AwsCallAction,
 
 /**
  * Resolves gate-owned AWS `ScopeAxis` descriptors (preserving `#76` `observable`
- * metadata and Pattern A color tones) for an AWS approval.
+ * metadata and color tones) for an AWS approval.
  */
 const awsRuntimeAxes = (policy: AwsPolicy, intent: AwsIntent, action: AwsCallAction): ReadonlyArray<ScopeAxis> => {
   const specs = awsScopeAxesForAction(action.action, { hasModel: action.targets.model !== undefined })
@@ -229,6 +295,8 @@ const awsOptions = (policy: AwsPolicy, intent: AwsIntent) => {
   if (action === undefined) return null
   return gateApprovalOptions({
     agentId: intent.agentId,
+    action: action.action,
+    phrase: awsReachWords[action.action],
     offer: awsGrantOffer(policy, intent),
     capReason: awsActions[action.action].capReason,
     width: (width) => widthWords(policy, intent, action, width),
@@ -238,6 +306,7 @@ const awsOptions = (policy: AwsPolicy, intent: AwsIntent) => {
       reach: draft.reach,
       chip: awsRuleChip(draft.rule),
       may: awsRuleReach(draft.rule),
+      ...(isBedrockComposableAction(action.action) ? { parts: bedrockRuleSentence(draft.rule, awsReachWords[action.action]) } : {}),
       anyOf: draft.anyOf,
       highImpact: awsAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
     })),
@@ -304,6 +373,7 @@ export const awsApprovalPages: ApprovalPages<AwsGateTypes, GateServices> = {
   grantText: awsGrantText,
   grantContains: awsGrantContains,
   grantReach: (scope) => `do ${awsGrantText(scope)}`,
+  requestSentence,
   requestReach: () => null,
   letsThrough: awsLetsThrough,
   policyEnds: awsPolicyEnds,

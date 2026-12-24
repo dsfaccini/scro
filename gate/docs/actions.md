@@ -335,8 +335,8 @@ page. Some grants are narrower than the cap says (D121):
 - A merge grant covers this PR's base, any PR into it but one from a fork;
   an auto-merge grant this PR at any head or any PR into its base; a
   default-branch push grant this branch at any commit, never a force push.
-  Each keeps out sensitive paths unless the person lets them through, as a
-  `release/*` push grant does (C190).
+  Each keeps out sensitive paths, as a `release/*` push grant does
+  (C-sentence-approval-form).
 - A `tag.push` grant pins its tag and the commit the tag points to, so it
   never covers moving the tag (D203); a `workflow.dispatch` grant its ref and
   the commit the ref points to; a `status.set` grant pins its commit and

@@ -1,11 +1,9 @@
 // What a grant covers, in plain words, for the approval page, the activity
 // page and the audit log. Identifiers show invisible characters (D73).
 import {
-  type ExclusionKey,
   exclusionKeys,
   type GrantScope,
   type GrantTargets,
-  type GrantWidth,
   revealInvisible,
   type StillAsksKey,
 } from "@scro/core/github"
@@ -53,10 +51,6 @@ export const grantScopeText = (scope: Pick<GrantScope, "action" | "repo" | "whol
   const anyPr = labels && scope.targets.pr === undefined ? " on any issue or PR, fork PRs and PRs opened later included" : ""
   return `${scope.action} in ${scope.repo}: ${text}${anyPr}${asks}`
 }
-
-/** A grant key's parts: its width, and `AndSensitive` when the person let sensitive paths through (`grantChoiceKey`). */
-export const grantChoiceKey = (width: GrantWidth, letThrough: ReadonlyArray<ExclusionKey>): string =>
-  letThrough.includes("sensitive") ? `${width}AndSensitive` : width
 
 /** What a grant lets the agent do without asking, after "may": `push to main of pydantic/pydantic-ai`. */
 export const grantReach = (
