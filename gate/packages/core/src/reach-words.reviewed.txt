@@ -910,8 +910,8 @@ cloudflare security.write
   PUT /zones/{zone_id}/token_validation/config/{config_id}/credentials
 
 cloudflare spend.commit
-  says: buy, transfer or change the registration of, order any certificate for, or turn Argo or Cache Reserve on or off for,
-  says: buy, transfer or change any domain registration, order any certificate, or turn Argo or Cache Reserve on or off,
+  says: buy, transfer or change the registration of, order any certificate for, change the plan of, or turn Argo or Cache Reserve on or off for,
+  says: buy, transfer or change any domain registration, order any certificate, change any zone's plan, or turn Argo or Cache Reserve on or off,
   PATCH /accounts/{account_id}/registrar/registrations/{domain_name}
   PATCH /zones/{zone_id}/argo/smart_routing
   PATCH /zones/{zone_id}/cache/cache_reserve
@@ -1458,7 +1458,7 @@ cloudflare zone.settings_write
   PUT /zones/{zone_id}/settings/origin_tls_compliance_modes
 
 cloudflare zone.write
-  says: add, pause, hold, release, or change the type, plan or nameservers of
+  says: add, pause, hold, release, or change the type or nameservers of
   DELETE /zones/{zone_id}/hold
   PATCH /zones/{zone_id}
   PATCH /zones/{zone_id}/hold
