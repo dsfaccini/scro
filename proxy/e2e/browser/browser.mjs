@@ -4338,10 +4338,13 @@ await capture("credential-agents-tap");
 await page.check("#tap label.confirm input");
 await page.click("#tap-approve");
 await page.waitForSelector("#notice:not([hidden])", { timeout: 15000 });
-checks.agentsAdded = { notice: (await text("#notice"))[0], users: await usersOf() };
+// The browser sends a closed dialog's close event, which drops the draft from the view, with the next frame.
+await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done())));
+checks.agentsAdded = { notice: (await text("#notice"))[0], users: await usersOf(),
+  drafts: await page.locator(`#credential-drafts button:has-text("Resume choosing the machines for ${SHARED}")`).count() };
 expect("machines: one tap gives the credential to both tokens, and the notice says when they get its placeholder names",
   JSON.stringify(checks.agentsAdded.users) === JSON.stringify([...sharedBefore, "laptop-codex", "laptop-import"].sort()) && /GH_TOKEN at their next scro run/.test(checks.agentsAdded.notice)
-  && !(await page.locator(`#credential-drafts button:has-text("Resume choosing the machines for ${SHARED}")`).count()), checks.agentsAdded);
+  && checks.agentsAdded.drafts === 0, checks.agentsAdded);
 await page.click(`${ghRow(SHARED)} .row-open`);
 await page.waitForSelector("#info-dialog[open]");
 checks.agentsInfo = (await page.evaluate(() => {

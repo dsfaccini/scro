@@ -151,6 +151,253 @@ const CredentialListResponse = Schema.Struct({
   ),
 })
 
+const WaitingListResponse = Schema.Struct({
+  items: Schema.Array(
+    Schema.Struct({
+      kind: Schema.String,
+      approval: Schema.optionalKey(Schema.Struct({ id: Schema.String })),
+    }),
+  ),
+})
+
+type CredentialListBody = typeof CredentialListResponse.Type
+
+export interface RehearsalRequestLike {
+  url(): string
+  method(): string
+}
+
+export interface RehearsalResponseLike {
+  url(): string
+  request(): RehearsalRequestLike
+  status(): number
+  ok(): boolean
+  text(): Promise<string>
+}
+
+export interface RehearsalPageLike {
+  on(event: "request", listener: (req: RehearsalRequestLike) => void): unknown
+  on(event: "response", listener: (res: RehearsalResponseLike) => void): unknown
+  on(event: "framenavigated", listener: (frame: unknown) => void): unknown
+  off(event: "request", listener: (req: RehearsalRequestLike) => void): unknown
+  off(event: "response", listener: (res: RehearsalResponseLike) => void): unknown
+  off(event: "framenavigated", listener: (frame: unknown) => void): unknown
+  mainFrame(): unknown
+  goto(url: string): Promise<unknown>
+}
+
+const matchesOriginPath = (rawUrl: string, origin: string, pathname: string): boolean => {
+  try {
+    const parsed = new URL(rawUrl)
+    return parsed.origin === origin && parsed.pathname === pathname
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Watches for a post-store `GET /v1/credentials` response after
+ * `POST /v1/actions` succeeds, ignoring stale pre-store responses that
+ * completed before or remained in flight across the store action.
+ *
+ * If an overlapping post-action response arrives without `credentialId`, it is
+ * retained as a fallback and waiting continues until either a response
+ * containing `credentialId` arrives or `timeoutMs` elapses. Returning
+ * `undefined` means no post-action credential list response arrived in time.
+ */
+export const createPostActionCredentialWaiter = (input: {
+  readonly page: Pick<RehearsalPageLike, "on" | "off">
+  readonly vaultOrigin: string
+  readonly credentialId: string
+  readonly timeoutMs?: number
+}): {
+  readonly wait: () => Promise<CredentialListBody | undefined>
+  readonly dispose: () => void
+} => {
+  const timeoutMs = input.timeoutMs ?? 10_000
+  let actionSucceeded = false
+  const postActionRequests = new Set<RehearsalRequestLike>()
+  let lastPostStoreList: CredentialListBody | undefined
+  let matchedList: CredentialListBody | undefined
+  const inFlight = new Set<Promise<void>>()
+  let done = false
+  let resolveWait: ((value: CredentialListBody | undefined) => void) | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const cleanup = (): void => {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+    }
+    input.page.off("request", onRequest)
+    input.page.off("response", onResponse)
+  }
+
+  const finish = (value: CredentialListBody | undefined): void => {
+    if (done) return
+    done = true
+    cleanup()
+    resolveWait?.(value)
+    resolveWait = undefined
+  }
+
+  const onRequest = (req: RehearsalRequestLike): void => {
+    if (done || !actionSucceeded || req.method() !== "GET") return
+    if (matchesOriginPath(req.url(), input.vaultOrigin, "/v1/credentials")) {
+      postActionRequests.add(req)
+    }
+  }
+
+  const onResponse = (res: RehearsalResponseLike): void => {
+    if (done) return
+    const req = res.request()
+    const status = res.status()
+    if (
+      !actionSucceeded &&
+      req.method() === "POST" &&
+      status >= 200 &&
+      status < 300 &&
+      matchesOriginPath(res.url(), input.vaultOrigin, "/v1/actions")
+    ) {
+      actionSucceeded = true
+      return
+    }
+    if (
+      !actionSucceeded ||
+      req.method() !== "GET" ||
+      status !== 200 ||
+      !matchesOriginPath(res.url(), input.vaultOrigin, "/v1/credentials")
+    ) {
+      return
+    }
+    const isPostActionReq = postActionRequests.has(req)
+    const task = res
+      .text()
+      .then((body) => {
+        if (done) return
+        const decoded = Schema.decodeUnknownSync(Schema.fromJsonString(CredentialListResponse))(body)
+        if (decoded.credentials.some((c) => c.id === input.credentialId)) {
+          matchedList = decoded
+          finish(decoded)
+        } else if (isPostActionReq) {
+          lastPostStoreList = decoded
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        inFlight.delete(task)
+      })
+    inFlight.add(task)
+  }
+
+  input.page.on("request", onRequest)
+  input.page.on("response", onResponse)
+
+  return {
+    wait: () => {
+      if (done) return Promise.resolve(matchedList ?? lastPostStoreList)
+      return new Promise((resolve) => {
+        resolveWait = resolve
+        timer = setTimeout(() => {
+          if (done) return
+          void Promise.allSettled(inFlight).then(() => {
+            finish(matchedList ?? lastPostStoreList)
+          })
+        }, timeoutMs)
+      })
+    },
+    dispose: () => {
+      done = true
+      cleanup()
+      resolveWait = undefined
+    },
+  }
+}
+
+/**
+ * Navigates to `url` and resolves with the first matching response whose
+ * request started after the main frame committed the new navigation, avoiding
+ * stale responses from the previous page.
+ */
+export const navigateAndWaitForResponse = async <R extends RehearsalResponseLike>(input: {
+  readonly page: {
+    on(event: "request", listener: (req: RehearsalRequestLike) => void): unknown
+    on(event: "response", listener: (res: R) => void): unknown
+    on(event: "framenavigated", listener: (frame: unknown) => void): unknown
+    off(event: "request", listener: (req: RehearsalRequestLike) => void): unknown
+    off(event: "response", listener: (res: R) => void): unknown
+    off(event: "framenavigated", listener: (frame: unknown) => void): unknown
+    mainFrame(): unknown
+    goto(url: string): Promise<unknown>
+  }
+  readonly url: string
+  readonly origin: string
+  readonly pathname: string
+  readonly method: string
+  readonly timeoutMs?: number
+}): Promise<R | undefined> => {
+  const timeoutMs = input.timeoutMs ?? 10_000
+  const mainFrame = input.page.mainFrame()
+  let navigated = false
+  const postNavRequests = new Set<RehearsalRequestLike>()
+  let settled = false
+  let matched: R | undefined
+  let resolveWait: ((value: R | undefined) => void) | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const cleanup = (): void => {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+    }
+    input.page.off("framenavigated", onFrameNavigated)
+    input.page.off("request", onRequest)
+    input.page.off("response", onResponse)
+  }
+
+  const finish = (value: R | undefined): void => {
+    if (settled) return
+    settled = true
+    matched = value
+    cleanup()
+    resolveWait?.(value)
+    resolveWait = undefined
+  }
+
+  const onFrameNavigated = (frame: unknown): void => {
+    if (frame === mainFrame) navigated = true
+  }
+
+  const onRequest = (req: RehearsalRequestLike): void => {
+    if (settled || !navigated || req.method() !== input.method) return
+    if (matchesOriginPath(req.url(), input.origin, input.pathname)) {
+      postNavRequests.add(req)
+    }
+  }
+
+  const onResponse = (res: R): void => {
+    if (settled) return
+    if (postNavRequests.has(res.request())) {
+      finish(res)
+    }
+  }
+
+  input.page.on("framenavigated", onFrameNavigated)
+  input.page.on("request", onRequest)
+  input.page.on("response", onResponse)
+
+  try {
+    await input.page.goto(input.url)
+    if (settled) return matched
+    return await new Promise<R | undefined>((resolve) => {
+      resolveWait = resolve
+      timer = setTimeout(() => finish(undefined), timeoutMs)
+    })
+  } finally {
+    cleanup()
+  }
+}
+
 const PolicyGetResponse = Schema.Struct({
   gate: Schema.String,
   gates: Schema.Array(Schema.String),
@@ -231,7 +478,6 @@ export class RehearsalBrowser {
   readonly cspViolations: Array<string> = []
   #assertions = 0
   #lastCredentials: typeof CredentialListResponse.Type | undefined
-  #lastApprovals: typeof ApprovalQueueResponse.Type | undefined
   readonly #allowedOrigins: ReadonlySet<string>
 
   private constructor(
@@ -373,13 +619,6 @@ export class RehearsalBrowser {
                   rb.#lastCredentials = Schema.decodeUnknownSync(Schema.fromJsonString(CredentialListResponse))(body)
                 })
                 .catch(() => undefined)
-            } else if (parsed.origin === rb.gateOriginUrl && parsed.pathname === "/api/approvals") {
-              void res
-                .text()
-                .then((body) => {
-                  rb.#lastApprovals = Schema.decodeUnknownSync(Schema.fromJsonString(ApprovalQueueResponse))(body)
-                })
-                .catch(() => undefined)
             }
           }
         }
@@ -498,18 +737,21 @@ export class RehearsalBrowser {
 
   /** Lists pending approval IDs via the real Gate UI (`/approvals`) without out-of-band fetches. */
   async listApprovalIdsFromUi(): Promise<ReadonlyArray<string>> {
-    const [res] = await Promise.all([
-      this.page
-        .waitForResponse((r) => new URL(r.url()).origin === this.gateOriginUrl && new URL(r.url()).pathname === "/api/approvals" && r.request().method() === "GET")
-        .catch(() => undefined),
-      this.page.goto(`${this.gateOriginUrl}/approvals`),
-    ])
+    const res = await navigateAndWaitForResponse({
+      page: this.page,
+      url: `${this.gateOriginUrl}/approvals`,
+      origin: this.gateOriginUrl,
+      pathname: "/api/waiting",
+      method: "GET",
+      timeoutMs: 10_000,
+    })
     if (res !== undefined && res.ok()) {
       const body = await res.text().catch(() => "")
       try {
-        const decoded = Schema.decodeUnknownSync(Schema.fromJsonString(ApprovalQueueResponse))(body)
-        this.#lastApprovals = decoded
-        return decoded.agents.flatMap((agent) => agent.approvals.map((a) => a.id))
+        const decoded = Schema.decodeUnknownSync(Schema.fromJsonString(WaitingListResponse))(body)
+        return decoded.items.flatMap((item) =>
+          item.kind === "approval" && item.approval !== undefined ? [item.approval.id] : [],
+        )
       } catch {
         // Fall through to DOM extraction.
       }
@@ -517,9 +759,7 @@ export class RehearsalBrowser {
     const hrefs = await this.page.locator('a[href^="/approvals/apr_"]').evaluateAll((els) =>
       els.map((el) => el.getAttribute("href") ?? "").filter((h) => h.startsWith("/approvals/apr_")),
     )
-    const fromDom = [...new Set(hrefs.map((h) => h.slice("/approvals/".length).split(/[?#]/)[0] ?? "").filter((id) => id !== ""))]
-    if (fromDom.length > 0) return fromDom
-    return this.#lastApprovals?.agents.flatMap((agent) => agent.approvals.map((a) => a.id)) ?? []
+    return [...new Set(hrefs.map((h) => h.slice("/approvals/".length).split(/[?#]/)[0] ?? "").filter((id) => id !== ""))]
   }
 
   async readApproval(id: string): Promise<ApprovalDetailBody> {
@@ -597,40 +837,32 @@ export class RehearsalBrowser {
     for (const extra of input.extraFields ?? []) {
       await this.page.locator(extra.selector).fill(extra.value)
     }
-    const credsRefresh =
-      this.mode.kind === "remote-https"
-        ? this.page
-            .waitForResponse(
-              (r) =>
-                new URL(r.url()).origin === this.vaultOriginUrl &&
-                new URL(r.url()).pathname === "/v1/credentials" &&
-                r.request().method() === "GET" &&
-                r.status() === 200,
-              { timeout: 10_000 },
-            )
-            .catch(() => undefined)
-        : undefined
     await this.page.locator("#credential-form button[type=submit]").click()
-    await this.actionTap()
-    await this.page.locator("#credential-dialog").waitFor({ state: "hidden" })
-    await this.page.locator("#credential-add").waitFor({ state: "visible" })
+    const credsWaiter =
+      this.mode.kind === "remote-https"
+        ? createPostActionCredentialWaiter({
+            page: this.page,
+            vaultOrigin: this.vaultOriginUrl,
+            credentialId: id,
+            timeoutMs: 10_000,
+          })
+        : undefined
+    let list: CredentialListBody | undefined
+    try {
+      await this.actionTap()
+      await this.page.locator("#credential-dialog").waitFor({ state: "hidden" })
+      await this.page.locator("#credential-add").waitFor({ state: "visible" })
 
-    let list: typeof CredentialListResponse.Type | undefined
-    if (this.mode.kind === "local-bridge") {
-      list = await this.readJson(this.vaultOriginUrl, "/v1/credentials", CredentialListResponse)
-    } else {
-      const refreshed = await credsRefresh
-      if (refreshed !== undefined) {
-        const body = await refreshed.text().catch(() => "")
-        try {
-          list = Schema.decodeUnknownSync(Schema.fromJsonString(CredentialListResponse))(body)
-          this.#lastCredentials = list
-        } catch {
-          list = this.#lastCredentials
-        }
+      if (this.mode.kind === "local-bridge") {
+        list = await this.readJson(this.vaultOriginUrl, "/v1/credentials", CredentialListResponse)
       } else {
-        list = this.#lastCredentials
+        list = await credsWaiter?.wait()
+        if (list !== undefined) {
+          this.#lastCredentials = list
+        }
       }
+    } finally {
+      credsWaiter?.dispose()
     }
     if (list !== undefined) {
       const stored = list.credentials.find((c) => c.id === id)
