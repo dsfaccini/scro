@@ -1215,9 +1215,13 @@ export class RehearsalBrowser {
 
     const handoffBtn = this.page.getByRole("button", { name: /^Review and approve$/i })
     await handoffBtn.waitFor()
-    if (input.mode === "grant") {
-      const time = this.page.getByRole("combobox", { name: "How long", exact: true })
-      await time.selectOption(await time.locator("option:not([disabled])").filter({ hasText: /^for / }).first().getAttribute("value"))
+    // The time is plain text, not a select, when the approval offers only "just once".
+    const time = this.page.getByRole("combobox", { name: "How long", exact: true })
+    if (input.mode === "grant" || (input.mode === "once" && (await time.count()) > 0)) {
+      const wanted = input.mode === "grant" ? /^for / : /^just once/
+      await time.selectOption(await time.locator("option:not([disabled])").filter({ hasText: wanted }).first().getAttribute("value"))
+      const picked = (await time.locator("option:checked").textContent()) ?? ""
+      expectCondition(wanted.test(picked), `approval time for "${input.mode}"`, String(wanted), picked)
     }
 
     const [beginRes] = await Promise.all([this.waitForPost("/v1/relay/approval.begin"), handoffBtn.click()])
