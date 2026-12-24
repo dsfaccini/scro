@@ -267,21 +267,29 @@ export const nextHint = (state: HintState, event: HintEvent): HintState => {
 
 /**
  * Puts a hint's explanation under its button, or over it where only that side
- * has the room, within the screen. Set through the CSSOM: the CSP blocks a
- * `style` attribute in the page's HTML.
+ * has the room, within the screen's edges that `.hint-body`'s `scroll-margin`
+ * keeps clear. One too tall for its side scrolls, and takes focus so that the
+ * keyboard scrolls it. Set through the CSSOM: the CSP blocks a `style`
+ * attribute in the page's HTML.
  */
 const placeHint = (button: HTMLElement, body: HTMLElement) => {
   const gap = 4
-  const edge = 16
   const at = button.getBoundingClientRect()
   const { clientWidth, clientHeight } = document.documentElement
-  const above = at.top - gap - edge
-  const below = clientHeight - at.bottom - gap - edge
+  const style = getComputedStyle(body)
+  const above = at.top - gap - parseFloat(style.scrollMarginTop)
+  const below = clientHeight - at.bottom - gap - parseFloat(style.scrollMarginBottom)
   const height = body.scrollHeight + body.offsetHeight - body.clientHeight
   const over = height > below && above > below
-  body.style.maxHeight = `${over ? above : below}px`
+  const room = over ? above : below
+  body.style.maxHeight = `${room}px`
   body.style.top = `${over ? at.top - gap - Math.min(height, above) : at.bottom + gap}px`
-  body.style.left = `${Math.max(edge, Math.min(at.left, clientWidth - edge - body.offsetWidth))}px`
+  body.style.left = `${Math.max(parseFloat(style.scrollMarginLeft), Math.min(at.left, clientWidth - parseFloat(style.scrollMarginRight) - body.offsetWidth))}px`
+  const names = { tabindex: "0", role: "group", "aria-label": button.getAttribute("aria-label") ?? "" }
+  for (const [name, value] of Object.entries(names)) {
+    if (height > room) body.setAttribute(name, value)
+    else body.removeAttribute(name)
+  }
 }
 
 /**
@@ -342,20 +350,24 @@ export function Hint({
   useLayoutEffect(() => {
     const [from, text] = [button.current, body.current]
     if (!open || from === null || text === null) return
-    text.showPopover()
-    placeHint(from, text)
-    const move = (event: Event) => {
-      if (event.target === text) return
-      const { top, bottom } = from.getBoundingClientRect()
-      if (bottom < 0 || top > document.documentElement.clientHeight) setState("closed")
-      else placeHint(from, text)
+    // A browser without popovers, such as Safari 16, shows it as a fixed box, on its z-index.
+    const popovers = "showPopover" in HTMLElement.prototype
+    if (popovers) text.showPopover()
+    let frame = 0
+    let seen = false
+    // Each frame, since a refresh can move the button with no scroll or resize.
+    const follow = () => {
+      const { top, bottom, width } = from.getBoundingClientRect()
+      const onScreen = width > 0 && bottom >= 0 && top <= document.documentElement.clientHeight
+      if (seen && !onScreen) return setState("closed")
+      seen = onScreen
+      placeHint(from, text)
+      frame = requestAnimationFrame(follow)
     }
-    window.addEventListener("scroll", move, true)
-    window.addEventListener("resize", move)
+    follow()
     return () => {
-      window.removeEventListener("scroll", move, true)
-      window.removeEventListener("resize", move)
-      text.hidePopover()
+      cancelAnimationFrame(frame)
+      if (popovers) text.hidePopover()
     }
   }, [open])
 

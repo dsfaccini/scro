@@ -183,15 +183,23 @@ export async function checkActiveFocusNotObscured(page, stickySelectors = [".top
 /**
  * Opens every info hint the page shows (`Hint` in ui.tsx), one at a time, and
  * returns what is wrong with its explanation, each with the hint's name: too
- * narrow to read, past an edge of the screen, text wider than its box, or
- * covered or cut off by another part of the page. Each hint is closed again.
+ * narrow or too low to read, past an edge of the screen, text wider than its
+ * box, or covered or cut off by another part of the page. It leaves every
+ * hint closed, one open before included. With a modal dialog open, it checks
+ * the dialog's hints alone: the page behind takes no tap.
  */
 export async function checkHints(page) {
   return page.evaluate(async () => {
     const wrong = []
     const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
     const [x, y, focused] = [window.scrollX, window.scrollY, document.activeElement]
-    for (const button of document.querySelectorAll('.hint-button[aria-expanded="false"]')) {
+    const close = async () => {
+      if (document.querySelector('.hint-button[aria-expanded="true"]') === null) return
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+      await frame()
+    }
+    await close()
+    for (const button of (document.querySelector("dialog:modal") ?? document).querySelectorAll(".hint-button")) {
       if (!button.checkVisibility({ visibilityProperty: true })) continue
       button.scrollIntoView({ block: "center" })
       // As a tap does: the policy page hides its hint while the search has focus.
@@ -208,6 +216,7 @@ export async function checkHints(page) {
         text.selectNodeContents(body)
         const wraps = text.getBoundingClientRect().height > 1.9 * parseFloat(getComputedStyle(body).lineHeight)
         if (wraps && width < 240) said.push(`is ${Math.round(width)}px wide`)
+        if (body.clientHeight < Math.min(body.scrollHeight, 120)) said.push(`shows ${body.clientHeight}px of its ${body.scrollHeight}px of text`)
         if (left < 0 || right > edge) said.push(`spans ${Math.round(left)} to ${Math.round(right)}px of a ${edge}px screen`)
         if (top < 0 || bottom > window.innerHeight) said.push(`spans ${Math.round(top)} to ${Math.round(bottom)}px of a ${window.innerHeight}px high screen`)
         if (body.scrollWidth > body.clientWidth) said.push(`holds text ${body.scrollWidth}px wide in ${body.clientWidth}px`)
@@ -217,10 +226,10 @@ export async function checkHints(page) {
         if (!seen) said.push("is covered or cut off")
       }
       if (said.length > 0) wrong.push(`the hint "${button.getAttribute("aria-label")}" ${said.join(", ")}`)
-      button.click()
-      await frame()
+      await close()
     }
     if (focused instanceof HTMLElement) focused.focus({ preventScroll: true })
+    await close()
     window.scrollTo(x, y)
     return wrong
   })

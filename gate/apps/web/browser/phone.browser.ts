@@ -181,17 +181,52 @@ describe("phone layout", () => {
       await page.setViewportSize(size)
       assert.deepStrictEqual(await checkHints(page), [], `${size.width}px`)
     }
-    // Scrolled, the explanation stays at its button; with the button off the screen, it closes.
     const text = page.locator(".hint-body", { hasText: "On any other owner's repo" })
+    const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+    // The explanation stays at its button when the page scrolls, and when content above it grows.
     await hint.tap()
     await text.waitFor()
     const apart = async () => ((await text.boundingBox())?.y ?? NaN) - ((await hint.boundingBox())?.y ?? NaN)
     const before = await apart()
     await page.evaluate(() => window.scrollBy(0, 40))
-    await page.waitForFunction(() => new Promise((done) => requestAnimationFrame(() => done(true))))
+    await frames()
     assert.approximately(await apart(), before, 1)
+    await hint.evaluate((button) => {
+      const holder = button.closest(".hint")?.parentElement
+      if (holder instanceof HTMLElement) holder.style.marginTop = "30px"
+    })
+    await frames()
+    assert.approximately(await apart(), before, 1)
+    await hint.tap()
+    // Near the screen's end it opens above.
+    await page.evaluate(() => window.scrollTo(0, 0))
+    const at = await hint.boundingBox()
+    await page.setViewportSize({ width: phone.width, height: Math.round((at?.y ?? 0) + (at?.height ?? 0)) + 60 })
+    await hint.tap()
+    await text.waitFor()
+    await frames()
+    const [over, from] = [await text.boundingBox(), await hint.boundingBox()]
+    assert.isAtMost((over?.y ?? Infinity) + (over?.height ?? 0), from?.y ?? -1)
+    assert.isAtLeast(over?.height ?? 0, 100)
+    // On a screen too low for its text, it takes the keyboard's focus and scrolls. With its button off the screen, it closes.
+    await page.setViewportSize({ width: phone.width, height: 260 })
+    await hint.evaluate((button) => button.scrollIntoView({ block: "center" }))
+    await hint.evaluate((button) => button.getAttribute("aria-expanded") === "false" && button instanceof HTMLElement && button.click())
+    await frames()
+    assert.strictEqual(await text.getAttribute("tabindex"), "0")
+    await page.setViewportSize(phone)
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
     await text.waitFor({ state: "hidden" })
+    // A browser that knows no popovers, such as Safari 16, opens it as readable.
+    await page.evaluate(() => {
+      Reflect.deleteProperty(HTMLElement.prototype, "showPopover")
+      Reflect.deleteProperty(HTMLElement.prototype, "hidePopover")
+      for (const body of document.querySelectorAll(".hint-body")) body.removeAttribute("popover")
+    })
+    for (const size of [{ width: 320, height: 568 }, { width: 1280, height: 800 }, phone]) {
+      await page.setViewportSize(size)
+      assert.deepStrictEqual(await checkHints(page), [], `${size.width}px, no popovers`)
+    }
     await page.reload()
     assert.deepStrictEqual(errors, [])
   })

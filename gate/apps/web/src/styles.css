@@ -714,7 +714,7 @@ strong {
   margin-top: var(--space-2);
 }
 
-/* A title with its info hint, whose explanation opens under the whole row. */
+/* A title with its info hint. */
 .page-title,
 .card-title {
   display: flex;
@@ -1678,13 +1678,17 @@ label {
   height: 1.125rem;
 }
 
-/* A popover: the browser draws it above the page, so no parent narrows it, cuts it off or covers it. */
+/* A popover: the browser draws it above the page, so no parent narrows it, cuts it off or covers it. The z-index is for a browser without popovers. */
 .hint-body {
   position: fixed;
+  z-index: var(--z-popover);
+  overflow: auto;
   inset: 0 auto auto 0;
   width: max-content;
-  max-width: min(36rem, 100vw - 32px);
+  max-width: min(36rem, 100vw - max(16px, env(safe-area-inset-left)) - max(16px, env(safe-area-inset-right)));
   margin: 0;
+  /* The screen's edges it keeps clear, which `placeHint` reads. */
+  scroll-margin: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
   padding: var(--space-3);
   border: 1px solid var(--border-input);
   border-radius: var(--radius);
