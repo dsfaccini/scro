@@ -57,19 +57,19 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # Each Go job keeps its own build cache and the Go toolchain, saved again
-      # whenever a Go file, go.mod or an embedded asset of proxy/ changes.
-      # setup-go's cache is keyed on go.mod alone, so it saves once per go.mod
-      # and then goes stale.
       - id: go
         run: echo "version=$(sed -n 's/^go //p' go.mod)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6
         with:
+          path: ${{ runner.tool_cache }}/go/${{ steps.go.outputs.version }}
+          key: go-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.version }}
+      - uses: actions/cache@v6
+        with:
           path: |
+            ~/go/pkg/mod
             ~/.cache/go-build
-            ${{ runner.tool_cache }}/go/${{ steps.go.outputs.version }}
-          key: go-proxy-check-${{ hashFiles('proxy/go.mod', 'proxy/**/*.go', 'proxy/internal/admin/assets/**') }}
-          restore-keys: go-proxy-check-
+          key: go-proxy-check-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proxy/go.mod', 'proxy/go.sum') }}
+          restore-keys: go-proxy-check-build-${{ runner.os }}-${{ runner.arch }}-
       - uses: actions/setup-go@v7
         with:
           go-version-file: proxy/go.mod
@@ -95,11 +95,15 @@ jobs:
         run: echo "version=$(sed -n 's/^go //p' go.mod)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6
         with:
+          path: ${{ runner.tool_cache }}/go/${{ steps.go.outputs.version }}
+          key: go-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.version }}
+      - uses: actions/cache@v6
+        with:
           path: |
+            ~/go/pkg/mod
             ~/.cache/go-build
-            ${{ runner.tool_cache }}/go/${{ steps.go.outputs.version }}
-          key: go-proxy-e2e-${{ hashFiles('proxy/go.mod', 'proxy/**/*.go', 'proxy/internal/admin/assets/**') }}
-          restore-keys: go-proxy-e2e-
+          key: go-proxy-e2e-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proxy/go.mod', 'proxy/go.sum') }}
+          restore-keys: go-proxy-e2e-build-${{ runner.os }}-${{ runner.arch }}-
       - uses: actions/setup-go@v7
         with:
           go-version-file: proxy/go.mod
@@ -115,6 +119,35 @@ jobs:
         run: make fake-aws
       - name: Fake Google self-test (google-genai straight to the fake, no proxy)
         run: make fake-google
+      - name: HTTP/3 0-RTT and spoofed XFF probe (unit + live Caddy 2.11 + scro-ingress-fence)
+        run: |
+          (cd e2e/http3-probe && go test -race -v ./...)
+          e2e/http3-probe/run-caddy-test.sh
+
+  browser:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: go
+        run: echo "version=$(sed -n 's/^go //p' go.mod)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: ${{ runner.tool_cache }}/go/${{ steps.go.outputs.version }}
+          key: go-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.version }}
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-proxy-e2e-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proxy/go.mod', 'proxy/go.sum') }}
+          restore-keys: go-proxy-e2e-build-${{ runner.os }}-${{ runner.arch }}-
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: proxy/go.mod
+          cache: false
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: proxy/e2e/browser/package.json
@@ -122,9 +155,11 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: gate/.node-version
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/scro/chromium-fonts
+          key: chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gate/scripts/headless-chromium.sh') }}
       - name: Vault page in headless Chromium (phone and desktop, light and dark, axe)
         run: make browser
-      - name: HTTP/3 0-RTT and spoofed XFF probe (unit + live Caddy 2.11 + scro-ingress-fence)
-        run: |
-          (cd e2e/http3-probe && go test -race -v ./...)
-          e2e/http3-probe/run-caddy-test.sh

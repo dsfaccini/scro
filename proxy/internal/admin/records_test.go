@@ -69,6 +69,7 @@ func (e *env) getRecord(id, remote string, xff ...string) *httptest.ResponseReco
 // GET /v1/requests/{request_id} answers every member of the call but the
 // body and the credential stamps, byte for byte, with arrival time and held state, and no assertion.
 func TestRequestRecord(t *testing.T) {
+	t.Parallel()
 	e, table := newRecordsEnv(t, "")
 	rec := e.getRecord(recordID, "198.51.100.4:51000")
 	if rec.Code != http.StatusOK {
@@ -130,6 +131,7 @@ func TestRequestRecord(t *testing.T) {
 // A record that is gone, never was, or an id of the wrong form answers 404
 // not_found; without a table every id does.
 func TestRequestRecordGone(t *testing.T) {
+	t.Parallel()
 	e, _ := newRecordsEnv(t, "")
 	for _, id := range []string{"req_Lw3nP8sQ0eR5tY2uI7oA9g", "req_short", "apr_q8Zr2mT5vX0bN7cK1dF4gA", recordID + "x"} {
 		rec := e.getRecord(id, "")
@@ -154,6 +156,7 @@ func TestRequestRecordGone(t *testing.T) {
 // peer is SCRO_PROXY_VAULT_TRUSTED_PROXY; from that peer, the rightmost
 // X-Forwarded-For entry, or null without a usable one (docs/seam.md §5).
 func TestViewerAddr(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, trusted, remote string
 		xff                   []string
@@ -216,6 +219,7 @@ func (e *env) checkAssertion(challenge webauthn.Base64URL, assertion any) (int, 
 // POST /v1/verify-assertion checks an assertion against the current passkey
 // list as last verified, with no sign count, and changes nothing.
 func TestVerifyAssertion(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 
@@ -293,6 +297,7 @@ func TestVerifyAssertion(t *testing.T) {
 
 // The body is the strict shape, at most 64 KiB, with a 32-byte challenge.
 func TestVerifyAssertionRefusesBadBodies(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 600)
@@ -339,6 +344,7 @@ func TestVerifyAssertionRefusesBadBodies(t *testing.T) {
 
 // The relay's production names are the ones of docs/vault-relay.md §1.
 func TestRelayNamesMatchTheContract(t *testing.T) {
+	t.Parallel()
 	f, err := os.Open("../../docs/vault-relay.md")
 	if err != nil {
 		t.Fatal(err)

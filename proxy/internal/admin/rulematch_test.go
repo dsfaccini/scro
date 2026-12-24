@@ -11,6 +11,7 @@ import (
 // TestRuleMatchCases checks testdata/rule_match.json against the allowlist,
 // whose answers the vault page's rulesAllow must give too (dotenv.test.mjs).
 func TestRuleMatchCases(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("testdata/rule_match.json")
 	if err != nil {
 		t.Fatal(err)

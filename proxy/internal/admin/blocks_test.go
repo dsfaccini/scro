@@ -13,6 +13,7 @@ import (
 )
 
 func TestBlocks(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 600)

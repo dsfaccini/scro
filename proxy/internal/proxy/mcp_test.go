@@ -22,7 +22,6 @@ import (
 
 	"github.com/dsfaccini/scro/proxy/internal/admin"
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
-	"github.com/dsfaccini/scro/proxy/internal/ca"
 	"github.com/dsfaccini/scro/proxy/internal/gate"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
@@ -31,14 +30,12 @@ import (
 )
 
 func TestMCPHeadersRedactionAndSchemaObservation(t *testing.T) {
+	t.Parallel()
 	if gate.PreviewLimit(mcp.Gate) != gate.BodyPreviewLimit || gate.BodyPreviewLimit != 64<<10 {
 		t.Fatalf("PreviewLimit(mcp) = %d, want %d", gate.PreviewLimit(mcp.Gate), 64<<10)
 	}
 
-	upCA, err := ca.LoadOrCreate(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	upCA := sharedUpstreamCA(t)
 	const mcpHost = "mcp.example.com"
 	const secret = "mcp-secret-token-value"
 	const sessionID = "sess-super-secret-id"
@@ -255,6 +252,7 @@ func TestMCPHeadersRedactionAndSchemaObservation(t *testing.T) {
 }
 
 func TestNamingHostIncludesAskOnlyCredentialAndCustomOfferAllowsAsk(t *testing.T) {
+	t.Parallel()
 	const askHost = "ask-only.example.com"
 	h := newHarness(t)
 	h.state.mu.Lock()

@@ -26,6 +26,7 @@ func setEnv(id string, env []string) map[string]any {
 // gate, group, placeholder, folder, label and updated_at; it computes the
 // record MAC again.
 func TestCredentialSetEnv(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -100,6 +101,7 @@ func TestCredentialSetEnv(t *testing.T) {
 // and Replace of a second credential whose gate picks between them, such as
 // GitHub (presets.GatePicks).
 func TestNamesOnce(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)

@@ -65,6 +65,7 @@ func intakeRefused(t *testing.T, what string, r result, status int, code string)
 // by the proxy process itself, the code in the body, the uploading token's
 // agent id and agent addr recorded.
 func TestIntakeRoutes(t *testing.T) {
+	t.Parallel()
 	h, box := newIntakeHarness(t)
 	pk := p256(t)
 	o, err := box.Open(pk)
@@ -128,6 +129,7 @@ func TestIntakeRoutes(t *testing.T) {
 // that are not strict JSON or over their bound, malformed uploads, and wrong
 // codes, of which five close the intake. None reaches the gate process.
 func TestIntakeRouteRefusals(t *testing.T) {
+	t.Parallel()
 	h, box := newIntakeHarness(t)
 	o, err := box.Open(p256(t))
 	if err != nil {
@@ -195,6 +197,7 @@ func TestIntakeRouteRefusals(t *testing.T) {
 // (C138) reaches the intake routes, so scro import can bring in the first
 // credential, and a credentialed host gives it none.
 func TestIntakeTokenWithoutCredentials(t *testing.T) {
+	t.Parallel()
 	h, box := newIntakeHarness(t)
 	h.state.mu.Lock()
 	tok := h.state.tokens[h.tokenID]
@@ -221,6 +224,7 @@ func TestIntakeTokenWithoutCredentials(t *testing.T) {
 }
 
 func TestIntakeRouteTokenAndVault(t *testing.T) {
+	t.Parallel()
 	h, box := newIntakeHarness(t)
 	o, err := box.Open(p256(t))
 	if err != nil {

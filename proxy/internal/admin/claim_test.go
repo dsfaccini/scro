@@ -38,6 +38,7 @@ func (r claimRelyingParty) VerifyAssertion(challenge []byte, p webauthn.Passkey,
 }
 
 func TestHostedClaimExpiresAfterPasskeyProof(t *testing.T) {
+	t.Parallel()
 	e := fixtureEnv(t, nil)
 	const secret = "0123456789ABCDEF0123456789"
 	link := claimFor(secret, "create", e.clock.Now().Add(time.Minute))
@@ -92,6 +93,7 @@ func (s claimAdmissionStore) Update(f func(*store.State) error) error {
 }
 
 func TestHostedClaimReplacementExpiresBeforePublication(t *testing.T) {
+	t.Parallel()
 	e := fixtureEnv(t, nil)
 	link := claimFor("0123456789ABCDEF0123456789", "create", e.clock.Now().Add(time.Hour))
 	next := claimFor("FEDCBA9876543210FEDCBA9876", "rotate", e.clock.Now().Add(time.Minute))

@@ -21,6 +21,7 @@ import (
 // serves both; the app passkey then unlocks with the vault key it opened.
 // The audit log verifies, and a restart verifies the record MAC.
 func TestAppPasskeyOffer(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)

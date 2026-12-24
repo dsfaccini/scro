@@ -18,6 +18,7 @@ import (
 // its id from every token that lists it, with the token's record MAC sealed
 // again, and leaves every other token as it was.
 func TestCredentialDeleteDropsItFromTokens(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)

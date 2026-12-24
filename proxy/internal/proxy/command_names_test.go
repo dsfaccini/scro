@@ -117,6 +117,7 @@ func stripCodeComments(src string, html bool) string {
 // TestNoOldCommandAliases guards against printing pre-C505 top-level CLI
 // aliases in non-comment proxy product strings.
 func TestNoOldCommandAliases(t *testing.T) {
+	t.Parallel()
 	proxyRoot := filepath.Join("..", "..")
 	var hits []string
 	for _, sub := range []string{"internal", "cmd"} {

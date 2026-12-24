@@ -40,6 +40,7 @@ func (s *spyCanaryRecorder) IncFirstUseLocked()  { s.mu.Lock(); s.firstUseLocked
 func (s *spyCanaryRecorder) IncNonConnectProbe() { s.mu.Lock(); s.nonConnectProbe++; s.mu.Unlock() }
 
 func TestVerifyKeyProofChecksSignatureBeforeExpiry(t *testing.T) {
+	t.Parallel()
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -94,6 +95,7 @@ func TestVerifyKeyProofChecksSignatureBeforeExpiry(t *testing.T) {
 }
 
 func TestAuthenticateEmitsSourceCIDRAnomalyOnly(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	spy := &spyCanaryRecorder{}
 	id, secret, err := store.NewTokenSecret()

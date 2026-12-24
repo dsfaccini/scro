@@ -19,6 +19,7 @@ func (b *bodyBudget) state() (free, waiting int64) {
 // context, and a request that holds room waits only for room that frees up
 // while every waiting request keeps what it holds (C303).
 func TestBodyBudget(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	b := newBodyBudget(10)
 	if !b.take(ctx, 4, 0) || !b.take(ctx, 3, 0) {
@@ -57,6 +58,7 @@ func TestBodyBudget(t *testing.T) {
 // request's body is held through its authorize call, then goes through; a
 // chunked body holds only its length once read (C303).
 func TestBodyBudgetQueues(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, func(c *Config) { c.MaxBodyBytes, c.BodyBudgetBytes = 100<<10, 150<<10 })
 	release := make(chan struct{})
 	held := make(chan struct{})
@@ -102,6 +104,7 @@ func TestBodyBudgetQueues(t *testing.T) {
 // a body the client is still sending is read into nothing first, so the
 // client reads the refusal (C303).
 func TestBodyBudgetBusy(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, func(c *Config) { c.GateTimeout = 100 * time.Millisecond })
 	size := h.proxy.bodies.size
 	busy := func(name string, r result) {

@@ -15,12 +15,12 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
-	"github.com/dsfaccini/scro/proxy/internal/ca"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
 func TestMCPOAuthEnrollIntentLocked503AndSSRFBlock(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newKeysHarness(t)
 
 	// POST /v1/mcp/enroll-intent registers host for this machine token only.
@@ -129,6 +129,7 @@ func TestMCPOAuthEnrollIntentLocked503AndSSRFBlock(t *testing.T) {
 }
 
 func TestMCPOAuthBlockedTokenRefreshHostCheckAndStaticMCP(t *testing.T) {
+	t.Parallel()
 	blk := &testBlocks{}
 	h := newHarness(t, func(c *Config) {
 		c.Blocks = blk
@@ -223,6 +224,7 @@ func TestMCPOAuthBlockedTokenRefreshHostCheckAndStaticMCP(t *testing.T) {
 }
 
 func TestStdioCredentialIDParity(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in   string
 		want string
@@ -271,6 +273,7 @@ func postAgentMcpAuthorize(t *testing.T, h *harness, tokID, body string) (int, s
 }
 
 func TestAgentMcpAuthorizeBlocksAndMidHoldChecks(t *testing.T) {
+	t.Parallel()
 	blk := &testBlocks{}
 	h := newHarness(t, func(c *Config) {
 		c.Blocks = blk
@@ -332,6 +335,7 @@ func TestAgentMcpAuthorizeBlocksAndMidHoldChecks(t *testing.T) {
 }
 
 func TestAgentMcpAuthorizeVaultWideCollision(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	// Token B holds stored MCP credential "stdio-prod"; token A (h.tokenID) does not.
 	tokB := store.Token{
@@ -396,6 +400,7 @@ func pendingApprovalBody(id, text string) string {
 }
 
 func TestAgentMcpAuthorizeNamesTheWholeApproval(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	approvalID, idText := "", ""
 	h.setAuthorize(func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
@@ -425,11 +430,9 @@ func TestAgentMcpAuthorizeNamesTheWholeApproval(t *testing.T) {
 }
 
 func TestMCPPendingApprovalHeadersAuthenticatedAndStripped(t *testing.T) {
+	t.Parallel()
 	const mcpHost = "mcp-hdr.example"
-	upCA, err := ca.LoadOrCreate(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	upCA := sharedUpstreamCA(t)
 	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Scro-Approval-Id", "apr_spoof999")

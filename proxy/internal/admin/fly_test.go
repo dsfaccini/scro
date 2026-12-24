@@ -35,6 +35,7 @@ func flyPut(id string, ciphertext []byte) map[string]any {
 // registry's basic injection must not send, and refuses any other secret
 // once it opens (docs/design/fly.md §5.1). A flyv1 injection takes no name.
 func TestCredentialPutFly(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 600)

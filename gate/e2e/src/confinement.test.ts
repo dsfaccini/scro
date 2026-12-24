@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir, userInfo } from "node:os"
 import { join } from "node:path"
 import { Effect, Layer, Schema } from "effect"
+import { TestConsole } from "effect/testing"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import * as vaultPage from "../../../proxy/internal/admin/assets/vault.js"
 import { makeProxyEnrollFetch, openMachineOffer, waitForMachineOffer } from "../../apps/cli/src/forwarder/enroll"
@@ -191,8 +192,14 @@ describe("local confinement end-to-end", () => {
       'fs.writeFileSync(outJson, JSON.stringify({ envVisible, ghOut, nestedOut, escapeStatus: escapeRes.status, escapeErr: escapeRes.stderr }))',
     ].join("\n")
 
-    const runOutcome = await Effect.runPromise(
-      runWithEnvFile([process.execPath, "-e", innerScript], undefined, "conf-e2e-run", { confinement: "sandbox" }).pipe(
+    const { runOutcome, errorLines } = await Effect.runPromise(
+      Effect.gen(function* () {
+        const outcome = yield* runWithEnvFile([process.execPath, "-e", innerScript], undefined, "conf-e2e-run", {
+          confinement: "sandbox",
+        })
+        const errors = (yield* TestConsole.errorLines).map(String)
+        return { runOutcome: outcome, errorLines: errors }
+      }).pipe(
         Effect.provide(
           Layer.succeed(AgentMachine, {
             home: sandboxHome,
@@ -205,10 +212,12 @@ describe("local confinement end-to-end", () => {
             },
           }),
         ),
-        Effect.provide(SelfCommand.layer),
+        Effect.provideService(SelfCommand, SelfCommand.of({ argv: ["bun", "--config=/dev/null", "--no-env-file", cliBin] })),
+        Effect.provide(TestConsole.layer),
       ),
     )
     expect(runOutcome).toEqual({ _tag: "Exited", code: 0 })
+    expect(errorLines.join("\n")).not.toMatch(/init-forks|Expected worker/)
     expect(existsSync(outJson)).toBe(true)
 
     const result = JSON.parse(readFileSync(outJson, "utf8"))

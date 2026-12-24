@@ -44,6 +44,7 @@ func (e *env) securityChanges() []any {
 // 24 h; then A's next removal finishes after 24 h, by A only. A restart keeps
 // the change, and audit verify checks its records.
 func TestSecurityDelay(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	a, vaultKey := e.setUp()
 	e.unlock(a, 3600)
@@ -104,6 +105,7 @@ func TestSecurityDelay(t *testing.T) {
 // TestSecurityDelayLapses: a change not finished within 7 days after the
 // security delay lapses, and its signer may start another.
 func TestSecurityDelayLapses(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	a, vaultKey := e.setUp()
 	e.unlock(a, 3600)
@@ -125,6 +127,7 @@ func TestSecurityDelayLapses(t *testing.T) {
 // unlocks removes one that approves only at once, a passkey removes itself
 // at once, and a removed signer's change goes with it.
 func TestSecurityDelayAdd(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	a, vaultKey := e.setUp()
 	e.unlock(a, 3600)

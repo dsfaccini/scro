@@ -237,7 +237,7 @@ func (e *env) open() {
 	e.audit = &flakyAudit{Log: log}
 	logger := slog.New(slog.NewTextHandler(e.logs, nil))
 	e.vault = vault.New(e.store.Snapshot().VaultCheck, e.clock, admin.RecordExpiry(e.audit, logger))
-	brokerCA, err := ca.LoadOrCreate(e.dir, e.clock.Now)
+	brokerCA, err := loadAdminTestCA(t, e.dir, e.clock.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -593,6 +593,7 @@ func (e *env) runHappyPath() happyPath {
 }
 
 func TestHappyPath(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	status, resp := e.do("GET", "/v1/status", nil)
 	if status != 200 || resp["setup_needed"] != true || resp["vault"] != "uninitialized" {
@@ -678,6 +679,7 @@ func TestHappyPath(t *testing.T) {
 // in view past any number of fetch.get and fetch.call records, and serves
 // those on their own, oldest first like the unfiltered read.
 func TestAuditFetchFilter(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	p, _ := e.setUp()
 	e.unlock(p, 600)
@@ -756,6 +758,7 @@ func TestAuditFetchFilter(t *testing.T) {
 }
 
 func TestAuditPagination(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	p, _ := e.setUp()
 	// Emit enough non-fetch and fetch records to span multiple pages.
@@ -961,6 +964,7 @@ func TestAuditPagination(t *testing.T) {
 // into state.json outside the admin API fails it, with or without records
 // signed by that passkey.
 func TestAuditVerifyRejectsPasskeyTheLogNeverAdded(t *testing.T) {
+	t.Parallel()
 	for _, withRecord := range []bool{false, true} {
 		e := newEnv(t)
 		_, vaultKey := e.setUp()
@@ -1005,6 +1009,7 @@ func TestAuditVerifyRejectsPasskeyTheLogNeverAdded(t *testing.T) {
 }
 
 func TestSetupCode(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	vaultKey := softpasskey.NewVaultKey()
 	first := e.newPasskey(vaultKey)
@@ -1074,6 +1079,7 @@ func TestSetupCode(t *testing.T) {
 }
 
 func TestSetupProofs(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	vaultKey := softpasskey.NewVaultKey()
 	first := e.newPasskey(vaultKey)
@@ -1107,6 +1113,7 @@ func TestSetupProofs(t *testing.T) {
 }
 
 func TestActionSwappedAndReplay(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	key := webauthn.Base64URL(vaultKey)
@@ -1158,6 +1165,7 @@ func TestActionSwappedAndReplay(t *testing.T) {
 }
 
 func TestUnknownPasskey(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	_, vaultKey := e.setUp()
 	stranger := e.newPasskey(vaultKey)
@@ -1170,6 +1178,7 @@ func TestUnknownPasskey(t *testing.T) {
 }
 
 func TestUnlockWrongVaultKey(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	records := countAudit(t, e)
@@ -1195,6 +1204,7 @@ func countAudit(t *testing.T, e *env) int {
 }
 
 func TestCredentialPutRejects(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	secret := []byte("ghp_generated")
@@ -1250,6 +1260,7 @@ func TestCredentialPutRejects(t *testing.T) {
 }
 
 func TestPasskeyRules(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	remove := func(p passkey) map[string]any {
@@ -1285,6 +1296,7 @@ func TestPasskeyRules(t *testing.T) {
 }
 
 func TestTokenRules(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	status, resp := e.act(tokenMint(), first.cred, nil, nil)
@@ -1323,6 +1335,7 @@ func tokenRenew(id string, ttl int64) map[string]any {
 }
 
 func TestTokenRenew(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	status, resp := e.act(tokenRenew("AAAAAAAAAAA", 3600), first.cred, nil, nil)
@@ -1414,6 +1427,7 @@ func tokenReplace(id string) map[string]any {
 // TestTokenReplace: one assertion mints a token and revokes a stored one, in
 // one commit and one audit record, or does neither (C176).
 func TestTokenReplace(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	status, resp := e.act(tokenReplace("AAAAAAAAAAA"), first.cred, nil, nil)
@@ -1481,6 +1495,7 @@ func TestTokenReplace(t *testing.T) {
 }
 
 func TestUnlockDurationCap(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, d := range []any{0, int64(admin.DefaultMaxWindow/time.Second) + 1, int64(1) << 52, 60.5, "60"} {
 		status, resp := e.do("POST", "/v1/challenges", map[string]any{"action": map[string]any{"kind": admin.KindVaultUnlock, "duration_s": d}})
@@ -1489,6 +1504,7 @@ func TestUnlockDurationCap(t *testing.T) {
 }
 
 func TestStrictRequests(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	lock := map[string]any{"kind": admin.KindVaultLock}
@@ -1529,6 +1545,7 @@ func TestStrictRequests(t *testing.T) {
 // TestChallengeFloodDoesNotStopLock: issuing a challenge costs the proxy process no
 // memory, so no flood of challenges blocks the person's lock (D77).
 func TestChallengeFloodDoesNotStopLock(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 600)
@@ -1546,6 +1563,7 @@ func TestChallengeFloodDoesNotStopLock(t *testing.T) {
 }
 
 func TestAuditFailureRejectsAndLocks(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 600)
@@ -1564,6 +1582,7 @@ func TestAuditFailureRejectsAndLocks(t *testing.T) {
 // A passkey's vault.lock locks by passkey; when its audit append fails, the
 // lock that applies is the proxy process's own, by error.
 func TestPasskeyLockReason(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 600)
@@ -1581,6 +1600,7 @@ func TestPasskeyLockReason(t *testing.T) {
 }
 
 func TestReadsReturnNoSecrets(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	hp := e.runHappyPath()
 	mutationResponses := e.responses
@@ -1664,6 +1684,7 @@ func TestReadsReturnNoSecrets(t *testing.T) {
 }
 
 func TestCAPEM(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	rec := httptest.NewRecorder()
 	e.h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/ca.pem", nil))
@@ -1676,6 +1697,7 @@ func TestCAPEM(t *testing.T) {
 // credential.put_many item refuse, at the challenge already, a placeholder
 // name no placeholder may take, in any case and by prefix.
 func TestCredentialPutRefusedEnv(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 600)
@@ -1706,6 +1728,7 @@ func TestCredentialPutRefusedEnv(t *testing.T) {
 // stored before lowercasing with capitals keeps verifying its record and state
 // MACs and is returned lowercased on reads and renewals.
 func TestLowercaseAgentIDs(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 600)

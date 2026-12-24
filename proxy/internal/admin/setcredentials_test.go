@@ -34,6 +34,7 @@ func presetPut(id string, p presets.Preset, ct []byte, env []string) map[string]
 }
 
 func TestTokenSetCredentials(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	_, resp := e.do("GET", "/v1/status", nil)
@@ -145,6 +146,7 @@ func TestTokenSetCredentials(t *testing.T) {
 // with no credential, before any is stored, for scro import (C138); null or
 // no member is refused.
 func TestTokenMintNoCredentials(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 3600)
@@ -184,6 +186,7 @@ func TestTokenMintNoCredentials(t *testing.T) {
 // TestTokenSetCredentialsOff: SCRO_PROXY_TOKEN_SET_CREDENTIALS=off refuses the
 // action at the challenge and at the action, and status says so (D135).
 func TestTokenSetCredentialsOff(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -219,6 +222,7 @@ func TestTokenSetCredentialsOff(t *testing.T) {
 // the proxy process checks, stores, covers by the record MAC and serves; an empty
 // env leaves state.json as it was before env existed (D160).
 func TestCredentialEnv(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -299,6 +303,7 @@ func TestCredentialEnv(t *testing.T) {
 // through every change that keeps the sealed secret: a put that resends the
 // stored ciphertext with other members, a token mint, a lock and a restart.
 func TestCredentialStamp(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)

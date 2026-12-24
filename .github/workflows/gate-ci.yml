@@ -104,6 +104,19 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: gate/package.json
+      - id: go
+        run: echo "version=$(sed -n 's/^go //p' ../proxy/go.mod)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: ${{ runner.tool_cache }}/go/${{ steps.go.outputs.version }}
+          key: go-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.version }}
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-gate-check-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proxy/go.mod', 'proxy/go.sum') }}
+          restore-keys: go-gate-check-build-${{ runner.os }}-${{ runner.arch }}-
       - uses: actions/setup-go@v7
         with:
           go-version-file: proxy/go.mod
@@ -122,5 +135,27 @@ jobs:
         run: git diff --exit-code
       - name: CLI binary prints its version
         run: apps/cli/dist/scro --version
+
+  browser:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: gate/.node-version
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: gate/package.json
+      - run: bun install --frozen-lockfile
+      - run: bun run --filter @scro/web build
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/scro/chromium-fonts
+          key: chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gate/scripts/headless-chromium.sh') }}
       - name: Browser tests in headless Chromium (phone layout, axe, shutdown on a signal)
         run: scripts/headless-chromium.sh bunx vitest run --config apps/web/browser/vitest.config.ts --fileParallelism --maxWorkers=2 --isolate

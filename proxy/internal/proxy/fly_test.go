@@ -22,7 +22,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dsfaccini/scro/proxy/internal/ca"
 	"github.com/dsfaccini/scro/proxy/internal/fly"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -91,10 +90,7 @@ func (up *flyUpstream) received() []flyHit {
 // newUpstreamHarness is newHarness with hosts sent to a fake upstream.
 func newUpstreamHarness(t *testing.T, hosts ...string) (*harness, *flyUpstream) {
 	t.Helper()
-	upCA, err := ca.LoadOrCreate(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	upCA := sharedUpstreamCA(t)
 	up := &flyUpstream{}
 	srv := httptest.NewUnstartedServer(up)
 	srv.TLS = &tls.Config{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) { return upCA.Leaf(hello.ServerName) }}
@@ -194,6 +190,7 @@ func checkFlyRefusal(t *testing.T, r result, host, path string, kind refusal) {
 // the registry, after the gate fly allows the request, with the declared
 // headers forwarded and the others dropped (docs/design/fly.md §5).
 func TestFlyCredential(t *testing.T) {
+	t.Parallel()
 	h, up := newFlyHarness(t)
 	auth := "Authorization: Bearer " + flyOrg + "\r\n"
 	steps := []struct {
@@ -244,6 +241,7 @@ func TestFlyCredential(t *testing.T) {
 // reaches each by the placeholder flyctl sends, so the gate fly sees one
 // candidate, and is refused when the request carries neither.
 func TestFlyPlaceholderPick(t *testing.T) {
+	t.Parallel()
 	h, up := newFlyHarness(t)
 	h.setToken(func(tok *store.Token) { tok.Credentials = append(tok.Credentials, "fly-other") })
 	r := h.flyDo(fly.MachinesHost, "GET", "/v1/apps/shop/machines", "Authorization: Bearer "+flyOther+"\r\n", "")
@@ -263,6 +261,7 @@ func TestFlyPlaceholderPick(t *testing.T) {
 // TestFlyRefusals: the floor and the proxy process's own refusals take the
 // shape flyctl prints on each route (docs/design/fly.md §5.2, §5.3).
 func TestFlyRefusals(t *testing.T) {
+	t.Parallel()
 	h, up := newFlyHarness(t)
 	auth := "Authorization: Bearer " + flyOrg + "\r\n"
 	for _, f := range []struct{ host, method, path string }{
@@ -295,6 +294,7 @@ func TestFlyRefusals(t *testing.T) {
 // TestFlyGateDeny: a deny of the gate fly in its route's shape reaches the
 // agent verbatim; one outside it fails closed, in the route's shape too.
 func TestFlyGateDeny(t *testing.T) {
+	t.Parallel()
 	h, up := newFlyHarness(t)
 	const apr = "apr_0123456789abcdef"
 	deny := func(status int, b []byte) func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
@@ -344,6 +344,7 @@ type flyVector struct {
 // internal/gate TestFlyDenyVectors runs, and the proxy process's own
 // refusals on Fly's hosts as it writes them.
 func TestFlyVectors(t *testing.T) {
+	t.Parallel()
 	const path = "../../docs/testdata/fly_denies.json"
 	const apr = "apr_0123456789abcdef"
 	gql := "https://" + fly.APIHost + fly.GraphQLPath
@@ -474,6 +475,7 @@ func writeChunked(w io.Writer, n int) (string, error) {
 // (docs/design/fly.md §7). A deny reaches a client still sending its body,
 // and a client that waits for 100 Continue gets it only after the allow.
 func TestFlyStreamRoute(t *testing.T) {
+	t.Parallel()
 	h, up := newFlyHarness(t)
 	const size = DefaultMaxBodyBytes + 6<<20
 	const target = "/v2/shop/blobs/uploads/0b1e-6f0c?_state=s1"
@@ -547,6 +549,7 @@ func TestFlyStreamRoute(t *testing.T) {
 // early upstream response before the client finishes sending must reach the
 // client and close the connection without racing on the request body.
 func TestFlyStreamRouteContentLengthAndEarlyResponse(t *testing.T) {
+	t.Parallel()
 	h, up := newFlyHarness(t)
 	auth := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x:"+flyOrg)) + "\r\n"
 
@@ -617,6 +620,7 @@ func TestFlyStreamRouteContentLengthAndEarlyResponse(t *testing.T) {
 // TestStreamedBodyDone checks streamedBody's synchronization between Read/Close
 // on the transport goroutine and done on the handler goroutine.
 func TestStreamedBodyDone(t *testing.T) {
+	t.Parallel()
 	t.Run("waits for close after EOF", func(t *testing.T) {
 		pr, pw := io.Pipe()
 		b := newStreamedBody(pr)

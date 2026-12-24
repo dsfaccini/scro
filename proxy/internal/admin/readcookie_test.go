@@ -52,6 +52,7 @@ func (e *env) wantRead(what string) {
 // the page needs before a tap stay public. The cookie outlives a restart,
 // ends after 30 days, and a changed one reads nothing.
 func TestReadCookie(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	if e.readCookie == "" {
@@ -138,6 +139,7 @@ func TestReadCookie(t *testing.T) {
 // TestReadCookieAnyPasskey: a passkey that approves only reads too, and a
 // passkey's cookies end when it leaves the list.
 func TestReadCookieAnyPasskey(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 600)
@@ -156,6 +158,7 @@ func TestReadCookieAnyPasskey(t *testing.T) {
 }
 
 func TestReadCookieBindsPasskeyPublicKey(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.setUp()
 	replacement := e.newApprovesOnly()
@@ -172,6 +175,7 @@ func TestReadCookieBindsPasskeyPublicKey(t *testing.T) {
 // read cookie of the passkey its assertion names; a begin, a refused finish
 // and a passkey off the list set none.
 func TestReadCookieRelayFinish(t *testing.T) {
+	t.Parallel()
 	answer := http.StatusOK
 	beforeReply := make(chan func(), 1)
 	g := newFakeGate(t, func(w http.ResponseWriter, r *http.Request) {
@@ -258,6 +262,7 @@ func TestReadCookieRelayFinish(t *testing.T) {
 }
 
 func TestApprovalReadBoundary(t *testing.T) {
+	t.Parallel()
 	g := newFakeGate(t, jsonAnswer(http.StatusOK, `{"model":"synthetic"}`))
 	e := newRelayEnv(t, g, 0, admin.RelayNames...)
 	table := requests.New(e.clock.Now, 0)
@@ -336,6 +341,7 @@ func TestApprovalReadBoundary(t *testing.T) {
 }
 
 func TestApprovalReadBoundaryOnTLSListener(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, rangeCIDR string
 		cold, ready     int
@@ -395,6 +401,7 @@ func TestApprovalReadBoundaryOnTLSListener(t *testing.T) {
 }
 
 func TestBootstrapAndChallengePreflight(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.passkeyOffers = true
 	e.open()
@@ -451,6 +458,7 @@ func TestBootstrapAndChallengePreflight(t *testing.T) {
 // TestReadCookieKeyFile: the key file is created once with mode 0600; a
 // loose or short one stops startup.
 func TestReadCookieKeyFile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	key, err := admin.LoadOrCreateReadCookieKey(dir)
 	if err != nil || len(key) != admin.ReadCookieKeySize {

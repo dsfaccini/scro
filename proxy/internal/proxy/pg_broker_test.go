@@ -60,6 +60,7 @@ func pgPost(t *testing.T, h *harness, body string) *http.Response {
 }
 
 func TestPGVirtualHostDisabledAndTokenHosts(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.state.mu.Lock()
 	h.state.creds = append(h.state.creds, store.Credential{
@@ -139,6 +140,7 @@ func TestPGVirtualHostDisabledAndTokenHosts(t *testing.T) {
 }
 
 func TestPGCheckStillAllowedRechecksLiveTokenAndAncestorBlock(t *testing.T) {
+	t.Parallel()
 	// Case 1: token credential narrowed during hold must fail CheckStillAllowed.
 	h := newHarness(t)
 	h.state.mu.Lock()
@@ -219,6 +221,7 @@ func TestPGCheckStillAllowedRechecksLiveTokenAndAncestorBlock(t *testing.T) {
 }
 
 func TestPGSubsessionNarrowedCredsAndOffersDisabled503(t *testing.T) {
+	t.Parallel()
 	// Narrowed subsession allowedCredIDs must propagate to CallerContext.AllowedCreds.
 	h := newHarness(t)
 	h.state.mu.Lock()

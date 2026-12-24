@@ -10,6 +10,7 @@ import (
 )
 
 func TestGracefulShutdown(t *testing.T) {
+	t.Parallel()
 	t.Run("request waiting on gate gets 503 restarting and sends nothing upstream", func(t *testing.T) {
 		h := newHarness(t)
 		inGate := make(chan struct{})

@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/admin"
-	"github.com/dsfaccini/scro/proxy/internal/ca"
 	"github.com/dsfaccini/scro/proxy/internal/devices"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
@@ -58,6 +57,7 @@ func requireOfferAdvance(t *testing.T, before, after devices.FenceRecord) {
 }
 
 func TestNativeOfferPossessionAdvancesActiveFence(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{devices.ModeStaged, devices.ModeEnforced} {
 		t.Run(mode, func(t *testing.T) {
 			var e *r21Env
@@ -149,6 +149,7 @@ func TestNativeOfferPossessionAdvancesActiveFence(t *testing.T) {
 }
 
 func TestNativeOfferStatusWaitsForFenceRecovery(t *testing.T) {
+	t.Parallel()
 	for _, committed := range []bool{false, true} {
 		t.Run("cas-committed-"+strconv.FormatBool(committed), func(t *testing.T) {
 			e, owner, key := stagedNativeOfferEnv(t)
@@ -206,13 +207,14 @@ func TestNativeOfferStatusWaitsForFenceRecovery(t *testing.T) {
 }
 
 func TestNativeOfferPossessionRefusesBeforePersistence(t *testing.T) {
+	t.Parallel()
 	for _, fault := range []string{"proof", "expired", "locked", "stale Fence", "missing Fence", "reset pending", "missing hook", "intent write"} {
 		t.Run(fault, func(t *testing.T) {
 			e, owner, key := stagedNativeOfferEnv(t)
 			front := e.nativeOfferEnv()
 			front.unlock(owner, 3600)
 			if fault == "missing hook" {
-				caObj, err := ca.LoadOrCreate(e.dataDir, e.clock.Now)
+				caObj, err := loadAdminTestCA(t, e.dataDir, e.clock.Now)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -363,6 +365,7 @@ func (e *env) nativeOfferStatus(o offered, key []byte, want map[string]any) {
 }
 
 func TestNativeOfferImmediateAndExpiry(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)
@@ -391,6 +394,7 @@ func TestNativeOfferImmediateAndExpiry(t *testing.T) {
 }
 
 func TestNativeOfferDelayedOutcomes(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{"admitted", "cancelled", "cancelled while locked", "lapsed"} {
 		t.Run(outcome, func(t *testing.T) {
 			e := newEnv(t)
@@ -455,6 +459,7 @@ func TestNativeOfferDelayedOutcomes(t *testing.T) {
 }
 
 func TestNativeOfferWindowExpirySurvivesRestart(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 60)
@@ -475,6 +480,7 @@ func TestNativeOfferWindowExpirySurvivesRestart(t *testing.T) {
 }
 
 func TestNativeOfferClosureAndReplacement(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)

@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
-	"github.com/dsfaccini/scro/proxy/internal/ca"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -173,10 +172,7 @@ func (r awsResolver) LookupNetIP(ctx context.Context, network, host string) ([]n
 // the upstream roots trust). Upstream port 443 dials the fake.
 func newAWSHarness(t *testing.T, opts ...func(*Config)) (*harness, *awsUpstream) {
 	t.Helper()
-	awsCA, err := ca.LoadOrCreate(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	awsCA := sharedUpstreamCA(t)
 	up := &awsUpstream{}
 	srv := httptest.NewUnstartedServer(up)
 	srv.TLS = &tls.Config{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) { return awsCA.Leaf(hello.ServerName) }}
@@ -269,6 +265,7 @@ func checkAWSRefusal(t *testing.T, host string, r result, kind refusal) {
 // signing. After the allow the proxy process signs what it sends, with its
 // own x-amz-date, and the fake upstream's check of the signature passes.
 func TestAWSAuthorizeCall(t *testing.T) {
+	t.Parallel()
 	table := requests.New(nil, 0)
 	h, up := newAWSHarness(t, func(c *Config) { c.Requests = table })
 	addAWS(h)
@@ -313,6 +310,7 @@ func TestAWSAuthorizeCall(t *testing.T) {
 }
 
 func TestAWSCredentialSelection(t *testing.T) {
+	t.Parallel()
 	const (
 		first  = "aws-first"
 		second = "aws-second"
@@ -477,6 +475,7 @@ func TestAWSCredentialSelection(t *testing.T) {
 // the secret access key and the signature, which reach the client redacted;
 // none of them reaches the log.
 func TestAWSSignsVectors(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile("../../docs/testdata/sigv4.json")
 	if err != nil {
 		t.Fatal(err)
@@ -573,6 +572,7 @@ func TestAWSSignsVectors(t *testing.T) {
 // checkSigV4 is the fake upstream's own check, so it must fail on any change
 // to what was signed.
 func TestCheckSigV4(t *testing.T) {
+	t.Parallel()
 	secret := []byte(testAWSKeyID + ":" + testAWSSecret)
 	now := time.Date(2026, 10, 23, 12, 0, 0, 0, time.UTC)
 	signed := func(target, body string, header http.Header) *http.Request {
@@ -610,6 +610,7 @@ func TestCheckSigV4(t *testing.T) {
 // protocol's template; any other deny, the no-gate one among them, is a 503
 // in the protocol's shape. A HEAD deny goes without its body.
 func TestAWSDenyChecked(t *testing.T) {
+	t.Parallel()
 	const deny = `{"__type":"ScroApprovalPending","message":"scro: waiting for approval"}`
 	for name, tc := range map[string]struct {
 		answer string
@@ -655,6 +656,7 @@ func jsonQuote(s string) string {
 // Each refusal of docs/design/aws-proxy.md §4 comes before the body is read
 // and the gate is called, in the protocol's error shape.
 func TestAWSRefusalsBeforeGate(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		host, req string
 		kind      refusal
@@ -711,6 +713,7 @@ func TestAWSRefusalsBeforeGate(t *testing.T) {
 // Every refusal on a table host, the proxy process's existing ones included,
 // takes the protocol's shape: 4xx as AccessDenied, 5xx as ServiceUnavailable.
 func TestAWSRefusalShapes(t *testing.T) {
+	t.Parallel()
 	for _, host := range []string{awsIAM, awsSecrets, awsRuntime, awsS3} {
 		t.Run(host, func(t *testing.T) {
 			h := newHarness(t)
@@ -732,6 +735,7 @@ func TestAWSRefusalShapes(t *testing.T) {
 // as Go's http.ReadRequest keeps one with a space before the colon, and drops
 // any other such name, which no forwarded or declared name matches.
 func TestForwardedHeaderName(t *testing.T) {
+	t.Parallel()
 	_, err := forwarded(http.Header{"X-Amz-Meta-A ": {"v"}}, extraHeaders(sigv4.Gate, false))
 	if !errors.Is(err, errHeaderName) || headerRefusal(err) != refHeaderName {
 		t.Fatalf("forwarded = %v", err)
@@ -746,6 +750,7 @@ func TestForwardedHeaderName(t *testing.T) {
 // gate or a bearer injection on a table host, and the gate aws off it, as a
 // credential stored before C33's put checks could be.
 func TestAWSCredentialMustFitTheHost(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	addAWS(h)
 	checkAWSRefusal(t, awsSTS, h.awsDo(awsSTS, "POST / HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\n\r\n"), refNotAWSCredential)
@@ -765,6 +770,7 @@ func TestAWSCredentialMustFitTheHost(t *testing.T) {
 // matches as one segment, so the preset's deny rule still holds for a model
 // by ARN; S3 and IAM keep D16's refusal.
 func TestAWSEncodedSlash(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	addAWS(h)
 	h.setAuthorize(func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
@@ -816,6 +822,7 @@ func answerWith(up *awsUpstream, ct, body, value string) {
 // and leaves one log line that names the credential, the host and the
 // marker, never a value.
 func TestAWSMintGuard(t *testing.T) {
+	t.Parallel()
 	h, up := newAWSHarness(t)
 	addSigV4(h, "aws-mint", awsIAM, awsSTS, awsSSM)
 	const minted = "minted-value-0123456789"
@@ -861,6 +868,7 @@ func TestAWSMintGuard(t *testing.T) {
 // Manager or Bedrock, and an IAM answer of exactly the bound; one byte more is
 // a 502 in the host's shape.
 func TestAWSMintGuardPasses(t *testing.T) {
+	t.Parallel()
 	h, up := newAWSHarness(t)
 	addSigV4(h, "aws-mint", awsIAM, awsSTS, awsSSM)
 	addSigV4(h, "aws-data", awsS3, awsSecrets, awsRuntime)
@@ -930,6 +938,7 @@ func encodedAnswer(up *awsUpstream, status int, encoding, contentRange string, b
 // unscrubbed, even where the stored bytes hold the access key id, and the
 // header scrubbed as any.
 func TestAWSObjectReadRelaysEncodedBytes(t *testing.T) {
+	t.Parallel()
 	h, up := newAWSHarness(t)
 	const bucketHost = "my-bucket.s3.us-east-1.amazonaws.com"
 	addSigV4(h, "aws-s3", awsS3, bucketHost)
@@ -976,6 +985,7 @@ func TestAWSObjectReadRelaysEncodedBytes(t *testing.T) {
 // asks for gzip and decodes it for the scrub, while with Range an encoded
 // answer is a 502.
 func TestAWSEncodedAnswersKeepD84(t *testing.T) {
+	t.Parallel()
 	h, up := newAWSHarness(t)
 	addSigV4(h, "aws-data", awsS3, awsRuntime)
 	encoded := gzipped(t, "encoded "+testAWSKeyID)
@@ -1020,6 +1030,7 @@ func TestAWSEncodedAnswersKeepD84(t *testing.T) {
 // shape, with no byte of the original, marker or none (C64): a slice can hold
 // a credential's value and only its closing tag.
 func TestAWSMintGuardPartial(t *testing.T) {
+	t.Parallel()
 	h, up := newAWSHarness(t)
 	addSigV4(h, "aws-mint", awsIAM, awsSTS, awsSSM)
 	const slice = "minted-value-0123456789</SecretAccessKey></Credentials></R>"

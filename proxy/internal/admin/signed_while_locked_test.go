@@ -22,6 +22,7 @@ var lockAction = map[string]any{"kind": admin.KindVaultLock}
 // restart, the next unlock applies it before any other change, and the
 // change's signer's cooldown counts from the cancel.
 func TestCancelWhileLocked(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	a, vaultKey := e.setUp()
 	e.unlock(a, 3600)
@@ -69,6 +70,7 @@ func TestCancelWhileLocked(t *testing.T) {
 // finish even when its signer unlocks after it fell due: the unlock applies
 // the cancel first.
 func TestCancelWhileLockedPastDue(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	a, vaultKey := e.setUp()
 	e.unlock(a, 3600)
@@ -95,6 +97,7 @@ func TestCancelWhileLockedPastDue(t *testing.T) {
 // unlock verifies, is dropped: writing state.json without the vault key
 // cancels nothing: the change still waits, and the person cancels it again.
 func TestCancelWhileLockedNeedsItsKey(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	a, vaultKey := e.setUp()
 	e.unlock(a, 3600)
@@ -143,6 +146,7 @@ func TestCancelWhileLockedNeedsItsKey(t *testing.T) {
 // next unlock removes it. A passkey that unlocks still needs an unlocked
 // vault to be removed.
 func TestRemoveWhileLocked(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	a, vaultKey := e.setUp()
 	e.unlock(a, 3600)
@@ -194,6 +198,7 @@ func TestRemoveWhileLocked(t *testing.T) {
 // which verifies each entry's assertion against the verified record, and it
 // never keeps a passkey that unlocks from signing.
 func TestSignedWhileLockedNeedsTheSignersAssertion(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	a, vaultKey := e.setUp()
 	e.unlock(a, 3600)
@@ -233,6 +238,7 @@ func TestSignedWhileLockedNeedsTheSignersAssertion(t *testing.T) {
 // drops, at start, each entry in state.json that no passkey signed, so it
 // hides no change and refuses no real cancel.
 func TestSignedWhileLockedDropsAtStartWhatNoPasskeySigned(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	a, vaultKey := e.setUp()
 	e.unlock(a, 3600)

@@ -45,6 +45,7 @@ func (p *providers) RoundTrip(r *http.Request) (*http.Response, error) {
 // high-entropy secret and the provider's own id, which the credential read
 // serves; a short secret keeps none; the record MACs verify.
 func TestKeyHint(t *testing.T) {
+	t.Parallel()
 	p := &providers{}
 	e := newEnv(t)
 	e.hintClient = &http.Client{Transport: p}
@@ -105,6 +106,7 @@ func TestKeyHint(t *testing.T) {
 
 // TestKeyHintKeptByRuleEdits: an edit that keeps the secret keeps its hint.
 func TestKeyHintKeptByRuleEdits(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, vaultKey := e.setUp()
 	e.unlock(first, 3600)

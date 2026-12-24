@@ -11,15 +11,11 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/dsfaccini/scro/proxy/internal/ca"
 )
 
 func TestUpgradeNotice(t *testing.T) {
-	authority, err := ca.LoadOrCreate(t.TempDir(), time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
+	authority := sharedUpstreamCA(t)
 	certificate := func(host string) tls.Certificate {
 		t.Helper()
 		pem, err := authority.IssueServerCertificate([]string{host})

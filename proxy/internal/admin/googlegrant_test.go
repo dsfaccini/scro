@@ -45,6 +45,7 @@ func (g *googleSignIn) RoundTrip(r *http.Request) (*http.Response, error) {
 // Google names, only when they are the offer's and hold no cloud-platform, and
 // is replaced only by one of the same account.
 func TestGoogleWorkspaceStore(t *testing.T) {
+	t.Parallel()
 	google := &googleSignIn{status: 200, email: "ana@example.com", scopes: "openid " + gmailAPI + " openid"}
 	e := newEnv(t)
 	e.hintClient = &http.Client{Transport: google}

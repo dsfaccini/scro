@@ -17,6 +17,7 @@ import (
 // its response headers, the openai and anthropic SDK default (D142), and the
 // S3 client keeps it.
 func TestUpstreamResponseHeaderTimeout(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	for name, c := range map[string]*http.Client{"upstream": h.proxy.upstream, "s3": h.proxy.s3Upstream} {
 		tr, ok := c.Transport.(*http.Transport)
@@ -33,6 +34,7 @@ func TestUpstreamResponseHeaderTimeout(t *testing.T) {
 // at a time and writes the next only after the client has read this one
 // through the proxy, or after ackWait.
 func TestEventsReachClientAsWritten(t *testing.T) {
+	t.Parallel()
 	const ackWait = time.Second
 	h := newHarness(t)
 	events := []string{
@@ -132,6 +134,7 @@ func (s *segmentReader) Read(p []byte) (int, error) {
 // positions, so each wire form is cut at every offset, twice over, and at the
 // end of the stream.
 func TestScrubReaderEveryReadBoundary(t *testing.T) {
+	t.Parallel()
 	secret := []byte("sk-proj-abc123")
 	for _, scheme := range []store.Scheme{store.SchemeBearer, store.SchemeToken, store.SchemeBasic, store.SchemeHeader} {
 		forms := WireForms(store.Injection{Scheme: scheme, Name: "x-access-token"}, secret, "")
@@ -165,6 +168,7 @@ func TestScrubReaderEveryReadBoundary(t *testing.T) {
 // read that ends mid-line holds back the bytes after its last '\n', up to
 // len(longest form)-1, whether or not they begin a secret.
 func TestScrubReaderReleasesWholeEvents(t *testing.T) {
+	t.Parallel()
 	secret := []byte("sk-proj-abc123")
 	forms := WireForms(store.Injection{Scheme: store.SchemeBearer}, secret, "")
 	r := newScrubReader(&segmentReader{segs: []string{
@@ -200,6 +204,7 @@ func TestScrubReaderReleasesWholeEvents(t *testing.T) {
 // secret, scrubbed on the agent host path, is only checked for length) keeps
 // the fixed hold-back.
 func TestScrubReaderSecretWithNewline(t *testing.T) {
+	t.Parallel()
 	secret := []byte("line1\nline2")
 	in := "data: line1\nline2\n\n"
 	for i := 0; i <= len(in); i++ {
@@ -214,6 +219,7 @@ func TestScrubReaderSecretWithNewline(t *testing.T) {
 // TestScrubReaderBasicWireFormHasNoNewline: the Basic wire form is single-line
 // base64, so it does not turn off the line rule.
 func TestScrubReaderBasicWireFormHasNoNewline(t *testing.T) {
+	t.Parallel()
 	secret := bytes.Repeat([]byte("s"), 200)
 	forms := WireForms(store.Injection{Scheme: store.SchemeBasic, Name: "x-access-token"}, secret, "")
 	if want := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + string(secret))); string(forms[0]) != want {

@@ -18,6 +18,7 @@ import (
 // leaves it out and the read says answered; a lock closes it; a request
 // serves the secret page its preset built from the ask's params.
 func TestCredentialRequestReads(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 3600)
