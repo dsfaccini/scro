@@ -50,7 +50,8 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
     `secondary`, `ghost`, `approve`, `deny`, `danger`), `Card`, `Badge`,
     `ModeBadge`, `Banner`, `ErrorBanner`, `FactList` and `Fact`, `Field`,
     `Hint` (an explanation behind an info button, C130; `nextHint` is its
-    state machine), `Modal` (the browser's `<dialog>` with `showModal`),
+    state machine; the explanation is a popover that `placeHint` puts beside
+    the button, so no parent narrows or cuts it), `Modal` (the browser's `<dialog>` with `showModal`),
     `Step`, `EmptyState`, `Loading`, `Ago`. A `Page`'s `about` and a
     `Card`'s `about` put their explanation in a `Hint` beside the title;
     `lede` and `description` are for a line the person needs to act.

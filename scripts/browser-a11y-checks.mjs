@@ -179,3 +179,49 @@ export async function checkActiveFocusNotObscured(page, stickySelectors = [".top
     return { ok: true }
   }, stickySelectors)
 }
+
+/**
+ * Opens every info hint the page shows (`Hint` in ui.tsx), one at a time, and
+ * returns what is wrong with its explanation, each with the hint's name: too
+ * narrow to read, past an edge of the screen, text wider than its box, or
+ * covered or cut off by another part of the page. Each hint is closed again.
+ */
+export async function checkHints(page) {
+  return page.evaluate(async () => {
+    const wrong = []
+    const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+    const [x, y, focused] = [window.scrollX, window.scrollY, document.activeElement]
+    for (const button of document.querySelectorAll('.hint-button[aria-expanded="false"]')) {
+      if (!button.checkVisibility({ visibilityProperty: true })) continue
+      button.scrollIntoView({ block: "center" })
+      // As a tap does: the policy page hides its hint while the search has focus.
+      button.focus({ preventScroll: true })
+      button.click()
+      await frame()
+      const body = document.getElementById(button.getAttribute("aria-controls"))
+      const said = []
+      if (!body?.checkVisibility()) said.push("does not open")
+      else {
+        const { left, right, top, bottom, width } = body.getBoundingClientRect()
+        const edge = document.documentElement.clientWidth
+        const text = document.createRange()
+        text.selectNodeContents(body)
+        const wraps = text.getBoundingClientRect().height > 1.9 * parseFloat(getComputedStyle(body).lineHeight)
+        if (wraps && width < 240) said.push(`is ${Math.round(width)}px wide`)
+        if (left < 0 || right > edge) said.push(`spans ${Math.round(left)} to ${Math.round(right)}px of a ${edge}px screen`)
+        if (top < 0 || bottom > window.innerHeight) said.push(`spans ${Math.round(top)} to ${Math.round(bottom)}px of a ${window.innerHeight}px high screen`)
+        if (body.scrollWidth > body.clientWidth) said.push(`holds text ${body.scrollWidth}px wide in ${body.clientWidth}px`)
+        const seen = [[left + 4, top + 4], [right - 4, top + 4], [left + 4, bottom - 4], [right - 4, bottom - 4]]
+          .filter(([px, py]) => px >= 0 && px < edge && py >= 0 && py < window.innerHeight)
+          .every(([px, py]) => body.contains(document.elementFromPoint(px, py)))
+        if (!seen) said.push("is covered or cut off")
+      }
+      if (said.length > 0) wrong.push(`the hint "${button.getAttribute("aria-label")}" ${said.join(", ")}`)
+      button.click()
+      await frame()
+    }
+    if (focused instanceof HTMLElement) focused.focus({ preventScroll: true })
+    window.scrollTo(x, y)
+    return wrong
+  })
+}

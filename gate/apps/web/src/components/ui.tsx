@@ -1,5 +1,5 @@
 import type { Mode } from "@scro/core"
-import { type ComponentProps, type ReactNode, useEffect, useId, useRef, useState } from "react"
+import { type ComponentProps, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { formatTime, timeAgo } from "../lib/time"
 import { Icon, type IconName } from "./icons"
 
@@ -266,12 +266,32 @@ export const nextHint = (state: HintState, event: HintEvent): HintState => {
 }
 
 /**
+ * Puts a hint's explanation under its button, or over it where only that side
+ * has the room, within the screen. Set through the CSSOM: the CSP blocks a
+ * `style` attribute in the page's HTML.
+ */
+const placeHint = (button: HTMLElement, body: HTMLElement) => {
+  const gap = 4
+  const edge = 16
+  const at = button.getBoundingClientRect()
+  const { clientWidth, clientHeight } = document.documentElement
+  const above = at.top - gap - edge
+  const below = clientHeight - at.bottom - gap - edge
+  const height = body.scrollHeight + body.offsetHeight - body.clientHeight
+  const over = height > below && above > below
+  body.style.maxHeight = `${over ? above : below}px`
+  body.style.top = `${over ? at.top - gap - Math.min(height, above) : at.bottom + gap}px`
+  body.style.left = `${Math.max(edge, Math.min(at.left, clientWidth - edge - body.offsetWidth))}px`
+}
+
+/**
  * An explanation behind an info button, for text a person reads only when
  * they want it (C130). Hover or focus shows it; a tap or click pins it open
  * until the next tap, Escape or a tap outside, so it opens on a touch screen,
- * which has no hover. It opens over the page, under the element that holds
- * the hint and as wide as it: put the hint directly in the paragraph it
- * explains, never in a `<label>`, and give it only text, code and links.
+ * which has no hover. It opens over the page beside the button, as wide as
+ * its text needs, whatever holds the hint. Put the hint directly in the
+ * paragraph it explains, never in a `<label>`, and give it only text, code
+ * and links.
  * Never put a warning the person must read before signing in a hint. Not a
  * `Field`'s `hint`, the line always shown under its control.
  */
@@ -292,6 +312,8 @@ export function Hint({
 }) {
   const id = useId()
   const root = useRef<HTMLSpanElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const body = useRef<HTMLSpanElement>(null)
   const leaving = useRef<ReturnType<typeof setTimeout>>(undefined)
   const [state, setState] = useState<HintState>("closed")
   const send = (event: HintEvent) => setState((current) => nextHint(current, event))
@@ -315,6 +337,27 @@ export function Hint({
       document.removeEventListener("keydown", escape, true)
     }
   }, [state])
+
+  const open = state !== "closed"
+  useLayoutEffect(() => {
+    const [from, text] = [button.current, body.current]
+    if (!open || from === null || text === null) return
+    text.showPopover()
+    placeHint(from, text)
+    const move = (event: Event) => {
+      if (event.target === text) return
+      const { top, bottom } = from.getBoundingClientRect()
+      if (bottom < 0 || top > document.documentElement.clientHeight) setState("closed")
+      else placeHint(from, text)
+    }
+    window.addEventListener("scroll", move, true)
+    window.addEventListener("resize", move)
+    return () => {
+      window.removeEventListener("scroll", move, true)
+      window.removeEventListener("resize", move)
+      text.hidePopover()
+    }
+  }, [open])
 
   useEffect(() => () => clearTimeout(leaving.current), [])
 
@@ -340,10 +383,11 @@ export function Hint({
       }}
     >
       <button
+        ref={button}
         type="button"
         className={cx("hint-button", trigger !== undefined && "hint-button-labeled", buttonClass)}
         aria-label={label}
-        aria-expanded={state !== "closed"}
+        aria-expanded={open}
         aria-controls={id}
         onFocus={() => send("focus")}
         onClick={() => send("tap")}
@@ -351,7 +395,7 @@ export function Hint({
         <Icon name={icon} />
         {trigger}
       </button>
-      <span id={id} className="hint-body" hidden={state === "closed"}>
+      <span ref={body} id={id} className="hint-body" popover="manual" hidden={!open}>
         {children}
       </span>
     </span>

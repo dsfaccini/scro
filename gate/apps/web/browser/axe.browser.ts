@@ -14,6 +14,7 @@ import { Schema } from "effect"
 import { type Browser, chromium, type Page } from "playwright-core"
 import { afterAll, assert, beforeAll, describe, inject, it } from "vitest"
 import {
+  checkHints,
   checkInputFontSizes,
   checkNoHorizontalOverflow,
   checkNoNestedInteractive,
@@ -110,7 +111,10 @@ describe("axe on every page", () => {
         }
       }
     }
-    await page.setViewportSize(viewports.phone)
+    for (const viewport of [{ width: 320, height: 568 }, viewports.laptop, viewports.phone]) {
+      await page.setViewportSize(viewport)
+      problems.push(...(await checkHints(page)).map((problem) => `${problem}, on ${state}, ${viewport.width}px`))
+    }
     await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
   }
 

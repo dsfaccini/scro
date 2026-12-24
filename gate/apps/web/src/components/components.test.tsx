@@ -372,7 +372,7 @@ describe("components", () => {
     // spar-10 §4: why a working token says nothing about the owner it covers, behind a hint.
     assert.match(
       html,
-      /<span id="[^"]+" class="hint-body" hidden="">The proxy process sent a read with this token\. The user it names is who made the token, not the owner it covers: a token for an org shows the user who made it too, so this check cannot tell whether it covers acme\.<\/span>/,
+      /<span id="[^"]+" class="hint-body" popover="manual" hidden="">The proxy process sent a read with this token\. The user it names is who made the token, not the owner it covers: a token for an org shows the user who made it too, so this check cannot tell whether it covers acme\.<\/span>/,
     )
     assert.match(html, /class="field-hint danger-text"[^>]*>The proxy process sent nothing with this id/)
     assert.notInclude(html, "the proxy process holds one token")
@@ -462,7 +462,7 @@ describe("components", () => {
     )
     const button = /<button type="button" class="hint-button" aria-label="Why" aria-expanded="false" aria-controls="([^"]+)">/.exec(html)
     assert.isNotNull(button)
-    assert.include(html, `<span id="${button?.[1] ?? ""}" class="hint-body" hidden="">The rest.</span>`)
+    assert.include(html, `<span id="${button?.[1] ?? ""}" class="hint-body" popover="manual" hidden="">The rest.</span>`)
   })
 
   it("label agent-written text", () => {

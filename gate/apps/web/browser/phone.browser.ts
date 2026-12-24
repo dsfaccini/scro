@@ -31,6 +31,7 @@ import { choices, denyOpen, pickWord, says, word } from "./ask"
 import { observeBrowserFailure } from "./failure-artifacts.mjs"
 import {
   checkActiveFocusNotObscured,
+  checkHints,
   checkInputFontSizes,
   checkNoHorizontalOverflow,
   checkNoNestedInteractive,
@@ -163,6 +164,35 @@ describe("phone layout", () => {
     await text.waitFor()
     await page.getByRole("heading", { name: "Step 3: What scro cannot see" }).tap()
     await text.waitFor({ state: "hidden" })
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("C130: a hint in a narrow box at the screen's right edge opens as wide as its text needs, with a long word in it", async () => {
+    const hint = page.getByRole("button", { name: "What listing an owner does" })
+    // The page's own hint, squeezed: no page need hold a box this narrow for the test to run.
+    await hint.evaluate((button) => {
+      const holder = button.closest(".hint")?.parentElement
+      const text = document.getElementById(button.getAttribute("aria-controls") ?? "")
+      if (!(holder instanceof HTMLElement) || text === null) throw new Error("the hint has no holder or no text")
+      Object.assign(holder.style, { width: "75px", marginInlineStart: "auto", overflow: "hidden" })
+      text.append(` repo.${"workflow".repeat(12)}`)
+    })
+    for (const size of [{ width: 320, height: 568 }, { width: 1280, height: 800 }, phone]) {
+      await page.setViewportSize(size)
+      assert.deepStrictEqual(await checkHints(page), [], `${size.width}px`)
+    }
+    // Scrolled, the explanation stays at its button; with the button off the screen, it closes.
+    const text = page.locator(".hint-body", { hasText: "On any other owner's repo" })
+    await hint.tap()
+    await text.waitFor()
+    const apart = async () => ((await text.boundingBox())?.y ?? NaN) - ((await hint.boundingBox())?.y ?? NaN)
+    const before = await apart()
+    await page.evaluate(() => window.scrollBy(0, 40))
+    await page.waitForFunction(() => new Promise((done) => requestAnimationFrame(() => done(true))))
+    assert.approximately(await apart(), before, 1)
+    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
+    await text.waitFor({ state: "hidden" })
+    await page.reload()
     assert.deepStrictEqual(errors, [])
   })
 

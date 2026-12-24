@@ -1612,11 +1612,8 @@ label {
 
 /*
  * A hint (C130): an info button in a line of text, and its explanation, which
- * opens over the page under the element that holds the hint, as wide as it.
+ * opens over the page beside the button (`placeHint` in ui.tsx).
  */
-:has(> .hint) {
-  position: relative;
-}
 
 .hint {
   display: inline-flex;
@@ -1681,13 +1678,13 @@ label {
   height: 1.125rem;
 }
 
+/* A popover: the browser draws it above the page, so no parent narrows it, cuts it off or covers it. */
 .hint-body {
-  position: absolute;
-  top: 100%;
-  inset-inline: 0;
-  z-index: var(--z-popover);
-  max-width: 36rem;
-  margin-top: var(--space-1);
+  position: fixed;
+  inset: 0 auto auto 0;
+  width: max-content;
+  max-width: min(36rem, 100vw - 32px);
+  margin: 0;
   padding: var(--space-3);
   border: 1px solid var(--border-input);
   border-radius: var(--radius);
@@ -1699,6 +1696,7 @@ label {
   line-height: var(--leading);
   text-align: start;
   white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 input,
