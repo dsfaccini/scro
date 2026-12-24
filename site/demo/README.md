@@ -72,8 +72,9 @@ and pages.
 `demo-browser.ts` plays the whole story on a Mac, on the iPhone beside the
 terminal, on a 390×844 phone, and twice with a deny: of the first approval
 and of the second. It fails on any console error, warning or failed request, which
-includes every read the fake backend has no answer for. With a directory it
-writes a screenshot of each beat and a recording of the Mac run.
+includes every read the fake backend has no answer for, and on an approval or
+Deny screen that `checkDecisionScreen` finds off its pattern. With a directory
+it writes a screenshot of each beat and a recording of the Mac run.
 
 ## Motion and frames
 

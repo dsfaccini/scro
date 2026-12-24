@@ -291,6 +291,14 @@ export async function checkDecisionScreen(page) {
     for (const el of view.querySelectorAll('select:not(.ask-word *), fieldset, [aria-pressed], [role="combobox"], [role="listbox"], [role="switch"], [role="radio"], [role="spinbutton"], input:is([type="radio"], [type="checkbox"], [type="range"], [type="number"]), .ask-body .btn')) {
       if (shown(el)) wrong.push(`${name(el)} is a choice outside the sentence; make it a word with a picker (Word in ApprovalDecision.tsx), or an .ask-link when it picks nothing`)
     }
+    for (const el of view.querySelectorAll(".ask-word")) {
+      if (!shown(el)) continue
+      const { backgroundColor, paddingLeft, paddingRight } = getComputedStyle(el)
+      const plain = backgroundColor === "rgba(0, 0, 0, 0)" && parseFloat(paddingLeft) + parseFloat(paddingRight) > 0
+      if (plain || el.querySelectorAll("option").length < 2) {
+        wrong.push(`${name(el)} looks like plain text or has nothing else to pick, but keeps a picker's padding; show it as a <b>, as Word in ApprovalDecision.tsx does`)
+      }
+    }
     // The calm strip for text a policy redacted keeps its box: it warns of nothing.
     for (const el of view.querySelectorAll(".ask-anchor > *, .ask-notes > :not(.is-calm), .ask-body > p, :is(.ask-note, .banner, .same-address-strip):not(.is-calm)")) {
       if (!shown(el)) continue

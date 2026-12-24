@@ -55,7 +55,7 @@ window.navigation?.addEventListener("navigate", (event) => {
 const recordedOnly = new CSSStyleSheet()
 recordedOnly.replaceSync(`
   .ask-word option[value="custom"] { display: none; }
-  .ask-word:has(select[aria-label="How many times"]) { pointer-events: none; background: none; box-shadow: none; }
+  .ask-word:has(select[aria-label="How many times"]) { padding: 0; pointer-events: none; background: none; }
   .ask-word:has(select[aria-label="How many times"]) svg { display: none; }
 `)
 document.adoptedStyleSheets = [...document.adoptedStyleSheets, recordedOnly]

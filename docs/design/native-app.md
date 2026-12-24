@@ -85,7 +85,7 @@ the person.
 | Notifications | Yes | APNs through the push relay (§5) |
 | The waiting list | Yes | `GET /api/waiting` with the app's session |
 | Approve once, or with the offered grant | Yes | The approval ceremony through the relay, rendered and checked by the app (§4.1) |
-| Deny, and deny for 1 h | Yes | `POST /api/approvals/deny` with the session; a second tap confirms (C282) |
+| Deny, and deny for 1 h | Yes | `POST /api/approvals/deny` with the session. Deny opens its own screen, where the sentence picks this time or the next hour, and Cancel stands where Deny stood (C-sentence-approval-form) |
 | Unlock, extend, lock | Yes | `vault.unlock`, `vault.extend`, `vault.lock` on the admin API |
 | Cancel a pending security change | Yes | `security.cancel`, from its security notice |
 

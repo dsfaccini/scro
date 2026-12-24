@@ -20,6 +20,200 @@ aws bedrock.invoke
   bedrock-runtime InvokeModelWithBidirectionalStream
   bedrock-runtime InvokeModelWithResponseStream
 
+aws ec2.data_read
+  says: read, secrets included, any password, console, startup script, launch settings or firmware data of
+  says: read, secrets included, any instance's password, console, startup script, launch settings or firmware data, any launch template, Spot request, bundle task or import task, or any VPN or Verified Access configuration
+  ec2 DescribeBundleTasks
+  ec2 DescribeConversionTasks
+  ec2 DescribeImportImageTasks
+  ec2 DescribeImportSnapshotTasks
+  ec2 DescribeLaunchTemplateVersions
+  ec2 DescribeSpotFleetRequests
+  ec2 DescribeSpotInstanceRequests
+  ec2 DescribeVerifiedAccessTrustProviders
+  ec2 DescribeVpnConnections
+  ec2 ExportClientVpnClientConfiguration
+  ec2 ExportVerifiedAccessInstanceClientConfiguration
+  ec2 GetConsoleOutput
+  ec2 GetConsoleScreenshot
+  ec2 GetInstanceUefiData
+  ec2 GetLaunchTemplateData
+  ec2 GetPasswordData
+  ec2 GetVpnConnectionDeviceSampleConfiguration
+
+aws ec2.instance_write
+  says: start, stop, reboot, terminate, monitor or copy the disk of, or change any setting, startup script, security group or IAM role of,
+  says: start, launch with any code, stop, reboot, terminate, monitor, copy the disk of or change any instance, its startup script, security groups or IAM role, change any event window or Instance Connect endpoint, cancel any bundle task, or create, change or delete any fleet, Spot request or launch template
+  ec2 AssociateIamInstanceProfile
+  ec2 BundleInstance
+  ec2 CancelBundleTask
+  ec2 CancelSpotFleetRequests
+  ec2 CancelSpotInstanceRequests
+  ec2 ConfirmProductInstance
+  ec2 CreateFleet
+  ec2 CreateLaunchTemplate
+  ec2 CreateLaunchTemplateVersion
+  ec2 DeleteFleets
+  ec2 DeleteLaunchTemplate
+  ec2 DeleteLaunchTemplateVersions
+  ec2 DisassociateIamInstanceProfile
+  ec2 ModifyFleet
+  ec2 ModifyInstanceAttribute
+  ec2 ModifyInstanceCapacityReservationAttributes
+  ec2 ModifyInstanceConnectEndpoint
+  ec2 ModifyInstanceCpuOptions
+  ec2 ModifyInstanceCreditSpecification
+  ec2 ModifyInstanceEventStartTime
+  ec2 ModifyInstanceEventWindow
+  ec2 ModifyInstanceMaintenanceOptions
+  ec2 ModifyInstanceMetadataOptions
+  ec2 ModifyInstanceNetworkPerformanceOptions
+  ec2 ModifyInstancePlacement
+  ec2 ModifyLaunchTemplate
+  ec2 ModifySpotFleetRequest
+  ec2 MonitorInstances
+  ec2 RebootInstances
+  ec2 ReplaceIamInstanceProfileAssociation
+  ec2 RequestSpotFleet
+  ec2 RequestSpotInstances
+  ec2 RunInstances
+  ec2 RunScheduledInstances
+  ec2 StartInstances
+  ec2 StopInstances
+  ec2 TerminateInstances
+  ec2 UnmonitorInstances
+
+aws ec2.key_pair_mint
+  says: create and read the private key of
+  says: create any SSH key pair and read its private key
+  ec2 CreateKeyPair
+
+aws ec2.key_pair_write
+  says: import or delete
+  says: import or delete any SSH key pair
+  ec2 DeleteKeyPair
+  ec2 ImportKeyPair
+
+aws ec2.network_write
+  says: attach any IP address, public ones included, or any network interface to, or route any traffic through
+  says: open any port to the internet, create, change or delete any VPC, subnet, security group, network ACL, route, internet or NAT gateway, network interface, Elastic IP, flow log or Verified Access trust provider, create or change any VPN connection, and read the keys these return
+  ec2 AllocateAddress
+  ec2 AssignIpv6Addresses
+  ec2 AssignPrivateIpAddresses
+  ec2 AssociateAddress
+  ec2 AssociateRouteTable
+  ec2 AssociateSecurityGroupVpc
+  ec2 AttachInternetGateway
+  ec2 AttachNetworkInterface
+  ec2 AttachVerifiedAccessTrustProvider
+  ec2 AuthorizeSecurityGroupEgress
+  ec2 AuthorizeSecurityGroupIngress
+  ec2 CreateFlowLogs
+  ec2 CreateInternetGateway
+  ec2 CreateNatGateway
+  ec2 CreateNetworkAcl
+  ec2 CreateNetworkAclEntry
+  ec2 CreateNetworkInterface
+  ec2 CreateRoute
+  ec2 CreateRouteTable
+  ec2 CreateSecurityGroup
+  ec2 CreateSubnet
+  ec2 CreateVerifiedAccessTrustProvider
+  ec2 CreateVpc
+  ec2 CreateVpnConnection
+  ec2 DeleteFlowLogs
+  ec2 DeleteInternetGateway
+  ec2 DeleteNatGateway
+  ec2 DeleteNetworkAcl
+  ec2 DeleteNetworkAclEntry
+  ec2 DeleteNetworkInterface
+  ec2 DeleteRoute
+  ec2 DeleteRouteTable
+  ec2 DeleteSecurityGroup
+  ec2 DeleteSubnet
+  ec2 DeleteVerifiedAccessTrustProvider
+  ec2 DeleteVpc
+  ec2 DetachInternetGateway
+  ec2 DetachNetworkInterface
+  ec2 DetachVerifiedAccessTrustProvider
+  ec2 DisassociateAddress
+  ec2 DisassociateRouteTable
+  ec2 DisassociateSecurityGroupVpc
+  ec2 ModifyAddressAttribute
+  ec2 ModifyNetworkInterfaceAttribute
+  ec2 ModifySecurityGroupRules
+  ec2 ModifySubnetAttribute
+  ec2 ModifyVerifiedAccessTrustProvider
+  ec2 ModifyVpcAttribute
+  ec2 ModifyVpnConnection
+  ec2 ModifyVpnConnectionOptions
+  ec2 ModifyVpnTunnelCertificate
+  ec2 ModifyVpnTunnelOptions
+  ec2 ReleaseAddress
+  ec2 ReplaceNetworkAclAssociation
+  ec2 ReplaceNetworkAclEntry
+  ec2 ReplaceRoute
+  ec2 ReplaceRouteTableAssociation
+  ec2 RevokeSecurityGroupEgress
+  ec2 RevokeSecurityGroupIngress
+  ec2 UnassignIpv6Addresses
+  ec2 UnassignPrivateIpAddresses
+  ec2 UpdateSecurityGroupRuleDescriptionsEgress
+  ec2 UpdateSecurityGroupRuleDescriptionsIngress
+
+aws ec2.policy_write
+  says: share with anyone, or stop sharing,
+  says: share with anyone, the public included, or stop sharing any machine image, snapshot, network interface or endpoint service, change any machine image's settings, or turn the block on public images or snapshots on or off
+  ec2 CancelImageLaunchPermission
+  ec2 CreateNetworkInterfacePermission
+  ec2 DeleteNetworkInterfacePermission
+  ec2 DisableImageBlockPublicAccess
+  ec2 DisableSnapshotBlockPublicAccess
+  ec2 EnableImageBlockPublicAccess
+  ec2 EnableSnapshotBlockPublicAccess
+  ec2 ModifyImageAttribute
+  ec2 ModifySnapshotAttribute
+  ec2 ModifyVpcEndpointServicePermissions
+  ec2 ResetImageAttribute
+  ec2 ResetSnapshotAttribute
+
+aws ec2.storage_write
+  says: attach any volume to, detach any volume from, or reboot and create any machine image of
+  says: create, attach, detach, change, copy, import, export to S3, archive, restore or delete any volume, snapshot or machine image, or create any instance from an imported disk
+  ec2 AttachVolume
+  ec2 CopyImage
+  ec2 CopySnapshot
+  ec2 CreateImage
+  ec2 CreateRestoreImageTask
+  ec2 CreateSnapshot
+  ec2 CreateSnapshots
+  ec2 CreateStoreImageTask
+  ec2 CreateVolume
+  ec2 DeleteSnapshot
+  ec2 DeleteVolume
+  ec2 DeregisterImage
+  ec2 DetachVolume
+  ec2 DisableImageDeprecation
+  ec2 EnableImageDeprecation
+  ec2 ExportImage
+  ec2 ImportImage
+  ec2 ImportInstance
+  ec2 ImportSnapshot
+  ec2 ImportVolume
+  ec2 ModifySnapshotTier
+  ec2 ModifyVolume
+  ec2 ModifyVolumeAttribute
+  ec2 RegisterImage
+  ec2 RestoreImageFromRecycleBin
+  ec2 RestoreSnapshotFromRecycleBin
+  ec2 RestoreSnapshotTier
+
+aws ec2.tag_write
+  says: add, change or remove any tag of
+  says: add, change or remove any tag of any EC2 resource
+  ec2 CreateTags
+  ec2 DeleteTags
+
 aws object.delete
   says: delete, or set the retention or legal hold of,
   says: delete any object, or set its retention or legal hold,
