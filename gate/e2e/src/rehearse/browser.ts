@@ -1045,6 +1045,9 @@ export class RehearsalBrowser {
 
     await editBtn.click()
     const textarea = this.page.locator("textarea.policy-json")
+    await textarea.waitFor({ state: "attached" })
+    // Some panels keep the JSON in a closed "Edit raw JSON" fold.
+    if (!(await textarea.isVisible())) await this.page.locator(".policy-json-fold > summary").click()
     await textarea.waitFor()
     const rawText = await textarea.inputValue()
     const currentObj: unknown = JSON.parse(rawText)
