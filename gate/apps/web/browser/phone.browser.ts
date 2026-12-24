@@ -195,7 +195,7 @@ describe("phone layout", () => {
       const holder = button.closest(".hint")?.parentElement
       if (holder instanceof HTMLElement) holder.style.marginTop = "30px"
     })
-    await frames()
+    await page.waitForTimeout(250)
     assert.approximately(await apart(), before, 1)
     await hint.tap()
     // Near the screen's end it opens above.

@@ -353,20 +353,28 @@ export function Hint({
     // A browser without popovers, such as Safari 16, shows it as a fixed box, on its z-index.
     const popovers = "showPopover" in HTMLElement.prototype
     if (popovers) text.showPopover()
-    let frame = 0
     let seen = false
-    // Each frame, since a refresh can move the button with no scroll or resize.
+    let placed = ""
     const follow = () => {
-      const { top, bottom, width } = from.getBoundingClientRect()
-      const onScreen = width > 0 && bottom >= 0 && top <= document.documentElement.clientHeight
+      const { top, bottom, left, width } = from.getBoundingClientRect()
+      const { clientWidth, clientHeight } = document.documentElement
+      const onScreen = width > 0 && bottom >= 0 && top <= clientHeight
       if (seen && !onScreen) return setState("closed")
       seen = onScreen
-      placeHint(from, text)
-      frame = requestAnimationFrame(follow)
+      const place = [top, bottom, left, clientWidth, clientHeight, text.scrollHeight].join()
+      if (place !== placed) placeHint(from, text)
+      placed = place
     }
     follow()
+    window.addEventListener("scroll", follow, true)
+    window.addEventListener("resize", follow)
+    // A refresh can move the button with no scroll or resize. Safari stops a scroll by arrow key while animation
+    // frames run and when a write lands during it, so this is a timer, and it writes only a new place.
+    const moved = setInterval(follow, 100)
     return () => {
-      cancelAnimationFrame(frame)
+      window.removeEventListener("scroll", follow, true)
+      window.removeEventListener("resize", follow)
+      clearInterval(moved)
       if (popovers) text.hidePopover()
     }
   }, [open])
