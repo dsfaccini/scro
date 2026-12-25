@@ -7,6 +7,26 @@ scro is at 0.x: a release may change commands, settings or behavior, and its
 notes say what changed and how to upgrade. A renamed command keeps its old name
 as a hidden alias.
 
+## v0.13.2 — 2026-12-25
+
+### Highlights
+
+- **Upgrade & forwarder enrollment reliability (#194, #195, #196):** Restores the agent proxy route in `scro-host upgrade --finish` as soon as the new proxy and gate containers pass health so a transient admission check never leaves `scro-upgrade-notice` active, adds rate-limited refusal logging and witness-lag handling in `scro-ingress-fence`, and returns `502 fence_upstream_closed` (instead of `503 fence_admission_blocked`) when an upstream connection drops after forwarding (#194); runs local forwarder `read-setup-env` preflight before opening a vault offer or revoking a `--replace` token and safely rebuilds legacy group-writable (`0664`) `ca-bundle.pem` files created under `umask 0002` (#195); and pre-fills `--enroll --replace` dialogs from the old token (carrying over granted credentials, label, and alerts, or warning if the old token is gone) while adding a copy button beside credential IDs (#196).
+- **Vault & approval UI polish (#183, #185, #192, #197):** Opens info `(i)` hints at a readable width across every container and fixes cramped card rows (#183); clarifies what each EC2 approval allows and refreshes approval docs and screenshots (#185); shows honest status messages when a vault read is refused, removes deleted machine rows as soon as the server confirms revoke, and fixes false "Not done" notices on `Block machine` and breach-detection edits (#192); and isolates interactive demo storage so reloading or replaying the demo never triggers a state-rollback warning (#197).
+- **Confidential guest image & live SEV-SNP attestation (#198, #199, #200, #201, #202, #203):** Allows 1 or 2 `router_vpc_addrs` in guest config and Caddyfile (#198); accepts `cspIds` lists in `scro attest` for multi-region AWS VLEK manifests (#199); reads EC2 IMDSv2 user-data when `/v1.json` returns `401` (#200); builds a reproducible ESP with a pinned Debian 6.12 kernel (`ena`, `sev-guest`, TPM, #201); adds optional Secure Boot signed UKI and NitroTPM LUKS2 `/data` sealing (#202); and serves live AMD SEV-SNP attestation bundles at `GET /v1/attestation` (#203).
+
+### Also in this release
+
+- **Gates & CI (#177, #179, #181, #182):** Classifies Cloudflare zone edits naming a plan as `spend.commit` (#179), shards seam e2e and parallelizes browser jobs for faster CI (#181), checks approval screens for design drift (#182), and updates two e2e rehearsals (#177).
+
+### Upgrade
+
+`scro-host upgrade --apply` upgrades both processes (no new SQLite migrations).
+Unlock the vault once after upgrading.
+
+After upgrading the CLI (`@scro/cli` on npm, `scro` on PyPI, or the GitHub
+release), run `scro setup skill` on every agent machine.
+
 ## v0.13.1 — 2026-12-24
 
 ### Highlights
