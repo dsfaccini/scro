@@ -21,6 +21,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gzip=1.12-1 \
     kmod=30+20221128-1 \
     e2fsprogs=1.47.0-2+b2 \
+    systemd-boot-efi=252.39-1~deb12u2 \
+    sbsigntool=0.9.4-3.1 \
+    faketime=0.9.10-2.1 \
+    binutils=2.40-2 \
+    tpm2-tools=5.4-1 \
+    libtss2-tcti-device0=3.2.1-3 \
  && echo 'deb http://deb.debian.org/debian bookworm-backports main' > /etc/apt/sources.list.d/backports.list \
  && apt-get update \
  && apt-get install -y --no-install-recommends -t bookworm-backports \

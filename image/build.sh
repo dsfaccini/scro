@@ -63,7 +63,7 @@ INITRD="$WORK/initrd"
 mkdir -p "$INITRD"/{bin,sbin,etc,proc,sys,dev,run,tmp,newroot,lib/modules/"$KVER"}
 cp /bin/busybox "$INITRD/bin/busybox"
 for cmd in sh ip udhcpc awk grep cut cat echo sleep mkdir mount umount modprobe basename readlink head \
-  switch_root blockdev cp; do
+  switch_root blockdev cp rm sync chmod wc; do
   ln -s busybox "$INITRD/bin/$cmd"
 done
 copy_bin() {
@@ -76,6 +76,16 @@ copy_bin() {
 copy_bin /usr/sbin/veritysetup
 copy_bin /usr/sbin/sgdisk
 copy_bin /usr/sbin/mke2fs
+copy_bin /usr/sbin/cryptsetup
+copy_bin /usr/bin/tpm2
+# libtss2-tctildr dlopens the device TCTI at runtime, so ldd does not list it.
+install -D -m 0644 /usr/lib/x86_64-linux-gnu/libtss2-tcti-device.so.0.0.0 \
+  "$INITRD/lib/x86_64-linux-gnu/libtss2-tcti-device.so.0.0.0"
+ln -s libtss2-tcti-device.so.0.0.0 "$INITRD/lib/x86_64-linux-gnu/libtss2-tcti-device.so.0"
+for tcmd in tpm2_createprimary tpm2_createpolicy tpm2_create tpm2_load \
+  tpm2_startauthsession tpm2_policypcr tpm2_unseal tpm2_flushcontext tpm2_pcrread; do
+  ln -s tpm2 "$INITRD/sbin/$tcmd"
+done
 install -D -m 0755 /lib64/ld-linux-x86-64.so.2 "$INITRD/lib64/ld-linux-x86-64.so.2"
 copy_mod() {
   local m=$1 path rel d
@@ -87,7 +97,7 @@ copy_mod() {
   for d in $(modinfo -k "$KVER" -F depends "$m" 2>/dev/null | tr ',' ' '); do copy_mod "$d"; done
 }
 for m in virtio_pci virtio_net virtio_blk virtio_scsi nvme e1000 e1000e ena sev-guest net_failover failover af_packet squashfs \
-  dm-mod dm-verity ext4 crc32c_generic; do
+  dm-mod dm-verity dm-crypt xts aesni_intel sha256_generic ext4 crc32c_generic; do
   copy_mod "$m"
 done
 cp "/lib/modules/$KVER"/modules.{order,builtin,builtin.modinfo} "$INITRD/lib/modules/$KVER/" 2>/dev/null || true
@@ -113,8 +123,57 @@ find "$INITRD" -exec touch -h -d @0 {} +
 (cd "$INITRD" && find . -print0 | sort -z | cpio --null -o -H newc --reproducible --quiet) | gzip -n -9 > "$WORK/initrd.img"
 
 # --- 3. the boot partition --------------------------------------------------------------------------------------
-CMDLINE="console=tty0 console=ttyS0,115200n8 scro.verity=$ROOT_HASH scro.hashoffset=$SQ_PAD"
-cat > "$WORK/grub.cfg" <<EOF
+SECUREBOOT=false
+SEAL=none
+PCR_POLICY=""
+if [ -e /sb/sb.key ] || [ -e /sb/sb.crt ]; then
+  if [ ! -s /sb/sb.key ] || [ ! -s /sb/sb.crt ]; then
+    echo "build.sh: both /sb/sb.key and /sb/sb.crt must be present and non-empty" >&2
+    exit 1
+  fi
+  SECUREBOOT=true
+  SEAL=tpm
+  PCR_POLICY="sha256:0,4,7"
+fi
+
+cp "/boot/vmlinuz-$KVER" "$WORK/vmlinuz"
+if [ "$SECUREBOOT" = "true" ]; then
+  # Secure Boot UKI: kernel, initrd, and cmdline (including scro.verity and scro.seal=tpm)
+  # live inside one signed PE/COFF EFI binary booted directly by UEFI (no unsigned GRUB config).
+  CMDLINE="console=tty0 console=ttyS0,115200n8 scro.verity=$ROOT_HASH scro.hashoffset=$SQ_PAD scro.seal=tpm"
+  printf 'ID=scro\nNAME=scro\nVERSION_ID=%s\n' "$RELEASE" > "$WORK/os-release"
+  printf '%s' "$CMDLINE" > "$WORK/cmdline.txt"
+  STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
+  next_vma=0
+  while read -r sz vma; do
+    end=$(( (0x$vma + 0x$sz + 4095) / 4096 * 4096 ))
+    [ "$end" -gt "$next_vma" ] && next_vma=$end
+  done < <(objdump -h "$STUB" | awk '/^[[:space:]]*[0-9]+[[:space:]]+\./ { print $3, $4 }')
+  align_up() { echo $(( ($1 + 4095) / 4096 * 4096 )); }
+  osrel_vma=$next_vma
+  cmdline_vma=$(align_up $(( osrel_vma + $(stat -c %s "$WORK/os-release") )))
+  linux_vma=$(align_up $(( cmdline_vma + $(stat -c %s "$WORK/cmdline.txt") )))
+  initrd_vma=$(align_up $(( linux_vma + $(stat -c %s "$WORK/vmlinuz") )))
+  SB_DATE=$(date -u -d "@${SOURCE_DATE_EPOCH}" '+%Y-%m-%d %H:%M:%S')
+  NO_FAKE_STAT=1 faketime -f "$SB_DATE" objcopy \
+    --add-section .osrel="$WORK/os-release" --change-section-vma .osrel="$(printf '0x%x' "$osrel_vma")" \
+    --add-section .cmdline="$WORK/cmdline.txt" --change-section-vma .cmdline="$(printf '0x%x' "$cmdline_vma")" \
+    --add-section .linux="$WORK/vmlinuz" --change-section-vma .linux="$(printf '0x%x' "$linux_vma")" \
+    --add-section .initrd="$WORK/initrd.img" --change-section-vma .initrd="$(printf '0x%x' "$initrd_vma")" \
+    "$STUB" "$WORK/uki.efi"
+  NO_FAKE_STAT=1 faketime -f "$SB_DATE" \
+    sbsign --key /sb/sb.key --cert /sb/sb.crt --output "$WORK/BOOTX64.EFI" "$WORK/uki.efi" >/dev/null
+  sbverify --cert /sb/sb.crt "$WORK/BOOTX64.EFI" >/dev/null
+  touch -d @0 "$WORK/BOOTX64.EFI"
+  ESP_MIB=$(( ($(stat -c %s "$WORK/BOOTX64.EFI") + 8 * 1048576) / 1048576 + 1 ))
+  [ "$ESP_MIB" -lt 34 ] && ESP_MIB=34
+  dd if=/dev/zero of="$WORK/esp.img" bs=1M count="$ESP_MIB" status=none
+  mkfs.vfat --invariant -F 32 -i 5343524f -n SCROBOOT "$WORK/esp.img" >/dev/null
+  mmd -i "$WORK/esp.img" ::/EFI ::/EFI/BOOT
+  mcopy -m -i "$WORK/esp.img" "$WORK/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
+else
+  CMDLINE="console=tty0 console=ttyS0,115200n8 scro.verity=$ROOT_HASH scro.hashoffset=$SQ_PAD"
+  cat > "$WORK/grub.cfg" <<EOF
 set timeout=0
 set default=0
 search --no-floppy --label --set=root SCROBOOT
@@ -123,7 +182,7 @@ menuentry "scro" {
   initrd /boot/initrd.img
 }
 EOF
-cat > "$WORK/syslinux.cfg" <<EOF
+  cat > "$WORK/syslinux.cfg" <<EOF
 DEFAULT scro
 TIMEOUT 0
 PROMPT 0
@@ -132,20 +191,20 @@ LABEL scro
   INITRD /boot/initrd.img
   APPEND $CMDLINE
 EOF
-grub-mkimage -O x86_64-efi -p /boot/grub -o "$WORK/BOOTX64.EFI" part_gpt fat normal linux search search_label configfile
-cp "/boot/vmlinuz-$KVER" "$WORK/vmlinuz"
-touch -d @0 "$WORK/BOOTX64.EFI" "$WORK/vmlinuz" "$WORK/initrd.img" "$WORK/grub.cfg" "$WORK/syslinux.cfg"
-ESP_MIB=$(( ($(stat -c %s "$WORK/vmlinuz") + $(stat -c %s "$WORK/initrd.img") + 8 * 1048576) / 1048576 + 1 ))
-[ "$ESP_MIB" -lt 34 ] && ESP_MIB=34
-dd if=/dev/zero of="$WORK/esp.img" bs=1M count="$ESP_MIB" status=none
-mkfs.vfat --invariant -F 32 -i 5343524f -n SCROBOOT "$WORK/esp.img" >/dev/null
-syslinux --install "$WORK/esp.img"
-mmd -i "$WORK/esp.img" ::/EFI ::/EFI/BOOT ::/boot ::/boot/grub
-mcopy -m -i "$WORK/esp.img" "$WORK/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
-mcopy -m -i "$WORK/esp.img" "$WORK/grub.cfg" ::/boot/grub/grub.cfg
-mcopy -m -i "$WORK/esp.img" "$WORK/vmlinuz" ::/boot/vmlinuz
-mcopy -m -i "$WORK/esp.img" "$WORK/initrd.img" ::/boot/initrd.img
-mcopy -m -i "$WORK/esp.img" "$WORK/syslinux.cfg" ::/syslinux.cfg
+  grub-mkimage -O x86_64-efi -p /boot/grub -o "$WORK/BOOTX64.EFI" part_gpt fat normal linux search search_label configfile
+  touch -d @0 "$WORK/BOOTX64.EFI" "$WORK/vmlinuz" "$WORK/initrd.img" "$WORK/grub.cfg" "$WORK/syslinux.cfg"
+  ESP_MIB=$(( ($(stat -c %s "$WORK/vmlinuz") + $(stat -c %s "$WORK/initrd.img") + 8 * 1048576) / 1048576 + 1 ))
+  [ "$ESP_MIB" -lt 34 ] && ESP_MIB=34
+  dd if=/dev/zero of="$WORK/esp.img" bs=1M count="$ESP_MIB" status=none
+  mkfs.vfat --invariant -F 32 -i 5343524f -n SCROBOOT "$WORK/esp.img" >/dev/null
+  syslinux --install "$WORK/esp.img"
+  mmd -i "$WORK/esp.img" ::/EFI ::/EFI/BOOT ::/boot ::/boot/grub
+  mcopy -m -i "$WORK/esp.img" "$WORK/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
+  mcopy -m -i "$WORK/esp.img" "$WORK/grub.cfg" ::/boot/grub/grub.cfg
+  mcopy -m -i "$WORK/esp.img" "$WORK/vmlinuz" ::/boot/vmlinuz
+  mcopy -m -i "$WORK/esp.img" "$WORK/initrd.img" ::/boot/initrd.img
+  mcopy -m -i "$WORK/esp.img" "$WORK/syslinux.cfg" ::/syslinux.cfg
+fi
 
 # --- 4. the disk ------------------------------------------------------------------------------------------------
 RAW="$OUT/scro-vm.raw"
@@ -171,6 +230,9 @@ cat > "$OUT/manifest.json" <<EOF
   "bytes": $BYTES,
   "commit": "$COMMIT",
   "file": "scro-vm.raw",
+  "pcrPolicy": "$PCR_POLICY",
+  "seal": "$SEAL",
+  "secureBoot": $SECUREBOOT,
   "sha256": "$SHA",
   "verityRoot": "$ROOT_HASH",
   "version": "$RELEASE"
