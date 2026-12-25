@@ -18,15 +18,19 @@ Both need Docker. The boot test uses KVM when the machine has it.
 - **Root:** the gate image of `gate/apps/web/Dockerfile` and the proxy binary of `proxy/Dockerfile`, both built at
   the commit, with apt, dpkg, login, su, getty and passwd removed. There is no sshd and no guest agent.
 - **First boot:** the initrd (`initrd/init`) takes a DHCP lease, adds a data
-  partition over the disk's free space, formats it ext4 and mounts it at `/data`; later boots keep it.
+  partition over the disk's free space, formats it ext4 and mounts it at `/data`; later boots keep it. When built
+  with `SCRO_SB_KEY` and `SCRO_SB_CERT` (mounted read-only at `/sb`, never baked into the image), the ESP holds
+  only a signed Unified Kernel Image (`BOOTX64.EFI`, embedding `scro.verity` and `scro.seal=tpm`) and `initrd/init`
+  requires `/dev/tpmrm0`, creating an 8 MiB `SCROKEY` partition and a LUKS2-encrypted `SCRODATA` partition whose
+  random 256-bit key is sealed to TPM2 PCR policy `sha256:0,4,7` (`fixedtpm|fixedparent|adminwithpolicy`).
 - **Processes:** `rootfs/sbin/scro-init` runs the proxy as `scro-proxy` and the gate as `node`, restarts either one
   5 s after it exits, and makes the seam secret once per tenant on the data partition. Their output goes to
   `/data/log/proxy.log` and `/data/log/gate.log`, readable by root only, never to the serial console, which is
   readable from outside the guest: the proxy logs its first-boot setup code. The boot test checks both.
 - **Boot report:** one line on TCP 8090, `SCRO-VM-BOOT version mode net ip data verity proxy gate`, with no secret.
   The boot test, and a boot check on a cloud server, read it as boot and root evidence.
-- **Manifest:** `manifest.json` names the version, the commit, the image's byte length and SHA-256, the verity root
-  and the boot report's port.
+- **Manifest:** `manifest.json` names the version, the commit, the image's byte length and SHA-256, the verity root,
+  `secureBoot`, `seal`, `pcrPolicy`, and the boot report's port.
 
 ## Open
 

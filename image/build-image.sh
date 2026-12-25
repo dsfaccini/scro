@@ -61,4 +61,13 @@ printf '%s\n' "$RELEASE" > "$WORK/in/release"
 printf '%s\n' "$COMMIT" > "$WORK/in/commit"
 
 docker build -q -t "$TAG-builder:x" "$HERE" >/dev/null
-docker run --rm -v "$WORK/in:/in:ro" -v "$OUT:/out" "$TAG-builder:x"
+sb_mounts=()
+if [ -n "${SCRO_SB_KEY:-}" ] || [ -n "${SCRO_SB_CERT:-}" ]; then
+  if [ -z "${SCRO_SB_KEY:-}" ] || [ -z "${SCRO_SB_CERT:-}" ]; then
+    echo "build-image.sh: set both SCRO_SB_KEY and SCRO_SB_CERT for a Secure Boot UKI build" >&2
+    exit 1
+  fi
+  sb_mounts=(-v "$(cd "$(dirname "$SCRO_SB_KEY")" && pwd)/$(basename "$SCRO_SB_KEY"):/sb/sb.key:ro"
+             -v "$(cd "$(dirname "$SCRO_SB_CERT")" && pwd)/$(basename "$SCRO_SB_CERT"):/sb/sb.crt:ro")
+fi
+docker run --rm -v "$WORK/in:/in:ro" "${sb_mounts[@]}" -v "$OUT:/out" "$TAG-builder:x"

@@ -11,19 +11,27 @@ mkdir -p /run /tmp /newroot
 say() { echo "scro-init: $*" > /dev/console 2>/dev/null || true; }
 fail() { say "FATAL: $*"; while true; do sleep 3600; done; }
 
-for m in af_packet virtio_pci virtio_net virtio_blk virtio_scsi nvme e1000 e1000e ena sev-guest squashfs dm-mod dm-verity ext4; do
+for m in af_packet virtio_pci virtio_net virtio_blk virtio_scsi nvme e1000 e1000e ena sev-guest squashfs dm-mod dm-verity dm-crypt xts aesni_intel sha256_generic ext4; do
   modprobe "$m" 2>/dev/null || true
 done
 
 VERITY=""
 HASHOFF=""
+SEAL="none"
 for arg in $(cat /proc/cmdline); do
   case "$arg" in
     scro.verity=*) VERITY="${arg#scro.verity=}" ;;
     scro.hashoffset=*) HASHOFF="${arg#scro.hashoffset=}" ;;
+    scro.seal=*) SEAL="${arg#scro.seal=}" ;;
   esac
 done
 [ -n "$VERITY" ] && [ -n "$HASHOFF" ] || fail "no scro.verity or scro.hashoffset on the command line"
+case "$SEAL" in
+  none|tpm) ;;
+  *) fail "unsupported scro.seal=$SEAL" ;;
+esac
+PCR_POLICY="sha256:0,4,7"
+TCTI="device:/dev/tpmrm0"
 
 # --- network: DHCPv4 across ALL non-lo NICs (public + private VPC) -----------------------------------------
 ip link set lo up 2>/dev/null || true
@@ -92,26 +100,95 @@ done
 # --- the data partition: made on first boot in the disk's free space, kept after. It is made before the root
 # opens: the kernel re-reads a partition table only while none of the disk's partitions is in use.
 DISK=$(basename "$(readlink -f "/sys/class/block/$ROOTPART/..")")
+KEYPART=$(partition_named SCROKEY) || KEYPART=""
 DATAPART=$(partition_named SCRODATA) || DATAPART=""
-if [ -z "$DATAPART" ]; then
-  sgdisk -e "/dev/$DISK" >/dev/null 2>&1 || fail "cannot move the backup GPT header to the end of /dev/$DISK"
-  sgdisk -n 3:0:0 -t 3:8300 -c 3:SCRODATA "/dev/$DISK" >/dev/null 2>&1 || fail "cannot add the data partition"
-  blockdev --rereadpt "/dev/$DISK" 2>/dev/null || true
-  i=0
-  while [ $i -lt 10 ] && [ -z "$DATAPART" ]; do
-    DATAPART=$(partition_named SCRODATA) || { sleep 1; i=$((i + 1)); }
-  done
-  [ -n "$DATAPART" ] || fail "the new data partition does not appear"
-  /sbin/mke2fs -q -t ext4 -L SCRODATA "/dev/$DATAPART" || fail "cannot format the data partition"
-  DATA=new
+DATA_DEV=""
+if [ "$SEAL" = "tpm" ]; then
+  [ -c /dev/tpmrm0 ] || fail "scro.seal=tpm requires /dev/tpmrm0"
+  umask 077
+  mkdir -p /mnt/scrokey
+  if [ -z "$DATAPART" ] && [ -z "$KEYPART" ]; then
+    sgdisk -e "/dev/$DISK" >/dev/null 2>&1 || fail "cannot move the backup GPT header to the end of /dev/$DISK"
+    sgdisk -n 3:0:+8M -t 3:8300 -c 3:SCROKEY -n 4:0:0 -t 4:8300 -c 4:SCRODATA "/dev/$DISK" >/dev/null 2>&1 \
+      || fail "cannot add SCROKEY and SCRODATA partitions"
+    blockdev --rereadpt "/dev/$DISK" 2>/dev/null || true
+    i=0
+    while [ $i -lt 10 ] && { [ -z "$KEYPART" ] || [ -z "$DATAPART" ]; }; do
+      KEYPART=$(partition_named SCROKEY) || KEYPART=""
+      DATAPART=$(partition_named SCRODATA) || DATAPART=""
+      { [ -n "$KEYPART" ] && [ -n "$DATAPART" ]; } || { sleep 1; i=$((i + 1)); }
+    done
+    { [ -n "$KEYPART" ] && [ -n "$DATAPART" ]; } || fail "SCROKEY or SCRODATA partition did not appear"
+    /sbin/mke2fs -q -t ext4 -L SCROKEY "/dev/$KEYPART" || fail "cannot format SCROKEY"
+    mount -t ext4 -o nodev,nosuid,noexec "/dev/$KEYPART" /mnt/scrokey || fail "cannot mount SCROKEY"
+    head -c 32 /dev/urandom > /run/data.key || fail "cannot generate LUKS key"
+    [ "$(wc -c < /run/data.key)" -eq 32 ] || fail "short LUKS key"
+    tpm2_createprimary -T "$TCTI" -C o -g sha256 -G rsa -c /run/primary.ctx >/dev/null \
+      || fail "tpm2_createprimary failed"
+    tpm2_createpolicy -T "$TCTI" --policy-pcr -l "$PCR_POLICY" -L /run/pcr.policy >/dev/null \
+      || fail "tpm2_createpolicy failed"
+    tpm2_create -T "$TCTI" -C /run/primary.ctx -u /mnt/scrokey/key.pub -r /mnt/scrokey/key.priv \
+      -L /run/pcr.policy -a 'fixedtpm|fixedparent|adminwithpolicy' -i /run/data.key >/dev/null \
+      || fail "tpm2_create failed"
+    sync
+    umount /mnt/scrokey || fail "cannot unmount SCROKEY"
+    cryptsetup luksFormat --type luks2 --batch-mode --cipher aes-xts-plain64 --key-size 512 \
+      --hash sha256 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 \
+      --key-file /run/data.key "/dev/$DATAPART" >/dev/null || fail "cryptsetup luksFormat failed"
+    cryptsetup open --type luks2 --key-file /run/data.key "/dev/$DATAPART" scrodata >/dev/null \
+      || fail "cryptsetup open failed after format"
+    tpm2_flushcontext -T "$TCTI" -t >/dev/null 2>&1 || true
+    tpm2_flushcontext -T "$TCTI" -s >/dev/null 2>&1 || true
+    rm -f /run/data.key /run/primary.ctx /run/pcr.policy
+    /sbin/mke2fs -q -t ext4 -L SCRODATA /dev/mapper/scrodata || fail "cannot format sealed SCRODATA"
+    DATA_DEV=/dev/mapper/scrodata
+    DATA=new
+  elif [ -n "$DATAPART" ] && [ -n "$KEYPART" ]; then
+    mount -t ext4 -o ro,nodev,nosuid,noexec "/dev/$KEYPART" /mnt/scrokey || fail "cannot mount SCROKEY"
+    { [ -s /mnt/scrokey/key.pub ] && [ -s /mnt/scrokey/key.priv ]; } || fail "SCROKEY missing sealed key blobs"
+    tpm2_createprimary -T "$TCTI" -C o -g sha256 -G rsa -c /run/primary.ctx >/dev/null \
+      || fail "tpm2_createprimary failed"
+    tpm2_load -T "$TCTI" -C /run/primary.ctx -u /mnt/scrokey/key.pub -r /mnt/scrokey/key.priv \
+      -c /run/key.ctx >/dev/null || fail "tpm2_load failed"
+    tpm2_startauthsession -T "$TCTI" --policy-session -S /run/session.ctx >/dev/null \
+      || fail "tpm2_startauthsession failed"
+    tpm2_policypcr -T "$TCTI" -S /run/session.ctx -l "$PCR_POLICY" >/dev/null \
+      || fail "tpm2_policypcr failed"
+    tpm2_unseal -T "$TCTI" -c /run/key.ctx -p session:/run/session.ctx -o /run/data.key >/dev/null \
+      || fail "tpm2_unseal failed (PCR policy mismatch)"
+    umount /mnt/scrokey || true
+    cryptsetup open --type luks2 --key-file /run/data.key "/dev/$DATAPART" scrodata >/dev/null \
+      || fail "cryptsetup open failed on sealed SCRODATA"
+    tpm2_flushcontext -T "$TCTI" -t >/dev/null 2>&1 || true
+    tpm2_flushcontext -T "$TCTI" -s >/dev/null 2>&1 || true
+    rm -f /run/data.key /run/primary.ctx /run/key.ctx /run/session.ctx
+    DATA_DEV=/dev/mapper/scrodata
+    DATA=kept
+  else
+    fail "inconsistent SCROKEY/SCRODATA partition state"
+  fi
 else
-  DATA=kept
+  if [ -z "$DATAPART" ]; then
+    sgdisk -e "/dev/$DISK" >/dev/null 2>&1 || fail "cannot move the backup GPT header to the end of /dev/$DISK"
+    sgdisk -n 3:0:0 -t 3:8300 -c 3:SCRODATA "/dev/$DISK" >/dev/null 2>&1 || fail "cannot add the data partition"
+    blockdev --rereadpt "/dev/$DISK" 2>/dev/null || true
+    i=0
+    while [ $i -lt 10 ] && [ -z "$DATAPART" ]; do
+      DATAPART=$(partition_named SCRODATA) || { sleep 1; i=$((i + 1)); }
+    done
+    [ -n "$DATAPART" ] || fail "the new data partition does not appear"
+    /sbin/mke2fs -q -t ext4 -L SCRODATA "/dev/$DATAPART" || fail "cannot format the data partition"
+    DATA=new
+  else
+    DATA=kept
+  fi
+  DATA_DEV="/dev/$DATAPART"
 fi
 veritysetup open "/dev/$ROOTPART" scroroot "/dev/$ROOTPART" "$VERITY" --hash-offset="$HASHOFF" \
   || fail "the root does not verify against scro.verity"
 mount -t squashfs -o ro /dev/mapper/scroroot /newroot || fail "the verified root does not mount"
 
-mount -t ext4 -o nodev,nosuid "/dev/$DATAPART" /newroot/data || fail "the data partition does not mount"
+mount -t ext4 -o nodev,nosuid "$DATA_DEV" /newroot/data || fail "the data partition does not mount"
 
 mount -t tmpfs -o mode=0755,nodev,nosuid tmpfs /newroot/run
 mount -t tmpfs -o mode=1777,nodev,nosuid tmpfs /newroot/tmp
@@ -125,9 +202,10 @@ nic=${NIC:-none}
 nics="${NIC_MAP:-none}"
 ip=$IP
 data=$DATA
+seal=$SEAL
 verity=$VERITY
 EOF
-say "mode=$MODE net=$NET ip=$IP data=$DATA"
+say "mode=$MODE net=$NET ip=$IP data=$DATA seal=$SEAL"
 
 mount --move /dev /newroot/dev
 mount --move /proc /newroot/proc
