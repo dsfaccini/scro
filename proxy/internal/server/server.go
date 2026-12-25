@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/admin"
+	"github.com/dsfaccini/scro/proxy/internal/attestation"
 	"github.com/dsfaccini/scro/proxy/internal/audit"
 	"github.com/dsfaccini/scro/proxy/internal/blocks"
 	"github.com/dsfaccini/scro/proxy/internal/ca"
@@ -347,6 +348,27 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		admissionKey = ak
 	}
 
+	var attestInterDER, attestRootDER []byte
+	if cfg.AttestationIntermediate != "" {
+		attestInterDER, err = attestation.LoadCertFileDER(cfg.AttestationIntermediate)
+		if err != nil {
+			return fmt.Errorf("SCRO_PROXY_ATTESTATION_INTERMEDIATE: %w", err)
+		}
+		attestRootDER, err = attestation.LoadCertFileDER(cfg.AttestationRoot)
+		if err != nil {
+			return fmt.Errorf("SCRO_PROXY_ATTESTATION_ROOT: %w", err)
+		}
+	}
+	attestService := attestation.NewService(nil, attestInterDER, attestRootDER, func() string {
+		if brokerCA == nil {
+			return ""
+		}
+		_, _, sha256Hex, err := brokerCA.Info()
+		if err != nil {
+			return ""
+		}
+		return sha256Hex
+	})
 	var px *proxy.Proxy
 	primaryProxyHost := ""
 	if len(cfg.ProxyHosts) > 0 {
@@ -366,6 +388,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		TrustedProxy:         cfg.VaultTrustedProxy,
 		PrivateApprovalPeers: cfg.VaultPrivateApprovalPeers,
 		CA:                   brokerCA,
+		Attestation:          attestService,
 		MaxWindow:            cfg.MaxWindow,
 		MaxTokenTTL:          cfg.MaxTokenTTL,
 		// SCRO_PROXY_TOKEN_SET_CREDENTIALS=off (D135).
