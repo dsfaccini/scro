@@ -23,11 +23,30 @@ func extractInitFunc(t *testing.T, name string) string {
 	if start < 0 {
 		t.Fatalf("%s() not found in scro-init", name)
 	}
-	end := strings.Index(text[start:], "\n}\n")
-	if end < 0 {
-		t.Fatalf("end of %s() not found in scro-init", name)
+	// Skip heredoc bodies so a nested function's closing brace inside a heredoc does not end the outer function.
+	lines := strings.Split(text[start:], "\n")
+	heredocEnd := ""
+	for i := 1; i < len(lines); i++ {
+		line := lines[i]
+		if heredocEnd != "" {
+			if line == heredocEnd {
+				heredocEnd = ""
+			}
+			continue
+		}
+		if idx := strings.Index(line, "<<"); idx >= 0 {
+			delim := strings.TrimSpace(line[idx+2:])
+			delim = strings.Trim(delim, "'\"")
+			if delim != "" && !strings.ContainsAny(delim, " \t") {
+				heredocEnd = delim
+			}
+		}
+		if line == "}" {
+			return strings.Join(lines[:i+1], "\n")
+		}
 	}
-	return text[start : start+end+2]
+	t.Fatalf("end of %s() not found in scro-init", name)
+	return ""
 }
 
 func extractRunProxy(t *testing.T) string {
@@ -378,4 +397,113 @@ func TestScroInitNonRootCaddyAndRelay(t *testing.T) {
 			t.Errorf("scro-init missing permission line %q", want)
 		}
 	}
+}
+
+func TestScroInitBootReportGatingAndNoSync(t *testing.T) {
+	writeFn := extractInitFunc(t, "write_boot_report")
+	mainFn := extractInitFunc(t, "run_main_loop")
+
+	t.Run("boot-report script contains no sync call", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "boot-report.sh")
+		stub := filepath.Join(dir, "stub-bb")
+		if err := os.WriteFile(stub, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := "set -eu\n" +
+			"BB=" + shellQuote(stub) + "\n" +
+			"RELEASE=v0.0.0-test\nmode=uefi\nnet=dhcp\nip=10.0.2.15\ndata=new\nverity=abc\n" +
+			writeFn + "\nwrite_boot_report " + shellQuote(target) + "\n"
+		if out, err := exec.Command("sh", "-c", script).CombinedOutput(); err != nil {
+			t.Fatalf("write_boot_report failed: %v\n%s", err, out)
+		}
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("read boot-report.sh: %v", err)
+		}
+		if strings.Contains(string(raw), "sync") {
+			t.Fatalf("boot-report.sh must not contain sync:\n%s", raw)
+		}
+	})
+
+	runMain := func(t *testing.T, userdataPresent string) (calls []string, reportScript string) {
+		t.Helper()
+		dir := t.TempDir()
+		logFile := filepath.Join(dir, "bb.log")
+		reportPath := filepath.Join(dir, "boot-report.sh")
+		stub := filepath.Join(dir, "stub-bb")
+		stubSrc := "#!/bin/sh\n" +
+			"printf '%s\\n' \"$*\" >> " + shellQuote(logFile) + "\n" +
+			"case \"$1\" in nc) exit 1 ;; *) exit 0 ;; esac\n"
+		if err := os.WriteFile(stub, []byte(stubSrc), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		customMain := strings.ReplaceAll(mainFn, "/run/boot-report.sh", shellQuote(reportPath))
+		customMain = strings.ReplaceAll(customMain, "-lt 120", "-lt 1")
+		customMain = strings.ReplaceAll(customMain, "$BB sleep 3600", "stop_loop 3600")
+		customMain = strings.ReplaceAll(customMain, "|| $BB sleep 1", "|| stop_loop 1")
+		script := "set -eu\n" +
+			"BB=" + shellQuote(stub) + "\n" +
+			"RELEASE=v0.0.0-test\nmode=uefi\nnet=dhcp\nip=10.0.2.15\ndata=new\nverity=abc\n" +
+			"SCRO_USERDATA_PRESENT=" + shellQuote(userdataPresent) + "\n" +
+			"say() { :; }\n" +
+			"stop_loop() { printf 'sleep %s\\n' \"$*\" >> " + shellQuote(logFile) + "; exit 0; }\n" +
+			writeFn + "\n" + customMain + "\nrun_main_loop\n"
+		if out, err := exec.Command("sh", "-c", script).CombinedOutput(); err != nil {
+			t.Fatalf("run_main_loop failed: %v\n%s", err, out)
+		}
+		rawLog, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatalf("read bb log: %v", err)
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(rawLog)), "\n") {
+			if line != "" {
+				calls = append(calls, line)
+			}
+		}
+		if b, err := os.ReadFile(reportPath); err == nil {
+			reportScript = string(b)
+		}
+		return calls, reportScript
+	}
+
+	t.Run("hosted mode disables :8090 boot report", func(t *testing.T) {
+		calls, reportScript := runMain(t, "1")
+		if reportScript != "" {
+			t.Fatalf("expected no boot-report.sh written when SCRO_USERDATA_PRESENT=1, got:\n%s", reportScript)
+		}
+		for _, c := range calls {
+			if strings.Contains(c, "nc ") || strings.Contains(c, "8090") || strings.Contains(c, "sync") {
+				t.Fatalf("hosted mode must not start :8090 or call sync, got call %q (all: %v)", c, calls)
+			}
+		}
+		if len(calls) != 1 || calls[0] != "sleep 3600" {
+			t.Fatalf("hosted mode calls = %v, want [sleep 3600]", calls)
+		}
+	})
+
+	t.Run("placeholder mode syncs once and starts :8090 boot report", func(t *testing.T) {
+		calls, reportScript := runMain(t, "0")
+		if reportScript == "" {
+			t.Fatalf("expected boot-report.sh written when SCRO_USERDATA_PRESENT=0")
+		}
+		if strings.Contains(reportScript, "sync") {
+			t.Fatalf("boot-report.sh must not contain sync:\n%s", reportScript)
+		}
+		var sawSync, sawNC int
+		syncIdx, ncIdx := -1, -1
+		for i, c := range calls {
+			if c == "sync" {
+				sawSync++
+				syncIdx = i
+			}
+			if strings.HasPrefix(c, "nc -l -p 8090 -e ") {
+				sawNC++
+				ncIdx = i
+			}
+		}
+		if sawSync != 1 || sawNC != 1 || syncIdx > ncIdx {
+			t.Fatalf("placeholder mode calls = %v, want exactly 1 sync before 1 nc on 8090", calls)
+		}
+	})
 }
