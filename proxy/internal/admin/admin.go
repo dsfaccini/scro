@@ -267,6 +267,8 @@ type Handler struct {
 	offers offerSlot
 	// machineOffers holds waiting 1-tap machine enrollment offers in memory.
 	machineOffers *machineOfferBox
+	// attestLimits rate-limits GET /v1/attestation per IP and globally.
+	attestLimits *attestationRateLimiter
 	// pgTargetOffers holds waiting pg.target.v1 enrollment offers in memory.
 	pgTargetOffers *PGTargetOfferBox
 	// hints sends the key hint's provider reads; nil without a HintClient.
@@ -351,6 +353,7 @@ func New(o Options) (*Handler, error) {
 		gates:         slices.Sorted(slices.Values(o.Gates)),
 		challenges:    webauthn.NewChallenges(o.Now),
 		machineOffers: newMachineOfferBox(o.Now),
+		attestLimits:  newAttestationRateLimiter(o.Now),
 		mux:           http.NewServeMux(),
 	}
 	if !o.DisablePGTargetOffers {
@@ -1313,6 +1316,12 @@ func (h *Handler) caPEM(w http.ResponseWriter, _ *http.Request) {
 func (h *Handler) attestation(w http.ResponseWriter, r *http.Request) {
 	if h.o.Attestation == nil {
 		h.writeError(w, &apiError{http.StatusServiceUnavailable, "attestation_unavailable", "attestation is not available on this host"})
+		return
+	}
+	addr, _ := viewerAddr(r, h.o.TrustedProxy)
+	if allowed, retryAfter := h.attestLimits.allow(addr); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		h.writeError(w, &apiError{http.StatusTooManyRequests, "rate_limited", "too many attestation requests; try again later"})
 		return
 	}
 	q, err := url.ParseQuery(r.URL.RawQuery)
