@@ -20,7 +20,7 @@ const MaxUserDataBytes = 64 * 1024
 // DefaultClaimRelayPort is the default private VPC port for claim-relay.
 const DefaultClaimRelayPort = 8443
 
-// DefaultACMECA is Let's Encrypt staging for G3 rehearsal; callers override via user_data.
+// DefaultACMECA is Let's Encrypt staging by default; callers override via user_data (ref: X1).
 const DefaultACMECA = "https://acme-staging-v02.api.letsencrypt.org/directory"
 
 var (
@@ -34,7 +34,7 @@ var (
 	emailRe       = regexp.MustCompile(`^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$`)
 )
 
-// Names matches tenantSettings.names in hosted/control-plane/src/substrate-provisioner.ts.
+// Names holds the tenant hostnames (ref: X2).
 type Names struct {
 	UI    string `json:"ui"`
 	Vault string `json:"vault"`
@@ -71,17 +71,17 @@ type Settings struct {
 	ACME              *ACME       `json:"acme,omitempty"`
 }
 
-// IsValidClaimHash matches claim-protocol.ts isValidClaimHash.
+// IsValidClaimHash validates a 64-character lowercase hex non-zero claim hash (ref: X3).
 func IsValidClaimHash(h string) bool {
 	return claimHashRe.MatchString(h) && !zeroHashRe.MatchString(h)
 }
 
-// IsValidOperationID matches claim-protocol.ts isValidOperationId.
+// IsValidOperationID validates a claim operation identifier (ref: X3).
 func IsValidOperationID(id string) bool {
 	return operationIDRe.MatchString(id)
 }
 
-// IsValidRFC3339 matches claim-protocol.ts isValidRfc3339.
+// IsValidRFC3339 validates an RFC 3339 timestamp with explicit timezone offset (ref: X3).
 func IsValidRFC3339(ts string) bool {
 	if !rfc3339Re.MatchString(ts) {
 		return false
@@ -90,7 +90,7 @@ func IsValidRFC3339(ts string) bool {
 	return err == nil
 }
 
-// IsValidRouterID matches tenant-router-protocol.ts isValidRouterId.
+// IsValidRouterID validates a router identifier (ref: X4).
 func IsValidRouterID(id string) bool {
 	return routerIDRe.MatchString(id)
 }
