@@ -65,6 +65,7 @@ func runProxyEnv(t *testing.T, fn string, vars map[string]string) map[string]str
 	script.WriteString("SCRO_PROXY_HOSTED_CLAIM_SOCKET=off\n")
 	script.WriteString("SCRO_ROUTER_VPC_ADDRS=''\n")
 	script.WriteString("SCRO_VPC_BIND_ADDR=''\n")
+	script.WriteString("SCRO_SETTINGS_SHA256=''\n")
 	script.WriteString("ip=''\n")
 	for k, v := range vars {
 		script.WriteString(k + "=" + shellQuote(v) + "\n")
@@ -107,6 +108,9 @@ func TestScroInitRunProxyEnvMatrix(t *testing.T) {
 			"SCRO_PROXY_PROXY_HOSTS",
 			"SCRO_PROXY_HOSTED_CLAIM",
 			"SCRO_PROXY_HOSTED_CLAIM_SOCKET_PATH",
+			"SCRO_PROXY_ATTESTATION_SETTINGS_SHA256",
+			"SCRO_PROXY_ATTESTATION_VAULT_CERT",
+			"SCRO_PROXY_ATTESTATION_UI_CERT",
 			"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2",
 			"SCRO_PROXY_TRUSTED_ROUTERS",
 		} {
@@ -127,16 +131,20 @@ func TestScroInitRunProxyEnvMatrix(t *testing.T) {
 			"SCRO_VPC_BIND_ADDR":      "10.98.0.25",
 			"ip":                      "203.0.113.10",
 			"SCRO_PROXY_HOSTED_CLAIM": "on",
+			"SCRO_SETTINGS_SHA256":    strings.Repeat("a", 64),
 		})
 		want := map[string]string{
-			"SCRO_PROXY_PROXY_PORT":                "20001",
-			"SCRO_PROXY_PROXY_HOSTS":               "t1-proxy.example.test",
-			"SCRO_PROXY_SELF_ADDRS":                "203.0.113.10,10.98.0.25",
-			"SCRO_PROXY_HOSTED_CLAIM_SOCKET_PATH":  "/run/scro-claim/claim.sock",
-			"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2": "on",
-			"SCRO_PROXY_TRUSTED_ROUTERS":           "10.98.0.10,10.98.0.11",
-			"SCRO_PROXY_VAULT_ORIGIN":              "https://t1-vault.example.test",
-			"SCRO_PROXY_UI_ORIGIN":                 "https://t1-ui.example.test",
+			"SCRO_PROXY_PROXY_PORT":                  "20001",
+			"SCRO_PROXY_PROXY_HOSTS":                 "t1-proxy.example.test",
+			"SCRO_PROXY_SELF_ADDRS":                  "203.0.113.10,10.98.0.25",
+			"SCRO_PROXY_HOSTED_CLAIM_SOCKET_PATH":    "/run/scro-claim/claim.sock",
+			"SCRO_PROXY_ATTESTATION_SETTINGS_SHA256": strings.Repeat("a", 64),
+			"SCRO_PROXY_ATTESTATION_VAULT_CERT":      "/run/scro-tls-public/vault.crt",
+			"SCRO_PROXY_ATTESTATION_UI_CERT":         "/run/scro-tls-public/ui.crt",
+			"SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2":   "on",
+			"SCRO_PROXY_TRUSTED_ROUTERS":             "10.98.0.10,10.98.0.11",
+			"SCRO_PROXY_VAULT_ORIGIN":                "https://t1-vault.example.test",
+			"SCRO_PROXY_UI_ORIGIN":                   "https://t1-ui.example.test",
 		}
 		for k, w := range want {
 			if got[k] != w {

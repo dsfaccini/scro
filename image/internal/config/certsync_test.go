@@ -164,3 +164,70 @@ func TestFindLatestKeyPairAndSyncRelay(t *testing.T) {
 		t.Fatal("expected error for symlinked outDir")
 	}
 }
+
+func TestExportPublicCerts(t *testing.T) {
+	const vaultHost = "vault-t1.scro.example"
+	const uiHost = "app-t1.scro.example"
+	now := time.Now()
+	base := t.TempDir()
+	certDir := filepath.Join(base, "certs")
+	outDir := filepath.Join(base, "tls-public")
+	if err := os.Mkdir(outDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(outDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	caDir := filepath.Join(certDir, "ca-prod")
+	vDir := filepath.Join(caDir, vaultHost)
+	uDir := filepath.Join(caDir, uiHost)
+	if err := os.MkdirAll(vDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(uDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	vc, vk := genSelfSignedPair(t, vaultHost, 1, now.Add(-time.Hour), now.Add(2*time.Hour))
+	uc, _ := genSelfSignedPair(t, uiHost, 2, now.Add(-time.Hour), now.Add(2*time.Hour))
+	// Intentionally append a private key block to a bogus newer .crt: it MUST be rejected!
+	badDir := filepath.Join(certDir, "ca-poison", vaultHost)
+	if err := os.MkdirAll(badDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	poisonC, poisonK := genSelfSignedPair(t, vaultHost, 99, now.Add(-time.Hour), now.Add(48*time.Hour))
+	if err := os.WriteFile(filepath.Join(badDir, vaultHost+".crt"), append(bytes.Clone(poisonC), poisonK...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Write valid vault cert with NO .key file to prove ExportPublicCerts never opens .key files.
+	if err := os.WriteFile(filepath.Join(vDir, vaultHost+".crt"), vc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uDir, uiHost+".crt"), uc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Confirm vk unused isn't an issue; also ensure key file is never exported.
+	_ = vk
+
+	if err := ExportPublicCerts(certDir, vaultHost, uiHost, outDir, os.Getegid(), now); err != nil {
+		t.Fatalf("ExportPublicCerts failed: %v", err)
+	}
+	gotV, err := os.ReadFile(filepath.Join(outDir, "vault.crt"))
+	if err != nil || !bytes.Equal(gotV, vc) || bytes.Contains(gotV, []byte("PRIVATE KEY")) {
+		t.Fatalf("exported vault.crt mismatch or leaked private key: err=%v", err)
+	}
+	gotU, err := os.ReadFile(filepath.Join(outDir, "ui.crt"))
+	if err != nil || !bytes.Equal(gotU, uc) || bytes.Contains(gotU, []byte("PRIVATE KEY")) {
+		t.Fatalf("exported ui.crt mismatch or leaked private key: err=%v", err)
+	}
+	entries, err := os.ReadDir(outDir)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("expected exactly 2 exported files (vault.crt, ui.crt), got %v err=%v", entries, err)
+	}
+	for _, name := range []string{"vault.crt", "ui.crt"} {
+		info, err := os.Lstat(filepath.Join(outDir, name))
+		if err != nil || info.Mode().Perm() != 0o640 {
+			t.Fatalf("%s mode = %v err=%v, want 0640", name, info, err)
+		}
+	}
+}

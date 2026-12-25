@@ -114,6 +114,35 @@ func TestParseUserDataMinimalAndFull(t *testing.T) {
 	if !strings.Contains(sf.FormatEnv(), "SCRO_HAS_CONTROL_PLANE_CA='1'") {
 		t.Fatalf("missing SCRO_HAS_CONTROL_PLANE_CA in env")
 	}
+	wantDigest, err := sf.SettingsSHA256()
+	if err != nil || len(wantDigest) != 64 || strings.ToLower(wantDigest) != wantDigest {
+		t.Fatalf("SettingsSHA256() = %q err=%v, want lowercase 64-hex", wantDigest, err)
+	}
+	if !strings.Contains(sf.FormatEnv(), "SCRO_SETTINGS_SHA256='"+wantDigest+"'") {
+		t.Fatalf("missing SCRO_SETTINGS_SHA256 in env:\n%s", sf.FormatEnv())
+	}
+	// Changing any security-relevant field changes the canonical digest.
+	changed := sf
+	changed.Port++
+	otherDigest, err := changed.SettingsSHA256()
+	if err != nil || otherDigest == wantDigest {
+		t.Fatalf("SettingsSHA256 did not change when port changed: %q vs %q err=%v", otherDigest, wantDigest, err)
+	}
+	// ClaimRelayPort=0 normalizes to DefaultClaimRelayPort (8443).
+	minDefault, err := ParseUserData(mustMarshal(t, minimalUserData()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	minExplicit := minDefault
+	minExplicit.ClaimRelayPort = DefaultClaimRelayPort
+	d1, err := minDefault.SettingsSHA256()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d2, err := minExplicit.SettingsSHA256()
+	if err != nil || d1 != d2 {
+		t.Fatalf("expected default claim_relay_port 0 and %d to hash identically: %q vs %q err=%v", DefaultClaimRelayPort, d1, d2, err)
+	}
 
 	single := minimalUserData()
 	single["router_vpc_addrs"] = []string{"10.10.0.2"}

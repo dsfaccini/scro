@@ -31,7 +31,13 @@ const Release = Schema.Union([
   Schema.Struct({ ...releaseFields, provider: Schema.Literal("azure"), maa: MaaTrustSchema }),
 ])
 const Manifest = Schema.Struct({ version, issuedAt: text, expiresAt: text, releases: Schema.Array(Release) })
-const RuntimeData = Schema.Struct({ nonce: text })
+const RuntimeData = Schema.Struct({
+  nonce: text,
+  proxy_ca_sha256: Schema.optionalKey(hex(64)),
+  settings_sha256: Schema.optionalKey(hex(64)),
+  vault_tls_spki_sha256: Schema.optionalKey(hex(64)),
+  ui_tls_spki_sha256: Schema.optionalKey(hex(64)),
+})
 const MaaHeader = Schema.Struct({
   alg: Schema.Literal("RS256"),
   kid: text,
@@ -70,7 +76,7 @@ function decodeJson<T>(decode: (json: string) => T, json: string, field: string)
 export const readBundle = (json: string) => decodeJson(Schema.decodeUnknownSync(Schema.fromJsonString(Bundle), { onExcessProperty: "error" }), json, "Attestation bundle")
 export const readSignedManifest = (json: string) => decodeJson(Schema.decodeUnknownSync(Schema.fromJsonString(SignedManifest), { onExcessProperty: "error" }), json, "Release manifest envelope")
 export const readManifest = (json: string) => decodeJson(Schema.decodeUnknownSync(Schema.fromJsonString(Manifest), { onExcessProperty: "error" }), json, "Release manifest payload")
-export const readRuntimeData = (json: string) => decodeJson(Schema.decodeUnknownSync(Schema.fromJsonString(RuntimeData)), json, "SNP runtime data")
+export const readRuntimeData = (json: string) => decodeJson(Schema.decodeUnknownSync(Schema.fromJsonString(RuntimeData), { onExcessProperty: "error" }), json, "SNP runtime data")
 export const readMaaHeader = (json: string) => decodeJson(Schema.decodeUnknownSync(Schema.fromJsonString(MaaHeader)), json, "Azure MAA token header")
 export const readMaaClaims = (json: string) => decodeJson(Schema.decodeUnknownSync(Schema.fromJsonString(MaaClaims)), json, "Azure MAA token claims")
 export type MaaTrust = typeof MaaTrustSchema.Type

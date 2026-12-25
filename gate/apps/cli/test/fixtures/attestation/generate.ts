@@ -192,6 +192,13 @@ const write = (name: string, value: object) => {
 
 const generate = (dir: string) => {
   const nonce = "synthetic-challenge"
+  const awsBindings = {
+    proxy_ca_sha256: "11".repeat(32),
+    settings_sha256: "22".repeat(32),
+    vault_tls_spki_sha256: "33".repeat(32),
+    ui_tls_spki_sha256: "44".repeat(32),
+  }
+  const awsRuntimeData = jsonBytes({ nonce, ...awsBindings })
   const runtimeData = jsonBytes({ nonce })
   const ccePolicy = Buffer.from("synthetic CCE policy\n")
   const maaKey = rsaKey()
@@ -204,7 +211,7 @@ const generate = (dir: string) => {
   const azureKey = ecKey()
   const awsFields: ReportFields = {
     provider: "aws",
-    runtimeData,
+    runtimeData: awsRuntimeData,
     measurement: Buffer.alloc(48, 0x1a),
     hostData: Buffer.alloc(32, 0x2a),
     chipId: Buffer.alloc(64),
@@ -263,6 +270,7 @@ const generate = (dir: string) => {
   const bundle = { version: 1, nonce, runtimeData: runtimeData.toString("base64") }
   const awsBundle = (fields: ReportFields) => ({
     ...bundle,
+    runtimeData: fields.runtimeData.toString("base64"),
     provider: "aws",
     certificates: certificates(awsRoot, awsIntermediate, awsLeaf(fields)),
     report: awsReport(fields),
@@ -282,11 +290,23 @@ const generate = (dir: string) => {
   writeFileSync(new URL("manifest-key.sha256", import.meta.url), hash(derKey(manifestKey.publicKey)).toString("hex") + "\n")
 
   // Keep the signatures valid to isolate each replacement's failed check.
+  const awsWithRuntime = (rd: object) => {
+    const rdBytes = jsonBytes(rd)
+    return {
+      runtimeData: rdBytes.toString("base64"),
+      report: awsReport({ ...awsFields, runtimeData: rdBytes }),
+    }
+  }
   write("signed-negatives.json", {
     wrongMeasurementReport: awsReport({ ...awsFields, measurement: Buffer.alloc(48, 0x5a) }),
     wrongHostDataReport: awsReport({ ...awsFields, hostData: Buffer.alloc(32, 0x5b) }),
     versionThreeReport: awsReport({ ...awsFields, version: 3 }),
     noLaunchMitigationReport: awsReport({ ...awsFields, launchMitigations: 0n }),
+    missingProxyCa: awsWithRuntime({ nonce, settings_sha256: awsBindings.settings_sha256, vault_tls_spki_sha256: awsBindings.vault_tls_spki_sha256, ui_tls_spki_sha256: awsBindings.ui_tls_spki_sha256 }),
+    missingSettings: awsWithRuntime({ nonce, proxy_ca_sha256: awsBindings.proxy_ca_sha256, vault_tls_spki_sha256: awsBindings.vault_tls_spki_sha256, ui_tls_spki_sha256: awsBindings.ui_tls_spki_sha256 }),
+    missingVaultSpki: awsWithRuntime({ nonce, proxy_ca_sha256: awsBindings.proxy_ca_sha256, settings_sha256: awsBindings.settings_sha256, ui_tls_spki_sha256: awsBindings.ui_tls_spki_sha256 }),
+    missingUiSpki: awsWithRuntime({ nonce, proxy_ca_sha256: awsBindings.proxy_ca_sha256, settings_sha256: awsBindings.settings_sha256, vault_tls_spki_sha256: awsBindings.vault_tls_spki_sha256 }),
+    excessRuntimeProperty: awsWithRuntime({ nonce, ...awsBindings, extra: "unexpected" }),
     vcekUnderAwsIntermediate: awsLeaf(awsFields, { chipId: awsFields.chipId }).toString("base64"),
     wrongCspLeaf: awsLeaf(awsFields, { cspId: "synthetic-other-cloud" }).toString("base64"),
     wrongTcbLeaf: awsLeaf({ ...awsFields, tcb: { ...awsFields.tcb, snp: 0x1c } }).toString("base64"),
