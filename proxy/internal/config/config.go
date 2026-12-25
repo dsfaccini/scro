@@ -64,6 +64,11 @@ type Config struct {
 	HostedClaim *claim.Link `json:"-"`
 	// HostedClaimSocket exposes the local provisioner interface.
 	HostedClaimSocket bool
+	// HostedClaimSocketPath overrides the Unix socket path for hosted claims.
+	// When empty, the socket lives at <DataDir>/claim.sock (mode 0600).
+	// When set, its parent directory must be mode 0750 owned by the proxy UID
+	// and the socket is created with mode 0660.
+	HostedClaimSocketPath string
 	// FetchAddr is the fetch listener, meant for the compose-internal network
 	// (D43). It defaults to loopback; a compose file sets ":8082" (D99).
 	FetchAddr string
@@ -383,6 +388,21 @@ func Parse(environ []string) (Config, error) {
 	case "off":
 	default:
 		fail("SCRO_PROXY_HOSTED_CLAIM_SOCKET", errors.New("must be on or off"))
+	}
+	if v, ok := lookup("SCRO_PROXY_HOSTED_CLAIM_SOCKET_PATH"); ok {
+		switch {
+		case !c.HostedClaimSocket:
+			fail("SCRO_PROXY_HOSTED_CLAIM_SOCKET_PATH", errors.New("requires SCRO_PROXY_HOSTED_CLAIM_SOCKET=on"))
+		case !filepath.IsAbs(v) || strings.HasSuffix(v, "/"):
+			fail("SCRO_PROXY_HOSTED_CLAIM_SOCKET_PATH", errors.New("must be an absolute socket file path"))
+		default:
+			cleaned := filepath.Clean(v)
+			if cleaned == "/" || filepath.Base(cleaned) == "." || filepath.Base(cleaned) == "/" {
+				fail("SCRO_PROXY_HOSTED_CLAIM_SOCKET_PATH", errors.New("must name a socket file inside a directory"))
+			} else {
+				c.HostedClaimSocketPath = cleaned
+			}
+		}
 	}
 	if c.ProxyAddr, err = parseAddr(get("SCRO_PROXY_PROXY_ADDR", ":8080")); err != nil {
 		fail("SCRO_PROXY_PROXY_ADDR", err)

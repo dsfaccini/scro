@@ -39,6 +39,27 @@ install -D -m 0644 /in/proxy-gate.env "$ROOT/etc/scro/proxy-gate.env"
 printf '%s\n' "$RELEASE" > "$ROOT/etc/scro-release"
 grep -q '^scro-proxy:' "$ROOT/etc/passwd" || echo 'scro-proxy:x:65532:65532::/nonexistent:/usr/sbin/nologin' >> "$ROOT/etc/passwd"
 grep -q '^scro-proxy:' "$ROOT/etc/group" || echo 'scro-proxy:x:65532:' >> "$ROOT/etc/group"
+# Use 65533 for scro-caddy and 65531 for scro-relay (avoiding Debian nobody/nogroup at 65534).
+grep -q '^scro-caddy:' "$ROOT/etc/passwd" || echo 'scro-caddy:x:65533:65533::/nonexistent:/usr/sbin/nologin' >> "$ROOT/etc/passwd"
+grep -q '^scro-caddy:' "$ROOT/etc/group" || echo 'scro-caddy:x:65533:' >> "$ROOT/etc/group"
+grep -q '^scro-relay:' "$ROOT/etc/passwd" || echo 'scro-relay:x:65531:65531::/nonexistent:/usr/sbin/nologin' >> "$ROOT/etc/passwd"
+grep -q '^scro-relay:' "$ROOT/etc/group" || echo 'scro-relay:x:65531:' >> "$ROOT/etc/group"
+for pair in scro-proxy:65532 scro-caddy:65533 scro-relay:65531; do
+  acct=${pair%%:*}
+  id=${pair##*:}
+  if awk -F: -v a="$acct" -v u="$id" '$3==u && $1!=a { found=1 } END { exit !found }' "$ROOT/etc/passwd"; then
+    echo "build.sh: UID $id collides with another account in /etc/passwd" >&2
+    exit 1
+  fi
+  if awk -F: -v a="$acct" -v g="$id" '$3==g && $1!=a { found=1 } END { exit !found }' "$ROOT/etc/group"; then
+    echo "build.sh: GID $id collides with another group in /etc/group" >&2
+    exit 1
+  fi
+done
+if [ ! -x "$ROOT/usr/bin/setpriv" ]; then
+  echo "build.sh: /usr/bin/setpriv missing from rootfs" >&2
+  exit 1
+fi
 # No package manager and no way to log in.
 rm -rf "$ROOT"/usr/bin/apt* "$ROOT"/usr/bin/dpkg* "$ROOT/usr/lib/apt" "$ROOT/var/lib/apt" "$ROOT/var/lib/dpkg" \
   "$ROOT/var/cache/apt" "$ROOT/etc/apt" "$ROOT/usr/share/doc" "$ROOT/usr/share/man" \
