@@ -50,7 +50,7 @@ export function readSnpReport(value: string) {
 
 export type SnpReport = ReturnType<typeof readSnpReport>
 
-export function verifySnpReport(report: SnpReport, leaf: X509Certificate, product: "Milan" | "Genoa", cspId?: string): void {
+export function verifySnpReport(report: SnpReport, leaf: X509Certificate, product: "Milan" | "Genoa", cspIds?: readonly string[]): void {
   const key = leaf.publicKey
   requireEvidence(key.asymmetricKeyType === "ec" && key.asymmetricKeyDetails?.namedCurve === "secp384r1", "AMD endorsement key must be P-384.")
   const { bytes, signingKey } = report
@@ -69,9 +69,10 @@ export function verifySnpReport(report: SnpReport, leaf: X509Certificate, produc
   const extensions = amdExtensions(leaf)
   const productName = extensions.ia5String("02")
   requireEvidence(extensions.integer("01") === 0 && (productName === product || productName.startsWith(`${product}-`)), "AMD endorsement certificate product or version does not match the release.")
-  if (cspId !== undefined) {
+  if (cspIds !== undefined) {
+    requireEvidence(cspIds.length > 0 && new Set(cspIds).size === cspIds.length, "AWS release manifest cspIds must be non-empty and unique.")
     requireEvidence(signer === 1 && extensions.has("05") && !extensions.has("04"), "AWS attestation requires an AMD VLEK signing key.")
-    requireEvidence(extensions.ia5String("05") === cspId, "AMD VLEK cloud provider ID does not match the release.")
+    requireEvidence(cspIds.includes(extensions.ia5String("05")), "AMD VLEK cloud provider ID does not match the release.")
   } else {
     requireEvidence(signer === 0 && extensions.has("04") && !extensions.has("05"), "Azure attestation requires an AMD VCEK signing key.")
     requireEvidence(report.chipId.some((byte) => byte !== 0) && extensions.hardwareId().equals(report.chipId), "AMD VCEK hardware ID does not match the SNP report chip ID.")

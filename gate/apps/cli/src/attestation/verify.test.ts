@@ -1,3 +1,4 @@
+import { createHash, generateKeyPairSync, sign } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import aws from "../../test/fixtures/attestation/aws.json"
@@ -5,10 +6,36 @@ import azure from "../../test/fixtures/attestation/azure.json"
 import lowFirmware from "../../test/fixtures/attestation/low-firmware.json"
 import manifest from "../../test/fixtures/attestation/manifest.json"
 import signed from "../../test/fixtures/attestation/signed-negatives.json"
+import { readManifest } from "./schema.js"
 import { verifyAttestation } from "./verify.js"
 
 const pinName = "SCRO_ATTEST_MANIFEST_KEY_SHA256"
 const pin = readFileSync(new URL("../../test/fixtures/attestation/manifest-key.sha256", import.meta.url), "utf8").trim()
+const testManifestKey = generateKeyPairSync("ec", { namedCurve: "secp384r1" })
+const testManifestSpki = testManifestKey.publicKey.export({ type: "spki", format: "der" })
+const testManifestPin = createHash("sha256").update(testManifestSpki).digest("hex")
+const baseManifest = readManifest(Buffer.from(manifest.payload, "base64").toString("utf8"))
+const baseAwsRelease = baseManifest.releases.find((release) => release.provider === "aws")
+if (!baseAwsRelease) throw new Error("Missing synthetic AWS release fixture")
+
+const signManifest = (releases: ReadonlyArray<object>) => {
+  const payload = Buffer.from(JSON.stringify({ ...baseManifest, releases }), "utf8")
+  return {
+    version: 1,
+    publicKey: testManifestSpki.toString("base64"),
+    payload: payload.toString("base64"),
+    signature: sign("sha384", payload, testManifestKey.privateKey).toString("base64"),
+  }
+}
+
+const awsReleaseWithoutCsp = {
+  provider: baseAwsRelease.provider,
+  product: baseAwsRelease.product,
+  measurement: baseAwsRelease.measurement,
+  hostData: baseAwsRelease.hostData,
+  rootSha256: baseAwsRelease.rootSha256,
+  intermediateSha256: baseAwsRelease.intermediateSha256,
+}
 
 const verify = (bundle: object, releaseManifest: object = manifest) =>
   verifyAttestation(JSON.stringify(bundle), JSON.stringify(releaseManifest))
@@ -124,5 +151,44 @@ describe("offline attestation verification", () => {
   it("requires the manifest key pin from outside the bundle and manifest", () => {
     vi.stubEnv(pinName, undefined)
     expect(verify(aws)).toMatchObject({ status: "fail", message: expect.stringMatching(/SCRO_ATTEST_MANIFEST_KEY_SHA256/) })
+  })
+
+  describe("multi-region AWS cspIds", () => {
+    beforeEach(() => {
+      vi.stubEnv(pinName, testManifestPin)
+    })
+
+    it("accepts either approved VLEK cloud provider ID from cspIds", () => {
+      const multiManifest = signManifest([{ ...awsReleaseWithoutCsp, cspIds: ["synthetic-aws", "synthetic-other-cloud"] }])
+      expect(verify(aws, multiManifest)).toMatchObject({ status: "pass", tier: "Attested", warnings: [] })
+      expect(verify({ ...aws, certificates: { ...aws.certificates, leaf: signed.wrongCspLeaf } }, multiManifest)).toMatchObject({
+        status: "pass",
+        tier: "Attested",
+        warnings: [],
+      })
+    })
+
+    it("accepts a single-entry cspIds list matching the bundle", () => {
+      const singleManifest = signManifest([{ ...awsReleaseWithoutCsp, cspIds: ["synthetic-aws"] }])
+      expect(verify(aws, singleManifest)).toMatchObject({ status: "pass", tier: "Attested", warnings: [] })
+    })
+
+    it.each([
+      ["unlisted cspId", [{ ...awsReleaseWithoutCsp, cspIds: ["synthetic-region-a", "synthetic-region-b"] }], /provider ID/i],
+      ["empty cspIds", [{ ...awsReleaseWithoutCsp, cspIds: [] }], /invalid JSON or required fields/i],
+      ["empty entry in cspIds", [{ ...awsReleaseWithoutCsp, cspIds: ["synthetic-aws", ""] }], /invalid JSON or required fields/i],
+      ["duplicate entries in cspIds", [{ ...awsReleaseWithoutCsp, cspIds: ["synthetic-aws", "synthetic-aws"] }], /unique/i],
+      ["both cspId and cspIds", [{ ...awsReleaseWithoutCsp, cspId: "synthetic-aws", cspIds: ["synthetic-aws"] }], /invalid JSON or required fields/i],
+      [
+        "duplicate release entries sharing measurement and hostData",
+        [
+          { ...awsReleaseWithoutCsp, cspId: "synthetic-aws" },
+          { ...awsReleaseWithoutCsp, cspId: "synthetic-other-cloud" },
+        ],
+        /HOST_DATA does not identify a unique release/i,
+      ],
+    ])("rejects %s", (_label, releases, message) => {
+      expect(verify(aws, signManifest(releases))).toMatchObject({ status: "fail", message: expect.stringMatching(message) })
+    })
   })
 })

@@ -82,7 +82,13 @@ export function verifyAttestation(bundleJson: string, manifestJson: string): Att
     const [release] = matching
     requireEvidence(release && matching.length === 1, "SNP HOST_DATA does not identify a unique release.")
     const leaf = verifyCertificateChain(bundle.certificates, release, now)
-    verifySnpReport(report, leaf, release.product, release.provider === "aws" ? release.cspId : undefined)
+    const allowedCspIds =
+      release.provider === "aws"
+        ? "cspIds" in release
+          ? release.cspIds
+          : [release.cspId]
+        : undefined
+    verifySnpReport(report, leaf, release.product, allowedCspIds)
 
     const runtimeData = decodeBase64(bundle.runtimeData, "SNP runtime data")
     const expectedReportData = Buffer.concat([sha256(runtimeData), Buffer.alloc(32)])
