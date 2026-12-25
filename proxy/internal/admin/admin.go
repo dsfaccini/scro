@@ -18,6 +18,7 @@ import (
 	"math"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/attestation"
 	"github.com/dsfaccini/scro/proxy/internal/audit"
 	"github.com/dsfaccini/scro/proxy/internal/blocks"
 	"github.com/dsfaccini/scro/proxy/internal/claim"
@@ -107,6 +109,12 @@ type CA interface {
 	Rotate() error
 }
 
+// AttestationService generates fresh hardware attestation bundles for GET /v1/attestation.
+// *attestation.Service implements it.
+type AttestationService interface {
+	BuildBundle(nonce string) (attestation.Bundle, error)
+}
+
 // Options wires the handler. Store, Vault, Audit, RelyingParty and CA (or CAPEM) are required.
 type Options struct {
 	// HostedClaim binds the initial provisioning operation for hosted setup.
@@ -155,6 +163,8 @@ type Options struct {
 	CA CA
 	// CAPEM is the static proxy CA certificate served at /v1/ca.pem when CA is nil.
 	CAPEM []byte
+	// Attestation serves GET /v1/attestation; nil answers 503 attestation_unavailable.
+	Attestation AttestationService
 	// MaxWindow caps vault.unlock duration_s; zero means DefaultMaxWindow.
 	MaxWindow time.Duration
 	// MaxTokenTTL caps token.mint and token.renew ttl_s; zero means DefaultMaxTokenTTL.
@@ -388,6 +398,7 @@ func New(o Options) (*Handler, error) {
 	h.mux.HandleFunc("GET /v1/canaries", h.readers(h.canariesRead))
 	h.mux.HandleFunc("GET /v1/audit", h.readers(h.auditTail))
 	h.mux.HandleFunc("GET /v1/ca.pem", h.caPEM)
+	h.mux.HandleFunc("GET /v1/attestation", h.attestation)
 	h.mux.HandleFunc("POST /v1/challenges", h.issue)
 	h.mux.HandleFunc("POST /v1/actions", h.act)
 	h.mux.HandleFunc("GET /v1/presets", h.presetList)
@@ -1297,6 +1308,37 @@ func (h *Handler) caPEM(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	_, _ = w.Write(h.o.CAPEM)
+}
+
+func (h *Handler) attestation(w http.ResponseWriter, r *http.Request) {
+	if h.o.Attestation == nil {
+		h.writeError(w, &apiError{http.StatusServiceUnavailable, "attestation_unavailable", "attestation is not available on this host"})
+		return
+	}
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		h.writeError(w, badRequest("query string is invalid"))
+		return
+	}
+	nonces := q["nonce"]
+	if len(q) != 1 || len(nonces) != 1 || !attestation.ValidateNonce(nonces[0]) {
+		h.writeError(w, badRequest("nonce must be a single 1..128 byte URL-safe value"))
+		return
+	}
+	bundle, err := h.o.Attestation.BuildBundle(nonces[0])
+	if err != nil {
+		switch {
+		case errors.Is(err, attestation.ErrInvalidNonce):
+			h.writeError(w, badRequest("nonce must be a single 1..128 byte URL-safe value"))
+		case errors.Is(err, attestation.ErrBusy):
+			h.writeError(w, &apiError{http.StatusServiceUnavailable, "attestation_busy", "another attestation request is in progress"})
+		default:
+			h.o.Logger.Warn("attestation request failed", "err", err)
+			h.writeError(w, &apiError{http.StatusServiceUnavailable, "attestation_unavailable", "attestation is not available on this host"})
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, bundle)
 }
 
 // issue serves POST /v1/challenges.

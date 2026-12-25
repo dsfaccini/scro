@@ -149,6 +149,11 @@ type Config struct {
 	// AdmissionKeyFile is SCRO_PROXY_ADMISSION_KEY_FILE: host-only 32-byte
 	// secret shared with scro-ingress-fence for X-Scro-Admission-Ack.
 	AdmissionKeyFile string
+	// AttestationIntermediate and AttestationRoot are optional PEM/DER paths
+	// supplying AMD intermediate and root certificates when /dev/sev-guest
+	// returns only the VLEK leaf certificate. Both must be set together.
+	AttestationIntermediate string
+	AttestationRoot         string
 	// Gates holds one entry per gate some preset names (presets.Gates()),
 	// keyed by gate id, whether or not a gate process is configured.
 	Gates map[string]Gate
@@ -452,6 +457,19 @@ func Parse(environ []string) (Config, error) {
 		if c.VaultPrivateApprovalPeers, err = parsePrivateApprovalCIDR(v); err != nil {
 			fail("SCRO_PROXY_VAULT_PRIVATE_APPROVAL_CIDR", err)
 		}
+	}
+	if v, ok := lookup("SCRO_PROXY_ATTESTATION_INTERMEDIATE"); ok {
+		if c.AttestationIntermediate, err = parseDataDir(v); err != nil {
+			fail("SCRO_PROXY_ATTESTATION_INTERMEDIATE", err)
+		}
+	}
+	if v, ok := lookup("SCRO_PROXY_ATTESTATION_ROOT"); ok {
+		if c.AttestationRoot, err = parseDataDir(v); err != nil {
+			fail("SCRO_PROXY_ATTESTATION_ROOT", err)
+		}
+	}
+	if (c.AttestationIntermediate == "") != (c.AttestationRoot == "") {
+		fail("SCRO_PROXY_ATTESTATION_INTERMEDIATE", errors.New("SCRO_PROXY_ATTESTATION_INTERMEDIATE and SCRO_PROXY_ATTESTATION_ROOT must be set together"))
 	}
 	if c.GateTimeout, err = parsePositiveDuration(get("SCRO_PROXY_GATE_TIMEOUT", "120s")); err != nil {
 		fail("SCRO_PROXY_GATE_TIMEOUT", err)
