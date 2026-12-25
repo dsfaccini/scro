@@ -29,7 +29,8 @@ done
 
 # One HTTP/1.0 GET against link-local metadata using bash /dev/tcp (busybox wget crashes in this root).
 # Sends Metadata-Token: cloudinit as required by metadata services that expose user-data in /v1.json.
-# Returns 0 on HTTP 200 (body written to $2), 1 on non-200 HTTP response, 2 on unreachable.
+# Returns 0 on HTTP 200 (body written to $2), 3 on HTTP 401 (IMDSv2 required),
+# 1 on other non-200 HTTP response, 2 on unreachable.
 meta_get() {
   local path=$1 out=$2 line code tmp
   tmp="${out}.raw"
@@ -47,6 +48,10 @@ meta_get() {
   [ -s "$tmp" ] || { rm -f "$tmp"; return 2; }
   IFS= read -r line < "$tmp" || { rm -f "$tmp"; return 2; }
   code=$(printf '%s\n' "$line" | $BB awk '{print $2}')
+  if [ "$code" = "401" ]; then
+    rm -f "$tmp"
+    return 3
+  fi
   if [ "$code" != "200" ]; then
     rm -f "$tmp"
     return 1
@@ -86,7 +91,7 @@ if [ ! -f "$USERDATA_FILE" ]; then
     else
       meta_rc=$?
     fi
-    if [ "$meta_rc" -eq 1 ]; then
+    if [ "$meta_rc" -eq 1 ] || [ "$meta_rc" -eq 3 ]; then
       break
     fi
     if [ "$meta_attempt" -lt 3 ]; then
@@ -103,6 +108,13 @@ if [ ! -f "$USERDATA_FILE" ]; then
     rm -f "$META_FILE"
     $BB chmod 0600 "$USERDATA_FILE" "$META_NET_SH"
     . "$META_NET_SH" || fail "failed to configure private secondary network interface from metadata"
+  elif [ "$meta_rc" -eq 3 ]; then
+    rm -f "$META_FILE"
+    if ! /usr/local/bin/scro-config fetch-imdsv2 "$USERDATA_FILE"; then
+      rm -f "$USERDATA_FILE"
+      fail "metadata service returned 401 on /v1.json and IMDSv2 user-data fetch failed"
+    fi
+    $BB chmod 0600 "$USERDATA_FILE"
   elif [ "$meta_rc" -eq 1 ]; then
     rm -f "$META_FILE"
     fail "metadata service returned non-200 on /v1.json"
