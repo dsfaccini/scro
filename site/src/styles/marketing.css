@@ -2925,6 +2925,107 @@ kbd {
 	}
 }
 
+/* ==========================================================================
+   Headerless iOS self-host setup guide (/ios-setup/)
+   ========================================================================== */
+
+.ios-setup-hero {
+	padding: clamp(40px, 7vw, 76px) 0 clamp(56px, 8vw, 88px);
+}
+
+.ios-setup-wrap {
+	max-width: 680px;
+}
+
+.ios-setup-brand {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 10px 12px;
+	margin-bottom: 22px;
+}
+
+.ios-setup-hero h1 {
+	font-size: clamp(2rem, 4.5vw, 2.75rem);
+	font-weight: 750;
+	letter-spacing: -0.03em;
+	line-height: 1.08;
+	margin: 0 0 14px;
+}
+
+.ios-setup-lead {
+	font-size: 1.0625rem;
+	line-height: 1.6;
+	color: var(--muted);
+	margin: 0 0 26px;
+}
+
+.ios-setup-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: grid;
+	gap: 14px;
+}
+
+.ios-setup-card {
+	padding: 20px 22px;
+	border-radius: var(--radius-lg);
+	border: 1px solid var(--border);
+	background: var(--surface);
+	box-shadow: var(--shadow-card);
+}
+
+.ios-setup-card-head {
+	display: flex;
+	align-items: flex-start;
+	gap: 16px;
+}
+
+.ios-setup-card-body h2 {
+	font-size: 1.125rem;
+	font-weight: 650;
+	letter-spacing: -0.015em;
+	line-height: 1.3;
+	margin: 0 0 6px;
+}
+
+.ios-setup-card-body p {
+	margin: 0;
+	color: var(--muted);
+	font-size: 0.95rem;
+	line-height: 1.55;
+}
+
+.ios-setup-link {
+	margin-top: 10px;
+	font-size: 0.9375rem;
+}
+
+.ios-setup-repo {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	margin-top: 20px;
+	padding: 16px 20px;
+	border-radius: var(--radius-md);
+	border: 1px solid var(--border);
+	background: var(--surface);
+}
+
+.ios-setup-repo p {
+	margin: 0;
+	color: var(--muted);
+	font-size: 0.95rem;
+	line-height: 1.5;
+}
+
+@media (max-width: 540px) {
+	.ios-setup-card {
+		padding: 18px;
+	}
+}
+
 @media (prefers-reduced-motion: reduce) {
 	html {
 		scroll-behavior: auto;

@@ -4,7 +4,7 @@
 // scripts/build-demo.ts into public/demo/.
 import '../../demo/demo.css';
 import { legalLinks } from '../lib/legal-links.ts';
-import { base as docsBase, setupRoute, site, siteGraph } from '../../pages.ts';
+import { base as docsBase, ogImageAlt, setupRoute, site, siteGraph } from '../../pages.ts';
 
 const base = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/demo`;
 const canonical = `${site}${docsBase}/demo/`;
@@ -35,7 +35,10 @@ const legal = await legalLinks();
 		<meta property="og:image" content={ogImage} />
 		<meta property="og:image:width" content="1200" />
 		<meta property="og:image:height" content="630" />
+		<meta property="og:image:alt" content={ogImageAlt} />
 		<meta name="twitter:card" content="summary_large_image" />
+		<meta name="twitter:title" content={title} />
+		<meta name="twitter:description" content={description} />
 		<meta name="twitter:image" content={ogImage} />
 		<link rel="icon" href={`${docsBase}/favicon.svg`} type="image/svg+xml" />
 		<link rel="preload" href={`${base}/data/gate.json`} as="fetch" crossorigin />

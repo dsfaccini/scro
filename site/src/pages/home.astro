@@ -1,5 +1,5 @@
 ---
-import { base as docsBase, repoBlob, repoUrl, setupRoute } from '../../pages.ts';
+import { base as docsBase, repoBlob, repoUrl, setupRoute, softwareGraph } from '../../pages.ts';
 import BrandIcon from '../components/BrandIcon.astro';
 import SiteFooter from '../components/SiteFooter.astro';
 import SiteHead from '../components/SiteHead.astro';
@@ -70,7 +70,7 @@ const presets = [
 <!doctype html>
 <html lang="en" data-type="software">
 	<head>
-		<SiteHead title={title} description={description} canonicalPath="/" />
+		<SiteHead title={title} description={description} canonicalPath="/" extraGraph={softwareGraph} />
 	</head>
 	<body>
 		<a class="skip-link" href="#main-content">Skip to content</a>

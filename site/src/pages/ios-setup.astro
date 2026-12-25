@@ -1,0 +1,127 @@
+---
+import { base as docsBase, iosSetupRoute, repoUrl, route } from '../../pages.ts';
+import BrandIcon from '../components/BrandIcon.astro';
+import SiteHead from '../components/SiteHead.astro';
+import UiIcon from '../components/UiIcon.astro';
+import '../styles/marketing.css';
+
+const title = 'Set up a self-hosted scro vault';
+const description =
+	'Open-source self-host setup guides for running scro on a VM, Railway, Fly.io, Google Cloud, or a Tailscale tailnet.';
+
+const options = [
+	{
+		name: 'VM host kit',
+		icon: 'ubuntu',
+		iconAlt: 'Ubuntu',
+		summary: 'Install the gate, proxy, and Caddy with Docker Compose on an Ubuntu 24.04 VM with public ports.',
+		href: route('deploy/vm'),
+		linkLabel: 'VM host kit guide',
+	},
+	{
+		name: 'Railway',
+		icon: 'railway',
+		iconAlt: 'Railway',
+		summary: 'Run the gate, proxy, and Caddy as three services behind Railway TCP proxy with DNS-01 certificates.',
+		href: route('deploy/railway'),
+		linkLabel: 'Railway guide',
+	},
+	{
+		name: 'Fly.io',
+		icon: 'fly',
+		iconAlt: 'Fly.io',
+		summary: 'Deploy three Fly apps with raw TCP services on dedicated IPv4 addresses.',
+		href: route('deploy/fly'),
+		linkLabel: 'Fly.io guide',
+	},
+	{
+		name: 'Google Cloud',
+		icon: 'google-cloud',
+		iconAlt: 'Google Cloud',
+		summary: 'Run the host kit on a Compute Engine VM with public ports.',
+		href: route('deploy/gcp'),
+		linkLabel: 'Google Cloud guide',
+	},
+	{
+		name: 'Tailscale',
+		icon: 'tailscale',
+		iconAlt: 'Tailscale',
+		summary: 'Keep the VM off the public internet and reach scro only over your Tailscale tailnet.',
+		href: route('deploy/tailnet'),
+		linkLabel: 'Tailscale guide',
+	},
+];
+---
+
+<!doctype html>
+<html lang="en" data-type="software">
+	<head>
+		<SiteHead title={title} description={description} canonicalPath={iosSetupRoute} />
+	</head>
+	<body class="page-ios-setup">
+		<a class="skip-link" href="#main">Skip to content</a>
+
+		<main id="main">
+			<section class="ios-setup-hero">
+				<div class="wrap ios-setup-wrap">
+					<div class="ios-setup-brand">
+						<img src={`${docsBase}/favicon.svg`} alt="" width="24" height="24" class="nav-mark" />
+						<span class="nav-wordmark">scro</span>
+						<span class="eyebrow-pill">Open source · Self-hosted</span>
+					</div>
+
+					<h1>Set up a vault on your computer</h1>
+					<p class="ios-setup-lead">
+						scro is open-source (Apache 2.0) software that runs on a server you control and keeps your agents from reading raw credentials. Pick a self-host guide below, open it on your computer to finish setup, then pair this iPhone with your server.
+					</p>
+
+					<ul class="ios-setup-list" role="list">
+						{
+							options.map((option) => (
+								<li class="ios-setup-card">
+									<div class="ios-setup-card-head">
+										<BrandIcon name={option.icon} alt={option.iconAlt} size="md" />
+										<div class="ios-setup-card-body">
+											<h2>{option.name}</h2>
+											<p>{option.summary}</p>
+											<a class="android-inline-link ios-setup-link" href={option.href}>
+												<span>{option.linkLabel}</span>
+												<UiIcon name="arrow-up-right" size={14} />
+											</a>
+										</div>
+									</div>
+								</li>
+							))
+						}
+					</ul>
+
+					<div class="ios-setup-repo">
+						<BrandIcon name="github" alt="GitHub" size="sm" />
+						<p>
+							Full source code and self-host scripts live on{' '}
+							<a class="android-inline-link" href={repoUrl} target="_blank" rel="noopener">
+								<span>github.com/dsfaccini/scro</span>
+								<UiIcon name="arrow-up-right" size={14} />
+							</a>
+							.
+						</p>
+					</div>
+
+					<p class="android-note">
+						Run scro on a separate server your coding agents cannot log into. Need help pairing once your server is running? Open{' '}
+						<a class="android-inline-link" href={route('connect/getting-started')}>
+							<span>Getting started</span>
+							<UiIcon name="arrow-up-right" size={14} />
+						</a>{' '}
+						or browse the{' '}
+						<a class="android-inline-link" href={`${docsBase}/`}>
+							<span>documentation</span>
+							<UiIcon name="arrow-up-right" size={14} />
+						</a>
+						.
+					</p>
+				</div>
+			</section>
+		</main>
+	</body>
+</html>
