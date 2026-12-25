@@ -113,6 +113,9 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	if cfg.HostedClaimSocket && cfg.HostedClaim == nil {
 		return errors.New("the hosted claim socket requires hosted claim setup")
 	}
+	if cfg.HostedClaimSocketPath != "" && !cfg.HostedClaimSocket {
+		return errors.New("the hosted claim socket path requires the hosted claim socket")
+	}
 	if o.Clock == nil {
 		o.Clock = vault.SystemClock()
 	}
@@ -652,7 +655,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	served := make(chan error, 4)
 	var claimSrv *http.Server
 	if cfg.HostedClaimSocket {
-		l, err := listenHostedClaims(dataDir)
+		l, err := listenHostedClaims(dataDir, cfg.HostedClaimSocketPath)
 		if err != nil {
 			return err
 		}

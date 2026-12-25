@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -31,16 +32,46 @@ func lockDataDirFile(f *os.File) error {
 
 const hostedClaimSocket = "claim.sock"
 
-func listenHostedClaims(dataDir *os.File) (net.Listener, error) {
-	info, err := dataDir.Stat()
-	if err != nil {
-		return nil, err
+func listenHostedClaims(dataDir *os.File, socketPath string) (net.Listener, error) {
+	var path string
+	var sockMode os.FileMode
+	if socketPath == "" {
+		info, err := dataDir.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode().Perm() != 0o700 {
+			return nil, errors.New("the hosted claim socket requires a mode 0700 data directory")
+		}
+		path = filepath.Join(dataDir.Name(), hostedClaimSocket)
+		sockMode = 0o600
+	} else {
+		if !filepath.IsAbs(socketPath) || strings.HasSuffix(socketPath, "/") {
+			return nil, errors.New("the hosted claim socket path must be an absolute file path")
+		}
+		path = filepath.Clean(socketPath)
+		if path == "/" || filepath.Base(path) == "." || filepath.Base(path) == "/" {
+			return nil, errors.New("the hosted claim socket path must name a file inside a directory")
+		}
+		dir := filepath.Dir(path)
+		dirInfo, err := os.Lstat(dir)
+		if err != nil {
+			return nil, err
+		}
+		if !dirInfo.Mode().IsDir() {
+			return nil, errors.New("the hosted claim socket parent must be a directory")
+		}
+		if dirInfo.Mode().Perm() != 0o750 {
+			return nil, errors.New("the hosted claim socket requires a mode 0750 parent directory")
+		}
+		st, ok := dirInfo.Sys().(*syscall.Stat_t)
+		if !ok || st.Uid != uint32(os.Geteuid()) {
+			return nil, errors.New("the hosted claim socket parent directory must be owned by the proxy user")
+		}
+		sockMode = 0o660
 	}
-	if info.Mode().Perm() != 0o700 {
-		return nil, errors.New("the hosted claim socket requires a mode 0700 data directory")
-	}
-	path := filepath.Join(dataDir.Name(), hostedClaimSocket)
-	info, err = os.Lstat(path)
+
+	info, err := os.Lstat(path)
 	switch {
 	case err == nil:
 		// The data directory lock excludes another live server. A socket
@@ -58,7 +89,7 @@ func listenHostedClaims(dataDir *os.File) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
+	if err := os.Chmod(path, sockMode); err != nil {
 		l.Close()
 		return nil, err
 	}

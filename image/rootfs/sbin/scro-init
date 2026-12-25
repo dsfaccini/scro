@@ -17,13 +17,29 @@ fail() {
 }
 
 umask 077
-$BB mkdir -p /data/proxy /data/gate /data/caddy/data /data/caddy/config /data/relay /data/log
+$BB mkdir -p /data/proxy /data/gate /data/caddy/data /data/caddy/config /data/relay /data/log /run/scro-claim /run/scro-tls-public
 $BB chown scro-proxy:scro-proxy /data/proxy
 $BB chown node:node /data/gate
-$BB chmod 0700 /data/proxy /data/gate /data/caddy /data/caddy/data /data/caddy/config /data/relay /data/log
+$BB chown scro-caddy:scro-caddy /data/caddy /data/caddy/data /data/caddy/config
+$BB chown root:scro-relay /data/relay
+$BB chown root:root /data/log
+$BB chown scro-proxy:scro-relay /run/scro-claim
+$BB chown root:scro-proxy /run/scro-tls-public
+$BB chmod 0700 /data/proxy /data/gate /data/caddy /data/caddy/data /data/caddy/config /data/log
+$BB chmod 0750 /data/relay /run/scro-tls-public
+# Setgid on /run/scro-claim so claim.sock inherits group scro-relay when scro-proxy creates it.
+$BB chmod 2750 /run/scro-claim
+if [ -f /data/relay/server.crt ]; then
+  $BB chown scro-relay:scro-relay /data/relay/server.crt
+  $BB chmod 0600 /data/relay/server.crt
+fi
+if [ -f /data/relay/server.key ]; then
+  $BB chown scro-relay:scro-relay /data/relay/server.key
+  $BB chmod 0600 /data/relay/server.key
+fi
 
 # Rotate logs from the previous boot; keep root-only (0600 via umask 077, dir 0700).
-for name in proxy gate caddy claim-relay; do
+for name in proxy gate caddy claim-relay claim-relay-cert; do
   [ -f "/data/log/$name.log" ] && $BB mv -f "/data/log/$name.log" "/data/log/$name.log.1"
 done
 
@@ -192,7 +208,8 @@ if [ -f "$USERDATA_FILE" ]; then
   if [ "$SCRO_HAS_CONTROL_PLANE_CA" = "1" ]; then
     /usr/local/bin/scro-config write-ca "$USERDATA_FILE" /data/relay/client-ca.pem \
       || fail "cannot write control_plane_ca_pem"
-    $BB chmod 0600 /data/relay/client-ca.pem
+    $BB chown root:scro-relay /data/relay/client-ca.pem
+    $BB chmod 0640 /data/relay/client-ca.pem
   fi
   if [ -n "$SCRO_ROUTER_VPC_ADDRS" ]; then
     if [ -z "$SCRO_VPC_BIND_ADDR" ]; then
@@ -205,7 +222,8 @@ if [ -f "$USERDATA_FILE" ]; then
     fi
     /usr/local/bin/scro-config render-caddyfile "$USERDATA_FILE" /run/Caddyfile \
       || fail "cannot render Caddyfile"
-    $BB chmod 0600 /run/Caddyfile
+    $BB chown root:scro-caddy /run/Caddyfile
+    $BB chmod 0640 /run/Caddyfile
   fi
 fi
 
@@ -252,7 +270,8 @@ run_proxy() {
       SCRO_PROXY_HOSTED_CLAIM_HASH="$SCRO_PROXY_HOSTED_CLAIM_HASH" \
       SCRO_PROXY_HOSTED_CLAIM_OPERATION="$SCRO_PROXY_HOSTED_CLAIM_OPERATION" \
       SCRO_PROXY_HOSTED_CLAIM_EXPIRES_AT="$SCRO_PROXY_HOSTED_CLAIM_EXPIRES_AT" \
-      SCRO_PROXY_HOSTED_CLAIM_SOCKET="$SCRO_PROXY_HOSTED_CLAIM_SOCKET"
+      SCRO_PROXY_HOSTED_CLAIM_SOCKET="$SCRO_PROXY_HOSTED_CLAIM_SOCKET" \
+      SCRO_PROXY_HOSTED_CLAIM_SOCKET_PATH=/run/scro-claim/claim.sock
     if [ -n "$SCRO_TENANT_PORT" ]; then
       set -- "$@" SCRO_PROXY_PROXY_PORT="$SCRO_TENANT_PORT"
     fi
@@ -292,27 +311,61 @@ run_caddy() {
   env -i PATH="$PATH" \
     XDG_DATA_HOME=/data/caddy/data \
     XDG_CONFIG_HOME=/data/caddy/config \
-    /usr/local/bin/caddy run --config /run/Caddyfile --adapter caddyfile
+    /usr/bin/setpriv \
+      --reuid=scro-caddy --regid=scro-caddy --clear-groups \
+      --inh-caps=+net_bind_service --ambient-caps=+net_bind_service \
+      --bounding-set=-all,+net_bind_service --no-new-privs \
+      /usr/local/bin/caddy run --config /run/Caddyfile --adapter caddyfile
 }
 
 run_claim_relay() {
   if [ -s /data/relay/server.crt ] && [ -s /data/relay/server.key ]; then
     env -i PATH="$PATH" \
-      /usr/local/bin/claim-relay \
-        --listen "${SCRO_VPC_BIND_ADDR}:${SCRO_CLAIM_RELAY_PORT}" \
-        --socket /data/proxy/claim.sock \
-        --client-ca /data/relay/client-ca.pem \
-        --cert /data/relay/server.crt \
-        --key /data/relay/server.key
+      /usr/bin/setpriv \
+        --reuid=scro-relay --regid=scro-relay --clear-groups \
+        --bounding-set=-all --no-new-privs \
+        /usr/local/bin/claim-relay \
+          --listen "${SCRO_VPC_BIND_ADDR}:${SCRO_CLAIM_RELAY_PORT}" \
+          --socket /run/scro-claim/claim.sock \
+          --client-ca /data/relay/client-ca.pem \
+          --cert /data/relay/server.crt \
+          --key /data/relay/server.key
   else
+    # Fallback when dedicated /data/relay/server.{crt,key} are absent: root copies
+    # only the vault host leaf pair via os.OpenRoot into /data/relay/vault-fallback
+    # (0750 root:scro-relay, files 0640). This limits shared-key blast radius to the
+    # vault host leaf key (never Caddy's UI host key or ACME account keys); provision
+    # dedicated /data/relay/server.{crt,key} to eliminate even that sharing.
     env -i PATH="$PATH" \
-      /usr/local/bin/claim-relay \
-        --listen "${SCRO_VPC_BIND_ADDR}:${SCRO_CLAIM_RELAY_PORT}" \
-        --socket /data/proxy/claim.sock \
-        --client-ca /data/relay/client-ca.pem \
-        --caddy-cert-dir /data/caddy/data/caddy/certificates \
-        --vault-host "$VAULT_HOST"
+      /usr/bin/setpriv \
+        --reuid=scro-relay --regid=scro-relay --clear-groups \
+        --bounding-set=-all --no-new-privs \
+        /usr/local/bin/claim-relay \
+          --listen "${SCRO_VPC_BIND_ADDR}:${SCRO_CLAIM_RELAY_PORT}" \
+          --socket /run/scro-claim/claim.sock \
+          --client-ca /data/relay/client-ca.pem \
+          --caddy-cert-dir /data/relay/vault-fallback/synced \
+          --vault-host "$VAULT_HOST"
   fi
+}
+
+sync_relay_cert_loop() {
+  relay_gid=$1
+  while true; do
+    if /usr/local/bin/scro-config sync-relay-cert \
+      /data/caddy/data/caddy/certificates "$VAULT_HOST" /data/relay/vault-fallback "$relay_gid" \
+      >> /data/log/claim-relay-cert.log 2>&1; then
+      $BB sleep 30
+    else
+      rc=$?
+      if [ "$rc" -eq 3 ]; then
+        $BB sleep 5
+      else
+        say "sync-relay-cert exited with $rc"
+        $BB sleep 10
+      fi
+    fi
+  done
 }
 
 # Restarts a process that exits, at most every 5 s. Output strictly to /data/log/<name>.log (0600).
@@ -324,10 +377,14 @@ supervise() {
   done
 }
 
-# Grant scro-proxy read-only access to /dev/sev-guest (0640 root:scro-proxy) when present.
+# Restrict device nodes: /dev/sev-guest (0640 root:scro-proxy), /dev/tpmrm0 (0600 root:root).
 if [ -c /dev/sev-guest ]; then
   $BB chown root:scro-proxy /dev/sev-guest 2>/dev/null || true
   $BB chmod 0640 /dev/sev-guest 2>/dev/null || true
+fi
+if [ -c /dev/tpmrm0 ]; then
+  $BB chown root:root /dev/tpmrm0 2>/dev/null || true
+  $BB chmod 0600 /dev/tpmrm0 2>/dev/null || true
 fi
 
 supervise run_proxy proxy &
@@ -338,6 +395,14 @@ if [ -f /run/Caddyfile ]; then
 fi
 
 if [ -n "$SCRO_VPC_BIND_ADDR" ] && [ -s /data/relay/client-ca.pem ]; then
+  if [ ! -s /data/relay/server.crt ] || [ ! -s /data/relay/server.key ]; then
+    $BB mkdir -p /data/relay/vault-fallback
+    $BB chown root:scro-relay /data/relay/vault-fallback
+    $BB chmod 0750 /data/relay/vault-fallback
+    RELAY_GID=$($BB awk -F: '$1=="scro-relay"{print $3}' /etc/group)
+    [ -n "$RELAY_GID" ] || fail "scro-relay group missing from /etc/group"
+    sync_relay_cert_loop "$RELAY_GID" &
+  fi
   supervise run_claim_relay claim-relay &
 fi
 

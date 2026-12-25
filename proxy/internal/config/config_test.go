@@ -30,8 +30,12 @@ func TestHostedClaimSettings(t *testing.T) {
 	const op = "SCRO_PROXY_HOSTED_CLAIM_OPERATION=create"
 	const hash = "SCRO_PROXY_HOSTED_CLAIM_HASH=" + hashB
 	cfg, err := Parse(base(mode, expiry, op, hash, "SCRO_PROXY_HOSTED_CLAIM_SOCKET=on"))
-	if err != nil || cfg.HostedClaim == nil || cfg.HostedClaim.Hash != hashB || !cfg.HostedClaimSocket {
+	if err != nil || cfg.HostedClaim == nil || cfg.HostedClaim.Hash != hashB || !cfg.HostedClaimSocket || cfg.HostedClaimSocketPath != "" {
 		t.Fatalf("valid hosted claim settings failed: %v", err)
+	}
+	cfgPath, err := Parse(base(mode, expiry, op, hash, "SCRO_PROXY_HOSTED_CLAIM_SOCKET=on", "SCRO_PROXY_HOSTED_CLAIM_SOCKET_PATH=/run/scro-claim/claim.sock"))
+	if err != nil || cfgPath.HostedClaimSocketPath != "/run/scro-claim/claim.sock" {
+		t.Fatalf("valid hosted claim socket path failed: %v", err)
 	}
 	raw, err := json.Marshal(cfg)
 	if err != nil || strings.Contains(string(raw), hashB) || strings.Contains(cfg.String(), hashB) {
@@ -46,6 +50,11 @@ func TestHostedClaimSettings(t *testing.T) {
 		{mode, op, hash, "SCRO_PROXY_HOSTED_CLAIM_EXPIRES_AT=" + testSecret},
 		{expiry, op, hash},
 		{"SCRO_PROXY_HOSTED_CLAIM_SOCKET=on"},
+		{mode, expiry, op, hash, "SCRO_PROXY_HOSTED_CLAIM_SOCKET_PATH=/run/scro-claim/claim.sock"},
+		{mode, expiry, op, hash, "SCRO_PROXY_HOSTED_CLAIM_SOCKET=on", "SCRO_PROXY_HOSTED_CLAIM_SOCKET_PATH=claim.sock"},
+		{mode, expiry, op, hash, "SCRO_PROXY_HOSTED_CLAIM_SOCKET=on", "SCRO_PROXY_HOSTED_CLAIM_SOCKET_PATH=/run/scro-claim/"},
+		{mode, expiry, op, hash, "SCRO_PROXY_HOSTED_CLAIM_SOCKET=on", "SCRO_PROXY_HOSTED_CLAIM_SOCKET_PATH=/"},
+		{mode, expiry, op, hash, "SCRO_PROXY_HOSTED_CLAIM_SOCKET=on", "SCRO_PROXY_HOSTED_CLAIM_SOCKET_PATH="},
 	} {
 		_, err := Parse(base(env...))
 		if err == nil || strings.Contains(err.Error(), testSecret) || strings.Contains(err.Error(), hashB) {

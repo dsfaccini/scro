@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"time"
 
 	"github.com/dsfaccini/scro/image/internal/config"
 )
@@ -28,7 +31,7 @@ func readBounded(path string, max int64) ([]byte, error) {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: scro-config <parse-userdata|render-caddyfile|write-ca|extract-meta|fetch-imdsv2> <file> [out...]")
+		fmt.Fprintln(os.Stderr, "usage: scro-config <parse-userdata|render-caddyfile|write-ca|extract-meta|fetch-imdsv2|sync-relay-cert> <file> [out...]")
 		os.Exit(2)
 	}
 	cmd := os.Args[1]
@@ -150,6 +153,23 @@ func main() {
 		}
 		if err := os.WriteFile(os.Args[2], raw, 0o600); err != nil {
 			fmt.Fprintf(os.Stderr, "scro-config: write %s: %v\n", os.Args[2], err)
+			os.Exit(1)
+		}
+	case "sync-relay-cert":
+		if len(os.Args) != 6 {
+			fmt.Fprintln(os.Stderr, "usage: scro-config sync-relay-cert <caddy-cert-dir> <vault-host> <out-dir> <group-gid>")
+			os.Exit(2)
+		}
+		gid, err := strconv.Atoi(os.Args[5])
+		if err != nil || gid < 0 {
+			fmt.Fprintf(os.Stderr, "scro-config: invalid group gid %q\n", os.Args[5])
+			os.Exit(2)
+		}
+		if err := config.SyncRelayKeyPair(os.Args[2], os.Args[3], os.Args[4], gid, time.Now()); err != nil {
+			if errors.Is(err, config.ErrCertNotFound) {
+				os.Exit(3)
+			}
+			fmt.Fprintf(os.Stderr, "scro-config: sync-relay-cert: %v\n", err)
 			os.Exit(1)
 		}
 	default:
