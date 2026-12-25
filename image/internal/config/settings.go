@@ -196,19 +196,19 @@ func (s *Settings) Validate() error {
 		return fmt.Errorf("invalid hosted_claim.expires_at %q", s.HostedClaim.ExpiresAt)
 	}
 	if len(s.RouterVPCAddrs) != 0 {
-		if len(s.RouterVPCAddrs) != 2 {
-			return fmt.Errorf("router_vpc_addrs must contain exactly 2 router addresses, got %d", len(s.RouterVPCAddrs))
+		if len(s.RouterVPCAddrs) > 2 {
+			return fmt.Errorf("router_vpc_addrs must contain 1 or 2 router addresses, got %d", len(s.RouterVPCAddrs))
 		}
-		a0, err := IsPrivateOrLoopbackIP(s.RouterVPCAddrs[0])
-		if err != nil {
-			return fmt.Errorf("router_vpc_addrs[0]: %w", err)
-		}
-		a1, err := IsPrivateOrLoopbackIP(s.RouterVPCAddrs[1])
-		if err != nil {
-			return fmt.Errorf("router_vpc_addrs[1]: %w", err)
-		}
-		if a0 == a1 {
-			return errors.New("router_vpc_addrs entries must be distinct")
+		seen := make(map[netip.Addr]struct{}, len(s.RouterVPCAddrs))
+		for i, raw := range s.RouterVPCAddrs {
+			addr, err := IsPrivateOrLoopbackIP(raw)
+			if err != nil {
+				return fmt.Errorf("router_vpc_addrs[%d]: %w", i, err)
+			}
+			if _, dup := seen[addr]; dup {
+				return errors.New("router_vpc_addrs entries must be distinct")
+			}
+			seen[addr] = struct{}{}
 		}
 	}
 	if s.VPCBindAddr != "" {
@@ -287,7 +287,7 @@ func (s *Settings) FormatEnv() string {
 	write("SCRO_PROXY_HOSTED_CLAIM_HASH", s.HostedClaim.ClaimHash)
 	write("SCRO_PROXY_HOSTED_CLAIM_EXPIRES_AT", s.HostedClaim.ExpiresAt)
 	write("SCRO_PROXY_HOSTED_CLAIM_SOCKET", "on")
-	if len(s.RouterVPCAddrs) == 2 {
+	if len(s.RouterVPCAddrs) > 0 {
 		write("SCRO_ROUTER_VPC_ADDRS", strings.Join(s.RouterVPCAddrs, ","))
 	}
 	if s.VPCBindAddr != "" {

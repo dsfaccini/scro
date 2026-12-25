@@ -114,6 +114,16 @@ func TestParseUserDataMinimalAndFull(t *testing.T) {
 	if !strings.Contains(sf.FormatEnv(), "SCRO_HAS_CONTROL_PLANE_CA='1'") {
 		t.Fatalf("missing SCRO_HAS_CONTROL_PLANE_CA in env")
 	}
+
+	single := minimalUserData()
+	single["router_vpc_addrs"] = []string{"10.10.0.2"}
+	ss, err := ParseUserData(mustMarshal(t, single))
+	if err != nil {
+		t.Fatalf("single router_vpc_addrs user_data failed: %v", err)
+	}
+	if !strings.Contains(ss.FormatEnv(), "SCRO_ROUTER_VPC_ADDRS='10.10.0.2'") {
+		t.Fatalf("missing single SCRO_ROUTER_VPC_ADDRS in env:\n%s", ss.FormatEnv())
+	}
 }
 
 func TestParseUserDataRejectsMalformed(t *testing.T) {
@@ -135,7 +145,8 @@ func TestParseUserDataRejectsMalformed(t *testing.T) {
 		{"bad operation_id", func(m map[string]any) { m["hosted_claim"].(map[string]any)["operation_id"] = "op;rm -rf /" }},
 		{"bad expires_at", func(m map[string]any) { m["hosted_claim"].(map[string]any)["expires_at"] = "tomorrow" }},
 		{"unknown top field", func(m map[string]any) { m["extra"] = "nope" }},
-		{"only one router addr", func(m map[string]any) { m["router_vpc_addrs"] = []string{"10.10.0.2"} }},
+		{"three router addrs", func(m map[string]any) { m["router_vpc_addrs"] = []string{"10.10.0.2", "10.10.0.3", "10.10.0.4"} }},
+		{"single public router addr", func(m map[string]any) { m["router_vpc_addrs"] = []string{"203.0.113.1"} }},
 		{"public router addr", func(m map[string]any) { m["router_vpc_addrs"] = []string{"203.0.113.1", "10.10.0.3"} }},
 		{"duplicate router addr", func(m map[string]any) { m["router_vpc_addrs"] = []string{"10.10.0.2", "10.10.0.2"} }},
 		{"cidr router addr", func(m map[string]any) { m["router_vpc_addrs"] = []string{"0.0.0.0/0", "10.10.0.3"} }},
@@ -208,6 +219,19 @@ func TestRenderCaddyfile(t *testing.T) {
 		if strings.Contains(cf, forbid) {
 			t.Errorf("Caddyfile unexpectedly contains %q:\n%s", forbid, cf)
 		}
+	}
+
+	ms := minimalUserData()
+	ms["router_vpc_addrs"] = []string{"10.20.0.11"}
+	cfs, err := RenderCaddyfile(mustParse(t, ms))
+	if err != nil {
+		t.Fatalf("RenderCaddyfile single router failed: %v", err)
+	}
+	if got := strings.Count(cfs, "allow 10.20.0.11/32\n"); got != 2 {
+		t.Errorf("single-router Caddyfile expected 2 exact allow lines (:443 and :80), got %d:\n%s", got, cfs)
+	}
+	if strings.Contains(cfs, "0.0.0.0/0") {
+		t.Errorf("single-router Caddyfile unexpectedly contains 0.0.0.0/0:\n%s", cfs)
 	}
 }
 

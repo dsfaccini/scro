@@ -18,24 +18,25 @@ func hostCIDR(a netip.Addr) string {
 // RenderCaddyfile renders a strict guest Caddyfile for tenant UI/vault TLS:
 //   - admin off, zero access logs
 //   - HTTP/3 explicitly disabled (protocols h1 h2; no QUIC / Alt-Svc h3)
-//   - mandatory PROXY protocol v2 listener wrapper accepting ONLY the 2 router VPC addresses
+//   - mandatory PROXY protocol v2 listener wrapper accepting ONLY the 1 or 2 router VPC addresses
 //   - explicit http:// -> https:// 308 redirect site
 //   - reverse proxy to scro-gate (127.0.0.1:3000) and scro-proxy vault (127.0.0.1:8081)
 func RenderCaddyfile(s Settings) (string, error) {
 	if err := s.Validate(); err != nil {
 		return "", err
 	}
-	if len(s.RouterVPCAddrs) != 2 {
-		return "", errors.New("render caddyfile requires exactly 2 router_vpc_addrs (never 0.0.0.0/0)")
+	if len(s.RouterVPCAddrs) < 1 || len(s.RouterVPCAddrs) > 2 {
+		return "", errors.New("render caddyfile requires 1 or 2 router_vpc_addrs (never 0.0.0.0/0)")
 	}
-	r0, err := IsPrivateOrLoopbackIP(s.RouterVPCAddrs[0])
-	if err != nil {
-		return "", fmt.Errorf("router_vpc_addrs[0]: %w", err)
+	cidrs := make([]string, 0, len(s.RouterVPCAddrs))
+	for i, raw := range s.RouterVPCAddrs {
+		addr, err := IsPrivateOrLoopbackIP(raw)
+		if err != nil {
+			return "", fmt.Errorf("router_vpc_addrs[%d]: %w", i, err)
+		}
+		cidrs = append(cidrs, hostCIDR(addr))
 	}
-	r1, err := IsPrivateOrLoopbackIP(s.RouterVPCAddrs[1])
-	if err != nil {
-		return "", fmt.Errorf("router_vpc_addrs[1]: %w", err)
-	}
+	allowList := strings.Join(cidrs, " ")
 	acmeCA := DefaultACMECA
 	emailLine := ""
 	if s.ACME != nil {
@@ -57,7 +58,7 @@ func RenderCaddyfile(s Settings) (string, error) {
 		listener_wrappers {
 			proxy_protocol {
 				timeout 5s
-				allow %s %s
+				allow %s
 				fallback_policy reject
 			}
 			tls
@@ -68,7 +69,7 @@ func RenderCaddyfile(s Settings) (string, error) {
 		listener_wrappers {
 			proxy_protocol {
 				timeout 5s
-				allow %s %s
+				allow %s
 				fallback_policy reject
 			}
 		}
@@ -119,7 +120,7 @@ https://%s {
 		}
 	}
 }
-`, emailLine, acmeCA, hostCIDR(r0), hostCIDR(r1), hostCIDR(r0), hostCIDR(r1), s.Names.UI, s.Names.Vault, s.Names.UI, s.Names.Vault)
+`, emailLine, acmeCA, allowList, allowList, s.Names.UI, s.Names.Vault, s.Names.UI, s.Names.Vault)
 
 	return b.String(), nil
 }
