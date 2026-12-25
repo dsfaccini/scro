@@ -241,7 +241,11 @@ Deeper: [`ARCHITECTURE.md`](ARCHITECTURE.md), "Request path" and "Refusals".
 - **New token like this** under a machine's pencil: on a key-bound forwarded
   machine, shows the exact `sudo scro setup forwarder --enroll --user NAME --vault … --replace TOKEN_ID`
   re-enrollment command so replacement keeps hardware/forwarder key binding
-  (with an explicit fallback to mint a direct bearer token). On a direct token,
+  (with an explicit fallback to mint a direct bearer token). The **Enroll**
+  form that command opens is filled from the old token: its machine name,
+  label, credentials and expiry alerts. It lists the credentials before you
+  tap. The new token has no source CIDRs: it works from any address with the
+  machine's key. On a direct token,
   opens the form filled from that token, with **Revoke it with the same tap**
   (`token.replace`) or **Keep it** (`token.mint`).
 - **A new key** made on your computer: `scro key add <preset> --label

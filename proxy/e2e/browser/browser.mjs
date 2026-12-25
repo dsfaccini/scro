@@ -5,7 +5,7 @@
 import { chromium } from "playwright-core";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
-import { createHash, X509Certificate } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, sign, X509Certificate } from "node:crypto";
 import * as vault from "../../internal/admin/assets/vault.js";
 import { addKeyFlow, changeCredentialsFlow, handoffFlow, moves as flowMoves, pathTo } from "../../internal/admin/assets/ui-flows.js";
 import {
@@ -4746,6 +4746,120 @@ expect("mint again: Keep mints with token.mint, leaves the old token, says where
   && checks.againKeepTap.action === "token.mint" && checks.againKept.tap === 0 && checks.againKept.buttons === 0 && checks.againKept.tokens === 2
   && checks.againKept.step[0].startsWith(`Once the machine uses this token, revoke token ${awsOld.id}, added `), [checks.againKeepTap, checks.againKept]);
 await page.click("#minted button:has-text('Done, hide the token')");
+// ---- a machine offer that replaces a token: the form keeps what the old token has ----
+{
+  const stored = (await vaultRead("/v1/tokens")).tokens;
+  const codex = stored.find((t) => t.agent_id === "laptop-codex");
+  const claude = stored.find((t) => t.source_cidrs.length && !t.bound_at && !t.source_cidrs.some((c) => c.endsWith("/0")) && t.credentials.length);
+  const offerOf = (n, agent_id, replace_token_id) => ({
+    offer_id: Buffer.alloc(16, n).toString("base64url"), public_key: Buffer.alloc(91, n).toString("base64url"), secret_sha256: Buffer.alloc(32, n).toString("base64url"),
+    key_tier: "forwarder", agent_id, replace_token_id, expires_at: new Date(Date.now() + 600000).toISOString(),
+  });
+  // The proxy process checks the offer before the tap, so the one the page signs for is real.
+  const created = await (async () => {
+    const machineOffers = "http://127.0.0.1:62081/v1/machine-offers";
+    const { nonce, challenge } = await (await fetch(`${machineOffers}/challenge`)).json();
+    const key = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const [secretHash, statusHash] = [randomBytes(32), randomBytes(32)];
+    const possess = Buffer.concat([Buffer.from("scro/v1/machine-offer-possess\0"), Buffer.from(challenge, "base64url"),
+      Buffer.from(`${claude.agent_id.toLowerCase()}\0forwarder\0`), secretHash, statusHash, Buffer.from(`\0${claude.id}`)]);
+    const body = {
+      agent_id: claude.agent_id, key_tier: "forwarder", nonce, replace_token_id: claude.id,
+      public_key: key.publicKey.export({ type: "spki", format: "der" }).toString("base64url"),
+      secret_sha256: secretHash.toString("base64url"), status_key_sha256: statusHash.toString("base64url"),
+      proof: sign("sha256", possess, { key: key.privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url"),
+    };
+    const answer = await (await fetch(machineOffers, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json();
+    if (!answer.offer_id) throw new Error(`machine offer refused: ${JSON.stringify(answer)}`);
+    return answer.offer_id;
+  })();
+  const real = (await vaultRead("/v1/machine-offers")).offers.find((o) => o.offer_id === created);
+  const offers = [offerOf(1, "some-host", codex.id), real, offerOf(3, "laptop-gone", "AAAAAAAAAAA")];
+  const signedActions = [];
+  let staleReads = 0;
+  const intercept = (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/v1/tokens" && staleReads > 0) {
+      staleReads--;
+      return safeFulfill(route, { status: 200, json: { tokens: stored.filter((t) => t.id !== codex.id) } });
+    }
+    if (path === "/v1/machine-offers") return safeFulfill(route, { status: 200, json: { offers } });
+    const body = route.request().postData() || "";
+    if (path === "/v1/actions" && body.includes("token.replace")) {
+      signedActions.push(JSON.parse(body));
+      return safeFulfill(route, { status: 503, json: { error: "unavailable", message: "stubbed enroll failure" } });
+    }
+    return route.continue();
+  };
+  const openOffer = async (o) => {
+    await page.goto("about:blank");
+    await page.goto(`https://broker.test/#machine-offer=${o.offer_id}`);
+    await page.waitForSelector("#token-dialog[open]");
+    return { ...(await againForm()), note: (await text("#token-offer-note"))[0], cidrsShown: await visible("#token-cidrs"), whereShown: await visible("#token-where") };
+  };
+  await page.route("**/v1/**", intercept);
+  try {
+    // The page's first read of the tokens misses the one the offer replaces.
+    staleReads = 1;
+    const kept = await openOffer(offers[0]);
+    expect("machine offer: a replacement keeps the old token's name, label, credentials and alerts, and names them before the tap",
+      kept.agent === "laptop-codex" && kept.label === codex.label && JSON.stringify(kept.ticked) === JSON.stringify(codex.credentials)
+      && JSON.stringify(kept.alerts) === JSON.stringify(codex.alerts_s.map(String)) && kept.submit === "Enroll and replace old token"
+      && kept.note.includes(`Replaces token ${codex.id} for laptop-codex. As prefilled, the new token keeps ${codex.credentials.length} credential${codex.credentials.length === 1 ? "" : "s"}: ${codex.credentials.join(", ")}.`)
+      && kept.note.includes("The machine proposes the name some-host. A replacement keeps the old name.") && staleReads === 0
+      && kept.note.includes("It works from any address with the machine's key.") && !/proposed machine name/.test(kept.note) && !kept.cidrsShown && !kept.whereShown, [kept, codex]);
+    await capture("machine-offer-replace");
+
+    const bound = await openOffer(offers[1]);
+    expect("machine offer: a replacement of a token with source CIDRs asks for none", !bound.cidrsShown && !bound.whereShown && !bound.note.includes("proposes the name"), [bound, claude]);
+    await page.click("#token-form button[type=submit]");
+    await tapApprove();
+    await page.waitForSelector("#token-dialog .dialog-error:not([hidden])", { timeout: 15000 });
+    const signedText = JSON.stringify(signedActions);
+    checks.offerReplaceSigned = signedActions;
+    expect("machine offer: the tap signs a token.replace with the old token's credentials and no source CIDRs", signedActions.length === 1
+      && signedText.includes(claude.id) && claude.credentials.every((id) => signedText.includes(id)) && /source_cidrs\W+\[\]/.test(signedText), signedActions);
+
+    const gone = await openOffer(offers[2]);
+    await capture("machine-offer-replace-gone");
+    await page.click("#token-form button[type=submit]");
+    await page.waitForSelector("#token-dialog .dialog-error:not([hidden])");
+    const refused = { error: (await text("#token-dialog .dialog-error p"))[0], taps: await tapsOpen() };
+    // The refresh after the refusal reads the lists again; the form still was not filled from the old token.
+    await page.waitForLoadState("networkidle");
+    await page.click("#token-form button[type=submit]");
+    await page.waitForTimeout(300);
+    refused.taps += await tapsOpen();
+    expect("machine offer: a replacement of a token that is gone warns, keeps nothing and refuses before any tap", gone.ticked.length === 0
+      && /Token AAAAAAAAAAA is gone\. It was revoked or replaced\. Stop setup on the machine, then run it again without --replace\./.test(gone.note)
+      && /nothing was enrolled/i.test(refused.error || "") && refused.taps === 0, [gone, refused]);
+  } finally {
+    await page.unroute("**/v1/**", intercept);
+    await page.goto("about:blank");
+    await page.goto("https://broker.test/#credentials");
+    const dismissed = await page.evaluate(async (id) => (await fetch(`/v1/machine-offers/${id}`, { method: "DELETE" })).status, created);
+    expect("machine offer: the test's offer is dismissed", dismissed === 200, dismissed);
+    await page.locator("#credential-list li .copy-button").filter({ visible: true }).first().waitFor();
+  }
+}
+
+// ---- a credential's id copies from its row, and the row stays closed ----
+{
+  const rowOf = page.locator("#credential-list li:not(.folder-row)").filter({ visible: true }).first();
+  const id = await rowOf.locator(".credential-id").textContent();
+  const copy = rowOf.locator(".copy-button");
+  const read = async () => ({ label: await copy.getAttribute("aria-label"), state: await rowOf.locator("p[role=status]").textContent(), open: await page.locator("dialog[open]").count() });
+  await copy.click();
+  const copied = await settle(read, (v) => v.state !== "");
+  expect("credential row: Copy id copies the id alone, says so, and opens nothing", copied.last.state === "Copied" && copied.last.label === `Copy ${id}`
+    && copied.last.open === 0 && (await clipboard()) === id, [copied, id]);
+  await capture("credential-row-copied");
+  await page.evaluate(() => { navigator.clipboard.writeText = () => Promise.reject(new Error("stubbed")); });
+  await copy.click();
+  const failed = await settle(read, (v) => v.state.startsWith("Not copied"));
+  await page.evaluate(() => { delete navigator.clipboard.writeText; });
+  expect("credential row: a copy that fails says how to copy the id by hand", failed.ok && failed.last.state === "Not copied: open the credential and select its id.", failed);
+}
 // Two tokens share the name now, so what acts on one says which.
 await page.click('#nav a[href="#tokens"]');
 await page.click('#token-list button[aria-label="Revoke laptop-aws"]');

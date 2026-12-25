@@ -1952,6 +1952,8 @@ fieldset.segmented { margin: 0; padding: 0; min-width: 0; border: 0; background:
 
 .copy-row { position: relative; display: flex; align-items: center; gap: var(--space-1-5); }
 .copy-button { flex: 1; }
+.icon-button.copy-button { flex: none; }
+#credential-list li > .hint[role="status"] { flex: 0 0 100%; margin: 0; }
 .copy-words { display: inline-grid; }
 .copy-words > span { grid-area: 1 / 1; display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); transition: opacity 150ms, transform 150ms; }
 .copy-done, .copy-button.copied .copy-idle { opacity: 0; transform: scale(0.9); }
