@@ -86,7 +86,7 @@ INITRD="$WORK/initrd"
 mkdir -p "$INITRD"/{bin,sbin,etc,proc,sys,dev,run,tmp,newroot,lib/modules/"$KVER"}
 cp /bin/busybox "$INITRD/bin/busybox"
 for cmd in sh ip udhcpc awk grep cut cat echo sleep mkdir mount umount modprobe basename readlink head \
-  switch_root blockdev cp rm sync chmod wc; do
+  switch_root blockdev cp dd rm sync chmod wc; do
   ln -s busybox "$INITRD/bin/$cmd"
 done
 copy_bin() {
@@ -106,7 +106,7 @@ install -D -m 0644 /usr/lib/x86_64-linux-gnu/libtss2-tcti-device.so.0.0.0 \
   "$INITRD/lib/x86_64-linux-gnu/libtss2-tcti-device.so.0.0.0"
 ln -s libtss2-tcti-device.so.0.0.0 "$INITRD/lib/x86_64-linux-gnu/libtss2-tcti-device.so.0"
 for tcmd in tpm2_createprimary tpm2_createpolicy tpm2_create tpm2_load \
-  tpm2_startauthsession tpm2_policypcr tpm2_unseal tpm2_flushcontext tpm2_pcrread; do
+  tpm2_startauthsession tpm2_policypcr tpm2_unseal tpm2_flushcontext tpm2_pcrread tpm2_pcrextend; do
   ln -s tpm2 "$INITRD/sbin/$tcmd"
 done
 install -D -m 0755 /lib64/ld-linux-x86-64.so.2 "$INITRD/lib64/ld-linux-x86-64.so.2"
@@ -156,7 +156,7 @@ if [ -e /sb/sb.key ] || [ -e /sb/sb.crt ]; then
   fi
   SECUREBOOT=true
   SEAL=tpm
-  PCR_POLICY="sha256:0,4,7"
+  PCR_POLICY="sha256:0,4,7,15"
 fi
 
 cp "/boot/vmlinuz-$KVER" "$WORK/vmlinuz"

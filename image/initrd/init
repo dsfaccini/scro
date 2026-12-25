@@ -30,7 +30,9 @@ case "$SEAL" in
   none|tpm) ;;
   *) fail "unsupported scro.seal=$SEAL" ;;
 esac
-PCR_POLICY="sha256:0,4,7"
+PCR_POLICY="sha256:0,4,7,15"
+# sha256("scro-initrd-sealed-done-v1"), extended into PCR 15 before switch_root so post-boot unseal fails.
+PCR15_EXTEND_DIGEST="e8846585fd5e4d82a0c7f599741c69d81f40913acb5b1b451d736d83f32e35c7"
 TCTI="device:/dev/tpmrm0"
 
 # --- network: DHCPv4 across ALL non-lo NICs (public + private VPC) -----------------------------------------
@@ -139,7 +141,10 @@ if [ "$SEAL" = "tpm" ]; then
       || fail "cryptsetup open failed after format"
     tpm2_flushcontext -T "$TCTI" -t >/dev/null 2>&1 || true
     tpm2_flushcontext -T "$TCTI" -s >/dev/null 2>&1 || true
+    dd if=/dev/zero of=/run/data.key bs=32 count=1 conv=notrunc 2>/dev/null || true
     rm -f /run/data.key /run/primary.ctx /run/pcr.policy
+    tpm2_pcrextend -T "$TCTI" "15:sha256=$PCR15_EXTEND_DIGEST" >/dev/null \
+      || fail "tpm2_pcrextend failed"
     /sbin/mke2fs -q -t ext4 -L SCRODATA /dev/mapper/scrodata || fail "cannot format sealed SCRODATA"
     DATA_DEV=/dev/mapper/scrodata
     DATA=new
@@ -156,12 +161,15 @@ if [ "$SEAL" = "tpm" ]; then
       || fail "tpm2_policypcr failed"
     tpm2_unseal -T "$TCTI" -c /run/key.ctx -p session:/run/session.ctx -o /run/data.key >/dev/null \
       || fail "tpm2_unseal failed (PCR policy mismatch)"
-    umount /mnt/scrokey || true
+    umount /mnt/scrokey || fail "cannot unmount SCROKEY"
     cryptsetup open --type luks2 --key-file /run/data.key "/dev/$DATAPART" scrodata >/dev/null \
       || fail "cryptsetup open failed on sealed SCRODATA"
     tpm2_flushcontext -T "$TCTI" -t >/dev/null 2>&1 || true
     tpm2_flushcontext -T "$TCTI" -s >/dev/null 2>&1 || true
+    dd if=/dev/zero of=/run/data.key bs=32 count=1 conv=notrunc 2>/dev/null || true
     rm -f /run/data.key /run/primary.ctx /run/key.ctx /run/session.ctx
+    tpm2_pcrextend -T "$TCTI" "15:sha256=$PCR15_EXTEND_DIGEST" >/dev/null \
+      || fail "tpm2_pcrextend failed"
     DATA_DEV=/dev/mapper/scrodata
     DATA=kept
   else
