@@ -279,9 +279,10 @@ These rules are for the maintainers' agents. An outside contributor follows
 - `cli-release.yml` restores no cache: every setup step in it turns its cache
   off so release builds use fresh dependencies.
 - Each folder's workflow runs on a change to its folder or its workflow file:
-  `gate-*.yml` for `gate/`, `proxy-*.yml` for `proxy/` and `push-relay-ci.yml`
-  for `push-relay/`. The push relay's workflow runs on pull requests and
-  pushes to `main`, and skips changes to its Markdown files.
+  `gate-*.yml` for `gate/`, `proxy-*.yml` for `proxy/`, `push-relay-ci.yml`
+  for `push-relay/` and `image-ci.yml` for `image/`. The push relay and image
+  workflows run on pull requests and pushes to `main`, and skip changes to
+  their Markdown files.
 - `gate-ci.yml` and `proxy-ci.yml` also skip a push that changes only the
   negated paths in their `paths` lists. When a test starts to read a file that
   a negated path covers, make that file trigger the workflow again in the same

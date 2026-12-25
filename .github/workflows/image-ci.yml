@@ -1,0 +1,64 @@
+name: image CI
+
+# Runs on a change under image/ or to this file, skipping Markdown docs that no
+# check reads.
+on:
+  pull_request:
+    paths: &image
+      - image/**
+      - .github/workflows/image-ci.yml
+      - '!image/*.md'
+  push:
+    branches: [main]
+    paths: *image
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: image
+
+jobs:
+  check:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    env:
+      # The build cache below holds test results too; every test still runs.
+      GOFLAGS: -count=1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: go
+        run: echo "version=$(sed -n 's/^go //p' go.mod)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ${{ runner.tool_cache }}/go/${{ steps.go.outputs.version }}
+          key: go-image-${{ hashFiles('image/go.mod', 'image/**/*.go') }}
+          restore-keys: go-image-
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: image/go.mod
+          cache: false
+      - name: Check formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test -race ./...
+      - name: Check shell scripts
+        run: |
+          sh -n initrd/init rootfs/sbin/scro-init
+          bash -n build.sh build-image.sh test/boot.sh
