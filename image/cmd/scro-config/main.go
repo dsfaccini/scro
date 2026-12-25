@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -27,7 +28,7 @@ func readBounded(path string, max int64) ([]byte, error) {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: scro-config <parse-userdata|render-caddyfile|write-ca|extract-meta> <file> [out...]")
+		fmt.Fprintln(os.Stderr, "usage: scro-config <parse-userdata|render-caddyfile|write-ca|extract-meta|fetch-imdsv2> <file> [out...]")
 		os.Exit(2)
 	}
 	cmd := os.Args[1]
@@ -131,6 +132,24 @@ func main() {
 		netSh := config.FormatNetScript(meta.PrivateInterfaces)
 		if err := os.WriteFile(os.Args[4], []byte(netSh), 0o600); err != nil {
 			fmt.Fprintf(os.Stderr, "scro-config: write %s: %v\n", os.Args[4], err)
+			os.Exit(1)
+		}
+	case "fetch-imdsv2":
+		if len(os.Args) != 3 {
+			fmt.Fprintln(os.Stderr, "usage: scro-config fetch-imdsv2 <out-userdata-path>")
+			os.Exit(2)
+		}
+		raw, err := config.FetchIMDSv2UserData(context.Background(), config.DefaultIMDSBaseURL, nil)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "scro-config: %v\n", err)
+			os.Exit(1)
+		}
+		if err := os.MkdirAll(filepath.Dir(os.Args[2]), 0o700); err != nil {
+			fmt.Fprintf(os.Stderr, "scro-config: mkdir: %v\n", err)
+			os.Exit(1)
+		}
+		if err := os.WriteFile(os.Args[2], raw, 0o600); err != nil {
+			fmt.Fprintf(os.Stderr, "scro-config: write %s: %v\n", os.Args[2], err)
 			os.Exit(1)
 		}
 	default:
