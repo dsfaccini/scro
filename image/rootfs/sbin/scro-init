@@ -126,8 +126,9 @@ fi
 
 derive_vpc_bind_addr() {
   # Args: <nics> <public_ip> <router_vpc_addrs>
-  # Returns the single private IPv4 NIC address sharing the /24 prefix of the first router address,
-  # never matching <public_ip>; fails closed (empty output) on 0 or >1 matches or non-IPv4 input.
+  # Returns the single private IPv4 NIC address sharing the /24 prefix of the first router address
+  # (never matching a public <public_ip>), or on a single-NIC private-only host (e.g. EC2 VPC) that
+  # sole private IPv4 address; fails closed (empty output) on 0 or >1 matches or non-IPv4 input.
   local nics_val=$1 pub_ip=$2 routers=$3 first_router
   [ -n "$nics_val" ] && [ "$nics_val" != "none" ] && [ -n "$routers" ] || return 0
   first_router=${routers%%,*}
@@ -154,21 +155,27 @@ derive_vpc_bind_addr() {
     BEGIN {
       if (!is_priv_ipv4(router)) exit 0
       rp = prefix24(router)
+      pub_is_priv = is_priv_ipv4(pub)
       n = split(nics, items, /[[:space:]]+/)
       count = 0
       match_ip = ""
+      priv_count = 0
+      only_priv = ""
       for (i = 1; i <= n; i++) {
         idx = index(items[i], "=")
         if (idx == 0) continue
         cand = substr(items[i], idx + 1)
-        if (cand == "" || cand == pub) continue
+        if (cand == "" || (!pub_is_priv && cand == pub)) continue
         if (!is_priv_ipv4(cand)) continue
+        priv_count++
+        only_priv = cand
         if (prefix24(cand) == rp) {
           count++
           match_ip = cand
         }
       }
       if (count == 1) print match_ip
+      else if (count == 0 && n == 1 && priv_count == 1) print only_priv
     }
   '
 }
@@ -258,6 +265,13 @@ run_proxy() {
       SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on \
       SCRO_PROXY_TRUSTED_ROUTERS="$SCRO_ROUTER_VPC_ADDRS"
   fi
+  attest_inter="${SCRO_ATTESTATION_INTERMEDIATE:-/etc/scro/amd-milan-asvk.der}"
+  attest_root="${SCRO_ATTESTATION_ROOT:-/etc/scro/amd-milan-ark.der}"
+  if [ -s "$attest_inter" ] && [ -s "$attest_root" ]; then
+    set -- "$@" \
+      SCRO_PROXY_ATTESTATION_INTERMEDIATE="$attest_inter" \
+      SCRO_PROXY_ATTESTATION_ROOT="$attest_root"
+  fi
   env -i "$@" \
     $BB start-stop-daemon -S -c scro-proxy:scro-proxy -x /usr/local/bin/scro-proxy -- serve
 }
@@ -309,6 +323,12 @@ supervise() {
     $BB sleep 5
   done
 }
+
+# Grant scro-proxy read-only access to /dev/sev-guest (0640 root:scro-proxy) when present.
+if [ -c /dev/sev-guest ]; then
+  $BB chown root:scro-proxy /dev/sev-guest 2>/dev/null || true
+  $BB chmod 0640 /dev/sev-guest 2>/dev/null || true
+fi
 
 supervise run_proxy proxy &
 supervise run_gate gate &

@@ -1,6 +1,10 @@
 package config
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,22 +12,27 @@ import (
 	"testing"
 )
 
-func extractRunProxy(t *testing.T) string {
+func extractInitFunc(t *testing.T, name string) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "rootfs", "sbin", "scro-init"))
 	if err != nil {
 		t.Fatalf("read scro-init: %v", err)
 	}
 	text := string(raw)
-	start := strings.Index(text, "run_proxy() {")
+	start := strings.Index(text, name+"() {")
 	if start < 0 {
-		t.Fatal("run_proxy() not found in scro-init")
+		t.Fatalf("%s() not found in scro-init", name)
 	}
 	end := strings.Index(text[start:], "\n}\n")
 	if end < 0 {
-		t.Fatal("end of run_proxy() not found in scro-init")
+		t.Fatalf("end of %s() not found in scro-init", name)
 	}
 	return text[start : start+end+2]
+}
+
+func extractRunProxy(t *testing.T) string {
+	t.Helper()
+	return extractInitFunc(t, "run_proxy")
 }
 
 func runProxyEnv(t *testing.T, fn string, vars map[string]string) map[string]string {
@@ -176,4 +185,115 @@ func TestScroInitRunProxyEnvMatrix(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("passes attestation cert chain env pair only when both files are non-empty", func(t *testing.T) {
+		certDir, err := os.MkdirTemp("", "scro-init-certs-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(certDir) })
+		inter := filepath.Join(certDir, "asvk.der")
+		root := filepath.Join(certDir, "ark.der")
+		if err := os.WriteFile(inter, []byte("inter"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(root, []byte("root"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got := runProxyEnv(t, fn, map[string]string{
+			"SCRO_ATTESTATION_INTERMEDIATE": inter,
+			"SCRO_ATTESTATION_ROOT":         root,
+		})
+		if got["SCRO_PROXY_ATTESTATION_INTERMEDIATE"] != inter || got["SCRO_PROXY_ATTESTATION_ROOT"] != root {
+			t.Fatalf("attestation env pair = (%q, %q), want (%q, %q)",
+				got["SCRO_PROXY_ATTESTATION_INTERMEDIATE"], got["SCRO_PROXY_ATTESTATION_ROOT"], inter, root)
+		}
+
+		missing := runProxyEnv(t, fn, map[string]string{
+			"SCRO_ATTESTATION_INTERMEDIATE": inter,
+			"SCRO_ATTESTATION_ROOT":         filepath.Join(certDir, "absent.der"),
+		})
+		if _, ok := missing["SCRO_PROXY_ATTESTATION_INTERMEDIATE"]; ok {
+			t.Fatalf("unexpected SCRO_PROXY_ATTESTATION_INTERMEDIATE when root is absent")
+		}
+		if _, ok := missing["SCRO_PROXY_ATTESTATION_ROOT"]; ok {
+			t.Fatalf("unexpected SCRO_PROXY_ATTESTATION_ROOT when root is absent")
+		}
+	})
+}
+
+func TestScroInitDeriveVPCBindAddr(t *testing.T) {
+	fn := extractInitFunc(t, "derive_vpc_bind_addr")
+	run := func(nics, pub, routers string) string {
+		t.Helper()
+		script := "set -eu\nBB=''\n" + fn + "\nderive_vpc_bind_addr " +
+			shellQuote(nics) + " " + shellQuote(pub) + " " + shellQuote(routers) + "\n"
+		out, err := exec.Command("sh", "-c", script).CombinedOutput()
+		if err != nil {
+			t.Fatalf("derive_vpc_bind_addr failed: %v\n%s", err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	cases := []struct {
+		name    string
+		nics    string
+		pub     string
+		routers string
+		want    string
+	}{
+		{"dual-nic public + matching /24", "eth0=203.0.113.10 eth1=10.98.0.25", "203.0.113.10", "10.98.0.10,10.98.0.11", "10.98.0.25"},
+		{"dual-nic public + different /24 fails closed", "eth0=203.0.113.10 eth1=10.98.1.25", "203.0.113.10", "10.98.0.10", ""},
+		{"dual-nic ambiguous /24 fails closed", "eth0=10.98.0.20 eth1=10.98.0.25", "203.0.113.10", "10.98.0.10", ""},
+		{"single-nic private VPC same /24", "ens5=172.31.12.40", "172.31.12.40", "172.31.12.10", "172.31.12.40"},
+		{"single-nic private VPC cross /24 subnet", "ens5=172.31.32.40", "172.31.32.40", "172.31.16.10", "172.31.32.40"},
+		{"single-nic public IP fails closed", "eth0=203.0.113.10", "203.0.113.10", "10.98.0.10", ""},
+		{"non-private router fails closed", "ens5=172.31.12.40", "172.31.12.40", "203.0.113.1", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := run(tc.nics, tc.pub, tc.routers); got != tc.want {
+				t.Fatalf("derive_vpc_bind_addr(%q, %q, %q) = %q, want %q", tc.nics, tc.pub, tc.routers, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBundledAMDMilanCerts(t *testing.T) {
+	checks := []struct {
+		file   string
+		cn     string
+		sha256 string
+	}{
+		{"amd-milan-asvk.der", "SEV-VLEK-Milan", "c5e081f59b7efab1fe2f8b505e159704e72f29cab7ef7cf628a05a42439082f5"},
+		{"amd-milan-ark.der", "ARK-Milan", "69d063b45344d26a2e94e1f4210de49ef555308287d4c174445c95639a540bcd"},
+	}
+	parsed := make([]*x509.Certificate, 0, len(checks))
+	for _, c := range checks {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "rootfs", "etc", "scro", c.file))
+		if err != nil {
+			t.Fatalf("read %s: %v", c.file, err)
+		}
+		sum := sha256.Sum256(raw)
+		if got := hex.EncodeToString(sum[:]); got != c.sha256 {
+			t.Fatalf("%s sha256 = %s, want %s", c.file, got, c.sha256)
+		}
+		cert, err := x509.ParseCertificate(raw)
+		if err != nil {
+			t.Fatalf("parse %s: %v", c.file, err)
+		}
+		if !bytes.Equal(cert.Raw, raw) {
+			t.Fatalf("%s is not canonical DER", c.file)
+		}
+		if cert.Subject.CommonName != c.cn {
+			t.Fatalf("%s CN = %q, want %q", c.file, cert.Subject.CommonName, c.cn)
+		}
+		parsed = append(parsed, cert)
+	}
+	if err := parsed[0].CheckSignatureFrom(parsed[1]); err != nil {
+		t.Fatalf("ASVK signature check against ARK failed: %v", err)
+	}
+	if err := parsed[1].CheckSignatureFrom(parsed[1]); err != nil {
+		t.Fatalf("ARK self-signature check failed: %v", err)
+	}
 }
