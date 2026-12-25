@@ -775,6 +775,66 @@ func TestScroIngressFenceResetPendingV5ChallengeAndStepB(t *testing.T) {
 	if repRR.Code != http.StatusConflict || bytes.Contains(repRR.Body.Bytes(), []byte("wrapped_vault_keys")) {
 		t.Fatalf("post-commit replay expected 409 with zero keys, got %d %s", repRR.Code, repRR.Body.String())
 	}
+
+	// (5) Reads that run while real mutations advance the witness are all admitted.
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	var reads atomic.Int64
+	for range 4 {
+		readers.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				rr := httptest.NewRecorder()
+				vh.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/presets", nil))
+				if rr.Code != http.StatusOK {
+					t.Errorf("read during a mutation: %d %s", rr.Code, rr.Body.String())
+					return
+				}
+				reads.Add(1)
+			}
+		})
+	}
+	post := func(path string, body map[string]any) []byte {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Errorf("%s: %d %s", path, rr.Code, rr.Body.String())
+		}
+		return rr.Body.Bytes()
+	}
+	for i := 0; i < 10 && !t.Failed(); i++ {
+		raw, _ := json.Marshal(map[string]any{
+			"kind": admin.KindSessionEndAll, "vault_id": vaultID, "operation_id": devices.RandomB16(),
+		})
+		act, _ := webauthn.CanonicalAction(raw)
+		var ch struct {
+			Nonce     webauthn.Base64URL `json:"nonce"`
+			Challenge webauthn.Base64URL `json:"challenge"`
+		}
+		if err := json.Unmarshal(post("/v1/challenges", map[string]any{"action": json.RawMessage(act)}), &ch); err != nil {
+			t.Error(err)
+			break
+		}
+		proof, err := pk.Assert(ch.Challenge)
+		if err != nil {
+			t.Error(err)
+			break
+		}
+		post("/v1/actions", map[string]any{"action": json.RawMessage(act), "nonce": ch.Nonce, "assertion": proof})
+	}
+	close(stop)
+	readers.Wait()
+	endFence, err := ff.Read()
+	if err != nil || endFence.WitnessHash == postFence.WitnessHash || reads.Load() == 0 {
+		t.Fatalf("the witness did not advance under reads: reads=%d err=%v", reads.Load(), err)
+	}
 }
 
 // TestShippedSystemdUnitAndRoleKeyBoot parses the actual shipped systemd unit
@@ -1148,7 +1208,7 @@ func TestTCPIngressUsesTheSocketPeer(t *testing.T) {
 	}
 	defer session.Close()
 	rec := httptest.NewRecorder()
-	session.forward(rec, req, &atomic.Bool{})
+	(&FenceProxy{}).forward(session, rec, req)
 	if rec.Code != http.StatusOK || rec.Header().Get("X-Test-Client-IP") != "127.0.0.1" || rec.Header().Get("X-Test-Scheme") != "" {
 		t.Fatalf("TCP ingress accepted caller-supplied forwarding metadata: %d %v", rec.Code, rec.Header())
 	}
@@ -1528,6 +1588,7 @@ func TestScroIngressFenceStagedLiveWitnessPostHealth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fp.gateCatchUp = 600 * time.Millisecond
 	vHandler := fp.VaultHandler()
 	gHandler := fp.GateHandler()
 
@@ -1820,11 +1881,20 @@ func TestVerifyGateGenesisPostHealthLag1PrevAcceptance(t *testing.T) {
 }
 
 func TestWriteBlockedNavigationGetsReloadingPage(t *testing.T) {
+	fp, err := NewFenceProxy(Config{
+		VaultUpstream: "http://127.0.0.1:1",
+		FencePath:     filepath.Join(t.TempDir(), "fence.json"),
+		AdmissionKey:  make([]byte, 32),
+		Logger:        slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	nav := httptest.NewRequest(http.MethodGet, "/login", nil)
 	nav.Header.Set("Accept", "text/html,application/xhtml+xml")
 	nav.Header.Set("Sec-Fetch-Mode", "navigate")
 	rec := httptest.NewRecorder()
-	writeBlocked(rec, nav, "fence_admission_blocked", "gate failed enforced external fence check")
+	fp.writeBlocked(rec, nav, "fence_admission_blocked", "gate failed enforced external fence check")
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("navigation: expected 503, got %d", rec.Code)
 	}
@@ -1841,7 +1911,7 @@ func TestWriteBlockedNavigationGetsReloadingPage(t *testing.T) {
 	api := httptest.NewRequest(http.MethodGet, "/v1/credentials", nil)
 	api.Header.Set("Accept", "application/json")
 	rec = httptest.NewRecorder()
-	writeBlocked(rec, api, "fence_admission_blocked", "gate failed enforced external fence check")
+	fp.writeBlocked(rec, api, "fence_admission_blocked", "gate failed enforced external fence check")
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("api: expected 503, got %d", rec.Code)
 	}
@@ -1855,7 +1925,7 @@ func TestWriteBlockedNavigationGetsReloadingPage(t *testing.T) {
 	fetch := httptest.NewRequest(http.MethodGet, "/login", nil)
 	fetch.Header.Set("Sec-Fetch-Mode", "navigate")
 	rec = httptest.NewRecorder()
-	writeBlocked(rec, fetch, "fence_admission_blocked", "gate failed enforced external fence check")
+	fp.writeBlocked(rec, fetch, "fence_admission_blocked", "gate failed enforced external fence check")
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
 		t.Fatalf("fetch-mode navigate: expected HTML content type, got %q", ct)
 	}
@@ -1928,5 +1998,231 @@ func TestHostCaddyfilePreservesCaddyXFFAndDisablesEarlyData(t *testing.T) {
 	}
 	if got := strings.Count(fnBody, "0rtt off"); got != 2 {
 		t.Fatalf("r21_caddy_config() must emit '0rtt off' in both tailnet and non-tailnet blocks, got %d:\n%s", got, fnBody)
+	}
+}
+
+// admissionFixture is a staged Vault and Gate whose witness answers a test scripts per probe.
+type admissionFixture struct {
+	fp         *FenceProxy
+	fencePath  string
+	vaultID    string
+	logs       *bytes.Buffer
+	vaultProbe func(n int) string
+	gateProbe  func(n int) string
+	serve      http.HandlerFunc
+	vaultHits  atomic.Int32
+	gateProbes atomic.Int32
+}
+
+func (f *admissionFixture) writeFence(t *testing.T, witness string) {
+	t.Helper()
+	raw, err := json.Marshal(devices.FenceRecord{
+		V: 1, VaultID: devices.StrPtr(f.vaultID), EnforcementMode: devices.ModeStaged,
+		EnforcementGeneration: "0", GlobalSignoutEpoch: "1", FenceSeq: "1", JournalEpoch: "1", WitnessHash: witness,
+		CommitLedgerHead: devices.CommitLedgerHead{NextCommitSeq: "1", GCFloorCommitSeq: "0", ContiguousAckedCommitSeq: "0"},
+	})
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	if err := devices.WriteFileAtomic(f.fencePath, raw, 0o600); err != nil {
+		t.Error(err)
+	}
+}
+
+func newAdmissionFixture(t *testing.T, witness string) *admissionFixture {
+	t.Helper()
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	f := &admissionFixture{
+		fencePath: filepath.Join(t.TempDir(), "fence.json"),
+		vaultID:   devices.SHA256Hex([]byte("vault-admission-fixture")),
+		logs:      &bytes.Buffer{},
+		serve:     func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) },
+	}
+	f.vaultProbe = func(int) string { return witness }
+	f.gateProbe = f.vaultProbe
+	f.writeFence(t, witness)
+	upstream := func(role, healthPath string, probe func() string) *httptest.Server {
+		boot := devices.RandomB16()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != healthPath {
+				f.vaultHits.Add(1)
+				f.serve(w, r)
+				return
+			}
+			got := probe()
+			w.Header().Set("X-Scro-Admission-Ack", devices.ComputeAdmissionAck(key, role, boot, r.Header.Get("X-Scro-Admission-Nonce"), "0", devices.ModeStaged, got))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "r21_device_auth_v1": true, "boot_id": boot, "vault_id": f.vaultID,
+				"mode": devices.ModeStaged, "enforcement_generation": "0", "fence_witness_hash": got,
+			})
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	var vaultProbes atomic.Int32
+	vault := upstream("proxy", "/v1/health", func() string { return f.vaultProbe(int(vaultProbes.Add(1))) })
+	gate := upstream("gate", "/api/health", func() string { return f.gateProbe(int(f.gateProbes.Add(1))) })
+	fp, err := NewFenceProxy(Config{
+		VaultUpstream: vault.URL, GateUpstream: gate.URL, FencePath: f.fencePath, AdmissionKey: key,
+		Logger: slog.New(slog.NewJSONHandler(f.logs, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.fp = fp
+	return f
+}
+
+func (f *admissionFixture) do(method, target, body string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	f.fp.VaultHandler().ServeHTTP(rec, httptest.NewRequest(method, target, strings.NewReader(body)))
+	return rec
+}
+
+func TestVaultReadSurvivesAWitnessChange(t *testing.T) {
+	w1 := devices.SHA256Hex([]byte("w1"))
+	w2 := devices.SHA256Hex([]byte("w2"))
+
+	t.Run("a mutation between the fence read and the probe", func(t *testing.T) {
+		f := newAdmissionFixture(t, w1)
+		f.vaultProbe = func(int) string { f.writeFence(t, w2); return w2 }
+		f.gateProbe = func(int) string { return w2 }
+		if rec := f.do(http.MethodGet, "/v1/credentials", ""); rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d %s", rec.Code, rec.Body)
+		}
+	})
+	t.Run("a witness the fence never names", func(t *testing.T) {
+		f := newAdmissionFixture(t, w1)
+		f.vaultProbe = func(int) string { return w2 }
+		if rec := f.do(http.MethodGet, "/v1/credentials", ""); rec.Code != http.StatusServiceUnavailable || f.vaultHits.Load() != 0 {
+			t.Fatalf("expected 503 and no forward, got %d hits=%d", rec.Code, f.vaultHits.Load())
+		}
+	})
+	t.Run("a fence that moves past every probe", func(t *testing.T) {
+		f := newAdmissionFixture(t, w1)
+		f.vaultProbe = func(n int) string {
+			f.writeFence(t, devices.SHA256Hex([]byte("fence-"+strconv.Itoa(n))))
+			return devices.SHA256Hex([]byte("vault-" + strconv.Itoa(n)))
+		}
+		if rec := f.do(http.MethodGet, "/v1/credentials", ""); rec.Code != http.StatusServiceUnavailable || f.vaultHits.Load() != 0 {
+			t.Fatalf("expected 503 and no forward, got %d hits=%d", rec.Code, f.vaultHits.Load())
+		}
+	})
+	t.Run("a read waits until Gate names the witness", func(t *testing.T) {
+		f := newAdmissionFixture(t, w2)
+		f.gateProbe = func(n int) string {
+			if f.vaultHits.Load() != 0 {
+				t.Error("forwarded before Gate named the witness")
+			}
+			if n < 3 {
+				return w1
+			}
+			return w2
+		}
+		if rec := f.do(http.MethodGet, "/v1/credentials", ""); rec.Code != http.StatusOK || f.gateProbes.Load() != 3 {
+			t.Fatalf("expected 200 after 3 Gate probes, got %d after %d", rec.Code, f.gateProbes.Load())
+		}
+	})
+	t.Run("Gate learns the witness before the fence reads it", func(t *testing.T) {
+		f := newAdmissionFixture(t, w1)
+		f.vaultProbe = func(n int) string {
+			if n == 1 {
+				return w1
+			}
+			return w2
+		}
+		f.gateProbe = func(int) string { f.writeFence(t, w2); return w2 }
+		if rec := f.do(http.MethodGet, "/v1/credentials", ""); rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d %s", rec.Code, rec.Body)
+		}
+	})
+	t.Run("a Gate that never catches up", func(t *testing.T) {
+		f := newAdmissionFixture(t, w2)
+		f.fp.gateCatchUp = 600 * time.Millisecond
+		f.gateProbe = func(int) string { return w1 }
+		if rec := f.do(http.MethodGet, "/v1/credentials", ""); rec.Code != http.StatusServiceUnavailable || f.vaultHits.Load() != 0 {
+			t.Fatalf("expected 503 and no forward, got %d hits=%d", rec.Code, f.vaultHits.Load())
+		}
+	})
+	t.Run("a write and a read past the limit do not wait", func(t *testing.T) {
+		f := newAdmissionFixture(t, w2)
+		f.gateProbe = func(int) string { return w1 }
+		if rec := f.do(http.MethodPost, "/v1/blocks", "{}"); rec.Code != http.StatusServiceUnavailable || f.gateProbes.Load() != 1 {
+			t.Fatalf("write: expected 503 after 1 Gate probe, got %d after %d", rec.Code, f.gateProbes.Load())
+		}
+		f.fp.gateCatchUpSlots = make(chan struct{})
+		if rec := f.do(http.MethodGet, "/v1/credentials", ""); rec.Code != http.StatusServiceUnavailable || f.gateProbes.Load() != 2 {
+			t.Fatalf("read past the limit: expected 503 after 1 more Gate probe, got %d after %d", rec.Code, f.gateProbes.Load())
+		}
+	})
+}
+
+func TestUpstreamDropAfterForwardIsUncertain(t *testing.T) {
+	f := newAdmissionFixture(t, devices.SHA256Hex([]byte("w1")))
+	f.serve = func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		panic(http.ErrAbortHandler)
+	}
+	rec := f.do(http.MethodPost, "/v1/actions", `{"action":{"kind":"credential.add"}}`)
+	if f.vaultHits.Load() != 1 || rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), `"error":"fence_upstream_closed"`) {
+		t.Fatalf("action the upstream received: got %d %s", rec.Code, rec.Body)
+	}
+	if rec := f.do(http.MethodGet, "/v1/credentials", ""); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"error":"fence_admission_blocked"`) {
+		t.Fatalf("read the upstream dropped: got %d %s", rec.Code, rec.Body)
+	}
+	for _, path := range []string{"/v1/challenges", "/v1/relay/approval.begin"} {
+		if rec := f.do(http.MethodPost, path, "{}"); rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s stores no change: got %d %s", path, rec.Code, rec.Body)
+		}
+	}
+
+	// The upstream closes the attested connection before the action is written.
+	session, err := f.fp.vaultTarget.openSession(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.probe(t.Context(), "/v1/health", "proxy", f.fp.cfg.AdmissionKey); err != nil {
+		t.Fatal(err)
+	}
+	session.tr.CloseIdleConnections()
+	hits := f.vaultHits.Load()
+	rec = httptest.NewRecorder()
+	f.fp.forward(session, rec, httptest.NewRequest(http.MethodPost, "/v1/actions", strings.NewReader("{}")))
+	if f.vaultHits.Load() != hits || rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"error":"fence_admission_blocked"`) {
+		t.Fatalf("action never sent: got %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestRefusalLogNamesOnlyReasonAndRoute(t *testing.T) {
+	f := newAdmissionFixture(t, devices.SHA256Hex([]byte("w1")))
+	f.fp.SetClosed(true)
+	for range refusalLogBurst + 3 {
+		f.do(http.MethodPost, "/v1/devices/attempts/Qm9vdFNlY3JldElk/review?token=query-secret", "body-secret")
+	}
+	lines := strings.Split(strings.TrimSpace(f.logs.String()), "\n")
+	if len(lines) != refusalLogBurst {
+		t.Fatalf("expected %d lines, got %d: %s", refusalLogBurst, len(lines), f.logs)
+	}
+	var line map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &line); err != nil {
+		t.Fatal(err)
+	}
+	if line["time"] == nil || line["reason"] != "admission fence is closed for transition" || line["route"] != "/v1/devices/attempts/:id/review" || len(line) != 6 {
+		t.Fatalf("unexpected log line %v", line)
+	}
+
+	f.logs.Reset()
+	gone, leave := context.WithCancel(t.Context())
+	leave()
+	f.fp.logRefusal(httptest.NewRequestWithContext(gone, http.MethodGet, "/v1/status", nil), "another reason")
+	if f.logs.Len() != 0 {
+		t.Fatalf("logged a client that left: %s", f.logs)
+	}
+	f.fp.refusals["admission fence is closed for transition"].start = time.Now().Add(-refusalLogEvery)
+	f.do(http.MethodGet, "/v1/credentials", "")
+	if !strings.Contains(f.logs.String(), `"suppressed":3`) {
+		t.Fatalf("the next window does not say what it left out: %s", f.logs)
 	}
 }

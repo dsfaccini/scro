@@ -226,7 +226,10 @@ the host kit's.
    trust, including TLS clients that omit SNI. If a forwarding rule depends
    on the proxy container address, the kit stops before replacing either
    process. A failed restoration leaves the notice in place and prints
-   the recovery commands.
+   the recovery commands. The agent route returns as soon as the selected
+   images run and the proxy and the gate pass their health checks, before
+   step 5. A web origin, unlock or status check that fails later exits
+   non-zero but does not keep agents on the notice.
 
 The gate is down a few seconds longer than today (inference: one more stop
 and start). Requests in that time get "the gate process did not answer",

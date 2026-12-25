@@ -26,7 +26,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -92,16 +94,29 @@ type upstreamTarget struct {
 // reach an unverified replacement process.
 type singleConnSession struct {
 	target *upstreamTarget
-	conn   net.Conn
+	conn   *writeCountingConn
 	tr     *http.Transport
 	client *http.Client
 }
 
+// writeCountingConn counts writes, so forward can tell a request the upstream
+// may have received from one it cannot have.
+type writeCountingConn struct {
+	net.Conn
+	writes atomic.Uint64
+}
+
+func (c *writeCountingConn) Write(b []byte) (int, error) {
+	c.writes.Add(1)
+	return c.Conn.Write(b)
+}
+
 func (u *upstreamTarget) openSession(ctx context.Context) (*singleConnSession, error) {
-	conn, err := u.dial(ctx)
+	dialed, err := u.dial(ctx)
 	if err != nil {
 		return nil, err
 	}
+	conn := &writeCountingConn{Conn: dialed}
 	var used atomic.Bool
 	tr := &http.Transport{
 		DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
@@ -178,11 +193,11 @@ func (s *singleConnSession) probe(ctx context.Context, healthPath, role string, 
 	return &hr, nil
 }
 
-func (s *singleConnSession) forward(w http.ResponseWriter, r *http.Request, closed *atomic.Bool) {
+func (fp *FenceProxy) forward(s *singleConnSession, w http.ResponseWriter, r *http.Request) {
 	// Final fail-closed check after all synchronous probes complete (covers SIGUSR2 during a held probe).
-	if closed.Load() {
+	if fp.closed.Load() {
 		w.Header().Set("Connection", "close")
-		writeBlocked(w, r, "fence_admission_blocked", "admission fence is closed for transition")
+		fp.writeBlocked(w, r, "fence_admission_blocked", "admission fence is closed for transition")
 		return
 	}
 	addr, fromCaddy := r.Context().Value(caddyAddressKey{}).(netip.Addr)
@@ -191,6 +206,7 @@ func (s *singleConnSession) forward(w http.ResponseWriter, r *http.Request, clos
 			addr = peer.Addr()
 		}
 	}
+	probeWrites := s.conn.writes.Load()
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(s.target.targetURL)
@@ -208,7 +224,13 @@ func (s *singleConnSession) forward(w http.ResponseWriter, r *http.Request, clos
 		},
 		Transport: s.tr,
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, _ error) {
-			writeBlocked(rw, req, "fence_admission_blocked", "attested upstream connection closed before forwarding")
+			if s.conn.writes.Load() == probeWrites || safeToRepeat(r) {
+				fp.writeBlocked(rw, req, "fence_admission_blocked", "attested upstream connection closed before it answered")
+				return
+			}
+			const reason = "the connection to scro closed before it answered. A change you made may be stored: check before you try again"
+			fp.logRefusal(req, reason)
+			writeError(rw, http.StatusBadGateway, "fence_upstream_closed", reason)
 		},
 	}
 	rp.ServeHTTP(w, r)
@@ -270,7 +292,26 @@ type FenceProxy struct {
 	vaultTarget *upstreamTarget
 	gateTarget  *upstreamTarget
 	closed      atomic.Bool
+
+	gateCatchUp      time.Duration
+	gateCatchUpSlots chan struct{}
+
+	refusalMu sync.Mutex
+	refusals  map[string]*refusalWindow
 }
+
+const (
+	// gateCatchUpWait outlasts one cycle of Gate's 5 s fence poll.
+	gateCatchUpWait  = 8 * time.Second
+	gateCatchUpEvery = 250 * time.Millisecond
+	// gateCatchUpMax bounds the reads held at once while Gate catches up.
+	gateCatchUpMax = 64
+	// maxObservations bounds the probes one request spends on a Vault that keeps changing.
+	maxObservations = 4
+
+	refusalLogEvery = 10 * time.Second
+	refusalLogBurst = 5
+)
 
 func NewFenceProxy(cfg Config) (*FenceProxy, error) {
 	if cfg.VaultUpstream == "" || cfg.FencePath == "" || len(cfg.AdmissionKey) != 32 {
@@ -284,8 +325,11 @@ func NewFenceProxy(cfg Config) (*FenceProxy, error) {
 		return nil, fmt.Errorf("vault upstream: %w", err)
 	}
 	fp := &FenceProxy{
-		cfg:         cfg,
-		vaultTarget: vt,
+		cfg:              cfg,
+		vaultTarget:      vt,
+		gateCatchUp:      gateCatchUpWait,
+		gateCatchUpSlots: make(chan struct{}, gateCatchUpMax),
+		refusals:         map[string]*refusalWindow{},
 	}
 	if cfg.GateUpstream != "" {
 		gt, err := buildUpstream(cfg.GateUpstream)
@@ -356,6 +400,113 @@ func (fp *FenceProxy) readExternalFence() (*devices.FenceRecord, bool, error) {
 		return nil, false, fmt.Errorf("unsupported fence record version %d", rec.V)
 	}
 	return &rec, true, nil
+}
+
+// observeVault reads the external fence and probes the Vault on sess until both name one witness.
+// The Vault publishes a mutation to the fence before it answers with the new witness, so a mutation
+// that lands between the read and the probe shows as a mismatch that a second read resolves.
+// A mismatch with an unchanged fence is real, and the caller refuses it.
+func (fp *FenceProxy) observeVault(ctx context.Context, sess *singleConnSession) (fence *devices.FenceRecord, exists bool, fenceErr error, vh *healthResponse, err error) {
+	fence, exists, fenceErr = fp.readExternalFence()
+	for i := 0; i < maxObservations; i++ {
+		if vh, err = sess.probe(ctx, "/v1/health", "proxy", fp.cfg.AdmissionKey); err != nil {
+			return fence, exists, fenceErr, nil, err
+		}
+		if vh.Mode == devices.ModeFenced || witnessOf(vh) == fenceWitness(fence) {
+			break
+		}
+		before := fenceWitness(fence)
+		fence, exists, fenceErr = fp.readExternalFence()
+		if after := fenceWitness(fence); after == before || after == witnessOf(vh) {
+			break
+		}
+	}
+	return fence, exists, fenceErr, vh, nil
+}
+
+func witnessOf(h *healthResponse) string {
+	if h == nil || h.FenceWitnessHash == nil {
+		return ""
+	}
+	return *h.FenceWitnessHash
+}
+
+func fenceWitness(rec *devices.FenceRecord) string {
+	if rec == nil {
+		return ""
+	}
+	return rec.WitnessHash
+}
+
+func stagedVaultMatches(fence *devices.FenceRecord, vh *healthResponse) bool {
+	return fence != nil && fence.EnforcementMode == devices.ModeStaged &&
+		fence.VaultID != nil && devices.ValidateHex64(*fence.VaultID) == nil &&
+		vh.Mode == devices.ModeStaged && vh.EnforcementGeneration == "0" &&
+		vh.VaultID != nil && *vh.VaultID == *fence.VaultID &&
+		devices.ValidateHex64(witnessOf(vh)) == nil && witnessOf(vh) == fence.WitnessHash
+}
+
+// stagedGateLags reports whether an attested staged Gate of the same Vault failed admission only
+// because its witness, or the Vault's answer read before it, is not the fence's current one. Gate
+// learns a new witness from its own poll of the Vault.
+func (fp *FenceProxy) stagedGateLags(vh, gh *healthResponse) bool {
+	fence, _, err := fp.readExternalFence()
+	return err == nil && fence != nil &&
+		gh.Mode == devices.ModeStaged && gh.EnforcementGeneration == "0" &&
+		gh.VaultID != nil && vh.VaultID != nil && *gh.VaultID == *vh.VaultID &&
+		devices.ValidateHex64(witnessOf(gh)) == nil &&
+		(witnessOf(gh) != fence.WitnessHash || witnessOf(vh) != fence.WitnessHash)
+}
+
+// awaitStagedGate holds a read until Gate names the fence's exact witness. Every round repeats the
+// full admission check on the connection that will carry the request. Nothing is forwarded before
+// one round passes whole.
+func (fp *FenceProxy) awaitStagedGate(ctx context.Context, vSess *singleConnSession) bool {
+	select {
+	case fp.gateCatchUpSlots <- struct{}{}:
+		defer func() { <-fp.gateCatchUpSlots }()
+	default:
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, fp.gateCatchUp)
+	defer cancel()
+	tick := time.NewTicker(gateCatchUpEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-tick.C:
+		}
+		if fp.closed.Load() {
+			return false
+		}
+		fence, _, fenceErr, vh, err := fp.observeVault(ctx, vSess)
+		if err != nil || fenceErr != nil || !stagedVaultMatches(fence, vh) {
+			return false
+		}
+		gh, err := fp.probePeer(ctx, fp.gateTarget, "/api/health", "gate")
+		if err != nil {
+			return false
+		}
+		if fp.verifyStagedGatePostHealth(vh, gh) {
+			return true
+		}
+		if !fp.stagedGateLags(vh, gh) {
+			return false
+		}
+	}
+}
+
+func isRead(r *http.Request) bool {
+	return r.Method == http.MethodGet || r.Method == http.MethodHead
+}
+
+// safeToRepeat reports a request that stores no change of the person's: a read, or the start of a
+// ceremony that nothing signed yet.
+func safeToRepeat(r *http.Request) bool {
+	return isRead(r) || r.URL.Path == "/v1/challenges" ||
+		strings.HasPrefix(r.URL.Path, "/v1/relay/") && strings.HasSuffix(r.URL.Path, ".begin")
 }
 
 // verifyGateGenesisPostHealth enforces the post-health final external Fence linearization
@@ -449,12 +600,59 @@ func (fp *FenceProxy) probePeer(ctx context.Context, target *upstreamTarget, hea
 	return sess.probe(ctx, healthPath, role, fp.cfg.AdmissionKey)
 }
 
-// writeBlocked answers a refused admission request. A browser page navigation gets the same
+type refusalWindow struct {
+	start      time.Time
+	logged     int
+	suppressed int
+}
+
+// logRefusal logs at most refusalLogBurst lines per reason in each refusalLogEvery. The first line
+// of a later window says how many lines were left out. reason is one of this file's constants.
+// A client that left cancels its request, which is no refusal.
+func (fp *FenceProxy) logRefusal(r *http.Request, reason string) {
+	if r.Context().Err() != nil {
+		return
+	}
+	fp.refusalMu.Lock()
+	defer fp.refusalMu.Unlock()
+	win := fp.refusals[reason]
+	if win == nil {
+		win = &refusalWindow{}
+		fp.refusals[reason] = win
+	}
+	if now := time.Now(); now.Sub(win.start) >= refusalLogEvery {
+		win.start, win.logged = now, 0
+	}
+	if win.logged >= refusalLogBurst {
+		win.suppressed++
+		return
+	}
+	win.logged++
+	fp.cfg.Logger.Warn("request refused", "reason", reason, "route", logRoute(r.URL.Path), "suppressed", win.suppressed)
+	win.suppressed = 0
+}
+
+var routeWord = regexp.MustCompile(`^(?:v[0-9]|[a-z][a-z._-]{0,31})$`)
+
+// logRoute keeps the lower-case words of a path. Every other segment, such as an id, becomes ":id".
+func logRoute(path string) string {
+	const maxSegments = 8
+	segments := strings.SplitN(strings.TrimPrefix(path, "/"), "/", maxSegments+1)
+	for i, segment := range segments {
+		if segment != "" && !routeWord.MatchString(segment) {
+			segments[i] = ":id"
+		}
+	}
+	return "/" + strings.Join(segments, "/")
+}
+
+// writeBlocked logs and answers a refused admission request. A browser page navigation gets the same
 // auto-reloading page the Caddy restart response serves, so the admission lag after a Vault
 // mutation is a wait, not a bare JSON error page; API callers keep the JSON refusal.
-func writeBlocked(w http.ResponseWriter, r *http.Request, code, msg string) {
+func (fp *FenceProxy) writeBlocked(w http.ResponseWriter, r *http.Request, code, msg string) {
+	fp.logRefusal(r, msg)
 	w.Header().Set("Cache-Control", "no-store")
-	if r != nil && r.Method == http.MethodGet &&
+	if r.Method == http.MethodGet &&
 		(r.Header.Get("Sec-Fetch-Mode") == "navigate" || strings.Contains(r.Header.Get("Accept"), "text/html")) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Refresh", "5")
@@ -462,8 +660,13 @@ func writeBlocked(w http.ResponseWriter, r *http.Request, code, msg string) {
 		_, _ = io.WriteString(w, "<!doctype html><html><head><title>scro is restarting</title></head><body>scro is restarting. This page reloads itself.</body></html>")
 		return
 	}
+	writeError(w, http.StatusServiceUnavailable, code, msg)
+}
+
+func writeError(w http.ResponseWriter, httpStatus int, code, msg string) {
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusServiceUnavailable)
+	w.WriteHeader(httpStatus)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code, "message": msg})
 }
 
@@ -517,34 +720,33 @@ func (fp *FenceProxy) VaultHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if fp.closed.Load() {
 			w.Header().Set("Connection", "close")
-			writeBlocked(w, r, "fence_admission_blocked", "admission fence is closed for transition")
+			fp.writeBlocked(w, r, "fence_admission_blocked", "admission fence is closed for transition")
 			return
 		}
-		fence, fenceExists, fenceErr := fp.readExternalFence()
+		vSess, err := fp.vaultTarget.openSession(r.Context())
+		if err != nil {
+			fp.writeBlocked(w, r, "fence_admission_blocked", "vault upstream unreachable for R21 admission")
+			return
+		}
+		defer vSess.Close()
+		fence, fenceExists, fenceErr, vh, err := fp.observeVault(r.Context(), vSess)
+		if err != nil {
+			fp.writeBlocked(w, r, "fence_admission_blocked", "vault upstream failed R21 admission verification")
+			return
+		}
 		if fenceErr != nil {
 			// Corrupt external fence -> allow only verified R21 Proxy reporting fenced defensive routes!
 			fence = nil
 			fenceExists = false
 		}
-		vSess, err := fp.vaultTarget.openSession(r.Context())
-		if err != nil {
-			writeBlocked(w, r, "fence_admission_blocked", "vault upstream unreachable for R21 admission")
-			return
-		}
-		defer vSess.Close()
-		vh, err := vSess.probe(r.Context(), "/v1/health", "proxy", fp.cfg.AdmissionKey)
-		if err != nil {
-			writeBlocked(w, r, "fence_admission_blocked", "vault upstream failed R21 admission verification")
-			return
-		}
 
 		// Case 1: R21 Proxy reports fenced (runtime witness mismatch or missing/corrupt Fence)
 		if vh.Mode == devices.ModeFenced {
 			if !allowVaultMinimalRoute(r, defensiveActionKinds, false) {
-				writeBlocked(w, r, "fence_admission_blocked", "vault is fenced; only defensive routes and static review shell are admitted")
+				fp.writeBlocked(w, r, "fence_admission_blocked", "vault is fenced; only defensive routes and static review shell are admitted")
 				return
 			}
-			vSess.forward(w, r, &fp.closed)
+			fp.forward(vSess, w, r)
 			return
 		}
 
@@ -557,7 +759,7 @@ func (fp *FenceProxy) VaultHandler() http.Handler {
 			if !fenceExists || fence.EnforcementMode != devices.ModeResetPending ||
 				fence.VaultID == nil || vh.VaultID == nil || *vh.VaultID != *fence.VaultID ||
 				vh.EnforcementGeneration != fence.EnforcementGeneration || vhWitness != fence.WitnessHash {
-				writeBlocked(w, r, "fence_admission_blocked", "vault reset_pending does not match external fence")
+				fp.writeBlocked(w, r, "fence_admission_blocked", "vault reset_pending does not match external fence")
 				return
 			}
 			allowed := make(map[string]bool, len(defensiveActionKinds)+1)
@@ -566,57 +768,54 @@ func (fp *FenceProxy) VaultHandler() http.Handler {
 			}
 			allowed["vault.reset_enroll"] = true
 			if !allowVaultMinimalRoute(r, allowed, false) {
-				writeBlocked(w, r, "fence_admission_blocked", "vault is in reset_pending; only defensive routes, review shell, and vault.reset_enroll are admitted")
+				fp.writeBlocked(w, r, "fence_admission_blocked", "vault is in reset_pending; only defensive routes, review shell, and vault.reset_enroll are admitted")
 				return
 			}
-			vSess.forward(w, r, &fp.closed)
+			fp.forward(vSess, w, r)
 			return
 		}
 
 		// Case 3: Uninitialized (no external Fence yet, or Fence vault_id is empty/null)
 		if !fenceExists || fence.VaultID == nil || *fence.VaultID == "" {
 			if vh.Mode != devices.ModeUninitialized || vh.EnforcementGeneration != "0" {
-				writeBlocked(w, r, "fence_admission_blocked", "uninitialized fence requires uninitialized R21 proxy")
+				fp.writeBlocked(w, r, "fence_admission_blocked", "uninitialized fence requires uninitialized R21 proxy")
 				return
 			}
 			if fp.gateTarget != nil {
 				gh, gerr := fp.probePeer(r.Context(), fp.gateTarget, "/api/health", "gate")
 				if gerr != nil || gh.Mode != devices.ModeUninitialized {
-					writeBlocked(w, r, "fence_admission_blocked", "paired uninitialized setup requires R21 gate upstream")
+					fp.writeBlocked(w, r, "fence_admission_blocked", "paired uninitialized setup requires R21 gate upstream")
 					return
 				}
 			}
 			if !allowVaultMinimalRoute(r, map[string]bool{"vault.setup": true}, true) {
-				writeBlocked(w, r, "fence_admission_blocked", "vault is uninitialized; only setup routes are admitted")
+				fp.writeBlocked(w, r, "fence_admission_blocked", "vault is uninitialized; only setup routes are admitted")
 				return
 			}
-			vSess.forward(w, r, &fp.closed)
+			fp.forward(vSess, w, r)
 			return
 		}
 
 		// Case 4: Staged (gen == "0")
 		if fence.EnforcementMode == devices.ModeStaged {
-			vhWitness := ""
-			if vh.FenceWitnessHash != nil {
-				vhWitness = *vh.FenceWitnessHash
-			}
-			if fence.VaultID == nil || devices.ValidateHex64(*fence.VaultID) != nil ||
-				vh.Mode != devices.ModeStaged || vh.EnforcementGeneration != "0" ||
-				vh.VaultID == nil || *vh.VaultID != *fence.VaultID ||
-				devices.ValidateHex64(vhWitness) != nil || vhWitness != fence.WitnessHash {
-				writeBlocked(w, r, "fence_admission_blocked", "proxy mode/generation/vault_id/witness disagrees with staged fence")
+			if !stagedVaultMatches(fence, vh) {
+				fp.writeBlocked(w, r, "fence_admission_blocked", "proxy mode/generation/vault_id/witness disagrees with staged fence")
 				return
 			}
-			gateOK := false
+			gateOK, gateLags := false, false
 			if fp.gateTarget != nil {
 				gh, gerr := fp.probePeer(r.Context(), fp.gateTarget, "/api/health", "gate")
 				gateOK = gerr == nil && fp.verifyStagedGatePostHealth(vh, gh)
+				gateLags = gerr == nil && !gateOK && fp.stagedGateLags(vh, gh)
+			}
+			if !gateOK && !allowVaultMinimalRoute(r, defensiveActionKinds, false) && gateLags && isRead(r) {
+				gateOK = fp.awaitStagedGate(r.Context(), vSess)
 			}
 			if !gateOK && !allowVaultMinimalRoute(r, defensiveActionKinds, false) {
-				writeBlocked(w, r, "fence_admission_blocked", "gate upstream absent or failed R21 staged admission")
+				fp.writeBlocked(w, r, "fence_admission_blocked", "gate upstream absent or failed R21 staged admission")
 				return
 			}
-			vSess.forward(w, r, &fp.closed)
+			fp.forward(vSess, w, r)
 			return
 		}
 
@@ -635,7 +834,7 @@ func (fp *FenceProxy) VaultHandler() http.Handler {
 				vhVaultID = *vh.VaultID
 			}
 			if vh.Mode != devices.ModeEnforced || vhVaultID != fenceVaultID || vh.EnforcementGeneration != fence.EnforcementGeneration || vhWitness != fence.WitnessHash {
-				writeBlocked(w, r, "fence_admission_blocked", "proxy does not match enforced external fence witness")
+				fp.writeBlocked(w, r, "fence_admission_blocked", "proxy does not match enforced external fence witness")
 				return
 			}
 			// If Gate is degraded or rolled back, Vault owner defensive routes STILL stay open (§2.3 table)!
@@ -646,15 +845,15 @@ func (fp *FenceProxy) VaultHandler() http.Handler {
 					gateOK = false
 				}
 				if !gateOK && strings.HasPrefix(r.URL.Path, "/v1/relay/") {
-					writeBlocked(w, r, "fence_admission_blocked", "gate upstream failed R21 enforced admission; relay closed")
+					fp.writeBlocked(w, r, "fence_admission_blocked", "gate upstream failed R21 enforced admission; relay closed")
 					return
 				}
 			}
-			vSess.forward(w, r, &fp.closed)
+			fp.forward(vSess, w, r)
 			return
 		}
 
-		writeBlocked(w, r, "fence_admission_blocked", "unrecognized external fence mode")
+		fp.writeBlocked(w, r, "fence_admission_blocked", "unrecognized external fence mode")
 	})
 }
 
@@ -663,55 +862,60 @@ func (fp *FenceProxy) GateHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if fp.closed.Load() || fp.gateTarget == nil {
 			w.Header().Set("Connection", "close")
-			writeBlocked(w, r, "fence_admission_blocked", "gate admission fence is closed")
-			return
-		}
-		fence, fenceExists, fenceErr := fp.readExternalFence()
-		if fenceErr != nil {
-			writeBlocked(w, r, "fence_admission_blocked", "external fence unreadable")
+			fp.writeBlocked(w, r, "fence_admission_blocked", "gate admission fence is closed")
 			return
 		}
 		// ALWAYS verify BOTH Proxy AND Gate before admitting direct Gate traffic,
 		// pinning Gate's forward strictly to the exact connection that answered /api/health!
-		vh, err := fp.probePeer(r.Context(), fp.vaultTarget, "/v1/health", "proxy")
+		vSess, err := fp.vaultTarget.openSession(r.Context())
 		if err != nil {
-			writeBlocked(w, r, "fence_admission_blocked", "vault upstream failed R21 admission verification")
+			fp.writeBlocked(w, r, "fence_admission_blocked", "vault upstream unreachable for R21 admission")
+			return
+		}
+		fence, fenceExists, fenceErr, vh, err := fp.observeVault(r.Context(), vSess)
+		vSess.Close()
+		if fenceErr != nil {
+			fp.writeBlocked(w, r, "fence_admission_blocked", "external fence unreadable")
+			return
+		}
+		if err != nil {
+			fp.writeBlocked(w, r, "fence_admission_blocked", "vault upstream failed R21 admission verification")
 			return
 		}
 		gSess, err := fp.gateTarget.openSession(r.Context())
 		if err != nil {
-			writeBlocked(w, r, "fence_admission_blocked", "gate upstream unreachable for R21 admission")
+			fp.writeBlocked(w, r, "fence_admission_blocked", "gate upstream unreachable for R21 admission")
 			return
 		}
 		defer gSess.Close()
 		gh, err := gSess.probe(r.Context(), "/api/health", "gate", fp.cfg.AdmissionKey)
 		if err != nil {
-			writeBlocked(w, r, "fence_admission_blocked", "gate upstream failed R21 admission verification")
+			fp.writeBlocked(w, r, "fence_admission_blocked", "gate upstream failed R21 admission verification")
 			return
 		}
 
 		// Gate is ALWAYS blocked in fenced or reset_pending!
 		if vh.Mode == devices.ModeFenced || vh.Mode == devices.ModeResetPending || gh.Mode == devices.ModeFenced || gh.Mode == devices.ModeResetPending {
-			writeBlocked(w, r, "fence_admission_blocked", "gate origin closed while vault is fenced or reset_pending")
+			fp.writeBlocked(w, r, "fence_admission_blocked", "gate origin closed while vault is fenced or reset_pending")
 			return
 		}
 
 		// Uninitialized: only /api/health allowed; protected routes return 503 vault_not_set_up
 		if !fenceExists || fence.VaultID == nil || *fence.VaultID == "" {
 			if r.Method == http.MethodGet && r.URL.Path == "/api/health" {
-				gSess.forward(w, r, &fp.closed)
+				fp.forward(gSess, w, r)
 				return
 			}
-			writeBlocked(w, r, "vault_not_set_up", "vault is not set up")
+			fp.writeBlocked(w, r, "vault_not_set_up", "vault is not set up")
 			return
 		}
 
 		if fence.EnforcementMode == devices.ModeStaged {
 			if !fp.verifyStagedGatePostHealth(vh, gh) {
-				writeBlocked(w, r, "fence_admission_blocked", "upstreams failed R21 staged post-health fence check")
+				fp.writeBlocked(w, r, "fence_admission_blocked", "upstreams failed R21 staged post-health fence check")
 				return
 			}
-			gSess.forward(w, r, &fp.closed)
+			fp.forward(gSess, w, r)
 			return
 		}
 
@@ -726,23 +930,23 @@ func (fp *FenceProxy) GateHandler() http.Handler {
 			}
 			if vh.Mode != devices.ModeEnforced || vh.VaultID == nil || *vh.VaultID != fenceVaultID ||
 				vh.EnforcementGeneration != fence.EnforcementGeneration || vhWitness != fence.WitnessHash {
-				writeBlocked(w, r, "fence_admission_blocked", "proxy failed enforced external fence check")
+				fp.writeBlocked(w, r, "fence_admission_blocked", "proxy failed enforced external fence check")
 				return
 			}
 			if gh.Mode != devices.ModeEnforced || gh.VaultID == nil || *gh.VaultID != fenceVaultID ||
 				gh.EnforcementGeneration != fence.EnforcementGeneration {
-				writeBlocked(w, r, "fence_admission_blocked", "gate failed enforced external fence check")
+				fp.writeBlocked(w, r, "fence_admission_blocked", "gate failed enforced external fence check")
 				return
 			}
 			if !fp.verifyGateGenesisPostHealth(vh, gh) {
-				writeBlocked(w, r, "fence_admission_blocked", "gate first-setup witness failed post-health external fence check")
+				fp.writeBlocked(w, r, "fence_admission_blocked", "gate first-setup witness failed post-health external fence check")
 				return
 			}
-			gSess.forward(w, r, &fp.closed)
+			fp.forward(gSess, w, r)
 			return
 		}
 
-		writeBlocked(w, r, "fence_admission_blocked", "gate origin blocked by external fence")
+		fp.writeBlocked(w, r, "fence_admission_blocked", "gate origin blocked by external fence")
 	})
 }
 

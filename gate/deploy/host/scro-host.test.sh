@@ -185,6 +185,81 @@ r21_admission_controls() (
   echo "ok: R21 admission readiness gates unlock URL, waits cleanly, and reports check/status state"
 )
 
+# Run the real upgrade --finish over stand-ins for Docker, the restart and the probes.
+upgrade_finish_controls() (
+  local kit=$1 fixture=$2 out
+  mkdir -p "$fixture"
+  cat >"$fixture/upgrade-notice.py" <<'PY'
+import sys
+open(sys.path[0] + "/calls", "a").write(f"notice {sys.argv[1]}\n")
+PY
+  cat >"$fixture/stubs" <<'SH'
+KIT=$FIXTURE
+SCRO=$FIXTURE/scro
+lock_host_transition() { :; }
+setup_audit() { :; }
+record_images() { :; }
+service_needs_recreate() { [[ $1 == proxy ]]; }
+r21_prepare_ingress() { :; }
+r21_reconcile_web_firewall() { :; }
+r21_legacy_caddy_stop() { :; }
+r21_stop_ingress() { :; }
+r21_model() { echo vault gate trust bridge; }
+r21_check_bridge() { :; }
+r21_sockets_ok() { :; }
+sync_gates_file() { :; }
+write_planned_restart() { :; }
+record_proxy_version() { :; }
+tree_version() { echo v1; }
+start_caddy() { :; }
+wait_for_unlock() { echo unlock >>"$KIT/calls"; }
+systemctl() { :; }
+id() { echo 1; }
+r21_tree() { :; }
+r21_fence_mode() { echo staged; }
+sleep() { :; }
+container_ip() { echo 192.0.2.1; }
+wait_ready() { :; }
+backend_ready() { :; }
+wait_gate_ready() { [[ $CASE != unhealthy ]]; }
+compose() {
+  case $* in
+    'ps -q '*) echo "$3" ;;
+    'config --format json') echo '{"services":{"proxy":{"image":"proxy"},"gate":{"image":"gate"}}}' ;;
+  esac
+}
+docker() {
+  if [[ $1 == inspect && $CASE == image && ${*: -1} == gate ]]; then echo old; else echo "${*: -1}"; fi
+}
+r21_admission_open() {
+  echo probe >>"$KIT/calls"
+  [[ $CASE != blocked && $(grep -c probe "$KIT/calls") -gt 3 ]]
+}
+cmd_status() { echo status >>"$KIT/calls"; [[ $CASE != status ]] && r21_admission_open; }
+SH
+  finish() {
+    : >"$fixture/calls"
+    CASE=$1 FIXTURE=$fixture bash -ec 'source "$1"; source "$FIXTURE/stubs"; cmd_upgrade --finish' scro-host "$kit" 2>&1
+  }
+
+  out=$(finish transient) || fail "a transient admission refusal failed upgrade --finish: $out"
+  [[ $(uniq "$fixture/calls") == $'notice start\nnotice finish\nprobe\nunlock\nprobe\nstatus\nprobe' ]] ||
+    fail "upgrade --finish ran out of order: $(cat "$fixture/calls")"
+  if out=$(finish blocked); then fail "upgrade --finish hid blocked admission: $out"; fi
+  [[ $(uniq "$fixture/calls") == $'notice start\nnotice finish\nprobe' && $out == *"upgrade interrupted"* ]] ||
+    fail "blocked admission kept the agent update notice: $(cat "$fixture/calls")"
+  if out=$(finish status); then fail "upgrade --finish hid a failed status check: $out"; fi
+  [[ $(tail -n1 "$fixture/calls") == status ]] || fail "a failed status check was not the last step: $(cat "$fixture/calls")"
+  [[ $out == *"agents reach the proxy again, but a status check above failed"* && $out != *"upgrade interrupted"* ]] ||
+    fail "unexpected failed status message: $out"
+  for state in unhealthy image; do
+    if out=$(finish "$state"); then fail "upgrade --finish accepted $state services: $out"; fi
+    [[ $(cat "$fixture/calls") == 'notice start' && $out == *"upgrade interrupted"* ]] ||
+      fail "upgrade --finish restored the agent route to $state services: $out"
+  done
+  echo "ok: upgrade --finish restores the agent route once the selected services answer, before the unlock"
+)
+
 # Exercise each inspect label lookup with real Docker metadata and inert callers.
 # The sourced kit calls the stubs below.
 # shellcheck disable=SC2034,SC2317,SC2329
@@ -1064,6 +1139,7 @@ out=$(reinstall) || fail "install failed: $out"
 first=$(ids)
 r21_bridge_controls "$kit"
 r21_admission_controls "$kit" "$t/r21-admission"
+upgrade_finish_controls "$kit" "$t/upgrade-finish"
 inspect_label_controls "$kit" "$t/inspect-labels"
 (
   staged=$t/scro.new/gate/deploy

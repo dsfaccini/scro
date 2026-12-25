@@ -73,6 +73,29 @@ or `/api/health` over that connection with a fresh `X-Scro-Admission-Nonce`, ver
 witness hash, re-checks transition closure, and forwards the request over that exact same
 attested connection (refusing any second dial if the upstream closes or is replaced).
 
+Each vault mutation changes the witness hash, so the fence allows for a change in progress. It
+still forwards only on an exact match:
+
+- When the Vault names another witness than the `fence.json` just read, the fence reads the file
+  again, and probes the Vault again if the file moved past that witness, up to 4 probes in all.
+  A mismatch with an unchanged `fence.json` is refused at once.
+- In staged mode, Gate learns a new witness on its next 5 s poll. A Vault `GET` or `HEAD` that needs
+  Gate waits for it up to 8 s, at most 64 requests at a time, and repeats both probes every
+  250 ms. Meanwhile the routes that need no Gate, such as locking the vault, stay open. Other
+  writes, and every request to the Gate origin, get `503 fence_admission_blocked`.
+
+## Refusals
+
+- `503 fence_admission_blocked`: no change was stored. A read, a challenge request or a relay
+  `begin` may have reached the upstream before its connection closed. Each is safe to repeat.
+- `503 vault_not_set_up`: the vault has no passkey yet.
+- `502 fence_upstream_closed`: the connection closed after the fence sent any other request. The change may be stored: check before you send it again.
+
+The fence logs each of these refusals as `request refused` with its `reason` and `route`. The route is the
+path with every segment that is not a lower-case word replaced by `:id`. The log never holds the query,
+a header or the body. Each reason logs at most 5 lines in 10 s; `suppressed` counts the lines left
+out before this one. Read them with `sudo journalctl -u scro-ingress-fence`.
+
 ## Planned host transitions
 
 Before restarting, upgrading, or rolling back either upstream:
