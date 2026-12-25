@@ -372,6 +372,25 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		}
 		return sha256Hex
 	})
+	var vaultCertSPKI, uiCertSPKI func() (string, error)
+	if cfg.AttestationVaultCert != "" {
+		vaultPath := cfg.AttestationVaultCert
+		vaultCertSPKI = func() (string, error) {
+			return attestation.LeafSPKISHA256FromFile(vaultPath)
+		}
+	}
+	if cfg.AttestationUICert != "" {
+		uiPath := cfg.AttestationUICert
+		uiCertSPKI = func() (string, error) {
+			return attestation.LeafSPKISHA256FromFile(uiPath)
+		}
+	}
+	attestService.SetHostedBindings(attestation.HostedBindings{
+		Required:       cfg.HostedClaim != nil,
+		SettingsSHA256: cfg.AttestationSettingsSHA256,
+		VaultTLSSPKI:   vaultCertSPKI,
+		UITLSSPKI:      uiCertSPKI,
+	})
 	var px *proxy.Proxy
 	primaryProxyHost := ""
 	if len(cfg.ProxyHosts) > 0 {

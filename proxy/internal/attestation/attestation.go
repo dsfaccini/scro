@@ -8,11 +8,13 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 )
 
@@ -65,8 +67,46 @@ type Bundle struct {
 }
 
 type runtimeDataPayload struct {
-	Nonce         string `json:"nonce"`
-	ProxyCASHA256 string `json:"proxy_ca_sha256,omitempty"`
+	Nonce              string `json:"nonce"`
+	ProxyCASHA256      string `json:"proxy_ca_sha256,omitempty"`
+	SettingsSHA256     string `json:"settings_sha256,omitempty"`
+	VaultTLSSPKISHA256 string `json:"vault_tls_spki_sha256,omitempty"`
+	UITLSSPKISHA256    string `json:"ui_tls_spki_sha256,omitempty"`
+}
+
+// HostedBindings supplies the additional digests bound into SEV-SNP REPORT_DATA
+// for hosted deployments. When Required is true, BuildBundle fails closed with
+// ErrUnavailable if any of proxy_ca_sha256, settings_sha256,
+// vault_tls_spki_sha256, or ui_tls_spki_sha256 is absent, invalid, or unreadable.
+type HostedBindings struct {
+	Required       bool
+	SettingsSHA256 string
+	VaultTLSSPKI   func() (string, error)
+	UITLSSPKI      func() (string, error)
+}
+
+func isLowerHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil && strings.ToLower(s) == s
+}
+
+// LeafSPKISHA256FromFile reads a single public X.509 certificate (PEM or DER)
+// and returns the lowercase 64-hex SHA-256 of its DER SubjectPublicKeyInfo.
+// It rejects private key blocks and multi-certificate bundles.
+func LeafSPKISHA256FromFile(path string) (string, error) {
+	der, err := LoadCertFileDER(path)
+	if err != nil {
+		return "", err
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // RawEvidence holds the signed SNP report and raw GHCB certificate table bytes.
@@ -86,7 +126,15 @@ type Service struct {
 	intermediate  []byte
 	root          []byte
 	proxyCADigest func() string
+	bindings      HostedBindings
 	mu            sync.Mutex
+}
+
+// SetHostedBindings configures hosted-mode REPORT_DATA bindings on the service.
+func (s *Service) SetHostedBindings(b HostedBindings) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bindings = b
 }
 
 // NewService constructs an attestation Service. A nil reporter uses the
@@ -181,17 +229,65 @@ func ParseCertTable(buf []byte) (leaf, intermediate, root []byte, err error) {
 	return leaf, intermediate, root, nil
 }
 
-// BuildBundle obtains a fresh SEV-SNP extended report binding nonce (and the
-// live proxy CA digest when available) via SHA-256 in the first 32 bytes of
-// REPORT_DATA (remaining 32 bytes zero-padded).
+// BuildBundle obtains a fresh SEV-SNP extended report binding nonce and the
+// live proxy CA, hosted settings, and TLS leaf SPKI digests via SHA-256 in the
+// first 32 bytes of REPORT_DATA (remaining 32 bytes zero-padded).
+// When hosted bindings are marked Required, BuildBundle fails closed with
+// ErrUnavailable if any of the four digests is missing, unreadable, or invalid.
 func (s *Service) BuildBundle(nonce string) (Bundle, error) {
 	if !ValidateNonce(nonce) {
 		return Bundle{}, ErrInvalidNonce
 	}
+	if !s.mu.TryLock() {
+		return Bundle{}, ErrBusy
+	}
+	defer s.mu.Unlock()
+
 	rd := runtimeDataPayload{Nonce: nonce}
 	if s.proxyCADigest != nil {
 		if digest := s.proxyCADigest(); digest != "" {
+			if !isLowerHex64(digest) {
+				return Bundle{}, fmt.Errorf("%w: invalid proxy_ca_sha256 digest", ErrUnavailable)
+			}
 			rd.ProxyCASHA256 = digest
+		}
+	}
+	if s.bindings.SettingsSHA256 != "" {
+		if !isLowerHex64(s.bindings.SettingsSHA256) {
+			return Bundle{}, fmt.Errorf("%w: invalid settings_sha256 digest", ErrUnavailable)
+		}
+		rd.SettingsSHA256 = s.bindings.SettingsSHA256
+	}
+	if s.bindings.VaultTLSSPKI != nil {
+		digest, err := s.bindings.VaultTLSSPKI()
+		if err != nil {
+			return Bundle{}, fmt.Errorf("%w: read vault TLS leaf certificate: %v", ErrUnavailable, err)
+		}
+		if !isLowerHex64(digest) {
+			return Bundle{}, fmt.Errorf("%w: invalid vault_tls_spki_sha256 digest", ErrUnavailable)
+		}
+		rd.VaultTLSSPKISHA256 = digest
+	}
+	if s.bindings.UITLSSPKI != nil {
+		digest, err := s.bindings.UITLSSPKI()
+		if err != nil {
+			return Bundle{}, fmt.Errorf("%w: read UI TLS leaf certificate: %v", ErrUnavailable, err)
+		}
+		if !isLowerHex64(digest) {
+			return Bundle{}, fmt.Errorf("%w: invalid ui_tls_spki_sha256 digest", ErrUnavailable)
+		}
+		rd.UITLSSPKISHA256 = digest
+	}
+	if s.bindings.Required {
+		for _, pair := range []struct{ name, val string }{
+			{"proxy_ca_sha256", rd.ProxyCASHA256},
+			{"settings_sha256", rd.SettingsSHA256},
+			{"vault_tls_spki_sha256", rd.VaultTLSSPKISHA256},
+			{"ui_tls_spki_sha256", rd.UITLSSPKISHA256},
+		} {
+			if pair.val == "" {
+				return Bundle{}, fmt.Errorf("%w: missing required hosted binding %s", ErrUnavailable, pair.name)
+			}
 		}
 	}
 	runtimeBytes, err := json.Marshal(rd)
@@ -201,11 +297,6 @@ func (s *Service) BuildBundle(nonce string) (Bundle, error) {
 	var userData [UserDataSize]byte
 	digest := sha256.Sum256(runtimeBytes)
 	copy(userData[:32], digest[:])
-
-	if !s.mu.TryLock() {
-		return Bundle{}, ErrBusy
-	}
-	defer s.mu.Unlock()
 
 	ev, err := s.reporter.GetExtReport(userData)
 	if err != nil {

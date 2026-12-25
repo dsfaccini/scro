@@ -39,7 +39,7 @@ if [ -f /data/relay/server.key ]; then
 fi
 
 # Rotate logs from the previous boot; keep root-only (0600 via umask 077, dir 0700).
-for name in proxy gate caddy claim-relay claim-relay-cert; do
+for name in proxy gate caddy claim-relay claim-relay-cert public-cert-export; do
   [ -f "/data/log/$name.log" ] && $BB mv -f "/data/log/$name.log" "/data/log/$name.log.1"
 done
 
@@ -96,6 +96,7 @@ SCRO_ROUTER_VPC_ADDRS=""
 SCRO_VPC_BIND_ADDR=""
 SCRO_CLAIM_RELAY_PORT=8443
 SCRO_HAS_CONTROL_PLANE_CA=0
+SCRO_SETTINGS_SHA256=""
 
 if [ ! -f "$USERDATA_FILE" ]; then
   meta_rc=2
@@ -271,7 +272,12 @@ run_proxy() {
       SCRO_PROXY_HOSTED_CLAIM_OPERATION="$SCRO_PROXY_HOSTED_CLAIM_OPERATION" \
       SCRO_PROXY_HOSTED_CLAIM_EXPIRES_AT="$SCRO_PROXY_HOSTED_CLAIM_EXPIRES_AT" \
       SCRO_PROXY_HOSTED_CLAIM_SOCKET="$SCRO_PROXY_HOSTED_CLAIM_SOCKET" \
-      SCRO_PROXY_HOSTED_CLAIM_SOCKET_PATH=/run/scro-claim/claim.sock
+      SCRO_PROXY_HOSTED_CLAIM_SOCKET_PATH=/run/scro-claim/claim.sock \
+      SCRO_PROXY_ATTESTATION_VAULT_CERT=/run/scro-tls-public/vault.crt \
+      SCRO_PROXY_ATTESTATION_UI_CERT=/run/scro-tls-public/ui.crt
+    if [ -n "$SCRO_SETTINGS_SHA256" ]; then
+      set -- "$@" SCRO_PROXY_ATTESTATION_SETTINGS_SHA256="$SCRO_SETTINGS_SHA256"
+    fi
     if [ -n "$SCRO_TENANT_PORT" ]; then
       set -- "$@" SCRO_PROXY_PROXY_PORT="$SCRO_TENANT_PORT"
     fi
@@ -368,6 +374,25 @@ sync_relay_cert_loop() {
   done
 }
 
+export_public_certs_loop() {
+  proxy_gid=$1
+  while true; do
+    if /usr/local/bin/scro-config export-public-certs \
+      /data/caddy/data/caddy/certificates "$VAULT_HOST" "$UI_HOST" /run/scro-tls-public "$proxy_gid" \
+      >> /data/log/public-cert-export.log 2>&1; then
+      $BB sleep 30
+    else
+      rc=$?
+      if [ "$rc" -eq 3 ]; then
+        $BB sleep 5
+      else
+        say "export-public-certs exited with $rc"
+        $BB sleep 10
+      fi
+    fi
+  done
+}
+
 # Restarts a process that exits, at most every 5 s. Output strictly to /data/log/<name>.log (0600).
 supervise() {
   while true; do
@@ -392,6 +417,9 @@ supervise run_gate gate &
 
 if [ -f /run/Caddyfile ]; then
   supervise run_caddy caddy &
+  PROXY_GID=$($BB awk -F: '$1=="scro-proxy"{print $3}' /etc/group)
+  [ -n "$PROXY_GID" ] || fail "scro-proxy group missing from /etc/group"
+  export_public_certs_loop "$PROXY_GID" &
 fi
 
 if [ -n "$SCRO_VPC_BIND_ADDR" ] && [ -s /data/relay/client-ca.pem ]; then

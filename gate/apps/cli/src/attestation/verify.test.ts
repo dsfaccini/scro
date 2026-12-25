@@ -7,7 +7,7 @@ import lowFirmware from "../../test/fixtures/attestation/low-firmware.json"
 import manifest from "../../test/fixtures/attestation/manifest.json"
 import signed from "../../test/fixtures/attestation/signed-negatives.json"
 import { readManifest } from "./schema.js"
-import { verifyAttestation } from "./verify.js"
+import { type ExpectedAttestationBindings, verifyAttestation } from "./verify.js"
 
 const pinName = "SCRO_ATTEST_MANIFEST_KEY_SHA256"
 const pin = readFileSync(new URL("../../test/fixtures/attestation/manifest-key.sha256", import.meta.url), "utf8").trim()
@@ -37,8 +37,15 @@ const awsReleaseWithoutCsp = {
   intermediateSha256: baseAwsRelease.intermediateSha256,
 }
 
-const verify = (bundle: object, releaseManifest: object = manifest) =>
-  verifyAttestation(JSON.stringify(bundle), JSON.stringify(releaseManifest))
+const verify = (bundle: object, releaseManifest: object = manifest, expected?: ExpectedAttestationBindings) =>
+  verifyAttestation(JSON.stringify(bundle), JSON.stringify(releaseManifest), expected)
+
+const awsExpected: ExpectedAttestationBindings = {
+  proxyCaSha256: "11".repeat(32),
+  settingsSha256: "22".repeat(32),
+  vaultTlsSpkiSha256: "33".repeat(32),
+  uiTlsSpkiSha256: "44".repeat(32),
+}
 
 const flipByte = (value: string, offset: number, encoding: "base64" | "base64url" = "base64") => {
   const bytes = Buffer.from(value, encoding)
@@ -64,7 +71,41 @@ describe("offline attestation verification", () => {
   })
 
   it("passes the AWS VLEK evidence at the inclusive Milan firmware floors", () => {
-    expect(verify(aws)).toMatchObject({ status: "pass", tier: "Attested", warnings: [] })
+    expect(verify(aws, manifest, awsExpected)).toMatchObject({ status: "pass", tier: "Attested", warnings: [] })
+  })
+
+  it.each([
+    ["missing proxy_ca_sha256", signed.missingProxyCa, /proxy_ca_sha256/i],
+    ["missing settings_sha256", signed.missingSettings, /settings_sha256/i],
+    ["missing vault_tls_spki_sha256", signed.missingVaultSpki, /vault_tls_spki_sha256/i],
+    ["missing ui_tls_spki_sha256", signed.missingUiSpki, /ui_tls_spki_sha256/i],
+    ["excess runtimeData property", signed.excessRuntimeProperty, /runtime data/i],
+  ])("rejects AWS bundle with %s", (_label, replacement, message) => {
+    expect(verify({ ...aws, ...replacement })).toMatchObject({
+      status: "fail",
+      message: expect.stringMatching(message),
+    })
+  })
+
+  it.each([
+    ["proxy_ca_sha256", { ...awsExpected, proxyCaSha256: "ff".repeat(32) }, /proxy_ca_sha256/i],
+    ["settings_sha256", { ...awsExpected, settingsSha256: "ff".repeat(32) }, /settings_sha256/i],
+    ["vault_tls_spki_sha256", { ...awsExpected, vaultTlsSpkiSha256: "ff".repeat(32) }, /vault_tls_spki_sha256/i],
+    ["ui_tls_spki_sha256", { ...awsExpected, uiTlsSpkiSha256: "ff".repeat(32) }, /ui_tls_spki_sha256/i],
+    ["uppercase expected digest", { ...awsExpected, settingsSha256: "AA".repeat(32) }, /lowercase hex/i],
+  ])("rejects mismatched or malformed expected %s on AWS bundle", (_label, expected, message) => {
+    expect(verify(aws, manifest, expected)).toMatchObject({
+      status: "fail",
+      message: expect.stringMatching(message),
+    })
+  })
+
+  it("keeps runtime digest bindings optional on Azure bundles unless expected", () => {
+    expect(verify(azure)).toMatchObject({ status: "pass", tier: "Endorsed", warnings: [] })
+    expect(verify(azure, manifest, { settingsSha256: "22".repeat(32) })).toMatchObject({
+      status: "fail",
+      message: expect.stringMatching(/settings_sha256/i),
+    })
   })
 
   it("warns when Genoa firmware, SNP and microcode are below their floors", () => {

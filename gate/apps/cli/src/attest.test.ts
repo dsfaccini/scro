@@ -59,13 +59,36 @@ describe("scro attest", () => {
   it.effect("names a verified AWS bundle's Attested tier in JSON", () =>
     Effect.gen(function* () {
       useFixtureKey()
-      const { code, out, err } = yield* verify("aws.json", "--json")
+      const { code, out, err } = yield* verify(
+        "aws.json",
+        "--proxy-ca-sha256",
+        "11".repeat(32),
+        "--settings-sha256",
+        "22".repeat(32),
+        "--vault-tls-spki-sha256",
+        "33".repeat(32),
+        "--ui-tls-spki-sha256",
+        "44".repeat(32),
+        "--json",
+      )
       assert.strictEqual(code, 0, out.join("\n"))
       const result = decodeResult(out.join("\n"))
       assert.strictEqual(result.status, "pass")
       assert.strictEqual(result.tier, "Attested")
       assert.include(result.message, "signed provider ID matches the AWS identity in the release manifest")
       assert.deepStrictEqual(result.warnings, [])
+      assert.deepStrictEqual(err, [])
+    }),
+  )
+
+  it.effect("fails when an expected runtime digest flag mismatches", () =>
+    Effect.gen(function* () {
+      useFixtureKey()
+      const { code, out, err } = yield* verify("aws.json", "--settings-sha256", "ff".repeat(32), "--json")
+      assert.strictEqual(code, 1)
+      const result = decodeResult(out.join("\n"))
+      assert.strictEqual(result.status, "fail")
+      assert.include(result.message, "settings_sha256")
       assert.deepStrictEqual(err, [])
     }),
   )
