@@ -12,6 +12,8 @@ requires ancestors writable only by their owners and accepts only ACL entries
 that deny access. It sets a verified `~/.config/scro` to 0700. A directory
 that grants group or other write permission needs fresh setup from a pinned
 vault setup line. The person moves the old directory aside before reconnecting.
+Installing or enrolling with forwarder setup accepts a group-writable bundle
+and rebuilds it (C-enroll-preflight).
 `scro doctor` reports those write permissions as a note.
 
 `GET /v1/setup-lines` keeps the exact bundle line that released CLIs accept.

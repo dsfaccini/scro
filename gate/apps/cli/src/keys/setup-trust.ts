@@ -40,13 +40,13 @@ const nodeAt = async (path: string): Promise<Stats | undefined> => {
   }
 }
 
-const verify = (info: Stats, home: string, path: string, directory: boolean, uid: number) => {
+const verify = (info: Stats, home: string, path: string, directory: boolean, uid: number, refusedBits = 0o022) => {
   const shown = displayPath(path, home)
   if (directory ? !info.isDirectory() : !info.isFile()) {
     throw new Error(`${shown} must be ${directory ? "a directory" : "a regular file"} without a symlink`)
   }
   if (info.uid !== uid) throw new Error(`${shown} must be owned by the current user`)
-  if ((info.mode & 0o022) !== 0) throw new Error(`${shown} grants write permission to the group or other users`)
+  if ((info.mode & refusedBits) !== 0) throw new Error(`${shown} grants write permission to the group or other users`)
 }
 
 /** Walk from the root so each path component is protected before looking up the next. */
@@ -80,10 +80,10 @@ const verifyAncestors = async (home: string, uid: number) => {
 }
 
 /** Check metadata before a setup path is read. A missing file is handled by the caller. */
-export const verifySetupFile = async (home: string, path: string, uid = ownerId()): Promise<boolean> => {
+export const verifySetupFile = async (home: string, path: string, uid = ownerId(), refusedBits = 0o022): Promise<boolean> => {
   const info = await nodeAt(path)
   if (info === undefined) return false
-  verify(info, home, path, false, uid)
+  verify(info, home, path, false, uid, refusedBits)
   await verifyAcl(home, path)
   return true
 }
@@ -97,8 +97,24 @@ export const verifyCertDirectory = async (home: string, dir: string, uid = owner
   return true
 }
 
-/** Verifies the user-owned trust directory before reading its files or using their paths. */
-export const prepareSetupDirectory = async (homePath: string, create = false, uid = ownerId()): Promise<string | undefined> => {
+/**
+ * Whether the group can write `ca-bundle.pem`. Env files of CLIs before v0.11.0 left the bundle at the
+ * shell's umask, so a umask of 0002 made it 0664.
+ */
+export const hasGroupWritableBundle = async (dir: string): Promise<boolean> =>
+  (((await nodeAt(join(dir, "ca-bundle.pem")))?.mode ?? 0) & 0o020) !== 0
+
+/**
+ * Verifies the user-owned trust directory before reading its files or using their paths.
+ * `replacesBundle` accepts a `ca-bundle.pem` its group can write: pass it only for ops that never read
+ * that bundle, so forwarder setup can go on to rebuild it.
+ */
+export const prepareSetupDirectory = async (
+  homePath: string,
+  create = false,
+  uid = ownerId(),
+  options: { readonly replacesBundle?: boolean } = {},
+): Promise<string | undefined> => {
   if (!isAbsolute(homePath) || homePath.split("/").includes("..")) throw new Error("HOME must be an absolute path without parent traversal")
   const home = normalize(homePath).replace(/\/+$/, "") || "/"
   await verifyAncestors(home, uid)
@@ -131,7 +147,8 @@ export const prepareSetupDirectory = async (homePath: string, create = false, ui
       }
     }
   }
-  for (const name of ["ca.pem", "ca-bundle.pem"]) await verifySetupFile(home, join(dir, name), uid)
+  await verifySetupFile(home, join(dir, "ca.pem"), uid)
+  await verifySetupFile(home, join(dir, "ca-bundle.pem"), uid, options.replacesBundle === true ? 0o002 : 0o022)
   const certs = join(dir, "certs")
   const link = await nodeAt(certs)
   if (link !== undefined) {

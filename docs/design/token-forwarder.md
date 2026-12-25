@@ -257,7 +257,8 @@ sudo scro setup forwarder --enroll --user NAME (--vault URL | --proxy HOST:PORT 
 sudo scro setup forwarder --user NAME [--agent ID] [--new-secret | --refresh-ca SHA256 | --upgrade | --remove] [--stdin]
 ```
 
-With `--enroll`, setup runs local preflight checks first (staging root-owned
+With `--enroll`, setup runs local preflight checks first (checking `NAME`'s
+`~/.config/scro` files, C-enroll-preflight, and staging root-owned
 `libscro_se.dylib` on macOS before key creation), generates a P-256 machine key
 on the strongest available custody tier (`secure_enclave`, `tpm2`, or
 `forwarder`), opens a `machine_offer` on the vault listener (or over the proxy
