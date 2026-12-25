@@ -11,7 +11,7 @@ mkdir -p /run /tmp /newroot
 say() { echo "scro-init: $*" > /dev/console 2>/dev/null || true; }
 fail() { say "FATAL: $*"; while true; do sleep 3600; done; }
 
-for m in af_packet virtio_pci virtio_net virtio_blk virtio_scsi nvme e1000 e1000e squashfs dm-mod dm-verity ext4; do
+for m in af_packet virtio_pci virtio_net virtio_blk virtio_scsi nvme e1000 e1000e ena sev-guest squashfs dm-mod dm-verity ext4; do
   modprobe "$m" 2>/dev/null || true
 done
 
