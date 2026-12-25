@@ -7,38 +7,24 @@ import '../styles/marketing.css';
 
 const title = 'Set up a self-hosted scro vault';
 const description =
-	'Open-source self-host setup guides for running scro on a VM, Railway, Fly.io, Google Cloud, or a Tailscale tailnet.';
+	'Open-source self-host setup guides for running scro on a Linux VM, Google Cloud, Tailscale, Railway, or Fly.io.';
 
 const options = [
 	{
-		name: 'VM host kit',
+		name: 'Linux VM',
+		badge: 'Start here',
+		recommended: true,
 		icon: 'ubuntu',
 		iconAlt: 'Ubuntu',
-		summary: 'Install the gate, proxy, and Caddy with Docker Compose on an Ubuntu 24.04 VM with public ports.',
+		summary: 'Fastest path for most people. Works on any Ubuntu server from any cloud provider with a single install script.',
 		href: route('deploy/vm'),
-		linkLabel: 'VM host kit guide',
-	},
-	{
-		name: 'Railway',
-		icon: 'railway',
-		iconAlt: 'Railway',
-		summary: 'Run the gate, proxy, and Caddy as three services behind Railway TCP proxy with DNS-01 certificates.',
-		href: route('deploy/railway'),
-		linkLabel: 'Railway guide',
-	},
-	{
-		name: 'Fly.io',
-		icon: 'fly',
-		iconAlt: 'Fly.io',
-		summary: 'Deploy three Fly apps with raw TCP services on dedicated IPv4 addresses.',
-		href: route('deploy/fly'),
-		linkLabel: 'Fly.io guide',
+		linkLabel: 'Linux VM guide',
 	},
 	{
 		name: 'Google Cloud',
 		icon: 'google-cloud',
 		iconAlt: 'Google Cloud',
-		summary: 'Run the host kit on a Compute Engine VM with public ports.',
+		summary: 'Same single-script setup, with step-by-step instructions for creating the server and firewall in Google Cloud.',
 		href: route('deploy/gcp'),
 		linkLabel: 'Google Cloud guide',
 	},
@@ -46,9 +32,25 @@ const options = [
 		name: 'Tailscale',
 		icon: 'tailscale',
 		iconAlt: 'Tailscale',
-		summary: 'Keep the VM off the public internet and reach scro only over your Tailscale tailnet.',
+		summary: 'For people already using Tailscale who want their server reachable only on their private network, with no public ports.',
 		href: route('deploy/tailnet'),
 		linkLabel: 'Tailscale guide',
+	},
+	{
+		name: 'Railway',
+		icon: 'railway',
+		iconAlt: 'Railway',
+		summary: 'For people who already use Railway and would rather deploy from a template than manage a Linux server.',
+		href: route('deploy/railway'),
+		linkLabel: 'Railway guide',
+	},
+	{
+		name: 'Fly.io',
+		icon: 'fly',
+		iconAlt: 'Fly.io',
+		summary: 'For people who already use Fly.io and want a one-script container deploy without maintaining a server.',
+		href: route('deploy/fly'),
+		linkLabel: 'Fly.io guide',
 	},
 ];
 ---
@@ -72,17 +74,20 @@ const options = [
 
 					<h1>Set up a vault on your computer</h1>
 					<p class="ios-setup-lead">
-						scro is open-source (Apache 2.0) software that runs on a server you control and keeps your agents from reading raw credentials. Pick a self-host guide below, open it on your computer to finish setup, then pair this iPhone with your server.
+						scro is open-source (Apache 2.0) software that runs on a server you control and keeps your coding agents from reading raw credentials. Every setup below needs a domain name you own. Follow one guide on your computer, then pair your iPhone with your server. Not sure where to start? Pick <strong>Linux VM</strong>.
 					</p>
 
 					<ul class="ios-setup-list" role="list">
 						{
 							options.map((option) => (
-								<li class="ios-setup-card">
+								<li class:list={['ios-setup-card', option.recommended && 'ios-setup-card--recommended']}>
 									<div class="ios-setup-card-head">
 										<BrandIcon name={option.icon} alt={option.iconAlt} size="md" />
 										<div class="ios-setup-card-body">
-											<h2>{option.name}</h2>
+											<div class="ios-setup-card-title">
+												<h2>{option.name}</h2>
+												{option.badge && <span class="badge badge--cobalt">{option.badge}</span>}
+											</div>
 											<p>{option.summary}</p>
 											<a class="android-inline-link ios-setup-link" href={option.href}>
 												<span>{option.linkLabel}</span>

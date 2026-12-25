@@ -2976,10 +2976,22 @@ kbd {
 	box-shadow: var(--shadow-card);
 }
 
+.ios-setup-card--recommended {
+	border-color: var(--accent-border);
+}
+
 .ios-setup-card-head {
 	display: flex;
 	align-items: flex-start;
 	gap: 16px;
+}
+
+.ios-setup-card-title {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin: 0 0 6px;
 }
 
 .ios-setup-card-body h2 {
@@ -2987,7 +2999,7 @@ kbd {
 	font-weight: 650;
 	letter-spacing: -0.015em;
 	line-height: 1.3;
-	margin: 0 0 6px;
+	margin: 0;
 }
 
 .ios-setup-card-body p {
