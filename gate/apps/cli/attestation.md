@@ -57,8 +57,10 @@ lowercase hex. Keep signed and hashed bytes intact, including whitespace.
   `provider`, `product` (`Milan` or `Genoa`), `measurement` (48
   bytes), `hostData` (32 bytes), `rootSha256` and
   `intermediateSha256` (SHA-256 digests of the DER certificates). AWS also
-  requires `cspId`. Azure requires `maa` with `issuer`, `keyId` and
-  `publicKey` (RSA SPKI DER).
+  requires either `cspId` (one approved VLEK cloud provider ID) or `cspIds`
+  (a non-empty list of unique approved VLEK cloud provider IDs, for example
+  when one image runs in multiple AWS regions). Do not specify both. Azure
+  requires `maa` with `issuer`, `keyId` and `publicKey` (RSA SPKI DER).
 
 ## Try the synthetic example
 

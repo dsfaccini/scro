@@ -3,7 +3,9 @@
 The verifier checks local files and uses the signed manifest to bind release
 measurements to provider trust anchors and identity. Azure verifies Microsoft
 Azure Attestation claims for the same SNP report and binds the CCE policy to
-that report. AWS verifies a VLEK chain and its signed cloud service provider ID.
+that report. AWS verifies a VLEK chain and matches its signed cloud service provider ID
+against the release's approved `cspId` or unique non-empty `cspIds` list,
+so one image measurement can cover multiple AWS regions.
 The bundle's nonce is bound to the report. Freshness requires the caller's
 own challenge.
 

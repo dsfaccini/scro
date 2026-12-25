@@ -27,6 +27,7 @@ const releaseFields = {
 const MaaTrustSchema = Schema.Struct({ issuer: text, keyId: text, publicKey: text })
 const Release = Schema.Union([
   Schema.Struct({ ...releaseFields, provider: Schema.Literal("aws"), cspId: text }),
+  Schema.Struct({ ...releaseFields, provider: Schema.Literal("aws"), cspIds: Schema.Array(text).check(Schema.isMinLength(1)) }),
   Schema.Struct({ ...releaseFields, provider: Schema.Literal("azure"), maa: MaaTrustSchema }),
 ])
 const Manifest = Schema.Struct({ version, issuedAt: text, expiresAt: text, releases: Schema.Array(Release) })
