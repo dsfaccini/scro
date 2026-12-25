@@ -134,6 +134,20 @@ func TestScroInitRunProxyEnvMatrix(t *testing.T) {
 		}
 	})
 
+	t.Run("hosted mode wires single router address", func(t *testing.T) {
+		got := runProxyEnv(t, fn, map[string]string{
+			"SCRO_USERDATA_PRESENT": "1",
+			"SCRO_ROUTER_VPC_ADDRS": "10.98.0.10",
+			"SCRO_VPC_BIND_ADDR":    "10.98.0.25",
+		})
+		if got["SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2"] != "on" {
+			t.Errorf("SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2 = %q, want on", got["SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2"])
+		}
+		if got["SCRO_PROXY_TRUSTED_ROUTERS"] != "10.98.0.10" {
+			t.Errorf("SCRO_PROXY_TRUSTED_ROUTERS = %q, want 10.98.0.10", got["SCRO_PROXY_TRUSTED_ROUTERS"])
+		}
+	})
+
 	t.Run("hosted mode with ip=none passes VPC bind addr alone", func(t *testing.T) {
 		got := runProxyEnv(t, fn, map[string]string{
 			"SCRO_USERDATA_PRESENT": "1",
