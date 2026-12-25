@@ -16,7 +16,7 @@ const options = [
 		recommended: true,
 		icon: 'ubuntu',
 		iconAlt: 'Ubuntu',
-		summary: 'Fastest path for most people. Works on any Ubuntu server from any cloud provider with a single install script.',
+		summary: 'Fastest path for most people. Works on any Ubuntu 24.04 server using the host installer, or with Docker Compose on another Linux.',
 		href: route('deploy/vm'),
 		linkLabel: 'Linux VM guide',
 	},
@@ -24,7 +24,7 @@ const options = [
 		name: 'Google Cloud',
 		icon: 'google-cloud',
 		iconAlt: 'Google Cloud',
-		summary: 'Same single-script setup, with step-by-step instructions for creating the server and firewall in Google Cloud.',
+		summary: 'Same host installer, with step-by-step instructions for creating the server and firewall in Google Cloud.',
 		href: route('deploy/gcp'),
 		linkLabel: 'Google Cloud guide',
 	},
@@ -48,7 +48,7 @@ const options = [
 		name: 'Fly.io',
 		icon: 'fly',
 		iconAlt: 'Fly.io',
-		summary: 'For people who already use Fly.io and want a one-script container deploy without maintaining a server.',
+		summary: 'For people who already use Fly.io and want a deploy script instead of maintaining a Linux server.',
 		href: route('deploy/fly'),
 		linkLabel: 'Fly.io guide',
 	},
@@ -72,7 +72,7 @@ const options = [
 						<span class="eyebrow-pill">Open source · Self-hosted</span>
 					</div>
 
-					<h1>Set up a vault on your computer</h1>
+					<h1>Set up your vault from your computer</h1>
 					<p class="ios-setup-lead">
 						scro is open-source (Apache 2.0) software that runs on a server you control and keeps your coding agents from reading raw credentials. Every setup below needs a domain name you own. Follow one guide on your computer, then pair your iPhone with your server. Not sure where to start? Pick <strong>Linux VM</strong>.
 					</p>
