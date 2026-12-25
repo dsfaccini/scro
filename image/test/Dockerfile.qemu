@@ -12,4 +12,4 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 ENV PORT=8090
 EXPOSE 8090
-CMD ["sh", "-c", "accel=tcg; [ -c /dev/kvm ] && accel=kvm; cp /usr/share/OVMF/OVMF_VARS_4M.fd /work/vars.fd && exec qemu-system-x86_64 -machine q35,accel=$accel -m 1024 -smp 1 -drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,unit=1,file=/work/vars.fd -drive file=/work/disk.raw,format=raw,if=virtio -netdev user,id=n0,hostfwd=tcp::$PORT-:$PORT -device virtio-net-pci,netdev=n0 -display none -serial file:/work/console.log"]
+CMD ["sh", "-c", "if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then accel='-accel kvm'; else accel='-accel tcg,thread=single'; fi; cp /usr/share/OVMF/OVMF_VARS_4M.fd /work/vars.fd && exec qemu-system-x86_64 -machine q35 $accel -cpu max -m 1024 -smp 1 -drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,unit=1,file=/work/vars.fd -drive file=/work/disk.raw,format=raw,if=virtio -netdev user,id=n0,hostfwd=tcp::$PORT-:$PORT -device virtio-net-pci,netdev=n0 -display none -serial file:/work/console.log"]

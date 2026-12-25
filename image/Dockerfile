@@ -6,7 +6,6 @@ ENV DEBIAN_FRONTEND=noninteractive
 ENV SOURCE_DATE_EPOCH=0
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    linux-image-cloud-amd64=6.1.195-1 \
     grub-efi-amd64-bin=2.06-13+deb12u2 \
     grub-common=2.06-13+deb12u2 \
     syslinux=3:6.04~git20190206.bf6db5b4+dfsg1-3+b1 \
@@ -22,6 +21,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gzip=1.12-1 \
     kmod=30+20221128-1 \
     e2fsprogs=1.47.0-2+b2 \
+ && echo 'deb http://deb.debian.org/debian bookworm-backports main' > /etc/apt/sources.list.d/backports.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends -t bookworm-backports \
+    linux-image-6.12.95+deb12-cloud-amd64=6.12.95-1~bpo12+1 \
+ && rm -f /etc/apt/sources.list.d/backports.list \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build

@@ -33,5 +33,4 @@ Both need Docker. The boot test uses KVM when the machine has it.
 - How the control plane passes the tenant's settings (the image uses placeholder names under `.invalid`).
 - Caddy and the tenant's TLS certificates, and the Tailscale client: not in version 0.
 - Process 1 is a shell script; a static init would let the root drop its shells.
-- Reproducibility: two builds on one machine give the same verity root, but not yet the same disk; the boot
-  partition is the likely cause (FAT timestamps). Across machines it is not checked yet.
+- Reproducibility: two builds on one machine with the same inputs produce the same verity root and raw disk image (`mkfs.vfat --invariant` and `mcopy -m`). Across machines it is not checked yet.

@@ -86,7 +86,7 @@ copy_mod() {
   install -D -m 0644 "$path" "$INITRD/lib/modules/$KVER/$rel"
   for d in $(modinfo -k "$KVER" -F depends "$m" 2>/dev/null | tr ',' ' '); do copy_mod "$d"; done
 }
-for m in virtio_pci virtio_net virtio_blk virtio_scsi nvme e1000 e1000e net_failover failover af_packet squashfs \
+for m in virtio_pci virtio_net virtio_blk virtio_scsi nvme e1000 e1000e ena sev-guest net_failover failover af_packet squashfs \
   dm-mod dm-verity ext4 crc32c_generic; do
   copy_mod "$m"
 done
@@ -138,14 +138,14 @@ touch -d @0 "$WORK/BOOTX64.EFI" "$WORK/vmlinuz" "$WORK/initrd.img" "$WORK/grub.c
 ESP_MIB=$(( ($(stat -c %s "$WORK/vmlinuz") + $(stat -c %s "$WORK/initrd.img") + 8 * 1048576) / 1048576 + 1 ))
 [ "$ESP_MIB" -lt 34 ] && ESP_MIB=34
 dd if=/dev/zero of="$WORK/esp.img" bs=1M count="$ESP_MIB" status=none
-mkfs.vfat -F 32 -i 5343524f -n SCROBOOT "$WORK/esp.img" >/dev/null
+mkfs.vfat --invariant -F 32 -i 5343524f -n SCROBOOT "$WORK/esp.img" >/dev/null
 syslinux --install "$WORK/esp.img"
 mmd -i "$WORK/esp.img" ::/EFI ::/EFI/BOOT ::/boot ::/boot/grub
-mcopy -i "$WORK/esp.img" "$WORK/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
-mcopy -i "$WORK/esp.img" "$WORK/grub.cfg" ::/boot/grub/grub.cfg
-mcopy -i "$WORK/esp.img" "$WORK/vmlinuz" ::/boot/vmlinuz
-mcopy -i "$WORK/esp.img" "$WORK/initrd.img" ::/boot/initrd.img
-mcopy -i "$WORK/esp.img" "$WORK/syslinux.cfg" ::/syslinux.cfg
+mcopy -m -i "$WORK/esp.img" "$WORK/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
+mcopy -m -i "$WORK/esp.img" "$WORK/grub.cfg" ::/boot/grub/grub.cfg
+mcopy -m -i "$WORK/esp.img" "$WORK/vmlinuz" ::/boot/vmlinuz
+mcopy -m -i "$WORK/esp.img" "$WORK/initrd.img" ::/boot/initrd.img
+mcopy -m -i "$WORK/esp.img" "$WORK/syslinux.cfg" ::/syslinux.cfg
 
 # --- 4. the disk ------------------------------------------------------------------------------------------------
 RAW="$OUT/scro-vm.raw"
