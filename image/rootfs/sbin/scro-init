@@ -127,7 +127,7 @@ fi
 derive_vpc_bind_addr() {
   # Args: <nics> <public_ip> <router_vpc_addrs>
   # Returns the single private IPv4 NIC address sharing the /24 prefix of the first router address
-  # (never matching a public <public_ip>), or on a single-NIC private-only host (e.g. EC2 VPC) that
+  # (never matching a public <public_ip>), or on a single-NIC private-only VPC host (ref: X5) that
   # sole private IPv4 address; fails closed (empty output) on 0 or >1 matches or non-IPv4 input.
   local nics_val=$1 pub_ip=$2 routers=$3 first_router
   [ -n "$nics_val" ] && [ "$nics_val" != "none" ] && [ -n "$routers" ] || return 0
