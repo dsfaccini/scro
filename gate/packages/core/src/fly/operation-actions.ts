@@ -33,6 +33,7 @@ export const machinesRows: Readonly<Record<string, FlyRow>> = {
   App_Certificates_acme_create: row("network.write"),
   App_Certificates_custom_create: row("network.write"),
   App_Certificates_show: row("read"),
+  App_Certificates_update: row("network.write"),
   App_Certificates_delete: row("network.write"),
   App_Certificates_acme_delete: row("network.write"),
   // Asks Fly to check the hostname's DNS again: it changes nothing.
@@ -85,6 +86,7 @@ export const machinesRows: Readonly<Record<string, FlyRow>> = {
   Secrets_update: row("secret.write"),
   Secret_get: row("read", "show-secrets"),
   Secret_create: row("secret.write"),
+  Secret_create_only: row("secret.write"),
   Secret_delete: row("secret.write"),
   Volumes_list: row("read"),
   Volumes_create: row("volume.write"),
@@ -227,9 +229,11 @@ export const secretFields: ReadonlySet<string> = new Set([
   "AddOn.password",
   // A Redis URL with its password.
   "AddOn.publicUrl",
+  "AddWireGuardPeerPayload.presharedKey",
   "App.key",
   "AttachPostgresClusterPayload.connectionString",
   "CreateOrganizationPayload.token",
+  "DummyWireGuardPeerPayload.privkey",
   "EnablePostgresConsulPayload.consulUrl",
   "EnsureDepotRemoteBuilderPayload.buildToken",
   "EstablishSSHKeyPayload.certificate",

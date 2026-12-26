@@ -4,7 +4,24 @@
  * the vault page, the policy page, the proposals pages and the agent API
  * serve its records beside the other gates'.
  */
-import { anySentence, approvalSchemas, boundText, choice, type EntityChip, fact, type GrantError, resolveScopeAxis, revealInvisible, ruleSentence, type ScopeAxis, type Sentence, sentence, shownName, titleWords } from "@scro/core"
+import {
+  anySentence,
+  approvalSchemas,
+  boundText,
+  choice,
+  type EntityChip,
+  fact,
+  type GrantError,
+  lowerRuleAndGrantCapPolicy,
+  resolveScopeAxis,
+  revealInvisible,
+  ruleSentence,
+  type ScopeAxis,
+  type Sentence,
+  sentence,
+  shownName,
+  titleWords,
+} from "@scro/core"
 import {
   applyWorkspaceEdits,
   checkedWorkspaceGrant,
@@ -579,6 +596,15 @@ export const workspacePolicyPages: PolicyPages<WorkspaceGateTypes> = {
   editsSchema: WorkspaceProposalChange,
   editsJson,
   applyEdits: applyWorkspaceEdits,
+  lowerDesiredPolicy: (base, desired) =>
+    lowerRuleAndGrantCapPolicy(base, desired, [
+      {
+        name: "internalDomains",
+        base: base.internalDomains,
+        desired: desired.internalDomains,
+        message: "internalDomains changes cannot be represented by policy proposal edits.",
+      },
+    ]),
   editText: workspaceEditText,
   ruleLoopholes: workspaceRuleLoopholes,
   changeNamesGate: true,

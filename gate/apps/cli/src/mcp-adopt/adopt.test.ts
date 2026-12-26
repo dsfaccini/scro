@@ -290,4 +290,46 @@ describe("scro mcp adopt", () => {
     expect(afterFail.mcpServers.weirdAuth.url).toBe("https://weird.mcp.example/mcp")
     expect(existsSync(adoptStatePath(home))).toBe(false)
   })
+
+  it("does not seal bare PLANETSCALE_SERVICE_TOKEN without pairing PLANETSCALE_SERVICE_TOKEN_ID", async () => {
+    const { home, cwd } = setupFixture()
+    const claudePath = join(home, ".claude.json")
+    writeFileSync(
+      claudePath,
+      JSON.stringify({
+        mcpServers: {
+          pscale: {
+            command: "npx",
+            args: ["-y", "planetscale-mcp"],
+            env: {
+              PLANETSCALE_SERVICE_TOKEN_ID: "tokid123",
+              PLANETSCALE_SERVICE_TOKEN: "pscale_tkn_baresecret1234567890",
+            },
+          },
+          falServer: {
+            command: "npx",
+            args: ["-y", "fal-mcp"],
+            env: {
+              FAL_KEY: "fal_id:fal_secret_1234567890",
+            },
+          },
+        },
+      }),
+    )
+    const sealed: Array<{ readonly fieldName: string; readonly secretValue: string }> = []
+    const res = await adoptMcpConfigs({
+      home,
+      cwd,
+      sealSecret: async (input) => {
+        sealed.push({ fieldName: input.fieldName, secretValue: input.secretValue })
+        return { ok: true, value: { placeholder: "scro-fal-abc12345", code: "1111 2222", offerId: "o-fal" } }
+      },
+    })
+    expect(sealed.map((s) => s.fieldName)).toEqual(["FAL_KEY"])
+    expect(res.unsealedSecrets.some((u) => u.field === "PLANETSCALE_SERVICE_TOKEN")).toBe(true)
+    const after = JSON.parse(readFileSync(claudePath, "utf8"))
+    expect(after.mcpServers.pscale.env.PLANETSCALE_SERVICE_TOKEN).toBe("pscale_tkn_baresecret1234567890")
+    expect(after.mcpServers.pscale.env.PLANETSCALE_SERVICE_TOKEN_ID).toBe("tokid123")
+    expect(after.mcpServers.falServer.env.FAL_KEY).toBe("scro-fal-abc12345")
+  })
 })

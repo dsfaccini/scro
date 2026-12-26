@@ -2,7 +2,24 @@
  * The Hetzner Cloud gate's stores and page hooks for approvals, grants,
  * policy and proposals.
  */
-import { approvalSchemas, choice, type EntityChip, entityChipsFromAxes, fact, type GrantError, type GrantLimit, intentRequestBodyHmac, resolveScopeAxis, revealInvisible, type ScopeAxis, type Sentence, sentence, shownName, titleWords } from "@scro/core"
+import {
+  approvalSchemas,
+  choice,
+  type EntityChip,
+  entityChipsFromAxes,
+  fact,
+  type GrantError,
+  type GrantLimit,
+  intentRequestBodyHmac,
+  lowerRuleAndGrantCapPolicy,
+  resolveScopeAxis,
+  revealInvisible,
+  type ScopeAxis,
+  type Sentence,
+  sentence,
+  shownName,
+  titleWords,
+} from "@scro/core"
 import {
   hetznerActions,
   applyHetznerEdits,
@@ -378,6 +395,7 @@ export const hetznerPolicyPages: PolicyPages<HetznerGateTypes> = {
   editsSchema: HetznerProposalChange,
   editsJson,
   applyEdits: applyHetznerEdits,
+  lowerDesiredPolicy: (base, desired) => lowerRuleAndGrantCapPolicy(base, desired),
   editText: hetznerEditText,
   ruleLoopholes: hetznerRuleLoopholes,
   changeNamesGate: true,

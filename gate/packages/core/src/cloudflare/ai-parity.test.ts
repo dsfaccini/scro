@@ -180,10 +180,9 @@ describe("Cloudflare Workers AI body.model extraction (#84)", () => {
     const ok200 = classifyAction(authorize({ method: "POST", url: `${A}/ai/run`, body: { model: exact200 } }))
     assert.strictEqual(ok200.resource, `model/${exact200}`)
 
-    // Non-object JSON array on OpenAI-compat route fails closed with unknown resource.
-    const chatArray = classifyAction(authorize({ method: "POST", url: `${A}/ai/v1/chat/completions`, body: [model] }))
-    assert.isUndefined(chatArray.resource)
-    assert.include(chatArray.unknown, "resource")
+    // Non-object JSON array on OpenAI-compat route is refused as bad-value (matching /ai/run).
+    const chatArray = classifyCloudflareCall(authorize({ method: "POST", url: `${A}/ai/v1/chat/completions`, body: [model] }))
+    assert.isTrue(Result.isFailure(chatArray) && chatArray.failure.code === "bad-value")
 
     // Cut body (body_truncated: true) fails closed with unknown resource and body-not-read finding.
     for (const url of [`${A}/ai/run`, `${A}/ai/v1/chat/completions`, `${A}/ai/v1/embeddings`]) {
