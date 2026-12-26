@@ -46,7 +46,7 @@ const hasControlChar = (value: string): boolean => {
 export const shellArg = (value: string): string =>
   /^[A-Za-z0-9_./:@+-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`
 
-const shellPathEntry = (dir: string, home: string): string => {
+export const shellPathEntry = (dir: string, home: string): string => {
   if (home !== "" && dir === home) return '"$HOME"'
   if (home !== "" && dir.startsWith(`${home}/`)) {
     const rel = dir.slice(home.length + 1)
@@ -54,6 +54,61 @@ const shellPathEntry = (dir: string, home: string): string => {
   }
   return `'${dir.replaceAll("'", "'\\''")}'`
 }
+
+/**
+ * Preflights an optional `--dir` path (absolute, no control characters, and no
+ * non-directory or broken-symlink target/ancestor) before mutating any shim.
+ */
+export const preflightShimDir = (dir: string | undefined): Effect.Effect<string | undefined> =>
+  Effect.gen(function* () {
+    if (dir === undefined) return undefined
+    if (dir === "" || !isAbsolute(dir) || hasControlChar(dir)) {
+      return `--dir must be an absolute path without control characters; got ${JSON.stringify(dir)}.`
+    }
+    const targetDir = resolve(dir)
+    const dirProblem = yield* Effect.promise(async (): Promise<string | undefined> => {
+      let current = targetDir
+      for (;;) {
+        const linkInfo = await lstat(current).catch((err: unknown): "missing" | "uninspectable" => {
+          const code = err instanceof Error && "code" in err ? String(err.code) : undefined
+          return code === "ENOENT" ? "missing" : "uninspectable"
+        })
+        if (linkInfo === "uninspectable") return `Refused to manage shim: could not inspect ${dir}. Nothing written.`
+        if (linkInfo === "missing") {
+          const parent = dirname(current)
+          if (parent === current) return undefined
+          current = parent
+          continue
+        }
+        const isExact = current === targetDir
+        if (linkInfo.isSymbolicLink()) {
+          const targetInfo = await stat(current).catch((err: unknown): "broken" | "uninspectable" => {
+            const code = err instanceof Error && "code" in err ? String(err.code) : undefined
+            return code === "ENOENT" ? "broken" : "uninspectable"
+          })
+          if (targetInfo === "uninspectable") return `Refused to manage shim: could not inspect ${dir}. Nothing written.`
+          if (targetInfo === "broken") {
+            return isExact
+              ? `Refused to manage shim: ${dir} is a broken symlink. Nothing written.`
+              : `Refused to manage shim: ${dir} has a broken symlink ancestor (${current}). Nothing written.`
+          }
+          if (!targetInfo.isDirectory()) {
+            return isExact
+              ? `Refused to manage shim: ${dir} is not a directory. Nothing written.`
+              : `Refused to manage shim: ${dir} has a non-directory ancestor (${current}). Nothing written.`
+          }
+          return undefined
+        }
+        if (!linkInfo.isDirectory()) {
+          return isExact
+            ? `Refused to manage shim: ${dir} is not a directory. Nothing written.`
+            : `Refused to manage shim: ${dir} has a non-directory ancestor (${current}). Nothing written.`
+        }
+        return undefined
+      }
+    })
+    return dirProblem
+  })
 
 /**
  * Renders a POSIX `/bin/sh` managed shim with shared recursion guard, `scro`
@@ -66,13 +121,79 @@ export const renderPosixShim = (input: {
   readonly version: string
   readonly headerComment: ReadonlyArray<string>
   readonly preflightBlock?: string
+  readonly resolveCommands?: ReadonlyArray<string>
+  readonly skipHeaderPrefixes?: ReadonlyArray<string>
   readonly missingTargetMessage: string
   readonly execRealBlock: string
 }): string => {
   const activeVar = `SCRO_${input.command.toUpperCase().replaceAll(/[^A-Z0-9]/g, "_")}_SHIM_ACTIVE`
   const prefix = shimHeaderPrefix(input.command)
+  const skipPrefixes = input.skipHeaderPrefixes ?? [prefix]
+  const skipCasePattern = skipPrefixes.map((p) => `'${p.replaceAll("'", "'\\''")}'*`).join("|")
+  const resolveCommands = input.resolveCommands ?? [input.command]
   const comments = input.headerComment.map((line) => `# ${line}`).join("\n")
   const preflight = input.preflightBlock === undefined ? "" : `\n${input.preflightBlock.trimEnd()}\n`
+  const searchBlock =
+    resolveCommands.length === 1 && resolveCommands[0] === input.command
+      ? `_real=""
+_rest="\${PATH:-}:"
+while [ -n "$_rest" ]; do
+  _dir=\${_rest%%:*}
+  _rest=\${_rest#*:}
+  [ -z "$_dir" ] && continue
+  case "$_dir" in
+    /*) ;;
+    *) _dir=$(cd "$_dir" 2>/dev/null && pwd) || continue ;;
+  esac
+  if [ "$_dir" = "/" ]; then
+    _cand="/${input.command}"
+  else
+    _cand="\${_dir%/}/${input.command}"
+  fi
+  [ -f "$_cand" ] && [ -x "$_cand" ] || continue
+  if [ "$_cand" = "$_self" ] || [ "$_cand" -ef "$_self" ]; then
+    continue
+  fi
+  _l1=""
+  _l2=""
+  { IFS= read -r _l1; IFS= read -r _l2; } < "$_cand" 2>/dev/null || true
+  case "$_l2" in
+    ${skipCasePattern}) continue ;;
+  esac
+  _real="$_cand"
+  break
+done`
+      : `_real=""
+for _name in ${resolveCommands.map(shellArg).join(" ")}; do
+  _rest="\${PATH:-}:"
+  while [ -n "$_rest" ]; do
+    _dir=\${_rest%%:*}
+    _rest=\${_rest#*:}
+    [ -z "$_dir" ] && continue
+    case "$_dir" in
+      /*) ;;
+      *) _dir=$(cd "$_dir" 2>/dev/null && pwd) || continue ;;
+    esac
+    if [ "$_dir" = "/" ]; then
+      _cand="/$_name"
+    else
+      _cand="\${_dir%/}/$_name"
+    fi
+    [ -f "$_cand" ] && [ -x "$_cand" ] || continue
+    if [ "$_cand" = "$_self" ] || [ "$_cand" -ef "$_self" ]; then
+      continue
+    fi
+    _l1=""
+    _l2=""
+    { IFS= read -r _l1; IFS= read -r _l2; } < "$_cand" 2>/dev/null || true
+    case "$_l2" in
+      ${skipCasePattern}) continue ;;
+    esac
+    _real="$_cand"
+    break
+  done
+  [ -n "$_real" ] && break
+done`
   return `#!/bin/sh
 ${prefix} ${input.version}
 ${comments}
@@ -96,34 +217,7 @@ case "$_self" in
   *) _self=$(command -v -- "$_self" 2>/dev/null || printf '%s' "$_self") ;;
 esac
 
-_real=""
-_rest="\${PATH:-}:"
-while [ -n "$_rest" ]; do
-  _dir=\${_rest%%:*}
-  _rest=\${_rest#*:}
-  [ -z "$_dir" ] && continue
-  case "$_dir" in
-    /*) ;;
-    *) _dir=$(cd "$_dir" 2>/dev/null && pwd) || continue ;;
-  esac
-  if [ "$_dir" = "/" ]; then
-    _cand="/${input.command}"
-  else
-    _cand="\${_dir%/}/${input.command}"
-  fi
-  [ -f "$_cand" ] && [ -x "$_cand" ] || continue
-  if [ "$_cand" = "$_self" ] || [ "$_cand" -ef "$_self" ]; then
-    continue
-  fi
-  _l1=""
-  _l2=""
-  { IFS= read -r _l1; IFS= read -r _l2; } < "$_cand" 2>/dev/null || true
-  case "$_l2" in
-    '${prefix}'*) continue ;;
-  esac
-  _real="$_cand"
-  break
-done
+${searchBlock}
 
 if [ -z "$_real" ]; then
   printf '${input.missingTargetMessage.replaceAll("'", "'\\''")}\\n' >&2

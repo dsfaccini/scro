@@ -239,6 +239,11 @@ least 100000.
 
 ## Work on Railway
 
+- `scro setup railway` offers an optional managed `railway` shim ("Managed CLI
+  shims"). Even with it installed, `railway ssh` and remote `railway mcp`
+  bypass scro, and `scro doctor` checks `~/.railway/config.json` (cleared
+  locally by `railway logout`), `~/.ssh/config` Railway hosts and Railway MCP
+  entries directly on disk.
 - Use the `railway` CLI as usual. `HTTPS_PROXY` already sends it through the
   proxy. The Railway token on this machine is a placeholder: a workspace or
   account token in `RAILWAY_API_TOKEN`, or a project token in
@@ -253,8 +258,9 @@ least 100000.
   put its placeholder in the variable of its kind, inside `scro run` so the
   env file sets it: `RAILWAY_TOKEN` for a project token, or
   `RAILWAY_API_TOKEN` with `RAILWAY_TOKEN` unset for a workspace or account
-  token:
-  `scro run -- sh -c 'unset RAILWAY_TOKEN; RAILWAY_API_TOKEN="$RAILWAY_ACCOUNT_API_TOKEN" railway whoami'`.
+  token (point `/path/to/real/railway` at the real binary when the managed
+  shim is installed, to avoid a second env load):
+  `scro run -- sh -c 'unset RAILWAY_TOKEN; RAILWAY_API_TOKEN="$RAILWAY_ACCOUNT_API_TOKEN" exec /path/to/real/railway whoami'`.
 - `railway whoami` prints the person's email with an account token, and
   fails with `Unauthorized` with a workspace token.
 - With a workspace token, `railway whoami`, `init`, `link`, `list` and
@@ -324,6 +330,15 @@ least 100000.
 
 ## Work on Fly.io
 
+- `scro setup fly` offers paired managed `fly` and `flyctl` shims ("Managed CLI
+  shims"): `fly` resolves a non-shim `flyctl` first and falls back to `fly`
+  (avoiding colliding non-Fly.io `fly` binaries when `flyctl` is present),
+  while `flyctl` resolves only `flyctl`. `scro doctor` checks
+  `FLY_CONFIG_DIR/config.yml` (default `~/.fly/config.yml`) logins and
+  WireGuard keys directly on disk even with the shims installed; when the
+  person needs `fly auth logout` or `fly tokens create org` outside scro while
+  shimmed, they run the real `flyctl` binary directly with proxy and `FLY_*`
+  token variables unset.
 - Use flyctl (`fly`) as usual. `HTTPS_PROXY` already sends it through the
   proxy. The Fly.io token on this machine is a placeholder, in
   `FLY_ACCESS_TOKEN` and `FLY_API_TOKEN`. Do not replace it. Keep
@@ -481,7 +496,9 @@ least 100000.
 
 - `scro setup gh`, `scro setup aws`, `scro setup gcloud`, `scro setup cloudflare`
   (`wrangler`; `cf` shim withheld—use `scro run -- /path/to/cloudflare-cf`),
-  `scro setup hcloud` and `scro setup e2b` offer shims in `~/.local/bin` (or
+  `scro setup hcloud`, `scro setup railway`, `scro setup fly` (paired `fly` and
+  `flyctl` shims; `fly` resolves `flyctl` before `fly`, `flyctl` resolves
+  `flyctl` only) and `scro setup e2b` offer shims in `~/.local/bin` (or
   `--dir DIR`) running each real CLI through `scro run` without shell sourcing
   ("Work on E2B" for Bun).
 - Ask before installing; never pass `--shim` without consent. On decline, run
@@ -491,11 +508,16 @@ least 100000.
 - Put the shim dir before the real CLI on `PATH`. `--remove` deletes unmodified
   shims (leaving provider files untouched; works without a `gcp` credential);
   install and `--remove` preserve wrappers, symlinks and edits. Shimmed
-  `gh`/`gcloud`/`wrangler` calls go through `scro run`: use `scro doctor`'s
-  resolved-path command for `gh` logins, and its manual guidance for `gcloud`
-  accounts (`auth revoke --all` revokes every CLI user account on Google's
-  servers and locally, keeping vaulted ADC intact) and `cf`/`wrangler` OAuth
-  files (copyable commands withheld).
+  `gh`/`gcloud`/`wrangler`/`fly`/`flyctl` calls go through `scro run`: use
+  `scro doctor`'s resolved-path command for `gh` logins, its manual guidance
+  for `gcloud` accounts (`auth revoke --all` revokes every CLI user account on
+  Google's servers and locally, keeping vaulted ADC intact) and `cf`/`wrangler`
+  OAuth files (copyable commands withheld), and the real `flyctl` binary outside
+  scro (with proxy and `FLY_*` token vars unset) when the person runs
+  `fly auth logout` for a saved `FLY_CONFIG_DIR/config.yml` (default
+  `~/.fly/config.yml`) login.
+  `railway logout` clears `~/.railway/config.json` locally without a network
+  call, while `railway ssh` and remote `railway mcp` still bypass scro.
 
 ## Act on every gate message
 
@@ -1097,7 +1119,7 @@ names and seals what they keep with their passkey.
 | `scro doctor` | Lists the bypasses left on this machine, real tokens among them (a machine token left in a forwarded machine's env file included): where each is and what to do, never a value. Exit 0 when it finds none, 2 when it finds one. It also says whether each copy of this skill matches the CLI's, and checks installed loopback gateway services, and on macOS whether a gateway's latest start failed, and the token forwarder: its version, whether its service runs, and on macOS whether its latest start failed. When it could not check a start, it names the command that shows it or loads the service again. Changes nothing. |
 | `scro setup skill` | Writes the skill of the CLI's version for the harnesses on this machine: Claude Code's `~/.claude/skills/scro/` and the shared `~/.agents/skills/scro/`. Run it after each install or upgrade of the CLI, or when `scro doctor` says a copy differs. |
 | `scro setup aws [--dir DIR] [--shim \| --no-shim \| --remove]` | Writes S3 path-style addressing to AWS config and offers the managed `aws` shim (see "Work on AWS"). |
-| `scro setup <e2b\|gh\|cloudflare\|hcloud> [--dir DIR] [--shim \| --no-shim \| --remove]` | Offer/manage shim (see "Managed CLI shims"). |
+| `scro setup <e2b\|fly\|gh\|cloudflare\|hcloud\|railway> [--dir DIR] [--shim \| --no-shim \| --remove]` | Offer/manage shim (see "Managed CLI shims"). |
 | `scro setup azure` | Logs `az` in with the placeholder (see "Work on Azure"). |
 | `scro setup gcloud [--project PROJECT] [--dir DIR] [--shim \| --no-shim \| --remove]` | Writes placeholder ADC/token files and gcloud config (refusing real Google ADC), and offers the managed `gcloud` shim (see "Work on Google Cloud"). |
 | `scro setup google-workspace` | Writes `~/.config/scro/google-workspace.json`, a placeholder file for programs that use Google's SDKs (see "Work on Google Workspace"). `gws` and `gog` need no setup. |

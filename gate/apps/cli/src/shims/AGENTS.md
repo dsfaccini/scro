@@ -11,9 +11,10 @@ setup entry points as thin callers of this folder.
   and removal, `PATH` shadowing scan, consent/decline UX, and `$HOME`-safe
   shell hints.
 - `<cli>.ts` — CLI-specific shim configuration (`e2b.ts`, `gh.ts`, `aws.ts`,
-  `gcloud.ts`, `cloudflare.ts` for `wrangler` (withholding `cf`), `hcloud.ts`;
-  subsequent preset CLIs follow the same pattern) declaring command name,
-  invocation body, runtime checks, shipped shim bytes, and manual command copy.
+  `gcloud.ts`, `cloudflare.ts` for `wrangler` (withholding `cf`), `hcloud.ts`,
+  `railway.ts`, `fly.ts` for paired `fly` and `flyctl`; subsequent preset CLIs
+  follow the same pattern) declaring command name, invocation body, runtime
+  checks, shipped shim bytes, and manual command copy.
 - `<cli>.test.ts` — focused tests using synthetic executables, deterministic
   concurrent-replacement hooks, and local synthetic TLS proxies.
 
@@ -90,8 +91,9 @@ setup entry points as thin callers of this folder.
 
 - Offer the shim during CLI setup. Interactive runs (`KeyInput.isTTY`) prompt
   before installing unless `--shim` or `--no-shim` was passed.
-- Noninteractive runs of shim-only setup commands (`scro setup e2b`,
-  `scro setup gh`, `scro setup cloudflare`, `scro setup hcloud`) require an explicit choice (`--shim`
+- **Noninteractive runs** of shim-only setup commands (`scro setup e2b`,
+  `scro setup gh`, `scro setup cloudflare`, `scro setup hcloud`,
+  `scro setup railway`, `scro setup fly`) require an explicit choice (`--shim`
   to install, `--no-shim` to decline) and write nothing when neither is given.
   Setup commands that also maintain provider config (`scro setup aws`,
   `scro setup gcloud`) preserve bare noninteractive config setup (writing no
@@ -111,6 +113,28 @@ setup entry points as thin callers of this folder.
   installed outside `~/.local/bin`). For `scro setup gcloud`, `--remove` works
   without a `gcp` credential or env file, rejects `--project`, and leaves
   gcloud's config, ADC file, and access token file untouched.
+- **Fly.io setup (`scro setup fly`):** preflights `--dir` and inspects both
+  `fly` and `flyctl` destinations before prompting or mutating either file, so
+  a pre-existing wrapper (such as Concourse CI `fly`), symlink, or user edit
+  fails closed without half-installing or half-removing the sibling shim. The
+  `fly` shim prefers a non-shim `flyctl` on `PATH` and falls back to `fly`
+  (skipping both `# scro-managed-shim: fly` and `# scro-managed-shim: flyctl`
+  headers); the `flyctl` shim resolves only `flyctl`. Both share the
+  `SCRO_FLY_SHIM_*` nested-frame guard and check both `SCRO_FLY_SHIM_ACTIVE`
+  and `SCRO_FLYCTL_SHIM_ACTIVE`, catching cross-command `fly <-> flyctl` cycles
+  with exit `126`. `scro doctor` checks `FLY_CONFIG_DIR/config.yml` (default
+  `~/.fly/config.yml`) logins and WireGuard keys directly on disk; because
+  shimmed `fly`/`flyctl` calls run through `scro run` (where `logOut` is denied
+  and `FLY_ACCESS_TOKEN` / `FLY_API_TOKEN` are set to placeholders), the person
+  runs the real `flyctl` binary outside scro with proxy and `FLY_*` token
+  variables unset for `fly auth logout`.
+- **Railway setup (`scro setup railway`):** preflights `--dir` and wraps the
+  real `railway` binary through `scro run` with `renderNestedFrameGuard("railway")`.
+  The shim does not route `railway ssh` (`ssh.railway.com`) or remote
+  `railway mcp` (`mcp.railway.com`) through scro; `scro doctor` checks
+  `~/.railway/config.json` (which `railway logout` clears locally with no
+  network call), `~/.ssh/config` Railway hosts, and Railway MCP entries
+  directly on disk.
 - **Cloudflare setup (`scro setup cloudflare`):** validates output flags
   (`validateOutputFlags` rejecting `--table` and `--json --table`) and
   preflights `--dir` (`preflightCloudflareShimDir`) before modifying

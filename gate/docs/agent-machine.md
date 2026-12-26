@@ -405,11 +405,12 @@ turns that off, and curl then fails with exit 60: unset it.
 
 ## Managed CLI shims
 
-To run ordinary `gh`, `aws`, `gcloud`, `wrangler`, `hcloud` or `e2b` commands
+To run ordinary `gh`, `aws`, `gcloud`, `wrangler`, `hcloud`, `railway`, `fly`/`flyctl` or `e2b` commands
 through `scro run` without sourcing `~/.config/scro/env`, run `scro setup gh`,
 `scro setup aws`, `scro setup gcloud`, `scro setup cloudflare` (`wrangler`;
 `cf` shim withheld—run verified `cf` via `scro run -- /path/to/cloudflare-cf`),
-`scro setup hcloud` or `scro setup e2b`. Interactive runs ask first;
+`scro setup hcloud`, `scro setup railway`, `scro setup fly` (paired `fly` and
+`flyctl` shims) or `scro setup e2b`. Interactive runs ask first;
 noninteractive runs need `--shim` or `--no-shim` (bare noninteractive
 `aws`/`gcloud` update only provider files, refusing `--dir` without
 `--shim`/`--no-shim`; `--remove` leaves provider files untouched and works
@@ -417,12 +418,36 @@ without a `gcp` credential). Shims install in `~/.local/bin` (or `--dir DIR`),
 resolve the real CLI without re-selecting themselves, and forward args, stdio,
 cwd and exit status. Setup never edits shell rc files: put the shim dir before
 the real CLI on `PATH`. Install and `--remove` preserve wrappers, unrelated
-executables, symlinks and user edits. Shimmed `gh`/`gcloud`/`wrangler` calls
-run through `scro run`: use `scro doctor`'s resolved-path command for saved
-`gh` logins, and its manual guidance for saved `gcloud` accounts (`auth revoke
---all` revokes every CLI user account on Google's servers and locally, keeping
-vaulted ADC intact) and `cf`/`wrangler` OAuth files (copyable commands
-withheld). See [E2B](#e2b) for Bun checks.
+executables, symlinks and user edits.
+
+Provider caveats:
+
+- **Fly.io (`fly` and `flyctl`):** `scro setup fly` installs both `fly` and
+  `flyctl` shims. The `fly` shim prefers a non-shim `flyctl` on `PATH` and
+  falls back to `fly` (so `fly` works even when only `flyctl` is installed and
+  avoids executing a colliding non-Fly.io `fly`, such as Concourse CI `fly`,
+  when `flyctl` is present); `flyctl` resolves only `flyctl`. If another `fly`
+  or `flyctl` already lives in `~/.local/bin` (or `--dir`), setup leaves it
+  untouched and refuses to install—use another `--dir` or run
+  `scro run -- /path/to/flyctl`. `scro doctor` checks
+  `FLY_CONFIG_DIR/config.yml` (default `~/.fly/config.yml`) directly on disk
+  even with the shims installed. Because shimmed `fly`/`flyctl` calls run
+  through `scro run` (setting placeholder `FLY_ACCESS_TOKEN`/`FLY_API_TOKEN`
+  and routing through the gate, which denies `logOut`), run the real `flyctl`
+  binary directly outside scro (with proxy and `FLY_*` token variables unset)
+  to revoke a saved login with `fly auth logout` or to mint a token with
+  `fly tokens create org`.
+- **Railway (`railway`):** the shim does not route `railway ssh` (system `ssh`
+  to `ssh.railway.com`) or remote `railway mcp` (`mcp.railway.com`) through
+  scro. `scro doctor` checks `~/.railway/config.json` (which `railway logout`
+  clears locally without a network call), `~/.ssh/config` Railway hosts and
+  Railway MCP entries directly on disk even with the shim installed.
+- **GitHub, Google Cloud and Cloudflare:** shimmed `gh`/`gcloud`/`wrangler`
+  calls run through `scro run`: use `scro doctor`'s resolved-path command for
+  saved `gh` logins, and its manual guidance for saved `gcloud` accounts
+  (`auth revoke --all` revokes every CLI user account on Google's servers and
+  locally, keeping vaulted ADC intact) and `cf`/`wrangler` OAuth files
+  (copyable commands withheld). See [E2B](#e2b) for Bun checks.
 
 ## E2B
 
