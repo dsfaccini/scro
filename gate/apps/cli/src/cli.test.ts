@@ -980,8 +980,10 @@ describe("scro --json", () => {
         ["doctor", [], Schema.Struct({ findings: Schema.Array(Schema.Unknown), skills: Schema.Array(Schema.Unknown) })],
         ["setup cloudflare", ["--remove"], Schema.Struct({ action: Schema.String, path: Schema.String, cfShim: Schema.Literal("withheld") })],
         ["setup e2b", ["--remove"], Schema.Struct({ action: Schema.String, path: Schema.String })],
+        ["setup fly", ["--remove"], Schema.Struct({ action: Schema.String, path: Schema.String, flyctlPath: Schema.String })],
         ["setup gh", ["--remove"], Schema.Struct({ action: Schema.String, path: Schema.String })],
         ["setup hcloud", ["--remove"], Schema.Struct({ action: Schema.String, path: Schema.String })],
+        ["setup railway", ["--remove"], Schema.Struct({ action: Schema.String, path: Schema.String })],
         ["setup gateway", ["--remove"], Schema.Struct({ action: Schema.String, gatewayFile: Schema.String })],
         ["setup skill", [], Schema.Struct({ skills: Schema.Array(Schema.Unknown) })],
         // Hidden top-level aliases kept for one release

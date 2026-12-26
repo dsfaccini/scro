@@ -67,9 +67,11 @@ import { setupAwsConfig } from "./setup/aws-config"
 import { preflightAwsShimDir, scopeAwsShimLines, scopeAwsShimRefusal, setupAwsShim } from "./shims/aws"
 import { setupCloudflareShim } from "./shims/cloudflare"
 import { setupE2bShim } from "./shims/e2b"
+import { setupFlyShim } from "./shims/fly"
 import { preflightGcloudShimDir, scopeGcloudShimLines, scopeGcloudShimRefusal, setupGcloudShim } from "./shims/gcloud"
 import { setupGhShim } from "./shims/gh"
 import { setupHcloudShim } from "./shims/hcloud"
+import { setupRailwayShim } from "./shims/railway"
 import type { ManageShimOutcome, ShimChoice } from "./shims/managed-shim"
 import { setupAzureLogin } from "./setup/azure"
 import { setupGcloudConfig } from "./setup/gcloud-config"
@@ -1314,20 +1316,114 @@ const setupHcloudCommand = makeShimSetupCommand({
   ].join(" "),
 })
 
+const setupRailwayCommand = makeShimSetupCommand({
+  subcommand: "railway",
+  command: "railway",
+  run: setupRailwayShim,
+  description: [
+    "For a credential with the preset railway or railway-project: offer or manage a railway shim on PATH (default ~/.local/bin/railway) that runs",
+    "the real installed Railway CLI through scro run, forwarding arguments and exit status without re-selecting the shim. Pass --shim or --no-shim",
+    "noninteractively, or --remove to uninstall an unmodified managed shim while preserving pre-existing wrappers, unrelated executables, symlinks",
+    "and user edits.",
+  ].join(" "),
+})
+
+const setupFlyCommand = Command.make(
+  "fly",
+  {
+    dir: Flag.String("dir").pipe(
+      Flag.withDescription("Absolute directory path on PATH to write or remove the managed fly and flyctl shims (default: ~/.local/bin)"),
+      Flag.optional,
+    ),
+    shim: Flag.Boolean("shim").pipe(
+      Flag.withDescription("Install or update the managed fly and flyctl shims without prompting (required for noninteractive installs)"),
+      Flag.withDefault(false),
+    ),
+    noShim: Flag.Boolean("no-shim").pipe(
+      Flag.withDescription("Decline installing the managed fly and flyctl shims and print the manual command to run through scro"),
+      Flag.withDefault(false),
+    ),
+    remove: Flag.Boolean("remove").pipe(
+      Flag.withDescription("Remove unmodified managed fly and flyctl shims; preserves unrelated executables, symlinks and user-modified shims"),
+      Flag.withDefault(false),
+    ),
+  },
+  ({ dir, shim, noShim, remove }) =>
+    reported(
+      Effect.gen(function* () {
+        yield* validateOutputFlags()
+        if (shim && noShim) return yield* new UsageError({ message: "Pass at most one of --shim or --no-shim." })
+        if (remove && (shim || noShim)) return yield* new UsageError({ message: "--remove cannot be combined with --shim or --no-shim." })
+        const choice: ShimChoice = shim ? "install" : noShim ? "decline" : "prompt"
+        const outcome = yield* setupFlyShim({ dir: Option.getOrUndefined(dir), remove, choice })
+        if (outcome.refused !== undefined) return yield* new UsageError({ message: outcome.refused })
+        const reply = {
+          action: outcome.action,
+          path: outcome.path,
+          flyctlPath: outcome.flyctlPath,
+          ...(outcome.onPath === undefined ? {} : { onPath: outcome.onPath }),
+          ...(outcome.shadowedBy === undefined ? {} : { shadowedBy: outcome.shadowedBy }),
+          ...(outcome.flyctlShadowedBy === undefined ? {} : { flyctlShadowedBy: outcome.flyctlShadowedBy }),
+          ...(outcome.backupPath === undefined ? {} : { backupPath: outcome.backupPath }),
+          ...(outcome.flyctlBackupPath === undefined ? {} : { flyctlBackupPath: outcome.flyctlBackupPath }),
+          ...(outcome.shims === undefined
+            ? {}
+            : {
+                shims: {
+                  fly: {
+                    action: outcome.shims.fly.action,
+                    path: outcome.shims.fly.path,
+                    ...(outcome.shims.fly.onPath === undefined ? {} : { onPath: outcome.shims.fly.onPath }),
+                    ...(outcome.shims.fly.shadowedBy === undefined ? {} : { shadowedBy: outcome.shims.fly.shadowedBy }),
+                    ...(outcome.shims.fly.backupPath === undefined ? {} : { backupPath: outcome.shims.fly.backupPath }),
+                  },
+                  flyctl: {
+                    action: outcome.shims.flyctl.action,
+                    path: outcome.shims.flyctl.path,
+                    ...(outcome.shims.flyctl.onPath === undefined ? {} : { onPath: outcome.shims.flyctl.onPath }),
+                    ...(outcome.shims.flyctl.shadowedBy === undefined ? {} : { shadowedBy: outcome.shims.flyctl.shadowedBy }),
+                    ...(outcome.shims.flyctl.backupPath === undefined ? {} : { backupPath: outcome.shims.flyctl.backupPath }),
+                  },
+                },
+              }),
+        }
+        yield* output(reply, () => outcome.lines.map(escapeTerminal))
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    [
+      "For a credential with the preset fly: offer or manage paired fly and flyctl shims on PATH (default ~/.local/bin/fly and",
+      "~/.local/bin/flyctl) that run the real installed Fly.io CLI through scro run, forwarding arguments and exit status without re-selecting",
+      "the shims. The fly shim prefers a non-shim flyctl on PATH and falls back to fly; flyctl resolves only flyctl. Pass --shim or --no-shim",
+      "noninteractively, or --remove to uninstall unmodified managed shims while preserving pre-existing wrappers, unrelated executables, symlinks",
+      "and user edits.",
+    ].join(" "),
+  ),
+  Command.withExamples([
+    { command: "scro setup fly", description: "Prompt to install the managed fly and flyctl shims in ~/.local/bin" },
+    { command: "scro setup fly --shim", description: "Install the managed fly and flyctl shims noninteractively" },
+    { command: "scro setup fly --no-shim", description: "Decline the shims and print the manual scro run command" },
+    { command: "scro setup fly --remove", description: "Remove the managed fly and flyctl shims" },
+  ]),
+)
+
 const setupCommand = Command.make("setup").pipe(
   Command.withDescription(
-    "Set up this machine: env rewrites its env file, aws the AWS config and optional managed aws shim, cloudflare, e2b, gh and hcloud their managed CLI shims, gcloud gcloud's config, ADC file and optional managed gcloud shim, google-workspace the placeholder file Google's SDKs read and azure the login of az for a credential in the vault, skill the agent skill for its harnesses, gateway the loopback gateway for apps, forwarder the local token forwarder. Alone it changes nothing.",
+    "Set up this machine: env rewrites its env file, aws the AWS config and optional managed aws shim, cloudflare, e2b, fly, gh, hcloud and railway their managed CLI shims, gcloud gcloud's config, ADC file and optional managed gcloud shim, google-workspace the placeholder file Google's SDKs read and azure the login of az for a credential in the vault, skill the agent skill for its harnesses, gateway the loopback gateway for apps, forwarder the local token forwarder. Alone it changes nothing.",
   ),
   Command.withSubcommands([
     setupEnvCommand,
     setupAwsCommand,
     setupCloudflareCommand,
     setupE2bCommand,
+    setupFlyCommand,
     setupGhCommand,
     setupGcloudCommand,
     setupGoogleWorkspaceCommand,
     setupAzureCommand,
     setupHcloudCommand,
+    setupRailwayCommand,
     setupSkillCommand,
     setupGatewayCommand,
     setupForwarderCommand,
