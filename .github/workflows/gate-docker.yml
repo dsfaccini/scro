@@ -7,7 +7,7 @@ name: gate Docker
 
 # Runs on a change to a file that apps/web/Dockerfile copies, to gate/deploy/,
 # which the job checks, or to this file. The negations are the tests and the
-# docs site demo's build (apps/web/demo/) that gate/.dockerignore leaves out
+# website demo's build (apps/web/demo/) that gate/.dockerignore leaves out
 # of the build. When the Dockerfile copies another file, or a step reads one,
 # add its path here in the same commit.
 on:

@@ -610,8 +610,7 @@ listener, never the gate's `/v1/vault/*`.
 | 5.1.1(v) | "If your app supports account creation, you must also offer account deletion within the app" (same page) | The app creates no account |
 | Export | OS encryption such as `URLSession` "is exempt" ([export][ap-export], sourced); `ITSAppUsesNonExemptEncryption` `NO` ([key][ap-itsenc], sourced) | CryptoKit is the OS's (inference), so `NO` |
 
-**The review demo** uses the native app with a dedicated demo vault
-(`review-demo-vm.md`). The review notes give the vault host and these steps:
+**The review demo** uses the native app with a dedicated demo vault. The review notes give the vault host and these steps:
 
 1. Open the app, type the demo vault's host, tap Continue. The app offers
    its passkey; the demo vault accepts it and seals the vault key to it.
@@ -691,7 +690,7 @@ build has (C-review-demo-passkeys):
   runs it on `make build`'s binary (`make check-release`), proxy Docker on
   the image's.
 
-The rest is configuration on the demo VM, no code (`review-demo-vm.md`):
+The rest is configuration on the demo VM, no code:
 
 - **The vault stays unlocked** for the longest window the VM allows. A
   restart or the window's end locks it; the publisher unlocks it with their

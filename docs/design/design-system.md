@@ -1,6 +1,6 @@
 # scro Design System
 
-Current-state UI and UX truth for every web surface in scro: the gate app (`gate/apps/web/`), the vault page (`proxy/internal/admin/assets/`) and the docs site (`site/`). Machine-readable shared semantic tokens live in `docs/design/tokens.json` and are checked by `scripts/check-ui-static.mjs` and `scripts/browser-a11y-checks.mjs`.
+Current-state UI and UX truth for every web surface in this repo: the gate app (`gate/apps/web/`) and the vault page (`proxy/internal/admin/assets/`). Machine-readable shared semantic tokens live in `docs/design/tokens.json` and are checked by `scripts/check-ui-static.mjs` and `scripts/browser-a11y-checks.mjs`.
 
 Security invariants (`gate/AGENTS.md`, `proxy/AGENTS.md`, C3, C15, C19, C176, C282, C292) always outrank visual polish.
 
@@ -54,4 +54,3 @@ Vault approvals open with the signing sentence, which states the verified machin
 | Sub-tabs | `SubTabs`: `Now`, `Policy`, `History`; the open one in `?section=` | `.subtabs`: `Vault` (Status, Proxy CA), `Machines` (Machines, Cloud jobs); the open one in the hash | `browser.mjs` | The header's Unlock stands in for the Status sub-tab's on every other one |
 | List search | Policy `.policy-filter` (`type="search"`, `.visually-hidden` label); History `.history-bar` (single-row search that expands on focus at `< 40rem`, compact time-window select, collapsible `Filters` drawer for `Machine`, `Gate` and tab-specific filter open by default at `>= 48rem`, stacked `datetime-local` custom range on `< 40rem`, `Clear filters` empty state, `role="status"` pagination footer) | Credentials `#credential-filter` (`type="search"`, `.sr-only` label, debounced `role="status"` count, auto-expanding matching folders, `Clear search` empty state); Audit log `#audit-footer` (`#audit-status` with `role="status"` count/end footer, `Show older` button) | `browser-a11y-checks.mjs` (16 px input floor, 44 px targets) + axe | Vault keeps zero external dependencies (proxy D71) |
 | Browser craft | `::selection`, `caret-color`, dark `<option>`, `touch-action: manipulation`, `overscroll-behavior: contain`, `100dvh`, `tabular-nums`, `text-wrap: balance`, `translate="no"`, `scroll-padding-*`, `.top-edge` | Same 11 rules + `viewport-fit=cover` + `<meta name="color-scheme">` + synced dark `theme-color` | `check-ui-static.mjs` + `browser-a11y-checks.mjs` | Zero-build vanilla ES modules on Vault (D71) |
-| Docs site (`site/`) | — | — | `site-sync.yml` (`build:docs`) | Uses shared accent token + brackets favicon (no default Starlight purple) |

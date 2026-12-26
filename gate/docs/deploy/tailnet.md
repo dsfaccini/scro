@@ -142,7 +142,7 @@ it useless anywhere else. On the [first deployment,
 worked from the VM. `/user/tokens/verify` ignores the filter, so
 `set-dns-token` tests the token with a zone read from the VM and saves
 nothing when it fails. When the zone holds mail or other services, put the
-two names in a zone of their own (`docs/backlog.md` has a narrower token).
+two names in a zone of their own.
 
 ## 5. Install
 

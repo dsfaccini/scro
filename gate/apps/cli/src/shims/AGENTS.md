@@ -164,7 +164,4 @@ cd gate/apps/cli && ../../node_modules/.bin/vitest run src/shims/ src/cli.test.t
 
 # Full gate check (typecheck, oxlint, static UI check, full vitest suite)
 cd gate && bun run check
-
-# Docs sync and link/budget check (when docs or SKILL.md change)
-cd site && bun run build:docs
 ```

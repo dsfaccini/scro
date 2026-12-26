@@ -662,7 +662,7 @@ All decided; none is open.
   and the telemetry line at the end of `install` (§4.10).
   `gate/deploy/fly/deploy.sh`: `--telemetry` and the gate app's `[env]`
   lines.
-- The published counter list, a new docs page, listed in `site/pages.ts`.
+- The published counter list, a new docs page.
 - The docs line, as the `SCRO_GATE_TELEMETRY` row of the deploy docs'
   environment table (`proxy/docs/deploy.md` holds the only one today, of the
   proxy's variables): "`off` stops the weekly report of usage counts and the

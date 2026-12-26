@@ -409,8 +409,7 @@ Each step is its own commit and runs the checks of the folders it changes.
 Each step updates the docs and CE it touches: `GLOSSARY.md` (§6),
 `DECISIONS.md`, `proxy/docs/seam.md`, `proxy/docs/ARCHITECTURE.md`
 ("Refusals"), `gate/docs/ARCHITECTURE.md`, `gate/docs/deploy/vm.md` and
-`tailnet.md` ("Operate"), the agent skill `gate/skills/scro/SKILL.md`, and
-`site/pages.ts` if a published page moves.
+`tailnet.md` ("Operate"), and the agent skill `gate/skills/scro/SKILL.md`.
 
 ## 6. Glossary terms
 
