@@ -66,7 +66,7 @@ describe("sentence helpers", () => {
       joins: " of",
     })
     assert.deepStrictEqual(anyOperation("deployment.control", railwayReachWords["deployment.control"]), {
-      operation: "restart, stop, cancel or remove any deployment, or run any cron",
+      operation: "restart, stop, sleep, cancel or remove any deployment, or run any cron",
       joins: " of",
     })
   })
