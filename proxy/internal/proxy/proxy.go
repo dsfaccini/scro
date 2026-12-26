@@ -165,9 +165,10 @@ type Config struct {
 	// TunnelBurst bounds a burst of blind-tunnel CONNECT attempts per machine
 	// token; 0 means DefaultTunnelBurst.
 	TunnelBurst int
-	// CheckTunnelHost, when set, checks a blind-tunnel target host before
-	// dialTunnel calls Resolver.LookupNetIP, so refused hostnames emit zero
-	// DNS queries. Returning a non-nil error refuses the CONNECT with 403.
+	// CheckTunnelHost, when set, checks a blind-tunnel or unnamed Azure Key
+	// Vault target host before TLS termination or Resolver.LookupNetIP, so
+	// refused hostnames emit zero DNS queries. Returning a non-nil error
+	// refuses the CONNECT with 403.
 	CheckTunnelHost func(name, hostport string) error
 	// MaxBodyBytes bounds a buffered request body; 0 means DefaultMaxBodyBytes.
 	MaxBodyBytes int64
@@ -704,6 +705,7 @@ type caller struct {
 	addr              netip.Addr
 	agentID           string
 	instanceID        string
+	trustID           string
 	ancestorInstances []string
 	displayHint       string
 	ephemeral         bool
@@ -712,6 +714,23 @@ type caller struct {
 	keyProofPubKey    []byte
 	allowedCredIDs    *[]string
 	sessionExpiresAt  time.Time
+}
+
+// tunnelLimitKey returns the durable per-caller key for blind-tunnel CONNECT
+// rate limiting. Ephemeral sessions minted across repeated JWT exchanges for
+// the same workload run share one bucket keyed on verified InstanceID (or
+// TrustID fallback), while persistent tokens and their forwarder subsessions
+// share one bucket keyed on tokenID (C-blind-tunnel-connect-limit).
+func (s *session) tunnelLimitKey() string {
+	if s.ephemeral {
+		if s.instanceID != "" {
+			return "eph:" + s.instanceID
+		}
+		if s.trustID != "" {
+			return "eph-trust:" + s.trustID
+		}
+	}
+	return "tok:" + s.tokenID
 }
 
 // session is one accepted CONNECT.
@@ -939,12 +958,13 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	effTok := effectiveToken(tok, keyClaims.AllowedCredentialIDs)
 	isSubsession := keyVerified && (keyClaims.InstanceSuffix != "" || keyClaims.AllowedCredentialIDs != nil)
 	isEphemeral := false
-	var ephInstanceID, ephDisplayHint string
+	var ephInstanceID, ephDisplayHint, ephTrustID string
 	if p.cfg.JWTExchanger != nil {
 		if et, ok := p.cfg.JWTExchanger.LookupEphemeral(tokenID); ok {
 			isEphemeral = true
 			ephInstanceID = et.InstanceID
 			ephDisplayHint = et.DisplayHint
+			ephTrustID = et.TrustID
 		}
 	}
 	s, err := p.newSessionWithScope(r.URL.Host, effTok, isEphemeral, isSubsession)
@@ -984,23 +1004,37 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if isEphemeral {
 		s.ephemeral = true
 		s.instanceID = ephInstanceID
+		s.trustID = ephTrustID
 		if ephDisplayHint != "" {
 			s.displayHint = ephDisplayHint
 		}
 	}
 
-	var upstream net.Conn
-	if s.route == routeTunnel {
-		// Ordering invariant (C-blind-tunnel-connect-limit): per-token
-		// blind-tunnel rate limiting and any pre-dial host check
-		// (CheckTunnelHost inside dialTunnel) run before dialTunnel calls
-		// Resolver.LookupNetIP, so refused CONNECTs emit zero DNS queries.
-		if allowed, retryAfter := p.tunnelLimits.allow(s.tokenID); !allowed {
+	// Ordering invariant (C-blind-tunnel-connect-limit): per-caller
+	// blind-tunnel rate limiting and any pre-dial host check
+	// (Config.CheckTunnelHost) run before TLS termination or DNS resolution
+	// (Resolver.LookupNetIP), so refused CONNECTs emit zero DNS queries.
+	// Wildcard unnamed Azure Key Vaults (s.unnamedVault) and pending MCP OAuth
+	// enrollment hosts (routeMCPEnroll) can resolve arbitrary hostnames and
+	// share the same per-caller budget.
+	if s.route == routeTunnel || s.unnamedVault || s.route == routeMCPEnroll {
+		if allowed, retryAfter := p.tunnelLimits.allow(s.tunnelLimitKey()); !allowed {
 			p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "status", http.StatusTooManyRequests, "reason", "tunnel_rate_limit")
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 			http.Error(w, tunnelRateLimitRefusal, http.StatusTooManyRequests)
 			return
 		}
+	}
+	if s.unnamedVault {
+		if err := p.checkTunnelHost(s.name, s.host); err != nil {
+			p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "status", http.StatusForbidden, "reason", err.Error())
+			http.Error(w, "scro: "+err.Error(), http.StatusForbidden)
+			return
+		}
+	}
+
+	var upstream net.Conn
+	if s.route == routeTunnel {
 		upstream, err = p.dialTunnel(r.Context(), s.name, s.host)
 		if err != nil {
 			status := http.StatusBadGateway

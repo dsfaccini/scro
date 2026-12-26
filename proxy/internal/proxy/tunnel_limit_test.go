@@ -16,8 +16,35 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/azure"
+	"github.com/dsfaccini/scro/proxy/internal/jwttrust"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
+
+type mapExchanger struct {
+	mu     sync.Mutex
+	tokens map[string]jwttrust.EphemeralToken
+}
+
+func (e *mapExchanger) Exchange(context.Context, string, string, int64, string, string) (ExchangeAnswer, *jwttrust.VerifyError) {
+	return ExchangeAnswer{}, &jwttrust.VerifyError{Status: http.StatusServiceUnavailable, Code: "unconfigured", Message: "unused"}
+}
+
+func (e *mapExchanger) LookupEphemeral(tokenID string) (jwttrust.EphemeralToken, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	et, ok := e.tokens[tokenID]
+	return et, ok
+}
+
+func (e *mapExchanger) RevokeEphemeral(tokenID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, ok := e.tokens[tokenID]
+	delete(e.tokens, tokenID)
+	return ok
+}
 
 type countingResolver struct {
 	mu    sync.Mutex
@@ -226,6 +253,19 @@ func TestBlindTunnelRateLimitZeroDNS(t *testing.T) {
 			}
 			h.state.mu.Unlock()
 
+			// Unauthenticated CONNECTs (407) must emit zero DNS queries and
+			// must not spend the valid token's blind-tunnel budget.
+			for i := range 2 * burst {
+				c, r := h.connect(fmt.Sprintf("unauth-%d.example:443", i), "")
+				c.Close()
+				if r.StatusCode != http.StatusProxyAuthRequired {
+					t.Fatalf("unauthenticated CONNECT %d = %d, want 407", i, r.StatusCode)
+				}
+			}
+			if got := res.calls.Load(); got != 0 {
+				t.Fatalf("unauthenticated CONNECTs triggered %d DNS lookups, want 0", got)
+			}
+
 			auth1 := basicAuth(agentID, h.token)
 			for i := range burst {
 				target := fmt.Sprintf("rnd-%d.example:443", i)
@@ -296,6 +336,214 @@ func TestBlindTunnelRateLimitZeroDNS(t *testing.T) {
 			logs := h.logs.String()
 			if !strings.Contains(logs, "reason=tunnel_rate_limit") || !strings.Contains(logs, "status=429") {
 				t.Fatalf("logs missing tunnel_rate_limit 429 entry:\n%s", logs)
+			}
+		})
+	}
+}
+
+// TestBlindTunnelRateLimitEphemeralSharesInstanceBucket proves that multiple
+// ephemeral tokens minted for the same verified InstanceID (or TrustID when
+// InstanceID is empty) share one blind-tunnel rate-limit bucket, preventing a
+// workload from resetting its burst or churning the limiter table via repeated
+// JWT exchanges, while distinct runs keep independent buckets.
+func TestBlindTunnelRateLimitEphemeralSharesInstanceBucket(t *testing.T) {
+	t.Parallel()
+	const burst = 4
+	res := &countingResolver{addr: netip.MustParseAddr("93.184.216.34")}
+	exch := &mapExchanger{tokens: map[string]jwttrust.EphemeralToken{}}
+	h := newHarness(t, func(cfg *Config) {
+		cfg.Resolver = res
+		cfg.Dial = pipeDial
+		cfg.JWTExchanger = exch
+		cfg.TunnelRatePerMin = 60
+		cfg.TunnelBurst = burst
+	})
+
+	mintEphemeral := func(agent, trustID, instanceID string) string {
+		t.Helper()
+		id, sec, err := store.NewTokenSecret()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok := store.Token{
+			ID:         id,
+			AgentID:    agent,
+			SecretHash: store.HashSecret(sec),
+			ExpiresAt:  h.clock().Add(time.Hour),
+		}
+		h.state.mu.Lock()
+		h.state.tokens[id] = tok
+		h.state.mu.Unlock()
+		exch.mu.Lock()
+		exch.tokens[id] = jwttrust.EphemeralToken{
+			Token:      tok,
+			TrustID:    trustID,
+			InstanceID: instanceID,
+		}
+		exch.mu.Unlock()
+		return basicAuth(agent, store.FormatToken(id, sec))
+	}
+
+	// Exhaust burst with ephemeral token #1 for run:100.
+	ephRun1A := mintEphemeral("ci-runner", "trust-ci", "run:100")
+	for i := range burst {
+		c, r := h.connect(fmt.Sprintf("eph1-%d.example:443", i), ephRun1A)
+		c.Close()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("eph1 CONNECT %d = %d, want 200", i, r.StatusCode)
+		}
+	}
+	dnsAfterBurst := res.calls.Load()
+	if dnsAfterBurst != burst {
+		t.Fatalf("DNS lookups after burst = %d, want %d", dnsAfterBurst, burst)
+	}
+
+	// A freshly minted ephemeral token #2 for the SAME run:100 must share the
+	// exhausted bucket and get 429 with zero DNS lookups.
+	ephRun1B := mintEphemeral("ci-runner", "trust-ci", "run:100")
+	c, r := h.connect("eph2-bypass.example:443", ephRun1B)
+	body, _ := io.ReadAll(r.Body)
+	c.Close()
+	if r.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("second ephemeral token for same InstanceID = %d, want 429", r.StatusCode)
+	}
+	if got := strings.TrimSpace(string(body)); got != tunnelRateLimitRefusal {
+		t.Fatalf("429 body = %q, want %q", got, tunnelRateLimitRefusal)
+	}
+	if got := res.calls.Load(); got != dnsAfterBurst {
+		t.Fatalf("second ephemeral token triggered %d DNS lookups, want 0", got-dnsAfterBurst)
+	}
+
+	// A different run (run:200) under the same trust gets its own independent bucket.
+	ephRun2 := mintEphemeral("ci-runner", "trust-ci", "run:200")
+	c, r = h.connect("eph-other-run.example:443", ephRun2)
+	c.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("distinct InstanceID CONNECT = %d, want 200", r.StatusCode)
+	}
+
+	// Ephemeral tokens with empty InstanceID fall back to TrustID sharing.
+	ephTrustA1 := mintEphemeral("oidc-job", "trust-no-inst", "")
+	ephTrustA2 := mintEphemeral("oidc-job", "trust-no-inst", "")
+	for i := range burst {
+		c, r := h.connect(fmt.Sprintf("trust1-%d.example:443", i), ephTrustA1)
+		c.Close()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("trust-fallback CONNECT %d = %d, want 200", i, r.StatusCode)
+		}
+	}
+	dnsBeforeTrust2 := res.calls.Load()
+	c, r = h.connect("trust2-bypass.example:443", ephTrustA2)
+	c.Close()
+	if r.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("second ephemeral token for same TrustID (empty InstanceID) = %d, want 429", r.StatusCode)
+	}
+	if got := res.calls.Load(); got != dnsBeforeTrust2 {
+		t.Fatalf("trust-fallback rate-limited CONNECT triggered %d DNS lookups, want 0", got-dnsBeforeTrust2)
+	}
+}
+
+// TestBlindTunnelRateLimitUnnamedAzureVaultZeroDNS proves that wildcard
+// unnamed Azure Key Vault hosts (<random>.vault.azure.net) for an Azure-enabled
+// token share the per-caller blind-tunnel rate limit and enforce
+// Config.CheckTunnelHost before TLS termination and DNS resolution (both
+// unlocked and locked), while named credentialed Key Vaults remain unaffected.
+func TestBlindTunnelRateLimitUnnamedAzureVaultZeroDNS(t *testing.T) {
+	t.Parallel()
+	const (
+		namedVault   = "named-vault.vault.azure.net"
+		blockedVault = "blocked-vault.vault.azure.net"
+		burst        = 3
+	)
+	for _, locked := range []bool{false, true} {
+		name := "unlocked"
+		if locked {
+			name = "locked"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			res := &countingResolver{addr: netip.MustParseAddr("93.184.216.34")}
+			h := newHarness(t, func(cfg *Config) {
+				cfg.Resolver = res
+				cfg.Dial = pipeDial
+				cfg.TunnelRatePerMin = 60
+				cfg.TunnelBurst = burst
+				cfg.CheckTunnelHost = func(hostName, _ string) error {
+					if hostName == blockedVault {
+						return errors.New("vault host is not allowed")
+					}
+					return nil
+				}
+			})
+			// Add an Azure credential naming named-vault.vault.azure.net and grant
+			// the machine token access to it so other *.vault.azure.net hosts route
+			// through s.unnamedVault.
+			h.state.mu.Lock()
+			h.state.creds = append(h.state.creds, store.Credential{
+				ID:     "azure-main",
+				Allow:  []allowlist.Rule{{Host: namedVault, Methods: []string{"*"}, Path: "/**"}},
+				Inject: []store.Injection{{Host: namedVault, Scheme: store.SchemeAzureOAuth}},
+				Gate:   azure.Gate,
+			})
+			tok := h.state.tokens[h.tokenID]
+			tok.Credentials = append(tok.Credentials, "azure-main")
+			h.state.tokens[h.tokenID] = tok
+			h.state.mu.Unlock()
+			if locked {
+				h.state.setUnlocked(false)
+			}
+			auth := basicAuth(agentID, h.token)
+
+			// 1. CheckTunnelHost refuses blocked unnamed vault with 403 and zero DNS.
+			c, r := h.connect(blockedVault+":443", auth)
+			body, _ := io.ReadAll(r.Body)
+			c.Close()
+			if r.StatusCode != http.StatusForbidden {
+				t.Fatalf("blocked unnamed vault CONNECT = %d, want 403", r.StatusCode)
+			}
+			if !strings.HasPrefix(string(body), "scro:") {
+				t.Fatalf("blocked unnamed vault body = %q, want scro: prefix", string(body))
+			}
+			if got := res.calls.Load(); got != 0 {
+				t.Fatalf("blocked unnamed vault triggered %d DNS lookups, want 0", got)
+			}
+
+			// 2. Remaining burst (burst - 1) unnamed vault CONNECTs succeed.
+			for i := range burst - 1 {
+				c, r := h.connect(fmt.Sprintf("rnd-%d.vault.azure.net:443", i), auth)
+				c.Close()
+				if r.StatusCode != http.StatusOK {
+					t.Fatalf("unnamed vault CONNECT %d = %d, want 200", i, r.StatusCode)
+				}
+			}
+
+			// 3. Past burst, further unnamed vault CONNECTs return 429 with zero DNS.
+			dnsBeforeFlood := res.calls.Load()
+			for i := range 10 {
+				c, r := h.connect(fmt.Sprintf("flood-%d.vault.azure.net:443", i), auth)
+				body, _ := io.ReadAll(r.Body)
+				c.Close()
+				if r.StatusCode != http.StatusTooManyRequests {
+					t.Fatalf("flood unnamed vault CONNECT %d = %d, want 429", i, r.StatusCode)
+				}
+				if got := strings.TrimSpace(string(body)); got != tunnelRateLimitRefusal {
+					t.Fatalf("429 body = %q, want %q", got, tunnelRateLimitRefusal)
+				}
+				if ra, err := strconv.Atoi(r.Header.Get("Retry-After")); err != nil || ra < 1 {
+					t.Fatalf("Retry-After = %q (err=%v), want positive integer", r.Header.Get("Retry-After"), err)
+				}
+			}
+			if got := res.calls.Load(); got != dnsBeforeFlood {
+				t.Fatalf("rate-limited unnamed vault CONNECTs triggered %d DNS lookups, want 0", got-dnsBeforeFlood)
+			}
+
+			// 4. Explicitly named Key Vault remains completely unaffected (200 OK).
+			for i := range 5 {
+				c, r := h.connect(namedVault+":443", auth)
+				c.Close()
+				if r.StatusCode != http.StatusOK {
+					t.Fatalf("named Key Vault CONNECT %d = %d, want 200", i, r.StatusCode)
+				}
 			}
 		})
 	}

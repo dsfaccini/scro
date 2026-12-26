@@ -251,16 +251,33 @@ func (p *Proxy) resolve(ctx context.Context, name string) ([]netip.Addr, error) 
 	return addrs, nil
 }
 
-func parsePort(hostport string) (uint16, error) {
-	_, portStr, err := net.SplitHostPort(hostport)
-	if err != nil {
-		return 0, err
-	}
+func parsePortStr(portStr string) (uint16, error) {
 	port64, err := strconv.ParseUint(portStr, 10, 16)
 	if err != nil {
 		return 0, err
 	}
 	return uint16(port64), nil
+}
+
+func parsePort(hostport string) (uint16, error) {
+	_, portStr, err := net.SplitHostPort(hostport)
+	if err != nil {
+		return 0, err
+	}
+	return parsePortStr(portStr)
+}
+
+func (p *Proxy) checkTunnelHost(name, hostport string) error {
+	if p.cfg.CheckTunnelHost == nil {
+		return nil
+	}
+	if err := p.cfg.CheckTunnelHost(name, hostport); err != nil {
+		if errors.Is(err, errRefused) {
+			return err
+		}
+		return fmt.Errorf("%w: %w", errRefused, err)
+	}
+	return nil
 }
 
 // dialTunnel enforces any pre-dial blind-tunnel host check
@@ -276,13 +293,8 @@ func (p *Proxy) dialTunnel(ctx context.Context, name, hostport string) (net.Conn
 	// Ordering invariant: pre-dial host checks (such as a future opt-in
 	// blind-tunnel hostname allowlist) must run before dialGuarded calls
 	// resolve(), so refused hostnames emit zero DNS queries.
-	if p.cfg.CheckTunnelHost != nil {
-		if err := p.cfg.CheckTunnelHost(name, hostport); err != nil {
-			if errors.Is(err, errRefused) {
-				return nil, err
-			}
-			return nil, fmt.Errorf("%w: %w", errRefused, err)
-		}
+	if err := p.checkTunnelHost(name, hostport); err != nil {
+		return nil, err
 	}
 	return p.dialGuarded(ctx, name, port)
 }
@@ -381,14 +393,14 @@ func contains(addrs []netip.Addr, a netip.Addr) bool {
 // a validated IP. Under proxytest only, explicitly mapped test upstream hosts
 // in Config.OAuthAllowHost are allowed to reach their local test fixture.
 func (p *Proxy) dialPublic(ctx context.Context, network, address string) (net.Conn, error) {
-	name, _, err := net.SplitHostPort(address)
+	name, portStr, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, err
 	}
 	if p.cfg.OAuthAllowHost != nil && p.cfg.OAuthAllowHost(name) {
 		return p.dialUpstream(ctx, network, address)
 	}
-	port, err := parsePort(address)
+	port, err := parsePortStr(portStr)
 	if err != nil {
 		return nil, err
 	}
