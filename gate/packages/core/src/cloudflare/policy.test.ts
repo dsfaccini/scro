@@ -14,14 +14,14 @@ import { utf8 } from "../digest"
 import { canonicalJson } from "../intent"
 import { asJson, resolvePointer } from "../render-model"
 import { type CloudflareActionName, cloudflareActionNames, cloudflareActions } from "./actions"
-import { type CloudflareGrant, cloudflareGrantCovers, cloudflareGrantScopeFor, type CloudflareGrantWidth, coveringCloudflareGrants } from "./grant"
+import { type CloudflareGrant, CloudflareGrantScope, cloudflareGrantContains, cloudflareGrantCovers, cloudflareGrantScopeFor, type CloudflareGrantWidth, cloudflareGrantWidthsFor, coveringCloudflareGrants } from "./grant"
 import { buildCloudflareIntent, type CloudflareIntent, cloudflareIntentSummary, cloudflareRetryRequest, gatherCloudflareIntent, parseCloudflareIntent } from "./intent"
 import { type CloudflareCallAction, CloudflareResolver, classifyCloudflareWithLookups } from "./lookup"
 import { cloudflareDefaultPolicy, cloudflareGrantCapFor, CloudflarePolicy, type CloudflareRule, evaluateCloudflare } from "./policy"
 import { cloudflareAgentProposalIssue, cloudflarePolicyDiff } from "./policy-diff"
 import { cloudflareAskedAction, cloudflareGrantOffer, cloudflarePreselectedWidth, cloudflarePresenter } from "./present"
 import { applyCloudflareEdits } from "./proposal"
-import { A, account, api, authorize, envelope, fakeCloudflare, form, metadata, module, realRequests, type Sent, Z, zone, zoneAnswer } from "./requests.fixture"
+import { A, account, api, authorize, envelope, fakeCloudflare, form, formHeaders, metadata, module, realRequests, type Sent, Z, zone, zoneAnswer } from "./requests.fixture"
 
 /** A Cloudflare that answers every lookup: the zone, any record by id, any Workers v2 Worker as `api`, settings with no binding. */
 const everything = () =>
@@ -293,6 +293,165 @@ describe("grants", () => {
       const [action] = out.actions
       if (action === undefined) throw new Error("no action")
       assert.isTrue(Result.isFailure(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action, width: "exact", limit: { minutes: 1, uses: 1 } })))
+    }),
+  )
+
+  it.effect("#223: exact grants pin ruleset_phase, ruleset/rule, snippet_name, and route_id without widening across sibling targets", () =>
+    Effect.gen(function* () {
+      const pairs: ReadonlyArray<readonly [string, Sent, Sent, string]> = [
+        [
+          "updateZoneEntrypointRuleset",
+          { method: "PUT", url: `${Z}/rulesets/phases/http_request_firewall_custom/entrypoint`, body: { rules: [] } },
+          { method: "PUT", url: `${Z}/rulesets/phases/http_ratelimit/entrypoint`, body: { rules: [] } },
+          "ruleset-phase/http_request_firewall_custom",
+        ],
+        [
+          "updateZoneRulesetRule (different ruleset & rule)",
+          { method: "PATCH", url: `${Z}/rulesets/rs_waf_block/rules/r_1`, body: { enabled: false } },
+          { method: "PATCH", url: `${Z}/rulesets/rs_ddos_override/rules/r_999`, body: { enabled: false } },
+          "ruleset-rule/rs_waf_block/r_1",
+        ],
+        [
+          "updateZoneRulesetRule (sibling rule in same ruleset)",
+          { method: "PATCH", url: `${Z}/rulesets/rs_waf_block/rules/r_1`, body: { enabled: false } },
+          { method: "PATCH", url: `${Z}/rulesets/rs_waf_block/rules/r_2`, body: { enabled: false } },
+          "ruleset-rule/rs_waf_block/r_1",
+        ],
+        [
+          "updateZoneSnippet",
+          { method: "PUT", url: `${Z}/snippets/header_fix`, body: form([{ name: "metadata", content: JSON.stringify({ main_module: "fix.js" }) }]), headers: formHeaders },
+          { method: "PUT", url: `${Z}/snippets/auth_bypass`, body: form([{ name: "metadata", content: JSON.stringify({ main_module: "bypass.js" }) }]), headers: formHeaders },
+          "snippet/header_fix",
+        ],
+        [
+          "worker-routes-delete-route",
+          { method: "DELETE", url: `${Z}/workers/routes/rt_dev` },
+          { method: "DELETE", url: `${Z}/workers/routes/rt_prod` },
+          "route/rt_dev",
+        ],
+      ]
+      for (const [label, target, sibling, wantResource] of pairs) {
+        const [a] = yield* actionsOf(authorize(target))
+        if (a === undefined) return assert.fail(`no action for ${label}`)
+        assert.strictEqual(a.resource, wantResource, label)
+        assert.deepStrictEqual(cloudflareGrantWidthsFor(a), ["exact", "anyOperation"], label)
+        const exact = grantOf(a, "exact")
+        assert.strictEqual(exact.scope.targets.resource, wantResource, label)
+        assert.deepStrictEqual(yield* covered(exact, authorize(target)), [{ id: "g1", count: 1 }], label)
+        assert.strictEqual(yield* covered(exact, authorize(sibling)), undefined, label)
+        const any = grantOf(a, "anyOperation")
+        assert.strictEqual(yield* covered(any, authorize(sibling)), undefined, label)
+      }
+      // Standalone DELETE /zones/{zone_id}/workers/routes/{route_id} does not preselect deploy anyOperation,
+      // and DELETE /accounts/{account_id}/workers/domains/{domain_id} with unknown zone gets no grant.
+      const [routeDelete] = yield* actionsOf(authorize({ method: "DELETE", url: `${Z}/workers/routes/rt_dev` }))
+      assert.isDefined(routeDelete)
+      if (routeDelete !== undefined) assert.isUndefined(cloudflarePreselectedWidth(routeDelete))
+      const [domainDelete] = yield* actionsOf(authorize({ method: "DELETE", url: `${A}/workers/domains/dom_1` }))
+      assert.isDefined(domainDelete)
+      if (domainDelete !== undefined) {
+        assert.strictEqual(domainDelete.resource, "domain/dom_1")
+        assert.deepStrictEqual(cloudflareGrantWidthsFor(domainDelete), [])
+      }
+    }),
+  )
+
+  it.effect("#223: DNS record_write and record_delete anyOperation grants pin recordType and reject type changes or renames", () =>
+    Effect.gen(function* () {
+      const writeA = authorize({ method: "POST", url: `${Z}/dns_records`, body: { name: "preview.example.com", type: "A", content: "198.51.100.4", proxied: true } })
+      const writeTxt = authorize({ method: "POST", url: `${Z}/dns_records`, body: { name: "preview.example.com", type: "TXT", content: "v=spf1 -all" } })
+      const [actionA] = yield* actionsOf(writeA)
+      if (actionA === undefined) return assert.fail("no DNS write action")
+      const anyA = grantOf(actionA, "anyOperation")
+      assert.strictEqual(anyA.scope.targets.recordType, "A")
+      assert.deepStrictEqual(yield* covered(anyA, writeA), [{ id: "g1", count: 1 }])
+      assert.strictEqual(yield* covered(anyA, writeTxt), undefined)
+
+      // PATCH updating content of an existing A record at the same name (omitting type) is covered;
+      // PATCH changing its type to TXT or renaming it offers exact only and is NOT covered.
+      const recordId = "372e67954025e0ba6aaa6d586b9e0b59"
+      const previewResolver = fakeCloudflare((url) => {
+        if (url === `${api}/zones/${zone}`) return zoneAnswer
+        if (url === `${api}/zones/${zone}/dns_records/${recordId}`) {
+          return envelope({ id: recordId, name: "preview.example.com", type: "A", content: "198.51.100.4", proxied: true })
+        }
+        return undefined
+      })
+      const resolvePreview = (sent: Sent) =>
+        Effect.gen(function* () {
+          const out = yield* Effect.provideService(classifyCloudflareWithLookups(authorize(sent)), CloudflareResolver, previewResolver.resolver)
+          return out.actions[0]
+        })
+      const patchContent = yield* resolvePreview({ method: "PATCH", url: `${Z}/dns_records/${recordId}`, body: { content: "198.51.100.9" } })
+      const patchToTxt = yield* resolvePreview({ method: "PATCH", url: `${Z}/dns_records/${recordId}`, body: { type: "TXT", content: "v=spf1 -all" } })
+      const patchRename = yield* resolvePreview({ method: "PATCH", url: `${Z}/dns_records/${recordId}`, body: { name: "other.example.com" } })
+      const deleteA = yield* resolvePreview({ method: "DELETE", url: `${Z}/dns_records/${recordId}` })
+      if (patchContent === undefined || patchToTxt === undefined || patchRename === undefined || deleteA === undefined) {
+        return assert.fail("expected DNS actions")
+      }
+      assert.isTrue(cloudflareGrantCovers(cloudflareDefaultPolicy, anyA, { agentId: "laptop", action: patchContent, now: 1000 }))
+      assert.isFalse(cloudflareGrantCovers(cloudflareDefaultPolicy, anyA, { agentId: "laptop", action: patchToTxt, now: 1000 }))
+      assert.isFalse(cloudflareGrantCovers(cloudflareDefaultPolicy, anyA, { agentId: "laptop", action: patchRename, now: 1000 }))
+      assert.deepStrictEqual(cloudflareGrantWidthsFor(patchToTxt), ["exact"])
+      assert.deepStrictEqual(cloudflareGrantWidthsFor(patchRename), ["exact"])
+
+      // dns.record_delete anyOperation pins before.type ("A") and does not cover a TXT delete at the same name.
+      const anyDeleteA = grantOf(deleteA, "anyOperation")
+      assert.strictEqual(anyDeleteA.scope.targets.recordType, "A")
+      const txtDeleteResolver = fakeCloudflare((url) => {
+        if (url === `${api}/zones/${zone}`) return zoneAnswer
+        if (url === `${api}/zones/${zone}/dns_records/${recordId}`) {
+          return envelope({ id: recordId, name: "preview.example.com", type: "TXT", content: "v=spf1 -all" })
+        }
+        return undefined
+      })
+      const deleteTxt = (yield* Effect.provideService(
+        classifyCloudflareWithLookups(authorize({ method: "DELETE", url: `${Z}/dns_records/${recordId}` })),
+        CloudflareResolver,
+        txtDeleteResolver.resolver,
+      )).actions[0]
+      if (deleteTxt === undefined) return assert.fail("no deleteTxt")
+      assert.isTrue(cloudflareGrantCovers(cloudflareDefaultPolicy, anyDeleteA, { agentId: "laptop", action: deleteA, now: 1000 }))
+      assert.isFalse(cloudflareGrantCovers(cloudflareDefaultPolicy, anyDeleteA, { agentId: "laptop", action: deleteTxt, now: 1000 }))
+
+      // Schema refuses a DNS anyOperation grant without recordType, and cloudflareGrantContains respects recordType.
+      assert.isTrue(
+        Result.isFailure(
+          Schema.decodeUnknownResult(CloudflareGrantScope)({
+            agentId: "laptop",
+            action: "dns.record_write",
+            width: "anyOperation",
+            targets: { account, zoneId: zone, zone: "example.com", resource: "record/preview.example.com" },
+            limit: { minutes: 15, uses: 5 },
+          }),
+        ),
+      )
+      const [actionTxt] = yield* actionsOf(writeTxt)
+      if (actionTxt === undefined) return assert.fail("no actionTxt")
+      assert.isTrue(cloudflareGrantContains(anyA.scope, grantOf(actionA, "exact").scope))
+      assert.isTrue(cloudflareGrantContains(anyA.scope, grantOf(patchContent, "exact").scope))
+      assert.isFalse(cloudflareGrantContains(anyA.scope, grantOf(actionTxt, "exact").scope))
+      assert.isFalse(cloudflareGrantContains(anyA.scope, grantOf(patchToTxt, "exact").scope))
+      assert.isFalse(cloudflareGrantContains(anyA.scope, grantOf(patchRename, "exact").scope))
+
+      // Presenter labels include recordType on DNS anyOperation and human target names on new path resources.
+      const dnsDecision = yield* decide(cloudflareDefaultPolicy, writeA)
+      const dnsGathered = yield* gatherCloudflareIntent(writeA, dnsDecision)
+      const dnsIntent = buildCloudflareIntent({ call: writeA, url: writeA.url, decision: dnsDecision, gathered: dnsGathered, credential: { id: "cloudflare-main" }, bodyHmac: "1".repeat(64) })
+      const dnsOffer = cloudflareGrantOffer(cloudflareDefaultPolicy, dnsIntent)
+      assert.strictEqual(
+        dnsOffer?.choices.find((c) => c.width === "anyOperation")?.label,
+        "Create or change any DNS record at the name preview.example.com (example.com) of type A",
+      )
+      const rulesetCall = authorize({ method: "PUT", url: `${Z}/rulesets/phases/http_request_firewall_custom/entrypoint`, body: { rules: [] } })
+      const rulesetDecision = yield* decide(cloudflareDefaultPolicy, rulesetCall)
+      const rulesetGathered = yield* gatherCloudflareIntent(rulesetCall, rulesetDecision)
+      const rulesetIntent = buildCloudflareIntent({ call: rulesetCall, url: rulesetCall.url, decision: rulesetDecision, gathered: rulesetGathered, credential: { id: "cloudflare-main" }, bodyHmac: "1".repeat(64) })
+      const rulesetOffer = cloudflareGrantOffer(cloudflareDefaultPolicy, rulesetIntent)
+      assert.strictEqual(
+        rulesetOffer?.choices.find((c) => c.width === "anyOperation")?.label,
+        "Create, change or delete the ruleset phase http_request_firewall_custom (example.com)",
+      )
     }),
   )
 })

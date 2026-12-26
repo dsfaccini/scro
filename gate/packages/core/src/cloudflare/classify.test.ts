@@ -8,7 +8,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import headersFile from "../../../../../proxy/docs/testdata/cloudflare_headers.json"
 import { Result } from "effect"
-import { type CloudflareActionName, cloudflareActionNames } from "./actions"
+import { type CloudflareActionName, cloudflareActionNames, cloudflareActions } from "./actions"
 import {
   type CloudflareAction,
   type CloudflareClassification,
@@ -143,8 +143,73 @@ describe("targets", () => {
       [{ method: "POST", url: `${A}/containers/registries/registry.cloudflare.com/credentials`, body: { expiration_minutes: 15, permissions: ["push", "pull"] } }, "registry/registry.cloudflare.com"],
       [{ method: "POST", url: `${A}/containers/applications`, body: { name: "app", configuration: {} } }, ""],
       [{ method: "GET", url: `${A}/tokens` }, ""],
+      [{ method: "PUT", url: `${Z}/rulesets/phases/http_request_firewall_custom/entrypoint`, body: {} }, "ruleset-phase/http_request_firewall_custom"],
+      [{ method: "PATCH", url: `${Z}/rulesets/rs_waf_block/rules/r_1`, body: {} }, "ruleset-rule/rs_waf_block/r_1"],
+      [{ method: "PUT", url: `${Z}/rulesets/rs_waf_block`, body: {} }, "ruleset/rs_waf_block"],
+      [{ method: "PUT", url: `${Z}/snippets/header_fix`, body: form([{ name: "metadata", content: JSON.stringify({ main_module: "fix.js" }) }]), headers: formHeaders }, "snippet/header_fix"],
+      [{ method: "DELETE", url: `${Z}/workers/routes/rt_dev` }, "route/rt_dev"],
+      [{ method: "PUT", url: `${Z}/workers/routes/rt_dev`, body: { pattern: "dev.example.com/*" } }, "route/rt_dev"],
+      [{ method: "DELETE", url: `${A}/workers/domains/dom_1` }, "domain/dom_1"],
+      [{ method: "PUT", url: `${Z}/logpush/jobs/42`, body: { enabled: true } }, "logpush/42"],
+      [{ method: "PATCH", url: `${Z}/custom_hostnames/ch_1`, body: {} }, "custom-hostname/ch_1"],
+      [{ method: "PUT", url: `${A}/gateway/rules/gw_1`, body: {} }, "gateway-rule/gw_1"],
+      [{ method: "PATCH", url: `${Z}/firewall/access_rules/rules/fw_1`, body: {} }, "firewall-rule/fw_1"],
+      [{ method: "PUT", url: `${Z}/pagerules/pr_1`, body: {} }, "pagerule/pr_1"],
+      [{ method: "PUT", url: `${Z}/email/routing/rules/er_1`, body: {} }, "email-rule/er_1"],
+      [{ method: "PUT", url: `${A}/access/policies/pol_1`, body: {} }, "access-policy/pol_1"],
+      [{ method: "DELETE", url: `${A}/tokens/tok_1` }, "token/tok_1"],
+      [{ method: "PUT", url: `${A}/cws/policies/cws_1`, body: {} }, "cws-policies/cws_1"],
+      [{ method: "POST", url: `${A}/browser-rendering/script/sess_1`, body: {} }, "browser-rendering-script/sess_1"],
     ]
     for (const [sent, resource] of cases) assert.strictEqual(only(sent).resource, resource, sent.url)
+  })
+
+  it("#223: pins every extra path parameter across all askable and ai.invoke operations without leaking model/", () => {
+    const legacyPrefixes = /^(worker|bucket|kv|d1|project|queue|tunnel|app|store|model|container|registry)\//
+    const paramsOf = (template: string): ReadonlyArray<string> =>
+      [...template.matchAll(/\{([A-Za-z0-9_-]+)\+?\}/g)].map((m) => m[1] ?? "")
+    const buildUrl = (template: string, mutateIdx: number): string => {
+      let idx = 0
+      return `${api}${template.replaceAll(/\{[^}]+\}/g, (p) => {
+        if (p.endsWith("+}")) {
+          const cur = idx++
+          return cur === mutateIdx ? "@cf/meta/llama-3.1-bbb" : "@cf/meta/llama-3.1-aaa"
+        }
+        const name = p.slice(1, -1)
+        if (name === "account_id") return account
+        if (name === "zone_id") return zone
+        const cur = idx++
+        return cur === mutateIdx ? `v${cur}-bbb` : `v${cur}-aaa`
+      })}`
+    }
+    const failures: Array<string> = []
+    for (const op of [...cloudflareModel.operations, ...handRows]) {
+      const { action } = operationAction(op)
+      const meta = cloudflareActions[action]
+      if (meta.locked || (meta.defaultMode !== "ask" && action !== "ai.invoke")) continue
+      const pass = ("pass" in op && op.pass === true) || (op.security ?? []).some((s) => s === "assets_jwt" || s === "pages_upload_token")
+      if (pass) continue
+      const extra = paramsOf(op.template).filter((p) => p !== "account_id" && p !== "zone_id")
+      if (extra.length === 0) continue
+      const out = classify({ method: op.method, url: buildUrl(op.template, -1) })
+      if (Result.isFailure(out)) continue
+      const [first] = out.success.actions
+      if (first === undefined) continue
+      if (first.resource === "") failures.push(`empty resource: ${action} ${op.method} ${op.template} (${op.id})`)
+      if (first.resource?.startsWith("model/") === true && !op.template.includes("/ai/run/")) {
+        failures.push(`unexpected model/ prefix: ${action} ${op.template} -> ${first.resource}`)
+      }
+      if (first.resource === undefined || first.resource === "" || legacyPrefixes.test(first.resource)) continue
+      for (let i = 0; i < extra.length; i++) {
+        const mutated = classify({ method: op.method, url: buildUrl(op.template, i) })
+        if (Result.isFailure(mutated)) continue
+        const [other] = mutated.success.actions
+        if (other?.resource === first.resource) {
+          failures.push(`unpinned param ${extra[i] ?? ""}: ${action} ${op.method} ${op.template} -> ${first.resource}`)
+        }
+      }
+    }
+    assert.deepStrictEqual(failures, [])
   })
 
   it("keeps an R2 object's key and a KV key beside the resource", () => {
