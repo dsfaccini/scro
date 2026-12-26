@@ -244,10 +244,11 @@ labels in screen order. Every tap that changes the vault asks for a passkey.
      (`proxy/docs/deploy.md`).
    - Tap **Add machine**.
 
-   "Machine token for laptop" shows the token once. Keep **Env
-   file only** and tap **Copy setup line** for step 6. **Show the setup
-   line** shows the line, and under it **Without the scro CLI**, the setup
-   command for a machine without the CLI. **Done, hide the token** drops it
+   "Machine token for laptop" shows the token once. Tap
+   **Copy setup line** for step 6. **Show the setup line** shows the line.
+   **Other ways to set it up** has the commands for a machine without the
+   token forwarder, and under **Without the scro CLI**, the setup command for
+   a machine without the CLI. **Done, hide the token** drops it
    from the page for good.
 
 ## 5. Set up the gate process
@@ -337,7 +338,7 @@ again with a fresh vault setup line. The CLI changes no shell without
 
 For CLI-free setup, make sure only you can write to the setup path. Move an
 unsafe `~/.config/scro` aside and create a fresh directory at mode 0700 before
-pasting the command under **Show the setup line**, **Without the scro CLI**.
+pasting the command under **Other ways to set it up**, **Without the scro CLI**.
 The command carries the CA. `proxy/README.md`, "Run it", shows it whole.
 The env file then holds lines like these:
 

@@ -2231,9 +2231,9 @@ try {
   await page.waitForSelector("#minted button:has-text('Retry reading proxy CA')", { timeout: 10000 });
   const mintedFailedState = await page.evaluate(() => ({
     copyDisabled: document.querySelector("#minted .copy-button")?.disabled === true,
-    setupCommandCount: document.querySelectorAll('#minted pre[aria-label="Setup command for the machine"]').length,
+    setupCommandCount: document.querySelectorAll('#minted pre[aria-label^="Setup command for the machine"]').length,
     rawDownloadCount: document.querySelectorAll("#minted a[download='ca.pem'], #minted a[href='/v1/ca.pem']").length,
-    runHintHidden: document.querySelector("#minted-run-command")?.hidden === true,
+    runHintHidden: document.querySelector("#minted-run-command")?.hidden === true && document.querySelector("#minted-ways")?.hidden === true,
   }));
   expect("minted: failed /v1/status withholds CA-bearing output and does not fall back to cached ca_hash or raw download",
     mintedFailedState.copyDisabled && mintedFailedState.setupCommandCount === 0
@@ -2247,7 +2247,7 @@ try {
   await page.waitForSelector("#minted button:has-text('Retry reading proxy CA')", { timeout: 10000 });
   const mintedMismatchState = await page.evaluate(() => ({
     copyDisabled: document.querySelector("#minted .copy-button")?.disabled === true,
-    setupCommandCount: document.querySelectorAll('#minted pre[aria-label="Setup command for the machine"]').length,
+    setupCommandCount: document.querySelectorAll('#minted pre[aria-label^="Setup command for the machine"]').length,
     rawDownloadCount: document.querySelectorAll("#minted a[download='ca.pem'], #minted a[href='/v1/ca.pem']").length,
     hasBogusHash: (document.querySelector("#minted")?.textContent || "").includes("deadbeef"),
   }));
@@ -2263,7 +2263,7 @@ try {
   await page.waitForSelector("#minted button:has-text('Retry reading proxy CA')", { timeout: 10000 });
   const mintedMissingHashState = await page.evaluate(() => ({
     copyDisabled: document.querySelector("#minted .copy-button")?.disabled === true,
-    setupCommandCount: document.querySelectorAll('#minted pre[aria-label="Setup command for the machine"]').length,
+    setupCommandCount: document.querySelectorAll('#minted pre[aria-label^="Setup command for the machine"]').length,
     rawDownloadCount: document.querySelectorAll("#minted a[download='ca.pem'], #minted a[href='/v1/ca.pem']").length,
   }));
   expect("minted: missing /v1/status ca_hash withholds CA-bearing output rather than leaving stale certs current",
@@ -2335,25 +2335,30 @@ const caCommand = [
   `cat > "$scro_ca_t" <<'EOF' && chmod 644 "$scro_ca_t" && [ ! -d "$HOME/.config/scro/ca.pem" ] && mv -f "$scro_ca_t" "$HOME/.config/scro/ca.pem" || { rm -f "$scro_ca_t"; printf '%s\\n' '${caPemFailed}' >&2; exit 1; }\n${caText}EOF`,
   `{ ${hashLine}; } || { printf '%s\\n' '${caCertsFailed}' >&2; exit 1; }`,
 ].join("\n");
-const setupPre = '#minted pre[aria-label="Setup command for the machine"]';
+const setupPre = '#minted pre[aria-label="Setup command for the machine: Env file only"]';
 await page.waitForFunction(() => (document.querySelector('#minted pre[aria-label="Setup line for the machine"]')?.textContent || "").includes("ca-sha256="), { timeout: 10000 });
 const noProxy = (await vaultRead("/v1/status")).no_proxy;
-checks.setupChoice = { legend: (await text("#minted fieldset.segmented legend"))[0],
-  choices: await page.evaluate(() => [...document.querySelectorAll("#minted fieldset.segmented label")].map((l) => [l.textContent, l.querySelector("input").checked])) };
-expect("minted: the setup command comes in three variants, Token forwarder picked by default", checks.setupChoice.legend === "Where scro applies"
-  && JSON.stringify(checks.setupChoice.choices) === JSON.stringify([["Token forwarder", true], ["Env file only", false], ["Every shell", false]]), checks.setupChoice);
-// Switch to Env file only for the fallback without-CLI command assertions below.
-await page.click("#minted fieldset.segmented label:has-text('Env file only') input");
+// One setup line serves every way to set the machine up, so the page has no choice to make before the copy (C-one-setup-line).
+checks.setupWays = await page.evaluate(() => ({
+  choices: document.querySelectorAll("#minted :is(input, select, fieldset)").length,
+  lines: document.querySelectorAll('#minted pre[aria-label="Setup line for the machine"]').length,
+  copyButtons: document.querySelectorAll("#minted .copy-button").length,
+  open: document.querySelector("#minted-ways").open, summary: document.querySelector("#minted-ways > summary").textContent,
+  ways: [...document.querySelectorAll("#minted-ways .setup-way")].map((way) => [way.querySelector("h4").textContent, way.querySelector("code").textContent]),
+}));
+expect("minted: one setup line with one copy button and nothing to pick, the other ways folded with their commands", JSON.stringify(checks.setupWays) === JSON.stringify({
+  choices: 0, lines: 1, copyButtons: 1, open: false, summary: "Other ways to set it up",
+  ways: [["Env file only", "scro setup env --connect"], ["Every shell", "scro setup env --connect --every-shell"]] }), checks.setupWays);
 await page.waitForFunction((sel) => (document.querySelector(sel)?.textContent || "").includes("-----BEGIN CERTIFICATE-----"), setupPre, { timeout: 10000 });
 // One button copies the setup line, which stays folded; the Handoff hint shows on a touch screen only.
 checks.mintedScreen = await page.evaluate(() => ({
-  fold: document.querySelector("#minted details.setup-fold").open, summary: document.querySelector("#minted details.setup-fold > summary").textContent,
+  fold: document.querySelector("#minted-line").open, summary: document.querySelector("#minted-line > summary").textContent,
   runCommand: document.querySelector("#minted-run-command").textContent,
   buttons: [...document.querySelectorAll("#minted button")].filter((b) => b.checkVisibility()).map((b) => b.textContent),
   handoff: document.querySelector("#minted .handoff-hint").checkVisibility(), width: document.querySelector("#minted .copy-button").getBoundingClientRect().width }));
 expect("minted: one Copy button and Done, the setup line folded, no Handoff hint with a mouse",
   checks.mintedScreen.fold === false && checks.mintedScreen.summary === "Show the setup line" && !checks.mintedScreen.handoff
-  && checks.mintedScreen.runCommand.includes("scro setup env --connect") && !checks.mintedScreen.runCommand.includes("--every-shell")
+  && checks.mintedScreen.runCommand === "From an admin terminal (not an agent's), run sudo scro setup forwarder --user NAME and paste the setup line at the prompt."
   && JSON.stringify(checks.mintedScreen.buttons) === JSON.stringify(["Copy setup lineCopied", "Done, hide the token"]), checks.mintedScreen);
 await capture("minted-setup-command");
 const lineCopy = await copySetup(true);
@@ -2366,14 +2371,17 @@ const setupLine = `https://laptop-codex:${shownToken}@broker.test:62080 ca-sha25
 checks.setupLine = { copied: lineCopy.copied, shown: await page.evaluate(() => document.querySelector('#minted pre[aria-label="Setup line for the machine"]').textContent) };
 expect("minted: Copy copies the setup line, the proxy line with the token and the SHA-256 of the proxy CA, as the fold shows it",
   lineCopy.state === "Copied" && checks.setupLine.copied === setupLine && checks.setupLine.shown === setupLine, [checks.setupLine, setupLine]);
-// Without the scro CLI: the setup command, in the fold under the line.
-await page.click("#minted details.setup-fold > summary");
+await page.click("#minted-line > summary");
 await capture("minted-setup-line");
-await page.click("#minted details.setup-fold details.help > summary:has-text('Without the scro CLI')");
-const setupCopy = await copyWith("Copy the command without the scro CLI", true);
+await page.click("#minted-line > summary");
+// Without the scro CLI: each other way's setup command, in its own fold.
+await page.click("#minted-ways > summary");
+await capture("minted-other-ways");
+await page.click("#minted-ways .setup-way[aria-label='Env file only'] > details > summary:has-text('Without the scro CLI')");
+const setupCopy = await copyWith("Copy the command without the scro CLI: Env file only", true);
 checks.setupCommand = { shown: (await page.evaluate((sel) => document.querySelector(sel).textContent, setupPre)) === setupCopy.copied,
   download: await page.locator("#minted a[download='ca.pem']").count(),
-  nodeHint: (await text("#minted details.setup-fold details.help > p.hint")).find((t) => t.startsWith("Node programs")) };
+  nodeHint: (await text("#minted > details.help > p.hint")).find((t) => t.startsWith("Node programs")) };
 // The command writes ~/.config/scro/env unless that holds another agent's proxy line, else env.<agent id> (C426).
 const ownProxyPat = (agent) => {
   const id = agent.replaceAll(".", "\\.");
@@ -2695,31 +2703,19 @@ expect("minted: the env file only command runs in sh and in bash: the CA and its
   && checks.setupRun.optOuts.length >= 2 && checks.setupRun.optOuts.every((o) => o === "0\n")
   && JSON.stringify(checks.setupRun.loaded) === JSON.stringify([`https://laptop-codex:${shownToken}@broker.test:62080`, `${agentHome}/.config/scro/ca-bundle.pem`,
     `${agentHome}/.config/scro/certs`, `${agentHome}/.config/scro/ca-bundle.pem`, "1", `scro-${ghId}`, noProxyShown, ""]), checks.setupRun);
-// The other variant: the same env file, the rc line added once, and loaded in this shell.
-await page.click("#minted fieldset.segmented label:has-text('Every shell') input");
-const everyLine = await copySetup();
-const everyRunCommand = await page.evaluate(() => document.querySelector("#minted-run-command").textContent);
-expect("minted: Every shell adds --every-shell to the command and keeps the setup line pure",
-  everyLine.copied === setupLine && everyRunCommand.includes("scro setup env --connect --every-shell"), [everyLine.copied, everyRunCommand]);
-const everyCopy = await copyWith("Copy the command without the scro CLI");
+// Every shell: the same env file, the rc line added once, and loaded in this shell.
+await page.click("#minted-ways .setup-way[aria-label='Env file only'] > details > summary");
+await page.click("#minted-ways .setup-way[aria-label='Every shell'] > details > summary:has-text('Without the scro CLI')");
+const everyCopy = await copyWith("Copy the command without the scro CLI: Every shell");
 const everyRuns = [agentShell("sh", everyCopy.copied), agentShell("bash", `${everyCopy.copied}\nprintf '%s\\n' "$GH_TOKEN"`)];
 checks.everyShell = { runs: everyRuns.map((x) => [x.status, x.err, x.out]), rc: rcLoads(),
-  hint: await page.evaluate(() => document.querySelector("#minted .title-row details.about .about-body").textContent),
+  hint: await page.evaluate(() => document.querySelector("#minted-ways .setup-way[aria-label='Every shell'] > .hint").textContent),
   sameLines: JSON.stringify(envBody(everyCopy.copied)) === JSON.stringify(envBody(setupCopy.copied)) };
 expect("minted: Every shell writes the same env file, adds the rc line once over two runs and loads the env file in the shell that runs it",
   everyCopy.copied.startsWith(mintedPrefix) && everyCopy.copied.endsWith(loadTail) && checks.everyShell.sameLines
   && everyRuns.every((x) => x.status === 0 && x.err === "") && everyRuns[1].out === `scro-${ghId}\n` && checks.everyShell.rc === 1
-  && checks.everyShell.hint.includes("Every shell: Adds a line to your shell's rc file, for the machine's first token only.") && checks.everyShell.hint.includes("Restart any agent already running there."), checks.everyShell);
+  && checks.everyShell.hint.includes("Adds a line to your shell's rc file, for the machine's first token only.") && checks.everyShell.hint.includes("Restart any agent already running there."), checks.everyShell);
 await capture("minted-every-shell");
-// The third variant: Token forwarder shows sudo scro setup forwarder --user NAME, keeps the setup line pure, and hides the without-CLI shell command.
-await page.click("#minted fieldset.segmented label:has-text('Token forwarder') input");
-const forwarderLine = await copySetup();
-const forwarderRunCommand = await page.evaluate(() => document.querySelector("#minted-run-command").textContent);
-const forwarderWithoutHidden = await page.evaluate(() => document.querySelector("#minted details.setup-fold details.help").hidden);
-expect("minted: Token forwarder shows sudo scro setup forwarder --user NAME, keeps the setup line pure, and hides the without-CLI fold",
-  forwarderLine.copied === setupLine && forwarderRunCommand.includes("sudo scro setup forwarder --user NAME") && forwarderWithoutHidden === true,
-  [forwarderLine.copied, forwarderRunCommand, forwarderWithoutHidden]);
-await page.click("#minted fieldset.segmented label:has-text('Every shell') input");
 // A second agent's commands, on a machine whose env file holds another agent's token: both variants write
 // env.laptop-codex beside it, leave it and the rc file as they are, and print the hints for env.laptop-codex.
 const firstToken = "export HTTPS_PROXY=https://laptop-first:scro_AAAAAAAAAAA_first@broker.test:62080\nexport GH_TOKEN=scro-first\n";
@@ -3446,8 +3442,8 @@ await page.fill("#token-cidrs", "0.0.0.0/0\n::/0");
 await page.click("#token-form button[type=submit]");
 await page.click("#tap-approve");
 await page.waitForSelector("#minted:not([hidden])", { timeout: 15000 });
-await page.click("#minted fieldset.segmented label:has-text('Env file only') input");
-checks.awsSetup = envBody(await page.evaluate(() => document.querySelector('#minted pre[aria-label="Setup command for the machine"]').textContent)).slice(1 + gitCredentialLines.length);
+await page.waitForSelector(setupPre, { state: "attached", timeout: 10000 });
+checks.awsSetup = envBody(await page.evaluate(() => document.querySelector('#minted pre[aria-label="Setup command for the machine: Env file only"]').textContent)).slice(1 + gitCredentialLines.length);
 expect("AWS preset: the setup lines carry the AWS lines, say why the region lines are left out, and how S3 reaches every bucket", JSON.stringify(checks.awsSetup.slice(9)) === JSON.stringify([
   'export AWS_CA_BUNDLE="$SSL_CERT_FILE"', "export AWS_REQUEST_CHECKSUM_CALCULATION=when_required", "export AWS_STS_REGIONAL_ENDPOINTS=regional",
   "# AWS: these credentials name several regions (eu-west-1, us-east-1), so no region line: pass the region in code",
@@ -4302,7 +4298,7 @@ checks.mintAlerts.tapRow = await page.evaluate(() => [...document.querySelectorA
 checks.noCredentialsTap = await page.evaluate(() => [...document.querySelectorAll("#tap .facts-dl dt")].map((dt) => [dt.textContent, dt.nextElementSibling.textContent]).find(([k]) => k === "Credentials"));
 await page.click("#tap-approve");
 await page.waitForSelector("#minted:not([hidden])", { timeout: 15000 });
-await page.click("#minted fieldset.segmented label:has-text('Env file only') input");
+await page.waitForSelector(setupPre, { state: "attached", timeout: 10000 });
 const importToken = (await vaultRead("/v1/tokens")).tokens.find((t) => t.agent_id === "laptop-import");
 // The token list redraws after the flow, a little later than the minted token shows.
 checks.noCredentialsRow = (await settle(() => page.evaluate(() => [...document.querySelectorAll("#token-list > li")]
@@ -4310,7 +4306,7 @@ checks.noCredentialsRow = (await settle(() => page.evaluate(() => [...document.q
 expect("token.mint with no alerts: the tap signs none and the token holds [] (C179)", !checks.mintAlerts.tapRow && JSON.stringify(importToken?.alerts_s) === "[]", [checks.mintAlerts, importToken]);
 expect("token.mint with no credentials: the tap and the token row say what it reaches, and the token holds []", importToken && JSON.stringify(importToken.credentials) === "[]"
   && checks.noCredentialsTap?.[1] === "No credentials: scro key import and blind tunnels only" && checks.noCredentialsRow === "No credentials"
-  && !envBody(await page.evaluate(() => document.querySelector('#minted pre[aria-label="Setup command for the machine"]').textContent)).some((l) => /^export GH_TOKEN=/.test(l)),
+  && !envBody(await page.evaluate(() => document.querySelector('#minted pre[aria-label="Setup command for the machine: Env file only"]').textContent)).some((l) => /^export GH_TOKEN=/.test(l)),
   [importToken, checks.noCredentialsTap, checks.noCredentialsRow, await text("#error")]);
 await page.click("#minted button:has-text('Done, hide the token')");
 await rowAction("#token-list li:has-text('laptop-import')", "Edit credentials");

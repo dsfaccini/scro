@@ -305,6 +305,11 @@ const retired = [
     decision: "C-sentence-approval-form",
     instead: "the vault page's signing sentence says what a grant covers and holds its time picker (`grantControl` in app.js), and a warning has no box",
   },
+  {
+    names: /(?<![\w-])minted-variant(?![\w-])/,
+    decision: "C-one-setup-line",
+    instead: "a new machine has one setup line, and the commands beside the default fold under it (`MINTED_WAYS` in app.js)",
+  },
 ]
 
 function checkRetired(rel) {
