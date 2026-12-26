@@ -3,13 +3,14 @@ import {
 	base,
 	groups,
 	markdownRoute,
+	ogImageAlt,
 	organizationId,
 	posts,
 	publishedPages,
 	route,
-	scroDescription,
 	site,
 	siteGraph,
+	softwareGraph,
 	webSiteId,
 } from '../../pages.ts';
 
@@ -24,8 +25,6 @@ const markdownSlug = publishedPages.find((page) => page.slug === slug)?.slug;
 
 const llmsUrl = `${site}${base}/llms.txt`;
 const ogImage = `${site}${base}/og-image.png`;
-// It says what site/og-image.svg, the image's source, says.
-const ogImageAlt = 'scro — Credential broker for AI coding agents';
 const orgId = organizationId;
 
 const graph: Array<Record<string, unknown>> = [...siteGraph];
@@ -49,29 +48,7 @@ if (post) {
 }
 
 if (match && (match.page.slug === 'index' || match.page.slug === 'connect/cli')) {
-	graph.push(
-		{
-			'@type': 'SoftwareApplication',
-			'@id': `${site}/#software`,
-			name: 'scro',
-			applicationCategory: 'DeveloperApplication',
-			operatingSystem: 'Linux, macOS',
-			url: `${site}${base}/`,
-			license: 'https://www.apache.org/licenses/LICENSE-2.0',
-			description: scroDescription,
-			sameAs: ['https://www.npmjs.com/package/@scro/cli', 'https://pypi.org/project/scro/'],
-			author: { '@id': orgId },
-		},
-		{
-			'@type': 'SoftwareSourceCode',
-			'@id': `${site}/#source`,
-			name: 'scro',
-			codeRepository: 'https://github.com/dsfaccini/scro',
-			license: 'https://www.apache.org/licenses/LICENSE-2.0',
-			programmingLanguage: ['TypeScript', 'Go'],
-			author: { '@id': orgId },
-		},
-	);
+	graph.push(...softwareGraph);
 }
 
 if (match) {

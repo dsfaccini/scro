@@ -368,9 +368,13 @@ export const site = 'https://scro.dev';
 export const base = '/docs';
 export const setupRoute = '/deploy/';
 export const androidRoute = '/android/';
+export const iosSetupRoute = '/ios-setup/';
 export const repoUrl = 'https://github.com/dsfaccini/scro';
 export const repoBlob = `${repoUrl}/blob/main/`;
 export const repoTree = `${repoUrl}/tree/main/`;
+
+// Matches the text in site/og-image.svg, the source of public/og-image.png.
+export const ogImageAlt = 'scro — Credential broker for AI coding agents';
 
 // The one-sentence description the JSON-LD, llms.txt and the launch posts share.
 // README.md, the CLI's package README and SUMMARY in
@@ -399,6 +403,31 @@ export const siteGraph = [
 		alternateName: 'scro.dev',
 		url: `${site}/`,
 		publisher: { '@id': organizationId },
+	},
+];
+
+// Shared SoftwareApplication + SoftwareSourceCode JSON-LD nodes for /, /docs/, and /docs/connect/cli/.
+export const softwareGraph: Array<Record<string, unknown>> = [
+	{
+		'@type': 'SoftwareApplication',
+		'@id': `${site}/#software`,
+		name: 'scro',
+		applicationCategory: 'DeveloperApplication',
+		operatingSystem: 'Linux, macOS',
+		url: `${site}${base}/`,
+		license: 'https://www.apache.org/licenses/LICENSE-2.0',
+		description: scroDescription,
+		sameAs: ['https://www.npmjs.com/package/@scro/cli', 'https://pypi.org/project/scro/'],
+		author: { '@id': organizationId },
+	},
+	{
+		'@type': 'SoftwareSourceCode',
+		'@id': `${site}/#source`,
+		name: 'scro',
+		codeRepository: repoUrl,
+		license: 'https://www.apache.org/licenses/LICENSE-2.0',
+		programmingLanguage: ['TypeScript', 'Go'],
+		author: { '@id': organizationId },
 	},
 ];
 
