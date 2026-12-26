@@ -39,11 +39,14 @@ import { type CallQuery, readCallQuery, unclassified } from "./query"
 /** A Vertex AI location as a regional host names it: a region, or the multi-region `us` or `eu`. */
 export const gcpLocationPattern = /^(?:[a-z]+-[a-z]+[0-9]+|us|eu)$/
 
-/** The hosts the gate serves by name; each regional Vertex AI host `{l}-aiplatform.googleapis.com` too. */
+/** The hosts the gate serves by name; each regional Vertex AI and Speech-to-Text host too. */
 export const gcpHosts: ReadonlyArray<string> = [
   "aiplatform.googleapis.com",
   "aiplatform.us.rep.googleapis.com",
   "aiplatform.eu.rep.googleapis.com",
+  "speech.googleapis.com",
+  "us-speech.googleapis.com",
+  "eu-speech.googleapis.com",
   "storage.googleapis.com",
   "iam.googleapis.com",
   "cloudresourcemanager.googleapis.com",
@@ -64,6 +67,8 @@ export const gcpHost = (host: string): GcpHost | undefined => {
       return { api: "aiplatform", location: "us" }
     case "aiplatform.eu.rep.googleapis.com":
       return { api: "aiplatform", location: "eu" }
+    case "speech.googleapis.com":
+      return { api: "speech" }
     case "storage.googleapis.com":
       return { api: "storage" }
     case "iam.googleapis.com":
@@ -72,7 +77,9 @@ export const gcpHost = (host: string): GcpHost | undefined => {
       return { api: "cloudresourcemanager" }
   }
   const regional = /^([a-z0-9-]+)-aiplatform\.googleapis\.com$/.exec(host)?.[1]
-  return regional !== undefined && gcpLocationPattern.test(regional) ? { api: "aiplatform", location: regional } : undefined
+  if (regional !== undefined && gcpLocationPattern.test(regional)) return { api: "aiplatform", location: regional }
+  const speech = /^([a-z0-9-]+)-speech\.googleapis\.com$/.exec(host)?.[1]
+  return speech !== undefined && gcpLocationPattern.test(speech) ? { api: "speech", location: speech } : undefined
 }
 
 /** One segment of a template: a literal, or the variable `{name}`. */

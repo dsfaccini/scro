@@ -571,6 +571,8 @@ token where these rows say machine token:
 | `set AWS_ACCESS_KEY_ID to a unique placeholder` | Use the placeholder of an AWS credential allowed to make the request ("Work on AWS"). `scro key list` names the credential's placeholder variables. |
 | `the response carried a new credential`, `the response was partial` | The proxy withheld an AWS answer it cannot check for a new credential. Do not retry. Hand the step to the person. |
 | `takes only a scro placeholder as the bearer token` | The Google client sent a credential other than the placeholder. Run `scro setup gcloud`, then send the request again. |
+| `not in scro's Google Cloud host table` | scro does not attach Google Cloud credentials to that `*.googleapis.com` host. Do not retry; hand the step to the person. |
+| `does not name … Edit rules` | The vaulted credential does not include that host, location or Key Vault yet. Ask the person to add it on the vault page as the message says, then send the request again. |
 | `answers only the refresh of a scro placeholder` | The Google client refreshed a credential other than the placeholder. Run `scro setup gcloud` for Google Cloud or `scro setup google-workspace` for Gmail, Drive and Calendar, then send the request again. |
 | `takes only the placeholder of a Google Workspace credential` | Send the value of `GOOGLE_WORKSPACE_CLI_TOKEN` or `GOG_ACCESS_TOKEN` as the bearer token, not a `gcp` placeholder. When neither is set, run `scro key request google-workspace`. |
 | `attaches only on /gmail/v1/` | scro covers Gmail, Drive v3 and Calendar v3 alone. Hand another Google API's step to the person. |

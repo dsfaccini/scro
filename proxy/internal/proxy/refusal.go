@@ -98,6 +98,8 @@ const (
 	refNotGoogleCredential
 	refGoogleRealRefresh
 	refGoogleQuery
+	refGoogleUnlistedHost
+	refGoogleUnnamedHost
 	refWorkspaceBearer
 	refWorkspacePath
 	refWorkspaceBatch
@@ -222,6 +224,8 @@ var refusals = map[refusal]refusalSpec{
 	refNotGoogleCredential:       {http.StatusForbidden, "the matching credential does not fit this host: a host of the Google host table takes only a credential with the gate gcp and google_oauth injections; ask the person to store the credential again", "deny"},
 	refGoogleRealRefresh:         {http.StatusBadRequest, "the token request refreshes a Google credential that is not a scro placeholder, so a real Google credential is on this machine; tell the person where it is, never its value, and for Google Cloud run scro setup gcloud, for Google Workspace scro setup google-workspace", "deny"},
 	refGoogleQuery:               {http.StatusBadRequest, "Google API hosts take through the proxy process no system parameter but $alt, alt at most once, and no ';' in the query; send the plain parameter instead", "deny"},
+	refGoogleUnlistedHost:        {http.StatusForbidden, "{host} is not in scro's Google Cloud host table, so scro cannot attach a Google Cloud credential there; hand this step to the person", "deny"},
+	refGoogleUnnamedHost:         {http.StatusForbidden, "the credential {credential} does not name {host}; ask the person to add {host} to {credential} on the vault page, under Credentials, {credential}, Edit rules", "deny"},
 	refWorkspaceBearer:           {http.StatusUnauthorized, "this Google Workspace host takes only the placeholder of a Google Workspace credential this token may use, as the bearer token; send the value of GOOGLE_WORKSPACE_CLI_TOKEN or GOG_ACCESS_TOKEN, or use the credentials file scro setup google-workspace writes", "deny"},
 	refWorkspacePath:             {http.StatusForbidden, "a Google Workspace credential attaches only on /gmail/v1/ and /upload/gmail/v1/ of gmail.googleapis.com and on /drive/v3/, /upload/drive/v3/ and /calendar/v3/ of www.googleapis.com, with no empty path segment; call one of those APIs", "deny"},
 	refWorkspaceBatch:            {http.StatusBadRequest, "Google Workspace hosts take no batch request through the proxy process, since each call in it needs its own decision; send each call on its own", "deny"},
@@ -571,7 +575,7 @@ func writeRefusal(bw *bufio.Writer, req *http.Request, kind refusal, msg string,
 	if s.googleToken {
 		return writeSimple(bw, req, status, "application/json", gcp.OAuthError(status, msg), true)
 	}
-	if s.gcp != nil || s.workspace {
+	if s.gcp != nil || s.workspace || s.unlistedGoogle {
 		return writeSimple(bw, req, status, "application/json", gcp.ErrorBody(status, gcp.StatusName(status), "SCRO_DENIED", msg, nil), true)
 	}
 	if s.azureToken {

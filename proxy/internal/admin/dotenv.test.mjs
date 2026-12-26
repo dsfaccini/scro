@@ -696,7 +696,10 @@ test("fillPreset and paramValues fill the preset gcp's {l}-aiplatform hosts as t
     assert.deepEqual(paramValues(g.preset, c.hosts.map((host) => ({ host }))), c.values, c.hosts.join());
   }
   assert.equal(templateService("{l}-aiplatform.googleapis.com"), "aiplatform");
-  assert.ok(namesHost(g.preset, "us-east5-aiplatform.googleapis.com") && namesHost(g.preset, "oauth2.googleapis.com") && !namesHost(g.preset, "x-aiplatform.googleapis.com"));
+  assert.equal(templateService("{l}-speech.googleapis.com"), "speech");
+  assert.equal(templateService("us-speech.googleapis.com"), "speech");
+  assert.equal(templateService("eu-speech.googleapis.com"), "speech");
+  assert.ok(namesHost(g.preset, "us-east5-aiplatform.googleapis.com") && namesHost(g.preset, "us-speech.googleapis.com") && namesHost(g.preset, "us-central1-speech.googleapis.com") && namesHost(g.preset, "oauth2.googleapis.com") && !namesHost(g.preset, "x-aiplatform.googleapis.com") && !namesHost(g.preset, "x-speech.googleapis.com"));
 });
 
 test("paramError checks a region and a bucket against the preset's patterns and S3's reserved suffixes", () => {
@@ -767,8 +770,8 @@ test("a gcp offer's regions fill {l}, and the hosts that are no template stay wh
   const always = g.allow.map((r) => r.host).filter((host) => !host.includes("{"));
   assert.deepEqual(hosts({ [offerParam(g)]: [] }), always);
   const filled = hosts({ [offerParam(g)]: ["us-central1", "europe-west4"] });
-  for (const host of [...always, "us-central1-aiplatform.googleapis.com", "europe-west4-aiplatform.googleapis.com"]) assert.ok(filled.includes(host), host);
-  assert.equal(filled.length, always.length + 2);
+  for (const host of [...always, "us-central1-aiplatform.googleapis.com", "europe-west4-aiplatform.googleapis.com", "us-central1-speech.googleapis.com", "europe-west4-speech.googleapis.com"]) assert.ok(filled.includes(host), host);
+  assert.equal(filled.length, always.length + 4);
   for (const l of ["us-central1", "northamerica-northeast1", "us", "eu"]) assert.equal(paramError(g, "l", l), null, l);
   for (const l of ["global", "US-CENTRAL1", "us-central", "asia"]) assert.ok(paramError(g, "l", l), l);
 });

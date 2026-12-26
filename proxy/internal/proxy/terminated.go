@@ -416,6 +416,12 @@ func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Re
 	if s.unnamedVault && !isUpgrade(req) && !p.carriesPlaceholder(req.Header) {
 		return p.serveOwnLogin(ctx, bw, req, s, l)
 	}
+	// A *.googleapis.com host no credential of the token names is another
+	// login's or an anonymous client's to reach: only a gcp placeholder bearer
+	// token, which would earn an opaque 401 from Google, is refused.
+	if s.unlistedGoogle && !isUpgrade(req) && !p.carriesGCPPlaceholder(req.Header) {
+		return p.serveOwnLogin(ctx, bw, req, s, l)
+	}
 	// D48: nothing else on a terminated connection runs with a locked vault.
 	s.window = p.window.Load()
 	tok, err := p.verifiedToken(s)
@@ -946,6 +952,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	}
 	if s.unnamedVault {
 		return p.refuseUnnamedVault(bw, req, s, tok, l)
+	}
+	if s.unlistedGoogle {
+		return p.refuseUnlistedGoogle(bw, req, s, tok, l)
 	}
 	if s.mcpOAuth && isMCPOAuthPath(req.RequestURI) {
 		return p.serveMCPOAuth(ctx, bw, req, s, tok, l)
@@ -1815,6 +1824,51 @@ func (p *Proxy) azureCredentials(tok store.Token) []store.Credential {
 		}
 	}
 	return out
+}
+
+// gcpCredentials returns the stored credentials with gate gcp that tok may use.
+func (p *Proxy) gcpCredentials(tok store.Token) []store.Credential {
+	var out []store.Credential
+	for _, c := range p.cfg.Credentials.Credentials() {
+		if c.Gate == gcp.Gate && tok.MayUse(c.ID) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// carriesGCPPlaceholder reports whether h carries a gcp placeholder as its
+// bearer token: the placeholder of a stored gcp credential, or a scro-gcp-*
+// placeholder.
+func (p *Proxy) carriesGCPPlaceholder(h http.Header) bool {
+	tok, ok := gcp.Bearer(h)
+	if !ok {
+		return false
+	}
+	if strings.HasPrefix(tok, "scro-gcp-") {
+		return true
+	}
+	return slices.ContainsFunc(p.cfg.Credentials.Credentials(), func(c store.Credential) bool {
+		return c.Gate == gcp.Gate && c.Placeholder != "" && c.Placeholder == tok
+	})
+}
+
+// refuseUnlistedGoogle refuses a gcp placeholder bearer token sent to a
+// *.googleapis.com host that no credential of tok names, so the placeholder
+// never leaks upstream to Google for an opaque 401.
+func (p *Proxy) refuseUnlistedGoogle(bw *bufio.Writer, req *http.Request, s *session, tok store.Token, l requestLog) bool {
+	creds := p.gcpCredentials(tok)
+	if len(creds) == 0 {
+		return p.reject(bw, req, s, refNotAllowed, "", &l)
+	}
+	cred := creds[0]
+	if c, ok := byBearer(creds, gcp.Gate, req.Header); ok {
+		cred = c
+	}
+	if _, ok := gcp.Lookup(s.urlHost); ok {
+		return p.rejectWith(bw, req, s, refGoogleUnnamedHost, refGoogleUnnamedHost.messageWith(req, "{host}", s.urlHost, "{credential}", cred.ID), "", &l)
+	}
+	return p.rejectWith(bw, req, s, refGoogleUnlistedHost, refGoogleUnlistedHost.messageWith(req, "{host}", s.urlHost), "", &l)
 }
 
 // carriesPlaceholder reports whether h carries a placeholder in Authorization.

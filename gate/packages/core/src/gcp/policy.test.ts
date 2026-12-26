@@ -413,4 +413,93 @@ describe("the intent and the approval view", () => {
       assert.strictEqual(badIntent.facts.find((f) => f.key === "request:unshown")?.value, "the body")
     }),
   )
+
+  it.effect("Speech-to-Text v2 defaults, timed grants on recognition, write asks, and intent presentation", () =>
+    Effect.gen(function* () {
+      const speechUS = "https://us-speech.googleapis.com/v2/projects/p1/locations/us"
+      const recognize = authorize("POST", `${speechUS}/recognizers/_:recognize`, { config: { autoDecodingConfig: {} }, content: "UklGRg==" })
+      const recognizeGcs = authorize("POST", `${speechUS}/recognizers/_:recognize`, { uri: "gs://audio-in/clip.wav" })
+      const batch = authorize("POST", `${speechUS}/recognizers/_:batchRecognize`, {
+        files: [{ uri: "gs://audio-in/a.wav" }],
+        recognitionOutputConfig: { gcsOutputConfig: { uri: "gs://audio-out/transcripts/" } },
+      })
+      const opGet = authorize("GET", `${speechUS}/operations/op-123`)
+      const recCreate = authorize("POST", `${speechUS}/recognizers?recognizerId=r1`, { model: "chirp_2" })
+      const configUpdate = authorize("PATCH", `${speechUS}/config`, { kmsKeyName: "projects/p1/locations/us/keyRings/kr/cryptoKeys/k" })
+
+      // Default modes: recognition and operation reads allow; gs:// URIs and Speech writes ask.
+      assert.strictEqual(decide(gcpDefaultPolicy, recognize).mode, "allow")
+      assert.strictEqual(decide(gcpDefaultPolicy, opGet).mode, "allow")
+      assert.deepStrictEqual(
+        decide(gcpDefaultPolicy, recognizeGcs).actions.map((d) => [d.action.action, d.mode]),
+        [
+          ["speech.recognize", "allow"],
+          ["object.read", "ask"],
+        ],
+      )
+      assert.deepStrictEqual(
+        decide(gcpDefaultPolicy, batch).actions.map((d) => [d.action.action, d.mode]),
+        [
+          ["speech.recognize", "allow"],
+          ["object.read", "ask"],
+          ["object.write", "ask"],
+        ],
+      )
+      assert.strictEqual(decide(gcpDefaultPolicy, recCreate).mode, "ask")
+      assert.strictEqual(decide(gcpDefaultPolicy, configUpdate).mode, "ask")
+
+      // Tightening speech.recognize to ask offers an exact timed grant capped at 8 h / 50,000 uses.
+      const askSpeech: GcpPolicy = {
+        rules: [...gcpDefaultPolicy.rules, { action: "speech.recognize", project: "p1", mode: "ask" }],
+        grantCaps: [],
+      }
+      const askDecision = decide(askSpeech, recognize)
+      assert.strictEqual(askDecision.mode, "ask")
+      const recAction = askDecision.actions[0]?.action
+      assert.isDefined(recAction)
+      const recognizeIntent = yield* intentOf(recognize, askSpeech)
+      const offer = gcpGrantOffer(askSpeech, recognizeIntent)
+      assert.isNotNull(offer)
+      assert.deepStrictEqual(offer?.cap, { minutes: 480, uses: 50_000 })
+      assert.deepStrictEqual(
+        offer?.choices.map((c) => c.width),
+        ["exact"],
+      )
+      const scope = Result.getOrThrow(
+        gcpGrantScopeFor(askSpeech, { agentId: "agent-1", action: recAction, limit: { minutes: 480, uses: 50_000 } }),
+      )
+      assert.isTrue(
+        Result.isFailure(gcpGrantScopeFor(askSpeech, { agentId: "agent-1", action: recAction, limit: { minutes: 481, uses: 1 } })),
+      )
+      const activeGrant: GcpGrant = {
+        id: "grt-speech-1",
+        scope,
+        createdAt: 1_000,
+        used: 0,
+      }
+      assert.isDefined(coveringGcpGrants(askSpeech, askDecision, [activeGrant], { agentId: "agent-1", now: 2_000 }))
+      // A different recognizer or :batchRecognize is not covered by the exact :recognize grant.
+      const otherRec = authorize("POST", `${speechUS}/recognizers/other:recognize`, { content: "UklGRg==" })
+      const batchInline = authorize("POST", `${speechUS}/recognizers/_:batchRecognize`, { files: [] })
+      assert.isUndefined(coveringGcpGrants(askSpeech, decide(askSpeech, otherRec), [activeGrant], { agentId: "agent-1", now: 2_000 }))
+      assert.isUndefined(coveringGcpGrants(askSpeech, decide(askSpeech, batchInline), [activeGrant], { agentId: "agent-1", now: 2_000 }))
+
+      // speech.write gets no grant.
+      const writeIntent = yield* intentOf(recCreate, gcpDefaultPolicy)
+      assert.isNull(gcpGrantOffer(gcpDefaultPolicy, writeIntent))
+
+      // Every presenter item on Speech intents resolves to a leaf of the signed intent.
+      for (const intent of [recognizeIntent, writeIntent]) {
+        const parsed = Result.getOrThrow(parseGcpIntent(Result.getOrThrow(canonicalJson(intent))))
+        const root = asJson(parsed)
+        if (root === undefined) throw new Error("not JSON")
+        for (const section of gcpPresenter.approval(parsed)) {
+          for (const item of section.items) {
+            const node = resolvePointer(root, item.ref)
+            assert.isTrue(node !== undefined && (node === null || typeof node !== "object"), `${item.ref} on ${parsed.request.methodId}`)
+          }
+        }
+      }
+    }),
+  )
 })

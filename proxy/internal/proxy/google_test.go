@@ -21,10 +21,14 @@ import (
 )
 
 const (
-	gcpVertex  = "us-central1-aiplatform.googleapis.com"
-	gcpStorage = "storage.googleapis.com"
-	gcpIAM     = "iam.googleapis.com"
-	gcpToken   = "oauth2.googleapis.com"
+	gcpVertex   = "us-central1-aiplatform.googleapis.com"
+	gcpSpeech   = "speech.googleapis.com"
+	gcpSpeechUS = "us-speech.googleapis.com"
+	gcpSpeechEU = "eu-speech.googleapis.com"
+	gcpSpeechR  = "us-central1-speech.googleapis.com"
+	gcpStorage  = "storage.googleapis.com"
+	gcpIAM      = "iam.googleapis.com"
+	gcpToken    = "oauth2.googleapis.com"
 	// gcpPlaceholder is gcp-main's placeholder.
 	gcpPlaceholder = "scro-gcp-main"
 	// gcpRefresh and gcpClientSecret are gcp-main's root members; never real.
@@ -142,7 +146,7 @@ func newGoogleHarness(t *testing.T) (*harness, *googleUpstream) {
 		}
 	})
 	c := store.Credential{ID: "gcp-main", Gate: gcp.Gate, Group: gcp.Gate, Placeholder: gcpPlaceholder}
-	for _, host := range []string{gcpVertex, gcpStorage, gcpIAM} {
+	for _, host := range []string{gcpVertex, gcpSpeech, gcpSpeechUS, gcpSpeechEU, gcpSpeechR, gcpStorage, gcpIAM} {
 		c.Allow = append(c.Allow, allowlist.Rule{Host: host, Methods: []string{"*"}, Path: "/**"})
 		c.Inject = append(c.Inject, store.Injection{Host: host, Scheme: store.SchemeGoogleOAuth})
 	}
@@ -178,7 +182,7 @@ func checkGoogleRefusal(t *testing.T, r result, kind refusal) {
 	if r.status != spec.status || r.header.Get("Content-Type") != "application/json" || json.Unmarshal([]byte(r.body), &e) != nil {
 		t.Fatalf("got %d %q %q, want %d in Google's shape", r.status, r.header.Get("Content-Type"), r.body, spec.status)
 	}
-	want := strings.SplitN(spec.reason, "{route}", 2)[0]
+	want, _, _ := strings.Cut(spec.reason, "{")
 	if e.Error.Code != spec.status || e.Error.Status != gcp.StatusName(spec.status) || !strings.HasPrefix(e.Error.Message, "scro: "+want) ||
 		len(e.Error.Details) != 1 || e.Error.Details[0].Reason != "SCRO_DENIED" || e.Error.Details[0].Domain != "scro.dev" {
 		t.Fatalf("refusal body %s", r.body)
@@ -414,5 +418,102 @@ func TestGoogleUploadSession(t *testing.T) {
 	hits := up.received()
 	if len(hits) != 1 || hits[0].header.Get("Authorization") != "" || hits[0].header.Get("Content-Range") != "bytes 0-2/3" || hits[0].body != "abc" || up.tokenCalls() != 0 || len(h.authorizeCalls()) != 0 {
 		t.Fatalf("an upload session carries no credential and asks no gate: %+v", hits)
+	}
+}
+
+func TestGoogleSpeechEndpoints(t *testing.T) {
+	t.Parallel()
+	h, up := newGoogleHarness(t)
+	for _, tc := range []struct {
+		host, loc string
+	}{
+		{gcpSpeech, "global"},
+		{gcpSpeechUS, "us"},
+		{gcpSpeechEU, "eu"},
+		{gcpSpeechR, "us-central1"},
+	} {
+		path := "/v2/projects/p1/locations/" + tc.loc + "/recognizers/_:recognize"
+		req := "POST " + path + " HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer " + gcpPlaceholder +
+			"\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+		r := h.awsDo(tc.host, req)
+		if r.status != http.StatusOK {
+			t.Fatalf("%s: status %d %q", tc.host, r.status, r.body)
+		}
+		if strings.Contains(r.body, "ya29.real") {
+			t.Fatalf("%s: token not scrubbed: %s", tc.host, r.body)
+		}
+	}
+	var api []googleHit
+	for _, hit := range up.received() {
+		if hit.host != gcpToken {
+			api = append(api, hit)
+		}
+	}
+	if len(api) != 4 {
+		t.Fatalf("got %d upstream speech calls, want 4", len(api))
+	}
+	for _, hit := range api {
+		if hit.header.Get("Authorization") != "Bearer ya29.real-1" {
+			t.Fatalf("%s upstream auth = %q", hit.host, hit.header.Get("Authorization"))
+		}
+	}
+	if calls := h.authorizeCalls(); len(calls) != 4 {
+		t.Fatalf("authorize calls = %d, want 4", len(calls))
+	}
+}
+
+func TestGoogleUnlistedHostRefusal(t *testing.T) {
+	t.Parallel()
+	h, up := newGoogleHarness(t)
+	// 1. Host outside the Google host table carrying a gcp placeholder fails
+	// closed with a clear scro: message naming the unlisted host.
+	r := h.awsDo("translate.googleapis.com", "POST /v3/projects/p1:translateText HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer "+gcpPlaceholder+"\r\nContent-Length: 2\r\n\r\n{}")
+	checkGoogleRefusal(t, r, refGoogleUnlistedHost)
+	if !strings.Contains(r.body, "translate.googleapis.com is not in scro's Google Cloud host table") {
+		t.Fatalf("unexpected unlisted host body: %s", r.body)
+	}
+	// 2. Host on the Google host table not named by the credential's rules
+	// (e.g. an unconfigured regional Speech host) fails closed naming both the
+	// host and credential.
+	r = h.awsDo("europe-west4-speech.googleapis.com", "POST /v2/projects/p1/locations/europe-west4/recognizers/_:recognize HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer "+gcpPlaceholder+"\r\nContent-Length: 2\r\n\r\n{}")
+	checkGoogleRefusal(t, r, refGoogleUnnamedHost)
+	if !strings.Contains(r.body, "gcp-main does not name europe-west4-speech.googleapis.com") {
+		t.Fatalf("unexpected unnamed host body: %s", r.body)
+	}
+	// Neither refusal forwarded the placeholder upstream or asked the gate.
+	if len(up.received()) != 0 || len(h.authorizeCalls()) != 0 {
+		t.Fatalf("refused request reached upstream (%d) or gate (%d)", len(up.received()), len(h.authorizeCalls()))
+	}
+	// 3. Anonymous requests and requests with another non-placeholder bearer
+	// token on an unlisted *.googleapis.com host still pass through upstream.
+	r = h.awsDo("fonts.googleapis.com", "GET /css2?family=Inter HTTP/1.1\r\nHost: {host}\r\n\r\n")
+	if r.status != http.StatusOK {
+		t.Fatalf("anonymous unlisted host status %d %q", r.status, r.body)
+	}
+	r = h.awsDo("translate.googleapis.com", "GET /v3/projects/p1 HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer ya29.own-token\r\n\r\n")
+	if r.status != http.StatusOK {
+		t.Fatalf("own-login unlisted host status %d %q", r.status, r.body)
+	}
+	if hits := up.received(); len(hits) != 2 || hits[1].header.Get("Authorization") != "Bearer ya29.own-token" {
+		t.Fatalf("passthrough hits = %+v", hits)
+	}
+	// 4. A token without any gcp credential still gets a blind tunnel to
+	// unlisted *.googleapis.com hosts.
+	h.state.mu.Lock()
+	other := h.state.tokens[h.tokenID]
+	h.state.mu.Unlock()
+	other.Credentials = nil
+	if s, err := h.proxy.newSession("translate.googleapis.com:443", other); err != nil || s.route != routeTunnel {
+		t.Fatalf("without gcp: route %v %v, want routeTunnel", s.route, err)
+	}
+	// 5. While locked, a gcp placeholder on an unlisted host is still refused
+	// in Google's error shape rather than forwarded upstream.
+	h.state.mu.Lock()
+	h.state.unlocked = false
+	h.state.mu.Unlock()
+	r = h.awsDo("secretmanager.googleapis.com", "GET /v1/projects/p1/secrets HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer "+gcpPlaceholder+"\r\n\r\n")
+	checkGoogleRefusal(t, r, refVaultLocked)
+	if len(up.received()) != 2 {
+		t.Fatalf("locked unlisted host leaked upstream: %d hits", len(up.received()))
 	}
 }
