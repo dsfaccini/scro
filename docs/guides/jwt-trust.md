@@ -167,14 +167,11 @@ at the provider too, unless the vault holds that same key.
   job within 15 minutes of approving.
 - The approval names the run, such as `jwt:web-deploy:run:RUN_ID`, where
   `RUN_ID` is the number in the run's address on GitHub. To stop the cloud
-  job, tap **Deny**, change **this time** to **do anything for 1 h** and tap
-  **Go to the block**. On the vault page, tap the cloud job's block icon, then **Block for 1 h**: it blocks every run for an
-  hour. While runs are connected or blocked, the dialog asks under **What to
-  block** for **Every run** or one run, named by its display hint or
-  `run:RUN_ID`; a run's block covers its re-runs. Lifting a block early
-  takes the vault unlocked and a passkey that unlocks. A run that is no
-  longer connected, such as one whose job signed out after its step failed,
-  cannot be blocked alone yet ([#61](https://github.com/dsfaccini/scro/issues/61)).
+  job or that run, tap **Deny**, change **this time** to **do anything for 1 h** and tap
+  **Go to the block**, which links to the cloud job with that run's instance id. On the vault page, tap the cloud job's block icon. When any run is connected, signed in within the last hour, blocked, or named by the link, the dialog asks under **What to
+  block** for **Every run** or one run, naming each run by its run id (such as
+  `run:RUN_ID`) and, when available, its display hint (such as `OWNER/REPO@REF`), and preselects the linked run even after its ephemeral token signed out or ended. Otherwise, **Block for 1 h** blocks every run for an hour; a run's block covers its re-runs. Lifting a block early
+  takes the vault unlocked and a passkey that unlocks.
 - A grant covers every run with the same **Name in approvals**, not only this
   one.
 

@@ -334,7 +334,7 @@ export function DenyForm({
               {busy ? "Denying…" : reach === "hour" ? `Deny ${until}` : "Deny"}
             </Button>
           ) : reach === "block" ? (
-            <a className="btn btn-lg ask-red" href={vaultHref(vaultUrl, machineFragment(detail.agentId, `/approvals/${detail.id}`))}>
+            <a className="btn btn-lg ask-red" href={vaultHref(vaultUrl, machineFragment(detail.agentId, `/approvals/${detail.id}`, detail.instanceId))}>
               Go to the block
             </a>
           ) : (

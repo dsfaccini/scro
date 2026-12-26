@@ -5458,7 +5458,7 @@ await capture("block-dialog-runs");
 await page.click("#block-choices label:nth-of-type(2)");
 await page.click("#block-submit");
 checks.jobBlock.run = await settle(() => cardOf(trustRow), (c) => c.on);
-expect("cloud jobs: the lock icon blocks every run or one", JSON.stringify(checks.jobBlock.choices) === JSON.stringify(["Every run", "octo/hello release #12"])
+expect("cloud jobs: the lock icon blocks every run or one", JSON.stringify(checks.jobBlock.choices) === JSON.stringify(["Every run", "repo:octo/hello:ref:refs/heads/main · octo/hello release #12"])
   && checks.jobBlock.run.ok && checks.jobBlock.run.last.badge === "1 run blocked", checks.jobBlock);
 checks.jobBlock.heights.push(await cardHeights(trustRow));
 expect("cloud jobs: a block keeps the card's height", JSON.stringify(checks.jobBlock.heights[0]) === JSON.stringify(checks.jobBlock.heights[1]), checks.jobBlock.heights);

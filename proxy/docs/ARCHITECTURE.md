@@ -1429,12 +1429,14 @@ credential offers and credential requests in memory only.
 - The lock icon on a machine's and a cloud job's card blocks it for an hour,
   or lifts its block (see "Blocks"). A block of a whole machine starts after
   one confirm, and a lift goes straight to the passkey; for a cloud job with
-  connected or blocked runs, `openBlockDialog` asks which. While a
+  connected, recently signed-in, blocked, or linked runs, `openBlockDialog`
+  asks which and preselects a linked run. While a
   block is in force the icon is filled, in the warning color, and the card
   shows a badge, such as "Blocked 58 min". On a phone that badge takes the
   place of the text before it, so the card keeps its height. The page reads
   the blocks with its lists and every 15 s.
-- `#machine=<machine name>[&return=<return path>]`, the gate app's link,
+- `#machine=<machine name>[&instance=<instance id>][&return=<return path>]`,
+  the gate app's link,
   opens the machine's or the cloud job's card, marked, with the focus on its
   lock icon. It blocks nothing by itself. The notice after a block or a lift
   links back to the return path.
@@ -2054,7 +2056,7 @@ no `/.well-known/webauthn` (`404`), so no other origin can claim the RP ID (C3).
 | `GET /`, `GET /assets/{name}` | — | the vault page (HTML, CSS, JavaScript modules), gzipped when the request takes gzip |
 | `POST /v1/challenges` | `{action}` | `{nonce, challenge, expires_at}` |
 | `POST /v1/actions` | `{action, nonce, …}` | `{ok: true}`; `ca.replace` returns `{ok: true, ca_hash, ca_curve, ca_sha256}`, `token.mint` returns `{token, id, agent_id, expires_at}`, `token.replace` the same and `revoked`, `token.renew` `{id, agent_id, expires_at}`, `token.set_credentials` `{id, agent_id, credentials}`, `token.set_label` `{id, agent_id, label}`, `token.set_alerts` `{id, agent_id, alerts_s}`, `credential.set_label` `{id, label}`, `token.set_cidrs` `{id, agent_id, source_cidrs}`, `intake.open` `{intake_id, code, expires_at}`, `jwt_trust.put` `{ok: true, jwt_trust}` |
-| `GET /v1/jwt-trusts` | — | `{jwt_trusts: [...], presets: [...]}` (read-cookie protected); each cloud job's `runs` are `[{instance_id, display_hint, connected_at}]`, the runs that hold a live ephemeral token, newest first |
+| `GET /v1/jwt-trusts` | — | `{jwt_trusts: [...], presets: [...]}` (read-cookie protected); each cloud job's `runs` are `[{instance_id, display_hint, connected_at, connected}]`, listing live runs and disconnected runs that signed in within `RecentRunWindow` (1 h, up to 64 per trust in memory), connected first and newest first |
 | `GET /v1/blocks` | — | read cookie; `{blocks: [{agent_id, instance_id, started_at, ends_at}]}`, those in force (`instance_id` is absent for a block of a whole machine or cloud job; see "Blocks") |
 | `POST /v1/blocks` | `{agent_id, instance_id?}` | read cookie; the block, started or started again for an hour; `404` when no machine token or cloud job has the machine name, `415` for a content type but `application/json` |
 | `POST /v1/jwt-trusts/check` | `{id, ...}` | `{ok, jwks_uri, key_count, control_status?, foreign_status?, error?}`: setup-time JWKS and optional control/foreign JWT check in an isolated verifier (read-cookie protected, requires unlocked vault) |

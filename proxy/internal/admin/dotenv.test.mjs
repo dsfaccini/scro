@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   baseUrlHost, checkAzureRoot, checkGoogleRoot, GIT_CREDENTIAL_LINES, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup, gatewayKeyHost, gatewayPlaceholder, importFolder, keyNameId, namedServices,
-  mintNoteText, mintNoteWarnings, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv, planImport, presetAskUpdate, presetForEnv, presetServices,
+  mintNoteText, mintNoteWarnings, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetServices, askRuleShadowsAllow,
   presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulesAllow, serviceRules, setupLinesFor, skippedGate, slackTokenProblem, storeChoicePath, templateService,
   unknownMethod, upgradeRules, wipe,
 } from "./assets/dotenv.js";
@@ -944,6 +944,68 @@ test("presetAskUpdate detects pre-upgrade Tailscale and Hetzner credentials and 
 
   // Gated credentials never get ask-rule prompts.
   assert.equal(presetAskUpdate(presets, { ...oldHz, gate: "github" }), null);
+});
+
+test("presetAskUpdateRules removes allow rules shadowed by preset ask rules and keeps broader ones", () => {
+  const vultrPreset = {
+    name: "vultr",
+    title: "Vultr",
+    gate: "",
+    allow: [{ methods: ["*"], host: "api.vultr.com", path: "/v2/**" }],
+    ask: [
+      { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" },
+      { methods: ["POST", "DELETE"], host: "api.vultr.com", path: "/v2/instances/*/halt" },
+    ],
+    deny: [],
+    inject: [{ host: "api.vultr.com", scheme: "bearer" }],
+  };
+  const cred = {
+    id: "vultr-1",
+    allow: [
+      { methods: ["*"], host: "api.vultr.com", path: "/v2/**" },
+      { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" },
+      { methods: ["DELETE", "POST"], host: "API.VULTR.COM:443", path: "/v2/instances/*/halt" },
+      { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/vm-1" },
+      { methods: ["GET", "DELETE"], host: "api.vultr.com", path: "/v2/instances/*" },
+    ],
+    ask: [],
+    deny: [
+      { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" },
+      { methods: ["POST"], host: "api.vultr.com", path: "/v2/instances/*/reinstall" },
+    ],
+    inject: [{ host: "api.vultr.com", scheme: "bearer" }],
+  };
+  const { rules, removedAllow } = presetAskUpdateRules(cred, vultrPreset);
+  assert.deepEqual(removedAllow, [
+    { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" },
+    { methods: ["DELETE", "POST"], host: "API.VULTR.COM:443", path: "/v2/instances/*/halt" },
+    { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/vm-1" },
+  ]);
+  assert.deepEqual(rules.allow, [
+    { methods: ["*"], host: "api.vultr.com", path: "/v2/**" },
+    { methods: ["GET", "DELETE"], host: "api.vultr.com", path: "/v2/instances/*" },
+  ]);
+  assert.deepEqual(rules.ask, vultrPreset.ask);
+  assert.deepEqual(rules.deny, [{ methods: ["POST"], host: "api.vultr.com", path: "/v2/instances/*/reinstall" }]);
+
+  // Never drop the final allow rule if all allow rules would be shadowed.
+  const onlyShadowed = {
+    id: "vultr-2",
+    allow: [{ methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" }],
+    ask: [],
+    deny: [],
+    inject: [{ host: "api.vultr.com", scheme: "bearer" }],
+  };
+  const guarded = presetAskUpdateRules(onlyShadowed, vultrPreset);
+  assert.deepEqual(guarded.rules.allow, onlyShadowed.allow);
+  assert.deepEqual(guarded.removedAllow, []);
+
+  // Direct askRuleShadowsAllow edge checks.
+  assert.equal(askRuleShadowsAllow({ methods: ["*"], host: "api.tailscale.com", path: "/api/v2/device/*/expire" }, { methods: ["POST"], host: "api.tailscale.com", path: "/api/v2/device/*/expire" }), true);
+  assert.equal(askRuleShadowsAllow({ methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" }, { methods: ["*"], host: "api.vultr.com", path: "/v2/**" }), false);
+  assert.equal(askRuleShadowsAllow({ methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/vm-1" }, { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" }), false);
+  assert.equal(askRuleShadowsAllow({ methods: [], host: "api.vultr.com", path: "/v2/instances/*" }, { methods: ["WEBSOCKET"], host: "api.vultr.com", path: "/v2/instances/*" }), false);
+  assert.equal(askRuleShadowsAllow({ methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" }, { methods: [], host: "api.vultr.com", path: "/v2/instances/*" }), false);
 });
 
 // ---- the routes rules open (docs/design/websocket.md §3, §8.3) ----

@@ -126,7 +126,7 @@ The proxy process keeps the blocks and refuses the requests (`proxy/docs/ARCHITE
 
 - A block of every run stops every instance under `agent_id`.
 - A block of one run, keyed on `(agent_id, instance_id)`, stops only that one instance for 1 hour. The gate process denies that instance's pending approvals, ends its unconsumed approved approvals with the end reason `instance-block` (History says it ended when you blocked this agent instance), and leaves sibling instances' approvals and fleet grants intact. A block of an instance id under one agent never replaces or holds back a block of the same instance id under another agent, and a block under a machine name the instance does not run under affects nothing.
-- The block icon on the cloud job's card on the vault page starts either, and lifts it early with a passkey that unlocks. It offers a run alone only while the run is connected or already blocked ([#61](https://github.com/dsfaccini/scro/issues/61)).
+- The block icon on the cloud job's card on the vault page starts either, and lifts it early with a passkey that unlocks. It offers every connected run, runs that signed in within the last hour (`RecentRunWindow`, up to 64 per trust in proxy memory, retained across vault lock and cleared on trust change/removal or proxy restart), runs already blocked, and the run carried in an approval's `#machine=<agent>[&instance=<instance_id>][&return=<return_path>]` link (preselected even after its ephemeral token ended), naming each run by its instance key (such as `run:<run_id>`, `pipeline:<pipeline_id>`, or `sub`) alongside its display hint when available.
 
 ### What is per instance and what is per fleet
 

@@ -329,6 +329,11 @@ describe("approval page components", () => {
     const block = denyForm({ vaultUrl }, { reach: "block" })
     assert.include(said(block), "Don’t let laptop do anything for 1 h")
     assert.include(block, 'href="https://vault.example.com/#machine=laptop&amp;return=/approvals/apr_1">Go to the block</a>')
+    const runBlock = denyForm({ vaultUrl, agentId: "ci-web", instanceId: "jwt:web-deploy:run:12345" }, { reach: "block" })
+    assert.include(
+      runBlock,
+      'href="https://vault.example.com/#machine=ci-web&amp;instance=jwt:web-deploy:run:12345&amp;return=/approvals/apr_1">Go to the block</a>',
+    )
     const stop = denyForm({ vaultUrl }, { reach: "stop" })
     assert.include(stop, '<a class="btn btn-lg ask-red" href="https://vault.example.com" target="_blank" rel="noopener noreferrer">Go to the lock</a>')
     assert.include(stop, "Every agent waits until you unlock it with a passkey.")
