@@ -6689,7 +6689,7 @@ function showChangedLines(t, ids) {
 
 // showMinted shows the token once. Nothing stores it; dismissing drops it.
 // One button copies the one setup line, the proxy URL and the SHA-256 of the
-// proxy CA, which every setup command reads at a hidden prompt, keeping the
+// proxy CA, which each `scro setup` command reads at a hidden prompt, keeping the
 // token out of argv and shell history (C-one-setup-line). The page names the
 // token forwarder's command; MINTED_WAYS fold away, each with the setup command
 // that does the same without the scro CLI. The line folds away with the token
@@ -6785,7 +6785,7 @@ function showMinted(res, host, where, ids, kept = null) {
     ]),
     h("div", { class: "title-row" }, h("h3", null, "Setup line"),
       aboutHint("About the setup line",
-        h("p", null, "Every way to set the machine up takes this same line, at a hidden prompt, so the token stays out of the process list and shell history. The CLI reads the proxy CA from the proxy process and keeps it only if its SHA-256 is the one in the line."),
+        h("p", null, "Each scro setup command takes this same line, at a hidden prompt, so the token stays out of the process list and shell history. The CLI reads the proxy CA from the proxy process and keeps it only if its SHA-256 is the one in the line."),
         h("p", null, h("strong", null, "Token forwarder: "), "the default on macOS and Linux with admin. It keeps the machine token under its own OS user (_scro or scro) so agents cannot read it."),
         h("p", null, h("strong", null, "Other ways to set it up: "), "for containers or machines without admin. They write the token to ", envPath(), ", or ", envPath(res.agent_id), " when the first holds another token. Only that user can read it."))),
     h("p", { class: "secret-note" }, h("strong", null, "It holds the token. "), "Move it only over SSH or a password manager, never chat or email."),
