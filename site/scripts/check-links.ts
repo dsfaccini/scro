@@ -12,6 +12,7 @@ import {
 	blogRoute,
 	designSlugs,
 	indexNowKey,
+	iosSetupRoute,
 	legalPages,
 	markdownRoute,
 	posts,
@@ -32,7 +33,7 @@ const docsDist = join(dist, base.replace(/^\//, ''));
 const docsOnly = process.argv.includes('--docs-only');
 const problems: string[] = [];
 // The paths the checker treats as the site's own.
-const sitePaths = [`${base}/`, setupRoute, androidRoute, aiInfoRoute, '/ai-info.md', blogRoute, ...legalPages.flatMap((page) => [route(page.slug), markdownRoute(page.slug)])];
+const sitePaths = [`${base}/`, setupRoute, androidRoute, iosSetupRoute, aiInfoRoute, '/ai-info.md', blogRoute, ...legalPages.flatMap((page) => [route(page.slug), markdownRoute(page.slug)])];
 
 function filesIn(dir: string, extensions: RegExp): string[] {
 	return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -239,6 +240,27 @@ if (!rootSitemap.includes(`<loc>${site}${aiInfoRoute}</loc>`)) problems.push(`di
 if (!llmsIndex.includes(`(${site}${aiInfoRoute})`)) problems.push(`${base}/llms.txt does not link ${site}${aiInfoRoute}`);
 if (fileFor(`${base}/ai-info/`) || docsSitemap.includes(`${site}${base}/ai-info/`)) {
 	problems.push(`${base}/ai-info/ must only serve at ${aiInfoRoute}`);
+}
+const iosSetupFile = fileFor(iosSetupRoute);
+if (!iosSetupFile) problems.push(`missing iOS setup page ${iosSetupRoute}`);
+else {
+	const iosSetupHtml = readFileSync(iosSetupFile, 'utf8');
+	if (!iosSetupHtml.includes(`<link rel="canonical" href="${site}${iosSetupRoute}"`)) {
+		problems.push(`${iosSetupRoute}: canonical is not ${site}${iosSetupRoute}`);
+	}
+	if (/<header\b/i.test(iosSetupHtml)) {
+		problems.push(`${iosSetupRoute}: must stay headerless (App Review Guideline 3.1.1(a))`);
+	}
+	const iosSetupLower = iosSetupHtml.toLowerCase();
+	for (const pattern of [/(?<!\/docs)\/deploy\//i, /scro\.app/i, /(?<!self-)hosted scro/i, /\$/]) {
+		if (pattern.test(iosSetupLower)) {
+			problems.push(`${iosSetupRoute}: matches forbidden pattern ${pattern}`);
+		}
+	}
+}
+if (!rootSitemap.includes(`<loc>${site}${iosSetupRoute}</loc>`)) problems.push(`dist/sitemap.xml does not list ${iosSetupRoute}`);
+if (fileFor(`${base}/ios-setup/`) || docsSitemap.includes(`${site}${base}/ios-setup/`)) {
+	problems.push(`${base}/ios-setup/ must only serve at ${iosSetupRoute}`);
 }
 if (docsSitemap.includes(`${site}${base}/blog/`)) problems.push(`${base}/sitemap-0.xml lists a ${base}/blog/ URL`);
 // Every published page's footer and the homepage's no-JavaScript text link each legal page.

@@ -1,0 +1,132 @@
+---
+import { base as docsBase, iosSetupRoute, repoUrl, route } from '../../pages.ts';
+import BrandIcon from '../components/BrandIcon.astro';
+import SiteHead from '../components/SiteHead.astro';
+import UiIcon from '../components/UiIcon.astro';
+import '../styles/marketing.css';
+
+const title = 'Set up a self-hosted scro vault';
+const description =
+	'Open-source self-host setup guides for running scro on a Linux VM, Google Cloud, Tailscale, Railway, or Fly.io.';
+
+const options = [
+	{
+		name: 'Linux VM',
+		badge: 'Start here',
+		recommended: true,
+		icon: 'ubuntu',
+		iconAlt: 'Ubuntu',
+		summary: 'Fastest path for most people. Works on any Ubuntu 24.04 server using the host installer, or with Docker Compose on another Linux.',
+		href: route('deploy/vm'),
+		linkLabel: 'Linux VM guide',
+	},
+	{
+		name: 'Google Cloud',
+		icon: 'google-cloud',
+		iconAlt: 'Google Cloud',
+		summary: 'Same host installer, with step-by-step instructions for creating the server and firewall in Google Cloud.',
+		href: route('deploy/gcp'),
+		linkLabel: 'Google Cloud guide',
+	},
+	{
+		name: 'Tailscale',
+		icon: 'tailscale',
+		iconAlt: 'Tailscale',
+		summary: 'For people already using Tailscale who want their server reachable only on their private network, with no public ports.',
+		href: route('deploy/tailnet'),
+		linkLabel: 'Tailscale guide',
+	},
+	{
+		name: 'Railway',
+		icon: 'railway',
+		iconAlt: 'Railway',
+		summary: 'For people who already use Railway and would rather deploy from a template than manage a Linux server.',
+		href: route('deploy/railway'),
+		linkLabel: 'Railway guide',
+	},
+	{
+		name: 'Fly.io',
+		icon: 'fly',
+		iconAlt: 'Fly.io',
+		summary: 'For people who already use Fly.io and want a deploy script instead of maintaining a Linux server.',
+		href: route('deploy/fly'),
+		linkLabel: 'Fly.io guide',
+	},
+];
+---
+
+<!doctype html>
+<html lang="en" data-type="software">
+	<head>
+		<SiteHead title={title} description={description} canonicalPath={iosSetupRoute} />
+	</head>
+	<body class="page-ios-setup">
+		<a class="skip-link" href="#main">Skip to content</a>
+
+		<main id="main">
+			<section class="ios-setup-hero">
+				<div class="wrap ios-setup-wrap">
+					<div class="ios-setup-brand">
+						<img src={`${docsBase}/favicon.svg`} alt="" width="24" height="24" class="nav-mark" />
+						<span class="nav-wordmark">scro</span>
+						<span class="eyebrow-pill">Open source · Self-hosted</span>
+					</div>
+
+					<h1>Set up your vault from your computer</h1>
+					<p class="ios-setup-lead">
+						scro is open-source (Apache 2.0) software that runs on a server you control and keeps your coding agents from reading raw credentials. Every setup below needs a domain name you own. Follow one guide on your computer, then pair your iPhone with your server. Not sure where to start? Pick <strong>Linux VM</strong>.
+					</p>
+
+					<ul class="ios-setup-list" role="list">
+						{
+							options.map((option) => (
+								<li class:list={['ios-setup-card', option.recommended && 'ios-setup-card--recommended']}>
+									<div class="ios-setup-card-head">
+										<BrandIcon name={option.icon} alt={option.iconAlt} size="md" />
+										<div class="ios-setup-card-body">
+											<div class="ios-setup-card-title">
+												<h2>{option.name}</h2>
+												{option.badge && <span class="badge badge--cobalt">{option.badge}</span>}
+											</div>
+											<p>{option.summary}</p>
+											<a class="android-inline-link ios-setup-link" href={option.href}>
+												<span>{option.linkLabel}</span>
+												<UiIcon name="arrow-up-right" size={14} />
+											</a>
+										</div>
+									</div>
+								</li>
+							))
+						}
+					</ul>
+
+					<div class="ios-setup-repo">
+						<BrandIcon name="github" alt="GitHub" size="sm" />
+						<p>
+							Full source code and self-host scripts live on{' '}
+							<a class="android-inline-link" href={repoUrl} target="_blank" rel="noopener">
+								<span>github.com/dsfaccini/scro</span>
+								<UiIcon name="arrow-up-right" size={14} />
+							</a>
+							.
+						</p>
+					</div>
+
+					<p class="android-note">
+						Run scro on a separate server your coding agents cannot log into. Need help pairing once your server is running? Open{' '}
+						<a class="android-inline-link" href={route('connect/getting-started')}>
+							<span>Getting started</span>
+							<UiIcon name="arrow-up-right" size={14} />
+						</a>{' '}
+						or browse the{' '}
+						<a class="android-inline-link" href={`${docsBase}/`}>
+							<span>documentation</span>
+							<UiIcon name="arrow-up-right" size={14} />
+						</a>
+						.
+					</p>
+				</div>
+			</section>
+		</main>
+	</body>
+</html>

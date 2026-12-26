@@ -11,6 +11,47 @@ export interface AttestationResult {
   warnings: string[]
 }
 
+export interface ExpectedAttestationBindings {
+  proxyCaSha256?: string | undefined
+  settingsSha256?: string | undefined
+  vaultTlsSpkiSha256?: string | undefined
+  uiTlsSpkiSha256?: string | undefined
+}
+
+const isLowerHex64 = (value: string) => /^[0-9a-f]{64}$/.test(value)
+
+function verifyRuntimeBindings(
+  provider: "aws" | "azure",
+  runtime: {
+    nonce: string
+    proxy_ca_sha256?: string
+    settings_sha256?: string
+    vault_tls_spki_sha256?: string
+    ui_tls_spki_sha256?: string
+  },
+  expected?: ExpectedAttestationBindings,
+): void {
+  const fields: ReadonlyArray<{
+    name: string
+    actual: string | undefined
+    want: string | undefined
+  }> = [
+    { name: "proxy_ca_sha256", actual: runtime.proxy_ca_sha256, want: expected?.proxyCaSha256 },
+    { name: "settings_sha256", actual: runtime.settings_sha256, want: expected?.settingsSha256 },
+    { name: "vault_tls_spki_sha256", actual: runtime.vault_tls_spki_sha256, want: expected?.vaultTlsSpkiSha256 },
+    { name: "ui_tls_spki_sha256", actual: runtime.ui_tls_spki_sha256, want: expected?.uiTlsSpkiSha256 },
+  ]
+  for (const field of fields) {
+    if (provider === "aws") {
+      requireEvidence(field.actual !== undefined, `SNP runtime data is missing required ${field.name} binding.`)
+    }
+    if (field.want !== undefined) {
+      requireEvidence(isLowerHex64(field.want), `Expected ${field.name} must be a 64-character lowercase hex SHA-256 digest.`)
+      requireEvidence(field.actual === field.want, `SNP runtime data ${field.name} does not match the expected digest.`)
+    }
+  }
+}
+
 function manifestTime(value: string): number {
   const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z$/.exec(value)
   requireEvidence(match, "Release manifest date must use UTC ISO format.")
@@ -70,7 +111,11 @@ function verifyMaaToken(token: string, trust: MaaTrust, report: SnpReport, now: 
   )
 }
 
-export function verifyAttestation(bundleJson: string, manifestJson: string): AttestationResult {
+export function verifyAttestation(
+  bundleJson: string,
+  manifestJson: string,
+  expected?: ExpectedAttestationBindings,
+): AttestationResult {
   try {
     const now = Date.now()
     const manifest = verifyManifest(manifestJson, now)
@@ -95,6 +140,7 @@ export function verifyAttestation(bundleJson: string, manifestJson: string): Att
     requireEvidence(report.reportData.equals(expectedReportData), "SNP REPORT_DATA does not bind the bundle's runtime data.")
     const runtime = readRuntimeData(decodeUtf8(runtimeData, "SNP runtime data"))
     requireEvidence(runtime.nonce === bundle.nonce, "Bundle nonce does not match the SNP runtime nonce.")
+    verifyRuntimeBindings(bundle.provider, runtime, expected)
 
     if (bundle.provider === "azure") {
       requireEvidence(release.provider === "azure", "Release is missing Azure MAA trust.")

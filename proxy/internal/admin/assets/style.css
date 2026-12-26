@@ -1941,15 +1941,6 @@ details.notice-info[open] > summary { background: var(--card); }
 .minted-once { font-weight: 500; }
 .minted h3 { font-size: var(--text-base); font-weight: 600; }
 
-fieldset.segmented { margin: 0; padding: 0; min-width: 0; border: 0; background: none; }
-.segmented > div { display: inline-flex; max-width: 100%; border: 1px solid var(--control-border); border-radius: var(--radius-md); overflow: hidden; }
-.segmented label { position: relative; display: flex; align-items: center; justify-content: center; text-align: center; min-height: var(--control); padding: var(--space-1-5) var(--space-2-5); font-size: var(--text-sm); cursor: pointer; }
-.segmented label + label { border-left: 1px solid var(--control-border); }
-.segmented input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
-.segmented label:has(input:checked),
-.segmented [aria-pressed="true"] { color: var(--primary-foreground); background: var(--primary); font-weight: 500; }
-.segmented label:has(input:focus-visible) { outline: 2px solid var(--ring); outline-offset: -2px; }
-
 .copy-row { position: relative; display: flex; align-items: center; gap: var(--space-1-5); }
 .copy-button { flex: 1; }
 .icon-button.copy-button { flex: none; }
@@ -1961,6 +1952,9 @@ fieldset.segmented { margin: 0; padding: 0; min-width: 0; border: 0; background:
 @media not (pointer: coarse) { .handoff-hint { display: none; } }
 
 .setup-fold > * + * { margin-top: var(--space-2); }
+.setup-way > * + * { margin-top: var(--space-1); }
+.setup-fold > .setup-way { margin-top: var(--space-4); }
+.setup-way h4 { font-size: var(--text-sm); font-weight: 600; }
 .secret-note { padding: var(--space-2-5) var(--space-3); background: var(--warn-soft); border: 1px solid var(--warn-border); border-radius: var(--radius-lg); }
 .setup-lines {
   margin: 0;

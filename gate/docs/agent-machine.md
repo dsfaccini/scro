@@ -207,8 +207,8 @@ the token of another machine name, so neither replaces the other. With
 file, for `~/.config/scro/env` only. Without a terminal (such as an installer),
 pipe the setup line to stdin (`scro setup env --connect --stdin`).
 
-Without the CLI, the page's **Show the setup line**, **Without the scro CLI**,
-has the setup command: one shell command that writes the same, the CA in it.
+Without the CLI, the page's **Other ways to set it up**, **Without the scro
+CLI**, has the setup command: one shell command that writes the same, the CA in it.
 Check that the CA in it is the one the proxy listener presents. [The proxy
 reference](../../proxy/README.md#run-it) shows the whole command, and [vm.md,
 step 6](deploy/vm.md#6-connect-a-machine) explains each line.

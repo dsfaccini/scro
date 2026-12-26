@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -270,6 +271,147 @@ func SyncRelayKeyPair(certDir, vaultHost, outDir string, groupGID int, now time.
 		return err
 	}
 	if err := writeFileAtomic(hostDir, vaultHost+".key", keyPEM, groupGID, 0o640); err != nil {
+		return err
+	}
+	return nil
+}
+
+func parsePublicLeafCertPEM(data []byte) (*x509.Certificate, []byte, error) {
+	rest := data
+	var leaf *x509.Certificate
+	for {
+		block, next := pem.Decode(rest)
+		if block == nil {
+			if len(bytes.TrimSpace(rest)) != 0 {
+				return nil, nil, errors.New("certificate file contains trailing non-PEM data")
+			}
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			return nil, nil, fmt.Errorf("refusing non-CERTIFICATE PEM block %q in public cert export", block.Type)
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil || !bytes.Equal(cert.Raw, block.Bytes) {
+			return nil, nil, errors.New("certificate PEM does not contain canonical X.509 DER")
+		}
+		if leaf == nil {
+			leaf = cert
+		}
+		rest = next
+	}
+	if leaf == nil {
+		return nil, nil, errors.New("certificate file contains no CERTIFICATE block")
+	}
+	leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw})
+	return leaf, leafPEM, nil
+}
+
+// FindLatestPublicLeafCert locates the active, non-expired public leaf certificate
+// for host under certDir using os.OpenRoot. It never opens private key files and
+// refuses any PEM file containing non-CERTIFICATE blocks.
+func FindLatestPublicLeafCert(certDir, host string, now time.Time) (leafPEM []byte, err error) {
+	if !filepath.IsAbs(certDir) {
+		return nil, fmt.Errorf("cert dir must be absolute, got %q", certDir)
+	}
+	if !IsValidHostname(host) {
+		return nil, fmt.Errorf("invalid hostname %q", host)
+	}
+	root, err := os.OpenRoot(filepath.Clean(certDir))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrCertNotFound
+		}
+		return nil, err
+	}
+	defer root.Close()
+
+	top, err := root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	entries, err := top.ReadDir(-1)
+	top.Close()
+	if err != nil {
+		return nil, err
+	}
+
+	found := false
+	var bestPath string
+	var bestNotAfter time.Time
+	var bestModTime time.Time
+
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		sub := entry.Name()
+		if sub == "" || sub == "." || sub == ".." || strings.ContainsAny(sub, `/\`) {
+			continue
+		}
+		hostDir := filepath.Join(sub, host)
+		hInfo, err := root.Lstat(hostDir)
+		if err != nil || !hInfo.Mode().IsDir() {
+			continue
+		}
+		cp := filepath.Join(hostDir, host+".crt")
+		cBytes, cInfo, err := readRegularFromRoot(root, cp)
+		if err != nil {
+			continue
+		}
+		leaf, cleanPEM, err := parsePublicLeafCertPEM(cBytes)
+		if err != nil {
+			continue
+		}
+		if err := leaf.VerifyHostname(host); err != nil {
+			continue
+		}
+		if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
+			continue
+		}
+		better := !found ||
+			leaf.NotAfter.After(bestNotAfter) ||
+			(leaf.NotAfter.Equal(bestNotAfter) && cInfo.ModTime().After(bestModTime)) ||
+			(leaf.NotAfter.Equal(bestNotAfter) && cInfo.ModTime().Equal(bestModTime) && cp > bestPath)
+		if better {
+			found = true
+			bestPath = cp
+			leafPEM = cleanPEM
+			bestNotAfter = leaf.NotAfter
+			bestModTime = cInfo.ModTime()
+		}
+	}
+	if !found {
+		return nil, ErrCertNotFound
+	}
+	return leafPEM, nil
+}
+
+// ExportPublicCerts writes only the re-encoded public leaf certificates for
+// vaultHost and uiHost to <outDir>/vault.crt and <outDir>/ui.crt with mode 0640
+// owned by root:<proxyGID>. It never reads private keys.
+func ExportPublicCerts(certDir, vaultHost, uiHost, outDir string, proxyGID int, now time.Time) error {
+	if !filepath.IsAbs(outDir) {
+		return fmt.Errorf("out dir must be absolute, got %q", outDir)
+	}
+	if proxyGID < 0 {
+		return fmt.Errorf("invalid proxy gid %d", proxyGID)
+	}
+	vaultPEM, err := FindLatestPublicLeafCert(certDir, vaultHost, now)
+	if err != nil {
+		return err
+	}
+	uiPEM, err := FindLatestPublicLeafCert(certDir, uiHost, now)
+	if err != nil {
+		return err
+	}
+	cleanOut := filepath.Clean(outDir)
+	if err := ensureRootOwnedDir(cleanOut, proxyGID); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(cleanOut, "vault.crt", vaultPEM, proxyGID, 0o640); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(cleanOut, "ui.crt", uiPEM, proxyGID, 0o640); err != nil {
 		return err
 	}
 	return nil

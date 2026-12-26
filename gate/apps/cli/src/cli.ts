@@ -222,15 +222,24 @@ const attestCommand = Command.make(
   {
     bundle: Flag.String("bundle").pipe(Flag.withDescription("Path to the attestation bundle JSON")),
     manifest: Flag.String("manifest").pipe(Flag.withDescription("Path to the signed release-measurement manifest JSON")),
+    proxyCaSha256: Flag.String("proxy-ca-sha256").pipe(Flag.withDescription("Expected lowercase 64-hex proxy CA DER SHA-256"), Flag.optional),
+    settingsSha256: Flag.String("settings-sha256").pipe(Flag.withDescription("Expected lowercase 64-hex canonical hosted settings SHA-256"), Flag.optional),
+    vaultTlsSpkiSha256: Flag.String("vault-tls-spki-sha256").pipe(Flag.withDescription("Expected lowercase 64-hex vault TLS leaf SPKI SHA-256"), Flag.optional),
+    uiTlsSpkiSha256: Flag.String("ui-tls-spki-sha256").pipe(Flag.withDescription("Expected lowercase 64-hex UI TLS leaf SPKI SHA-256"), Flag.optional),
   },
-  ({ bundle, manifest }) =>
+  ({ bundle, manifest, proxyCaSha256, settingsSha256, vaultTlsSpkiSha256, uiTlsSpkiSha256 }) =>
     reported(
       exited(
         Effect.gen(function* () {
           yield* validateOutputFlags()
           const bundleJson = yield* readAttestationJson("bundle", bundle)
           const manifestJson = yield* readAttestationJson("manifest", manifest)
-          const result = verifyAttestation(bundleJson, manifestJson)
+          const result = verifyAttestation(bundleJson, manifestJson, {
+            proxyCaSha256: Option.getOrUndefined(proxyCaSha256),
+            settingsSha256: Option.getOrUndefined(settingsSha256),
+            vaultTlsSpkiSha256: Option.getOrUndefined(vaultTlsSpkiSha256),
+            uiTlsSpkiSha256: Option.getOrUndefined(uiTlsSpkiSha256),
+          })
           yield* output(result, ({ status, tier, message, warnings }) => [
             `${status.toUpperCase()}${tier === undefined ? "" : ` (${tier})`}`,
             escapeTerminal(message),

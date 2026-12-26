@@ -90,7 +90,8 @@ scro setup env --connect
 It reads the proxy CA from the proxy listener and keeps it only when its
 SHA-256 is the line's, then writes what the setup command below writes; on a
 mismatch it writes nothing. Without the CLI, paste the setup command from
-**Show the setup line**, **Without the scro CLI**, into a terminal (bash or zsh).
+**Other ways to set it up**, **Without the scro CLI**, into a
+terminal (bash or zsh).
 For a GitHub token it looks like this:
 
 ```sh

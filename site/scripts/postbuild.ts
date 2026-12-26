@@ -11,6 +11,7 @@ import {
 	base,
 	blogRoute,
 	indexNowKey,
+	iosSetupRoute,
 	legalPages,
 	llmsFullExclude,
 	llmsPages,
@@ -85,6 +86,13 @@ const aiInfoHtml = readFileSync(aiInfoHtmlPath, 'utf8').replace(
 writeFileSync(aiInfoHtmlPath, aiInfoHtml);
 writeFileSync(join(dist, 'ai-info.md'), renderAiInfoMarkdown());
 
+// Move the headerless iOS self-host setup page from /docs/ios-setup/ to /ios-setup/.
+const docsIosSetup = join(docsDist, 'ios-setup');
+const iosSetupDir = join(dist, iosSetupRoute);
+if (!existsSync(docsIosSetup)) throw new Error(`postbuild: ${docsIosSetup} is missing`);
+rmSync(iosSetupDir, { recursive: true, force: true });
+renameSync(docsIosSetup, iosSetupDir);
+
 // Move /docs/releases/ to /releases/ so latest.json serves at the domain root.
 const docsReleases = join(docsDist, 'releases');
 const releasesDir = join(dist, 'releases');
@@ -117,7 +125,7 @@ for (const page of legalPages) {
 const sitemapPath = join(docsDist, 'sitemap-0.xml');
 const sitemap = readFileSync(sitemapPath, 'utf8');
 const blogEntries = new RegExp(`<url><loc>${site.replaceAll('.', '\\.')}${base}/blog/[^<]*</loc></url>`, 'g');
-const rootPageEntries = ['home', 'demo', 'setup', 'android', 'ai-info', ...legalPages.map((page) => page.slug)]
+const rootPageEntries = ['home', 'demo', 'setup', 'android', 'ios-setup', 'ai-info', ...legalPages.map((page) => page.slug)]
 	.map((slug) => `<url><loc>${site}${base}/${slug}/</loc></url>`);
 for (const entry of rootPageEntries) {
 	if (!sitemap.includes(entry)) throw new Error(`postbuild: ${sitemapPath} has no entry ${entry} to drop`);
@@ -136,6 +144,7 @@ const rootUrls = [
 	`<url><loc>${site}/</loc></url>`,
 	`<url><loc>${site}${setupRoute}</loc></url>`,
 	`<url><loc>${site}${androidRoute}</loc></url>`,
+	`<url><loc>${site}${iosSetupRoute}</loc></url>`,
 	`<url><loc>${site}${aiInfoRoute}</loc></url>`,
 	...(posts.length > 0 ? [`<url><loc>${site}${blogRoute}</loc><lastmod>${lastmods.toSorted().at(-1)}</lastmod></url>`] : []),
 	...posts.map((post, i) => `<url><loc>${site}${route(post.slug)}</loc><lastmod>${lastmods[i]}</lastmod></url>`),

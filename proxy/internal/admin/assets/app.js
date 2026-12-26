@@ -6476,12 +6476,11 @@ const SETUP_VARIANTS = [
   { everyShell: true, title: "Every shell", hint: "Adds a line to your shell's rc file, for the machine's first token only. Once the token expires or you revoke it, HTTPS from every new shell fails, an agent's own model calls included." },
 ];
 
-// MINTED_VARIANTS leads with Token forwarder as the default primary path and
-// keeps direct env-file / every-shell setup for containers and machines without admin.
-const MINTED_VARIANTS = [
-  { id: "forwarder", everyShell: false, forwarder: true, title: "Token forwarder", hint: "Default on macOS and Linux with admin. Keeps the machine token under its own OS user (_scro or scro) so agents cannot read it." },
-  { id: "env-file", everyShell: false, forwarder: false, title: SETUP_VARIANTS[0].title, hint: `${SETUP_VARIANTS[0].hint} Use for containers or machines without admin.` },
-  { id: "every-shell", everyShell: true, forwarder: false, title: SETUP_VARIANTS[1].title, hint: SETUP_VARIANTS[1].hint },
+// MINTED_WAYS are the commands beside the default, the token forwarder, that
+// take a minted token's setup line, for containers and machines without admin.
+const MINTED_WAYS = [
+  { ...SETUP_VARIANTS[0], hint: `${SETUP_VARIANTS[0].hint} Use for containers or machines without admin.`, command: "scro setup env --connect" },
+  { ...SETUP_VARIANTS[1], hint: `${SETUP_VARIANTS[1].hint} Restart any agent already running there.`, command: "scro setup env --connect --every-shell" },
 ];
 
 // loadHint says how to start an agent with agentId's env file after the env
@@ -6689,32 +6688,25 @@ function showChangedLines(t, ids) {
 }
 
 // showMinted shows the token once. Nothing stores it; dismissing drops it.
-// One button copies the setup line, the proxy URL and the SHA-256 of the
-// proxy CA for `scro setup env --connect` (which reads it at a hidden prompt,
-// keeping the token out of argv and shell history); the line folds away with
-// the token marked in it, so the person can tell it from the rest, which holds
-// no secret, and under it the setup command that does the same without the
-// scro CLI. Copy waits for the page's verified read of the proxy CA and active
+// One button copies the one setup line, the proxy URL and the SHA-256 of the
+// proxy CA, which each `scro setup` command reads at a hidden prompt, keeping the
+// token out of argv and shell history (C-one-setup-line). The page names the
+// token forwarder's command; MINTED_WAYS fold away, each with the setup command
+// that does the same without the scro CLI. The line folds away with the token
+// marked in it, so the person can tell it from the rest, which holds no secret.
+// Copy waits for the page's verified read of the proxy CA and active
 // status (fingerprint and subject hash); if verification fails, CA-bearing
 // output is withheld and a retry button is offered. kept is the token "New
 // token like this" was prefilled from when the person kept it.
 function showMinted(res, host, where, ids, kept = null) {
   const box = $("minted");
   const proxy = `https://${res.agent_id}:${res.token}@${host}:${proxyPort()}`;
-  let variant = MINTED_VARIANTS[0];
   let ca = null;
   let caSha = null;
   let freshCaHash = null;
   let caLoaded = false;
-  // line is the setup line pasted at `scro setup env --connect` or
-  // `sudo scro setup forwarder --user NAME`'s hidden prompt, command the
-  // fallback shell command without the CLI; both require a verified CA pair.
   const line = () => `${proxy} ca-sha256=${caSha}`;
-  const connectCommand = () => (variant.forwarder
-    ? "sudo scro setup forwarder --user NAME"
-    : `scro setup env --connect${variant.everyShell ? " --every-shell" : ""}`);
   const lines = () => [`export HTTPS_PROXY=${proxy}`, ...GIT_CREDENTIAL_LINES, ...setupLines(ids, freshCaHash)];
-  const command = () => setupCommand(ca, lines(), res.agent_id, { everyShell: variant.everyShell });
   const needsCa = () => !caSha || !ca || !freshCaHash;
   const copied = () => (needsCa() ? "" : line());
   const marked = (text) => {
@@ -6722,60 +6714,40 @@ function showMinted(res, host, where, ids, kept = null) {
     if (at < 0) return [text];
     return [text.slice(0, at), h("mark", { class: "token" }, res.token), text.slice(at + res.token.length)];
   };
-  const shown = h("pre", { class: "setup-lines", translate: "no" });
-  const runHint = h("p", { id: "minted-run-command", hidden: true });
-  const foldSummary = h("summary", null, "Show the setup line");
-  // The fold stays open across a change of variant; only what it holds is drawn again.
-  const withoutTitle = h("summary", null);
-  const withoutBox = h("div", null);
-  const withoutCLI = h("details", { class: "help", hidden: true }, withoutTitle, withoutBox);
+  const code = (text) => h("code", { translate: "no" }, text);
+  const shown = h("pre", { class: "setup-lines", translate: "no", "aria-label": "Setup line for the machine" });
+  const runHint = h("p", { id: "minted-run-command", hidden: true },
+    "From an admin terminal (not an agent's), run ", code("sudo scro setup forwarder --user NAME"), " and paste the setup line at the prompt.");
+  const ways = MINTED_WAYS.map((way) => ({ ...way, summary: h("summary", null), box: h("div", null) }));
+  const otherWays = h("details", { class: "help setup-fold", id: "minted-ways", hidden: true }, h("summary", null, "Other ways to set it up"),
+    h("p", null, "The setup line stays the same. Run one of these instead, as the user the agents run under, and paste the line at its prompt."),
+    ways.map((way) => h("section", { class: "setup-way", "aria-label": way.title },
+      h("h4", null, way.title),
+      h("p", null, code(way.command)),
+      h("p", { class: "hint" }, way.hint),
+      h("details", { class: "help" }, way.summary, way.box))));
   const [copy, copyState] = copyButton("Copy setup line", copied);
   copy.disabled = true;
   // caMissing offers a retry whenever the verified proxy CA pair is unavailable.
   const caMissing = h("div", null);
-  const drawCaMissing = () => {
-    if (!caLoaded || !needsCa()) {
-      fill(caMissing);
-      return;
-    }
-    fill(caMissing,
-      h("p", null, variant.forwarder
-        ? "Could not verify the proxy CA against the active vault fingerprint. Token forwarder requires the verified CA SHA-256."
-        : "Could not verify the proxy CA against the active vault fingerprint, so CA-bearing setup output is withheld."),
-      h("button", { type: "button", class: "secondary small", onclick: () => loadCA() }, "Retry reading proxy CA"));
-  };
   const draw = () => {
     const missing = needsCa();
-    shown.setAttribute("aria-label", "Setup line for the machine");
-    foldSummary.textContent = "Show the setup line";
     runHint.hidden = missing;
-    if (!missing) {
-      fill(runHint,
-        variant.forwarder ? "From an admin terminal (not an agent's), run " : "Then run ",
-        h("code", { translate: "no" }, connectCommand()),
-        " and paste the setup line at the prompt.");
-    }
-    fill(shown, missing
-      ? (caLoaded
-        ? (variant.forwarder
-          ? "Proxy CA SHA-256 unavailable; retry reading the proxy CA to copy the setup line for Token forwarder."
-          : "Could not verify the proxy CA; retry reading the proxy CA to copy the setup line or command.")
-        : "Reading and verifying the proxy CA…")
-      : marked(copied()));
-    const text = missing ? "" : command();
-    withoutCLI.hidden = missing || variant.forwarder;
-    fill(withoutTitle, text ? `Without the scro CLI, ${text.split("\n").length} lines` : "");
-    fill(withoutBox, !missing && !variant.forwarder ? codeBox("Setup command for the machine", "Copy the command without the scro CLI", marked(text), text) : null);
+    otherWays.hidden = missing;
     copy.disabled = !caLoaded || missing;
-    drawCaMissing();
+    fill(shown, missing
+      ? (caLoaded ? "Could not verify the proxy CA; retry reading the proxy CA to copy the setup line." : "Reading and verifying the proxy CA…")
+      : marked(line()));
+    for (const { everyShell, title, summary, box: slot } of ways) {
+      const text = missing ? "" : setupCommand(ca, lines(), res.agent_id, { everyShell });
+      fill(summary, text ? `Without the scro CLI, ${text.split("\n").length} lines` : "");
+      fill(slot, text ? codeBox(`Setup command for the machine: ${title}`, `Copy the command without the scro CLI: ${title}`, marked(text), text) : null);
+    }
+    fill(caMissing, ...(caLoaded && missing ? [
+      h("p", null, "Could not verify the proxy CA against the active vault fingerprint, so the setup line and commands are withheld."),
+      h("button", { type: "button", class: "secondary small", onclick: () => loadCA() }, "Retry reading proxy CA"),
+    ] : []));
   };
-  const variants = h("fieldset", { class: "segmented" }, h("legend", { class: "sr-only" }, "Where scro applies"), h("div", null,
-    MINTED_VARIANTS.map((v) => h("label", null,
-      h("input", { type: "radio", name: "minted-variant", checked: v.id === variant.id, onchange: () => {
-        variant = v;
-        draw();
-      } }),
-      h("span", null, v.title)))));
   // On a touch screen only (style.css): from a phone, the copy reaches a Mac through Universal Clipboard.
   const handoff = aboutHint("About copying to your Mac",
     h("p", null, "Copy here, then paste on your Mac. That works when Handoff is on for both, with the same Apple Account and Bluetooth and Wi-Fi on."),
@@ -6813,17 +6785,18 @@ function showMinted(res, host, where, ids, kept = null) {
     ]),
     h("div", { class: "title-row" }, h("h3", null, "Setup line"),
       aboutHint("About the setup line",
-        h("p", null, "Run ", h("code", { translate: "no" }, "scro setup env --connect"), " on the machine as the user the agents run under, then paste the setup line at the hidden prompt so the token stays out of the process list and shell history. The CLI reads the proxy CA from the proxy process, keeps it only if its SHA-256 is the one in the line, and writes ", envPath(), ", or ", envPath(res.agent_id), " when the first holds another token. Only that user can read it."),
-        h("p", null, "Without the CLI, Show the setup line has a command that does the same in bash or zsh, with the CA in it."),
-        MINTED_VARIANTS.map((v) => h("p", null, h("strong", null, `${v.title}: `), v.hint, v.everyShell ? " Restart any agent already running there." : "")))),
+        h("p", null, "Each scro setup command takes this same line, at a hidden prompt, so the token stays out of the process list and shell history. The CLI reads the proxy CA from the proxy process and keeps it only if its SHA-256 is the one in the line."),
+        h("p", null, h("strong", null, "Token forwarder: "), "the default on macOS and Linux with admin. It keeps the machine token under its own OS user (_scro or scro) so agents cannot read it."),
+        h("p", null, h("strong", null, "Other ways to set it up: "), "for containers or machines without admin. They write the token to ", envPath(), ", or ", envPath(res.agent_id), " when the first holds another token. Only that user can read it."))),
     h("p", { class: "secret-note" }, h("strong", null, "It holds the token. "), "Move it only over SSH or a password manager, never chat or email."),
-    variants,
     caMissing,
     h("p", null, "First, on that machine: ", h("code", { translate: "no" }, "env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN gh auth logout --no-revoke"), ". --no-revoke leaves gh's refresh token valid, so revoke the GitHub CLI grant at GitHub if an agent may have read gh's credentials."),
     runHint,
     h("div", { class: "copy-row" }, copy, handoff),
     copyState,
-    h("details", { class: "help setup-fold" }, foldSummary, shown, withoutCLI, nodeHint()),
+    h("details", { class: "help setup-fold", id: "minted-line" }, h("summary", null, "Show the setup line"), shown),
+    otherWays,
+    nodeHint(),
     h("p", null, "Then delete the real keys from its .env files. Rotate any key an agent could read."),
     old,
     h("div", { class: "row" }, h("button", { type: "button", class: "secondary", onclick: () => {

@@ -3,6 +3,7 @@ import {
 	aiInfoRoute,
 	base as docsBase,
 	legalPages,
+	ogImageAlt,
 	repoUrl,
 	route,
 	setupRoute,
@@ -45,6 +46,7 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': site
 		<meta property="og:url" content={canonical} />
 		<meta property="og:site_name" content="scro" />
 		<meta property="og:image" content={ogImage} />
+		<meta property="og:image:alt" content={ogImageAlt} />
 		<meta property="og:image:width" content="1200" />
 		<meta property="og:image:height" content="630" />
 		<meta name="twitter:card" content="summary_large_image" />

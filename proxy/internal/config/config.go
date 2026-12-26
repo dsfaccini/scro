@@ -159,6 +159,14 @@ type Config struct {
 	// returns only the VLEK leaf certificate. Both must be set together.
 	AttestationIntermediate string
 	AttestationRoot         string
+	// AttestationSettingsSHA256 is the lowercase 64-hex SHA-256 digest of the
+	// canonical validated hosted Settings bound into SEV-SNP REPORT_DATA.
+	AttestationSettingsSHA256 string
+	// AttestationVaultCert and AttestationUICert are paths to public leaf TLS
+	// certificate files (never private keys) whose DER SPKI SHA-256 digests are
+	// bound into SEV-SNP REPORT_DATA.
+	AttestationVaultCert string
+	AttestationUICert    string
 	// Gates holds one entry per gate some preset names (presets.Gates()),
 	// keyed by gate id, whether or not a gate process is configured.
 	Gates map[string]Gate
@@ -491,6 +499,26 @@ func Parse(environ []string) (Config, error) {
 	if (c.AttestationIntermediate == "") != (c.AttestationRoot == "") {
 		fail("SCRO_PROXY_ATTESTATION_INTERMEDIATE", errors.New("SCRO_PROXY_ATTESTATION_INTERMEDIATE and SCRO_PROXY_ATTESTATION_ROOT must be set together"))
 	}
+	if v, ok := lookup("SCRO_PROXY_ATTESTATION_SETTINGS_SHA256"); ok {
+		if !isLowerHex64(v) {
+			fail("SCRO_PROXY_ATTESTATION_SETTINGS_SHA256", errors.New("must be a 64-character lowercase hex SHA-256 digest"))
+		} else {
+			c.AttestationSettingsSHA256 = v
+		}
+	}
+	if v, ok := lookup("SCRO_PROXY_ATTESTATION_VAULT_CERT"); ok {
+		if c.AttestationVaultCert, err = parseDataDir(v); err != nil {
+			fail("SCRO_PROXY_ATTESTATION_VAULT_CERT", err)
+		}
+	}
+	if v, ok := lookup("SCRO_PROXY_ATTESTATION_UI_CERT"); ok {
+		if c.AttestationUICert, err = parseDataDir(v); err != nil {
+			fail("SCRO_PROXY_ATTESTATION_UI_CERT", err)
+		}
+	}
+	if (c.AttestationVaultCert == "") != (c.AttestationUICert == "") {
+		fail("SCRO_PROXY_ATTESTATION_VAULT_CERT", errors.New("SCRO_PROXY_ATTESTATION_VAULT_CERT and SCRO_PROXY_ATTESTATION_UI_CERT must be set together"))
+	}
 	if c.GateTimeout, err = parsePositiveDuration(get("SCRO_PROXY_GATE_TIMEOUT", "120s")); err != nil {
 		fail("SCRO_PROXY_GATE_TIMEOUT", err)
 	}
@@ -574,6 +602,14 @@ func parseDataDir(v string) (string, error) {
 		return "", errors.New("must be an absolute path")
 	}
 	return filepath.Clean(v), nil
+}
+
+func isLowerHex64(v string) bool {
+	if len(v) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(v)
+	return err == nil && strings.ToLower(v) == v
 }
 
 func parseAddr(v string) (string, error) {

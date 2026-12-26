@@ -65,3 +65,10 @@
 .legal-links a {
 	color: var(--sl-color-gray-3);
 }
+
+/* Visible git-backed update date on guide pages (src/components/PageTitle.astro). */
+.guide-updated {
+	margin-top: 0.5rem;
+	font-size: var(--sl-text-sm);
+	color: var(--sl-color-gray-3);
+}

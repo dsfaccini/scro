@@ -31,7 +31,7 @@ func readBounded(path string, max int64) ([]byte, error) {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: scro-config <parse-userdata|render-caddyfile|write-ca|extract-meta|fetch-imdsv2|sync-relay-cert> <file> [out...]")
+		fmt.Fprintln(os.Stderr, "usage: scro-config <parse-userdata|render-caddyfile|write-ca|extract-meta|fetch-imdsv2|sync-relay-cert|export-public-certs> <file> [out...]")
 		os.Exit(2)
 	}
 	cmd := os.Args[1]
@@ -170,6 +170,23 @@ func main() {
 				os.Exit(3)
 			}
 			fmt.Fprintf(os.Stderr, "scro-config: sync-relay-cert: %v\n", err)
+			os.Exit(1)
+		}
+	case "export-public-certs":
+		if len(os.Args) != 7 {
+			fmt.Fprintln(os.Stderr, "usage: scro-config export-public-certs <caddy-cert-dir> <vault-host> <ui-host> <out-dir> <proxy-gid>")
+			os.Exit(2)
+		}
+		gid, err := strconv.Atoi(os.Args[6])
+		if err != nil || gid < 0 {
+			fmt.Fprintf(os.Stderr, "scro-config: invalid proxy gid %q\n", os.Args[6])
+			os.Exit(2)
+		}
+		if err := config.ExportPublicCerts(os.Args[2], os.Args[3], os.Args[4], os.Args[5], gid, time.Now()); err != nil {
+			if errors.Is(err, config.ErrCertNotFound) {
+				os.Exit(3)
+			}
+			fmt.Fprintf(os.Stderr, "scro-config: export-public-certs: %v\n", err)
 			os.Exit(1)
 		}
 	default:
