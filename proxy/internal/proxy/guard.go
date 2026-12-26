@@ -519,26 +519,49 @@ func (p *Proxy) sessionNamed(name string, s *session, tok store.Token) *session 
 // name in it, "" for none and for a client that opens no TLS connection, and c
 // with the bytes it read still unread.
 func clientHello(c *bufferedConn) (string, *bufferedConn, error) {
+	name, _, from, err := peekClientHello(c, false)
+	return name, from, err
+}
+
+// clientHelloWithALPN reads the TLS ClientHello that opens c, returning its
+// SNI server name, its offered ALPN protocols, and c with all read bytes
+// buffered ahead of the rest of the connection. Unlike clientHello (which
+// treats an initial Peek error as non-TLS for blind tunnels), it returns the
+// Peek error so caller-set deadlines and shutdown aborts close promptly.
+func clientHelloWithALPN(c *bufferedConn) (string, []string, *bufferedConn, error) {
+	return peekClientHello(c, true)
+}
+
+func peekClientHello(c *bufferedConn, failOnPeekErr bool) (string, []string, *bufferedConn, error) {
 	// A TLS record starts with its type, 0x16 for a handshake, and after four
 	// more bytes a handshake message with its own, 1 for a ClientHello.
-	if b, err := c.r.Peek(1); err != nil || b[0] != 0x16 {
-		return "", c, nil
+	b, err := c.r.Peek(1)
+	if err != nil {
+		if failOnPeekErr {
+			return "", nil, c, err
+		}
+		return "", nil, c, nil
 	}
-	c.SetReadDeadline(time.Now().Add(handshakeTimeout))
-	defer c.SetReadDeadline(time.Time{})
+	if b[0] != 0x16 {
+		return "", nil, c, nil
+	}
+	if !failOnPeekErr {
+		c.SetReadDeadline(time.Now().Add(handshakeTimeout))
+		defer c.SetReadDeadline(time.Time{})
+	}
 	if b, err := c.r.Peek(6); err != nil || b[5] != 1 {
-		return "", c, err
+		return "", nil, c, err
 	}
 	var seen bytes.Buffer
 	hello, err := handshakeMessage(io.TeeReader(io.LimitReader(c.r, maxClientHelloBytes), &seen))
 	if err != nil {
-		return "", c, err
+		return "", nil, c, err
 	}
-	name, ok := serverName(hello)
+	name, alpn, ok := parseClientHello(hello)
 	if !ok {
-		return "", c, errors.New("malformed TLS ClientHello")
+		return "", nil, c, errors.New("malformed TLS ClientHello")
 	}
-	return name, &bufferedConn{Conn: c.Conn, r: bufio.NewReader(io.MultiReader(&seen, c.r))}, nil
+	return name, alpn, &bufferedConn{Conn: c.Conn, r: bufio.NewReader(io.MultiReader(&seen, c.r))}, nil
 }
 
 // handshakeMessage reads the first TLS handshake message from r, which may
@@ -568,13 +591,20 @@ func handshakeMessage(r io.Reader) ([]byte, error) {
 }
 
 // serverName returns the server name in a TLS ClientHello, "" for none, and
-// false for a ClientHello it cannot parse. It is not crypto/tls that parses it:
-// Node and Bun send a name with its final dot, which crypto/tls refuses.
+// false for a ClientHello it cannot parse.
 func serverName(hello []byte) (string, bool) {
+	name, _, ok := parseClientHello(hello)
+	return name, ok
+}
+
+// parseClientHello extracts the SNI server name and ALPN protocols from a TLS
+// ClientHello message. It is not crypto/tls that parses it: Node and Bun send
+// a name with its final dot, which crypto/tls refuses.
+func parseClientHello(hello []byte) (string, []string, bool) {
 	// The message's type and length, then the client's version and random.
 	const head = 4 + 2 + 32
 	if len(hello) < head {
-		return "", false
+		return "", nil, false
 	}
 	_, rest, ok := field(hello[head:], 1)
 	for _, size := range []int{2, 1} { // cipher suites, compression methods
@@ -583,32 +613,64 @@ func serverName(hello []byte) (string, bool) {
 		}
 	}
 	if ok && len(rest) == 0 {
-		return "", true
+		return "", nil, true
 	}
 	var extensions []byte
 	if ok {
 		extensions, _, ok = field(rest, 2)
 	}
+	var sni string
+	var alpn []string
+	var sawSNI, sawALPN bool
 	for ok && len(extensions) > 0 {
 		if len(extensions) < 2 {
-			return "", false
+			return "", nil, false
 		}
 		kind := binary.BigEndian.Uint16(extensions)
 		var extension []byte
 		extension, extensions, ok = field(extensions[2:], 2)
-		if !ok || kind != 0 {
-			continue
+		if !ok {
+			return "", nil, false
 		}
-		// The extension server_name: a list whose one entry is a type, 0 for a
-		// host name, and the name.
-		list, _, listed := field(extension, 2)
-		if !listed || len(list) == 0 || list[0] != 0 {
-			return "", false
+		switch kind {
+		case 0:
+			if sawSNI {
+				return "", nil, false
+			}
+			sawSNI = true
+			// The extension server_name: a list whose one entry is a type, 0 for
+			// a host name, and the name.
+			list, tail, listed := field(extension, 2)
+			if !listed || len(tail) != 0 || len(list) == 0 || list[0] != 0 {
+				return "", nil, false
+			}
+			name, nameTail, named := field(list[1:], 2)
+			if !named || len(nameTail) != 0 || len(name) == 0 {
+				return "", nil, false
+			}
+			sni = string(name)
+		case 16:
+			if sawALPN {
+				return "", nil, false
+			}
+			sawALPN = true
+			// The extension application_layer_protocol_negotiation (RFC 7301):
+			// a 2-byte list of 1-byte length-prefixed protocol names.
+			list, tail, listed := field(extension, 2)
+			if !listed || len(tail) != 0 || len(list) == 0 {
+				return "", nil, false
+			}
+			for len(list) > 0 {
+				proto, next, got := field(list, 1)
+				if !got || len(proto) == 0 {
+					return "", nil, false
+				}
+				alpn = append(alpn, string(proto))
+				list = next
+			}
 		}
-		name, _, named := field(list[1:], 2)
-		return string(name), named
 	}
-	return "", ok
+	return sni, alpn, ok
 }
 
 // field splits b after the field that opens it: the field's length in size

@@ -6,12 +6,13 @@
  */
 
 /** An API of the Google host table, by its discovery name. */
-export type GcpApi = "aiplatform" | "storage" | "iam" | "cloudresourcemanager"
+export type GcpApi = "aiplatform" | "speech" | "storage" | "iam" | "cloudresourcemanager"
 
 /** The discovery documents the gate vendors, `{api}.{version}`, in the order the generator writes them. */
 export const gcpDocumentNames = [
   "aiplatform.v1",
   "aiplatform.v1beta1",
+  "speech.v2",
   "storage.v1",
   "iam.v1",
   "cloudresourcemanager.v1",

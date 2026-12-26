@@ -16,6 +16,8 @@ export const gcpActionNames = [
   "vertex.job_create",
   "vertex.spend_commit",
   "vertex.token_mint",
+  "speech.recognize",
+  "speech.write",
   "resource.policy_write",
   "object.read",
   "object.write",
@@ -113,6 +115,12 @@ export const gcpActions: Readonly<Record<GcpActionName, GcpActionMeta>> = {
   ),
   "vertex.spend_commit": ask("Keep paid compute running: deploy a model or index, or create a resource pool"),
   "vertex.token_mint": locked("Mint an access token for a Vertex AI feature view or notebook"),
+  "speech.recognize": allow(
+    "Run speech recognition on a Cloud Speech-to-Text recognizer",
+    hours8_50k,
+    "Speech-to-Text recognition runs per request without modifying resources, so grants stay capped at 8 h and 50,000 uses.",
+  ),
+  "speech.write": ask("Create, change, delete or undelete a Speech-to-Text recognizer, custom class, phrase set or location config"),
   "resource.policy_write": loophole(
     ask("Change the IAM policy of a Vertex AI resource"),
     publicRisk,

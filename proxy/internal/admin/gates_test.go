@@ -69,13 +69,14 @@ func TestGateRules(t *testing.T) {
 // templates.
 func TestPresetGates(t *testing.T) {
 	t.Parallel()
-	if strings.Join(presetGates.gates, ",") != "aws,azure,cloudflare,fly,gcp,github,googleworkspace,hetzner,llm,mcp,railway,slack" || len(presetGates.hosts) != 25 {
+	if strings.Join(presetGates.gates, ",") != "aws,azure,cloudflare,fly,gcp,github,googleworkspace,hetzner,llm,mcp,railway,slack" || len(presetGates.hosts) != 28 {
 		t.Fatalf("presetGates = %+v", presetGates)
 	}
 	for h, want := range map[string]string{
 		"api.github.com:443": "github", "uploads.github.com:443": "github", "github.com:443": "github",
 		"iam.amazonaws.com:443": "aws", "sts.eu-west-1.amazonaws.com:443": "aws", "bedrock-runtime.us-east-1.amazonaws.com:443": "aws",
 		"aiplatform.googleapis.com:443": "gcp", "europe-west4-aiplatform.googleapis.com:443": "gcp", "oauth2.googleapis.com:443": "gcp",
+		"speech.googleapis.com:443": "gcp", "us-speech.googleapis.com:443": "gcp", "eu-speech.googleapis.com:443": "gcp", "us-central1-speech.googleapis.com:443": "gcp",
 		"gmail.googleapis.com:443": "googleworkspace", "www.googleapis.com:443": "googleworkspace",
 		"management.azure.com:443": "azure", "my-vault.vault.azure.net:443": "azure", "login.microsoftonline.com:443": "azure", "graph.microsoft.com:443": "",
 		"api.cloudflare.com:443": "cloudflare", "backboard.railway.com:443": "railway",

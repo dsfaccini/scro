@@ -284,7 +284,7 @@ export const buildGcpIntent = (input: {
 
 const apiOf = (methodId: string): GcpApi | undefined => {
   const api = methodId.split(".", 1)[0]
-  return api === "aiplatform" || api === "storage" || api === "iam" || api === "cloudresourcemanager" ? api : undefined
+  return api === "aiplatform" || api === "speech" || api === "storage" || api === "iam" || api === "cloudresourcemanager" ? api : undefined
 }
 
 /** The intent's action at `index` as the policy and grants read it, rebuilt from the signed bytes. */

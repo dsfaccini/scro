@@ -13,6 +13,7 @@ export const gcpReachWords: Partial<Readonly<Record<GcpActionName, ReachPhrase>>
   "vertex.invoke": "send any request to",
   "vertex.data_read": "read any data of",
   "vertex.cache_write": "create, change or delete any context cache of",
+  "speech.recognize": "run speech recognition on",
   "object.read": ["read", "read any object, file or artifact"],
   "object.write": ["write, restore or change the metadata, hold or retention of", "write, restore or change the metadata, hold or retention of any object"],
 }
