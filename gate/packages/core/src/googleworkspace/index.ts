@@ -167,6 +167,9 @@ export {
   workspaceRuleText,
 } from "./proposal"
 export {
+  workspaceReachWords,
+} from "./reach-words"
+export {
   readWorkspaceLine,
   workspaceApisHost,
   workspaceGmailHost,
@@ -203,3 +206,7 @@ export {
   workspaceStopAskingDrafts,
   type WorkspaceStopAskingReach,
 } from "./stop-asking"
+export {
+  workspaceOtherTitle,
+  workspaceTitle,
+} from "./title"

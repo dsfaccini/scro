@@ -29,6 +29,7 @@ import {
   type ViewItem,
   type ViewSection,
 } from "../render-model"
+import { shownName } from "../sentence"
 import { unshownContext, unshownItem } from "../unshown"
 import { workspaceActions } from "./actions"
 import { type WorkspaceAction, type WorkspaceStanding, type WorkspaceTargetKind, workspaceTargetKinds } from "./classify"
@@ -46,7 +47,7 @@ import { type WorkspaceCredential, workspaceGrantCapFor, type WorkspacePolicy, t
 import { workspacePolicyChange } from "./policy-diff"
 import type { WorkspacePolicyEdit } from "./proposal"
 import type { WorkspaceSignedAction } from "./recheck"
-import { workspaceTitle } from "./title"
+import { workspaceOtherTitle, workspaceTitle } from "./title"
 
 /** The types the Google Workspace gate module is built on. */
 export interface WorkspaceGateTypes extends GateTypes {
@@ -197,39 +198,127 @@ const approval = (intent: WorkspaceIntent): ReadonlyArray<ViewSection> => {
   ])
 }
 
+const shownPerson = (intent: WorkspaceIntent | undefined, address: string): string =>
+  intent?.actions.some((a) => a.targets.recipient === address && a.party?.standing === "external") === true ? `${address} (external)` : address
+
+const shownFile = (intent: WorkspaceIntent | undefined, file: string): string => {
+  const name = intent?.facts.find((f) => f.key === "file:name")?.value
+  return name === undefined ? file : shownName(name)
+}
+
+const shownEvent = (intent: WorkspaceIntent | undefined, event: string): string => {
+  const summary = intent?.facts.find((f) => f.key === "event:summary")?.value ?? intent?.facts.find((f) => f.key === "open:summary")?.value
+  return summary === undefined ? event : shownName(summary)
+}
+
 /** What a grant lets the agent do, in one sentence. */
-export const workspaceGrantSentence = (scope: WorkspaceGrantScope): string => {
-  const { recipient, recipientDomain, file, role, calendar } = scope.targets
+export const workspaceGrantSentence = (scope: WorkspaceGrantScope, intent?: WorkspaceIntent): string => {
+  const { recipient, recipientDomain, file, folder, role, calendar, event, destination, audience } = scope.targets
   const files = scope.targets.attachments === "none" ? "without attachments" : "with or without attachments"
+  const fileText = file === undefined ? undefined : shownFile(intent, file)
+  const eventText = event === undefined ? undefined : shownEvent(intent, event)
+  const isFolder = intent?.facts.some((f) => f.key === "file:type" && f.value === "application/vnd.google-apps.folder") === true
+  const fileNoun = isFolder ? "folder" : "file"
   switch (scope.action) {
-    case "mail.send":
-      return `Send any mail to ${recipient ?? `anyone at ${recipientDomain ?? ""}`}, ${files}`
-    case "file.share":
-      return `Share file ${file ?? ""} with ${recipient ?? ""} ${role === undefined ? "in any role" : `as ${role}`}`
-    case "event.invite":
-      return `Create or change any event with ${recipient ?? ""} on calendar ${calendar ?? ""}`
+    case "mail.send": {
+      const whom = recipient !== undefined ? shownPerson(intent, recipient) : `anyone at ${recipientDomain ?? ""}`
+      return `Send any mail to ${whom}, ${files}`
+    }
+    case "file.share": {
+      const whom = recipient === undefined ? "" : shownPerson(intent, recipient)
+      return `Share ${fileNoun} ${fileText ?? ""} with ${whom} ${role === undefined ? "in any role but owner" : `as ${role}`}`
+    }
+    case "event.invite": {
+      const whom = recipient === undefined ? "" : shownPerson(intent, recipient)
+      return `Create or change any event with ${whom} on calendar ${calendar ?? ""}`
+    }
+    case "file.write":
+      if (fileText !== undefined && folder !== undefined) {
+        return scope.method === "drive.files.copy"
+          ? `Copy ${fileNoun} ${fileText} into folder ${folder}`
+          : `Edit, rename or move ${fileNoun} ${fileText} into folder ${folder}`
+      }
+      if (folder !== undefined) return `Create files in folder ${folder}`
+      if (fileText !== undefined) {
+        if (scope.method === "drive.files.copy") return `Copy ${fileNoun} ${fileText}`
+        if (scope.method === "drive.files.modifyLabels") return `Change labels of ${fileNoun} ${fileText}`
+        if (scope.method === "drive.revisions.update") return `Change a revision of ${fileNoun} ${fileText}`
+        return `Edit or rename ${fileNoun} ${fileText}`
+      }
+      return "This method on these targets only"
+    case "file.comment":
+      return fileText === undefined ? "Add, change or delete comments" : `Add, change or delete comments on ${fileNoun} ${fileText}`
+    case "file.trash":
+      return fileText === undefined ? "Move a file to the trash" : `Move ${fileNoun} ${fileText} to the trash`
+    case "file.unshare":
+      return fileText === undefined
+        ? "Take away access to a file"
+        : `Take away ${audience === undefined ? "access" : `${audience}'s access`} to ${fileNoun} ${fileText}`
+    case "file.read":
+      return fileText === undefined ? "Read files" : `Read ${fileNoun} ${fileText}`
+    case "file.create":
+      return "Create files outside a named folder"
+    case "event.write":
+      return eventText !== undefined
+        ? `Change guestless event ${eventText} on calendar ${calendar ?? ""}`
+        : calendar !== undefined
+          ? `Create guestless events on calendar ${calendar}`
+          : "Create or change guestless events"
+    case "event.delete":
+      return eventText !== undefined
+        ? `Delete event ${eventText} on calendar ${calendar ?? ""}`
+        : calendar !== undefined
+          ? `Delete events on calendar ${calendar}`
+          : "Delete events"
+    case "event.move":
+      return `Move ${eventText === undefined ? "events" : `event ${eventText}`} from calendar ${calendar ?? ""} to calendar ${destination ?? ""}`
+    case "event.read":
+      return calendar === undefined ? "Read calendars" : `Read events on calendar ${calendar}`
+    case "mail.trash":
+      return "Move mail to the trash or spam"
+    case "mail.insert":
+      return "Put messages in the mailbox without sending them"
+    case "mail.organize":
+      return "Change labels on mail"
+    case "mail.draft":
+      return "Create or change mail drafts"
+    case "mail.read":
+      return "Read mail"
+    case "write.other": {
+      const title = scope.method === undefined ? "Run this method" : workspaceOtherTitle(scope.method)
+      return fileText !== undefined
+        ? `${title} on ${fileNoun} ${fileText}`
+        : calendar !== undefined
+          ? `${title} on calendar ${calendar}`
+          : title
+    }
     default:
       return "This method on these targets only"
   }
 }
 
-const grant = (_intent: WorkspaceIntent, width: string, scope: WorkspaceGrantScope): GrantPresentation => ({
-  label: label(workspaceGrantSentence(scope)),
-  tone: width === "exact" ? "info" : "warning",
-  items: [
-    { ref: "/action", label: "Action", style: "code" },
-    ...(scope.method === undefined ? [] : [{ ref: "/method", label: "Google API method", style: "code" } satisfies ViewItem]),
-    ...(scope.resource === undefined ? [] : [{ ref: "/resource", label: "Path", style: "code" } satisfies ViewItem]),
-    { ref: "/agentId", label: "Machine name", style: "code" },
-    { ref: "/width", label: "Width", style: "code" },
-    ...workspaceTargetKinds.flatMap((kind): ReadonlyArray<ViewItem> =>
-      scope.targets[kind] === undefined ? [] : [{ ref: `/targets/${kind}`, label: workspaceTargetLabels[kind], style: "agent" }],
-    ),
-    ...(workspaceTargetKinds.some((k) => scope.targets[k] !== undefined) ? [] : [{ ref: "/targets", label: "Targets", style: "plain" } satisfies ViewItem]),
-    { ref: "/limit/minutes", label: "Minutes", style: "plain" },
-    { ref: "/limit/uses", label: "Uses", style: "plain" },
-  ],
-})
+const grant = (intent: WorkspaceIntent, width: string, scope: WorkspaceGrantScope): GrantPresentation => {
+  const targetsExternal =
+    scope.targets.recipient !== undefined &&
+    intent.actions.some((a) => a.targets.recipient === scope.targets.recipient && a.party?.standing === "external")
+  return {
+    label: label(workspaceGrantSentence(scope, intent)),
+    tone: width === "exact" && !targetsExternal ? "info" : "warning",
+    items: [
+      { ref: "/action", label: "Action", style: "code" },
+      ...(scope.method === undefined ? [] : [{ ref: "/method", label: "Google API method", style: "code" } satisfies ViewItem]),
+      ...(scope.resource === undefined ? [] : [{ ref: "/resource", label: "Path", style: "code" } satisfies ViewItem]),
+      { ref: "/agentId", label: "Machine name", style: "code" },
+      { ref: "/width", label: "Width", style: "code" },
+      ...workspaceTargetKinds.flatMap((kind): ReadonlyArray<ViewItem> =>
+        scope.targets[kind] === undefined ? [] : [{ ref: `/targets/${kind}`, label: workspaceTargetLabels[kind], style: "agent" }],
+      ),
+      ...(workspaceTargetKinds.some((k) => scope.targets[k] !== undefined) ? [] : [{ ref: "/targets", label: "Targets", style: "plain" } satisfies ViewItem]),
+      { ref: "/limit/minutes", label: "Minutes", style: "plain" },
+      { ref: "/limit/uses", label: "Uses", style: "plain" },
+    ],
+  }
+}
 
 export const workspacePresenter: GatePresenter<WorkspaceGateTypes> = {
   approval,

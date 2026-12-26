@@ -136,10 +136,18 @@ export const hetznerRuleText = (rule: HetznerRule): string => `${rule.mode} ${re
 /** What a stop-asking rule lets every agent do, after "may". */
 export const hetznerRuleReach = (rule: HetznerRule): string => {
   if (rule.action === "server.create" && rule.server !== undefined) {
-    return revealInvisible(`create Hetzner server ${rule.server} with any request body`)
+    return revealInvisible(
+      rule.server.endsWith("*")
+        ? `create Hetzner servers named ${rule.server} with any request body`
+        : `create Hetzner server ${rule.server} with any request body`,
+    )
   }
   if (rule.action === "server.delete" && rule.server !== undefined) {
-    return revealInvisible(`delete Hetzner server ${rule.server}`)
+    return revealInvisible(
+      rule.server.endsWith("*")
+        ? `delete Hetzner servers named ${rule.server}`
+        : `delete Hetzner server ${rule.server}`,
+    )
   }
   return revealInvisible(`do ${rule.action} on ${scopeText(rule)}`)
 }

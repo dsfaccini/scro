@@ -17,7 +17,8 @@ import {
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Result } from "effect"
 import { renderToStaticMarkup } from "react-dom/server"
-import { call, found, realRequests, resolver, send } from "../../../../packages/core/src/googleworkspace/requests.fixture"
+import { call, D, found, realRequests, resolver, send, type Sent } from "../../../../packages/core/src/googleworkspace/requests.fixture"
+import { wrongSelections } from "../../test/approval-picks"
 import type { ApprovalDetail } from "../lib/approval-api"
 import { formParts, notOffered, pickParts, timeChoices } from "../lib/approval-form"
 import { workspaceApprovalPages, workspaceTargetChips } from "../server/googleworkspace/pages"
@@ -59,7 +60,7 @@ describe("a send's sentence", () => {
       const outside = words(workspaceDefaultPolicy, yield* intentOf(call(send())), "exact")
       assert.deepStrictEqual(outside.choices, {
         message: ["this mail", "*any mail"],
-        recipient: ["*ana@example.com (external)", "Anyone at example.com (not offered)!"],
+        recipient: ["*ana@example.com (external)", "anyone at example.com (not offered)!"],
         attachments: ["*without attachments", "with or without attachments"],
       })
       assert.lengthOf(notOffered(outside.detail), 1)
@@ -73,19 +74,91 @@ describe("a send's sentence", () => {
 
   it.effect("offers no yes without attachments on a message that has some", () =>
     Effect.gen(function* () {
-      const { choices } = words(internal, yield* intentOf(call(send({ attachments: [attachment] })), internal), "anyAttachments")
+      const { detail, choices } = words(internal, yield* intentOf(call(send({ attachments: [attachment] })), internal), "anyAttachments")
       assert.isFalse((choices.attachments ?? []).some((c) => c.includes("without attachments") && !c.includes("with or without") && !c.endsWith("!")))
+      assert.include(choices.attachments ?? [], "without attachments (not offered)!")
+      assert.deepStrictEqual(notOffered(detail), [{ text: "without attachments", reason: "This message has attachments." }])
       assert.isTrue((choices.recipient ?? []).some((c) => c === "anyone at example.com"))
     }),
   )
 
-  it.effect("offers any role on a share for a time, and says that a lasting rule covers any role", () =>
+  it.effect("offers any role on a share for a time, and preserves file name and (external) on StopAsking", () =>
     Effect.gen(function* () {
       const share = words(workspaceDefaultPolicy, yield* intentOf(call(realRequests["file.share"])), "exact")
       assert.strictEqual(Object.keys(share.choices).length, 1)
-const always = timeChoices(share.detail, share.pick).choices.at(-1)?.pick
+      assert.deepStrictEqual(share.choices.role, ["*as reader", "in any role but owner"])
+      const always = timeChoices(share.detail, share.pick).choices.at(-1)?.pick
       if (always == null) return assert.fail("no rule offered")
-      assert.include(sentenceText(pickParts(share.detail, always)), "in any role but owner")
+      const stopText = sentenceText(pickParts(share.detail, always))
+      assert.strictEqual(stopText, "share file “Budget 2027” with ana@example.com (external) in any role but owner")
+      assert.notInclude(stopText, "f1")
+      assert.strictEqual(share.detail.options?.stopAsking?.reaches[0]?.chip, "ana@example.com (external), file “Budget 2027”")
+      assert.deepStrictEqual(wrongSelections(share.detail), [])
+
+      const invite = words(workspaceDefaultPolicy, yield* intentOf(call(realRequests["event.invite"])), "exact")
+      const inviteAlways = timeChoices(invite.detail, invite.pick).choices.at(-1)?.pick
+      if (inviteAlways == null) return assert.fail("no invite rule offered")
+      assert.strictEqual(sentenceText(pickParts(invite.detail, inviteAlways)), "create or change any event with bo@other.example (external) on calendar primary")
+      assert.deepStrictEqual(wrongSelections(invite.detail), [])
+    }),
+  )
+
+  it.effect("names files, folders, events, and calendars on non-recipient Drive/Calendar/Gmail sentences and Into folder chip", () =>
+    Effect.gen(function* () {
+      const move: Sent = { method: "PATCH", url: `${D}/files/f1?addParents=d1&removeParents=d0`, body: {} }
+      const moveIntent = yield* intentOf(call(move))
+      assert.strictEqual(sentenceText(workspaceApprovalPages.requestSentence?.(moveIntent) ?? []), "move file “Budget 2027” into folder d1")
+      assert.deepStrictEqual(workspaceTargetChips(moveIntent), [
+        { tone: "a", label: "File", text: "Budget 2027" },
+        { tone: "b", label: "Into folder", text: "d1" },
+      ])
+      const moveWords = words(workspaceDefaultPolicy, moveIntent, "exact")
+      assert.strictEqual(sentenceText(pickParts(moveWords.detail, moveWords.pick)), "edit, rename or move file “Budget 2027” into folder d1")
+      const moveAlways = timeChoices(moveWords.detail, moveWords.pick).choices.at(-1)?.pick
+      if (moveAlways == null) return assert.fail("no move rule offered")
+      assert.strictEqual(sentenceText(pickParts(moveWords.detail, moveAlways)), "put file “Budget 2027” in folder d1")
+      assert.deepStrictEqual(wrongSelections(moveWords.detail), [])
+
+      // Multi-action drive.files.update (rename + addParents) still shows File + Into folder chips and named sentence.
+      const renameAndMove: Sent = { method: "PATCH", url: `${D}/files/f1?addParents=d1`, body: { name: "Budget 2028" } }
+      const rmIntent = yield* intentOf(call(renameAndMove))
+      assert.strictEqual(sentenceText(workspaceApprovalPages.requestSentence?.(rmIntent) ?? []), "rename and move file “Budget 2027” into folder d1")
+      assert.deepStrictEqual(workspaceTargetChips(rmIntent), [
+        { tone: "a", label: "File", text: "Budget 2027" },
+        { tone: "b", label: "Into folder", text: "d1" },
+      ])
+
+      // event.move names the event, source calendar, destination calendar, and notes "to any calendar" on StopAsking.
+      const evMoveIntent = yield* intentOf(call(realRequests["event.move"]))
+      assert.strictEqual(
+        sentenceText(workspaceApprovalPages.requestSentence?.(evMoveIntent) ?? []),
+        "move event Standup from calendar primary to calendar team@group.calendar.google.com",
+      )
+      const evMove = words(workspaceDefaultPolicy, evMoveIntent, "exact")
+      const evMoveAlways = timeChoices(evMove.detail, evMove.pick).choices.at(-1)?.pick
+      if (evMoveAlways == null) return assert.fail("no event.move rule offered")
+      assert.strictEqual(sentenceText(pickParts(evMove.detail, evMoveAlways)), "move any event from calendar primary to any calendar")
+      assert.deepStrictEqual(wrongSelections(evMove.detail), [])
+
+      // file.trash, file.comment, file.unshare, event.delete, write.other all produce named sentences (never raw "do ... on files/f1").
+      const cases: ReadonlyArray<readonly [keyof typeof realRequests, string]> = [
+        ["file.trash", "move file “Budget 2027” to the trash"],
+        ["file.delete", "delete file “Budget 2027” for good"],
+        ["file.comment", "comment on file “Budget 2027”"],
+        ["file.unshare", "take away someone's access to file “Budget 2027”"],
+        ["file.share_public", "share file “Budget 2027” with anyone as reader"],
+        ["event.delete", "delete event Standup on calendar primary"],
+        ["calendar.share", "make calendar primary public (reader)"],
+        ["mail.trash", "move a message to the trash"],
+        ["mail.delete", "delete 2 messages for good"],
+        ["mail.insert", "put a message in the mailbox without sending it"],
+        ["mail.settings_write", "set the vacation reply"],
+        ["watch", "send change notices for file “Budget 2027” to https://hooks.example/x"],
+      ]
+      for (const [name, expected] of cases) {
+        const intent = yield* intentOf(call(realRequests[name]))
+        assert.strictEqual(sentenceText(workspaceApprovalPages.requestSentence?.(intent) ?? []), expected, name)
+      }
     }),
   )
 })

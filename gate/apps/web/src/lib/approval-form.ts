@@ -199,11 +199,22 @@ export const timeChoices = (
     custom: cap > 0 && hasCustomDuration(cap),
     choices: [
       { text: "just once", pick: { _tag: "Once" }, selected: pick._tag === "Once" },
-      ...times.map((m): FormChoice =>
-        m > cap || width === undefined
-          ? { text: `for ${spanWords(m)} (the limit is ${spanWords(cap)})`, pick: null, selected: false }
-          : { text: `for ${spanWords(m)}, until ${endsAbout(m, now)}`, pick: pickWidth(options, width, pick, m), selected: m === minutes },
-      ),
+      ...times.map((m): FormChoice => {
+        if (m <= cap && width !== undefined) {
+          return { text: `for ${spanWords(m)}, until ${endsAbout(m, now)}`, pick: pickWidth(options, width, pick, m), selected: m === minutes }
+        }
+        const wider = forAWhile?.widths.find((w) => w.key !== width?.key && widthCapOf(forAWhile, w).minutes >= m)
+        if (wider !== undefined && forAWhile !== null) {
+          const widerLabel = wider.prefixDefault !== undefined ? `${wider.prefixDefault}*` : wider.chip
+          const widerCap = widthCapOf(forAWhile, wider).minutes
+          return {
+            text: `for ${spanWords(m)} (the limit is ${spanWords(cap)}; pick ${widerLabel} for up to ${spanWords(widerCap)})`,
+            pick: null,
+            selected: false,
+          }
+        }
+        return { text: `for ${spanWords(m)} (the limit is ${spanWords(cap)})`, pick: null, selected: false }
+      }),
       ...(reach === undefined
         ? []
         : [
@@ -294,6 +305,7 @@ const axisNames: ReadonlyMap<string, string> = new Map([
   ["branch", "Which branches"],
   ["does", "What it does"],
   ["event", "Which events"],
+  ["file", "Which files"],
   ["message", "Which mail"],
   ["model", "Which models"],
   ["operation", "Which operations"],
