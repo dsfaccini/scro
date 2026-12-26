@@ -87,7 +87,7 @@ const isRerun = (widths: ReadonlyArray<ForAWhileWidth>): boolean => widths.some(
 export const policyLocked = (options: ApprovalOptions, width: ForAWhileWidth | undefined): string | null => {
   if (width === undefined || options.forAWhile === null) return null
   if (isRerun(options.forAWhile.widths) && withoutPolicyRule.test(width.key)) {
-    return width.key === "wholeRepo" ? "a rule names its workflow" : "a rule covers any branch"
+    return width.key === "wholeRepo" || width.key === "anyWorkflow" ? "a rule names its workflow" : "a rule covers any branch"
   }
   return width.key === "thread" ? "a rule cannot name one thread" : null
 }
@@ -192,18 +192,28 @@ export const timeChoices = (
   const presets = cap === 0 ? [] : timeRowPresets(cap)
   const minutes = pick._tag === "ForAWhile" ? pick.minutes : null
   const times = minutes === null || presets.includes(minutes) ? presets : [...presets, minutes].sort((a, b) => a - b)
-  const locked = policyLocked(options, width)
+  const locked = pick._tag === "ForAWhile" ? policyLocked(options, width) : null
   const reach = closest(stopAsking?.reaches ?? [], reachParts, pickParts(detail, pick))
+  const offeredTimeChoices: ReadonlyArray<FormChoice> =
+    width === undefined
+      ? []
+      : times
+          .filter((m) => m <= cap)
+          .map((m): FormChoice => ({ text: `for ${spanWords(m)}, until ${endsAbout(m, now)}`, pick: pickWidth(options, width, pick, m), selected: m === minutes }))
+  const overCapTimes = width === undefined ? times : times.filter((m) => m > cap)
+  const lockedTimeChoices: ReadonlyArray<FormChoice> =
+    overCapTimes.length === 0
+      ? []
+      : cap > 0 && cap <= 15
+        ? [{ text: `longer times (the limit is ${spanWords(cap)})`, pick: null, selected: false }]
+        : overCapTimes.map((m): FormChoice => ({ text: `for ${spanWords(m)} (the limit is ${spanWords(cap)})`, pick: null, selected: false }))
   return {
     text,
     custom: cap > 0 && hasCustomDuration(cap),
     choices: [
       { text: "just once", pick: { _tag: "Once" }, selected: pick._tag === "Once" },
-      ...times.map((m): FormChoice =>
-        m > cap || width === undefined
-          ? { text: `for ${spanWords(m)} (the limit is ${spanWords(cap)})`, pick: null, selected: false }
-          : { text: `for ${spanWords(m)}, until ${endsAbout(m, now)}`, pick: pickWidth(options, width, pick, m), selected: m === minutes },
-      ),
+      ...offeredTimeChoices,
+      ...lockedTimeChoices,
       ...(reach === undefined
         ? []
         : [
@@ -215,7 +225,10 @@ export const timeChoices = (
   }
 }
 
-const countSteps: ReadonlyArray<number> = [1, 5, 10, 20, 50, 100, 200, 500]
+const countSteps: ReadonlyArray<number> = [1, 5, 10, 20, 50, 100, 200, 500, 1000, 5000, 10000]
+
+/** Format a grant use count with grouping separators (`1,000`, `50,000`). */
+export const formatCount = (n: number): string => n.toLocaleString("en-US")
 
 /** How many uses the grant has, and the other counts under its cap; no choices for a yes without a time. */
 export const countChoices = (options: ApprovalOptions | null, pick: ApprovalPick): { readonly count: number; readonly choices: ReadonlyArray<FormChoice> } => {
@@ -224,7 +237,7 @@ export const countChoices = (options: ApprovalOptions | null, pick: ApprovalPick
   const cap = widthCapOf(options.forAWhile, width).uses
   const count = pick.uses ?? cap
   const counts = [...new Set([...countSteps.filter((n) => n < cap), cap, count])].sort((a, b) => a - b)
-  return { count, choices: counts.map((n) => ({ text: String(n), pick: { ...pick, uses: n }, selected: n === count })) }
+  return { count, choices: counts.map((n) => ({ text: formatCount(n), pick: { ...pick, uses: n }, selected: n === count })) }
 }
 
 /**

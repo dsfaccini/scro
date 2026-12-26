@@ -51,6 +51,13 @@ describe("Fly classifier", () => {
     assert.deepStrictEqual(actionsOf({ method: "GET", url: `${M}/apps/${app}/secrets/S?show_secrets=1` }), ["secret.read"])
   })
 
+  it("classifies certificate update and create-only secret routes with their resources", () => {
+    const cert = classified({ method: "PATCH", url: `${M}/apps/${app}/certificates/example.com`, body: { key_types: ["ecdsa"] } }).actions[0]
+    assert.deepStrictEqual([cert?.action, cert?.operationId, cert?.app, cert?.resource], ["network.write", "App_Certificates_update", app, "certificate/example.com"])
+    const secret = classified({ method: "POST", url: `${M}/apps/${app}/secrets/API_KEY/create`, body: { value: "x" } }).actions[0]
+    assert.deepStrictEqual([secret?.action, secret?.operationId, secret?.app, secret?.resource], ["secret.write", "Secret_create_only", app, "secret/API_KEY"])
+  })
+
   it("waits for the volume lookup before a volume destroy", () => {
     const a = classified(realRequests["volume.delete"]).actions[0]
     assert.deepStrictEqual(a?.unresolved, ["org", "snapshots"])
@@ -108,6 +115,14 @@ describe("Fly classifier", () => {
 
   it("adds secret.read beside a mutation whose answer selects a secret field", () => {
     assert.deepStrictEqual(actionsOf(realRequests["credential.mint"]), ["credential.mint", "secret.read"])
+    assert.deepStrictEqual(
+      actionsOf(gql("mutation($i: AddWireGuardPeerInput!) { addWireGuardPeer(input: $i) { presharedKey } }", { i: { organizationId: "org-1", name: "peer-1", pubkey: "k" } })),
+      ["wireguard.connect", "secret.read"],
+    )
+    assert.deepStrictEqual(
+      actionsOf(gql("mutation($i: DummyWireGuardPeerInput!) { dummyWireGuardPeer(input: $i) { privkey } }", { i: { organizationId: "org-1" } })),
+      ["wireguard.connect", "secret.read"],
+    )
   })
 
   it("reads a query that reaches a secret field through a fragment as secret.read", () => {

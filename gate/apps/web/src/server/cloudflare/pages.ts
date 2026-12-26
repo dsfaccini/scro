@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { anyOperation, approvalSchemas, type ApprovalStateOf, ruleSentence, entityChipsFromAxes, type GrantError, GrantLimit, modelSentence, namedTarget, operationSentence, type OperationWords, resolveScopeAxis, type ScopeAxis } from "@scro/core"
+import { anyOperation, approvalSchemas, type ApprovalStateOf, ruleSentence, entityChipsFromAxes, type GrantError, GrantLimit, lowerRuleAndGrantCapPolicy, modelSentence, namedTarget, operationSentence, type OperationWords, resolveScopeAxis, type ScopeAxis } from "@scro/core"
 import {
   cloudflareActions,
   applyCloudflareEdits,
@@ -365,6 +365,7 @@ export const cloudflarePolicyPages: PolicyPages<CloudflareGateTypes> = {
   editsSchema: CloudflareProposalChange,
   editsJson,
   applyEdits: applyCloudflareEdits,
+  lowerDesiredPolicy: (base, desired) => lowerRuleAndGrantCapPolicy(base, desired),
   editText: cloudflareEditText,
   ruleLoopholes: cloudflareRuleLoopholes,
   changeNamesGate: true,

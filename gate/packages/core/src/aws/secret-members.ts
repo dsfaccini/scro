@@ -69,11 +69,13 @@ export const secretMembers: Readonly<Record<ServiceModelName, Readonly<Record<st
     AssumeRoleWithSAML: { input: ["SAMLAssertion"], ...stsCredentials },
     AssumeRoleWithWebIdentity: { input: ["WebIdentityToken"], ...stsCredentials },
     AssumeRoot: stsCredentials,
+    GetCertificate: { output: ["Certificate"] },
     GetDelegatedAccessToken: { input: ["TradeInToken"], ...stsCredentials },
     GetFederationToken: stsCredentials,
     GetScopedCredentials: stsCredentials,
     GetSessionToken: { input: ["TokenCode"], ...stsCredentials },
     GetWebIdentityToken: { output: ["WebIdentityToken"] },
+    IssueWorkloadIdentityContext: { output: ["ProvidedContext.ContextAssertion"] },
   },
   bedrock: {
     // A token the provider takes to bind an application to the account; Bedrock says not to log it.
