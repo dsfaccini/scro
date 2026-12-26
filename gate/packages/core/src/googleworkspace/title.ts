@@ -39,6 +39,36 @@ const otherTitles: Readonly<Record<string, string>> = {
 export const workspaceOtherTitle = (methodId: string): string =>
   otherTitles[methodId] ?? operationWords(methodId.split(".").slice(-2).toReversed().join("."))
 
+const otherRulePhrases: Readonly<Record<string, string>> = {
+  "gmail.users.stop": "stop Gmail push notices",
+  "calendar.channels.stop": "stop any Calendar push channel",
+  "drive.channels.stop": "stop any Drive push channel",
+  "drive.accessproposals.resolve": "reject any request for access to any file",
+  "drive.approvals.approve": "approve any file approval request on any file",
+  "drive.approvals.cancel": "cancel any file approval request on any file",
+  "drive.approvals.comment": "comment on any file approval request on any file",
+  "drive.approvals.decline": "reject any file approval request on any file",
+  "drive.approvals.reassign": "assign any file approval request on any file to someone else",
+  "drive.approvals.start": "start any file approval request on any file",
+  "drive.drives.create": "create any shared drive",
+  "drive.drives.hide": "mark any shared drive as hidden",
+  "drive.drives.unhide": "restore any hidden shared drive to view",
+  "drive.drives.update": "change any shared drive's settings",
+  "drive.teamdrives.create": "create any shared drive",
+  "drive.teamdrives.update": "change any shared drive's settings",
+  "calendar.calendars.insert": "create any calendar",
+  "calendar.calendars.patch": "change any calendar's settings",
+  "calendar.calendars.update": "change any calendar's settings",
+  "calendar.calendarList.insert": "add any calendar to your list",
+  "calendar.calendarList.delete": "remove any calendar from your list",
+  "calendar.calendarList.patch": "change any calendar's list settings",
+  "calendar.calendarList.update": "change any calendar's list settings",
+}
+
+/** Wildcard-scoped phrase for an unscoped `write.other:<methodId>` stop-asking rule. */
+export const workspaceOtherRulePhrase = (methodId: string): string =>
+  otherRulePhrases[methodId] ?? `run any ${methodId} operation`
+
 const isFolder = (intent: WorkspaceIntent): boolean => intent.facts.some((f) => f.key === "file:type" && f.value === "application/vnd.google-apps.folder")
 
 /** The value of a body member the approval shows. */

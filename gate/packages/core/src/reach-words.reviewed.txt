@@ -1953,6 +1953,8 @@ googleworkspace event.delete
   says: delete any event or series of events on
   says: delete any event or series of events on any calendar
   calendar.events.delete
+  calendar.events.patch (with status: cancelled)
+  calendar.events.update (with status: cancelled)
 
 googleworkspace event.move
   says: move any event to any calendar from
@@ -2032,6 +2034,7 @@ googleworkspace file.read
 googleworkspace file.trash
   says: trash
   says: move any file to the trash
+  drive.files.update (with trashed: true)
 
 googleworkspace file.unshare
   says: take away anyone's access to
@@ -2042,6 +2045,7 @@ googleworkspace file.write
   says: edit, rename, copy, relabel or change revisions of
   says: create, copy, edit, rename, relabel or move any file
   drive.files.copy
+  drive.files.create (with parents)
   drive.files.modifyLabels
   drive.files.update
   drive.revisions.update
@@ -2102,7 +2106,10 @@ googleworkspace mail.read
 
 googleworkspace mail.trash
   says: move any mail to the trash or spam
+  gmail.users.messages.batchModify (adding TRASH or SPAM)
+  gmail.users.messages.modify (adding TRASH or SPAM)
   gmail.users.messages.trash
+  gmail.users.threads.modify (adding TRASH or SPAM)
   gmail.users.threads.trash
 
 railway access.revoke

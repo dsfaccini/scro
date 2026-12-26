@@ -40,6 +40,7 @@ import {
   workspaceLeadAction,
   workspaceLetsThrough,
   workspaceNoGrantReason,
+  workspaceOtherRulePhrase,
   workspaceOtherTitle,
   WorkspacePolicy,
   workspacePolicyDiff,
@@ -97,7 +98,8 @@ const shownPerson = (intent: WorkspaceIntent, address: string): string =>
 
 const mailSentence = (what: string, recipient: string, attachments: string): Sentence =>
   sentence`send ${choice("message", what)} to ${choice("recipient", recipient)}, ${choice("attachments", attachments)}`
-const shareSentence = (file: string, recipient: string, role: string): Sentence => sentence`share file ${fact(file)} with ${fact(recipient)} ${choice("role", role)}`
+const shareSentence = (noun: string, file: string, recipient: string, role: string): Sentence =>
+  sentence`share ${word(noun)} ${fact(file)} with ${fact(recipient)} ${choice("role", role)}`
 const eventSentence = (what: string, recipient: string, calendar: string): Sentence =>
   sentence`create or change ${choice("event", what)} with ${fact(recipient)} on calendar ${fact(calendar)}`
 
@@ -163,33 +165,33 @@ const fileWriteRequestSentence = (
   return [fact(titleWords(workspaceTitle(intent, lead)))]
 }
 
-/** The approval sentence of the request; a request to several people shows its title and summary instead. */
+/** The approval sentence of the request; a request with multiple actions or several people shows its title and summary instead. */
 const requestSentence = (intent: WorkspaceIntent): Sentence | undefined => {
   const asked = intent.actions.filter((a) => a.mode === "ask")
-  // Multi-action file.write (e.g. drive.files.update with edit/rename + addParents) names both file and folder.
-  if (asked.length > 1 && asked.every((a) => a.action === "file.write")) {
-    const file = asked.find((a) => a.targets.file !== undefined)?.targets.file
-    const folders = [...new Set(asked.flatMap((a) => (a.targets.folder === undefined ? [] : [a.targets.folder])))]
+  // Multi-action file.write (e.g. drive.files.update with edit/rename + addParents) names both file and folder
+  // only when every action in the call is file.write on that same single file and single destination folder.
+  if (intent.actions.length > 1 && asked.length > 0 && intent.actions.every((a) => a.action === "file.write")) {
+    const files = [...new Set(intent.actions.flatMap((a) => (a.targets.file === undefined ? [] : [a.targets.file])))]
+    const folders = [...new Set(intent.actions.flatMap((a) => (a.targets.folder === undefined ? [] : [a.targets.folder])))]
     const lead = asked[0]
-    if (lead !== undefined && file !== undefined && folders.length === 1 && folders[0] !== undefined) {
-      return fileWriteRequestSentence(intent, lead, file, folders[0], false)
+    if (lead !== undefined && files.length === 1 && files[0] !== undefined && folders.length === 1 && folders[0] !== undefined) {
+      return fileWriteRequestSentence(intent, lead, files[0], folders[0], false)
     }
     return undefined
   }
   const action = workspaceAskedAction(intent)
-  if (action === undefined) return undefined
-  const lead = intent.actions.find((a) => a.mode === "ask")
+  if (action === undefined || intent.actions.length !== 1) return undefined
+  const lead = intent.actions[0]
   if (lead === undefined) return undefined
   const { recipient, attachments, file, folder, role, calendar, event, extent, destination, audience } = action.targets
+  const noun = fileNoun(intent)
   if (recipient !== undefined) {
-    if (intent.actions.length !== 1) return undefined
     const person = shownPerson(intent, recipient)
     if (action.action === "mail.send") return mailSentence("this mail", person, attachments === "none" ? "without attachments" : "with attachments")
-    if (action.action === "file.share" && file !== undefined && role !== undefined) return shareSentence(shownFile(intent, file), person, `as ${role}`)
+    if (action.action === "file.share" && file !== undefined && role !== undefined) return shareSentence(noun, shownFile(intent, file), person, `as ${role}`)
     if (action.action === "event.invite" && calendar !== undefined) return eventSentence("this event", person, calendar)
     return undefined
   }
-  const noun = fileNoun(intent)
   const fileText = file === undefined ? undefined : shownFile(intent, file)
   const eventText = shownEvent(intent, event)
   const title = titleWords(workspaceTitle(intent, lead))
@@ -297,7 +299,7 @@ const grantSentence = (intent: WorkspaceIntent, scope: WorkspaceGrantScope): Sen
   }
   if (recipient === undefined) return undefined
   if (scope.action === "file.share" && file !== undefined) {
-    return shareSentence(shownFile(intent, file), recipient, role === undefined ? "in any role but owner" : `as ${role}`)
+    return shareSentence(fileNoun(intent), shownFile(intent, file), recipient, role === undefined ? "in any role but owner" : `as ${role}`)
   }
   if (scope.action === "event.invite" && calendar !== undefined) return eventSentence("any event", recipient, calendar)
   return undefined
@@ -314,13 +316,13 @@ const mailRuleSentence = (intent: WorkspaceIntent, rule: WorkspaceRule): Sentenc
   )
 }
 
-/** The approval sentence of a `file.share` rule, preserving the Drive file name and `(external)` marker. */
+/** The approval sentence of a `file.share` rule, preserving the Drive file/folder name and `(external)` marker. */
 const shareRuleSentence = (intent: WorkspaceIntent, rule: WorkspaceRule): Sentence | undefined => {
   if (rule.action !== "file.share") return undefined
   const { file, recipient, recipientDomain } = rule.when ?? {}
   if (file === undefined) return undefined
   const whom = recipient !== undefined ? shownPerson(intent, recipient) : recipientDomain === undefined ? "anyone" : `anyone at ${recipientDomain}`
-  return shareSentence(shownFile(intent, file), whom, "in any role but owner")
+  return shareSentence(fileNoun(intent), shownFile(intent, file), whom, "in any role but owner")
 }
 
 /** The approval sentence of an `event.invite` rule, preserving the `(external)` marker. */
@@ -354,7 +356,7 @@ const otherRuleSentence = (intent: WorkspaceIntent, rule: WorkspaceRule): Senten
   }
   if (rule.action.startsWith("write.other:")) {
     const methodId = rule.action.slice("write.other:".length)
-    return [fact(titleWords(workspaceOtherTitle(methodId)))]
+    return [fact(workspaceOtherRulePhrase(methodId))]
   }
   if (!isActionName(rule.action)) return undefined
   const phrase = workspaceReachWords[rule.action]

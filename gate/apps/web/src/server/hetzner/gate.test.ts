@@ -688,6 +688,7 @@ describe("the Hetzner Cloud gate", () => {
       const locked = notOffered(singletonDetail)
       assert.lengthOf(locked, 1)
       assert.include(locked[0]?.reason ?? "", "cannot form a prefix")
+      assert.include(locked[0]?.reason ?? "", "for prefix bltest-")
       assert.deepStrictEqual(wrongSelections(singletonDetail), [])
     }).pipe(Effect.provide(layerWith(testGate)))
   })

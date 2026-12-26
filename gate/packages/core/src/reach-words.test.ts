@@ -58,7 +58,17 @@ describe("the words of an action", () => {
       ...[...restRows, ...webRows, ...registryRows].map((row): Placed => [`${row.methods.join("|")} ${row.host}${row.template}`, [row.action]]),
     ]
     const gcp = gcpDocuments.flatMap((doc) => doc.methods.map(({ id }): Placed => [id, [methodAction(id) ?? ""]]))
-    const googleworkspace = workspaceDocuments.flatMap((doc) => doc.methods.map(({ id }): Placed => [id, [workspaceMethodAction(id) ?? ""]]))
+    const googleworkspace: ReadonlyArray<Placed> = [
+      ...workspaceDocuments.flatMap((doc) => doc.methods.map(({ id }): Placed => [id, [workspaceMethodAction(id) ?? ""]])),
+      // Body-refined Google Workspace routes whose classifier moves them to another action.
+      ["drive.files.create (with parents)", ["file.write"]],
+      ["drive.files.update (with trashed: true)", ["file.trash"]],
+      ["gmail.users.messages.modify (adding TRASH or SPAM)", ["mail.trash"]],
+      ["gmail.users.messages.batchModify (adding TRASH or SPAM)", ["mail.trash"]],
+      ["gmail.users.threads.modify (adding TRASH or SPAM)", ["mail.trash"]],
+      ["calendar.events.patch (with status: cancelled)", ["event.delete"]],
+      ["calendar.events.update (with status: cancelled)", ["event.delete"]],
+    ]
     const railway = Object.entries(railwayMutations).map(([field, row]): Placed => [`mutation ${field}`, [row.action]])
     const aws = Object.entries(operationActions).flatMap(([service, rows]) =>
       Object.entries(rows).map(([operation, [action, , also = []]]): Placed => [`${service} ${operation}`, [action, ...also]]),

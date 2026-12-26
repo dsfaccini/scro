@@ -555,6 +555,22 @@ describe("from now on", () => {
       [["exact", "warning", "Create or change any event with bo@other.example (external) on calendar primary"]],
     )
 
+    // Drive folder share renders "folder" across Vault grant offers, workspaceRuleReach, and workspaceRuleChip.
+    const folder = { file: { name: "Plans", mimeType: "application/vnd.google-apps.folder" } }
+    const folderShare = intentOf(workspaceDefaultPolicy, realRequests["file.share"], folder)
+    const folderOffer = workspaceGrantOffer(workspaceDefaultPolicy, folderShare)
+    assert.deepStrictEqual(
+      folderOffer?.choices.map((c) => [c.width, c.tone, c.label]),
+      [
+        ["exact", "warning", "Share folder Plans with ana@example.com (external) as reader"],
+        ["anyRole", "warning", "Share folder Plans with ana@example.com (external) in any role but owner"],
+      ],
+    )
+    const [folderDraft] = workspaceStopAskingDrafts(workspaceDefaultPolicy, folderShare)
+    if (folderDraft === undefined) throw new Error("no folder share draft")
+    assert.strictEqual(workspaceRuleReach(folderDraft.rule, folderShare), "share folder Plans with ana@example.com (external) in any role but owner")
+    assert.strictEqual(workspaceRuleChip(folderDraft.rule, folderShare), "ana@example.com (external), folder Plans")
+
     const moveOffer = workspaceGrantOffer(base, intentOf(base, realRequests["event.move"]))
     assert.strictEqual(moveOffer?.choices[0]?.label, "Move event Standup from calendar primary to calendar team@group.calendar.google.com")
     const trashOffer = workspaceGrantOffer(base, intentOf(base, realRequests["file.trash"]))

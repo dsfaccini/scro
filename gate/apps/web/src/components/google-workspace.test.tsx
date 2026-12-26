@@ -17,7 +17,7 @@ import {
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Result } from "effect"
 import { renderToStaticMarkup } from "react-dom/server"
-import { call, D, found, realRequests, resolver, send, type Sent } from "../../../../packages/core/src/googleworkspace/requests.fixture"
+import { C, call, D, found, realRequests, resolver, send, type Sent } from "../../../../packages/core/src/googleworkspace/requests.fixture"
 import { wrongSelections } from "../../test/approval-picks"
 import type { ApprovalDetail } from "../lib/approval-api"
 import { formParts, notOffered, pickParts, timeChoices } from "../lib/approval-form"
@@ -29,13 +29,17 @@ import { domainsToAdd, InternalDomainsCard } from "./InternalDomainsCard"
 const internal: WorkspacePolicy = { ...workspaceDefaultPolicy, internalDomains: ["example.com"] }
 const attachment = { name: "budget.pdf", type: "application/pdf", bytes: 2_048, sha256: "b".repeat(64) }
 
-const intentOf = (request: AuthorizeRequest, policy: WorkspacePolicy = workspaceDefaultPolicy): Effect.Effect<WorkspaceIntent> =>
+const intentOf = (
+  request: AuthorizeRequest,
+  policy: WorkspacePolicy = workspaceDefaultPolicy,
+  answers: Parameters<typeof resolver>[0] = found,
+): Effect.Effect<WorkspaceIntent> =>
   Effect.gen(function* () {
     const { url, actions } = yield* classifyWorkspaceCall(request, policy)
     const decision = evaluateWorkspace(policy, { agentId: request.agent_id, actions })
     const gathered = yield* gatherWorkspaceIntent(request, decision, policy)
     return buildWorkspaceIntent({ call: request, url, decision, gathered, credential: { id: "workspace-me" }, bodyHmac: "0".repeat(64) })
-  }).pipe(Effect.provideService(WorkspaceResolver, resolver(found)), Effect.orDie)
+  }).pipe(Effect.provideService(WorkspaceResolver, resolver(answers)), Effect.orDie)
 
 const noop = () => undefined
 const optionsOf = (policy: WorkspacePolicy, intent: WorkspaceIntent) => workspaceApprovalPages.options(policy, intent) ?? assert.fail("no options")
@@ -159,6 +163,88 @@ describe("a send's sentence", () => {
         const intent = yield* intentOf(call(realRequests[name]))
         assert.strictEqual(sentenceText(workspaceApprovalPages.requestSentence?.(intent) ?? []), expected, name)
       }
+
+      // wrongSelections across remaining newly wired actions with grant/stop-asking options.
+      const writableCases: ReadonlyArray<Sent> = [
+        realRequests["file.write"],
+        { method: "POST", url: `${D}/files`, body: { name: "a", parents: ["d1"] } },
+        { method: "POST", url: `${D}/files/f1/copy`, body: { parents: ["d1"] } },
+        realRequests["file.trash"],
+        realRequests["file.comment"],
+        realRequests["file.unshare"],
+        realRequests["event.delete"],
+        realRequests["mail.trash"],
+        realRequests["mail.insert"],
+        realRequests["write.other"],
+      ]
+      for (const sent of writableCases) {
+        const intent = yield* intentOf(call(sent))
+        const w = words(workspaceDefaultPolicy, intent)
+        assert.deepStrictEqual(wrongSelections(w.detail), [], `${sent.method} ${sent.url}`)
+      }
+    }),
+  )
+
+  it.effect("uses wildcard wording on write.other StopAsking rules instead of singular one-item copy", () =>
+    Effect.gen(function* () {
+      const otherCases: ReadonlyArray<readonly [Sent, string]> = [
+        [{ method: "PATCH", url: `${D}/drives/drv1`, body: { name: "Shared" } }, "change any shared drive's settings"],
+        [{ method: "POST", url: `${D}/files/f1/approvals/a1:approve`, body: {} }, "approve any file approval request on any file"],
+        [{ method: "PATCH", url: `${C}/calendars/cal1`, body: { summary: "Team" } }, "change any calendar's settings"],
+      ]
+      for (const [sent, expectedRule] of otherCases) {
+        const intent = yield* intentOf(call(sent))
+        const w = words(workspaceDefaultPolicy, intent)
+        const always = timeChoices(w.detail, w.pick).choices.at(-1)?.pick
+        if (always == null) return assert.fail(`no StopAsking option for ${sent.url}`)
+        assert.strictEqual(sentenceText(pickParts(w.detail, always)), expectedRule, sent.url)
+        assert.include(w.detail.options?.stopAsking?.reaches[0]?.sentence ?? "", expectedRule)
+        assert.deepStrictEqual(wrongSelections(w.detail), [], sent.url)
+      }
+    }),
+  )
+
+  it.effect("never hides co-actions when a multi-action call mixes allow and ask actions or targets multiple folders", () =>
+    Effect.gen(function* () {
+      // Allowed file.trash + asked file.write on one PATCH call.
+      const allowTrash: WorkspacePolicy = {
+        ...workspaceDefaultPolicy,
+        rules: [...workspaceDefaultPolicy.rules, { action: "file.trash", when: { file: "f1" }, mode: "allow" }],
+      }
+      const trashAndRename: Sent = { method: "PATCH", url: `${D}/files/f1`, body: { trashed: true, name: "Renamed" } }
+      assert.isUndefined(workspaceApprovalPages.requestSentence?.(yield* intentOf(call(trashAndRename), allowTrash)))
+
+      // Allowed file.write into d1 + asked file.write into d2 on one PATCH call.
+      const allowD1: WorkspacePolicy = {
+        ...workspaceDefaultPolicy,
+        rules: [...workspaceDefaultPolicy.rules, { action: "file.write", when: { folder: "d1" }, mode: "allow" }],
+      }
+      const twoFolders: Sent = { method: "PATCH", url: `${D}/files/f1?addParents=d1,d2`, body: {} }
+      assert.isUndefined(workspaceApprovalPages.requestSentence?.(yield* intentOf(call(twoFolders), allowD1)))
+
+      // Allowed file.create + asked file.convert on one upload call.
+      assert.isUndefined(workspaceApprovalPages.requestSentence?.(yield* intentOf(call(realRequests["file.convert"]))))
+    }),
+  )
+
+  it.effect("renders Drive folder shares as folder (never file) across Once, ForAWhile, and StopAsking", () =>
+    Effect.gen(function* () {
+      const folder = { ...found, file: { name: "Q4 Plans", mimeType: "application/vnd.google-apps.folder" } }
+      const intent = yield* intentOf(call(realRequests["file.share"]), workspaceDefaultPolicy, folder)
+      const w = words(workspaceDefaultPolicy, intent)
+      assert.strictEqual(sentenceText(pickParts(w.detail, pickOnce)), "share folder “Q4 Plans” with ana@example.com (external) as reader")
+      assert.strictEqual(
+        sentenceText(pickParts(w.detail, { _tag: "ForAWhile", key: "anyRole", minutes: 15 })),
+        "share folder “Q4 Plans” with ana@example.com (external) in any role but owner",
+      )
+      const always = timeChoices(w.detail, w.pick).choices.at(-1)?.pick
+      if (always == null) return assert.fail("no folder share StopAsking option")
+      assert.strictEqual(
+        sentenceText(pickParts(w.detail, always)),
+        "share folder “Q4 Plans” with ana@example.com (external) in any role but owner",
+      )
+      assert.strictEqual(w.detail.options?.stopAsking?.reaches[0]?.chip, "ana@example.com (external), folder “Q4 Plans”")
+      assert.deepStrictEqual(wrongSelections(w.detail), [])
     }),
   )
 })

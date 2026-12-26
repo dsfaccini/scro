@@ -207,6 +207,7 @@ export {
   type WorkspaceStopAskingReach,
 } from "./stop-asking"
 export {
+  workspaceOtherRulePhrase,
   workspaceOtherTitle,
   workspaceTitle,
 } from "./title"

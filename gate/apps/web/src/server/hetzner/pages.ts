@@ -2,7 +2,7 @@
  * The Hetzner Cloud gate's stores and page hooks for approvals, grants,
  * policy and proposals.
  */
-import { approvalSchemas, choice, type EntityChip, entityChipsFromAxes, fact, type GrantError, intentRequestBodyHmac, resolveScopeAxis, type ScopeAxis, type Sentence, sentence, shownName, titleWords } from "@scro/core"
+import { approvalSchemas, choice, type EntityChip, entityChipsFromAxes, fact, type GrantError, type GrantLimit, intentRequestBodyHmac, resolveScopeAxis, revealInvisible, type ScopeAxis, type Sentence, sentence, shownName, titleWords } from "@scro/core"
 import {
   hetznerActions,
   applyHetznerEdits,
@@ -182,20 +182,34 @@ const widthWords = (
   }
 }
 
-const widthCapReason = (action: HetznerCallAction, width: string, hasPrefix: boolean): string | undefined => {
+const formatLimit = (cap: GrantLimit): string => {
+  const duration = cap.minutes >= 60 && cap.minutes % 60 === 0 ? `${cap.minutes / 60} h` : `${cap.minutes} min`
+  const uses = cap.uses === 1 ? "1 use" : `${cap.uses} uses`
+  return `${duration} and ${uses}`
+}
+
+const widthCapReason = (
+  action: HetznerCallAction,
+  width: string,
+  cap: GrantLimit,
+  prefixCap: GrantLimit | undefined,
+): string | undefined => {
   if (action.action !== "server.create") return undefined
+  const limitText = formatLimit(cap)
   if (width === "namePrefix") {
-    return "Name-prefix create grants cap at 24 h and 100 uses because creating servers incurs ongoing spend and each grant pins the rest of the create body."
+    return `Name-prefix create grants cap at ${limitText} because creating servers incurs ongoing spend and each grant pins the rest of the create body.`
   }
-  return hasPrefix
-    ? "Exact server creates cap at 1 h and 20 uses; switch to the name prefix for up to 24 h and 100 uses."
-    : "Creating servers incurs ongoing spend and may return a root password, so timed grants stay capped at 1 h and 20 uses."
+  if (prefixCap !== undefined && (prefixCap.minutes > cap.minutes || prefixCap.uses > cap.uses)) {
+    return `Exact server creates cap at ${limitText}; switch to the name prefix for up to ${formatLimit(prefixCap)}.`
+  }
+  return `Creating servers incurs ongoing spend and may return a root password, so timed grants stay capped at ${limitText}.`
 }
 
 const runtimeAxes = (action: HetznerCallAction): ReadonlyArray<ScopeAxis> => {
   if (action.action !== "server.create" || action.server === undefined || proposeHetznerPrefix(action.server) !== undefined) {
     return hetznerScopeAxes
   }
+  const server = revealInvisible(action.server)
   return [
     resolveScopeAxis(hetznerServerAxis, {
       options: [
@@ -204,7 +218,7 @@ const runtimeAxes = (action: HetznerCallAction): ReadonlyArray<ScopeAxis> => {
           id: "namePrefix",
           label: "Hetzner servers by prefix",
           active: false,
-          lockedReason: `Server name ${action.server} cannot form a prefix: use lowercase letters, digits, and at least 3 characters ending in - (such as bltest-1).`,
+          lockedReason: `Server name ${server} cannot form a prefix: use lowercase letters, digits, and a hyphen with at least 2 characters before the last - (such as bltest-1 for prefix bltest-).`,
         },
       ],
     }),
@@ -240,11 +254,14 @@ const hetznerOptions = (policy: HetznerPolicy, intent: HetznerIntent) => {
     }),
   })
   if (base === null || base.forAWhile === null) return base
-  const hasPrefix = base.forAWhile.widths.some((w) => w.key === "namePrefix")
+  const prefixWidthCap = base.forAWhile.widths.some((w) => w.key === "namePrefix")
+    ? hetznerWidthCapFor(policy, action.action, "namePrefix")
+    : "none"
+  const effectivePrefixCap = prefixWidthCap === "none" ? undefined : prefixWidthCap
   const enrichedWidths = base.forAWhile.widths.map((w) => {
     const extra = widthWords(policy, intent.agentId, action, w.key, bodyHmac, bodyNoNameHmac)
     if (extra === undefined) return w
-    const capReason = widthCapReason(action, w.key, hasPrefix)
+    const capReason = widthCapReason(action, w.key, extra.cap, effectivePrefixCap)
     const stillAsks =
       action.action === "server.create"
         ? w.key === "namePrefix"

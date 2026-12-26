@@ -17,6 +17,7 @@ import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
 import { grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
+import { revealInvisible } from "../intent-schema"
 import {
   approvalTitle,
   boundText,
@@ -219,82 +220,85 @@ export const workspaceGrantSentence = (scope: WorkspaceGrantScope, intent?: Work
   const eventText = event === undefined ? undefined : shownEvent(intent, event)
   const isFolder = intent?.facts.some((f) => f.key === "file:type" && f.value === "application/vnd.google-apps.folder") === true
   const fileNoun = isFolder ? "folder" : "file"
-  switch (scope.action) {
-    case "mail.send": {
-      const whom = recipient !== undefined ? shownPerson(intent, recipient) : `anyone at ${recipientDomain ?? ""}`
-      return `Send any mail to ${whom}, ${files}`
-    }
-    case "file.share": {
-      const whom = recipient === undefined ? "" : shownPerson(intent, recipient)
-      return `Share ${fileNoun} ${fileText ?? ""} with ${whom} ${role === undefined ? "in any role but owner" : `as ${role}`}`
-    }
-    case "event.invite": {
-      const whom = recipient === undefined ? "" : shownPerson(intent, recipient)
-      return `Create or change any event with ${whom} on calendar ${calendar ?? ""}`
-    }
-    case "file.write":
-      if (fileText !== undefined && folder !== undefined) {
-        return scope.method === "drive.files.copy"
-          ? `Copy ${fileNoun} ${fileText} into folder ${folder}`
-          : `Edit, rename or move ${fileNoun} ${fileText} into folder ${folder}`
+  const text = (): string => {
+    switch (scope.action) {
+      case "mail.send": {
+        const whom = recipient !== undefined ? shownPerson(intent, recipient) : `anyone at ${recipientDomain ?? ""}`
+        return `Send any mail to ${whom}, ${files}`
       }
-      if (folder !== undefined) return `Create files in folder ${folder}`
-      if (fileText !== undefined) {
-        if (scope.method === "drive.files.copy") return `Copy ${fileNoun} ${fileText}`
-        if (scope.method === "drive.files.modifyLabels") return `Change labels of ${fileNoun} ${fileText}`
-        if (scope.method === "drive.revisions.update") return `Change a revision of ${fileNoun} ${fileText}`
-        return `Edit or rename ${fileNoun} ${fileText}`
+      case "file.share": {
+        const whom = recipient === undefined ? "" : shownPerson(intent, recipient)
+        return `Share ${fileNoun} ${fileText ?? ""} with ${whom} ${role === undefined ? "in any role but owner" : `as ${role}`}`
       }
-      return "This method on these targets only"
-    case "file.comment":
-      return fileText === undefined ? "Add, change or delete comments" : `Add, change or delete comments on ${fileNoun} ${fileText}`
-    case "file.trash":
-      return fileText === undefined ? "Move a file to the trash" : `Move ${fileNoun} ${fileText} to the trash`
-    case "file.unshare":
-      return fileText === undefined
-        ? "Take away access to a file"
-        : `Take away ${audience === undefined ? "access" : `${audience}'s access`} to ${fileNoun} ${fileText}`
-    case "file.read":
-      return fileText === undefined ? "Read files" : `Read ${fileNoun} ${fileText}`
-    case "file.create":
-      return "Create files outside a named folder"
-    case "event.write":
-      return eventText !== undefined
-        ? `Change guestless event ${eventText} on calendar ${calendar ?? ""}`
-        : calendar !== undefined
-          ? `Create guestless events on calendar ${calendar}`
-          : "Create or change guestless events"
-    case "event.delete":
-      return eventText !== undefined
-        ? `Delete event ${eventText} on calendar ${calendar ?? ""}`
-        : calendar !== undefined
-          ? `Delete events on calendar ${calendar}`
-          : "Delete events"
-    case "event.move":
-      return `Move ${eventText === undefined ? "events" : `event ${eventText}`} from calendar ${calendar ?? ""} to calendar ${destination ?? ""}`
-    case "event.read":
-      return calendar === undefined ? "Read calendars" : `Read events on calendar ${calendar}`
-    case "mail.trash":
-      return "Move mail to the trash or spam"
-    case "mail.insert":
-      return "Put messages in the mailbox without sending them"
-    case "mail.organize":
-      return "Change labels on mail"
-    case "mail.draft":
-      return "Create or change mail drafts"
-    case "mail.read":
-      return "Read mail"
-    case "write.other": {
-      const title = scope.method === undefined ? "Run this method" : workspaceOtherTitle(scope.method)
-      return fileText !== undefined
-        ? `${title} on ${fileNoun} ${fileText}`
-        : calendar !== undefined
-          ? `${title} on calendar ${calendar}`
-          : title
+      case "event.invite": {
+        const whom = recipient === undefined ? "" : shownPerson(intent, recipient)
+        return `Create or change any event with ${whom} on calendar ${calendar ?? ""}`
+      }
+      case "file.write":
+        if (fileText !== undefined && folder !== undefined) {
+          return scope.method === "drive.files.copy"
+            ? `Copy ${fileNoun} ${fileText} into folder ${folder}`
+            : `Edit, rename or move ${fileNoun} ${fileText} into folder ${folder}`
+        }
+        if (folder !== undefined) return `Create files in folder ${folder}`
+        if (fileText !== undefined) {
+          if (scope.method === "drive.files.copy") return `Copy ${fileNoun} ${fileText}`
+          if (scope.method === "drive.files.modifyLabels") return `Change labels of ${fileNoun} ${fileText}`
+          if (scope.method === "drive.revisions.update") return `Change a revision of ${fileNoun} ${fileText}`
+          return `Edit or rename ${fileNoun} ${fileText}`
+        }
+        return "This method on these targets only"
+      case "file.comment":
+        return fileText === undefined ? "Add, change or delete comments" : `Add, change or delete comments on ${fileNoun} ${fileText}`
+      case "file.trash":
+        return fileText === undefined ? "Move a file to the trash" : `Move ${fileNoun} ${fileText} to the trash`
+      case "file.unshare":
+        return fileText === undefined
+          ? "Take away access to a file"
+          : `Take away ${audience === undefined ? "access" : `${audience}'s access`} to ${fileNoun} ${fileText}`
+      case "file.read":
+        return fileText === undefined ? "Read files" : `Read ${fileNoun} ${fileText}`
+      case "file.create":
+        return "Create files outside a named folder"
+      case "event.write":
+        return eventText !== undefined
+          ? `Change guestless event ${eventText} on calendar ${calendar ?? ""}`
+          : calendar !== undefined
+            ? `Create guestless events on calendar ${calendar}`
+            : "Create or change guestless events"
+      case "event.delete":
+        return eventText !== undefined
+          ? `Delete event ${eventText} on calendar ${calendar ?? ""}`
+          : calendar !== undefined
+            ? `Delete events on calendar ${calendar}`
+            : "Delete events"
+      case "event.move":
+        return `Move ${eventText === undefined ? "events" : `event ${eventText}`} from calendar ${calendar ?? ""} to calendar ${destination ?? ""}`
+      case "event.read":
+        return calendar === undefined ? "Read calendars" : `Read events on calendar ${calendar}`
+      case "mail.trash":
+        return "Move mail to the trash or spam"
+      case "mail.insert":
+        return "Put messages in the mailbox without sending them"
+      case "mail.organize":
+        return "Change labels on mail"
+      case "mail.draft":
+        return "Create or change mail drafts"
+      case "mail.read":
+        return "Read mail"
+      case "write.other": {
+        const title = scope.method === undefined ? "Run this method" : workspaceOtherTitle(scope.method)
+        return fileText !== undefined
+          ? `${title} on ${fileNoun} ${fileText}`
+          : calendar !== undefined
+            ? `${title} on calendar ${calendar}`
+            : title
+      }
+      default:
+        return "This method on these targets only"
     }
-    default:
-      return "This method on these targets only"
   }
+  return revealInvisible(text())
 }
 
 const grant = (intent: WorkspaceIntent, width: string, scope: WorkspaceGrantScope): GrantPresentation => {
