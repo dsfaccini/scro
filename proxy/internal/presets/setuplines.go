@@ -234,7 +234,7 @@ func AnyCredentialOverlapsReleaseAssets(creds []store.Credential) bool {
 // NoProxyEntries are the entries of served, proxy.NoProxy, that the setup
 // lines put in NO_PROXY: localhost, ::1, IPv4 prefixes, and ReleaseAssetsHost,
 // so the line stays one assignment. It leaves out a prefix that holds one of
-// hosts, a credential's allow/ask/inject hosts with an optional port, when
+// hosts, a credential's allow/ask/deny/inject hosts with an optional port, when
 // that is an IPv4 address, and leaves out ReleaseAssetsHost when any host
 // overlaps it under curl's NO_PROXY suffix rules: the proxy process attaches
 // the credential there. With 127.0.0.0/8 kept, 127.0.0.1 follows ::1, since
@@ -384,7 +384,7 @@ func RefreshSetupLines(creds []store.Credential, caHash string, noProxy []string
 func setupLines(lines []string, creds []store.Credential, noProxy []string) []string {
 	var hosts []string
 	for _, c := range creds {
-		for _, r := range slices.Concat(c.Allow, c.Ask) {
+		for _, r := range slices.Concat(c.Allow, c.Ask, c.Deny) {
 			hosts = append(hosts, r.Host)
 		}
 		for _, in := range c.Inject {

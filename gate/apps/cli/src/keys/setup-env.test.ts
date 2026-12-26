@@ -115,6 +115,7 @@ describe("scro setup env", () => {
       chmodSync(dir, 0o755)
       const updated = yield* runCli({ url: host.url, machine: m.layer }, "setup", "env")
       assert.deepStrictEqual([updated.code, updated.out, updated.err], [0, ["~/.config/scro/env: updated; it sets the same names."], []])
+      assert.strictEqual(host.world.setupLinesHeaders?.["x-scro-no-proxy-hosts"], "1")
       assert.strictEqual(readFileSync(m.envFile, "utf8"), current)
       assert.strictEqual(statSync(dir).mode & 0o777, 0o700)
 

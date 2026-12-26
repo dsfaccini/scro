@@ -74,7 +74,7 @@ export type PublicReleaseAssetRoute = "github-redirect" | "cdn-direct"
  * anonymous public GitHub release asset redirect or its direct CDN download.
  */
 export const matchPublicReleaseAssetRequest = (query: CanRequest): PublicReleaseAssetRoute | undefined => {
-  if (query.method.toUpperCase() !== "GET") return undefined
+  if (query.method !== "GET") return undefined
   if (query.bodyBase64 !== "" || query.bodyTruncated || query.bodySha256 !== emptyBodySha256) return undefined
   for (const name of Object.keys(query.headers)) {
     if (methodOverrideHeaders.includes(name.toLowerCase())) return undefined

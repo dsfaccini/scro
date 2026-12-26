@@ -141,10 +141,18 @@ func TestPublicGitHubReleaseRedirect(t *testing.T) {
 				t.Errorf("status=%d: User-Agent = %q, want curl/8.10.0", code, hits[0].header.Get("User-Agent"))
 			}
 			logs := h.logs.String()
-			if !strings.Contains(logs, "https://release-assets.githubusercontent.com/github-production-release-asset-123/456") {
-				t.Errorf("status=%d: logs missing scrubbed redirect target: %s", code, logs)
+			if !strings.Contains(logs, "public GitHub release redirect to https://"+presets.ReleaseAssetsHost) {
+				t.Errorf("status=%d: logs missing static redirect reason: %s", code, logs)
 			}
-			for _, secret := range []string{"TOP_SECRET_SIGNED_TOKEN_987", "sig=", "sp=r", "sv=2025-01-01", "client-auth-must-not-forward", "client-cookie-must-not-forward"} {
+			for _, secret := range []string{
+				"github-production-release-asset-123/456",
+				"TOP_SECRET_SIGNED_TOKEN_987",
+				"sig=",
+				"sp=r",
+				"sv=2025-01-01",
+				"client-auth-must-not-forward",
+				"client-cookie-must-not-forward",
+			} {
 				if strings.Contains(logs, secret) {
 					t.Errorf("status=%d: logs leaked %q: %s", code, secret, logs)
 				}
@@ -207,6 +215,7 @@ func TestPublicGitHubReleaseRedirect(t *testing.T) {
 			{"non-443 port", http.StatusFound, []string{"https://release-assets.githubusercontent.com:8443/a/b?sig=SECRET_PORT"}},
 			{"userinfo", http.StatusFound, []string{"https://user:pass@release-assets.githubusercontent.com/a/b?sig=SECRET_USER"}},
 			{"fragment", http.StatusFound, []string{"https://release-assets.githubusercontent.com/a/b?sig=SECRET_FRAG#x"}},
+			{"bare trailing fragment", http.StatusFound, []string{"https://release-assets.githubusercontent.com/a/b#"}},
 			{"trailing dot host", http.StatusFound, []string{"https://release-assets.githubusercontent.com./a/b?sig=SECRET_DOT"}},
 		}
 		for _, tc := range cases {
@@ -240,7 +249,7 @@ func TestPublicGitHubReleaseRedirect(t *testing.T) {
 			"https://release-assets.githubusercontent.com/a/b\r\nX-Injected: 1",
 		} {
 			resp := &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {badLoc}}}
-			if _, _, detail, ok := validateGitHubReleaseRedirect(resp); ok || strings.Contains(detail, "SECRET_") {
+			if _, detail, ok := validateGitHubReleaseRedirect(resp); ok || strings.Contains(detail, "SECRET_") {
 				t.Errorf("validateGitHubReleaseRedirect(%q) = ok:%v detail:%q, want rejected without secret", badLoc, ok, detail)
 			}
 		}
@@ -309,13 +318,13 @@ func TestPublicGitHubReleaseRedirect(t *testing.T) {
 		}
 	})
 
-	t.Run("GET /v1/setup-lines includes release-assets.githubusercontent.com in NO_PROXY and omits it if any stored credential overlaps", func(t *testing.T) {
+	t.Run("GET /v1/setup-lines gates release-assets.githubusercontent.com behind X-Scro-No-Proxy-Hosts: 1 and omits it on stored credential overlap", func(t *testing.T) {
 		h := newHarness(t, func(c *Config) { c.Keys = testKeys{}; c.CAHash = "a1b2c3d4" })
-		readLines := func() []string {
+		readLines := func(extraHeader string) []string {
 			t.Helper()
 			conn, br := h.terminated(agentHostName + ":443")
 			defer conn.Close()
-			r := raw(t, conn, br, "GET /v1/setup-lines HTTP/1.1\r\nHost: "+agentHostName+"\r\n\r\n")
+			r := raw(t, conn, br, "GET /v1/setup-lines HTTP/1.1\r\nHost: "+agentHostName+"\r\n"+extraHeader+"\r\n")
 			if r.status != http.StatusOK {
 				t.Fatalf("GET /v1/setup-lines status = %d, body = %q", r.status, r.body)
 			}
@@ -335,19 +344,24 @@ func TestPublicGitHubReleaseRedirect(t *testing.T) {
 			}
 			return false
 		}
-		lines := readLines()
+		// Already-released CLIs send no opt-in header and must not receive hyphenated NO_PROXY hostnames.
+		if legacyLines := readLines(""); hasNoProxyEntry(legacyLines, presets.ReleaseAssetsHost) {
+			t.Fatalf("expected %s omitted without opt-in header: %q", presets.ReleaseAssetsHost, legacyLines)
+		}
+		// Updated CLIs send X-Scro-No-Proxy-Hosts: 1 and receive release-assets.githubusercontent.com.
+		lines := readLines(noProxyHostsHeader + ": 1\r\n")
 		if !hasNoProxyEntry(lines, presets.ReleaseAssetsHost) {
-			t.Fatalf("expected %s in setup-lines NO_PROXY: %q", presets.ReleaseAssetsHost, lines)
+			t.Fatalf("expected %s in setup-lines NO_PROXY with opt-in header: %q", presets.ReleaseAssetsHost, lines)
 		}
 
-		// A legacy stored credential on a subdomain omits release-assets.githubusercontent.com even if another token holds it.
+		// A legacy stored credential on a subdomain omits release-assets.githubusercontent.com even with opt-in.
 		h.state.creds = append(h.state.creds, store.Credential{
 			ID:     "legacy-cdn",
 			Allow:  []allowlist.Rule{{Host: "sub." + presets.ReleaseAssetsHost, Methods: []string{"GET"}, Path: "/**"}},
 			Deny:   []allowlist.Rule{},
 			Inject: []store.Injection{{Host: "sub." + presets.ReleaseAssetsHost, Scheme: store.SchemeBearer}},
 		})
-		lines = readLines()
+		lines = readLines(noProxyHostsHeader + ": 1\r\n")
 		if hasNoProxyEntry(lines, presets.ReleaseAssetsHost) {
 			t.Fatalf("expected %s omitted when a stored credential overlaps it: %q", presets.ReleaseAssetsHost, lines)
 		}

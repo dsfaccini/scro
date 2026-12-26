@@ -459,7 +459,7 @@ export function overlapsReleaseAssetsHost(host) {
 // noProxyEntries returns the entries of served, GET /v1/status's no_proxy,
 // that the setup lines put in NO_PROXY: localhost, ::1, IPv4 prefixes and
 // RELEASE_ASSETS_HOST, so the line stays one assignment. It leaves out a
-// prefix that holds one of hosts, a credential's allow/ask/inject hosts with
+// prefix that holds one of hosts, a credential's allow/ask/deny/inject hosts with
 // an optional port, when that is an IPv4 address, and leaves out
 // RELEASE_ASSETS_HOST when any host overlaps it under curl's NO_PROXY suffix
 // rules: the proxy process attaches the credential there, so a request to it

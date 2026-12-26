@@ -503,6 +503,7 @@ export const fetchSetupLinesViaForwarder = (input: {
                   host: "scro.agent",
                   accept: "application/json",
                   "user-agent": `scro-cli/${packageJson.version}`,
+                  "x-scro-no-proxy-hosts": "1",
                   connection: "close",
                 },
                 createConnection: () => tls,

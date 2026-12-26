@@ -1513,6 +1513,24 @@ func (h *Handler) checkActionAllowed(a parsedAction) error {
 		}
 	}
 	st := h.o.Store.Snapshot()
+	switch body := a.body.(type) {
+	case *tokenMintAction:
+		if err := checkCredentialsNoProxy(st.Credentials, body.Credentials); err != nil {
+			return err
+		}
+	case *tokenReplaceAction:
+		if err := checkCredentialsNoProxy(st.Credentials, body.Credentials); err != nil {
+			return err
+		}
+	case *tokenSetCredentialsAction:
+		if err := checkCredentialsNoProxy(st.Credentials, addedCredentials(st, body.ID, body.Credentials)); err != nil {
+			return err
+		}
+	case *jwtTrustPutAction:
+		if err := checkCredentialsNoProxy(st.Credentials, body.Credentials); err != nil {
+			return err
+		}
+	}
 	if err := checkNamesOnce([]store.Token{{AgentID: agent, Credentials: listed}}, st.Credentials, addedCredentials(st, had, listed)...); err != nil {
 		return err
 	}

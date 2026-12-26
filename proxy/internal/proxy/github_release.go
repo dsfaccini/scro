@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -123,43 +124,39 @@ func hexVal(c byte) (byte, bool) {
 // validateGitHubReleaseRedirect validates that resp is an HTTP 302 or 307
 // redirect whose single Location header is an HTTPS URL targeting the exact
 // host presets.ReleaseAssetsHost (no port or :443, no userinfo, no fragment).
-// scrubbed is the redirect target with any query string, fragment and userinfo
-// stripped so signed download parameters never enter logs.
-func validateGitHubReleaseRedirect(resp *http.Response) (location, scrubbed, detail string, ok bool) {
+// detail never includes the raw Location header value, path, or query string.
+func validateGitHubReleaseRedirect(resp *http.Response) (location, detail string, ok bool) {
 	if resp.StatusCode != http.StatusFound && resp.StatusCode != http.StatusTemporaryRedirect {
-		return "", "", "upstream returned status " + strconv.Itoa(resp.StatusCode), false
+		return "", "upstream returned status " + strconv.Itoa(resp.StatusCode), false
 	}
 	locs := resp.Header.Values("Location")
 	if len(locs) != 1 {
-		return "", "", "redirect response has " + strconv.Itoa(len(locs)) + " Location headers", false
+		return "", "redirect response has " + strconv.Itoa(len(locs)) + " Location headers", false
 	}
 	loc := locs[0]
 	if loc == "" {
-		return "", "", "redirect Location is empty", false
+		return "", "redirect Location is empty", false
 	}
 	for i := 0; i < len(loc); i++ {
 		if loc[i] <= 0x20 || loc[i] >= 0x7f || loc[i] == '\\' {
-			return "", "", "redirect Location contains invalid characters", false
+			return "", "redirect Location contains invalid characters", false
 		}
 	}
+	if strings.Contains(loc, "#") {
+		return "", "redirect Location contains a fragment", false
+	}
 	if !strings.HasPrefix(loc, "https://") {
-		return "", "", "redirect Location is not an https URL", false
+		return "", "redirect Location is not an https URL", false
 	}
 	u, err := url.Parse(loc)
 	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.User != nil || u.Fragment != "" || !strings.HasPrefix(u.Path, "/") {
-		return "", "", "redirect Location is malformed", false
+		return "", "redirect Location is malformed", false
 	}
 	lowerHost := strings.ToLower(u.Host)
 	if lowerHost != presets.ReleaseAssetsHost && lowerHost != presets.ReleaseAssetsHost+":443" {
-		return "", "", "redirect Location host is not " + presets.ReleaseAssetsHost, false
+		return "", "redirect Location host is not " + presets.ReleaseAssetsHost, false
 	}
-	return loc, scrubRedirectURL(u), "", true
-}
-
-// scrubRedirectURL strips query parameters, fragments, and userinfo from a
-// redirect URL before it enters any log line.
-func scrubRedirectURL(u *url.URL) string {
-	return u.Scheme + "://" + strings.ToLower(u.Host) + u.EscapedPath()
+	return loc, "", true
 }
 
 // servePublicGitHubRelease sends a machine-authenticated anonymous HTTPS GET
@@ -221,11 +218,14 @@ func (p *Proxy) servePublicGitHubRelease(ctx context.Context, bw *bufio.Writer, 
 		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err), &l)
 	}
 	defer resp.Body.Close()
-	loc, scrubbed, detail, ok := validateGitHubReleaseRedirect(resp)
+	loc, detail, ok := validateGitHubReleaseRedirect(resp)
 	if !ok {
 		return p.reject(bw, req, s, refGitHubReleaseRedirect, detail, &l)
 	}
-	p.logRequest(l, "allow", resp.StatusCode, "public GitHub release redirect to "+scrubbed)
+	// Drain a bounded redirect body prefix so http.Transport can reuse the
+	// upstream keep-alive TLS connection without buffering unbounded data.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	p.logRequest(l, "allow", resp.StatusCode, "public GitHub release redirect to https://"+presets.ReleaseAssetsHost)
 	outResp := &http.Response{
 		StatusCode:    resp.StatusCode,
 		ProtoMajor:    1,

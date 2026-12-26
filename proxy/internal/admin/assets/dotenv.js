@@ -1314,7 +1314,7 @@ export const GIT_CREDENTIAL_LINES = Object.freeze([
 export function setupLinesFor({ credentials, presets, caHash, noProxy }) {
   const entries = noProxyEntries(
     noProxy,
-    credentials.flatMap((c) => [...(c.allow || []), ...(c.ask || []), ...(c.inject || [])].map((r) => r.host)),
+    credentials.flatMap((c) => [...(c.allow || []), ...(c.ask || []), ...(c.deny || []), ...(c.inject || [])].map((r) => r.host)),
   );
   const lines = [...caLines(caHash), ...(entries.length ? [`export NO_PROXY=${entries.join(",")}`, 'export no_proxy="$NO_PROXY"'] : [])];
   for (const p of [...new Set(credentials.flatMap((c) => presetsNaming(presets, c)))]) {

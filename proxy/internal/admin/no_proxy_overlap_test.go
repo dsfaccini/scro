@@ -218,7 +218,7 @@ func TestReleaseAssetsNoProxyCredentialBoundary(t *testing.T) {
 			t.Fatalf("status no_proxy = %v, want %s omitted with legacy overlapping credential", gotNoProxy, presets.ReleaseAssetsHost)
 		}
 
-		// token.mint refuses assigning the legacy overlapping credential.
+		// token.mint refuses assigning the legacy overlapping credential at the challenge already.
 		mint := map[string]any{
 			"kind":         admin.KindTokenMint,
 			"agent_id":     "laptop",
@@ -226,8 +226,24 @@ func TestReleaseAssetsNoProxyCredentialBoundary(t *testing.T) {
 			"ttl_s":        int64(3600),
 			"source_cidrs": []string{"127.0.0.1/32"},
 		}
-		status, resp := e.act(mint, first.cred, nil, nil)
+		status, resp := e.do("POST", "/v1/challenges", map[string]any{"action": mint})
 		wantError(t, "token.mint legacy overlap", status, resp, 400, "bad_request")
+
+		// jwt_trust.put also refuses assigning the legacy overlapping credential at the challenge.
+		jwtPut := map[string]any{
+			"kind":         admin.KindJWTTrustPut,
+			"id":           "ci-trust",
+			"label":        "CI",
+			"agent_id":     "ci-job",
+			"issuer":       "https://token.actions.githubusercontent.com",
+			"jwks_url":     "https://token.actions.githubusercontent.com/.well-known/jwks",
+			"audience":     "scro",
+			"match_claims": map[string][]string{"repository": {"acme/tool"}},
+			"credentials":  []string{"legacy-release"},
+			"max_ttl_s":    int64(900),
+		}
+		status, resp = e.do("POST", "/v1/challenges", map[string]any{"action": jwtPut})
+		wantError(t, "jwt_trust.put legacy overlap", status, resp, 400, "bad_request")
 
 		// Mint a clean token, then verify token.set_credentials and credential.set_tokens refuse adding legacy-release.
 		cleanMint := map[string]any{
@@ -245,7 +261,7 @@ func TestReleaseAssetsNoProxyCredentialBoundary(t *testing.T) {
 			"id":          tokID,
 			"credentials": []string{"legacy-release"},
 		}
-		status, resp = e.act(setCreds, first.cred, nil, nil)
+		status, resp = e.do("POST", "/v1/challenges", map[string]any{"action": setCreds})
 		wantError(t, "token.set_credentials legacy overlap", status, resp, 400, "bad_request")
 
 		tok, ok := e.store.Token(tokID)
