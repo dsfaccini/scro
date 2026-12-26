@@ -3,6 +3,7 @@ import { defineConfig } from 'astro/config';
 import mermaid from 'astro-mermaid';
 import starlightLlmsTxt from 'starlight-llms-txt';
 import {
+	aiInfoRoute,
 	base,
 	blogRoute,
 	groups,
@@ -36,58 +37,57 @@ const mdUrl = (slug: string) => `${site}${markdownRoute(slug)}`;
 const details = [
 	'## When to use scro',
 	[
-		'- **Use scro** when AI coding agents on Linux or macOS need to use GitHub, AWS, Azure, Google Cloud, Google Workspace, Cloudflare, Railway, Fly.io, Hetzner Cloud, Slack or API-key services (such as OpenAI, Anthropic or Tailscale) without holding real credentials on the machine, with risky operations held for passkey approval.',
-		`- **Not for:** setups that cannot run a persistent stateful TCP proxy — Cloudflare Workers or Containers, TLS-terminating proxies, scale-to-zero hosts, or running either process on a machine agents work on ([Unsupported setups](${mdUrl('deploy/unsupported')})).`,
+		'- **Use scro** for AI coding agents on Linux/macOS using GitHub, AWS, Azure, GCP, Workspace, Cloudflare, Railway, Fly.io, Hetzner, Slack, or API keys without holding real secrets.',
+		`- **Not for:** Workers/Containers, TLS-terminating proxies, scale-to-zero hosts, or agent hosts ([Unsupported](${mdUrl('deploy/unsupported')})).`,
 	].join('\n'),
 	'## Questions these docs answer',
 	[
-		`- How does scro route a request end to end without putting secrets on the machine? → [How scro works](${mdUrl('evaluate/how-it-works')})`,
-		`- How do I connect a machine (CLI, skill, machine token, setup line, timeouts)? → [Connect a machine](${mdUrl('connect/agent-machine')})`,
-		`- How do I keep API keys out of Claude Code? → [Keep API keys out of Claude Code](${mdUrl('guides/keep-api-keys-out-of-claude-code')})`,
-		`- How do I approve an agent's git push or deploy from my phone? → [Approve from your phone](${mdUrl('guides/approve-from-your-phone')})`,
-		`- How do I install or upgrade the scro CLI and MCP server? → [Install the scro CLI](${mdUrl('connect/cli')})`,
-		`- How does an agent handle scro: refusals, wait on approvals, and propose policy changes? → [Agent skill](${mdUrl('connect/agent-skill')})`,
-		`- Which deploy model should I pick (VM public ports, Tailscale tailnet, Fly.io, Railway)? → [Deploy scro](${mdUrl('deploy')})`,
-		`- Which deployments do not work with scro and why? → [Unsupported setups](${mdUrl('deploy/unsupported')})`,
-		`- How do I use scro in GitHub Actions today? → [GitHub Actions today](${mdUrl('github-actions/today')})`,
-		`- How does a GitHub Actions job sign in without a stored token? → [Sign in with a JWT](${mdUrl('guides/jwt-trust')})`,
-		`- What expires, how do lost passkeys work, and what can scro not protect? → [Getting started](${mdUrl('connect/getting-started')})`,
-		`- What changed in each release and how do I upgrade? → [Changelog](${mdUrl('reference/changelog')})`,
-		`- What does a scro term mean? → [Glossary](${mdUrl('reference/glossary')})`,
+		`- Request flow end to end → [How scro works](${mdUrl('evaluate/how-it-works')})`,
+		`- Connect a machine → [Checklist](${mdUrl('connect/agent-machine')})`,
+		`- Claude Code keys → [Keep API keys out of Claude Code](${mdUrl('guides/keep-api-keys-out-of-claude-code')})`,
+		`- Phone approvals → [Approve from your phone](${mdUrl('guides/approve-from-your-phone')})`,
+		`- Install/upgrade CLI & MCP → [Install CLI](${mdUrl('connect/cli')})`,
+		`- Refusals, waits, proposals → [Agent skill](${mdUrl('connect/agent-skill')})`,
+		`- Pick a deploy model → [Deploy](${mdUrl('deploy')})`,
+		`- Unsupported setups → [Unsupported](${mdUrl('deploy/unsupported')})`,
+		`- GitHub Actions today → [Today](${mdUrl('github-actions/today')})`,
+		`- OIDC/JWT sign-in → [Sign in with a JWT](${mdUrl('guides/jwt-trust')})`,
+		`- Expirations, lost passkeys, limits → [Getting started](${mdUrl('connect/getting-started')})`,
+		`- Releases & upgrades → [Changelog](${mdUrl('reference/changelog')})`,
+		`- Term definitions → [Glossary](${mdUrl('reference/glossary')})`,
 	].join('\n'),
 	'## Interactive demo',
-	`- [Try the demo](${site}/): walk through an AI coding agent requesting an OpenAI key, pushing to main, creating a release tag, and hitting a policy deny.`,
+	`- [Try the demo](${site}/): OpenAI key, push to main, release tag, and policy deny.`,
+	'## Factual summary',
+	`- [AI info](${site}${aiInfoRoute}) ([md](${site}/ai-info.md)): neutral facts, gates, presets, deploy/pricing, limits, links.`,
 	'## Pages',
-	'Each page also has a Markdown version, linked after its title.',
 	llmsPages
 		.map(
 			(page) =>
-				`- [${listed(page)}](${site}${route(page.slug)}) ([Markdown](${site}${markdownRoute(page.slug)})): ${page.description}`,
+				`- [${page.label ?? listed(page)}](${site}${route(page.slug)}) ([md](${site}${markdownRoute(page.slug)})): ${page.description}`,
 		)
 		.join('\n'),
 	...(posts.length > 0
 		? [
 				'## Blog',
-				`Dated posts, newest first, each with a Markdown version; the [index](${site}${blogRoute}) describes each.`,
 				posts
 					.map(
 						(post) =>
-							`- [${titleOf(post)}](${site}${route(post.slug)}) ([Markdown](${site}${markdownRoute(post.slug)})), ${post.date}`,
+							`- [${titleOf(post)}](${site}${route(post.slug)}) ([md](${site}${markdownRoute(post.slug)})), ${post.date}`,
 					)
 					.join('\n'),
 			]
 		: []),
 	'## Agent skill',
 	[
-		'- Install it with `scro setup skill`: it writes the skill that ships with the installed CLI to `~/.claude/skills/scro/` for Claude Code and `~/.agents/skills/scro/` for Codex, opencode, Gemini CLI and pi. Run it again after each upgrade of the CLI.',
-		'- `scro skill` prints it, without its front matter, and `scro mcp` serves it as the resource `skill://scro/SKILL.md`.',
-		`- [${skillArchive}](${archive}): the skill of this site's commit, which unpacks to \`scro/\`. It can name commands newer than the installed CLI.`,
+		'- `scro setup skill` installs to `~/.claude/skills/scro/` and `~/.agents/skills/scro/`; `scro skill` prints it; `scro mcp` serves `skill://scro/SKILL.md`.',
+		`- [${skillArchive}](${archive}): skill archive for this commit.`,
 	].join('\n'),
 	...(legalPages.length > 0
 		? [
 				'## Legal',
 				legalPages
-					.map((page) => `- [${titleOf(page)}](${site}${route(page.slug)}) ([Markdown](${mdUrl(page.slug)}))`)
+					.map((page) => `- [${titleOf(page)}](${site}${route(page.slug)}) ([md](${mdUrl(page.slug)}))`)
 					.join('\n'),
 			]
 		: []),

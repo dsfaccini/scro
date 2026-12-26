@@ -6,6 +6,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
+	aiInfoRoute,
 	androidRoute,
 	base,
 	blogRoute,
@@ -24,6 +25,7 @@ import {
 	setupRoute,
 	site,
 } from '../pages.ts';
+import { renderAiInfoMarkdown } from '../src/lib/ai-info.ts';
 import { gitLastUpdated } from './source.ts';
 
 const siteDir = resolve(import.meta.dir, '..');
@@ -67,6 +69,23 @@ if (!existsSync(docsAndroid)) throw new Error(`postbuild: ${docsAndroid} is miss
 rmSync(androidDir, { recursive: true, force: true });
 renameSync(docsAndroid, androidDir);
 
+// Move the standalone AI info facts page from /docs/ai-info/ to /ai-info/,
+// strip any auto-injected executable script tags (such as astro-mermaid's
+// global client module) so /ai-info/ stays zero-JS HTML + JSON-LD only,
+// and emit /ai-info.md.
+const docsAiInfo = join(docsDist, 'ai-info');
+const aiInfoDir = join(dist, aiInfoRoute);
+if (!existsSync(docsAiInfo)) throw new Error(`postbuild: ${docsAiInfo} is missing`);
+rmSync(aiInfoDir, { recursive: true, force: true });
+renameSync(docsAiInfo, aiInfoDir);
+const aiInfoHtmlPath = join(aiInfoDir, 'index.html');
+const aiInfoHtml = readFileSync(aiInfoHtmlPath, 'utf8').replace(
+	/<script(?![^>]*type="application\/ld\+json")[^>]*>[\s\S]*?<\/script>/gi,
+	'',
+);
+writeFileSync(aiInfoHtmlPath, aiInfoHtml);
+writeFileSync(join(dist, 'ai-info.md'), renderAiInfoMarkdown());
+
 // Move the headerless iOS self-host setup page from /docs/ios-setup/ to /ios-setup/.
 const docsIosSetup = join(docsDist, 'ios-setup');
 const iosSetupDir = join(dist, iosSetupRoute);
@@ -106,7 +125,7 @@ for (const page of legalPages) {
 const sitemapPath = join(docsDist, 'sitemap-0.xml');
 const sitemap = readFileSync(sitemapPath, 'utf8');
 const blogEntries = new RegExp(`<url><loc>${site.replaceAll('.', '\\.')}${base}/blog/[^<]*</loc></url>`, 'g');
-const rootPageEntries = ['home', 'demo', 'setup', 'android', 'ios-setup', ...legalPages.map((page) => page.slug)]
+const rootPageEntries = ['home', 'demo', 'setup', 'android', 'ios-setup', 'ai-info', ...legalPages.map((page) => page.slug)]
 	.map((slug) => `<url><loc>${site}${base}/${slug}/</loc></url>`);
 for (const entry of rootPageEntries) {
 	if (!sitemap.includes(entry)) throw new Error(`postbuild: ${sitemapPath} has no entry ${entry} to drop`);
@@ -126,6 +145,7 @@ const rootUrls = [
 	`<url><loc>${site}${setupRoute}</loc></url>`,
 	`<url><loc>${site}${androidRoute}</loc></url>`,
 	`<url><loc>${site}${iosSetupRoute}</loc></url>`,
+	`<url><loc>${site}${aiInfoRoute}</loc></url>`,
 	...(posts.length > 0 ? [`<url><loc>${site}${blogRoute}</loc><lastmod>${lastmods.toSorted().at(-1)}</lastmod></url>`] : []),
 	...posts.map((post, i) => `<url><loc>${site}${route(post.slug)}</loc><lastmod>${lastmods[i]}</lastmod></url>`),
 	...legalPages.map((page) => {
@@ -237,6 +257,23 @@ for (const name of ['llms.txt', 'llms-small.txt', 'llms-full.txt']) {
 
 headerBlocks.push(
 	[
+		'/ai-info.md',
+		'  Content-Type: text/markdown; charset=utf-8',
+		'  X-Robots-Tag: all',
+		'  Cache-Control: public, max-age=3600',
+		`  Link: <${site}${aiInfoRoute}>; rel="canonical", <${llmsUrl}>; rel="describedby"`,
+	].join('\n'),
+);
+
+headerBlocks.push(
+	[
+		aiInfoRoute,
+		`  Link: <${site}/ai-info.md>; rel="alternate"; type="text/markdown", <${llmsUrl}>; rel="describedby"`,
+	].join('\n'),
+);
+
+headerBlocks.push(
+	[
 		'/releases/latest.json',
 		'  Content-Type: application/json; charset=utf-8',
 		'  Cache-Control: public, max-age=300',
@@ -292,7 +329,7 @@ writeFileSync(
 	fullPath,
 	buildBundle(
 		llmsFullExclude,
-		`This is the full developer documentation for scro (excluding the guide for Google Workspace, the planned GitHub Actions setup, planned design specs, the changelog at ${site}${markdownRoute('reference/changelog')} and the standalone glossary at ${site}${markdownRoute('reference/glossary')}).`,
+		`This is the full developer documentation for scro (excluding provider and agent guides listed in llms.txt, the planned GitHub Actions setup, planned design specs, the changelog at ${site}${markdownRoute('reference/changelog')} and the standalone glossary at ${site}${markdownRoute('reference/glossary')}).`,
 		false,
 	),
 );

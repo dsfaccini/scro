@@ -72,6 +72,36 @@ export const groups: Group[] = [
 					"Keep Claude Code's API keys in scro's vault and start Claude Code with scro run: it holds placeholders, and risky requests wait for your tap.",
 			},
 			{
+				source: 'docs/guides/coding-agents-with-scro.md',
+				slug: 'guides/coding-agents-with-scro',
+				label: 'Codex, Cursor & other agents',
+				description: 'Run Codex CLI, Cursor, and other coding agents through scro run with session narrowing.',
+			},
+			{
+				source: 'docs/guides/github-gate-for-ai-agents.md',
+				slug: 'guides/github-gate-for-ai-agents',
+				label: 'GitHub gate (gh & git push)',
+				description: 'Gate gh and git push with pinned merges, frozen branches, grants, and proposals.',
+			},
+			{
+				source: 'docs/guides/aws-credentials-for-ai-agents.md',
+				slug: 'guides/aws-credentials-for-ai-agents',
+				label: 'AWS credentials (SigV4)',
+				description: 'AWS SigV4 proxy for Bedrock, S3 path-style, IAM, STS, and SSM with ScroApprovalPending.',
+			},
+			{
+				source: 'docs/guides/cloudflare-wrangler-gate.md',
+				slug: 'guides/cloudflare-wrangler-gate',
+				label: 'Cloudflare (Wrangler & cf)',
+				description: 'Gate Wrangler and cf with NODE_USE_ENV_PROXY=1, 50s hold, deploy grants, and 9403/9428.',
+			},
+			{
+				source: 'docs/guides/google-cloud-credentials-for-ai-agents.md',
+				slug: 'guides/google-cloud-credentials-for-ai-agents',
+				label: 'Google Cloud (gcloud & Vertex)',
+				description: 'Use gcloud, Vertex AI, and Storage via placeholder ADC, REST, and SCRO_APPROVAL_PENDING.',
+			},
+			{
 				source: 'docs/guides/use-slack.md',
 				slug: 'guides/slack',
 				description: 'Let an agent use Slack without holding its token: what asks, which token to store, and client limits.',
@@ -343,10 +373,28 @@ export const designSlugs: string[] = groups
 // Exclusions for the full and abridged LLM bundles (keeps llms-full.txt < 420 KB
 // and llms-small.txt < 280 KB; excluded pages remain linked in llms.txt). The
 // changelog grows with every release, so neither bundle carries it.
-export const llmsFullExclude: string[] = ['guides/google-workspace', 'github-actions/planned', 'reference/changelog', 'reference/glossary', 'security', 'security/threat-model', ...designSlugs];
+export const llmsFullExclude: string[] = [
+	'guides/coding-agents-with-scro',
+	'guides/github-gate-for-ai-agents',
+	'guides/aws-credentials-for-ai-agents',
+	'guides/cloudflare-wrangler-gate',
+	'guides/google-cloud-credentials-for-ai-agents',
+	'guides/google-workspace',
+	'github-actions/planned',
+	'reference/changelog',
+	'reference/glossary',
+	'security',
+	'security/threat-model',
+	...designSlugs,
+];
 export const llmsSmallExclude: string[] = [
 	'evaluate/why-scro',
 	'guides/keep-api-keys-out-of-claude-code',
+	'guides/coding-agents-with-scro',
+	'guides/github-gate-for-ai-agents',
+	'guides/aws-credentials-for-ai-agents',
+	'guides/cloudflare-wrangler-gate',
+	'guides/google-cloud-credentials-for-ai-agents',
 	'guides/approve-from-your-phone',
 	'guides/google-workspace',
 	'guides/jwt-trust',
@@ -368,6 +416,7 @@ export const site = 'https://scro.dev';
 export const base = '/docs';
 export const setupRoute = '/deploy/';
 export const androidRoute = '/android/';
+export const aiInfoRoute = '/ai-info/';
 export const iosSetupRoute = '/ios-setup/';
 export const repoUrl = 'https://github.com/dsfaccini/scro';
 export const repoBlob = `${repoUrl}/blob/main/`;

@@ -6,6 +6,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import {
+	aiInfoRoute,
 	androidRoute,
 	base,
 	blogRoute,
@@ -32,7 +33,7 @@ const docsDist = join(dist, base.replace(/^\//, ''));
 const docsOnly = process.argv.includes('--docs-only');
 const problems: string[] = [];
 // The paths the checker treats as the site's own.
-const sitePaths = [`${base}/`, setupRoute, androidRoute, iosSetupRoute, blogRoute, ...legalPages.flatMap((page) => [route(page.slug), markdownRoute(page.slug)])];
+const sitePaths = [`${base}/`, setupRoute, androidRoute, iosSetupRoute, aiInfoRoute, '/ai-info.md', blogRoute, ...legalPages.flatMap((page) => [route(page.slug), markdownRoute(page.slug)])];
 
 function filesIn(dir: string, extensions: RegExp): string[] {
 	return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -209,6 +210,37 @@ if (!rootSitemap.includes(`<loc>${site}${androidRoute}</loc>`)) problems.push(`d
 if (fileFor(`${base}/android/`) || docsSitemap.includes(`${site}${base}/android/`)) {
 	problems.push(`${base}/android/ must only serve at ${androidRoute}`);
 }
+const aiInfoFile = fileFor(aiInfoRoute);
+if (!aiInfoFile) problems.push(`missing AI info page ${aiInfoRoute}`);
+else {
+	const aiInfoHtml = readFileSync(aiInfoFile, 'utf8');
+	if (!aiInfoHtml.includes(`<link rel="canonical" href="${site}${aiInfoRoute}"`)) {
+		problems.push(`${aiInfoRoute}: canonical is not ${site}${aiInfoRoute}`);
+	}
+	if (!aiInfoHtml.includes('rel="alternate" type="text/markdown" href="https://scro.dev/ai-info.md"')) {
+		problems.push(`${aiInfoRoute}: missing alternate markdown link to /ai-info.md`);
+	}
+	if (!aiInfoHtml.includes('rel="describedby" href="https://scro.dev/docs/llms.txt"')) {
+		problems.push(`${aiInfoRoute}: missing describedby link to /docs/llms.txt`);
+	}
+	const nonLdScripts = [...aiInfoHtml.matchAll(/<script(?![^>]*type="application\/ld\+json")[^>]*>/gi)];
+	if (nonLdScripts.length > 0) {
+		problems.push(`${aiInfoRoute}: contains executable <script> tag(s) (${nonLdScripts.map((m) => m[0]).join(', ')})`);
+	}
+	if (/\$[0-9]/.test(aiInfoHtml)) {
+		problems.push(`${aiInfoRoute}: contains dollar pricing amount (pricing lives only on ${setupRoute})`);
+	}
+}
+const aiInfoMdFile = fileFor('/ai-info.md');
+if (!aiInfoMdFile) problems.push('missing /ai-info.md twin');
+else if (/\$[0-9]/.test(readFileSync(aiInfoMdFile, 'utf8'))) {
+	problems.push(`/ai-info.md: contains dollar pricing amount (pricing lives only on ${setupRoute})`);
+}
+if (!rootSitemap.includes(`<loc>${site}${aiInfoRoute}</loc>`)) problems.push(`dist/sitemap.xml does not list ${aiInfoRoute}`);
+if (!llmsIndex.includes(`(${site}${aiInfoRoute})`)) problems.push(`${base}/llms.txt does not link ${site}${aiInfoRoute}`);
+if (fileFor(`${base}/ai-info/`) || docsSitemap.includes(`${site}${base}/ai-info/`)) {
+	problems.push(`${base}/ai-info/ must only serve at ${aiInfoRoute}`);
+}
 const iosSetupFile = fileFor(iosSetupRoute);
 if (!iosSetupFile) problems.push(`missing iOS setup page ${iosSetupRoute}`);
 else {
@@ -249,6 +281,14 @@ if (legalPages.length > 0) {
 }
 if (existsSync(join(dist, '_headers'))) {
 	const headers = readFileSync(join(dist, '_headers'), 'utf8');
+	for (const expectedLine of [
+		'/ai-info.md',
+		`Link: <${site}${aiInfoRoute}>; rel="canonical"`,
+	]) {
+		if (!headers.includes(expectedLine)) {
+			problems.push(`dist/_headers missing "${expectedLine}" for /ai-info.md`);
+		}
+	}
 	for (const expectedLine of [
 		'/releases/latest.json',
 		'Content-Type: application/json; charset=utf-8',
