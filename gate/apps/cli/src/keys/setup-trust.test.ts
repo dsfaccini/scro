@@ -9,6 +9,7 @@ import {
   isUserPrivateGroup,
   isVerifiedUserPrivateGroup,
   parseGroupLine,
+  parseNsswitch,
   parsePasswdLine,
   type PasswdEntry,
   prepareSetupDirectory,
@@ -37,18 +38,22 @@ const makeGroupDb = (options: {
   readonly groups?: ReadonlyArray<GroupEntry>
   readonly fail?: boolean
 }): GroupDatabase => ({
-  lookupGroup: async (gid) => (options.fail ? undefined : options.groups?.find((g) => g.gid === gid)),
-  lookupUser: async (uid) => (options.fail ? undefined : options.users?.find((u) => u.uid === uid)),
+  listGroups: async () => (options.fail ? undefined : options.groups),
   listUsers: async () => (options.fail ? undefined : options.users),
 })
 
-const failureReason = async (fn: () => Promise<unknown>): Promise<string> => {
+const failureError = async (fn: () => Promise<unknown>): Promise<unknown> => {
   try {
     await fn()
-    return ""
+    return undefined
   } catch (error) {
-    return error instanceof Error ? error.message : String(error)
+    return error
   }
+}
+
+const failureReason = async (fn: () => Promise<unknown>): Promise<string> => {
+  const error = await failureError(fn)
+  return error instanceof Error ? error.message : error === undefined ? "" : String(error)
 }
 
 afterEach(() => {
@@ -59,7 +64,7 @@ afterEach(() => {
 })
 
 describe("setup-trust group database parsing and UPG verification", () => {
-  it("parses valid passwd and group lines and rejects malformed lines", () => {
+  it("parses valid passwd and group lines and rejects malformed or NIS compat +/- lines", () => {
     assert.deepStrictEqual(parsePasswdLine("alice:x:1001:1001:Alice:/var/empty:/bin/bash"), {
       name: "alice",
       uid: 1001,
@@ -74,12 +79,36 @@ describe("setup-trust group database parsing and UPG verification", () => {
     assert.isUndefined(parsePasswdLine("broken:line"))
     assert.isUndefined(parsePasswdLine(":x:1001:1001::/var/empty:/bin/sh"))
     assert.isUndefined(parsePasswdLine("alice:x:abc:1001::/var/empty:/bin/sh"))
+    assert.isUndefined(parsePasswdLine("+::::::"))
+    assert.isUndefined(parsePasswdLine("+@netgroup:x:1001:1001::/var/empty:/bin/sh"))
+    assert.isUndefined(parsePasswdLine("-alice:x:1001:1001::/var/empty:/bin/sh"))
     assert.isUndefined(parseGroupLine("broken:line"))
     assert.isUndefined(parseGroupLine("alice:x:notnum:"))
     assert.isUndefined(parseGroupLine(":x:1001:"))
+    assert.isUndefined(parseGroupLine("+:::"))
+    assert.isUndefined(parseGroupLine("-alice:x:1001:"))
+    assert.isUndefined(parseGroupLine("alice:x:1001:+@netgroup"))
   })
 
-  it("recognizes sole-member User Private Groups and rejects shared, system, or unverifiable groups", () => {
+  it("classifies /etc/nsswitch.conf and fails closed on non-enumerating or compat backends", () => {
+    assert.strictEqual(parseNsswitch("passwd: files\ngroup: files\n"), "files-only")
+    assert.strictEqual(parseNsswitch("passwd: files systemd\ngroup: files systemd\n"), "local-enumerable")
+    assert.strictEqual(
+      parseNsswitch("passwd: files [SUCCESS=return] systemd\ngroup: files systemd\ninitgroups: files systemd\n"),
+      "local-enumerable",
+    )
+    assert.strictEqual(parseNsswitch("passwd: files sss\ngroup: files sss\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("passwd: files\ngroup: files\ninitgroups: files sss\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("passwd: files winbind\ngroup: files winbind\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("passwd: files oslogin\ngroup: files oslogin\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("passwd: files ldap\ngroup: files\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("passwd: compat\ngroup: compat\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("passwd: files\ngroup: files\npasswd_compat: files\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("passwd:\ngroup: files\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("passwd: files\n"), "unsafe")
+  })
+
+  it("recognizes sole-member User Private Groups and rejects shared, duplicate, root, or incomplete entries", () => {
     const root: PasswdEntry = { name: "root", uid: 0, gid: 0 }
     const alice: PasswdEntry = { name: "alice", uid: 1001, gid: 1001 }
     const bob: PasswdEntry = { name: "bob", uid: 1002, gid: 1002 }
@@ -87,8 +116,7 @@ describe("setup-trust group database parsing and UPG verification", () => {
     // Standard Ubuntu/Debian UPG (empty supplementary member list)
     assert.isTrue(
       isVerifiedUserPrivateGroup(1001, 1001, {
-        user: alice,
-        group: { name: "alice", gid: 1001, members: [] },
+        allGroups: [{ name: "alice", gid: 1001, members: [] }],
         allUsers: [root, alice, bob],
       }),
     )
@@ -96,8 +124,7 @@ describe("setup-trust group database parsing and UPG verification", () => {
     // UPG listing the owner explicitly in gr_mem
     assert.isTrue(
       isVerifiedUserPrivateGroup(1001, 1001, {
-        user: alice,
-        group: { name: "alice", gid: 1001, members: ["alice"] },
+        allGroups: [{ name: "alice", gid: 1001, members: ["alice"] }],
         allUsers: [root, alice, bob],
       }),
     )
@@ -105,8 +132,7 @@ describe("setup-trust group database parsing and UPG verification", () => {
     // UPG where gid differs from uid but group name matches username and no other members exist
     assert.isTrue(
       isVerifiedUserPrivateGroup(1001, 1005, {
-        user: { name: "alice", uid: 1001, gid: 1005 },
-        group: { name: "alice", gid: 1005, members: [] },
+        allGroups: [{ name: "alice", gid: 1005, members: [] }],
         allUsers: [root, { name: "alice", uid: 1001, gid: 1005 }, bob],
       }),
     )
@@ -114,8 +140,18 @@ describe("setup-trust group database parsing and UPG verification", () => {
     // Refused: another user listed as supplementary member of alice's group
     assert.isFalse(
       isVerifiedUserPrivateGroup(1001, 1001, {
-        user: alice,
-        group: { name: "alice", gid: 1001, members: ["bob"] },
+        allGroups: [{ name: "alice", gid: 1001, members: ["bob"] }],
+        allUsers: [root, alice, bob],
+      }),
+    )
+
+    // Refused: duplicate GID record granting supplementary access to another user
+    assert.isFalse(
+      isVerifiedUserPrivateGroup(1001, 1001, {
+        allGroups: [
+          { name: "alice", gid: 1001, members: [] },
+          { name: "shared", gid: 1001, members: ["bob"] },
+        ],
         allUsers: [root, alice, bob],
       }),
     )
@@ -123,34 +159,58 @@ describe("setup-trust group database parsing and UPG verification", () => {
     // Refused: another user shares the same primary gid
     assert.isFalse(
       isVerifiedUserPrivateGroup(1001, 1001, {
-        user: alice,
-        group: { name: "alice", gid: 1001, members: [] },
+        allGroups: [{ name: "alice", gid: 1001, members: [] }],
         allUsers: [root, alice, { name: "bob", uid: 1002, gid: 1001 }],
+      }),
+    )
+
+    // Refused: non-matching group name even when gid === uid >= 1000
+    assert.isFalse(
+      isVerifiedUserPrivateGroup(1001, 1001, {
+        allGroups: [{ name: "developers", gid: 1001, members: [] }],
+        allUsers: [root, alice],
       }),
     )
 
     // Refused: shared/system group (e.g. users gid 100) even with no other current users
     assert.isFalse(
       isVerifiedUserPrivateGroup(1001, 100, {
-        user: { name: "alice", uid: 1001, gid: 100 },
-        group: { name: "users", gid: 100, members: [] },
+        allGroups: [{ name: "users", gid: 100, members: [] }],
         allUsers: [root, { name: "alice", uid: 1001, gid: 100 }],
       }),
     )
 
-    // Refused: root group (gid 0) for non-root user
+    // Refused: duplicate username across distinct UIDs
+    assert.isFalse(
+      isVerifiedUserPrivateGroup(1001, 1001, {
+        allGroups: [{ name: "alice", gid: 1001, members: [] }],
+        allUsers: [root, alice, { name: "alice", uid: 1002, gid: 1002 }],
+      }),
+    )
+
+    // Refused: root uid or root gid
+    assert.isFalse(
+      isVerifiedUserPrivateGroup(0, 0, {
+        allGroups: [{ name: "root", gid: 0, members: [] }],
+        allUsers: [root],
+      }),
+    )
     assert.isFalse(
       isVerifiedUserPrivateGroup(1001, 0, {
-        user: alice,
-        group: { name: "root", gid: 0, members: [] },
+        allGroups: [{ name: "root", gid: 0, members: [] }],
         allUsers: [root, alice],
       }),
     )
 
-    // Refused: missing group, missing user, or empty user database (fail closed)
-    assert.isFalse(isVerifiedUserPrivateGroup(1001, 1001, { user: alice, group: undefined, allUsers: [root, alice] }))
-    assert.isFalse(isVerifiedUserPrivateGroup(1001, 1001, { user: undefined, group: { name: "alice", gid: 1001, members: [] }, allUsers: [root, alice] }))
-    assert.isFalse(isVerifiedUserPrivateGroup(1001, 1001, { user: alice, group: { name: "alice", gid: 1001, members: [] }, allUsers: [] }))
+    // Refused: uid absent from allUsers (incomplete enumeration) or missing tables
+    assert.isFalse(
+      isVerifiedUserPrivateGroup(1001, 1001, {
+        allGroups: [{ name: "alice", gid: 1001, members: [] }],
+        allUsers: [root, bob],
+      }),
+    )
+    assert.isFalse(isVerifiedUserPrivateGroup(1001, 1001, { allGroups: undefined, allUsers: [root, alice] }))
+    assert.isFalse(isVerifiedUserPrivateGroup(1001, 1001, { allGroups: [{ name: "alice", gid: 1001, members: [] }], allUsers: [] }))
   })
 
   it("formats shell-safe chmod targets while preserving tilde expansion", () => {
@@ -213,16 +273,17 @@ describe("prepareSetupDirectory trust boundaries", () => {
     chmodSync(config, 0o775)
     chmodSync(scro, 0o755)
 
-    const reason = await failureReason(() => prepareSetupDirectory(home, false, uid, { groupDatabase: sharedMemberDb }))
-    assert.strictEqual(reason, "~/.config grants write permission to other users. Run chmod go-w ~/.config")
+    const error = await failureError(() => prepareSetupDirectory(home, false, uid, { groupDatabase: sharedMemberDb }))
+    assert.instanceOf(error, Error)
+    assert.strictEqual(error instanceof Error ? error.message : "", "~/.config grants write permission to other users. Run chmod go-w ~/.config")
     assert.strictEqual(
-      setupTrustMessage(new Error(reason)),
+      setupTrustMessage(error),
       "~/.config grants write permission to other users. Run chmod go-w ~/.config, then move ~/.config/scro aside and run scro setup env --connect with a fresh setup line from the vault page. For a forwarded machine, run scro setup forwarder again instead.",
     )
     assert.strictEqual(statSync(scro).mode & 0o777, 0o755)
   })
 
-  it("refuses shared-group 0775 (primary-gid or unverifiable group) on ~/.config/scro without tightening it", async () => {
+  it("refuses shared-group 0775 (primary-gid, duplicate-gid, or unverifiable group) on ~/.config/scro without tightening it", async () => {
     const { home, scro, uid, gid } = makeTempHome()
     chmodSync(scro, 0o775)
 
@@ -238,6 +299,23 @@ describe("prepareSetupDirectory trust boundaries", () => {
       prepareSetupDirectory(home, false, uid, { groupDatabase: sharedPrimaryDb }),
     )
     assert.match(primaryReason, /^~\/\.config\/scro grants write permission/)
+    assert.strictEqual(statSync(scro).mode & 0o777, 0o775)
+
+    const duplicateGidDb = makeGroupDb({
+      users: [
+        { name: "root", uid: 0, gid: 0 },
+        { name: "alice", uid, gid },
+        { name: "bob", uid: uid + 1, gid: gid + 1 },
+      ],
+      groups: [
+        { name: "alice", gid, members: [] },
+        { name: "extra", gid, members: ["bob"] },
+      ],
+    })
+    const duplicateReason = await failureReason(() =>
+      prepareSetupDirectory(home, false, uid, { groupDatabase: duplicateGidDb }),
+    )
+    assert.match(duplicateReason, /^~\/\.config\/scro grants write permission/)
     assert.strictEqual(statSync(scro).mode & 0o777, 0o775)
 
     const failingDb = makeGroupDb({ fail: true })

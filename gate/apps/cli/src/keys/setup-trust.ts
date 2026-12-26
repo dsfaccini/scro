@@ -22,8 +22,7 @@ export interface GroupEntry {
 }
 
 export interface GroupDatabase {
-  readonly lookupGroup: (gid: number) => Promise<GroupEntry | undefined>
-  readonly lookupUser: (uid: number) => Promise<PasswdEntry | undefined>
+  readonly listGroups: () => Promise<ReadonlyArray<GroupEntry> | undefined>
   readonly listUsers: () => Promise<ReadonlyArray<PasswdEntry> | undefined>
 }
 
@@ -32,16 +31,27 @@ export interface SetupTrustOptions {
   readonly groupDatabase?: GroupDatabase
 }
 
+export type NssMode = "files-only" | "local-enumerable" | "unsafe"
+
 export const parseGroupLine = (line: string): GroupEntry | undefined => {
   const parts = line.replace(/\r$/, "").split(":")
   if (parts.length !== 4) return undefined
   const [name, , gidText, membersText] = parts
-  if (name === undefined || name === "" || gidText === undefined || !/^\d+$/.test(gidText) || membersText === undefined) {
+  if (
+    name === undefined ||
+    name === "" ||
+    name.startsWith("+") ||
+    name.startsWith("-") ||
+    gidText === undefined ||
+    !/^\d+$/.test(gidText) ||
+    membersText === undefined
+  ) {
     return undefined
   }
   const gid = Number(gidText)
   if (!Number.isSafeInteger(gid)) return undefined
   const members = membersText === "" ? [] : membersText.split(",").filter((member) => member !== "")
+  if (members.some((member) => member.startsWith("+") || member.startsWith("-"))) return undefined
   return { name, gid, members }
 }
 
@@ -52,6 +62,8 @@ export const parsePasswdLine = (line: string): PasswdEntry | undefined => {
   if (
     name === undefined ||
     name === "" ||
+    name.startsWith("+") ||
+    name.startsWith("-") ||
     uidText === undefined ||
     gidText === undefined ||
     !/^\d+$/.test(uidText) ||
@@ -76,104 +88,151 @@ const parsePasswdTable = (text: string): ReadonlyArray<PasswdEntry> | undefined 
   return entries
 }
 
-const runGetent = async (
-  args: ReadonlyArray<string>,
-): Promise<{ readonly ok: true; readonly stdout: string } | { readonly ok: false; readonly missing: boolean }> => {
+const parseGroupTable = (text: string): ReadonlyArray<GroupEntry> | undefined => {
+  const entries: Array<GroupEntry> = []
+  for (const raw of text.split("\n")) {
+    if (raw.trim() === "") continue
+    const parsed = parseGroupLine(raw)
+    if (parsed === undefined) return undefined
+    entries.push(parsed)
+  }
+  return entries
+}
+
+/**
+ * Classifies `/etc/nsswitch.conf` for safe, complete local user/group enumeration.
+ * Only `files` (and `systemd` when enumerated via `getent`) are accepted for `passwd`,
+ * `group`, and `initgroups`; any remote, non-enumerating, or compat backend fails closed.
+ */
+export const parseNsswitch = (text: string): NssMode => {
+  const logicalLines: Array<string> = []
+  let current = ""
+  for (const raw of text.replace(/\r/g, "").split("\n")) {
+    const noComment = raw.replace(/#.*$/, "")
+    if (noComment.endsWith("\\")) {
+      current += noComment.slice(0, -1)
+    } else {
+      logicalLines.push(current + noComment)
+      current = ""
+    }
+  }
+  if (current !== "") logicalLines.push(current)
+
+  const seen = new Set<string>()
+  let hasPasswd = false
+  let hasGroup = false
+  let usesSystemd = false
+
+  for (const line of logicalLines) {
+    const trimmed = line.trim()
+    if (trimmed === "") continue
+    const match = /^(passwd|group|initgroups|passwd_compat|group_compat)\s*:(.*)$/.exec(trimmed)
+    if (match === null) continue
+    const key = match[1] ?? ""
+    const rest = (match[2] ?? "").trim()
+    if (key === "passwd_compat" || key === "group_compat") return "unsafe"
+    if (seen.has(key)) return "unsafe"
+    seen.add(key)
+    // Strip NSS action brackets like `[SUCCESS=return]`; reject malformed brackets.
+    const withoutActions = rest.replace(/\[[^\]]*\]/g, " ")
+    if (withoutActions.includes("[") || withoutActions.includes("]")) return "unsafe"
+    const sources = withoutActions.split(/\s+/).filter((source) => source !== "")
+    if (sources.length === 0) return "unsafe"
+    for (const source of sources) {
+      if (source === "files") continue
+      if (source === "systemd") {
+        usesSystemd = true
+        continue
+      }
+      return "unsafe"
+    }
+    if (key === "passwd") hasPasswd = true
+    if (key === "group") hasGroup = true
+  }
+
+  if (!hasPasswd || !hasGroup) return "unsafe"
+  return usesSystemd ? "local-enumerable" : "files-only"
+}
+
+const readNssMode = async (): Promise<NssMode> => {
+  let text: string
+  try {
+    text = await readFile("/etc/nsswitch.conf", "utf8")
+  } catch (error) {
+    // Minimal containers (e.g. Alpine/musl) often lack /etc/nsswitch.conf and read /etc/{passwd,group} directly.
+    return errorCode(error) === "ENOENT" ? "files-only" : "unsafe"
+  }
+  return parseNsswitch(text)
+}
+
+const runGetent = async (args: ReadonlyArray<string>): Promise<string | undefined> => {
   try {
     const { stdout, stderr } = await run("getent", args, {
       env: { LC_ALL: "C", PATH: "/usr/bin:/bin" },
       timeout: 5_000,
     })
-    if (stderr !== "") return { ok: false, missing: false }
-    return { ok: true, stdout }
-  } catch (error) {
-    return { ok: false, missing: errorCode(error) === "ENOENT" }
+    return stderr === "" ? stdout : undefined
+  } catch {
+    return undefined
   }
 }
 
-/** True only when NSS is absent (minimal containers) or resolves passwd and group strictly from local files. */
-const nssUsesFilesOnly = async (): Promise<boolean> => {
-  let text: string
-  try {
-    text = await readFile("/etc/nsswitch.conf", "utf8")
-  } catch (error) {
-    return errorCode(error) === "ENOENT"
+const createDefaultGroupDatabase = (): GroupDatabase => {
+  let nssModePromise: Promise<NssMode> | undefined
+  const getNssMode = () => {
+    nssModePromise ??= readNssMode()
+    return nssModePromise
   }
-  for (const line of text.split("\n")) {
-    const clean = line.replace(/#.*$/, "").trim()
-    const match = /^(passwd|group):\s*(.+)$/.exec(clean)
-    if (match === null) continue
-    const sources = (match[2] ?? "").split(/\s+/).filter((source) => source !== "" && !source.startsWith("["))
-    if (sources.length === 0 || sources.some((source) => source !== "files")) return false
+  return {
+    listGroups: async () => {
+      const mode = await getNssMode()
+      if (mode === "unsafe") return undefined
+      if (mode === "files-only") {
+        const text = await readFile("/etc/group", "utf8").catch(() => undefined)
+        return text === undefined ? undefined : parseGroupTable(text)
+      }
+      const stdout = await runGetent(["group"])
+      return stdout === undefined ? undefined : parseGroupTable(stdout)
+    },
+    listUsers: async () => {
+      const mode = await getNssMode()
+      if (mode === "unsafe") return undefined
+      if (mode === "files-only") {
+        const text = await readFile("/etc/passwd", "utf8").catch(() => undefined)
+        return text === undefined ? undefined : parsePasswdTable(text)
+      }
+      const stdout = await runGetent(["passwd"])
+      return stdout === undefined ? undefined : parsePasswdTable(stdout)
+    },
   }
-  return true
-}
-
-const readLocalPasswd = async (): Promise<ReadonlyArray<PasswdEntry> | undefined> => {
-  if (!(await nssUsesFilesOnly())) return undefined
-  const text = await readFile("/etc/passwd", "utf8").catch(() => undefined)
-  return text === undefined ? undefined : parsePasswdTable(text)
-}
-
-const readLocalGroup = async (gid: number): Promise<GroupEntry | undefined> => {
-  if (!(await nssUsesFilesOnly())) return undefined
-  const text = await readFile("/etc/group", "utf8").catch(() => undefined)
-  if (text === undefined) return undefined
-  const matches: Array<GroupEntry> = []
-  for (const raw of text.split("\n")) {
-    if (raw.trim() === "") continue
-    const parsed = parseGroupLine(raw)
-    if (parsed === undefined) return undefined
-    if (parsed.gid === gid) matches.push(parsed)
-  }
-  return matches.length === 1 ? matches[0] : undefined
-}
-
-const defaultGroupDatabase: GroupDatabase = {
-  lookupGroup: async (gid) => {
-    const res = await runGetent(["group", String(gid)])
-    if (!res.ok) return res.missing ? readLocalGroup(gid) : undefined
-    const lines = res.stdout.split("\n").filter((line) => line.trim() !== "")
-    return lines.length === 1 && lines[0] !== undefined ? parseGroupLine(lines[0]) : undefined
-  },
-  lookupUser: async (uid) => {
-    const res = await runGetent(["passwd", String(uid)])
-    if (!res.ok) {
-      if (!res.missing) return undefined
-      const all = await readLocalPasswd()
-      return all?.find((entry) => entry.uid === uid)
-    }
-    const lines = res.stdout.split("\n").filter((line) => line.trim() !== "")
-    return lines.length === 1 && lines[0] !== undefined ? parsePasswdLine(lines[0]) : undefined
-  },
-  listUsers: async () => {
-    const res = await runGetent(["passwd"])
-    if (!res.ok) return res.missing ? readLocalPasswd() : undefined
-    return parsePasswdTable(res.stdout)
-  },
 }
 
 /**
- * Verifies that `gid` is a POSIX/Linux User Private Group belonging exclusively to `uid`:
- * `gid` is `uid`'s primary group, its name matches `uid`'s username (or `gid === uid` for a
- * regular user `uid >= 1000`), no other user has `gid` as their primary group, and no other
- * user appears in `gid`'s supplementary member list. Fails closed on missing or ambiguous data.
+ * Verifies that `gid` is a non-root POSIX/Linux User Private Group belonging exclusively to `uid`:
+ * `uid` appears in `allUsers`, `gid` has exactly one record in `allGroups`, `gid` is `uid`'s
+ * primary group, the group name matches `uid`'s username, no other UID shares `gid` or that
+ * username, and no other user appears in `gid`'s supplementary member list. Fails closed on
+ * missing, duplicate, or ambiguous data.
  */
 export const isVerifiedUserPrivateGroup = (
   uid: number,
   gid: number,
   data: {
-    readonly user: PasswdEntry | undefined
-    readonly group: GroupEntry | undefined
+    readonly allGroups: ReadonlyArray<GroupEntry> | undefined
     readonly allUsers: ReadonlyArray<PasswdEntry> | undefined
   },
 ): boolean => {
-  if (data.user === undefined || data.group === undefined || data.allUsers === undefined || data.allUsers.length === 0) {
+  if (uid === 0 || gid === 0) return false
+  if (data.allGroups === undefined || data.allGroups.length === 0 || data.allUsers === undefined || data.allUsers.length === 0) {
     return false
   }
-  if (data.user.uid !== uid || data.group.gid !== gid) return false
-  const ownerNames = new Set<string>([data.user.name])
-  const ownerPrimaryGids = new Set<number>([data.user.gid])
+  const matchingGroups = data.allGroups.filter((entry) => entry.gid === gid)
+  if (matchingGroups.length !== 1) return false
+  const group = matchingGroups[0]
+  if (group === undefined) return false
+
+  const ownerNames = new Set<string>()
+  const ownerPrimaryGids = new Set<number>()
   for (const entry of data.allUsers) {
     if (entry.uid === uid) {
       ownerNames.add(entry.name)
@@ -182,9 +241,10 @@ export const isVerifiedUserPrivateGroup = (
       return false
     }
   }
-  if (!ownerPrimaryGids.has(gid)) return false
-  if (!ownerNames.has(data.group.name) && !(gid === uid && uid >= 1000)) return false
-  return data.group.members.every((member) => ownerNames.has(member))
+  if (ownerNames.size === 0 || !ownerPrimaryGids.has(gid)) return false
+  if (data.allUsers.some((entry) => entry.uid !== uid && ownerNames.has(entry.name))) return false
+  if (!ownerNames.has(group.name)) return false
+  return group.members.every((member) => ownerNames.has(member))
 }
 
 /** Whether `gid` is verified as a Linux User Private Group whose sole member is `uid`. */
@@ -194,11 +254,36 @@ export const isUserPrivateGroup = async (
   groupDatabase?: GroupDatabase,
 ): Promise<boolean> => {
   if (groupDatabase === undefined && process.platform !== "linux") return false
-  const db = groupDatabase ?? defaultGroupDatabase
-  const [group, allUsers] = await Promise.all([db.lookupGroup(gid), db.listUsers()])
-  if (group === undefined || allUsers === undefined || allUsers.length === 0) return false
-  const user = allUsers.find((entry) => entry.uid === uid) ?? (await db.lookupUser(uid))
-  return isVerifiedUserPrivateGroup(uid, gid, { user, group, allUsers })
+  const db = groupDatabase ?? createDefaultGroupDatabase()
+  const [allGroups, allUsers] = await Promise.all([db.listGroups(), db.listUsers()])
+  return isVerifiedUserPrivateGroup(uid, gid, { allGroups, allUsers })
+}
+
+/** Creates a per-call memoized UPG checker sharing one user/group table read across directories. */
+export const createPrivateGroupChecker = (
+  groupDatabase?: GroupDatabase,
+): ((ownerUid: number, gid: number) => Promise<boolean>) => {
+  if (groupDatabase === undefined && process.platform !== "linux") {
+    return async () => false
+  }
+  const db = groupDatabase ?? createDefaultGroupDatabase()
+  let tablesPromise: Promise<{
+    readonly allGroups: ReadonlyArray<GroupEntry> | undefined
+    readonly allUsers: ReadonlyArray<PasswdEntry> | undefined
+  }> | undefined
+  const cache = new Map<string, Promise<boolean>>()
+  return (ownerUid: number, gid: number): Promise<boolean> => {
+    const key = `${ownerUid}:${gid}`
+    const cached = cache.get(key)
+    if (cached !== undefined) return cached
+    tablesPromise ??= Promise.all([db.listGroups(), db.listUsers()]).then(([allGroups, allUsers]) => ({
+      allGroups,
+      allUsers,
+    }))
+    const pending = tablesPromise.then((tables) => isVerifiedUserPrivateGroup(ownerUid, gid, tables))
+    cache.set(key, pending)
+    return pending
+  }
 }
 
 /**
@@ -229,10 +314,12 @@ export const chmodTarget = (shown: string): string => {
   return safeUnquotedPath.test(shown) ? shown : singleQuote(shown)
 }
 
-const parentDirectoryWritableMessage = (shown: string): string =>
-  `${shown} grants write permission to other users. Run chmod go-w ${chmodTarget(shown)}`
-
-const hasChmodRemedy = (message: string): boolean => message.includes(". Run chmod go-w ")
+class ParentDirectoryWritableError extends Error {
+  constructor(shown: string) {
+    super(`${shown} grants write permission to other users. Run chmod go-w ${chmodTarget(shown)}`)
+    this.name = "ParentDirectoryWritableError"
+  }
+}
 
 /** A macOS ACL can grant access independently of the mode. Allow deny-only ACLs. */
 export const aclOnlyDenies = (listing: string): boolean => {
@@ -282,9 +369,8 @@ const verify = async (
   if (info.uid !== uid) throw new Error(`${shown} must be owned by the current user`)
   if (directory) {
     if (await isDirectoryWritableByOthers(info, uid, checkPrivateGroup)) {
-      throw new Error(
-        isParentDir ? parentDirectoryWritableMessage(shown) : `${shown} grants write permission to the group or other users`,
-      )
+      if (isParentDir) throw new ParentDirectoryWritableError(shown)
+      throw new Error(`${shown} grants write permission to the group or other users`)
     }
     return
   }
@@ -315,7 +401,7 @@ const verifyAncestors = async (
       // The Linux sticky bit protects the next owned entry in directories such as /tmp.
       const protectedByStickyBit = process.platform === "linux" && (info.mode & 0o1000) !== 0
       if (!protectedByStickyBit && (await isDirectoryWritableByOthers(info, uid, checkPrivateGroup))) {
-        throw new Error(parentDirectoryWritableMessage(shown))
+        throw new ParentDirectoryWritableError(shown)
       }
     }
     while (remaining[0] === "" || remaining[0] === ".") remaining.shift()
@@ -368,15 +454,7 @@ export const prepareSetupDirectory = async (
 ): Promise<string | undefined> => {
   if (!isAbsolute(homePath) || homePath.split("/").includes("..")) throw new Error("HOME must be an absolute path without parent traversal")
   const home = normalize(homePath).replace(/\/+$/, "") || "/"
-  const groupCache = new Map<string, Promise<boolean>>()
-  const checkPrivateGroup = (ownerUid: number, gid: number): Promise<boolean> => {
-    const key = `${ownerUid}:${gid}`
-    const cached = groupCache.get(key)
-    if (cached !== undefined) return cached
-    const pending = isUserPrivateGroup(ownerUid, gid, options.groupDatabase)
-    groupCache.set(key, pending)
-    return pending
-  }
+  const checkPrivateGroup = createPrivateGroupChecker(options.groupDatabase)
   await verifyAncestors(home, uid, checkPrivateGroup)
   const homeInfo = await nodeAt(home)
   if (homeInfo === undefined) throw new Error("The home directory does not exist")
@@ -424,7 +502,7 @@ export const prepareSetupDirectory = async (
 
 export const setupTrustMessage = (error: unknown): string => {
   const message = error instanceof Error ? error.message : "Could not verify the scro config directory"
-  if (hasChmodRemedy(message)) {
+  if (error instanceof ParentDirectoryWritableError) {
     return `${message}, then move ~/.config/scro aside and run scro setup env --connect with a fresh setup line from the vault page. For a forwarded machine, run scro setup forwarder again instead.`
   }
   return `${message}. Secure the reported path, move ~/.config/scro aside, then run scro setup env --connect with a fresh setup line from the vault page. For a forwarded machine, run scro setup forwarder again instead.`

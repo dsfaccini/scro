@@ -13,7 +13,12 @@ import { dirname, isAbsolute, join, normalize } from "node:path"
 import { Effect, Option, Result, Schema } from "effect"
 import { writeAtomically } from "../intake/rewrite"
 import { withEnvPublicationLock } from "../keys/env-file"
-import { isDirectoryWritableByOthers, prepareSetupDirectory } from "../keys/setup-trust"
+import {
+  createPrivateGroupChecker,
+  type GroupDatabase,
+  isDirectoryWritableByOthers,
+  prepareSetupDirectory,
+} from "../keys/setup-trust"
 
 export const ConfinementModeSchema = Schema.Literals(["none", "sandbox"])
 export type ConfinementMode = typeof ConfinementModeSchema.Type
@@ -54,13 +59,15 @@ const failClosedMessage = (reason: string): string =>
 
 /**
  * Checks that `path` (if present) is owned by `uid`, not a symlink, and not
- * group/world-writable. Returns `false` on `ENOENT`, `true` when valid.
+ * writable by other users (strict `0o022` for files; sole-member Linux User
+ * Private Groups allowed for directories). Returns `false` on `ENOENT`, `true` when valid.
  */
 const checkOwnedNonWritableEntry = async (
   path: string,
   kind: "directory" | "file",
   uid: number,
   displayName: string,
+  checkPrivateGroup: (ownerUid: number, gid: number) => Promise<boolean>,
 ): Promise<boolean> => {
   let info: Awaited<ReturnType<typeof lstat>>
   try {
@@ -80,7 +87,7 @@ const checkOwnedNonWritableEntry = async (
     throw new Error(failClosedMessage(`${displayName} is owned by uid ${info.uid}, not uid ${uid}`))
   }
   const writableByOthers =
-    kind === "directory" ? await isDirectoryWritableByOthers(info, uid) : (info.mode & 0o022) !== 0
+    kind === "directory" ? await isDirectoryWritableByOthers(info, uid, checkPrivateGroup) : (info.mode & 0o022) !== 0
   if (writableByOthers) {
     throw new Error(
       failClosedMessage(`${displayName} is writable by group or others (mode ${(info.mode & 0o777).toString(8)})`),
@@ -92,9 +99,15 @@ const checkOwnedNonWritableEntry = async (
 /**
  * Verifies directory ancestors do not traverse a symlinked `~/.config` or
  * `~/.config/scro`. Missing directories return `false`. When `confinement.json`
- * exists, callers also enforce ownership and non-group/world-writable checks.
+ * exists, callers also enforce ownership and directory non-other-writable checks
+ * (accepting sole-member Linux User Private Groups).
  */
-const checkScroDirForRead = async (home: string, uid: number, strictModes: boolean): Promise<boolean> => {
+const checkScroDirForRead = async (
+  home: string,
+  uid: number,
+  strictModes: boolean,
+  groupDatabase?: GroupDatabase,
+): Promise<boolean> => {
   if (!isAbsolute(home) || home.split("/").includes("..")) {
     throw new Error(failClosedMessage("HOME must be an absolute path without parent traversal"))
   }
@@ -102,9 +115,10 @@ const checkScroDirForRead = async (home: string, uid: number, strictModes: boole
   const configDir = join(normalizedHome, ".config")
   const scroDir = join(configDir, "scro")
   if (strictModes) {
-    const configOk = await checkOwnedNonWritableEntry(configDir, "directory", uid, "~/.config")
+    const checkPrivateGroup = createPrivateGroupChecker(groupDatabase)
+    const configOk = await checkOwnedNonWritableEntry(configDir, "directory", uid, "~/.config", checkPrivateGroup)
     if (!configOk) return false
-    return checkOwnedNonWritableEntry(scroDir, "directory", uid, "~/.config/scro")
+    return checkOwnedNonWritableEntry(scroDir, "directory", uid, "~/.config/scro", checkPrivateGroup)
   }
   for (const [dir, name] of [
     [configDir, "~/.config"],
@@ -137,6 +151,7 @@ const checkScroDirForRead = async (home: string, uid: number, strictModes: boole
 export const readConfinementConfig = async (
   home: string,
   expectedUid?: number,
+  options?: { readonly groupDatabase?: GroupDatabase },
 ): Promise<ReadConfinementConfigResult> => {
   const path = confinementConfigPath(home)
   const uid = expectedUid ?? currentUid()
@@ -164,7 +179,7 @@ export const readConfinementConfig = async (
       ),
     )
   }
-  await checkScroDirForRead(home, uid, true).catch((err) => handle.close().then(() => { throw err }))
+  await checkScroDirForRead(home, uid, true, options?.groupDatabase).catch((err) => handle.close().then(() => { throw err }))
   let raw: string
   try {
     const st = await handle.stat()

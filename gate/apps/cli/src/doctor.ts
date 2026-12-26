@@ -26,7 +26,7 @@ import { ghHostsLogoutFixForEnv, ghLogoutForEnv, ghSource } from "./intake/sourc
 import { isPlaceholder } from "./intake/wire"
 import { gitCredentialLines, proxyUrlOf, readEnvFile, storedAgentIdShape } from "./keys/env-file"
 import { googleSecrets, googleType, jsonObject } from "./keys/google-root"
-import { isDirectoryWritableByOthers } from "./keys/setup-trust"
+import { createPrivateGroupChecker, type GroupDatabase, isDirectoryWritableByOthers } from "./keys/setup-trust"
 import { envFileOf, sessionLabelShape } from "./run"
 import { adcPath, gcloudConfigDir } from "./setup/gcloud-config"
 import { workspaceTokenNames } from "./setup/google-workspace"
@@ -3179,12 +3179,12 @@ const fromImportSources = Effect.gen(function* () {
   return { findings: out, ghFound: gh.length > 0 }
 })
 
-const scroDirNotes = (home: string) =>
+export const scroDirNotes = (home: string, groupDatabase?: GroupDatabase) =>
   Effect.tryPromise(async (): Promise<ReadonlyArray<Finding>> => {
     const info = await stat(join(home, ".config", "scro"))
     if (!info.isDirectory()) return []
     const uid = process.geteuid?.()
-    if (!(await isDirectoryWritableByOthers(info, uid))) return []
+    if (!(await isDirectoryWritableByOthers(info, uid, createPrivateGroupChecker(groupDatabase)))) return []
     return [{
       source: "~/.config/scro",
       what: "the scro config directory grants write permission to the group or other users",

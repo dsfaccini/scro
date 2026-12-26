@@ -5,10 +5,10 @@ import { DatabaseSync } from "node:sqlite"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Layer } from "effect"
 import { doctorFoundExitCode } from "./cli"
-import { realToken } from "./doctor"
+import { realToken, scroDirNotes } from "./doctor"
 import { fixture } from "./intake/fixtures"
 import { AgentMachine } from "./intake/source"
-import { isUserPrivateGroup } from "./keys/setup-trust"
+import { type GroupDatabase, isUserPrivateGroup } from "./keys/setup-trust"
 import { runCli } from "./run-cli"
 import { cfLogoutWithheldFix, wranglerLogoutWithheldFix } from "./shims/cloudflare"
 import { gcloudRevokeWithheldFix } from "./shims/gcloud"
@@ -60,6 +60,26 @@ describe("scro doctor (A2)", () => {
           `mode 0${mode.toString(8)}`,
         )
       }
+
+      // Deterministically verify both UPG 0775 (accepted) and shared-group 0775 (noted) on any runner.
+      chmodSync(dir, 0o775)
+      const upgDb: GroupDatabase = {
+        listUsers: async () => [
+          { name: "root", uid: 0, gid: 0 },
+          { name: "alice", uid: dirInfo.uid, gid: dirInfo.gid },
+        ],
+        listGroups: async () => [{ name: "alice", gid: dirInfo.gid, members: [] }],
+      }
+      const sharedDb: GroupDatabase = {
+        listUsers: async () => [
+          { name: "root", uid: 0, gid: 0 },
+          { name: "alice", uid: dirInfo.uid, gid: dirInfo.gid },
+          { name: "bob", uid: dirInfo.uid + 1, gid: dirInfo.gid + 1 },
+        ],
+        listGroups: async () => [{ name: "alice", gid: dirInfo.gid, members: ["bob"] }],
+      }
+      assert.deepStrictEqual(yield* scroDirNotes(f.home, upgDb), [])
+      assert.strictEqual((yield* scroDirNotes(f.home, sharedDb)).length, 1)
     }).pipe(Effect.scoped),
   )
 
