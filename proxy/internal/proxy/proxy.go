@@ -15,6 +15,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -1045,6 +1046,53 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "reason", "the TLS server name differs from the CONNECT host")
+	}
+	// On an unlisted *.googleapis.com host, a client offering only h2 (such as
+	// gRPC to Firestore/PubSub/BigQuery/Spanner) cannot negotiate HTTP/1.1 with
+	// serveTerminated; blind-tunnel it once SNI matches the CONNECT host so
+	// non-placeholder gRPC/HTTP/2 traffic is not broken.
+	if s.unlistedGoogle && !s.misnamed {
+		sni, alpn, from, err := clientHelloWithALPN(client)
+		if err != nil {
+			p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "reason", "unreadable TLS ClientHello")
+			client.Close()
+			return
+		}
+		client = from
+		h2Only := slices.Contains(alpn, "h2") && !slices.Contains(alpn, "http/1.1")
+		sniOK := sni == "" || strings.EqualFold(strings.TrimSuffix(sni, "."), s.name)
+		if h2Only && sniOK {
+			upstream, err := p.dialTunnel(r.Context(), s.name, s.host)
+			if err != nil {
+				p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "reason", err.Error())
+				client.Close()
+				return
+			}
+			if !p.track(upstream, false) {
+				upstream.Close()
+				client.Close()
+				return
+			}
+			defer p.untrack(upstream, false)
+			p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", routeTunnel.String(), "decision", "allow", "status", http.StatusOK, "reason", "unlisted googleapis h2-only blind tunnel")
+			var once sync.Once
+			closeBoth := func() {
+				once.Do(func() {
+					client.Close()
+					upstream.Close()
+				})
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				io.Copy(client, upstream)
+				closeBoth()
+			}()
+			io.Copy(upstream, client)
+			closeBoth()
+			<-done
+			return
+		}
 	}
 	p.serveTerminated(client, s)
 }

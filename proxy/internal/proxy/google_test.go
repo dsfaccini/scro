@@ -1,8 +1,11 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -111,12 +114,13 @@ func (up *googleUpstream) tokenCalls() int {
 	return up.tokens
 }
 
-// googleResolver resolves every googleapis.com host to loopback.
+// googleResolver resolves every googleapis.com host to Google's documented
+// public API range (199.36.153.0/24), which the test Dial redirects locally.
 type googleResolver struct{ Resolver }
 
 func (r googleResolver) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
 	if strings.HasSuffix(host, ".googleapis.com") {
-		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		return []netip.Addr{netip.MustParseAddr("199.36.153.8")}, nil
 	}
 	return r.Resolver.LookupNetIP(ctx, network, host)
 }
@@ -465,22 +469,61 @@ func TestGoogleSpeechEndpoints(t *testing.T) {
 func TestGoogleUnlistedHostRefusal(t *testing.T) {
 	t.Parallel()
 	h, up := newGoogleHarness(t)
+	// Add a second gcp credential with an alphabetically earlier ID and a
+	// custom (non-scro-gcp-prefixed) placeholder to test custom placeholder
+	// matching and deterministic credential naming.
+	const customPlaceholder = "custom-gcp-token-abc"
+	h.state.mu.Lock()
+	h.state.creds = append(h.state.creds, store.Credential{
+		ID: "gcp-aaa", Gate: gcp.Gate, Group: gcp.Gate, Placeholder: customPlaceholder,
+		Allow:  []allowlist.Rule{{Host: gcpToken, Methods: []string{"POST"}, Path: "/token"}},
+		Inject: []store.Injection{{Host: gcpToken, Scheme: store.SchemeGoogleOAuth}},
+	})
+	tok := h.state.tokens[h.tokenID]
+	tok.Credentials = append(tok.Credentials, "gcp-aaa")
+	h.state.tokens[h.tokenID] = tok
+	h.state.mu.Unlock()
+
 	// 1. Host outside the Google host table carrying a gcp placeholder fails
-	// closed with a clear scro: message naming the unlisted host.
-	r := h.awsDo("translate.googleapis.com", "POST /v3/projects/p1:translateText HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer "+gcpPlaceholder+"\r\nContent-Length: 2\r\n\r\n{}")
-	checkGoogleRefusal(t, r, refGoogleUnlistedHost)
-	if !strings.Contains(r.body, "translate.googleapis.com is not in scro's Google Cloud host table") {
-		t.Fatalf("unexpected unlisted host body: %s", r.body)
+	// closed with a clear scro: message naming the unlisted host across all
+	// header/query forms (strict Bearer, duplicate Authorization, extra
+	// whitespace/tabs, OAuth scheme, query access_token/oauth_token, malformed
+	// semicolon query, legacy cram-gcp-, and custom stored placeholder).
+	for name, rawReq := range map[string]string{
+		"bearer":          "POST /v3/projects/p1:translateText HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer " + gcpPlaceholder + "\r\nContent-Length: 2\r\n\r\n{}",
+		"duplicate auth":  "POST /v3/projects/p1:translateText HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer ya29.real\r\nAuthorization: Bearer " + gcpPlaceholder + "\r\nContent-Length: 2\r\n\r\n{}",
+		"extra spaces":    "POST /v3/projects/p1:translateText HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer  " + gcpPlaceholder + " \r\nContent-Length: 2\r\n\r\n{}",
+		"tab separator":   "POST /v3/projects/p1:translateText HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer\t" + gcpPlaceholder + "\r\nContent-Length: 2\r\n\r\n{}",
+		"oauth scheme":    "POST /v3/projects/p1:translateText HTTP/1.1\r\nHost: {host}\r\nAuthorization: OAuth " + gcpPlaceholder + "\r\nContent-Length: 2\r\n\r\n{}",
+		"query access":    "GET /v3/projects/p1?access_token=" + gcpPlaceholder + " HTTP/1.1\r\nHost: {host}\r\n\r\n",
+		"query oauth":     "GET /v3/projects/p1?oauth_token=" + gcpPlaceholder + " HTTP/1.1\r\nHost: {host}\r\n\r\n",
+		"semicolon query": "GET /v3/projects/p1?foo=1;access_token=" + gcpPlaceholder + " HTTP/1.1\r\nHost: {host}\r\n\r\n",
+		"cram prefix":     "GET /v3/projects/p1 HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer cram-gcp-legacy\r\n\r\n",
+		"custom holder":   "GET /v3/projects/p1 HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer " + customPlaceholder + "\r\n\r\n",
+		"basic tab":       "GET /v3/projects/p1 HTTP/1.1\r\nHost: {host}\r\nAuthorization: Basic\t" + base64.StdEncoding.EncodeToString([]byte("u:"+gcpPlaceholder)) + "\r\n\r\n",
+		"basic lead ws":   "GET /v3/projects/p1 HTTP/1.1\r\nHost: {host}\r\nAuthorization:  Basic " + base64.StdEncoding.EncodeToString([]byte("u:"+gcpPlaceholder)) + "\r\n\r\n",
+	} {
+		r := h.awsDo("translate.googleapis.com", rawReq)
+		checkGoogleRefusal(t, r, refGoogleUnlistedHost)
+		if !strings.Contains(r.body, "translate.googleapis.com is not in scro's Google Cloud host table") {
+			t.Fatalf("%s: unexpected unlisted host body: %s", name, r.body)
+		}
 	}
 	// 2. Host on the Google host table not named by the credential's rules
 	// (e.g. an unconfigured regional Speech host) fails closed naming both the
-	// host and credential.
-	r = h.awsDo("europe-west4-speech.googleapis.com", "POST /v2/projects/p1/locations/europe-west4/recognizers/_:recognize HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer "+gcpPlaceholder+"\r\nContent-Length: 2\r\n\r\n{}")
+	// host and credential (matching the carried placeholder, or the sorted
+	// first credential deterministically for a stale placeholder).
+	r := h.awsDo("europe-west4-speech.googleapis.com", "POST /v2/projects/p1/locations/europe-west4/recognizers/_:recognize?access_token="+gcpPlaceholder+" HTTP/1.1\r\nHost: {host}\r\nContent-Length: 2\r\n\r\n{}")
 	checkGoogleRefusal(t, r, refGoogleUnnamedHost)
-	if !strings.Contains(r.body, "gcp-main does not name europe-west4-speech.googleapis.com") {
+	if !strings.Contains(r.body, "gcp-main does not name europe-west4-speech.googleapis.com") || !strings.Contains(r.body, "europe-west4-speech.googleapis.com google_oauth") {
 		t.Fatalf("unexpected unnamed host body: %s", r.body)
 	}
-	// Neither refusal forwarded the placeholder upstream or asked the gate.
+	r = h.awsDo("europe-west4-speech.googleapis.com", "POST /v2/projects/p1/locations/europe-west4/recognizers/_:recognize HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer scro-gcp-stale\r\nContent-Length: 2\r\n\r\n{}")
+	checkGoogleRefusal(t, r, refGoogleUnnamedHost)
+	if !strings.Contains(r.body, "gcp-aaa does not name europe-west4-speech.googleapis.com") {
+		t.Fatalf("expected deterministic sorted credential gcp-aaa, got: %s", r.body)
+	}
+	// None of the refusals forwarded a placeholder upstream or asked the gate.
 	if len(up.received()) != 0 || len(h.authorizeCalls()) != 0 {
 		t.Fatalf("refused request reached upstream (%d) or gate (%d)", len(up.received()), len(h.authorizeCalls()))
 	}
@@ -506,14 +549,230 @@ func TestGoogleUnlistedHostRefusal(t *testing.T) {
 	if s, err := h.proxy.newSession("translate.googleapis.com:443", other); err != nil || s.route != routeTunnel {
 		t.Fatalf("without gcp: route %v %v, want routeTunnel", s.route, err)
 	}
-	// 5. While locked, a gcp placeholder on an unlisted host is still refused
-	// in Google's error shape rather than forwarded upstream.
+	// 5. While locked, a gcp placeholder (even with duplicate Authorization
+	// headers or query access_token) is still refused in Google's error shape
+	// rather than forwarded upstream.
 	h.state.mu.Lock()
 	h.state.unlocked = false
 	h.state.mu.Unlock()
-	r = h.awsDo("secretmanager.googleapis.com", "GET /v1/projects/p1/secrets HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer "+gcpPlaceholder+"\r\n\r\n")
-	checkGoogleRefusal(t, r, refVaultLocked)
+	for _, rawReq := range []string{
+		"GET /v1/projects/p1/secrets HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer " + gcpPlaceholder + "\r\n\r\n",
+		"GET /v1/projects/p1/secrets HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer ya29.real\r\nAuthorization: Bearer " + gcpPlaceholder + "\r\n\r\n",
+		"GET /v1/projects/p1/secrets?access_token=" + gcpPlaceholder + " HTTP/1.1\r\nHost: {host}\r\n\r\n",
+	} {
+		r = h.awsDo("secretmanager.googleapis.com", rawReq)
+		checkGoogleRefusal(t, r, refVaultLocked)
+	}
 	if len(up.received()) != 2 {
 		t.Fatalf("locked unlisted host leaked upstream: %d hits", len(up.received()))
+	}
+}
+
+// TestGoogleUnlistedHostUpgradesAndH2 checks that on unlisted *.googleapis.com
+// hosts: (1) placeholder-bearing Upgrade requests receive the unlisted-host
+// refusal (never refSocketRoute), (2) non-placeholder WebSocket upgrades relay
+// upstream both unlocked and locked, and (3) h2-only ALPN connections (such as
+// gRPC) blind-tunnel cleanly when SNI matches and fail TLS when SNI differs.
+func TestGoogleUnlistedHostUpgradesAndH2(t *testing.T) {
+	t.Parallel()
+	gCA := sharedUpstreamCA(t)
+	var upHits sync.Mutex
+	var wsUpgraded int
+	// Raw TLS upstream supporting both HTTP/1.1 WebSocket echo and h2 ALPN.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	tlsLn := tls.NewListener(ln, &tls.Config{
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) { return gCA.Leaf(hello.ServerName) },
+		NextProtos:     []string{"h2", "http/1.1"},
+	})
+	go func() {
+		for {
+			c, err := tlsLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				tc := conn.(*tls.Conn)
+				if err := tc.Handshake(); err != nil {
+					return
+				}
+				if tc.ConnectionState().NegotiatedProtocol == "h2" {
+					// Echo negotiated protocol marker over raw h2 stream.
+					buf := make([]byte, 4)
+					if _, err := io.ReadFull(tc, buf); err == nil {
+						_, _ = tc.Write([]byte("H2OK:" + string(buf)))
+					}
+					return
+				}
+				br := bufio.NewReader(tc)
+				req, err := http.ReadRequest(br)
+				if err != nil {
+					return
+				}
+				if strings.EqualFold(req.Header.Get("Upgrade"), "websocket") && req.URL.Path == "/ws/reject" {
+					_, _ = io.WriteString(tc, "HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno")
+					// Read any extra bytes the proxy might have mistakenly spliced.
+					extra, _ := io.ReadAll(br)
+					if len(extra) > 0 {
+						upHits.Lock()
+						wsUpgraded += 100
+						upHits.Unlock()
+					}
+					return
+				}
+				if strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
+					upHits.Lock()
+					wsUpgraded++
+					upHits.Unlock()
+					_, _ = io.WriteString(tc, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: dummy\r\n\r\n")
+					_, _ = io.Copy(tc, br)
+				}
+			}(c)
+		}
+	}()
+	addr := ln.Addr().String()
+	h := newHarness(t, func(c *Config) {
+		c.UpstreamRoots.AddCert(gCA.Certificate())
+		c.Resolver = googleResolver{c.Resolver}
+		var d net.Dialer
+		c.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+			if _, port, _ := net.SplitHostPort(address); port == "443" {
+				address = addr
+			}
+			return d.DialContext(ctx, network, address)
+		}
+	})
+	cred := store.Credential{
+		ID: "gcp-main", Gate: gcp.Gate, Group: gcp.Gate, Placeholder: gcpPlaceholder,
+		Allow:  []allowlist.Rule{{Host: gcpToken, Methods: []string{"POST"}, Path: "/token"}},
+		Inject: []store.Injection{{Host: gcpToken, Scheme: store.SchemeGoogleOAuth}},
+	}
+	h.state.mu.Lock()
+	h.state.creds = append(h.state.creds, cred)
+	h.state.secrets["gcp-main"] = gcpRoot()
+	tok := h.state.tokens[h.tokenID]
+	tok.Credentials = append(tok.Credentials, "gcp-main")
+	h.state.tokens[h.tokenID] = tok
+	h.state.mu.Unlock()
+
+	// 1. Placeholder-bearing WebSocket Upgrade gets refGoogleUnlistedHost, never refSocketRoute.
+	for _, rawReq := range []string{
+		"GET /ws/live HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer " + gcpPlaceholder + "\r\n\r\n",
+		"GET /ws/live?access_token=" + gcpPlaceholder + " HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+	} {
+		r := h.awsDo("generativelanguage.googleapis.com", rawReq)
+		checkGoogleRefusal(t, r, refGoogleUnlistedHost)
+		if !strings.Contains(r.body, "generativelanguage.googleapis.com is not in scro's Google Cloud host table") {
+			t.Fatalf("unexpected placeholder upgrade body: %s", r.body)
+		}
+	}
+	upHits.Lock()
+	gotUp := wsUpgraded
+	upHits.Unlock()
+	if gotUp != 0 {
+		t.Fatalf("placeholder upgrade reached upstream %d times", gotUp)
+	}
+
+	// 2. Non-placeholder WebSocket Upgrade relays cleanly both unlocked and locked.
+	auth := basicAuth(agentID, h.token)
+	checkWS := func(label string) {
+		t.Helper()
+		conn, cresp := h.connect("generativelanguage.googleapis.com:443", auth)
+		if cresp.StatusCode != http.StatusOK {
+			t.Fatalf("%s CONNECT = %d", label, cresp.StatusCode)
+		}
+		defer conn.Close()
+		tc := tls.Client(conn, &tls.Config{ServerName: "generativelanguage.googleapis.com", RootCAs: h.brokerRoots, NextProtos: []string{"http/1.1"}})
+		if err := tc.Handshake(); err != nil {
+			t.Fatalf("%s handshake: %v", label, err)
+		}
+		_, err := io.WriteString(tc, "GET /ws/live?key=own-api-key HTTP/1.1\r\nHost: generativelanguage.googleapis.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\nPING")
+		if err != nil {
+			t.Fatalf("%s write: %v", label, err)
+		}
+		br := bufio.NewReader(tc)
+		resp, err := http.ReadResponse(br, nil)
+		if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+			t.Fatalf("%s status = %v err = %v", label, resp, err)
+		}
+		echo := make([]byte, 4)
+		if _, err := io.ReadFull(br, echo); err != nil || string(echo) != "PING" {
+			t.Fatalf("%s echo = %q err = %v", label, echo, err)
+		}
+	}
+	checkWS("unlocked")
+	h.state.mu.Lock()
+	h.state.unlocked = false
+	h.state.mu.Unlock()
+	checkWS("locked")
+
+	// 2b. A rejected (non-101) Upgrade must NOT splice pipelined bytes
+	// carrying a gcp placeholder to upstream.
+	{
+		conn, cresp := h.connect("generativelanguage.googleapis.com:443", auth)
+		if cresp.StatusCode != http.StatusOK {
+			t.Fatalf("reject ws CONNECT = %d", cresp.StatusCode)
+		}
+		defer conn.Close()
+		tc := tls.Client(conn, &tls.Config{ServerName: "generativelanguage.googleapis.com", RootCAs: h.brokerRoots, NextProtos: []string{"http/1.1"}})
+		if err := tc.Handshake(); err != nil {
+			t.Fatalf("reject ws handshake: %v", err)
+		}
+		pipelined := "GET /ws/reject HTTP/1.1\r\nHost: generativelanguage.googleapis.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n" +
+			"GET /secret HTTP/1.1\r\nHost: generativelanguage.googleapis.com\r\nAuthorization: Bearer " + gcpPlaceholder + "\r\n\r\n"
+		if _, err := io.WriteString(tc, pipelined); err != nil {
+			t.Fatalf("reject ws write: %v", err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(tc), nil)
+		if err != nil || resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("reject ws status = %v err = %v", resp, err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		upHits.Lock()
+		leaked := wsUpgraded >= 100
+		upHits.Unlock()
+		if leaked {
+			t.Fatal("pipelined placeholder bytes were spliced upstream after non-101 Upgrade response")
+		}
+	}
+
+	// 3. h2-only ALPN (e.g. gRPC) on an unlisted *.googleapis.com host blind-tunnels
+	// directly to upstream when SNI matches the CONNECT host.
+	conn, cresp := h.connect("firestore.googleapis.com:443", auth)
+	if cresp.StatusCode != http.StatusOK {
+		t.Fatalf("h2 CONNECT = %d", cresp.StatusCode)
+	}
+	defer conn.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(gCA.Certificate())
+	h2c := tls.Client(conn, &tls.Config{ServerName: "firestore.googleapis.com", RootCAs: roots, NextProtos: []string{"h2"}})
+	if err := h2c.Handshake(); err != nil {
+		t.Fatalf("h2-only handshake: %v", err)
+	}
+	if got := h2c.ConnectionState().NegotiatedProtocol; got != "h2" {
+		t.Fatalf("negotiated protocol = %q, want h2", got)
+	}
+	if _, err := h2c.Write([]byte("GRPC")); err != nil {
+		t.Fatalf("h2 write: %v", err)
+	}
+	reply := make([]byte, 9)
+	if _, err := io.ReadFull(h2c, reply); err != nil || string(reply) != "H2OK:GRPC" {
+		t.Fatalf("h2 reply = %q err = %v", reply, err)
+	}
+
+	// 4. h2-only ALPN with mismatched SNI does NOT blind-tunnel (D53).
+	badConn, cresp := h.connect("firestore.googleapis.com:443", auth)
+	if cresp.StatusCode != http.StatusOK {
+		t.Fatalf("bad h2 CONNECT = %d", cresp.StatusCode)
+	}
+	defer badConn.Close()
+	badTLS := tls.Client(badConn, &tls.Config{ServerName: "storage.googleapis.com", RootCAs: h.brokerRoots, NextProtos: []string{"h2"}})
+	if err := badTLS.Handshake(); err == nil {
+		t.Fatal("expected mismatched SNI h2 handshake to fail")
 	}
 }

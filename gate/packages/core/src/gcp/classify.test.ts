@@ -698,10 +698,37 @@ describe("each action from a real request", () => {
       )
     }
 
-    // Location mismatch between Speech host and path is refused.
+    // Location mismatch, malformed/duplicate-key JSON, bad encodings, and projects/- on Speech v2.
     assert.strictEqual(refused({ method: "POST", url: "https://us-speech.googleapis.com/v2/projects/p1/locations/eu/recognizers/_:recognize", body: {} }), "location")
     assert.strictEqual(refused({ method: "POST", url: "https://us-central1-speech.googleapis.com/v2/projects/p1/locations/us/recognizers/_:recognize", body: {} }), "location")
     assert.strictEqual(refused({ method: "POST", url: "https://x-speech.googleapis.com/v2/projects/p1/locations/us/recognizers/_:recognize", body: {} }), "host")
+    assert.strictEqual(refused({ method: "POST", url: `${speechUS}/recognizers/_%3Arecognize`, body: {} }), "bad-encoding")
+    assert.strictEqual(refused({ method: "POST", url: `${speechUS}/recognizers/a%2Fb:recognize`, body: {} }), "bad-encoding")
+    const dashProject = classified({ method: "POST", url: "https://us-speech.googleapis.com/v2/projects/-/locations/us/recognizers/_:recognize", body: { content: "UklGRg==" } })
+    assert.deepStrictEqual(dashProject.actions[0]?.unknown, ["project"])
+    for (const badBody of ["{not-json", '{"uri":"gs://a/b","uri":"gs://c/d"}', '{"recognition_output_config":{},"recognitionOutputConfig":{}}']) {
+      const badRec = classified({ method: "POST", url: `${speechUS}/recognizers/_:recognize`, body: badBody })
+      assert.deepStrictEqual(badRec.findings, [{ kind: "body-not-json" }], badBody)
+      assert.deepStrictEqual(
+        badRec.actions.map((a) => [a.action, a.unknown]),
+        [
+          ["speech.recognize", []],
+          ["object.read", ["bucket", "object"]],
+        ],
+        badBody,
+      )
+      const badBatch = classified({ method: "POST", url: `${speechUS}/recognizers/_:batchRecognize`, body: badBody })
+      assert.deepStrictEqual(badBatch.findings, [{ kind: "body-not-json" }], badBody)
+      assert.deepStrictEqual(
+        badBatch.actions.map((a) => [a.action, a.unknown]),
+        [
+          ["speech.recognize", []],
+          ["object.read", ["bucket", "object"]],
+          ["object.write", ["bucket", "object"]],
+        ],
+        badBody,
+      )
+    }
 
     // :recognize reading from Cloud Storage adds object.read.
     assert.deepStrictEqual(

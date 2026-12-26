@@ -358,7 +358,7 @@ func TestLookup(t *testing.T) {
 			t.Errorf("IsGoogleAPIsHost(%q) = false, want true", h)
 		}
 	}
-	for _, h := range []string{"googleapis.com", ".googleapis.com", "translate.googleapis.com:8443", "translate.googleapis.com.evil.example"} {
+	for _, h := range []string{"googleapis.com", ".googleapis.com", "..googleapis.com", "a..googleapis.com", ".a.googleapis.com", "a..b.googleapis.com", "a:80.googleapis.com", "translate.googleapis.com:8443", "translate.googleapis.com.evil.example"} {
 		if IsGoogleAPIsHost(h) {
 			t.Errorf("IsGoogleAPIsHost(%q) = true, want false", h)
 		}

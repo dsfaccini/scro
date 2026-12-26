@@ -417,9 +417,13 @@ func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Re
 		return p.serveOwnLogin(ctx, bw, req, s, l)
 	}
 	// A *.googleapis.com host no credential of the token names is another
-	// login's or an anonymous client's to reach: only a gcp placeholder bearer
-	// token, which would earn an opaque 401 from Google, is refused.
-	if s.unlistedGoogle && !isUpgrade(req) && !p.carriesGCPPlaceholder(req.Header) {
+	// login's or an anonymous client's to reach: only a gcp placeholder, which
+	// would earn an opaque 401 from Google, is refused. Non-placeholder
+	// upgrades (such as WebSockets) are relayed upstream as well.
+	if s.unlistedGoogle && !p.carriesGCPPlaceholder(req) {
+		if isUpgrade(req) {
+			return p.serveOwnUpgrade(ctx, bw, req, s, l)
+		}
 		return p.serveOwnLogin(ctx, bw, req, s, l)
 	}
 	// D48: nothing else on a terminated connection runs with a locked vault.
@@ -435,6 +439,12 @@ func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Re
 		if f := p.blockFault(s, tok); f != nil {
 			return p.rejectFault(bw, req, s, *f, &l)
 		}
+	}
+	// A placeholder-bearing request (including an Upgrade) on an unlisted
+	// *.googleapis.com host gets the unlisted-host refusal rather than a socket
+	// refusal.
+	if s.unlistedGoogle {
+		return p.refuseUnlistedGoogle(bw, req, s, tok, l)
 	}
 	// An upgrade never reaches a route that would send it as a plain request.
 	if isUpgrade(req) {
@@ -952,9 +962,6 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	}
 	if s.unnamedVault {
 		return p.refuseUnnamedVault(bw, req, s, tok, l)
-	}
-	if s.unlistedGoogle {
-		return p.refuseUnlistedGoogle(bw, req, s, tok, l)
 	}
 	if s.mcpOAuth && isMCPOAuthPath(req.RequestURI) {
 		return p.serveMCPOAuth(ctx, bw, req, s, tok, l)
@@ -1826,7 +1833,8 @@ func (p *Proxy) azureCredentials(tok store.Token) []store.Credential {
 	return out
 }
 
-// gcpCredentials returns the stored credentials with gate gcp that tok may use.
+// gcpCredentials returns the stored credentials with gate gcp that tok may
+// use, sorted by ID for deterministic refusal wording.
 func (p *Proxy) gcpCredentials(tok store.Token) []store.Credential {
 	var out []store.Credential
 	for _, c := range p.cfg.Credentials.Credentials() {
@@ -1834,36 +1842,109 @@ func (p *Proxy) gcpCredentials(tok store.Token) []store.Credential {
 			out = append(out, c)
 		}
 	}
+	slices.SortFunc(out, func(a, b store.Credential) int { return strings.Compare(a.ID, b.ID) })
 	return out
 }
 
-// carriesGCPPlaceholder reports whether h carries a gcp placeholder as its
-// bearer token: the placeholder of a stored gcp credential, or a scro-gcp-*
+// gcpTokenCandidates returns every trimmed auth value req carries in any
+// Authorization header (under any scheme, with spaces or tabs, including Basic
+// password decoding) or in an access_token or oauth_token query parameter.
+func gcpTokenCandidates(req *http.Request) []string {
+	var out []string
+	for _, raw := range req.Header.Values("Authorization") {
+		v := strings.TrimSpace(authorizationValue(raw))
+		if v != "" {
+			out = append(out, v)
+		}
+		trimmed := strings.TrimSpace(raw)
+		if i := strings.IndexAny(trimmed, " \t"); i > 0 {
+			word := trimmed[:i]
+			rest := strings.TrimSpace(trimmed[i+1:])
+			if rest != "" && rest != v {
+				out = append(out, rest)
+			}
+			if strings.EqualFold(word, "Basic") && rest != "" {
+				if pair, err := base64.StdEncoding.DecodeString(rest); err == nil {
+					if _, pw, ok := strings.Cut(string(pair), ":"); ok {
+						if pw = strings.TrimSpace(pw); pw != "" && pw != v {
+							out = append(out, pw)
+						}
+					}
+				}
+			}
+		}
+	}
+	if req.URL != nil && req.URL.RawQuery != "" {
+		if q, err := url.ParseQuery(req.URL.RawQuery); err == nil {
+			for _, name := range []string{"access_token", "oauth_token"} {
+				for _, v := range q[name] {
+					if v = strings.TrimSpace(v); v != "" {
+						out = append(out, v)
+					}
+				}
+			}
+		} else {
+			// Malformed queries (e.g. containing ';') still fail closed by
+			// scanning raw '&'/';'-separated pairs.
+			for _, part := range strings.FieldsFunc(req.URL.RawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
+				k, v, ok := strings.Cut(part, "=")
+				if !ok {
+					continue
+				}
+				if dk, err := url.QueryUnescape(k); err == nil {
+					k = dk
+				}
+				if k != "access_token" && k != "oauth_token" {
+					continue
+				}
+				if dv, err := url.QueryUnescape(v); err == nil {
+					v = dv
+				}
+				if v = strings.TrimSpace(v); v != "" {
+					out = append(out, v)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// isGCPPlaceholderValue reports whether v is a gcp placeholder: prefixed with
+// "scro-gcp-" or "cram-gcp-", or equal to any stored gcp credential's
 // placeholder.
-func (p *Proxy) carriesGCPPlaceholder(h http.Header) bool {
-	tok, ok := gcp.Bearer(h)
-	if !ok {
+func (p *Proxy) isGCPPlaceholderValue(v string) bool {
+	if v == "" {
 		return false
 	}
-	if strings.HasPrefix(tok, "scro-gcp-") {
+	if strings.HasPrefix(v, "scro-gcp-") || strings.HasPrefix(v, "cram-gcp-") {
 		return true
 	}
 	return slices.ContainsFunc(p.cfg.Credentials.Credentials(), func(c store.Credential) bool {
-		return c.Gate == gcp.Gate && c.Placeholder != "" && c.Placeholder == tok
+		return c.Gate == gcp.Gate && c.Placeholder != "" && c.Placeholder == v
 	})
 }
 
-// refuseUnlistedGoogle refuses a gcp placeholder bearer token sent to a
-// *.googleapis.com host that no credential of tok names, so the placeholder
-// never leaks upstream to Google for an opaque 401.
+// carriesGCPPlaceholder reports whether req carries a gcp placeholder in any
+// Authorization header (under any scheme, with extra whitespace or duplicate
+// headers) or in an access_token or oauth_token query parameter.
+func (p *Proxy) carriesGCPPlaceholder(req *http.Request) bool {
+	return slices.ContainsFunc(gcpTokenCandidates(req), p.isGCPPlaceholderValue)
+}
+
+// refuseUnlistedGoogle refuses a gcp placeholder sent to a *.googleapis.com
+// host that no credential of tok names, so the placeholder never leaks
+// upstream to Google for an opaque 401.
 func (p *Proxy) refuseUnlistedGoogle(bw *bufio.Writer, req *http.Request, s *session, tok store.Token, l requestLog) bool {
 	creds := p.gcpCredentials(tok)
 	if len(creds) == 0 {
 		return p.reject(bw, req, s, refNotAllowed, "", &l)
 	}
 	cred := creds[0]
-	if c, ok := byBearer(creds, gcp.Gate, req.Header); ok {
-		cred = c
+	for _, cand := range gcpTokenCandidates(req) {
+		if i := slices.IndexFunc(creds, func(c store.Credential) bool { return c.Placeholder != "" && c.Placeholder == cand }); i >= 0 {
+			cred = creds[i]
+			break
+		}
 	}
 	if _, ok := gcp.Lookup(s.urlHost); ok {
 		return p.rejectWith(bw, req, s, refGoogleUnnamedHost, refGoogleUnnamedHost.messageWith(req, "{host}", s.urlHost, "{credential}", cred.ID), "", &l)
@@ -2019,6 +2100,104 @@ func (p *Proxy) serveOwnLogin(ctx context.Context, bw *bufio.Writer, req *http.R
 		h["User-Agent"] = []string{""}
 	}
 	return p.forwardBare(ctx, bw, req, s, l, h, "own login")
+}
+
+// serveOwnUpgrade relays a non-placeholder HTTP/1.1 Upgrade request (such as a
+// WebSocket handshake on an unlisted *.googleapis.com host) upstream with the
+// client's own headers and no credential, as a blind tunnel would carry it.
+// Buffered client bytes are spliced upstream ONLY after upstream answers
+// 101 Switching Protocols, so a pipelined placeholder request after a rejected
+// Upgrade cannot slip through. The token is checked as CONNECT checks it, so
+// the vault may be locked.
+func (p *Proxy) serveOwnUpgrade(ctx context.Context, bw *bufio.Writer, req *http.Request, s *session, l requestLog) bool {
+	tok, err := p.sessionToken(s, false)
+	if expired, ok := errors.AsType[tokenExpiredError](err); ok {
+		return p.rejectWith(bw, req, s, refTokenExpired, expiredMessage(expired.at), "", &l)
+	}
+	if err != nil {
+		return p.reject(bw, req, s, refTokenInvalid, err.Error(), &l)
+	}
+	l.agent = tok.CanonicalAgentID()
+	if p.isStopping() {
+		return p.reject(bw, req, s, refRestarting, "", &l)
+	}
+	raw, err := p.dialTunnel(ctx, s.name, s.host)
+	if err != nil {
+		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err), &l)
+	}
+	up := tls.Client(raw, &tls.Config{
+		ServerName: s.name,
+		RootCAs:    p.cfg.UpstreamRoots,
+		NextProtos: []string{"http/1.1"},
+		MinVersion: tls.VersionTLS12,
+	})
+	up.SetDeadline(time.Now().Add(handshakeTimeout))
+	if err := up.HandshakeContext(ctx); err != nil {
+		up.Close()
+		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err), &l)
+	}
+	up.SetDeadline(time.Time{})
+	if !p.track(up, false) {
+		up.Close()
+		return p.reject(bw, req, s, refRestarting, "", &l)
+	}
+	defer p.untrack(up, false)
+	defer up.Close()
+	var head bytes.Buffer
+	head.WriteString(req.Method + " " + req.RequestURI + " HTTP/1.1\r\n")
+	host := req.Host
+	if host == "" {
+		host = s.urlHost
+	}
+	head.WriteString("Host: " + host + "\r\n")
+	h := req.Header.Clone()
+	for _, name := range []string{"Keep-Alive", "Proxy-Authorization", "Proxy-Authenticate", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding"} {
+		h.Del(name)
+	}
+	h.Write(&head)
+	head.WriteString("\r\n")
+	if _, err := up.Write(head.Bytes()); err != nil {
+		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err), &l)
+	}
+	upBR := bufio.NewReader(up)
+	resp, err := http.ReadResponse(upBR, req)
+	if err != nil {
+		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err), &l)
+	}
+	p.logRequest(l, "allow", resp.StatusCode, "own login upgrade")
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		defer resp.Body.Close()
+		// Close without splicing buffered client bytes so a pipelined request
+		// after a rejected Upgrade never reaches upstream uninspected.
+		resp.Close = true
+		_ = resp.Write(bw)
+		return false
+	}
+	var respHead bytes.Buffer
+	respHead.WriteString("HTTP/1.1 101 Switching Protocols\r\n")
+	resp.Header.Write(&respHead)
+	respHead.WriteString("\r\n")
+	if _, err := bw.Write(respHead.Bytes()); err != nil || bw.Flush() != nil {
+		return false
+	}
+	s.watch.stop()
+	var once sync.Once
+	closeBoth := func() {
+		once.Do(func() {
+			up.Close()
+			s.watch.conn.Close()
+		})
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		io.Copy(up, s.watch.br)
+		closeBoth()
+	}()
+	io.Copy(s.watch.conn, upBR)
+	closeBoth()
+	<-done
+	return false
 }
 
 // forwardBare sends req upstream with header and no credential, reading its

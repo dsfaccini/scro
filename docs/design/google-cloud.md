@@ -39,10 +39,10 @@ Vertex AI, `https://aiplatform.googleapis.com/$discovery/rest?version={v}`.
    generated file at a pinned revision. A request matches one method by host,
    HTTP method and path template, or it is denied. A test fails on any method
    no row or verb rule decides.
-5. **Defaults:** reads `allow`, Vertex inference `allow`, data reads `ask`
-   (Storage downloads and each `gs://` URI a Vertex call reads), writes
-   `ask`, credential minting and project or service account IAM grants
-   locked, anything the models do not name `deny`.
+5. **Defaults:** reads `allow`, Vertex inference and Speech recognition
+   `allow`, data reads `ask` (Storage downloads and each `gs://` URI a Vertex
+   or Speech call reads), writes `ask`, credential minting and project or
+   service account IAM grants locked, anything the models do not name `deny`.
 6. **A `gcp` ask does not hold**, as on AWS: it answers at once with a 403
    in Google's error shape, naming the approval, and the agent sends the
    request again once the person approved.
@@ -71,21 +71,28 @@ Vertex AI, `https://aiplatform.googleapis.com/$discovery/rest?version={v}`.
   (`sts.googleapis.com`), Secret Manager, Compute, Cloud Run, Service Usage,
   Billing, the Storage XML API (`{bucket}.storage.googleapis.com` and
   `storage.googleapis.com/{bucket}/…`), Storage batch (`/batch/storage/v1`),
-  and every gRPC endpoint. For a token holding a `gcp` credential, a request
-  carrying a `gcp` placeholder bearer token to any `*.googleapis.com` host
-  absent from the credential's rules is refused by the proxy in Google's error
-  shape (403 `SCRO_DENIED`) instead of forwarding the placeholder upstream
-  (C-gcp-speech-and-unlisted-hosts): a host outside the table names the
-  unlisted host, and a table host omitted from the credential's rules (such as
-  an unconfigured regional host) names both credential and host and directs
-  the person to Edit rules; anonymous requests and requests with another
-  bearer token pass through unchanged. Each API can join later as one more
-  table row with classifier rows.
-- **REST only.** The proxy process speaks HTTP/1.1 upstream and to the
-  client; a gRPC client (the `google-cloud-aiplatform` GAPIC default) cannot
-  pass. google-genai, the Anthropic Vertex client, gcloud and the Storage
-  JSON clients speak REST (inference for the last three; gcloud verified to
-  reach Google through the proxy).
+  and every gRPC endpoint. For a token holding a `gcp` credential, an
+  HTTP/1.1 request (including an Upgrade) carrying a `gcp` placeholder (in any
+  `Authorization` header under any scheme, or in an `access_token` or
+  `oauth_token` query parameter) to any `*.googleapis.com` host absent from
+  the credential's rules is refused by the proxy in Google's error shape (403
+  `SCRO_DENIED` while unlocked, or `503` vault-locked when locked) instead of
+  forwarding the placeholder upstream (C-gcp-speech-and-unlisted-hosts): a
+  host outside the table names the unlisted host, and a table host omitted
+  from the credential's rules (such as an unconfigured regional host) names
+  both credential and host and directs the person to Edit rules and How the
+  secret is sent. Anonymous requests, requests with another credential,
+  non-placeholder HTTP/1.1 upgrades (spliced only after upstream returns `101
+  Switching Protocols`), and `h2`-only ALPN connections (such as gRPC) whose
+  SNI matches the CONNECT host or is absent pass through unchanged. Each API
+  can join later as one more table row with classifier rows.
+- **REST only on the Google host table.** The proxy process speaks HTTP/1.1
+  upstream and to the client on listed Google hosts; a gRPC client (the
+  `google-cloud-aiplatform` GAPIC default) cannot pass there (unlisted
+  `*.googleapis.com` hosts blind-tunnel `h2`-only ALPN as above). google-genai,
+  the Anthropic Vertex client, gcloud and the Storage JSON clients speak REST
+  (inference for the last three; gcloud verified to reach Google through the
+  proxy).
 
 ## 2. Custody
 

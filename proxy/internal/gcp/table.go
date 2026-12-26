@@ -77,7 +77,7 @@ func Lookup(host string) (Row, bool) {
 func IsGoogleAPIsHost(host string) bool {
 	name := strings.TrimSuffix(host, ":443")
 	label, ok := strings.CutSuffix(name, ".googleapis.com")
-	return ok && label != ""
+	return ok && label != "" && !strings.HasPrefix(label, ".") && !strings.HasSuffix(label, ".") && !strings.Contains(label, "..") && !strings.Contains(label, ":")
 }
 
 // IsToken reports whether host is TokenHost.

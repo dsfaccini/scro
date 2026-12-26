@@ -36,7 +36,7 @@ import type { GcpApi, GcpDocument, GcpMediaPath, GcpMethod } from "./model"
 import { gcpDocuments } from "./models.gen"
 import { type CallQuery, readCallQuery, unclassified } from "./query"
 
-/** A Vertex AI location as a regional host names it: a region, or the multi-region `us` or `eu`. */
+/** A Google Cloud location as a regional host names it: a region, or the multi-region `us` or `eu`. */
 export const gcpLocationPattern = /^(?:[a-z]+-[a-z]+[0-9]+|us|eu)$/
 
 /** The hosts the gate serves by name; each regional Vertex AI and Speech-to-Text host too. */

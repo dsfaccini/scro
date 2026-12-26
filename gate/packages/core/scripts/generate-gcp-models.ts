@@ -287,12 +287,15 @@ const main = async (): Promise<void> => {
   const source = at < 0 ? undefined : Bun.argv[at + 1]
   if (at >= 0 && source === undefined) throw new Error("--vendor needs the directory of the full discovery documents")
   if (source !== undefined) {
+    let vendored = 0
     for (const name of gcpDocumentNames) {
       const file = Bun.file(`${source}/${name}.json`)
       if (!(await file.exists())) continue
       const full: unknown = JSON.parse(await file.text())
       await Bun.write(`${vendorDir}/${name}.json`, vendoredJson(trimDocument(node(full))))
+      vendored += 1
     }
+    if (vendored === 0) throw new Error(`no discovery documents found in ${source}`)
   }
   const docs: Array<GcpDocument> = []
   for (const name of gcpDocumentNames) {
