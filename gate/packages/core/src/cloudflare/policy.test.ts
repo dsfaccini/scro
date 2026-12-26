@@ -121,11 +121,7 @@ describe("grant caps", () => {
       Effect.gen(function* () {
         const cap = cloudflareGrantCapFor(cloudflareDefaultPolicy, name)
         assert.deepStrictEqual(cap, cloudflareActions[name].locked ? "none" : cloudflareActions[name].grantCap)
-        // A GraphQL query names its zones in filters scro does not read yet, so the grant is tried on SQL analytics.
-        const action =
-          name === "analytics.query"
-            ? (yield* actionsOf(authorize({ method: "POST", url: `${A}/analytics_engine/sql`, body: "SELECT 1", headers: { "content-type": "text/plain" } })))[0]
-            : yield* actionOf(name)
+        const action = yield* actionOf(name)
         if (action === undefined) return assert.fail(`no ${name}`)
         const scope = (minutes: number, uses: number) =>
           cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action, width: "exact", limit: { minutes, uses } })
@@ -293,6 +289,63 @@ describe("grants", () => {
       const [action] = out.actions
       if (action === undefined) throw new Error("no action")
       assert.isTrue(Result.isFailure(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action, width: "exact", limit: { minutes: 1, uses: 1 } })))
+    }),
+  )
+
+  it.effect("isolates GraphQL analytics.query grants to the exact account or zone", () =>
+    Effect.gen(function* () {
+      const otherAccount = "9a7806061c88ada191ed06f989cc3dac"
+      const otherZone = "1a2b3c4d5e6f708192a3b4c5d6e7f809"
+      const acctQuery = (id: string) =>
+        authorize({ method: "POST", url: `${api}/graphql`, body: { query: `{ viewer { accounts(filter: { accountTag: "${id}" }) { d1QueriesAdaptiveGroups { count } } } }` } })
+      const zoneQuery = (id: string) =>
+        authorize({ method: "POST", url: `${api}/graphql`, body: { query: `{ viewer { zones(filter: { zoneTag: "${id}" }) { httpRequests1dGroups { sum { requests } } } } }` } })
+      const filterless = authorize({ method: "POST", url: `${api}/graphql`, body: { query: "{ viewer { accounts { accountTag } } }" } })
+      const sql = authorize({ method: "POST", url: `${A}/analytics_engine/sql`, body: "SELECT 1", headers: { "content-type": "text/plain" } })
+
+      // Account-scoped grant on acctA covers acctA GraphQL only (not acctB, zone, filterless, or SQL analytics).
+      const [acctAction] = yield* actionsOf(acctQuery(account))
+      if (acctAction === undefined) return assert.fail("no acct action")
+      const acctGrant = grantOf(acctAction, "exact")
+      assert.deepStrictEqual(acctGrant.scope.targets, { account, resource: "(none)" })
+      assert.deepStrictEqual(yield* covered(acctGrant, acctQuery(account)), [{ id: "g1", count: 1 }])
+      assert.strictEqual(yield* covered(acctGrant, acctQuery(otherAccount)), undefined)
+      assert.strictEqual(yield* covered(acctGrant, zoneQuery(zone)), undefined)
+      assert.strictEqual(yield* covered(acctGrant, filterless), undefined)
+      assert.strictEqual(yield* covered(acctGrant, sql), undefined)
+
+      // Zone-scoped grant on zone covers that zone GraphQL only (not acct-only, other zone, or filterless).
+      const [zoneAction] = yield* actionsOf(zoneQuery(zone))
+      if (zoneAction === undefined) return assert.fail("no zone action")
+      const zoneGrant = grantOf(zoneAction, "exact")
+      assert.deepStrictEqual(zoneGrant.scope.targets, { account, zoneId: zone, zone: "example.com", resource: "(none)" })
+      assert.deepStrictEqual(yield* covered(zoneGrant, zoneQuery(zone)), [{ id: "g1", count: 1 }])
+      assert.strictEqual(yield* covered(zoneGrant, acctQuery(account)), undefined)
+      assert.strictEqual(yield* covered(zoneGrant, filterless), undefined)
+      const secondZoneLookup = fakeCloudflare((url) =>
+        url === `${api}/zones/${otherZone}` ? envelope({ id: otherZone, name: "other.example.com", account: { id: account } }) : undefined,
+      )
+      const otherZoneOut = yield* Effect.provideService(classifyCloudflareWithLookups(zoneQuery(otherZone)), CloudflareResolver, secondZoneLookup.resolver)
+      assert.strictEqual(
+        coveringCloudflareGrants(cloudflareDefaultPolicy, evaluateCloudflare(cloudflareDefaultPolicy, { agentId: "laptop", actions: otherZoneOut.actions }), [zoneGrant], { agentId: "laptop", now: 1000 }),
+        undefined,
+      )
+
+      // Filterless GraphQL query gets no grant and does not match scoped allow rules.
+      const [unknownAction] = yield* actionsOf(filterless)
+      if (unknownAction === undefined) return assert.fail("no filterless action")
+      assert.isTrue(Result.isFailure(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action: unknownAction, width: "exact", limit: { minutes: 1, uses: 1 } })))
+      const scopedAllow = withRules([{ action: "analytics.query", account, mode: "allow" }, { action: "analytics.query", zone: "example.com", mode: "allow" }])
+      assert.strictEqual((yield* decide(scopedAllow, acctQuery(account))).mode, "allow")
+      assert.strictEqual((yield* decide(scopedAllow, zoneQuery(zone))).mode, "allow")
+      assert.strictEqual((yield* decide(scopedAllow, filterless)).mode, "ask")
+      assert.strictEqual((yield* decide(scopedAllow, acctQuery(otherAccount))).mode, "ask")
+      // Failed zone lookup leaves account and zone unknown: no grant and no scoped allow.
+      const failedLookup = yield* Effect.provideService(classifyCloudflareWithLookups(zoneQuery(zone)), CloudflareResolver, fakeCloudflare(() => undefined).resolver)
+      const [failedZoneAction] = failedLookup.actions
+      if (failedZoneAction === undefined) return assert.fail("no failed zone action")
+      assert.isTrue(Result.isFailure(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action: failedZoneAction, width: "exact", limit: { minutes: 1, uses: 1 } })))
+      assert.strictEqual(evaluateCloudflare(scopedAllow, { agentId: "laptop", actions: failedLookup.actions }).mode, "ask")
     }),
   )
 })

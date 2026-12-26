@@ -40,7 +40,16 @@
  * - A DNS batch or scan review that names more than 50 records by id is
  *   `Unclassified`: send several smaller requests.
  */
-import { type DocumentNode, Kind, parse } from "graphql"
+import {
+  type DocumentNode,
+  type FragmentDefinitionNode,
+  Kind,
+  type OperationDefinitionNode,
+  OperationTypeNode,
+  parse,
+  type SelectionSetNode,
+  type ValueNode,
+} from "graphql"
 import { Result } from "effect"
 import type { ClassifiedCall, Unclassified } from "../gate-module"
 import { isJsonObject, type JsonValue, parseStrictJson } from "../github/classify/json"
@@ -853,17 +862,269 @@ const parseDocument = (query: string): DocumentNode => {
   }
 }
 
+const zoneIdPattern = /^[A-Za-z0-9_-]{1,255}$/
+const maxGraphqlDepth = 64
+
+type GraphqlValue =
+  | string
+  | number
+  | boolean
+  | null
+  | ReadonlyArray<GraphqlValue>
+  | ReadonlyMap<string, GraphqlValue>
+
+type GraphqlLevel = "root" | "viewer"
+
+interface GraphqlTargets {
+  readonly account?: string
+  readonly zoneId?: string
+}
+
+const jsonToGraphqlValue = (value: JsonValue, depth = 0): GraphqlValue | undefined => {
+  if (depth > maxGraphqlDepth) return undefined
+  if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value
+  if (Array.isArray(value)) {
+    const out: Array<GraphqlValue> = []
+    for (const item of value) {
+      const converted = jsonToGraphqlValue(item, depth + 1)
+      if (converted === undefined) return undefined
+      out.push(converted)
+    }
+    return out
+  }
+  const out = new Map<string, GraphqlValue>()
+  for (const [k, v] of Object.entries(value)) {
+    const converted = jsonToGraphqlValue(v, depth + 1)
+    if (converted === undefined) return undefined
+    out.set(k, converted)
+  }
+  return out
+}
+
+/** Resolves an AST value using `variables`. Returns `undefined` on unresolved variable, enum literal, duplicate object field, or excessive nesting. */
+const resolveGraphqlValue = (node: ValueNode, variables: ReadonlyMap<string, GraphqlValue>, depth = 0): GraphqlValue | undefined => {
+  if (depth > maxGraphqlDepth) return undefined
+  switch (node.kind) {
+    case Kind.VARIABLE:
+      return variables.get(node.name.value)
+    case Kind.STRING:
+      return node.value
+    case Kind.ENUM:
+      return undefined
+    case Kind.INT:
+    case Kind.FLOAT:
+      return Number(node.value)
+    case Kind.BOOLEAN:
+      return node.value
+    case Kind.NULL:
+      return null
+    case Kind.LIST: {
+      const out: Array<GraphqlValue> = []
+      for (const item of node.values) {
+        const resolved = resolveGraphqlValue(item, variables, depth + 1)
+        if (resolved === undefined) return undefined
+        out.push(resolved)
+      }
+      return out
+    }
+    case Kind.OBJECT: {
+      const out = new Map<string, GraphqlValue>()
+      for (const field of node.fields) {
+        if (out.has(field.name.value)) return undefined
+        const resolved = resolveGraphqlValue(field.value, variables, depth + 1)
+        if (resolved === undefined) return undefined
+        out.set(field.name.value, resolved)
+      }
+      return out
+    }
+  }
+}
+
+/** Reads the single statically known tag from a `filter` value for `accounts` or `zones`, or `undefined` if ambiguous/dynamic/unsupported. */
+const readGraphqlTagFilter = (filter: GraphqlValue | undefined, field: "accounts" | "zones"): string | undefined => {
+  if (!(filter instanceof Map)) return undefined
+  const exactKey = field === "accounts" ? "accountTag" : "zoneTag"
+  const inKey = field === "accounts" ? "accountTag_in" : "zoneTag_in"
+  const tags = new Set<string>()
+  for (const [k, v] of filter.entries()) {
+    if (k === exactKey) {
+      if (typeof v !== "string" || !zoneIdPattern.test(v)) return undefined
+      tags.add(v)
+    } else if (k === inKey) {
+      if (!Array.isArray(v) || v.length === 0) return undefined
+      for (const item of v) {
+        if (typeof item !== "string" || !zoneIdPattern.test(item)) return undefined
+        tags.add(item)
+      }
+    } else {
+      return undefined
+    }
+  }
+  if (tags.size !== 1) return undefined
+  const [only] = tags
+  return only
+}
+
+const operationVariablesOf = (
+  operation: OperationDefinitionNode,
+  provided: Readonly<Record<string, JsonValue>>,
+): ReadonlyMap<string, GraphqlValue> | undefined => {
+  const seen = new Set<string>()
+  const out = new Map<string, GraphqlValue>()
+  const empty = new Map<string, GraphqlValue>()
+  for (const def of operation.variableDefinitions ?? []) {
+    const name = def.variable.name.value
+    if (seen.has(name)) return undefined
+    seen.add(name)
+    if (Object.hasOwn(provided, name)) {
+      const v = provided[name]
+      if (v !== undefined) {
+        const converted = jsonToGraphqlValue(v)
+        if (converted === undefined) return undefined
+        out.set(name, converted)
+      }
+    } else if (def.defaultValue !== undefined) {
+      const resolved = resolveGraphqlValue(def.defaultValue, empty)
+      if (resolved === undefined) return undefined
+      out.set(name, resolved)
+    }
+  }
+  return out
+}
+
+/**
+ * Extracts a single statically resolvable `accountTag` or `zoneTag` from the
+ * executed GraphQL query operation. Returns `undefined` (fail closed) on any
+ * ambiguous operation, fragment cycle/unknown/duplicate, unknown root or
+ * viewer field, missing/dynamic/negated/OR/AND filter, multiple distinct tags,
+ * or mixed `accounts` + `zones` scopes.
+ */
+const extractGraphqlTargets = (
+  doc: DocumentNode,
+  operationName: string | undefined,
+  provided: Readonly<Record<string, JsonValue>>,
+): GraphqlTargets | undefined => {
+  const operations: Array<OperationDefinitionNode> = []
+  const fragments = new Map<string, FragmentDefinitionNode>()
+  for (const def of doc.definitions) {
+    if (def.kind === Kind.OPERATION_DEFINITION) {
+      operations.push(def)
+    } else if (def.kind === Kind.FRAGMENT_DEFINITION) {
+      if (fragments.has(def.name.value)) return undefined
+      fragments.set(def.name.value, def)
+    } else {
+      return undefined
+    }
+  }
+  const executed =
+    operationName === undefined
+      ? operations.length === 1
+        ? operations[0]
+        : undefined
+      : (() => {
+          if (operationName === "") return undefined
+          const matches = operations.filter((o) => o.name?.value === operationName)
+          return matches.length === 1 ? matches[0] : undefined
+        })()
+  if (executed === undefined) return undefined
+  const variables = operationVariablesOf(executed, provided)
+  if (variables === undefined) return undefined
+
+  const accountTags = new Set<string>()
+  const zoneTags = new Set<string>()
+  const visiting = new Set<string>()
+  const memo = new Set<string>()
+
+  const walk = (selectionSet: SelectionSetNode, level: GraphqlLevel, depth = 0): boolean => {
+    if (depth > maxGraphqlDepth) return false
+    for (const sel of selectionSet.selections) {
+      if (sel.kind === Kind.INLINE_FRAGMENT) {
+        if (!walk(sel.selectionSet, level, depth + 1)) return false
+        continue
+      }
+      if (sel.kind === Kind.FRAGMENT_SPREAD) {
+        const name = sel.name.value
+        const key = `${level}:${name}`
+        if (visiting.has(key)) return false
+        if (memo.has(key)) continue
+        const frag = fragments.get(name)
+        if (frag === undefined) return false
+        visiting.add(key)
+        const ok = walk(frag.selectionSet, level, depth + 1)
+        visiting.delete(key)
+        if (!ok) return false
+        memo.add(key)
+        continue
+      }
+      const fieldName = sel.name.value
+      if (fieldName === "__typename") continue
+      if (level === "root" && fieldName === "viewer") {
+        if ((sel.arguments?.length ?? 0) > 0 || sel.selectionSet === undefined) return false
+        if (!walk(sel.selectionSet, "viewer", depth + 1)) return false
+        continue
+      }
+      if (fieldName === "accounts" || fieldName === "zones") {
+        if (sel.selectionSet === undefined) return false
+        const args = sel.arguments ?? []
+        if (args.length !== 1) return false
+        const [arg] = args
+        if (arg === undefined || arg.name.value !== "filter") return false
+        const filter = resolveGraphqlValue(arg.value, variables)
+        const tag = readGraphqlTagFilter(filter, fieldName)
+        if (tag === undefined) return false
+        if (fieldName === "accounts") accountTags.add(tag)
+        else zoneTags.add(tag)
+        continue
+      }
+      return false
+    }
+    return true
+  }
+
+  if (!walk(executed.selectionSet, "root")) return undefined
+  if (accountTags.size === 1 && zoneTags.size === 0) {
+    const [account] = accountTags
+    return account === undefined ? undefined : { account }
+  }
+  if (zoneTags.size === 1 && accountTags.size === 0) {
+    const [zoneId] = zoneTags
+    return zoneId === undefined ? undefined : { zoneId }
+  }
+  return undefined
+}
+
 const graphql = (b: Builder, base: CloudflareActionName): void => {
   cutBody(b, true)
   const body = json(b)
   if (body === undefined) refuse("missing-member", "a GraphQL request without a body")
   else onlyMembers(body, graphqlMembers, "a GraphQL request")
   const query = stringMember(body, "query") ?? refuse("missing-member", "a GraphQL request without a query")
-  const operations = parseDocument(query).definitions.flatMap((d) => (d.kind === Kind.OPERATION_DEFINITION ? [d] : []))
+  const rawOperationName = member(body, "operationName")
+  const operationName =
+    rawOperationName === undefined || rawOperationName === null
+      ? undefined
+      : typeof rawOperationName === "string"
+        ? rawOperationName
+        : refuse("bad-value", "a GraphQL operationName must be a string")
+  const rawVariables = member(body, "variables")
+  const variables =
+    rawVariables === undefined || rawVariables === null
+      ? {}
+      : isJsonObject(rawVariables)
+        ? rawVariables
+        : refuse("bad-value", "a GraphQL variables member must be an object")
+  const doc = parseDocument(query)
+  const operations = doc.definitions.flatMap((d) => (d.kind === Kind.OPERATION_DEFINITION ? [d] : []))
   if (operations.length === 0) refuse("graphql", "the GraphQL document has no operation")
-  for (const o of operations) if (o.operation !== "query") refuse("graphql", `a GraphQL ${o.operation}: the Analytics API through scro only answers queries`)
-  // The document names its zones and accounts in filters the gate does not read.
-  add(b, base, { unknown: ["account", "zone"] })
+  for (const o of operations) if (o.operation !== OperationTypeNode.QUERY) refuse("graphql", `a GraphQL ${o.operation}: the Analytics API through scro only answers queries`)
+  const targets = extractGraphqlTargets(doc, operationName, variables)
+  if (targets?.account !== undefined) {
+    add(b, base, { account: targets.account })
+  } else if (targets?.zoneId !== undefined) {
+    add(b, base, { zoneId: targets.zoneId, unresolved: ["zone"], lookups: [{ kind: "zone", zoneId: targets.zoneId }] })
+  } else {
+    add(b, base, { unknown: ["account", "zone"] })
+  }
 }
 
 // ---------------------------------------------------------------- targets from the body
@@ -891,7 +1152,6 @@ const zoneRoutes = /^\/zones\/\{zone_id\}\/workers\/routes(\/\{route_id\})?$/
 const accountDomainUpdate = /^\/accounts\/\{account_id\}\/workers\/domains$/
 const accountDomainsBody = /^\/accounts\/\{account_id\}\/workers\/scripts\/\{script_name\}\/domains\/(changeset|records)$/
 const accountScriptRoutes = /^\/accounts\/\{account_id\}\/workers\/scripts\/\{script_name\}\/routes$/
-const zoneIdPattern = /^[A-Za-z0-9_-]{1,255}$/
 const maxDnsName = 253
 const maxRoutePattern = 1024
 

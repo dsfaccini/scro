@@ -2847,7 +2847,7 @@ function storeChoiceField(gate, name, onPick) {
     option("ask", "Ask me before changes"),
     h("div", { class: "choice-about" }, option("allow", "Let agents do what this token allows"), aboutHint("About what agents may do",
       h("p", null, "Let agents do what this token allows: once the key is stored, scro opens the policy version that allows every Cloudflare action on the token's account, and you sign it there with one more tap. Agents' requests on that account then stop asking."),
-      h("p", null, "Locked actions stay denied, and so do deleting an Access app, billing and the user profile. A GraphQL analytics query, and any call outside the account, still asks."))));
+      h("p", null, "Locked actions stay denied, and so do deleting an Access app, billing and the user profile. A GraphQL analytics query without a single readable target, and any call outside the account, still asks."))));
 }
 
 // showStoreChoice puts the choice for gate on the credential form, or hides

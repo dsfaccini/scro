@@ -56,7 +56,7 @@ describe("the store choice's policy version", () => {
   it.effect("allows every action on the account, H rows and actions without a grant among them; locked and deny rows stay denied", () =>
     Effect.gen(function* () {
       for (const [action, sent] of realRequests) {
-        if (action === "analytics.query" || action === "user.write") continue
+        if (action === "user.write") continue
         const d = yield* decide(chosen, sent)
         const want = cloudflareStoreChoiceActions.includes(action) ? "allow" : "deny"
         assert.strictEqual(d.mode, want, action)
@@ -65,10 +65,9 @@ describe("the store choice's policy version", () => {
     }),
   )
 
-  it.effect("keeps the defaults where the gate cannot tell the account: GraphQL analytics, user routes and another account", () =>
+  it.effect("keeps the defaults where the gate cannot tell the account: unfilterable GraphQL analytics, user routes and another account", () =>
     Effect.gen(function* () {
-      const graphql = realRequests.find(([a]) => a === "analytics.query")?.[1]
-      if (graphql === undefined) return assert.fail("no analytics request")
+      const graphql: Sent = { method: "POST", url: `${api}/graphql`, body: { query: "{ viewer { zones { zoneTag } } }" } }
       assert.strictEqual((yield* decide(chosen, graphql)).mode, "ask")
       assert.strictEqual((yield* decide(chosen, { method: "DELETE", url: `${api}/user/tokens/ed17574386854bf78a67040be0a770b0` })).mode, "ask")
       assert.strictEqual((yield* decide(chosen, { method: "PATCH", url: `${api}/user`, body: { first_name: "Ada" } })).mode, "deny")
