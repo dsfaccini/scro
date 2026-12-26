@@ -76,8 +76,10 @@ export const effectiveCheckRegions = (
   const fallback = initialCheckRegions(inForce, next, credentialRegions)
   const resolved: Record<string, string> = {}
   for (const entry of newEntries(inForce, next)) {
+    const allowed = credentialRegions?.[entry.credential] ?? []
     const chosen = regions[entry.credential]?.trim() ?? ""
-    const value = chosen !== "" ? chosen : (fallback[entry.credential] ?? "")
+    const validForSelect = allowed.length <= 1 || allowed.includes(chosen)
+    const value = chosen !== "" && validForSelect ? chosen : (fallback[entry.credential] ?? "")
     if (value !== "") resolved[entry.credential] = value
   }
   return resolved

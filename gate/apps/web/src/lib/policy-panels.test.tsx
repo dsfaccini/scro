@@ -141,6 +141,19 @@ describe("/policy code splitting and layout stability", () => {
 
     const errorState = GatePanelErrorBoundary.getDerivedStateFromError()
     assert.deepStrictEqual(errorState, { failed: true })
+    assert.deepStrictEqual(
+      GatePanelErrorBoundary.getDerivedStateFromProps(
+        { resetKey: "github", onRetry: () => undefined, children: null },
+        { failed: true, prevResetKey: "fly" },
+      ),
+      { failed: false, prevResetKey: "github" },
+    )
+    assert.isNull(
+      GatePanelErrorBoundary.getDerivedStateFromProps(
+        { resetKey: "fly", onRetry: () => undefined, children: null },
+        { failed: true, prevResetKey: "fly" },
+      ),
+    )
   })
 
   it("sets scrollbar-gutter: stable on html in both gate and vault stylesheets", () => {

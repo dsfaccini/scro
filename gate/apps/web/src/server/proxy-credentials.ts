@@ -1,10 +1,11 @@
 /**
  * The credential read (`proxy/docs/seam.md` §8): the id, gate, credential
- * group and display label of each credential the proxy process holds that
- * carries a gate, read from `GET /v1/credentials` on its fetch listener with
- * the seam secret. The proxy process assigns credential ids (C149), so the
- * gate process reads them here instead of a person typing one. The proxy
- * process serves the list only while the vault is unlocked.
+ * group, display label, and (for `aws` credentials) allowed regional
+ * `sts_regions` of each credential the proxy process holds that carries a
+ * gate, read from `GET /v1/credentials` on its fetch listener with the seam
+ * secret. The proxy process assigns credential ids (C149), so the gate process
+ * reads them here instead of a person typing one. The proxy process serves the
+ * list only while the vault is unlocked.
  *
  * A label is the person's note and decides nothing: the gate process may show
  * it beside the id, and never reads it for a decision, a policy or a lookup.

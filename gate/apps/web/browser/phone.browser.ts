@@ -1002,12 +1002,12 @@ describe("phone layout", () => {
       })
       try {
         await pick.selectOption("aws")
+        await page.waitForURL(/\/policy\?gate=aws$/)
         await sawAwsChunk.promise
         // Previous GitHub view must remain visible (no blank/pending fallback) while the lazy chunk is in flight.
         assert.strictEqual(await page.locator(".policy-panel-pending").count(), 0, "switching from GitHub must not flash pending fallback")
         assert.isTrue(await page.getByRole("button", { name: "Edit the policy" }).isVisible(), "previous GitHub panel stays visible while AWS chunk loads")
         releaseAwsChunk.resolve()
-        await page.waitForURL(/\/policy\?gate=aws$/)
         await page.getByRole("button", { name: "Edit the AWS policy" }).waitFor()
         assert.strictEqual(await page.getByRole("combobox", { name: "Gate" }).inputValue(), "aws")
         assert.deepStrictEqual(fetchedPanels, ["AwsPolicyPanel"], "picking AWS loads only AwsPolicyPanel")
@@ -1015,7 +1015,8 @@ describe("phone layout", () => {
         releaseAwsChunk.resolve()
         await page.unroute(awsChunkRoute)
       }
-      // Persistent chunk failure shows ErrorBoundary with preserved gatePick and recovers on Retry without reloading.
+      // Persistent chunk failure shows ErrorBoundary with preserved gatePick, clears cleanly when switching away
+      // without clicking Retry, resets so returning later loads fresh, and also recovers directly via Retry.
       const flyChunkRoute = /\/assets\/FlyPolicyPanel-[^/]+\.js/
       let failFly = true
       await page.route(flyChunkRoute, async (route) => {
@@ -1029,9 +1030,33 @@ describe("phone layout", () => {
         await page.getByRole("combobox", { name: "Gate" }).selectOption("fly")
         await page.getByText("Could not load this policy panel.").waitFor()
         assert.isTrue(await page.getByRole("combobox", { name: "Gate" }).isVisible(), "gate selector stays usable in error boundary")
+        // Switch away without clicking Retry: error boundary must clear immediately and render GitHub cleanly.
+        await page.getByRole("combobox", { name: "Gate" }).selectOption("github")
+        await page.getByRole("button", { name: "Edit the policy" }).waitFor()
+        assert.strictEqual(await page.getByText("Could not load this policy panel.").count(), 0, "switching away clears error boundary")
+        // Re-enable Fly and switch back without clicking Retry: onReset must have evicted the failed entry.
         failFly = false
-        await page.getByRole("button", { name: "Retry" }).click()
+        await page.getByRole("combobox", { name: "Gate" }).selectOption("fly")
         await page.getByRole("button", { name: "Edit the Fly.io policy" }).waitFor()
+        // Also verify direct in-place Retry recovery on a failed chunk.
+        const gcpChunkRoute = /\/assets\/GcpPolicyPanel-[^/]+\.js/
+        let failGcp = true
+        await page.route(gcpChunkRoute, async (route) => {
+          if (failGcp) {
+            await route.abort("failed")
+          } else {
+            await route.continue()
+          }
+        })
+        try {
+          await page.getByRole("combobox", { name: "Gate" }).selectOption("gcp")
+          await page.getByText("Could not load this policy panel.").waitFor()
+          failGcp = false
+          await page.getByRole("button", { name: "Retry" }).click()
+          await page.getByRole("button", { name: "Edit the Google Cloud policy" }).waitFor()
+        } finally {
+          await page.unroute(gcpChunkRoute)
+        }
         await page.getByRole("combobox", { name: "Gate" }).selectOption("aws")
         await page.getByRole("button", { name: "Edit the AWS policy" }).waitFor()
       } finally {

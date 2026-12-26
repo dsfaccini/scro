@@ -301,13 +301,13 @@ function PolicyPage() {
     <Page width="wide">
       {title}
       <GatePanelErrorBoundary
-        resetKey={gate}
+        resetKey={renderedGate}
         gatePick={gatePick}
         onReset={(failedGate) => {
           if (isLazyGateId(failedGate)) resetGatePanel(failedGate)
         }}
         onRetry={() => {
-          if (isLazyGateId(gate)) resetGatePanel(gate)
+          if (isLazyGateId(renderedGate)) resetGatePanel(renderedGate)
           setRetryKey((k) => k + 1)
         }}
       >

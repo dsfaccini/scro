@@ -101,12 +101,12 @@ describe("AWS STS check region prefill (#188)", () => {
     assert.deepStrictEqual(initialCheckRegions(current, next, undefined), {})
     assert.notInclude(readLocal("./AwsPolicyPanel.tsx"), 'placeholder="us-east-1"')
 
-    // Unlocked-after-review drift: empty regions inherit newly available credentialRegions while explicit choices win.
+    // Unlocked-after-review drift: empty or out-of-allowlist multi-region selections inherit allowed[0] to match the <select>.
     assert.deepStrictEqual(
       effectiveCheckRegions(
         current,
         next,
-        { "aws-ap": "eu-central-1", "aws-eu": "" },
+        { "aws-ap": "eu-central-1", "aws-eu": "us-east-1" },
         { "aws-eu": ["us-east-2", "eu-west-1"], "aws-ap": ["ap-northeast-1"] },
       ),
       { "aws-eu": "us-east-2", "aws-ap": "eu-central-1" },

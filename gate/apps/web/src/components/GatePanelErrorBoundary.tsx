@@ -2,7 +2,7 @@ import { Component, type ReactNode } from "react"
 import { Button, ErrorBanner } from "./ui"
 
 export interface GatePanelErrorBoundaryProps {
-  /** Resets the boundary automatically whenever the active gate changes. */
+  /** Resets the boundary automatically whenever the rendered gate changes. */
   readonly resetKey: string
   readonly gatePick?: ReactNode
   readonly onRetry: () => void
@@ -13,6 +13,7 @@ export interface GatePanelErrorBoundaryProps {
 
 interface GatePanelErrorBoundaryState {
   readonly failed: boolean
+  readonly prevResetKey: string
 }
 
 /**
@@ -20,16 +21,28 @@ interface GatePanelErrorBoundaryState {
  * and the gate switcher stay usable and the person can retry without reloading.
  */
 export class GatePanelErrorBoundary extends Component<GatePanelErrorBoundaryProps, GatePanelErrorBoundaryState> {
-  override state: GatePanelErrorBoundaryState = { failed: false }
+  override state: GatePanelErrorBoundaryState = { failed: false, prevResetKey: this.props.resetKey }
 
-  static getDerivedStateFromError(): GatePanelErrorBoundaryState {
+  static getDerivedStateFromError(): Partial<GatePanelErrorBoundaryState> {
     return { failed: true }
   }
 
-  override componentDidUpdate(prevProps: GatePanelErrorBoundaryProps): void {
-    if (this.state.failed && prevProps.resetKey !== this.props.resetKey) {
+  static getDerivedStateFromProps(
+    props: GatePanelErrorBoundaryProps,
+    state: GatePanelErrorBoundaryState,
+  ): Partial<GatePanelErrorBoundaryState> | null {
+    if (props.resetKey !== state.prevResetKey) {
+      return { failed: false, prevResetKey: props.resetKey }
+    }
+    return null
+  }
+
+  override componentDidUpdate(
+    prevProps: GatePanelErrorBoundaryProps,
+    prevState: GatePanelErrorBoundaryState,
+  ): void {
+    if (prevState.failed && prevProps.resetKey !== this.props.resetKey) {
       this.props.onReset?.(prevProps.resetKey)
-      this.setState({ failed: false })
     }
   }
 
